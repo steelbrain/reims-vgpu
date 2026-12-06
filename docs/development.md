@@ -189,7 +189,10 @@ of 2026-12-03 where the lab runs the same step:
 - A push that changes the workflow or `release.sh`, on any branch but master, runs it all as a
   test, making no release and no tag and deleting nothing: it prints what each archive holds,
   their checksums, the commands that would make the releases and the nightlies a scheduled run
-  would delete. Only the run on the schedule, on master, publishes and deletes.
+  would delete. It also builds the commit as a user does, with no version given, by
+  `scripts/install-ctl.sh` and then by that install's `reims-ctl update`, and fails unless their
+  `reims-ctl --version` and `reims-restore --version` print the archive's lines. Only the run on
+  the schedule, on master, publishes and deletes.
 
 The workflow uses the run's own `GITHUB_TOKEN`, with `contents: write` in its publish job alone,
 and no other secret. macOS's binaries are ad-hoc signed and not notarized, which would need

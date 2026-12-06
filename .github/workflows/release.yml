@@ -16,7 +16,9 @@
 # a test, but makes no release and no tag and deletes nothing: the steps that do run only on the
 # schedule on master (their `if`, and release.sh, which checks it again). It prints the version,
 # what each archive holds, their checksums, the commands that would make the releases, with their
-# notes, and the nightlies a scheduled run would delete.
+# notes, and the nightlies a scheduled run would delete. It also builds the commit as a user does,
+# with no version given, by install-ctl.sh and by that install's `reims-ctl update`, whose
+# programs must print the archive's version lines.
 #
 # What a job reaches: GitHub (this repository; vendor/qemu's fork at its gitlink; metal2vulkan,
 # reims-util and Ambrosia at what the tree pins; QEMU's subprojects from QEMU's mirrors on GitHub;
@@ -162,6 +164,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # Off the schedule on master: this commit built as a user builds it, with no version given,
+      # by install-ctl.sh and by that install's `reims-ctl update`; their reims-ctl and
+      # reims-restore must print the archive's version lines.
+      - name: A user's install and update print the archive's version
+        if: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/master') }}
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: .github/release.sh routes "$ARCHIVE" "$PLATFORM" "$REIMS_VGPU_VERSION" "$RUNNER_TEMP/stage"
       # For the runners' sizing: a report, never the job's failure.
       - name: Disk space left
         if: ${{ !cancelled() }}

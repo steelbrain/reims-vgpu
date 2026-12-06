@@ -13,6 +13,11 @@
 #       Unpacks ARCHIVE into an empty directory and runs it there, with no install and no
 #       checkout: each program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or
 #       doctor's QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
+#   .github/release.sh routes ARCHIVE PLATFORM VERSION STAGE
+#       This commit built as a user builds it, with no version given, so each build reads it from
+#       git: by scripts/install-ctl.sh --skip-qemu, keeping the QEMU STAGE holds, and then by that
+#       install's `reims-ctl update`. Their reims-ctl and reims-restore must print ARCHIVE's
+#       version lines, VERSION's.
 #   .github/release.sh notes weekly|nightly VERSION COMMIT
 #       A release's notes.
 #   .github/release.sh last-weekly < LISTING
@@ -278,11 +283,10 @@ package() { # PLATFORM VERSION STAGE OUT
   echo "$f"
 }
 
-check() { # ARCHIVE PLATFORM VERSION
-  local archive platform=$2 version=$3 dir root exe='' out q
+# unpack ARCHIVE PLATFORM VERSION DIR: unpacks ARCHIVE into DIR; prints the directory it holds.
+unpack() {
+  local archive platform=$2 version=$3 dir=$4 root
   archive=$(unix "$1")
-  [[ $platform == windows-* ]] && exe=.exe
-  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/unpacked.XXXXXX")
   if [[ $platform == windows-* ]]; then
     /c/Windows/System32/tar.exe -x -f "$(native "$archive")" -C "$(native "$dir")"
   else
@@ -290,6 +294,14 @@ check() { # ARCHIVE PLATFORM VERSION
   fi
   root=$dir/reims-vgpu-$version-$platform
   [[ -d $root ]] || die "the archive holds no reims-vgpu-$version-$platform"
+  echo "$root"
+}
+
+check() { # ARCHIVE PLATFORM VERSION
+  local platform=$2 version=$3 dir root exe='' out q
+  [[ $platform == windows-* ]] && exe=.exe
+  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/unpacked.XXXXXX")
+  root=$(unpack "$1" "$platform" "$version" "$dir")
   # No install and no checkout: reims-ctl's directories empty, and no QEMU named.
   mkdir -p "$dir/home/data" "$dir/home/config" "$dir/home/cache"
   export XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
@@ -335,6 +347,59 @@ check() { # ARCHIVE PLATFORM VERSION
       ;;
   esac
   echo "check: $root is usable as unpacked"
+}
+
+# versions DIR EXE: the --version lines of DIR's reims-ctl and reims-restore.
+versions() {
+  "$1/reims-ctl$2" --version
+  "$1/reims-restore$2" --version
+}
+
+routes() { # ARCHIVE PLATFORM VERSION STAGE
+  local platform=$2 version=$3 stage dir exe='' root archive install update label lines line v
+  stage=$(unix "$4")
+  [[ $platform == windows-* ]] && exe=.exe
+  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/routes.XXXXXX")
+  mkdir -p "$dir/unpacked"
+  root=$(unpack "$1" "$platform" "$version" "$dir/unpacked")
+  archive=$(versions "$root/bin" "$exe")
+  # A user's builds, in this checkout: no version given, the host's checks skipped as the
+  # staged install skipped them, and the staged install's QEMU, which install-ctl.sh records.
+  unset REIMS_VGPU_VERSION
+  export REIMS_INSTALL_SKIP_HOST_CHECKS=1 XDG_DATA_HOME CARGO_INSTALL_ROOT XDG_CACHE_HOME
+  XDG_DATA_HOME=$(native "$stage/data")
+  CARGO_INSTALL_ROOT=$(native "$dir/cargo")
+  # install-ctl.sh with a cache of its own, so it builds reims-ctl and reims-restore from nothing.
+  XDG_CACHE_HOME=$(native "$dir/cache")
+  echo "::group::scripts/install-ctl.sh --yes --skip-qemu"
+  bash "$ROOT/scripts/install-ctl.sh" --yes --skip-qemu
+  echo "::endgroup::"
+  install=$(versions "$dir/cargo/bin" "$exe")
+  # That install's update, which runs install-ctl.sh --update here, on the staged install's cache,
+  # whose reims-ctl and reims-restore were built with the version given: built again without it.
+  XDG_CACHE_HOME=$(native "$stage/cache")
+  touch "$dir/before-update"
+  echo "::group::reims-ctl update"
+  "$dir/cargo/bin/reims-ctl$exe" update
+  echo "::endgroup::"
+  [[ $dir/cargo/bin/reims-ctl$exe -nt $dir/before-update ]] || die "reims-ctl update installed no new reims-ctl"
+  update=$(versions "$dir/cargo/bin" "$exe")
+  for label in "the release archive" "scripts/install-ctl.sh" "reims-ctl update"; do
+    case $label in
+      "the release archive") lines=$archive ;;
+      scripts/*) lines=$install ;;
+      *) lines=$update ;;
+    esac
+    echo "$label:"
+    while read -r line; do
+      echo "  $line"
+      read -r _ v _ <<<"$line"
+      [[ $v == "$version" ]] || die "$label's build prints the version $v, not $version"
+    done <<<"$lines"
+  done
+  [[ $install == "$archive" && $update == "$archive" ]] ||
+    die "the three builds print different version lines"
+  echo "routes: the three builds print the same version lines, the release archive's"
 }
 
 notes() { # weekly|nightly VERSION COMMIT
@@ -526,6 +591,7 @@ case $cmd in
   version) [[ $# == 0 ]] || die "usage: version"; version ;;
   package) [[ $# == 4 ]] || die "usage: package PLATFORM VERSION STAGE OUT"; package "$@" ;;
   check) [[ $# == 3 ]] || die "usage: check ARCHIVE PLATFORM VERSION"; check "$@" ;;
+  routes) [[ $# == 4 ]] || die "usage: routes ARCHIVE PLATFORM VERSION STAGE"; routes "$@" ;;
   notes) [[ $# == 3 ]] || die "usage: notes weekly|nightly VERSION COMMIT"; notes "$@" ;;
   last-weekly) [[ $# == 0 ]] || die "usage: last-weekly < LISTING"; last_weekly ;;
   weekly-due) [[ $# == 1 ]] || die "usage: weekly-due NOW < LISTING"; weekly_due "$@" ;;
