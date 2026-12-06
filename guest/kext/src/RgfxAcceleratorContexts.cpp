@@ -279,6 +279,7 @@ ContextState state = {nullptr,
                       {},
                       {nullptr, nullptr},
                       nullptr,
+                      nullptr,
                       0};
 IOLock *&contextLock = state.contextLock;
 RgfxContextSlots &slots = state.slots;
