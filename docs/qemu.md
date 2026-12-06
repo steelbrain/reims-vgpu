@@ -1856,6 +1856,33 @@ guest component of ours that reports it ([known-issues.md](known-issues.md),
 What `reims-ctl`'s q35 command gives an x86-64 macOS guest, and why
 (`crates/reims-ctl/src/qemu.rs`).
 
+### x86-64 macOS guests: user networking and the ports forwarded into it
+
+An x86-64 guest's network card is one `virtio-net-pci` at slot 3 on QEMU
+user networking, IPv6 off (`netdev` in `qemu.rs`). With networking off the
+machine gets no card at all (`-nic none`): without it QEMU would give q35
+its default user-networking e1000e at slot 1, where the root port sits.
+
+Host ports reach the guest through that one netdev, as `hostfwd`s: the SSH
+port's, on 127.0.0.1 alone (`--ssh-port`, 0 for none), and the forwards a VM
+was given (`--forward`, repeatable in `create` and `set`; `set --forward
+none` clears them):
+
+```sh
+--forward tcp:0.0.0.0:1445-:445    # a guest service, from the host's network
+--forward udp:127.0.0.1:5353-:5353 # this host only
+```
+
+A forward binds 127.0.0.1 or every interface (0.0.0.0) -- never one picked
+interface address, which goes stale when the host's network changes -- and
+speaks tcp or udp. They are saved with the VM (`[[network.forward]]` rows
+in its `vm.toml`) and refused where QEMU could not take them: a port of 0,
+and one host port under one protocol forwarded twice, the SSH port's
+included. Held while networking is off, they are simply not made, and are
+made again when it is on. An arm64 VM's netdev is this one, forwards
+included ("arm64 guests", below), and `show` names them after the SSH
+port. The TUI does not edit them yet; its set form keeps them.
+
 ### x86-64 macOS guests: USB input on xHCI
 
 Put an x86-64 macOS guest's keyboard and tablet on an xHCI controller, not

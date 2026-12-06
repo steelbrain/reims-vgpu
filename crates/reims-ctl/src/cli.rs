@@ -473,6 +473,10 @@ fn create_examples_on(host: Host) -> String {
     # network off, its installer downloads no update as it installs
     reims-ctl create mac --macos 26.6.2 --offline --network false --start
 
+    # Forward a guest service to this host's network: the guest's file sharing
+    # answers on every interface of this host, at the forwarded port
+    reims-ctl create mac --forward tcp:0.0.0.0:1445-:445
+
     # An installer of your own, such as a recovery image (BaseSystem.dmg)
     reims-ctl create mac --installer {installer}
 
