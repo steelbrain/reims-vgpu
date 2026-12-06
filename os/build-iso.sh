@@ -3,7 +3,7 @@
 # Builds Reims OS's installer ISO from os/profile with archiso's mkarchiso, on CachyOS's
 # repositories and Arch Linux's.
 #
-#   os/build-iso.sh [--out DIR] [--work DIR]
+#   os/build-iso.sh [--out DIR] [--work DIR] [--repo DIR]
 #
 # It runs as root in an Arch Linux container that may mount (docker's or podman's --privileged,
 # as root): mkarchiso's pacstrap mounts proc, sysfs and devtmpfs in the tree it fills. In CI that
@@ -19,6 +19,9 @@
 #   3. copies os/profile into the work directory and links the systemd units that
 #      os/profile/units-enabled names into its root file system, and masks those
 #      os/profile/units-masked names (the tree holds no links);
+#   3b. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries it in the
+#      live system at /usr/share/reimsos/repo, which the live system's pacman.conf names as
+#      [reimsos], for the installer; without it the ISO carries none;
 #   4. runs mkarchiso, which installs os/profile/packages.x86_64 from the repositories
 #      os/profile/pacman.conf names, as they are on the build's day: the ISO is not
 #      reproducible, and its package list, written beside it, records what it holds;
@@ -35,6 +38,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 profile=$here/profile
 out=$PWD/out
 work=/tmp/reimsos-work
+repo=''
 
 die() {
     echo "build-iso: $*" >&2
@@ -45,8 +49,9 @@ while (($#)); do
     case $1 in
         --out) out=${2:?--out takes a directory}; shift 2 ;;
         --work) work=${2:?--work takes a directory}; shift 2 ;;
-        -h | --help) sed -n '2,32p' "${BASH_SOURCE[0]}"; exit 0 ;;
-        *) die "unknown argument $1 (--out DIR, --work DIR)" ;;
+        --repo) repo=$(cd "${2:?--repo takes a directory}" && pwd -P); shift 2 ;;
+        -h | --help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d'; exit 0 ;;
+        *) die "unknown argument $1 (--out DIR, --work DIR, --repo DIR)" ;;
     esac
 done
 
@@ -88,6 +93,29 @@ while read -r unit; do
     [[ -z $unit || $unit == \#* ]] && continue
     ln -sfn /dev/null "$work/profile/airootfs/etc/systemd/system/$unit"
 done < "$profile/units-masked"
+
+# The installed system's pacman.conf (the installer copies the live system's pacman-more.conf
+# there) trusts nothing the live system's own repository has: no SigLevel = Never and no
+# [reimsos] section of the image's.
+if grep -Eiq '^[[:space:]]*SigLevel[[:space:]]*=.*Never|reimsos|file://' \
+    "$profile/airootfs/etc/pacman-more.conf"; then
+    die "airootfs/etc/pacman-more.conf, the installed system's pacman.conf, names SigLevel = Never, reimsos or a file:// server"
+fi
+
+# Reims OS's own packages, for the installer, where --repo gives them: the repository inside the
+# live system's image, which its pacman.conf alone names. SigLevel = Never: the packages are in
+# the same image as that pacman and its keyring, which the ISO's SHA256SUMS covers, so a key
+# would add nothing; pacman still checks each package against its database's checksum.
+if [[ -n $repo ]]; then
+    [[ -f $repo/reimsos.db ]] || die "$repo has no reimsos.db: give os/build-pkgs.sh's --out directory"
+    echo "build-iso: carrying the repository $repo"
+    mkdir -p "$work/profile/airootfs/usr/share/reimsos/repo"
+    cp "$repo"/reimsos.db "$repo"/reimsos.files "$repo"/*.pkg.tar.zst \
+        "$work/profile/airootfs/usr/share/reimsos/repo/"
+    printf '%s\n' '' "# Reims OS's own packages, inside this image (os/build-iso.sh --repo)." \
+        '[reimsos]' 'SigLevel = Never' 'Server = file:///usr/share/reimsos/repo' \
+        >> "$work/profile/airootfs/etc/pacman.conf"
+fi
 
 echo "build-iso: running mkarchiso"
 mkdir -p "$out"

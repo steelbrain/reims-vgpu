@@ -1,6 +1,10 @@
 # Reims OS's installer ISO, built by os/build-iso.sh on GitHub's runners and kept as this run's
 # artifact for 7 days: the ISO, its package list, SHA256SUMS, and the ISO's kernel, initramfs
-# and volume label, which os/check-iso.sh boots in the lab. It makes no release and no tag.
+# and volume label, which os/check-iso.sh boots in the lab, and the repository of Reims OS's own
+# packages the ISO carries (os/build-pkgs.sh), in repo/. It makes no release and no tag.
+#
+# The packages built are reimsos-settings and reimsos; reims-vgpu's needs the release archive's
+# layout (.github/release.sh package) that this branch's base does not have yet.
 #
 # It runs on pushes to steelbrain/reimsos that change os/ or this file, and only there; the job's
 # `if` checks the branch again.
@@ -51,8 +55,10 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: os
+      - name: Build Reims OS's packages
+        run: os/build-pkgs.sh --out "$GITHUB_WORKSPACE/out/repo" --only reimsos-settings,reimsos
       - name: Build the ISO
-        run: os/build-iso.sh --out "$GITHUB_WORKSPACE/out" --work /tmp/reimsos-work
+        run: os/build-iso.sh --out "$GITHUB_WORKSPACE/out" --work /tmp/reimsos-work --repo "$GITHUB_WORKSPACE/out/repo"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reimsos-iso
