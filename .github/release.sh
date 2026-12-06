@@ -582,8 +582,11 @@ publish() { # nightly|weekly VERSION COMMIT DIR [--dry-run]
       tag=$version
       last=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases \
         --json tagName,isPrerelease,isDraft,publishedAt | last_weekly)
-      args=(--latest --title "$tag" --notes-file "$notes" --generate-notes)
-      [[ -z $last ]] || args+=(--notes-start-tag "$last")
+      # GitHub's generated notes list the pull requests since the last weekly. The first
+      # weekly has none before it, so it carries only its own notes: generated from no
+      # start, the list would run over the whole history.
+      args=(--latest --title "$tag" --notes-file "$notes")
+      [[ -z $last ]] || args+=(--generate-notes --notes-start-tag "$last")
       ;;
     *) die "publish: $kind is neither nightly nor weekly" ;;
   esac
