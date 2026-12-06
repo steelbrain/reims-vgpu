@@ -568,7 +568,11 @@ fn a_snapshot_is_refused_while_a_later_display_is_plugged_in_or_its_room_was_use
         Some(SnapshotRefusal::Plugged(1))
     );
     assert_eq!(rig.device.set_connected(1, false), Ok(true));
-    assert_eq!(rig.device.snapshot_refusal(), None, "never held by the guest");
+    assert_eq!(
+        rig.device.snapshot_refusal(),
+        None,
+        "never held by the guest"
+    );
     // A take with display 1 plugged in uses its room.
     let rig = connected_rig(0b0011);
     take_ext(&rig);
