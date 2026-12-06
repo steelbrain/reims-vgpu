@@ -1783,33 +1783,44 @@ Stages:
         session's format description from that VPS, SPS and PPS, and each
         sample from the slice segments. A failed frame publishes a length of
         0 and fails the context's next schedule, as H.264's does.
-      - **HEVC with alpha: the colour layer's VPS is of two layers.**
-        AVAssetWriter's HEVC with alpha (`AVVideoCodecTypeHEVCWithAlpha`)
-        opens two encode contexts of the stream's size, the alpha layer's
-        fed `420f` surfaces with the alpha plane as luma, and sends each
-        frame's alpha layer, then its colour layer. The plug-in makes the
-        stream of the two contexts' access units, the colour one's as layer 0
-        and the alpha one's as layer 1, and takes the stream's VPS from the
-        colour one's alone. The host writes that VPS of one layer, which a
-        decoder reads as a stream of no alpha: every pixel came out opaque,
-        on a real Mac's decoder too, where a real Mac's stream kept its alpha
-        (**measured**, macOS 26.7.3 guest on a Windows host's vaon12 encoder,
-        and an M-series Mac, 2026-12-06). So where a live HEVC encode context
-        of the same size codes an alpha layer, the driver writes the colour
-        layer's VPS again as Apple's encoder writes it (`withAlphaVps`,
-        `h265::alphaVps`): two layers, the second an auxiliary picture layer
-        of AuxId 1 (alpha) that depends on no layer, the one output layer of
-        a layer set of its own, with the SPS's representation format and the
-        VPS's own DPB size; for an Apple-written stream's SPS and the
-        single-layer VPS of it, Apple's VPS byte for byte. The SPS, PPS and
-        slices stay as the host wrote them. An alpha layer's context has
-        `420f` sources and the words at `+0x3cc` and `+0x42c` 0, where every
-        colour layer's seen, plain HEVC's too, holds 3 and 0x0101; what the
-        words mean is not known. A VPS of another form (sub-layers, HRD
-        parameters, an extension) is left as written, logged once. With it,
-        the guest's HEVC-with-alpha files decode with their alpha, on the
-        guest and on a real Mac, the same values as a real Mac's file of the
-        same frames (**measured**, 2026-12-06).
+      - **HEVC with alpha: the colour layer's VPS is written as one of two
+        layers.** AVAssetWriter's HEVC with alpha
+        (`AVVideoCodecTypeHEVCWithAlpha`) codes a stream on two of the
+        plug-in's encode contexts, both of the stream's size: the colour
+        layer's, fed `420v` surfaces, and the alpha layer's, fed `420f`
+        surfaces whose luma is the alpha plane. The plug-in sends each
+        frame's alpha layer, then its colour layer, makes the stream of the
+        two contexts' access units, the colour one's as layer 0 and the alpha
+        one's as layer 1, and takes the stream's VPS from the colour one's
+        alone (**measured**, a macOS 26.7.3 guest's plug-in, 2026-12-06). A
+        host's encoder writes a VPS of one layer, which declares no
+        auxiliary layer, and a decoder shows such a stream with every pixel
+        opaque (**measured**, VideoToolbox on an Apple-silicon Mac, macOS
+        27.2.1).
+        The driver tells the two contexts apart (`RgfxVideoDriver.cpp`). An
+        HEVC encode context codes an alpha layer where its last frame's
+        source is `420f` and the words at `+0x3cc` and `+0x42c` of that
+        frame's command are both 0 (`hevcAlphaLayer`). The plug-in writes 3
+        and 0x0101 there in every colour layer's command seen, and in plain
+        HEVC's of either range; what the words mean is unknown. A context
+        codes a colour layer where it codes no alpha layer and another live
+        HEVC encode context, whose last frame's source was of the same size,
+        does (`hevcWithAlpha`).
+        A colour layer's access unit is published with its VPS written again
+        (`withAlphaVps`, and `h265::alphaVps` in `RgfxVideoH265.cpp`): two
+        layers, the second an auxiliary picture layer of AuxId 1 (alpha)
+        that depends on no layer and is the one output layer of a layer set
+        of its own, with the SPS's representation format (size, chroma
+        format, bit depths, conformance window) and the VPS's own DPB size.
+        The SPS, PPS and slice segments stay as the host wrote them. From
+        the SPS and the single-layer form of the VPS of a stream Apple's
+        encoder wrote, `h265::alphaVps` writes that stream's VPS byte for
+        byte (`checkAlphaVps`, `guest/bundle/tests/video_h265_tests.cpp`).
+        An access unit with no VPS, a VPS of another form (more than one
+        layer or layer set, sub-layers, HRD parameters, an extension) and a
+        VPS whose SPS does not parse are published as the host wrote them.
+        The first colour layer's access unit a process publishes logs
+        whether its VPS was written again.
       - **A frame coded again is coded in place.** Where a frame's access
         unit comes out over the session's data rate limit
         (`kVTCompressionPropertyKey_DataRateLimits`), the plug-in codes the

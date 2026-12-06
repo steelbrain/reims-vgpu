@@ -2471,7 +2471,8 @@ void checkHevcWithAlpha()
 	g_encodeWork.clear();
 	const uint8_t *buffer = (const uint8_t *)allocate(g_driver, 0, 0x1000);
 	CHECK(buffer, "the bitstream buffer refused");
-	// A host's IDR access unit, 640x480: its single-layer VPS, SPS, PPS and slice.
+	// A host's IDR access unit: its single-layer VPS, SPS (of a 640x360 picture coded 640x384),
+	// PPS and slice. The driver pairs the layers by their sources' size, 640x480 below.
 	auto bytes = [](std::initializer_list<uint8_t> b) { return std::vector<uint8_t>(b); };
 	const std::vector<uint8_t> vps = bytes({0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x40, 0x00,
 	                                        0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00,

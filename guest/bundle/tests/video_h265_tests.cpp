@@ -527,11 +527,6 @@ void checkCurrentReferences()
 	}
 }
 
-// What the driver answers AppleGVA for a decode it could not complete (RgfxVideoStatus.hpp): the
-// schedule of a command it did not send fails, and so does the schedule of an HEVC picture the
-// host failed, which waits for the host's verdict, the one answer AppleGVA's HEVC decoder
-// reports; an H.264 schedule waits for none, as AppleGVA's H.264 decoder reports none; a query
-// answers a command running or done as it is.
 // --- alphaVps --------------------------------------------------------------------------------
 
 std::vector<uint8_t> fromHex(const char *hex)
@@ -627,11 +622,14 @@ uint32_t extensionByte(const std::vector<uint8_t> &rbsp, bool *timing)
 }
 
 // The colour layer's VPS of an HEVC-with-alpha stream is written as Apple's encoder writes it:
-// - from the single-layer VPS and the SPS of a stream Apple's encoder wrote (macOS 26.7.3 on an
-//   M-series Mac, AVAssetWriter's HEVC with alpha at 1280x720, 2026-12-06), Apple's two-layer
-//   VPS byte for byte;
-// - from a stream the guest's encode wrote on a host (640x480, a conformance window), the VPS a
-//   real Mac's decoder showed the alpha of;
+// - Apple's: the SPS and the VPS of a stream AVAssetWriter writes for an input of
+//   AVVideoCodecTypeHEVCWithAlpha at 640x360, on an Apple-silicon Mac under macOS 26.7.3, as its
+//   format description's hvcC holds them (Main, level 4.1, coded 640x368 under a conformance
+//   window). Its VPS's fields up to its layers are SingleVps's {0x60000000, 123, false, 4, 2};
+//   from that single-layer VPS and the SPS, alphaVps writes Apple's two-layer VPS byte for byte;
+// - a host's: an SPS a host's encoder wrote for a 640x360 picture coded 640x384 (Main, level 2.1,
+//   no reordering), and the VPS alphaVps writes from it and its single-layer VPS, with which
+//   VideoToolbox decoded the stream's alpha (measured on an Apple-silicon Mac, macOS 27.2.1);
 // - timing information is kept, and the extension after it is the same;
 // - a VPS of sub-layers, HRD parameters or an extension already, and a set that does not parse,
 //   are refused, `out` left as it was.
@@ -702,6 +700,11 @@ void checkAlphaVps()
 	}
 }
 
+// What the driver answers AppleGVA for a decode it could not complete (RgfxVideoStatus.hpp): the
+// schedule of a command it did not send fails, and so does the schedule of an HEVC picture the
+// host failed, which waits for the host's verdict, the one answer AppleGVA's HEVC decoder
+// reports; an H.264 schedule waits for none, as AppleGVA's H.264 decoder reports none; a query
+// answers a command running or done as it is.
 void checkStatus()
 {
 	using rgfx::video::queryStatus;
