@@ -42,7 +42,7 @@ use parking_lot::Mutex;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
 
-use super::{BlockError, BlockId, BlockInfo, BlockSource, MemoryClass};
+use super::{BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass};
 
 /// The pool's blocks from an rt device, with the handle of each one handed out.
 pub(crate) struct RtBlocks {
@@ -143,6 +143,58 @@ impl BlockSource for RtBlocks {
         // The source's own device made it, so rt's one refusal, another device's block, cannot
         // be; rt drops the handle all the same.
         (self.device.rt().release_block(handle)).map_err(|_| BlockError::NotHeld)
+    }
+
+    fn capture_block(&self, block: BlockId) -> Option<BlockCapture> {
+        let held = self.held.lock();
+        let h = held.get(&block)?;
+        let cap = h.capture_info()?;
+        Some(BlockCapture {
+            class: match cap.class {
+                rt::MemoryClass::Private => MemoryClass::Private,
+                rt::MemoryClass::Shared => MemoryClass::Shared,
+            },
+            alloc_len: cap.alloc_len,
+            offset: cap.offset,
+            len: cap.len,
+            gpu_address: cap.gpu_address,
+            opaque_buffer_address: cap.opaque_buffer_address,
+            opaque_memory_address: cap.opaque_memory_address,
+        })
+    }
+
+    fn take_block_replayed(&self, cap: BlockCapture) -> Result<BlockInfo, BlockError> {
+        let rt_cap = rt::BlockCaptureInfo {
+            class: match cap.class {
+                MemoryClass::Private => rt::MemoryClass::Private,
+                MemoryClass::Shared => rt::MemoryClass::Shared,
+            },
+            alloc_len: cap.alloc_len,
+            offset: cap.offset,
+            len: cap.len,
+            gpu_address: cap.gpu_address,
+            opaque_buffer_address: cap.opaque_buffer_address,
+            opaque_memory_address: cap.opaque_memory_address,
+        };
+        let block = self
+            .device
+            .rt()
+            .take_block_replayed(rt_cap)
+            .map_err(|_| BlockError::OutOfMemory)?;
+        let Some(gpu_address) = block.gpu_address else {
+            let _ = self.device.rt().release_block(block);
+            return Err(BlockError::OutOfMemory);
+        };
+        let info = BlockInfo {
+            id: BlockId(block.id.get()),
+            class: cap.class,
+            len: block.len,
+            gpu_address,
+            contents: block.contents,
+        };
+        self.known.know(block.clone());
+        self.held.lock().insert(info.id, block);
+        Ok(info)
     }
 
     fn read_private_block(&self, block: BlockId) -> Result<Option<Vec<u8>>, BlockError> {

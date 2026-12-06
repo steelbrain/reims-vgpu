@@ -2898,6 +2898,19 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }
+    fn wait_idle(&self) {
+        // The suspend quiesce needs the GPU actually idle, unconditionally:
+        // rt's wait_idle reports idleness within a timeout, so keep waiting
+        // until it holds (or the device errors, which ends the wait).
+        let mut idle = false;
+        while !idle {
+            match self.rt().wait_idle(std::time::Duration::from_secs(10)) {
+                Ok(done) => idle = done,
+                Err(_) => return,
+            }
+        }
+    }
+
     fn event_signaled_value(&self, event: &<RtPlatform as Platform>::Event) -> u64 {
         event.signaled_value()
     }
