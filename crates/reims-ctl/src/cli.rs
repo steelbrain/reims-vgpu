@@ -1373,6 +1373,10 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         }
     })?;
     println!("created {name} in {}", paths::tilde(&vm.dir));
+    let windows = host.os == crate::host::Os::Windows;
+    if let Some(n) = firewall_note(&vm.config.network.forwards, windows) {
+        println!("{name}: {n}");
+    }
     if let Some(steps) = runtime::install_steps(&vm) {
         println!("{steps}");
     }
@@ -1556,6 +1560,21 @@ fn controller_named(q: &vm::Q35) -> String {
 
 /// Lines describing a VM, for `show` and the interface's details: its state as QEMU's pid has
 /// it, paused where `full` says the host's disk is full ([`runtime::DiskFull`]).
+/// What `create` and `set` say where they take a forward on every interface (0.0.0.0) on a Windows
+/// host, `windows`: other hosts reach it only once QEMU is allowed through Windows' firewall, which
+/// asks as QEMU first listens on every interface and blocks other hosts from it until then
+/// (docs/qemu.md, "x86-64 macOS guests: user networking and the ports forwarded into it").
+/// reims-ctl adds and changes no firewall rule. One sentence however many such forwards; none for
+/// forwards on 127.0.0.1 alone, and none on other hosts.
+pub fn firewall_note(forwards: &[vm::Forward], windows: bool) -> Option<&'static str> {
+    let every_interface = forwards.iter().any(|f| f.bind == vm::ForwardBind::All);
+    (windows && every_interface).then_some(
+        "other hosts reach a forward on every interface (0.0.0.0) only once QEMU is allowed \
+         through Windows' firewall: Windows asks the first time QEMU listens, and blocks it until \
+         it is allowed",
+    )
+}
+
 pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(String, String)> {
     let c = &vm.config;
     let mut v: Vec<(String, String)> = Vec::new();
@@ -1925,6 +1944,12 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         ""
     };
     println!("{}: saved{note}", vm.name());
+    let windows = host.os == crate::host::Os::Windows;
+    if !a.forwards.is_empty()
+        && let Some(n) = firewall_note(&vm.config.network.forwards, windows)
+    {
+        println!("{}: {n}", vm.name());
+    }
     // A graphics given makes the OpenCore image for it, where the VM is stopped; while it runs,
     // its next start makes one without reims-vgpu's kexts on another device, and one with this
     // reims-ctl's on reims-vgpu where it holds other builds; it warns of an image that lacks them
@@ -3185,6 +3210,27 @@ mod tests {
         );
         let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
         assert!(!file.contains("forwards"), "{file}");
+    }
+
+    /// On Windows, `create` and `set` given a forward on every interface say, once, that other
+    /// hosts reach it only once QEMU is allowed through Windows' firewall; forwards on 127.0.0.1
+    /// alone, and every other host, get nothing.
+    #[test]
+    fn a_forward_on_every_interface_names_windows_firewall_once_on_windows() {
+        let smb = vm::Forward::parse("tcp:0.0.0.0:1445-:445").unwrap();
+        let mdns = vm::Forward::parse("udp:0.0.0.0:5353-:5353").unwrap();
+        let ssh = vm::Forward::parse("tcp:127.0.0.1:2222-:22").unwrap();
+        let note = firewall_note(&[smb], true).unwrap();
+        assert_eq!(
+            note,
+            "other hosts reach a forward on every interface (0.0.0.0) only once QEMU is allowed \
+             through Windows' firewall: Windows asks the first time QEMU listens, and blocks it \
+             until it is allowed"
+        );
+        assert_eq!(firewall_note(&[smb, mdns, ssh], true), Some(note));
+        assert_eq!(firewall_note(&[ssh], true), None);
+        assert_eq!(firewall_note(&[], true), None);
+        assert_eq!(firewall_note(&[smb, mdns], false), None);
     }
 
     /// A VM's summary and its printed command say how many windows it opens: one, as before
