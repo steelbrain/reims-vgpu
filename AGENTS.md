@@ -300,7 +300,11 @@ Three tiers:
   is the one Windows GPU, so a batch whose other checks pass merges without
   waiting for its Windows tests there. They run after the merge, and what
   they find is fixed forward on the integration branch. No lane holds other
-  work for a slot on the mini.
+  work for a slot on the mini. One exception: a metal2vulkan pin whose range
+  changes what a device without the attachment feedback loop does runs the
+  Windows tests on the UHD 630 before it merges, as every other test device
+  takes the loop and none reaches that path
+  ([docs/lessons.md](docs/lessons.md)).
 - Log each lane's finish and merge times in the checklist file. If a finished
   lane waits more than one pipeline run for its own run to start, fix the
   pipeline before starting more lanes.

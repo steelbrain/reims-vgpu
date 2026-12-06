@@ -261,17 +261,22 @@
 //! **Its draws' reads of their own attachments.** A draw that reads an attachment of its own pass,
 //! a fragment function's colour read or a texture argument over the attachment, reads it in place
 //! through the attachment feedback loop, with the image in the feedback layout
-//! (`Metrics::attachment_loop_reads`, a count, no bytes); on a device without the loop it reads
-//! the image's shadow instead, which rt copies from the image first, copies Metal does not make
-//! (`Metrics::attachment_read_copies`, and their bytes, `attachment_read_copy_bytes`, which count
-//! in `bytes_copied` too). The counts line carries all three as amounts,
-//! [`ATTACHMENT_LOOP_READS_CODE`], [`ATTACHMENT_READ_COPIES_CODE`] and
-//! [`ATTACHMENT_READ_COPY_BYTES_CODE`], so a host's line says which route its draws took, and
-//! those bytes split two ways: by read, at the fragment's own pixel or of the whole texture
-//! ([`ATTACHMENT_READ_COPY_OWN_PIXEL_CODE`], [`ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE`]), and by
-//! moment, the pass's first copy into a shadow, a copy of what a memory barrier left out of date
-//! in what it holds (where the draws before the barrier rendered, or all a draw reads where the
-//! barrier left it holding nothing), or one of what it did not hold yet
+//! (`Metrics::attachment_loop_reads`, a count, no bytes). On a device without the loop, a colour
+//! read (`[[color(n)]]`) or a texture argument read only at the fragment's own pixel, of a colour
+//! the pass renders as its own input attachment, reads in place through that input attachment,
+//! with nothing copied (`Metrics::attachment_in_place_reads`, a count, no bytes); every other such
+//! read there, and on every device one of a surface plane or of a texture in place over a buffer
+//! whose linear image took no feedback usage, reads the image's shadow instead, which rt copies
+//! from the image first, copies Metal does not make (`Metrics::attachment_read_copies`, and their
+//! bytes, `attachment_read_copy_bytes`, which count in `bytes_copied` too). The counts line
+//! carries the loop's reads and the copies as amounts, [`ATTACHMENT_LOOP_READS_CODE`],
+//! [`ATTACHMENT_READ_COPIES_CODE`] and [`ATTACHMENT_READ_COPY_BYTES_CODE`], but not the in-place
+//! reads, so on a device without the loop a host's line shows those only as the copies it lacks,
+//! and the copies' bytes split two ways: by read, at the fragment's own pixel or of the whole
+//! texture ([`ATTACHMENT_READ_COPY_OWN_PIXEL_CODE`], [`ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE`]),
+//! and by moment, the pass's first copy into a shadow, a copy of what a memory barrier left out of
+//! date in what it holds (where the draws before the barrier rendered, or all a draw reads where
+//! the barrier left it holding nothing), or one of what it did not hold yet
 //! ([`ATTACHMENT_READ_COPY_FIRST_IN_PASS_CODE`],
 //! [`ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE`], [`ATTACHMENT_READ_COPY_BEYOND_HELD_CODE`]); each
 //! split sums to the bytes.
