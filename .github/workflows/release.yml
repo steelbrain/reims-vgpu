@@ -20,13 +20,14 @@
 # list too, and SHA256SUMS covers them; where either fails, the binaries are published all the
 # same, the release's notes say that Reims OS's jobs failed, and the run ends failed.
 #
-# A push that changes this file, .github/release.sh or os/, on any branch but master, runs all of
-# it as a test, but makes no release and no tag and deletes nothing: the steps that do run only
-# on the schedule on master (their `if`, and release.sh, which checks it again). It prints the
-# version, what each archive holds, their checksums, the commands that would make the releases,
-# with their notes, and the nightlies a scheduled run would delete. It also builds the commit as
-# a user does, with no version given, by install-ctl.sh and by that install's `reims-ctl update`,
-# whose programs must print the archive's version lines.
+# A push that changes this file, .github/release.sh, os/, scripts/install-ctl.sh (each platform's
+# build) or scripts/install.ps1 (which runs install-ctl.sh on a user's Windows), on any branch but
+# master, runs all of it as a test, but makes no release and no tag and deletes nothing: the steps
+# that do run only on the schedule on master (their `if`, and release.sh, which checks it again).
+# It prints the version, what each archive holds, their checksums, the commands that would make
+# the releases, with their notes, and the nightlies a scheduled run would delete. It also builds
+# the commit as a user does, with no version given, by install-ctl.sh and by that install's
+# `reims-ctl update`, whose programs must print the archive's version lines.
 #
 # A push to steelbrain/release-rehearsal, and nothing else, also rehearses a publish for real: the
 # nightly's release, tagged rehearsal-<version>, which neither the prune nor the weekly's notes
@@ -52,6 +53,8 @@ on:
       - .github/workflows/release.yml
       - .github/release.sh
       - os/**
+      - scripts/install-ctl.sh
+      - scripts/install.ps1
 
 permissions:
   contents: read

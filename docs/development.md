@@ -196,10 +196,11 @@ GitHub releases, each day at 08:00 UTC, from master's head:
 - `.github/release.sh` holds the workflow's steps: the version, the packing, the check of an
   archive unpacked with no install and no checkout, the notes, and the choice of the nightlies to
   delete. Run `.github/release.sh` with no arguments for its usage.
-- A push that changes the workflow, `release.sh` or `os/`, on any branch but master, runs it all
-  as a test, making no release and no tag and deleting nothing: it prints what each archive holds,
-  their checksums, the commands that would make the releases and the nightlies a scheduled run
-  would delete. It also builds the commit as a user does, with no version given, by
+- A push that changes the workflow, `release.sh`, `os/`, `scripts/install-ctl.sh` (each
+  platform's build) or `scripts/install.ps1` (which runs it on a user's Windows), on any branch but
+  master, runs it all as a test, making no release and no tag and deleting nothing: it prints what
+  each archive holds, their checksums, the commands that would make the releases and the nightlies
+  a scheduled run would delete. It also builds the commit as a user does, with no version given, by
   `scripts/install-ctl.sh` and then by that install's `reims-ctl update`, and fails unless their
   `reims-ctl --version` and `reims-restore --version` print the archive's lines. Only the run on
   the schedule, on master, publishes and deletes.
