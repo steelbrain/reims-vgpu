@@ -575,7 +575,7 @@ impl PrivateBlocks {
         Ok(())
     }
 
-    /// Uploads snapshotted Private Block VRAM bytes after LiveLog object replay (so `new_buffer`
+    /// Uploads snapshotted Private Block VRAM bytes after the load's object replay (so `new_buffer`
     /// zeroing during replay never clobbers restored Private VRAM).
     pub(crate) fn restore_bytes(&self, snap: &PrivateBlocksSnapshot) -> Result<(), super::Error> {
         let Some(src) = &self.inner.source else {

@@ -103,14 +103,14 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
     RGFX_FEATURE_VT_MESSAGES, RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_CHUNKS, RGFX_SCANOUTS_SPAN,
-    RGFX_STATUS_CACHE, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK,
-    RGFX_STATUS_REFUSED, RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET,
-    RGFX_VIDEO_CAPS_OUTPUT_CACHED, RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264,
-    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_H264_BASELINE,
-    RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
-    RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant,
-    RgfxBlockRelease, RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted,
-    RgfxColorEntry, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxFunctionPointerState,
+    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
+    RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET, RGFX_VIDEO_CAPS_OUTPUT_CACHED,
+    RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
+    RGFX_VIDEO_DECODE, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
+    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
+    RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease,
+    RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry,
+    RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxFunctionPointerState,
     RgfxHeapOverPages, RgfxIcbState, RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun,
     RgfxPipelineAnswersQuery, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
     RgfxRateMapAnswer, RgfxRateMapState, RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName,
@@ -1305,7 +1305,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     let clock = Arc::clone(&platform);
                     create_waits::CreateWaits::new(Box::new(move || clock.clock().now_mono()))
                 },
-                live_log: snapshot::LiveLog::new(count),
             });
             let cursors: Vec<Arc<HostCursor>> = (0..count)
                 .map(|display| {
@@ -1928,23 +1927,24 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Private Blocks + VRAM, live Metal/Vulkan objects, timeline events, and standalone GPU
     /// buffers/textures) into a portable byte blob for suspend-to-disk.
     ///
-    /// Refused, with one error line naming the piece or block, where a live pool piece or a
-    /// Private block of the runtime's has no capture of its block: a load would take another
-    /// block for it, at GPU addresses other than those the guest holds. The device's quiesce is
-    /// left as the save found it, so a host that did not quiesce the device first finds it
-    /// running again whatever the answer, and one that did (QEMU's migration notifier) ends it
-    /// itself.
+    /// Refused, with one error line naming how many, first of all while the guest holds any GPU
+    /// object or registered IOSurface pages: this build records none of them, so no load could
+    /// make them again.
     ///
-    /// Refused too, with one error line naming the reason and nothing quiesced, on a device whose
-    /// displays have a connected state where a display after display 0 is plugged in, or was
-    /// plugged in while the guest held BAR 5 ([`reims_vgpu_graphics::Device::snapshot_refusal`]):
-    /// a snapshot carries neither the displays' connected state nor BAR 5's scanout rooms.
+    /// Refused next, with one error line naming the reason, on a device whose displays have a
+    /// connected state where a display after display 0 is plugged in, or was plugged in while the
+    /// guest held BAR 5 ([`reims_vgpu_graphics::Device::snapshot_refusal`]): a snapshot carries
+    /// neither the displays' connected state nor BAR 5's scanout rooms.
+    ///
+    /// Refused too, with one error line naming the piece or block, where a live pool piece or a
+    /// Private block of the runtime's has no capture of its block: a load would take another
+    /// block for it, at GPU addresses other than those the guest holds.
+    ///
+    /// The device's quiesce is left as the save found it, so a host that did not quiesce the
+    /// device first finds it running again whatever the answer, and one that did (QEMU's
+    /// migration notifier) ends it itself.
     pub fn snapshot_save(&self) -> Result<Vec<u8>, Error> {
         entry::run(|_| {
-            if let Some(why) = self.device.snapshot_refusal() {
-                log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
-                return Err(Error::HostResources);
-            }
             let was_quiesced = self.device.is_quiesced();
             let saved = self.snapshot_save_quiesced();
             if !was_quiesced {
@@ -1959,7 +1959,32 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         entry::run(|_| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             let started = control.pool.now();
+            // This build records none of the guest's objects (`snapshot`'s module doc), so a
+            // snapshot of a device holding any would load with them missing: refused, ahead of
+            // the displays', the pool's and the Private blocks' checks and of any readback. Asked
+            // once the rings stop, and again once the device is quiesced, for a create its lanes
+            // were still carrying out at the first ask.
+            let refuse_held = || -> Result<(), Error> {
+                let (objects, pages) = control.decoder().held_for_snapshot();
+                if objects == 0 && !pages {
+                    return Ok(());
+                }
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot refused: the guest holds {objects} GPU object(s){}, and this build \
+                     records none of them, so no load could make them again",
+                    if pages { " and registered IOSurface pages" } else { "" }
+                );
+                Err(Error::HostResources)
+            };
+            self.device.quiesce();
+            refuse_held()?;
+            if let Some(why) = self.device.snapshot_refusal() {
+                log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
+                return Err(Error::HostResources);
+            }
             self.quiesce_device(Some(&control))?;
+            refuse_held()?;
             let decoder = control.decoder();
 
             let mut device_snapshot = Vec::new();
@@ -1971,8 +1996,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .transpose()?;
             let private_blocks = control.private_blocks.export_snapshot()?;
             let id_chunks = decoder.export_id_chunks();
-            let (live_records, surface_pages, standalone_tex_set, presented_surfaces) =
-                control.live_log.export();
 
             let mut known_ranges: Vec<(u64, u64)> = Vec::new();
             if let Some(sp) = &shared_pool {
@@ -1988,20 +2011,18 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 }
             }
             let live_values = decoder
-                .export_live_values(&control.device, &known_ranges, &standalone_tex_set)
+                .export_live_values(&control.device, &known_ranges)
                 .map_err(|_| Error::HostResources)?;
-            let mut standalone_textures: Vec<u64> = standalone_tex_set.into_iter().collect();
-            standalone_textures.sort_unstable();
 
             let snap = snapshot::VgpuSnapshot {
                 device_snapshot,
                 shared_pool,
                 private_blocks,
                 id_chunks,
-                surface_pages,
-                live_records,
-                standalone_textures,
-                presented_surfaces,
+                surface_pages: Vec::new(),
+                live_records: Vec::new(),
+                standalone_textures: Vec::new(),
+                presented_surfaces: vec![0; control.presented.len()],
                 live_values,
             };
             let export_time = control.pool.now().saturating_duration_since(started);
@@ -2087,14 +2108,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
             let n_surface_pages = snap.surface_pages.len();
             let n_records = records.len();
-            let standalone_set: std::collections::HashSet<u64> =
-                snap.standalone_textures.into_iter().collect();
-            control.live_log.restore(
-                records,
-                snap.surface_pages,
-                standalone_set,
-                snap.presented_surfaces.clone(),
-            );
 
             // Wait for any replay-time buffer zeroing to finish, then upload exact saved memory!
             control.device.wait_idle();
@@ -2383,7 +2396,6 @@ struct GraphicsControl<P: ApiPlatform> {
     /// The pipeline creates waiting for their replies, timed for the counts line
     /// (`create_waits`): from their take ([`Self::handle_stage3`]) to their reply's post.
     create_waits: create_waits::CreateWaits,
-    live_log: snapshot::LiveLog,
 }
 
 /// The longest `COMMAND_BUFFER` message, in bytes, that is walked and committed on its queue's
@@ -3059,7 +3071,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             self.pending.cancel_context(context);
             let (dropped, closed) = decoder.close_tables(&self.device, context);
             self.pool.context_closed(context);
-            self.live_log.close_context(context);
             self.presents.context_gone(context);
             self.queue_sinks
                 .write()
@@ -3308,7 +3319,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 }
                 // And every Private block, the objects in them dropped.
                 self.private_blocks.reset();
-                self.live_log.reset();
                 self.presents.reset();
                 self.queue_sinks.write().clear();
                 for color in &self.colors {
@@ -3377,7 +3387,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             answer.answer(RGFX_STATUS_REFUSED);
             return;
         }
-        self.live_log.forget_surface_pages(release.offset);
         // Once no display shows or draws a surface over the block, with what was in flight then.
         let m = Arc::clone(&marks);
         let in_flight = decoder.in_flight_read(release.context);
@@ -3691,10 +3700,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let _carried = me.reset_gate.read_recursive();
                 let status = (me.decoder())
                     .carry_out_surface_pages(&me.device, &pages, &runs, flags, layout, &settle);
-                if matches!(status, Some(RGFX_STATUS_OK | RGFX_STATUS_CACHE)) {
-                    me.live_log
-                        .record_surface_pages(pages, runs.clone(), flags, layout);
-                }
                 // Where the guest took IMPORT_ADDRESSES_LATER, answered now, with no address,
                 // before the view is made and given one after it.
                 let answer = match status {
@@ -4000,8 +4005,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         claim: Option<&mut QueueClaim<'_>>,
     ) {
         let message: &[u8] = &bytes;
-        self.live_log
-            .record_stage3(sender_context(poster, message), message);
         let r#type = RgfxMsgHeader::read_from_prefix(message).map_or(0, |(h, _)| h.r#type);
         // A texture over a buffer, which may be answered once made (`answers_create`): its wait
         // counted from here.
@@ -4918,10 +4921,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             "library lookup (object {obj_id:#x}, {size} bytes): {}",
             if status == RGFX_STATUS_OK { "hit" } else { "miss" }
         );
-        if status == RGFX_STATUS_OK {
-            self.live_log
-                .record_library_lookup(sender_context(poster, message), message);
-        }
         if let Some(seqno) = seqno {
             poster.post(complete(seqno, status).as_bytes());
         }
@@ -5479,15 +5478,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 .prepare_library(message)
         });
         let job = match start {
-            LibraryStart::Make(job) => {
-                self.live_log.record_library(
-                    sender_context(poster, message),
-                    job.obj_id,
-                    job.bytes.clone(),
-                    job.guest_key,
-                );
-                job
-            }
+            LibraryStart::Make(job) => job,
             LibraryStart::Chunk => return,
             LibraryStart::Refused { error, answer } => {
                 let (ty, seqno, obj_id) = message_identity(message);
@@ -5560,7 +5551,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             return;
         };
         if iosurface_id == 0 {
-            self.live_log.record_present(display, 0);
             let color = staging.lock().take();
             self.presents
                 .present(display, 0, None, color, answer, Vec::new(), None);
@@ -5592,7 +5582,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 owner,
                 queued,
             }) => {
-                self.live_log.record_present(display, iosurface_id);
                 // The process that made the texture over the surface the display shows owns the
                 // scanout (WindowServer): its compiles go first.
                 self.pool.favour(owner);

@@ -1329,8 +1329,8 @@ impl Pool {
         Ok(())
     }
 
-    /// Re-copies snapshotted Shared Pool piece bytes after LiveLog replay (so any `new_buffer`
-    /// zero-initialization during replay cannot clobber saved guest/GPU contents).
+    /// Re-copies snapshotted Shared Pool piece bytes after the load's object replay (so any
+    /// `new_buffer` zero-initialization during replay cannot clobber saved guest/GPU contents).
     pub(crate) fn restore_bytes(&self, snap: &PoolSnapshot) -> Result<(), Error> {
         let st = self.shared.state.lock();
         for ps in &snap.pieces {

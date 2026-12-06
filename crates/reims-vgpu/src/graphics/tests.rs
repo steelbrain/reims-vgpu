@@ -16269,3 +16269,36 @@ fn a_snapshot_save_leaves_the_device_s_quiesce_as_it_found_it() {
     device.unquiesce();
     assert!(!device.device.is_quiesced());
 }
+
+/// A snapshot's save is refused, with one error line, while the guest holds a GPU object, none of
+/// which this build records, ahead of the pool's and the Private blocks' checks and of any
+/// readback; a device that holds none still saves
+#[test]
+fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let empty = device.snapshot_save();
+    let mut guest = Guest::new(&device);
+    guest.send(&device, event_create(obj(1, 10)));
+    assert!(eventually(|| device.decoder_object_count() == 1));
+    let held = device.snapshot_save();
+    logging::clear_hook();
+    assert!(empty.is_ok_and(|bytes| !bytes.is_empty()));
+    assert!(matches!(held, Err(Error::HostResources)));
+    assert!(!device.device.is_quiesced());
+    let lines = lines.lock().clone();
+    let refused: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains("snapshot refused"))
+        .collect();
+    assert_eq!(refused.len(), 1, "{lines:?}");
+    assert!(refused[0].contains("1 GPU object"), "{lines:?}");
+}

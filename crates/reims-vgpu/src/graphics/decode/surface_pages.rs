@@ -2618,6 +2618,12 @@ impl<P: Platform> SurfaceViews<P> {
         }
     }
 
+    /// Whether the guest has registered any block's IOSurface pages: a view of them, their runs
+    /// with no view, or a pages block's view.
+    pub(crate) fn any_registered(&self) -> bool {
+        !self.by_block.is_empty() || !self.by_runs.is_empty() || !self.private.is_empty()
+    }
+
     /// How many blocks have a view, and how many views the cache keeps (for the tests).
     #[cfg(test)]
     pub(crate) fn len(&self) -> (usize, usize) {
