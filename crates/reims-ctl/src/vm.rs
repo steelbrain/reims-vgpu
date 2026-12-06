@@ -1234,11 +1234,17 @@ pub fn qmp_socket_in(dir: &Path, name: &str, runtime: &Path, short: &Path) -> Pa
 }
 
 /// The QMP socket of the VM in `dir`, outside it whatever the file system `dir` is on:
-/// `<hash>.qmp` in `runtime`, 16 hex digits of the FNV-1a hash of `dir`'s path, or in `short`
-/// where `runtime` leaves no room for it. A directory holds one VM, so two VMs' sockets never
-/// meet, whatever their names, as same-named VMs of two lists of VMs (tests' among them) would.
+/// `<hash>.qmp` in `runtime`, 16 hex digits of the FNV-1a hash of `dir`'s path as the OS
+/// spells it (`std::fs::canonicalize`; `dir` as given where that fails), or in `short` where
+/// `runtime` leaves no room for it. A directory holds one VM, so two VMs' sockets never meet,
+/// whatever their names, as same-named VMs of two lists of VMs (tests' among them) would. Every
+/// spelling of one directory names one socket: `create --start` starts a VM from its `--dir`
+/// as typed, with any `/`, trailing separator or `.` the registry drops as it reads
+/// ([`Registry::load`]), and `status` and `stop` find it from the registry; and on Windows a
+/// path in another case, the drive letter's among them, is the same directory.
 pub fn qmp_socket_outside(dir: &Path, runtime: &Path, short: &Path) -> PathBuf {
-    let name = hashed_name(dir.as_os_str().as_encoded_bytes());
+    let spelled = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let name = hashed_name(spelled.as_os_str().as_encoded_bytes());
     let hashed = runtime.join(&name);
     if hashed.as_os_str().len() <= SOCKET_PATH_MAX {
         return hashed;
@@ -1542,11 +1548,10 @@ pub(crate) mod tests {
 
     /// A VM's socket outside its directory is named for the directory: every VM's in the
     /// runtime directory, whatever its directory's file system or length, two VMs' apart however
-    /// they are named (same-named VMs of two lists, or names apart by case alone, which Windows'
-    /// file systems take as one), and the same at every ask. A `%TEMP%` as Windows makes it for
-    /// the longest profile folder of its accounts' names (20 characters, then `.` and a
-    /// computer's or domain's name of 15) has room; one with no room for it puts it in the short
-    /// directory.
+    /// they are named (same-named VMs of two lists among them), and the same at every ask. A
+    /// `%TEMP%` as Windows makes it for the longest profile folder of its accounts' names (20
+    /// characters, then `.` and a computer's or domain's name of 15) has room; one with no room
+    /// for it puts it in the short directory.
     #[test]
     fn a_socket_outside_the_vm_s_directory_is_named_for_the_directory() {
         let runtime = Path::new(r"C:\Users\u\AppData\Local\Temp\reims-ctl");
@@ -1554,7 +1559,7 @@ pub(crate) mod tests {
         let at = |d: &str| qmp_socket_outside(Path::new(d), runtime, short);
         let dirs = [
             r"E:\vms\mac",
-            r"E:\vms\Mac",
+            r"E:\vms2\mac",
             r"C:\Users\u\.local\share\reims-ctl\vms\mac",
             r"E:\a",
         ];
@@ -1594,6 +1599,37 @@ pub(crate) mod tests {
         assert_eq!(s.as_os_str().len(), SOCKET_PATH_MAX);
         let past = Path::new("/r").join("t".repeat(SOCKET_PATH_MAX - 21 - 2));
         assert_eq!(qmp_socket_outside(mac, &past, short).parent(), Some(short));
+    }
+
+    /// Every spelling of a VM's directory names one socket outside it: the directory as typed
+    /// (with a trailing separator, `.` or `..` in it, and on Windows with `/` and in another
+    /// case, the drive letter's too) and as the registry reads it, so `status` and `stop` reach
+    /// the QEMU `create --start` started.
+    #[test]
+    fn every_spelling_of_a_vm_s_directory_names_one_socket() {
+        let id = std::process::id();
+        let root = std::env::temp_dir().join(format!("reims-ctl-spelled-{id}"));
+        let dir = root.join("Mac");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (runtime, short) = (Path::new("r"), Path::new("s"));
+        let at = |d: &Path| qmp_socket_outside(d, runtime, short);
+        let text = dir.to_str().unwrap().to_string();
+        let mut spellings = vec![
+            PathBuf::from(format!("{text}{}", std::path::MAIN_SEPARATOR)),
+            root.join(".").join("Mac"),
+            dir.join("..").join("Mac"),
+        ];
+        if cfg!(windows) {
+            spellings.push(PathBuf::from(text.replace('\\', "/")));
+            spellings.push(PathBuf::from(text.to_lowercase()));
+            spellings.push(PathBuf::from(text.to_uppercase()));
+        }
+        let one = at(&dir);
+        let socks: Vec<PathBuf> = spellings.iter().map(|s| at(s)).collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        for (s, sock) in spellings.iter().zip(&socks) {
+            assert_eq!(*sock, one, "{}", s.display());
+        }
     }
 
     /// The socket a reader asks is the one a start makes; where nothing is there and an earlier
