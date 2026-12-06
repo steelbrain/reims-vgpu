@@ -1101,7 +1101,8 @@ fn avx512_xstate(vm: &Vm, host: Host, qemu: &Path) -> bool {
         )
 }
 
-/// Host cryptographic CPU features passed when an x86-64 VM stays on the default model.
+/// The host's cryptographic CPU features ([`crate::host::host_crypto_features`]) for an x86-64 VM,
+/// none for an arm64 one; `qemu::q35` passes them only to a VM on the default model.
 fn cpu_extra_features(vm: &Vm) -> Vec<&'static str> {
     if vm.config.profile == Profile::Q35X86_64 {
         crate::host::host_crypto_features()

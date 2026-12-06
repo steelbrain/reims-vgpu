@@ -2540,6 +2540,52 @@ as Intel's, which holds AMD's).
 property applies the same way (their layout decides, not their op cache);
 WHPX on a Zen 4 host, which builds leaf 0xD itself, and is left out.
 
+**Host cryptographic extensions.** On a VM that stays on
+`Skylake-Client-noTSX-IBRS`, `reims-ctl` adds `sha-ni=on`, `vaes=on` and
+`vpclmulqdq=on` to `-cpu` where the host's CPUID has them
+(`host::host_crypto_features`). It adds `vaes` only where the host also has
+AES and AVX, and `vpclmulqdq` only where it also has PCLMULQDQ and AVX:
+each is the wide form of that instruction, and `check` takes AES,
+PCLMULQDQ or AVX from the guest where the host lacks it. They come after
+`vmx=on` and `x-avx512-xstate=on` where those are added, and before
+`model-id=` and the VM's `cpu_flags`, as `name=value` flags, so a VM's
+`<feature>=off` or `-<feature>` in `cpu_flags` turns one off. A host
+without them gets none of them, and so does a VM on another model. None
+adds XSAVE state: SHA-NI works on the XMM registers, and the VEX forms of
+VAES and VPCLMULQDQ on YMM, which AVX's state already holds.
+
+**Measured** 2026-12-06 under KVM, on a Ryzen 7 7840HS and a Core
+i9-13900H, both of whose `/proc/cpuinfo` flags list `sha_ni`, `vaes` and
+`vpclmulqdq`, each VM on `reims-ctl`'s own line for its host:
+- QEMU warned of none of the three under `check`: on the Ryzen only of
+  `pcid`, once per vCPU, as above, and on the Core i9 of nothing. QMP's
+  `qom-get` read all three on in vCPU 0.
+- The guests' `machdep.cpu.leaf7_features` listed `SHA VAES VPCLMULQDQ` at
+  the desktop: macOS 26.7.2 on both hosts, and macOS 11.7.11 on the Ryzen.
+- A paused VM's state saved to a file (QMP `migrate`, with `tsc-frequency`
+  set, since `invtsc` blocks a save without it) is as long with the three
+  on as with them off in `cpu_flags`, by
+  `sha-ni=off,vaes=off,vpclmulqdq=off` on the Ryzen and by
+  `sha-ni=off,-vaes,-vpclmulqdq` on the Core i9, where `qom-get` read the
+  three off. From the first vCPU section to the end it took 381,034 bytes
+  either way on the Ryzen with the reims-graphics device, and 370,842
+  without it. Whole files differ only in their RAM part, by an 18-byte
+  section header for each pass of RAM's iteration, whose count follows the
+  save's timing. A save with the three on loads into a new QEMU with them
+  on.
+
+**Measured** by the change's author under WHPX on a Ryzen 7 8845H (Windows
+11), with an x86-64 macOS 26.7.3 guest and OpenSSL 3.6.5's `speed` on
+16 KiB blocks: the guest's `machdep.cpu.leaf7_features` lists `SHA VAES
+VPCLMULQDQ`; `sha256` runs at 2.298 GB/s on one thread with the three and
+0.715 GB/s without them (the host's own, 2.421 GB/s), and at 16.929 and
+4.282 GB/s on eight threads (the host's eight processes, 18.533 GB/s).
+`aes-256-gcm` runs on 128-bit AES-NI either way: OpenSSL's VAES code for
+it is EVEX, which needs AVX-512F and AVX-512VL, and the model has no
+AVX-512.
+
+**Unknown**: macOS 12 to 15 with the three, and an Intel host under WHPX.
+
 ### x86-64 macOS guests: VMX
 
 `reims-ctl` adds `vmx=on` to `-cpu` where the host's KVM offers VMX to guests:
@@ -2565,26 +2611,6 @@ vCPU `vmx` with `vmx=on` and with `vmx=on,+ssse3`, and none with
 `vmx=on,vmx=off` or `vmx=on,-vmx`, with no warning.
 
 **Unknown**: a VM run inside the guest.
-
-**Host cryptographic extensions.** When an x86-64 VM stays on
-`reims-ctl`'s default `Skylake-Client-noTSX-IBRS` model, `reims-ctl` checks
-CPUID leaf 7 (`host::host_crypto_features`) and passes `sha-ni=on`, `vaes=on`
-(where `aes` and `avx` are also present), and `vpclmulqdq=on` (where
-`pclmulqdq` and `avx` are also present) as `name=value` properties before
-`model-id=` and the VM's `cpu_flags`. None of them adds XSAVE state (`sha-ni`
-uses XMM; VEX 256-bit `vaes` and `vpclmulqdq` use YMM while AVX-512 stays off),
-hosts lacking them receive the exact same `-cpu` line byte for byte without
-`check` warnings, custom `cpu_model` values stay untouched, and a VM can turn
-any of them off with `<feature>=off` or `-<feature>` in `cpu_flags`.
-
-**Measured** on an AMD Ryzen 7 8845H host (Windows 11 WHPX, x86-64 macOS
-26.7.3 guest, OpenSSL 3.6.5 on 16 KiB blocks): `machdep.cpu.leaf7_features`
-lists `SHA VAES VPCLMULQDQ`, `sha256` rises from `0.715` to `2.298 GB/s` (1T,
-94.9% of host `2.421 GB/s`) and `4.282` to `16.929 GB/s` (8T, 91.3% of host
-8-process `18.533 GB/s`), while OpenSSL's EVEX `aes-256-gcm` path stays on
-128-bit AES-NI without AVX-512F+VL.
-
-**Unknown**: Linux KVM hosts and macOS releases older than 26.7.3 (11 to 15).
 
 ### x86-64 macOS guests: About This Mac
 

@@ -248,9 +248,12 @@ pub fn host_model_without_avx2() -> Option<HostModel> {
     model_without_avx2(&|f| f != "avx2" && cpuid_has(f))
 }
 
-/// Host cryptographic CPU features absent from [`crate::vm::default_cpu_model`] that add no
-/// XSAVE state (SHA-NI uses XMM; VEX 256-bit VAES and VPCLMULQDQ use YMM while AVX-512 stays
-/// off), selected in fixed order from the features `has` reports.
+/// The cryptographic features [`crate::vm::default_cpu_model`] leaves out, of those `has`
+/// reports, in a fixed order. None adds XSAVE state: SHA-NI works on the XMM registers, and the
+/// VEX forms of VAES and VPCLMULQDQ on YMM, which AVX's state holds. VAES and VPCLMULQDQ are the
+/// wide forms of AES-NI's and PCLMULQDQ's instructions, so each is taken only with its base
+/// instruction and AVX: the model asks those of every host, and `check` takes from the guest
+/// whichever the host lacks, so a guest never sees VAES or VPCLMULQDQ without them.
 pub fn crypto_features(has: &dyn Fn(&str) -> bool) -> Vec<&'static str> {
     let mut out = Vec::new();
     if has("sha-ni") {
