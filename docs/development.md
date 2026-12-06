@@ -193,6 +193,11 @@ of 2026-12-03 where the lab runs the same step:
   `scripts/install-ctl.sh` and then by that install's `reims-ctl update`, and fails unless their
   `reims-ctl --version` and `reims-restore --version` print the archive's lines. Only the run on
   the schedule, on master, publishes and deletes.
+- A push to `steelbrain/release-rehearsal` rehearses a publish for real: it makes the nightly's
+  release under the tag `rehearsal-<version>`, which the prune and the weekly's notes never take,
+  reads it back (a pre-release, its five files, its tag at the commit, one archive downloaded
+  against `SHA256SUMS`), then deletes it with its tag, whatever happened before, and reads back
+  that both are gone. It runs nowhere else.
 
 The workflow uses the run's own `GITHUB_TOKEN`, with `contents: write` in its publish job alone,
 and no other secret. macOS's binaries are ad-hoc signed and not notarized, which would need

@@ -42,11 +42,23 @@
 #   .github/release.sh prune VERSION [--dry-run]
 #       Deletes, with their tags, the nightly releases prune-select picks at this moment, keeping
 #       nightly-VERSION, the nightly of master's head. With --dry-run, prints them instead.
+#   .github/release.sh rehearse VERSION COMMIT DIR
+#       A publish done for real and read back, only in the workflow's run on a push to
+#       steelbrain/release-rehearsal: the release rehearsal-VERSION of COMMIT, a pre-release with
+#       the files in DIR (the four archives and SHA256SUMS) and the nightly's notes; then that it
+#       is a pre-release, holds those five files, its tag is at COMMIT, and the smallest archive,
+#       downloaded from it, has the SHA-256 SHA256SUMS lists.
+#   .github/release.sh rehearsal-cleanup VERSION
+#       Deletes the release rehearsal-VERSION and its tag, where they exist, in that same run
+#       alone, and reads back that neither does.
 #
 # A platform is install-ctl.sh's: linux-x86_64, linux-arm64, macos-arm64 or windows-x86_64.
 # publish and prune change GitHub's releases only in the workflow's run on its schedule, on
 # master (GITHUB_EVENT_NAME and GITHUB_REF, which GitHub sets), whose steps alone run them without
-# --dry-run; anywhere else they stop before any change.
+# --dry-run; anywhere else they stop before any change. rehearse and rehearsal-cleanup change them
+# only in its run on a push to steelbrain/release-rehearsal, and stop anywhere else. A rehearsal's
+# tag, rehearsal-VERSION, is neither a weekly's nor a nightly's, so prune and last-weekly never
+# take it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -487,7 +499,9 @@ prune_selftest() {
     {"tagName": "nightly-2026-11-20.fffffff", "isPrerelease": false, "isDraft": false, "publishedAt": "2026-11-20T08:10:00Z"},
     {"tagName": "nightly-manual", "isPrerelease": true, "isDraft": false, "publishedAt": "2026-11-01T08:10:00Z"},
     {"tagName": "nightly-2026-11-02.9999999", "isPrerelease": true, "isDraft": true, "publishedAt": null},
-    {"tagName": "arm64-last-capable", "isPrerelease": false, "isDraft": false, "publishedAt": "2026-10-01T00:00:00Z"}
+    {"tagName": "arm64-last-capable", "isPrerelease": false, "isDraft": false, "publishedAt": "2026-10-01T00:00:00Z"},
+    {"tagName": "rehearsal-2026-11-01.4444444", "isPrerelease": true, "isDraft": false, "publishedAt": "2026-11-01T08:10:00Z"},
+    {"tagName": "rehearsal-2026-12-10.5555555", "isPrerelease": false, "isDraft": false, "publishedAt": "2026-12-10T08:10:00Z"}
   ]'
   got=$(prune_select "$now" nightly-2026-12-01.aaaaaaa <<<"$listing")
   want=$'nightly-2026-12-02.bbbbbbb\nnightly-2026-12-07.ccccccc'
@@ -499,7 +513,8 @@ prune_selftest() {
   echo "prune-selftest: the last weekly is $got"
   # When a weekly is due: a listing, a moment, the answer. The listing's newest weekly was
   # published on Tuesday 2026-12-01 at 08:10 UTC; its nightlies, its weekly marked as a
-  # pre-release and its draft never count.
+  # pre-release, its draft and its rehearsals never count (one published on 2026-12-10 would
+  # make the weekly not due on 2026-12-15).
   local nightlies case at
   nightlies=$(jq -c '[.[] | select(.tagName | startswith("nightly-"))]' <<<"$listing")
   while read -r case at want; do
@@ -526,6 +541,12 @@ CASES
 }
 
 # scheduled: stops unless this runs in the workflow's run on its schedule, on master.
+# rehearsing WHAT: stops WHAT unless this is the release workflow's run on a push to
+# steelbrain/release-rehearsal, the one run that makes and deletes a rehearsal release.
+rehearsing() {
+  [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/steelbrain/release-rehearsal ]] ||
+    die "$1 makes and deletes a rehearsal release only in the release workflow's run on a push to steelbrain/release-rehearsal; this is ${GITHUB_EVENT_NAME:-no workflow run} on ${GITHUB_REF:-no ref}"
+}
 scheduled() {
   [[ ${GITHUB_EVENT_NAME:-} == schedule && ${GITHUB_REF:-} == refs/heads/master ]] ||
     die "$1 changes releases only in the release workflow's run on its schedule, on master; this is ${GITHUB_EVENT_NAME:-no workflow run} on ${GITHUB_REF:-no ref}: give --dry-run"
@@ -593,6 +614,60 @@ prune() { # VERSION [--dry-run]
 
 cmd=${1:-}
 [[ $# -gt 0 ]] && shift
+rehearse() { # VERSION COMMIT DIR
+  local version=$1 commit=$2 dir=$3 tag notes files got want pre at small tmp sum listed
+  rehearsing rehearse
+  tag=rehearsal-$version
+  files=("$dir"/*)
+  [[ -f $dir/SHA256SUMS && ${#files[@]} == 5 ]] ||
+    die "rehearse: $dir holds ${#files[@]} files, not the four archives and SHA256SUMS"
+  notes=$(mktemp)
+  notes nightly "$version" "$commit" >"$notes"
+  gh release create "$tag" "${files[@]}" --target "$commit" --prerelease --latest=false \
+    --title "$tag" --notes-file "$notes"
+  rm -f "$notes"
+  pre=$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)
+  [[ $pre == true ]] || die "rehearse: $tag reads isPrerelease $pre"
+  got=$(gh release view "$tag" --json assets --jq '.assets[].name' | sort)
+  want=$(printf '%s\n' "${files[@]##*/}" | sort)
+  [[ $got == "$want" ]] || die "rehearse: $tag holds ${got//$'\n'/ }, not ${want//$'\n'/ }"
+  at=$(git -C "$ROOT" ls-remote --tags --refs origin "refs/tags/$tag" | cut -f1)
+  [[ $at == "$commit" ]] || die "rehearse: the tag $tag is at ${at:-nothing}, not $commit"
+  small=$(find "$dir" -name 'reims-vgpu-*' -printf '%s %f\n' | sort -n | awk 'NR == 1 { print $2 }')
+  tmp=$(mktemp -d)
+  gh release download "$tag" --pattern "$small" --dir "$tmp"
+  sum=$(sha256sum "$tmp/$small" | cut -d' ' -f1)
+  listed=$(awk -v f="$small" '$2 == f { print $1 }' "$dir/SHA256SUMS")
+  [[ -n $listed && $sum == "$listed" ]] ||
+    die "rehearse: $small, downloaded from $tag, has the SHA-256 $sum, not ${listed:-none}, SHA256SUMS's"
+  echo "rehearse: published $tag, a pre-release, its tag at $commit, with: ${got//$'\n'/ }"
+  echo "rehearse: $small, downloaded from it, has the SHA-256 SHA256SUMS lists, $sum"
+}
+
+rehearsal_cleanup() { # VERSION
+  local tag=rehearsal-$1 releases i
+  rehearsing rehearsal-cleanup
+  releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+  if grep -qxF "$tag" <<<"$releases"; then
+    gh release delete "$tag" --yes --cleanup-tag
+  fi
+  # A tag with no release: a create that stopped after making it.
+  if [[ -n $(git -C "$ROOT" ls-remote --tags --refs origin "refs/tags/$tag") ]]; then
+    gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$tag"
+  fi
+  # Read back, a few times, should GitHub's answers trail the delete.
+  for i in 1 2 3 4 5 6; do
+    releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+    if ! grep -qxF "$tag" <<<"$releases" &&
+      [[ -z $(git -C "$ROOT" ls-remote --tags --refs origin "refs/tags/$tag") ]]; then
+      echo "rehearsal-cleanup: neither the release $tag nor its tag exists (read $i)"
+      return 0
+    fi
+    sleep 10
+  done
+  die "rehearsal-cleanup: $tag is still there after its delete"
+}
+
 case $cmd in
   version) [[ $# == 0 ]] || die "usage: version"; version ;;
   package) [[ $# == 4 ]] || die "usage: package PLATFORM VERSION STAGE OUT"; package "$@" ;;
@@ -611,5 +686,7 @@ case $cmd in
     [[ $# == 1 || ($# == 2 && $2 == --dry-run) ]] || die "usage: prune VERSION [--dry-run]"
     prune "$@"
     ;;
+  rehearse) [[ $# == 3 ]] || die "usage: rehearse VERSION COMMIT DIR"; rehearse "$@" ;;
+  rehearsal-cleanup) [[ $# == 1 ]] || die "usage: rehearsal-cleanup VERSION"; rehearsal_cleanup "$@" ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

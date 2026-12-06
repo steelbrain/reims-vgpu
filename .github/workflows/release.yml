@@ -20,6 +20,11 @@
 # with no version given, by install-ctl.sh and by that install's `reims-ctl update`, whose
 # programs must print the archive's version lines.
 #
+# A push to steelbrain/release-rehearsal, and nothing else, also rehearses a publish for real: the
+# nightly's release, tagged rehearsal-<version>, which neither the prune nor the weekly's notes
+# take, is made, read back, and deleted with its tag, which is then read back as gone. Its steps'
+# `if` and release.sh both check the ref.
+#
 # What a job reaches: GitHub (this repository; vendor/qemu's fork at its gitlink; metal2vulkan,
 # reims-util and Ambrosia at what the tree pins; QEMU's subprojects from QEMU's mirrors on GitHub;
 # the actions below, by commit; MSYS2's installer), and what install-ctl.sh fetches beside it:
@@ -244,3 +249,16 @@ jobs:
           .github/release.sh publish nightly "$VERSION" "$COMMIT" dist --dry-run
           .github/release.sh publish weekly "$VERSION" "$COMMIT" dist --dry-run
           .github/release.sh prune "$VERSION" --dry-run
+
+      # Only on a push to steelbrain/release-rehearsal: a publish done for real, read back, and
+      # deleted with its tag whatever happened before it.
+      - name: Rehearse a publish
+        if: github.event_name == 'push' && github.ref == 'refs/heads/steelbrain/release-rehearsal'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release.sh rehearse "$VERSION" "$COMMIT" dist
+      - name: Delete the rehearsal's release and tag
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/steelbrain/release-rehearsal'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release.sh rehearsal-cleanup "$VERSION"
