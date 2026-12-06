@@ -208,14 +208,24 @@ for it what an M3 Max answers: a `heapOffset` and an `allocatedSize` of 0, and a
 `usedSize` as it was (the same probe); it is rt's image of its own there too, in none of the heap's
 memory, so it holds its image's bytes beside the heap's (`rt_platform/heap.rs`).
 
-Among the translator's refusals (`rt-refused-translation`), a fragment function that reads an
-interpolant at a sample or an offset (`interpolate_at_sample`, `interpolate_at_offset`) outside
-its first block, or after a `discard_fragment` in it, is refused on every device, where Metal
-makes it (metal2vulkan's `Feature::DivergentInterpolation`): the render pipeline state's creator
-answers its `NSError`. A device's sample and offset reads may read the quad's other invocations,
-and RADV's read garbage where those have left the control flow (measured by metal2vulkan in a
-1x1 framebuffer, whose quad holds three helper invocations). The same reads in the first block,
-before any discard, are made.
+A fragment function that reads an interpolant at a sample or an offset (`interpolate_at_sample`,
+`interpolate_at_offset`) outside its first block, or after a `discard_fragment` in it, where some
+of the quad's invocations may have left the control flow, is made with the read moved to the
+function's first block, before any instruction of its body, where every invocation of the quad
+runs. A device's sample and offset reads may read the quad's other invocations, and RADV's read
+values that are not the input's where some have left (measured by metal2vulkan on a Radeon RX
+7900 XTX, RADV, Mesa 26.2.6: in full quads of an 8x8 target, a read in a branch or in a loop
+whose trip count differs by column; in a 1x1 target, whose quad holds three helper invocations,
+a read in a loop over `[[sample_mask]]` or in a branch the helpers skip). A read at a constant
+sample or offset is made there and its value held. A read at a run-time sample index reads the
+interpolant there at each of the pipeline's samples, and takes element `index & (n - 1)`, `n` the
+pipeline's sample count. Every invocation makes those reads, whether or not it reaches the
+function's own. Among the translator's refusals (`rt-refused-translation`), three forms of such a
+read stay refused on every device, where Metal makes them (metal2vulkan's
+`Feature::DivergentInterpolation`): a read at a run-time offset, a read in a function that loops
+over its covered samples, and a read at a run-time sample index of an interpolant that is not a
+whole variable. The render pipeline state's creator answers their `NSError`. The same reads in the
+first block, before any discard, are made where they stand.
 
 Among them too, a render pipeline state that fetches a colour attachment of one of Apple's
 extended-range formats (`BGR10_XR`, `BGRA10_XR`, `RGB10A8_2P_XR10` and their `_sRGB` twins), or
