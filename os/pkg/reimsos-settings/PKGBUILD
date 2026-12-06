@@ -13,7 +13,10 @@
 # - the system's name: /usr/lib/reimsos/os-release, Reims OS's os-release with that version, and
 #   the pacman hook that copies it to /etc/os-release and names Reims OS in /etc/lsb-release and
 #   /etc/issue, after the packages that write them and after CachyOS's hooks that name CachyOS
-#   there (reimsos-branding).
+#   there (reimsos-branding);
+# - /etc/systemd/system-generators/drm-module-awaiter-generator, which takes the place of
+#   cachyos-drm-awaiter's generator of that name and runs it, less its waits for GPU drivers
+#   built into the kernel, which never end and start emergency mode.
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
 # the package's: its install script writes it at a fresh install (reimsos-settings.install).
 #
@@ -55,4 +58,6 @@ package() {
     chmod 644 "$lib/reimsos/os-release"
     install -Dm755 "$here/reimsos-branding" "$lib/reimsos/reimsos-branding"
     install -Dm644 "$here/reimsos-branding.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-branding.hook"
+    install -Dm755 "$here/drm-module-awaiter-generator" \
+        "$pkgdir/etc/systemd/system-generators/drm-module-awaiter-generator"
 }

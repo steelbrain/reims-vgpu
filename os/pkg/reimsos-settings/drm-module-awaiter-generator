@@ -1,0 +1,38 @@
+#!/bin/bash
+# CachyOS's GPU-driver wait, less its waits for drivers built into the kernel.
+#
+# cachyos-drm-awaiter, which chwd's profile for every kind of GPU installs, has a systemd
+# generator of this name in /usr/lib/systemd/system-generators. At each start it writes
+# drm-module-load.target, which the display manager and tty1's getty want, and which waits up to
+# 60 s for sys-module-NAME.device for each GPU's driver module NAME, a device udev makes when the
+# module loads, and starts emergency.target where the wait runs out. A module built into the
+# kernel never loads, so its device never appears, and every start ends in emergency mode: in a
+# virtual machine with a virtio GPU, whose PCI driver, virtio_pci, linux-cachyos builds in, about
+# 78 s into each start (measured).
+#
+# This generator, in /etc/systemd/system-generators, takes that one's place (of generators of one
+# name, systemd runs the one in the first directory: systemd.generator(7)), runs it, and takes
+# out of what it wrote the waits for modules built into the running kernel, which its
+# modules.builtin lists: their drivers are there before any unit starts. The waits for modules
+# that load stay, with all else it writes. Where cachyos-drm-awaiter is not installed, it does
+# nothing.
+set -u
+awaiter=/usr/lib/systemd/system-generators/drm-module-awaiter-generator
+[[ -x $awaiter ]] || exit 0
+"$awaiter" "$@" || exit
+dir=${1:?usage: drm-module-awaiter-generator NORMAL_DIR [EARLY_DIR LATE_DIR]}
+target=$dir/drm-module-load.target
+builtin=/usr/lib/modules/$(uname -r)/modules.builtin
+[[ -f $target && -f $builtin ]] || exit 0
+
+# Module names, as the device names hold them: the file's base name, with - as _.
+names=$(sed -e 's|.*/||' -e 's|\.ko$||' -e 'y/-/_/' "$builtin")
+while read -r unit; do
+    module=${unit#sys-module-}
+    module=${module%.device}
+    grep -qxF "$module" <<< "$names" || continue
+    for f in "$target" "$dir/drm-cards-wait.service"; do
+        [[ -f $f ]] && sed -i -E -e "s/(=| )${unit//./\\.}( |\$)/\\1/g" -e 's/ +$//' "$f"
+    done
+done < <(grep -o 'sys-module-[A-Za-z0-9_]*\.device' "$target" | sort -u)
+exit 0
