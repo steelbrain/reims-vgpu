@@ -3179,7 +3179,10 @@ mod tests {
             assert_eq!(network().0, both, "{given:?}");
         }
         set_forwards(&["none"]).unwrap();
-        assert_eq!(network().0, format!("user, mac {mac}, ssh on 127.0.0.1:2222"));
+        assert_eq!(
+            network().0,
+            format!("user, mac {mac}, ssh on 127.0.0.1:2222")
+        );
         let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
         assert!(!file.contains("forwards"), "{file}");
     }

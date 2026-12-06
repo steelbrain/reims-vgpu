@@ -3310,7 +3310,10 @@ mod tests {
         ];
         let log = qemu(&format!("tcp:127.0.0.1:{t}-:22"));
         let said = exited_message(&vm, &log, None);
-        assert!(said.starts_with(&format!("QEMU exited:\n{log}\n")), "{said}");
+        assert!(
+            said.starts_with(&format!("QEMU exited:\n{log}\n")),
+            "{said}"
+        );
         assert!(
             said.contains(&format!(
                 "mac: QEMU could not forward host port tcp:127.0.0.1:{t}, which its forward \
@@ -3336,8 +3339,14 @@ mod tests {
             )),
             "{said}"
         );
-        for log in [qemu("tcp:127.0.0.1:1-:22"), "qemu: another error".to_string()] {
-            assert_eq!(exited_message(&vm, &log, None), format!("QEMU exited:\n{log}"));
+        for log in [
+            qemu("tcp:127.0.0.1:1-:22"),
+            "qemu: another error".to_string(),
+        ] {
+            assert_eq!(
+                exited_message(&vm, &log, None),
+                format!("QEMU exited:\n{log}")
+            );
         }
         drop((tcp, udp));
     }
@@ -3360,9 +3369,15 @@ mod tests {
              again (reims-ctl show mac lists them)"
         );
         let note = forward_note("mac", &smb, false, Some(Err(denied())), None);
-        assert!(note.contains("takes: this user may not bind it ("), "{note}");
+        assert!(
+            note.contains("takes: this user may not bind it ("),
+            "{note}"
+        );
         let note = forward_note("mac", &smb, false, Some(Ok(())), Some(1024));
-        assert!(note.contains("takes: it binds now, so what held it"), "{note}");
+        assert!(
+            note.contains("takes: it binds now, so what held it"),
+            "{note}"
+        );
         // Not bound (Windows, every interface): the rule and the setting, with both causes.
         let note = forward_note("mac", &smb, false, None, None);
         assert!(
