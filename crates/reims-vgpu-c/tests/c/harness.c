@@ -3,7 +3,8 @@
  * include/reims_vgpu.h, linked to the library's dynamic library, and run by tests/c_harness.rs.
  * It drives the API end to end on the library's platform, as a C host does: a graphics device
  * with no window, its registers, region, doorbell, control ring, cursor and display read, its
- * refusals, the files behind its memory map's ranges, and each table's one destroy.
+ * refusals, the files behind its memory map's ranges, its state's save and load, and each table's
+ * one destroy.
  *
  * Every rvg_ function the header declares is called at least once (tests/c_harness.rs checks
  * that). The device checks need a GPU the Vulkan platform runs on (over MoltenVK on a Mac).
@@ -313,6 +314,69 @@ static void check_displays(void) {
     CHECK(d == (RvgGraphicsDevice *)0x1);
 }
 
+/* A device's state saved and loaded, as QEMU's migration does, on devices with no window and no
+ * guest RAM, so no pool piece or Private block. The first is quiesced and unquiesced, and its
+ * state saved: refused with no place for the bytes, then saved on the device the host quiesced
+ * first, as QEMU's migration notifier does, which the host then unquiesces. It is released, and
+ * a second device, as in the process a migration starts, loads the bytes: refused with none, or
+ * one short, then loaded. The bytes are freed. Each device answers its registers after, and its
+ * release ends its table. */
+static _Atomic int snapshot_destroyed;
+
+static void check_snapshot(void) {
+    RvgGraphicsCallbacks cb;
+    memset(&cb, 0, sizeof cb);
+    cb.struct_size = sizeof cb;
+    cb.ctx = &snapshot_destroyed;
+    cb.destroy = on_graphics_destroy;
+    RvgGraphicsDeviceConfig c = {
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL};
+    RvgGraphicsDevice *d = NULL;
+    snapshot_destroyed = 0;
+    CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+    CHECK(d != NULL);
+    if (!d) {
+        return;
+    }
+    CHECK_STATUS(rvg_graphics_device_quiesce(d), RVG_OK);
+    CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
+    CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752); /* MAGIC, "RGFX" */
+    uint8_t *data = NULL;
+    size_t len = 0;
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, NULL, &len), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, NULL), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(data == NULL && len == 0);
+    CHECK_STATUS(rvg_graphics_device_quiesce(d), RVG_OK);
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, &len), RVG_OK);
+    CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
+    CHECK(data != NULL && len > 0);
+    CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752);
+    rvg_graphics_device_release(d);
+    CHECK(wait_for(&snapshot_destroyed, 1));
+
+    d = NULL;
+    CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+    CHECK(d != NULL);
+    if (d && data && len > 0) {
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, NULL, len), RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, 0), RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len - 1),
+                     RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len), RVG_OK);
+        CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752);
+        CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 0);
+    }
+    if (data) {
+        rvg_graphics_snapshot_free(data, len);
+    }
+    /* No buffer: nothing to free. */
+    rvg_graphics_snapshot_free(NULL, 0);
+    if (d) {
+        rvg_graphics_device_release(d);
+        CHECK(wait_for(&snapshot_destroyed, 2));
+    }
+}
+
 #if defined(_WIN32)
 /* The file behind a range on Windows, as the header's RvgMemoryRangeFile names it: a section's
  * handle; NULL for none. */
@@ -454,6 +518,7 @@ int main(int argc, char **argv) {
     check_graphics();
     check_memory_files();
     check_displays();
+    check_snapshot();
     /* As QEMU does when reims-ctl's report asks for them while the guest runs: the degradation
      * counts on stderr now, where they changed since the library last wrote them. */
     rvg_write_counts();
