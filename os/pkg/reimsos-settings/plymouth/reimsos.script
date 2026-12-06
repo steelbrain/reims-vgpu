@@ -1,7 +1,7 @@
-// Reims OS's boot splash (reimsos.plymouth): reims-vgpu's mark, the site's 512-pixel image of it
-// (reims-vgpu-mark-512.png), centred on black at a quarter of the screen's shorter side, and no
-// larger than the image; under it, as plain text, the questions the boot asks through plymouth,
-// a disk's passphrase among them, and its messages.
+# Reims OS's boot splash (reimsos.plymouth): reims-vgpu's mark, the site's 512-pixel image of it
+# (reims-vgpu-mark-512.png), centred on black at a quarter of the screen's shorter side, and no
+# larger than the image; under it, as plain text, the questions the boot asks through plymouth,
+# a disk's passphrase among them, and its messages.
 
 Window.SetBackgroundTopColor(0, 0, 0);
 Window.SetBackgroundBottomColor(0, 0, 0);
@@ -20,7 +20,7 @@ prompt_sprite = Sprite();
 answer_sprite = Sprite();
 message_sprite = Sprite();
 
-// A line of white text, at least one space so that it makes an image.
+# A line of white text, at least one space so that it makes an image.
 fun text_image(text) {
     if (text == "") {
         text = " ";
@@ -28,7 +28,7 @@ fun text_image(text) {
     return Image.Text(text, 1, 1, 1);
 }
 
-// The x that centres an image of width w.
+# The x that centres an image of width w.
 fun centred_x(w) {
     return Window.GetX() + Math.Int((Window.GetWidth() - w) / 2);
 }
@@ -46,7 +46,7 @@ fun show_question(text, answer) {
     global.answer_sprite.SetOpacity(1);
 }
 
-// A passphrase: one asterisk a character typed.
+# A passphrase: one asterisk a character typed.
 fun password_callback(text, bullets) {
     stars = "";
     i = 0;
@@ -74,7 +74,12 @@ fun message_callback(text) {
     global.message_sprite.SetOpacity(1);
 }
 
+fun hide_message_callback(text) {
+    global.message_sprite.SetOpacity(0);
+}
+
 Plymouth.SetDisplayPasswordFunction(password_callback);
 Plymouth.SetDisplayQuestionFunction(question_callback);
 Plymouth.SetDisplayNormalFunction(normal_callback);
-Plymouth.SetMessageFunction(message_callback);
+Plymouth.SetDisplayMessageFunction(message_callback);
+Plymouth.SetHideMessageFunction(hide_message_callback);
