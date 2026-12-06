@@ -458,7 +458,11 @@ mod tests {
         .unwrap();
         let p = packaged(&exe).unwrap().expect("the package's file");
         assert_eq!(p.update, "sudo pacman -Syu");
-        assert!(p.note().contains("run sudo pacman -Syu to update them"), "{}", p.note());
+        assert!(
+            p.note().contains("run sudo pacman -Syu to update them"),
+            "{}",
+            p.note()
+        );
         for not_one in ["update = 1\n", "update = \"x\"\nqemu = \"/usr/bin/qemu\"\n"] {
             std::fs::write(root.join(PACKAGED_FILE), not_one).unwrap();
             let e = packaged(&exe).unwrap_err();
