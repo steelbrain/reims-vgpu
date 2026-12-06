@@ -1,0 +1,30 @@
+#!/bin/bash
+# Migration 2: every person's account in the kvm group, as the installer puts the account it
+# makes since this migration (defaultGroups, reimsos-users.conf). The group owns /dev/udmabuf,
+# through which a VM's memory reaches the GPU without a copy; systemd's rules give that node to
+# the kvm group and to the user at the screen's seat alone, so a VM started over SSH, or once the
+# seat moved, had no access to it. A person's accounts are those useradd makes for people: the
+# UIDs from UID_MIN to UID_MAX of /etc/login.defs, in /etc/passwd. An account already in the group
+# stays as it is, so it is safe to run again. A login gets the group from its next start.
+set -euo pipefail
+
+getent group kvm > /dev/null || {
+    echo "0002-kvm-group: the system has no kvm group" >&2
+    exit 1
+}
+min=1000 max=60000
+while read -r key value _; do
+    case $key in
+        UID_MIN) min=$value ;;
+        UID_MAX) max=$value ;;
+    esac
+done < /etc/login.defs
+while IFS=: read -r name _ uid _; do
+    [[ $uid =~ ^[0-9]+$ ]] || continue
+    ((uid >= min && uid <= max)) || continue
+    groups=" $(id -nG "$name") "
+    [[ $groups == *" kvm "* ]] && continue
+    usermod -aG kvm "$name"
+    echo "0002-kvm-group: added $name to kvm"
+done < /etc/passwd
+exit 0
