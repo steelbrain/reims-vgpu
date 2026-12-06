@@ -9,7 +9,12 @@
 //! **Making it.** The presenting queue's family must present to the surface, which must offer
 //! `B8G8R8A8_UNORM` in `SRGB_NONLINEAR` ([`FORMAT`], [`COLOR_SPACE`]): the format the display
 //! draws into, which the compositor reads as sRGB. Otherwise there is no swapchain, and the window
-//! stays empty; the reason is logged.
+//! stays empty; the reason is logged. Its images take the usages of [`USAGE`] that the surface
+//! lists (`supportedUsageFlags`), and no other ([`image_usage`]): Vulkan's create takes no usage
+//! the surface does not list (`VUID-VkSwapchainCreateInfoKHR-presentMode-01427`). The input
+//! attachment usage is one of them, taken on every surface that lists it, whatever the device:
+//! with it rt can read a drawable as an input attachment of the pass that renders it, where the
+//! device has no attachment feedback loop, rather than through an image of its own.
 //!
 //! **Present mode.** Never one that tears, and never one that makes the guest wait: MAILBOX
 //! where the surface offers it, with at least four images, so that taking an image rarely waits
@@ -134,12 +139,15 @@ pub(crate) const FIFO_IMAGES: u32 = 3;
 pub(crate) const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 /// The colour space the compositor reads it in.
 pub(crate) const COLOR_SPACE: vk::ColorSpaceKHR = vk::ColorSpaceKHR::SRGB_NONLINEAR;
-/// The usages a swapchain asks its images for, of those the surface supports.
+/// The usages a swapchain asks its images for, of those the surface supports ([`image_usage`]):
+/// a colour attachment, transfers both ways, sampling, and an input attachment (the module doc,
+/// "Making it").
 pub(crate) const USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
     vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw()
         | vk::ImageUsageFlags::TRANSFER_SRC.as_raw()
         | vk::ImageUsageFlags::TRANSFER_DST.as_raw()
-        | vk::ImageUsageFlags::SAMPLED.as_raw(),
+        | vk::ImageUsageFlags::SAMPLED.as_raw()
+        | vk::ImageUsageFlags::INPUT_ATTACHMENT.as_raw(),
 );
 
 /// The lock every call into the window system runs under (the module doc).
@@ -413,6 +421,13 @@ pub(crate) fn present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
     }
 }
 
+/// The usage of the images of a swapchain over a surface of `caps`: those of [`USAGE`] the
+/// surface lists, the input attachment usage among them where it does (the module doc, "Making
+/// it").
+pub(crate) fn image_usage(caps: &vk::SurfaceCapabilitiesKHR) -> vk::ImageUsageFlags {
+    caps.supported_usage_flags & USAGE
+}
+
 /// The size in pixels of the images of a swapchain for a window of `size` pixels on a surface
 /// of `caps`: the surface's own size where it has one, else `size` within the surface's limits.
 /// `None` where that has no pixel (a minimized window's surface may allow none).
@@ -471,6 +486,26 @@ mod tests {
         assert!(present_mode(&[M::IMMEDIATE, M::FIFO, M::MAILBOX]) == M::MAILBOX);
         assert!(present_mode(&[M::FIFO, M::FIFO_RELAXED, M::IMMEDIATE]) == M::FIFO);
         assert!(present_mode(&[M::FIFO]) == M::FIFO);
+    }
+
+    /// The images take the input attachment usage where the surface lists it, and not where it
+    /// does not; never a usage the surface does not list, nor one the swapchain does not ask
+    #[test]
+    fn the_images_take_the_input_attachment_usage_where_the_surface_lists_it() {
+        use vk::ImageUsageFlags as U;
+        let listing = |usage: U| vk::SurfaceCapabilitiesKHR {
+            supported_usage_flags: usage,
+            ..vk::SurfaceCapabilitiesKHR::default()
+        };
+        let plain = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::TRANSFER_DST | U::SAMPLED;
+        let input = U::INPUT_ATTACHMENT;
+        assert_eq!(image_usage(&listing(plain)), plain);
+        assert_eq!(image_usage(&listing(plain | input)), plain | input);
+        let more = plain | input | U::STORAGE;
+        assert_eq!(image_usage(&listing(more)), plain | input);
+        let least = U::COLOR_ATTACHMENT;
+        assert_eq!(image_usage(&listing(least)), least);
+        assert_eq!(image_usage(&listing(least | input)), least | input);
     }
 
     /// A present is known complete once an image presented at it or after it is taken again, and
