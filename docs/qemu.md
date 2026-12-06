@@ -1064,9 +1064,11 @@ directory (qcow2 for a new disk), on QEMU's defaults (`cache=writeback`,
 (`l2-cache-size=32M`: QEMU's own limit on Linux, and 8 MiB on Windows,
 which maps 64 GiB of a disk of 64 KiB clusters, half a new disk; QEMU
 keeps it to what the image's size needs). It is on NVMe for a VM
-reims-ctl makes, and on AHCI for a VM whose settings name no controller, as
-those of a VM made before NVMe was the default do, unless the VM's settings
-choose another. AHCI and NVMe drop the TRIMs the guest sends (QEMU's
+reims-ctl makes. A VM whose settings name no controller, as those of a VM
+made before NVMe was the default do, has it on AHCI until a start with no
+installer attached moves it to NVMe and names NVMe in the settings; settings
+that name another controller keep it ("x86-64 macOS guests: the disk on
+NVMe"). AHCI and NVMe drop the TRIMs the guest sends (QEMU's
 default `discard=ignore`); virtio passes them to the image (`discard=unmap`)
 and has an iothread of its own. On AHCI the guest's flush (FLUSH CACHE
 EXT) is not queued: an x86-64 macOS 26.7.2 guest started no other disk
@@ -2607,9 +2609,20 @@ status port about 33,000 times a second until its timeout.
 
 A VM reims-ctl makes has its system disk on QEMU's `nvme` device of its
 own at slot 10, on SATA's drive options (`crates/reims-ctl/src/create.rs`,
-`crates/reims-ctl/src/qemu.rs`). A VM whose settings choose SATA, or name
-no controller, as those of a VM made before NVMe was the default do, has it
-on ICH9's AHCI controller:
+`crates/reims-ctl/src/qemu.rs`). A VM whose settings choose SATA
+(`disk_controller = "ahci"`) has it on ICH9's AHCI controller. So does a VM
+whose settings name no controller, as those of a VM made before NVMe was the
+default do, while an installer is attached; its first start without one
+moves the disk to NVMe and saves `disk_controller = "nvme"` in its settings
+before QEMU starts, once, telling so in one line of the start's output
+(`crates/reims-ctl/src/runtime.rs`, `prepare`). An installer keeps it on
+SATA because an install in progress, and OpenCore's saved boot entry, find
+the disk by its SATA path. `reims-ctl command` shows the command such a start
+runs, with the disk on NVMe. An older reims-ctl that saves the settings drops
+`disk_controller = "ahci"`, which it took for the default, so after such a
+save a VM set to SATA moves at its next start. The move frees AHCI port 3: of
+three host disks the VM is given (`crates/reims-ctl/src/disks.rs`), the
+third goes from port 5 to port 3. On NVMe the disk's drive and device are:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M \

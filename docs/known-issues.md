@@ -245,18 +245,23 @@ they held the guest's disk still for seconds at a time. macOS writes new files o
 freed, so the file grows to about the most the guest has held at once, and no further. In our
 test, a new 4 GiB file took only 0.1 GiB more on the host, written over space macOS had freed.
 
-## VMs made before NVMe became the default keep their disk on SATA
+## VMs made before NVMe became the default move their disk to NVMe
 
 New Intel Mac VMs have their disk on NVMe. In our tests it did small random reads 1.7 to 2.9
-times as fast as SATA, and small random writes 2.9 to 3.7 times as fast. A VM made earlier keeps
-its disk on SATA. To move it, eject its installer if it still has one, then:
+times as fast as SATA, and small random writes 2.9 to 3.7 times as fast. A VM made earlier moves
+its disk from SATA to NVMe by itself the next time you start it, and the start tells you it did.
+If the VM still has an installer attached, its disk stays on SATA until you eject the installer,
+and moves at the start after that.
+
+To keep a VM on SATA, or to move it back after the move:
 
 ```sh
-reims-ctl set mac --disk-controller nvme
+reims-ctl set mac --disk-controller ahci
 ```
 
-The move takes effect at the VM's next start, and `--disk-controller ahci` moves it back. You can
-also pick the disk controller in the VM's edit form.
+A VM set to SATA stays on SATA. You can also pick the disk controller in the VM's edit form. If
+an older reims-ctl saves the VM's settings, it forgets the SATA choice, and the VM moves to NVMe
+again at its next start with this one.
 
 ## QEMU uses more memory than you gave the VM
 
