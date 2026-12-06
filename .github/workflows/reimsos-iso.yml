@@ -2,8 +2,8 @@
 # artifact for 7 days: the ISO, its package list, SHA256SUMS, and the ISO's kernel, initramfs
 # and volume label, which os/check-iso.sh boots in the lab. It makes no release and no tag.
 #
-# It runs on pushes to steelbrain/reimsos that change os/ or this file, and only there: the job's
-# `if` holds a manual run on any other branch too.
+# It runs on pushes to steelbrain/reimsos that change os/ or this file, and only there; the job's
+# `if` checks the branch again.
 #
 # The job runs in Arch Linux's archlinux:base-devel container, privileged, as mkarchiso's
 # pacstrap mounts proc, sysfs and devtmpfs in the tree it fills. The image goes by its tag, not
@@ -21,7 +21,6 @@ on:
     paths:
       - os/**
       - .github/workflows/reimsos-iso.yml
-  workflow_dispatch:
 
 permissions:
   contents: read
