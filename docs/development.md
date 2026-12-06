@@ -158,8 +158,8 @@ of 2026-12-03 where the lab runs the same step:
 
 ## Releases
 
-`.github/workflows/release.yml` publishes reims-vgpu's binaries as GitHub releases, each day at
-08:00 UTC, from master's head:
+`.github/workflows/release.yml` publishes reims-vgpu's binaries and Reims OS's installer ISO as
+GitHub releases, each day at 08:00 UTC, from master's head:
 
 - A commit's version is its committer date in UTC and the first 7 characters of its hash:
   `2026-12-05.c5bc54c`. `reims-ctl --version` and `reims-restore --version` print it, from
@@ -183,11 +183,21 @@ of 2026-12-03 where the lab runs the same step:
   whose DLLs QEMU loads, with their licence texts in `third-party/`: each package's own, or where
   it installs none, our copies of the texts its licence names, from `LICENSES/` and
   `.github/third-party/`) and what the programs need from the system.
+- Each release also has Reims OS's installer ISO, `reimsos-<version>-x86_64.iso`, and its package
+  list, `reimsos-<version>-x86_64.pkgs.txt`, which `SHA256SUMS` covers too. The Reims OS job builds
+  them from the same commit, in Arch Linux's container: Reims OS's packages (`os/build-pkgs.sh`),
+  whose reims-vgpu is a build of the commit of its own against Arch Linux's libraries (the Linux
+  archive links Ubuntu's), and the ISO that carries them (`os/build-iso.sh`), which must stay
+  under 2 GiB, the most a release takes in one file. A check job installs the packages in new
+  containers (`os/check-pkgs.sh` fresh and corrupt). Where either job fails, the release is made
+  with the archives alone, its notes say that Reims OS's jobs failed, and the run ends failed. The
+  run's artifacts keep the ISO's kernel, initramfs and volume label for 7 days, for
+  `os/check-iso.sh` in the lab.
 - `.github/release.sh` holds the workflow's steps: the version, the packing, the check of an
   archive unpacked with no install and no checkout, the notes, and the choice of the nightlies to
   delete. Run `.github/release.sh` with no arguments for its usage.
-- A push that changes the workflow or `release.sh`, on any branch but master, runs it all as a
-  test, making no release and no tag and deleting nothing: it prints what each archive holds,
+- A push that changes the workflow, `release.sh` or `os/`, on any branch but master, runs it all
+  as a test, making no release and no tag and deleting nothing: it prints what each archive holds,
   their checksums, the commands that would make the releases and the nightlies a scheduled run
   would delete. It also builds the commit as a user does, with no version given, by
   `scripts/install-ctl.sh` and then by that install's `reims-ctl update`, and fails unless their
@@ -195,9 +205,9 @@ of 2026-12-03 where the lab runs the same step:
   the schedule, on master, publishes and deletes.
 - A push to `steelbrain/release-rehearsal` rehearses a publish for real: it makes the nightly's
   release under the tag `rehearsal-<version>`, which the prune and the weekly's notes never take,
-  reads it back (a pre-release, its five files, its tag at the commit, one archive downloaded
-  against `SHA256SUMS`), then deletes it with its tag, whatever happened before, and reads back
-  that both are gone. It runs nowhere else.
+  reads it back (a pre-release, its files at their sizes, its tag at the commit, one archive
+  downloaded against `SHA256SUMS`), then deletes it with its tag, whatever happened before, and
+  reads back that both are gone. It runs nowhere else.
 
 The workflow uses the run's own `GITHUB_TOKEN`, with `contents: write` in its publish job alone,
 and no other secret. macOS's binaries are ad-hoc signed and not notarized, which would need

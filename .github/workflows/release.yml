@@ -12,13 +12,21 @@
 # unpacked in an empty directory, with no install and no checkout. The publish job writes
 # SHA256SUMS over the archives and attaches all of them to each release it makes.
 #
-# A push that changes this file or .github/release.sh, on any branch but master, runs all of it as
-# a test, but makes no release and no tag and deletes nothing: the steps that do run only on the
-# schedule on master (their `if`, and release.sh, which checks it again). It prints the version,
-# what each archive holds, their checksums, the commands that would make the releases, with their
-# notes, and the nightlies a scheduled run would delete. It also builds the commit as a user does,
-# with no version given, by install-ctl.sh and by that install's `reims-ctl update`, whose
-# programs must print the archive's version lines.
+# Beside those builds, from the same commit and with the same version, the Reims OS job builds
+# Reims OS (os/): its packages (os/build-pkgs.sh), reims-vgpu's among them, a build of the commit
+# of its own against Arch Linux's libraries rather than the Linux archive, which links Ubuntu's;
+# and its installer ISO (os/build-iso.sh), which carries them. The check job installs the packages
+# in new containers (os/check-pkgs.sh). Where both pass, the release gets the ISO and its package
+# list too, and SHA256SUMS covers them; where either fails, the binaries are published all the
+# same, the release's notes say that Reims OS's jobs failed, and the run ends failed.
+#
+# A push that changes this file, .github/release.sh or os/, on any branch but master, runs all of
+# it as a test, but makes no release and no tag and deletes nothing: the steps that do run only
+# on the schedule on master (their `if`, and release.sh, which checks it again). It prints the
+# version, what each archive holds, their checksums, the commands that would make the releases,
+# with their notes, and the nightlies a scheduled run would delete. It also builds the commit as
+# a user does, with no version given, by install-ctl.sh and by that install's `reims-ctl update`,
+# whose programs must print the archive's version lines.
 #
 # A push to steelbrain/release-rehearsal, and nothing else, also rehearses a publish for real: the
 # nightly's release, tagged rehearsal-<version>, which neither the prune nor the weekly's notes
@@ -28,7 +36,10 @@
 # What a job reaches: GitHub (this repository; vendor/qemu's fork at its gitlink; metal2vulkan,
 # reims-util and Ambrosia at what the tree pins; QEMU's subprojects from QEMU's mirrors on GitHub;
 # the actions below, by commit; MSYS2's installer), and what install-ctl.sh fetches beside it:
-# crates.io, Rust's toolchain server, and the packages of Ubuntu, Homebrew and MSYS2.
+# crates.io, Rust's toolchain server, and the packages of Ubuntu, Homebrew and MSYS2. The Reims OS
+# jobs reach Docker Hub (Arch Linux's image, by its tag: the ISO is built from the repositories
+# as they are on the day), Arch Linux's mirrors, CachyOS's mirror and keyserver.ubuntu.com
+# (os/build-iso.sh), besides GitHub, crates.io and Rust's toolchain server.
 
 name: Release
 
@@ -40,6 +51,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/release.sh
+      - os/**
 
 permissions:
   contents: read
@@ -183,9 +195,107 @@ jobs:
         continue-on-error: true
         run: df -h .
 
+  # Reims OS, in Arch Linux's container, privileged: mkarchiso's pacstrap mounts proc, sysfs and
+  # devtmpfs in the tree it fills. The packages carry the run's version: build-pkgs.sh reads it
+  # from the commit as release.sh's `version` does, and the job checks that the two agree. The
+  # ISO, reimsos-<version>-x86_64.iso, must stay under 2 GiB, the most a release takes in one
+  # file: build-iso.sh fails this job, and this job alone, where it is not.
+  os:
+    name: Reims OS
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    container:
+      image: archlinux:base-devel
+      options: --privileged
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # QEMU's subprojects from QEMU's mirrors on GitHub, as the builds above take them.
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: url.https://github.com/qemu/.insteadOf
+      GIT_CONFIG_VALUE_0: https://gitlab.com/qemu-project/
+    steps:
+      # git, for the checkout below to be a repository (without it, the action downloads the
+      # tree as an archive): build-pkgs.sh reads the commit's version and clones it.
+      - name: Install git
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm --needed git
+      # The whole tree: reims-vgpu's build clones it, and fetches vendor/qemu into the clone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - name: os/build-pkgs.sh
+        run: |
+          os/build-pkgs.sh --out "$GITHUB_WORKSPACE/out/repo"
+          got=$(cat "$GITHUB_WORKSPACE/out/repo/version.txt")
+          [ "$got" = "$VERSION" ] || { echo "::error::the packages' version is $got, not the run's $VERSION"; exit 1; }
+      - name: os/build-iso.sh
+        run: |
+          os/build-iso.sh --out "$GITHUB_WORKSPACE/out/iso" --work /tmp/reimsos-work \
+            --repo "$GITHUB_WORKSPACE/out/repo" --version "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reimsos-repo
+          path: out/repo/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      # The ISO, its package list and SHA256SUMS, and for os/check-iso.sh, which boots it in the
+      # lab, the ISO's kernel, initramfs and volume label.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reimsos-iso
+          path: out/iso/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # Reims OS's packages installed, each check in a new container of its own: a fresh install with
+  # its first start's migrations, and pacman's refusal of a package whose bytes are not the
+  # repository's.
+  os-check:
+    name: Reims OS's packages, ${{ matrix.mode }}
+    needs: [version, os]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fresh, corrupt]
+    container:
+      image: archlinux:base-devel
+    steps:
+      # git, for the checkout below to fetch os/ alone.
+      - name: Install git
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: os
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reimsos-repo
+          path: repo
+      - name: os/check-pkgs.sh ${{ matrix.mode }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          os/check-pkgs.sh "$MODE" "$RUNNER_TEMP/out" "$GITHUB_WORKSPACE/repo"
+          for f in "$RUNNER_TEMP"/out/*.txt; do
+            if [ -f "$f" ]; then echo "== ${f##*/}"; cat "$f"; fi
+          done
+
   publish:
     name: Publish
-    needs: [version, build]
+    needs: [version, build, os, os-check]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success'
       && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
@@ -198,6 +308,9 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       COMMIT: ${{ needs.version.outputs.commit }}
       GH_REPO: ${{ github.repository }}
+      # Whether the release takes Reims OS's files: only where its build and its checks passed.
+      # Its jobs' results hold nothing else here, so their failure withholds no binary.
+      REIMSOS: ${{ needs.os.result == 'success' && needs.os-check.result == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,12 +326,31 @@ jobs:
           pattern: archive-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.result == 'success' && env.REIMSOS == 'true'
+        with:
+          name: reimsos-iso
+          path: reimsos
+      # The two files a release takes, checked against the ISO build's own SHA256SUMS.
+      - name: Reims OS's ISO and its package list
+        if: needs.build.result == 'success' && env.REIMSOS == 'true'
+        working-directory: reimsos
+        run: |
+          iso=reimsos-$VERSION-x86_64.iso pkgs=reimsos-$VERSION-x86_64.pkgs.txt
+          grep -E " [*]?($iso|$pkgs)\$" SHA256SUMS | sha256sum -c -
+          cp -- "$iso" "$pkgs" ../dist/
       - name: SHA256SUMS
         if: needs.build.result == 'success'
         working-directory: dist
         run: |
-          set -- *
-          [ $# = 4 ] || { ls -l; echo "::error::$# files, not the four platforms' archives"; exit 1; }
+          set -- reims-vgpu-*
+          [ $# = 4 ] || { ls -l; echo "::error::$# archives, not the four platforms'"; exit 1; }
+          want=0
+          [ "$REIMSOS" != true ] || want=2
+          set -- reimsos-*
+          [ -e "$1" ] || set --
+          [ $# = "$want" ] || { ls -l; echo "::error::$# of Reims OS's files, not $want"; exit 1; }
+          [ "$REIMSOS" = true ] || echo "::warning::Reims OS's jobs failed: the release gets the archives alone, and its notes say why"
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           ls -l

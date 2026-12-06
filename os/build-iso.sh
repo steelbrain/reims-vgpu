@@ -3,11 +3,11 @@
 # Builds Reims OS's installer ISO from os/profile with archiso's mkarchiso, on CachyOS's
 # repositories and Arch Linux's.
 #
-#   os/build-iso.sh [--out DIR] [--work DIR] [--repo DIR]
+#   os/build-iso.sh [--out DIR] [--work DIR] [--repo DIR] [--version VERSION]
 #
 # It runs as root in an Arch Linux container that may mount (docker's or podman's --privileged,
 # as root): mkarchiso's pacstrap mounts proc, sysfs and devtmpfs in the tree it fills. In CI that
-# is .github/workflows/reimsos-iso.yml's job, in archlinux:base-devel. By hand:
+# is the Reims OS job of .github/workflows/release.yml, in archlinux:base-devel. By hand:
 #
 #   docker run --rm --privileged -v "$PWD:/src" archlinux:base-devel /src/os/build-iso.sh --out /src/out
 #
@@ -25,9 +25,11 @@
 #   4. runs mkarchiso, which installs os/profile/packages.x86_64 from the repositories
 #      os/profile/pacman.conf names, as they are on the build's day: the ISO is not
 #      reproducible, and its package list, written beside it, records what it holds;
-#   5. writes into the out directory the ISO, reimsos-<date>-x86_64.iso, its package list
-#      (.pkgs.txt), SHA256SUMS, and for os/check-iso.sh the ISO's kernel and initramfs and the
-#      ISO's volume label (iso-label.txt), which its kernel finds the ISO by;
+#   5. writes into the out directory the ISO, reimsos-<version>-x86_64.iso (<version> is
+#      --version's, a release's version such as 2026-12-06.37a1d7a, else the build's day in UTC,
+#      2026.12.06), its package list (.pkgs.txt), SHA256SUMS, and for os/check-iso.sh the ISO's
+#      kernel and initramfs and the ISO's volume label (iso-label.txt), which its kernel finds the
+#      ISO by;
 #   6. fails where the ISO is 2 GiB or more, the most a GitHub release takes in one file.
 #
 # What it reaches: Arch Linux's mirrors (the container's mirrorlist), CachyOS's mirror (the
@@ -39,6 +41,7 @@ profile=$here/profile
 out=$PWD/out
 work=/tmp/reimsos-work
 repo=''
+version=''
 
 die() {
     echo "build-iso: $*" >&2
@@ -50,10 +53,14 @@ while (($#)); do
         --out) out=${2:?--out takes a directory}; shift 2 ;;
         --work) work=${2:?--work takes a directory}; shift 2 ;;
         --repo) repo=$(cd "${2:?--repo takes a directory}" && pwd -P); shift 2 ;;
+        --version) version=${2:?--version takes a version}; shift 2 ;;
         -h | --help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d'; exit 0 ;;
-        *) die "unknown argument $1 (--out DIR, --work DIR, --repo DIR)" ;;
+        *) die "unknown argument $1 (--out DIR, --work DIR, --repo DIR, --version VERSION)" ;;
     esac
 done
+# The releases' form: the commit's day in UTC and the first 7 characters of its hash.
+[[ -z $version || $version =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}$ ]] ||
+    die "--version $version is not a release's version, yyyy-mm-dd.sha7"
 
 [[ $(id -u) == 0 ]] || die "run it as root, in an Arch Linux container (the header says how)"
 [[ -f /etc/arch-release ]] || die "run it in an Arch Linux container: mkarchiso is Arch Linux's"
@@ -125,7 +132,7 @@ shopt -s nullglob
 isos=("$work"/iso-out/*.iso)
 ((${#isos[@]} == 1)) || die "mkarchiso wrote ${#isos[@]} ISOs, not one: ${isos[*]}"
 iso=${isos[0]}
-name=reimsos-$(date -u +%Y.%m.%d)-x86_64
+name=reimsos-${version:-$(date -u +%Y.%m.%d)}-x86_64
 mv -f "$iso" "$out/$name.iso"
 cp "$work/mkarchiso/iso/arch/pkglist.x86_64.txt" "$out/$name.pkgs.txt"
 
