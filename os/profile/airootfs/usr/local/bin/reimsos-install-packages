@@ -1,16 +1,18 @@
 #!/bin/bash
 # Installs Reims OS's own packages into the system the installer installs: reimsos, which brings
 # reimsos-settings and reims-vgpu (reims-ctl), from the repository inside this image,
-# /usr/share/reimsos/repo (os/build-iso.sh --repo), and their dependencies from the repositories
-# of the installed system's pacman.conf, as the installer's pacstrap installed it.
+# /usr/share/reimsos/repo (os/build-iso.sh --repo), with no network. The repository carries the
+# closure of their dependencies; the installed system's own packages meet those it has already,
+# and the rest come from the repository. pacman reads a pacman.conf that names this repository
+# alone, so a dependency missing from it fails the install, saying which, rather than download.
 #
 # The installer runs it right after its pacstrap (shellprocess@reimsos-packages,
 # /etc/calamares/settings.conf), outside the installed system, with that system's root; so
 # reimsos-settings' pacman hook makes os-release Reims OS's before the kernel's boot entries are
 # written, which take their name from it. pacman runs in that root (--sysroot), on its database,
-# keyring and hooks, with a copy of its pacman.conf that adds the repository, both under the
-# root's /run, the tmpfs the installer mounts for the install: the installed pacman.conf names
-# no repository of this image, and the repository's database is removed after the install.
+# keyring and hooks; the repository and the pacman.conf are copied under the root's /run, the
+# tmpfs the installer mounts for the install, and the repository's database is removed after
+# it: the installed system's pacman.conf names no repository of this image.
 #
 #   reimsos-install-packages ROOT
 set -euo pipefail
@@ -28,19 +30,17 @@ work=/run/reimsos-install
 }
 
 mkdir -p "$root$work/repo"
-cp "$repo"/reimsos.db "$repo"/reimsos.files "$repo"/*.pkg.tar.zst "$root$work/repo/"
-{
-    cat "$root/etc/pacman.conf"
-    printf '%s\n' '' "# Reims OS's own packages, from the installer's image, for this install only." \
-        '[reimsos]' 'SigLevel = Never' "Server = file://$work/repo"
-} > "$root$work/pacman.conf"
+cp -L "$repo"/reimsos.db "$repo"/reimsos.files "$repo"/*.pkg.tar.zst "$root$work/repo/"
+printf '%s\n' "# Reims OS's packages from the installer's image, for this install alone." \
+    '[options]' 'Architecture = auto' 'CheckSpace' '' \
+    '[reimsos]' 'SigLevel = Never' "Server = file://$work/repo" > "$root$work/pacman.conf"
 
 status=0
 pacman --sysroot "$root" --config "$work/pacman.conf" -Sy --noconfirm --needed reimsos || status=$?
 rm -f "$root"/var/lib/pacman/sync/reimsos.db "$root"/var/lib/pacman/sync/reimsos.files
-rm -rf "$root$work"
+rm -rf "${root:?}$work"
 if ((status != 0)); then
-    echo "reimsos-install-packages: pacman could not install reimsos (exit $status)" >&2
+    echo "reimsos-install-packages: pacman could not install reimsos from this image (exit $status)" >&2
     exit "$status"
 fi
 pacman --sysroot "$root" -Q reimsos reimsos-settings reims-vgpu

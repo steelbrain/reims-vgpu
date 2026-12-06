@@ -19,19 +19,20 @@
 #   3. copies os/profile into the work directory and links the systemd units that
 #      os/profile/units-enabled names into its root file system, and masks those
 #      os/profile/units-masked names (the tree holds no links);
-#   3b. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries it in the
-#      live system at /usr/share/reimsos/repo, which the live system's pacman.conf names as
-#      [reimsos], for the installer, which installs reimsos from it into the installed system
-#      (airootfs/usr/local/bin/reimsos-install-packages); without it the ISO carries none, and
-#      its installer stops at that step, saying so;
+#   3b. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries them in
+#      the live system at /usr/share/reimsos/repo, with the closure of their dependencies from
+#      the repositories below, in a repository the live system's pacman.conf names as
+#      [reimsos], for the installer, which installs reimsos from it alone, with no network, into
+#      the installed system (airootfs/usr/local/bin/reimsos-install-packages); without it the
+#      ISO carries none, and its installer stops at that step, saying so;
 #   4. runs mkarchiso, which installs os/profile/packages.x86_64 from the repositories
 #      os/profile/pacman.conf names, as they are on the build's day: the ISO is not
 #      reproducible, and its package list, written beside it, records what it holds;
 #   5. writes into the out directory the ISO, reimsos-<version>-x86_64.iso (<version> is
 #      --version's, a release's version such as 2026-12-06.37a1d7a, else the build's day in UTC,
-#      2026.12.06), its package list (.pkgs.txt), SHA256SUMS, and for os/check-iso.sh the ISO's
-#      kernel and initramfs and the ISO's volume label (iso-label.txt), which its kernel finds the
-#      ISO by;
+#      2026.12.06), its package list (.pkgs.txt: the live system's, then the repository's),
+#      SHA256SUMS, and for os/check-iso.sh the ISO's kernel and initramfs and the ISO's volume
+#      label (iso-label.txt), which its kernel finds the ISO by;
 #   6. fails where the ISO is 2 GiB or more, the most a GitHub release takes in one file.
 #
 # What it reaches: Arch Linux's mirrors (the container's mirrorlist), CachyOS's mirror (the
@@ -113,17 +114,34 @@ if grep -Eiq '^[[:space:]]*SigLevel[[:space:]]*=.*Never|reimsos|file://' \
     die "airootfs/etc/pacman-more.conf, the installed system's pacman.conf, names SigLevel = Never, reimsos or a file:// server"
 fi
 
-# Reims OS's own packages, for the installer, where --repo gives them: the repository inside the
-# live system's image, which its pacman.conf names, and the installer's install of them a copy of
-# the installed system's pacman.conf for that install alone. SigLevel = Never: the packages are in
-# the same image as that pacman and its keyring, which the ISO's SHA256SUMS covers, so a key
-# would add nothing; pacman still checks each package against its database's checksum.
+# Reims OS's own packages, for the installer, where --repo gives them, with every package they
+# depend on: the repository inside the live system's image, which its pacman.conf names. The
+# installer installs reimsos from this repository alone, with no network
+# (reimsos-install-packages), so it carries the whole closure of our packages' dependencies, as
+# the repositories the ISO is built from have them on the build's day; the installed system's
+# own packages meet those it already has. SigLevel = Never: the packages are in the same image as
+# that pacman and its keyring, which the ISO's SHA256SUMS covers, so a key would add nothing;
+# pacman still checks each package against its database's checksum.
+carried=$work/profile/airootfs/usr/share/reimsos/repo
 if [[ -n $repo ]]; then
     [[ -f $repo/reimsos.db ]] || die "$repo has no reimsos.db: give os/build-pkgs.sh's --out directory"
-    echo "build-iso: carrying the repository $repo"
-    mkdir -p "$work/profile/airootfs/usr/share/reimsos/repo"
-    cp "$repo"/reimsos.db "$repo"/reimsos.files "$repo"/*.pkg.tar.zst \
-        "$work/profile/airootfs/usr/share/reimsos/repo/"
+    echo "build-iso: carrying the repository $repo, with its packages' dependencies"
+    mkdir -p "$carried"
+    cp "$repo"/*.pkg.tar.zst "$carried/"
+    # The closure, resolved and downloaded on an empty package database, so none counts as
+    # installed.
+    db=$work/deps-db
+    mkdir -p "$db"
+    pacman --config "$profile/pacman.conf" --dbpath "$db" -Sy > /dev/null
+    mapfile -t deps < <(pacman --config "$profile/pacman.conf" --dbpath "$db" -Up \
+        --print-format '%n' "$carried"/*.pkg.tar.zst | grep -vxE 'reimsos|reimsos-settings|reims-vgpu')
+    ((${#deps[@]} > 0)) || die "found no dependencies of the packages in $repo"
+    pacman --config "$profile/pacman.conf" --dbpath "$db" -Sw --noconfirm --cachedir "$carried" \
+        "${deps[@]}" > /dev/null
+    rm -f "$carried"/*.sig
+    (cd "$carried" && repo-add -q reimsos.db.tar.zst ./*.pkg.tar.zst)
+    echo "build-iso: the repository carries $(find "$carried" -name '*.pkg.tar.zst' | wc -l)" \
+        "packages, $(du -sm "$carried" | cut -f1) MiB: ours and ${#deps[@]} dependencies"
     printf '%s\n' '' "# Reims OS's own packages, inside this image (os/build-iso.sh --repo)." \
         '[reimsos]' 'SigLevel = Never' 'Server = file:///usr/share/reimsos/repo' \
         >> "$work/profile/airootfs/etc/pacman.conf"
@@ -139,7 +157,14 @@ isos=("$work"/iso-out/*.iso)
 iso=${isos[0]}
 name=reimsos-${version:-$(date -u +%Y.%m.%d)}-x86_64
 mv -f "$iso" "$out/$name.iso"
-cp "$work/mkarchiso/iso/arch/pkglist.x86_64.txt" "$out/$name.pkgs.txt"
+# The live system's packages, then the repository's, each `name version`.
+{
+    cat "$work/mkarchiso/iso/arch/pkglist.x86_64.txt"
+    if [[ -n $repo ]]; then
+        echo "# the repository /usr/share/reimsos/repo, for the installer"
+        pacman -Qp "$carried"/*.pkg.tar.zst
+    fi
+} > "$out/$name.pkgs.txt"
 
 # For os/check-iso.sh, which boots the ISO's kernel directly to measure each session.
 boot=$work/mkarchiso/iso/arch/boot/x86_64
@@ -153,6 +178,6 @@ echo "$label" > "$out/iso-label.txt"
 
 size=$(stat -c %s "$out/$name.iso")
 echo "build-iso: $out/$name.iso: $size bytes ($((size / 1024 / 1024)) MiB), label $label"
-echo "build-iso: $(grep -c . "$out/$name.pkgs.txt") packages"
+echo "build-iso: $(grep -c '^[^#]' "$out/$name.pkgs.txt") packages"
 ((size < release_file_limit)) ||
     die "the ISO is $size bytes: a GitHub release takes files under 2 GiB ($release_file_limit bytes)"
