@@ -2633,6 +2633,34 @@ macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on
 AHCI.
 
+**Measured** on 2026-12-05, with reims-ctl, the guest set and the option ROM
+of the move's change, each boot from a qcow2 overlay of a kept disk:
+- On a Linux host, the library on a Radeon 780M (RADV): six VMs whose
+  settings a reims-ctl of 2026-11-07 wrote, with no `disk_controller`,
+  running macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2.
+  `reims-ctl command` showed each with its disk on NVMe. At each one's first
+  start the start printed the move's line and the settings then named
+  `nvme`; the guest's boot volume was on `QEMU NVMe Ctrl` (PCI-Express), and
+  the guest answered SSH 11 to 16 s, and ran its Dock 14 to 18 s, after
+  `reims-ctl start` returned. The second start printed no line and booted
+  from NVMe again. The 26.7.2 VM with its offline installer attached kept
+  its disk on SATA (`QEMU HARDDISK`) and started its installed macOS; the
+  15.8.2 VM set to `ahci` stayed on SATA. None of the 14 boots logged a
+  `reims-vgpu: fatal` line.
+- On a Windows host, under WHPX with the library on a UHD 630: VMs on an
+  overlay of an installed macOS 26.7.2 disk, made by `reims-ctl create
+  --disk` with the `disk_controller` line then taken out of their settings.
+  The first start moved the disk to NVMe, printing the line, and the guest
+  answered SSH 32 s and ran its Dock 38 s after the start returned, its boot
+  volume on `QEMU NVMe Ctrl`; the second start printed nothing and booted
+  from NVMe again. With Recovery 26's image attached and the firmware
+  variables of the VM the disk was installed in, the disk stayed on SATA and
+  the guest started its installed macOS; set to `ahci`, it stayed on SATA.
+  No boot logged a `reims-vgpu: fatal` line.
+- `reims-ctl command` of the commit before the move and of the move's commit
+  give the same QEMU command for settings that name no controller with an
+  installer attached, and for settings that name `ahci`.
+
 **Measured** on 2026-11-12, with the guest set and option ROM of
 `a379a5a45`, each guest given 6 GiB:
 - Recovery 26.6.2 (25G83), the image `reims-ctl create --macos tahoe`
