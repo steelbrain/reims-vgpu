@@ -818,7 +818,8 @@ pub struct SetArgs {
     pub displays: Option<u32>,
     /// The system disk's controller: ahci (SATA), nvme or virtio (virtio-blk, tried with an
     /// installed macOS 26 alone). Once macOS is installed, eject the installer before a move, or
-    /// OpenCore may start it
+    /// OpenCore may start it. A VM made before NVMe was the default moves to NVMe by itself at
+    /// its first start with no installer attached; ahci keeps it on SATA
     #[arg(long)]
     pub disk_controller: Option<String>,
     /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points:
@@ -1072,8 +1073,18 @@ pub fn script_comment(vm: &Vm) -> String {
             "With no screen here, it runs headless under -display none".into()
         }
     };
+    // The command has the disk on NVMe where the start moves it there, which only the start
+    // saves (runtime::invocation_for_print).
+    let moved = match &vm.config.q35 {
+        Some(q) if q.moves_to_nvme() => {
+            "\nIts disk is on NVMe here: its settings name no disk controller, so reims-ctl start \
+             moves the disk from SATA to NVMe, and saves that in its settings."
+        }
+        _ => "",
+    };
     format!(
-        "{}: the QEMU command reims-ctl {} runs for this VM.\n{screen}; QMP is at the -qmp socket.",
+        "{}: the QEMU command reims-ctl {} runs for this VM.\n{screen}; QMP is at the -qmp \
+         socket.{moved}",
         vm.name(),
         env!("CARGO_PKG_VERSION")
     )
@@ -1446,6 +1457,17 @@ fn window_sizes_named(d: &vm::Display) -> String {
     }
 }
 
+/// The system disk's controller as [`describe`] says it: the one it is on, and for a VM whose
+/// settings name none, when a start moves it to NVMe (`Q35::moves_to_nvme`).
+fn controller_named(q: &vm::Q35) -> String {
+    let now = q.controller().describe();
+    match q.disk_controller {
+        Some(_) => now.to_string(),
+        None if q.installer.is_none() => format!("{now}, NVMe from its next start"),
+        None => format!("{now}, NVMe from its first start after its installer is ejected"),
+    }
+}
+
 /// Lines describing a VM, for `show` and the interface's details: its state as QEMU's pid has
 /// it, paused where `full` says the host's disk is full ([`runtime::DiskFull`]).
 pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(String, String)> {
@@ -1469,7 +1491,7 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
             format!(
                 "{disk_name} ({}, {})",
                 c.disk_format.as_str(),
-                q.disk_controller.describe()
+                controller_named(q)
             ),
         ),
         None => add("disk", format!("{disk_name} ({})", c.disk_format.as_str())),
@@ -1728,7 +1750,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     if let Some(d) = &a.disk_controller {
         let d = vm::DiskController::parse(d)?;
         match &mut c.q35 {
-            Some(q) => q.disk_controller = d,
+            Some(q) => q.disk_controller = Some(d),
             None => bail!("{}: --disk-controller is for x86-64 VMs", c.name),
         }
     }

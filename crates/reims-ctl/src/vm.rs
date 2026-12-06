@@ -196,7 +196,9 @@ impl Graphics {
 #[serde(rename_all = "kebab-case")]
 pub enum DiskController {
     /// A SATA disk on ICH9's AHCI controller, at [`Q35::disk_port`]: the disk of a VM whose
-    /// settings name no controller, as those of every VM made before NVMe was the default do.
+    /// settings choose it, and of one whose settings name no controller, as those of every VM
+    /// made before NVMe was the default do, until a start moves it to NVMe
+    /// ([`Q35::moves_to_nvme`]).
     #[default]
     Ahci,
     /// An NVMe controller of its own, at slot 10: the disk of every VM reims-ctl makes, whose
@@ -238,10 +240,6 @@ impl DiskController {
             .into_iter()
             .find(|d| d.id() == s.trim())
             .with_context(|| format!("the disk controller is ahci, nvme or virtio, not {s:?}"))
-    }
-
-    fn is_ahci(&self) -> bool {
-        *self == DiskController::Ahci
     }
 }
 
@@ -595,23 +593,61 @@ pub struct Q35 {
     pub cpu_model: String,
     #[serde(default = "default_cpu_flags")]
     pub cpu_flags: String,
-    /// The system disk's controller: NVMe for every VM reims-ctl makes, and SATA where the
-    /// settings name none, so a VM made before NVMe was the default keeps its disk on SATA. The
-    /// settings may move it to another, before macOS is installed or after. OpenCore's saved
+    /// The system disk's controller, where the settings name one ([`Q35::controller`]): NVMe for
+    /// every VM reims-ctl makes. Settings that name none, as those of every VM made before NVMe
+    /// was the default do, have the disk on SATA until a start moves it to NVMe and names NVMe
+    /// here ([`Q35::moves_to_nvme`]); settings that name SATA keep it there, written as `ahci`.
+    /// The settings may move it to another, before macOS is installed or after. OpenCore's saved
     /// boot entry names the controller and the port, so after an installed VM's move an attached
     /// installer may boot instead.
-    #[serde(default, skip_serializing_if = "DiskController::is_ahci")]
-    pub disk_controller: DiskController,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_controller: Option<DiskController>,
     /// The system disk's AHCI port, on [`DiskController::Ahci`]: 3, after OpenCore's 2.
     #[serde(default = "default_disk_port")]
     pub disk_port: u32,
 }
 
 impl Q35 {
+    /// The controller the system disk is on with the settings as they are: the one they name,
+    /// or SATA where they name none.
+    pub fn controller(&self) -> DiskController {
+        self.disk_controller.unwrap_or(DiskController::Ahci)
+    }
+
+    /// Whether a start moves the system disk from SATA to NVMe, the controller of every VM
+    /// reims-ctl makes, and names NVMe in the settings ([`crate::runtime::prepare`]): where the
+    /// settings name no controller, as those of a VM made before NVMe was the default do, and no
+    /// installer is attached. An attached installer keeps the disk on SATA until it is ejected:
+    /// an install in progress finds its next stage on the disk by its SATA path, and OpenCore,
+    /// whose saved boot entry names that path, may boot the installer instead of a disk moved.
+    pub fn moves_to_nvme(&self) -> bool {
+        self.disk_controller.is_none() && self.installer.is_none()
+    }
+
+    /// Names NVMe as the system disk's controller where a start moves the disk there
+    /// ([`Q35::moves_to_nvme`]); whether it did.
+    pub fn move_to_nvme(&mut self) -> bool {
+        let moves = self.moves_to_nvme();
+        if moves {
+            self.disk_controller = Some(DiskController::Nvme);
+        }
+        moves
+    }
+
+    /// The controller the next start puts the system disk on: NVMe where it moves the disk
+    /// there ([`Q35::moves_to_nvme`]), else [`Q35::controller`].
+    pub fn controller_at_start(&self) -> DiskController {
+        if self.moves_to_nvme() {
+            DiskController::Nvme
+        } else {
+            self.controller()
+        }
+    }
+
     /// The AHCI port the installer is attached at: 4, past OpenCore's 2 and the system disk's
     /// 3, or 5 past an AHCI system disk on 4.
     pub fn installer_port(&self) -> u32 {
-        if self.disk_controller == DiskController::Ahci && self.disk_port == 4 {
+        if self.controller() == DiskController::Ahci && self.disk_port == 4 {
             5
         } else {
             4
@@ -626,7 +662,7 @@ impl Q35 {
             .filter(|&p| {
                 p != 2
                     && p != self.installer_port()
-                    && !(self.disk_controller == DiskController::Ahci && p == self.disk_port)
+                    && !(self.controller() == DiskController::Ahci && p == self.disk_port)
             })
             .collect()
     }
@@ -1454,7 +1490,7 @@ pub(crate) mod tests {
                 installer: Some("/isos/BaseSystem.img".into()),
                 cpu_model: default_cpu_model(),
                 cpu_flags: default_cpu_flags(),
-                disk_controller: DiskController::Nvme,
+                disk_controller: Some(DiskController::Nvme),
                 disk_port: 3,
             }),
             vmapple: None,
@@ -1504,7 +1540,7 @@ pub(crate) mod tests {
         assert!(c.check().is_ok());
         // On SATA at 3: 0, 1 and 5; at 4, the installer goes to 5: 0, 1 and 3.
         let sata = |port| Q35 {
-            disk_controller: DiskController::Ahci,
+            disk_controller: Some(DiskController::Ahci),
             disk_port: port,
             ..q.clone()
         };
@@ -1635,27 +1671,79 @@ pub(crate) mod tests {
         }
     }
 
-    /// A VM whose settings name no controller has its disk on SATA, and one on SATA saves
-    /// naming none.
+    /// A VM whose settings name no controller has its disk on SATA until a start moves it to
+    /// NVMe, which it does only with no installer attached; one whose settings name SATA saves
+    /// it as `ahci`, and keeps it there.
     #[test]
-    fn a_vm_naming_no_disk_controller_has_its_disk_on_sata() {
+    fn a_vm_naming_no_disk_controller_moves_to_nvme_and_one_naming_sata_stays() {
         let mut c = x86_64_config();
         let text = toml::to_string_pretty(&c).unwrap();
         assert!(text.contains("disk_controller = \"nvme\"\n"), "{text}");
-        let sata = text.replace("disk_controller = \"nvme\"\n", "");
-        let q = toml::from_str::<VmConfig>(&sata).unwrap().q35.unwrap();
-        assert_eq!(q.disk_controller, DiskController::Ahci);
-        c.q35.as_mut().unwrap().disk_controller = DiskController::Ahci;
+        let none = text.replace("disk_controller = \"nvme\"\n", "");
+        let mut q = toml::from_str::<VmConfig>(&none).unwrap().q35.unwrap();
+        assert_eq!(q.disk_controller, None);
+        assert_eq!(q.controller(), DiskController::Ahci);
+        c.q35.as_mut().unwrap().disk_controller = None;
+        assert_eq!(toml::to_string_pretty(&c).unwrap(), none);
+        // With its installer attached, it stays on SATA.
+        assert!(q.installer.is_some());
+        assert!(!q.moves_to_nvme());
+        assert_eq!(q.controller_at_start(), DiskController::Ahci);
+        assert!(!q.move_to_nvme());
+        assert_eq!(q.disk_controller, None);
+        // Ejected, it moves, once.
+        q.installer = None;
+        assert!(q.moves_to_nvme());
+        assert_eq!(q.controller_at_start(), DiskController::Nvme);
+        assert!(q.move_to_nvme());
+        assert_eq!(q.disk_controller, Some(DiskController::Nvme));
+        assert!(!q.move_to_nvme());
+        // SATA chosen is written, and read back as chosen: it never moves.
+        let sata = text.replace("\"nvme\"", "\"ahci\"");
+        c.q35.as_mut().unwrap().disk_controller = Some(DiskController::Ahci);
         assert_eq!(toml::to_string_pretty(&c).unwrap(), sata);
+        let mut q = toml::from_str::<VmConfig>(&sata).unwrap().q35.unwrap();
+        q.installer = None;
+        assert_eq!(q.disk_controller, Some(DiskController::Ahci));
+        assert!(!q.moves_to_nvme());
+        assert!(!q.move_to_nvme());
+        assert_eq!(q.controller_at_start(), DiskController::Ahci);
         // The settings name each controller by the id `set --disk-controller` takes.
         for d in DiskController::ALL {
             assert_eq!(DiskController::parse(d.id()).unwrap(), d);
             let named = text.replace("\"nvme\"", &format!("\"{}\"", d.id()));
             let q = toml::from_str::<VmConfig>(&named).unwrap().q35.unwrap();
-            assert_eq!(q.disk_controller, d);
+            assert_eq!(q.disk_controller, Some(d));
+            assert_eq!(q.controller(), d);
         }
         let e = DiskController::parse("sata").unwrap_err().to_string();
         assert!(e.contains("ahci, nvme or virtio"), "{e}");
+    }
+
+    /// Settings that name SATA keep `disk_controller = "ahci"` through a save over their file,
+    /// and settings that name none keep naming none ([`Vm::save`]).
+    #[test]
+    fn a_save_keeps_sata_chosen_apart_from_none_named() {
+        let env = crate::testenv::Env::new("vm-sata-kept");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = x86_64_config();
+        c.q35.as_mut().unwrap().disk_controller = None;
+        let none = toml::to_string_pretty(&c).unwrap();
+        assert!(!none.contains("disk_controller"), "{none}");
+        std::fs::write(dir.join(CONFIG_FILE), &none).unwrap();
+        let mut vm = Vm::load(&dir).unwrap();
+        vm.config.cpus += 1;
+        vm.save().unwrap();
+        let saved = std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap();
+        assert!(!saved.contains("disk_controller"), "{saved}");
+        vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Ahci);
+        vm.save().unwrap();
+        let saved = std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap();
+        assert!(saved.contains("disk_controller = \"ahci\"\n"), "{saved}");
+        let vm = Vm::load(&dir).unwrap();
+        let q = vm.config.q35.as_ref().unwrap();
+        assert_eq!(q.disk_controller, Some(DiskController::Ahci));
     }
 
     /// What an older reims-ctl saved for apple-gfx alone (video acceleration, HiDPI and the

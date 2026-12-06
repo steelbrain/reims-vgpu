@@ -1409,7 +1409,7 @@ fn make_q35(
         installer,
         cpu_model: default_cpu_model(),
         cpu_flags: default_cpu_flags(),
-        disk_controller: DiskController::Nvme,
+        disk_controller: Some(DiskController::Nvme),
         disk_port: 3,
     });
     Ok(Vm {
@@ -2625,9 +2625,9 @@ esac
         assert!(!said.contains("Setup Assistant"), "{said}");
     }
 
-    /// A create puts an x86-64 VM's system disk on NVMe, and its settings name it, since settings
-    /// that name no controller are SATA's: the settings of every VM made before NVMe was the
-    /// default.
+    /// A create puts an x86-64 VM's system disk on NVMe, and its settings name it: settings that
+    /// name no controller are those of a VM made before NVMe was the default, whose disk a start
+    /// moves from SATA (`Q35::moves_to_nvme`).
     #[test]
     fn a_created_x86_64_vm_has_its_disk_on_nvme() {
         use crate::host::{Arch, Os};
@@ -2656,7 +2656,7 @@ esac
         let vm = create(spec, host, &mut |_| {}).unwrap();
         assert_eq!(
             vm.config.q35.as_ref().unwrap().disk_controller,
-            DiskController::Nvme
+            Some(DiskController::Nvme)
         );
         let saved = std::fs::read_to_string(vm.dir.join(crate::vm::CONFIG_FILE)).unwrap();
         assert!(saved.contains("disk_controller = \"nvme\"\n"), "{saved}");

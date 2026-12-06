@@ -1585,7 +1585,13 @@ impl App {
             let mut vm = vm;
             let mut said = Vec::new();
             let warned = runtime::prepare(&mut vm, &mut |s| said.push(s.to_string()));
-            let started = runtime::start(&vm, host, false, p)?;
+            // A start that fails still tells what was done to the VM first, as the move of its
+            // disk to NVMe, which stays.
+            let started = match runtime::start(&vm, host, false, p) {
+                Ok(started) => started,
+                Err(e) if said.is_empty() => return Err(e),
+                Err(e) => bail!("{e:#}; before that, {}", said.join("; ")),
+            };
             let mut s = started_line(vm.name(), started.pid, &started.window);
             for n in said.iter().chain(&warned).chain(&started.note) {
                 s.push_str("; ");
@@ -2485,12 +2491,14 @@ impl App {
                 "disk_controller",
                 "Disk controller",
                 options.to_vec(),
-                q.disk_controller.id(),
+                q.controller_at_start().id(),
                 "SATA, NVMe or virtio. macOS's installers and macOS find the disk on SATA or \
                  NVMe. On virtio an installed macOS 26 starts; other releases and the installers \
                  have not been tried there. Once macOS is installed, eject the installer before \
                  a move, or OpenCore may start it instead. Both can change while the VM runs, \
-                 and take effect at its next start.",
+                 and take effect at its next start. A VM made before NVMe was the default moves \
+                 to NVMe by itself at its first start with no installer attached; pick SATA to \
+                 keep it there.",
             ));
             fields.push(
                 Field::path(
@@ -3377,10 +3385,16 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     if f.is_shown("graphics") {
         c.graphics = Some(Graphics::parse(&f.choice("graphics"))?);
     }
+    // The form shows the controller the next start puts the disk on, and only a choice changed
+    // from it is saved: a VM whose settings name none keeps naming none, and moves to NVMe at a
+    // start as it would without the edit (Q35::moves_to_nvme), while SATA picked is saved.
     if f.is_shown("disk_controller")
         && let Some(q) = &mut c.q35
     {
-        q.disk_controller = DiskController::parse(&f.choice("disk_controller"))?;
+        let picked = DiskController::parse(&f.choice("disk_controller"))?;
+        if picked != q.controller_at_start() {
+            q.disk_controller = Some(picked);
+        }
     }
     // Hidden on VMware SVGA, which has one display, the displays, the resolution, the windows'
     // first size, borderless and the refresh rate stay as they were.
@@ -5066,42 +5080,67 @@ mod tests {
         assert!(draw_lacks(&mut terminal, &mut app).0);
     }
 
-    /// A VM's edit form offers its disk's controller as its settings have it, and saves the one
-    /// picked.
+    /// A VM's edit form offers its disk's controller as its next start has it, and saves the one
+    /// picked where it differs: a VM whose settings name none, made before NVMe was the default,
+    /// shows NVMe, which the start moves it to, with no installer attached, and SATA with one,
+    /// and keeps naming none unless another is picked; SATA picked is saved.
     #[test]
     fn the_edit_form_picks_a_vms_disk_controller() {
         let mut nvme = vm_row("n");
         let q = nvme.vm.as_mut().unwrap().config.q35.as_mut().unwrap();
-        q.disk_controller = DiskController::Nvme;
-        let mut app = test_app(vec![vm_row("t"), nvme]);
+        q.disk_controller = Some(DiskController::Nvme);
+        let mut installer = vm_row("i");
+        let q = installer.vm.as_mut().unwrap().config.q35.as_mut().unwrap();
+        q.installer = Some("/isos/BaseSystem.img".into());
+        let mut app = test_app(vec![vm_row("t"), nvme, installer]);
         app.table.select(Some(1));
         app.open_edit();
         assert_eq!(form(&app).choice("disk_controller"), "nvme");
+        // With its installer attached, it shows SATA, and an edit keeps it naming none.
+        app.overlay = None;
+        app.table.select(Some(2));
+        app.open_edit();
+        assert_eq!(form(&app).choice("disk_controller"), "ahci");
+        let mut vm = app.selected_vm().unwrap();
+        apply_edit(&mut vm, form(&app), None).unwrap();
+        assert_eq!(vm.config.q35.unwrap().disk_controller, None);
+        // With none, it shows NVMe, and an edit keeps it naming none.
         app.overlay = None;
         app.table.select(Some(0));
         app.open_edit();
-        assert_eq!(form(&app).choice("disk_controller"), "ahci");
+        assert_eq!(form(&app).choice("disk_controller"), "nvme");
+        let mut vm = vm_row("t").vm.unwrap();
+        apply_edit(&mut vm, form(&app), None).unwrap();
+        assert_eq!(vm.config.q35.unwrap().disk_controller, None);
         for _ in 0..form(&app).fields.len() {
             if form(&app).focused_key() == "disk_controller" {
                 break;
             }
             press(&mut app, [KeyCode::Down]);
         }
-        press(&mut app, [KeyCode::Right]);
-        let mut vm = vm_row("t").vm.unwrap();
-        apply_edit(&mut vm, form(&app), None).unwrap();
-        assert_eq!(vm.config.q35.unwrap().disk_controller, DiskController::Nvme);
-        // virtio is the next, and SATA again after it.
+        // virtio is the next, then SATA, each saved as picked.
         press(&mut app, [KeyCode::Right]);
         assert_eq!(form(&app).choice("disk_controller"), "virtio");
         let mut vm = vm_row("t").vm.unwrap();
         apply_edit(&mut vm, form(&app), None).unwrap();
         assert_eq!(
             vm.config.q35.unwrap().disk_controller,
-            DiskController::Virtio
+            Some(DiskController::Virtio)
         );
         press(&mut app, [KeyCode::Right]);
         assert_eq!(form(&app).choice("disk_controller"), "ahci");
+        let mut vm = vm_row("t").vm.unwrap();
+        apply_edit(&mut vm, form(&app), None).unwrap();
+        assert_eq!(
+            vm.config.q35.unwrap().disk_controller,
+            Some(DiskController::Ahci)
+        );
+        // NVMe again names none still: the start moves it.
+        press(&mut app, [KeyCode::Right]);
+        assert_eq!(form(&app).choice("disk_controller"), "nvme");
+        let mut vm = vm_row("t").vm.unwrap();
+        apply_edit(&mut vm, form(&app), None).unwrap();
+        assert_eq!(vm.config.q35.unwrap().disk_controller, None);
     }
 
     /// A VM's edit form shows its refresh rate, auto where it has none, and saves what is typed

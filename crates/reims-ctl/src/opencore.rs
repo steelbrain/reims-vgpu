@@ -2091,7 +2091,8 @@ pub(crate) mod tests {
         image_of(&files)
     }
 
-    /// A VM on reims-vgpu in `dir` whose OpenCore image is `image`, in `format`.
+    /// A VM on reims-vgpu in `dir` whose OpenCore image is `image`, in `format`, its disk on NVMe
+    /// as a VM reims-ctl makes has it.
     pub(crate) fn on_reims_vgpu(dir: &Path, image: &[u8], format: ImageFormat) -> Vm {
         let (file, format) = match format {
             ImageFormat::Raw => ("opencore.img", "raw"),
@@ -2112,6 +2113,7 @@ pub(crate) mod tests {
             opencore_format = "{format}"
             firmware_code = "OVMF_CODE.fd"
             firmware_vars = "OVMF_VARS.fd"
+            disk_controller = "nvme"
             "#
         );
         std::fs::write(dir.join(crate::vm::CONFIG_FILE), config).unwrap();

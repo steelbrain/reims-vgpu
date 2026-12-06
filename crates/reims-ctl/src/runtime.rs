@@ -666,7 +666,7 @@ pub fn install_steps(vm: &Vm) -> Option<String> {
     // QEMU's NVMe controller's QEMU NVMe Ctrl, and on virtio-blk, which has no model, macOS's
     // AppleVirtIO names the disk Apple Inc. VirtIO Block. Only the system disk is on NVMe or
     // virtio.
-    let media = match q.disk_controller {
+    let media = match q.controller() {
         DiskController::Ahci => sata_disk(vm, q, installer),
         DiskController::Nvme => "QEMU NVMe Ctrl Media".to_string(),
         DiskController::Virtio => "Apple Inc. VirtIO Block Media".to_string(),
@@ -1083,11 +1083,18 @@ pub fn trim_aux(vm: &Vm) -> Result<()> {
         .with_context(|| format!("write {}", trimmed.display()))
 }
 
-/// The invocation `start` would run, with QEMU's real path where it is installed. Refused, as
-/// `start` is, where this reims-ctl was updated since it started: the command would give the
-/// installed QEMU this build's option ROM ([`crate::update::refuse_replaced`]).
+/// The invocation `start` would run, with QEMU's real path where it is installed: with the
+/// system disk on NVMe where the start moves it there ([`Q35::moves_to_nvme`]), which only the
+/// start saves in the settings ([`prepare`]). Refused, as `start` is, where this reims-ctl was
+/// updated since it started: the command would give the installed QEMU this build's option ROM
+/// ([`crate::update::refuse_replaced`]).
 pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
     crate::update::refuse_replaced()?;
+    let mut moved = vm.clone();
+    if let Some(q) = moved.config.q35.as_mut() {
+        q.move_to_nvme();
+    }
+    let vm = &moved;
     let ctx = context(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
@@ -1220,7 +1227,9 @@ fn private_dir(d: &Path) -> Result<()> {
 }
 
 /// What a start of a stopped VM does to its settings and OpenCore image first, before [`start`]:
-/// an update's change that waited while it ran ([`crate::migrate::at_start`]); then a new image
+/// an update's change that waited while it ran ([`crate::migrate::at_start`]); the move of its
+/// disk from SATA to NVMe, for a VM whose settings name no controller ([`move_to_nvme`]); then a
+/// new image
 /// ([`crate::opencore::renew`]) for one on another device whose image loads reims-vgpu's guest kexts, as an image made for
 /// reims-vgpu does after a change of graphics, without them; and for one on reims-vgpu whose
 /// image holds other builds of them, or an older set of reims-vgpu's own kexts, as one an older
@@ -1243,6 +1252,7 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     }
     // An update's change that waited while the VM ran (crate::migrate).
     crate::migrate::at_start(vm, progress);
+    w.extend(move_to_nvme(vm, progress));
     let name = vm.name().to_string();
     if crate::opencore::holds_unused_guest_kexts(vm) {
         let graphics = vm.config.graphics().name();
@@ -1305,6 +1315,38 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         }
     }
     w
+}
+
+/// Moves the system disk of `vm` from SATA to NVMe, the controller of every VM reims-ctl makes,
+/// where its settings name no controller and no installer is attached ([`Q35::moves_to_nvme`]),
+/// as those of a VM made before NVMe was the default do: its settings are saved naming NVMe
+/// before QEMU starts, so the move happens once, and stays where the start then fails. One line
+/// to `progress` tells it, and how to move the disk back. Where the save is refused, the disk
+/// stays on SATA for this start, and a warning says why: QEMU never runs the disk on a
+/// controller its settings don't name.
+fn move_to_nvme(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Option<String> {
+    if !vm.config.q35.as_mut()?.move_to_nvme() {
+        return None;
+    }
+    let name = vm.name().to_string();
+    match vm.save() {
+        Ok(()) => {
+            progress(&format!(
+                "its disk moves from SATA to NVMe, as a new VM's is, and its settings now name \
+                 NVMe: reims-ctl set {name} --disk-controller ahci moves it back"
+            ));
+            None
+        }
+        Err(e) => {
+            if let Some(q) = vm.config.q35.as_mut() {
+                q.disk_controller = None;
+            }
+            Some(format!(
+                "{name}'s disk stays on SATA for this start: its settings couldn't be saved \
+                 naming NVMe ({e:#})"
+            ))
+        }
+    }
 }
 
 /// The systemd user unit a start runs a VM's QEMU in ([`launch`]): one per VM, so a start of a
@@ -4048,7 +4090,7 @@ mod tests {
             "{steps}"
         );
         let q = vm.config.q35.as_mut().unwrap();
-        q.disk_controller = DiskController::Nvme;
+        q.disk_controller = Some(DiskController::Nvme);
         let steps = install_steps(&vm).unwrap();
         assert!(steps.starts_with("To install macOS, start t:"), "{steps}");
         assert!(
@@ -4056,7 +4098,7 @@ mod tests {
             "{steps}"
         );
         assert!(!steps.contains("--disk-controller"), "{steps}");
-        vm.config.q35.as_mut().unwrap().disk_controller = DiskController::Virtio;
+        vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Virtio);
         let steps = install_steps(&vm).unwrap();
         assert!(
             steps.contains("erase it (Apple Inc. VirtIO Block Media) as APFS"),
@@ -4139,13 +4181,13 @@ mod tests {
             "{steps}"
         );
         // NVMe and virtio: the disk's own name, as before.
-        vm.config.q35.as_mut().unwrap().disk_controller = DiskController::Nvme;
+        vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Nvme);
         let steps = install_steps(&vm).unwrap();
         assert!(
             steps.contains("erase it (QEMU NVMe Ctrl Media) as APFS"),
             "{steps}"
         );
-        vm.config.q35.as_mut().unwrap().disk_controller = DiskController::Virtio;
+        vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Virtio);
         let steps = install_steps(&vm).unwrap();
         assert!(
             steps.contains("erase it (Apple Inc. VirtIO Block Media) as APFS"),
@@ -4220,5 +4262,159 @@ mod tests {
             !steps.contains("--network false") && steps.ends_with(on),
             "{steps}"
         );
+    }
+
+    /// The settings of an x86-64 VM as a reims-ctl from before NVMe was the default wrote them,
+    /// with no disk controller, in `dir`, with `more` at the end of its `[q35]` table.
+    fn sata_era_vm(dir: &Path, more: &str) -> Vm {
+        std::fs::create_dir_all(dir).unwrap();
+        let config = format!(
+            "name = \"old\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 4096\n\
+             disk = \"disk.qcow2\"\ndisk_format = \"qcow2\"\n\n[q35]\nopencore = \"opencore.qcow2\"\n\
+             firmware_code = \"OVMF_CODE.fd\"\nfirmware_vars = \"OVMF_VARS.fd\"\ndisk_port = 3\n{more}"
+        );
+        std::fs::write(dir.join(crate::vm::CONFIG_FILE), config).unwrap();
+        Vm::load(dir).unwrap()
+    }
+
+    fn settings(vm: &Vm) -> String {
+        std::fs::read_to_string(vm.dir.join(crate::vm::CONFIG_FILE)).unwrap()
+    }
+
+    /// What a start's preparation told of a move of the disk to NVMe.
+    fn moved_lines(vm: &mut Vm) -> Vec<String> {
+        let mut said = Vec::new();
+        prepare(vm, &mut |s| said.push(s.to_string()));
+        said.retain(|s| s.contains("NVMe"));
+        said
+    }
+
+    /// A start of a VM whose settings name no disk controller, as a VM made before NVMe was the
+    /// default has, moves its disk from SATA to NVMe: its settings name NVMe before QEMU starts,
+    /// one line says so and how to move it back, and the next start moves nothing. A start that
+    /// fails after the move leaves the settings naming NVMe.
+    #[test]
+    fn a_start_moves_a_disk_named_by_no_controller_to_nvme_once() {
+        let env = crate::testenv::Env::new("nvme-move");
+        let mut vm = sata_era_vm(&env.root.join("old"), "");
+        assert!(!settings(&vm).contains("disk_controller"));
+        assert_eq!(
+            moved_lines(&mut vm),
+            [
+                "its disk moves from SATA to NVMe, as a new VM's is, and its settings now name \
+                 NVMe: reims-ctl set old --disk-controller ahci moves it back"
+            ]
+        );
+        assert!(
+            settings(&vm).contains("\ndisk_controller = \"nvme\"\n"),
+            "{}",
+            settings(&vm)
+        );
+        let q = vm.config.q35.as_ref().unwrap();
+        assert_eq!(q.disk_controller, Some(DiskController::Nvme));
+        // The next start moves nothing, and says nothing of it.
+        let before = settings(&vm);
+        let mut again = Vm::load(&vm.dir).unwrap();
+        assert!(moved_lines(&mut again).is_empty());
+        assert_eq!(settings(&vm), before);
+        // A start that fails after the move (here, with no disk) leaves it on NVMe.
+        let mut fresh = sata_era_vm(&env.root.join("failing"), "");
+        assert_eq!(moved_lines(&mut fresh).len(), 1);
+        let linux = Host {
+            os: Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let e = start(&fresh, linux, true, &mut |_| {}).unwrap_err();
+        assert!(format!("{e:#}").contains("is missing"), "{e:#}");
+        let q = Vm::load(&fresh.dir).unwrap().config.q35.unwrap();
+        assert_eq!(q.disk_controller, Some(DiskController::Nvme));
+    }
+
+    /// A VM whose settings name no disk controller stays on SATA while an installer is attached,
+    /// its settings as they were, and moves at the first start after the installer is ejected;
+    /// one whose settings name SATA stays there.
+    #[test]
+    fn an_installer_or_sata_chosen_keeps_the_disk_on_sata() {
+        let env = crate::testenv::Env::new("nvme-kept");
+        let mut vm = sata_era_vm(
+            &env.root.join("installing"),
+            "installer = \"/isos/BaseSystem.img\"\n",
+        );
+        let before = settings(&vm);
+        assert!(moved_lines(&mut vm).is_empty());
+        assert_eq!(settings(&vm), before);
+        assert_eq!(vm.config.q35.as_ref().unwrap().disk_controller, None);
+        vm.config.q35.as_mut().unwrap().installer = None;
+        vm.save().unwrap();
+        assert_eq!(moved_lines(&mut vm).len(), 1);
+        assert!(settings(&vm).contains("disk_controller = \"nvme\"\n"));
+        // SATA chosen, as `set --disk-controller ahci` and the edit form save it.
+        let mut vm = sata_era_vm(&env.root.join("sata"), "disk_controller = \"ahci\"\n");
+        let before = settings(&vm);
+        assert!(moved_lines(&mut vm).is_empty());
+        assert_eq!(settings(&vm), before);
+        let q = vm.config.q35.as_ref().unwrap();
+        assert_eq!(q.disk_controller, Some(DiskController::Ahci));
+    }
+
+    /// The command a VM whose settings name no disk controller is shown (`reims-ctl command`) is
+    /// the one its next start runs, with the disk on NVMe, saying so, though only the start
+    /// saves it; with an installer attached, the disk stays on SATA. The host's disks it is given
+    /// take the AHCI ports the disk leaves: with three, the third moves from port 5 to port 3.
+    #[test]
+    fn the_command_of_a_vm_naming_no_controller_has_the_disk_its_start_moves() {
+        let env = crate::testenv::Env::new("nvme-command");
+        let mut vm = sata_era_vm(&env.root.join("old"), "");
+        vm.config.host_disks = ["ata-A_1", "ata-B_2", "ata-C_3"]
+            .map(|d| crate::vm::HostDiskChoice {
+                path: Path::new("/dev/disk/by-id").join(d),
+                name: String::new(),
+            })
+            .to_vec();
+        vm.save().unwrap();
+        let before = settings(&vm);
+        let linux = Host {
+            os: Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let disk_devices = |vm: &Vm| -> Vec<String> {
+            let a = invocation_for_print(vm, linux).unwrap().args;
+            (a.iter())
+                .filter(|x| x.contains("drive=disk") || x.contains("drive=hostdisk"))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            disk_devices(&vm),
+            [
+                "nvme,drive=disk,serial=reims-ctl,addr=0xa",
+                "ide-hd,bus=sata.0,drive=hostdisk0",
+                "ide-hd,bus=sata.1,drive=hostdisk1",
+                "ide-hd,bus=sata.3,drive=hostdisk2",
+            ]
+        );
+        let comment = crate::cli::script_comment(&vm);
+        assert!(
+            comment.contains("reims-ctl start moves the disk from SATA to NVMe"),
+            "{comment}"
+        );
+        assert_eq!(settings(&vm), before);
+        // Its start runs the same.
+        let mut started = Vm::load(&vm.dir).unwrap();
+        assert_eq!(moved_lines(&mut started).len(), 1);
+        assert_eq!(disk_devices(&started), disk_devices(&vm));
+        assert!(!crate::cli::script_comment(&started).contains("NVMe"));
+        // With an installer attached, the disk stays on SATA, port 3, and the third disk on 5.
+        vm.config.q35.as_mut().unwrap().installer = Some("/isos/BaseSystem.img".into());
+        assert_eq!(
+            disk_devices(&vm),
+            [
+                "ide-hd,bus=sata.3,drive=disk,rotation_rate=1",
+                "ide-hd,bus=sata.0,drive=hostdisk0",
+                "ide-hd,bus=sata.1,drive=hostdisk1",
+                "ide-hd,bus=sata.5,drive=hostdisk2",
+            ]
+        );
+        assert!(!crate::cli::script_comment(&vm).contains("NVMe"));
     }
 }

@@ -475,7 +475,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if q.installer.is_some() {
         disk.push_str(",cache.no-flush=on");
     }
-    match q.disk_controller {
+    match q.controller() {
         // On SATA's drive options: the guest's TRIMs are dropped, as SATA's are, since passed to
         // the image they held the guest's disk for seconds on btrfs (docs/qemu.md, "x86-64 macOS
         // guests: the disk on NVMe"). QEMU's NVMe controller needs a serial, and without an
@@ -959,7 +959,7 @@ pub(crate) mod tests {
                     installer: None,
                     cpu_model: default_cpu_model(),
                     cpu_flags: default_cpu_flags(),
-                    disk_controller: DiskController::Ahci,
+                    disk_controller: Some(DiskController::Ahci),
                     disk_port: 3,
                 }),
                 vmapple: None,
@@ -1459,7 +1459,7 @@ pub(crate) mod tests {
                 for raw in [false, true] {
                     let mut vm = q35_vm();
                     let q = vm.config.q35.as_mut().unwrap();
-                    q.disk_controller = controller;
+                    q.disk_controller = Some(controller);
                     if installer {
                         q.installer = Some("/isos/BaseSystem.img".into());
                     }
@@ -2139,7 +2139,7 @@ pub(crate) mod tests {
     #[test]
     fn a_disk_on_nvme_has_a_controller_of_its_own() {
         let mut vm = q35_vm();
-        vm.config.q35.as_mut().unwrap().disk_controller = DiskController::Nvme;
+        vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Nvme);
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
         assert!(has(
             &a,
@@ -2165,7 +2165,7 @@ pub(crate) mod tests {
     #[test]
     fn a_disk_on_virtio_is_a_device_of_its_own() {
         let mut vm = q35_vm();
-        vm.config.q35.as_mut().unwrap().disk_controller = DiskController::Virtio;
+        vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Virtio);
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
         assert!(has(
             &a,
@@ -2226,7 +2226,7 @@ pub(crate) mod tests {
         ] {
             for host in [linux(), windows] {
                 let mut vm = q35_vm();
-                vm.config.q35.as_mut().unwrap().disk_controller = controller;
+                vm.config.q35.as_mut().unwrap().disk_controller = Some(controller);
                 let a = invocation(&vm, &ctx(host)).unwrap().args;
                 let disk: Vec<&String> = a.iter().filter(|x| x.starts_with("id=disk,")).collect();
                 assert_eq!(disk.len(), 1, "{a:?}");
@@ -2271,7 +2271,7 @@ pub(crate) mod tests {
             1,
             "{a:?}"
         );
-        vm.config.q35.as_mut().unwrap().disk_controller = DiskController::Nvme;
+        vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Nvme);
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
         assert!(has(
             &a,
@@ -2303,14 +2303,14 @@ pub(crate) mod tests {
         assert!(has(&a, &["-device", "ide-hd,bus=sata.5,drive=installer"]));
         // On port 4 again where the disk is on a controller of its own, whatever its AHCI port.
         for d in [DiskController::Nvme, DiskController::Virtio] {
-            vm.config.q35.as_mut().unwrap().disk_controller = d;
+            vm.config.q35.as_mut().unwrap().disk_controller = Some(d);
             let a = invocation(&vm, &ctx(linux())).unwrap().args;
             assert!(
                 has(&a, &["-device", "ide-hd,bus=sata.4,drive=installer"]),
                 "{d:?}"
             );
         }
-        vm.config.q35.as_mut().unwrap().disk_controller = DiskController::Ahci;
+        vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Ahci);
         // The VM's copy of a DMG, in its directory.
         let q = vm.config.q35.as_mut().unwrap();
         q.installer = Some("installer.img".into());
