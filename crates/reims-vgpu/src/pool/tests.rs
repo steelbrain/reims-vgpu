@@ -2154,3 +2154,23 @@ fn a_snapshot_load_of_a_piece_with_no_capture_is_refused_before_any_block_is_tak
     assert!(host.calls().is_empty());
     assert!(pool.live().is_empty());
 }
+
+#[test]
+fn a_quiesce_that_finds_the_pool_still_busy_after_5_s_fails() {
+    let host = Arc::new(Host::default());
+    let hand = Arc::new(Hand::default());
+    let (pool, _blocks) = pool_at(range(64), &host, LONG, hand.clock());
+    // The zeroer runs, as far as the pool knows, and the clock passes the 5 s.
+    pool.shared.state.lock().zeroer = true;
+    let mover = {
+        let hand = Arc::clone(&hand);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            hand.on(Duration::from_secs(6));
+        })
+    };
+    assert_eq!(pool.quiesce(), Err(Error::HostResources));
+    mover.join().unwrap();
+    pool.shared.state.lock().zeroer = false;
+    assert_eq!(pool.quiesce(), Ok(()));
+}

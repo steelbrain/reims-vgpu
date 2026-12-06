@@ -1646,13 +1646,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         })
     }
 
-    fn quiesce_device(&self, control: Option<&GraphicsControl<P>>) {
+    fn quiesce_device(&self, control: Option<&GraphicsControl<P>>) -> Result<(), Error> {
         self.device.quiesce();
         if let Some(pool) = &self.pool {
-            pool.quiesce();
+            pool.quiesce()?;
         }
         let Some(control) = control else {
-            return;
+            return Ok(());
         };
         control.pool.wait_idle();
         control.icb_worker.flush();
@@ -1660,15 +1660,21 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         decoder.flush_workers();
         decoder.flush_all_surface_caches(&control.device);
         control.device.wait_idle();
+        Ok(())
     }
 
     /// Quiesces the graphics device prior to VM RAM & state snapshotting: pauses VBLANK/rings,
     /// drains pending compiles and workers, flushes dirty device-cached IOSurfaces back to Guest
-    /// RAM, and waits for GPU idle.
+    /// RAM, and waits for GPU idle. Fails (HostResources) where the pool's takes are still busy
+    /// after 5 s, leaving the device's quiesce as it found it.
     pub fn quiesce(&self) -> Result<(), Error> {
         entry::run(|_| {
-            self.quiesce_device(self.ending.upgrade().as_deref());
-            Ok(())
+            let was_quiesced = self.device.is_quiesced();
+            let quiesced = self.quiesce_device(self.ending.upgrade().as_deref());
+            if quiesced.is_err() && !was_quiesced {
+                self.device.unquiesce();
+            }
+            quiesced
         })
     }
 
@@ -1705,7 +1711,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         entry::run(|_| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             let started = control.pool.now();
-            self.quiesce_device(Some(&control));
+            self.quiesce_device(Some(&control))?;
             let decoder = control.decoder();
 
             let mut device_snapshot = Vec::new();

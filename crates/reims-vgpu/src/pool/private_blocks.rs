@@ -467,6 +467,10 @@ impl PrivateBlocks {
                 break;
             }
             if (self.inner.now)() >= deadline {
+                log::error!(
+                    "private blocks: snapshot refused: the contexts' takes were still busy after \
+                     5 s"
+                );
                 return Err(super::Error::HostResources);
             }
             std::thread::sleep(Duration::from_millis(2));

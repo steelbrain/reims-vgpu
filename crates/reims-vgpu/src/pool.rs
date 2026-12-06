@@ -1180,16 +1180,22 @@ impl Pool {
             .collect()
     }
 
-    /// Waits until in-flight pool take workers and zeroer are idle.
-    pub(crate) fn quiesce(&self) {
+    /// Waits until in-flight pool take workers and zeroer are idle. Still busy after 5 s, it
+    /// fails (HostResources), with an error line, so no snapshot reads a pool its workers still
+    /// change.
+    pub(crate) fn quiesce(&self) -> Result<(), Error> {
         let deadline = (self.shared.now)().saturating_add(Duration::from_secs(5));
         loop {
             let busy = {
                 let st = self.shared.state.lock();
                 st.workers > 0 || st.zeroer || st.serving > 0 || !st.asks.is_empty()
             };
-            if !busy || (self.shared.now)() >= deadline {
-                break;
+            if !busy {
+                return Ok(());
+            }
+            if (self.shared.now)() >= deadline {
+                log::error!("pool: snapshot refused: the pool's takes were still busy after 5 s");
+                return Err(Error::HostResources);
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1197,7 +1203,7 @@ impl Pool {
 
     /// Exports all live Shared Pool pieces (with raw bytes & BDA capture metadata) and carves.
     pub(crate) fn export_snapshot(&self) -> Result<PoolSnapshot, Error> {
-        self.quiesce();
+        self.quiesce()?;
         let st = self.shared.state.lock();
         let source = st.source.clone();
         let mut pieces = Vec::new();
@@ -1237,7 +1243,7 @@ impl Pool {
 
     /// Restores Shared Pool pieces at their exact GPAs and Vulkan BDAs, and asks host to map them.
     pub(crate) fn import_snapshot(&self, snap: &PoolSnapshot) -> Result<(), Error> {
-        self.quiesce();
+        self.quiesce()?;
         let source = {
             let st = self.shared.state.lock();
             st.source.clone()
