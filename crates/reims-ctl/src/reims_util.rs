@@ -129,6 +129,19 @@ pub fn stale(bin: &Path) -> Option<String> {
     })
 }
 
+/// [`stale`]'s note of the reims-util reims-ctl runs ([`binary`]), where it has one.
+pub fn stale_note() -> Option<String> {
+    binary().ok().and_then(|b| stale(&b))
+}
+
+/// What a warning of an OpenCore image's failed renewal says before its `reims-ctl
+/// update-opencore NAME`: where `stale`, [`stale`]'s note of the reims-util reims-ctl runs, says
+/// it is from another commit than [`REV`], that note and "then", since update-opencore runs the
+/// same reims-util and would fail as the renewal did; else nothing.
+pub fn before_update_opencore(stale: Option<&str>) -> String {
+    stale.map(|n| format!("{n}; then ")).unwrap_or_default()
+}
+
 /// `reims-util --version`: "reims-util 0.1.0".
 pub fn version(bin: &Path) -> Option<String> {
     let o = Command::new(bin).arg("--version").output().ok()?;
@@ -741,6 +754,19 @@ mod tests {
         record("path+file:///src/reims-util");
         assert_eq!(installed_commit(&bin), None);
         assert_eq!(stale(&bin), None);
+    }
+
+    /// A failed renewal's warning ends in `reims-ctl update-opencore NAME`; where the reims-util
+    /// reims-ctl runs is stale, it names first what installs the one reims-ctl pins, since
+    /// update-opencore runs the same reims-util.
+    #[test]
+    fn a_failed_renewal_names_a_stale_reims_util_s_fix_first() {
+        assert_eq!(before_update_opencore(None), "");
+        let note = "/u/bin/reims-util is reims-util's commit 7867384, not 0c13352, the one this \
+                    reims-ctl runs: reims-ctl update installs it";
+        let first = before_update_opencore(Some(note));
+        assert!(first.starts_with(note), "{first}");
+        assert!(first.ends_with("; then "), "{first}");
     }
 
     #[test]

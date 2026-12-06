@@ -1851,10 +1851,15 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         if !running {
             match opencore::renew(&mut vm, None, &mut |p| println!("{name}: {p}")) {
                 Ok(s) => println!("{s}"),
-                Err(e) => eprintln!(
-                    "warning: {name}: its OpenCore image is made for other graphics, and a new \
-                     one couldn't be made ({e:#}): reims-ctl update-opencore {name} makes it"
-                ),
+                Err(e) => {
+                    let first =
+                        reims_util::before_update_opencore(reims_util::stale_note().as_deref());
+                    eprintln!(
+                        "warning: {name}: its OpenCore image is made for other graphics, and a \
+                         new one couldn't be made ({e:#}): {first}reims-ctl update-opencore \
+                         {name} makes it"
+                    )
+                }
             }
         } else if let Some(w) = opencore::missing_guest_kexts(&vm) {
             println!("{name}: {w}");

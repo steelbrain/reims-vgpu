@@ -1269,11 +1269,16 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         ));
         match crate::opencore::renew(vm, None, progress) {
             Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
-            Err(e) => w.push(format!(
-                "{name}'s OpenCore image loads reims-vgpu's macOS drivers, which {graphics} has no \
-                 use for, and a new one without them couldn't be made ({e:#}): reims-ctl \
-                 update-opencore {name} makes it"
-            )),
+            Err(e) => {
+                let first = crate::reims_util::before_update_opencore(
+                    crate::reims_util::stale_note().as_deref(),
+                );
+                w.push(format!(
+                    "{name}'s OpenCore image loads reims-vgpu's macOS drivers, which {graphics} \
+                     has no use for, and a new one without them couldn't be made ({e:#}): \
+                     {first}reims-ctl update-opencore {name} makes it"
+                ))
+            }
         }
     } else if let Some(older) = crate::opencore::older_guest_kexts(vm) {
         let holds = match &older {
@@ -1291,10 +1296,15 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         ));
         match crate::opencore::renew(vm, None, progress) {
             Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
-            Err(e) => w.push(format!(
-                "{name}'s OpenCore image holds {holds}, and a new one with this reims-ctl's \
-                 couldn't be made ({e:#}): reims-ctl update-opencore {name} makes it"
-            )),
+            Err(e) => {
+                let first = crate::reims_util::before_update_opencore(
+                    crate::reims_util::stale_note().as_deref(),
+                );
+                w.push(format!(
+                    "{name}'s OpenCore image holds {holds}, and a new one with this reims-ctl's \
+                     couldn't be made ({e:#}): {first}reims-ctl update-opencore {name} makes it"
+                ))
+            }
         }
     }
     // The processor About This Mac names, from this host's CPU (processor.rs): after any new

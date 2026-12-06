@@ -434,10 +434,15 @@ fn carry_out(vm: &mut Vm, plan: Plan, n: u32) -> Option<String> {
         )),
         Plan::Image(why) => Some(match image(vm, why, n) {
             Ok(line) => format!("{name}: {line}"),
-            Err(e) => format!(
-                "{name}: left as it was: {e:#}; reims-ctl update-opencore {name} makes its \
-                 OpenCore image again"
-            ),
+            Err(e) => {
+                let first = crate::reims_util::before_update_opencore(
+                    crate::reims_util::stale_note().as_deref(),
+                );
+                format!(
+                    "{name}: left as it was: {e:#}; {first}reims-ctl update-opencore {name} makes \
+                     its OpenCore image again"
+                )
+            }
         }),
         Plan::Gpu(gpu) => Some(match pick_gpu(vm, gpu, n) {
             Ok(line) => format!("{name}: {line}"),
