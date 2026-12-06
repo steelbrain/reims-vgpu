@@ -4367,6 +4367,15 @@ plugged in.
   never has memory there; the x86-64 kext takes the bit only where BAR 5 maps
   the whole span, and touches the BAR only after the take. The memory is
   committed at the first take and stays the device's to its end.
+- **The controllers.** IOGraphics makes one controller of the framebuffers that
+  publish one `IOFBDependentID`. Without the bit, every display's framebuffer is
+  the device's controller's, at its display's index. A kext that took the bit
+  makes each display's framebuffer a controller of its own (its own registry ID
+  at index 0), so that a plug or an unplug of one display leaves the others'
+  `IODisplayConnect` as it was (`RgfxDisplayTable.hpp`, `rgfxDependentOf`).
+  With one controller, display 0's `IODisplayConnect` was made anew at each
+  plug and unplug of display 1, and display 0's flips stopped for 1.1 to 1.2 s
+  each time (measured on macOS 26.7.2 on a Linux host with an RTX 3090).
 - **The windows.** A window opens only for a display plugged in; a plug opens
   the display's window as the VM's start would, and an unplug closes it
   without asking anything (`crates/reims-vgpu-window/features.md`).

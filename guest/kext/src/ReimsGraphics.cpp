@@ -2424,12 +2424,18 @@ void ReimsGraphics::publishFramebuffer()
 	// Display 0's framebuffer is its controller's first dependent (index 0), named by its own
 	// registry ID, and each head the dependent of that ID at its display's index: IOGraphics makes
 	// one controller of the framebuffers of a dependent ID, each at its index, and the first of
-	// them to open links every one started (IOGraphics' open source, IOFBController). IOFramebuffer
-	// finishes a framebuffer's open (postOpen) only for one with a dependent ID: there it publishes
+	// them to open links every one started (IOGraphics' open source, IOFBController). Where the
+	// framebuffer took DISPLAY_CONNECT, each head is a controller of its own instead, its own
+	// registry ID at index 0, so a plug or an unplug of one display leaves the others'
+	// IODisplayConnect as it was (RgfxDisplayTable.hpp, rgfxDependentOf). IOFramebuffer finishes
+	// a framebuffer's open (postOpen) only for one with a dependent ID: there it publishes
 	// kIOFBNeedsRefreshKey, initialises the scanout (initFB) and tests the hardware cursor, which
 	// publishes kIOFBCursorInfoKey.
-	setProperty(kIOFBDependentIDKey, device->getRegistryEntryID(), 64);
-	setProperty(kIOFBDependentIndexKey, isHead() ? displayId : 0u, 32);
+	const RgfxDependent dependent =
+	    rgfxDependentOf(device->getRegistryEntryID(), getRegistryEntryID(),
+	                    isHead() ? displayId : 0u, displayConnectTaken);
+	setProperty(kIOFBDependentIDKey, dependent.id, 64);
+	setProperty(kIOFBDependentIndexKey, dependent.index, 32);
 
 	// The timings the OS may program (validateDetailedTiming takes only the device's modes
 	// among them). The scanout has no signal of its own, so any sync and level goes, and

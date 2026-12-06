@@ -1,5 +1,6 @@
 // The native test of RgfxDisplayTable.hpp: the displays the kext drives, their rooms, the DISPLAYS
-// answer's table, the display of an event, the refreshes' displays and a pipe client's display.
+// answer's table, the display of an event, the refreshes' displays, a pipe client's display and
+// the controller a display's framebuffer joins.
 #include "RgfxDisplayTable.hpp"
 
 #include <cstdio>
@@ -139,6 +140,21 @@ int main()
 	check(rgfxDisplayRoom(region, cursor, 3, 4, true).offset ==
 	          RGFX_SCANOUTS_OFFSET + 2 * RGFX_SCANOUTS_ROOM,
 	      "display 3 of 4 starts two rooms into BAR 5");
+
+	// The controllers: without DISPLAY_CONNECT every display's framebuffer is the device's, at its
+	// display's index; with it each is its own, at index 0, so another display's plug and unplug
+	// never senses display 0's connection again.
+	for (uint32_t d = 0; d < RGFX_DISPLAYS_MAX; d++) {
+		const RgfxDependent plain = rgfxDependentOf(0x1000, 0x2000 + d, d, false);
+		check(plain.id == 0x1000 && plain.index == d,
+		      "without DISPLAY_CONNECT every framebuffer is the device's controller's");
+		const RgfxDependent own = rgfxDependentOf(0x1000, 0x2000 + d, d, true);
+		check(own.id == 0x2000 + d && own.index == 0,
+		      "with DISPLAY_CONNECT each framebuffer is a controller of its own");
+	}
+	check(rgfxDependentOf(0x1000, 0x1000, 0, true).id == 0x1000 &&
+	          rgfxDependentOf(0x1000, 0x1000, 0, true).index == 0,
+	      "display 0's framebuffer is the device's controller's either way");
 
 	// A one-display answer, as a device of one display or a guest without the bit gets it.
 	RgfxListedDisplay table[RGFX_DISPLAYS_MAX];

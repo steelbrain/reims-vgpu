@@ -197,6 +197,30 @@ struct RgfxDisplayRefresh {
 	}
 };
 
+// The controller a display's framebuffer joins: the IOFBDependentID and IOFBDependentIndex it
+// publishes (ReimsGraphics::publishFramebuffer). IOGraphics makes one controller of the
+// framebuffers of a dependent ID. Without DISPLAY_CONNECT no display is plugged in or out, and
+// every framebuffer is the device's controller's (`deviceId`, display 0's framebuffer's registry
+// ID), at its display's index, as a Mac's GPU numbers its own. Where the framebuffer took
+// DISPLAY_CONNECT, each display's framebuffer is a controller of its own (`ownId`, its own
+// registry ID, at index 0), so that a plug or an unplug of one display leaves the others'
+// IODisplayConnect as it was: with one controller, display 0's IODisplayConnect was made anew at
+// each plug and unplug of display 1, though only display 1's connect interrupt fired, and
+// display 0's flips stopped for 1.1 to 1.2 s each time (measured on macOS 26.7.2 on a Linux host
+// with an RTX 3090).
+struct RgfxDependent {
+	uint64_t id;
+	uint32_t index;
+};
+
+inline RgfxDependent rgfxDependentOf(uint64_t deviceId, uint64_t ownId, uint32_t display,
+                                     bool connect)
+{
+	if (connect)
+		return {ownId, 0};
+	return {deviceId, display};
+}
+
 // The index a display pipe client associates (RgfxDisplayPipeUserClient, selector 0) that names no
 // framebuffer: IOPresentment's for a framebuffer it found without IOAccelIndex.
 constexpr uint32_t kRgfxPipeAnyIndex = 0xffffffffu;
