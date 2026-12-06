@@ -10,7 +10,10 @@
 # It also owns the host's settings that scripts/install-ctl.sh offers to write by hand: the udev
 # rule that gives USB devices other than hubs to the kvm group and to the user at the screen, at
 # the path and with the line reims-ctl checks (crates/reims-ctl/src/usb.rs, UDEV_RULE_FILE and
-# UDEV_RULE); and udmabuf, loaded at the start, through which the guest's memory reaches the GPU.
+# UDEV_RULE); udmabuf, loaded at the start, through which the guest's memory reaches the GPU
+# (systemd's own rules give /dev/udmabuf to kvm and to the user at the screen); and MGLRU's
+# min_ttl_ms at 0. vm.max_map_count stays at Arch Linux's 1,048,576, which CachyOS's settings
+# keep.
 #
 # os/build-pkgs.sh builds it, setting REIMSOS_PKGVER and REIMSOS_VERSION from the commit and
 # REIMS_SRC to the checkout, whose vendor/qemu the build fetches where it is empty.
@@ -73,4 +76,11 @@ package() {
     printf '%s\n' '# The guest memory reaches the GPU through /dev/udmabuf (reims-ctl doctor).' udmabuf \
         > "$pkgdir/usr/lib/modules-load.d/reims-vgpu.conf"
     chmod 644 "$pkgdir/usr/lib/modules-load.d/reims-vgpu.conf"
+    # MGLRU's thrashing guard off: above 0 the kernel kills a process where it can't keep the
+    # pages used in that many ms, even with RAM free, and a VM's QEMU can be the one
+    # (scripts/install-ctl.sh, which offers the same line; measured at 100 on CachyOS hosts).
+    install -dm755 "$pkgdir/usr/lib/tmpfiles.d"
+    printf '%s\n' "# MGLRU's min_ttl_ms off, so the kernel kills no VM's QEMU with RAM free (reims-vgpu)." \
+        'w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 0' > "$pkgdir/usr/lib/tmpfiles.d/reims-vgpu.conf"
+    chmod 644 "$pkgdir/usr/lib/tmpfiles.d/reims-vgpu.conf"
 }
