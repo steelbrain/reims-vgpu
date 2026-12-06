@@ -9189,7 +9189,7 @@ impl CacheMaker {
                 handle,
             ),
             false => match handle {
-                SurfaceHandle::OpaqueFd => {
+                SurfaceHandle::Opaque => {
                     device.new_exportable_buffer_of_length(ON, length, STORAGE_PRIVATE, aligned)
                 }
                 SurfaceHandle::DmaBuf => device.new_dma_buf_buffer_of_length_padding_unobserved(
@@ -9201,7 +9201,7 @@ impl CacheMaker {
             },
         };
         if self.exportable && two_planes {
-            let made = video_made(SurfaceHandle::OpaqueFd)?;
+            let made = video_made(SurfaceHandle::Opaque)?;
             if let Some(cache) = made {
                 counts.exportable = true;
                 counts.aligned = aligned.is_some();

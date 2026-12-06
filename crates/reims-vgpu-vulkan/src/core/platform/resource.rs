@@ -197,7 +197,7 @@ pub struct ExportedMemory {
 pub enum SurfaceHandle {
     /// An opaque handle (opaque fd on Unix, opaque Win32 NT handle on Windows), which CUDA
     /// imports (NVDEC's landing).
-    OpaqueFd,
+    Opaque,
     /// A dma-buf, which VA-API imports.
     DmaBuf,
 }

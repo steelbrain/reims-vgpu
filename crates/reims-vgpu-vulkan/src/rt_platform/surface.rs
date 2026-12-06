@@ -95,7 +95,7 @@ struct RtSurfaceMemory {
 /// rt's handle of `handle`'s kind.
 fn rt_handle(handle: SurfaceHandle) -> rt::ExportHandle {
     match handle {
-        SurfaceHandle::OpaqueFd => super::export::opaque_handle(),
+        SurfaceHandle::Opaque => super::export::opaque_handle(),
         SurfaceHandle::DmaBuf => rt::ExportHandle::DmaBuf,
     }
 }
@@ -261,7 +261,7 @@ impl SurfaceMemory for RtObj<RtSurfaceMemory> {
                 allocation_size: self.size,
                 offset: 0,
                 length: self.size,
-                dedicated: !(self.in_place && self.handle == SurfaceHandle::OpaqueFd),
+                dedicated: !(self.in_place && self.handle == SurfaceHandle::Opaque),
             })
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
@@ -411,7 +411,7 @@ mod tests {
     ) -> Option<RtObj<crate::rt_platform::RtBuffer>> {
         let on = OnFault::Return;
         let made = match handle {
-            SurfaceHandle::OpaqueFd => device.new_exportable_buffer_of_length(on, 4096, 0x20, None),
+            SurfaceHandle::Opaque => device.new_exportable_buffer_of_length(on, 4096, 0x20, None),
             SurfaceHandle::DmaBuf => {
                 device.new_dma_buf_buffer_of_length_padding_unobserved(on, 4096, 0x20, None)
             }
@@ -457,8 +457,8 @@ mod tests {
             ([20, 60], [23, 63], 3840, 2160, 2),
         ];
         let asks = [
-            (SurfaceHandle::OpaqueFd, 256),
-            (SurfaceHandle::OpaqueFd, 1),
+            (SurfaceHandle::Opaque, 256),
+            (SurfaceHandle::Opaque, 1),
             (SurfaceHandle::DmaBuf, 256),
         ];
         let addressed = || device.rt().counters().metrics().exported_blocks_addressed;
@@ -542,7 +542,7 @@ mod tests {
                 assert_ne!(raw_handle(&first), raw_handle(&second));
                 assert_eq!((first.offset, first.length), (0, first.allocation_size));
                 assert!(first.allocation_size >= layout[1].offset + rows[1] * pitch);
-                let opaque_in_place = memory.in_place() && handle == SurfaceHandle::OpaqueFd;
+                let opaque_in_place = memory.in_place() && handle == SurfaceHandle::Opaque;
                 assert_eq!(first.dedicated, !opaque_in_place);
                 assert_eq!(memory.external_writes_done(), Ok(()));
                 if memory.in_place() {

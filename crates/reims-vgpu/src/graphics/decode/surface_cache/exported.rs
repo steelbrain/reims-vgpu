@@ -233,7 +233,7 @@ const CODED_ROWS: [u64; 2] = [64, 32];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum VideoMemory {
     /// Exportable, for CUDA to import (NVDEC's landing).
-    OpaqueFd,
+    Opaque,
     /// A dma-buf, for VA-API to decode into.
     DmaBuf,
     /// A buffer as any other's, whose surface's planes lie over Direct3D 11 textures that VA-API's
@@ -246,7 +246,7 @@ impl VideoMemory {
     /// The kind a make answered: exportable, else a dma-buf; `None` for neither.
     pub(super) fn of(exportable: bool, dma_buf: bool) -> Option<Self> {
         match (exportable, dma_buf) {
-            (true, _) => Some(Self::OpaqueFd),
+            (true, _) => Some(Self::Opaque),
             (false, true) => Some(Self::DmaBuf),
             (false, false) => None,
         }
@@ -258,7 +258,7 @@ impl VideoMemory {
     /// alone, the video's draws writing the Direct3D 11 textures under its planes.
     pub(super) fn written_outside(self) -> bool {
         match self {
-            Self::OpaqueFd | Self::DmaBuf => true,
+            Self::Opaque | Self::DmaBuf => true,
             #[cfg(windows)]
             Self::Drawn => false,
         }
@@ -622,7 +622,7 @@ impl SurfaceAsk {
             handle: self.handle,
             pitch_multiple: match self.handle {
                 SurfaceHandle::DmaBuf => PLANE_ALIGNMENT,
-                SurfaceHandle::OpaqueFd => 1,
+                SurfaceHandle::Opaque => 1,
             },
             start_multiple: PLANE_ALIGNMENT,
             planes: &self.planes,
@@ -637,7 +637,7 @@ impl<P: Platform> CacheSurface<P> {
     fn plane_ask(&mut self, key: &ShapeKey, shapes: &ShapeTable<P::Texture>) -> Option<PlaneAsk> {
         let (memory, keys, luma_texel, formats) = self.plane_keys_to_ask(key, shapes)?;
         let handle = match memory {
-            VideoMemory::OpaqueFd => SurfaceHandle::OpaqueFd,
+            VideoMemory::Opaque => SurfaceHandle::Opaque,
             VideoMemory::DmaBuf => SurfaceHandle::DmaBuf,
             #[cfg(windows)]
             VideoMemory::Drawn => {
@@ -1494,8 +1494,7 @@ mod tests {
             rows_below: 0,
         });
         let keys = plane_keys(&nv12(), 1).expect("NV12's planes");
-        for (handle, pitch_multiple) in [(SurfaceHandle::OpaqueFd, 1), (SurfaceHandle::DmaBuf, 256)]
-        {
+        for (handle, pitch_multiple) in [(SurfaceHandle::Opaque, 1), (SurfaceHandle::DmaBuf, 256)] {
             let ask = SurfaceAsk {
                 handle,
                 planes,
@@ -1665,7 +1664,7 @@ mod tests {
         {
             let mut state = r.dec.surface_caches.lock();
             let cache = state.by_block.get_mut(&BLOCK).expect("the rig's cache");
-            cache.surface = CacheSurface::new(Some(VideoMemory::OpaqueFd), Some(&planes));
+            cache.surface = CacheSurface::new(Some(VideoMemory::Opaque), Some(&planes));
         }
         let luma_key = ShapeKey {
             plane: 0,
@@ -1689,7 +1688,7 @@ mod tests {
         {
             let mut state = r.dec.surface_caches.lock();
             let cache = state.by_block.get_mut(&BLOCK).expect("the rig's cache");
-            cache.surface = CacheSurface::new(Some(VideoMemory::OpaqueFd), Some(&planes));
+            cache.surface = CacheSurface::new(Some(VideoMemory::Opaque), Some(&planes));
         }
         r.p.world().give_exported_surfaces(true);
         let made = r

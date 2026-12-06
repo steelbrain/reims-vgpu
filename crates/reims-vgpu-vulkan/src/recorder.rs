@@ -5012,7 +5012,7 @@ mod tests {
                         len,
                         private,
                         None,
-                        crate::core::platform::resource::SurfaceHandle::OpaqueFd,
+                        crate::core::platform::resource::SurfaceHandle::Opaque,
                     ),
                 ),
                 (
@@ -5309,7 +5309,7 @@ mod tests {
                 };
                 let planes = [plane(10, 64, 32), plane(30, 32, 16)];
                 let on = OnFault::Return;
-                let handles = [SurfaceHandle::OpaqueFd, SurfaceHandle::DmaBuf];
+                let handles = [SurfaceHandle::Opaque, SurfaceHandle::DmaBuf];
                 let made = handles.into_iter().find_map(|handle| {
                     let desc = SurfaceDesc {
                         handle,

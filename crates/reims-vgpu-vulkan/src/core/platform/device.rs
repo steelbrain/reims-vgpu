@@ -260,7 +260,7 @@ pub trait GpuDevice<P: Platform>: Handle {
         handle: super::resource::SurfaceHandle,
     ) -> RaiseResult<Option<P::Buffer>> {
         match handle {
-            super::resource::SurfaceHandle::OpaqueFd => {
+            super::resource::SurfaceHandle::Opaque => {
                 self.new_exportable_buffer_of_length(on, length, options, aligned_byte)
             }
             super::resource::SurfaceHandle::DmaBuf => self

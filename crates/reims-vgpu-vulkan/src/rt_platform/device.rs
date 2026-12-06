@@ -2233,7 +2233,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
         use crate::core::platform::resource::SurfaceHandle;
         let (recorded_name, sel, handle) = match handle {
-            SurfaceHandle::OpaqueFd => (
+            SurfaceHandle::Opaque => (
                 "m2v.newExportableBufferOfLength",
                 "newBufferWithLength:options: (exportable)",
                 super::export::opaque_handle(),

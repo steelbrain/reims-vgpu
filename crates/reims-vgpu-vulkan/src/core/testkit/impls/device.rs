@@ -51,7 +51,7 @@ pub const DMA_BUF_BUFFER: &str = "newBufferWithLength:options: (dma-buf, padding
 pub const EXPORTABLE_BUFFER: &str = "newBufferWithLength:options: (exportable)";
 
 /// The name the fake logs and scripts `GpuDevice::new_deferred_exportable_buffer_of_length` under
-/// for `SurfaceHandle::OpaqueFd`: no selector of Metal's names it.
+/// for `SurfaceHandle::Opaque`: no selector of Metal's names it.
 pub const DEFERRED_EXPORTABLE_BUFFER: &str = "newBufferWithLength:options: (deferred, exportable)";
 
 /// The name the fake logs and scripts `GpuDevice::new_deferred_exportable_buffer_of_length` under
@@ -387,7 +387,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         )
     }
 
-    /// Logged and scripted under [`DEFERRED_EXPORTABLE_BUFFER`] (`SurfaceHandle::OpaqueFd`) or
+    /// Logged and scripted under [`DEFERRED_EXPORTABLE_BUFFER`] (`SurfaceHandle::Opaque`) or
     /// [`DEFERRED_DMA_BUF_BUFFER`] (`SurfaceHandle::DmaBuf`), as no selector of Metal's names it,
     /// with the aligned byte after the length and options (0 for none); its buffer is
     /// [`DEFERRED_BUFFER`]'s, its memory not made until
@@ -402,7 +402,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         handle: crate::core::platform::resource::SurfaceHandle,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
         let sel = match handle {
-            crate::core::platform::resource::SurfaceHandle::OpaqueFd => DEFERRED_EXPORTABLE_BUFFER,
+            crate::core::platform::resource::SurfaceHandle::Opaque => DEFERRED_EXPORTABLE_BUFFER,
             crate::core::platform::resource::SurfaceHandle::DmaBuf => DEFERRED_DMA_BUF_BUFFER,
         };
         self.make(

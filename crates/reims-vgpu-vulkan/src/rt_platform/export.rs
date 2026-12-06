@@ -561,14 +561,14 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
         let length = 3840 * 2160 * 3 / 2 + 32;
-        for handle in [SurfaceHandle::OpaqueFd, SurfaceHandle::DmaBuf] {
+        for handle in [SurfaceHandle::Opaque, SurfaceHandle::DmaBuf] {
             let export = |buffer: &RtObj<RtBuffer>, as_handle: SurfaceHandle| match as_handle {
-                SurfaceHandle::OpaqueFd => buffer.export_memory(),
+                SurfaceHandle::Opaque => buffer.export_memory(),
                 SurfaceHandle::DmaBuf => buffer.export_dma_buf(),
             };
             let other = match handle {
-                SurfaceHandle::OpaqueFd => SurfaceHandle::DmaBuf,
-                SurfaceHandle::DmaBuf => SurfaceHandle::OpaqueFd,
+                SurfaceHandle::Opaque => SurfaceHandle::DmaBuf,
+                SurfaceHandle::DmaBuf => SurfaceHandle::Opaque,
             };
             let refusals = counted(EXPORT_REFUSED_CODE);
             let made =
@@ -628,9 +628,7 @@ mod tests {
 
             let shared = device.new_deferred_exportable_buffer_of_length(on, 4096, 0, None, handle);
             let eager = match handle {
-                SurfaceHandle::OpaqueFd => {
-                    device.new_exportable_buffer_of_length(on, 4096, 0, None)
-                }
+                SurfaceHandle::Opaque => device.new_exportable_buffer_of_length(on, 4096, 0, None),
                 SurfaceHandle::DmaBuf => {
                     device.new_dma_buf_buffer_of_length_padding_unobserved(on, 4096, 0, None)
                 }
