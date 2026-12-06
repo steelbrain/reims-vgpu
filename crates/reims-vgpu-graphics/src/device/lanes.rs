@@ -141,8 +141,8 @@ use parking_lot::{Condvar, Mutex};
 use zerocopy::FromBytes;
 
 use super::backlog::{Whose, whose};
-#[cfg(doc)]
 use crate::clock::now_ns;
+#[cfg(doc)]
 use crate::keep::KEEP;
 use crate::keep::Keep;
 use crate::region::Region;
