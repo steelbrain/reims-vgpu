@@ -129,6 +129,13 @@ Everything known to be wrong, untested or put off in the reims-graphics device's
 - **Why it waits:** no guest sends such a stream as far as known: AppleGVA's encoders send frames out of display order to code B pictures, which Baseline has none of, so a Baseline stream comes in display order, and NVENC codes that right. Not measured: no guest Baseline session with reordering allowed has been run.
 - **Fix, if a guest sends one:** NVENC takes no POC type, so the arm would refuse such a frame (`RGFX_VIDEO_ENCODE_FAILED`) rather than show it out of its place.
 
+### B104. A plain HEVC encode of an HEVC-with-alpha stream's size, coded beside it, is written as its colour layer
+
+- **What:** the guest's video driver writes a colour layer's VPS again as two layers where another live HEVC encode context of its size codes an alpha layer ([design.md](../graphics-kext/design.md), "HEVC with alpha: the colour layer's VPS is written as one of two layers"). The size is all that pairs them. A plain HEVC encode of that size, run while an HEVC-with-alpha stream is coded, is taken for that stream's colour layer: each of its access units that holds a VPS is published with a VPS that declares an alpha layer its stream does not carry. A plain encode whose frames come from `420f` surfaces with the command's words at `+0x3cc` and `+0x42c` both 0 would be taken for an alpha layer in the same way, and an encode of its size beside it for a colour layer; no plain encode has shown those words at 0.
+- **Evidence:** **read** from `hevcWithAlpha` and `hevcAlphaLayer` (`guest/bundle/src/RgfxVideoDriver.cpp`). What a player makes of a stream of one layer whose VPS declares an alpha layer is not measured.
+- **Why it waits:** no run has coded two HEVC streams of one size at once with alpha in one of them. The driver sees nothing else that could pair the layers: each context's driver (AppleGVA's CreateDriver), the CreateContexts call that made it, its size, and each frame's command. Whether AppleGVA makes one stream's two contexts on one driver, or in one call, and another stream's apart, is not measured.
+- **Fix:** measure that in a guest, with an HEVC-with-alpha stream and a plain HEVC encode of its size coded at once. If the two layers of a stream share their driver or their create where another stream's contexts do not, pair them by that as well as by size.
+
 ## Upstream bugs
 
 Bugs in drivers, libraries and tools that our code or our checks work around.

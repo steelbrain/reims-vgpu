@@ -66,7 +66,11 @@ Each offered cell says how it was shown:
 The x86-64 guest's two encoders reach the device by different paths in AppleGVA. H.264 takes its
 path for an AMD GPU's driver (`h264.gva`, through our bundle's video driver). HEVC takes its path
 for an Intel GPU (`hevc.gva`), on the `IntelAccelerator` child the kext publishes where the host's
-HEVC encoder codes a frame in place (commit 319f54dabb; [bugs.md](bugs.md), B100 and B101). ProRes
+HEVC encoder codes a frame in place (commit 319f54dabb; [bugs.md](bugs.md), B100 and B101). HEVC
+with alpha (AVAssetWriter's `AVVideoCodecTypeHEVCWithAlpha`) takes the HEVC path as two sessions of
+one size, the second coding the alpha plane as its luma, and the guest's driver writes the first's
+VPS again as one of two layers ([design.md](../graphics-kext/design.md), "HEVC with alpha: the
+colour layer's VPS is written as one of two layers"). ProRes
 has no route on either guest: no lab card's driver lists it, and the guest's own ProRes codec runs
 in software.
 

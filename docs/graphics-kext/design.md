@@ -1805,7 +1805,19 @@ Stages:
         HEVC's of either range; what the words mean is unknown. A context
         codes a colour layer where it codes no alpha layer and another live
         HEVC encode context, whose last frame's source was of the same size,
-        does (`hevcWithAlpha`).
+        does (`hevcWithAlpha`). Nothing else pairs the two: a plain HEVC
+        encode of that size, run while such a stream is coded, is taken for
+        its colour layer too, and its VPS is written with an alpha layer its
+        stream does not carry ([docs/video/bugs.md](../video/bugs.md),
+        B104).
+        A context's size and whether it codes an alpha layer are set as each
+        of its frames is sent, in the plug-in's schedule of it, and its
+        access units are published later, when the plug-in asks for them. So
+        the colour layer's first access unit, which carries the VPS, finds
+        the alpha layer's context marked, as the plug-in sends the alpha
+        layer's first frame before the colour layer's. A colour layer's
+        access unit published before its alpha layer's first frame was sent
+        would keep the host's VPS of one layer.
         A colour layer's access unit is published with its VPS written again
         (`withAlphaVps`, and `h265::alphaVps` in `RgfxVideoH265.cpp`): two
         layers, the second an auxiliary picture layer of AuxId 1 (alpha)
@@ -1823,6 +1835,12 @@ Stages:
         bitstream buffer. A process logs the first colour layer's access
         unit of each outcome that holds a VPS: its VPS written again, of a
         form not written again, or with no room for the one written again.
+        On Linux hosts, a macOS 26.7.2 guest's HEVC-with-alpha clip (the
+        sweep tool's `video.hevcalpha`, `guest/bundle/tools/sweep`: 30
+        frames of 640x360) read back with its alpha through
+        AVAssetImageGenerator and AVAssetReader, at a mean difference of
+        0.61 on VA-API (a Radeon 780M) and 0.59 on NVENC (an RTX 3090),
+        where the case allows 6 (**measured**, 2026-12-06).
       - **A frame coded again is coded in place.** Where a frame's access
         unit comes out over the session's data rate limit
         (`kVTCompressionPropertyKey_DataRateLimits`), the plug-in codes the

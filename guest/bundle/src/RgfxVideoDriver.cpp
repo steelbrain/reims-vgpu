@@ -1775,6 +1775,10 @@ AlphaVps withAlphaVps(uint8_t *au, uint64_t &size, uint64_t room)
 // no alpha layer itself, and a live HEVC encode context of its source size codes one beside it.
 // The plug-in takes the stream's VPS from the colour layer's access unit alone, so the alpha
 // layer's is left as the host wrote it, and so is a lone context's, whatever hevcAlphaLayer said.
+// Nothing but the size pairs the two: a plain HEVC encode of that size beside such a stream is
+// taken for its colour layer too (docs/video/bugs.md, B104). The other contexts are read as of
+// their last frames sent: the colour layer's first access unit finds its alpha layer because the
+// plug-in sends each frame's alpha layer before its colour layer.
 bool hevcWithAlpha(const Context *c)
 {
 	if (c->hevc_alpha)

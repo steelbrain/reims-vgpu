@@ -627,7 +627,10 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
   its parameter sets first, and the frame's `RgfxVideoEncodeResult` after it. One past the
   capacity is not written (`RGFX_VIDEO_ENCODE_OVERFLOW`, with the bytes it needed), and the
   next frame is made a keyframe; a frame the hardware fails gets `RGFX_VIDEO_ENCODE_FAILED`.
-  Either way the command buffer completes as any other.
+  Either way the command buffer completes as any other. On the x86-64 guest, the driver writes
+  an HEVC-with-alpha stream's colour layer's VPS again, as one of two layers, before macOS's
+  encoder takes the access unit ([design.md](../graphics-kext/design.md), "HEVC with alpha: the
+  colour layer's VPS is written as one of two layers").
 - **The command buffer's later work, and its completion, wait** for the session's event to
   reach the value the encode signals once its result is written.
 
