@@ -286,9 +286,13 @@ fn localize(tools: &mut dyn Tools, built: &Path, work: &Path, archive: &Path) ->
     pack.push(object.to_string_lossy().into_owned());
     tools.run("xcrun", &pack)?;
     install(&packed, archive, 0o644)?;
+    // The symbol table alone, as the linker reads it. The objects also hold the LLVM bitcode
+    // rustc embeds, which nm otherwise reads beside the symbol table, and an nm whose LLVM is
+    // older than rustc's stops on that bitcode ("Not an int attribute"); `--no-llvm-bc` reads
+    // the Mach-O symbol table alone.
     let nm = tools.output(
         "xcrun",
-        &strs_with(&["nm", "--defined-only", "-P"], archive),
+        &strs_with(&["nm", "--defined-only", "-P", "--no-llvm-bc"], archive),
     )?;
     check_archive(&nm, archive)
 }
@@ -597,7 +601,10 @@ mod tests {
                     packed.display(),
                     object.display()
                 ),
-                format!("xcrun nm --defined-only -P {}", archive.display()),
+                format!(
+                    "xcrun nm --defined-only -P --no-llvm-bc {}",
+                    archive.display()
+                ),
                 format!("xcrun install_name_tool -id @rpath/libreims_vgpu.dylib {n}"),
                 format!("codesign -s - -f {n}"),
                 format!("xcrun otool -L {d}"),
