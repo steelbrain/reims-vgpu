@@ -614,6 +614,20 @@ is its transport:
   stays to the exit and drops their events once the console is closed;
   until `baa655fe` the teardown deleted it, and such a callback ended QEMU
   with SIGSEGV at its quit (read from the code; no run reached it).
+- **Migration, and its known limit:** the device blocks no migration. It
+  saves and loads its state through `rvg_graphics_device_snapshot_save` and
+  `rvg_graphics_device_snapshot_load`, and quiesces the device from a
+  migration's setup to its end or failure. Suspend to a file is refused at
+  this build. The library refuses the save once the guest holds a pool piece
+  or a Private block, because metal2vulkan's runtime gives no block back at
+  its old GPU address, and a load into a new block would hand the guest's
+  objects other addresses. The migration then fails with the library's
+  `snapshot refused` error line, and the VM goes on after `cont`. On Linux
+  KVM, reims-ctl's VMs never reach that refusal: their `-cpu` has an
+  invariant TSC (`+invtsc`) and no fixed `tsc-frequency`, so KVM refuses the
+  migration first. QEMU writes the guest's RAM to the file before the
+  device's state, so the file grows to about the RAM in use before the
+  refusal (7.7 GB for an 8 GiB guest, measured 2026-12-06).
 - **The machine:** macOS places every 64-bit prefetchable BAR below 4 GiB,
   where a 1 GiB BAR needs the window to start at or below 0x4000_0000. So a
   q35 machine with the device keeps at most 1 GiB of the guest's RAM below
