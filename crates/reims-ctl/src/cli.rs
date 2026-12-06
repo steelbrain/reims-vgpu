@@ -1558,8 +1558,6 @@ fn controller_named(q: &vm::Q35) -> String {
     }
 }
 
-/// Lines describing a VM, for `show` and the interface's details: its state as QEMU's pid has
-/// it, paused where `full` says the host's disk is full ([`runtime::DiskFull`]).
 /// What `create` and `set` say where they take a forward on every interface (0.0.0.0) on a Windows
 /// host, `windows`: other hosts reach it only once QEMU is allowed through Windows' firewall, which
 /// asks as QEMU first listens on every interface and blocks other hosts from it until then
@@ -1575,6 +1573,8 @@ pub fn firewall_note(forwards: &[vm::Forward], windows: bool) -> Option<&'static
     )
 }
 
+/// Lines describing a VM, for `show` and the interface's details: its state as QEMU's pid has
+/// it, paused where `full` says the host's disk is full ([`runtime::DiskFull`]).
 pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(String, String)> {
     let c = &vm.config;
     let mut v: Vec<(String, String)> = Vec::new();
