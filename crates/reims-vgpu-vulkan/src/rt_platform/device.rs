@@ -361,12 +361,20 @@
 //! compiled kernels alive (`kernels`), each the translation of one compute pipeline content with
 //! its shader modules and their `VkPipeline`s, which lives while a state or the device's map of
 //! compiled contents holds it, and that map's entries, compute and render together, at most 1,024
-//! (`kernel_entries`). The last three are those kernels' `VkPipeline`s, each of one workgroup size,
+//! (`kernel_entries`). Three more are those kernels' `VkPipeline`s, each of one workgroup size,
 //! threadgroup memory lengths, imageblock size and tiles, of which a module keeps the 8 it made
 //! first and the 56 dispatched last past them, beside those that work not yet retired held at its
 //! last make (`kernel_variants`), the variants of sampler states bound with LOD clamps of their
 //! own, at most 4,000 (`lod_clamp_variants`), and the runs of level elements textures hold, at most
-//! 4,096 (`level_elements`, above). A gauge rises and falls, so the counts line carries the highest
+//! 4,096 (`level_elements`, above). The last ten are a device's without the attachment feedback
+//! loop, where every pass renders through a render pass object, and stay 0 on a device with it:
+//! the render pass objects it keeps (`render_passes`), the framebuffers of its passes in flight
+//! (`framebuffers`), the inert inputs, each an image of the input attachment usage alone that a
+//! subpass takes for a colour attachment whose image takes no such usage (`inert_inputs`), the
+//! bytes of their memory (`inert_input_bytes`), and the inert inputs by the cause of the
+//! attachment whose pass made each (`inert_inputs_direct3d11_planes`, `inert_inputs_drawables`,
+//! `inert_inputs_linear`, `inert_inputs_stand_ins`, `inert_inputs_two_planes` and
+//! `inert_inputs_format_refused`). A gauge rises and falls, so the counts line carries the highest
 //! each reached at a look, `rt-<gauge>-most` ([`highest_gauges`]), as an amount risen to it
 //! ([`note_gauges`]): the in-run highest, to within the looks. The gauges' thread looks every 5 s
 //! from the process's first device's open on, whether or not its lines are in the log
@@ -786,8 +794,49 @@ pub const LOD_CLAMP_VARIANTS_MOST_CODE: &str = "rt-lod-clamp-variants-most";
 /// storage views, at a look (`Gauges::level_elements`, [`note_gauges`]).
 pub const LEVEL_ELEMENTS_MOST_CODE: &str = "rt-level-elements-most";
 
+/// The code of the most render pass objects a device without the attachment feedback loop kept at
+/// a look (`Gauges::render_passes`, [`note_gauges`]).
+pub const RENDER_PASSES_MOST_CODE: &str = "rt-render-passes-most";
+
+/// The code of the most framebuffers of passes in flight on a device without the attachment
+/// feedback loop at a look (`Gauges::framebuffers`, [`note_gauges`]).
+pub const FRAMEBUFFERS_MOST_CODE: &str = "rt-framebuffers-most";
+
+/// The code of the most inert inputs a device without the attachment feedback loop held at a look
+/// (`Gauges::inert_inputs`, [`note_gauges`]).
+pub const INERT_INPUTS_MOST_CODE: &str = "rt-inert-inputs-most";
+
+/// The code of the most bytes of the inert inputs' memory at a look (`Gauges::inert_input_bytes`,
+/// [`note_gauges`]).
+pub const INERT_INPUT_BYTES_MOST_CODE: &str = "rt-inert-input-bytes-most";
+
+/// The code of the most inert inputs made for a Direct3D 11 texture's plane held at a look
+/// (`Gauges::inert_inputs_direct3d11_planes`, [`note_gauges`]).
+pub const INERT_INPUTS_DIRECT3D11_PLANES_MOST_CODE: &str = "rt-inert-inputs-direct3d11-planes-most";
+
+/// The code of the most inert inputs made for a drawable held at a look
+/// (`Gauges::inert_inputs_drawables`, [`note_gauges`]).
+pub const INERT_INPUTS_DRAWABLES_MOST_CODE: &str = "rt-inert-inputs-drawables-most";
+
+/// The code of the most inert inputs made for a linear image rendered in place held at a look
+/// (`Gauges::inert_inputs_linear`, [`note_gauges`]).
+pub const INERT_INPUTS_LINEAR_MOST_CODE: &str = "rt-inert-inputs-linear-most";
+
+/// The code of the most inert inputs made for a plane rendered through its stand-in held at a look
+/// (`Gauges::inert_inputs_stand_ins`, [`note_gauges`]).
+pub const INERT_INPUTS_STAND_INS_MOST_CODE: &str = "rt-inert-inputs-stand-ins-most";
+
+/// The code of the most inert inputs made for a plane of a two-plane image held at a look
+/// (`Gauges::inert_inputs_two_planes`, [`note_gauges`]).
+pub const INERT_INPUTS_TWO_PLANES_MOST_CODE: &str = "rt-inert-inputs-two-planes-most";
+
+/// The code of the most inert inputs made for any other attachment held at a look, one whose
+/// format's image query refuses the input attachment usage beside its image's other usages
+/// (`Gauges::inert_inputs_format_refused`, [`note_gauges`]).
+pub const INERT_INPUTS_FORMAT_REFUSED_MOST_CODE: &str = "rt-inert-inputs-format-refused-most";
+
 /// The gauges the counts line carries at their highest ([`highest_gauges`]).
-const HIGHEST_GAUGES: usize = 14;
+const HIGHEST_GAUGES: usize = 24;
 
 /// The highest of each of [`highest_gauges`]'s gauges a look saw, in its order, over the
 /// process's devices.
@@ -922,8 +971,14 @@ pub(super) fn note_gauges(g: &rt::Gauges) {
 /// their memory ([`PLANE_STAND_IN_BYTES_MOST_CODE`]), the compiled kernels alive
 /// ([`KERNELS_MOST_CODE`]) and the entries of the map of compiled contents
 /// ([`KERNEL_ENTRIES_MOST_CODE`]), the kernels' `VkPipeline`s ([`KERNEL_VARIANTS_MOST_CODE`]), the
-/// sampler states' LOD clamp variants ([`LOD_CLAMP_VARIANTS_MOST_CODE`]), and the runs of level
-/// elements textures hold ([`LEVEL_ELEMENTS_MOST_CODE`]).
+/// sampler states' LOD clamp variants ([`LOD_CLAMP_VARIANTS_MOST_CODE`]), the runs of level
+/// elements textures hold ([`LEVEL_ELEMENTS_MOST_CODE`]), and, on a device without the attachment
+/// feedback loop, the render pass objects ([`RENDER_PASSES_MOST_CODE`]), the framebuffers
+/// ([`FRAMEBUFFERS_MOST_CODE`]), the inert inputs ([`INERT_INPUTS_MOST_CODE`]), their memory
+/// ([`INERT_INPUT_BYTES_MOST_CODE`]) and those of each cause
+/// ([`INERT_INPUTS_DIRECT3D11_PLANES_MOST_CODE`], [`INERT_INPUTS_DRAWABLES_MOST_CODE`],
+/// [`INERT_INPUTS_LINEAR_MOST_CODE`], [`INERT_INPUTS_STAND_INS_MOST_CODE`],
+/// [`INERT_INPUTS_TWO_PLANES_MOST_CODE`], [`INERT_INPUTS_FORMAT_REFUSED_MOST_CODE`]).
 fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
     [
         (PREPROCESS_USED_MOST_CODE, g.preprocess_used_bytes),
@@ -940,6 +995,22 @@ fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
         (KERNEL_VARIANTS_MOST_CODE, g.kernel_variants),
         (LOD_CLAMP_VARIANTS_MOST_CODE, g.lod_clamp_variants),
         (LEVEL_ELEMENTS_MOST_CODE, g.level_elements),
+        (RENDER_PASSES_MOST_CODE, g.render_passes),
+        (FRAMEBUFFERS_MOST_CODE, g.framebuffers),
+        (INERT_INPUTS_MOST_CODE, g.inert_inputs),
+        (INERT_INPUT_BYTES_MOST_CODE, g.inert_input_bytes),
+        (
+            INERT_INPUTS_DIRECT3D11_PLANES_MOST_CODE,
+            g.inert_inputs_direct3d11_planes,
+        ),
+        (INERT_INPUTS_DRAWABLES_MOST_CODE, g.inert_inputs_drawables),
+        (INERT_INPUTS_LINEAR_MOST_CODE, g.inert_inputs_linear),
+        (INERT_INPUTS_STAND_INS_MOST_CODE, g.inert_inputs_stand_ins),
+        (INERT_INPUTS_TWO_PLANES_MOST_CODE, g.inert_inputs_two_planes),
+        (
+            INERT_INPUTS_FORMAT_REFUSED_MOST_CODE,
+            g.inert_inputs_format_refused,
+        ),
     ]
 }
 
@@ -3624,16 +3695,19 @@ mod tests {
         assert_eq!(count() - before, 5_000_000);
     }
 
-    /// Fourteen of rt's gauges go to the counts at their highest ([`note_gauges`]): each counted
-    /// by its rise over the highest a look saw, so that one that falls leaves its count as it was
-    /// and one that rises past it raises it, the pipeline cache's data falling as its reaper
-    /// replaces a full cache with a fresh one, the resolve images as their textures drop, the
-    /// plane stand-ins as their planes drop, the compiled
-    /// kernels as their states drop while the map of compiled contents stays full, their
-    /// `VkPipeline`s as work retires past the 64 a module keeps, the LOD clamp variants as their
-    /// sampler states drop, and the runs of level elements as their textures drop.
+    /// Twenty-four of rt's gauges go to the counts at their highest ([`note_gauges`]): each
+    /// counted by its rise over the highest a look saw, so that one that falls leaves its count as
+    /// it was and one that rises past it raises it, the pipeline cache's data falling as its
+    /// reaper replaces a full cache with a fresh one, the resolve images as their textures drop,
+    /// the plane stand-ins as their planes drop, the compiled kernels as their states drop while
+    /// the map of compiled contents stays full, their `VkPipeline`s as work retires past the 64 a
+    /// module keeps, the LOD clamp variants as their sampler states drop, the runs of level
+    /// elements as their textures drop, and, on a device without the attachment feedback loop,
+    /// the render pass objects as the contents and passes that held them go, the framebuffers as
+    /// their passes' command buffers retire, and the inert inputs, with each cause's, as no render
+    /// pass object names them.
     #[test]
-    fn fourteen_gauges_count_at_their_highest() {
+    fn twenty_four_gauges_count_at_their_highest() {
         let codes = [
             PREPROCESS_USED_MOST_CODE,
             PREPROCESS_IDLE_MOST_CODE,
@@ -3649,6 +3723,16 @@ mod tests {
             KERNEL_VARIANTS_MOST_CODE,
             LOD_CLAMP_VARIANTS_MOST_CODE,
             LEVEL_ELEMENTS_MOST_CODE,
+            RENDER_PASSES_MOST_CODE,
+            FRAMEBUFFERS_MOST_CODE,
+            INERT_INPUTS_MOST_CODE,
+            INERT_INPUT_BYTES_MOST_CODE,
+            INERT_INPUTS_DIRECT3D11_PLANES_MOST_CODE,
+            INERT_INPUTS_DRAWABLES_MOST_CODE,
+            INERT_INPUTS_LINEAR_MOST_CODE,
+            INERT_INPUTS_STAND_INS_MOST_CODE,
+            INERT_INPUTS_TWO_PLANES_MOST_CODE,
+            INERT_INPUTS_FORMAT_REFUSED_MOST_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -3670,6 +3754,12 @@ mod tests {
         g.kernel_variants = 90;
         g.lod_clamp_variants = 12;
         g.level_elements = 6;
+        g.render_passes = 5;
+        g.framebuffers = 3;
+        g.inert_inputs = 2;
+        g.inert_input_bytes = 8 << 20;
+        g.inert_inputs_drawables = 1;
+        g.inert_inputs_linear = 1;
         let mut highest = [0; HIGHEST_GAUGES];
         raise_to(&mut highest, highest_gauges(&g));
         g.preprocess_used_bytes = 12 << 20;
@@ -3684,6 +3774,11 @@ mod tests {
         g.kernel_variants = 64;
         g.lod_clamp_variants = 3;
         g.level_elements = 2;
+        g.render_passes = 4;
+        g.framebuffers = 1;
+        g.inert_inputs = 1;
+        g.inert_input_bytes = 4 << 20;
+        g.inert_inputs_drawables = 0;
         raise_to(&mut highest, highest_gauges(&g));
         g.pipeline_cache_bytes = 31 << 20;
         raise_to(&mut highest, highest_gauges(&g));
@@ -3692,6 +3787,13 @@ mod tests {
         g.kernels = 1_150;
         g.lod_clamp_variants = 40;
         g.level_elements = 9;
+        g.framebuffers = 6;
+        g.inert_inputs = 5;
+        g.inert_input_bytes = 20 << 20;
+        g.inert_inputs_direct3d11_planes = 1;
+        g.inert_inputs_stand_ins = 1;
+        g.inert_inputs_two_planes = 1;
+        g.inert_inputs_format_refused = 1;
         raise_to(&mut highest, highest_gauges(&g));
         assert_eq!(
             highest,
@@ -3709,7 +3811,17 @@ mod tests {
                 1_024,
                 90,
                 40,
-                9
+                9,
+                5,
+                6,
+                5,
+                20 << 20,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1
             ]
         );
         let after = counts();

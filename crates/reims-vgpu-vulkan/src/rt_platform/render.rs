@@ -1,6 +1,7 @@
-//! The rt platform's render encoders ([`RtRenderEncoder`]): rt's, one dynamic rendering of the
-//! pass its descriptor keeps (`super::descriptor`), begun as the encoder is made, into which each
-//! draw records at once.
+//! The rt platform's render encoders ([`RtRenderEncoder`]): rt's, one rendering of the pass its
+//! descriptor keeps (`super::descriptor`), begun as the encoder is made, into which each draw
+//! records at once: a dynamic rendering, or, on a device without the attachment feedback loop, a
+//! render pass object's.
 //!
 //! - **Each command is rt's call.** A list (`set*Buffers:offsets:withRange:`,
 //!   `set*Textures:withRange:`, `set*SamplerStates:withRange:` and its form with LOD clamps) is one
