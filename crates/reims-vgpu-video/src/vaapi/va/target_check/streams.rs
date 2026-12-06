@@ -701,6 +701,41 @@ mod tests {
         assert_eq!((skip.p_state_idx, skip.val_mps), (15, false));
     }
 
+    /// The header of each NAL unit of `unit`, an access unit in Annex B: the byte after each
+    /// three-byte start code, which no escaped payload holds (7.4.1), and the one after it.
+    fn headers(unit: &[u8]) -> Vec<[u8; 2]> {
+        (unit.windows(5))
+            .filter(|w| w[..3] == [0, 0, 1])
+            .map(|w| [w[3], w[4]])
+            .collect()
+    }
+
+    /// Each stream's fourth picture is one no later picture predicts from, by its slice's NAL
+    /// unit header as the decoders read the picture's role (`PictureRole`): H.264's `nal_ref_idc`
+    /// 0, HEVC's sub-layer non-reference picture of `TemporalId` 0, the one sub-layer the SPS
+    /// has. Every other picture is a reference.
+    #[test]
+    fn each_streams_fourth_picture_is_one_no_later_picture_predicts_from() {
+        use crate::codec::hevc::nal::is_sub_layer_non_reference;
+        // The slice's header: H.264's types 1 and 5, HEVC's 0 to 21 (Tables 7-1).
+        let h264_role = |unit: &Vec<u8>| {
+            (headers(unit).iter())
+                .filter(|[h, _]| matches!(h & 0x1f, 1 | 5))
+                .all(|[h, _]| h >> 5 == 0)
+        };
+        let roles: Vec<bool> = h264(240, 144).units.iter().map(h264_role).collect();
+        assert_eq!(roles, [false, false, false, true, false], "H.264");
+        let hevc_role = |unit: &Vec<u8>| {
+            (headers(unit).iter())
+                .filter(|[h, _]| (h >> 1) & 0x3f <= 21)
+                .all(|[h, t]| is_sub_layer_non_reference((h >> 1) & 0x3f) && t & 7 == 1)
+        };
+        for depth in [8, 10] {
+            let roles: Vec<bool> = hevc(240, 136, depth).units.iter().map(hevc_role).collect();
+            assert_eq!(roles, [false, false, false, true], "HEVC at {depth} bits");
+        }
+    }
+
     #[test]
     fn the_samples_differ_from_their_neighbours() {
         for depth in [8, 10] {
