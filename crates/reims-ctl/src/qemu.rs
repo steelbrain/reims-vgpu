@@ -202,6 +202,10 @@ pub struct Ctx {
     /// Whether the guest's CPU lists the AVX-512 state components in CPUID leaf 0xD, QEMU's
     /// `x-avx512-xstate` ([`avx512_xstate`]).
     pub avx512_xstate: bool,
+    /// Host cryptographic CPU features absent from [`crate::vm::default_cpu_model`]
+    /// ([`crate::host::host_crypto_features`]), emitted as `<feature>=on` when the VM stays on
+    /// the default model so a VM's `cpu_flags` can turn any of them off.
+    pub cpu_extra_features: Vec<&'static str>,
     /// Whether QEMU takes `-smbios type=17`'s `memory_type`
     /// ([`crate::install::smbios_takes_memory_type`]).
     pub smbios_memory_type: bool,
@@ -417,6 +421,16 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // takes it away.
     if ctx.avx512_xstate {
         cpu.push_str(",x-avx512-xstate=on");
+    }
+    // Extra host features that the default model leaves out, also as `name=value` so a VM's
+    // `-<feature>` or `<feature>=off` in `cpu_flags` turns any of them off. A VM on a custom
+    // CPU model keeps that model's own feature set.
+    if q.cpu_model == crate::vm::default_cpu_model() {
+        for feat in &ctx.cpu_extra_features {
+            cpu.push(',');
+            cpu.push_str(feat);
+            cpu.push_str("=on");
+        }
     }
     // The host CPU's brand string, which the guest reads as `machdep.cpu.brand_string`; QEMU's
     // model names its own ("Intel Core Processor (Skylake, IBRS, no TSX)"). It names the CPU and
@@ -1050,6 +1064,7 @@ pub(crate) mod tests {
             nested_vmx: false,
             model_without_avx2: None,
             avx512_xstate: false,
+            cpu_extra_features: Vec::new(),
             smbios_memory_type: true,
             smbios_error_correction: Some(3),
             smbios_memory_slots: None,
@@ -2265,6 +2280,59 @@ pub(crate) mod tests {
             cpu(&off, false, true),
             format!("{head},x-avx512-xstate=on,{flags},x-avx512-xstate=off")
         );
+    }
+
+    #[test]
+    fn host_crypto_features_come_before_the_vms_cpu_flags() {
+        let cpu_with = |vm: &Vm, feats: Vec<&'static str>, cpu_brand: Option<&str>| {
+            let c = Ctx {
+                cpu_extra_features: feats,
+                cpu_brand: cpu_brand.map(String::from),
+                ..ctx(linux())
+            };
+            let inv = invocation(vm, &c).unwrap();
+            let i = inv.args.iter().position(|x| x == "-cpu").unwrap();
+            inv.args[i + 1].clone()
+        };
+        let head = format!(
+            "{},kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on",
+            default_cpu_model()
+        );
+        let flags = default_cpu_flags();
+        let vm = q35_vm();
+        assert_eq!(
+            cpu_with(&vm, vec!["sha-ni", "vaes", "vpclmulqdq"], None),
+            format!("{head},sha-ni=on,vaes=on,vpclmulqdq=on,{flags}")
+        );
+        assert_eq!(
+            cpu_with(&vm, vec!["sha-ni", "vaes", "vpclmulqdq"], Some("Brand")),
+            format!("{head},sha-ni=on,vaes=on,vpclmulqdq=on,model-id=Brand,{flags}")
+        );
+        assert_eq!(cpu_with(&vm, Vec::new(), None), format!("{head},{flags}"));
+
+        let mut off = q35_vm();
+        off.config.q35.as_mut().unwrap().cpu_flags = format!("{flags},sha-ni=off,-vaes");
+        assert_eq!(
+            cpu_with(&off, vec!["sha-ni", "vaes", "vpclmulqdq"], None),
+            format!("{head},sha-ni=on,vaes=on,vpclmulqdq=on,{flags},sha-ni=off,-vaes")
+        );
+
+        let mut custom = q35_vm();
+        custom.config.q35.as_mut().unwrap().cpu_model = "Penryn".into();
+        let custom_cpu = cpu_with(&custom, vec!["sha-ni", "vaes", "vpclmulqdq"], None);
+        assert!(!custom_cpu.contains("sha-ni"));
+        assert!(!custom_cpu.contains("vaes"));
+        assert!(!custom_cpu.contains("vpclmulqdq"));
+
+        let arm_inv = invocation(
+            &arm64_vm(),
+            &Ctx {
+                cpu_extra_features: vec!["sha-ni"],
+                ..arm64_ctx(mac())
+            },
+        )
+        .unwrap();
+        assert!(!arm_inv.args.iter().any(|a| a.contains("sha-ni")));
     }
 
     #[test]

@@ -1065,6 +1065,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         Profile::Q35X86_64 => None,
     };
     let avx512_xstate = avx512_xstate(vm, host, &qemu);
+    let cpu_extra_features = cpu_extra_features(vm);
     let smbios_memory_type = smbios_memory_type(vm, &qemu);
     let smbios_error_correction = smbios_error_correction(vm, &qemu);
     let smbios_memory_slots = smbios_memory_slots(vm, &qemu);
@@ -1076,6 +1077,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         nested_vmx: crate::host::kvm_nested_vmx(),
         model_without_avx2: crate::host::host_model_without_avx2(),
         avx512_xstate,
+        cpu_extra_features,
         smbios_memory_type,
         smbios_error_correction,
         smbios_memory_slots,
@@ -1097,6 +1099,15 @@ fn avx512_xstate(vm: &Vm, host: Host, qemu: &Path) -> bool {
             || crate::opencore::holds_guest_kexts(vm),
             || crate::install::cpu_has_property(qemu, "x-avx512-xstate") == Some(true),
         )
+}
+
+/// Host cryptographic CPU features passed when an x86-64 VM stays on the default model.
+fn cpu_extra_features(vm: &Vm) -> Vec<&'static str> {
+    if vm.config.profile == Profile::Q35X86_64 {
+        crate::host::host_crypto_features()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Whether an x86-64 VM's memory devices get SMBIOS's Memory Type: where `qemu` takes the option
@@ -1200,6 +1211,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
     let ctx = context(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
+        let cpu_extra_features = cpu_extra_features(vm);
         let smbios_memory_type = smbios_memory_type(vm, &qemu);
         let smbios_error_correction = smbios_error_correction(vm, &qemu);
         let smbios_memory_slots = smbios_memory_slots(vm, &qemu);
@@ -1211,6 +1223,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
             nested_vmx: crate::host::kvm_nested_vmx(),
             model_without_avx2: crate::host::host_model_without_avx2(),
             avx512_xstate,
+            cpu_extra_features,
             smbios_memory_type,
             smbios_error_correction,
             smbios_memory_slots,
