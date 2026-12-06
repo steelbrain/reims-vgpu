@@ -1923,9 +1923,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         });
     }
 
-    /// Serializes the full graphics device state (device rings/displays/queues, Shared Pool,
-    /// Private Blocks + VRAM, live Metal/Vulkan objects, timeline events, and standalone GPU
-    /// buffers/textures) into a portable byte blob for suspend-to-disk.
+    /// The device's state as a snapshot (the `snapshot` module's `RVGSNAP1` codec), for a save of
+    /// the VM: its registers, rings, displays and queues, the guest's Shared pool's pieces and
+    /// Private blocks with their bytes, and the GPU's values a load sets again (`LiveValues`).
     ///
     /// Refused, with one error line naming how many, first of all while the guest holds any GPU
     /// object or registered IOSurface pages: this build records none of them, so no load could
@@ -2051,8 +2051,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         })
     }
 
-    /// Restores the full graphics device state from a snapshot produced by [`Self::snapshot_save`]
-    /// in a fresh host process.
+    /// Loads a snapshot [`Self::snapshot_save`] wrote into a device made for it in a new host
+    /// process: the device's state, the pool's pieces and the Private blocks, each block taken
+    /// again at its GPU address and given its bytes, and the records an older snapshot carries
+    /// (the `snapshot` module's doc). Bytes that are not a snapshot are refused with the device as
+    /// it was; any later refusal leaves it quiesced, and a load that succeeds leaves it running.
     pub fn snapshot_load(&self, data: &[u8]) -> Result<(), Error> {
         entry::run(|_| {
             let snap = snapshot::VgpuSnapshot::decode(data).ok_or(Error::InvalidArgument)?;
@@ -2109,7 +2112,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let n_surface_pages = snap.surface_pages.len();
             let n_records = records.len();
 
-            // Wait for any replay-time buffer zeroing to finish, then upload exact saved memory!
+            // The replay's zeroing of new buffers ends first, then the saved bytes are written.
             control.device.wait_idle();
             if let (Some(pool), Some(ps)) = (&self.pool, &snap.shared_pool) {
                 pool.restore_bytes(ps)?;
@@ -3789,8 +3792,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         self.decoders.downloaded_at_doorbell(block)
     }
 
-    /// Synchronously replays one recorded stage-3 object creation or persistent mutation
-    /// during [`GraphicsDevice::snapshot_load`] without emitting wire completion replies.
+    /// Carries out one record of an older snapshot's (an object's creation or a change of its
+    /// state, [`snapshot::LogRecord`]) during [`GraphicsDevice::snapshot_load`], on the calling
+    /// thread, posting no answer to the guest.
     fn replay_record(&self, rec: &snapshot::LogRecord) -> Result<(), Error> {
         let mut decoder = self.decoders.sender(Some(rec.context), Sinks::default());
         match rec.msg_type {

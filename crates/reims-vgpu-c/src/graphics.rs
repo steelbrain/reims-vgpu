@@ -1387,9 +1387,14 @@ pub unsafe extern "C" fn rvg_graphics_device_cursor_position_at(
     })
 }
 
-/// Quiesces the graphics device prior to VM RAM & state snapshotting: pauses VBLANK/rings,
-/// drains pending compiles/workers, flushes dirty device-cached IOSurfaces back to Guest RAM,
-/// and waits for GPU idle.
+/// Stops the device for a save of the VM. Its threads take no more of the guest's work and its
+/// displays raise no VBLANK; what the guest has published by then is taken and carried out,
+/// on the calling thread and the device's, so the call may call `raise_interrupt` on the
+/// calling thread for an answer it posts there. It then waits for the guest's Shared pool's
+/// takes (5 s at most), the device's work under way, its compiles and workers, and the GPU's
+/// work, and writes the surface caches the GPU holds back into the guest's memory. The device
+/// stays stopped until [`rvg_graphics_device_unquiesce`]. Refusals: RVG_ERR_HOST_RESOURCES
+/// where the pool's takes are still busy after 5 s, the device left running if it was.
 ///
 /// # Safety
 /// `device` is a live graphics device handle.
@@ -1405,7 +1410,9 @@ pub unsafe extern "C" fn rvg_graphics_device_quiesce(device: *mut RvgGraphicsDev
     })
 }
 
-/// Resumes VBLANK and ring threads after a snapshot finishes or fails.
+/// Lets a device stopped by [`rvg_graphics_device_quiesce`] or by a load run again: its threads
+/// take the guest's work and its displays raise VBLANK again. Always RVG_OK. On any thread.
+/// Waits for nothing. Calls back: never.
 ///
 /// # Safety
 /// `device` is a live graphics device handle.
@@ -1421,8 +1428,19 @@ pub unsafe extern "C" fn rvg_graphics_device_unquiesce(
     })
 }
 
-/// Serializes the full graphics device state into a heap-allocated buffer owned by the caller
-/// and released with [`rvg_graphics_snapshot_free`].
+/// Writes the device's state into a buffer the caller frees with
+/// [`rvg_graphics_snapshot_free`]: its registers, rings, displays and queues, the guest's
+/// Shared pool's pieces and Private blocks with their bytes, and the values of the GPU's that a
+/// load sets again. It stops the device as [`rvg_graphics_device_quiesce`] does, with its
+/// waits and `raise_interrupt`s, then waits for the Private blocks' takes (5 s at most), and
+/// leaves the device stopped or running as it found it. Refusals:
+/// RVG_ERR_INVALID_ARGUMENT for a NULL `out_data` or `out_len`; RVG_ERR_HOST_RESOURCES while
+/// the guest holds any GPU object or registered IOSurface pages, none of which a snapshot
+/// carries; where a display after display 0 is plugged in, or was plugged in while the guest
+/// held BAR 5, since a snapshot carries neither the displays' connected state nor BAR 5's
+/// scanouts; where a pool piece or Private block has no capture of its block, which a load
+/// could not take again at its GPU address; where the pool's or the Private blocks' takes are
+/// still busy after 5 s; and where a read of the GPU's values fails.
 ///
 /// # Safety
 /// `device` is a live graphics device handle; `out_data` and `out_len` are valid non-null pointers.
@@ -1456,7 +1474,8 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_save(
     })
 }
 
-/// Frees a snapshot buffer returned by [`rvg_graphics_device_snapshot_save`].
+/// Frees a buffer [`rvg_graphics_device_snapshot_save`] returned; NULL frees nothing. On any
+/// thread. Waits for nothing. Calls back: never.
 ///
 /// # Safety
 /// `data` and `len` must come from a single [`rvg_graphics_device_snapshot_save`] call and not
@@ -1473,8 +1492,16 @@ pub unsafe extern "C" fn rvg_graphics_snapshot_free(data: *mut u8, len: usize) {
     })
 }
 
-/// Restores the full graphics device state from a snapshot buffer produced by
-/// [`rvg_graphics_device_snapshot_save`].
+/// Loads a snapshot [`rvg_graphics_device_snapshot_save`] wrote into a device made for it in a
+/// new process, before the guest runs: the device's state, the Shared pool's pieces and the
+/// Private blocks, each block taken again at its GPU address and given its bytes. It calls
+/// `pool_add` on the calling thread for each pool piece, at its guest address, and waits for
+/// the GPU's work. A load that succeeds leaves the device running. Bytes that are not a
+/// snapshot are refused with the device as it was, and any later refusal leaves it stopped.
+/// Refusals: RVG_ERR_INVALID_ARGUMENT for NULL `data` with a length, bytes that are not a
+/// snapshot or not one of this device's form, and a pool piece with no capture of its block;
+/// RVG_ERR_HOST_RESOURCES where the device has no pool and the snapshot has pieces, or a block,
+/// object or shown surface cannot be made again.
 ///
 /// # Safety
 /// `device` is a live graphics device handle; `data` points to `len` readable bytes.

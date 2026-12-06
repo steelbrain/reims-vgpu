@@ -1,4 +1,7 @@
-//! Binary snapshot codec for [`Device`](crate::Device) state (Layer B).
+//! The binary codec of a [`Device`](crate::Device)'s snapshot, which
+//! [`Device::export_snapshot`](crate::Device::export_snapshot) makes and
+//! [`Device::import_snapshot`](crate::Device::import_snapshot) takes: its registers, rings,
+//! displays, BAR 2 blocks and queues.
 
 use crate::display::{CursorImage, Mode, Scanout};
 use crate::region::RegionBlockSnapshot;
@@ -41,7 +44,9 @@ pub struct QueueSnapshot {
     pub complete_count: u64,
 }
 
-/// Complete serializable snapshot of `reims_vgpu_graphics::Device` (BAR0/rings/displays/queues).
+/// A [`Device`](crate::Device)'s state as its snapshot carries it: BAR 0's registers, the rings,
+/// the displays, BAR 2's blocks and the queues. It carries neither the displays' connected state
+/// nor BAR 5's scanouts ([`Device::snapshot_refusal`](crate::Device::snapshot_refusal)).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceSnapshot {
     /// `STATUS` register value.

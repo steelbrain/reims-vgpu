@@ -618,11 +618,10 @@ is its transport:
   saves and loads its state through `rvg_graphics_device_snapshot_save` and
   `rvg_graphics_device_snapshot_load`, and quiesces the device from a
   migration's setup to its end or failure. Suspend to a file is refused at
-  this build. The library refuses the save once the guest has made any GPU
-  object, because it records none of them: the record held a copy of every
-  library's bytes for the VM's life, and it comes back with address replay,
-  which a load needs to give the guest's objects their old GPU addresses
-  (metal2vulkan's runtime gives no block back at its old address). It
+  this build. The library refuses the save while the guest holds any GPU
+  object or registered IOSurface pages, because it records none of them: a
+  load would have to give the guest's objects their old GPU addresses, and
+  metal2vulkan's runtime gives no block back at its old address. It
   refuses the save the same way on a device with a connected state while a
   display after display 0 is plugged in, or once one was plugged in while
   the guest held BAR 5, since a snapshot carries neither which displays are

@@ -83,8 +83,10 @@
 //! drops the process's objects, [`Host::context_closed`]), a reset and the device's end, end a
 //! queue's service.
 //!
-//! **The host's calls.** No call of the host's into the device waits for its threads, and no
-//! callback of the host's runs inside one but [`Device::mmio_write_taking`]'s: each runs on a
+//! **The host's calls.** No call of the host's into the device waits for its threads but
+//! [`Device::quiesce`], for a save of the VM, and no callback of the host's runs inside one but
+//! [`Device::mmio_write_taking`]'s and `quiesce`'s, which takes the guest's messages on the
+//! calling thread and may raise there: each runs on a
 //! thread of the device's, or, for [`Host::raise_interrupt`], on the thread that posts its event,
 //! with no lock held that a call of the device's waits for, directly or through a thread of the
 //! device's ([`Host`]), so a callback may call the device at once, and may wait for something the

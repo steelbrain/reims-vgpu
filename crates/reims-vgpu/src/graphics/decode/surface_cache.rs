@@ -11609,10 +11609,9 @@ impl<P: Platform> Caches<P> {
             .collect()
     }
 
-    /// Exports GPU buffer contents for deferred IOSurface device caches whose guest pages
-    /// are not named (`pages.is_none()`), flushing any dirty per-shape textures into the
-    /// cache's backing buffer first so VA-API decoded video frames and unattached WindowServer
-    /// surfaces survive suspend/resume intact.
+    /// Exports the GPU buffer bytes of the deferred IOSurface device caches whose guest pages are
+    /// not named (`pages.is_none()`), each dirty per-shape texture written into its cache's
+    /// buffer first, for a snapshot.
     pub(crate) fn export_unattached(
         &self,
         device: &P::Device,
