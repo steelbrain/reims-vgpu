@@ -6,6 +6,8 @@
 mod ambrosia;
 #[cfg(test)]
 mod build_stamp;
+#[cfg(test)]
+mod build_version;
 mod cli;
 mod copy;
 mod create;

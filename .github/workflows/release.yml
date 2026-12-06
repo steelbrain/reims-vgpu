@@ -1,9 +1,9 @@
 # Releases of reims-vgpu's binaries (docs/development.md, "Releases"): each day at 08:00 UTC, on
 # master's head, a nightly release, tagged nightly-<version> and marked as a pre-release, and on
-# Mondays a weekly release too, tagged <version>, both from one build. A commit's version is its
-# committer date in UTC and the first 7 characters of its hash, 2026-12-05.c5bc54c, which the
-# binaries print (crates/reims-ctl/src/build_stamp.rs). A release the head already has is not made
-# again. Each run then deletes, with their tags, the nightlies published more than 7 days before,
+# Mondays a weekly release too, tagged <version>, both from one build; a day after a Monday whose
+# run made none catches the week up. A commit's version is its committer date in UTC and the
+# first 7 characters of its hash, 2026-12-05.c5bc54c, which the binaries print
+# (crates/reims-ctl/src/build_version.rs). A release the head already has is not made again. Each run then deletes, with their tags, the nightlies published more than 7 days before,
 # but the head's own; a weekly is never deleted.
 #
 # Each platform's build is scripts/install-ctl.sh, as a user's install runs it, into a staging
@@ -57,18 +57,23 @@ jobs:
         with:
           persist-credentials: false
       # A release is due where its tag is not on GitHub yet: the nightly each day, the weekly on
-      # Mondays. A scheduled run with none due builds nothing; a test builds all the same.
+      # Mondays, and on any day once the newest weekly is more than 7 days old (release.sh
+      # weekly-due), so a week whose Monday run failed still gets one. A scheduled run with none
+      # due builds nothing; a test builds all the same.
       - name: The version, and the releases due
         id: version
         env:
           SCHEDULED: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/master' }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           version=$(.github/release.sh version)
           commit=$(git rev-parse HEAD)
-          nightly=true weekly=true
+          weekly=$(gh release list --limit 1000 --json tagName,isPrerelease,isDraft,publishedAt |
+            .github/release.sh weekly-due "$(date -u +%s)")
+          nightly=true
           [ -z "$(git ls-remote --tags --refs origin "refs/tags/nightly-$version")" ] || nightly=false
           [ -z "$(git ls-remote --tags --refs origin "refs/tags/$version")" ] || weekly=false
-          [ "$(date -u +%u)" = 1 ] || weekly=false
           build=true
           if [ "$SCHEDULED" = true ] && [ "$nightly" = false ] && [ "$weekly" = false ]; then build=false; fi
           echo "version $version of $commit: nightly due $nightly, weekly due $weekly, build $build, scheduled on master $SCHEDULED"

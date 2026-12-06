@@ -4,7 +4,7 @@
 #
 #   .github/release.sh version
 #       HEAD's version: its committer date in UTC and the first 7 characters of its hash,
-#       2026-12-05.c5bc54c, as reims-ctl's build reads it (crates/reims-ctl/src/build_stamp.rs).
+#       2026-12-05.c5bc54c, as reims-ctl's build reads it (crates/reims-ctl/src/build_version.rs).
 #   .github/release.sh package PLATFORM VERSION STAGE OUT
 #       The archive of what scripts/install-ctl.sh installed into STAGE (its XDG_DATA_HOME is
 #       STAGE/data, its CARGO_INSTALL_ROOT STAGE/cargo), written into OUT as
@@ -18,11 +18,17 @@
 #   .github/release.sh last-weekly < LISTING
 #       The tag of the newest weekly release in LISTING, `gh release list --json
 #       tagName,isPrerelease,isDraft,publishedAt`; nothing where there is none.
+#   .github/release.sh weekly-due NOW < LISTING
+#       Whether a weekly release is due at NOW (seconds since the epoch), true or false: on a
+#       Monday in UTC, and on any day once the newest weekly in LISTING was published more than 7
+#       days before, so a week whose Monday run failed still gets one. Whether master's head has
+#       it already is the workflow's check, by its tag.
 #   .github/release.sh prune-select NOW KEEP < LISTING
 #       The nightly releases in LISTING to delete at NOW (seconds since the epoch), a tag a line:
 #       those published more than 7 days before NOW, but KEEP, the nightly of master's head.
 #   .github/release.sh prune-selftest
-#       prune-select on a listing of weeklies and nightlies of every kind, against its answer.
+#       prune-select, last-weekly and weekly-due on listings of weeklies and nightlies of every
+#       kind, against their answers.
 #   .github/release.sh publish nightly|weekly VERSION COMMIT DIR [--dry-run]
 #       Publishes the release of COMMIT with the files in DIR: the nightly, tagged
 #       nightly-VERSION and marked as a pre-release, or the weekly, tagged VERSION, marked as the
@@ -177,6 +183,12 @@ package() { # PLATFORM VERSION STAGE OUT
   [[ ! -e $root ]] || die "$root exists"
   mkdir -p "$root/bin" "$root/third-party/qemu"
   cp -R "${builds[0]}" "$root/qemu"
+  # What QEMU's install holds for a build to link against, which nothing in the archive runs:
+  # headers, static libraries and pkg-config files (libfdt's, from QEMU's dtc subproject).
+  [[ ! -d $root/qemu/include ]] || find "$root/qemu/include" -delete
+  [[ ! -d $root/qemu/lib/pkgconfig ]] || find "$root/qemu/lib/pkgconfig" -delete
+  find "$root/qemu" -name '*.a' -type f -delete
+  [[ ! -d $root/qemu/lib ]] || rmdir "$root/qemu/lib" 2>/dev/null || true
   for b in reims-ctl reims-restore reims-util; do
     f=$stage/cargo/bin/$b$exe
     if [[ -f $f ]]; then
@@ -309,9 +321,9 @@ is not ours and what its programs need from the system.
   unpacking, remove the mark with:
   xattr -dr com.apple.quarantine reims-vgpu-$version-macos-arm64
 - Windows binaries come with the MSYS2 libraries QEMU loads, which THIRD-PARTY.txt lists with
-  their versions and licences.
-- These are built on GitHub's runners, which don't boot them on a GPU. The commit passed our lab's
-  checks before it reached master.
+  their versions and licences. The source of each of those MSYS2 packages is MSYS2's own source
+  package, at the version THIRD-PARTY.txt lists.
+- These are built on GitHub's runners, which don't boot them on a GPU.
 - Building from source with scripts/install-ctl.sh, or scripts/install.ps1 on Windows, remains
   the supported install, and the one reims-ctl update updates.
 
@@ -324,6 +336,14 @@ last_weekly() {
   jq -r --arg re "^$VERSION_RE\$" '
     [.[] | select((.isPrerelease | not) and (.isDraft | not) and (.tagName | test($re)))]
     | sort_by(.publishedAt) | last | .tagName // empty'
+}
+
+weekly_due() { # NOW
+  jq -r --argjson now "$1" --arg re "^$VERSION_RE\$" '
+    [.[] | select((.isPrerelease | not) and (.isDraft | not) and (.tagName | test($re)))]
+    | (sort_by(.publishedAt) | last) as $last
+    | ($now | gmtime | .[6]) == 1
+      or ($last != null and ($last.publishedAt | fromdateiso8601) < $now - 7 * 86400)'
 }
 
 prune_select() { # NOW KEEP
@@ -360,7 +380,33 @@ prune_selftest() {
   [[ $got == "$want" ]] || die "prune-selftest: it should delete exactly: ${want//$'\n'/ }"
   got=$(last_weekly <<<"$listing")
   [[ $got == 2026-12-01.1111111 ]] || die "prune-selftest: the last weekly is $got, not 2026-12-01.1111111"
-  echo "prune-selftest: ok; the last weekly is $got"
+  echo "prune-selftest: the last weekly is $got"
+  # When a weekly is due: a listing, a moment, the answer. The listing's newest weekly was
+  # published on Tuesday 2026-12-01 at 08:10 UTC; its nightlies, its weekly marked as a
+  # pre-release and its draft never count.
+  local nightlies case at
+  nightlies=$(jq -c '[.[] | select(.tagName | startswith("nightly-"))]' <<<"$listing")
+  while read -r case at want; do
+    case $case in
+      listing) got=$(weekly_due "$at" <<<"$listing") ;;
+      empty) got=$(weekly_due "$at" <<<'[]') ;;
+      nightlies) got=$(weekly_due "$at" <<<"$nightlies") ;;
+    esac
+    echo "  weekly due at $(date -u -d "@$at" '+%a %F %R' 2>/dev/null || date -u -r "$at" '+%a %F %R') with $case: $got"
+    [[ $got == "$want" ]] || die "prune-selftest: a weekly due at $at with $case is $got, not $want"
+  done <<'CASES'
+listing 1796198400 false
+listing 1796630400 true
+listing 1796717100 false
+listing 1796717700 true
+listing 1797148800 true
+listing 1797321600 true
+empty 1796630400 true
+empty 1797321600 false
+nightlies 1797321600 false
+nightlies 1796630400 true
+CASES
+  echo "prune-selftest: ok"
 }
 
 # scheduled: stops unless this runs in the workflow's run on its schedule, on master.
@@ -437,6 +483,7 @@ case $cmd in
   check) [[ $# == 3 ]] || die "usage: check ARCHIVE PLATFORM VERSION"; check "$@" ;;
   notes) [[ $# == 3 ]] || die "usage: notes weekly|nightly VERSION COMMIT"; notes "$@" ;;
   last-weekly) [[ $# == 0 ]] || die "usage: last-weekly < LISTING"; last_weekly ;;
+  weekly-due) [[ $# == 1 ]] || die "usage: weekly-due NOW < LISTING"; weekly_due "$@" ;;
   prune-select) [[ $# == 2 ]] || die "usage: prune-select NOW KEEP < LISTING"; prune_select "$@" ;;
   prune-selftest) [[ $# == 0 ]] || die "usage: prune-selftest"; prune_selftest ;;
   publish)

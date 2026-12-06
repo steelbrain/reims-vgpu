@@ -164,17 +164,20 @@ of 2026-12-03 where the lab runs the same step:
 - A commit's version is its committer date in UTC and the first 7 characters of its hash:
   `2026-12-05.c5bc54c`. `reims-ctl --version` and `reims-restore --version` print it, from
   `REIMS_VGPU_VERSION` where the build is given it, as the workflow gives it, else from git, else
-  `unversioned` (`crates/reims-ctl/src/build_stamp.rs`).
+  `unversioned` (`crates/reims-ctl/src/build_version.rs`).
 - Each day it makes a nightly release, tagged `nightly-<version>` and marked as a pre-release, and
   on Mondays a weekly release of the same build too, tagged `<version>`, with GitHub's notes since
-  the last weekly. A head that already has the release gets none again. It then deletes, with
+  the last weekly. A weekly is also due on any day once the newest one is more than 7 days old,
+  so a week whose Monday run failed still gets one. A head that already has the release gets none
+  again. It then deletes, with
   their tags, the nightlies published more than 7 days before, but the head's own, so an idle
   master keeps one. Weeklies are never deleted.
 - Each release has an archive per platform, `reims-vgpu-<version>-<platform>.tar.gz` (a `.zip` on
   Windows) for `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, and
   `SHA256SUMS`. An archive is what `scripts/install-ctl.sh` installs on that platform's GitHub
   runner: `bin/` (reims-ctl, reims-restore, and reims-util where x86-64 VMs run) and `qemu/`, the
-  QEMU build with reims-vgpu's device, which reims-ctl runs from beside its `bin/`
+  QEMU build with reims-vgpu's device, without the headers, static libraries and pkg-config files
+  its install holds for builds, which reims-ctl runs from beside its `bin/`
   (`crates/reims-ctl/src/install.rs`, `packed_qemu`). `VERSION` names the commit and
   vendor/qemu's, and `THIRD-PARTY.txt` lists what is not ours (on Windows, the MSYS2 packages
   whose DLLs QEMU loads, with their licences in `third-party/`) and what the programs need from
