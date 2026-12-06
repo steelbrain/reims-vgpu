@@ -157,6 +157,11 @@ third_party() { # PLATFORM ARCHIVE-ROOT
             echo "  - $f [$(brew list --versions "$f" | cut -d' ' -f2-)]"
           fi
         done
+      local minos
+      minos=$(for f in "$root"/bin/* "$root"/qemu/bin/*; do
+        otool -l "$f" 2>/dev/null | awk '$1 == "minos" { print $2 }'
+      done | sort -uV | tail -1)
+      echo "- macOS $minos or later, the newest any of the programs was built for."
       echo "- Links in qemu/, to Homebrew's files, which the library loads (not bundled):"
       local links
       links=$(find "$root/qemu" -type l | sort)
@@ -270,11 +275,12 @@ check() { # ARCHIVE PLATFORM VERSION
   done
   case $platform in
     *-x86_64)
-      # An x86-64 VM made with no network, from an OpenCore image and firmware of its own, empty
-      # here: the VM is never started.
+      # An x86-64 VM made with no network, from an installer, an OpenCore image and firmware of
+      # its own, empty here: the VM is never started.
       mkdir -p "$dir/given"
-      for f in opencore.img OVMF_CODE.fd OVMF_VARS.fd; do : >"$dir/given/$f"; done
-      "$root/bin/reims-ctl$exe" create t --disk-size 1G --opencore "$(native "$dir/given/opencore.img")"
+      for f in installer.img opencore.img OVMF_CODE.fd OVMF_VARS.fd; do : >"$dir/given/$f"; done
+      "$root/bin/reims-ctl$exe" create t --disk-size 1G --installer "$(native "$dir/given/installer.img")" \
+        --opencore "$(native "$dir/given/opencore.img")"
       out=$("$root/bin/reims-ctl$exe" command t)
       echo "$out"
       grep -F "reims-vgpu-$version-$platform" <<<"$out" | grep -qF qemu-system-x86_64 ||

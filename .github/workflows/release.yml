@@ -3,8 +3,9 @@
 # Mondays a weekly release too, tagged <version>, both from one build; a day after a Monday whose
 # run made none catches the week up. A commit's version is its committer date in UTC and the
 # first 7 characters of its hash, 2026-12-05.c5bc54c, which the binaries print
-# (crates/reims-ctl/src/build_version.rs). A release the head already has is not made again. Each run then deletes, with their tags, the nightlies published more than 7 days before,
-# but the head's own; a weekly is never deleted.
+# (crates/reims-ctl/src/build_version.rs). A release the head already has is not made again.
+# Each run then deletes, with their tags, the nightlies published more than 7 days before, but the
+# head's own; a weekly is never deleted.
 #
 # Each platform's build is scripts/install-ctl.sh, as a user's install runs it, into a staging
 # directory. .github/release.sh packs what it installed into an archive, and checks the archive
