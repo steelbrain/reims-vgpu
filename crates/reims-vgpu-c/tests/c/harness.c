@@ -374,8 +374,11 @@ static void check_snapshot(void) {
     if (!d) {
         return;
     }
-    /* A device whose guest holds nothing passes the check, and the check stops nothing. */
+    /* A NULL device is an invalid argument to each snapshot call; a device whose guest holds
+     * nothing passes the check, which stops nothing. */
     CHECK_STATUS(rvg_graphics_device_snapshot_check(NULL), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_quiesce(NULL), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_unquiesce(NULL), RVG_ERR_INVALID_ARGUMENT);
     CHECK_STATUS(rvg_graphics_device_snapshot_check(d), RVG_OK);
     CHECK_STATUS(rvg_graphics_device_quiesce(d), RVG_OK);
     CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
@@ -384,6 +387,7 @@ static void check_snapshot(void) {
     size_t len = 0;
     CHECK_STATUS(rvg_graphics_device_snapshot_save(d, NULL, &len), RVG_ERR_INVALID_ARGUMENT);
     CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, NULL), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_snapshot_save(NULL, &data, &len), RVG_ERR_INVALID_ARGUMENT);
     CHECK(data == NULL && len == 0);
     CHECK_STATUS(rvg_graphics_device_quiesce(d), RVG_OK);
     CHECK_STATUS(rvg_graphics_device_snapshot_save(d, &data, &len), RVG_OK);
@@ -398,6 +402,7 @@ static void check_snapshot(void) {
     CHECK(d != NULL);
     if (d && data && len > 0) {
         CHECK_STATUS(rvg_graphics_device_snapshot_load(d, NULL, len), RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_snapshot_load(NULL, data, len), RVG_ERR_INVALID_ARGUMENT);
         CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, 0), RVG_ERR_INVALID_ARGUMENT);
         CHECK_STATUS(rvg_graphics_device_snapshot_load(d, data, len - 1),
                      RVG_ERR_INVALID_ARGUMENT);

@@ -1427,12 +1427,14 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_check(
 /// after 5 s.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_quiesce(device: *mut RvgGraphicsDevice) -> RvgStatus {
     ffi::export(|| {
         // SAFETY: the caller's contract.
-        let d = unsafe { live(device, "rvg_graphics_device_quiesce") };
+        let Some(d) = (unsafe { handle::get(device) }) else {
+            return RVG_ERR_INVALID_ARGUMENT;
+        };
         match d.device.quiesce() {
             Ok(()) => RVG_OK,
             Err(e) => status(e),
@@ -1441,18 +1443,20 @@ pub unsafe extern "C" fn rvg_graphics_device_quiesce(device: *mut RvgGraphicsDev
 }
 
 /// Lets a device stopped by [`rvg_graphics_device_quiesce`] or by a load run again: its threads
-/// take the guest's work and its displays raise VBLANK again. Always RVG_OK. On any thread.
-/// Waits for nothing. Calls back: never.
+/// take the guest's work and its displays raise VBLANK again. RVG_OK, or RVG_ERR_INVALID_ARGUMENT
+/// for a NULL device. On any thread. Waits for nothing. Calls back: never.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_unquiesce(
     device: *mut RvgGraphicsDevice,
 ) -> RvgStatus {
     ffi::export(|| {
         // SAFETY: the caller's contract.
-        let d = unsafe { live(device, "rvg_graphics_device_unquiesce") };
+        let Some(d) = (unsafe { handle::get(device) }) else {
+            return RVG_ERR_INVALID_ARGUMENT;
+        };
         d.device.unquiesce();
         RVG_OK
     })
@@ -1475,7 +1479,8 @@ pub unsafe extern "C" fn rvg_graphics_device_unquiesce(
 /// state without stopping the device.
 ///
 /// # Safety
-/// `device` is a live graphics device handle; `out_data` and `out_len` are valid non-null pointers.
+/// `device` is NULL or a live graphics device handle; `out_data` and `out_len` are valid non-null
+/// pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_snapshot_save(
     device: *mut RvgGraphicsDevice,
@@ -1487,7 +1492,9 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_save(
             return RVG_ERR_INVALID_ARGUMENT;
         }
         // SAFETY: the caller's contract.
-        let d = unsafe { live(device, "rvg_graphics_device_snapshot_save") };
+        let Some(d) = (unsafe { handle::get(device) }) else {
+            return RVG_ERR_INVALID_ARGUMENT;
+        };
         match d.device.snapshot_save() {
             Ok(bytes) => {
                 let mut boxed = bytes.into_boxed_slice();
@@ -1536,7 +1543,7 @@ pub unsafe extern "C" fn rvg_graphics_snapshot_free(data: *mut u8, len: usize) {
 /// object or shown surface cannot be made again.
 ///
 /// # Safety
-/// `device` is a live graphics device handle; `data` points to `len` readable bytes.
+/// `device` is NULL or a live graphics device handle; `data` points to `len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
     device: *mut RvgGraphicsDevice,
@@ -1548,7 +1555,9 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
             return RVG_ERR_INVALID_ARGUMENT;
         }
         // SAFETY: the caller's contract.
-        let d = unsafe { live(device, "rvg_graphics_device_snapshot_load") };
+        let Some(d) = (unsafe { handle::get(device) }) else {
+            return RVG_ERR_INVALID_ARGUMENT;
+        };
         let slice = if len == 0 {
             &[]
         } else {

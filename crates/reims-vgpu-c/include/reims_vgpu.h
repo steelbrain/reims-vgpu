@@ -1130,15 +1130,15 @@ RvgStatus rvg_graphics_device_snapshot_check(const RvgGraphicsDevice *device);
 // after 5 s.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_quiesce(RvgGraphicsDevice *device);
 
 // Lets a device stopped by [`rvg_graphics_device_quiesce`] or by a load run again: its threads
-// take the guest's work and its displays raise VBLANK again. Always RVG_OK. On any thread.
-// Waits for nothing. Calls back: never.
+// take the guest's work and its displays raise VBLANK again. RVG_OK, or RVG_ERR_INVALID_ARGUMENT
+// for a NULL device. On any thread. Waits for nothing. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_unquiesce(RvgGraphicsDevice *device);
 
 // Writes the device's state into a buffer the caller frees with
@@ -1158,7 +1158,8 @@ RvgStatus rvg_graphics_device_unquiesce(RvgGraphicsDevice *device);
 // state without stopping the device.
 //
 // # Safety
-// `device` is a live graphics device handle; `out_data` and `out_len` are valid non-null pointers.
+// `device` is NULL or a live graphics device handle; `out_data` and `out_len` are valid non-null
+// pointers.
 RvgStatus rvg_graphics_device_snapshot_save(RvgGraphicsDevice *device,
                                             uint8_t **out_data,
                                             size_t *out_len);
@@ -1183,7 +1184,7 @@ void rvg_graphics_snapshot_free(uint8_t *data, size_t len);
 // object or shown surface cannot be made again.
 //
 // # Safety
-// `device` is a live graphics device handle; `data` points to `len` readable bytes.
+// `device` is NULL or a live graphics device handle; `data` points to `len` readable bytes.
 RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
                                             const uint8_t *data,
                                             size_t len);

@@ -167,6 +167,60 @@ fn a_null_device_is_an_invalid_argument_where_a_status_answers() {
     assert_eq!(dst, [0; 16]);
 }
 
+/// A NULL device is RVG_ERR_INVALID_ARGUMENT from `rvg_graphics_device_snapshot_check`, as the
+/// header's preamble says for every function that answers a status
+#[test]
+fn a_null_device_is_an_invalid_argument_to_the_snapshot_check() {
+    // SAFETY: a NULL device, which it takes.
+    let answer = unsafe { rvg_graphics_device_snapshot_check(std::ptr::null()) };
+    assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+}
+
+/// A NULL device is RVG_ERR_INVALID_ARGUMENT from `rvg_graphics_device_quiesce`, as the header's
+/// preamble says for every function that answers a status
+#[test]
+fn a_null_device_is_an_invalid_argument_to_the_quiesce() {
+    // SAFETY: a NULL device, which it takes.
+    let answer = unsafe { rvg_graphics_device_quiesce(std::ptr::null_mut()) };
+    assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+}
+
+/// A NULL device is RVG_ERR_INVALID_ARGUMENT from `rvg_graphics_device_unquiesce`, as the header's
+/// preamble says for every function that answers a status
+#[test]
+fn a_null_device_is_an_invalid_argument_to_the_unquiesce() {
+    // SAFETY: a NULL device, which it takes.
+    let answer = unsafe { rvg_graphics_device_unquiesce(std::ptr::null_mut()) };
+    assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+}
+
+/// A NULL device is RVG_ERR_INVALID_ARGUMENT from `rvg_graphics_device_snapshot_save`, which then
+/// writes neither out-parameter
+#[test]
+fn a_null_device_is_an_invalid_argument_to_the_snapshot_save() {
+    let mut data = std::ptr::null_mut();
+    let mut len = 7;
+    // SAFETY: a NULL device, which it takes, and live out-parameters.
+    let answer =
+        unsafe { rvg_graphics_device_snapshot_save(std::ptr::null_mut(), &mut data, &mut len) };
+    assert_eq!(
+        (answer, data.is_null(), len),
+        (RVG_ERR_INVALID_ARGUMENT, true, 7)
+    );
+}
+
+/// A NULL device is RVG_ERR_INVALID_ARGUMENT from `rvg_graphics_device_snapshot_load`, as the
+/// header's preamble says for every function that answers a status
+#[test]
+fn a_null_device_is_an_invalid_argument_to_the_snapshot_load() {
+    let bytes = [0u8; 8];
+    // SAFETY: a NULL device, which it takes, and 8 readable bytes.
+    let answer = unsafe {
+        rvg_graphics_device_snapshot_load(std::ptr::null_mut(), bytes.as_ptr(), bytes.len())
+    };
+    assert_eq!(answer, RVG_ERR_INVALID_ARGUMENT);
+}
+
 #[test]
 fn refused_graphics_configs() {
     let cb = callbacks();
