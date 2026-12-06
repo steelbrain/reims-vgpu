@@ -3133,6 +3133,57 @@ mod tests {
         assert!(!file.contains("refresh"), "{file}");
     }
 
+    /// `set --forward` replaces a VM's forwards with the ones given, which its summary's network
+    /// line (`show`, and the VM's pane in the interface) names after the SSH port; `--forward none`
+    /// clears them. None beside another forward, a forward over the SSH port and one that does not
+    /// parse are refused, saving nothing.
+    #[test]
+    fn set_replaces_forwards_and_none_clears_them() {
+        let env = Env::new("set-forwards");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let host = Host::current();
+        let set_forwards = |given: &[&str]| {
+            let mut argv = vec!["reims-ctl", "set", "t", "--ssh-port", "2222"];
+            for f in given {
+                argv.extend(["--forward", *f]);
+            }
+            set(set_args(&argv), host)
+        };
+        let network = || {
+            let vm = Vm::load(&dir).unwrap();
+            let line = describe(&vm, host, None)
+                .into_iter()
+                .find(|(k, _)| k == "network")
+                .unwrap()
+                .1;
+            (line, vm.config.network.mac)
+        };
+        set_forwards(&["tcp:0.0.0.0:1445-:445", "udp:127.0.0.1:5353-:5353"]).unwrap();
+        let (line, mac) = network();
+        let both = format!(
+            "user, mac {mac}, ssh on 127.0.0.1:2222, forwards tcp:0.0.0.0:1445-:445, \
+             udp:127.0.0.1:5353-:5353"
+        );
+        assert_eq!(line, both);
+        for (given, refused) in [
+            (
+                &["none", "tcp:127.0.0.1:6000-:22"][..],
+                "--forward none takes no other --forward",
+            ),
+            (&["tcp:0.0.0.0:2222-:22"][..], "is forwarded twice"),
+            (&["tcp:10.0.2.2:6000-:22"][..], "a forward binds 127.0.0.1"),
+        ] {
+            let e = format!("{:#}", set_forwards(given).unwrap_err());
+            assert!(e.contains(refused), "{given:?}: {e}");
+            assert_eq!(network().0, both, "{given:?}");
+        }
+        set_forwards(&["none"]).unwrap();
+        assert_eq!(network().0, format!("user, mac {mac}, ssh on 127.0.0.1:2222"));
+        let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
+        assert!(!file.contains("forwards"), "{file}");
+    }
+
     /// A VM's summary and its printed command say how many windows it opens: one, as before
     /// the setting, or one for each display.
     #[test]
