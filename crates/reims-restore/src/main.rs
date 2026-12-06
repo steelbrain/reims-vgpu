@@ -14,9 +14,10 @@ use reims_restore::manifest::{self, BuildManifest};
 use reims_restore::source::ReadAt;
 use reims_restore::{catalog, download};
 
+// `reims-restore --version` is the build's version, its commit's date and short hash (build.rs).
 #[derive(Parser)]
 #[command(
-    version,
+    version = env!("REIMS_RESTORE_VERSION"),
     about = "Restore macOS from an IPSW onto an arm64 VM's disk, without Apple's tools"
 )]
 struct Cli {

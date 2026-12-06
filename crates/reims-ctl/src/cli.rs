@@ -18,10 +18,11 @@ const AFTER_HELP: &str = if cfg!(windows) {
      `reims-ctl command NAME` prints the QEMU command a VM runs, for scripts of your own."
 };
 
-/// What `reims-ctl --version` says: the package's version and the build's stamp, the commit its
-/// checkout was at, `-dirty` where it had local changes (`build_stamp.rs`).
+/// What `reims-ctl --version` says: the build's version, its commit's date and short hash, and
+/// the build's stamp, the commit its checkout was at, `-dirty` where it had local changes
+/// (`build_stamp.rs`).
 pub const VERSION: &str = concat!(
-    env!("CARGO_PKG_VERSION"),
+    env!("REIMS_CTL_VERSION"),
     " (",
     env!("REIMS_CTL_STAMP"),
     ")"
@@ -1086,7 +1087,7 @@ pub fn script_comment(vm: &Vm) -> String {
         "{}: the QEMU command reims-ctl {} runs for this VM.\n{screen}; QMP is at the -qmp \
          socket.{moved}",
         vm.name(),
-        env!("CARGO_PKG_VERSION")
+        env!("REIMS_CTL_VERSION")
     )
 }
 

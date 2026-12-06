@@ -542,7 +542,7 @@ fn system_info(
         "reims-ctl",
         format!(
             "version {}\n{}host {host}",
-            env!("CARGO_PKG_VERSION"),
+            env!("REIMS_CTL_VERSION"),
             builds(
                 env!("REIMS_CTL_STAMP"),
                 library,

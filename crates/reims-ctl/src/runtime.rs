@@ -1678,7 +1678,7 @@ pub fn start(
         writeln!(
             log,
             "reims-ctl {} started {} at {}",
-            env!("CARGO_PKG_VERSION"),
+            env!("REIMS_CTL_VERSION"),
             vm.name(),
             now_stamp("%Y-%m-%d %H:%M:%S %z")
         )?;
