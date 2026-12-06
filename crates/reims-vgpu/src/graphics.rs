@@ -1417,6 +1417,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                             display.to_u64(),
                             &shown,
                         );
+                        log::info!(
+                            target: "reims_vgpu::graphics",
+                            "display {display}'s window opens at the device's start"
+                        );
                         by_display.push(Some(link.weak()));
                         windows.push(Some(link));
                         Arc::new(screen)
@@ -1700,6 +1704,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // A plug opens the window before the guest is told, so the mode it then asks for is
             // the window's; an unplug tells the guest before the window closes.
             if connected {
+                log::info!(target: "reims_vgpu::graphics", "display {at}'s window opens at a plug");
                 self.open_window(at);
             }
             (self.device.set_connected(display, connected)).map_err(|_| Error::InvalidArgument)?;
@@ -1818,6 +1823,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let plugged = self.device.connected(id) == Some(true);
             let open = self.windows.lock().get(at).is_some_and(Option::is_some);
             if plugged && !open {
+                log::info!(
+                    target: "reims_vgpu::graphics",
+                    "display {at}'s window opens at the guest's take of display changes"
+                );
                 self.open_window(at);
             }
         }
