@@ -974,10 +974,10 @@ impl Surface {
                 (synced, decoding)
             }
         };
-        keep_stalled_target(self.target.is_some(), &synced, || {
+        keep_stalled_target(self.target.as_ref(), &synced, |target| {
             let works = vec![Work::Surface(self.id)];
             let what = "a stalled decode into a target";
-            wait::keep_delayed(self.display(), what, works, (), decoding);
+            wait::keep_delayed(self.display(), what, works, target, decoding);
         });
         synced
     }
@@ -1166,11 +1166,20 @@ impl Unfinished for Kept {
 /// The target is kept as it drops too (`Surface`'s drop), but its last holder may be the
 /// decoder's DPB, which stores every HEVC picture as a reference (H.265 C.5.2.3) until a later
 /// picture's reference picture set lets it go, so the drop can come on another thread, after
-/// the landing that waits for it failed. So the sync's own thread keeps the decode, holding
-/// nothing: the target's memory stays its surface's, kept again as that drops.
-fn keep_stalled_target(target: bool, synced: &Result<(), Error>, keep: impl FnOnce()) {
-    if target && matches!(synced, Err(Error::Stalled(_))) {
-        keep();
+/// the landing that waits for it failed. So the sync's own thread keeps the decode, `keep`
+/// handed a clone of the target to hold with it: the target's surface is destroyed only as the
+/// target's last holder goes (`Imported`'s drop in `super::target`), and the kept decode asks
+/// after that surface until the driver answers it done, a surface each ask's caller holds
+/// (`wait::Work`). Kept holding nothing, the decode's next ask could name a destroyed surface
+/// where the drop's keep was let go first: an error, which keeps the decode until the process
+/// ends.
+fn keep_stalled_target<T: Clone>(
+    target: Option<&T>,
+    synced: &Result<(), Error>,
+    keep: impl FnOnce(Option<T>),
+) {
+    if target.is_some() && matches!(synced, Err(Error::Stalled(_))) {
+        keep(target.cloned());
     }
 }
 
