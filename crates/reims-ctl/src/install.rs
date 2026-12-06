@@ -1259,6 +1259,94 @@ mod tests {
         );
     }
 
+    /// The installer's pacman on Windows (`pacman_tries`): an install that fails is run again,
+    /// after 5 seconds, up to three tries in all, each failed try saying so on a line of its own
+    /// after pacman's; the third try's failure stops the script with pacman's exit status. Here
+    /// a stand-in pacman, first on PATH, fails its first runs with exit 7, and `sleep` says
+    /// what it was asked to wait instead of waiting.
+    #[test]
+    fn the_installers_pacman_tries_three_times_and_stops_on_the_third_failure() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
+        let function = script_function(&text, "pacman_tries");
+        // The install of git where pacman fails its first `fails` runs: the exit code, standard
+        // output and standard error. The stand-in writes each run's arguments to `runs`, which
+        // the script prints as it exits; it refuses to start with any other pacman first on PATH.
+        let install = |fails: u32| {
+            let script = r#"set -euo pipefail
+red= off=
+warn() { printf 'warning: %s\n' "$*" >&2; }
+sleep() { echo "sleep $*"; }
+d=$(mktemp -d)
+: > "$d/runs"
+trap 'sed "s/^/pacman ran: /" "$d/runs"; rm -rf "$d"' EXIT
+cat > "$d/pacman" <<EOF
+#!/bin/sh
+echo "\$*" >> "$d/runs"
+[ \$((\$(wc -l < "$d/runs"))) -gt FAILS ] && exit 0
+echo "error: failed to commit transaction (unexpected error)" >&2
+exit 7
+EOF
+chmod +x "$d/pacman"
+PATH="$d:$PATH"
+[ "$(command -v pacman)" = "$d/pacman" ] ||
+  { echo "the stand-in pacman is not first on PATH" >&2; exit 99; }
+FUNCTION
+pacman_tries -S --needed --noconfirm git
+echo installed
+"#
+            .replace("FAILS", &fails.to_string())
+            .replace("FUNCTION\n", &function);
+            let mut bash = bash();
+            bash.arg("-s")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                // On Windows, MSYS2's bash, as the installer runs in.
+                .env("MSYSTEM", "CLANG64")
+                .env("CHERE_INVOKING", "1");
+            let mut child = bash.spawn().unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), script.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            (
+                out.status.code(),
+                String::from_utf8(out.stdout).unwrap(),
+                String::from_utf8(out.stderr).unwrap(),
+            )
+        };
+        let ran = |n: usize| "pacman ran: -S --needed --noconfirm git\n".repeat(n);
+        let pacmans = "error: failed to commit transaction (unexpected error)\n";
+        let again = |n: u32| {
+            let w = format!("pacman failed (try {n} of 3, exit 7): trying again in 5 seconds");
+            format!("{pacmans}warning: {w}\n")
+        };
+        assert_eq!(
+            install(0),
+            (Some(0), format!("installed\n{}", ran(1)), String::new())
+        );
+        assert_eq!(
+            install(2),
+            (
+                Some(0),
+                format!("sleep 5\nsleep 5\ninstalled\n{}", ran(3)),
+                again(1) + &again(2)
+            )
+        );
+        assert_eq!(
+            install(3),
+            (
+                Some(7),
+                format!("sleep 5\nsleep 5\n{}", ran(3)),
+                again(1)
+                    + &again(2)
+                    + pacmans
+                    + "error: pacman failed (try 3 of 3, exit 7): stopping\n"
+            )
+        );
+    }
+
     /// An install's record names its commit only once its last steps are done: a step that
     /// fails, as reims-util's cargo install can, leaves the record without it, which `update`
     /// takes for no current install and so runs the install script again, where a record naming

@@ -19,9 +19,10 @@
 # with Ambrosia. This script:
 #   1. checks the build's dependencies, and on Linux vulkan-tools, whose
 #      vulkaninfo reims-ctl report runs, and offers to install those missing
-#      (apt, pacman or dnf, through sudo; on a Mac, Homebrew's, and Xcode's
-#      command line tools are needed), and rustup through rustup.rs, beside
-#      any other cargo, whose installer asks its own questions;
+#      (apt, pacman or dnf, through sudo; on Windows, MSYS2's pacman, in up to
+#      three tries; on a Mac, Homebrew's, and Xcode's command line tools are
+#      needed), and rustup through rustup.rs, beside any other cargo, whose
+#      installer asks its own questions;
 #   2. fetches vendor/qemu, QEMU's source, without QEMU's own submodules (its
 #      build fetches what it needs); cargo fetches metal2vulkan itself, at the
 #      commit the library's Cargo.toml names;
@@ -112,6 +113,27 @@ ask() {
   local a
   read -r -p "$1 [Y/n] " a
   [[ -z $a || $a == [yY]* ]]
+}
+# pacman_tries ARGS: pacman ARGS, MSYS2's install on Windows, in up to three
+# tries, 5 seconds apart. A download from MSYS2's mirrors can stall, and pacman
+# then fails the whole transaction, installing nothing (measured: the Release
+# workflow's Windows build of 2026-12-06, "Operation too slow" from every
+# mirror); the packages it did download stay in its cache for the next try.
+# Each failed try says so on a line of its own, and the third one's exit status
+# is the function's, which stops the script.
+pacman_tries() {
+  local try rc
+  for try in 1 2 3; do
+    rc=0
+    pacman "$@" || rc=$?
+    [[ $rc == 0 ]] && return 0
+    if ((try == 3)); then
+      printf '%serror:%s pacman failed (try 3 of 3, exit %s): stopping\n' "$red" "$off" "$rc" >&2
+      return "$rc"
+    fi
+    warn "pacman failed (try $try of 3, exit $rc): trying again in 5 seconds"
+    sleep 5
+  done
 }
 
 OS="$(uname -s)" ARCH="$(uname -m)"
@@ -215,7 +237,7 @@ fi
 if [[ $WINDOWS == 1 ]] && ! command -v git >/dev/null; then
   say "Missing package: git (MSYS2's own, which this runs before it installs the other packages)"
   ask "Install it with pacman?" || die "install it (pacman -S --needed git), then run this again"
-  pacman -S --needed --noconfirm git
+  pacman_tries -S --needed --noconfirm git
 fi
 
 # ------------------------------------------------------------------ update
@@ -423,7 +445,7 @@ case "$OS $distro_id $distro_like " in
     if ((${#missing[@]})); then
       say "Missing packages: ${missing[*]}"
       ask "Install them with pacman?" || die "install them (pacman -S --needed ${missing[*]}), then run this again"
-      pacman -S --needed --noconfirm "${missing[@]}"
+      pacman_tries -S --needed --noconfirm "${missing[@]}"
     fi
     ;;
   *" debian "* | *" ubuntu "*)

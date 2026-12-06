@@ -1331,7 +1331,9 @@ Hypervisor Platform on from an elevated PowerShell where it is off (Windows
 then needs a restart), clones the repository into `%USERPROFILE%\reims-vgpu`
 where it runs from no checkout, brings MSYS2's packages up to date
 (`pacman -Syuu`, twice), and runs `scripts/install-ctl.sh --yes` in MSYS2's
-CLANG64 shell. That installs its MSYS2 packages with pacman and, where
+CLANG64 shell. That installs its MSYS2 packages with pacman, in up to three
+tries 5 seconds apart (a download from MSYS2's mirrors can stall, which
+fails pacman's whole transaction), and, where
 there is no rustup, rustup with the `x86_64-pc-windows-gnullvm` host, whose
 builds link with CLANG64's clang and lld; it builds the library's dist tree
 and QEMU, `qemu-system-x86_64` for x86-64 VMs and `qemu-system-aarch64` for
