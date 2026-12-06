@@ -120,7 +120,9 @@ but building from source with `scripts/install-ctl.sh` is still the supported wa
    reims-ctl create mac --macos 26.6.2 --offline --start   # one exact release, 13 to 20 GB
    ```
 
-   The VM boots into macOS Recovery. Open Disk Utility, erase the VM's disk (the largest QEMU
+   The VM boots into macOS Recovery, which first asks which language to use, as a Mac does
+   (`--prev-lang en-US:0` at create picks one for it). Open Disk Utility, erase the VM's disk
+   (the largest QEMU
    HARDDISK Media, about 137 GB on a new VM; the others are the installer and OpenCore's) as APFS,
    and pick Reinstall macOS; with the offline installer, run
    `sh /Volumes/Installer/install-macos.sh` in Terminal instead. Once macOS is installed,

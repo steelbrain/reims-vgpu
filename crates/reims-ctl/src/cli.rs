@@ -106,7 +106,9 @@ pub enum Cmd {
         #[arg(long, value_enum)]
         protocol: Option<view::Protocol>,
     },
-    /// Print the QEMU command that runs a VM, as a shell script
+    /// Print the QEMU command that runs a VM, as a shell script. It first writes the files that
+    /// command reads and only a start would make: the graphics option ROM, and an arm64 VM's boot
+    /// bundle and trimmed auxiliary storage
     Command {
         name: String,
         /// Write it to this file (executable) instead
