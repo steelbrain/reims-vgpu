@@ -3316,8 +3316,9 @@ mod tests {
     /// state that tests and writes depth, a render pipeline state, a compute pipeline state whose
     /// kernel writes a texture it does not read, and a block-compressed texture (where the device
     /// makes one) each count their own notes once, at their make; three draws under those states
-    /// and three dispatches of that kernel count none; and a pass that resolves counts its note
-    /// at each encoder made of it.
+    /// and three dispatches of that kernel count none, and the pass of the draws, which clears its
+    /// RGBA8Unorm target, counts its note once, at its encoder's make; and a pass that clears and
+    /// resolves counts both its notes at each encoder made of it.
     #[test]
     fn precision_notes_are_counted_at_each_make_and_never_at_a_draw_on_vulkan() {
         let platform = RtPlatform::new();
@@ -3466,9 +3467,14 @@ mod tests {
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(commands.status(), done);
-        assert_eq!((note_counts(), refusals()), (before, refused));
+        // The pass's `MTLLoadActionClear` of a unorm target: the device's conversion of the clear
+        // colour, the pass's note, counted at its encoder's make alone.
+        let clear = rt::PrecisionNote::DeviceColorConversion.code();
+        assert_eq!(rise(&before, &note_counts()), [(clear.to_owned(), 1)]);
+        assert_eq!(refusals(), refused);
+        assert!(crate::rt_platform::precision::said(clear));
 
-        // A pass that resolves, its encoder made twice.
+        // A pass that clears and resolves, its encoder made twice.
         // `MTLTextureType2DMultisample` of 4 samples, render target usage and Private storage.
         let samples = TextureDesc {
             texture_type: 4,
@@ -3493,7 +3499,8 @@ mod tests {
         let before = note_counts();
         assert_eq!(run(&made(), &resolving, Vec::new()), done);
         assert_eq!(run(&made(), &resolving, Vec::new()), done);
-        assert_eq!(rise(&before, &note_counts()), [(resolve.to_owned(), 2)]);
+        let both = [(clear.to_owned(), 2), (resolve.to_owned(), 2)];
+        assert_eq!(rise(&before, &note_counts()), both);
         assert!(crate::rt_platform::precision::said(resolve));
     }
 

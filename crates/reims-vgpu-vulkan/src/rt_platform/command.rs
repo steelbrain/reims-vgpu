@@ -1579,7 +1579,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 };
                 Ok(match self.rt.render_command_encoder(&pass) {
                     Ok(encoder) => {
-                        super::precision::noted(sel, pass.precision_note());
+                        super::precision::noted(sel, pass.precision_notes());
                         let (mark, kept) = (self.opened(), self.kept.clone());
                         let targets = render_pass_descriptor.targets();
                         for target in &targets {
