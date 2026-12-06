@@ -2894,6 +2894,45 @@ mod tests {
         assert_eq!(count(), 1);
     }
 
+    /// A VM's summary says when its SATA disk moves to NVMe: at its next start where its
+    /// settings name no controller, and after its installer is ejected where it has one. `set
+    /// --disk-controller ahci` saves SATA, which then stays, and the summary says SATA alone.
+    #[test]
+    fn the_summary_says_when_a_sata_disk_moves_and_set_ahci_keeps_it() {
+        let env = Env::new("set-disk-controller");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let host = Host::current();
+        let disk = |vm: &Vm| {
+            let said = describe(vm, host, None);
+            said.into_iter().find(|(k, _)| k == "disk").unwrap().1
+        };
+        let mut vm = Vm::load(&dir).unwrap();
+        assert_eq!(
+            disk(&vm),
+            "disk.qcow2 (qcow2, SATA, NVMe from its next start)"
+        );
+        vm.config.q35.as_mut().unwrap().installer = Some("/isos/BaseSystem.img".into());
+        assert_eq!(
+            disk(&vm),
+            "disk.qcow2 (qcow2, SATA, NVMe from its first start after its installer is ejected)"
+        );
+        set(
+            set_args(&["reims-ctl", "set", "t", "--disk-controller", "ahci"]),
+            host,
+        )
+        .unwrap();
+        let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
+        assert!(file.contains("disk_controller = \"ahci\"\n"), "{file}");
+        assert_eq!(disk(&Vm::load(&dir).unwrap()), "disk.qcow2 (qcow2, SATA)");
+        set(
+            set_args(&["reims-ctl", "set", "t", "--disk-controller", "nvme"]),
+            host,
+        )
+        .unwrap();
+        assert_eq!(disk(&Vm::load(&dir).unwrap()), "disk.qcow2 (qcow2, NVMe)");
+    }
+
     /// `set --refresh-rate` takes a number of hertz, which the VM's settings keep and its summary
     /// names, and auto clears it, saving none; 0, a negative rate and what is no number are
     /// refused with a plain message, saving nothing.
