@@ -27,6 +27,7 @@
 #define RGFX_SURFACE_HOLD_HPP_
 
 #include "RgfxAskGate.hpp"
+#include "RgfxStopRequest.hpp"
 #include "RgfxUserClientABI.hpp"
 #include "reims_graphics_wire.h"
 
@@ -38,14 +39,16 @@
 constexpr uint32_t kRgfxHoldWaitMs = 1;
 
 // The bits of FEATURES_EXT `offered` the kext takes in DRIVER_FEATURES_EXT: SURFACE_HOLD (bit 2),
-// with its word in the block's own part, and DISPLAY_RATE (bit 3), with which each mode set tells
-// the host the mode's rate (ReimsGraphics::setScanout). Bit 1, the hold with its word in the
-// block's header, which hosts built before the word moved offer, is never taken, so such a host
-// gives this kext no hold. A host that offers no DISPLAY_RATE lists its screen's rate alone, and
-// is told none.
+// with its word in the block's own part, DISPLAY_RATE (bit 3), with which each mode set tells
+// the host the mode's rate (ReimsGraphics::setScanout), and, the x86-64 kext alone, STOP_REQUEST
+// (bit 5, kRgfxStopRequestTaken), by which the host asks the guest to shut down
+// (RgfxStopRequest.hpp). Bit 1, the hold with its word in the block's header, which hosts built
+// before the word moved offer, is never taken, so such a host gives this kext no hold. A host
+// that offers no DISPLAY_RATE lists its screen's rate alone, and is told none.
 inline uint32_t rgfxDriverFeaturesExt(uint32_t offered)
 {
-	return offered & (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE);
+	return offered &
+	       (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE | kRgfxStopRequestTaken);
 }
 
 // The kext's word the Features call answers (`kext`) with kRgfxKextFeatureAnsweredCreates where

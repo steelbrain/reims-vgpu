@@ -79,8 +79,18 @@ int main()
 	                             RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) &
 	       RGFX_FEATURE_EXT_DISPLAY_RATE) == 0,
 	      "an older host's offer: no display rate taken");
+	// The stop request (bit 5), taken where offered by the x86-64 kext alone, so the host never
+	// asks an arm64 guest to shut down (RgfxStopRequest.hpp).
+	check(RGFX_FEATURE_EXT_STOP_REQUEST == (1u << 5), "the stop request is bit 5");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_STOP_REQUEST) ==
+	          (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST),
+	      "the stop request taken where offered, by the x86-64 kext alone");
+	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE) &
+	       RGFX_FEATURE_EXT_STOP_REQUEST) == 0,
+	      "an older host's offer: no stop request taken");
 	check(rgfxDriverFeaturesExt(~0u) ==
-	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE),
+	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
+	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST)),
 	      "no unknown bit taken");
 
 	// Where the hold word lies: past every byte of the block a holder's window maps (the span the

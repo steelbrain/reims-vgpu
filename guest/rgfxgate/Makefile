@@ -8,8 +8,8 @@
 #   make test                                            native tests of the matching and preference logic,
 #                                                        the tree removal, the install's order of steps,
 #                                                        the HEVC driver link, the pass's decisions, the AVX-512
-#                                                        state copy, the GPU-time look-up's kept state, and when
-#                                                        the payload is made again
+#                                                        state copy, the GPU-time look-up's kept state, the stop
+#                                                        request's launchd job, and when the payload is made again
 #   make sigproof                                        build/xstate_sigproof-x86_64, the guest's own proof
 #                                                        of what a thread keeps across signals and thread
 #                                                        state (tests/xstate_sigproof.c); run in a guest
@@ -54,7 +54,8 @@ CXXFLAGS = $(FLAGS) -MMD -MP -std=c++17 -fapple-kext -fno-rtti -fno-exceptions \
 	-I$(GEN) -Isrc -I$(GRAFT)/sdk/include -I../../crates/reims-vgpu-graphics/include
 
 OBJS = $(BUILD)/obj/RgfxGate.o $(BUILD)/obj/RgfxGateHooks.o \
-	$(BUILD)/obj/RgfxGateInstall.o $(BUILD)/obj/RgfxGatePrefs.o $(BUILD)/obj/RgfxGateXstate.o \
+	$(BUILD)/obj/RgfxGateInstall.o $(BUILD)/obj/RgfxGatePrefs.o $(BUILD)/obj/RgfxGateStop.o \
+	$(BUILD)/obj/RgfxGateXstate.o \
 	$(BUILD)/obj/GraftStart.o
 
 .PHONY: all clean test sigproof FORCE
@@ -89,11 +90,15 @@ $(BUILD)/obj/RgfxGateHooks.o: src/RgfxGateHooks.cpp src/RgfxGate.hpp src/rgfx_ma
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/obj/RgfxGateInstall.o: src/RgfxGateInstall.cpp src/RgfxGate.hpp src/RgfxGatePrefs.hpp src/RgfxGateFile.hpp src/rgfx_tree.h src/rgfx_place.h src/rgfx_pass.h ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h $(PAYLOAD)
+$(BUILD)/obj/RgfxGateInstall.o: src/RgfxGateInstall.cpp src/RgfxGate.hpp src/RgfxGatePrefs.hpp src/RgfxGateStop.hpp src/RgfxGateFile.hpp src/rgfx_tree.h src/rgfx_place.h src/rgfx_pass.h ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h $(PAYLOAD)
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/obj/RgfxGatePrefs.o: src/RgfxGatePrefs.cpp src/RgfxGatePrefs.hpp src/RgfxGateFile.hpp src/rgfx_gva_pref.h
+	@mkdir -p $(BUILD)/obj
+	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/obj/RgfxGateStop.o: src/RgfxGateStop.cpp src/RgfxGateStop.hpp src/RgfxGateFile.hpp src/rgfx_stop_daemon.h src/rgfx_match.h
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 
@@ -143,6 +148,8 @@ test: sigproof
 	$(BUILD)/obj/xstate_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/gpu_stat_test.cpp -o $(BUILD)/obj/gpu_stat_test
 	$(BUILD)/obj/gpu_stat_test
+	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc -I../kext/src -I../../crates/reims-vgpu-graphics/include tests/stop_daemon_test.cpp -framework CoreFoundation -o $(BUILD)/obj/stop_daemon_test
+	$(BUILD)/obj/stop_daemon_test
 	bash tests/payload_test.sh $(BUILD)/payload-test
 
 clean:

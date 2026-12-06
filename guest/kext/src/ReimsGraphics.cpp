@@ -16,6 +16,7 @@
 #include "RgfxPipeColor.hpp"
 #include "RgfxPointerDevice.hpp"
 #include "RgfxRegionMapping.hpp"
+#include "RgfxStopRequest.hpp"
 #include "RgfxSurfaceHold.hpp"
 
 #include <IOKit/IOLib.h>
@@ -32,6 +33,8 @@
 #include "RgfxAccelTypes.hpp"
 #include "RgfxDisplayIdentity.hpp"
 #include "RgfxTrace.hpp"
+
+OSDefineMetaClassAndStructors(RgfxStopRequestService, IOService);
 
 #if defined(__x86_64__)
 #define super IOFramebuffer
@@ -1249,6 +1252,10 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// The host lowered a hold word a CPU lock waits on (RgfxSurfaceHold.hpp): its vector is
 		// the wake, as this pass's end wakes the waiting locks (RgfxAccelerator::queueInterrupt).
 		return;
+	case RGFX_EVT_STOP_REQUEST:
+		// The host asks the guest to shut down (RgfxStopRequest.hpp).
+		stopRequested();
+		return;
 	default:
 		// The creates' and queries' answers, a POOL_TAKE's POOL_BLOCK, a PRIVATE_TAKE's
 		// PRIVATE_BLOCK, and a VT_MESSAGE's VT_STATUS (RgfxVtService.hpp): each for the
@@ -1257,6 +1264,31 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 			answerLifecycle(type, seqno, payload, size);
 		return;
 	}
+}
+
+// The host asked the guest to shut down: the first request of a boot, where the kext took
+// STOP_REQUEST, publishes an RgfxStopRequestService under this framebuffer, display 0's, whose
+// rings the event came on; launchd then runs the job RgfxGate wrote, macOS's own
+// /sbin/shutdown -h now (RgfxStopRequest.hpp). On the work loop's thread, as every event is taken; registerService
+// matches on IOKit's own threads, so nothing here waits for launchd.
+void ReimsGraphics::stopRequested()
+{
+	if (!rgfxStopRequestPublishes(stopRequestTaken ? RGFX_FEATURE_EXT_STOP_REQUEST : 0,
+	                              stopRequestPublished))
+		return;
+	stopRequestPublished = true;
+	RgfxStopRequestService *nub = OSTypeAlloc(RgfxStopRequestService);
+	if (!nub || !nub->init() || !nub->attach(this)) {
+		IOLog("ReimsGraphics: the host asked the guest to shut down: no %s could be made\n",
+		      RGFX_STOP_REQUEST_CLASS);
+		if (nub)
+			nub->release();
+		return;
+	}
+	nub->registerService();
+	nub->release();
+	IOLog("ReimsGraphics: the host asked the guest to shut down: %s published\n",
+	      RGFX_STOP_REQUEST_CLASS);
 }
 
 // Display 0's, once its start is done: the guest's own mouse, where the host took
@@ -1865,6 +1897,8 @@ bool ReimsGraphics::start(IOService *provider)
 	displayColorTaken = false;
 	displayScaleTaken = false;
 	displayRateTaken = false;
+	stopRequestTaken = false;
+	stopRequestPublished = false;
 	displayScale = 0;
 	hostTime = false;
 	guestTimes = false;
@@ -2078,6 +2112,7 @@ bool ReimsGraphics::start(IOService *provider)
 		writeRegister(RGFX_REG_DRIVER_FEATURES_EXT, rgfxDriverFeaturesExt(offeredExt));
 		const UInt32 tookExt = readRegister(RGFX_REG_DRIVER_FEATURES_EXT);
 		displayRateTaken = (tookExt & RGFX_FEATURE_EXT_DISPLAY_RATE) != 0;
+		stopRequestTaken = (tookExt & RGFX_FEATURE_EXT_STOP_REQUEST) != 0;
 		IOLog("ReimsGraphics: features 64 to 95 offered 0x%x, taken 0x%x\n", offeredExt, tookExt);
 		setProperty("RgfxFeaturesExtOffered", offeredExt, 32);
 		setProperty("RgfxFeaturesExtTaken", tookExt, 32);

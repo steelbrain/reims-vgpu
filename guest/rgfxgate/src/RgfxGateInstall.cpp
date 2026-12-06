@@ -45,6 +45,7 @@
 #include "RgfxGatePayload.h"
 #include "reims_graphics_wire.h"
 #include "RgfxGatePrefs.hpp"
+#include "RgfxGateStop.hpp"
 #include "RgfxGateVnop.hpp"
 #include "rgfx_match.h"
 #include "rgfx_pass.h"
@@ -1191,8 +1192,10 @@ static void installEntry(void *, wait_result_t) {
 		publishPassRoot();
 #endif
 	publishPass(true);
-	if (ready)
+	if (ready) {
 		keepVideoPreference();
+		keepStopDaemon();
+	}
 #if defined(__arm64e__)
 	if (watch) {
 		logAt("the pass ended");
