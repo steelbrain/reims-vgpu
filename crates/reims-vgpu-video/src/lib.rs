@@ -16,7 +16,7 @@
 
 pub mod codec;
 pub mod core;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod nvidia;
 pub mod paravirt;
 #[cfg(all(test, target_os = "linux"))]

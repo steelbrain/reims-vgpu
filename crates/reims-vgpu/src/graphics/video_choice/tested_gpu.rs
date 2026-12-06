@@ -20,6 +20,7 @@ pub(crate) enum Arm {
     /// NVDEC and NVENC, on an NVIDIA GPU.
     Nvidia,
     /// VA-API, on the render node of a GPU that is not NVIDIA's.
+    #[cfg(target_os = "linux")]
     VaApi,
 }
 
@@ -28,8 +29,10 @@ impl Arm {
     /// node where `render_node` (the module doc).
     fn runs_on_gpu(self, vendor_id: u32, render_node: bool) -> bool {
         let nvidia = vendor_id == NVIDIA_VENDOR;
+        let _ = render_node;
         match self {
             Arm::Nvidia => nvidia,
+            #[cfg(target_os = "linux")]
             Arm::VaApi => !nvidia && render_node,
         }
     }
@@ -38,6 +41,7 @@ impl Arm {
 /// Checks that `arm` runs on the rt platform's `device`, the process's one device, and says so on
 /// stderr; panics where it does not, naming the device and the selection variable that picks a
 /// GPU of the host's that `arm` runs on, or saying that none does (the module doc).
+#[cfg(target_os = "linux")]
 pub(crate) fn check_rt(device: &super::RtDevice, arm: Arm) {
     let gpu = device.host_gpu();
     let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
@@ -66,7 +70,20 @@ pub(crate) fn check_rt(device: &super::RtDevice, arm: Arm) {
     }
 }
 
+/// Windows counterpart of [`check_rt`]: checks that `arm` runs on `device` by its PCI vendor ID.
+#[cfg(windows)]
+pub(crate) fn check_rt(device: &super::RtDevice, arm: Arm) {
+    let name = &device.facts().name;
+    let vendor_id = super::rt_nvidia_gpu(device).vendor_id;
+    if arm.runs_on_gpu(vendor_id, true) {
+        eprintln!("tested on {name} for {arm:?}");
+        return;
+    }
+    panic!("the rt platform's one device, {name} ({vendor_id:#06x}), runs no {arm:?}");
+}
+
 /// A render node sysfs lists.
+#[cfg(target_os = "linux")]
 struct RenderNode {
     /// Its major and minor numbers (`/sys/class/drm/renderD128/dev` reads `226:128`).
     numbers: (u32, u32),
@@ -78,6 +95,7 @@ struct RenderNode {
 }
 
 /// Each render node sysfs lists, in the order of their numbers.
+#[cfg(target_os = "linux")]
 fn render_nodes() -> Vec<RenderNode> {
     let read = |path: std::path::PathBuf| std::fs::read_to_string(path).ok();
     let hex = |text: String| u32::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok();

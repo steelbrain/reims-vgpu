@@ -947,7 +947,7 @@ macro_rules! function_list {
             pub(crate) reserved2: [*mut c_void; $count],
         }
 
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         impl $name {
             /// Each entry's C signature as declared here, for the check
             /// against the header.

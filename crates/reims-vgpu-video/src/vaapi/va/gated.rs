@@ -78,7 +78,16 @@ impl Runtime for GatedRuntime {
     }
 
     fn arm_exit(&self) {
+        #[cfg(unix)]
         // SAFETY: a plain function that never unwinds.
         assert_eq!(unsafe { libc::atexit(close_the_gate) }, 0);
+        #[cfg(windows)]
+        {
+            unsafe extern "C" {
+                fn atexit(func: extern "C" fn()) -> std::ffi::c_int;
+            }
+            // SAFETY: a plain function that never unwinds.
+            assert_eq!(unsafe { atexit(close_the_gate) }, 0);
+        }
     }
 }

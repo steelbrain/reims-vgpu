@@ -24,14 +24,22 @@
 //! which it lets go of only once the import is destroyed.
 
 use std::any::Any;
+#[cfg(unix)]
 use std::os::fd::{IntoRawFd as _, OwnedFd};
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 use std::sync::Arc;
 
 use crate::nvidia::cuda::Gpu;
+#[cfg(unix)]
+use crate::nvidia::cuda::ffi::CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
+#[cfg(windows)]
 use crate::nvidia::cuda::ffi::{
-    CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD, CUDA_EXTERNAL_MEMORY_BUFFER_DESC,
-    CUDA_EXTERNAL_MEMORY_DEDICATED, CUDA_EXTERNAL_MEMORY_HANDLE_DESC, CUdeviceptr,
-    CUexternalMemory, CudaExternalMemoryHandle,
+    CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32, CudaExternalMemoryWin32,
+};
+use crate::nvidia::cuda::ffi::{
+    CUDA_EXTERNAL_MEMORY_BUFFER_DESC, CUDA_EXTERNAL_MEMORY_DEDICATED,
+    CUDA_EXTERNAL_MEMORY_HANDLE_DESC, CUdeviceptr, CUexternalMemory, CudaExternalMemoryHandle,
 };
 use crate::nvidia::error::Error;
 
@@ -67,10 +75,12 @@ impl std::fmt::Debug for ImportedBuffer {
 }
 
 impl ImportedBuffer {
-    /// The memory `fd` describes, imported on `gpu`: an allocation of `allocation_size` bytes,
+    /// The memory `handle` describes, imported on `gpu`: an allocation of `allocation_size` bytes,
     /// the exporter's dedicated allocation where `dedicated`, of which the buffer is `length`
-    /// bytes from `offset`, mapped from the allocation's first byte (module docs). The import
-    /// takes `fd` where it succeeds, and closes it where it fails.
+    /// bytes from `offset`, mapped from the allocation's first byte (module docs). On Unix the
+    /// import takes `fd` where it succeeds and closes it where it fails; on Windows CUDA does not
+    /// take ownership of NT handles, so `handle` is always closed when `import` returns.
+    #[cfg(unix)]
     pub fn import(
         gpu: &Arc<Gpu>,
         fd: OwnedFd,
@@ -118,6 +128,72 @@ impl ImportedBuffer {
             drop(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) });
             return Err(error);
         }
+        Self::map_imported(gpu, external, memory, offset, start, length)
+    }
+
+    /// The memory `handle` describes, imported on `gpu` via `CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32`.
+    /// Per NVIDIA's CUDA driver API specification, ownership of the Win32 NT handle is NOT
+    /// transferred to CUDA, so `handle` is closed when this call returns.
+    #[cfg(windows)]
+    pub fn import(
+        gpu: &Arc<Gpu>,
+        handle: OwnedHandle,
+        allocation_size: u64,
+        offset: u64,
+        length: u64,
+        dedicated: bool,
+    ) -> Result<Self, Error> {
+        let cuda = gpu.cuda();
+        let external = (cuda.external.as_ref())
+            .ok_or_else(|| Error::Unsupported("a driver with no cuImportExternalMemory".into()))?;
+        let fits = offset
+            .checked_add(length)
+            .is_some_and(|end| end <= allocation_size);
+        let Some((start, length)) = fits
+            .then(|| Some((usize::try_from(offset).ok()?, usize::try_from(length).ok()?)))
+            .flatten()
+        else {
+            return Err(Error::Unsupported(format!(
+                "a buffer of {length} bytes at {offset} in an allocation of {allocation_size}"
+            )));
+        };
+        let _current = gpu.push()?;
+        let description = CUDA_EXTERNAL_MEMORY_HANDLE_DESC {
+            r#type: CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32,
+            handle: CudaExternalMemoryHandle {
+                win32: CudaExternalMemoryWin32 {
+                    handle: handle.as_raw_handle(),
+                    name: std::ptr::null(),
+                },
+            },
+            size: allocation_size,
+            flags: if dedicated {
+                CUDA_EXTERNAL_MEMORY_DEDICATED
+            } else {
+                0
+            },
+            reserved: [0; 16],
+        };
+        let mut memory: CUexternalMemory = std::ptr::null_mut();
+        // SAFETY: `description` is live and holds a valid Win32 NT handle owned by `handle` for
+        // the duration of the call; the GPU's context is current.
+        let result =
+            unsafe { (external.cuImportExternalMemory)(&raw mut memory, &raw const description) };
+        drop(handle);
+        cuda.check("cuImportExternalMemory", result)?;
+        Self::map_imported(gpu, external, memory, offset, start, length)
+    }
+
+    /// Maps `memory` from byte 0 to `offset + length`, returning the mapped [`ImportedBuffer`].
+    fn map_imported(
+        gpu: &Arc<Gpu>,
+        external: &crate::nvidia::cuda::ffi::CudaExternalMemory,
+        memory: CUexternalMemory,
+        offset: u64,
+        start: usize,
+        length: usize,
+    ) -> Result<Self, Error> {
+        let cuda = gpu.cuda();
         // From the allocation's first byte, which a dedicated import alone maps from (module
         // docs), to the buffer's last.
         let buffer = CUDA_EXTERNAL_MEMORY_BUFFER_DESC {
@@ -197,4 +273,5 @@ impl Drop for ImportedBuffer {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests;

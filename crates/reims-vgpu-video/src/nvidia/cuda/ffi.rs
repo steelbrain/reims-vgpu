@@ -138,6 +138,14 @@ functions! {
     }
 }
 
+functions! {
+    /// libcuda's Windows LUID query (`cuDeviceGetLuid`), loaded separately so drivers without it
+    /// keep working via PCI bus IDs.
+    pub(crate) struct CudaLuid {
+        cuDeviceGetLuid: fn(*mut c_char, *mut c_uint, CUdevice) -> CUresult = c"cuDeviceGetLuid";
+    }
+}
+
 /// `CUexternalMemory`.
 pub(crate) type CUexternalMemory = *mut c_void;
 /// `CUexternalMemoryHandleType`.
@@ -145,7 +153,12 @@ pub(crate) type CUexternalMemoryHandleType = c_int;
 
 /// `CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD`: a POSIX file descriptor of
 /// memory a Vulkan device exported (`VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`).
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD: CUexternalMemoryHandleType = 1;
+/// `CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32`: a Windows NT handle of
+/// memory a Vulkan device exported (`VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`).
+#[cfg_attr(unix, allow(dead_code))]
+pub(crate) const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32: CUexternalMemoryHandleType = 2;
 /// `CUDA_EXTERNAL_MEMORY_DEDICATED`: the memory is a dedicated allocation. CUDA's `cuda.h`
 /// defines it; ffnvcodec's headers, which the layout test reads, do not.
 pub(crate) const CUDA_EXTERNAL_MEMORY_DEDICATED: c_uint = 0x1;

@@ -32,7 +32,7 @@ mod decode;
 mod dl;
 mod error;
 mod external;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod layout;
 mod nvdec;
 mod nvenc;

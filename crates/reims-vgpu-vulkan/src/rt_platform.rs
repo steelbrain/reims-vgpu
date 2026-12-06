@@ -51,7 +51,6 @@ pub mod descriptor;
 pub mod device;
 pub mod diag;
 pub mod event;
-#[cfg(unix)]
 pub mod export;
 pub mod fault;
 pub mod format;
@@ -70,7 +69,6 @@ pub mod render_pipeline;
 pub mod stage;
 pub mod state;
 pub mod summary;
-#[cfg(unix)]
 pub mod surface;
 pub mod swapchain;
 pub mod texture;

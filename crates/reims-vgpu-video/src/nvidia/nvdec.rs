@@ -32,7 +32,10 @@ impl Nvdec {
     pub(crate) fn get() -> Result<&'static Self, Error> {
         NVDEC
             .get_or_init(|| {
+                #[cfg(target_os = "linux")]
                 let library = Library::open(c"libnvcuvid.so.1")?;
+                #[cfg(windows)]
+                let library = Library::open(c"nvcuvid.dll")?;
                 Ok(Self {
                     f: NvdecFunctions::load(&library)?,
                     _library: library,
@@ -232,7 +235,7 @@ fn ask_capabilities(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{ChromaFormat, NvdecCodec, decode_capabilities};
     use crate::nvidia::cuda::{Gpu, GpuSelector};

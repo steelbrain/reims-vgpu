@@ -193,10 +193,10 @@ mod device_info;
 #[cfg(windows)]
 mod drawn;
 mod fault_walk;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 mod gather;
 mod guest_drivers;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod nvidia;
 mod present;
 mod read;

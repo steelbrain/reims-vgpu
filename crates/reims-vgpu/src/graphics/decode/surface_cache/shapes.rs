@@ -698,7 +698,6 @@ impl ShapeKey {
 
     /// The plain shape of the same extent, a plane shape's where the extent is a plane's whole
     /// ("Plane shapes").
-    #[cfg(unix)]
     pub(crate) fn as_plain(&self) -> ShapeKey {
         ShapeKey {
             storage: false,
@@ -1275,7 +1274,6 @@ impl<T> ShapeTable<T> {
     /// clock), where the table holds it and `takes` its image: a texture that takes storage
     /// views it where its image takes every use the texture declares (the module doc, "Plane
     /// shapes").
-    #[cfg(unix)]
     pub(crate) fn find_plane(
         &mut self,
         key: &ShapeKey,
@@ -1297,7 +1295,6 @@ impl<T> ShapeTable<T> {
     }
 
     /// Whether the table holds the shape `key`.
-    #[cfg(unix)]
     pub(crate) fn holds(&self, key: &ShapeKey) -> bool {
         self.shapes.iter().any(|s| s.key == *key)
     }

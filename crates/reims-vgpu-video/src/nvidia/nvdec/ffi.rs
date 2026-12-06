@@ -483,7 +483,10 @@ unsafe impl Zeroed for CUVIDRECONFIGUREDECODERINFO {}
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<CUVIDDECODECAPS>() == 88);
+    #[cfg(unix)]
     assert!(size_of::<CUVIDDECODECREATEINFO>() == 176);
+    #[cfg(windows)]
+    assert!(size_of::<CUVIDDECODECREATEINFO>() == 112);
     assert!(size_of::<CUVIDH264PICPARAMS>() == 984);
     assert!(size_of::<CUVIDHEVCPICPARAMS>() == 1484);
     assert!(size_of::<CUVIDPICPARAMS>() == 4280);

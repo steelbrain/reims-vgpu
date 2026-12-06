@@ -243,7 +243,6 @@ mod waits;
 mod work;
 pub(crate) mod worker;
 
-#[cfg(unix)]
 pub use video::SurfaceTarget;
 pub(crate) use video::rate_past_first_frame;
 #[cfg(any(target_os = "linux", windows))]

@@ -30,7 +30,6 @@ mod fence;
 mod ffi;
 mod frame;
 #[cfg(test)]
-#[cfg(unix)]
 pub(crate) mod gated;
 mod h264;
 #[cfg(any(windows, test))]

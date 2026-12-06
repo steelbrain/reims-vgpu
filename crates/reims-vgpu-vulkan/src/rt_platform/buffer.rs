@@ -233,7 +233,6 @@ use crate::core::platform::Handle as _;
 use crate::core::platform::device::NoCopyDeallocator;
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::os::Clock as _;
-#[cfg(unix)]
 use crate::core::platform::resource::ExportedMemory;
 use crate::core::platform::resource::{Buffer, GpuResource, MemoryFor};
 use crate::core::platform::types::NsRange;
@@ -504,7 +503,6 @@ pub struct RtBuffer {
     deallocator: Option<Slot>,
     /// An exportable buffer's export (`super::export`): a deferred one's from its first use
     /// (`super::export`, "Deferred exports").
-    #[cfg(unix)]
     exported: OnceLock<super::export::Exported>,
     /// The copy of host pages it lies over (`super::copied`), which a command buffer that uses it
     /// syncs; `None` for any other.
@@ -523,7 +521,6 @@ struct Deferred {
     making: Mutex<()>,
     /// The export its memory takes as it is made, `None` for none (`super::export`, "Deferred
     /// exports").
-    #[cfg(unix)]
     export: Option<super::export::DeferredExport>,
 }
 
@@ -545,7 +542,6 @@ impl RtBuffer {
     /// the history.
     pub(super) fn fault_address(&self) -> Option<u64> {
         let made = self.rt.get()?;
-        #[cfg(unix)]
         if self.exported.get().is_some() {
             return None;
         }
@@ -559,10 +555,7 @@ impl RtBuffer {
     /// [`fault_address`](Self::fault_address) states.
     pub(super) fn exported_block(&self) -> Option<(u32, u64)> {
         let made = self.rt.get()?;
-        #[cfg(unix)]
         let exported = self.exported.get().is_some();
-        #[cfg(not(unix))]
-        let exported = false;
         exported.then(|| (made.block().get(), made.offset()))
     }
 
@@ -650,7 +643,6 @@ impl RtBuffer {
     /// A deferred buffer's memory, exported as its make named (`super::export`, "Deferred
     /// exports"), its export kept; `None` where it names none, or where rt refuses the export,
     /// counted, and the caller makes the memory as any deferred buffer's.
-    #[cfg(unix)]
     fn exported_memory(&self, deferred: &Deferred) -> Option<rt::Buffer> {
         let export = deferred.export.as_ref()?;
         let (made, exported) = export.memory(&self.device, deferred.length)?;
@@ -658,17 +650,10 @@ impl RtBuffer {
         Some(made)
     }
 
-    /// No buffer exports its memory off Unix.
-    #[cfg(not(unix))]
-    fn exported_memory(&self, _: &Deferred) -> Option<rt::Buffer> {
-        None
-    }
-
     /// Its length as an export of its memory names it, the memory made first where it is a
     /// deferred buffer's not made yet: an export is a use of it (`super::export`, "Deferred
     /// exports"). `Err` where it was not made exportable, its memory left as it is, or where rt
     /// refuses the memory.
-    #[cfg(unix)]
     fn exported_length(&self) -> Result<u64, String> {
         let exports = (self.exported.get()).is_some()
             || (self.deferred.as_ref()).is_some_and(|d| d.export.is_some());
@@ -1153,7 +1138,6 @@ pub fn deferred_of_length(
     let deferred = Deferred {
         length,
         making: Mutex::new(()),
-        #[cfg(unix)]
         export: None,
     };
     deferred_as(device, sel, raw, deferred)
@@ -1162,7 +1146,6 @@ pub fn deferred_of_length(
 /// [`deferred_of_length`]'s buffer whose memory takes `export` as it is made (`super::export`,
 /// "Deferred exports"); where it would not be deferred, the exportable buffer `export` names,
 /// made at once.
-#[cfg(unix)]
 pub(super) fn deferred_exportable(
     device: &RtObj<RtDevice>,
     sel: &'static str,
@@ -1193,7 +1176,6 @@ fn deferred_as(
         Err(why) => return refused_metal(sel, &why),
     };
     if o.storage != Storage::Private || length == 0 || length > rt::MAX_BUFFER_LENGTH {
-        #[cfg(unix)]
         if let Some(export) = &deferred.export {
             return export.exportable(device, length, raw);
         }
@@ -1210,7 +1192,6 @@ fn deferred_as(
         purgeable: texture::purgeable_state(),
         in_heap: false,
         deallocator: None,
-        #[cfg(unix)]
         exported: OnceLock::new(),
         copied: None,
     }))
@@ -1364,7 +1345,6 @@ pub(super) fn buffer_of(
         purgeable: texture::purgeable_state(),
         in_heap,
         deallocator,
-        #[cfg(unix)]
         exported: OnceLock::new(),
         copied,
     })
@@ -1372,7 +1352,6 @@ pub(super) fn buffer_of(
 
 /// The handle of an exportable buffer (`super::export`), of rt's buffer `rt` answering `options`,
 /// keeping `exported`.
-#[cfg(unix)]
 pub(super) fn with_export(
     device: &RtObj<RtDevice>,
     rt: rt::Buffer,
@@ -1395,7 +1374,6 @@ pub(super) fn with_export(
 
 /// The options a buffer of the raw options `raw` answers, where they are Private ones Metal takes
 /// for a buffer the device makes; `None` otherwise.
-#[cfg(unix)]
 pub(super) fn private_options(raw: u64) -> Option<u64> {
     let o = options(raw, false).ok()?;
     (o.storage == Storage::Private).then_some(o.answered)
@@ -3122,20 +3100,18 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         recorded_answer
     }
 
-    /// An exportable buffer's memory as a new opaque fd (`super::export`), a deferred one's made
-    /// first where it is not yet (`super::export`, "Deferred exports"); `Err` for any other, and
-    /// where rt refused the memory or its export.
-    #[cfg(unix)]
+    /// An exportable buffer's memory as a new opaque handle (`super::export`), a deferred one's
+    /// made first where it is not yet (`super::export`, "Deferred exports"); `Err` for any other,
+    /// and where rt refused the memory or its export.
     fn export_memory(&self) -> Result<ExportedMemory, String> {
         let length = self.exported_length()?;
         let exported = (self.exported.get()).ok_or("the buffer was not made exportable")?;
-        exported.export(rt::ExportHandle::OpaqueFd, length)
+        exported.export(super::export::opaque_handle(), length)
     }
 
     /// A dma-buf buffer's memory as a new dma-buf (`super::export`), a deferred one's made first
     /// where it is not yet (`super::export`, "Deferred exports"); `Err` for any other, and where
     /// rt refused the memory or its export.
-    #[cfg(unix)]
     fn export_dma_buf(&self) -> Result<ExportedMemory, String> {
         let length = self.exported_length()?;
         let exported = (self.exported.get()).ok_or("the buffer was not made exportable")?;
@@ -3144,7 +3120,6 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 
     /// rt's acquire of what another API wrote into an exportable buffer's block
     /// (`super::export`, "The acquire"); `Err` for any other buffer, which no other API writes.
-    #[cfg(unix)]
     fn external_write_done(&self) -> Result<(), String> {
         let recorded_call = crate::recorder::rec_call!(crate::recorder::EXTERNAL_WRITE_DONE, self);
         let recorded_answer = crate::recorder::run(|| -> Result<(), String> {
