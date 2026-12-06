@@ -4317,8 +4317,9 @@ boot before the change logged (`RgfxFeaturesOffered`, `RgfxFeaturesWanted`,
 **How the guest learns the count.** By `MULTI_DISPLAY` (feature bit 48,
 `FEATURES_HI` bit 16), which the host offers only on a device of two displays
 or more. A guest that takes it, as it takes any bit ("Negotiated features"),
-is answered `DISPLAYS` with every display, ids 0 to count − 1, each connected,
-and gets each display's events. One that does not (the option ROM, Ambrosia's
+is answered `DISPLAYS` with every display, ids 0 to count − 1, each connected
+(each connected or not where it took `DISPLAY_CONNECT` too, below), and gets
+each display's events. One that does not (the option ROM, Ambrosia's
 module under Ambrosia's interface revision 1, a kext built before the bit, the
 arm64e kext where the firmware placed display 0's node alone) is answered
 display 0 alone, as by a device of one display: its
@@ -4329,19 +4330,54 @@ ring's service). No register is added: the kext reads `DISPLAYS` in its start,
 before it registers a framebuffer, which is the first point the count is
 needed. A reset clears the take, as it clears every bit's.
 
-**The count is fixed; no display is plugged in or out (decided for v1).** The
-count is QEMU's `displays` property, and every display is connected from the
-device's start to its end:
-- an arm64 guest's processes count their displays once each, from device-tree
-  nodes the firmware placed before the kernel started ("The arm64e kext",
-  below), so a display added later reaches no running WindowServer;
-- the x86-64 kext would make and end framebuffers while WindowServer runs, which
-  nothing calls for while closing any window powers the VM off (features.md,
-  "Leaving");
-- the device makes its consoles in QEMU's realize, and its windows as it is
-  made.
-`RgfxDisplayEntry.connected` stays in the wire for a later lane that
-disconnects a display rather than ending the VM.
+**Displays plugged in and out (`DISPLAY_CONNECT`, x86-64 guests).** On an
+arm64 guest, and on a device made without a connected state, the count is
+fixed and every display is connected from the device's start to its end: an
+arm64 guest's processes count their displays once each, from device-tree nodes
+the firmware placed before the kernel started ("The arm64e kext", below), so a
+display added later reaches no running WindowServer. A device made with a
+connected state (the C API's `connected_displays`, QEMU's `connected`
+property, a mask of the displays plugged in; reims-ctl gives every x86-64 VM
+on reims-vgpu four displays, its own count of them plugged in at the start)
+offers `FEATURES_EXT` bit 4, `DISPLAY_CONNECT`, and the host plugs its
+displays 1 to 3 in and out while it runs (`rvg_graphics_device_set_display_connected`,
+`reims-ctl displays NAME --connect N`, `--disconnect N`). Display 0 is always
+plugged in.
+- **What the guest sees.** A guest that takes the bit beside
+  `MULTI_DISPLAY` is answered `DISPLAYS` with every display from its start,
+  each `connected` 1 or 0, a display unplugged keeping the modes it was last
+  told. A plug or an unplug is told with a `DISPLAY_CHANGED` of the display at
+  its next refresh, after which `GET_DISPLAYS` answers the new state; the
+  x86-64 kext reports the change as a connection change of that display's
+  framebuffer, and WindowServer adds or drops the display. A command naming a
+  display unplugged is carried out as for one plugged in, since the guest may
+  send it before it learns of the change. A guest that does not take the bit
+  (a kext built before it, the option ROM, the arm64e kext, which never takes
+  it) sees display 0 alone, as on a device of one display.
+- **The scanouts' BAR.** Display 0's scanout room is the whole of
+  `RGFX_SCANOUT_SPAN`, as on a device of one display, so the accelerator's
+  blocks keep their room, and displays 1 to 3 scan out in a BAR of their own,
+  BAR 5: 256 MiB, 32-bit and prefetchable, three rooms of `RGFX_SCANOUTS_ROOM`
+  (85.3 MiB: 6016 × 3384 fits, 7680 × 4320 does not), named in every message by
+  region offset `RGFX_SCANOUTS_OFFSET` (1 GiB) on. No room depends on which
+  displays are plugged in. x86-64 macOS 11.7.11 and 26.7.2 under OVMF place
+  the BAR at 0x8000_0000, beside BAR 2 (measured on a Linux host with an RTX
+  3090). The host maps the BAR's memory only from the guest's take of the bit
+  to its write without it or a reset, so a guest that never takes the bit
+  never has memory there; the x86-64 kext takes the bit only where BAR 5 maps
+  the whole span, and touches the BAR only after the take. The memory is
+  committed at the first take and stays the device's to its end.
+- **The windows.** A window opens only for a display plugged in; a plug opens
+  the display's window as the VM's start would, and an unplug closes it
+  without asking anything (`crates/reims-vgpu-window/features.md`).
+- **A known cosmetic difference.** macOS takes every display of the device for
+  a built-in one: System Settings' Displays names each "Built-in Display", and
+  System Information lists each with Connection Type Internal (seen on macOS
+  26.7.2; System Information's line on 11.7.11 too). Marking displays 1 to 3
+  external is a later item.
+- **macOS 11's windows at an unplug.** Where the windows on a display go when
+  it is unplugged is measured on macOS 26.7.2 alone, where they moved to
+  display 0 and back at the replug; on macOS 11 it is not measured.
 
 **Messages name their display.** Each display message carries the display's
 id already: `SET_SCANOUT`, `SET_CURSOR`, `MOVE_CURSOR`, `SET_VBLANK`,
