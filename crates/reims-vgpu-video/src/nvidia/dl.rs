@@ -30,9 +30,15 @@ unsafe extern "C" {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
 }
+
+/// `LOAD_LIBRARY_SEARCH_SYSTEM32`: look for the library in the system
+/// directory alone, not in the program's directory, the working directory
+/// or `PATH`. The Windows SDK's value (`libloaderapi.h`).
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
 
 /// `RTLD_NOW`: resolve every symbol at load, so that a broken library
 /// fails here rather than at its first call. glibc's and Darwin's value.
@@ -83,7 +89,7 @@ fn last_error() -> String {
     }
 }
 
-/// The text of the last `LoadLibraryW` or `GetProcAddress` failure on this thread.
+/// The text of the last `LoadLibraryExW` or `GetProcAddress` failure on this thread.
 #[cfg(windows)]
 fn last_error() -> String {
     std::io::Error::last_os_error().to_string()
@@ -95,8 +101,8 @@ pub(crate) struct Library {
     name: &'static str,
 }
 
-// SAFETY: a module handle (`dlopen` or `LoadLibraryW`) is a process-wide token; symbol lookup on it
-// is thread-safe and the handle is never closed.
+// SAFETY: a module handle (`dlopen` or `LoadLibraryExW`) is a process-wide token; symbol lookup
+// on it is thread-safe and the handle is never closed.
 unsafe impl Send for Library {}
 // SAFETY: as above: nothing about the handle is mutated after load.
 unsafe impl Sync for Library {}
@@ -141,13 +147,23 @@ impl Library {
 
 #[cfg(windows)]
 impl Library {
-    /// Loads the library `name` from Windows's DLL search path.
+    /// Loads the library `name` from the system directory (`System32`)
+    /// alone, where the NVIDIA driver installs `nvcuda.dll`, `nvcuvid.dll`
+    /// and `nvEncodeAPI64.dll`: a DLL of that name beside the program or in
+    /// its working directory is never loaded in the driver's place.
     pub(crate) fn open(name: &'static CStr) -> Result<Self, LoadError> {
         let library = name.to_str().unwrap_or("?");
         let wide: Vec<u16> = library.encode_utf16().chain([0]).collect();
-        // SAFETY: `wide` is NUL-terminated UTF-16; the driver's libraries stay loaded for the
-        // process and register nothing in this process's Rust globals.
-        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+        // SAFETY: `wide` is NUL-terminated UTF-16 and no file handle is
+        // passed; the driver's libraries stay loaded for the process and
+        // register nothing in this process's Rust globals.
+        let handle = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         // The library may have registered exit-time destructors: the host's exit gate runs its
         // handler before them (`Runtime::arm_exit`).
         super::wait::arm_exit();
@@ -286,5 +302,24 @@ mod tests {
             Some(("librvgv-no-such-library.so.1", None))
         );
         assert!(error.is_some_and(|e| !e.reason.is_empty()));
+    }
+
+    /// A file named as the library beside the program is not loaded: the
+    /// search goes to the system directory alone, which has no such
+    /// library, so the load ends as not found (`ERROR_MOD_NOT_FOUND`, 126)
+    /// rather than reading the file (not a DLL: `ERROR_BAD_EXE_FORMAT`,
+    /// 193).
+    #[cfg(windows)]
+    #[test]
+    fn a_library_beside_the_program_is_not_loaded() -> std::io::Result<()> {
+        let file = format!("rvgv-beside-{}.dll", std::process::id());
+        let beside = std::env::current_exe()?.with_file_name(&file);
+        std::fs::write(&beside, b"not a library")?;
+        let name: &'static CStr = Box::leak(std::ffi::CString::new(file)?.into_boxed_c_str());
+        let error = Library::open(name).err();
+        std::fs::remove_file(&beside)?;
+        let reason = error.map(|e| e.reason).unwrap_or_default();
+        assert!(reason.contains("(os error 126)"), "{reason}");
+        Ok(())
     }
 }
