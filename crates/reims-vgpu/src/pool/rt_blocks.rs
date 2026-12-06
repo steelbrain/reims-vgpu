@@ -42,7 +42,7 @@ use parking_lot::Mutex;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
 
-use super::{BlockError, BlockId, BlockInfo, BlockSource, MemoryClass};
+use super::{BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass};
 
 /// The pool's blocks from an rt device, with the handle of each one handed out.
 pub(crate) struct RtBlocks {
@@ -143,6 +143,153 @@ impl BlockSource for RtBlocks {
         // The source's own device made it, so rt's one refusal, another device's block, cannot
         // be; rt drops the handle all the same.
         (self.device.rt().release_block(handle)).map_err(|_| BlockError::NotHeld)
+    }
+
+    fn capture_block(&self, block: BlockId) -> Option<BlockCapture> {
+        let held = self.held.lock();
+        let h = held.get(&block)?;
+        let cap = h.capture_info()?;
+        Some(BlockCapture {
+            class: match cap.class {
+                rt::MemoryClass::Private => MemoryClass::Private,
+                rt::MemoryClass::Shared => MemoryClass::Shared,
+            },
+            alloc_len: cap.alloc_len,
+            offset: cap.offset,
+            len: cap.len,
+            gpu_address: cap.gpu_address,
+            opaque_buffer_address: cap.opaque_buffer_address,
+            opaque_memory_address: cap.opaque_memory_address,
+        })
+    }
+
+    fn take_block_replayed(&self, cap: BlockCapture) -> Result<BlockInfo, BlockError> {
+        let rt_cap = rt::BlockCaptureInfo {
+            class: match cap.class {
+                MemoryClass::Private => rt::MemoryClass::Private,
+                MemoryClass::Shared => rt::MemoryClass::Shared,
+            },
+            alloc_len: cap.alloc_len,
+            offset: cap.offset,
+            len: cap.len,
+            gpu_address: cap.gpu_address,
+            opaque_buffer_address: cap.opaque_buffer_address,
+            opaque_memory_address: cap.opaque_memory_address,
+        };
+        let block = self
+            .device
+            .rt()
+            .take_block_replayed(rt_cap)
+            .map_err(|_| BlockError::OutOfMemory)?;
+        let Some(gpu_address) = block.gpu_address else {
+            let _ = self.device.rt().release_block(block);
+            return Err(BlockError::OutOfMemory);
+        };
+        let info = BlockInfo {
+            id: BlockId(block.id.get()),
+            class: cap.class,
+            len: block.len,
+            gpu_address,
+            contents: block.contents,
+        };
+        self.known.know(block.clone());
+        self.held.lock().insert(info.id, block);
+        Ok(info)
+    }
+
+    fn read_private_block(&self, block: BlockId) -> Result<Option<Vec<u8>>, BlockError> {
+        let handle = self
+            .held
+            .lock()
+            .get(&block)
+            .cloned()
+            .ok_or(BlockError::NotHeld)?;
+        let len = handle.len;
+        if len == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let rt = self.device.rt();
+        let stage = rt
+            .take_block(rt::MemoryClass::Shared, len)
+            .map_err(|_| BlockError::OutOfMemory)?;
+        let res = (|| -> Result<Vec<u8>, BlockError> {
+            let src_buf = rt
+                .new_buffer(handle.id, 0, len, None)
+                .map_err(|_| BlockError::OutOfMemory)?;
+            let dst_buf = rt
+                .new_buffer(stage.id, 0, len, None)
+                .map_err(|_| BlockError::OutOfMemory)?;
+            let q = rt
+                .new_command_queue(4)
+                .map_err(|_| BlockError::OutOfMemory)?;
+            let cb = q.command_buffer().map_err(|_| BlockError::OutOfMemory)?;
+            let mut blit = cb
+                .blit_command_encoder()
+                .map_err(|_| BlockError::OutOfMemory)?;
+            blit.copy_from_buffer_to_buffer(&src_buf, 0, &dst_buf, 0, len)
+                .map_err(|_| BlockError::OutOfMemory)?;
+            blit.end_encoding();
+            cb.commit().map_err(|_| BlockError::OutOfMemory)?;
+            cb.wait_until_completed()
+                .map_err(|_| BlockError::OutOfMemory)?;
+            let ptr = stage.contents.ok_or(BlockError::OutOfMemory)?;
+            let bytes = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), len as usize).to_vec() };
+            drop(dst_buf);
+            drop(src_buf);
+            Ok(bytes)
+        })();
+        let _ = rt.release_block(stage);
+        res.map(Some)
+    }
+
+    fn write_private_block(&self, block: BlockId, data: &[u8]) -> Result<(), BlockError> {
+        let handle = self
+            .held
+            .lock()
+            .get(&block)
+            .cloned()
+            .ok_or(BlockError::NotHeld)?;
+        let len = handle.len;
+        if data.len() as u64 != len {
+            return Err(BlockError::OutOfMemory);
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let rt = self.device.rt();
+        let stage = rt
+            .take_block(rt::MemoryClass::Shared, len)
+            .map_err(|_| BlockError::OutOfMemory)?;
+        let res = (|| -> Result<(), BlockError> {
+            let ptr = stage.contents.ok_or(BlockError::OutOfMemory)?;
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.as_ptr(), len as usize);
+            }
+            let src_buf = rt
+                .new_buffer(stage.id, 0, len, None)
+                .map_err(|_| BlockError::OutOfMemory)?;
+            let dst_buf = rt
+                .new_buffer(handle.id, 0, len, None)
+                .map_err(|_| BlockError::OutOfMemory)?;
+            let q = rt
+                .new_command_queue(4)
+                .map_err(|_| BlockError::OutOfMemory)?;
+            let cb = q.command_buffer().map_err(|_| BlockError::OutOfMemory)?;
+            let mut blit = cb
+                .blit_command_encoder()
+                .map_err(|_| BlockError::OutOfMemory)?;
+            blit.copy_from_buffer_to_buffer(&src_buf, 0, &dst_buf, 0, len)
+                .map_err(|_| BlockError::OutOfMemory)?;
+            blit.end_encoding();
+            cb.commit().map_err(|_| BlockError::OutOfMemory)?;
+            cb.wait_until_completed()
+                .map_err(|_| BlockError::OutOfMemory)?;
+            drop(dst_buf);
+            drop(src_buf);
+            Ok(())
+        })();
+        let _ = rt.release_block(stage);
+        res
     }
 }
 

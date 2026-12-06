@@ -191,6 +191,47 @@ enum GpuAddress {
     Picked(u64),
 }
 
+pub(super) fn export_carves(carves: &BTreeMap<u64, Carve>) -> Vec<super::PoolCarveSnapshot> {
+    carves
+        .iter()
+        .filter(|(_, c)| matches!(c.state, Carving::Held))
+        .map(|(&gpa, c)| super::PoolCarveSnapshot {
+            gpa,
+            context: c.context,
+            len: c.len,
+            serial: c.serial,
+            gpu_address: c.gpu_address.get(),
+            picked_address: matches!(c.gpu_address, GpuAddress::Picked(_)),
+        })
+        .collect()
+}
+
+pub(super) fn import_carves(
+    carves: &mut BTreeMap<u64, Carve>,
+    _addresses: &mut super::addresses::HostAddresses,
+    snap: &[super::PoolCarveSnapshot],
+) {
+    carves.clear();
+    for c in snap {
+        let gpu_address = if c.picked_address {
+            GpuAddress::Picked(c.gpu_address)
+        } else {
+            GpuAddress::OfBlock(c.gpu_address)
+        };
+        carves.insert(
+            c.gpa,
+            Carve {
+                context: c.context,
+                len: c.len,
+                serial: c.serial,
+                state: Carving::Held,
+                gpu_address,
+                zero: Vec::new(),
+            },
+        );
+    }
+}
+
 impl GpuAddress {
     fn get(self) -> u64 {
         match self {

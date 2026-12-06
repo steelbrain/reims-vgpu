@@ -318,6 +318,17 @@ impl Marks {
             self.done.load(Ordering::Acquire),
         )
     }
+
+    /// Advances all per-queue watermarks to `seqno` after snapshot restore (all pre-suspend work
+    /// finished during quiesce).
+    pub(crate) fn restore_watermark(&self, seqno: u64) {
+        self.taken.fetch_max(seqno, Ordering::SeqCst);
+        self.signalled.fetch_max(seqno, Ordering::SeqCst);
+        self.committed.fetch_max(seqno, Ordering::SeqCst);
+        self.done.fetch_max(seqno, Ordering::SeqCst);
+        self.commit.begin(seqno);
+        self.commit.raise(seqno);
+    }
 }
 
 /// A signal a command buffer carries: its queue's `done` rises to `seqno` once it finishes.
@@ -916,6 +927,19 @@ impl<P: Platform> SurfaceOrder<P> {
     pub(crate) fn buffers_made(&mut self, queue: u64, buffers: Published) {
         let q = self.queues.entry(queue).or_insert_with(Queue::new);
         q.buffers = Some(buffers);
+    }
+
+    /// Restores a queue's commit/surface-order watermarks and timeline event value after snapshot load.
+    pub(crate) fn restore_queue_watermark(&mut self, queue: u64, seqno: u64) {
+        if seqno == 0 {
+            return;
+        }
+        if let Some(q) = self.queues.get(&queue) {
+            q.marks.restore_watermark(seqno);
+            if let Some(ev) = &q.event {
+                let _ = ev.set_signaled_value(seqno);
+            }
+        }
     }
 
     /// Queue `queue` was made, whether the device's reset ended it read through `stale`: what the

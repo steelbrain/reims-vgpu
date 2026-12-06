@@ -1258,5 +1258,121 @@ pub unsafe extern "C" fn rvg_graphics_device_cursor_position_at(
     })
 }
 
+/// Quiesces the graphics device prior to VM RAM & state snapshotting: pauses VBLANK/rings,
+/// drains pending compiles/workers, flushes dirty device-cached IOSurfaces back to Guest RAM,
+/// and waits for GPU idle.
+///
+/// # Safety
+/// `device` is a live graphics device handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_quiesce(device: *mut RvgGraphicsDevice) -> RvgStatus {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        let d = unsafe { live(device, "rvg_graphics_device_quiesce") };
+        match d.device.quiesce() {
+            Ok(()) => RVG_OK,
+            Err(e) => status(e),
+        }
+    })
+}
+
+/// Resumes VBLANK and ring threads after a snapshot finishes or fails.
+///
+/// # Safety
+/// `device` is a live graphics device handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_unquiesce(
+    device: *mut RvgGraphicsDevice,
+) -> RvgStatus {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        let d = unsafe { live(device, "rvg_graphics_device_unquiesce") };
+        d.device.unquiesce();
+        RVG_OK
+    })
+}
+
+/// Serializes the full graphics device state into a heap-allocated buffer owned by the caller
+/// and released with [`rvg_graphics_snapshot_free`].
+///
+/// # Safety
+/// `device` is a live graphics device handle; `out_data` and `out_len` are valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_snapshot_save(
+    device: *mut RvgGraphicsDevice,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> RvgStatus {
+    ffi::export(|| {
+        if out_data.is_null() || out_len.is_null() {
+            return RVG_ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: the caller's contract.
+        let d = unsafe { live(device, "rvg_graphics_device_snapshot_save") };
+        match d.device.snapshot_save() {
+            Ok(bytes) => {
+                let mut boxed = bytes.into_boxed_slice();
+                let len = boxed.len();
+                let ptr = boxed.as_mut_ptr();
+                std::mem::forget(boxed);
+                // SAFETY: non-null checked above.
+                unsafe {
+                    *out_data = ptr;
+                    *out_len = len;
+                }
+                RVG_OK
+            }
+            Err(e) => status(e),
+        }
+    })
+}
+
+/// Frees a snapshot buffer returned by [`rvg_graphics_device_snapshot_save`].
+///
+/// # Safety
+/// `data` and `len` must come from a single [`rvg_graphics_device_snapshot_save`] call and not
+/// be freed more than once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_snapshot_free(data: *mut u8, len: usize) {
+    ffi::export(|| {
+        if !data.is_null() {
+            // SAFETY: matches Box::<[u8]>::into_raw layout above.
+            unsafe {
+                let _ = Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, len));
+            }
+        }
+    })
+}
+
+/// Restores the full graphics device state from a snapshot buffer produced by
+/// [`rvg_graphics_device_snapshot_save`].
+///
+/// # Safety
+/// `device` is a live graphics device handle; `data` points to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
+    device: *mut RvgGraphicsDevice,
+    data: *const u8,
+    len: usize,
+) -> RvgStatus {
+    ffi::export(|| {
+        if data.is_null() && len > 0 {
+            return RVG_ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: the caller's contract.
+        let d = unsafe { live(device, "rvg_graphics_device_snapshot_load") };
+        let slice = if len == 0 {
+            &[]
+        } else {
+            // SAFETY: caller's contract.
+            unsafe { std::slice::from_raw_parts(data, len) }
+        };
+        match d.device.snapshot_load(slice) {
+            Ok(()) => RVG_OK,
+            Err(e) => status(e),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests;

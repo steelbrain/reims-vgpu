@@ -402,9 +402,9 @@ pub(crate) struct LibraryJob<P: Platform> {
     pub(crate) obj_id: u64,
     /// The create's seqno, which its `COMPLETE` carries.
     pub(crate) seqno: u64,
-    bytes: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
     /// The key the guest sent with the bytes.
-    guest_key: Option<LibraryKey>,
+    pub(crate) guest_key: Option<LibraryKey>,
     slot: Arc<LibrarySlot<P>>,
     /// The device's resets when it was prepared.
     resets: u64,
@@ -708,6 +708,29 @@ impl<P: Platform> GraphicsDecoder<P> {
             slot,
             resets,
         })
+    }
+
+    /// Prepares a [`LibraryJob`] directly from snapshotted library bytes for silent replay.
+    pub(crate) fn prepare_library_bytes(
+        &self,
+        obj_id: u64,
+        bytes: Vec<u8>,
+        guest_key: Option<LibraryKey>,
+    ) -> LibraryJob<P> {
+        let slot = LibrarySlot::new();
+        let resets = {
+            let mut libraries = self.shared.libraries.lock();
+            libraries.making.insert(obj_id, Arc::clone(&slot));
+            libraries.resets
+        };
+        LibraryJob {
+            obj_id,
+            seqno: 0,
+            bytes,
+            guest_key,
+            slot,
+            resets,
+        }
     }
 
     /// One `LIBRARY_FROM_REGION` chunk: its bytes are copied out once (so the platform parses

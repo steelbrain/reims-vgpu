@@ -1166,6 +1166,8 @@ pub(crate) struct Shared {
     version_watch: guest_drivers::VersionWatch,
     /// Set at the device's end.
     ending: AtomicBool,
+    /// Set while quiesced for checkpointing.
+    quiesced: AtomicBool,
     /// The control thread's own wake.
     wake: Wake,
     /// The host's doorbell file for ring 0, once given.
@@ -2008,6 +2010,7 @@ impl Device {
             reset_owed: AtomicBool::new(false),
             version_watch: guest_drivers::VersionWatch::default(),
             ending: AtomicBool::new(false),
+            quiesced: AtomicBool::new(false),
             wake: Wake::new()?,
             doorbell: OnceLock::new(),
             submit: Mutex::new(Submit {
@@ -2295,6 +2298,29 @@ impl Device {
     /// The host's reset of the device, as `STATUS` 0 (the module doc).
     pub fn reset(&self) {
         self.shared.reset();
+    }
+
+    /// Quiesces the device for stopped-VM checkpointing.
+    pub fn quiesce(&self) {
+        self.shared.quiesce();
+    }
+
+    /// Resumes VBLANK ticks and ring consumption after quiesce.
+    pub fn unquiesce(&self) {
+        self.shared.unquiesce();
+    }
+
+    /// Exports the quiescent device's BAR0/ring/display/queue/region state.
+    pub fn export_snapshot(&self) -> crate::snapshot::DeviceSnapshot {
+        self.shared.export_snapshot()
+    }
+
+    /// Restores device state on a freshly created device (after QEMU restored BAR2).
+    pub fn import_snapshot(
+        &self,
+        snap: &crate::snapshot::DeviceSnapshot,
+    ) -> Result<(), &'static str> {
+        self.shared.import_snapshot(snap)
     }
 }
 
@@ -2855,6 +2881,231 @@ impl Shared {
             );
             self.host.guest_driver_left();
         }
+    }
+
+    /// Wait for active graphics operations before taking a snapshot.
+    fn quiesce(&self) {
+        self.quiesced.store(true, Ordering::Release);
+        self.wake.wake();
+        let active_queues: Vec<Arc<QueueShared>> =
+            { self.queues.lock().by_obj.values().cloned().collect() };
+        for q in &active_queues {
+            q.wake.wake();
+        }
+        {
+            let _taking = self.taking.lock();
+        }
+        self.take_messages();
+        self.lanes.wait_idle();
+        if self.control_handing.load(Ordering::Acquire) {
+            self.post_behind_control_handed(None);
+        }
+        for q in &active_queues {
+            let poster = self.queue_poster(q);
+            self.take_queue_messages(q, &poster);
+            if q.handing.load(Ordering::Acquire) {
+                self.post_handed(q);
+            }
+        }
+        self.lanes.wait_idle();
+    }
+
+    fn unquiesce(&self) {
+        self.quiesced.store(false, Ordering::Release);
+        self.wake.wake();
+        let active_queues: Vec<Arc<QueueShared>> =
+            { self.queues.lock().by_obj.values().cloned().collect() };
+        for q in &active_queues {
+            q.wake.wake();
+        }
+    }
+
+    fn export_snapshot(&self) -> crate::snapshot::DeviceSnapshot {
+        use crate::snapshot::{DeviceSnapshot, DisplaySnapshot, QueueSnapshot};
+        let status = self.status.load(Ordering::Acquire);
+        let driver_features = self.driver_features.load(Ordering::Acquire);
+        let control_done = self.control_done.load(Ordering::Acquire);
+        let (control_submit_count, control_submit_broken) = {
+            let s = self.submit.lock();
+            (s.consumer.consumed(), s.broken)
+        };
+        let control_completion_count = self.completion.lock().produced();
+        let vt_ring_count = self.vt_ring.lock().produced();
+        let pages: Vec<u32> = self
+            .pages
+            .iter()
+            .map(|p| p.load(Ordering::Acquire))
+            .collect();
+        let displays: Vec<DisplaySnapshot> = self
+            .displays
+            .iter()
+            .map(|d| {
+                let st = d.state.lock();
+                DisplaySnapshot {
+                    scanout: st.scanout,
+                    vblank: st.vblank,
+                    asleep: st.asleep,
+                    refreshes: st.refreshes,
+                    told: st.told.as_ref().and_then(|modes| modes.first().copied()),
+                    changed: st.changed,
+                    cursor_image: st.cursor_image.clone(),
+                }
+            })
+            .collect();
+        let region_blocks = self.region.export_blocks();
+        let mut queue_list: Vec<Arc<QueueShared>> =
+            self.queues.lock().by_obj.values().cloned().collect();
+        queue_list.sort_by_key(|q| q.obj_id);
+        let queues: Vec<QueueSnapshot> = queue_list
+            .iter()
+            .map(|q| {
+                let s = q.submit.lock();
+                let c = q.complete.lock();
+                QueueSnapshot {
+                    create_bytes: q.create.as_bytes().to_vec(),
+                    flags: q.flags,
+                    taken_seqno: q.taken_seqno.load(Ordering::Acquire),
+                    taken_buffer_seqno: q.taken_buffer_seqno.load(Ordering::Acquire),
+                    submit_count: s.consumer.consumed(),
+                    submit_broken: s.broken,
+                    complete_count: c.produced(),
+                }
+            })
+            .collect();
+        DeviceSnapshot {
+            status,
+            driver_features,
+            driver_features_ext: self.driver_features_ext.load(Ordering::Acquire),
+            control_done,
+            control_submit_count,
+            control_submit_broken,
+            control_completion_count,
+            vt_ring_count,
+            pages,
+            displays,
+            region_blocks,
+            queues,
+        }
+    }
+
+    fn import_snapshot(&self, snap: &crate::snapshot::DeviceSnapshot) -> Result<(), &'static str> {
+        self.quiesced.store(true, Ordering::Release);
+        self.region.import_blocks(&snap.region_blocks);
+        self.driver_features
+            .store(snap.driver_features, Ordering::Release);
+        self.driver_features_ext
+            .store(snap.driver_features_ext, Ordering::Release);
+        if snap.driver_features != 0 || snap.driver_features_ext != 0 {
+            self.host
+                .driver_ready(snap.driver_features, snap.driver_features_ext);
+        }
+        let mut any_page = false;
+        for (dst, &val) in self.pages.iter().zip(snap.pages.iter()) {
+            dst.store(val, Ordering::Release);
+            if val != 0 {
+                any_page = true;
+            }
+        }
+        if any_page {
+            self.pages_bound.store(true, Ordering::Release);
+        }
+        {
+            let mut submit = self.submit.lock();
+            submit.consumer.set_count(snap.control_submit_count);
+            submit.broken = snap.control_submit_broken;
+            submit.backlog.clear();
+        }
+        self.control_done
+            .store(snap.control_done, Ordering::Release);
+        self.completion
+            .lock()
+            .set_count(snap.control_completion_count);
+        self.vt_ring.lock().set_count(snap.vt_ring_count);
+        self.reset_owed.store(false, Ordering::Release);
+        for (display, ds) in self.displays.iter().zip(snap.displays.iter()) {
+            {
+                let mut st = display.state.lock();
+                st.scanout = ds.scanout;
+                st.vblank = ds.vblank;
+                st.asleep = ds.asleep;
+                st.refreshes = ds.refreshes;
+                st.told = ds.told.map(|mode| vec![mode]);
+                st.changed = ds.changed;
+                st.cursor_image = ds.cursor_image.clone();
+            }
+            display.screen.scanout(ds.scanout);
+            display.screen.cursor_image(ds.cursor_image.clone());
+            display.screen.power(!ds.asleep);
+        }
+        self.status.store(snap.status, Ordering::Release);
+        let epoch = self.epoch.load(Ordering::Acquire);
+        for qs in &snap.queues {
+            let Ok(q) = RgfxQueueCreate::read_from_bytes(&qs.create_bytes) else {
+                return Err("malformed RgfxQueueCreate in snapshot");
+            };
+            let Some((submit_at, complete_at)) = self.validate_rings(&q) else {
+                return Err("queue rings invalid against restored BAR2 block ledger");
+            };
+            let Some(me) = self.weak_self.get().and_then(Weak::upgrade) else {
+                return Err("device weak_self missing");
+            };
+            let Some(wake) = Wake::new() else {
+                return Err("queue wake allocation failed");
+            };
+            let bell = if self.driver_took(RGFX_FEATURE_DOORBELL_ASKS) {
+                wake::bell()
+            } else {
+                None
+            };
+            let mut consumer = Consumer::new(submit_at);
+            consumer.set_count(qs.submit_count);
+            let mut producer = Producer::new(complete_at);
+            producer.set_count(qs.complete_count);
+            let queue = Arc::new(QueueShared {
+                obj_id: q.obj_id,
+                context: (q.obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32,
+                create: q,
+                flags: qs.flags,
+                epoch,
+                ring_id: q.submit_offset,
+                vector: q.vector,
+                submit: Mutex::new(Submit {
+                    consumer,
+                    broken: qs.submit_broken,
+                    backlog: Backlog::default(),
+                    asleep: false,
+                }),
+                taken_seqno: AtomicU64::new(qs.taken_seqno),
+                taken_buffer_seqno: AtomicU64::new(qs.taken_buffer_seqno),
+                consuming: Mutex::new(None),
+                complete: Mutex::new(producer),
+                room: Room::default(),
+                full: AtomicBool::new(false),
+                untold: Mutex::new(Untold::default()),
+                handed: Mutex::new(Handed::default()),
+                handing: AtomicBool::new(false),
+                wake,
+                bell,
+                route: AtomicU64::new(0),
+                route_page: AtomicU32::new(u32::MAX),
+                ending: AtomicBool::new(false),
+                context_closed: Mutex::new(false),
+                trip: trip::Queue::default(),
+            });
+            {
+                let mut queues = self.queues.lock();
+                queues.by_obj.insert(q.obj_id, Arc::clone(&queue));
+                queues.by_ring.insert(q.submit_offset, Arc::clone(&queue));
+            }
+            let service = Arc::clone(&queue);
+            std::thread::Builder::new()
+                .name(format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id))
+                .spawn(move || me.queue_service_restored(&service))
+                .map_err(|_| "failed to spawn restored queue thread")?;
+            self.route(&queue);
+            self.host.queue_made(&self.queue_poster(&queue));
+        }
+        Ok(())
     }
 
     /// The reset (the module doc). It waits for the message the control thread is taking, and
@@ -3686,6 +3937,10 @@ impl Shared {
     /// The control thread (the module doc).
     fn control_thread(&self) {
         while !self.ending() {
+            if self.quiesced.load(Ordering::Acquire) {
+                self.wake.sleep_for(None, Some(Duration::from_millis(20)));
+                continue;
+            }
             // The answers handed over to it, posted first, as a post onto the ring would.
             if self.control_handing.load(Ordering::Acquire) {
                 self.post_behind_control_handed(None);
@@ -4891,6 +5146,23 @@ impl Shared {
         }
     }
 
+    fn queue_service_restored(&self, queue: &Arc<QueueShared>) {
+        let poster = self.queue_poster(queue);
+        self.queue_loop(queue, &poster);
+        self.close_handed(queue);
+        if !self.ending() && self.epoch.load(Ordering::Acquire) == queue.epoch {
+            let destroy = RgfxObjectDestroy {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_CMD_OBJECT_DESTROY,
+                    size: size_of::<RgfxObjectDestroy>() as u32,
+                    seqno: 0,
+                },
+                obj_id: queue.obj_id,
+            };
+            self.host.stage3_message(&poster, destroy.as_bytes());
+        }
+    }
+
     /// A queue's service thread (the module doc): it takes the queue's submission ring with the
     /// control thread's `consumer_idle` handshake, hands each message to the host, and sleeps on
     /// the queue's own wake, woken by its doorbell or its end.
@@ -4932,6 +5204,10 @@ impl Shared {
     /// The loop of a queue's service thread: take, then sleep, until the queue or the device ends.
     fn queue_loop(&self, queue: &Arc<QueueShared>, poster: &CompletionPoster) {
         while !self.ending() && !queue.ended() {
+            if self.quiesced.load(Ordering::Acquire) {
+                queue.wake.sleep_for(None, Some(Duration::from_millis(20)));
+                continue;
+            }
             // The records handed over to it, posted first, as far as its ring has room: those
             // left wait for its next look, while it takes the guest's buffers meanwhile.
             if queue.handing.load(Ordering::Acquire) {
@@ -5542,6 +5818,9 @@ impl Shared {
     /// that sees it ([`Self::displays_seen`]) alone: a guest that did not take
     /// [`RGFX_FEATURE_MULTI_DISPLAY`] gets none of a display but 0's.
     pub(crate) fn refresh(&self, id: u32, now: u64) {
+        if self.quiesced.load(Ordering::Acquire) {
+            return;
+        }
         let Some(display) = self.displays.get(id as usize) else {
             return;
         };

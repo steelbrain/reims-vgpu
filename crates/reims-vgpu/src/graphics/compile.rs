@@ -583,6 +583,17 @@ impl CompilePool {
         self.close();
     }
 
+    /// Waits until all queued and running compile jobs have finished.
+    pub(crate) fn wait_idle(&self) {
+        let mut state = self.shared.state.lock();
+        while state.waiting() > 0
+            || state.running.values().copied().sum::<usize>() > 0
+            || state.prepasses_running > 0
+        {
+            self.shared.waiting.wait(&mut state);
+        }
+    }
+
     /// Ends the threads once nothing waits; later compiles run where they are handed over.
     fn close(&self) {
         self.shared.state.lock().closed = true;
@@ -673,10 +684,8 @@ fn run(shared: &Shared, queued: Queued) {
         ms(ended.saturating_duration_since(started)),
     );
     shared.state.lock().ended(of.context(), of.kind);
-    // A thread that found the pre-passes' makes at their most may take the next now.
-    if of.kind == CompileKind::Prepass {
-        shared.waiting.notify_one();
-    }
+    // Wake waiters (pre-pass limit or snapshot quiesce wait_idle).
+    shared.waiting.notify_all();
     reims_vgpu_vulkan::os::make_ended(ended.saturating_duration_since(started));
 }
 

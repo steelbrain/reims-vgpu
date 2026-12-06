@@ -1669,6 +1669,23 @@ impl<T> ShapeTable<T> {
         shape.map(|s| s.dirty = true).is_some()
     }
 
+    /// Marks a shape whose pixels were directly uploaded during snapshot restore as valid & dirty.
+    pub(crate) fn mark_restored(&mut self, id: u64) {
+        if let Some(s) = self.shapes.iter_mut().find(|s| s.id() == id) {
+            s.owed = false;
+            s.dirty = true;
+            s.cleared = false;
+        }
+    }
+
+    pub(crate) fn mark_owed_all(&mut self) {
+        for s in &mut self.shapes {
+            s.owed = true;
+            s.cleared = false;
+            s.clean();
+        }
+    }
+
     /// A command buffer wrote the storage shape `id`, the block's one, through a texture its walk
     /// did not name (the module doc, "Dirty"): dirty until it is copied into the buffer (rule 3),
     /// and each other shape of its plane owes a fill from the buffer, which takes the write
