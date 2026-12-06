@@ -505,3 +505,5 @@ The module has no conformance suite of its own: the `vaapi` module's
 - NVENC runs without lookahead ([bugs.md](bugs.md), D12).
 - The smallest frames are NVDEC's and NVENC's own ([bugs.md](bugs.md),
   D14).
+- NVDEC and NVENC on Windows hosts are not measured on a lab card
+  ([bugs.md](bugs.md), T19).
