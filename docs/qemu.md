@@ -1980,6 +1980,22 @@ and 5 on SATA (IDs no host device has, so no device opened), and reading
   registers as 64-bit memory and which holds its MSI-X table and PBA; none
   has an I/O BAR. 18 controllers take 288 KiB of the guest's MMIO space.
 
+**Measured** on a Linux host, realizing paused (`-S`) the command this
+reims-ctl builds for x86-64 VMs on `vmware-svga` with audio and a network
+card, given 0, 1, 4, 5, 7, 10, 11 and 96 devices on NVMe with no installer
+or host disk (so no AHCI, and OpenCore's image on NVMe), and 96 on
+virtio-blk and 96 on SATA, and reading `query-pci` and `info usb` over QMP:
+- The controllers were 1, 2, 2, 2, 3, 3, 3 and 17, at slot 5 and then 9,
+  12 and on to 26 (0x1a). On NVMe the two NVMe controllers sat at 10 and
+  11, with no AHCI; on virtio-blk and SATA, AHCI sat at 2, and virtio-blk
+  at 6. The rest sat at 0, 1, 3, 4, 7 and 8 (sound), 27 (HDA) and 31
+  (ICH9's LPC and SMBus functions), and no slot held two devices.
+- Each device was on its controller as above, no `usb-hub` anywhere, and
+  each start had at least four ports free (96 devices: two on the last
+  controller, `xhci16`, which had four free).
+- Each controller's one BAR was 16 KiB, as above: 17 controllers take
+  272 KiB of the guest's MMIO space.
+
 **Measured** on a Linux host (kernel 7.3.3) with a Radeon 780M, booting
 macOS 11.7.11 (20G1443) and 26.7.2 (25G332) guests on
 `reims-graphics-pci`, each given the same Bluetooth adapter with
