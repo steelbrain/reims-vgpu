@@ -360,16 +360,19 @@ fn a_plug_waits_for_the_guests_take_of_display_connect() {
     assert!(rig.quiet_for(300), "no event of another display");
     assert_eq!(rig.device.set_connected(2, false), Ok(true), "an unplug");
     assert_eq!(rig.device.connected(2), Some(false));
-    take_ext(&rig);
+    // A driver that takes the bit does so before it is ready, as the kext does.
+    let taken = connected_rig(0b0001);
+    take_ext(&taken);
     assert_eq!(
-        rig.device.set_connected(1, true),
+        taken.device.set_connected(1, true),
         Ok(true),
         "after the take"
     );
-    rig.device
+    taken
+        .device
         .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
     assert_eq!(
-        rig.device.set_connected(3, true),
+        taken.device.set_connected(3, true),
         Err(ConnectRefusal::NotTaken),
         "after a reset"
     );
