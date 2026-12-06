@@ -96,8 +96,9 @@ pub enum Cmd {
     ///
     /// Show which of a running x86-64 VM's four displays are plugged in, and plug one in or
     /// out while it runs, as a monitor's cable would: macOS sees the display arrive or go, and
-    /// its window opens or closes. Display 0 stays plugged in. Nothing is saved: the next start
-    /// plugs in the VM's own count of displays (`reims-ctl set NAME --displays N`).
+    /// its window opens or closes. A plug waits for macOS to be up with reims-vgpu's drivers:
+    /// before that it says why and plugs nothing. Display 0 stays plugged in. Nothing is saved:
+    /// the next start plugs in the VM's own count of displays (`reims-ctl set NAME --displays N`).
     Displays {
         name: String,
         /// Plug this display in, 1 to 3 (repeatable)

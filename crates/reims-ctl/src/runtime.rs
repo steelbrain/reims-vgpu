@@ -242,12 +242,32 @@ pub fn displays(vm: &Vm, connect: &[u32], disconnect: &[u32]) -> Result<String> 
             )
         })?;
     let wanted = plugged(now, connect, disconnect)?;
+    if wanted & !now != 0 {
+        // A plug reaches the guest only once its driver took display changes: before that, or
+        // with drivers that predate them, the device refuses it and opens no window.
+        let changes = json!({ "path": crate::logs::DISPLAY_PATH, "property": "display-changes" });
+        if q.execute("qom-get", Some(changes))?.as_bool() != Some(true) {
+            bail!("{}", no_display_changes(name));
+        }
+    }
     if wanted != now {
         let mut set = at;
         set["value"] = json!(wanted);
         q.execute("qom-set", Some(set))?;
     }
     Ok(displays_line(name, wanted))
+}
+
+/// Why a VM's display was not plugged in: its macOS has not taken display changes, as while it
+/// starts up, or with drivers from before them, which `update-opencore` renews. The device
+/// cannot tell the two apart.
+fn no_display_changes(name: &str) -> String {
+    format!(
+        "{name}'s macOS does not take display changes, so no display was plugged in: if it is \
+         still starting up, try again once it is up; if not, its OpenCore image holds drivers \
+         from before display changes, and reims-ctl update-opencore {name} (with the VM \
+         stopped) renews it"
+    )
 }
 
 /// The displays plugged in once those of `connect` are plugged in and those of `disconnect`
@@ -2520,6 +2540,16 @@ impl Drop for TestQemu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The line a plug the guest cannot take reads: one line, naming update-opencore
+    #[test]
+    fn a_plug_the_guest_cannot_take_names_update_opencore() {
+        let line = no_display_changes("mac");
+        assert!(!line.contains('\n'), "one line");
+        assert!(line.starts_with("mac's macOS does not take display changes"));
+        assert!(line.contains("try again once it is up"));
+        assert!(line.contains("reims-ctl update-opencore mac"));
+    }
 
     /// A plug and an unplug change only their displays' bits; display 0 never goes, a display
     /// past the device's four and one named both ways are refused, and the state reads a line
