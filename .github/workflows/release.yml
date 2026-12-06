@@ -1,0 +1,230 @@
+# Releases of reims-vgpu's binaries (docs/development.md, "Releases"): each day at 08:00 UTC, on
+# master's head, a nightly release, tagged nightly-<version> and marked as a pre-release, and on
+# Mondays a weekly release too, tagged <version>, both from one build. A commit's version is its
+# committer date in UTC and the first 7 characters of its hash, 2026-12-05.c5bc54c, which the
+# binaries print (crates/reims-ctl/src/build_stamp.rs). A release the head already has is not made
+# again. Each run then deletes, with their tags, the nightlies published more than 7 days before,
+# but the head's own; a weekly is never deleted.
+#
+# Each platform's build is scripts/install-ctl.sh, as a user's install runs it, into a staging
+# directory. .github/release.sh packs what it installed into an archive, and checks the archive
+# unpacked in an empty directory, with no install and no checkout. The publish job writes
+# SHA256SUMS over the archives and attaches all of them to each release it makes.
+#
+# A push that changes this file or .github/release.sh, on any branch but master, runs all of it as
+# a test, but makes no release and no tag and deletes nothing: the steps that do run only on the
+# schedule on master (their `if`, and release.sh, which checks it again). It prints the version,
+# what each archive holds, their checksums, the commands that would make the releases, with their
+# notes, and the nightlies a scheduled run would delete.
+#
+# What a job reaches: GitHub (this repository; vendor/qemu's fork at its gitlink; metal2vulkan,
+# reims-util and Ambrosia at what the tree pins; QEMU's subprojects from QEMU's mirrors on GitHub;
+# the actions below, by commit; MSYS2's installer), and what install-ctl.sh fetches beside it:
+# crates.io, Rust's toolchain server, and the packages of Ubuntu, Homebrew and MSYS2.
+
+name: Release
+
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  push:
+    branches-ignore: [master]
+    paths:
+      - .github/workflows/release.yml
+      - .github/release.sh
+
+permissions:
+  contents: read
+
+# One run a ref at a time; a new one waits for the one in progress to end.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      nightly: ${{ steps.version.outputs.nightly }}
+      weekly: ${{ steps.version.outputs.weekly }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A release is due where its tag is not on GitHub yet: the nightly each day, the weekly on
+      # Mondays. A scheduled run with none due builds nothing; a test builds all the same.
+      - name: The version, and the releases due
+        id: version
+        env:
+          SCHEDULED: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/master' }}
+        run: |
+          version=$(.github/release.sh version)
+          commit=$(git rev-parse HEAD)
+          nightly=true weekly=true
+          [ -z "$(git ls-remote --tags --refs origin "refs/tags/nightly-$version")" ] || nightly=false
+          [ -z "$(git ls-remote --tags --refs origin "refs/tags/$version")" ] || weekly=false
+          [ "$(date -u +%u)" = 1 ] || weekly=false
+          build=true
+          if [ "$SCHEDULED" = true ] && [ "$nightly" = false ] && [ "$weekly" = false ]; then build=false; fi
+          echo "version $version of $commit: nightly due $nightly, weekly due $weekly, build $build, scheduled on master $SCHEDULED"
+          {
+            echo "version=$version"
+            echo "commit=$commit"
+            echo "nightly=$nightly"
+            echo "weekly=$weekly"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build, ${{ matrix.platform }}
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, runner: ubuntu-26.04, shell: bash }
+          - { platform: linux-arm64, runner: ubuntu-26.04-arm, shell: bash }
+          - { platform: macos-arm64, runner: macos-26, shell: bash }
+          # In MSYS2's CLANG64, as scripts/install.ps1 runs install-ctl.sh.
+          - { platform: windows-x86_64, runner: windows-2025, shell: 'msys2 {0}' }
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      # The binaries' version (crates/reims-ctl/build.rs), and the archive's.
+      REIMS_VGPU_VERSION: ${{ needs.version.outputs.version }}
+      # QEMU's configure fetches keycodemapdb, berkeley-softfloat-3 and berkeley-testfloat-3 from
+      # QEMU's GitLab, at the commits their wraps name: from QEMU's mirrors on GitHub instead,
+      # which hold the same commits (as ci.yml's QEMU job), for whichever git the build runs.
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: url.https://github.com/qemu/.insteadOf
+      GIT_CONFIG_VALUE_0: https://gitlab.com/qemu-project/
+    steps:
+      # vendor/qemu alone, at its gitlink; none of QEMU's own submodules.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          submodules: true
+          persist-credentials: false
+      # MSYS2, brought up to date as install.ps1 does before install-ctl.sh; install-ctl.sh
+      # installs CLANG64's packages.
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        if: runner.os == 'Windows'
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          update: true
+      # A user's install, with its questions answered yes, into the staging directory: QEMU into
+      # its data directory, reims-ctl, reims-restore and, where x86-64 VMs run, reims-util into
+      # its cargo root. The host's checks for VMs are skipped: a runner runs none.
+      - name: scripts/install-ctl.sh
+        env:
+          REIMS_INSTALL_SKIP_HOST_CHECKS: '1'
+          XDG_DATA_HOME: ${{ runner.temp }}/stage/data
+          XDG_CACHE_HOME: ${{ runner.temp }}/stage/cache
+          CARGO_INSTALL_ROOT: ${{ runner.temp }}/stage/cargo
+        run: scripts/install-ctl.sh --yes
+      - name: Pack the archive
+        id: pack
+        run: |
+          archive=$(.github/release.sh package "$PLATFORM" "$REIMS_VGPU_VERSION" "$RUNNER_TEMP/stage" "$RUNNER_TEMP/out")
+          if command -v cygpath >/dev/null; then archive=$(cygpath -w "$archive"); fi
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - name: Run the archive unpacked
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: .github/release.sh check "$ARCHIVE" "$PLATFORM" "$REIMS_VGPU_VERSION"
+      - name: The archive's SHA-256
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: |
+          if command -v sha256sum >/dev/null; then sha256sum "$ARCHIVE"; else shasum -a 256 "$ARCHIVE"; fi
+          ls -l "$ARCHIVE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.platform }}
+          path: ${{ steps.pack.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      # For the runners' sizing: a report, never the job's failure.
+      - name: Disk space left
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -h .
+
+  publish:
+    name: Publish
+    needs: [version, build]
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success'
+      && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # The one job that may write: it makes and deletes releases and their tags.
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      # The choice of the nightlies to delete, on a listing of weeklies and nightlies of every
+      # kind, against its answer.
+      - name: The prune's choice, tested
+        run: .github/release.sh prune-selftest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.result == 'success'
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
+      - name: SHA256SUMS
+        if: needs.build.result == 'success'
+        working-directory: dist
+        run: |
+          set -- *
+          [ $# = 4 ] || { ls -l; echo "::error::$# files, not the four platforms' archives"; exit 1; }
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          ls -l
+
+      # Only on the schedule on master: the publishing and the deleting.
+      - name: Publish the nightly
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/master' && needs.version.outputs.nightly == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release.sh publish nightly "$VERSION" "$COMMIT" dist
+      - name: Publish the weekly
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/master' && needs.version.outputs.weekly == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release.sh publish weekly "$VERSION" "$COMMIT" dist
+      - name: Delete the nightlies older than 7 days
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release.sh prune "$VERSION"
+
+      # Everywhere else: what a scheduled run would do, printed.
+      - name: What a scheduled run would publish and delete
+        if: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/master') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/release.sh publish nightly "$VERSION" "$COMMIT" dist --dry-run
+          .github/release.sh publish weekly "$VERSION" "$COMMIT" dist --dry-run
+          .github/release.sh prune "$VERSION" --dry-run
