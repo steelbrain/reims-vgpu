@@ -12,7 +12,8 @@
 //!   ([`SHUTDOWN_TRACE`]), which tells why a stopped VM stopped
 //!   ([`crate::runtime::stop_reason`]);
 //! - QEMU's pid file;
-//! - user networking with virtio-net, and an optional SSH port forward; with networking off,
+//! - user networking with virtio-net, an optional SSH port forward, and the host ports it
+//!   forwards into the guest ([`crate::vm::Forward`]); with networking off,
 //!   `-nic none`, without which QEMU gives the machine its default NIC on user networking (on
 //!   q35 an e1000e in the first free slot, 1, where the root port's address is);
 //! - two virtio sound devices on the host's audio backend, which x86-64 macOS's AppleVirtIOSound
@@ -802,6 +803,9 @@ fn netdev(vm: &Vm) -> String {
     if let Some(p) = vm.config.network.ssh_port {
         n.push_str(&format!(",hostfwd=tcp:127.0.0.1:{p}-:22"));
     }
+    for f in &vm.config.network.forwards {
+        n.push_str(&format!(",hostfwd={}", f.hostfwd()));
+    }
     n
 }
 
@@ -1030,6 +1034,7 @@ pub(crate) mod tests {
                     enabled: true,
                     mac: "52:54:00:aa:bb:cc".into(),
                     ssh_port: Some(2326),
+                    forwards: Vec::new(),
                 },
                 logs: Logs::default(),
                 q35: Some(Q35 {
@@ -1955,6 +1960,56 @@ pub(crate) mod tests {
         assert!(!a.iter().any(|x| x == "-netdev" || x.contains("net-pci")));
         let a = invocation(&q35_vm(), &ctx(linux())).unwrap().args;
         assert!(!a.iter().any(|x| x == "-nic"));
+    }
+
+    /// The forwards a VM was given reach its user networking after the SSH forward, on
+    /// an x86-64 VM and an arm64 one alike; with networking off they are not made, and
+    /// no other machine gets a NIC for them.
+    #[test]
+    fn host_forwards_reach_the_netdev() {
+        let mut q35 = q35_vm();
+        q35.config.network.forwards = vec![
+            Forward::parse("tcp:0.0.0.0:1445-:445").unwrap(),
+            Forward::parse("udp:127.0.0.1:5353-:5353").unwrap(),
+        ];
+        let inv = invocation(&q35, &ctx(linux())).unwrap();
+        assert!(
+            has(
+                &inv.args,
+                &[
+                    "-netdev",
+                    "user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:2326-:22,\
+                     hostfwd=tcp:0.0.0.0:1445-:445,hostfwd=udp:127.0.0.1:5353-:5353",
+                ]
+            ),
+            "{:?}",
+            inv.args
+        );
+
+        let mut arm = arm64_vm();
+        arm.config.network.ssh_port = None;
+        arm.config.network.forwards = vec![Forward::parse("tcp:0.0.0.0:5900-:5900").unwrap()];
+        let inv = invocation(&arm, &arm64_ctx(mac())).unwrap();
+        assert!(
+            has(
+                &inv.args,
+                &[
+                    "-netdev",
+                    "user,id=net0,ipv6=off,hostfwd=tcp:0.0.0.0:5900-:5900"
+                ]
+            ),
+            "{:?}",
+            inv.args
+        );
+
+        q35.config.network.enabled = false;
+        let inv = invocation(&q35, &ctx(linux())).unwrap();
+        assert!(has(&inv.args, &["-nic", "none"]), "{:?}", inv.args);
+        assert!(
+            !inv.args.iter().any(|a| a.contains("1445")),
+            "{:?}",
+            inv.args
+        );
     }
 
     #[test]

@@ -91,6 +91,8 @@ pub struct Spec {
     /// Its network card: on unless said off (an offline installer installs best without one).
     pub network: bool,
     pub ssh_port: Option<u16>,
+    /// The host ports forwarded into the guest over user networking ([`Forward`]).
+    pub forwards: Vec<Forward>,
     pub mac: Option<String>,
     // q35
     /// macOS to download from Apple, for the installer.
@@ -122,6 +124,7 @@ impl Spec {
             audio: true,
             network: true,
             ssh_port: None,
+            forwards: Vec::new(),
             mac: None,
             macos: None,
             opencore: None,
@@ -1131,6 +1134,7 @@ fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageF
             enabled: spec.network,
             mac: spec.mac.clone().unwrap_or_else(random_mac),
             ssh_port: spec.ssh_port.and_then(ssh_port),
+            forwards: spec.forwards.clone(),
         },
         logs: Logs {
             enabled: spec.logs,
@@ -2485,6 +2489,27 @@ esac
         assert_eq!(config(&spec).network.ssh_port, None);
         spec.ssh_port = Some(2222);
         assert_eq!(config(&spec).network.ssh_port, Some(2222));
+    }
+
+    /// The forwards `create --forward` was given are the new VM's, and a VM made
+    /// without any has none.
+    #[test]
+    fn a_new_vms_forwards_are_the_ones_given() {
+        let mut spec = Spec::new("t");
+        let config = |spec: &Spec| {
+            base_config(
+                spec,
+                Profile::Q35X86_64,
+                "disk.qcow2".into(),
+                ImageFormat::Qcow2,
+            )
+        };
+        assert!(config(&spec).network.forwards.is_empty());
+        spec.forwards = vec![
+            Forward::parse("tcp:0.0.0.0:1445-:445").unwrap(),
+            Forward::parse("udp:127.0.0.1:5353-:5353").unwrap(),
+        ];
+        assert_eq!(config(&spec).network.forwards, spec.forwards);
     }
 
     /// `qemu-img convert -p` prints its progress as `    (12.50/100%)`, each over the last.
