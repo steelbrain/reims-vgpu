@@ -2,23 +2,14 @@
 # (reims-vgpu-mark-512.png), centred on black at a quarter of the screen's shorter side, and no
 # larger than the image; under it, as plain text, the questions the boot asks through plymouth,
 # a disk's passphrase among them, and its messages.
+#
+# Plymouth can start on the firmware's framebuffer (UseSimpledrm) and move to the GPU's driver
+# once it loads, whose screen can be larger: a sprite keeps the place it was given, so the
+# refresh function, which plymouth calls on every frame, lays the splash out again whenever the
+# window's size has changed.
 
 Window.SetBackgroundTopColor(0, 0, 0);
 Window.SetBackgroundBottomColor(0, 0, 0);
-
-mark_image = Image("reims-vgpu-mark-512.png");
-side = Math.Int(Math.Min(Window.GetWidth(), Window.GetHeight()) / 4);
-if (side > mark_image.GetWidth()) {
-    side = mark_image.GetWidth();
-}
-mark_sprite = Sprite(mark_image.Scale(side, side));
-mark_sprite.SetX(Window.GetX() + Math.Int((Window.GetWidth() - side) / 2));
-mark_sprite.SetY(Window.GetY() + Math.Int((Window.GetHeight() - side) / 2));
-
-text_y = Window.GetY() + Math.Int((Window.GetHeight() + side) / 2) + 40;
-prompt_sprite = Sprite();
-answer_sprite = Sprite();
-message_sprite = Sprite();
 
 # A line of white text, at least one space so that it makes an image.
 fun text_image(text) {
@@ -33,16 +24,56 @@ fun centred_x(w) {
     return Window.GetX() + Math.Int((Window.GetWidth() - w) / 2);
 }
 
-fun show_question(text, answer) {
-    prompt = text_image(text);
-    global.prompt_sprite.SetImage(prompt);
-    global.prompt_sprite.SetX(centred_x(prompt.GetWidth()));
+mark_image = Image("reims-vgpu-mark-512.png");
+mark_sprite = Sprite();
+prompt_image = text_image(" ");
+answer_image = text_image(" ");
+message_image = text_image(" ");
+prompt_sprite = Sprite();
+answer_sprite = Sprite();
+message_sprite = Sprite();
+
+# The text's places, under the mark (text_y) and at the screen's foot.
+fun place_text() {
+    global.prompt_sprite.SetX(centred_x(global.prompt_image.GetWidth()));
     global.prompt_sprite.SetY(global.text_y);
-    global.prompt_sprite.SetOpacity(1);
-    shown = text_image(answer);
-    global.answer_sprite.SetImage(shown);
-    global.answer_sprite.SetX(centred_x(shown.GetWidth()));
+    global.answer_sprite.SetX(centred_x(global.answer_image.GetWidth()));
     global.answer_sprite.SetY(global.text_y + 30);
+    global.message_sprite.SetX(centred_x(global.message_image.GetWidth()));
+    global.message_sprite.SetY(Window.GetY() + Window.GetHeight() - 60);
+}
+
+# The mark and the text for the window's present size, which laid_w and laid_h record.
+fun layout() {
+    global.laid_w = Window.GetWidth();
+    global.laid_h = Window.GetHeight();
+    side = Math.Int(Math.Min(global.laid_w, global.laid_h) / 4);
+    if (side > global.mark_image.GetWidth()) {
+        side = global.mark_image.GetWidth();
+    }
+    global.mark_sprite.SetImage(global.mark_image.Scale(side, side));
+    global.mark_sprite.SetX(Window.GetX() + Math.Int((global.laid_w - side) / 2));
+    global.mark_sprite.SetY(Window.GetY() + Math.Int((global.laid_h - side) / 2));
+    global.text_y = Window.GetY() + Math.Int((global.laid_h + side) / 2) + 40;
+    place_text();
+}
+
+# Between two displays the window can have no size for a moment; the splash waits for one.
+fun refresh_callback() {
+    w = Window.GetWidth();
+    h = Window.GetHeight();
+    if ((w > 0) && (h > 0) && ((w != global.laid_w) || (h != global.laid_h))) {
+        layout();
+    }
+}
+
+fun show_question(text, answer) {
+    global.prompt_image = text_image(text);
+    global.prompt_sprite.SetImage(global.prompt_image);
+    global.answer_image = text_image(answer);
+    global.answer_sprite.SetImage(global.answer_image);
+    place_text();
+    global.prompt_sprite.SetOpacity(1);
     global.answer_sprite.SetOpacity(1);
 }
 
@@ -67,10 +98,9 @@ fun normal_callback() {
 }
 
 fun message_callback(text) {
-    message = text_image(text);
-    global.message_sprite.SetImage(message);
-    global.message_sprite.SetX(centred_x(message.GetWidth()));
-    global.message_sprite.SetY(Window.GetY() + Window.GetHeight() - 60);
+    global.message_image = text_image(text);
+    global.message_sprite.SetImage(global.message_image);
+    place_text();
     global.message_sprite.SetOpacity(1);
 }
 
@@ -78,6 +108,9 @@ fun hide_message_callback(text) {
     global.message_sprite.SetOpacity(0);
 }
 
+layout();
+
+Plymouth.SetRefreshFunction(refresh_callback);
 Plymouth.SetDisplayPasswordFunction(password_callback);
 Plymouth.SetDisplayQuestionFunction(question_callback);
 Plymouth.SetDisplayNormalFunction(normal_callback);
