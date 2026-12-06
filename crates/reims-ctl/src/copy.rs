@@ -413,9 +413,7 @@ mod tests {
     fn a_volume_keeping_no_sparse_files_takes_a_plain_file() {
         // ERROR_INVALID_FUNCTION and ERROR_INVALID_PARAMETER on Windows; any two errors here.
         let refusals = [1, 87];
-        let unasked = || -> io::Result<bool> {
-            panic!("the volume is asked only after a refusal")
-        };
+        let unasked = || -> io::Result<bool> { panic!("the volume is asked only after a refusal") };
         assert!(sparse_or_plain(Ok(()), unasked).unwrap());
         for code in refusals {
             let refused = || Err(io::Error::from_raw_os_error(code));

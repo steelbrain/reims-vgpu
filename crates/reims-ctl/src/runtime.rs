@@ -3606,7 +3606,9 @@ mod tests {
     /// ([`prepare_run`]).
     #[test]
     fn a_qmp_socket_path_too_long_for_a_socket_is_refused_with_its_length() {
-        let long = Path::new(r"C:\Users").join("u".repeat(100)).join("socket.qmp");
+        let long = Path::new(r"C:\Users")
+            .join("u".repeat(100))
+            .join("socket.qmp");
         let len = long.as_os_str().len();
         let refused = crate::vm::check_socket_path(&long).unwrap_err().to_string();
         assert!(

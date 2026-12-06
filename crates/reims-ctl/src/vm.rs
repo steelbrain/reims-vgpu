@@ -1585,9 +1585,14 @@ pub(crate) mod tests {
     /// there over the one a start made.
     #[test]
     fn a_reader_finds_a_socket_an_earlier_reims_ctl_made_where_alone() {
-        let (made, earlier) = (PathBuf::from("/run/m.qmp"), PathBuf::from("/vms/a/qmp.sock"));
+        let (made, earlier) = (
+            PathBuf::from("/run/m.qmp"),
+            PathBuf::from("/vms/a/qmp.sock"),
+        );
         let found = |there: &[&PathBuf]| {
-            found_socket(made.clone(), earlier.clone(), |p| there.iter().any(|t| t.as_path() == p))
+            found_socket(made.clone(), earlier.clone(), |p| {
+                there.iter().any(|t| t.as_path() == p)
+            })
         };
         assert_eq!(found(&[]), made);
         assert_eq!(found(&[&made]), made);
