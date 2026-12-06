@@ -230,6 +230,18 @@ bool currentReferences(const Sps &sps, const Pps &pps, const uint8_t *au, size_t
 // `narrowest`: 0 where the PPS has no tiles. False where its columns do not fit the picture.
 bool narrowestTileColumn(const Sps &sps, const Pps &pps, uint32_t *narrowest);
 
+// Appends to `out`, as an Annex-B NAL unit with a four-byte start code, the VPS of an HEVC-with-
+// alpha stream's colour layer: `vps`, the single-layer VPS an encoder wrote for that layer, made
+// one of two layers, the second an auxiliary picture layer of AuxId 1 (alpha, F.7.4.3.1.1) with
+// the representation format of `sps`, the SPS it came with. `vps` and `sps` are NAL units, header
+// first, emulation prevention bytes in. Written as Apple's HEVC encoder writes such a stream's
+// VPS: layer 1 depends on no layer, is the one output layer of a layer set of its own, and takes
+// layer 0's profile, tier and level and its DPB size. False, and out as it was, where `vps` is of
+// another form (sub-layers, layers or layer sets, HRD parameters, an extension) or either set
+// does not parse.
+bool alphaVps(const uint8_t *vps, size_t vpsSize, const uint8_t *sps, size_t spsSize,
+              std::vector<uint8_t> &out);
+
 } // namespace rgfx::video::h265
 
 #endif

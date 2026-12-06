@@ -41,6 +41,9 @@ public:
 
 	void flag(uint32_t value) { bit(value ? 1 : 0); }
 
+	// Whether the bits written so far fill whole bytes.
+	bool byteAligned() const { return filled_ == 0; }
+
 	// Appends the start code, the NAL unit header's bytes and the payload, its trailing bits
 	// added and every 0x000000 to 0x000003 run escaped.
 	void appendNal(std::initializer_list<uint8_t> header, std::vector<uint8_t> &out)
