@@ -1501,6 +1501,45 @@ fn unit_active(unit: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// How long a start waits for a VM's systemd scope to end where its pid file names no running
+/// QEMU ([`scope_ended`]): as long as a stop waits for QEMU to end after QMP's `quit`
+/// ([`crate::os::QUIT_WAIT`], 10 s on Linux, the one OS a start takes a scope on). QEMU removes
+/// its pid file as it begins to exit, and the scope ends only once QEMU's last process has ended
+/// and the user's manager has seen the scope empty: a start 0 s after a guest shut down found the
+/// scope still active, and refused.
+const SCOPE_END_WAIT: Duration = crate::os::QUIT_WAIT;
+
+/// How often a start looks again at a scope that has not ended ([`scope_ended`]).
+const SCOPE_LOOK: Duration = Duration::from_millis(100);
+
+/// Returns once `name`'s systemd user scope `unit` has ended, as `active` says, looking every
+/// [`SCOPE_LOOK`] for up to `wait` while `pid` names no running QEMU of the VM: the scope of a
+/// QEMU that has just ended outlives it for a moment. An error where a QEMU of the VM runs again
+/// meanwhile, which a start racing this one ran, and where the scope still runs at `wait`, where a
+/// QEMU with no pid file of its own may run on in it.
+fn scope_ended(
+    name: &str,
+    unit: &str,
+    wait: Duration,
+    active: impl Fn() -> bool,
+    pid: impl Fn() -> Option<i32>,
+) -> Result<()> {
+    let deadline = Instant::now() + wait;
+    while active() {
+        if let Some(p) = pid() {
+            bail!("{name} already runs (pid {p})");
+        }
+        if Instant::now() >= deadline {
+            bail!(
+                "{name}'s QEMU still runs in its systemd user scope {unit}, though its pid file \
+                 names no running QEMU: systemctl --user stop {unit} ends it"
+            );
+        }
+        std::thread::sleep(SCOPE_LOOK);
+    }
+    Ok(())
+}
+
 /// What a start's window did ([`Started::window`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartWindow {
@@ -1651,14 +1690,14 @@ pub fn start(
     };
     let inv = qemu::invocation(vm, &ctx)?;
     let launch = launch(vm.name(), UserManager::current());
-    if let Launch::Scope(unit) = &launch
-        && unit_active(unit)
-    {
-        bail!(
-            "{}'s QEMU still runs in its systemd user scope {unit}, though its pid file names no \
-             running QEMU: systemctl --user stop {unit} ends it",
-            vm.name()
-        );
+    if let Launch::Scope(unit) = &launch {
+        scope_ended(
+            vm.name(),
+            unit,
+            SCOPE_END_WAIT,
+            || unit_active(unit),
+            || pid(vm),
+        )?;
     }
     let note = launch_note(vm.name(), &launch);
     let sock = prepare_run(vm)?;
@@ -3144,6 +3183,44 @@ mod tests {
                 assert!(note.contains(why), "{note}");
             }
         }
+    }
+
+    /// A start right after a VM's QEMU ended finds its scope still active: QEMU removes its pid
+    /// file as it begins to exit, and the scope ends a moment after its last process (a start 0 s
+    /// after a guest shut down was refused so). It waits for the scope to end, for as long as a
+    /// stop waits for QEMU's end after `quit`, and refuses as before where the scope still runs
+    /// then, or where a QEMU of the VM runs again meanwhile.
+    #[test]
+    fn a_start_waits_for_the_scope_of_a_qemu_that_just_ended() {
+        use crate::os::{QEMU_EXIT_MEASURED, follows_the_measured_exit};
+        assert!(follows_the_measured_exit(SCOPE_END_WAIT, QEMU_EXIT_MEASURED));
+        let unit = scope_unit("kv-26");
+        // A scope active for its first `n` looks.
+        let looks = &std::cell::Cell::new(0);
+        let active_for = |n| {
+            looks.set(0);
+            move || {
+                looks.set(looks.get() + 1);
+                looks.get() <= n
+            }
+        };
+        scope_ended("kv-26", &unit, SCOPE_END_WAIT, active_for(2), || None).unwrap();
+        assert_eq!(looks.get(), 3, "it ends at the third look");
+        scope_ended("kv-26", &unit, SCOPE_END_WAIT, active_for(0), || None).unwrap();
+        assert_eq!(looks.get(), 1, "a scope that has ended is not waited for");
+        // A scope that still runs at the wait's end: the refusal.
+        let wait = Duration::from_millis(300);
+        let t = Instant::now();
+        let e = scope_ended("kv-26", &unit, wait, || true, || None).unwrap_err();
+        assert!(t.elapsed() >= wait, "{:?}", t.elapsed());
+        assert_eq!(
+            format!("{e:#}"),
+            "kv-26's QEMU still runs in its systemd user scope reims-ctl-kv-26.scope, though its \
+             pid file names no running QEMU: systemctl --user stop reims-ctl-kv-26.scope ends it"
+        );
+        // A QEMU of the VM that runs again meanwhile, from a start racing this one.
+        let e = scope_ended("kv-26", &unit, SCOPE_END_WAIT, || true, || Some(4242)).unwrap_err();
+        assert_eq!(format!("{e:#}"), "kv-26 already runs (pid 4242)");
     }
 
     /// What [`test_qemu`] runs as a QEMU on Windows: this test binary, which writes its pid to
