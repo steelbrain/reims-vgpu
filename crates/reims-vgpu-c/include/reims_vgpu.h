@@ -157,6 +157,12 @@
 // rvg_graphics_device_doorbell_write and whose reads it answers 0 itself.
 #define RVG_GRAPHICS_PCI_BAR_DOORBELLS 4
 
+// The BAR of the scanouts of displays 1 and up (rvg_graphics_device_scanouts), on a device whose
+// displays have a connected state (RvgGraphicsDeviceConfig's `connected_displays`) and on no
+// other: 32-bit and prefetchable, over the scanouts' memory, which the guest maps write-back,
+// and which the host maps into the BAR only while rvg_graphics_device_scanouts_open answers 1.
+#define RVG_GRAPHICS_PCI_BAR_SCANOUTS 5
+
 // The size of BAR 4: RVG_GRAPHICS_DOORBELL_PAGES pages of RVG_GRAPHICS_DOORBELL_PAGE_SIZE bytes.
 #define RVG_GRAPHICS_DOORBELLS_SIZE 4194304
 
@@ -719,6 +725,18 @@ typedef struct {
   // is those two for every display, as a host built before this field, whose `struct_size`
   // ends before it, has. Unread where `window` is given.
   const RvgDisplayCoord *headless_modes;
+  // Which displays are plugged in at the start, display i where bit i is set, on a device whose
+  // displays the host plugs in and out while it runs (rvg_graphics_device_set_display_connected),
+  // an x86-64 guest's of two displays or more. 0 is no connected state: every display plugged
+  // in from the device's start to its end, as a host built before this field, whose
+  // `struct_size` ends before it, has. With one, the device offers the guest the wire's
+  // DISPLAY_CONNECT; display 0 keeps its scanout room, and displays 1 and up scan out in BAR 5
+  // (RVG_GRAPHICS_PCI_BAR_SCANOUTS, rvg_graphics_device_scanouts), each in a room of its own,
+  // whichever displays are plugged in. Each display offers the largest mode of its window's ratio
+  // its room holds, and a window opens only for a display plugged in. Refused
+  // (RVG_ERR_INVALID_ARGUMENT): a mask without bit 0 (display 0 is always plugged in), with a bit
+  // at or past `display_count`, on a device of one display, or for an arm64 guest.
+  uint32_t connected_displays;
 } RvgGraphicsDeviceConfig;
 
 #ifdef __cplusplus
@@ -852,6 +870,54 @@ void rvg_write_counts(void);
 // # Safety
 // `device` is a live graphics device handle; `size` is NULL or writable.
 void *rvg_graphics_device_region(const RvgGraphicsDevice *device, uint64_t *size);
+
+// The device's scanouts, those of displays 1 and up on a device whose displays have a connected
+// state (RvgGraphicsDeviceConfig's `connected_displays`): their first byte, page-aligned, right
+// past the region's last (rvg_graphics_device_region), and, through `size` where it is not NULL,
+// their size, 256 MiB; NULL and 0 for a device without a connected state. The host gives the
+// device BAR 5 (RVG_GRAPHICS_PCI_BAR_SCANOUTS) of that size at its creation, and maps this
+// memory into it only while rvg_graphics_device_scanouts_open answers 1. It is memory of the
+// host's process, as the region's is (on Linux in the region's memfd, past BAR 2's bytes; on
+// Windows reserved, and committed at the guest's first take of DISPLAY_CONNECT, which the
+// device refuses where the commit fails), zeroed, and mapped while the device lives. Calls back:
+// never.
+//
+// # Safety
+// `device` is a live graphics device handle; `size` is NULL or writable.
+void *rvg_graphics_device_scanouts(const RvgGraphicsDevice *device, uint64_t *size);
+
+// 1 while the guest may reach the scanouts (rvg_graphics_device_scanouts), else 0: from the
+// moment the guest's write to the wire's DRIVER_FEATURES_EXT that takes DISPLAY_CONNECT returns
+// from rvg_graphics_device_mmio_write_taking, until its write without the bit, a STATUS write
+// of 0 or rvg_graphics_device_reset returns; always 0 for a device without a connected state.
+// The host reads it after each of those calls and maps the scanouts into BAR 5 while it answers
+// 1, before the guest's write that opened them retires, so the guest never reaches BAR 5
+// unmapped once it took the bit. Once open, the scanouts' memory stays committed until the
+// device's release, whatever this answers, so the host may unmap BAR 5 after the call that
+// closed them returns. On any thread, the vCPU's included. Calls back: never.
+//
+// # Safety
+// `device` is a live graphics device handle.
+uint32_t rvg_graphics_device_scanouts_open(const RvgGraphicsDevice *device);
+
+// Plugs display `display` in (`connected` 1) or out (0), on a device whose displays have a
+// connected state (RvgGraphicsDeviceConfig's `connected_displays`). A guest whose driver took the
+// wire's DISPLAY_CONNECT is told at the display's next refresh (DISPLAY_CHANGED), and asks for the
+// displays again. Where the device has windows, a plug opens the display's window as the
+// device's creation opens one, and an unplug closes it without asking anything, as the release
+// does; the display offers the mode it last offered while it is unplugged, and its reads go on
+// (rvg_graphics_device_read_display_at). A plug of a display plugged in, or an unplug of one
+// unplugged, does nothing. QEMU calls it for its device's `connected` property. Refused
+// (RVG_ERR_INVALID_ARGUMENT): a device without a connected state, a display at or past the
+// device's count, an unplug of display 0, and a `connected` other than 0 or 1. On any thread, the
+// host's lock held or not: waits for nothing (the window opens and closes on the windows' own
+// thread). Calls back: never.
+//
+// # Safety
+// `device` is NULL or a live graphics device handle.
+RvgStatus rvg_graphics_device_set_display_connected(RvgGraphicsDevice *device,
+                                                    uint32_t display,
+                                                    uint32_t connected);
 
 // A 32-bit read of BAR 0 at `offset`, below RVG_GRAPHICS_MSIX_OFFSET; offsets with no register
 // read 0. On any thread, the vCPU's included. Calls back: never.

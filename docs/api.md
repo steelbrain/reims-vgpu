@@ -56,7 +56,7 @@ Every struct the host fills in, and every struct the library hands out, starts w
     zero, and is `RVG_ERR_UNSUPPORTED` otherwise. A host built against a newer header then works
     with an older library as long as it leaves the new fields at zero.
   - `RvgWindowConfig` and `RvgWindowCallbacks` are at their first version.
-    `RvgGraphicsDeviceConfig` is at its eighth: the second added `guest_arch`, and a host built
+    `RvgGraphicsDeviceConfig` is at its ninth: the second added `guest_arch`, and a host built
     before it, whose `struct_size` ends before that field, serves an x86-64 guest; the third added
     `doorbell_pages`, and a host built before it maps no doorbell pages; the fourth added
     `display_count` and `display_windows`, and a host built before it makes a device of one
@@ -65,7 +65,8 @@ Every struct the host fills in, and every struct the library hands out, starts w
     pool of the GPU's own memory; the seventh added `headless_mode_width` and
     `headless_mode_height`, and a device without a window from a host built before it offers
     1920 x 1080; the eighth added `headless_modes`, and a device without a window from a host
-    built before it offers every display the same mode. `RvgGraphicsCallbacks` is at its fifth: the second added
+    built before it offers every display the same mode; the ninth added `connected_displays`,
+    and a host built before it makes a device whose displays are plugged in throughout. `RvgGraphicsCallbacks` is at its fifth: the second added
     `route_doorbell`, and a host built before it routes no doorbell; the third added
     `route_doorbell_page`, and a host built before it routes none on a doorbell page; the fourth
     added `cursor_glyph_at`, `cursor_show_at` and `cursor_move_at`, and a host built before it is
@@ -88,7 +89,7 @@ unknown status as a failure.
 | value | name | when |
 |---|---|---|
 | 0 | `RVG_OK` | |
-| 1 | `RVG_ERR_INVALID_ARGUMENT` | a NULL handle, config or out-pointer where one is needed; a `struct_size` too small; a memory map whose ranges are NULL but counted, overlap, or run past the address space; a refused memory file; a `guest_arch` that is none of `RVG_GUEST_ARCH_*`; a `doorbell_pages` other than 0 or 1; a `display_count` past `RVG_GRAPHICS_DISPLAYS_MAX`, or `display_windows` not given exactly where `window` is (one for each display from 1), or holding NULL; a pool range not in whole 2 MiB, past the address space, overlapping the memory map, or given without `pool_add` and `pool_remove`; a `pool_host_memory` other than 0 or 1, or 1 with a pool on a platform that makes no pool blocks of host memory (macOS, Windows); a doorbell that is not open, or a second one; `read_display`'s destination missing or too short; `read_display_at`'s display at or past the device's count; a pool call on a device without a pool, an address the device asked no add at, a second `pool_added` of one piece, or a `pool_grow` of 0 bytes |
+| 1 | `RVG_ERR_INVALID_ARGUMENT` | a NULL handle, config or out-pointer where one is needed; a `struct_size` too small; a memory map whose ranges are NULL but counted, overlap, or run past the address space; a refused memory file; a `guest_arch` that is none of `RVG_GUEST_ARCH_*`; a `doorbell_pages` other than 0 or 1; a `display_count` past `RVG_GRAPHICS_DISPLAYS_MAX`, or `display_windows` not given exactly where `window` is (one for each display from 1), or holding NULL; a pool range not in whole 2 MiB, past the address space, overlapping the memory map, or given without `pool_add` and `pool_remove`; a `pool_host_memory` other than 0 or 1, or 1 with a pool on a platform that makes no pool blocks of host memory (macOS, Windows); a doorbell that is not open, or a second one; `read_display`'s destination missing or too short; `read_display_at`'s display at or past the device's count; a pool call on a device without a pool, an address the device asked no add at, a second `pool_added` of one piece, or a `pool_grow` of 0 bytes; a `connected_displays` without bit 0, with a bit at or past the count, on a device of one display or an arm64 guest's; `set_display_connected` on a device without a connected state, of a display at or past the count, of display 0 out, or with a `connected` other than 0 or 1 |
 | 2 | `RVG_ERR_UNSUPPORTED` | a larger `struct_size` with non-zero bytes the library does not know |
 | 3 | `RVG_ERR_METAL` | the platform refused the display's texture or its draw (`rvg_graphics_device_read_display`) |
 | 4 | `RVG_ERR_GPU` | the call's GPU work ended with an error |
@@ -406,6 +407,28 @@ gives the device the addresses from the end of the RAM, rounded up to 1 GiB, to 
 guest's physical address space (40 bits under HVF where the host gives 40), in whole GiB, and
 reserves nothing.
 
+### Displays plugged in and out
+
+A device made with `connected_displays` (x86-64 guests, two displays or more) has a connected
+state, which the host changes while it runs with `rvg_graphics_device_set_display_connected`:
+QEMU's `connected` property of `reims-graphics-pci`, a mask, whose set changes it display by
+display. A guest whose driver takes the wire's `DISPLAY_CONNECT` sees every display from its
+start, each connected or not, and is told each change; one that does not sees display 0 alone
+(docs/graphics-kext/design.md, "Multiple displays").
+
+Displays 1 and up scan out in BAR 5 (`RVG_GRAPHICS_PCI_BAR_SCANOUTS`), 256 MiB of memory right
+past the region's (`rvg_graphics_device_scanouts`), which the host gives the device at its
+creation and maps into the BAR only while `rvg_graphics_device_scanouts_open` answers 1. The
+library opens the scanouts as the guest's `DRIVER_FEATURES_EXT` write that takes the bit returns,
+and closes them as its write without the bit, a `STATUS` write of 0 or a reset returns. QEMU
+reads the answer after each of those calls, on the vCPU's thread, and maps or unmaps the BAR's
+memory there, taking the BQL for it, so the mapping is in place before the guest's write
+retires, and a guest that never takes the bit never has BAR 5 mapped. The memory is not given
+back at a close: on Windows it is reserved at the creation and committed at the first open (a
+failed commit leaves the bit untaken, and the guest drives display 0 alone), and on Linux it is
+the region's memfd, touched on demand; either stays to the device's release, so a vCPU that
+reaches the old mapping between a close and its unmap reads memory still the device's.
+
 ## 2. The C header
 
 The header has every function, type, callback typedef and constant, with the thread and
@@ -419,7 +442,7 @@ Objective-C.
 | status | `rvg_status_message` |
 | the process's exit | `rvg_quiesce_for_exit` |
 | the process's degradation counts | `rvg_write_counts` |
-| the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range` |
+| the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
 | its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
 
 ### Windows forms
@@ -531,6 +554,9 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_graphics_device_pool_removed` | never | nothing |
 | `rvg_graphics_device_pool_grow` | never | nothing |
 | `rvg_graphics_device_pool_range` | never | nothing |
+| `rvg_graphics_device_scanouts` | never | nothing |
+| `rvg_graphics_device_scanouts_open` | never | nothing |
+| `rvg_graphics_device_set_display_connected` | never | nothing: a window it opens or closes does so on the windows' own thread |
 
 ## 5. Callbacks and threads
 

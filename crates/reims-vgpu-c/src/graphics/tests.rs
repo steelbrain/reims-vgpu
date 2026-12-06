@@ -47,6 +47,7 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
         headless_mode_width: 0,
         headless_mode_height: 0,
         headless_modes: std::ptr::null(),
+        connected_displays: 0,
     }
 }
 
@@ -149,6 +150,10 @@ fn a_null_device_is_an_invalid_argument_where_a_status_answers() {
         );
         assert_eq!(
             rvg_graphics_device_set_doorbell(d, open),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            rvg_graphics_device_set_display_connected(d, 1, 1),
             RVG_ERR_INVALID_ARGUMENT
         );
         let (mut w, mut h) = (7, 7);
@@ -509,6 +514,118 @@ fn refused_display_configs() {
     c.display_count = 1;
     c.display_windows = one.as_ptr();
     assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+}
+
+/// A config's `connected_displays` gives an x86-64 guest's device of several displays a
+/// connected state: it offers DISPLAY_CONNECT, has scanouts of 256 MiB right past its region,
+/// which open as the guest's write that takes the bit returns and close as a reset returns, and
+/// takes plugs and unplugs; 0, and a config whose `struct_size` ends before the field, make a
+/// device without one, which has no scanouts and refuses a plug. Refused: a mask without
+/// display 0, with a bit past the count, on a device of one display or an arm64 guest's, and a
+/// `connected` other than 0 or 1
+#[test]
+fn the_connected_displays_make_a_connected_state() {
+    use reims_vgpu_graphics::wire;
+    const DRIVER_FEATURES_EXT: u64 = wire::RGFX_REG_DRIVER_FEATURES_EXT as u64;
+    const FEATURES_EXT: u64 = wire::RGFX_REG_FEATURES_EXT as u64;
+    const STATUS: u64 = wire::RGFX_REG_STATUS as u64;
+    let bit = wire::RGFX_FEATURE_EXT_DISPLAY_CONNECT;
+    let cb = RvgGraphicsCallbacks {
+        destroy: None,
+        ..callbacks()
+    };
+    let made = |c: &RvgGraphicsDeviceConfig| {
+        let mut device = std::ptr::null_mut();
+        // SAFETY: a live config and out-pointer.
+        let status = unsafe { rvg_graphics_device_create(c, &mut device) };
+        (status, device)
+    };
+    let mut c = config(&cb);
+    c.display_count = 4;
+    c.connected_displays = 0b0011;
+    let (status, device) = made(&c);
+    assert_eq!(status, RVG_OK);
+    // SAFETY: a live device, its sizes writable, released last.
+    unsafe {
+        assert_eq!(
+            rvg_graphics_device_mmio_read(device, FEATURES_EXT) & bit,
+            bit
+        );
+        let mut region = 0;
+        let base = rvg_graphics_device_region(device, &mut region);
+        let mut size = 7;
+        let scanouts = rvg_graphics_device_scanouts(device, &mut size);
+        assert_eq!(size, 256 << 20);
+        assert_eq!(scanouts as usize - base as usize, region as usize);
+        assert_eq!(rvg_graphics_device_scanouts_open(device), 0);
+        rvg_graphics_device_mmio_write_taking(device, DRIVER_FEATURES_EXT, bit);
+        assert_eq!(rvg_graphics_device_scanouts_open(device), 1);
+        rvg_graphics_device_mmio_write_taking(device, STATUS, 0);
+        assert_eq!(rvg_graphics_device_scanouts_open(device), 0);
+        rvg_graphics_device_mmio_write_taking(device, DRIVER_FEATURES_EXT, bit);
+        assert_eq!(rvg_graphics_device_scanouts_open(device), 1);
+        rvg_graphics_device_reset(device);
+        assert_eq!(rvg_graphics_device_scanouts_open(device), 0);
+        assert_eq!(
+            rvg_graphics_device_set_display_connected(device, 2, 1),
+            RVG_OK
+        );
+        assert_eq!(
+            rvg_graphics_device_set_display_connected(device, 2, 1),
+            RVG_OK
+        );
+        assert_eq!(
+            rvg_graphics_device_set_display_connected(device, 1, 0),
+            RVG_OK
+        );
+        assert_eq!(
+            rvg_graphics_device_set_display_connected(device, 0, 0),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            rvg_graphics_device_set_display_connected(device, 4, 1),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            rvg_graphics_device_set_display_connected(device, 1, 2),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        rvg_graphics_device_release(device);
+    }
+    let without = |c: &RvgGraphicsDeviceConfig| {
+        let (status, device) = made(c);
+        assert_eq!(status, RVG_OK);
+        // SAFETY: a live device, its size writable, released last.
+        unsafe {
+            let offered = rvg_graphics_device_mmio_read(device, FEATURES_EXT) & bit;
+            let mut size = 7;
+            let scanouts = rvg_graphics_device_scanouts(device, &mut size);
+            rvg_graphics_device_mmio_write_taking(device, DRIVER_FEATURES_EXT, bit);
+            let open = rvg_graphics_device_scanouts_open(device);
+            let plug = rvg_graphics_device_set_display_connected(device, 1, 1);
+            rvg_graphics_device_release(device);
+            (offered, scanouts.is_null(), size, open, plug)
+        }
+    };
+    let plain = (0, true, 0, 0, RVG_ERR_INVALID_ARGUMENT);
+    c.connected_displays = 0;
+    assert_eq!(without(&c), plain);
+    // A host built before the field makes none, whatever lies past its size.
+    c.connected_displays = 0b1;
+    c.struct_size = std::mem::offset_of!(RvgGraphicsDeviceConfig, connected_displays) as u32;
+    assert_eq!(without(&c), plain);
+    c.struct_size = size_of::<RvgGraphicsDeviceConfig>() as u32;
+    for (count, mask, arch) in [
+        (4, 0b0010, RVG_GUEST_ARCH_X86_64),
+        (2, 0b0101, RVG_GUEST_ARCH_X86_64),
+        (1, 0b0001, RVG_GUEST_ARCH_X86_64),
+        (4, 0b0001, RVG_GUEST_ARCH_ARM64),
+    ] {
+        c.display_count = count;
+        c.connected_displays = mask;
+        c.guest_arch = arch;
+        assert_eq!(made(&c), (RVG_ERR_INVALID_ARGUMENT, std::ptr::null_mut()));
+    }
 }
 
 static MOVES: AtomicUsize = AtomicUsize::new(0);

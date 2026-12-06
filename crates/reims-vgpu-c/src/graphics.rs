@@ -79,6 +79,12 @@ pub const RVG_GRAPHICS_ALLOCATIONS_OFFSET: u64 = 0x40_0000;
 /// rvg_graphics_device_doorbell_write and whose reads it answers 0 itself.
 pub const RVG_GRAPHICS_PCI_BAR_DOORBELLS: u32 = 4;
 
+/// The BAR of the scanouts of displays 1 and up (rvg_graphics_device_scanouts), on a device whose
+/// displays have a connected state (RvgGraphicsDeviceConfig's `connected_displays`) and on no
+/// other: 32-bit and prefetchable, over the scanouts' memory, which the guest maps write-back,
+/// and which the host maps into the BAR only while rvg_graphics_device_scanouts_open answers 1.
+pub const RVG_GRAPHICS_PCI_BAR_SCANOUTS: u32 = 5;
+
 /// The size of BAR 4: RVG_GRAPHICS_DOORBELL_PAGES pages of RVG_GRAPHICS_DOORBELL_PAGE_SIZE bytes.
 pub const RVG_GRAPHICS_DOORBELLS_SIZE: u32 = 0x40_0000;
 
@@ -107,6 +113,7 @@ const _: () = {
     assert!(RVG_GRAPHICS_DOORBELL_ROUTES == reims_vgpu_graphics::device::MAX_DOORBELL_ROUTES);
     assert!(RVG_GRAPHICS_ALLOCATIONS_OFFSET == wire::RGFX_ALLOCATIONS_OFFSET);
     assert!(RVG_GRAPHICS_PCI_BAR_DOORBELLS == wire::RGFX_PCI_BAR_DOORBELLS);
+    assert!(RVG_GRAPHICS_PCI_BAR_SCANOUTS == wire::RGFX_PCI_BAR_SCANOUTS);
     assert!(RVG_GRAPHICS_DOORBELLS_SIZE == wire::RGFX_DOORBELLS_SIZE);
     assert!(RVG_GRAPHICS_DOORBELL_PAGE_SIZE == wire::RGFX_DOORBELL_PAGE_SIZE);
     assert!(RVG_GRAPHICS_DOORBELL_PAGES == wire::RGFX_DOORBELL_PAGES);
@@ -453,6 +460,18 @@ pub struct RvgGraphicsDeviceConfig {
     /// is those two for every display, as a host built before this field, whose `struct_size`
     /// ends before it, has. Unread where `window` is given.
     pub headless_modes: *const RvgDisplayCoord,
+    /// Which displays are plugged in at the start, display i where bit i is set, on a device whose
+    /// displays the host plugs in and out while it runs (rvg_graphics_device_set_display_connected),
+    /// an x86-64 guest's of two displays or more. 0 is no connected state: every display plugged
+    /// in from the device's start to its end, as a host built before this field, whose
+    /// `struct_size` ends before it, has. With one, the device offers the guest the wire's
+    /// DISPLAY_CONNECT; display 0 keeps its scanout room, and displays 1 and up scan out in BAR 5
+    /// (RVG_GRAPHICS_PCI_BAR_SCANOUTS, rvg_graphics_device_scanouts), each in a room of its own,
+    /// whichever displays are plugged in. Each display offers the largest mode of its window's ratio
+    /// its room holds, and a window opens only for a display plugged in. Refused
+    /// (RVG_ERR_INVALID_ARGUMENT): a mask without bit 0 (display 0 is always plugged in), with a bit
+    /// at or past `display_count`, on a device of one display, or for an arm64 guest.
+    pub connected_displays: u32,
 }
 
 // SAFETY: repr(C), a u32 first; pointers and u32s.
@@ -689,7 +708,7 @@ unsafe fn create(
         pool_host_memory,
         headless_mode: Some((c.headless_mode_width, c.headless_mode_height)),
         headless_modes,
-        connected_displays: None,
+        connected_displays: (c.connected_displays != 0).then_some(c.connected_displays),
     };
     match GraphicsDevice::with_platform(<Plat as reims_vgpu::ApiPlatform>::process(), config) {
         Ok(d) => {
@@ -816,9 +835,9 @@ pub unsafe extern "C" fn rvg_graphics_device_pool_range(
     })
 }
 
-/// The body of the pool's functions inside their `ffi::export`: `call` on the device, its answer
-/// as a status; RVG_ERR_INVALID_ARGUMENT for a NULL `device`, as for every function that answers
-/// a status.
+/// The body of the pool's functions, and of rvg_graphics_device_set_display_connected, inside
+/// their `ffi::export`: `call` on the device, its answer as a status; RVG_ERR_INVALID_ARGUMENT for
+/// a NULL `device`, as for every function that answers a status.
 ///
 /// # Safety
 /// `device` is NULL or a live graphics device handle.
@@ -935,6 +954,89 @@ pub unsafe extern "C" fn rvg_graphics_device_region(
         // SAFETY: the caller's contract.
         unsafe { handle::write_out(size, d.device.region_size()) };
         d.device.region_base().cast()
+    })
+}
+
+/// The device's scanouts, those of displays 1 and up on a device whose displays have a connected
+/// state (RvgGraphicsDeviceConfig's `connected_displays`): their first byte, page-aligned, right
+/// past the region's last (rvg_graphics_device_region), and, through `size` where it is not NULL,
+/// their size, 256 MiB; NULL and 0 for a device without a connected state. The host gives the
+/// device BAR 5 (RVG_GRAPHICS_PCI_BAR_SCANOUTS) of that size at its creation, and maps this
+/// memory into it only while rvg_graphics_device_scanouts_open answers 1. It is memory of the
+/// host's process, as the region's is (on Linux in the region's memfd, past BAR 2's bytes; on
+/// Windows reserved, and committed at the guest's first take of DISPLAY_CONNECT, which the
+/// device refuses where the commit fails), zeroed, and mapped while the device lives. Calls back:
+/// never.
+///
+/// # Safety
+/// `device` is a live graphics device handle; `size` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_scanouts(
+    device: *const RvgGraphicsDevice,
+    size: *mut u64,
+) -> *mut c_void {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        let d = unsafe { live(device, "rvg_graphics_device_scanouts") };
+        let (base, length) = d.device.scanouts().unwrap_or((std::ptr::null_mut(), 0));
+        // SAFETY: the caller's contract.
+        unsafe { handle::write_out(size, length) };
+        base.cast()
+    })
+}
+
+/// 1 while the guest may reach the scanouts (rvg_graphics_device_scanouts), else 0: from the
+/// moment the guest's write to the wire's DRIVER_FEATURES_EXT that takes DISPLAY_CONNECT returns
+/// from rvg_graphics_device_mmio_write_taking, until its write without the bit, a STATUS write
+/// of 0 or rvg_graphics_device_reset returns; always 0 for a device without a connected state.
+/// The host reads it after each of those calls and maps the scanouts into BAR 5 while it answers
+/// 1, before the guest's write that opened them retires, so the guest never reaches BAR 5
+/// unmapped once it took the bit. Once open, the scanouts' memory stays committed until the
+/// device's release, whatever this answers, so the host may unmap BAR 5 after the call that
+/// closed them returns. On any thread, the vCPU's included. Calls back: never.
+///
+/// # Safety
+/// `device` is a live graphics device handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_scanouts_open(
+    device: *const RvgGraphicsDevice,
+) -> u32 {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        let d = unsafe { live(device, "rvg_graphics_device_scanouts_open") };
+        u32::from(d.device.scanouts_open())
+    })
+}
+
+/// Plugs display `display` in (`connected` 1) or out (0), on a device whose displays have a
+/// connected state (RvgGraphicsDeviceConfig's `connected_displays`). A guest whose driver took the
+/// wire's DISPLAY_CONNECT is told at the display's next refresh (DISPLAY_CHANGED), and asks for the
+/// displays again. Where the device has windows, a plug opens the display's window as the
+/// device's creation opens one, and an unplug closes it without asking anything, as the release
+/// does; the display offers the mode it last offered while it is unplugged, and its reads go on
+/// (rvg_graphics_device_read_display_at). A plug of a display plugged in, or an unplug of one
+/// unplugged, does nothing. QEMU calls it for its device's `connected` property. Refused
+/// (RVG_ERR_INVALID_ARGUMENT): a device without a connected state, a display at or past the
+/// device's count, an unplug of display 0, and a `connected` other than 0 or 1. On any thread, the
+/// host's lock held or not: waits for nothing (the window opens and closes on the windows' own
+/// thread). Calls back: never.
+///
+/// # Safety
+/// `device` is NULL or a live graphics device handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_set_display_connected(
+    device: *mut RvgGraphicsDevice,
+    display: u32,
+    connected: u32,
+) -> RvgStatus {
+    ffi::export(|| {
+        let connected = match connected {
+            0 => false,
+            1 => true,
+            _ => return RVG_ERR_INVALID_ARGUMENT,
+        };
+        // SAFETY: the caller's contract.
+        unsafe { pool_call(device, |d| d.set_display_connected(display, connected)) }
     })
 }
 
