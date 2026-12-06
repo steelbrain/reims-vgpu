@@ -931,8 +931,8 @@ impl VmConfig {
 
 impl VmConfig {
     /// What in these settings the VM's guest does not work with, each a sentence to show the
-    /// user: audio off, without which Safari's streaming players fail (docs/qemu.md, "x86-64
-    /// macOS guests: audio").
+    /// user: audio off, without which the streaming players of Apple's browser fail
+    /// (docs/qemu.md, "x86-64 macOS guests: audio").
     pub fn incompatibilities(&self) -> Vec<String> {
         let mut w = Vec::new();
         if !self.audio.enabled {

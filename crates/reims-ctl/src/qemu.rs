@@ -17,10 +17,10 @@
 //!   q35 an e1000e in the first free slot, 1, where the root port's address is);
 //! - two virtio sound devices on the host's audio backend, which x86-64 macOS's AppleVirtIOSound
 //!   drives (docs/qemu.md, "x86-64 macOS guests: audio"): one with an output stream alone, since
-//!   Safari's Media Source players fail without an output device, and one with an input stream
-//!   alone, so a recording starts the guest's input whether or not an output plays (on one device
-//!   with both, the guest starts the input with each output and stops reading it, and a recording
-//!   made while an output plays gets nothing); and an ICH9 Intel HDA
+//!   the Media Source players of Apple's browser fail without an output device, and one with an
+//!   input stream alone, so a recording starts the guest's input whether or not an output plays
+//!   (on one device with both, the guest starts the input with each output and stops reading it,
+//!   and a recording made while an output plays gets nothing); and an ICH9 Intel HDA
 //!   controller with a line-out codec on that backend, for OpenCore's boot chime: its AudioDxe
 //!   drives HDA, not virtio sound, and x86-64 macOS 26 has no HDA driver, so the guest's only
 //!   output is the virtio device;

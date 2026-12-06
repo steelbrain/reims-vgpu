@@ -1620,7 +1620,8 @@ fn unit_active(unit: &str) -> bool {
 /// How long a start waits for a VM's systemd scope to end where its pid file names no running
 /// QEMU ([`scope_ended`]): as long as a stop waits for QEMU to end after QMP's `quit`
 /// ([`crate::os::QUIT_WAIT`], 19 s on Linux, the one OS a start takes a scope on). QEMU removes
-/// its pid file as it begins to exit, and the scope ends only once QEMU's last process has ended
+/// its pid file in an exit notifier (`qemu_unlink_pidfile`, its system/vl.c), which runs once its
+/// cleanup is done, as its exit ends, and the scope ends only once QEMU's last process has ended
 /// and the user's manager has seen the scope empty: a start 0 s after a guest shut down found the
 /// scope still active, and refused.
 const SCOPE_END_WAIT: Duration = crate::os::QUIT_WAIT;
@@ -3070,8 +3071,8 @@ mod tests {
     /// it ends QEMU: 5 s for the reads of the displays and 5 s for the library's release as the
     /// reims-graphics device is torn down, 3.51 s for the flush of the guest's disk, 5 s for the
     /// library's quiesce, and the longest whole exit measured on the OS, 0.44 s on Linux and
-    /// 28.1 s on Windows. So 19 s on Linux and macOS, and on Windows 60 s, past its 46.61 s. The
-    /// 10 s it waited before falls short of the first four alone.
+    /// 28.1 s on Windows. So 19 s on Linux and macOS, and on Windows 60 s, past its 46.61 s. A
+    /// wait short of the sum, 10 s or 18.949 s with Linux's exit, does not cover it.
     #[test]
     fn the_wait_after_quit_covers_qemu_s_bounded_exit() {
         use crate::os::{QEMU_EXIT_MEASURED, QUIT_WAIT, covers_qemu_exit, qemu_exit_bound};

@@ -662,10 +662,10 @@ pub const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// The longest QEMU took to end on Windows, from the guest's shutdown to the process's end: the
 /// rest of QEMU's exit past its bounded waits ([`super::qemu_exit_bound`]). **Measured** on an
 /// Intel UHD Graphics 630, Windows 11, 2026-11-20, three boots of a macOS 26.7.2 guest stopped
-/// after Safari ran a WebGL page: 2.4, 4.9 and 28.1 s. In the 28.1 s, QEMU called `ExitProcess`
-/// 1.4 s after the shutdown, and its process ended 26.7 s after that. A stop that gave QEMU 15 s
-/// after `quit` (10 s, then 5 s after `TerminateProcess`) ended in "did not exit", with QEMU gone
-/// 2 s later.
+/// after Apple's browser ran a WebGL page: 2.4, 4.9 and 28.1 s. In the 28.1 s, QEMU called
+/// `ExitProcess` 1.4 s after the shutdown, and its process ended 26.7 s after that. A stop that
+/// gave QEMU 15 s after `quit` (10 s, then 5 s after `TerminateProcess`) ended in "did not exit",
+/// with QEMU gone 2 s later.
 pub const QEMU_EXIT_MEASURED: std::time::Duration = std::time::Duration::from_millis(28_100);
 
 const _: () = assert!(super::covers_qemu_exit(QUIT_WAIT, QEMU_EXIT_MEASURED));

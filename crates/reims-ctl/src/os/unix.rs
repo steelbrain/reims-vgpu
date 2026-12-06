@@ -320,8 +320,8 @@ const fn whole_seconds_up(d: std::time::Duration) -> std::time::Duration {
 
 /// The longest QEMU took to end on Linux, from the guest's shutdown to the process's end: the
 /// rest of QEMU's exit past its bounded waits ([`super::qemu_exit_bound`]). **Measured** on a
-/// Radeon 780M, 2026-11-20: 0.44 s, a macOS 26.7.2 guest stopped after Safari ran a WebGL page.
-/// Not measured on macOS hosts.
+/// Radeon 780M, 2026-11-20: 0.44 s, a macOS 26.7.2 guest stopped after Apple's browser ran a
+/// WebGL page. Not measured on macOS hosts.
 pub const QEMU_EXIT_MEASURED: std::time::Duration = std::time::Duration::from_millis(440);
 
 const _: () = assert!(super::covers_qemu_exit(QUIT_WAIT, QEMU_EXIT_MEASURED));
