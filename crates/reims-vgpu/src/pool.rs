@@ -1201,6 +1201,40 @@ impl Pool {
         }
     }
 
+    /// The capture of the block of `piece`, the live piece at `gpa`, which a load takes it again
+    /// at its GPU address by. The guest holds the piece's GPU addresses, and a load that took
+    /// another block for it would hand the guest different ones: refused, with an error line,
+    /// where the source gives none.
+    fn piece_capture(
+        source: Option<&Arc<dyn BlockSource>>,
+        gpa: u64,
+        piece: &Piece,
+    ) -> Result<BlockCapture, Error> {
+        source
+            .and_then(|s| s.capture_block(piece.block.id))
+            .ok_or_else(|| {
+                log::error!(
+                    "pool: snapshot refused: the piece at {gpa:#x} has no capture of its block, \
+                     so no load could take it again at its GPU address {:#x}",
+                    piece.block.gpu_address
+                );
+                Error::HostResources
+            })
+    }
+
+    /// Whether the pool's pieces as they are now pass a snapshot's refusal of a live piece whose
+    /// block has no capture ([`Self::export_snapshot`]): refused, with its error line, at the
+    /// first. Waits for the pool's state lock alone.
+    pub(crate) fn snapshot_check(&self) -> Result<(), Error> {
+        let st = self.shared.state.lock();
+        for (&gpa, p) in &st.pieces {
+            if matches!(p.mapped, Mapped::Live | Mapped::Adding) {
+                Self::piece_capture(st.source.as_ref(), gpa, p)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Exports all live Shared Pool pieces (with raw bytes & BDA capture metadata) and carves.
     pub(crate) fn export_snapshot(&self) -> Result<PoolSnapshot, Error> {
         self.quiesce()?;
@@ -1211,17 +1245,7 @@ impl Pool {
             if !matches!(p.mapped, Mapped::Live | Mapped::Adding) {
                 continue;
             }
-            // The guest holds this piece's GPU addresses: a load that took another block for it
-            // would hand the guest different ones. Without the block's capture, which a load
-            // takes it again at its address by, the save is refused.
-            let Some(cap) = source.as_ref().and_then(|s| s.capture_block(p.block.id)) else {
-                log::error!(
-                    "pool: snapshot refused: the piece at {gpa:#x} has no capture of its block, \
-                     so no load could take it again at its GPU address {:#x}",
-                    p.block.gpu_address
-                );
-                return Err(Error::HostResources);
-            };
+            let cap = Self::piece_capture(source.as_ref(), gpa, p)?;
             let ptr = p.block.contents.ok_or(Error::HostResources)?;
             let bytes =
                 unsafe { std::slice::from_raw_parts(ptr.as_ptr(), p.block.len as usize).to_vec() };

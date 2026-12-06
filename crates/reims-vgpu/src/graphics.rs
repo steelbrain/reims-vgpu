@@ -1948,7 +1948,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     ///
     /// Refused too, with one error line naming the piece or block, where a live pool piece or a
     /// Private block of the runtime's has no capture of its block: a load would take another
-    /// block for it, at GPU addresses other than those the guest holds.
+    /// block for it, at GPU addresses other than those the guest holds. [`Self::snapshot_check`]
+    /// gives these refusals without stopping the device.
     ///
     /// Refused, with an error line, where its quiesce is ([`Self::quiesce`]).
     ///
@@ -1971,32 +1972,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         entry::run(|_| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             let started = control.pool.now();
-            // This build records none of the guest's objects (`snapshot`'s module doc), so a
-            // snapshot of a device holding any would load with them missing: refused, ahead of
-            // the displays', the pool's and the Private blocks' checks and of any readback. Asked
-            // once the rings stop, and again once the device is quiesced, for a create its lanes
-            // were still carrying out at the first ask.
-            let refuse_held = || -> Result<(), Error> {
-                let (objects, pages) = control.decoder().held_for_snapshot();
-                if objects == 0 && !pages {
-                    return Ok(());
-                }
-                log::error!(
-                    target: "reims_vgpu::graphics",
-                    "snapshot refused: the guest holds {objects} GPU object(s){}, and this build \
-                     records none of them, so no load could make them again",
-                    if pages { " and registered IOSurface pages" } else { "" }
-                );
-                Err(Error::HostResources)
-            };
+            // Asked once the rings stop, ahead of any readback, and the objects again once the
+            // device is quiesced, for a create its lanes were still carrying out at the first ask.
             self.quiesce_rings()?;
-            refuse_held()?;
-            if let Some(why) = self.device.snapshot_refusal() {
-                log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
-                return Err(Error::HostResources);
-            }
+            self.snapshot_refusals(&control)?;
             self.quiesce_device(Some(&control))?;
-            refuse_held()?;
+            Self::refuse_held(&control)?;
             let decoder = control.decoder();
 
             let mut device_snapshot = Vec::new();
@@ -2061,6 +2042,54 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             );
             Ok(encoded)
         })
+    }
+
+    /// Whether a save asked now ([`Self::snapshot_save`]) would pass the refusals the device's
+    /// state answers without stopping it, for a host to refuse a save before it stops anything
+    /// (QEMU's migration notifier, at a migration's setup): refused, with the save's error line,
+    /// while the guest holds any GPU object or registered IOSurface pages; where a display after
+    /// display 0 is plugged in, or was plugged in while the guest held BAR 5; and where a live
+    /// pool piece or a Private block has no capture of its block. An early answer, not the
+    /// authority: the guest may make an object after it, and the save asks every refusal again.
+    /// Waits only for the locks of the state it reads: the guest's contexts' tables, the surface
+    /// views', the pool's and the Private blocks'.
+    pub fn snapshot_check(&self) -> Result<(), Error> {
+        entry::run(|_| {
+            let control = self.ending.upgrade().ok_or(Error::HostResources)?;
+            self.snapshot_refusals(&control)
+        })
+    }
+
+    /// The refusals of a save the device's state answers without stopping it
+    /// ([`Self::snapshot_check`]), in the save's order, each with its error line.
+    fn snapshot_refusals(&self, control: &GraphicsControl<P>) -> Result<(), Error> {
+        Self::refuse_held(control)?;
+        if let Some(why) = self.device.snapshot_refusal() {
+            log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
+            return Err(Error::HostResources);
+        }
+        if let Some(pool) = &self.pool {
+            pool.snapshot_check()?;
+        }
+        control.private_blocks.snapshot_check()
+    }
+
+    /// This build records none of the guest's objects (`snapshot`'s module doc), so a snapshot of
+    /// a device holding any would load with them missing: refused, with one error line naming
+    /// how many, while the guest holds any GPU object or registered IOSurface pages, ahead of
+    /// every other refusal.
+    fn refuse_held(control: &GraphicsControl<P>) -> Result<(), Error> {
+        let (objects, pages) = control.decoder().held_for_snapshot();
+        if objects == 0 && !pages {
+            return Ok(());
+        }
+        log::error!(
+            target: "reims_vgpu::graphics",
+            "snapshot refused: the guest holds {objects} GPU object(s){}, and this build records \
+             none of them, so no load could make them again",
+            if pages { " and registered IOSurface pages" } else { "" }
+        );
+        Err(Error::HostResources)
     }
 
     /// Loads a snapshot [`Self::snapshot_save`] wrote into a device made for it in a new host

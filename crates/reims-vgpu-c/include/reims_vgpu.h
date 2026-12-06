@@ -1104,6 +1104,19 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
 RvgDisplayCoord rvg_graphics_device_cursor_position_at(const RvgGraphicsDevice *device,
                                                        uint32_t display);
 
+// Whether a save asked now ([`rvg_graphics_device_snapshot_save`]) would pass the refusals
+// the guest's state answers, without stopping the device: for a host to refuse a save before it
+// stops anything, as QEMU's migration notifier does at a migration's setup. An early answer, not
+// the authority: the guest may make an object after it, and the save asks every refusal again.
+// RVG_OK, or RVG_ERR_HOST_RESOURCES, with the save's error line, while the guest holds any GPU
+// object or registered IOSurface pages; where a display after display 0 is plugged in, or was
+// plugged in while the guest held BAR 5; and where a pool piece or Private block has no capture
+// of its block. On any thread. Waits only for the locks of the state it reads. Calls back: never.
+//
+// # Safety
+// `device` is NULL or a live graphics device handle.
+RvgStatus rvg_graphics_device_snapshot_check(const RvgGraphicsDevice *device);
+
 // Stops the device for a save of the VM. Its threads take no more of the guest's work and its
 // displays raise no VBLANK; what the guest has published by then is taken and carried out,
 // on the calling thread and the device's, so the call may call `raise_interrupt` on the
@@ -1141,7 +1154,8 @@ RvgStatus rvg_graphics_device_unquiesce(RvgGraphicsDevice *device);
 // scanouts; where a pool piece or Private block has no capture of its block, which a load
 // could not take again at its GPU address; where the device's work under way has not ended, or
 // the pool's or the Private blocks' takes are still busy, after 5 s; and where a read of the
-// GPU's values fails.
+// GPU's values fails. [`rvg_graphics_device_snapshot_check`] gives the refusals of the guest's
+// state without stopping the device.
 //
 // # Safety
 // `device` is a live graphics device handle; `out_data` and `out_len` are valid non-null pointers.

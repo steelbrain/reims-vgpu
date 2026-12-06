@@ -374,6 +374,9 @@ static void check_snapshot(void) {
     if (!d) {
         return;
     }
+    /* A device whose guest holds nothing passes the check, and the check stops nothing. */
+    CHECK_STATUS(rvg_graphics_device_snapshot_check(NULL), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_snapshot_check(d), RVG_OK);
     CHECK_STATUS(rvg_graphics_device_quiesce(d), RVG_OK);
     CHECK_STATUS(rvg_graphics_device_unquiesce(d), RVG_OK);
     CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752); /* MAGIC, "RGFX" */

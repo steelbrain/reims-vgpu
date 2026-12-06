@@ -1028,3 +1028,32 @@ fn a_snapshot_save_is_refused_while_a_later_display_is_plugged_in() {
         .count();
     assert_eq!(refused, 1, "{lines:?}");
 }
+
+/// A snapshot's check gives the save's refusal where a display after display 0 is plugged in,
+/// with its error line, and passes once it is unplugged, without stopping the device
+#[test]
+fn a_snapshot_check_is_refused_while_a_later_display_is_plugged_in() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let device = plugged_of(2, 0b11);
+    let plugged = device.snapshot_check();
+    let plugged_quiesced = device.device.is_quiesced();
+    assert_eq!(device.set_display_connected(1, false), Ok(()));
+    let unplugged = device.snapshot_check();
+    logging::clear_hook();
+    assert_eq!(plugged, Err(Error::HostResources));
+    assert!(!plugged_quiesced);
+    assert_eq!(unplugged, Ok(()));
+    assert!(!device.device.is_quiesced());
+    let lines = lines.lock().clone();
+    let refused = (lines.iter())
+        .filter(|line| line.contains("snapshot refused: display 1 is plugged in"))
+        .count();
+    assert_eq!(refused, 1, "{lines:?}");
+}
