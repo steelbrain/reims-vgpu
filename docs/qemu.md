@@ -1866,10 +1866,14 @@ RTX 5080 Laptop GPU host).
 ### x86-64 macOS guests: USB passthrough
 
 reims-ctl gives a q35 VM the host's USB devices with QEMU's `usb-host`, on
-the same controller, which has seven ports:
+`qemu-xhci` controllers of seven ports each. The first, at slot 5, holds the
+keyboard, the tablet and the first four devices. A VM given no device has
+that controller alone, and one given any has more from its start ("More
+controllers", below):
 
 ```sh
 -device qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7 \
+-device qemu-xhci,id=xhci1,addr=0x9,conditional-intr-mapping=on,p2=7,p3=7 \
 -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0 \
 -device usb-host,id=usb-1050-0407,bus=xhci.0,vendorid=0x1050,productid=0x0407
 ```
@@ -1879,15 +1883,19 @@ hw/usb/host-libusb.c):
 - The controller has `max(p2, p3)` ports for devices, each a USB 2 and a
   USB 3 port where both counts reach it, and shows the guest `p2 + p3`
   ports, USB 3 ones first. macOS numbers at most 15 ports on a controller,
-  so 7 and 7 is the most with every port taking either speed.
+  and each controller has 15 numbers of its own (**cited**: Dortania's
+  OpenCore post-install guide, "USB mapping", for macOS 10.11 and later;
+  OpenCore's `XhciPortLimit`, which lifted it, is to be off on macOS 11.3
+  and later). So 7 and 7 is the most with every port taking either speed.
 - A USB device takes the first free port, and a port freed goes to the back
   of the free ones, so with fewer USB 2 ports than USB 3 ones a device
   attached and detached again can come to a port of one speed alone.
 - A device that takes the last free port gets a full-speed `usb-hub`
   chained there first, which a high-speed device does not attach to
   ("speed mismatch"). With the keyboard and the tablet, four devices leave
-  one port free, so reims-ctl gives a VM four at most. QEMU's default of
-  four ports would leave room for one.
+  one port free, so reims-ctl puts four on the first controller, and six,
+  which also leave one free, on each other. QEMU's default of four ports
+  would leave room for one.
 - `usb-host` takes a port as it is created, whether its device is plugged
   in or not. Every 2 s QEMU opens the match of each `usb-host` device
   without one, by `vendorid` and `productid`, and by `hostbus` and
@@ -1906,6 +1914,63 @@ hw/usb/host-libusb.c):
   whether or not the host's desktop has mounted it by then: write nothing to
   such a device on the host in those seconds, and take it back from the VM
   (`reims-ctl usb VM --remove DEVICE`) before using it on the host.
+
+More controllers, read from reims-ctl's code (usb.rs, `controllers`,
+`start_buses`, `devices_max` and `apply`; qemu.rs, the q35 command):
+- A VM given n devices, n at least 1, starts with 1 + ceil(n / 6)
+  controllers, the fewest that hold its devices with four ports to spare.
+  The further ones are `xhci1` to `xhci17`, at slots 9 and 11 to 26
+  (0x9, 0xb to 0x1a), each with seven ports like the first. The first four
+  devices stay on the first controller, at the ports they had there, and
+  each next six go on the next controller, in the VM's settings' order.
+- A device given while the VM runs (`reims-ctl usb VM --add DEVICE`) goes on
+  the first controller with a port free, which QMP's `qom-list` of
+  `/machine/peripheral` and each `usb-host` device's `parent_bus` tell.
+  With none free, reims-ctl keeps it in the VM's settings and says it joins
+  the guest at the next start, which starts with controllers enough for it
+  and four ports free again.
+- An x86-64 VM takes 102 devices at most: 18 controllers hold 4 + 17 x 6 =
+  106, less the four a start leaves free. An arm64 VM takes four ("arm64
+  guests: USB passthrough"). `reims-ctl usb --help`, its refusal and the
+  interface's USB view say each machine's most.
+- The slots come from q35's address list in qemu.rs, the same under every
+  setting: 0 the host bridge, 1 the root port, 2 AHCI, 3 the network card, 4
+  the GPU (`reims-graphics-pci` or `vmware-svga`), 5 the first controller, 6
+  virtio-blk, 7 and 8 the sound devices, 10 NVMe, 27 HDA. Slots 28 to 31
+  are ICH9's (its root ports, the USB controllers `-usb` would add at 29,
+  its bridge, and LPC at 31). A host disk takes an AHCI port, not a slot.
+
+**Measured** on a Linux host (kernel 7.3.3) with an RTX 2080, booting
+macOS 11.7.11 (20G1443) and 26.7.2 (25G332) guests on
+`reims-graphics-pci`, each given a second controller by hand (`xhci1` at
+slot 9, as above) and a high-speed Bluetooth adapter on it (0e8d:7902):
+- `ioreg` lists two AppleUSBXHCIPCI controllers, at 0:5:0 and 0:9:0, each
+  with 7 USB 3 and 7 USB 2 ports. The first byte of a device's locationID is
+  its controller's slot: the keyboard and the tablet at 0x05800000 and
+  0x05900000, the adapter at 0x09800000.
+- The adapter ran at 480 Mb/s. On 11.7.11, AppleUserHIDEventDriver drove
+  the keyboard and the tablet on the first controller as before.
+- Taken back over QMP (`device_del`), the adapter left the guest's USB tree
+  within 2 s and the host's driver took it again; given again
+  (`device_add` on `xhci1.0`), it came back within 2 s at 0x09900000,
+  QEMU's port 2 there. QEMU exited with status 0, and the host's driver had
+  the adapter again.
+
+**Measured** on a Linux host, realizing paused (`-S`) the command this
+reims-ctl builds for x86-64 VMs on `vmware-svga` with audio and a network
+card, given 0, 1, 4, 5, 10, 11 and 102 devices on NVMe, 102 on virtio-blk
+and 5 on SATA (IDs no host device has, so no device opened), and reading
+`query-pci` and `info usb` over QMP:
+- The controllers were 1, 2, 2, 2, 3, 3 and 18, at slot 5 and then 9, 11,
+  12 and on to 26 (0x1a). No other device took slots 9 or 11 to 26: the
+  rest sat at 0 to 4, 6 (virtio-blk), 7 and 8 (sound), 10 (NVMe), 27 (HDA)
+  and 31 (ICH9's LPC, SATA and SMBus functions).
+- Each device was on its controller as above, no `usb-hub` anywhere, and
+  each start had at least four ports free (102 devices: four on the last
+  controller, `xhci17`).
+- Each controller has one BAR, BAR0, of 16 KiB, which `hw/usb/hcd-xhci-pci.c`
+  registers as 64-bit memory and which holds its MSI-X table and PBA; none
+  has an I/O BAR. 18 controllers take 288 KiB of the guest's MMIO space.
 
 **Measured** on a CachyOS host (kernel 7.3.1) with a macOS 26.7.2 (25G332)
 guest on reims-graphics-pci, given a USB stick the host's kernel makes
@@ -2012,8 +2077,11 @@ drawn in its first rows):
   Metal support, its viewfinder stayed black while the camera sent 589
   frames (m3-max-31926).
 
-**Unknown**: a guest's view of a device on a USB 3 port; whether macOS
-guests before 26 drive the controller with 14 ports as with 8.
+**Unknown**: a guest's view of a device on a USB 3 port, on any
+controller; whether macOS 12 to 15 guests drive a controller with 14 ports
+as 11.7.11 and 26.7.2 do (above); a guest's boot with more than two
+controllers or more than one device passed through, of which the paused
+realize above checks QEMU's side alone.
 
 ### x86-64 macOS guests: sleep
 
@@ -3277,6 +3345,12 @@ makes with its keyboard and tablet (hw/vmapple/vmapple.c,
 -global qemu-xhci.p2=7 -global qemu-xhci.p3=7 \
 -device usb-host,id=usb-1050-0407,bus=usb-bus.0,vendorid=0x1050,productid=0x0407
 ```
+
+An arm64 VM takes four devices at most, all on that controller, where an
+x86-64 VM takes 102 on controllers reims-ctl adds: reims-ctl adds none to
+`vmapple`, as no arm64 Linux host with KVM is at hand to boot a guest with
+a second controller on. The limit is known, and lifts once a guest boots
+with one there.
 
 **Measured** 2026-11-24 on an M1 Pro under Fedora Asahi Remix 45 (Linux
 7.3.4, 16 KiB pages), with QEMU built from `development` at `5347f649f` with
