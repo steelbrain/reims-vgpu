@@ -1721,14 +1721,20 @@ uint64_t hevcAccessUnit(const uint8_t *in, uint64_t size, uint8_t *out, uint64_t
 	return slices ? written : 0;
 }
 
+// What withAlphaVps did with an access unit: its VPS written as two layers; its VPS left as the
+// host wrote it, of a form not written again, or with no room for the one written again; or no VPS
+// of layer 0 in it.
+enum class AlphaVps { kWritten, kOtherForm, kNoRoom, kNone };
+
 // An HEVC-with-alpha stream's VPS. The plug-in makes the stream of two contexts' access units,
 // the colour one's as layer 0 and the alpha one's as layer 1 (it rewrites their NAL units' layer
 // IDs), and takes the stream's VPS from the colour one's as the host wrote it: of one layer, which
 // a decoder reads as no alpha, every pixel opaque, a real Mac's too. The access unit `au` (`size`
 // bytes of `room`, each NAL unit after a 4-byte start code, as hevcAccessUnit writes it) with its
-// VPS written as a two-layer one (h265::alphaVps); its new size, or `size` where it holds no VPS
-// and SPS of layer 0, the VPS is of a form not written again, or the new one does not fit.
-uint64_t withAlphaVps(uint8_t *au, uint64_t size, uint64_t room)
+// VPS written as a two-layer one (h265::alphaVps), `size` its new size; what it did, `size` left
+// as it was where it holds no VPS of layer 0, its VPS has no SPS of layer 0 beside it or is of a
+// form not written again, or the new one does not fit.
+AlphaVps withAlphaVps(uint8_t *au, uint64_t &size, uint64_t room)
 {
 	struct Unit {
 		uint64_t begin = 0, end = 0;
@@ -1749,17 +1755,20 @@ uint64_t withAlphaVps(uint8_t *au, uint64_t size, uint64_t room)
 		i = end;
 	}
 	std::vector<uint8_t> made;
-	if (vps.end == 0 || sps.end == 0 ||
+	if (vps.end == 0)
+		return AlphaVps::kNone;
+	if (sps.end == 0 ||
 	    !rgfx::video::h265::alphaVps(au + vps.begin, vps.end - vps.begin, au + sps.begin,
 	                                 sps.end - sps.begin, made))
-		return size;
+		return AlphaVps::kOtherForm;
 	// `made` is the VPS after its own start code, in place of the old one's.
 	const uint64_t from = vps.begin - 4, grown = size - (vps.end - from) + made.size();
 	if (grown > room)
-		return size;
+		return AlphaVps::kNoRoom;
 	memmove(au + from + made.size(), au + vps.end, size - vps.end);
 	memcpy(au + from, made.data(), made.size());
-	return grown;
+	size = grown;
+	return AlphaVps::kWritten;
 }
 
 // Whether HEVC encode context `c` codes the colour layer of an HEVC-with-alpha stream: it codes
@@ -1796,13 +1805,16 @@ void publishHevcEncoded(Token *t)
 	uint64_t size =
 	    done ? hevcAccessUnit(bytes, result.bitstream_size, const_cast<uint8_t *>(buffer), room) : 0;
 	if (size > 0 && hevcWithAlpha(t->encode)) {
-		const uint64_t single = size;
-		size = withAlphaVps(const_cast<uint8_t *>(buffer), size, room);
-		static std::atomic<bool> said;
-		if (!said.exchange(true))
+		// Logged once a process for each outcome, at the first access unit with a VPS of that
+		// outcome; an access unit with no VPS logs nothing.
+		const AlphaVps did = withAlphaVps(const_cast<uint8_t *>(buffer), size, room);
+		static std::atomic<bool> said[3];
+		static const char *const outcome[3] = {
+		    "written with its alpha layer", "left of one layer: of a form not written again",
+		    "left of one layer: the bitstream buffer has no room for the one written again"};
+		if (did != AlphaVps::kNone && !said[(int)did].exchange(true))
 			os_log(rgfxLog(), "RGFX: video: an HEVC-with-alpha stream's VPS %{public}s",
-			       size != single ? "written with its alpha layer"
-			                      : "left of one layer: of a form not written again");
+			       outcome[(int)did]);
 	}
 	if (size == 0) {
 		t->encode->encode_failed = true;

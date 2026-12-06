@@ -1818,9 +1818,11 @@ Stages:
         byte (`checkAlphaVps`, `guest/bundle/tests/video_h265_tests.cpp`).
         An access unit with no VPS, a VPS of another form (more than one
         layer or layer set, sub-layers, HRD parameters, an extension) and a
-        VPS whose SPS does not parse are published as the host wrote them.
-        The first colour layer's access unit a process publishes logs
-        whether its VPS was written again.
+        VPS whose SPS does not parse are published as the host wrote them,
+        and so is an access unit whose VPS written again would not fit the
+        bitstream buffer. A process logs the first colour layer's access
+        unit of each outcome that holds a VPS: its VPS written again, of a
+        form not written again, or with no room for the one written again.
       - **A frame coded again is coded in place.** Where a frame's access
         unit comes out over the session's data rate limit
         (`kVTCompressionPropertyKey_DataRateLimits`), the plug-in codes the

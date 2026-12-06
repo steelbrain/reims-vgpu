@@ -2460,6 +2460,8 @@ void checkHevcEncodeFrames()
 //   0), sent first as AVAssetWriter sends it, is published as the host wrote it, and the colour
 //   layer's (a '420v' source, 3 and 0x0101) with the two-layer VPS in place of the host's, the
 //   rest of it the same, the access unit's length grown by the VPS's;
+// - the colour layer's access unit with no VPS, and one whose VPS written again would not fit its
+//   buffer, the alpha layer live beside it, is published as the host wrote it;
 // - the colour layer alone, once the alpha layer's context is deleted, beside an alpha layer of
 //   another size, and beside plain HEVC from a '420f' source (a colour layer's words), is
 //   published as the host wrote it.
@@ -2530,6 +2532,17 @@ void checkHevcWithAlpha()
 	sends(colour, colourSource, true, withAlpha, "the colour layer's frame");
 	sends(alpha, alphaSource, false, asWritten, "the alpha layer's second frame");
 	sends(colour, colourSource, true, withAlpha, "the colour layer's second frame");
+	// A trailing picture's access unit, which holds no VPS.
+	const std::vector<uint8_t> trail = bytes({0, 0, 0, 1, 0x02, 0x01, 0xd0, 0x2f, 0x11});
+	g_accessUnit = trail;
+	sends(colour, colourSource, true, trail, "the colour layer's frame with no VPS");
+	// The IDR access unit, its slice's data out to the end of the buffer, whole pages.
+	const size_t page = (size_t)getpagesize(), room = (0x1000 + page - 1) & ~(page - 1);
+	std::vector<uint8_t> filling = asWritten;
+	filling.resize(room, 0xaa);
+	g_accessUnit = filling;
+	sends(colour, colourSource, true, filling, "the colour layer's frame that fills its buffer");
+	g_accessUnit = asWritten;
 	auto remove = [](void *&context) {
 		ContextDelete del = {1, 0, &context};
 		CHECK(call(kDeleteContexts, &del) == kOk, "DeleteContexts");
