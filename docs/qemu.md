@@ -1875,7 +1875,7 @@ none` clears them):
 
 A forward binds 127.0.0.1 or every interface (0.0.0.0) -- never one picked
 interface address, which goes stale when the host's network changes -- and
-speaks tcp or udp. They are saved with the VM (`[[network.forward]]` rows
+speaks tcp or udp. They are saved with the VM (`[[network.forwards]]` rows
 in its `vm.toml`) and refused where QEMU could not take them: a port of 0,
 and one host port under one protocol forwarded twice, the SSH port's
 included. Held while networking is off, they are simply not made, and are
