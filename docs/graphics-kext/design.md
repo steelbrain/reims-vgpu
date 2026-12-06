@@ -1783,6 +1783,33 @@ Stages:
         session's format description from that VPS, SPS and PPS, and each
         sample from the slice segments. A failed frame publishes a length of
         0 and fails the context's next schedule, as H.264's does.
+      - **HEVC with alpha: the colour layer's VPS is of two layers.**
+        AVAssetWriter's HEVC with alpha (`AVVideoCodecTypeHEVCWithAlpha`)
+        opens two encode contexts of the stream's size, the alpha layer's
+        fed `420f` surfaces with the alpha plane as luma, and sends each
+        frame's alpha layer, then its colour layer. The plug-in makes the
+        stream of the two contexts' access units, the colour one's as layer 0
+        and the alpha one's as layer 1, and takes the stream's VPS from the
+        colour one's alone. The host writes that VPS of one layer, which a
+        decoder reads as a stream of no alpha: every pixel came out opaque,
+        on a real Mac's decoder too, where a real Mac's stream kept its alpha
+        (**measured**, macOS 26.7.3 guest on a Windows host's vaon12 encoder,
+        and an M-series Mac, 2026-12-06). So where a live HEVC encode context
+        of the same size codes an alpha layer, the driver writes the colour
+        layer's VPS again as Apple's encoder writes it (`withAlphaVps`,
+        `h265::alphaVps`): two layers, the second an auxiliary picture layer
+        of AuxId 1 (alpha) that depends on no layer, the one output layer of
+        a layer set of its own, with the SPS's representation format and the
+        VPS's own DPB size; for an Apple-written stream's SPS and the
+        single-layer VPS of it, Apple's VPS byte for byte. The SPS, PPS and
+        slices stay as the host wrote them. An alpha layer's context has
+        `420f` sources and the words at `+0x3cc` and `+0x42c` 0, where every
+        colour layer's seen, plain HEVC's too, holds 3 and 0x0101; what the
+        words mean is not known. A VPS of another form (sub-layers, HRD
+        parameters, an extension) is left as written, logged once. With it,
+        the guest's HEVC-with-alpha files decode with their alpha, on the
+        guest and on a real Mac, the same values as a real Mac's file of the
+        same frames (**measured**, 2026-12-06).
       - **A frame coded again is coded in place.** Where a frame's access
         unit comes out over the session's data rate limit
         (`kVTCompressionPropertyKey_DataRateLimits`), the plug-in codes the

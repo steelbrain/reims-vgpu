@@ -12,7 +12,8 @@
  * its own context's, not for another's held in its work. Of the encoder: that H.264 encode is
  * listed and its contexts made only where the host encodes it, that its pixel pools are given and
  * freed by kind, and that a frame is sent with the settings AppleGVA's records give and its access
- * unit published in AppleGVA's ring as it is queried done, a failed one failing the next schedule.
+ * unit published in AppleGVA's ring as it is queried done, a failed one failing the next schedule,
+ * and that an HEVC-with-alpha stream's colour layer is published with a VPS of two layers.
  *
  * Exits 0 and prints a one-line summary when every check passes; aborts on the first failure.
  */
@@ -2453,6 +2454,107 @@ void checkHevcEncodeFrames()
 	g_encodeRates = kCqpVbr;
 }
 
+// An HEVC-with-alpha stream's colour layer's access unit is published with its VPS written as
+// two layers (withAlphaVps, h265::alphaVps), and no other access unit is:
+// - of two live HEVC encodes of one size, the alpha layer's (a '420f' source, P+0x3cc and +0x42c
+//   0), sent first as AVAssetWriter sends it, is published as the host wrote it, and the colour
+//   layer's (a '420v' source, 3 and 0x0101) with the two-layer VPS in place of the host's, the
+//   rest of it the same, the access unit's length grown by the VPS's;
+// - the colour layer alone, once the alpha layer's context is deleted, beside an alpha layer of
+//   another size, and beside plain HEVC from a '420f' source (a colour layer's words), is
+//   published as the host wrote it.
+void checkHevcWithAlpha()
+{
+	g_hostEncodes = true;
+	g_encodeRates = 1u << RGFX_VIDEO_RATE_CQP;
+	g_encodes.clear();
+	g_encodeWork.clear();
+	const uint8_t *buffer = (const uint8_t *)allocate(g_driver, 0, 0x1000);
+	CHECK(buffer, "the bitstream buffer refused");
+	// A host's IDR access unit, 640x480: its single-layer VPS, SPS, PPS and slice.
+	auto bytes = [](std::initializer_list<uint8_t> b) { return std::vector<uint8_t>(b); };
+	const std::vector<uint8_t> vps = bytes({0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x40, 0x00,
+	                                        0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00, 0x00,
+	                                        0x03, 0x00, 0x3f, 0x2c, 0x09}),
+	                           sps = bytes({0x42, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0x03, 0x00,
+	                                        0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x3f,
+	                                        0xa0, 0x05, 0x02, 0x01, 0x81, 0xf1, 0xb9, 0x4b, 0x4a,
+	                                        0x42, 0x11, 0xb9, 0x00, 0x80, 0x00, 0x00, 0x03, 0x00,
+	                                        0x80, 0x00, 0x00, 0x0f, 0x04}),
+	                           pps = bytes({0x44, 0x01, 0xc0, 0xf3, 0xe0, 0xcd, 0x90}),
+	                           idr = bytes({0x26, 0x01, 0xaf, 0x13, 0x77, 0x03, 0x11});
+	std::vector<uint8_t> twoLayers;
+	CHECK(rgfx::video::h265::alphaVps(vps.data(), vps.size(), sps.data(), sps.size(), twoLayers),
+	      "the host's VPS refused");
+	auto au = [&](const std::vector<uint8_t> *first) {
+		std::vector<uint8_t> out;
+		if (first)
+			out = *first;
+		for (const auto *nal : {&vps, &sps, &pps, &idr}) {
+			if (nal == &vps && first)
+				continue;
+			out.insert(out.end(), {0, 0, 0, 1});
+			out.insert(out.end(), nal->begin(), nal->end());
+		}
+		return out;
+	};
+	g_accessUnit = au(nullptr);
+	const std::vector<uint8_t> asWritten = g_accessUnit, withAlpha = au(&twoLayers);
+	IOSurfaceRef colourSource = canvas(640, 480, '420v'), alphaSource = canvas(640, 480, '420f'),
+	             smallAlpha = canvas(320, 240, '420f'), fullSource = canvas(640, 480, '420f');
+	auto colourWords = [](HevcEncode &e) {
+		const uint32_t a = 3, b = 0x0101;
+		std::memcpy(e.parameters + 0x3cc, &a, 4);
+		std::memcpy(e.parameters + 0x42c, &b, 4);
+	};
+	// Sends a frame of `source` on `context`, its words a colour layer's or not, and checks the
+	// access unit published is `want`.
+	auto sends = [&](void *context, IOSurfaceRef source, bool colour,
+	                 const std::vector<uint8_t> &want, const char *what) {
+		HevcEncode e(source, 19, 24, 0);
+		if (colour)
+			colourWords(e);
+		void *token = nullptr;
+		CHECK(scheduleHevcEncode(context, e, &token) == kOk && token, "%s not scheduled", what);
+		CHECK(queryEncode(token) == kQueryDone, "%s not done", what);
+		CHECK(e.begin() == 0 && e.size() == want.size() &&
+		          std::memcmp(buffer, want.data(), want.size()) == 0,
+		      "%s: %llu bytes published, not %zu as wanted", what, (unsigned long long)e.size(),
+		      want.size());
+	};
+	void *colour = nullptr, *alpha = nullptr;
+	CHECK(makeEncode(&colour, 640, 480, kEncodeHevc) == kOk, "the colour layer's create");
+	CHECK(makeEncode(&alpha, 640, 480, kEncodeHevc) == kOk, "the alpha layer's create");
+	sends(alpha, alphaSource, false, asWritten, "the alpha layer's frame");
+	sends(colour, colourSource, true, withAlpha, "the colour layer's frame");
+	sends(alpha, alphaSource, false, asWritten, "the alpha layer's second frame");
+	sends(colour, colourSource, true, withAlpha, "the colour layer's second frame");
+	auto remove = [](void *&context) {
+		ContextDelete del = {1, 0, &context};
+		CHECK(call(kDeleteContexts, &del) == kOk, "DeleteContexts");
+		context = nullptr;
+	};
+	remove(alpha);
+	sends(colour, colourSource, true, asWritten, "the colour layer's frame alone");
+	CHECK(makeEncode(&alpha, 320, 240, kEncodeHevc) == kOk, "a smaller alpha layer's create");
+	g_accessUnit = asWritten;
+	sends(alpha, smallAlpha, false, asWritten, "the smaller alpha layer's frame");
+	sends(colour, colourSource, true, asWritten, "the colour layer's frame beside a smaller alpha");
+	remove(alpha);
+	void *full = nullptr;
+	CHECK(makeEncode(&full, 640, 480, kEncodeHevc) == kOk, "a full-range HEVC encode's create");
+	sends(full, fullSource, true, asWritten, "a full-range frame");
+	sends(colour, colourSource, true, asWritten, "the colour layer's frame beside full range");
+	remove(full);
+	remove(colour);
+	CHECK(callOn(g_driver, kFreeBitstreamBufferPool, (const void *)0) == kOk,
+	      "FreeBitstreamBufferPool");
+	for (IOSurfaceRef s : {colourSource, alphaSource, smallAlpha, fullSource})
+		CFRelease(s);
+	g_accessUnit.clear();
+	g_encodeRates = kCqpVbr;
+}
+
 // The plug-in's frame coded again (hevcCodesAgain): a command of the last frame's order count and
 // source, of a P picture, is sent in place of it (RGFX_VIDEO_ENCODE_IN_PLACE), with its frame
 // index, at its own QP. Not in place: a new order count from the same surface, the same order
@@ -2665,6 +2767,7 @@ int main(int argc, char **argv)
 	RUN(checkEncodeFrames);
 	RUN(checkHevcEncodeFrames);
 	RUN(checkHevcCodesAgain);
+	RUN(checkHevcWithAlpha);
 	RUN(checkEncodeInCodingOrder);
 	RUN(checkHevcEncodeInCodingOrder);
 	std::printf("video_driver_tests: %d checks passed\n", g_checks);

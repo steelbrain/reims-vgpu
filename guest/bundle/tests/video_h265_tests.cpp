@@ -6,7 +6,8 @@
  * for byte. Where the encoder predicted a short-term set from another, which ours writes by its
  * pictures, the SPS's sets are read back instead and the bits after them compared. It also checks
  * the emulation prevention of a large field, the refusals, and the count of a picture's current
- * references read from its first slice segment's header (currentReferences).
+ * references read from its first slice segment's header (currentReferences), and the two-layer
+ * VPS of an HEVC-with-alpha stream's colour layer (alphaVps).
  *
  * Exits 0 and prints a one-line summary when every check passes; aborts on the first failure.
  */
@@ -531,6 +532,176 @@ void checkCurrentReferences()
 // host failed, which waits for the host's verdict, the one answer AppleGVA's HEVC decoder
 // reports; an H.264 schedule waits for none, as AppleGVA's H.264 decoder reports none; a query
 // answers a command running or done as it is.
+// --- alphaVps --------------------------------------------------------------------------------
+
+std::vector<uint8_t> fromHex(const char *hex)
+{
+	std::vector<uint8_t> out;
+	for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) {
+		char byte[3] = {hex[i], hex[i + 1], 0};
+		out.push_back((uint8_t)std::strtoul(byte, nullptr, 16));
+	}
+	return out;
+}
+
+// A single-layer VPS as the hosts' encoders write one (7.3.2.1), header first, escaped.
+struct SingleVps {
+	uint32_t compatibility = 0x40000000;
+	uint32_t level = 63;
+	bool ordering = false;
+	uint32_t dpb = 1, reorder = 0;
+	bool timing = false;
+	uint32_t hrd = 0;
+	uint32_t subLayers = 0;
+	bool extension = false;
+
+	std::vector<uint8_t> nal() const
+	{
+		rgfx::video::BitWriter w;
+		w.u(4, 0);
+		w.flag(1);
+		w.flag(1);
+		w.u(6, 0);
+		w.u(3, subLayers);
+		w.flag(1);
+		w.u(16, 0xffff);
+		w.u(8, 0x01); // Main
+		w.u(32, compatibility);
+		w.u(16, 0xb000); // progressive, frame only
+		w.u(32, 0);
+		w.u(8, level);
+		for (uint32_t i = 0; i < subLayers; i++)
+			w.u(2, 0);
+		if (subLayers > 0)
+			for (uint32_t i = subLayers; i < 8; i++)
+				w.u(2, 0);
+		w.flag(ordering);
+		w.ue(dpb);
+		w.ue(reorder);
+		w.ue(0);
+		w.u(6, 0);
+		w.ue(0);
+		w.flag(timing);
+		if (timing) {
+			w.u(32, 1001);
+			w.u(32, 60000);
+			w.flag(0);
+			w.ue(hrd);
+		}
+		w.flag(extension);
+		std::vector<uint8_t> out;
+		w.appendNal({0x40, 0x01}, out);
+		return payload(out);
+	}
+};
+
+// The byte of a VPS's RBSP its vps_extension() starts at, past its alignment bits.
+uint32_t extensionByte(const std::vector<uint8_t> &rbsp, bool *timing)
+{
+	Reader r{rbsp, 16};
+	r.u(4 + 1 + 1 + 6 + 3 + 1 + 16);
+	r.u(8);
+	r.u(32);
+	r.u(16);
+	r.u(32);
+	r.u(8);
+	r.u(1);
+	r.ue();
+	r.ue();
+	r.ue();
+	r.u(6);
+	r.ue();
+	*timing = r.u(1);
+	if (*timing) {
+		r.u(32);
+		r.u(32);
+		if (r.u(1))
+			r.ue();
+		r.ue();
+	}
+	CHECK(r.u(1) == 1, "no vps_extension_flag");
+	while (r.bit % 8) {
+		CHECK(r.u(1) == 1, "an alignment bit of 0");
+	}
+	return r.bit / 8;
+}
+
+// The colour layer's VPS of an HEVC-with-alpha stream is written as Apple's encoder writes it:
+// - from the single-layer VPS and the SPS of a stream Apple's encoder wrote (macOS 26.7.3 on an
+//   M-series Mac, AVAssetWriter's HEVC with alpha at 1280x720, 2026-12-06), Apple's two-layer
+//   VPS byte for byte;
+// - from a stream the guest's encode wrote on a host (640x480, a conformance window), the VPS a
+//   real Mac's decoder showed the alpha of;
+// - timing information is kept, and the extension after it is the same;
+// - a VPS of sub-layers, HRD parameters or an extension already, and a set that does not parse,
+//   are refused, `out` left as it was.
+void checkAlphaVps()
+{
+	const struct {
+		const char *what;
+		SingleVps vps;
+		const char *sps, *want;
+	} golden[] = {
+	    {"Apple's encoder's",
+	     {0x60000000, 123, false, 4, 2},
+	     "420101016000000300b0000003000003007ba005020171f2e2057b9165535010d01008",
+	     "40010c11ffff016000000300b0000003000003007b15c1bf7b080008302853814000b8500f2f15e9"},
+	    {"a host's",
+	     {0x40000000, 63, false, 1, 0},
+	     "420101014000000300b0000003000003003fa005020181f1b94b4a4211b90080000003008000000f04",
+	     "40010c11ffff014000000300b0000003000003003f2c1b3f080008302853814000c0500f1bcba4"},
+	};
+	for (const auto &g : golden) {
+		const std::vector<uint8_t> vps = g.vps.nal(), sps = fromHex(g.sps), want = fromHex(g.want);
+		std::vector<uint8_t> out;
+		CHECK(alphaVps(vps.data(), vps.size(), sps.data(), sps.size(), out), "%s refused", g.what);
+		CHECK(payload(out) == want, "%s: %zu bytes, not the two-layer VPS's %zu", g.what,
+		      out.size() - 4, want.size());
+	}
+
+	// Timing information kept, before the same extension.
+	SingleVps timed = golden[1].vps;
+	timed.timing = true;
+	const std::vector<uint8_t> vps = timed.nal(), sps = fromHex(golden[1].sps);
+	std::vector<uint8_t> out;
+	CHECK(alphaVps(vps.data(), vps.size(), sps.data(), sps.size(), out), "a timed VPS refused");
+	const std::vector<uint8_t> got = unescape(out.data() + 4, out.size() - 4),
+	                           plain = unescape(fromHex(golden[1].want).data(),
+	                                            fromHex(golden[1].want).size());
+	bool gotTiming = false, plainTiming = true;
+	const uint32_t gotAt = extensionByte(got, &gotTiming), plainAt = extensionByte(plain, &plainTiming);
+	CHECK(gotTiming && !plainTiming, "the timing information not kept");
+	Reader r{got, 16 + 4 + 1 + 1};
+	CHECK(r.u(6) == 1, "not two layers");
+	CHECK(std::vector<uint8_t>(got.begin() + gotAt, got.end()) ==
+	          std::vector<uint8_t>(plain.begin() + plainAt, plain.end()),
+	      "the timed VPS's extension differs");
+
+	// Refusals.
+	SingleVps subLayers = golden[1].vps, hrd = golden[1].vps, extended = golden[1].vps;
+	subLayers.subLayers = 1;
+	hrd.timing = true;
+	hrd.hrd = 1;
+	extended.extension = true;
+	const std::vector<uint8_t> whole = golden[1].vps.nal();
+	const struct {
+		const char *what;
+		std::vector<uint8_t> vps, sps;
+	} refused[] = {
+	    {"a VPS of sub-layers", subLayers.nal(), sps},
+	    {"a VPS of HRD parameters", hrd.nal(), sps},
+	    {"a VPS of an extension", extended.nal(), sps},
+	    {"a VPS cut short", std::vector<uint8_t>(whole.begin(), whole.begin() + 8), sps},
+	    {"an SPS cut short", whole, std::vector<uint8_t>(sps.begin(), sps.begin() + 16)},
+	};
+	for (const auto &c : refused) {
+		std::vector<uint8_t> kept = {1, 2, 3};
+		CHECK(!alphaVps(c.vps.data(), c.vps.size(), c.sps.data(), c.sps.size(), kept), "%s written",
+		      c.what);
+		CHECK((kept == std::vector<uint8_t>{1, 2, 3}), "%s: out changed", c.what);
+	}
+}
+
 void checkStatus()
 {
 	using rgfx::video::queryStatus;
@@ -559,6 +730,7 @@ int main()
 	checkRefusals();
 	checkCurrentReferences();
 	checkNarrowestTileColumn();
+	checkAlphaVps();
 	checkStatus();
 	std::printf("video_h265_tests: %d checks passed over %zu streams\n", g_checks, kCases.size());
 	return 0;
