@@ -180,8 +180,9 @@ of 2026-12-03 where the lab runs the same step:
   its install holds for builds, which reims-ctl runs from beside its `bin/`
   (`crates/reims-ctl/src/install.rs`, `packed_qemu`). `VERSION` names the commit and
   vendor/qemu's, and `THIRD-PARTY.txt` lists what is not ours (on Windows, the MSYS2 packages
-  whose DLLs QEMU loads, with their licences in `third-party/`) and what the programs need from
-  the system.
+  whose DLLs QEMU loads, with their licence texts in `third-party/`: each package's own, or where
+  it installs none, our copies of the texts its licence names, from `LICENSES/` and
+  `.github/third-party/`) and what the programs need from the system.
 - `.github/release.sh` holds the workflow's steps: the version, the packing, the check of an
   archive unpacked with no install and no checkout, the notes, and the choice of the nightlies to
   delete. Run `.github/release.sh` with no arguments for its usage.
