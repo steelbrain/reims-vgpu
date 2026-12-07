@@ -241,8 +241,8 @@ pub struct Ctx {
 /// (guest/rgfxgate/src/RgfxGateXstate.cpp): a Zen 4 core leaves its op cache unused while a
 /// thread's XCR0 lacks the AVX-512 components. The guest still sees no AVX-512 in leaf 7. Given
 /// where each holds, asked in this order:
-/// - `accel_ok`: QEMU runs on KVM or WHPX, which both give the guest leaf 0xD's components from the
-///   host's;
+/// - `kvm_or_whpx`: QEMU runs on KVM or WHPX, which both give the guest leaf 0xD's components
+///   from the host's;
 /// - `host_offsets`: the host's OS keeps the components, at whatever offsets its CPU lays them
 ///   out ([`crate::host::avx512_xstate_offsets`]): AMD's or Intel's. On Intel's layout its gain
 ///   is unmeasured, since no host it was measured on has one;
@@ -252,12 +252,12 @@ pub struct Ctx {
 ///   AVX-512 instructions loses its AVX-512 registers over a signal;
 /// - `qemu_knows`: the QEMU it runs has the property ([`crate::install::cpu_has_property`]).
 pub fn avx512_xstate(
-    accel_ok: bool,
+    kvm_or_whpx: bool,
     host_offsets: Option<[u32; 3]>,
     kexts_held: impl FnOnce() -> bool,
     qemu_knows: impl FnOnce() -> bool,
 ) -> bool {
-    accel_ok && host_offsets.is_some() && kexts_held() && qemu_knows()
+    kvm_or_whpx && host_offsets.is_some() && kexts_held() && qemu_knows()
 }
 
 /// What an arm64 VM boots on: Ambrosia's image ([`crate::ambrosia::image`]) and the
@@ -2169,10 +2169,10 @@ pub(crate) mod tests {
         const ZEN4: Option<[u32; 3]> = Some([832, 896, 1408]);
         const INTEL: Option<[u32; 3]> = Some([1088, 1152, 1664]);
         let asked = std::cell::RefCell::new(Vec::new());
-        let decide = |accel_ok, offsets, kexts: bool, knows: bool| {
+        let decide = |kvm_or_whpx, offsets, kexts: bool, knows: bool| {
             asked.borrow_mut().clear();
             avx512_xstate(
-                accel_ok,
+                kvm_or_whpx,
                 offsets,
                 || {
                     asked.borrow_mut().push("kexts");
@@ -2188,11 +2188,11 @@ pub(crate) mod tests {
             assert!(decide(true, offsets, true, true), "{offsets:?}");
             assert_eq!(*asked.borrow(), ["kexts", "qemu"]);
         }
-        // Without KVM/WHPX, and on a host whose OS keeps no AVX-512 state.
-        for (accel_ok, offsets) in [(false, ZEN4), (false, INTEL), (true, None)] {
+        // Off KVM and WHPX (on TCG or HVF), and on a host whose OS keeps no AVX-512 state.
+        for (kvm_or_whpx, offsets) in [(false, ZEN4), (false, INTEL), (true, None)] {
             assert!(
-                !decide(accel_ok, offsets, true, true),
-                "{accel_ok} {offsets:?}"
+                !decide(kvm_or_whpx, offsets, true, true),
+                "{kvm_or_whpx} {offsets:?}"
             );
             assert!(asked.borrow().is_empty());
         }

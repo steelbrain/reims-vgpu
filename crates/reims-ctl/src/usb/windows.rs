@@ -1,6 +1,14 @@
-//! Windows USB device enumeration through QEMU's `libusb-1.0.dll` (preferring UsbDk when
-//! available) and passive Windows PnP metadata (`cfgmgr32.dll` + registry), never calling
-//! `libusb_open` so enumeration does not detach or disturb devices in use by Windows.
+//! The host's USB devices on Windows, as QEMU's `usb-host` sees them ([`listing`]): listed
+//! through QEMU's own `libusb-1.0.dll`, on UsbDk where libusb takes it, as QEMU asks, and named
+//! from Windows' records of its devices (the configuration manager's properties and the
+//! registry's `Enum\USB`). Nothing here opens a device: libusb lists them without
+//! `libusb_open`, so the listing takes no device from Windows.
+//!
+//! The guard that keeps a guest from a USB device holding a disk the host uses
+//! ([`super::refuse_in_use`]) reads Linux's sysfs, and finds no disk on Windows: reims-ctl does
+//! not refuse such a device here yet. Under WinUSB a disk on Windows' USB storage driver is one
+//! the listing says QEMU can't open; under UsbDk the listing says QEMU can open every device,
+//! the host's disks among them.
 
 use crate::host::Profile;
 use crate::usb::{HostDevice, class_kind, port_order};
@@ -108,14 +116,21 @@ struct Libusb {
 unsafe impl Send for Libusb {}
 unsafe impl Sync for Libusb {}
 
+/// `s` as a NUL-terminated UTF-16 string, as Windows' `W` functions take it.
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
+/// [`wide`] of a `str`.
 fn wide_str(s: &str) -> Vec<u16> {
     wide(OsStr::new(s))
 }
 
+/// The function `module` exports as `name`, NUL-terminated, as a `T`.
+///
+/// # Safety
+///
+/// `module` is loaded, and the function has `T`'s signature.
 unsafe fn load_sym<T>(module: HMODULE, name: &[u8]) -> Option<T> {
     // SAFETY: caller passes a loaded module handle and a NUL-terminated ASCII symbol name whose
     // ABI matches `T`.
@@ -287,6 +302,9 @@ pub fn listing() -> (Vec<HostDevice>, Backend) {
     (out, backend)
 }
 
+/// What `dev`'s interfaces say it is ([`class_kind`]), by the first alternate setting of each
+/// interface of its active configuration, and iOS for Apple's devices QEMU never resets
+/// ([`crate::usb::never_reset`]).
 fn read_kinds(lib: &Libusb, dev: *mut c_void, vendor: u16, product: u16) -> Vec<&'static str> {
     let mut kinds = Vec::new();
     let mut cfg: *mut LibusbConfigDescriptor = std::ptr::null_mut();
@@ -320,8 +338,7 @@ fn read_kinds(lib: &Libusb, dev: *mut c_void, vendor: u16, product: u16) -> Vec<
     kinds
 }
 
-// ------------------------------------------------------------ CfgMgr32 + Registry naming
-
+/// A `DEVPROPKEY`, a device property's ID: its property set's GUID and its number in the set.
 #[repr(C)]
 struct DevPropKey {
     fmtid: [u8; 16],
@@ -342,6 +359,7 @@ type FnCmLocateDevNodeW = unsafe extern "system" fn(*mut u32, *const u16, u32) -
 type FnCmGetDevNodePropertyW =
     unsafe extern "system" fn(u32, *const DevPropKey, *mut u32, *mut u8, *mut u32, u32) -> u32;
 
+/// The configuration manager's functions the naming calls, from System32's `cfgmgr32.dll`.
 struct CfgMgr32 {
     locate: FnCmLocateDevNodeW,
     get_prop: FnCmGetDevNodePropertyW,
@@ -378,6 +396,9 @@ fn cfgmgr32() -> Option<&'static CfgMgr32> {
     .as_ref()
 }
 
+/// The product string the device instance `dev_id` (`USB\VID_vvvv&PID_pppp\<instance>`)
+/// reported on its bus, as Windows keeps it, read without opening the device; with `flags`
+/// `CM_LOCATE_DEVNODE_PHANTOM`, also of an instance not plugged in.
 fn bus_reported_desc(dev_id: &str, flags: u32) -> Option<String> {
     let cm = cfgmgr32()?;
     let id_w = wide_str(dev_id);
@@ -409,6 +430,7 @@ fn bus_reported_desc(dev_id: &str, flags: u32) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// An open registry key, closed when dropped.
 struct RegKey(HKEY);
 
 impl Drop for RegKey {
@@ -420,6 +442,7 @@ impl Drop for RegKey {
     }
 }
 
+/// `subkey` of `root`, opened to read.
 fn reg_open(root: HKEY, subkey: &str) -> Option<RegKey> {
     let w = wide_str(subkey);
     let mut h: HKEY = std::ptr::null_mut();
@@ -428,6 +451,7 @@ fn reg_open(root: HKEY, subkey: &str) -> Option<RegKey> {
     (rc == ERROR_SUCCESS && !h.is_null()).then_some(RegKey(h))
 }
 
+/// The names of `key`'s subkeys.
 fn reg_subkeys(key: &RegKey) -> Vec<String> {
     let mut out = Vec::new();
     let mut idx = 0u32;
@@ -456,6 +480,7 @@ fn reg_subkeys(key: &RegKey) -> Vec<String> {
     out
 }
 
+/// `key`'s string value `value`, trimmed; None where it is missing, empty or not a string.
 fn reg_string(key: &RegKey, value: &str) -> Option<String> {
     let w = wide_str(value);
     let mut kind = 0u32;
@@ -481,11 +506,13 @@ fn reg_string(key: &RegKey, value: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// The text of a device description, which an INF's reference can precede:
+/// `@usb.inf,%usb\composite.devicedesc%;USB Composite Device` reads `USB Composite Device`.
 fn clean_device_desc(s: &str) -> &str {
-    // Windows INF descriptions look like `@usb.inf,%usb\composite.devicedesc%;USB Composite Device`.
     s.rsplit_once(';').map_or(s, |(_, tail)| tail).trim()
 }
 
+/// Whether `s` is a name Windows' own drivers give any device of a class, which names no device.
 fn is_generic_usb_name(s: &str) -> bool {
     let low = s.to_ascii_lowercase();
     matches!(
@@ -498,6 +525,9 @@ fn is_generic_usb_name(s: &str) -> bool {
     )
 }
 
+/// [`is_generic_usb_name`] of a device description, which also holds where its INF reference is
+/// one of Windows' own class drivers' (composite, HID, hubs, generic storage and video): a
+/// localized Windows names those in its own language.
 fn is_generic_device_desc(raw: &str) -> bool {
     if let Some((prefix, _)) = raw.rsplit_once(';') {
         let low = prefix.to_ascii_lowercase();
@@ -516,6 +546,11 @@ fn is_generic_device_desc(raw: &str) -> bool {
     is_generic_usb_name(clean_device_desc(raw))
 }
 
+/// The name of the device with these IDs, the first of: the product string a plugged-in instance
+/// reported on its bus, that of one not plugged in, an instance's `FriendlyName`, its
+/// `DeviceDesc`, and those of the interfaces of a composite device (`&MI_00` to `&MI_03`); else
+/// iOS's or `USB device`. Generic names are passed over. By IDs alone, so two devices alike get
+/// one name.
 fn device_name(vendor: u16, product: u16) -> String {
     let key_base = format!("VID_{vendor:04X}&PID_{product:04X}");
     let mut fallback_phantom: Option<String> = None;
@@ -587,6 +622,8 @@ fn device_name(vendor: u16, product: u16) -> String {
     "USB device".into()
 }
 
+/// Whether an instance of the device with these IDs has WinUSB, libusbK or libusb0 as its
+/// driver (its `Service`), which libusb's WinUSB backend opens.
 fn has_libusb_driver(vendor: u16, product: u16) -> bool {
     let key_base = format!(r"SYSTEM\CurrentControlSet\Enum\USB\VID_{vendor:04X}&PID_{product:04X}");
     let Some(dev_key) = reg_open(HKEY_LOCAL_MACHINE, &key_base) else {
@@ -609,8 +646,9 @@ fn has_libusb_driver(vendor: u16, product: u16) -> bool {
 mod tests {
     use super::*;
 
+    /// A device description's INF reference is no part of its name.
     #[test]
-    fn clean_device_desc_strips_inf_prefix() {
+    fn a_device_description_is_named_without_its_inf_reference() {
         assert_eq!(
             clean_device_desc("@oem40.inf,%generic.devicedesc%;MediaTek Bluetooth Adapter"),
             "MediaTek Bluetooth Adapter"
@@ -618,8 +656,10 @@ mod tests {
         assert_eq!(clean_device_desc("  HD Webcam  "), "HD Webcam");
     }
 
+    /// The names Windows' class drivers give, in English or by their INF reference in any
+    /// language, name no device; a vendor's INF or a plain name does.
     #[test]
-    fn generic_usb_names_and_inbox_inf_keys_are_recognized() {
+    fn windows_class_driver_names_name_no_device() {
         assert!(is_generic_usb_name("USB Composite Device"));
         assert!(is_generic_usb_name("usb input device"));
         assert!(!is_generic_usb_name("HD Webcam"));

@@ -117,8 +117,8 @@ impl HostDevice {
     }
 }
 
-/// The USB devices plugged into the host, other than hubs, by bus and port: from Linux sysfs on
-/// Linux, and from QEMU's `libusb-1.0.dll` + Windows PnP on Windows.
+/// The USB devices plugged into the host, other than hubs, by bus and port: on Linux from sysfs,
+/// on Windows through QEMU's libusb and from Windows' records of its devices (usb/windows.rs).
 pub fn host_devices() -> Vec<HostDevice> {
     #[cfg(windows)]
     {
@@ -817,9 +817,7 @@ pub fn unusable(d: &HostDevice) -> String {
 pub fn fix() -> String {
     #[cfg(windows)]
     {
-        "install UsbDk (recommended, no Windows driver replacement) or bind the device to \
-         WinUSB/libusbK with Zadig"
-            .into()
+        "install UsbDk, or give the device the WinUSB driver with Zadig".into()
     }
     #[cfg(not(windows))]
     {

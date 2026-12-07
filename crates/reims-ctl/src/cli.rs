@@ -382,8 +382,8 @@ has two devices with the same IDs, the one you give is known by its port too, an
 only in that port. A device that isn't plugged in joins the guest when it is, and one unplugged \
 comes back when it is plugged in again.
 
-On Windows, QEMU prefers UsbDk when installed (no Windows driver replacement needed; devices \
-return to Windows when detached or when the VM stops), falling back to WinUSB/libusbK.
+On Windows, QEMU opens a device through UsbDk where UsbDk is installed, and otherwise only one \
+whose Windows driver is WinUSB, libusbK or libusb0, which Zadig can give it.
 
 On Linux, QEMU opens the device's file in /dev/bus/usb, which only root may write unless a udev rule \
 says otherwise. scripts/install-ctl.sh, which reims-ctl update runs, adds {file}, which gives \
