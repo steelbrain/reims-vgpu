@@ -128,9 +128,16 @@ fn uses(volumes: &[Volume], number: u32) -> Vec<String> {
         let (maybe, why) = match &v.disks {
             Some(disks) if disks.contains(&number) => ("", ""),
             Some(_) => continue,
-            None => ("maybe ", " (Windows doesn't say which disks the volume is on)"),
+            None => (
+                "maybe ",
+                " (Windows doesn't say which disks the volume is on)",
+            ),
         };
-        out.extend(v.paths.iter().map(|p| format!("{maybe}mounted at {p}{why}")));
+        out.extend(
+            v.paths
+                .iter()
+                .map(|p| format!("{maybe}mounted at {p}{why}")),
+        );
         if v.system && v.paths.is_empty() {
             out.push(format!("{maybe}Windows runs from it{why}"));
         }
@@ -504,7 +511,10 @@ mod tests {
         ];
         let d1 = Some("PhysicalDrive1".to_string());
         let d0 = Some("PhysicalDrive0".to_string());
-        assert_eq!(held_on(&devices, true, &host()), [d1.clone(), None, d0, None]);
+        assert_eq!(
+            held_on(&devices, true, &host()),
+            [d1.clone(), None, d0, None]
+        );
         assert_eq!(held_on(&devices[..2], false, &host()), [d1.clone(), d1]);
     }
 
@@ -522,7 +532,10 @@ mod tests {
         ];
         let d0 = Some("PhysicalDrive0".to_string());
         let d1 = Some("PhysicalDrive1".to_string());
-        assert_eq!(held_on(&devices, false, &host()), [d0, None, d1.clone(), d1]);
+        assert_eq!(
+            held_on(&devices, false, &host()),
+            [d0, None, d1.clone(), d1]
+        );
         assert!(refusal(&choice_of(&devices[0], &devices), &devices).is_some());
         assert_eq!(refusal(&choice_of(&devices[1], &devices), &devices), None);
     }
@@ -568,7 +581,11 @@ mod tests {
             ]
         );
         h.volumes[1].system = false;
-        assert!(held(&winusb_listing(), false, &h).iter().all(Option::is_none));
+        assert!(
+            held(&winusb_listing(), false, &h)
+                .iter()
+                .all(Option::is_none)
+        );
     }
 
     /// Where Windows gives no port for a stick holding a disk the host uses, every device with
