@@ -3578,15 +3578,15 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// goes uncopied. There is no wait here for a buffer still walked; `done` then, or `failed`
     /// where the platform raised at the copy ([`surface_cache`]). The block's hold of its view, and
     /// the views its release pushed out of the cache, are let go of on the views' let-go worker,
-    /// where they may be the last of an import or a mapping, waiting for room at its bound
-    /// ([`views_let_go`]), and its cache on the let-go worker, each behind none of the surface
-    /// worker's jobs: a burst of releases' views or caches, whose drops may take a while each,
-    /// keeps no `SURFACE_PAGES` waiting for a thread. `settled` is told on this thread once the
-    /// block's `SURFACE_PAGES` settled, for a slow answer's split (`slow_answers`). `kept` is let
-    /// go of once the block's hold of its view is: a pages block's view, kept in the cache or let
-    /// go of, has its import forgotten by the platform that knows it as a block before then, here
-    /// or as the view goes ([`surface_pages`], "Pages blocks"), so the release's answer, which the
-    /// caller has `kept` hold, comes after it.
+    /// where they may be the last of an import or a mapping, deferred there past its bound, this
+    /// thread going on at once ([`views_let_go`]), and its cache on the let-go worker, each behind
+    /// none of the surface worker's jobs: a burst of releases' views or caches, whose drops may
+    /// take a while each, keeps no `SURFACE_PAGES` waiting for a thread. `settled` is told on this
+    /// thread once the block's `SURFACE_PAGES` settled, for a slow answer's split (`slow_answers`).
+    /// `kept` is let go of once the block's hold of its view is: a pages block's view, kept in the
+    /// cache or let go of, has its import forgotten by the platform that knows it as a block before
+    /// then, here or as the view goes ([`surface_pages`], "Pages blocks"), so the release's answer,
+    /// which the caller has `kept` hold, comes after it.
     #[expect(
         clippy::too_many_arguments,
         reason = "a release's parts, and what waits for its view"
@@ -3607,11 +3607,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let (ran, trace, done) = self.timed("BLOCK_RELEASE", offset, asked, done);
         let gone = (self.shared.surface_views.lock()).released(offset, self.platform.vm());
         match gone {
-            // The view first, then what waits for it: past the views' let-go worker's bound this
-            // waits for room ([`views_let_go`]).
+            // The view first, then what waits for it, out of the views above, under their lock,
+            // and handed over with none held: past the views' let-go worker's bound it is
+            // deferred there, and this thread goes on ([`views_let_go`]).
             Some(gone) => {
                 let bytes = gone.bytes();
-                (self.shared.views_let_go).drop_later(offset, offset, bytes, (gone, kept));
+                (self.shared.views_let_go).release_later(offset, offset, bytes, (gone, kept));
             }
             None => drop(kept),
         }
@@ -4410,6 +4411,12 @@ impl<P: Platform> GraphicsDecoder<P> {
     #[cfg(test)]
     pub(crate) fn views_let_go(&self) -> &worker::Worker {
         self.shared.views_let_go.worker()
+    }
+
+    /// The views' let-go worker itself, its bound and its releases deferred (for the tests).
+    #[cfg(test)]
+    pub(crate) fn views_let_go_bound(&self) -> &views_let_go::ViewsLetGo {
+        &self.shared.views_let_go
     }
 
     /// Waits until the surface worker's jobs, and the views' let-go worker's they and the tests

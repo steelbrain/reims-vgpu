@@ -3469,21 +3469,31 @@ hands over a burst of them at once, and on the surface worker's threads other
 blocks' `SURFACE_PAGES` waited behind such bursts, their answers up to 98 ms
 on an Iris Xe under a compute benchmark. At most 256 of its jobs, holding
 views of at most 1 GiB of guest pages, the most the cache of views keeps, wait
-or run at once; a block's release on ring 0 and the age's look wait for room
-past that, counted by the bound they met (`views-let-go-bound-waits-jobs`,
-`views-let-go-bound-waits-bytes`), with their time
-(`views-let-go-bound-wait-ns`), and the most held
-(`views-let-go-held-most-kib`). A mapping's teardown never waits there, as it
-is handed over where a view's last hold goes, inside a release of the
-platform's or on the worker's own threads: one a view, of at most the kext's
-16,384 blocks and the cache's 32 views, and on Linux within the views'
+or run at once. A block's release on ring 0 that would pass that, or finds a
+release deferred before it, is deferred there and ring 0 goes on to its later
+messages: the deferred releases are handed over in the order they came as jobs
+let go, each one's answer held until its let-go, counted by the bound they met
+(`views-let-go-deferred-jobs`, `views-let-go-deferred-bytes`), with the
+longest a release's answer waited for its let-go
+(`views-let-go-answer-held-most-ns`) and the most held, the deferred releases'
+views included (`views-let-go-held-most-kib`). The guest bounds them: the kext
+keeps at most 256 releases unanswered, so a guest that releases without limit
+while the worker is stalled has its answers held. The age's look, on its own
+thread, waits for room and for the deferred releases instead
+(`views-let-go-bound-waits-jobs`, `views-let-go-bound-waits-bytes`). Nothing
+on ring 0's thread waits for the worker. A mapping's teardown never waits
+there, as it is handed over where a view's last hold goes, inside a release of
+the platform's or on the worker's own threads: one a view, of at most the
+kext's 16,384 blocks and the cache's 32 views, and on Linux within the views'
 mappings budget. Nor does a destroy's buffer, which holds no view's bytes of
 its own. The one order this moves: a `SURFACE_PAGES` of another block no
-longer waits behind a release's let-go, so a new view may be mapped beside an
-old view of the same pages waiting to go, within the bound and, on Linux, the
-budget, which counts both. A `SURFACE_PAGES` of the released block itself
-still comes after its let-go, as the release's answer waits for it and the
-kext gives the block back only at the answer. No job waits for a job of
+longer waits behind a release's let-go, nor for ring 0 to hand a release over,
+so a new view may be mapped beside an old view of the same pages waiting to
+go, or deferred, and on Linux within the budget, which counts both. A
+`SURFACE_PAGES` of the released block itself still comes after its let-go,
+deferred or not: the release's views leave the tables under the views' lock
+before the hand-over, the release's answer waits for the let-go, and the kext
+gives the block back only at the answer. No job waits for a job of
 another key, so jobs waiting for a thread never wait for each other: a
 `BUFFER_OVER_PAGES` waits only for its own block's `SURFACE_PAGES`, done
 before it, and a `SURFACE_PAGES` for nothing, as a debug build checks; a
@@ -3500,9 +3510,11 @@ and the process's later messages wait for both. Tested by
 `jobs_after_a_burst_go_to_the_thread_that_went_idle_last`,
 `a_bounded_worker_s_hand_over_waits_for_room`,
 `a_pages_job_handed_over_during_a_let_go_burst_does_not_wait_for_it`,
-`a_release_past_the_bound_waits_for_room_and_is_counted`,
-`views_past_the_cap_wait_and_one_past_it_alone_is_taken`,
-`past_the_bound_releases_wait_and_teardowns_do_not`,
+`at_the_let_go_bound_a_release_is_deferred_and_later_messages_are_carried_out`,
+`a_release_past_the_bound_is_deferred_and_its_answer_held_until_room`,
+`views_past_the_cap_are_deferred_and_one_past_it_alone_is_taken`,
+`past_the_bound_releases_are_deferred_and_teardowns_still_go`,
+`the_age_past_the_bound_waits_behind_the_deferred_releases`,
 `a_job_behind_a_key_runs_after_its_jobs_or_here_where_it_has_none`,
 `a_pages_block_s_answer_waits_for_no_other_block_s_view`,
 `a_reset_ends_pages_views_made_after_their_answers_cleanly` and

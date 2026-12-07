@@ -1922,8 +1922,9 @@ impl<P: Platform> SurfaceViews<P> {
     /// "The cache", Age): each view no block holds is marked unheld from `now` where it is not
     /// marked, each a block holds has its mark cleared, and those marked [`CACHED_IDLE_FOR`] or
     /// longer before go, the oldest first, counted and logged, handed to the views' let-go worker
-    /// to let go of there ([`AGED`]), waiting for room at its bound. Whether the cache still keeps
-    /// a view, for which the next look is due.
+    /// to let go of there ([`AGED`]), waiting for room at its bound and for the releases deferred
+    /// there before it, with no lock held. Whether the cache still keeps a view, for which the next
+    /// look is due.
     pub(crate) fn age(views: &Mutex<SurfaceViews<P>>, now: u64) -> bool {
         let mut v = views.lock();
         for cached in v.cache.iter_mut() {
@@ -4799,6 +4800,79 @@ pub(super) mod tests {
         let after: Vec<usize> = views.iter().map(Arc::strong_count).collect();
         let less: Vec<usize> = held.iter().map(|h| h - 1).collect();
         assert_eq!(after, less, "each block's hold went there");
+    }
+
+    /// At the views' let-go worker's bound a block's release on ring 0 is deferred, and ring 0
+    /// goes on: later `SURFACE_PAGES`, of another block's pages and of the released block's own,
+    /// are carried out and answered while the release's answer is held, and the release is let
+    /// go of, and its answer let go, once a job makes room. Nothing on ring 0's thread waits for
+    /// the worker: here the bound's jobs are mappings' teardowns, which never wait, and the
+    /// worker runs none until the end
+    #[test]
+    fn at_the_let_go_bound_a_release_is_deferred_and_later_messages_are_carried_out() {
+        use std::sync::mpsc;
+
+        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS, MOST_WAITING};
+        use crate::platform::counted;
+
+        /// The release's answer's hold: told as it goes.
+        struct Answer(mpsc::Sender<()>);
+        impl Drop for Answer {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
+        let mut r = rig(64);
+        let page = r.page;
+        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        let before = [DEFERRED_JOBS, DEFERRED_BYTES].map(counted);
+        r.dec.views_let_go().hold();
+        for i in 0..MOST_WAITING as u64 {
+            (r.dec.views_let_go_bound()).drop_from_release(TEARDOWN, i, 0, ());
+        }
+        let (tx, answered) = mpsc::channel();
+        r.dec.block_released_keeping(
+            &r.device,
+            BLOCK,
+            0,
+            || (),
+            Box::new(|| ()),
+            no_raise(),
+            Box::new(Answer(tx)),
+        );
+        assert_eq!(
+            r.dec.views_let_go_bound().deferred(),
+            1,
+            "the release is deferred, and ring 0 went on"
+        );
+        assert_eq!(
+            r.pages(BLOCK + 0x8000, &[(2, 1)], page),
+            RGFX_STATUS_OK,
+            "another block's SURFACE_PAGES is carried out"
+        );
+        assert_eq!(
+            r.pages(BLOCK + 0x10000, &[(1, 1)], page),
+            RGFX_STATUS_OK,
+            "and one over the released block's pages"
+        );
+        assert_eq!(
+            answered.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "the release's answer is held"
+        );
+        r.dec.views_let_go().release();
+        answered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the release is let go of once a job made room");
+        r.dec.flush_surfaces();
+        assert_eq!(r.dec.views_let_go_bound().deferred(), 0);
+        let after = [DEFERRED_JOBS, DEFERRED_BYTES].map(counted);
+        assert_eq!(
+            (after[0] - before[0], after[1] - before[1]),
+            (1, 0),
+            "deferred once, at the jobs' bound"
+        );
     }
 
     /// A view's host view, which a device that pins a pointer's pages registers (CUDA's

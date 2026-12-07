@@ -353,14 +353,18 @@ repeats the ones code cites.
     held the thread that carried it out), the views' let-go worker's
     (`views-let-go-held-most-kib`, the most KiB of guest pages that the
     views waiting there to be let go of held at once, the mappings'
-    teardowns that pass its bound included: one a view, of at most the
-    kext's 16,384 blocks and the cache's 32 views, and on Linux within the
-    views' budget of `vm.max_map_count` less 16,384 mappings, 49,146 at the
-    kernel's default; `views-let-go-bound-waits-jobs` and
-    `views-let-go-bound-waits-bytes`, the releases and age looks that
-    waited for room at its bound, by the bound they met as they came, its
-    256 jobs all taken, else its 1 GiB, and `views-let-go-bound-wait-ns`,
-    their wait in nanoseconds: no degradation,
+    teardowns that pass its bound and the releases deferred included: a
+    teardown one a view, of at most the kext's 16,384 blocks and the cache's
+    32 views, and on Linux within the views' budget of `vm.max_map_count`
+    less 16,384 mappings, 49,146 at the kernel's default, and the deferred
+    releases at most the kext's 256 unanswered; `views-let-go-deferred-jobs`
+    and `views-let-go-deferred-bytes`, the blocks' releases deferred at its
+    bound, ring 0 going on, by the bound they met as they came, its 256 jobs
+    all taken, else its 1 GiB; `views-let-go-answer-held-most-ns`, the most
+    nanoseconds a release's answer waited for its let-go there, from its
+    hand-over on ring 0; `views-let-go-bound-waits-jobs` and
+    `views-let-go-bound-waits-bytes`, the age's looks that waited for room
+    at its bound, by the bound they met: no degradation,
     `graphics/decode/views_let_go.rs`, "The bound"),
     `managed-at-copy-unkept`, the `Managed` buffers' creates at their CPU
     copies' addresses that the platform made at others, kept there
