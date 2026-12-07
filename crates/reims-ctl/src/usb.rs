@@ -46,7 +46,7 @@ use std::time::Duration;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::usbdk_available;
+pub use windows::listing;
 
 /// The udev rule scripts/install-ctl.sh writes, and where: USB devices other than hubs to the
 /// kvm group (over SSH too) and to the user at the host's screen (`uaccess`, which needs a file
@@ -78,6 +78,10 @@ pub struct HostDevice {
     pub name: String,
     /// What its interfaces say it is, where they say: a keyboard, storage, Bluetooth.
     pub kinds: Vec<&'static str>,
+    /// On Windows, whether QEMU's libusb can open it, decided with the listing
+    /// ([`windows::listing`]).
+    #[cfg(windows)]
+    pub openable: bool,
 }
 
 impl HostDevice {
@@ -92,12 +96,13 @@ impl HostDevice {
         PathBuf::from(format!("/dev/bus/usb/{:03}/{:03}", self.bus, self.address))
     }
 
-    /// Whether this process may open its file to drive it, as QEMU, which runs as this user,
-    /// opens it.
+    /// Whether QEMU, which runs as this user, can open it to drive it: on Linux, whether this
+    /// process may open its file; on Windows, what the listing decided (`openable`), which two
+    /// devices with the same IDs share.
     pub fn usable(&self) -> bool {
         #[cfg(windows)]
         {
-            windows::device_usable(self.vendor, self.product)
+            self.openable
         }
         #[cfg(not(windows))]
         {
@@ -117,7 +122,7 @@ impl HostDevice {
 pub fn host_devices() -> Vec<HostDevice> {
     #[cfg(windows)]
     {
-        windows::host_devices()
+        listing().0
     }
     #[cfg(not(windows))]
     {
@@ -1206,6 +1211,8 @@ mod tests {
             address: 9,
             name: name.into(),
             kinds: vec![],
+            #[cfg(windows)]
+            openable: true,
         }
     }
 

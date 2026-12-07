@@ -174,53 +174,56 @@ fn libusb() -> Option<&'static Libusb> {
     .as_ref()
 }
 
-/// Opens a fresh libusb context, switching to UsbDk when available (matching QEMU's
-/// `usb_host_init`). Returns `(ctx, using_usbdk)`.
-fn open_ctx(lib: &Libusb) -> Option<(*mut c_void, bool)> {
+/// The driver QEMU's libusb opens a device through: UsbDk where libusb takes
+/// `LIBUSB_OPTION_USE_USBDK`, which QEMU asks for at every start on Windows (`usb_host_init`),
+/// else libusb's WinUSB backend, which also drives devices bound to libusbK or libusb0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    UsbDk,
+    WinUsb,
+}
+
+impl Backend {
+    /// Its name, as `doctor` shows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::UsbDk => "UsbDk",
+            Backend::WinUsb => "WinUSB",
+        }
+    }
+}
+
+/// A new libusb context, on UsbDk where libusb takes it, as QEMU's `usb_host_init` asks, and the
+/// backend it is on.
+fn open_ctx(lib: &Libusb) -> Option<(*mut c_void, Backend)> {
     let mut ctx: *mut c_void = std::ptr::null_mut();
     // SAFETY: `ctx` is a valid out-pointer for `libusb_init`.
     if unsafe { (lib.init)(&mut ctx) } != 0 || ctx.is_null() {
         return None;
     }
-    let using_usbdk = if let Some(set_option) = lib.set_option {
+    let usbdk = match lib.set_option {
         // SAFETY: `ctx` is initialized; `LIBUSB_OPTION_USE_USBDK` takes no extra arguments.
-        unsafe { set_option(ctx, LIBUSB_OPTION_USE_USBDK) == 0 }
-    } else {
-        false
+        Some(set_option) => unsafe { set_option(ctx, LIBUSB_OPTION_USE_USBDK) } == 0,
+        None => false,
     };
-    Some((ctx, using_usbdk))
+    Some((ctx, if usbdk { Backend::UsbDk } else { Backend::WinUsb }))
 }
 
-/// Whether the UsbDk backend is available to libusb on this Windows host.
-pub fn usbdk_available() -> bool {
+/// The USB devices plugged into this Windows host, other than hubs, by bus and port, and the
+/// backend QEMU's libusb opens them through. One libusb context lists them and decides the
+/// backend, and each device's [`HostDevice::openable`] follows from it: every device under
+/// UsbDk, else one whose driver is WinUSB, libusbK or libusb0. libusb lists the devices without
+/// opening any (no `libusb_open`), so the listing takes none from Windows.
+///
+/// A device's name and its driver are looked up by its vendor and product IDs, in Windows'
+/// records of the devices it has seen: two devices with the same IDs get one name and one answer
+/// for both, whichever port each is on.
+pub fn listing() -> (Vec<HostDevice>, Backend) {
     let Some(lib) = libusb() else {
-        return false;
+        return (Vec::new(), Backend::WinUsb);
     };
-    let Some((ctx, using_usbdk)) = open_ctx(lib) else {
-        return false;
-    };
-    // SAFETY: `ctx` was returned by `libusb_init`.
-    unsafe { (lib.exit)(ctx) };
-    using_usbdk
-}
-
-/// Whether `vendor:product` can be opened by QEMU's `usb-host` on Windows: always true under
-/// UsbDk, or when the device is bound to WinUSB / libusbK / libusb0.
-pub fn device_usable(vendor: u16, product: u16) -> bool {
-    if usbdk_available() {
-        return true;
-    }
-    has_libusb_driver(vendor, product)
-}
-
-/// Lists non-hub USB devices currently attached to this Windows host using `libusb-1.0.dll`
-/// passively (never calling `libusb_open`).
-pub fn host_devices() -> Vec<HostDevice> {
-    let Some(lib) = libusb() else {
-        return Vec::new();
-    };
-    let Some((ctx, _)) = open_ctx(lib) else {
-        return Vec::new();
+    let Some((ctx, backend)) = open_ctx(lib) else {
+        return (Vec::new(), Backend::WinUsb);
     };
     let mut out = Vec::new();
     let mut list: *mut *mut c_void = std::ptr::null_mut();
@@ -262,6 +265,8 @@ pub fn host_devices() -> Vec<HostDevice> {
             };
             let kinds = read_kinds(lib, dev, desc.id_vendor, desc.id_product);
             let name = device_name(desc.id_vendor, desc.id_product);
+            let openable =
+                backend == Backend::UsbDk || has_libusb_driver(desc.id_vendor, desc.id_product);
             out.push(HostDevice {
                 vendor: desc.id_vendor,
                 product: desc.id_product,
@@ -270,6 +275,7 @@ pub fn host_devices() -> Vec<HostDevice> {
                 address,
                 name,
                 kinds,
+                openable,
             });
         }
         // SAFETY: `list` came from `libusb_get_device_list`.
@@ -278,7 +284,7 @@ pub fn host_devices() -> Vec<HostDevice> {
     // SAFETY: `ctx` was initialized by `libusb_init`.
     unsafe { (lib.exit)(ctx) };
     out.sort_by_key(|d| port_order(&d.port));
-    out
+    (out, backend)
 }
 
 fn read_kinds(lib: &Libusb, dev: *mut c_void, vendor: u16, product: u16) -> Vec<&'static str> {

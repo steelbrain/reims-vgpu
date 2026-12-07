@@ -2051,7 +2051,14 @@ pub const CROSSING: &str = "If your screen is plugged into a different GPU than 
 /// `doctor`'s USB passthrough check: QEMU's usb-host, and the devices this user may open, which
 /// fail the check only where a VM is given USB devices.
 fn usb_check(profile: Profile) -> (bool, String) {
-    let devices = crate::usb::host_devices();
+    // On Windows, with the backend QEMU's libusb opens them through, decided with the listing.
+    #[cfg(windows)]
+    let (devices, backend) = {
+        let (devices, backend) = crate::usb::listing();
+        (devices, format!(" via {}", backend.name()))
+    };
+    #[cfg(not(windows))]
+    let (devices, backend) = (crate::usb::host_devices(), String::new());
     let closed: Vec<String> = devices
         .iter()
         .filter(|d| !d.usable())
@@ -2075,14 +2082,6 @@ fn usb_check(profile: Profile) -> (bool, String) {
     let usb_host = install::qemu_binary(profile)
         .ok()
         .and_then(|q| install::has_device(&q, "usb-host"));
-    #[cfg(windows)]
-    let backend = if crate::usb::usbdk_available() {
-        " via UsbDk"
-    } else {
-        " via WinUSB"
-    };
-    #[cfg(not(windows))]
-    let backend = "";
     if usb_host == Some(false) {
         (
             !used,
