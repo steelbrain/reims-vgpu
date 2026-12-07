@@ -476,8 +476,11 @@ pub(crate) const GUEST_PAGE: u64 = 4096;
 pub(crate) const GUEST_PAGE_16K: u64 = 16384;
 
 /// The most bytes of guest pages the cache's views map, past which the oldest go, whether a block
-/// holds them or not; and so the most a pages block's view maps that the cache takes at the
-/// block's release (the module doc, "The cache", "Pages blocks").
+/// holds them or not: it bounds every pages view mapped, held or not, once the cache keeps it. A
+/// view a block took from the cache stays in it, and counts, while the block holds it; a pages
+/// block's view made anew counts from the block's release, as the cache takes it. And so it is the
+/// most a pages block's view maps that the cache takes at the block's release (the module doc,
+/// "The cache", "Pages blocks").
 pub(crate) const CACHED_BYTES: u64 = 1 << 30;
 
 /// How many of the cache's views no block holds keep the runtime's import of their pages, the
