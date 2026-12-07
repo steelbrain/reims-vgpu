@@ -1,6 +1,7 @@
 //! Full GPU device snapshot (`LiveLog` + `RVGSNAP1` binary codec) for suspend-to-disk & resume.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_ESCAPED,
@@ -51,8 +52,10 @@ pub(crate) struct LogRecord {
     pub(crate) msg_type: u32,
     /// Raw wire message bytes (or for `LOG_TAG_ASSEMBLED_LIBRARY`, optional 32-byte key if present).
     pub(crate) bytes: Vec<u8>,
-    /// Assembled library bytes (for `LOG_TAG_ASSEMBLED_LIBRARY`), empty otherwise.
-    pub(crate) inline_bytes: Vec<u8>,
+    /// Assembled library bytes (for `LOG_TAG_ASSEMBLED_LIBRARY`), empty otherwise. Shared with
+    /// the key map below and with every lookup record of the same library: one allocation per
+    /// distinct library, however many records or keys name it.
+    pub(crate) inline_bytes: Arc<[u8]>,
 }
 
 /// Recorded `SURFACE_PAGES` registration for an active shared guest-RAM block.
@@ -71,7 +74,7 @@ struct LiveLogState {
     surface_pages: BTreeMap<u64, Vec<SurfacePagesRecord>>,
     standalone_textures: HashSet<u64>,
     presented_surfaces: Vec<u32>,
-    library_bytes_by_key: HashMap<LibraryKey, Vec<u8>>,
+    library_bytes_by_key: HashMap<LibraryKey, Arc<[u8]>>,
 }
 
 /// Records live guest GPU object creations & persistent mutations so a fresh host process can
@@ -144,7 +147,7 @@ impl LiveLog {
                             obj_id: m.obj_id,
                             msg_type: RGFX_CMD_OBJECT_DESTROY,
                             bytes: message.to_vec(),
-                            inline_bytes: Vec::new(),
+                            inline_bytes: Arc::default(),
                         });
                     } else {
                         st.records
@@ -177,7 +180,7 @@ impl LiveLog {
                             obj_id: 0,
                             msg_type: RGFX_CMD_SHARED_EVENT_UNNAME,
                             bytes: message.to_vec(),
-                            inline_bytes: Vec::new(),
+                            inline_bytes: Arc::default(),
                         });
                     } else {
                         st.records.remove(pos);
@@ -209,7 +212,7 @@ impl LiveLog {
                     obj_id,
                     msg_type: ty,
                     bytes: message.to_vec(),
-                    inline_bytes: Vec::new(),
+                    inline_bytes: Arc::default(),
                 });
             }
             _ => {}
@@ -220,7 +223,7 @@ impl LiveLog {
         &self,
         context: u32,
         obj_id: u64,
-        bytes: Vec<u8>,
+        bytes: Arc<[u8]>,
         guest_key: Option<LibraryKey>,
     ) {
         let mut st = self.state.lock();
@@ -267,7 +270,7 @@ impl LiveLog {
                 obj_id: m.obj_id,
                 msg_type: RGFX_CMD_LIBRARY_LOOKUP,
                 bytes: message.to_vec(),
-                inline_bytes: Vec::new(),
+                inline_bytes: Arc::default(),
             });
         }
     }
@@ -1028,7 +1031,7 @@ impl VgpuSnapshot {
                 obj_id: d.u64()?,
                 msg_type: d.u32()?,
                 bytes: d.bytes()?,
-                inline_bytes: d.bytes()?,
+                inline_bytes: Arc::from(d.bytes()?),
             })
         })?;
 
@@ -1112,8 +1115,8 @@ mod tests {
 
         // Create two libraries: obj 10 (needed by pipeline 20) and obj 11 (unused).
         let lib_bytes = b"MTLB_DUMMY_PAYLOAD".to_vec();
-        log.record_library(ctx, 10, lib_bytes.clone(), Some([0x11; 32]));
-        log.record_library(ctx, 11, lib_bytes, Some([0x22; 32]));
+        log.record_library(ctx, 10, Arc::from(lib_bytes.clone()), Some([0x11; 32]));
+        log.record_library(ctx, 11, Arc::from(lib_bytes), Some([0x22; 32]));
 
         // Create a compute pipeline (obj 20) referencing library 10.
         let mut pipe = zerocopy::FromZeros::new_zeroed();
@@ -1145,6 +1148,59 @@ mod tests {
                 (20, RGFX_CMD_COMPUTE_PIPELINE_CREATE),
                 (10, RGFX_CMD_OBJECT_DESTROY),
             ]
+        );
+    }
+
+    /// The recorder holds each distinct library's bytes once, however many keys (the guest's
+    /// and the whole-bytes key), records and lookups name it: the resident shape measured when
+    /// the recorder was removed (208 MiB under its keys and 97 MiB more in its records for one
+    /// benchmark walk), now one allocation per library however often it is named.
+    #[test]
+    fn a_library_bytes_are_held_once_however_many_name_them() {
+        let log = LiveLog::new(1);
+        let ctx = 7u32;
+        let bytes: Arc<[u8]> = Arc::from(vec![0xABu8; 256 * 1024].as_slice());
+        log.record_library(ctx, 10, Arc::clone(&bytes), Some([0x11; 32]));
+        for i in 0..8u64 {
+            let mut wire = zerocopy::FromZeros::new_zeroed();
+            let lookup: &mut RgfxLibraryLookup = &mut wire;
+            lookup.header.r#type = RGFX_CMD_LIBRARY_LOOKUP;
+            lookup.header.size = std::mem::size_of::<RgfxLibraryLookup>() as u32;
+            lookup.obj_id = 20 + i;
+            lookup.key = [0x11; 32];
+            log.record_library_lookup(ctx, lookup.as_bytes());
+        }
+        let (records, _, _, _) = log.export();
+        let assembled: Vec<&LogRecord> = records
+            .iter()
+            .filter(|r| r.msg_type == LOG_TAG_ASSEMBLED_LIBRARY)
+            .collect();
+        assert_eq!(assembled.len(), 9);
+        assert!(
+            assembled
+                .iter()
+                .all(|r| Arc::ptr_eq(&r.inline_bytes, &bytes)),
+            "a record re-copied the library bytes"
+        );
+        let logical: usize = assembled.iter().map(|r| r.inline_bytes.len()).sum();
+        let mut pointers: Vec<*const u8> = assembled
+            .iter()
+            .map(|r| Arc::as_ptr(&r.inline_bytes) as *const u8)
+            .collect();
+        pointers.sort_unstable();
+        pointers.dedup();
+        let resident = pointers.len() * bytes.len();
+        eprintln!(
+            "library bytes for 9 namings of one 256 KiB library: logical={logical}, resident={resident}"
+        );
+        assert_eq!(resident, bytes.len());
+        let st = log.state.lock();
+        assert!(!st.library_bytes_by_key.is_empty());
+        assert!(
+            st.library_bytes_by_key
+                .values()
+                .all(|v| Arc::ptr_eq(v, &bytes)),
+            "the key map holds its own copy"
         );
     }
 }

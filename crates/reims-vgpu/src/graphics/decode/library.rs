@@ -396,13 +396,14 @@ impl<P: Platform> LibraryRef<P> {
     }
 }
 
-/// A library create the decoder has prepared: its bytes, owned, and where its library goes.
+/// A library create the decoder has prepared: its bytes, shared with the snapshot recorder
+/// where one keeps them, and where its library goes.
 pub(crate) struct LibraryJob<P: Platform> {
     /// The library's guest-picked id.
     pub(crate) obj_id: u64,
     /// The create's seqno, which its `COMPLETE` carries.
     pub(crate) seqno: u64,
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: Arc<[u8]>,
     /// The key the guest sent with the bytes.
     pub(crate) guest_key: Option<LibraryKey>,
     slot: Arc<LibrarySlot<P>>,
@@ -476,7 +477,7 @@ pub(crate) fn make_library<P: Platform>(
     device: &P::Device,
     job: &LibraryJob<P>,
 ) -> RaiseResult<MadeLibrary<P>> {
-    let bytes = job.bytes.as_slice();
+    let bytes: &[u8] = &job.bytes;
     let (key, made) = match job.guest_key {
         Some(guest) if bytes.len() >= KEY_BESIDE_MIN => std::thread::scope(|scope| {
             let hashing = std::thread::Builder::new()
@@ -703,7 +704,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         LibraryStart::Make(LibraryJob {
             obj_id,
             seqno,
-            bytes,
+            bytes: Arc::from(bytes),
             guest_key,
             slot,
             resets,
@@ -714,7 +715,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     pub(crate) fn prepare_library_bytes(
         &self,
         obj_id: u64,
-        bytes: Vec<u8>,
+        bytes: Arc<[u8]>,
         guest_key: Option<LibraryKey>,
     ) -> LibraryJob<P> {
         let slot = LibrarySlot::new();
