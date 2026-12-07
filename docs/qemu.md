@@ -1289,6 +1289,13 @@ the library and `ninja -j12 qemu-system-x86_64.exe` 293 s, beside SDL
 - **No `dump-guest-core=off`.** QEMU refuses it on Windows ("Dumping guest
   memory cannot be disabled on this host") and exits, so a Windows host's
   `-machine` leaves it out.
+- **Nested virtualization and `ssd`.** On Q35 VMs under WHPX, `reims-ctl`
+  passes `-accel whpx,nested-virt=off` when `qemu -object whpx-accel,help` lists
+  `nested-virt` (vendor/qemu `767eaed1`), disabling unused nested
+  virtualization without failing on older QEMU builds (`-accel whpx` fallback).
+  `ssd` is left at its default because `ssd=off` clears
+  `SeparateSecurityDomain` and speculative store bypass mitigations
+  (`SsbdSupport`, `IbrsAllSupport`, `PsfdSupport`).
 - **An AMD host.** Hyper-V on a Ryzen 5 5600G (Windows 11 Pro 26200, an
   RTX 3060 beside its Radeon iGPU) answers with #GP what an Intel guest
   does there that AMD's CPU does not, and macOS stopped at the Apple logo
