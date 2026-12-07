@@ -3830,7 +3830,9 @@ fn draw_usb(
             name.push('…');
         }
         let notes = r.notes(devices);
-        closed |= r.device.as_ref().is_some_and(|d| !d.usable());
+        // The hint below is for devices QEMU can't open, not for one holding a disk the host uses,
+        // which the guard refuses whatever its driver.
+        closed |= (r.device.as_ref()).is_some_and(|d| !d.usable() && d.holds().is_none());
         let text = format!(
             "{} [{}] {name:<name_w$}  {}{}",
             if i == choice { "›" } else { " " },

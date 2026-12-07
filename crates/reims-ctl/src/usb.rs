@@ -38,11 +38,12 @@ use crate::vm::{UsbDevice, Vm};
 use crate::{qmp, runtime};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
-use std::path::Path;
 #[cfg(not(windows))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
+mod pnp;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -60,6 +61,7 @@ pub const UDEV_RULE: &str = r#"SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATT
 const SYSFS: &str = "/sys/bus/usb/devices";
 /// Linux's sysfs, where `block/<disk>` leads to the disk's device, below its bus's and, on USB,
 /// its USB device's ([`disks_on`]).
+#[cfg(not(windows))]
 const SYS: &str = "/sys";
 #[cfg(not(windows))]
 const USB_IDS: &str = "/usr/share/hwdata/usb.ids";
@@ -82,6 +84,10 @@ pub struct HostDevice {
     /// ([`windows::listing`]).
     #[cfg(windows)]
     pub openable: bool,
+    /// On Windows, the disk the host uses that it holds, where it holds one ([`pnp::held`]),
+    /// decided with the listing.
+    #[cfg(windows)]
+    pub holds: Option<HostDisk>,
 }
 
 impl HostDevice {
@@ -96,17 +102,32 @@ impl HostDevice {
         PathBuf::from(format!("/dev/bus/usb/{:03}/{:03}", self.bus, self.address))
     }
 
-    /// Whether QEMU, which runs as this user, can open it to drive it: on Linux, whether this
-    /// process may open its file; on Windows, what the listing decided (`openable`), which two
-    /// devices with the same IDs share.
+    /// Whether the guest can have it: on Linux, whether this process may open its file, as
+    /// QEMU, which runs as this user, opens it; on Windows, what the listing decided: QEMU's
+    /// libusb can open it (`openable`, which two devices with the same IDs share), and it holds
+    /// no disk the host uses ([`Self::holds`]).
     pub fn usable(&self) -> bool {
         #[cfg(windows)]
         {
-            self.openable
+            self.openable && self.holds.is_none()
         }
         #[cfg(not(windows))]
         {
             crate::os::may_read_write(&self.file())
+        }
+    }
+
+    /// The disk the host uses that it holds, as the listing found it: on Windows ([`pnp::held`]).
+    /// On Linux none here, where a choice and a start read the host's disks
+    /// ([`refuse_in_use`]).
+    pub fn holds(&self) -> Option<&HostDisk> {
+        #[cfg(windows)]
+        {
+            self.holds.as_ref()
+        }
+        #[cfg(not(windows))]
+        {
+            None
         }
     }
 
@@ -335,7 +356,9 @@ impl Row {
                         n.push(format!("the VM takes one of these {alike}"));
                     }
                 }
-                if !d.usable() {
+                if let Some(k) = d.holds() {
+                    n.push(holding(k));
+                } else if !d.usable() {
                     n.push("you can't open it".into());
                 }
             }
@@ -738,6 +761,7 @@ pub fn apply(
 
 /// The host's disks on `d`, a USB stick's or a USB disk's: each of `disks` whose device, where
 /// `sys` (Linux's sysfs) leads `block/<disk>`, lies below `d`'s port.
+#[cfg(not(windows))]
 fn disks_on<'a>(d: &HostDevice, sys: &Path, disks: &'a [HostDisk]) -> Vec<&'a HostDisk> {
     let below = |k: &&HostDisk| {
         std::fs::canonicalize(sys.join("block").join(&k.kernel))
@@ -750,51 +774,88 @@ fn disks_on<'a>(d: &HostDevice, sys: &Path, disks: &'a [HostDisk]) -> Vec<&'a Ho
 /// device), a sentence in [`crate::disks::refusal`]'s form; None where it uses none. QEMU takes
 /// the device from the host's drivers (`libusb_detach_kernel_driver`), and a file system the
 /// host has mounted on it would lose its disk mid-use, with what the host had not written yet.
+#[cfg(not(windows))]
 fn in_use(d: &HostDevice, sys: &Path, disks: &[HostDisk]) -> Option<String> {
     let k = disks_on(d, sys, disks)
         .into_iter()
         .find(|k| !k.uses.is_empty())?;
-    Some(format!(
-        "USB device {} ({}) holds {} ({}), which is this host's: {}. Unmount or eject it on the \
-         host first: a guest given a disk the host uses would destroy it",
-        d.name,
-        d.id(),
+    Some(in_use_why(d, k))
+}
+
+/// Why a USB device holding `k`, a disk the host uses, is kept from the guest: the disk and what
+/// the host uses it for, which the list says beside the device and the refusal after its name.
+fn holding(k: &HostDisk) -> String {
+    format!(
+        "holds {} ({}), which is this host's: {}",
         k.label(),
         k.path.display(),
         k.uses.join(", ")
-    ))
+    )
+}
+
+/// The refusal of `d`, a USB device holding `k`, a disk the host uses ([`in_use`], on Windows
+/// [`HostDevice::holds`]).
+fn in_use_why(d: &HostDevice, k: &HostDisk) -> String {
+    format!(
+        "USB device {} ({}) {}. Unmount or eject it on the host first: a guest given a disk the \
+         host uses would destroy it",
+        d.name,
+        d.id(),
+        holding(k)
+    )
 }
 
 /// Refuses to give a guest any of `chosen` that is plugged in, among `devices`, while the host
-/// uses a disk on it ([`in_use`]), `disks` the host's disks as `sys` leads to them.
-fn refuse_in_use(
+/// uses a disk on it: `why` says why of a device, where it does.
+fn refuse_listed(
     chosen: &[&UsbDevice],
     devices: &[HostDevice],
-    sys: &Path,
-    disks: &[HostDisk],
+    why: impl Fn(&HostDevice) -> Option<String>,
 ) -> Result<()> {
     let found = chosen
         .iter()
         .flat_map(|u| devices.iter().filter(|d| d.is(u)))
-        .find_map(|d| in_use(d, sys, disks));
+        .find_map(why);
     match found {
         Some(why) => bail!("{why}"),
         None => Ok(()),
     }
 }
 
-/// [`refuse_in_use`] on this host's USB devices and disks; none where `chosen` is empty.
+/// [`refuse_listed`] by [`in_use`], `disks` the host's disks as `sys` leads to them.
+#[cfg(not(windows))]
+fn refuse_in_use(
+    chosen: &[&UsbDevice],
+    devices: &[HostDevice],
+    sys: &Path,
+    disks: &[HostDisk],
+) -> Result<()> {
+    refuse_listed(chosen, devices, |d| in_use(d, sys, disks))
+}
+
+/// The guard on this host's USB devices and disks; none where `chosen` is empty. On Linux
+/// [`refuse_in_use`], from sysfs; on Windows, by the disk each device holds as the listing found
+/// it ([`HostDevice::holds`], from Windows' device tree and volumes: [`pnp`]).
 fn refuse_in_use_here(chosen: &[&UsbDevice]) -> Result<()> {
     if chosen.is_empty() {
         return Ok(());
     }
-    let disks = crate::disks::host_disks();
-    refuse_in_use(chosen, &host_devices(), Path::new(SYS), &disks)
+    #[cfg(windows)]
+    {
+        refuse_listed(chosen, &host_devices(), |d| {
+            d.holds().map(|k| in_use_why(d, k))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let disks = crate::disks::host_disks();
+        refuse_in_use(chosen, &host_devices(), Path::new(SYS), &disks)
+    }
 }
 
 /// Refuses a start that would give the guest a USB device the host uses a disk on
-/// ([`in_use`]): one chosen and plugged in. One plugged in while the VM runs is QEMU's to take
-/// (`usb_host_auto_check`), unseen here.
+/// ([`refuse_in_use_here`]): one chosen and plugged in. One plugged in while the VM runs is
+/// QEMU's to take (`usb_host_auto_check`), unseen here.
 pub fn check_start(vm: &Vm) -> Result<()> {
     let chosen: Vec<&UsbDevice> = vm.config.usb.iter().collect();
     refuse_in_use_here(&chosen)
@@ -856,10 +917,10 @@ pub fn problems(vm: &Vm) -> Vec<String> {
                     .map(|p| format!(" at port {p}"))
                     .unwrap_or_default()
             )),
-            Some(d) if !d.usable() => p.push(format!(
-                "USB device {name} can't be the guest's: {}.",
-                unusable(d)
-            )),
+            Some(d) if !d.usable() => p.push(match d.holds() {
+                Some(k) => format!("{}.", in_use_why(d, k)),
+                None => format!("USB device {name} can't be the guest's: {}.", unusable(d)),
+            }),
             Some(_) => {}
         }
     }
@@ -1249,6 +1310,8 @@ mod tests {
             kinds: vec![],
             #[cfg(windows)]
             openable: true,
+            #[cfg(windows)]
+            holds: None,
         }
     }
 

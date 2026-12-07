@@ -4,11 +4,12 @@
 //! registry's `Enum\USB`). Nothing here opens a device: libusb lists them without
 //! `libusb_open`, so the listing takes no device from Windows.
 //!
-//! The guard that keeps a guest from a USB device holding a disk the host uses
-//! ([`super::refuse_in_use`]) reads Linux's sysfs, and finds no disk on Windows: reims-ctl does
-//! not refuse such a device here yet. Under WinUSB a disk on Windows' USB storage driver is one
-//! the listing says QEMU can't open; under UsbDk the listing says QEMU can open every device,
-//! the host's disks among them.
+//! The listing also says which device holds a disk the host uses, the guard's answer
+//! ([`super::pnp::held`], from Windows' device tree and volumes, which `pnp` here reads): such a
+//! device is not usable, and a choice or a start that gives it is refused, as on Linux. Under
+//! WinUSB a disk on Windows' USB storage driver is also one QEMU can't open; under UsbDk QEMU can
+//! open every device, the host's disks among them, and only the guard keeps a guest from the
+//! disk Windows runs from (inferred from UsbDk's design: no host of ours has UsbDk installed).
 
 use crate::host::Profile;
 use crate::usb::{HostDevice, class_kind, port_order};
@@ -24,6 +25,8 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
     RegQueryValueExW,
 };
+
+mod pnp;
 
 const LIBUSB_OPTION_USE_USBDK: c_int = 1;
 const CM_LOCATE_DEVNODE_NORMAL: u32 = 0;
@@ -239,7 +242,8 @@ fn open_ctx(lib: &Libusb) -> Option<(*mut c_void, Backend)> {
 ///
 /// A device's name and its driver are looked up by its vendor and product IDs, in Windows'
 /// records of the devices it has seen: two devices with the same IDs get one name and one answer
-/// for both, whichever port each is on.
+/// for both, whichever port each is on. The disk the host uses that a device holds
+/// ([`HostDevice::holds`]) is its own, by its ports ([`super::pnp::held`]).
 pub fn listing() -> (Vec<HostDevice>, Backend) {
     let Some(lib) = libusb() else {
         return (Vec::new(), Backend::WinUsb);
@@ -298,6 +302,7 @@ pub fn listing() -> (Vec<HostDevice>, Backend) {
                 name,
                 kinds,
                 openable,
+                holds: None,
             });
         }
         // SAFETY: `list` came from `libusb_get_device_list`.
@@ -306,6 +311,10 @@ pub fn listing() -> (Vec<HostDevice>, Backend) {
     // SAFETY: `ctx` was initialized by `libusb_init`.
     unsafe { (lib.exit)(ctx) };
     out.sort_by_key(|d| port_order(&d.port));
+    let held = super::pnp::held(&out, backend == Backend::UsbDk, &pnp::Live);
+    for (d, k) in out.iter_mut().zip(held) {
+        d.holds = k;
+    }
     (out, backend)
 }
 

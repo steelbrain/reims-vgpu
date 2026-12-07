@@ -2059,9 +2059,11 @@ fn usb_check(profile: Profile) -> (bool, String) {
     };
     #[cfg(not(windows))]
     let (devices, backend) = (crate::usb::host_devices(), String::new());
+    // Those QEMU can't open; not one holding a disk the host uses, which the guard refuses
+    // whatever its driver.
     let closed: Vec<String> = devices
         .iter()
-        .filter(|d| !d.usable())
+        .filter(|d| !d.usable() && d.holds().is_none())
         .map(|d| {
             #[cfg(windows)]
             {
