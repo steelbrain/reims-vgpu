@@ -853,7 +853,7 @@ mod tests {
             let runtime = crate::paths::runtime_dir();
             let short = crate::paths::short_runtime_dir();
             let name = format!("report-counts-{name}-{}", std::process::id());
-            let s = crate::vm::qmp_socket_in(&env.root.join(&name), &name, &runtime, &short);
+            let s = crate::vm::qmp_socket_in(&env.root.join(&name), &runtime, &short);
             std::fs::create_dir_all(s.parent().unwrap()).unwrap();
             let _ = std::fs::remove_file(&s);
             s
@@ -903,7 +903,7 @@ mod tests {
             let runtime = crate::paths::runtime_dir();
             let short = crate::paths::short_runtime_dir();
             let name = format!("report-pacing-{name}-{}", std::process::id());
-            let s = crate::vm::qmp_socket_in(&env.root.join(&name), &name, &runtime, &short);
+            let s = crate::vm::qmp_socket_in(&env.root.join(&name), &runtime, &short);
             std::fs::create_dir_all(s.parent().unwrap()).unwrap();
             let _ = std::fs::remove_file(&s);
             s

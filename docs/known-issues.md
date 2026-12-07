@@ -450,6 +450,14 @@ reims-vgpu keeps the host's mapping of that memory for a while after the guest l
 up again each time the guest reused it made scrolling stutter on an Intel integrated GPU. The memory
 it can reach is the same VM's own, never the host's or another VM's.
 
+## A VM in a very long folder can't be shut down gently right after an update
+
+On Linux and macOS, a VM whose folder path is long enough that the folder's path plus
+`/qmp.sock` comes to 100 bytes or more (the default folders are far shorter) gets its control
+socket somewhere else since 2026-12-07, so if such a VM is still running from before you update,
+`reims-ctl stop` can't ask it to shut down and powers it off when its timeout runs out: shut such
+a VM down before you update.
+
 ## On a Mac
 
 ### You need macOS 26 or later to run VMs

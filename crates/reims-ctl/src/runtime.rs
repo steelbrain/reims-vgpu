@@ -3987,9 +3987,8 @@ mod tests {
     /// racing this one, before it opens the disks the first one writes.
     ///
     /// Its VMs are in a directory short enough for each one's own socket on Linux and macOS,
-    /// whatever `$TMPDIR` is ([`crate::testenv::SocketDir`]): under a long one, as a CI job's,
-    /// both VMs, named alike, would get one socket, `t.qmp` in the runtime directory
-    /// ([`crate::vm::qmp_socket_in`]), which the interface's tests' VMs, named "t", use too.
+    /// whatever `$TMPDIR` is ([`crate::testenv::SocketDir`]), so it writes nothing in the runtime
+    /// directory there.
     #[test]
     fn a_start_leaves_the_pid_file_and_socket_to_qemu() {
         let dir = crate::testenv::SocketDir::new("prepare");
@@ -4131,10 +4130,9 @@ mod tests {
     /// A running VM for a test whose fake QMP answers as QEMU does: a test QEMU running for it,
     /// and `status`, as `query-status` answers it, which `cont` makes `running` unless the
     /// host's disk is still `full`; each command `refused` names gets QMP's error for a command
-    /// QEMU does not have. Its VM is named for `tag` and the process: where the temporary
-    /// directory's path is too long for its QMP socket, the socket is named for the VM in the
-    /// runtime directory, which the interface's tests, whose VMs are "t", ask whether QEMU paused
-    /// them.
+    /// QEMU does not have. Its VM and its directory are named for `tag` and the process: where
+    /// the temporary directory's path is too long for its QMP socket, the socket in the runtime
+    /// directory is named for that directory (`vm::qmp_socket_in`), which no other test's VM has.
     struct FakeQemu {
         vm: Vm,
         status: std::sync::Arc<std::sync::Mutex<&'static str>>,
@@ -4675,9 +4673,9 @@ mod tests {
     fn a_stop_timeout_of_0_waits_for_the_guest() {
         let d = std::env::temp_dir().join(format!("reims-ctl-stop-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        // A name of its own: where the directory's path is too long for its QMP socket, the
-        // socket is named for the VM in the runtime directory, which the interface's tests,
-        // whose VMs are "t", ask whether QEMU paused them.
+        // A directory of its own: where its path is too long for its QMP socket, the socket in
+        // the runtime directory is named for that directory (vm::qmp_socket_in), which no other
+        // test's VM has.
         let config = format!(
             r#"
             name = "stop-{}"
