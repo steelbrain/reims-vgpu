@@ -3238,14 +3238,15 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// by the range and matrix. `None` for any other format, and for 503 over a surface whose OSType
 /// names no range here or whose matrix has no value here, which stays unbuilt.
 ///
-/// `None` for the fourth, `YCBCR10_420_2P` (505), over any surface: it stays unbuilt while its
-/// answer is under read. rt's texture of it over the decoder's copy of an `'x420'` surface of
-/// BT.2020 sampled, through a linear sampler, red, green and blue up to 0.21, 0.08 and 0.29 away
-/// from Metal's samples of the same bytes over the real surface (measured on a Radeon 780M, RADV;
-/// Metal's recorded on an Apple M3 Max under macOS 27.0.1: the decoder's `METAL_505`). rt's
-/// `PlaneSampleConversion` note, that a linear sample filters each plane and then converts where
-/// Metal filters its converted texels, names no difference of that size, so it counts as a wrong
-/// answer until it is explained.
+/// `None` for the fourth, `YCBCR10_420_2P` (505), over any surface: it stays unbuilt, as its
+/// linear samples differ from Metal's beyond what rt's `PlaneSampleConversion` note names. rt's
+/// texture of it over the decoder's copy of an `'x420'` surface of BT.2020 sampled, through a
+/// linear sampler, red, green and blue up to 0.21, 0.08 and 0.29 away from Metal's samples of the
+/// same bytes over the real surface (measured on a Radeon 780M, RADV; Metal's recorded on an
+/// Apple M3 Max under macOS 27.0.1: the decoder's `METAL_505`). The difference has two causes: rt
+/// filters each plane, then converts and clamps, where Metal converts and clamps each texel and
+/// then filters; and, on top of that, a bug in metal2vulkan's translator of a sampler's border
+/// mode, which metal2vulkan is fixing. No bound of it is stated here: it is still being recorded.
 ///
 /// The range is the one CoreVideo's `CVPixelBuffer.h` names for the surface's OSType, of the
 /// format's own layout: `'420v'` video and `'420f'` full range for 8-bit 4:2:0, `'444v'` and
@@ -3273,8 +3274,8 @@ fn ycbcr_conversion(
         P::RGB84202P => (*b"420v", *b"420f", true, false),
         P::RGB84442P => (*b"444v", *b"444f", true, false),
         P::YCBCR84442P => (*b"444v", *b"444f", false, true),
-        // YCBCR10_420_2P: unbuilt while its linear samples' difference from Metal's is under read
-        // (the doc above).
+        // YCBCR10_420_2P: unbuilt, its linear samples differing from Metal's beyond rt's
+        // `PlaneSampleConversion` note (the doc above says why).
         _ => return None,
     };
     let os_type = facts.pixel_format.to_be_bytes();
@@ -4274,10 +4275,10 @@ mod tests {
     /// after it was made among them. Of the surface's facts, Metal's answers: a plane past 0 of a
     /// surface without planes is Metal's refusal, counted, and a plane past the last nil; a
     /// two-plane YCbCr format rt does not hold as its planes over plane 0 (`YCBCR8_420_2P`), one
-    /// it does but whose answer is under read (`YCBCR10_420_2P`, `ycbcr_conversion`) over plane 1,
-    /// over plane 0 of a surface with no matrix and over plane 0 of one of BT.709, and a two-plane
-    /// XR10 one (`RGB10A8_2P_XR10`) are unbuilt, counted; without facts the texture is the
-    /// buffer's.
+    /// it does but whose linear samples differ from Metal's (`YCBCR10_420_2P`, `ycbcr_conversion`)
+    /// over plane 1, over plane 0 of a surface with no matrix and over plane 0 of one of BT.709,
+    /// and a two-plane XR10 one (`RGB10A8_2P_XR10`) are unbuilt, counted; without facts the
+    /// texture is the buffer's.
     #[test]
     fn textures_over_surface_planes_on_vulkan() {
         use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -4517,11 +4518,11 @@ mod tests {
     /// of its planes (metal2vulkan's `bind::ycbcr_convert`, measured): a format of codes red Cr,
     /// green Y and blue Cb, exactly; a converted one its conversion, within a step of the kernel's
     /// 8-bit packing. The fourth, `YCBCR10_420_2P`, stays unbuilt, counted, over an `'x420'`
-    /// surface of BT.2020 and over one with no matrix (`ycbcr_conversion`: its answer is under
-    /// read). A converted format over a surface whose OSType or matrix has no value here stays
-    /// unbuilt, counted; a format of codes is made over either, its word video range and BT.601
-    /// where the surface's have no value. On a device whose limits hold no second-plane array rt
-    /// refuses each make, counted as its gap, and the test says so.
+    /// surface of BT.2020 and over one with no matrix (`ycbcr_conversion`: its linear samples
+    /// differ from Metal's). A converted format over a surface whose OSType or matrix has no value
+    /// here stays unbuilt, counted; a format of codes is made over either, its word video range
+    /// and BT.601 where the surface's have no value. On a device whose limits hold no
+    /// second-plane array rt refuses each make, counted as its gap, and the test says so.
     #[test]
     fn ycbcr_textures_over_a_surface_s_luma_plane_on_vulkan() {
         use metal2vulkan::metal::resource_word::TextureWord;

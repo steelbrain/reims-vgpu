@@ -60,7 +60,7 @@ many times. The pieces, by code:
 | Code | What is not built |
 |---|---|
 | `rt-unbuilt-buffer` | a Private buffer made with contents (`newBufferWithDescriptor:` with bytes): nil |
-| `rt-unbuilt-iosurface-texture` | a texture over a plane of an IOSurface of a format that reads beside its plane (a two-plane YCbCr or XR10 format over a surface of two planes or more): nil. Built over plane 0, rt's texture over both planes: `RGB8_420_2P` (540) and `RGB8_444_2P` (542) over a surface of any OSType, and `YCBCR8_444_2P` (503) over a `'444v'` or `'444f'` surface with no YCbCr matrix or BT.601, BT.709 or BT.2020; a linear sample of one filters each plane where Metal filters its converted texels (rt's `PlaneSampleConversion` note). Still nil: those formats over plane 1, the other two-plane YCbCr formats, the XR10 ones (550, 551), 503 over a surface of another OSType or matrix, and `YCBCR10_420_2P` (505) over any surface, whose linear samples through rt's texture over the decoder's copy of an `'x420'` surface of BT.2020 were up to 0.21, 0.08 and 0.29 (red, green, blue) from Metal's over the real surface on a Radeon 780M, more than that note names: unbuilt until the difference is explained (`crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs`, `ycbcr_conversion`) |
+| `rt-unbuilt-iosurface-texture` | a texture over a plane of an IOSurface of a format that reads beside its plane (a two-plane YCbCr or XR10 format over a surface of two planes or more): nil. Built over plane 0, rt's texture over both planes: `RGB8_420_2P` (540) and `RGB8_444_2P` (542) over a surface of any OSType, and `YCBCR8_444_2P` (503) over a `'444v'` or `'444f'` surface with no YCbCr matrix or BT.601, BT.709 or BT.2020; a linear sample of one filters each plane where Metal filters its converted texels (rt's `PlaneSampleConversion` note). Still nil: those formats over plane 1, the other two-plane YCbCr formats, the XR10 ones (550, 551), 503 over a surface of another OSType or matrix, and `YCBCR10_420_2P` (505) over any surface, whose linear samples through rt's texture over the decoder's copy of an `'x420'` surface of BT.2020 were up to 0.21, 0.08 and 0.29 (red, green, blue) from Metal's over the real surface on a Radeon 780M, more than that note names, so it is left unbuilt. rt filters each plane, then converts and clamps, where Metal converts and clamps each texel and then filters; on top of that, a bug in metal2vulkan's translator of a sampler's border mode, which metal2vulkan is fixing, adds to the difference. No bound is stated while it is still being recorded (`crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs`, `ycbcr_conversion`) |
 | `rt-unbuilt-shared-texture` | the platform's own shared textures and their handles (`newSharedTextureWithDescriptor:`, `newSharedTextureWithHandle:withResourceIndex:`): nil. The guest's shared textures take neither: the device makes one texture, and a view of it in each process that opens it ([design.md](graphics-kext/design.md), "Shared textures across processes") |
 | `rt-unbuilt-heap` | sparse heaps: nil |
 | `rt-unbuilt-mesh-pipeline` | mesh render pipeline states: nil and an `NSError` |
@@ -232,13 +232,24 @@ extended-range formats (`BGR10_XR`, `BGRA10_XR`, `RGB10A8_2P_XR10` and their `_s
 blends onto one, is refused on every device, where Metal makes it (`Translation-Format`): Metal's
 tile holds such an attachment as `half` through the pass, so a fetch, and a blend after an
 earlier draw of the pass wrote it, read that draw's `half`, which the device's attachment, holding
-the format's codes, does not keep. A write with blending off is made. rt makes no texture of
-those formats either (`rt-refused-texture-format-<n>`). A fragment function whose SIMD-group
-operations read, combine or count other lanes is made where the device reports
-`shaderQuadControl` (`VK_KHR_shader_quad_control`), its quads run whole, helpers included, as
-Metal runs them, and is refused elsewhere (`Translation-SubgroupOperations`): metal2vulkan
-measured KosmicKrisp on the M3 Max and the UHD 630's Windows driver without it, and RADV, ANV,
-NVIDIA and lavapipe with it.
+the format's codes, does not keep. A write with blending off is made. rt makes textures of all
+six formats: `BGR10_XR` and `BGRA10_XR` in the UNORM format of their bits, which a function maps
+to Metal's values; the `_sRGB` twins raw, in the integer format of their bytes; and
+`RGB10A8_2P_XR10` as its colour plane in the UNORM format of its words, with its alpha plane in
+an 8-bit image of its own (metal2vulkan's `metal::format`, `second_plane`). Since metal2vulkan
+37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in that format, over a texture that holds its
+alpha plane, is made too: it takes that plane of its own levels and slices. Still nil for
+`RGB10A8_2P_XR10`: a texture over a plane of a two-plane IOSurface that is not a view of a
+shape's image of the surface's device cache (`rt-unbuilt-iosurface-texture`,
+`crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs`); a view in another pixel format, or of a
+texture whose image holds no alpha plane (rt's `TextureView` gap of `SecondPlane`); and a
+texture or view that shaders read through a swizzle other than each channel from itself (rt's
+`TwoPlaneUse` gap of `Swizzle`). A fragment function whose SIMD-group operations read, combine
+or count other lanes is made where the device reports `shaderQuadControl`
+(`VK_KHR_shader_quad_control`), its quads run whole, helpers included, as Metal runs them, and
+is refused elsewhere (`Translation-SubgroupOperations`): metal2vulkan measured KosmicKrisp on
+the M3 Max and the UHD 630's Windows driver without it, and RADV, ANV, NVIDIA and lavapipe with
+it.
 
 Among them too, a compute pipeline state whose kernel reads a visible function table through an
 argument buffer is refused on every device, where Metal makes it: nil and an `NSError` at the

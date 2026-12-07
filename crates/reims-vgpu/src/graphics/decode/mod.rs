@@ -15548,9 +15548,9 @@ lacks {part}"
 
     /// On the rt platform, the 505 texture WindowServer composites the wallpaper's video frames
     /// through, over the bundle's copy of its 'x420' surface of BT.2020 with the surface's facts,
-    /// is unbuilt, counted (`rt-unbuilt-iosurface-texture`): the platform leaves 505 unbuilt while
-    /// rt's linear samples' difference from Metal's ([`METAL_505`]) is under read (the Vulkan
-    /// platform's `ycbcr_conversion`).
+    /// is unbuilt, counted (`rt-unbuilt-iosurface-texture`): the platform leaves 505 unbuilt, as
+    /// rt's linear samples differ from Metal's ([`METAL_505`]) beyond its `PlaneSampleConversion`
+    /// note (the Vulkan platform's `ycbcr_conversion` says why).
     #[test]
     fn on_vulkan_rt_leaves_the_505_texture_over_the_bundle_s_copy_unbuilt() {
         let refused = crate::platform::counted("rt-unbuilt-iosurface-texture");
