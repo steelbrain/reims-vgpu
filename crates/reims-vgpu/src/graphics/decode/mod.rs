@@ -1807,6 +1807,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         super::summary::start(&platform);
         super::trip::start(&platform);
         let made_at = platform.clock().now_mono();
+        let views_now: surface_cache::Now = {
+            let platform = Arc::clone(&platform);
+            Arc::new(move || platform.clock().now_mono())
+        };
         let lanes = lane::Budget::of_host(platform.threads().handle());
         let helpers = helpers::Helpers::new(Some(platform.threads().handle()));
         let shared = Arc::new(Shared {
@@ -1843,7 +1847,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 VIEWS_WAITING,
             )),
             let_go_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-let-go")),
-            views_let_go: Arc::new(views_let_go::ViewsLetGo::new()),
+            views_let_go: Arc::new(views_let_go::ViewsLetGo::new(views_now)),
             close_worker: worker::Worker::new("reims-vgpu.graphics-closes"),
             video_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-video")),
             surface_caches: Arc::new(Caches::new()),

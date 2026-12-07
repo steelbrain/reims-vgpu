@@ -62,6 +62,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 
+use super::surface_cache::Now;
 use super::worker::Worker;
 
 /// The most jobs that wait or run at once, past which a release's hand-over waits for room: the
@@ -100,6 +101,8 @@ struct Load {
     most_kib: AtomicU64,
     most_jobs: usize,
     most_bytes: u64,
+    /// The platform's clock, which times a wait at the bound.
+    now: Now,
 }
 
 /// The jobs handed over and not yet let go of, and their views' bytes.
@@ -117,11 +120,11 @@ impl Load {
         if wait && self.full(&held, bytes) {
             reims_vgpu_vulkan::answer::count_kind(BOUND_WAITS);
             let (jobs, kib) = (held.jobs, held.bytes.div_ceil(1024));
-            let start = std::time::Instant::now();
+            let start = (self.now)();
             while self.full(&held, bytes) {
                 self.room.wait(&mut held);
             }
-            let waited = start.elapsed();
+            let waited = (self.now)().saturating_duration_since(start);
             let ns = u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX);
             reims_vgpu_vulkan::answer::count_kind_by(BOUND_WAIT_NS, ns);
             log::debug!(
@@ -179,13 +182,14 @@ impl<T> Drop for Leaving<T> {
 }
 
 impl ViewsLetGo {
-    /// The views' let-go worker, at most [`MOST_WAITING`] jobs and [`MOST_BYTES`] of views held.
-    pub(crate) fn new() -> Self {
-        Self::bounded(MOST_WAITING, MOST_BYTES)
+    /// The views' let-go worker, at most [`MOST_WAITING`] jobs and [`MOST_BYTES`] of views held,
+    /// its waits at the bound timed on `now`, the platform's clock.
+    pub(crate) fn new(now: Now) -> Self {
+        Self::bounded(MOST_WAITING, MOST_BYTES, now)
     }
 
     /// The views' let-go worker, at most `most_jobs` jobs and `most_bytes` of views held.
-    fn bounded(most_jobs: usize, most_bytes: u64) -> Self {
+    fn bounded(most_jobs: usize, most_bytes: u64, now: Now) -> Self {
         ViewsLetGo {
             worker: Worker::new("reims-vgpu.graphics-views-let-go"),
             load: Arc::new(Load {
@@ -194,6 +198,7 @@ impl ViewsLetGo {
                 most_kib: AtomicU64::new(0),
                 most_jobs,
                 most_bytes,
+                now,
             }),
         }
     }
@@ -262,16 +267,27 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use reims_vgpu_vulkan::core::platform::os::MonoTime;
+
     use super::*;
     use crate::platform::counted;
+
+    /// A clock a millisecond later at each read.
+    fn ticks() -> Now {
+        let at = Arc::new(AtomicU64::new(0));
+        Arc::new(move || MonoTime::from_nanos(at.fetch_add(1_000_000, Ordering::Relaxed)))
+    }
 
     /// Runs `hand` on a thread of its own: a receiver told once it returned.
     fn handed(hand: impl FnOnce() + Send + 'static) -> mpsc::Receiver<()> {
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            hand();
-            let _ = tx.send(());
-        });
+        std::thread::Builder::new()
+            .name("views-let-go-test".into())
+            .spawn(move || {
+                hand();
+                let _ = tx.send(());
+            })
+            .expect("a test thread");
         rx
     }
 
@@ -280,7 +296,7 @@ mod tests {
     /// for nothing
     #[test]
     fn a_release_past_the_bound_waits_for_room_and_is_counted() {
-        let let_go = Arc::new(ViewsLetGo::bounded(2, u64::MAX));
+        let let_go = Arc::new(ViewsLetGo::bounded(2, u64::MAX, ticks()));
         let waits = counted(BOUND_WAITS);
         let_go.worker.hold();
         let_go.drop_later(1, 1, 0, ());
@@ -307,7 +323,7 @@ mod tests {
     /// where nothing else is held
     #[test]
     fn views_past_the_cap_wait_and_one_past_it_alone_is_taken() {
-        let let_go = Arc::new(ViewsLetGo::bounded(100, 1000));
+        let let_go = Arc::new(ViewsLetGo::bounded(100, 1000, ticks()));
         let_go.worker.hold();
         let alone = Arc::clone(&let_go);
         handed(move || alone.drop_later(1, 1, 5000, ()))
@@ -334,7 +350,7 @@ mod tests {
     fn past_the_bound_releases_wait_and_teardowns_do_not() {
         const WAITERS: u64 = 3;
         const TEARDOWNS: u64 = 2 * MOST_WAITING as u64;
-        let let_go = Arc::new(ViewsLetGo::new());
+        let let_go = Arc::new(ViewsLetGo::new(ticks()));
         let before = [BOUND_WAITS, BOUND_WAIT_NS, HELD_MOST_KIB].map(counted);
         let_go.worker.hold();
         // The cap's bytes in four releases, then the jobs' bound in releases of no bytes.
@@ -350,14 +366,18 @@ mod tests {
                 handed(move || release.drop_later(1000 + i, 1000 + i, 1 << 20, ()))
             })
             .collect();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while counted(BOUND_WAITS) - before[0] < WAITERS {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the releases reach the bound"
-            );
+        // At most 10 s for the releases' threads to reach the bound.
+        for _ in 0..10_000 {
+            if counted(BOUND_WAITS) - before[0] >= WAITERS {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
+        assert_eq!(
+            counted(BOUND_WAITS) - before[0],
+            WAITERS,
+            "the releases reach the bound"
+        );
         let more = Arc::clone(&let_go);
         handed(move || {
             for i in 0..TEARDOWNS {
@@ -395,7 +415,7 @@ mod tests {
     /// The gauge's count is the most KiB of views held at once, however many come after
     #[test]
     fn the_gauge_counts_the_most_kib_of_views_held_at_once() {
-        let let_go = ViewsLetGo::bounded(100, u64::MAX);
+        let let_go = ViewsLetGo::bounded(100, u64::MAX, ticks());
         let before = counted(HELD_MOST_KIB);
         let_go.worker.hold();
         for key in 0..3 {
