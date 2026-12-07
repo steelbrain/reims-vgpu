@@ -79,7 +79,9 @@ impl HostUse {
     }
 }
 
-/// A whole disk of the host's: a disk on a controller, or a loop device over a file.
+/// A whole disk of the host's: a disk on a controller, or a loop device over a file. On
+/// Windows, a disk the host uses on a USB device, as the USB guard names it (usb/pnp.rs): its
+/// `kernel` is `PhysicalDriveN`, its `path` `\\.\PhysicalDriveN`, and it has no `devs`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostDisk {
     /// The kernel's name for it: `sda`, `nvme0n1`, `loop7`.
