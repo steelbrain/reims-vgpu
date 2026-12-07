@@ -521,6 +521,71 @@ fn runs_hash(runs: &[(u64, u64)]) -> u64 {
         })
 }
 
+/// The host addresses of the guest pages of `runs` in the mapping of the guest's RAM `memory`
+/// names, as runs ([`crate::device_writes::sorted`]): what the host's devices' writes of them
+/// name; none where the device has no map. A page the map does not hold is left out. Ring 0
+/// takes them at a `SURFACE_PAGES`' begin from the map the decoder keeps, set once at the
+/// device's make, with no lock held (`GraphicsDecoder::wait_copies_into`); the views from their
+/// own, the same.
+pub(crate) fn host_runs<P: Platform>(
+    memory: Option<&MemoryMap<P>>,
+    runs: &[RgfxPageRun],
+) -> Vec<Range<u64>> {
+    crate::device_writes::page_runs(&host_pages(memory, runs), GUEST_PAGE)
+}
+
+/// [`host_runs`]' pages, one host address each, run by run: each run's pages from its
+/// first, a page apart, those the map holds. A run is walked only where it meets the map's
+/// ranges, and the walk ends once it has walked as many pages as the map holds, so runs the
+/// guest wrote wrong (one past its RAM, or the same RAM named again and again), which a
+/// `SURFACE_PAGES`'s begin takes before its runs are checked, cost no more than the guest's
+/// RAM.
+fn host_pages<P: Platform>(memory: Option<&MemoryMap<P>>, runs: &[RgfxPageRun]) -> Vec<u64> {
+    let Some(memory) = memory else {
+        return Vec::new();
+    };
+    let ranges = memory.ranges();
+    let mut left = (ranges.iter()).fold(0u64, |sum, r| {
+        sum.saturating_add(r.physical_length.div_ceil(GUEST_PAGE))
+    });
+    let mut pages = Vec::new();
+    for r in runs {
+        let end = r.address.saturating_add(r.length);
+        // The run's first page not walked yet: the ranges are in address order, and a page
+        // two of them hold is walked once.
+        let mut next = r.address;
+        for range in ranges {
+            let from = next.max(range.physical_address);
+            let to = end.min(range.physical_end);
+            if from >= to {
+                continue;
+            }
+            let skip = (from - r.address).div_ceil(GUEST_PAGE);
+            let Some(mut at) =
+                (skip.checked_mul(GUEST_PAGE)).and_then(|s| r.address.checked_add(s))
+            else {
+                continue;
+            };
+            while at < to {
+                if left == 0 {
+                    return pages;
+                }
+                left -= 1;
+                let host = memory.virtual_address_for_physical(at, GUEST_PAGE);
+                if !host.is_null() {
+                    pages.push(host.addr().to_u64());
+                }
+                let Some(after) = at.checked_add(GUEST_PAGE) else {
+                    break;
+                };
+                at = after;
+            }
+            next = next.max(at);
+        }
+    }
+    pages
+}
+
 /// The key of what is let go of on a worker wherever its last hold goes: on the views' let-go
 /// worker a view's mapping ([`SurfaceView`]'s drop), and on the surface worker a `Managed`
 /// buffer's CPU copy's buffer, which a deallocator the platform runs from its release holds
@@ -1089,8 +1154,9 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// The read-only pages blocks that are not unchanging made, by their guest's why ([`whys`]).
     read_only_whys: [whys::WhyCounts; whys::WHYS],
     /// The device's resets so far: a `SURFACE_PAGES` begun before the last makes no view
-    /// ([`Settle`]).
-    resets: u64,
+    /// ([`Settle`]). Raised under the views' lock ([`Self::reset`]), and read without it on ring 0
+    /// at a `SURFACE_PAGES`' begin (`GraphicsDecoder::begin_surface_pages`), which shares it.
+    resets: Arc<AtomicU64>,
     /// The guest RAM the live pages blocks' imports cover ([`overlaps`]).
     coverage: Arc<Mutex<overlaps::Coverage>>,
     /// The addresses the host gives the pages blocks' views ([`Self::pages_address`]).
@@ -1145,10 +1211,12 @@ impl<P: Platform> Released<P> {
 }
 
 impl<P: Platform> SurfaceViews<P> {
-    /// No views, made through `memory`, each let go of on `teardown` ([`SurfaceView`]).
+    /// No views, made through `memory`, each let go of on `teardown` ([`SurfaceView`]), the
+    /// device's resets counted in `resets`, which ring 0 reads ([`Self::resets`]).
     pub(crate) fn new(
         memory: Option<(Arc<MemoryMap<P>>, Lease)>,
         teardown: Option<Arc<ViewsLetGo>>,
+        resets: Arc<AtomicU64>,
     ) -> Self {
         SurfaceViews {
             memory,
@@ -1160,7 +1228,7 @@ impl<P: Platform> SurfaceViews<P> {
             cache: VecDeque::new(),
             counts: ViewCounts::default(),
             read_only_whys: [whys::WhyCounts::default(); whys::WHYS],
-            resets: 0,
+            resets,
             coverage: Arc::default(),
             view_addresses: Arc::new(Mutex::new(HostAddresses::imports())),
             known_imports: None,
@@ -1400,7 +1468,7 @@ impl<P: Platform> SurfaceViews<P> {
     ) -> RaiseResult<Option<Result<(), PagesRefusal>>> {
         let (old, found) = {
             let mut v = views.lock();
-            if v.resets != settle.resets {
+            if v.resets() != settle.resets {
                 return Ok(None);
             }
             let old = (
@@ -1502,7 +1570,7 @@ impl<P: Platform> SurfaceViews<P> {
     ) -> Option<bool> {
         let old = {
             let mut v = views.lock();
-            if v.resets != settle.resets {
+            if v.resets() != settle.resets {
                 return None;
             }
             let Ok(key) = v.checked_runs(platform, pages, runs) else {
@@ -1528,7 +1596,7 @@ impl<P: Platform> SurfaceViews<P> {
     pub(crate) fn deferred(views: &Mutex<SurfaceViews<P>>, block: u64, settle: &Settle) -> bool {
         let old = {
             let mut v = views.lock();
-            if v.resets != settle.resets {
+            if v.resets() != settle.resets {
                 return false;
             }
             (
@@ -1558,7 +1626,7 @@ impl<P: Platform> SurfaceViews<P> {
         settle: &Settle,
     ) -> Option<Result<(), PagesRefusal>> {
         let mut v = views.lock();
-        if v.resets != settle.resets {
+        if v.resets() != settle.resets {
             return None;
         }
         let old = (
@@ -2024,9 +2092,10 @@ impl<P: Platform> SurfaceViews<P> {
         self.laid_out.remove(&block)
     }
 
-    /// The device's resets so far ([`Settle`]).
+    /// The device's resets so far ([`Settle`]): Acquire, as ring 0 reads it without the lock
+    /// that [`Self::reset`] raises it under.
     pub(crate) fn resets(&self) -> u64 {
-        self.resets
+        self.resets.load(Ordering::Acquire)
     }
 
     /// Whether the block at `m.block_offset` is named, by a view or by its runs, where its
@@ -2356,59 +2425,12 @@ impl<P: Platform> SurfaceViews<P> {
     /// memory map names, as runs ([`crate::device_writes::sorted`]): what the host's devices'
     /// writes of them name. A page the map does not hold is left out.
     pub(crate) fn host_runs(&self, runs: &[RgfxPageRun]) -> Vec<Range<u64>> {
-        crate::device_writes::page_runs(&self.host_pages(runs), GUEST_PAGE)
+        host_runs(self.memory.as_ref().map(|(memory, _)| &**memory), runs)
     }
 
-    /// [`Self::host_runs`]'s pages, one host address each, run by run: each run's pages from its
-    /// first, a page apart, those the map holds. A run is walked only where it meets the map's
-    /// ranges, and the walk ends once it has walked as many pages as the map holds, so runs the
-    /// guest wrote wrong (one past its RAM, or the same RAM named again and again), which a
-    /// `SURFACE_PAGES`'s begin takes before its runs are checked, cost no more than the guest's
-    /// RAM.
+    /// [`Self::host_runs`]'s pages ([`host_pages`]).
     fn host_pages(&self, runs: &[RgfxPageRun]) -> Vec<u64> {
-        let Some((memory, _)) = &self.memory else {
-            return Vec::new();
-        };
-        let ranges = memory.ranges();
-        let mut left = (ranges.iter()).fold(0u64, |sum, r| {
-            sum.saturating_add(r.physical_length.div_ceil(GUEST_PAGE))
-        });
-        let mut pages = Vec::new();
-        for r in runs {
-            let end = r.address.saturating_add(r.length);
-            // The run's first page not walked yet: the ranges are in address order, and a page
-            // two of them hold is walked once.
-            let mut next = r.address;
-            for range in ranges {
-                let from = next.max(range.physical_address);
-                let to = end.min(range.physical_end);
-                if from >= to {
-                    continue;
-                }
-                let skip = (from - r.address).div_ceil(GUEST_PAGE);
-                let Some(mut at) =
-                    (skip.checked_mul(GUEST_PAGE)).and_then(|s| r.address.checked_add(s))
-                else {
-                    continue;
-                };
-                while at < to {
-                    if left == 0 {
-                        return pages;
-                    }
-                    left -= 1;
-                    let host = memory.virtual_address_for_physical(at, GUEST_PAGE);
-                    if !host.is_null() {
-                        pages.push(host.addr().to_u64());
-                    }
-                    let Some(after) = at.checked_add(GUEST_PAGE) else {
-                        break;
-                    };
-                    at = after;
-                }
-                next = next.max(at);
-            }
-        }
-        pages
+        host_pages(self.memory.as_ref().map(|(memory, _)| &**memory), runs)
     }
 
     /// A view of the guest RAM runs `runs`, `(address, length)` in order, that hold a surface of
@@ -2636,7 +2658,9 @@ impl<P: Platform> SurfaceViews<P> {
     /// let go of in a refusal scope, as no block names its pages any more; what the views did is
     /// still counted.
     pub(crate) fn reset(&mut self) {
-        self.resets += 1;
+        // Raised under the views' lock, before the views go: a `SURFACE_PAGES` begun before it
+        // makes nothing, whichever thread read the count.
+        self.resets.fetch_add(1, Ordering::Release);
         let views = std::mem::take(&mut self.by_block);
         let private = std::mem::take(&mut self.private);
         let cache = std::mem::take(&mut self.cache);
@@ -6958,6 +6982,137 @@ pub(super) mod tests {
             panic!("the walk of a run near 2^63 bytes did not end in 10 s");
         };
         assert_eq!(walked, std::slice::from_ref(&(host..host + ram)));
+    }
+
+    /// A one-page `SURFACE_PAGES` of the block at `BLOCK` over the RAM's second page, and its
+    /// run.
+    fn one_page_pages(page: u64) -> (RgfxSurfacePages, [RgfxPageRun; 1]) {
+        let m = RgfxSurfacePages {
+            header: header(RGFX_CMD_SURFACE_PAGES),
+            run_count: 1,
+            block_offset: BLOCK,
+            block_size: 0x3000,
+            runs_offset: BLOCK + 0x2000,
+            length: page,
+            ..RgfxSurfacePages::default()
+        };
+        let runs = [RgfxPageRun {
+            address: RAM + page,
+            length: page,
+        }];
+        (m, runs)
+    }
+
+    /// A `SURFACE_PAGES` begun before the device's reset, whose count ring 0 reads with no lock
+    /// held, makes nothing and answers nothing, as when its begin took the views' lock: its
+    /// carry-out after the reset finds the count raised. One begun after the reset reads it
+    /// raised, and makes its view
+    #[test]
+    fn a_pages_begun_before_a_reset_makes_nothing_and_one_after_makes_its_view() {
+        let r = rig(64);
+        let (m, runs) = one_page_pages(r.page);
+        let settle = r.dec.begin_surface_pages(BLOCK);
+        r.dec.shared.surface_views.lock().reset();
+        assert_eq!(
+            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, 0, None, &settle),
+            None,
+            "nothing is owed: the device was reset since its begin"
+        );
+        drop(settle);
+        assert!(
+            !r.dec.views_of_surfaces().by_block.contains_key(&BLOCK),
+            "and nothing made"
+        );
+        let settle = r.dec.begin_surface_pages(BLOCK);
+        assert_eq!(
+            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, 0, None, &settle),
+            Some(RGFX_STATUS_OK)
+        );
+        drop(settle);
+        assert!(r.dec.views_of_surfaces().by_block.contains_key(&BLOCK));
+    }
+
+    /// Ring 0's begins racing the device's resets on another thread: each `SURFACE_PAGES` makes
+    /// its view and answers, or, only where a reset came since its begin, makes nothing and
+    /// answers nothing; after the resets one answers as before
+    #[test]
+    fn pages_begun_while_resets_race_answer_or_owe_nothing_after_one() {
+        const ROUNDS: u64 = 200;
+        let r = rig(64);
+        let (m, runs) = one_page_pages(r.page);
+        let shared = Arc::clone(&r.dec.shared);
+        let resets = std::thread::Builder::new()
+            .name("views-resets-test".into())
+            .spawn(move || {
+                for _ in 0..ROUNDS {
+                    shared.surface_views.lock().reset();
+                    std::thread::yield_now();
+                }
+            })
+            .expect("a test thread");
+        for _ in 0..ROUNDS {
+            let settle = r.dec.begin_surface_pages(BLOCK);
+            let status = (r.dec).carry_out_surface_pages(&r.device, &m, &runs, 0, None, &settle);
+            let now = r.dec.shared.views_resets.load(Ordering::Acquire);
+            match status {
+                Some(status) => assert_eq!(status, RGFX_STATUS_OK),
+                None => assert!(
+                    now > settle.resets,
+                    "nothing is owed only where a reset came since its begin"
+                ),
+            }
+            drop(settle);
+        }
+        resets.join().expect("the resets ended");
+        let settle = r.dec.begin_surface_pages(BLOCK);
+        assert_eq!(
+            (r.dec).carry_out_surface_pages(&r.device, &m, &runs, 0, None, &settle),
+            Some(RGFX_STATUS_OK)
+        );
+    }
+
+    /// Ring 0 takes a `SURFACE_PAGES`' host pages, before its begin, from the guest's memory map
+    /// the decoder keeps, with no lock held (`ring_host_runs`): none before the map is set, the
+    /// map's once it is, as the views take them. The map is set once, at the device's make, and
+    /// one given again is ignored, so neither the ring's nor the views' changes
+    #[test]
+    fn ring_0_takes_host_pages_from_the_map_set_once() {
+        let p = Arc::new(FakePlatform::new());
+        let page = p.vm().page_size();
+        let size = BLOCK + 0x10_0000 + RGFX_CURSOR_SPAN;
+        let region = Arc::new(Region::new(size as usize).unwrap());
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
+        let map_of = |ram: &GuestRam| {
+            p.fake_vm().adopt(ram);
+            let mut desc = MemoryMapDescriptor::new();
+            for r in ram.ranges() {
+                desc.add_range(GuestPhysicalRange {
+                    physical_address: r.physical_address,
+                    physical_length: r.physical().physical_length,
+                    host_address: r.host(),
+                });
+            }
+            MemoryMap::new(Arc::clone(&p), &desc).unwrap()
+        };
+        let runs = [RgfxPageRun {
+            address: RAM,
+            length: page,
+        }];
+        assert!(dec.ring_host_runs(&runs).is_empty(), "no map yet");
+        let first = GuestRam::with_range(RAM, 4 * page).unwrap();
+        dec.set_guest_memory(map_of(&first), Arc::new(()));
+        let host = first.host_addr(RAM).unwrap().addr().to_u64();
+        let named = std::slice::from_ref(&(host..host + page));
+        assert_eq!(dec.ring_host_runs(&runs), named, "the map's");
+        // Another map, which holds none of the runs' pages, given again.
+        let second = GuestRam::with_range(RAM + 0x1000_0000, 4 * page).unwrap();
+        dec.set_guest_memory(map_of(&second), Arc::new(()));
+        assert_eq!(dec.ring_host_runs(&runs), named, "the first map is kept");
+        assert_eq!(
+            dec.shared.surface_views.lock().host_runs(&runs),
+            named,
+            "the views' too"
+        );
     }
 
     /// The fake imports of [`released_pages_views_are_kept_at_most_32_none_of_their_imports_known`]:

@@ -1134,6 +1134,15 @@ pub(crate) struct Shared<P: Platform> {
     managed_at_copy: AtomicBool,
     /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]).
     surface_views: Mutex<surface_pages::SurfaceViews<P>>,
+    /// The device's resets so far, the views' count ([`surface_pages::SurfaceViews::resets`]):
+    /// raised under the views' lock at the reset, and read without it, Acquire, at a
+    /// `SURFACE_PAGES`' begin on ring 0 ([`GraphicsDecoder::begin_surface_pages`]).
+    views_resets: Arc<AtomicU64>,
+    /// The guest's memory map, which the views map their pages through too, set once at the
+    /// device's make ([`GraphicsDecoder::set_guest_memory`]): what ring 0 takes the host pages of
+    /// a `SURFACE_PAGES`' runs from before its begin, with no lock held
+    /// ([`GraphicsDecoder::wait_copies_into`]).
+    guest_memory: OnceLock<Arc<MemoryMap<P>>>,
     /// The timer of the views' cache's age, where it runs ([`GraphicsDecoder::start_views_age`]),
     /// stopped as the decoder goes.
     views_age: OnceLock<surface_pages::age::AgeStop>,
@@ -1807,6 +1816,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         super::summary::start(&platform);
         super::trip::start(&platform);
         let made_at = platform.clock().now_mono();
+        // The views' reset count, which ring 0 reads without the views' lock.
+        let views_resets = Arc::new(AtomicU64::new(0));
         let views_now: surface_cache::Now = {
             let platform = Arc::clone(&platform);
             Arc::new(move || platform.clock().now_mono())
@@ -1834,7 +1845,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             pins_in_blocks: AtomicBool::new(false),
             refuses_shared_heaps: AtomicBool::new(false),
             managed_at_copy: AtomicBool::new(false),
-            surface_views: Mutex::new(surface_pages::SurfaceViews::new(None, None)),
+            surface_views: Mutex::new(surface_pages::SurfaceViews::new(
+                None,
+                None,
+                Arc::clone(&views_resets),
+            )),
+            views_resets,
+            guest_memory: OnceLock::new(),
             views_age: OnceLock::new(),
             block_lives: Mutex::new(HashMap::new()),
             views_logged_at: AtomicU64::new(made_at.as_nanos()),
@@ -2051,15 +2068,25 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`surface_pages`]): with it, and a host page of the guest's size, the device carries out
     /// `SURFACE_PAGES` ([`Self::surface_pages_available`]).
     /// `lease` is the platform's hold on the guest's RAM, which each view keeps, and each
-    /// import of its bytes until the platform has run its deallocator.
+    /// import of its bytes until the platform has run its deallocator. Set once, at the device's
+    /// make, before any message: the map never changes after, and a second is ignored, logged, so
+    /// ring 0 reads the map it keeps with no lock held ([`Self::wait_copies_into`]).
     pub(crate) fn set_guest_memory(
         &mut self,
         memory: Arc<MemoryMap<P>>,
         lease: Arc<dyn std::any::Any + Send + Sync>,
     ) {
+        if self.shared.guest_memory.set(Arc::clone(&memory)).is_err() {
+            log::warn!(
+                target: "reims_vgpu::graphics",
+                "the guest's memory map was given again: the first is kept"
+            );
+            return;
+        }
         let teardown = Some(Arc::clone(&self.shared.views_let_go));
+        let resets = Arc::clone(&self.shared.views_resets);
         *self.shared.surface_views.lock() =
-            surface_pages::SurfaceViews::new(Some((memory, lease)), teardown);
+            surface_pages::SurfaceViews::new(Some((memory, lease)), teardown, resets);
     }
 
     /// Runs the views' cache's age bound on a timer of its own from now on, the platform's clock
@@ -2340,7 +2367,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if runs.is_empty() {
             return;
         }
-        let host = self.shared.surface_views.lock().host_runs(runs);
+        let host = self.ring_host_runs(runs);
         if !self.surface_caches.wait_copies_into(&host, PAGES_COPY_WAIT) {
             log::warn!(
                 target: "reims_vgpu::graphics",
@@ -2352,10 +2379,22 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// The host's pages of `runs` in the guest's memory map, as runs
+    /// ([`surface_pages::host_runs`]), from the map set once at the device's make, with no lock
+    /// held: what ring 0 waits for the copies into before a `SURFACE_PAGES`' begin.
+    pub(crate) fn ring_host_runs(&self, runs: &[RgfxPageRun]) -> Vec<std::ops::Range<u64>> {
+        surface_pages::host_runs(self.shared.guest_memory.get().map(|memory| &**memory), runs)
+    }
+
     /// Begins `SURFACE_PAGES` of the block at `block`, in ring order: until the returned
-    /// [`worker::Settle`] drops, every message that names the block waits for it.
+    /// [`worker::Settle`] drops, every message that names the block waits for it. The device's
+    /// resets so far, which the settle keeps, are read with no lock held, Acquire: the reset
+    /// raises them under the views' lock before it lets go of the views, and is told with ring
+    /// 0's take held, after every message a lane began before it (`reims_vgpu_graphics`'
+    /// `Shared::tell_reset`), so a begin before the reset reads the count before it and makes
+    /// nothing, and one after reads it raised, as when the begin took the lock.
     pub(crate) fn begin_surface_pages(&self, block: u64) -> worker::Settle {
-        let resets = self.shared.surface_views.lock().resets();
+        let resets = self.shared.views_resets.load(Ordering::Acquire);
         let begun = self.platform.clock().now_mono();
         self.shared.unsettled.begin(block, resets, begun)
     }
