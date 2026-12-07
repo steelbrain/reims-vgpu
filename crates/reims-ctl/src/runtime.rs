@@ -1092,9 +1092,10 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
     })
 }
 
-/// Whether an x86-64 Windows VM asks WHPX to leave nested virtualization off
-/// (`-accel whpx,nested-virt=off`), where `qemu`'s `whpx-accel` exposes the property
-/// ([`crate::install::object_has_property`]).
+/// Whether an x86-64 VM on WHPX asks for a partition without nested virtualization
+/// (`-accel whpx,nested-virt=off`): where `qemu`'s `whpx-accel` has the property
+/// ([`crate::install::object_has_property`]), which an older QEMU, ending at its start on it, has
+/// not.
 fn whpx_nested_virt_off(vm: &Vm, host: Host, qemu: &Path) -> bool {
     vm.config.profile == Profile::Q35X86_64
         && vm.config.profile.accel(host) == "whpx"

@@ -197,8 +197,9 @@ pub struct Ctx {
     pub sound: crate::os::SoundDevices,
     /// Whether the host's KVM offers VMX to guests ([`crate::host::kvm_nested_vmx`]).
     pub nested_vmx: bool,
-    /// Whether an x86-64 Windows VM disables WHPX nested virtualization
-    /// (`-accel whpx,nested-virt=off`): set when QEMU's `whpx-accel` lists `nested-virt`.
+    /// Whether an x86-64 VM on WHPX runs in a partition without nested virtualization
+    /// (`-accel whpx,nested-virt=off`), which its guest has no VMX to use: only a VM on KVM gets
+    /// `vmx=on`. Set where the QEMU it runs has `whpx-accel`'s `nested-virt`.
     pub whpx_nested_virt_off: bool,
     /// What an x86-64 guest's CPU line names in place of reims-ctl's own model on a host whose
     /// CPU lacks AVX2 ([`crate::host::host_model_without_avx2`]); None on any other host.
@@ -2422,8 +2423,11 @@ pub(crate) mod tests {
         assert!(!arm_inv.args.iter().any(|a| a.contains("sha-ni")));
     }
 
+    /// A Windows host's x86-64 VM runs on `-accel whpx,nested-virt=off` where the QEMU it runs has
+    /// `whpx-accel`'s `nested-virt`, and on `-accel whpx` where it has not; KVM's accelerator takes
+    /// no such switch.
     #[test]
-    fn whpx_disables_nested_virt_when_qemu_supports_it() {
+    fn a_whpx_vm_leaves_nested_virtualization_off_where_qemu_has_the_switch() {
         let windows = Host {
             arch: Arch::X86_64,
             os: Os::Windows,
