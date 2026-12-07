@@ -1094,7 +1094,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
 fn avx512_xstate(vm: &Vm, host: Host, qemu: &Path) -> bool {
     vm.config.profile == Profile::Q35X86_64
         && qemu::avx512_xstate(
-            vm.config.profile.accel(host) == "kvm",
+            matches!(vm.config.profile.accel(host), "kvm" | "whpx"),
             crate::host::avx512_xstate_offsets(),
             || crate::opencore::holds_guest_kexts(vm),
             || crate::install::cpu_has_property(qemu, "x-avx512-xstate") == Some(true),
