@@ -297,6 +297,8 @@ struct Shell {
     delegate: Retained<WindowDelegate>,
     /// Whether it is borderless.
     borderless: bool,
+    /// The reduced content aspect ratio last set on a titled window.
+    aspect: Option<(u16, u16)>,
     /// The CoreGraphics display of the screen it opened on, which a borderless window fills
     /// again when the screens change.
     screen: Option<u32>,
@@ -616,8 +618,14 @@ fn windowed(
     msg::get("setFrame:display:", || {
         window.setFrame_display(frame, false)
     });
-    step_resizes(&window);
     window
+}
+
+/// Locks a titled window's content to the reduced aspect ratio of the guest mode.
+fn lock_content_aspect(window: &NSWindow, aspect: (u16, u16)) {
+    msg::get("setContentAspectRatio:", || {
+        window.setContentAspectRatio(NSSize::new(f64::from(aspect.0), f64::from(aspect.1)));
+    });
 }
 
 /// The content resize increments of a windowed window at backing scale `scale`: a step of the
@@ -835,17 +843,29 @@ pub(crate) fn open(window: &Arc<Window>, mtm: MainThreadMarker) {
     if window.is_closed() || view_of(window.id(), mtm).is_some() {
         return;
     }
-    let borderless = crate::env::settings().borderless;
+    let settings = crate::env::settings();
+    let borderless = settings.borderless;
     let target = screens::screen_for_port(window.port()).map(|s| s.id);
     let screen = target
         .and_then(|id| screen_with_id(id, mtm))
         .or_else(|| main_screen(mtm));
-    let ns_window = if borderless {
-        self::borderless(screen.as_deref(), mtm)
+    let (ns_window, aspect) = if borderless {
+        (self::borderless(screen.as_deref(), mtm), None)
     } else {
         let taken = windowed_frames(None, mtm);
         let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
-        windowed(screen.as_deref(), mode, &taken, mtm)
+        let ns_window = windowed(screen.as_deref(), mode, &taken, mtm);
+        let aspect = if settings.lock_aspect {
+            let aspect = geometry::reduced_aspect(mode);
+            if let Some(aspect) = aspect {
+                lock_content_aspect(&ns_window, aspect);
+            }
+            aspect
+        } else {
+            step_resizes(&ns_window);
+            None
+        };
+        (ns_window, aspect)
     };
     let frame = msg::get("frame", || ns_window.frame());
     let bounds = msg::get("contentRectForFrameRect:", || {
@@ -864,6 +884,7 @@ pub(crate) fn open(window: &Arc<Window>, mtm: MainThreadMarker) {
         view: view.clone(),
         delegate,
         borderless,
+        aspect,
         screen: screen.as_deref().and_then(display_id),
     });
     window.surface().set_layer(view.layer_ref());
@@ -919,17 +940,34 @@ pub(crate) fn close(id: u64, mtm: MainThreadMarker) {
 /// The guest of window `id` set a mode: a window following the guest's mode is resized for it
 /// (module doc), and the image is laid out again.
 pub(crate) fn guest_mode_changed(id: u64, mtm: MainThreadMarker) {
-    let found = OPEN
-        .get(mtm)
-        .borrow()
-        .iter()
-        .find(|s| s.id == id)
-        .map(|s| (s.window.clone(), s.view.clone(), s.delegate.clone()));
-    let Some((window, view, delegate)) = found else {
-        return;
+    let (window, view, delegate, mode, aspect) = {
+        let mut open = OPEN.get(mtm).borrow_mut();
+        let Some(shell) = open.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        let mode = shell.view.guest_mode();
+        let aspect = if crate::env::settings().lock_aspect && !shell.borderless {
+            mode.and_then(geometry::reduced_aspect)
+                .filter(|&ratio| Some(ratio) != shell.aspect)
+        } else {
+            None
+        };
+        if let Some(ratio) = aspect {
+            shell.aspect = Some(ratio);
+        }
+        (
+            shell.window.clone(),
+            shell.view.clone(),
+            shell.delegate.clone(),
+            mode,
+            aspect,
+        )
     };
+    if let Some(ratio) = aspect {
+        lock_content_aspect(&window, ratio);
+    }
     if delegate.follows_guest_mode()
-        && let Some(mode) = view.guest_mode()
+        && let Some(mode) = mode
     {
         let taken = windowed_frames(Some(id), mtm);
         follow(&window, &delegate, mode, &taken, mtm);
