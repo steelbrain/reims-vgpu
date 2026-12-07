@@ -2899,8 +2899,8 @@ Probe: `oracle_aliasbuf DEVICE 16`, 12-02: the AMD Radeon Pro 5300M (m3-max-8020
 UHD Graphics 630 (m3-max-80202) under macOS 26.7.1 (25G241), the M3 Max under macOS 27.0.1
 (26A434, m3-max-80204). It asks whether Metal orders a GPU write through one resource before a
 read through another resource over the same memory, as the host's runtime holds two imports of
-the same guest pages for two pages blocks that overlap (`decode::surface_pages::overlaps`), which
-its hazard tracking does not tie together. Two Shared buffers, A and B, made by
+the same guest pages for two pages blocks that overlap (`decode::surface_pages`, "Pages blocks"),
+which its hazard tracking does not tie together. Two Shared buffers, A and B, made by
 `newBufferWithBytesNoCopy:` over one `vm_allocate`d range of 256 KiB, with the device's hazard
 tracking unless a case says Untracked. Each run the CPU sets every word to 0x11111111; a kernel
 that spins 65536 rounds a thread writes word i through the writer's buffer, and the reader copies
@@ -2924,7 +2924,7 @@ tracking is the resources', and the Macs differ past it *(class 2)*.
 What our stack does *(class 2: the M3's answer)*: the rt platform's hazard tracking is its
 imports', and two pages blocks over some of the same guest pages are two imports, which it does
 not tie together, so a read through one in flight with a write through the other is not ordered
-after it, as on the M3 (`decode::surface_pages::overlaps`, counted `pages-block-overlaps`).
+after it, as on the M3 (`decode::surface_pages`, "Pages blocks").
 ## Q52: where the bundle answered nil or refused and Metal may end the process
 
 Probe: `oracle_aborts DEVICE`, 12-02, every case in a child process of its own, Metal's validation

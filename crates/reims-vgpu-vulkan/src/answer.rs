@@ -175,13 +175,12 @@ pub fn out_of_host_memory_count() -> u64 {
 /// library's create other than OK (`dynamic-library-create-failed`) and makes no function handle
 /// (`function-handle-unmade`), fails a pipeline create's finish (`pipeline-finish-failed`),
 /// answers refused a compute pipeline create held for its stage's fill (`stage-create-refused`)
-/// and carries out no message a raise kept it from (`decode-faulted`), and as a pages block's runs
-/// meet another live block's (`pages-block-overlaps`, and the most live at once,
-/// `pages-block-overlaps-live-most`), the platform refuses a copy of the surfaces' device caches'
-/// own (`surface-copy-refused`) or a writers' fence update (`surface-fence-refused`) and the
-/// decoder a deferred block's `SURFACE_PAGES` (`surface-carry-refused`, and their bytes,
-/// `surface-carry-refused-bytes`), the platform refuses the display's view, colour table or frame
-/// (`display-view-refused`, `display-table-refused`, `display-frame-refused`), a ring-0 answer
+/// and carries out no message a raise kept it from (`decode-faulted`), and as the platform refuses
+/// a copy of the surfaces' device caches' own (`surface-copy-refused`) or a writers' fence update
+/// (`surface-fence-refused`) and the decoder a deferred block's `SURFACE_PAGES`
+/// (`surface-carry-refused`, and their bytes, `surface-carry-refused-bytes`), the platform refuses
+/// the display's view, colour table or frame (`display-view-refused`, `display-table-refused`,
+/// `display-frame-refused`), a ring-0 answer
 /// goes on its ring a frame or more late over a make (`slow-answer-over-make`, and the longest,
 /// `slow-answer-over-make-max-ns`) or meets the dispatches' first-use waits
 /// (`slow-answer-first-use-waits`, of `rt-first-use-variant-waits`), pipeline creates' replies

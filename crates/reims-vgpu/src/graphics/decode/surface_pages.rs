@@ -170,6 +170,12 @@
 //! rate. Frees overlapped 11 and 10 of about 14,800 submissions in the two forms, so on the Iris
 //! what keeping the views saves is their mapping, not the imports' frees.
 //!
+//! Two pages blocks over some of the same guest pages are two views, with two imports, which the
+//! runtime's hazard tracking does not tie together, and no tie between them is built: Metal does
+//! not order a write through one no-copy buffer before a read through another over the same pages
+//! either, on the M3 Max not even into the next command buffer of the queue, nor on the Radeon Pro
+//! 5300M before a blit's read (**measured** 2026-12-02, docs/graphics-kext/dgpu-oracle.md, Q51).
+//!
 //! **Read-only pages blocks** (`RGFX_SURFACE_PAGES_READ_ONLY`). A block of pages its process maps
 //! read-only takes only buffers whose GPU writes are dropped ([`READ_ONLY_OPTION`]), which the
 //! platform makes over a copy of their pages (docs/accuracy-ledger.md, `read-only-pages-written`;
@@ -1098,9 +1104,6 @@ pub(crate) struct Private<P: Platform> {
     /// Why its guest found its pages not unchanging, for a read-only block that is not
     /// (`RGFX_SURFACE_PAGES_WHY_SHIFT`, [`whys`]): a diagnostic; 0 for every other block.
     why: u8,
-    /// Its runs in the coverage of the live blocks' imports, from its import's making or taking
-    /// until it goes ([`overlaps`]): none for a block with no import.
-    covered: Option<overlaps::Covered>,
     /// The first buffer its `BUFFER_OVER_PAGES` made at its view's address, pinned there, kept
     /// until the block goes ("Addresses the host gives"); before [`Self::address`], which it is
     /// let go of before.
@@ -1249,8 +1252,6 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// ([`Settle`]). Raised under the views' lock ([`Self::reset`]), and read without it on ring 0
     /// at a `SURFACE_PAGES`' begin (`GraphicsDecoder::begin_surface_pages`), which shares it.
     resets: Arc<AtomicU64>,
-    /// The guest RAM the live pages blocks' imports cover ([`overlaps`]).
-    coverage: Arc<Mutex<overlaps::Coverage>>,
     /// The addresses the host gives the pages blocks' views ([`Self::pages_address`]).
     view_addresses: Arc<Mutex<HostAddresses>>,
     /// Where the platform knows a pages block's view's import as a block, what imports it: each
@@ -1325,7 +1326,6 @@ impl<P: Platform> SurfaceViews<P> {
             counts: ViewCounts::default(),
             read_only_whys: [whys::WhyCounts::default(); whys::WHYS],
             resets,
-            coverage: Arc::default(),
             view_addresses: Arc::new(Mutex::new(HostAddresses::imports())),
             known_imports: None,
             staged: false,
@@ -1763,7 +1763,6 @@ impl<P: Platform> SurfaceViews<P> {
                         ram,
                         access,
                         why,
-                        covered: None,
                         kept: None,
                         address: None,
                         known: false,
@@ -2373,9 +2372,6 @@ impl<P: Platform> SurfaceViews<P> {
         p.known = imported && imports.is_some();
         p.switch = switch;
         v.counts.private += 1;
-        if imported {
-            v.cover(block);
-        }
         Ok(Some(view))
     }
 
@@ -2441,23 +2437,10 @@ impl<P: Platform> SurfaceViews<P> {
         }
         self.counts.private_reused += 1;
         if imported {
-            self.cover(block);
             let held = trail::Held::over(context, Some(block), runs.iter().copied());
             trail::record(trail::Kind::ImportTaken, held);
         }
         Some(view)
-    }
-
-    /// The pages block at `block`, whose view's import was just made or taken, counted where its
-    /// runs meet another live block's ([`overlaps`]); its runs then cover their pages until it
-    /// goes. Once a block.
-    fn cover(&mut self, block: u64) {
-        let coverage = &self.coverage;
-        if let Some(p) = self.private.get_mut(&block)
-            && p.covered.is_none()
-        {
-            p.covered = Some(overlaps::cover(coverage, &p.runs));
-        }
     }
 
     /// A view of `runs`, `length` bytes, through the views' memory map, mapped with `views`
@@ -3665,7 +3648,6 @@ pub(crate) fn count_create_answered(ns: u64) {
 pub(crate) mod age;
 #[cfg(test)]
 pub(in crate::graphics) mod costs;
-pub(crate) mod overlaps;
 pub(crate) mod whys;
 
 #[cfg(test)]

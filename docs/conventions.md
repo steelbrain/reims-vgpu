@@ -409,12 +409,9 @@ repeats the ones code cites.
     are not whole guest pages summing to its surface's bytes in the guest's
     RAM, or carry no page, answered `RGFX_STATUS_INVALID_ARGUMENT` with
     nothing made, with `surface-carry-refused-bytes`, those surfaces' bytes
-    summed: `graphics/decode/mod.rs`; `pages-block-overlaps`, a pages
-    block whose runs met another live pages block's as its import was
-    made, once a block, and `pages-block-overlaps-live-most`, the most such
-    blocks live at once: `graphics/decode/surface_pages/overlaps.rs`), the
-    pool's (`pool-host-memory-refused`, a take of host memory refused, the
-    host giving no memory or the device not importing it:
+    summed: `graphics/decode/mod.rs`), the pool's
+    (`pool-host-memory-refused`, a take of host memory refused, the host
+    giving no memory or the device not importing it:
     `pool/host_memory_blocks.rs`; and its takes' and zeroer's work:
     `pool-take-zeroed-bytes`, the bytes the take workers zeroed,
     `pool-take-zero-skipped-prezeroed-bytes`, a carve's bytes they did not
