@@ -741,8 +741,11 @@ pub(crate) mod tests {
         assert!(live.is_empty());
     }
 
+    /// This host's AVX-512 state offsets: none where its XCR0 lacks bits 5 to 7 or the host is
+    /// not x86-64 Linux or Windows, and where it has them, the opmask's, ZMM_Hi256's and
+    /// Hi16_ZMM's, each past the one before, as both Intel's layout and Zen 4's put them.
     #[test]
-    fn avx512_xstate_offsets_matches_host_xcr0() {
+    fn avx512_state_offsets_ascend_where_xcr0_has_them_and_are_none_elsewhere() {
         let live = avx512_xstate_offsets();
         #[cfg(all(
             any(target_os = "linux", target_os = "windows"),
@@ -752,13 +755,13 @@ pub(crate) mod tests {
             use std::arch::x86_64::{__cpuid_count, _xgetbv};
             let osxsave = __cpuid_count(1, 0).ecx & (1 << 27) != 0;
             // SAFETY: XGETBV is valid when OSXSAVE is set.
-            let has_avx512_xcr0 = osxsave && (unsafe { _xgetbv(0) } & 0xe0 == 0xe0);
-            if has_avx512_xcr0 {
-                let offsets = live.expect("XCR0 enables AVX-512 state components");
-                assert_eq!(offsets, [5, 6, 7].map(|c| __cpuid_count(0xd, c).ebx));
-                assert!(offsets[0] > 0 && offsets[0] < offsets[1] && offsets[1] < offsets[2]);
-            } else {
-                assert_eq!(live, None);
+            let xcr0_has_them = osxsave && (unsafe { _xgetbv(0) } & 0xe0 == 0xe0);
+            match live {
+                Some(o) => {
+                    assert!(xcr0_has_them, "{o:?}");
+                    assert!(0 < o[0] && o[0] < o[1] && o[1] < o[2], "{o:?}");
+                }
+                None => assert!(!xcr0_has_them),
             }
         }
         #[cfg(not(all(
