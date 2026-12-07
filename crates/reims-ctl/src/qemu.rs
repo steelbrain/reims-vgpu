@@ -702,7 +702,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         );
     }
     if !c.usb.is_empty() && ctx.host.os != Os::Linux {
-        bail!("{}", crate::usb::LINUX_ONLY);
+        bail!("{}", crate::usb::ONLY);
     }
     if !c.host_disks.is_empty() {
         bail!("{}", crate::disks::ONLY);
@@ -1345,7 +1345,7 @@ pub(crate) mod tests {
             name: String::new(),
         }];
         let e = invocation(&usb, &arm64_ctx(mac())).unwrap_err();
-        assert_eq!(e.to_string(), crate::usb::LINUX_ONLY);
+        assert_eq!(e.to_string(), crate::usb::ONLY);
         assert!(invocation(&arm64_vm(), &ctx(mac())).is_err(), "no Ambrosia");
     }
 

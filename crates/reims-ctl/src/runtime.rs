@@ -507,7 +507,7 @@ fn preflight_on(vm: &Vm, host: Host, kernel: &dyn Fn() -> Option<(u32, u32)>) ->
                 );
             }
             if !c.usb.is_empty() && host.os != Os::Linux {
-                bail!("{}", crate::usb::LINUX_ONLY);
+                bail!("{}", crate::usb::ONLY);
             }
         }
     }

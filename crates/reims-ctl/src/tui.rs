@@ -3187,7 +3187,7 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
 fn usb_available(host: Host, vm: &Vm) -> Result<(), String> {
     crate::usb::available(host)?;
     if vm.config.profile == Profile::VmappleArm64 && host.os != Os::Linux {
-        return Err(format!("{}: {}", vm.name(), crate::usb::LINUX_ONLY));
+        return Err(format!("{}: {}", vm.name(), crate::usb::ONLY));
     }
     Ok(())
 }
@@ -4915,7 +4915,7 @@ mod tests {
         press(&mut app, [KeyCode::Char('p')]);
         assert!(app.overlay.is_none());
         let said = &app.status.as_ref().unwrap().0;
-        assert_eq!(said, crate::usb::LINUX_ONLY);
+        assert_eq!(said, crate::usb::ONLY);
 
         let mut app = App::with(LINUX);
         app.reload().unwrap();

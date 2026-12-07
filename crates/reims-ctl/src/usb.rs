@@ -424,15 +424,16 @@ pub fn qemu_id(u: &UsbDevice) -> String {
     id
 }
 
-/// What reims-ctl says where it gives no VM the host's USB devices.
-pub const LINUX_ONLY: &str = "USB passthrough is for VMs on Linux hosts";
+/// What reims-ctl says where it gives a VM none of the host's USB devices: an arm64 VM on a host
+/// other than Linux ([`available`]).
+pub const ONLY: &str = "USB passthrough is for VMs on Linux hosts and x86-64 VMs on Windows hosts";
 
 /// Whether this host's VMs can be given its USB devices: any VM on Linux, and x86-64 VMs on
 /// Windows. Else why not.
 pub fn available(host: Host) -> Result<(), &'static str> {
     match host.default_profile() {
         None => Err(crate::host::UNSUPPORTED),
-        Some(Profile::VmappleArm64) if host.os != Os::Linux => Err(LINUX_ONLY),
+        Some(Profile::VmappleArm64) if host.os != Os::Linux => Err(ONLY),
         Some(_) => Ok(()),
     }
 }
@@ -1539,13 +1540,13 @@ mod tests {
     /// A host's VMs take its USB devices where it runs them on Linux: x86-64 VMs there and on
     /// Windows, as before, and arm64 VMs on arm64 Linux and on Linux on x86-64; not on a Mac.
     #[test]
-    fn vms_take_usb_devices_on_linux_hosts() {
+    fn vms_take_usb_devices_on_linux_and_x86_64_ones_on_windows() {
         use crate::host::Arch;
         let on = |os, arch| available(Host { os, arch });
         assert_eq!(on(Os::Linux, Arch::X86_64), Ok(()));
         assert_eq!(on(Os::Linux, Arch::Aarch64), Ok(()));
         assert_eq!(on(Os::Windows, Arch::X86_64), Ok(()));
-        assert_eq!(on(Os::Mac, Arch::Aarch64), Err(LINUX_ONLY));
+        assert_eq!(on(Os::Mac, Arch::Aarch64), Err(ONLY));
         assert_eq!(on(Os::Mac, Arch::X86_64), Err(crate::host::UNSUPPORTED));
     }
 
