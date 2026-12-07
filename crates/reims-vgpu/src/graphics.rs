@@ -4299,7 +4299,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let (presents, poster) = (Arc::clone(&presents), queue_poster.clone());
             let then: Then = Box::new(move || {
                 // Its completion written: the answer's stamp, where it is on (`cb_times`).
-                cb_times::answered(queue, seqno);
+                cb_times::answered(queue, seqno, gpu);
                 // A present waiting for the buffer is shown once its completion is posted; the
                 // buffer's GPU run goes with it to the presents' late-show lines, where they are
                 // on.
@@ -4340,8 +4340,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let then: Then = match cb_times::on() {
                     true => {
                         let seqno = record.header.seqno;
+                        let gpu = (record.gpu_start_ns, record.gpu_end_ns);
                         Box::new(move || {
-                            cb_times::answered(Some(queue), seqno);
+                            cb_times::answered(Some(queue), seqno, gpu);
                             then();
                         })
                     }
@@ -5735,7 +5736,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             return;
         };
         poster.post(cb_failed(cb.cb_obj_id, header.seqno).as_bytes());
-        cb_times::answered(poster.queue_obj_id(), header.seqno);
+        cb_times::answered(poster.queue_obj_id(), header.seqno, (0, 0));
         // Ahead of the buffers before it, which may still run: it finishes alone.
         if let Some(queue) = poster.queue_obj_id() {
             self.presents.failed_at_once(queue, header.seqno, poster);

@@ -10,7 +10,10 @@
 //!   pipeline still compiling).
 //! - **The answer**: `command buffer answered: context C queue Q seqno S at T us`, once its
 //!   `CB_COMPLETE` is written onto its queue's completion ring, on the thread that writes it: a
-//!   completion's post, one posted at its decode, or a failure's.
+//!   completion's post, one posted at its decode, or a failure's. Where the completion gives the
+//!   GPU's run (`gpu_start_ns` not 0, `gpu_end_ns` no earlier), the line goes on `, GPU from G us
+//!   for R us`: its start on the same clock, and its length (for a buffer committed in parts, its
+//!   parts' GPU time summed).
 //! - Q is the queue's object id, C the context its high bits name, S the buffer's seqno on its
 //!   queue's ring, and T the platform's monotonic clock in microseconds, the same clock for both
 //!   lines.
@@ -66,9 +69,31 @@ pub(crate) fn taken(queue: Option<u64>, seqno: u64) {
 }
 
 /// The line of the answer of the command buffer of seqno `seqno` on queue `queue`, its
-/// `CB_COMPLETE` written, where the stamps are on.
-pub(crate) fn answered(queue: Option<u64>, seqno: u64) {
-    stamp("answered", queue, seqno);
+/// `CB_COMPLETE` written with the GPU's run `gpu` (its `gpu_start_ns` and `gpu_end_ns`; 0 and 0
+/// for none), where the stamps are on.
+pub(crate) fn answered(queue: Option<u64>, seqno: u64, gpu: (u64, u64)) {
+    if !on() {
+        return;
+    }
+    let (Some(queue), Some(clock)) = (queue, CLOCK.get()) else {
+        return;
+    };
+    let mut text = line("answered", queue, seqno, clock());
+    text.push_str(&ran(gpu));
+    log::debug!(target: TARGET, "{text}");
+}
+
+/// The GPU's run `gpu` (start and end, in nanoseconds of the monotonic clock), as an answer's
+/// line ends with it (the module docs); empty where the completion gives none.
+fn ran((start, end): (u64, u64)) -> String {
+    if start == 0 || end < start {
+        return String::new();
+    }
+    format!(
+        ", GPU from {} us for {:.1} us",
+        start / 1_000,
+        (end - start) as f64 / 1e3
+    )
 }
 
 /// The line `command buffer <what>: ...` of the buffer of seqno `seqno` on queue `queue`, stamped
@@ -109,6 +134,18 @@ mod tests {
         );
     }
 
+    /// An answer's line ends with the GPU's run where the completion gives one, and with nothing
+    /// where its start is 0 or its end before it
+    #[test]
+    fn an_answer_s_line_ends_with_the_gpu_s_run_where_the_completion_gives_it() {
+        assert_eq!(
+            super::ran((5_000_000, 5_012_345)),
+            ", GPU from 5000 us for 12.3 us"
+        );
+        assert_eq!(super::ran((0, 0)), "");
+        assert_eq!(super::ran((7_000, 6_000)), "");
+    }
+
     /// Where the log does not name the target, the stamps stay off and write no line
     #[test]
     fn the_stamps_are_off_unless_the_log_names_their_target() {
@@ -116,7 +153,7 @@ mod tests {
         super::start(&Arc::new(FakePlatform::new()));
         assert!(!super::on(), "the test's log names no target");
         super::taken(Some(1 << 40), 7);
-        super::answered(Some(1 << 40), 7);
+        super::answered(Some(1 << 40), 7, (1_000, 2_000));
         let ours = (logs.take().into_iter()).filter(|(_, target, _)| target == super::TARGET);
         assert_eq!(ours.count(), 0, "no line");
     }
