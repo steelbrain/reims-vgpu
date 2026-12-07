@@ -227,12 +227,22 @@ over its covered samples, and a read at a run-time sample index of an interpolan
 whole variable. The render pipeline state's creator answers their `NSError`. The same reads in the
 first block, before any discard, are made where they stand.
 
-Among them too, a render pipeline state that fetches a colour attachment of one of Apple's
-extended-range formats (`BGR10_XR`, `BGRA10_XR`, `RGB10A8_2P_XR10` and their `_sRGB` twins), or
-blends onto one, is refused on every device, where Metal makes it (`Translation-Format`): Metal's
-tile holds such an attachment as `half` through the pass, so a fetch, and a blend after an
-earlier draw of the pass wrote it, read that draw's `half`, which the device's attachment, holding
-the format's codes, does not keep. A write with blending off is made. rt makes textures of all
+Among them too, a render pipeline state that fetches a colour attachment of one of the `_sRGB`
+twins of Apple's extended-range formats (`BGR10_XR_sRGB`, `BGRA10_XR_sRGB`,
+`RGB10A8_2P_XR10_sRGB`), or blends onto one, is refused on every device, where Metal makes it
+(`Translation-Format`): Metal's tile holds such an attachment as `half` through the pass, so a
+fetch, and a blend after an earlier draw of the pass wrote it, read that draw's `half`, which the
+device's attachment, holding the format's codes raw, does not keep. A write with blending off is
+made. Of `BGR10_XR`, `BGRA10_XR` and `RGB10A8_2P_XR10`, whose attachments hold the UNORM codes of
+their bits, the fetch and the blend are made, each with a precision note (metal2vulkan
+37c2dccc50, read from code). A fetch decodes the codes and rounds the value to `half` at each
+draw, where Metal rounds once at the store (`metal2vulkan-degrade-extended-range-fetch`). A blend
+is the device's blend of the codes, with a source term the function corrects to Metal's blend of
+the values, rounded to the field at each draw; `RGB10A8_2P_XR10`'s alpha plane blends its byte
+uncorrected (`metal2vulkan-degrade-extended-range-blend`). Where the corrected source term, or a
+destination factor read from a second output, can leave `[0, 1]`, Vulkan clamps it, so a source
+outside that window stores a code up to 386 from Metal's
+(`metal2vulkan-degrade-extended-range-blend-window`). rt makes textures of all
 six formats: `BGR10_XR` and `BGRA10_XR` in the UNORM format of their bits, which a function maps
 to Metal's values; the `_sRGB` twins raw, in the integer format of their bytes; and
 `RGB10A8_2P_XR10` as its colour plane in the UNORM format of its words, with its alpha plane in
