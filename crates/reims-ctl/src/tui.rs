@@ -2343,7 +2343,7 @@ impl App {
         fields.extend([
             Field::choice("source", "macOS from", opts(&[("download", "Download it from Apple"), ("installer", "An installer image of my own"), ("disk", "A disk that has macOS already")]), "download", "reims-ctl downloads the installer, makes the VM's OpenCore image and a new disk, and the VM boots into the installer."),
             Field::choice("macos", "macOS version", options, &first, &version_help).show_if("source", &["download"]),
-            Field::choice("installer_kind", "Installer", opts(&[("online", "Online, about 1 GB"), ("offline", "Offline, 13 to 20 GB")]), "online", "Online is Apple's recovery image: macOS downloads the newest release as it installs. Offline holds one release whole, and installs with no network (macOS 11 and later). Either is kept for the next VM, and a stopped download picks up where it stopped.").show_if("source", &["download"]),
+            Field::choice("installer_kind", "Installer", opts(&[("online", "Online, about 1 GB"), ("offline", "Offline, 13 to 20 GB")]), "online", "Online is Apple's recovery image: macOS downloads the newest release as it installs. Offline holds one release whole, and installs with no network. Either is kept for the next VM, and a stopped download picks up where it stopped.").show_if("source", &["download"]),
             Field::text("release", "Release", "", "Optional: an exact release of that macOS, such as 26.6.2; empty for the newest. reims-util offline-installer list lists them.").placeholder("the newest").show_if("installer_kind", &["offline"]),
             Field::path("installer", "Installer image", "", "An installer to boot (Tab completes): a raw image, such as a recovery image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory. Once macOS is installed, eject it in the edit form (e), with the VM running or not: it goes at the VM's next start.").show_if("source", &["installer"]),
             Field::text("disk_size", "Disk size", "128G", "The new disk's size; it takes only what the guest writes.").show_if("source", &["download", "installer"]),
@@ -2801,12 +2801,6 @@ impl App {
                 version: slug,
                 offline,
             });
-        }
-        if !version.has_offline() {
-            bail!(
-                "{} has no offline installer (macOS 11 and later do): choose Online",
-                version.name
-            );
         }
         let release = f.text("release");
         if release.is_empty() {
@@ -4597,6 +4591,39 @@ mod tests {
         );
         press(&mut app, [KeyCode::Enter]);
         assert_eq!((app.quit, app.restart), (true, Some(exe)));
+    }
+
+    /// The create form's macOS versions are those reims-ctl downloads, macOS 11 and later, of
+    /// reims-util's list, newest first and chosen: one below 11 is not offered.
+    #[test]
+    fn the_create_form_offers_macos_11_and_later() {
+        let env = crate::testenv::Env::new("tui-versions");
+        let list = r#"{"event":"done","result":[{"name":"macOS Tahoe 26","slug":"tahoe"},{"name":"macOS Big Sur 11","slug":"big-sur"},{"name":"macOS Catalina 10.15","slug":"catalina"},{"name":"macOS High Sierra 10.13","slug":"high-sierra"}]}"#;
+        let util = crate::testenv::program(
+            &env.root.join("reims-util"),
+            &format!("#!/bin/sh\necho '{list}'\n"),
+        );
+        env.set("REIMS_CTL_UTIL", &util);
+        let mut app = App::with(Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        });
+        // x86-64, the first of the host's two
+        press(&mut app, [KeyCode::Char('n'), KeyCode::Enter]);
+        let f = form(&app);
+        let field = f.fields.iter().find(|f| f.key == "macos").unwrap();
+        let form::Value::Choice { options, .. } = &field.value else {
+            panic!("the macOS version is no choice");
+        };
+        let offered: Vec<_> = options
+            .iter()
+            .map(|(slug, name)| (slug.as_str(), name.as_str()))
+            .collect();
+        assert_eq!(
+            offered,
+            [("tahoe", "macOS Tahoe 26"), ("big-sur", "macOS Big Sur 11")]
+        );
+        assert_eq!(f.choice("macos"), "tahoe");
     }
 
     #[test]

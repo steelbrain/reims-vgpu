@@ -773,8 +773,8 @@ pub struct CreateArgs {
     /// directory are on one file system that makes them, else a full copy) or in-place
     #[arg(long, default_value = "copy")]
     pub disk_mode: String,
-    /// Download this macOS from Apple to install: a name (tahoe), a number (26) or latest; with
-    /// --offline, also a release (26.6.2) or a build (25G83)
+    /// Download this macOS from Apple to install, macOS 11 or later: a name (tahoe), a number (26)
+    /// or latest; with --offline, also a release (26.6.2) or a build (25G83)
     #[arg(long, value_name = "VERSION", conflicts_with = "installer")]
     pub macos: Option<String>,
     /// With --macos, an offline installer of one release (13 to 20 GB), which installs with no

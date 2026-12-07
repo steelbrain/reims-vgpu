@@ -203,18 +203,44 @@ impl Version {
         self.name.rsplit(' ').next().unwrap_or_default()
     }
 
-    /// Whether Apple has full installers for it, which an offline installer holds: macOS 11 and
-    /// later.
-    pub fn has_offline(&self) -> bool {
-        major(self.number()) >= 11
+    /// Its name without "macOS " and its number: "Big Sur".
+    pub fn short_name(&self) -> &str {
+        let n = self.name.strip_prefix("macOS ").unwrap_or(&self.name);
+        n.strip_suffix(self.number()).unwrap_or(n).trim()
     }
 }
 
-/// The versions there are installers for, newest first. reims-util knows them without the
-/// network.
-pub fn versions() -> Result<Vec<Version>> {
+/// The oldest macOS reims-ctl downloads, by its major number: macOS 11, Big Sur. reims-util
+/// lists older ones too (10.13 to 10.15), which reims-ctl neither offers nor downloads. An
+/// installer or disk of the user's own is used whatever macOS it holds.
+pub const OLDEST_DOWNLOAD: u32 = 11;
+
+/// Whether reims-ctl downloads macOS `version` ("26", "10.15", "10.15.7"): macOS 11 and later.
+pub fn downloads(version: &str) -> bool {
+    major(version) >= OLDEST_DOWNLOAD
+}
+
+/// What a create says as it refuses to download macOS `version`, one below 11.
+pub fn not_downloaded(version: &str) -> String {
+    format!("reims-ctl downloads macOS {OLDEST_DOWNLOAD} and later, not macOS {version}")
+}
+
+/// Every version reims-util has installers for, newest first, as `online-installer list` gives
+/// them, macOS below 11 among them. reims-util knows them without the network.
+pub fn listed() -> Result<Vec<Version>> {
     let r = run(&["online-installer".as_ref(), "list".as_ref()], &mut |_| {})?;
     serde_json::from_value(r).context("read reims-util's list of versions")
+}
+
+/// The versions reims-ctl downloads, newest first: those of reims-util's list it downloads
+/// ([`downloadable`]). The interface offers these, and its first is the newest.
+pub fn versions() -> Result<Vec<Version>> {
+    Ok(downloadable(listed()?))
+}
+
+/// Of `list`, the versions reims-ctl downloads ([`downloads`]), in their order.
+fn downloadable(list: Vec<Version>) -> Vec<Version> {
+    list.into_iter().filter(|v| downloads(v.number())).collect()
 }
 
 /// macOS to download for a new VM.
@@ -260,8 +286,8 @@ pub fn installer(d: &Download, progress: &mut dyn FnMut(&str)) -> Result<Install
     let v = d.version.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("list") {
         bail!(
-            "give the macOS to download: a name (tahoe), a number (26) or latest; \
-             reims-util online-installer list lists them"
+            "give the macOS to download, macOS {OLDEST_DOWNLOAD} or later: a name (tahoe), a \
+             number (26) or latest"
         );
     }
     let dir = paths::installers_dir();
@@ -821,14 +847,47 @@ mod tests {
     fn versions_read_reims_utils_list() {
         let list: Vec<Version> = serde_json::from_str(
             r#"[{"name":"macOS Tahoe 26","slug":"tahoe","board_id":"Mac-CFF7D910A743CAAF"},
-                {"name":"macOS Catalina 10.15","slug":"catalina","board_id":"Mac-00BE6ED71E35EB86"}]"#,
+                {"name":"macOS High Sierra 10.13","slug":"high-sierra","board_id":"Mac-7BA5B2D9E42DDD94"}]"#,
         )
         .unwrap();
         assert_eq!(list[0].slug, "tahoe");
         assert_eq!(list[0].number(), "26");
-        assert!(list[0].has_offline());
-        assert_eq!(list[1].number(), "10.15");
-        assert!(!list[1].has_offline());
+        assert_eq!(list[0].short_name(), "Tahoe");
+        assert_eq!(list[1].number(), "10.13");
+        assert_eq!(list[1].short_name(), "High Sierra");
+    }
+
+    /// reims-ctl downloads macOS 11 and later: of reims-util's list, which runs from 26 down to
+    /// 10.13, it keeps 11 and later, newest first, and refuses the rest by their number.
+    #[test]
+    fn only_macos_11_and_later_is_downloaded() {
+        let v = |name: &str, slug: &str| Version {
+            name: name.into(),
+            slug: slug.into(),
+        };
+        let list = vec![
+            v("macOS Tahoe 26", "tahoe"),
+            v("macOS Big Sur 11", "big-sur"),
+            v("macOS Catalina 10.15", "catalina"),
+            v("macOS High Sierra 10.13", "high-sierra"),
+        ];
+        let kept: Vec<_> = downloadable(list).into_iter().map(|v| v.slug).collect();
+        assert_eq!(kept, ["tahoe", "big-sur"]);
+        for (version, downloaded) in [
+            ("26", true),
+            ("26.6.2", true),
+            ("11", true),
+            ("11.7.11", true),
+            ("10.15", false),
+            ("10.15.7", false),
+            ("10.13", false),
+        ] {
+            assert_eq!(downloads(version), downloaded, "{version}");
+        }
+        assert_eq!(
+            not_downloaded("10.15"),
+            "reims-ctl downloads macOS 11 and later, not macOS 10.15"
+        );
     }
 
     /// Each kext of the set is added in its order, by its bundle's path and its bounds; a path
