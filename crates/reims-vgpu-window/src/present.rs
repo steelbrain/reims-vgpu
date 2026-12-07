@@ -121,6 +121,14 @@ pub trait VulkanTarget {
     fn compositor_device(&self) -> Option<(u32, u32)> {
         None
     }
+
+    /// The window's handle as the window system names it, where the window has one: on Windows
+    /// SDL's `HWND`, which a presenter that hands the window pixels rather than presenting
+    /// through a Vulkan swapchain draws into (`reims-vgpu`'s `graphics/readback.rs`). `None`
+    /// where the window has none.
+    fn native_handle(&self) -> Option<isize> {
+        None
+    }
 }
 
 /// A render thread's presenter, made of the sink at the first draw and made again after one ends,
