@@ -302,6 +302,11 @@ pub fn cpu_has_property(qemu: &Path, name: &str) -> Option<bool> {
 /// lists: `whpx-accel`'s are the WHPX accelerator's, which `-accel whpx,NAME=VALUE` sets; None where
 /// QEMU does not run or has no such type. A QEMU ends at its start on an accelerator property it
 /// does not know.
+///
+/// A process asks once per type ([`help_lists`]), so a VM's start pays one more start of QEMU.
+/// Measured on the Windows host (an i7-8700B, 2026-12-07): `-object whpx-accel,help` took 140 ms
+/// (median of 15), and `reims-ctl command` 756 ms with `whpx-accel`'s probe against 625 ms without
+/// it (medians of 11, debug builds), 131 ms more.
 pub fn object_has_property(qemu: &Path, typename: &'static str, name: &str) -> Option<bool> {
     help_lists(qemu, "-object", typename, name)
 }
