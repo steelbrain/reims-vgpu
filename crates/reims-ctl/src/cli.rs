@@ -150,7 +150,7 @@ pub enum Cmd {
     },
     /// List the GPUs a VM can be given (Linux and Windows)
     Gpus,
-    /// List this host's USB devices, and give a VM some or take them back (Linux)
+    /// List this host's USB devices, and give a VM some or take them back (Linux and Windows)
     #[command(after_help = usb_help())]
     Usb {
         /// The VM whose devices to show or change (without one, this host's devices)
@@ -382,7 +382,10 @@ has two devices with the same IDs, the one you give is known by its port too, an
 only in that port. A device that isn't plugged in joins the guest when it is, and one unplugged \
 comes back when it is plugged in again.
 
-QEMU opens the device's file in /dev/bus/usb, which only root may write unless a udev rule \
+On Windows, QEMU prefers UsbDk when installed (no Windows driver replacement needed; devices \
+return to Windows when detached or when the VM stops), falling back to WinUSB/libusbK.
+
+On Linux, QEMU opens the device's file in /dev/bus/usb, which only root may write unless a udev rule \
 says otherwise. scripts/install-ctl.sh, which reims-ctl update runs, adds {file}, which gives \
 USB devices other than hubs to the kvm group and to the user at this host's screen:
 
@@ -2045,14 +2048,23 @@ pub const CROSSING: &str = "If your screen is plugged into a different GPU than 
                             link: an RTX 3090 in a PCIe 3.0 x4 slot spends about 16 ms a frame \
                             on it at 3648 x 2039.";
 
-/// `doctor`'s USB passthrough check, on Linux: QEMU's usb-host, and the devices this user may
-/// open, which fail the check only where a VM is given USB devices.
+/// `doctor`'s USB passthrough check: QEMU's usb-host, and the devices this user may open, which
+/// fail the check only where a VM is given USB devices.
 fn usb_check(profile: Profile) -> (bool, String) {
     let devices = crate::usb::host_devices();
     let closed: Vec<String> = devices
         .iter()
         .filter(|d| !d.usable())
-        .map(|d| d.file().display().to_string())
+        .map(|d| {
+            #[cfg(windows)]
+            {
+                format!("{} [{}]", d.name, d.id())
+            }
+            #[cfg(not(windows))]
+            {
+                d.file().display().to_string()
+            }
+        })
         .collect();
     let used = Registry::load().is_ok_and(|reg| {
         reg.vms
@@ -2063,6 +2075,14 @@ fn usb_check(profile: Profile) -> (bool, String) {
     let usb_host = install::qemu_binary(profile)
         .ok()
         .and_then(|q| install::has_device(&q, "usb-host"));
+    #[cfg(windows)]
+    let backend = if crate::usb::usbdk_available() {
+        " via UsbDk"
+    } else {
+        " via WinUSB"
+    };
+    #[cfg(not(windows))]
+    let backend = "";
     if usb_host == Some(false) {
         (
             !used,
@@ -2071,12 +2091,15 @@ fn usb_check(profile: Profile) -> (bool, String) {
                 .to_string(),
         )
     } else if devices.is_empty() {
-        (true, "no devices plugged in, other than hubs".to_string())
+        (
+            true,
+            format!("no devices plugged in, other than hubs{backend}"),
+        )
     } else if closed.is_empty() {
         (
             true,
             format!(
-                "{} to pass through (reims-ctl usb)",
+                "{} to pass through{backend} (reims-ctl usb)",
                 plural(devices.len(), "device")
             ),
         )
@@ -2659,6 +2682,8 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
             (false, _) => "no output device: VMs run without sound".into(),
         },
     );
+    let (ok, detail) = usb_check(Profile::Q35X86_64);
+    line(ok, "usb", detail);
     let (ok, detail) = desktop_check(
         crate::host::has_screen(&Default::default()),
         "a signed-in desktop, where a VM's window opens",
