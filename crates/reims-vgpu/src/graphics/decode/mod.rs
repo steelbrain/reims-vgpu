@@ -15551,11 +15551,18 @@ lacks {part}"
     #[test]
     fn on_vulkan_rt_makes_the_505_texture_over_the_bundle_s_copy() {
         let (unbuilt, gap) = ("rt-unbuilt-iosurface-texture", "rt-refused-gap");
-        let before = (crate::platform::counted(unbuilt), crate::platform::counted(gap));
+        let before = (
+            crate::platform::counted(unbuilt),
+            crate::platform::counted(gap),
+        );
         let ours = ycbcr_through_the_decoder::<reims_vgpu_vulkan::RtPlatform>();
         assert_eq!(crate::platform::counted(unbuilt), before.0, "not unbuilt");
         let Some(ours) = ours else {
-            assert_eq!(crate::platform::counted(gap), before.1 + 1, "refused as rt's gap");
+            assert_eq!(
+                crate::platform::counted(gap),
+                before.1 + 1,
+                "refused as rt's gap"
+            );
             eprintln!("SKIPPED: the device holds no second-plane array; refused, counted");
             return;
         };

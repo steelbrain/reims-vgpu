@@ -4585,9 +4585,9 @@ mod tests {
             }
             assert_eq!(cb.commit(on), Ok(()));
             assert_eq!(cb.wait_until_completed(on), Ok(()));
-            (read(out.contents(), 32).chunks_exact(4))
-                .map(|w| u32::from_le_bytes(w.try_into().expect("a word")))
-                .collect()
+            let bytes = read(out.contents(), 32);
+            let (words, _) = bytes.as_chunks::<4>();
+            words.iter().map(|&w| u32::from_le_bytes(w)).collect()
         };
         // A surface of `os_type` and `matrix` for a format of `bits`-bit codes, its chroma plane
         // `chroma_width` pairs wide and `chroma_height` high: the buffer that stands for it and its
@@ -4665,7 +4665,11 @@ mod tests {
                 _ => (false, [(0, 13806), (-1540, -5349), (17614, -1)]),
             };
             let u = 2 - 2 * u32::try_from(ten).expect("0 or 1");
-            let (y, cb, cr) = (i64::from(y), i64::from(cb << u) - 512, i64::from(cr << u) - 512);
+            let (y, cb, cr) = (
+                i64::from(y),
+                i64::from(cb << u) - 512,
+                i64::from(cr << u) - 512,
+            );
             let luma = match full {
                 true => 256 * ((32768 * y + 127) / 255),
                 false => 9576 * ((y << u) - 64),
@@ -4691,17 +4695,37 @@ mod tests {
         );
         let cases = [
             (540, b"420f", None, (full, bt601), 8, (2, 1)),
-            (542, b"444v", Some(SurfaceMatrix::Itu709), (video, bt709), 8, (4, 2)),
+            (
+                542,
+                b"444v",
+                Some(SurfaceMatrix::Itu709),
+                (video, bt709),
+                8,
+                (4, 2),
+            ),
             (503, b"444f", None, (full, bt601), 8, (4, 2)),
-            (505, b"x420", Some(SurfaceMatrix::Itu2020), (video, bt2020), 10, (2, 1)),
+            (
+                505,
+                b"x420",
+                Some(SurfaceMatrix::Itu2020),
+                (video, bt2020),
+                10,
+                (2, 1),
+            ),
         ];
         let (gap, unbuilt) = (RtRefusal::Gap.code(), Unbuilt::IosurfaceTexture.code());
         for (pf, os_type, matrix, conversion, bits, chroma) in cases {
             let held = surface(os_type, matrix, bits, chroma);
-            let before = (counted(gap), crate::rt_platform::diag::gaps_named("YCbCrPlanes"));
+            let before = (
+                counted(gap),
+                crate::rt_platform::diag::gaps_named("YCbCrPlanes"),
+            );
             let Some(texture) = over(pf, &held) else {
                 assert_eq!(
-                    (counted(gap), crate::rt_platform::diag::gaps_named("YCbCrPlanes")),
+                    (
+                        counted(gap),
+                        crate::rt_platform::diag::gaps_named("YCbCrPlanes")
+                    ),
                     (before.0 + 1, before.1 + 1),
                     "{pf}: refused as rt's gap"
                 );
@@ -4714,7 +4738,11 @@ mod tests {
                 "{pf}: its descriptor"
             );
             let word = TextureWord(texture.rt().gpu_resource_id().word);
-            assert_eq!(word.ycbcr_conversion(), Ok(Some(conversion)), "{pf}: its word");
+            assert_eq!(
+                word.ycbcr_conversion(),
+                Ok(Some(conversion)),
+                "{pf}: its word"
+            );
             let ten = usize::from(bits == 10);
             let want: Vec<u32> = [0, 0, 0, 0, 0, 1, 2, 3]
                 .map(|x| texel(pf, ten, LUMA[ten][x]))
@@ -4732,10 +4760,7 @@ mod tests {
         // Over a surface whose OSType names no range for the format, and over one whose matrix rt
         // has no value of.
         let before = counted(unbuilt);
-        let odd = [
-            (b"420f", None),
-            (b"444f", Some(SurfaceMatrix::P3D65)),
-        ];
+        let odd = [(b"420f", None), (b"444f", Some(SurfaceMatrix::P3D65))];
         assert!(over(505, &surface(b"x420", None, 10, (2, 1))).is_none());
         for (os_type, matrix) in odd {
             assert!(over(503, &surface(os_type, matrix, 8, (4, 2))).is_none());
@@ -4746,10 +4771,18 @@ mod tests {
                     b"444f" => (full, bt601),
                     _ => (video, bt601),
                 };
-                assert_eq!(word.ycbcr_conversion(), Ok(Some(unread)), "542 over {os_type:?}");
+                assert_eq!(
+                    word.ycbcr_conversion(),
+                    Ok(Some(unread)),
+                    "542 over {os_type:?}"
+                );
             }
         }
-        assert_eq!(counted(unbuilt), before + 3, "505 once, 503 twice, 542 never");
+        assert_eq!(
+            counted(unbuilt),
+            before + 3,
+            "505 once, 503 twice, 542 never"
+        );
     }
 
     /// On Linux, on the GPU the test holds, where the GPU takes no pointer to a no-copy buffer's
