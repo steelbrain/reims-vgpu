@@ -2084,6 +2084,21 @@ fn usb_check(profile: Profile) -> (bool, String) {
     let usb_host = install::qemu_binary(profile)
         .ok()
         .and_then(|q| install::has_device(&q, "usb-host"));
+    let unlisted = devices.is_empty().then(crate::usb::unlisted).flatten();
+    usb_verdict(&devices, &closed, &backend, unlisted, used, usb_host)
+}
+
+/// [`usb_check`]'s answer from what it read: the host's devices (`backend` says what lists them),
+/// those QEMU can't open, why none could be listed where none could, whether any VM is given a
+/// USB device, and whether QEMU has usb-host where QEMU is there.
+fn usb_verdict(
+    devices: &[crate::usb::HostDevice],
+    closed: &[String],
+    backend: &str,
+    unlisted: Option<String>,
+    used: bool,
+    usb_host: Option<bool>,
+) -> (bool, String) {
     if usb_host == Some(false) {
         (
             !used,
@@ -2091,6 +2106,8 @@ fn usb_check(profile: Profile) -> (bool, String) {
              update builds one with it"
                 .to_string(),
         )
+    } else if let Some(why) = unlisted {
+        (!used, why)
     } else if devices.is_empty() {
         (
             true,
@@ -2126,12 +2143,14 @@ fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String]) -> Res
         bail!("{why}");
     }
     let devices = usb::host_devices();
+    // Why none is listed, where QEMU's libusb, which lists them on Windows, can't be loaded.
+    let unlisted = devices.is_empty().then(usb::unlisted).flatten();
     let Some(name) = name else {
         if !add.is_empty() || !remove.is_empty() {
             bail!("name the VM to give the devices to: reims-ctl usb NAME --add DEVICE");
         }
         if devices.is_empty() {
-            println!("No USB devices are plugged into this host, other than hubs.");
+            println!("{}", usb::none_listed(unlisted));
             return Ok(());
         }
         for (i, r) in usb::rows(&[], &devices).iter().enumerate() {
@@ -2191,8 +2210,10 @@ fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String]) -> Res
         }
     }
     let rows = usb::rows(&vm.config.usb, &devices);
+    if rows.is_empty() || unlisted.is_some() {
+        println!("{}", usb::none_listed(unlisted));
+    }
     if rows.is_empty() {
-        println!("No USB devices are plugged into this host, other than hubs.");
         return Ok(());
     }
     for (i, r) in rows.iter().enumerate() {
@@ -2786,6 +2807,33 @@ mod tests {
         assert_eq!(
             window_line("t", &StartWindow::NotShown),
             Some(format!("t: its window has not shown yet; {view}"))
+        );
+    }
+
+    /// doctor's USB line says why the host's USB devices can't be listed, where QEMU's libusb,
+    /// which lists them on Windows, can't be loaded, failing only where a VM is given a device;
+    /// it says none is plugged in only where the listing found none.
+    #[test]
+    fn doctor_says_qemu_is_missing_and_not_that_no_usb_device_is_plugged_in() {
+        let why = "QEMU is not installed (q is missing): run the install";
+        let verdict = |unlisted: Option<&str>, used| {
+            usb_verdict(
+                &[],
+                &[],
+                " via WinUSB",
+                unlisted.map(String::from),
+                used,
+                None,
+            )
+        };
+        assert_eq!(verdict(Some(why), false), (true, why.to_string()));
+        assert_eq!(verdict(Some(why), true), (false, why.to_string()));
+        assert_eq!(
+            verdict(None, true),
+            (
+                true,
+                "no devices plugged in, other than hubs via WinUSB".to_string()
+            )
         );
     }
 

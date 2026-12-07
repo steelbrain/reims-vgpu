@@ -138,6 +138,55 @@ impl HostDevice {
     }
 }
 
+/// What reims-ctl says where the host has no USB device to list but hubs.
+pub const NONE_PLUGGED_IN: &str = "No USB devices are plugged into this host, other than hubs.";
+
+/// Why the host's USB devices can't be listed, where they can't: on Windows, where QEMU's own
+/// libusb, which lists them, can't be loaded ([`libusb_beside`]); never on Linux, which lists
+/// them from sysfs.
+pub fn unlisted() -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::unlisted()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// What reims-ctl says where it lists no USB device: why it can't list them, `unlisted`
+/// ([`unlisted`]), else that none is plugged in but hubs.
+pub fn none_listed(unlisted: Option<String>) -> String {
+    unlisted.unwrap_or_else(|| NONE_PLUGGED_IN.to_string())
+}
+
+/// QEMU's own libusb, which lists the host's USB devices on Windows (usb/windows.rs): the
+/// `libusb-1.0.dll` beside `qemu` (where QEMU is, or why it is not there:
+/// [`crate::install::qemu_binary`]), as `load` loads it. Else why the devices can't be listed,
+/// in reims-ctl's words for a missing QEMU and for a file missing beside it.
+#[cfg(any(windows, test))]
+fn libusb_beside<T>(
+    qemu: &Result<std::path::PathBuf>,
+    load: impl FnOnce(&std::path::Path) -> Option<T>,
+) -> Result<T, String> {
+    let q = qemu.as_ref().map_err(|e| format!("{e:#}"))?;
+    let dll = q.with_file_name("libusb-1.0.dll");
+    let reinstall = crate::install::INSTALL_SCRIPT;
+    if !dll.is_file() {
+        return Err(format!(
+            "{} is missing: reinstall with {reinstall}",
+            dll.display()
+        ));
+    }
+    load(&dll).ok_or_else(|| {
+        format!(
+            "{} can't be loaded: reinstall with {reinstall}",
+            dll.display()
+        )
+    })
+}
+
 /// The USB devices plugged into the host, other than hubs, by bus and port: on Linux from sysfs,
 /// on Windows through QEMU's libusb and from Windows' records of its devices (usb/windows.rs).
 pub fn host_devices() -> Vec<HostDevice> {
@@ -1609,6 +1658,37 @@ mod tests {
         assert_eq!(on(Os::Windows, Arch::X86_64), Ok(()));
         assert_eq!(on(Os::Mac, Arch::Aarch64), Err(ONLY));
         assert_eq!(on(Os::Mac, Arch::X86_64), Err(crate::host::UNSUPPORTED));
+    }
+
+    /// Where QEMU's libusb, which lists the host's USB devices on Windows, can't be loaded, the
+    /// listing says why, in reims-ctl's words for a missing QEMU and for a file missing beside
+    /// it, and never that no device is plugged in; where it loads, the listing's own words stand.
+    #[test]
+    fn a_missing_qemu_or_libusb_is_said_and_not_that_no_device_is_plugged_in() {
+        let env = crate::testenv::Env::new("usb-libusb");
+        let none = crate::install::qemu_binary(Profile::Q35X86_64);
+        let why = libusb_beside(&none, |_| Some(())).unwrap_err();
+        assert!(why.starts_with("QEMU is not installed ("), "{why}");
+        assert_eq!(why, format!("{:#}", none.as_ref().unwrap_err()));
+        assert_eq!(none_listed(Some(why.clone())), why);
+        env.set("REIMS_CTL_QEMU", env.root.join("qemu-system-x86_64.exe"));
+        let qemu = crate::install::qemu_binary(Profile::Q35X86_64);
+        let dll = env.root.join("libusb-1.0.dll");
+        let script = crate::install::INSTALL_SCRIPT;
+        assert_eq!(
+            libusb_beside(&qemu, |_| Some(())).unwrap_err(),
+            format!("{} is missing: reinstall with {script}", dll.display())
+        );
+        std::fs::write(&dll, b"").unwrap();
+        assert_eq!(
+            libusb_beside(&qemu, |_| None::<()>).unwrap_err(),
+            format!("{} can't be loaded: reinstall with {script}", dll.display())
+        );
+        assert_eq!(libusb_beside(&qemu, |p| Some(p.to_path_buf())), Ok(dll));
+        assert_eq!(
+            none_listed(None),
+            "No USB devices are plugged into this host, other than hubs."
+        );
     }
 
     /// The rule `usb --help` shows and the fix names is the one scripts/install-ctl.sh writes,

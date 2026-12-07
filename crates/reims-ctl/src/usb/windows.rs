@@ -161,35 +161,48 @@ fn load_libusb_at(path: &Path) -> Option<HMODULE> {
 
 /// QEMU's own `libusb-1.0.dll`, beside its binary, where scripts/install-ctl.sh copies the
 /// CLANG64 DLLs QEMU loads: the listing then sees the devices through the libusb QEMU drives
-/// them with. None where QEMU or its libusb is missing.
-fn libusb() -> Option<&'static Libusb> {
-    static LIB: OnceLock<Option<Libusb>> = OnceLock::new();
+/// them with. Else why it can't, where QEMU or its libusb is missing or that is no libusb
+/// ([`crate::usb::libusb_beside`]).
+fn libusb() -> Result<&'static Libusb, &'static str> {
+    static LIB: OnceLock<Result<Libusb, String>> = OnceLock::new();
     LIB.get_or_init(|| {
-        let module = crate::install::qemu_binary(Profile::Q35X86_64)
-            .ok()
-            .and_then(|q| q.parent().map(|d| d.join("libusb-1.0.dll")))
-            .and_then(|p| load_libusb_at(&p))?;
-        // SAFETY: `module` is a loaded `libusb-1.0.dll` exporting these C functions.
-        unsafe {
-            Some(Libusb {
-                init: load_sym(module, b"libusb_init\0")?,
-                exit: load_sym(module, b"libusb_exit\0")?,
-                set_option: load_sym(module, b"libusb_set_option\0"),
-                get_device_list: load_sym(module, b"libusb_get_device_list\0")?,
-                free_device_list: load_sym(module, b"libusb_free_device_list\0")?,
-                get_device_descriptor: load_sym(module, b"libusb_get_device_descriptor\0")?,
-                get_active_config_descriptor: load_sym(
-                    module,
-                    b"libusb_get_active_config_descriptor\0",
-                )?,
-                free_config_descriptor: load_sym(module, b"libusb_free_config_descriptor\0")?,
-                get_bus_number: load_sym(module, b"libusb_get_bus_number\0")?,
-                get_device_address: load_sym(module, b"libusb_get_device_address\0")?,
-                get_port_numbers: load_sym(module, b"libusb_get_port_numbers\0")?,
-            })
-        }
+        crate::usb::libusb_beside(
+            &crate::install::qemu_binary(Profile::Q35X86_64),
+            load_libusb,
+        )
     })
     .as_ref()
+    .map_err(String::as_str)
+}
+
+/// Why the host's USB devices can't be listed, where QEMU's libusb can't be loaded
+/// ([`libusb`]).
+pub fn unlisted() -> Option<String> {
+    libusb().err().map(String::from)
+}
+
+/// The libusb at `path`, with the functions the listing calls; None where it is no libusb.
+fn load_libusb(path: &Path) -> Option<Libusb> {
+    let module = load_libusb_at(path)?;
+    // SAFETY: `module` is a loaded `libusb-1.0.dll` exporting these C functions.
+    unsafe {
+        Some(Libusb {
+            init: load_sym(module, b"libusb_init\0")?,
+            exit: load_sym(module, b"libusb_exit\0")?,
+            set_option: load_sym(module, b"libusb_set_option\0"),
+            get_device_list: load_sym(module, b"libusb_get_device_list\0")?,
+            free_device_list: load_sym(module, b"libusb_free_device_list\0")?,
+            get_device_descriptor: load_sym(module, b"libusb_get_device_descriptor\0")?,
+            get_active_config_descriptor: load_sym(
+                module,
+                b"libusb_get_active_config_descriptor\0",
+            )?,
+            free_config_descriptor: load_sym(module, b"libusb_free_config_descriptor\0")?,
+            get_bus_number: load_sym(module, b"libusb_get_bus_number\0")?,
+            get_device_address: load_sym(module, b"libusb_get_device_address\0")?,
+            get_port_numbers: load_sym(module, b"libusb_get_port_numbers\0")?,
+        })
+    }
 }
 
 /// The driver QEMU's libusb opens a device through: UsbDk where libusb takes
@@ -245,7 +258,7 @@ fn open_ctx(lib: &Libusb) -> Option<(*mut c_void, Backend)> {
 /// for both, whichever port each is on. The disk the host uses that a device holds
 /// ([`HostDevice::holds`]) is its own, by its ports ([`super::pnp::held`]).
 pub fn listing() -> (Vec<HostDevice>, Backend) {
-    let Some(lib) = libusb() else {
+    let Ok(lib) = libusb() else {
         return (Vec::new(), Backend::WinUsb);
     };
     let Some((ctx, backend)) = open_ctx(lib) else {

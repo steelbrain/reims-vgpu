@@ -3811,10 +3811,10 @@ fn draw_usb(
     );
     lines.push(Line::from(""));
     let first_row = lines.len();
-    if rows.is_empty() {
-        lines.push(Line::from(
-            "No USB devices are plugged into this host, other than hubs.",
-        ));
+    // Why none is listed, where QEMU's libusb, which lists them on Windows, can't be loaded.
+    let unlisted = devices.is_empty().then(usb::unlisted).flatten();
+    if rows.is_empty() || unlisted.is_some() {
+        lines.push(Line::from(usb::none_listed(unlisted)));
     }
     let name_w = rows
         .iter()
