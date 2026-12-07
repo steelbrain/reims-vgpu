@@ -241,7 +241,8 @@ pub struct Ctx {
 /// (guest/rgfxgate/src/RgfxGateXstate.cpp): a Zen 4 core leaves its op cache unused while a
 /// thread's XCR0 lacks the AVX-512 components. The guest still sees no AVX-512 in leaf 7. Given
 /// where each holds, asked in this order:
-/// - `kvm`: QEMU runs on KVM, which gives the guest leaf 0xD's components from the host's;
+/// - `accel_ok`: QEMU runs on KVM or WHPX, which both give the guest leaf 0xD's components from the
+///   host's;
 /// - `host_offsets`: the host's OS keeps the components, at whatever offsets its CPU lays them
 ///   out ([`crate::host::avx512_xstate_offsets`]): AMD's or Intel's. On Intel's layout its gain
 ///   is unmeasured, since no host it was measured on has one;
@@ -251,12 +252,12 @@ pub struct Ctx {
 ///   AVX-512 instructions loses its AVX-512 registers over a signal;
 /// - `qemu_knows`: the QEMU it runs has the property ([`crate::install::cpu_has_property`]).
 pub fn avx512_xstate(
-    kvm: bool,
+    accel_ok: bool,
     host_offsets: Option<[u32; 3]>,
     kexts_held: impl FnOnce() -> bool,
     qemu_knows: impl FnOnce() -> bool,
 ) -> bool {
-    kvm && host_offsets.is_some() && kexts_held() && qemu_knows()
+    accel_ok && host_offsets.is_some() && kexts_held() && qemu_knows()
 }
 
 /// What an arm64 VM boots on: Ambrosia's image ([`crate::ambrosia::image`]) and the
@@ -2159,18 +2160,19 @@ pub(crate) mod tests {
         );
     }
 
-    /// QEMU's `x-avx512-xstate` only where each fact holds, asked in their order: KVM, the host's
-    /// AVX-512 state at any layout, AMD's or Intel's, the guest's kexts in the image, then a QEMU
-    /// that knows the property; neither the image nor QEMU is read where a fact before fails.
+    /// QEMU's `x-avx512-xstate` only where each fact holds, asked in their order: KVM or WHPX,
+    /// the host's AVX-512 state at any layout, AMD's or Intel's, the guest's kexts in the image,
+    /// then a QEMU that knows the property; neither the image nor QEMU is read where a fact before
+    /// fails.
     #[test]
     fn avx512_xstate_only_where_each_fact_holds() {
         const ZEN4: Option<[u32; 3]> = Some([832, 896, 1408]);
         const INTEL: Option<[u32; 3]> = Some([1088, 1152, 1664]);
         let asked = std::cell::RefCell::new(Vec::new());
-        let decide = |kvm, offsets, kexts: bool, knows: bool| {
+        let decide = |accel_ok, offsets, kexts: bool, knows: bool| {
             asked.borrow_mut().clear();
             avx512_xstate(
-                kvm,
+                accel_ok,
                 offsets,
                 || {
                     asked.borrow_mut().push("kexts");
@@ -2186,9 +2188,12 @@ pub(crate) mod tests {
             assert!(decide(true, offsets, true, true), "{offsets:?}");
             assert_eq!(*asked.borrow(), ["kexts", "qemu"]);
         }
-        // On WHPX, and on a host whose OS keeps no AVX-512 state.
-        for (kvm, offsets) in [(false, ZEN4), (false, INTEL), (true, None)] {
-            assert!(!decide(kvm, offsets, true, true), "{kvm} {offsets:?}");
+        // Without KVM/WHPX, and on a host whose OS keeps no AVX-512 state.
+        for (accel_ok, offsets) in [(false, ZEN4), (false, INTEL), (true, None)] {
+            assert!(
+                !decide(accel_ok, offsets, true, true),
+                "{accel_ok} {offsets:?}"
+            );
             assert!(asked.borrow().is_empty());
         }
         // An image without the guest's kexts, and an older QEMU.
@@ -2303,18 +2308,22 @@ pub(crate) mod tests {
     /// `x-avx512-xstate=on` comes after `vmx=on` and before the VM's `cpu_flags`, so a VM's
     /// `x-avx512-xstate=off` there takes it away: QEMU applies `name=value` flags in order, the
     /// last one winning. Without it, the line is the one reims-ctl gave before it had the
-    /// property, byte for byte, as on a host without AVX-512 state, WHPX or an older QEMU.
+    /// property, byte for byte, as on a host without AVX-512 state or an older QEMU.
     #[test]
     fn avx512_xstate_comes_before_the_vms_cpu_flags() {
-        let cpu = |vm: &Vm, nested_vmx, avx512_xstate| {
+        let cpu = |host: Host, vm: &Vm, nested_vmx, avx512_xstate| {
             let c = Ctx {
                 nested_vmx,
                 avx512_xstate,
-                ..ctx(linux())
+                ..ctx(host)
             };
             let inv = invocation(vm, &c).unwrap();
             let i = inv.args.iter().position(|x| x == "-cpu").unwrap();
             inv.args[i + 1].clone()
+        };
+        let windows = Host {
+            os: Os::Windows,
+            arch: Arch::X86_64,
         };
         let head = format!(
             "{},kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on",
@@ -2323,19 +2332,30 @@ pub(crate) mod tests {
         let flags = default_cpu_flags();
         let vm = q35_vm();
         assert_eq!(
-            cpu(&vm, true, true),
+            cpu(linux(), &vm, true, true),
             format!("{head},vmx=on,x-avx512-xstate=on,{flags}")
         );
         assert_eq!(
-            cpu(&vm, false, true),
+            cpu(linux(), &vm, false, true),
             format!("{head},x-avx512-xstate=on,{flags}")
         );
-        assert_eq!(cpu(&vm, true, false), format!("{head},vmx=on,{flags}"));
-        assert_eq!(cpu(&vm, false, false), format!("{head},{flags}"));
+        assert_eq!(
+            cpu(windows, &vm, false, true),
+            format!("{head},x-avx512-xstate=on,{flags}")
+        );
+        assert_eq!(
+            cpu(linux(), &vm, true, false),
+            format!("{head},vmx=on,{flags}")
+        );
+        assert_eq!(cpu(linux(), &vm, false, false), format!("{head},{flags}"));
         let mut off = q35_vm();
         off.config.q35.as_mut().unwrap().cpu_flags = format!("{flags},x-avx512-xstate=off");
         assert_eq!(
-            cpu(&off, false, true),
+            cpu(linux(), &off, false, true),
+            format!("{head},x-avx512-xstate=on,{flags},x-avx512-xstate=off")
+        );
+        assert_eq!(
+            cpu(windows, &off, false, true),
             format!("{head},x-avx512-xstate=on,{flags},x-avx512-xstate=off")
         );
     }

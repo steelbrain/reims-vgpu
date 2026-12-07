@@ -2535,12 +2535,12 @@ components on, with no AVX-512 for apps:
 
 `reims-ctl` adds `x-avx512-xstate=on` to `-cpu`, after `vmx=on` and before
 the VM's `cpu_flags`, only where all of these hold (`qemu::avx512_xstate`):
-- the accelerator is KVM;
-- the host's XCR0 has bits 5 to 7 (`host::avx512_xstate_offsets`, which
-  also reads where the host's own leaf 0xD puts components 5 to 7: a Zen 4
-  core's are 832, 896 and 1408, Intel's 1088, 1152 and 1664). Either
-  layout qualifies. On Intel's, XNU's own copy is right, and the gain is
-  unmeasured: no host measured below has that layout;
+- the accelerator is KVM or WHPX;
+- the host's XCR0 has bits 5 to 7 (`host::avx512_xstate_offsets`, on x86-64
+  Linux and Windows, which also reads where the host's own leaf 0xD puts
+  components 5 to 7: a Zen 4 core's are 832, 896 and 1408, Intel's 1088, 1152
+  and 1664). Either layout qualifies. On Intel's, XNU's own copy is right, and
+  the gain is unmeasured: no host measured below has that layout;
 - the VM is on reims-vgpu graphics and its OpenCore image holds this
   `reims-ctl`'s kexts, since without the route XNU's own promotion copies
   the state at Intel's offsets;
@@ -2549,7 +2549,7 @@ the VM's `cpu_flags`, only where all of these hold (`qemu::avx512_xstate`):
   refuse it.
 
 There is no vendor or model check. Everywhere else (hosts without AVX-512
-state, WHPX and the Mac) the command is the same byte for byte.
+state, macOS and TCG) the command is the same byte for byte.
 `x-avx512-xstate=off` at the end of a VM's `cpu_flags` turns it off for
 that VM, since QEMU applies `name=value` flags in order. A guest on a
 DEVELOPMENT or DEBUG kernel (a KDK's) on an AMD host needs that: such a
@@ -2585,10 +2585,29 @@ as Intel's, which holds AMD's).
   - A path-traced render on the CPU (the classroom scene, 64 samples), one
     run each: 78.77 s without and 77.98 s with, cold; 78.03 s and 77.68 s
     warm.
+- **Measured** under WHPX on a Ryzen 7 8845H (2026-12-07, Windows 11, macOS
+  26.7.3 `25G342` with 8 vCPUs, running `-accel whpx,ssd=off,nested-virt=off`
+  and `prealloc=on,prealloc-threads=8` with `guest/rgfxgate` unchanged from
+  `origin/master`):
+  - `ioreg` logged `xstate: installed ... (k 832, zmm_hi256 896, hi16_zmm 1408)`,
+    and `hw.optional.avx512f` read `0`.
+  - `xstate_sigproof 60 16` returned `result PASS` (exit `0`): `env` reported
+    `xcr0 0xe7`, `leafd_eax 0xe7`, `leaf7_avx512f 0`, `route on`; `i-signal`
+    passed `1000` rounds and `1000` `avx512` frame checks (`bad 0`);
+    `i-thread-state` refused cross-thread `avx512` gets (`get 5`, `get2 5`);
+    `i-load` ran `60.0 s` across `16` threads for `19,482,548` rounds (`bad 0`),
+    `10,248,350` sync and `917,059` async signals, `10,581,742` frame checks
+    (`bad 0`), `507,072` churned threads (`bad 0`), `xcr0 0xe7 in 16/16`; `ii`
+    (`handler-leaves`, `handler-writes`) and `ii-self` (`get kr 0`, `set kr
+    0/0`) kept `zmm0-upper`, `zmm16` and `k3`.
+  - After the run, `ioreg` reached `100000 promotions`, `10000000 AVX-512
+    states read`/`stored at CPUID's offsets`, `WindowServer` kept running, and
+    `log show` recorded no `xstate` or `RgfxGate` errors.
 
 **Unknown**: the gain on Zen 5 and on Intel hosts with AVX-512, where the
-property applies the same way (their layout decides, not their op cache);
-WHPX on a Zen 4 host, which builds leaf 0xD itself, and is left out.
+property applies the same way (their layout decides, not their op cache); and
+under WHPX, the exact CPU speedup vs `x-avx512-xstate=off` as well as macOS
+`11` to `15`.
 
 **Host cryptographic extensions.** On a VM that stays on
 `Skylake-Client-noTSX-IBRS`, `reims-ctl` adds `sha-ni=on`, `vaes=on` and
