@@ -2585,29 +2585,27 @@ as Intel's, which holds AMD's).
   - A path-traced render on the CPU (the classroom scene, 64 samples), one
     run each: 78.77 s without and 77.98 s with, cold; 78.03 s and 77.68 s
     warm.
-- **Measured** under WHPX on a Ryzen 7 8845H (2026-12-07, Windows 11, macOS
-  26.7.3 `25G342` with 8 vCPUs, running `-accel whpx,ssd=off,nested-virt=off`
-  and `prealloc=on,prealloc-threads=8` with `guest/rgfxgate` unchanged from
-  `origin/master`):
-  - `ioreg` logged `xstate: installed ... (k 832, zmm_hi256 896, hi16_zmm 1408)`,
-    and `hw.optional.avx512f` read `0`.
-  - `xstate_sigproof 60 16` returned `result PASS` (exit `0`): `env` reported
-    `xcr0 0xe7`, `leafd_eax 0xe7`, `leaf7_avx512f 0`, `route on`; `i-signal`
-    passed `1000` rounds and `1000` `avx512` frame checks (`bad 0`);
-    `i-thread-state` refused cross-thread `avx512` gets (`get 5`, `get2 5`);
-    `i-load` ran `60.0 s` across `16` threads for `19,482,548` rounds (`bad 0`),
-    `10,248,350` sync and `917,059` async signals, `10,581,742` frame checks
-    (`bad 0`), `507,072` churned threads (`bad 0`), `xcr0 0xe7 in 16/16`; `ii`
-    (`handler-leaves`, `handler-writes`) and `ii-self` (`get kr 0`, `set kr
-    0/0`) kept `zmm0-upper`, `zmm16` and `k3`.
-  - After the run, `ioreg` reached `100000 promotions`, `10000000 AVX-512
-    states read`/`stored at CPUID's offsets`, `WindowServer` kept running, and
-    `log show` recorded no `xstate` or `RgfxGate` errors.
+
+**Cited** from the change that gave WHPX the property (pull request 245,
+2026-12-07): measured under WHPX on a Ryzen 7 8845H (Zen 4) with Windows 11,
+a macOS 26.7.3 (25G342) guest with 8 vCPUs and the route. Graft's log had
+the route installed at Zen 4's offsets (832, 896 and 1408),
+`hw.optional.avx512f` read 0, and `guest/rgfxgate/tests/xstate_sigproof`
+passed a 60 s load on 16 threads, every one at XCR0 0xe7: zmm0's upper
+half, zmm16 and k3 held across signal handlers and through
+`thread_get_state` of itself, another thread's AVX-512 state was refused,
+and the system log had no `xstate` or RgfxGate errors. That run's command
+was not reims-ctl's own: it added `ssd=off` and `nested-virt=off` to
+`-accel whpx`, and preallocated the guest's RAM on 8 threads
+(`prealloc=on,prealloc-threads=8`).
 
 **Unknown**: the gain on Zen 5 and on Intel hosts with AVX-512, where the
-property applies the same way (their layout decides, not their op cache); and
-under WHPX, the exact CPU speedup vs `x-avx512-xstate=off` as well as macOS
-`11` to `15`.
+property applies the same way (their layout decides, not their op cache).
+Under WHPX, any gain: nothing was timed there, with the property or
+without; and macOS 11 to 15, which were not run there. No host of ours runs
+Windows on a CPU with AVX-512 state (the Windows host is an i7-8700B), so
+the property under WHPX is unproven on our hardware, and on reims-ctl's own
+command.
 
 **Host cryptographic extensions.** On a VM that stays on
 `Skylake-Client-noTSX-IBRS`, `reims-ctl` adds `sha-ni=on`, `vaes=on` and
