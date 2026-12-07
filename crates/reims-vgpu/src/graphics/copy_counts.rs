@@ -14,7 +14,7 @@
 //!   and their downloads and the bytes those moved, as the caches count them
 //!   (`decode::surface_cache::CacheCounts`), summed over the decoders that live ([`watch`]).
 //! - **A line** is `copies so far: rt <code> <n>, ...; IOSurface device caches: M made, F fills of
-//!   B bytes, D downloads of E bytes` ([`line`]), `rt none` where rt counted none.
+//!   B bytes, D downloads of E bytes` ([`line()`]), `rt none` where rt counted none.
 //! - **Asked for by name**: [`start`] starts the line's thread only where `REIMS_VGPU_LOG` names
 //!   the target itself at debug as the first decoder is made
 //!   (`reims_vgpu_vulkan::core::logging::names`), as `decode::work` does. Off, nothing runs and

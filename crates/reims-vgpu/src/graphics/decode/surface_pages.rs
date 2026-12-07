@@ -1289,7 +1289,7 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// The views made or taken last, the latest at the back.
     cache: cache::Cache<P>,
     /// The cache's bounds: [`CACHED_BYTES`] and [`CACHED_IMPORTS`], which a test may set lower
-    /// ([`Self::set_cache_bounds`]).
+    /// (`set_cache_bounds`, in tests).
     bounds: CacheBounds,
     counts: ViewCounts,
     /// The read-only pages blocks that are not unchanging made, by their guest's why ([`whys`]).
@@ -6140,7 +6140,7 @@ pub(super) mod tests {
     #[test]
     fn a_cycle_of_81_released_pages_views_is_taken_again_from_the_cache() {
         const CYCLE: u64 = 81;
-        assert!(CYCLE * 0x7e_9000 <= CACHED_BYTES, "the guest's cycle fits");
+        const { assert!(CYCLE * 0x7e_9000 <= CACHED_BYTES, "the guest's cycle fits") };
         let mut r = rig(3 * CYCLE + 8);
         let runs = |i: u64| [(3 * i + 2, 1), (3 * i + 1, 1), (3 * i, 1)];
         for round in 0..3 {
