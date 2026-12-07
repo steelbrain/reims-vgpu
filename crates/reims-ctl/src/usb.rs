@@ -207,7 +207,7 @@ pub(crate) fn port_order(port: &str) -> Vec<u32> {
 
 /// A device's name from its own strings: its product, after its maker where the product does
 /// not name it.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(not(windows))]
 fn name_of(manufacturer: Option<String>, product: Option<String>) -> Option<String> {
     let product = product?;
     let named = |m: &str| {
@@ -222,7 +222,7 @@ fn name_of(manufacturer: Option<String>, product: Option<String>) -> Option<Stri
 
 /// lsusb's name for a device in `usb.ids`: its vendor's line, `vvvv  Name`, then the product's
 /// line under it, a tab before `pppp  Name`.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(not(windows))]
 fn usb_ids_name(ids: &str, vendor: u16, product: u16) -> Option<String> {
     let v = format!("{vendor:04x}  ");
     let p = format!("\t{product:04x}  ");
@@ -1066,6 +1066,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     const USB_IDS_TEXT: &str = "# usb.ids\n\
         0bda  Realtek Semiconductor Corp.\n\
         \t5458  BillBoard Device\n\
@@ -1171,6 +1172,7 @@ mod tests {
         assert!(read_devices(&s.0.join("none"), || USB_IDS_TEXT).is_empty());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn names_from_usb_ids() {
         assert_eq!(
