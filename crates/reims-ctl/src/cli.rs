@@ -2617,7 +2617,19 @@ fn doctor_on(
         // A reims-ctl built for another OS never runs on Windows.
         #[cfg(not(windows))]
         crate::host::Os::Windows => {}
-        crate::host::Os::Linux | crate::host::Os::Mac | crate::host::Os::Other => {}
+        // The Vulkan driver and loader that the library in a VM's QEMU loads, for the arm64 VMs a
+        // Mac runs; the qemu line above fails where there is no QEMU.
+        #[cfg(target_os = "macos")]
+        crate::host::Os::Mac => {
+            if let Ok(q) = install::qemu_binary(profile) {
+                let (ok, detail) = mac_vulkan_check(&q);
+                line(ok, "vulkan", detail);
+            }
+        }
+        // A reims-ctl built for another OS never runs on a Mac.
+        #[cfg(not(target_os = "macos"))]
+        crate::host::Os::Mac => {}
+        crate::host::Os::Linux | crate::host::Os::Other => {}
     }
     if profile == Profile::Q35X86_64 {
         // What makes a new VM's OpenCore image, with its OVMF, and downloads its installer.
@@ -2696,6 +2708,59 @@ fn needs_whpx(host: Host, vms: &[Vm]) -> bool {
         return host.default_profile().is_some_and(whpx);
     }
     vms.iter().any(|vm| whpx(vm.config.profile))
+}
+
+/// The Vulkan driver and loader the library's rt platform loads on a Mac, Mesa's KosmicKrisp and
+/// the Vulkan loader, by what doctor calls each and its file's name, as
+/// crates/reims-vgpu-vulkan/src/os/macos/rt_driver.rs names them.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const MAC_VULKAN: [(&str, &str); 2] = [
+    ("KosmicKrisp", "libvulkan_kosmickrisp.dylib"),
+    ("loader", "libvulkan.1.dylib"),
+];
+
+/// doctor's Vulkan line on a Mac, of the QEMU binary `qemu`. The library in it loads each of
+/// [`MAC_VULKAN`] from beside the binary or from `../lib`, the first there (rt_driver.rs), where
+/// scripts/install-ctl.sh, `make qemu` and a release archive put links to the files of Homebrew's
+/// mesa and vulkan-loader. Ok where both are there, naming each link's file; a failure naming each
+/// link whose file is missing, as mesa's is until it is installed, and each not there at all, as
+/// an install leaves KosmicKrisp before macOS 26, whose mesa has none. Without KosmicKrisp the
+/// library finds no GPU device it can use, and a VM does not start.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_vulkan_check(qemu: &Path) -> (bool, String) {
+    let bin = qemu.parent().unwrap_or(Path::new(""));
+    let lib = bin.parent().unwrap_or(bin).join("lib");
+    let mut found = Vec::new();
+    let mut broken = Vec::new();
+    for (what, name) in MAC_VULKAN {
+        let places = [bin.join(name), lib.join(name)];
+        if let Some(p) = places.iter().find(|p| p.exists()) {
+            let file = std::fs::read_link(p).unwrap_or_else(|_| p.clone());
+            found.push(format!("{what}, {}", file.display()));
+        } else if let Some((p, file)) = places
+            .iter()
+            .find_map(|p| Some((p, std::fs::read_link(p).ok()?)))
+        {
+            broken.push(format!(
+                "{} links to {}, which is missing",
+                p.display(),
+                file.display()
+            ));
+        } else {
+            broken.push(format!("no {name} beside QEMU or in {}", lib.display()));
+        }
+    }
+    if broken.is_empty() {
+        return (true, found.join("; "));
+    }
+    (
+        false,
+        format!(
+            "{}: run brew install mesa vulkan-loader (VMs run on mesa's KosmicKrisp Vulkan \
+             driver, which needs macOS 26 or later)",
+            broken.join("; ")
+        ),
+    )
 }
 
 /// doctor's checks of a Windows host, each a `line`.
@@ -2901,6 +2966,99 @@ mod tests {
         assert_eq!(
             kernel_line((7, 3)).as_deref(),
             Some("ok   kernel: Linux 7.3")
+        );
+    }
+
+    /// doctor's Vulkan line on a Mac, of a QEMU whose ../lib links to stand-ins of Homebrew's
+    /// mesa and vulkan-loader, as an install's and a release archive's do: a failure naming the
+    /// link to mesa's missing KosmicKrisp, as on a Mac without mesa; ok with both, naming each
+    /// link's file; both broken links named with the fix once; a driver not there at all, as an
+    /// install leaves it before macOS 26, named; and one beside the binary taken first, as the
+    /// library takes it.
+    #[cfg(unix)]
+    #[test]
+    fn doctor_s_mac_vulkan_line_fails_a_link_to_a_missing_file() {
+        let env = Env::new("doctor-mac-vulkan");
+        let qemu = env.root.join("qemu/bin/qemu-system-aarch64");
+        let lib = env.root.join("qemu/lib");
+        let driver = env.root.join("opt/mesa/lib/libvulkan_kosmickrisp.dylib");
+        let loader = env.root.join("opt/vulkan-loader/lib/libvulkan.1.dylib");
+        let (driver_link, loader_link) = (
+            lib.join("libvulkan_kosmickrisp.dylib"),
+            lib.join("libvulkan.1.dylib"),
+        );
+        std::fs::create_dir_all(qemu.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(&qemu, "").unwrap();
+        std::os::unix::fs::symlink(&driver, &driver_link).unwrap();
+        std::os::unix::fs::symlink(&loader, &loader_link).unwrap();
+        let put = |file: &Path| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        };
+        let fix = "run brew install mesa vulkan-loader (VMs run on mesa's KosmicKrisp Vulkan \
+                   driver, which needs macOS 26 or later)";
+        let missing = |link: &Path, file: &Path| {
+            format!(
+                "{} links to {}, which is missing",
+                link.display(),
+                file.display()
+            )
+        };
+        put(&loader);
+        assert_eq!(
+            mac_vulkan_check(&qemu),
+            (false, format!("{}: {fix}", missing(&driver_link, &driver)))
+        );
+        put(&driver);
+        assert_eq!(
+            mac_vulkan_check(&qemu),
+            (
+                true,
+                format!(
+                    "KosmicKrisp, {}; loader, {}",
+                    driver.display(),
+                    loader.display()
+                )
+            )
+        );
+        std::fs::remove_file(&driver).unwrap();
+        std::fs::remove_file(&loader).unwrap();
+        assert_eq!(
+            mac_vulkan_check(&qemu),
+            (
+                false,
+                format!(
+                    "{}; {}: {fix}",
+                    missing(&driver_link, &driver),
+                    missing(&loader_link, &loader)
+                )
+            )
+        );
+        std::fs::remove_file(&driver_link).unwrap();
+        put(&loader);
+        assert_eq!(
+            mac_vulkan_check(&qemu),
+            (
+                false,
+                format!(
+                    "no libvulkan_kosmickrisp.dylib beside QEMU or in {}: {fix}",
+                    lib.display()
+                )
+            )
+        );
+        let beside = qemu.with_file_name("libvulkan_kosmickrisp.dylib");
+        put(&beside);
+        assert_eq!(
+            mac_vulkan_check(&qemu),
+            (
+                true,
+                format!(
+                    "KosmicKrisp, {}; loader, {}",
+                    beside.display(),
+                    loader.display()
+                )
+            )
         );
     }
 
