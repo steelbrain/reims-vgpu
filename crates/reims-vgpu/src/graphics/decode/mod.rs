@@ -1276,6 +1276,20 @@ pub(crate) struct Shared<P: Platform> {
     region: Arc<Region>,
 }
 
+impl<P: Platform> super::copy_counts::Source for Shared<P> {
+    /// The device caches' figures so far, under their lock.
+    fn caches(&self) -> super::copy_counts::CacheFigures {
+        let c = self.surface_caches.lock().counts();
+        super::copy_counts::CacheFigures {
+            made: c.made,
+            fills: c.fills,
+            filled_bytes: c.filled_bytes,
+            downloads: c.downloads,
+            downloaded_bytes: c.downloaded_bytes,
+        }
+    }
+}
+
 impl<P: Platform> super::summary::kept::Source for Shared<P> {
     /// The contexts' tables, each had within [`super::summary::kept::BOUND`] (one not had is
     /// counted and left out), under the map of contexts' lock had within it too, held through
@@ -1811,13 +1825,15 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// A new decoder for `platform` over its `region`, with no objects. The first one made turns
     /// on the contexts' counts where the log names their target ([`work`]), the host's summary
     /// where the log names its ([`super::summary`]), the trip's line where the log names its
-    /// ([`super::trip`]), and the command buffers' stamps where the log names theirs
-    /// ([`super::cb_times`]).
+    /// ([`super::trip`]), the command buffers' stamps where the log names theirs
+    /// ([`super::cb_times`]), and the line of the copies so far where the log names its
+    /// ([`super::copy_counts`]).
     pub fn new(platform: Arc<P>, region: Arc<Region>) -> Self {
         work::start(&platform);
         super::summary::start(&platform);
         super::trip::start(&platform);
         super::cb_times::start(&platform);
+        super::copy_counts::start(&platform);
         let made_at = platform.clock().now_mono();
         // The views' reset count, which ring 0 reads without the views' lock.
         let views_resets = Arc::new(AtomicU64::new(0));
@@ -1916,6 +1932,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         // What the decoder holds, in the host's summary where it is on (`summary::kept`).
         let source: Arc<dyn super::summary::kept::Source> = Arc::clone(&shared) as _;
         super::summary::kept::watch(Arc::downgrade(&source));
+        // Its device caches, in the line of the copies so far where it is on (`copy_counts`).
+        let source: Arc<dyn super::copy_counts::Source> = Arc::clone(&shared) as _;
+        super::copy_counts::watch(Arc::downgrade(&source));
         GraphicsDecoder::on(shared, None, Sinks::default())
     }
 

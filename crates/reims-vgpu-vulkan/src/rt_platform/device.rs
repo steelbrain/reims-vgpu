@@ -1293,6 +1293,14 @@ pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_CO
     )
 }
 
+/// The over-copy metrics of the process's device now, each with its code as the counts line
+/// names it ([`over_copy_counts`]): a diagnostic's read, which folds nothing into the counts
+/// (`reims-vgpu`'s line of the copies so far, `graphics::copy_counts`); `None` before a device
+/// is made.
+pub fn over_copy_counts_now() -> Option<Vec<(&'static str, u64)>> {
+    metrics().map(|m| over_copy_counts(&m).to_vec())
+}
+
 /// rt's metrics of the process's device now (`super::diag`); `None` before it is made.
 pub(super) fn metrics() -> Option<rt::Metrics> {
     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())

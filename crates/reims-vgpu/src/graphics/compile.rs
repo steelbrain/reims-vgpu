@@ -37,7 +37,13 @@
 //! each function by a key, never by its name (`decode::PipelineJob::what`). A begin with no end
 //! on a thread that died names the compile it died in. The thread also keeps the same text in a
 //! record of its own while the compile runs ([`InFlight`]), which the Windows fault lines read
-//! (`crate::faults`), so a crash's report names the compile at the warn level users run at.
+//! (`crate::faults`), so a crash's report names the compile at the warn level users run at. A
+//! compile handed over with a note ([`CompilePool::submit_noted`]) ends its end line with what
+//! it made, where the line is on ([`made_line_on`]): a command buffer's dispatch made ahead, the
+//! platform's key of the pipeline it made and the dispatch's shape (`decode::prepass`), so a
+//! reader can make the same pipeline again apart from the guest. Its time is the make's whole:
+//! the rt platform's make ahead answers nothing of how much of it was the runtime's translation
+//! and how much the driver's pipeline create (`ComputePipeline::prepare_dispatch`).
 //!
 //! **Order.** A compile's thread settles it in two steps (`GraphicsControl::settle`). The
 //! reply: the platform's make of the state (the device's pipeline creator) made every answer the
@@ -133,7 +139,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxIcbSlotRun, RgfxIcbSlots, RgfxIcbWrite,
 };
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
-use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::exit_gate;
 use zerocopy::FromBytes;
@@ -154,6 +160,16 @@ pub(crate) const HELD_CREATE_REFUSED: &str = "stage-create-refused";
 
 /// A compile, run on one of the pool's threads.
 pub(crate) type CompileJob = Box<dyn FnOnce() + Send>;
+
+/// A compile that notes what it made, for its end line, where the line is on ([`made_line_on`]):
+/// `None` where it notes nothing (the module docs, "The compile in flight").
+pub(crate) type NotedJob = Box<dyn FnOnce() -> Option<String> + Send>;
+
+/// Whether the compiles' end lines are on, so a [`NotedJob`] notes what it made: what the note
+/// needs is read and formatted only then.
+pub(crate) fn made_line_on() -> bool {
+    log::log_enabled!(target: LOG_TARGET, log::Level::Debug)
+}
 
 /// The platform's monotonic clock, which times each compile's wait and run.
 pub(crate) type Now = Box<dyn Fn() -> MonoTime + Send + Sync>;
@@ -265,7 +281,7 @@ struct Queued {
     /// What it compiles, as its begin line and its thread's record name it, past its object
     /// ([`CompilePool::submit_described`]); empty where it was handed over with none.
     what: String,
-    job: CompileJob,
+    job: NotedJob,
     /// When it was handed over, and how many compiles were waiting then.
     handed: MonoTime,
     ahead: usize,
@@ -500,10 +516,37 @@ impl CompilePool {
         what: String,
         job: CompileJob,
     ) -> Result<(), CompileJob> {
-        let mut state = self.shared.state.lock();
+        let state = self.shared.state.lock();
         if state.closed {
             return Err(job);
         }
+        let job: NotedJob = Box::new(move || {
+            job();
+            None
+        });
+        self.queue(state, of, what, job);
+        Ok(())
+    }
+
+    /// [`Self::submit`] of `job`, which notes what it made for its end line (the module docs,
+    /// "The compile in flight"), or gives it back where the pool has none.
+    pub(crate) fn submit_noted(&self, of: CompileOf, job: NotedJob) -> Result<(), NotedJob> {
+        let state = self.shared.state.lock();
+        if state.closed {
+            return Err(job);
+        }
+        self.queue(state, of, String::new(), job);
+        Ok(())
+    }
+
+    /// `job`, the compile of `of` described as `what`, queued for the threads under `state`.
+    fn queue(
+        &self,
+        mut state: MutexGuard<'_, PoolState>,
+        of: CompileOf,
+        what: String,
+        job: NotedJob,
+    ) {
         let context = of.context();
         let ahead = state.waiting();
         let handed = (self.shared.now)();
@@ -522,7 +565,6 @@ impl CompilePool {
         drop(state);
         trace::event("cmphand", &[of.obj_id]);
         self.shared.waiting.notify_one();
-        Ok(())
     }
 
     /// Context `context` owns the scanout: its compiles go first. A change is logged.
@@ -669,19 +711,20 @@ fn run(shared: &Shared, queued: Queued) {
     let text = in_flight_text(of, &what);
     trace::event("cmpstart", &[of.obj_id]);
     let in_flight = InFlight::set(&text);
-    job();
+    let made = job();
     drop(in_flight);
     trace::event("cmpend", &[of.obj_id]);
     let ended = (shared.now)();
     log::debug!(
         target: LOG_TARGET,
         "context {}'s {} {:#x}: waited {:.1} ms, {ahead} compiles waiting when handed over; \
-         compiled in {:.1} ms",
+         compiled in {:.1} ms{}",
         of.context(),
         kind_name(of.kind),
         of.obj_id,
         ms(started.saturating_duration_since(handed)),
         ms(ended.saturating_duration_since(started)),
+        made.map_or_else(String::new, |made| format!("; {made}")),
     );
     shared.state.lock().ended(of.context(), of.kind);
     // Wake waiters (pre-pass limit or snapshot quiesce wait_idle).

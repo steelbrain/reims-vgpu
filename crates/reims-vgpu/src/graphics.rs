@@ -187,6 +187,7 @@ mod cb_times;
 mod color;
 mod compile;
 mod completion;
+mod copy_counts;
 mod create_waits;
 mod decode;
 #[cfg(any(target_os = "linux", windows))]
@@ -4508,7 +4509,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         if let Some(prepass) = &prepass {
             let of = CompileOf::new(CompileKind::Prepass, prepass.cb_obj_id());
             for _ in 0..prepass.handed() {
-                if self.pool.submit(of, prepass.job()).is_err() {
+                if self.pool.submit_noted(of, prepass.job()).is_err() {
                     break;
                 }
             }
