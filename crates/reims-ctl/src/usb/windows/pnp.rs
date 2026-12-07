@@ -135,10 +135,8 @@ fn strings(units: &[u16]) -> Vec<String> {
 
 /// A property's bytes as UTF-16 units.
 fn units(bytes: &[u8]) -> Vec<u16> {
-    bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .collect()
+    let (pairs, _) = bytes.as_chunks::<2>();
+    pairs.iter().map(|&p| u16::from_le_bytes(p)).collect()
 }
 
 /// A property, its type and its bytes, as `get` (the type, a buffer, the buffer's size in bytes)
