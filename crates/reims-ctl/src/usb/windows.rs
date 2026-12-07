@@ -221,7 +221,14 @@ fn open_ctx(lib: &Libusb) -> Option<(*mut c_void, Backend)> {
         Some(set_option) => unsafe { set_option(ctx, LIBUSB_OPTION_USE_USBDK) == 0 },
         None => false,
     };
-    Some((ctx, if usbdk { Backend::UsbDk } else { Backend::WinUsb }))
+    Some((
+        ctx,
+        if usbdk {
+            Backend::UsbDk
+        } else {
+            Backend::WinUsb
+        },
+    ))
 }
 
 /// The USB devices plugged into this Windows host, other than hubs, by bus and port, and the
