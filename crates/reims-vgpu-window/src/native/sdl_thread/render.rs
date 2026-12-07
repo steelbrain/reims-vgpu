@@ -103,22 +103,6 @@ impl VulkanTarget for Target {
         // SAFETY: the window lives while the render thread holds the target (above).
         unsafe { super::super::compositor_device(self.0) }
     }
-
-    /// SDL's `HWND` on Windows, where a presenter that blits pixels into the window asks for it
-    /// (`reims-vgpu`'s `graphics/readback.rs`); none elsewhere.
-    fn native_handle(&self) -> Option<isize> {
-        #[cfg(windows)]
-        {
-            // SAFETY: the window lives while the render thread holds the target (above), and
-            // SDL's `HWND` lives while SDL's window does.
-            let hwnd = unsafe { super::super::windows::handle_of(self.0) };
-            (!hwnd.is_null()).then_some(hwnd as isize)
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
-    }
 }
 
 /// What the render thread draws with, shared with the window and the UI thread.

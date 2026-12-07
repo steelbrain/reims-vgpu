@@ -201,7 +201,6 @@ mod guest_drivers;
 mod nvidia;
 mod present;
 mod read;
-mod readback;
 mod rt_window;
 mod sink;
 mod slow_answers;
@@ -7187,12 +7186,6 @@ fn scanout_sink<P: ApiPlatform>(
         Arc::clone(&any).downcast::<reims_vgpu_vulkan::RtPlatform>(),
         Arc::clone(&presented_any).downcast::<Presented<reims_vgpu_vulkan::RtPlatform>>(),
     ) {
-        // Pascal (GTX 10xx) on Windows: a window's swapchain image write loses the device in the
-        // driver's Vulkan WSI, so the frame is drawn off-screen, read back and blitted instead
-        // (`readback`'s module doc).
-        if std::env::var_os("REIMS_VGPU_READBACK_PRESENT").is_some() {
-            return readback::sink(rt, region, shown, &presented);
-        }
         return rt_window::sink(rt, region, shown, &presented);
     }
     let _ = (any, presented_any, region, shown);
