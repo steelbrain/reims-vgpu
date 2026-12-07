@@ -6336,16 +6336,16 @@ pub(super) mod tests {
             "the rest stay"
         );
 
-        // Past the imports kept, none here: at the fourth's release the two unheld views drop
-        // theirs and stay, the fourth, still held by its release, keeping its own.
+        // Past the imports kept, none here: at the fourth's release the three views, none of them
+        // held, drop theirs and stay, their mappings kept.
         r.dec.views_of_surfaces().set_cache_bounds(CACHED_BYTES, 0);
         let d = pages_cycle(&mut r, BLOCK + 0xc000, &backwards(9), 13);
-        assert_eq!(past(&mut r), (1, 2, 0), "two imports dropped");
+        assert_eq!(past(&mut r), (1, 3, 0), "three imports dropped");
         assert!(
             [&b, &c, &d].iter().all(|v| v.upgrade().is_some()),
             "all stay"
         );
-        assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 1);
+        assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 0);
 
         // Past the mappings budget: 15 mappings for the views, of which the cached views' 9 and
         // the next's 3 leave room for 3, two short of the 5 the unheld views leave free: the
@@ -6360,7 +6360,7 @@ pub(super) mod tests {
         vm.set_idle_views_leave(Some(5));
         assert_eq!(vm.view_room(), Some(6), "the cached views' 9 taken");
         let e = pages_cycle(&mut r, BLOCK + 0x1_0000, &backwards(12), 14);
-        assert_eq!(past(&mut r), (1, 2, 1), "one let go of for the room");
+        assert_eq!(past(&mut r), (1, 3, 1), "one let go of for the room");
         assert!(b.upgrade().is_none(), "the oldest went");
         assert!(
             [&c, &d, &e].iter().all(|v| v.upgrade().is_some()),
@@ -7707,9 +7707,7 @@ pub(super) mod tests {
         let page = FakePlatform::new().vm().page_size();
         let bytes = 64 * page;
         let large = bytes / page + 1;
-        // At each release the view just released is still held by it: the last's makes the
-        // oldest one more than the kept.
-        let n = FILL + 2;
+        let n = FILL + 1;
         let mut r = rig(n + large + 8);
         r.dec.views_of_surfaces().set_cache_bounds(bytes, FILL);
         let log: Arc<Mutex<KnownLog>> = Arc::default();
@@ -7729,10 +7727,7 @@ pub(super) mod tests {
                 .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
             r.dec.flush_surfaces();
             let kept = r.dec.views_of_surfaces().cache.kept();
-            assert!(
-                kept.imports <= FILL + 1 && kept.bytes <= bytes,
-                "{kept:?} kept"
-            );
+            assert!(kept.imports <= FILL && kept.bytes <= bytes, "{kept:?} kept");
             assert!(
                 log.lock().2.is_empty(),
                 "a cached import known after release {i}"
@@ -7765,20 +7760,16 @@ pub(super) mod tests {
             n.to_usize(),
             "not cached"
         );
-        // The next oldest's import dropped at the release too, after the large view's.
-        assert_eq!(
-            log.lock().1,
-            [made[0], at, made[1]],
-            "its import forgotten for good"
-        );
+        assert_eq!(log.lock().1, [made[0], at], "its import forgotten for good");
         assert!(log.lock().2.is_empty(), "none known");
     }
 
     /// With no view no block holds keeping its import ([`KEPT_IMPORTS`] set to 0 here), a
-    /// released pages block's view stays in the cache with its mapping alone once its release's
-    /// holds went: the age's next look drops its import, forgotten for good. A block over the
-    /// same runs takes the same view and imports its pages again, known at the new import's
-    /// address, which the block's address answers, and the guest's bytes are read through it
+    /// released pages block's view that nothing else holds stays in the cache with its mapping
+    /// alone: its release drops its import, forgotten for good, and the age's look after it finds
+    /// none to drop. A block over the same runs takes the same view and imports its pages again,
+    /// known at the new import's address, which the block's address answers, and the guest's
+    /// bytes are read through it
     #[test]
     fn an_unheld_cached_view_drops_its_import_and_a_block_that_takes_it_imports_again() {
         let mut r = rig(16);
@@ -8038,8 +8029,8 @@ pub(super) mod tests {
     }
 
     /// On the rt platform, with no view no block holds keeping its import ([`KEPT_IMPORTS`] set
-    /// to 0 here), a released pages block's view drops its import at the age's next look and keeps
-    /// its mapping; a block made again over the same runs at once, while rt may still hold the
+    /// to 0 here), a released pages block's view drops its import by the age's next look and
+    /// keeps its mapping; a block made again over the same runs at once, while rt may still hold the
     /// dropped import, takes the same view and imports its pages again, known at the new import's
     /// address, and a no-copy buffer the guest places there lies over the pages
     #[test]
