@@ -1288,7 +1288,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         }
         let scanout = (*self.shown.scanout.lock())?;
         let frame = (u64::from(scanout.width), u64::from(scanout.height));
-        let unscaled = frame == (region.width, region.height);
+        // Pascal (GTX 10xx) workaround: the copy path's vkCmdCopyBufferToImage
+        // loses the device on GP10x. Setting REIMS_VGPU_FORCE_SCANOUT_DRAW=1
+        // takes the sampled draw path instead, which uses a render pass.
+        let unscaled = std::env::var_os("REIMS_VGPU_FORCE_SCANOUT_DRAW").is_none()
+            && frame == (region.width, region.height);
         let command_buffer = if unscaled {
             match &color {
                 Some((changes, color)) => {
