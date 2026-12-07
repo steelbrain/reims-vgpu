@@ -2199,6 +2199,48 @@ as 11.7.11 and 26.7.2 do (above); a guest's boot with more than two
 controllers or more than one device passed through, of which the paused
 realize above checks QEMU's side alone.
 
+### x86-64 macOS guests: USB passthrough on Windows hosts
+
+On a Windows host, reims-ctl gives an x86-64 VM the host's USB devices with
+the same `usb-host` devices and `qemu-xhci` controllers as on Linux (above).
+What differs, read from reims-ctl's code (usb/windows.rs) and QEMU's
+(hw/usb/host-libusb.c, `usb_host_init`):
+- QEMU asks libusb for UsbDk at every start. Where UsbDk is not installed,
+  libusb's WinUSB backend opens only a device whose Windows driver is
+  WinUSB, libusbK or libusb0 (Zadig gives a device one).
+- reims-ctl lists the devices through QEMU's own `libusb-1.0.dll`, beside
+  QEMU's binary, where scripts/install-ctl.sh copies it: one libusb context
+  a listing, on UsbDk where libusb takes it, as QEMU asks. With no QEMU
+  installed it lists none. It counts a device as one QEMU can open under
+  UsbDk, and else where an instance of its IDs has one of those drivers.
+- Names come from Windows' records of its devices: the product string a
+  device reported on its bus, else its `FriendlyName` or `DeviceDesc`.
+  Names and drivers are looked up by vendor and product ID, so two devices
+  with the same IDs get one name and one answer.
+- The guard that refuses a device holding a disk the host uses (above)
+  reads Linux's sysfs, and refuses nothing on Windows yet. Under WinUSB a
+  USB disk on Windows' storage driver is one QEMU can't open; under UsbDk
+  the listing counts every device as one QEMU can open, the host's disks
+  among them.
+
+**Measured** on the Windows host (Mac mini 2018, i7-8700B, Windows 11,
+UsbDk not installed), 2026-12-07, with reims-ctl's debug build at
+`0a480f0be9` and the libusb of a QEMU build of reims-vgpu's:
+- `reims-ctl usb` listed two devices, one of Apple's that Windows names
+  Headset (`05ac:8103`), and the Realtek RTL9210 enclosure of the NVMe disk
+  Windows runs from (`0bda:9210`, storage), each "you can't open it":
+  through WinUSB, as neither has a WinUSB, libusbK or libusb0 driver.
+- A listing with each device's answer took 17.5 ms (median of 30) at
+  `57b71e3884`, where each answer set up libusb again (1.6 ms each), and
+  14.1 ms at `0a480f0be9`, where a listing sets it up once and an answer
+  costs nothing; the TUI's USB view lists every second and asks every row
+  on each draw. A run of `reims-ctl usb` took 77 to 82 ms at the first,
+  and 72 to 78 ms at the second.
+
+**Unknown**: a device in a guest through `usb-host` on a Windows host of
+ours, through WinUSB or UsbDk: none has been given one here, and UsbDk has
+not been installed on our Windows host.
+
 ### x86-64 macOS guests: sleep
 
 Give an x86-64 macOS guest no ACPI S3:
