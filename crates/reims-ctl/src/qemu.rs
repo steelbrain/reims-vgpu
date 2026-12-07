@@ -197,6 +197,9 @@ pub struct Ctx {
     pub sound: crate::os::SoundDevices,
     /// Whether the host's KVM offers VMX to guests ([`crate::host::kvm_nested_vmx`]).
     pub nested_vmx: bool,
+    /// Whether an x86-64 Windows VM disables WHPX nested virtualization
+    /// (`-accel whpx,nested-virt=off`): set when QEMU's `whpx-accel` lists `nested-virt`.
+    pub whpx_nested_virt_off: bool,
     /// What an x86-64 guest's CPU line names in place of reims-ctl's own model on a host whose
     /// CPU lacks AVX2 ([`crate::host::host_model_without_avx2`]); None on any other host.
     pub model_without_avx2: Option<crate::host::HostModel>,
@@ -398,7 +401,12 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("memory-backend-ram,id=ram,size={mem},share=on"),
         ]);
     }
-    push(&["-accel", c.profile.accel(ctx.host), "-m", &mem]);
+    let accel = if c.profile.accel(ctx.host) == "whpx" && ctx.whpx_nested_virt_off {
+        "whpx,nested-virt=off"
+    } else {
+        c.profile.accel(ctx.host)
+    };
+    push(&["-accel", accel, "-m", &mem]);
     // On a host whose CPU lacks AVX2, a VM on reims-ctl's own model runs on a model the host's CPU
     // is, and the features of reims-ctl's model that the host has and that one lacks follow
     // reims-ctl's flags, before the VM's own, less those the host lacks
@@ -1070,6 +1078,7 @@ pub(crate) mod tests {
                 input: true,
             },
             nested_vmx: false,
+            whpx_nested_virt_off: false,
             model_without_avx2: None,
             avx512_xstate: false,
             cpu_extra_features: Vec::new(),
@@ -2391,6 +2400,26 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(!arm_inv.args.iter().any(|a| a.contains("sha-ni")));
+    }
+
+    #[test]
+    fn whpx_disables_nested_virt_when_qemu_supports_it() {
+        let windows = Host {
+            arch: Arch::X86_64,
+            os: Os::Windows,
+        };
+        let accel_for = |host: Host, whpx_nested_virt_off: bool| {
+            let c = Ctx {
+                whpx_nested_virt_off,
+                ..ctx(host)
+            };
+            let inv = invocation(&q35_vm(), &c).unwrap();
+            let i = inv.args.iter().position(|x| x == "-accel").unwrap();
+            inv.args[i + 1].clone()
+        };
+        assert_eq!(accel_for(windows, true), "whpx,nested-virt=off");
+        assert_eq!(accel_for(windows, false), "whpx");
+        assert_eq!(accel_for(linux(), true), "kvm");
     }
 
     #[test]

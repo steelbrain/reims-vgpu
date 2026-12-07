@@ -316,7 +316,47 @@ pub fn cpu_has_property(qemu: &Path, name: &'static str) -> Option<bool> {
     has
 }
 
-/// Whether `-device TYPE,help`'s output lists the property `name`, on a line `  name=<type>`.
+/// What `qemu -object TYPE,help` listed, by binary, its modification time, object type and property.
+type ObjectProbes = HashMap<
+    (
+        PathBuf,
+        Option<std::time::SystemTime>,
+        &'static str,
+        &'static str,
+    ),
+    Option<bool>,
+>;
+
+/// Whether `qemu`'s QOM object `typename` lists the property `name` in `-object <typename>,help`,
+/// cached per binary and modification time; None where QEMU does not run or lacks the object. A QEMU
+/// ends at its start on an accelerator property it does not know.
+pub fn object_has_property(
+    qemu: &Path,
+    typename: &'static str,
+    name: &'static str,
+) -> Option<bool> {
+    static CACHE: OnceLock<Mutex<ObjectProbes>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let mtime = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
+    let key = (qemu.to_path_buf(), mtime, typename, name);
+    if let Some(v) = cache.lock().unwrap().get(&key) {
+        return *v;
+    }
+    let arg = format!("{typename},help");
+    let has = std::process::Command::new(qemu)
+        .args(["-object", &arg])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| lists_property(&String::from_utf8_lossy(&o.stdout), name));
+    cache.lock().unwrap().insert(key, has);
+    has
+}
+
+/// Whether `-device TYPE,help` or `-object TYPE,help`'s output lists the property `name`, on a line
+/// `  name=<type>`.
 fn lists_property(out: &str, name: &str) -> bool {
     out.lines().any(|l| {
         l.trim_start()
@@ -535,6 +575,31 @@ mod tests {
         assert!(!lists_property(out, "x-avx512"));
         let none = "There are no options for qemu64-x86_64-cpu.\n";
         assert!(!lists_property(none, "x-avx512-xstate"));
+    }
+
+    /// An object property (`-object whpx-accel,help`) is matched by its whole name too, and a
+    /// missing or non-QEMU binary answers `None`.
+    #[test]
+    fn an_object_property_is_listed_by_its_whole_name() {
+        let out = "whpx-accel options:\n  \
+                   hyperv=<OnOffAuto>     - Configure Hyper-V enlightenments\n  \
+                   nested-virt=<OnOffAuto> - Enable nested virtualization in WHPX partition\n  \
+                   ssd=<OnOffAuto>        - Separate security domain\n";
+        assert!(lists_property(out, "nested-virt"));
+        assert!(lists_property(out, "ssd"));
+        assert!(!lists_property(out, "nested"));
+        assert!(!lists_property(out, "ssd-off"));
+
+        let missing = std::env::temp_dir().join("reims-ctl-no-such-qemu-object");
+        assert_eq!(
+            object_has_property(&missing, "whpx-accel", "nested-virt"),
+            None
+        );
+        let refuses = std::env::current_exe().unwrap();
+        assert_eq!(
+            object_has_property(&refuses, "whpx-accel", "nested-virt"),
+            None
+        );
     }
 
     /// A QEMU that does not run, or that refuses the probe's options, takes neither `memory_type`

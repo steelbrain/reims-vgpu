@@ -1064,6 +1064,8 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         }),
         Profile::Q35X86_64 => None,
     };
+    let nested_vmx = crate::host::kvm_nested_vmx();
+    let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
     let avx512_xstate = avx512_xstate(vm, host, &qemu);
     let cpu_extra_features = cpu_extra_features(vm);
     let smbios_memory_type = smbios_memory_type(vm, &qemu);
@@ -1074,7 +1076,8 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         qemu,
         audio_backend,
         sound: crate::os::sound_devices(),
-        nested_vmx: crate::host::kvm_nested_vmx(),
+        nested_vmx,
+        whpx_nested_virt_off,
         model_without_avx2: crate::host::host_model_without_avx2(),
         avx512_xstate,
         cpu_extra_features,
@@ -1087,6 +1090,15 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         graphics_rom: graphics_rom(vm)?,
         arm64,
     })
+}
+
+/// Whether an x86-64 Windows VM asks WHPX to leave nested virtualization off
+/// (`-accel whpx,nested-virt=off`), where `qemu`'s `whpx-accel` exposes the property
+/// ([`crate::install::object_has_property`]).
+fn whpx_nested_virt_off(vm: &Vm, host: Host, qemu: &Path) -> bool {
+    vm.config.profile == Profile::Q35X86_64
+        && vm.config.profile.accel(host) == "whpx"
+        && crate::install::object_has_property(qemu, "whpx-accel", "nested-virt") == Some(true)
 }
 
 /// Whether an x86-64 VM's CPU lists the AVX-512 state components in CPUID leaf 0xD
@@ -1211,6 +1223,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
     let vm = &moved;
     let ctx = context(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
+        let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
         let cpu_extra_features = cpu_extra_features(vm);
         let smbios_memory_type = smbios_memory_type(vm, &qemu);
@@ -1222,6 +1235,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
             audio_backend: crate::install::default_audio_backend(&[]),
             sound: crate::os::sound_devices(),
             nested_vmx: crate::host::kvm_nested_vmx(),
+            whpx_nested_virt_off,
             model_without_avx2: crate::host::host_model_without_avx2(),
             avx512_xstate,
             cpu_extra_features,
