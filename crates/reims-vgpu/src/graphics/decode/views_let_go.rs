@@ -44,10 +44,10 @@
 //!   own threads, where a wait could hold what makes the room. One a view: a block holds one view
 //!   at most, of the kext's 16,384 blocks (`kRgfxMaxBlocks`, `guest/kext/src/RgfxBlockTable.hpp`),
 //!   and the cache's views within its bounds come on top: of [`CACHED_BYTES`] (1 GiB) of guest
-//!   pages at most, the most a teardown's bytes add here, [`CACHED_IMPORTS`] (256) at most of them
-//!   holding an import; on Linux the views' mappings, a mapping a run at least, also stay within
-//!   their budget, `vm.max_map_count` less its reserve of 16,384 (`os::linux::budget::RESERVE`),
-//!   49,146 at the kernel's default `vm.max_map_count` of 65,530.
+//!   pages at most, the most a teardown's bytes add here, the latest [`KEPT_IMPORTS`] (96) of
+//!   those no block holds keeping their import; on Linux the views' mappings, a mapping a run at
+//!   least, also stay within their budget, `vm.max_map_count` less its reserve of 16,384
+//!   (`os::linux::budget::RESERVE`), 49,146 at the kernel's default `vm.max_map_count` of 65,530.
 //! - A buffer's drop at its destroy, on ring 0, and the import of a view made by its runs, on the
 //!   surface worker ([`ViewsLetGo::drop_later_unbounded`]), none of a view's bytes of its own (a
 //!   buffer that is its view's last hold hands its view's mapping over as a teardown). A buffer is
@@ -77,7 +77,7 @@
 //! through dma-bufs instead (`SurfaceViews::make_room_for`, `os::linux::budget`).
 //!
 //! [`CACHED_BYTES`]: super::surface_pages::CACHED_BYTES
-//! [`CACHED_IMPORTS`]: super::surface_pages::CACHED_IMPORTS
+//! [`KEPT_IMPORTS`]: super::surface_pages::KEPT_IMPORTS
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};

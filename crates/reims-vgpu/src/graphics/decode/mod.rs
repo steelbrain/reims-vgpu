@@ -2599,15 +2599,16 @@ impl<P: Platform> GraphicsDecoder<P> {
             log::info!(
                 target: "reims_vgpu::graphics",
                 "IOSurface pages in place: {} views made, {} taken from the cache, {} let go of \
-                 from it unheld for their mappings, {} unheld past their age, {} past its bytes, \
-                 {} past its imports; {} pages blocks' views made, {} taken from the cache; {} \
+                 from it unheld for their mappings, {} unheld past their age, {} past its bytes; \
+                 {} imports of unheld views dropped, {} made again at a take; {} pages blocks' \
+                 views made, {} taken from the cache; {} \
                  named by their runs; refused: {} for bad runs, {} not mapped, {} kept unviewed \
                  by the platform; asked whether they need a device cache: {} in place, {} in \
                  place while the device's verdict was pending, {} answered a cache, {} of them \
                  for want of room for their views",
-                c.made, c.reused, c.idle_returned, c.aged, c.past_bytes, c.past_imports,
-                c.private, c.private_reused, c.by_runs, c.bad_runs, c.not_mapped, c.unviewed,
-                c.asked_in_place, c.asked_pending, c.asked_cache, c.asked_room
+                c.made, c.reused, c.idle_returned, c.aged, c.past_bytes, c.imports_dropped,
+                c.imports_again, c.private, c.private_reused, c.by_runs, c.bad_runs, c.not_mapped,
+                c.unviewed, c.asked_in_place, c.asked_pending, c.asked_cache, c.asked_room
             );
             let whys = views.lock().read_only_whys();
             if let Some(line) = surface_pages::whys::line(&whys) {

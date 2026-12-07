@@ -427,9 +427,9 @@ fn header(r#type: u32) -> RgfxMsgHeader {
     }
 }
 
-/// The views the cache keeps here, its bound of imports set so (each view here holds one), and the
-/// steps one at a time keep alike: fewer than the default `RGK_BENCH_ITERS`, so the views' drops
-/// are counted.
+/// The views no block holds that the cache keeps here with their import, its bound set so
+/// ([`super::KEPT_IMPORTS`]), and the views the steps one at a time keep: fewer than the default
+/// `RGK_BENCH_ITERS`, so the drops are counted.
 const KEPT: u64 = 32;
 
 /// Measures every case on `platform`, printing a line per step.

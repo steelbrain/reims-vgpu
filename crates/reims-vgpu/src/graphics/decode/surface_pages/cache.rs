@@ -6,7 +6,7 @@
 //! gauges (no degradation):
 //! - [`MOST_KIB`], the most KiB of guest pages the cached views mapped at once;
 //! - [`MOST_IMPORTS`], the most imports of their pages they held at once (a view of a read-only
-//!   pages block whose buffers lie over copies holds none);
+//!   pages block whose buffers lie over copies holds none, nor one whose import was dropped);
 //! - [`MOST_MAPPINGS`], the most kernel mappings they took at once, counted a mapping a run, the
 //!   most a view's runs take: fewer where runs join, or the platform mapped the view another way
 //!   (on Linux through dma-bufs, `HostVm::view_mappings`).
@@ -21,6 +21,7 @@ use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 
 use super::{Cached, SurfaceView};
+use crate::platform::KnownSwitch;
 
 /// The code whose count is the most KiB of guest pages the cache's views mapped at once (the
 /// module doc; no degradation).
@@ -183,8 +184,49 @@ impl<P: Platform> Cache<P> {
     }
 
     /// The views with their turns, the oldest first.
-    pub(super) fn iter(&self) -> impl Iterator<Item = (Turn, &Cached<P>)> {
+    pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = (Turn, &Cached<P>)> {
         self.by_turn.iter().map(|(&turn, cached)| (turn, cached))
+    }
+
+    /// The import of the view at `turn`, with what switched it where it was a known one, taken
+    /// out, the view kept with its mapping, marked as one whose import was dropped (the module
+    /// doc of `surface_pages`, "The cache"); `None` where the cache keeps no view there, or it
+    /// holds no import.
+    pub(super) fn drop_import(&mut self, turn: Turn) -> Option<(P::Buffer, Option<KnownSwitch>)> {
+        let cached = self.by_turn.get_mut(&turn)?;
+        let import = cached.import.take()?;
+        cached.dropped = true;
+        cached.known = false;
+        self.kept.imports = self.kept.imports.saturating_sub(1);
+        Some((import, cached.switch.take()))
+    }
+
+    /// `import`, made again, as the import of the view at `turn`, a block the platform knows
+    /// where `known`, switched by `switch`; both handed back where the cache keeps no view there,
+    /// or it holds an import.
+    pub(super) fn set_import(
+        &mut self,
+        turn: Turn,
+        import: P::Buffer,
+        (known, switch): (bool, Option<KnownSwitch>),
+    ) -> Option<(P::Buffer, Option<KnownSwitch>)> {
+        let Some(cached) = (self.by_turn.get_mut(&turn)).filter(|c| c.import.is_none()) else {
+            return Some((import, switch));
+        };
+        cached.import = Some(import);
+        cached.dropped = false;
+        cached.known = known;
+        cached.switch = switch;
+        self.kept.imports = self.kept.imports.saturating_add(1);
+        None
+    }
+
+    /// The view at `turn` marked again as one whose import was dropped, where it holds none: the
+    /// import a block that took it made again was not made, or the block went first.
+    pub(super) fn mark_dropped(&mut self, turn: Turn) {
+        if let Some(cached) = (self.by_turn.get_mut(&turn)).filter(|c| c.import.is_none()) {
+            cached.dropped = true;
+        }
     }
 
     /// The views, the oldest first, for the age's marks: what keys them, their runs and their
