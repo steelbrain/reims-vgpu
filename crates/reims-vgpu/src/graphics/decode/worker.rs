@@ -30,15 +30,20 @@
 //! counted (logged at debug).
 //! - The surface worker's (`reims-vgpu.graphics-surfaces-<i>`) key is a block's offset: a
 //!   `SURFACE_PAGES` and a `BUFFER_OVER_PAGES` handed over (a pages block's first, or one behind
-//!   its block's or its context's still being made) are their block's, as are a released block's
-//!   views; an over-view buffer's drop at its destroy is its block's, or its id's where it has
-//!   none. A pages block's view made after its `SURFACE_PAGES`' answer goes on to the views
-//!   worker, and a job of the block's that finds one of its block's there runs behind it there
-//!   ([`Worker::behind`]). A view's mapping, let go of there wherever the view's last hold goes,
-//!   is under a key of its own (`surface_pages::TEARDOWN`), and so is a `Managed` buffer's CPU
-//!   copy's buffer, which the platform's release of its import of the bytes, which drops no
-//!   handle of the platform's, hands over (`managed`). The cached views the views' cache's age
-//!   lets go of are under one more of their own (`surface_pages::AGED`).
+//!   its block's or its context's still being made) are their block's. A pages block's view made
+//!   after its `SURFACE_PAGES`' answer goes on to the views worker, and a job of the block's that
+//!   finds one of its block's there runs behind it there ([`Worker::behind`]). A `Managed`
+//!   buffer's CPU copy's buffer, which the platform's release of its import of the bytes, which
+//!   drops no handle of the platform's, hands over (`managed`), is under a key of its own
+//!   (`surface_pages::TEARDOWN`).
+//! - The views' let-go worker's (`reims-vgpu.graphics-views-let-go-<i>`, `views_let_go`) key is
+//!   a block's offset: a released block's views, and an over-view buffer's drop at its destroy,
+//!   are their block's, or the buffer's id's where it has none, so a block's buffers go before its
+//!   release's views. A view's mapping, let go of there wherever the view's last hold goes, is
+//!   under a key of its own (`surface_pages::TEARDOWN`), and the cached views the views' cache's
+//!   age lets go of under one more (`surface_pages::AGED`). Its jobs and the views they hold are
+//!   bounded (`views_let_go`, "The bound"). They were the surface worker's: a burst of them held
+//!   its four threads while `SURFACE_PAGES` waited behind them.
 //! - The views worker's (`reims-vgpu.graphics-views-<i>`) key is a block's offset: a pages
 //!   block's view made after its `SURFACE_PAGES`' answer (`IMPORT_ADDRESSES_LATER`), which holds
 //!   the block's settle until it is made, and behind it the block's later jobs from the surface
@@ -141,6 +146,12 @@ impl Drop for Turn {
 pub(crate) fn waitless<R>(key: u64, job: impl FnOnce() -> R) -> R {
     let _turn = Turn::enter(key, false);
     job()
+}
+
+/// Whether this thread runs a worker's job ([`TURN`]): a hand-over to the views' let-go worker
+/// that may wait for its room is never made there (`views_let_go`).
+pub(crate) fn in_job() -> bool {
+    TURN.get().is_some()
 }
 
 /// The library's threads named `<name>-<i>`, at most [`POOL_THREADS`] of them, that run the jobs
@@ -642,6 +653,7 @@ impl Unsettled {
             key,
             resets,
             begun,
+            asked: None,
         }
     }
 
@@ -700,6 +712,9 @@ pub(crate) struct Settle {
     pub(crate) resets: u64,
     /// When it was begun.
     pub(crate) begun: MonoTime,
+    /// When its message was taken up before the begin, where its caller stamped it: a
+    /// `SURFACE_PAGES`' on ring 0, which its debug line times the wait before the begin from.
+    pub(crate) asked: Option<MonoTime>,
 }
 
 impl Drop for Settle {

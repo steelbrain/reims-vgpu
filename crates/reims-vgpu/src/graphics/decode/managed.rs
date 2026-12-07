@@ -2356,7 +2356,7 @@ mod tests {
                 };
                 destroy(&mut r, cpu);
                 destroy(&mut r, obj_id);
-                r.dec.surface_worker().flush();
+                r.dec.flush_surfaces();
                 if late {
                     assert!(
                         gone.upgrade().is_some(),
@@ -2369,16 +2369,16 @@ mod tests {
                         "copy {cpu}: handed to the worker, which has not run"
                     );
                     r.dec.surface_worker().release();
-                    r.dec.surface_worker().flush();
+                    r.dec.flush_surfaces();
                 }
                 assert!(gone.upgrade().is_none(), "copy {cpu}, late {late}");
             }
             destroy(&mut r, 20);
             destroy(&mut r, 40);
-            r.dec.surface_worker().flush();
+            r.dec.flush_surfaces();
             if late {
                 r.p.world().run_late_deallocators();
-                r.dec.surface_worker().flush();
+                r.dec.flush_surfaces();
             }
             let dropped = r.p.world().handles_dropped_in_deallocators();
             assert!(dropped.is_empty(), "late {late}: {dropped:?}");
@@ -2407,8 +2407,8 @@ mod tests {
             };
             assert_eq!(r.send(&m), Ok(()), "destroy {obj_id}");
         }
+        r.dec.flush_surfaces();
         let worker = r.dec.surface_worker();
-        worker.flush();
         // Every thread the worker runs, one at least, held in a job of a key of the test's.
         worker.hold();
         let running = worker.threads().max(1);
@@ -2859,7 +2859,7 @@ mod tests {
                 Some(ObjHandle::Buffer(b)) => Arc::clone(b.obj()),
                 _ => panic!("no buffer {cpu:#x}"),
             };
-            r.dec.surface_worker().flush();
+            r.dec.flush_surfaces();
             let (handles, regions) = (buffer.handle_count(), Arc::strong_count(&r.region));
             r.p.script().push("newBufferWithDescriptor:", Step::Nil);
             assert_eq!(
@@ -2867,7 +2867,7 @@ mod tests {
                 Err(DecodeError::Refused),
                 "copy {cpu}"
             );
-            r.dec.surface_worker().flush();
+            r.dec.flush_surfaces();
             assert_eq!(buffer.handle_count(), handles, "copy {cpu}: let go of");
             assert_eq!(
                 Arc::strong_count(&r.region),

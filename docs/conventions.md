@@ -350,10 +350,19 @@ repeats the ones code cites.
     microseconds; `private-take-span` and `private-take-span-us`, those of
     them longer than the guest's 16 MiB block, an object's own span, and the
     source's time for them; `private-take-lane-us-most`, the longest a take
-    held the thread that carried it out), `managed-at-copy-unkept`, the
-    `Managed` buffers' creates at their CPU copies' addresses that the
-    platform made at others, kept there (docs/graphics-kext/design.md,
-    "Managed buffers at their copies"),
+    held the thread that carried it out), the views' let-go worker's
+    (`views-let-go-held-most-kib`, the most KiB of guest pages that the
+    views waiting there to be let go of held at once, the mappings'
+    teardowns that pass its bound included: one a view, of at most the
+    kext's 16,384 blocks and the cache's 32 views, and on Linux within the
+    views' budget of `vm.max_map_count` less 16,384 mappings, 49,146 at the
+    kernel's default; `views-let-go-bound-waits`, the releases and age
+    looks that waited at its bound of 256 jobs or 1 GiB for room, and
+    `views-let-go-bound-wait-ns`, their wait in nanoseconds: no
+    degradation, `graphics/decode/views_let_go.rs`, "The bound"),
+    `managed-at-copy-unkept`, the `Managed` buffers' creates at their CPU
+    copies' addresses that the platform made at others, kept there
+    (docs/graphics-kext/design.md, "Managed buffers at their copies"),
     `destroys-at-rt-address-in-flight-<kind>`, the objects made at the
     platform's own address, a pin it did not keep or none, whose
     `OBJECT_DESTROY` came while a command buffer of their context was posted

@@ -3459,21 +3459,49 @@ four threads, at most 256 jobs waiting), under its block's key, and the
 block's later jobs from the surface worker run behind it there: an OpenCL
 benchmark's boot on an RTX 3090 made views in up to 351 ms each, and other
 blocks' `SURFACE_PAGES` waited for a surface worker's thread behind them,
-their answers up to 133 ms. No job waits for a job of another key, so jobs
-waiting for a thread never wait for each other: a `BUFFER_OVER_PAGES` waits
-only for its own block's `SURFACE_PAGES`, done before it, and a
-`SURFACE_PAGES` for nothing, as a debug build checks; a surface worker's job
-may wait for room on the views worker, whose jobs wait for nothing of the
-surface worker's. What the guest can tell apart from one thread: two
-`BUFFER_OVER_PAGES` of one process on different blocks are made in either
-order, which no answer orders, and the process's later messages wait for
-both. Tested by
+their answers up to 133 ms. The let-go of a released block's views, of the
+views the cache's age lets go of, of a buffer over a view at its destroy and
+of a view's mapping is made on a worker of its own as well, the views' let-go
+worker (`reims-vgpu.graphics-views-let-go-<i>`, four threads), under the
+block's key, so a block's buffers go before its release's views: each may free
+a view's import and unmap its runs, a guest that releases a pass's blocks
+hands over a burst of them at once, and on the surface worker's threads other
+blocks' `SURFACE_PAGES` waited behind such bursts, their answers up to 98 ms
+on an Iris Xe under a compute benchmark. At most 256 of its jobs, holding
+views of at most 1 GiB of guest pages, the most the cache of views keeps, wait
+or run at once; a block's release on ring 0 and the age's look wait for room
+past that, counted (`views-let-go-bound-waits`, with their time,
+`views-let-go-bound-wait-ns`, and the most held,
+`views-let-go-held-most-kib`). A mapping's teardown never waits there, as it
+is handed over where a view's last hold goes, inside a release of the
+platform's or on the worker's own threads: one a view, of at most the kext's
+16,384 blocks and the cache's 32 views, and on Linux within the views'
+mappings budget. Nor does a destroy's buffer, which holds no view's bytes of
+its own. The one order this moves: a `SURFACE_PAGES` of another block no
+longer waits behind a release's let-go, so a new view may be mapped beside an
+old view of the same pages waiting to go, within the bound and, on Linux, the
+budget, which counts both. A `SURFACE_PAGES` of the released block itself
+still comes after its let-go, as the release's answer waits for it and the
+kext gives the block back only at the answer. No job waits for a job of
+another key, so jobs waiting for a thread never wait for each other: a
+`BUFFER_OVER_PAGES` waits only for its own block's `SURFACE_PAGES`, done
+before it, and a `SURFACE_PAGES` for nothing, as a debug build checks; a
+surface worker's job may wait for room on the views worker, whose jobs wait
+for nothing of the surface worker's; and no worker's job waits for room on the
+views' let-go worker, whose jobs wait for nothing, as a debug build checks.
+What the guest can tell apart from one thread: two `BUFFER_OVER_PAGES` of one
+process on different blocks are made in either order, which no answer orders,
+and the process's later messages wait for both. Tested by
 `a_key_whose_job_hangs_holds_no_other_keys_jobs`,
 `a_key_waits_for_a_free_thread_once_every_thread_is_busy`,
 `each_keys_jobs_run_one_at_a_time_in_handed_order`,
 `an_idle_thread_ends_after_keep`,
 `jobs_after_a_burst_go_to_the_thread_that_went_idle_last`,
 `a_bounded_worker_s_hand_over_waits_for_room`,
+`a_pages_job_handed_over_during_a_let_go_burst_does_not_wait_for_it`,
+`a_release_past_the_bound_waits_for_room_and_is_counted`,
+`views_past_the_cap_wait_and_one_past_it_alone_is_taken`,
+`past_the_bound_releases_wait_and_teardowns_do_not`,
 `a_job_behind_a_key_runs_after_its_jobs_or_here_where_it_has_none`,
 `a_pages_block_s_answer_waits_for_no_other_block_s_view`,
 `a_reset_ends_pages_views_made_after_their_answers_cleanly` and

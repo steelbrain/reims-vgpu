@@ -239,6 +239,7 @@ mod tables;
 pub(crate) mod unkept;
 mod video;
 mod view;
+mod views_let_go;
 mod waits;
 mod work;
 pub(crate) mod worker;
@@ -1150,8 +1151,7 @@ pub(crate) struct Shared<P: Platform> {
     last_slow_copy: Arc<Mutex<Option<surface_cache::CopySplit>>>,
     /// The blocks whose `SURFACE_PAGES` is not yet carried out ([`worker::Unsettled`]).
     unsettled: Arc<worker::Unsettled>,
-    /// The threads the views are made and let go of on, a block's jobs in their order
-    /// ([`worker::Worker`]).
+    /// The threads the views are made on, a block's jobs in their order ([`worker::Worker`]).
     surface_worker: Arc<worker::Worker>,
     /// The threads a pages block's view is made on after its `SURFACE_PAGES`' answer, and its
     /// block's jobs behind it, off the surface worker's
@@ -1162,6 +1162,11 @@ pub(crate) struct Shared<P: Platform> {
     /// their order: off the surface worker's, so that no `SURFACE_PAGES` waits for a thread
     /// behind them.
     let_go_worker: Arc<worker::Worker>,
+    /// The threads what holds the views is let go of on: a released block's views, a buffer over a
+    /// view at its destroy, the views the cache's age lets go of and a view's mapping, each
+    /// block's in their order, within a bound: off the surface worker's, so that no
+    /// `SURFACE_PAGES` waits for a thread behind a burst of them ([`views_let_go`]).
+    views_let_go: Arc<views_let_go::ViewsLetGo>,
     /// The thread a closed context's objects and views are let go of on, its close answered
     /// after them ([`GraphicsDecoder::let_go_later`]).
     close_worker: worker::Worker,
@@ -1838,6 +1843,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 VIEWS_WAITING,
             )),
             let_go_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-let-go")),
+            views_let_go: Arc::new(views_let_go::ViewsLetGo::new()),
             close_worker: worker::Worker::new("reims-vgpu.graphics-closes"),
             video_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-video")),
             surface_caches: Arc::new(Caches::new()),
@@ -2047,7 +2053,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         memory: Arc<MemoryMap<P>>,
         lease: Arc<dyn std::any::Any + Send + Sync>,
     ) {
-        let teardown = Some(Arc::clone(&self.shared.surface_worker));
+        let teardown = Some(Arc::clone(&self.shared.views_let_go));
         *self.shared.surface_views.lock() =
             surface_pages::SurfaceViews::new(Some((memory, lease)), teardown);
     }
@@ -2483,7 +2489,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         log::debug!(
             target: "reims_vgpu::graphics::surface_pages",
             "SURFACE_PAGES of the block at {:#x} ({:#x} bytes, {} runs{}): {status} in {} us, {} \
-             us in the queue",
+             us in the queue{}",
             pages.block_offset,
             pages.length,
             runs.len(),
@@ -2501,7 +2507,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ""
             },
             clock.now_mono().saturating_duration_since(start).as_micros(),
-            start.saturating_duration_since(settle.begun).as_micros()
+            start.saturating_duration_since(settle.begun).as_micros(),
+            // Ring 0's wait before the begin, where its caller stamped when it took the message
+            // up (`GraphicsControl::start_surface_pages`).
+            settle.asked.map_or_else(String::new, |asked| format!(
+                ", {} us before its begin",
+                settle.begun.saturating_duration_since(asked).as_micros()
+            ))
         );
         let now = clock.now_mono();
         let logged_at = &self.shared.views_logged_at;
@@ -3385,10 +3397,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         match unmade.make(device) {
             Ok(Ok((view, import))) => {
                 self.shared.surface_views.lock().viewed(block, view);
-                // The view's buffers hold it; the import's buffer goes on the worker, where it
-                // may be the last hold of the import (none where the caches' copies are staged).
+                // The view's buffers hold it; the import's buffer goes on the views' let-go
+                // worker, where it may be the last hold of the import (none where the caches'
+                // copies are staged).
                 if let Some(import) = import {
-                    self.shared.surface_worker.drop_later(block, block, import);
+                    (self.shared.views_let_go).drop_later_unbounded(block, block, import);
                 }
             }
             Ok(Err(why)) => log::warn!(
@@ -3559,16 +3572,17 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// is only counted). Where nothing but the kext held the surface
     /// ([`RGFX_BLOCK_RELEASE_UNHELD`](reims_vgpu_graphics::wire::RGFX_BLOCK_RELEASE_UNHELD)) the cache
     /// goes uncopied. There is no wait here for a buffer still walked; `done` then, or `failed`
-    /// where the platform raised at the copy ([`surface_cache`]). The block's hold of its view
-    /// is let go of on the surface worker, where it may be the last of an import or a mapping,
-    /// and its cache on the let-go worker, behind none of the surface worker's jobs: a burst of
-    /// releases' caches, whose drops may take a while each, keeps no `SURFACE_PAGES` waiting for
-    /// a thread. `settled` is told on this thread once the block's `SURFACE_PAGES` settled, for a
-    /// slow answer's split (`slow_answers`). `kept` is let go of once the block's hold of its view
-    /// is: a pages block's view, kept in the cache or let go of, has its import forgotten by the
-    /// platform that knows it as a block before then, here or as the view goes
-    /// ([`surface_pages`], "Pages blocks"), so the release's answer, which the caller has `kept`
-    /// hold, comes after it.
+    /// where the platform raised at the copy ([`surface_cache`]). The block's hold of its view, and
+    /// the views its release pushed out of the cache, are let go of on the views' let-go worker,
+    /// where they may be the last of an import or a mapping, waiting for room at its bound
+    /// ([`views_let_go`]), and its cache on the let-go worker, each behind none of the surface
+    /// worker's jobs: a burst of releases' views or caches, whose drops may take a while each,
+    /// keeps no `SURFACE_PAGES` waiting for a thread. `settled` is told on this thread once the
+    /// block's `SURFACE_PAGES` settled, for a slow answer's split (`slow_answers`). `kept` is let
+    /// go of once the block's hold of its view is: a pages block's view, kept in the cache or let
+    /// go of, has its import forgotten by the platform that knows it as a block before then, here
+    /// or as the view goes ([`surface_pages`], "Pages blocks"), so the release's answer, which the
+    /// caller has `kept` hold, comes after it.
     #[expect(
         clippy::too_many_arguments,
         reason = "a release's parts, and what waits for its view"
@@ -3589,8 +3603,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let (ran, trace, done) = self.timed("BLOCK_RELEASE", offset, asked, done);
         let gone = (self.shared.surface_views.lock()).released(offset, self.platform.vm());
         match gone {
-            // The view first, then what waits for it.
-            Some(gone) => (self.shared.surface_worker).drop_later(offset, offset, (gone, kept)),
+            // The view first, then what waits for it: past the views' let-go worker's bound this
+            // waits for room ([`views_let_go`]).
+            Some(gone) => {
+                let bytes = gone.bytes();
+                (self.shared.views_let_go).drop_later(offset, offset, bytes, (gone, kept));
+            }
             None => drop(kept),
         }
         // What the host's video devices made of the block's memory goes with its life.
@@ -3936,6 +3954,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Flushes all background decoder workers (surface, let-go, close, video) for quiesce.
     pub(crate) fn flush_workers(&self) {
         self.shared.surface_worker.flush();
+        self.shared.views_let_go.flush();
         self.shared.close_worker.flush();
         self.shared.let_go_worker.flush();
         self.shared.video_worker.flush();
@@ -4381,6 +4400,20 @@ impl<P: Platform> GraphicsDecoder<P> {
     #[cfg(test)]
     pub(crate) fn view_worker(&self) -> &worker::Worker {
         &self.shared.view_worker
+    }
+
+    /// The views' let-go worker (for the tests).
+    #[cfg(test)]
+    pub(crate) fn views_let_go(&self) -> &worker::Worker {
+        self.shared.views_let_go.worker()
+    }
+
+    /// Waits until the surface worker's jobs, and the views' let-go worker's they and the tests
+    /// handed over, are done (for the tests).
+    #[cfg(test)]
+    pub(crate) fn flush_surfaces(&self) {
+        self.shared.surface_worker.flush();
+        self.shared.views_let_go.flush();
     }
 
     /// Whether the block at `block` is unsettled ([`worker::Unsettled`], for the tests).
@@ -6274,11 +6307,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// go of, each in a refusal scope ([`drop_refused`]), at once, or where an open view names
     /// it or a command buffer its process posted before the destroy is not yet committed, once
     /// the last such view closes and the last such buffer is committed ([`tables`]); a texture's
-    /// surface names are forgotten. A
-    /// buffer over a block's surface view is let go of on the surface worker, where it may be the
-    /// last hold of the view's mapping ([`surface_pages`]), and a video session on the video worker
-    /// ([`video::SessionHold`]). An object at the platform's own address is counted where a
-    /// command buffer of its context is posted or running ([`unkept`], "Destroys in flight").
+    /// surface names are forgotten. A buffer over a block's surface view is let go of on the views'
+    /// let-go worker, where it may be the last hold of the view's mapping ([`surface_pages`],
+    /// [`views_let_go`]), and a video session on the video worker ([`video::SessionHold`]). An
+    /// object at the platform's own address is counted where a command buffer of its context is
+    /// posted or running ([`unkept`], "Destroys in flight").
     fn remove(&self, obj_id: u64) {
         let Some(context) = self.context_state(context_of(obj_id)) else {
             return;
@@ -6310,11 +6343,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             // at once. The display's view of a texture holds what the texture holds, and goes
             // with it.
             if over_view {
-                // Behind its block's jobs, or its own where it has no block.
+                // Behind its block's let-gos, or its own where it has no block, before its
+                // block's release's.
                 let key = span.map_or(obj_id, |(offset, _)| offset);
-                self.shared
-                    .surface_worker
-                    .drop_later(key, obj_id, (managed, handle, shown_view));
+                (self.shared.views_let_go).drop_later_unbounded(
+                    key,
+                    obj_id,
+                    (managed, handle, shown_view),
+                );
             } else {
                 if let Some(copy) = managed {
                     drop_refused(obj_id, copy);

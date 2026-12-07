@@ -59,8 +59,8 @@
 //!   [`AGE_LOOK`] while it keeps a view ([`age`]), off every guest message's thread: each look
 //!   marks the views it finds unheld and not yet marked, clears the mark of those a block holds
 //!   (a take clears it too), and lets go of those marked [`CACHED_IDLE_FOR`] or longer before,
-//!   on the surface worker ([`AGED`]), as a released block's views go. So a view goes no sooner
-//!   than [`CACHED_IDLE_FOR`] after it went unheld, which is no sooner than its last block's
+//!   on the views' let-go worker ([`AGED`]), as a released block's views go. So a view goes no
+//!   sooner than [`CACHED_IDLE_FOR`] after it went unheld, which is no sooner than its last block's
 //!   release, and two looks later at most.
 //!   **Measured** 2026-11-23 on the RTX 3090 host and guest above, the desktop walked (app grid,
 //!   apps, window overview, window drag, browser scroll, autoscroll and video): of the 29 blocks
@@ -375,13 +375,16 @@
 //! `HEAP_OVER_PAGES` makes, is made on the worker as well (`GraphicsControl::start_over_pages`):
 //! neither message has an answer, so its context's later messages, its block's release and its
 //! context's close wait for it instead, and none of its context's command buffers is answered at
-//! a doorbell meanwhile. What lets a view go is dropped on the worker too, where
+//! a doorbell meanwhile. What lets a view go is dropped off ring 0 too, on a worker of its
+//! own, the views' let-go worker (`reims-vgpu.graphics-views-let-go-<i>`, [`ViewsLetGo`]), where
 //! it may be the last hold of an import or a mapping: a surface's buffer
-//! (`BUFFER_OVER_SURFACE_PAGES`) at its `OBJECT_DESTROY`, and a block's views and device cache at
-//! its `BLOCK_RELEASE`. A texture and a pages block's buffer go at once, as the guest may pick
-//! their id or their GPU address again in its next message; where one is the last hold of a view,
-//! the view's mapping still goes on the worker ([`SurfaceView`]), as does every view's, wherever
-//! its last hold goes.
+//! (`BUFFER_OVER_SURFACE_PAGES`) at its `OBJECT_DESTROY`, and a block's views at its
+//! `BLOCK_RELEASE` (its device cache on the let-go worker). A texture and a pages block's buffer
+//! go at once, as the guest may pick their id or their GPU address again in its next message;
+//! where one is the last hold of a view, the view's mapping still goes on the views' let-go
+//! worker ([`SurfaceView`]), as does every view's, wherever its last hold goes. So a burst of
+//! releases' let-gos holds none of the surface worker's threads: on them, `SURFACE_PAGES` waited
+//! behind such bursts up to 98 ms (`views_let_go`).
 //!
 //! [`Worker`]: super::worker::Worker
 //! [`Unsettled`]: super::worker::Unsettled
@@ -425,7 +428,8 @@ use crate::pool::HostAddresses;
 use crate::trail;
 
 use super::tables::BytesKeep;
-use super::worker::{Settle, Worker};
+use super::views_let_go::ViewsLetGo;
+use super::worker::Settle;
 
 /// The guest's least page: every run is whole pages of it, and of the host's ([`SurfaceViews`]'
 /// checks).
@@ -455,9 +459,9 @@ pub(crate) const CACHED_IDLE_FOR: u64 = 10_000_000_000;
 /// platform clock's nanoseconds.
 pub(crate) const AGE_LOOK: u64 = 1_000_000_000;
 
-/// The surface worker's key of the cached views the age lets go of ([`SurfaceViews::age`]): no
-/// block's offset, nor [`TEARDOWN`], so they wait behind no block's jobs, and no view's mapping
-/// behind them.
+/// The views' let-go worker's key of the cached views the age lets go of ([`SurfaceViews::age`]):
+/// no block's offset, nor [`TEARDOWN`], so they wait behind no block's jobs, and no view's
+/// mapping behind them.
 pub(super) const AGED: u64 = u64::MAX - 1;
 
 /// The target of the views' debug lines (the module doc, "The cache's debug lines").
@@ -517,22 +521,23 @@ fn runs_hash(runs: &[(u64, u64)]) -> u64 {
         })
 }
 
-/// The surface worker's key of what is let go of there wherever its last hold goes: a view's
-/// mapping ([`SurfaceView`]'s drop), and a `Managed` buffer's CPU copy's buffer, which a
-/// deallocator the platform runs from its release holds (`managed`'s `CopyBufferHold`). No
-/// block's offset, so those never wait behind a block's jobs, nor they behind them, and they go
-/// one at a time, on one of the worker's threads at most.
+/// The key of what is let go of on a worker wherever its last hold goes: on the views' let-go
+/// worker a view's mapping ([`SurfaceView`]'s drop), and on the surface worker a `Managed`
+/// buffer's CPU copy's buffer, which a deallocator the platform runs from its release holds
+/// (`managed`'s `CopyBufferHold`). No block's offset, so those never wait behind a block's jobs,
+/// nor they behind them, and on each worker they go one at a time, on one of its threads at
+/// most.
 pub(super) const TEARDOWN: u64 = u64::MAX;
 
 /// One surface's view of its guest pages, which the buffers of its blocks lie over.
 ///
-/// Its last hold may go on any thread: a block's release or the cache's eviction on the surface
-/// worker, a context's close on the closes' worker, or the deallocator of a buffer over it,
-/// which the platform runs where the buffer's last release is, ring 0's thread among them (a
+/// Its last hold may go on any thread: a block's release or the cache's eviction on the views'
+/// let-go worker, a context's close on the closes' worker, or the deallocator of a buffer over
+/// it, which the platform runs where the buffer's last release is, ring 0's thread among them (a
 /// texture's or a pages block's buffer's `OBJECT_DESTROY`, which lets go of its object at once,
 /// the module doc). So the view's mapping, whose teardown is one unmap of every run it maps, is
-/// let go of on the surface worker ([`TEARDOWN`]) wherever that is, never on the thread that let
-/// go of the view last.
+/// let go of on the views' let-go worker ([`TEARDOWN`]) wherever that is, never on the thread
+/// that let go of the view last.
 ///
 /// A device of the host's video reaches the view as its memory ([`Self::memory`]): one mapping
 /// of the surface's pages, whose identity ends as the view goes, and whose hold keeps the
@@ -549,13 +554,15 @@ pub(crate) struct SurfaceView<P: Platform> {
 }
 
 /// A view's mapping: the runs mapped in order, and the platform's hold on the guest's RAM, kept
-/// until the last hold goes, then let go of on the surface worker ([`TEARDOWN`]), or where the
-/// last hold goes once the cache let go of the view to make room ([`Cached::let_go_now`]).
+/// until the last hold goes, then let go of on the views' let-go worker ([`TEARDOWN`]), or where
+/// the last hold goes once the cache let go of the view to make room ([`Cached::let_go_now`]).
 struct MappingHold<P: Platform> {
     /// Taken as it goes.
     held: Option<(Arc<Mapping<P>>, Lease)>,
+    /// The bytes it maps, which the views' let-go worker counts it by while it waits there.
+    length: u64,
     /// Where `held` is let go of; `None` where it goes where the hold does (the costs' runs).
-    teardown: Option<Arc<Worker>>,
+    teardown: Option<Arc<ViewsLetGo>>,
     /// Whether `held` goes where the last hold does, whatever `teardown` says: a view the cache
     /// let go of to make room, whose room a view being made waits for, never on ring 0's
     /// threads, as no ring holds such a view.
@@ -569,7 +576,7 @@ impl<P: Platform> Drop for MappingHold<P> {
         };
         match self.teardown.take() {
             Some(worker) if !self.here.load(Ordering::Acquire) => {
-                worker.drop_from_release(TEARDOWN, 0, held);
+                worker.drop_from_release(TEARDOWN, 0, self.length, held);
             }
             _ => drop(held),
         }
@@ -642,13 +649,15 @@ impl<P: Platform> SurfaceView<P> {
     pub(crate) fn new(
         mapping: Arc<Mapping<P>>,
         lease: Lease,
-        teardown: Option<Arc<Worker>>,
+        teardown: Option<Arc<ViewsLetGo>>,
     ) -> Self {
+        let length = mapping.length();
         SurfaceView {
             base: mapping.virtual_address(),
-            length: mapping.length(),
+            length,
             held: Arc::new(MappingHold {
                 held: Some((mapping, lease)),
+                length,
                 teardown,
                 here: AtomicBool::new(false),
             }),
@@ -881,7 +890,8 @@ impl<P: Platform> Cached<P> {
     }
 
     /// Lets go of the view and its import, to make room ([`SurfaceViews::make_room_for`]), with
-    /// the view's mapping torn down where its last hold goes rather than on the surface worker:
+    /// the view's mapping torn down where its last hold goes rather than on the views' let-go
+    /// worker:
     /// here, where the platform frees the import at once and no device's import of the view's
     /// memory holds it; else on the runtime's thread that frees the import once the command
     /// buffers that use it completed, or on the thread that drops a device's import as the
@@ -974,7 +984,7 @@ pub(crate) struct Unmade<P: Platform> {
     memory: Arc<MemoryMap<P>>,
     lease: Lease,
     /// Where the view's mapping is let go of ([`SurfaceView`]).
-    teardown: Option<Arc<Worker>>,
+    teardown: Option<Arc<ViewsLetGo>>,
     key: Vec<(u64, u64)>,
     length: u64,
     /// Whether the view takes a buffer over the whole of it, which holds the runtime's import of
@@ -1062,8 +1072,8 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// The guest's RAM, through which the views are made, and the platform's hold on it; `None`
     /// makes none.
     memory: Option<(Arc<MemoryMap<P>>, Lease)>,
-    /// Where each view's mapping is let go of ([`SurfaceView`]): the surface worker.
-    teardown: Option<Arc<Worker>>,
+    /// Where each view's mapping is let go of ([`SurfaceView`]): the views' let-go worker.
+    teardown: Option<Arc<ViewsLetGo>>,
     /// Each block's view, and the size of the block's part its holders map.
     by_block: HashMap<u64, (Arc<SurfaceView<P>>, u64)>,
     /// Each block named by its runs, with no view.
@@ -1107,7 +1117,7 @@ enum Found<P: Platform> {
     Make {
         memory: Arc<MemoryMap<P>>,
         lease: Lease,
-        teardown: Option<Arc<Worker>>,
+        teardown: Option<Arc<ViewsLetGo>>,
         key: Vec<(u64, u64)>,
         import: bool,
     },
@@ -1121,13 +1131,24 @@ pub(crate) struct Released<P: Platform> {
     _by_runs: Option<ByRuns<P>>,
     /// What left the cache as the block's view went into it.
     _evicted: Vec<Cached<P>>,
+    /// The bytes of the views it may be the last hold of: the block's view where the cache keeps
+    /// none of it, a pages block's view too large to cache, and what left the cache.
+    bytes: u64,
+}
+
+impl<P: Platform> Released<P> {
+    /// The bytes of the views it may be the last hold of, which the views' let-go worker counts
+    /// it by ([`ViewsLetGo`]).
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
 }
 
 impl<P: Platform> SurfaceViews<P> {
     /// No views, made through `memory`, each let go of on `teardown` ([`SurfaceView`]).
     pub(crate) fn new(
         memory: Option<(Arc<MemoryMap<P>>, Lease)>,
-        teardown: Option<Arc<Worker>>,
+        teardown: Option<Arc<ViewsLetGo>>,
     ) -> Self {
         SurfaceViews {
             memory,
@@ -1900,9 +1921,9 @@ impl<P: Platform> SurfaceViews<P> {
     /// The age's look at the cache at `now`, in the platform clock's nanoseconds (the module doc,
     /// "The cache", Age): each view no block holds is marked unheld from `now` where it is not
     /// marked, each a block holds has its mark cleared, and those marked [`CACHED_IDLE_FOR`] or
-    /// longer before go, the oldest first, counted and logged, handed to the surface worker to let
-    /// go of there ([`AGED`]). Whether the cache still keeps a view, for which the next look is
-    /// due.
+    /// longer before go, the oldest first, counted and logged, handed to the views' let-go worker
+    /// to let go of there ([`AGED`]), waiting for room at its bound. Whether the cache still keeps
+    /// a view, for which the next look is due.
     pub(crate) fn age(views: &Mutex<SurfaceViews<P>>, now: u64) -> bool {
         let mut v = views.lock();
         for cached in v.cache.iter_mut() {
@@ -1929,7 +1950,10 @@ impl<P: Platform> SurfaceViews<P> {
         drop(v);
         if !aged.is_empty() {
             match teardown {
-                Some(worker) => worker.drop_later(AGED, 0, aged),
+                Some(worker) => {
+                    let bytes = aged.iter().map(|c| c.view.length()).sum();
+                    worker.drop_later(AGED, 0, bytes, aged);
+                }
                 None => super::drop_refused(0, aged),
             }
         }
@@ -2392,7 +2416,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// ([`super::super::vt`]). Each run starts on a page, and every run but the last is whole
     /// pages; the last is mapped to its page's end, a page the surface's allocation holds whole.
     /// The view is made apart from the blocks' views and their cache, with no buffer over it, and
-    /// its mapping is let go of on the surface worker as theirs is.
+    /// its mapping is let go of on the views' let-go worker as theirs is.
     pub(crate) fn lent_view(
         views: &Mutex<SurfaceViews<P>>,
         platform: &P,
@@ -2518,6 +2542,10 @@ impl<P: Platform> SurfaceViews<P> {
         let by_runs = self.by_runs.remove(&offset);
         self.laid_out.remove(&offset);
         let mut evicted = Vec::new();
+        // The views the release may be the last hold of, for the views' let-go worker's bound.
+        let mut bytes = (view.as_ref())
+            .filter(|&v| !(self.cache.iter()).any(|c| Arc::ptr_eq(&c.view, v)))
+            .map_or(0, |v| v.length());
         if let Some(p) = private.as_mut()
             && let Some((made, import)) = p.view.take()
         {
@@ -2545,6 +2573,9 @@ impl<P: Platform> SurfaceViews<P> {
                     made.length()
                 );
             }
+            if large {
+                bytes = bytes.saturating_add(made.length());
+            }
             if cached || large {
                 p.view = Some((made, import));
             } else {
@@ -2556,11 +2587,13 @@ impl<P: Platform> SurfaceViews<P> {
                 evicted = self.cache_view(p.runs.clone(), made, import, kinds, vm);
             }
         }
+        let bytes = (evicted.iter()).fold(bytes, |b, c| b.saturating_add(c.view.length()));
         (view.is_some() || private.is_some() || by_runs.is_some()).then_some(Released {
             _view: view,
             _private: private,
             _by_runs: by_runs,
             _evicted: evicted,
+            bytes,
         })
     }
 
@@ -2668,7 +2701,7 @@ fn in_order<P: Platform>(memory: &MemoryMap<P>, key: &[(u64, u64)]) -> Option<Ve
 fn map_view<P: Platform>(
     memory: &MemoryMap<P>,
     lease: Lease,
-    teardown: Option<Arc<Worker>>,
+    teardown: Option<Arc<ViewsLetGo>>,
     key: &[(u64, u64)],
     length: u64,
 ) -> Result<Arc<SurfaceView<P>>, PagesRefusal> {
@@ -2695,7 +2728,7 @@ fn make_view<P: Platform>(
     device: &P::Device,
     pages: &RgfxSurfacePages,
     runs: &[RgfxPageRun],
-    (memory, lease, teardown): (&MemoryMap<P>, Lease, Option<Arc<Worker>>),
+    (memory, lease, teardown): (&MemoryMap<P>, Lease, Option<Arc<ViewsLetGo>>),
     key: &[(u64, u64)],
     import: bool,
 ) -> RaiseResult<Result<Made<P>, PagesRefusal>> {
@@ -3949,8 +3982,8 @@ pub(super) mod tests {
             Box::new(|| ()),
             no_raise(),
         );
-        // The block's hold goes on the surface worker.
-        r.dec.surface_worker().flush();
+        // The block's hold goes on the views' let-go worker.
+        r.dec.flush_surfaces();
         assert_eq!(
             Arc::strong_count(&first),
             1,
@@ -3987,8 +4020,8 @@ pub(super) mod tests {
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
         }
-        // The blocks' holds go on the surface worker.
-        r.dec.surface_worker().flush();
+        // The blocks' holds go on the views' let-go worker.
+        r.dec.flush_surfaces();
         assert!(unheld.iter().all(|v| v.upgrade().is_some()), "cached");
         // Room to spare: the next view cached lets none go.
         assert_eq!(
@@ -4050,7 +4083,7 @@ pub(super) mod tests {
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
         }
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(unheld.iter().all(|v| v.upgrade().is_some()), "all stay");
         assert_eq!(vm.view_room(), Some(4));
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 0);
@@ -4072,7 +4105,7 @@ pub(super) mod tests {
         let mark = r.p.call_log().mark();
         let five = [(40, 1), (42, 1), (44, 1), (46, 1), (48, 1)];
         assert_eq!(r.pages(block(7), &five, 5 * page), RGFX_STATUS_OK);
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         let sels = r.p.call_log().sels_since(mark);
         let made_at = sels.iter().position(|&s| s == "mach_vm_allocate");
         let torn_down: Vec<bool> = (sels.iter().enumerate())
@@ -4115,7 +4148,7 @@ pub(super) mod tests {
         assert_eq!(r.dec.decode(&r.device, m.as_bytes()).unwrap(), Ok(()));
         r.dec
             .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         view
     }
 
@@ -4126,8 +4159,8 @@ pub(super) mod tests {
 
     /// The age: a cached view no block holds goes once a look finds it was unheld for
     /// [`CACHED_IDLE_FOR`] since the first look that found it so, counted and let go of on the
-    /// surface worker; one a pages block took again within that stays, its age started anew at
-    /// the next look that finds it unheld, and goes once that one is as old
+    /// views' let-go worker; one a pages block took again within that stays, its age started anew
+    /// at the next look that finds it unheld, and goes once that one is as old
     #[test]
     fn a_cached_view_unheld_past_the_age_goes_and_one_taken_within_it_stays() {
         let mut r = rig(64);
@@ -4151,7 +4184,7 @@ pub(super) mod tests {
             age_at(&r, at + CACHED_IDLE_FOR),
             "the view taken again stays"
         );
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(left.upgrade().is_none(), "the view no block took went");
         assert!(taken.upgrade().is_some(), "the view taken again stays");
         assert_eq!(r.dec.views_of_surfaces().counts().aged, 1);
@@ -4160,7 +4193,7 @@ pub(super) mod tests {
             !age_at(&r, at + five + CACHED_IDLE_FOR),
             "the cache keeps no view"
         );
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(taken.upgrade().is_none(), "past its age from its take");
         let views = r.dec.views_of_surfaces();
         assert_eq!((views.counts().aged, views.counts().idle_returned), (2, 0));
@@ -4183,7 +4216,7 @@ pub(super) mod tests {
         let release = |r: &mut Rig, block: u64| {
             r.dec
                 .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
-            r.dec.surface_worker().flush();
+            r.dec.flush_surfaces();
         };
         release(&mut r, BLOCK);
         let unheld = at + 101 * CACHED_IDLE_FOR;
@@ -4198,7 +4231,7 @@ pub(super) mod tests {
         assert!(age_at(&r, again + CACHED_IDLE_FOR - 1));
         assert!(view.upgrade().is_some());
         assert!(!age_at(&r, again + CACHED_IDLE_FOR), "past its age");
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(view.upgrade().is_none(), "let go of");
         let counts = r.dec.views_of_surfaces().counts();
         assert_eq!((counts.made, counts.reused, counts.aged), (1, 1, 1));
@@ -4223,7 +4256,7 @@ pub(super) mod tests {
         assert_eq!(r.dec.views_age(), Some((Some(start + AGE_LOOK), 0)));
         r.dec
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         let wait = |what: &str, done: &dyn Fn() -> bool| {
             let mut looks = 0;
             while !done() {
@@ -4242,7 +4275,7 @@ pub(super) mod tests {
             r.dec.views_of_surfaces().counts().aged == 1
         });
         wait("no look due", &|| r.dec.views_age() == Some((None, 2)));
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(view.upgrade().is_none(), "let go of");
         assert_eq!(r.dec.views_of_surfaces().len(), (0, 0));
     }
@@ -4346,8 +4379,8 @@ pub(super) mod tests {
                 },
             );
         });
-        // The blocks' holds go on the surface worker.
-        r.dec.surface_worker().flush();
+        // The blocks' holds go on the views' let-go worker.
+        r.dec.flush_surfaces();
         assert!(unheld.iter().all(|v| v.upgrade().is_some()), "cached");
         // The teardowns since `mark`, and whether each came before the next view was mapped.
         let torn_down = |r: &Rig, mark: u64| {
@@ -4384,7 +4417,7 @@ pub(super) mod tests {
         // device's, covers it alone.
         r.dec
             .block_released(&r.device, block(4), 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         r.p.fake_vm().set_view_room(Some(0));
         let mark = r.p.call_log().mark();
         assert_eq!(r.pages(block(5), &[(30, 1)], page), RGFX_STATUS_OK);
@@ -4402,7 +4435,7 @@ pub(super) mod tests {
         let last = Arc::downgrade(&r.view(block(5)));
         r.dec
             .block_released(&r.device, block(5), 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         let pages = block(6);
         assert_eq!(
             r.pages_flagged(pages, 0, &[(40, 1)], page, RGFX_SURFACE_PAGES_PRIVATE),
@@ -4428,7 +4461,7 @@ pub(super) mod tests {
         let other = Arc::downgrade(&other);
         r.dec
             .block_released(&r.device, block(7), 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         let mark = r.p.call_log().mark();
         assert_eq!(r.pages(block(8), &[(60, 1)], page), RGFX_STATUS_OK);
         assert!(
@@ -4672,9 +4705,10 @@ pub(super) mod tests {
         assert_eq!(r.buffer(10, BLOCK, page), Ok(()));
     }
 
-    /// What may be the last hold of a view's import or mapping goes on the surface worker: a
-    /// buffer over the view at its `OBJECT_DESTROY`, the block's own hold at its `BLOCK_RELEASE`,
-    /// and, as the worker makes the views, the cache's as it leaves the cache
+    /// What may be the last hold of a view's import or mapping goes on the views' let-go worker:
+    /// a buffer over the view at its `OBJECT_DESTROY` and the block's own hold at its
+    /// `BLOCK_RELEASE`; and, as the surface worker makes the views, the cache's as it leaves the
+    /// cache
     #[test]
     fn a_view_s_last_holds_go_on_the_worker() {
         let mut r = rig(64);
@@ -4683,7 +4717,7 @@ pub(super) mod tests {
         let view = r.view(BLOCK);
         assert_eq!(r.buffer(10, BLOCK, page), Ok(()));
         let held = Arc::strong_count(&view);
-        r.dec.surface_worker().hold();
+        r.dec.views_let_go().hold();
         let destroy = RgfxObjectDestroy {
             header: header(RGFX_CMD_OBJECT_DESTROY),
             obj_id: 10,
@@ -4700,8 +4734,8 @@ pub(super) mod tests {
             held,
             "its holds wait for the worker"
         );
-        r.dec.surface_worker().release();
-        r.dec.surface_worker().flush();
+        r.dec.views_let_go().release();
+        r.dec.flush_surfaces();
         assert_eq!(
             Arc::strong_count(&view),
             held - 2,
@@ -4714,6 +4748,57 @@ pub(super) mod tests {
             );
         }
         assert_eq!(Arc::strong_count(&view), 1, "the cache let it go");
+    }
+
+    /// A `SURFACE_PAGES` handed over during a burst of views let go of is carried out without
+    /// waiting for them: the released blocks' views go on the views' let-go worker, off the
+    /// surface worker's threads. A guest that releases a pass's blocks hands over a burst of
+    /// let-gos at once, each of which may free a view's import and unmap its runs; on the surface
+    /// worker's four threads the next `SURFACE_PAGES` waited for a thread behind them, up to 98 ms
+    /// on an Iris Xe under a compute benchmark
+    #[test]
+    fn a_pages_job_handed_over_during_a_let_go_burst_does_not_wait_for_it() {
+        use super::super::worker::POOL_THREADS;
+        let mut r = rig(64);
+        let page = r.page;
+        let burst = 2 * POOL_THREADS as u64;
+        let blocks: Vec<u64> = (1..=burst).map(|i| BLOCK + 0x8000 * i).collect();
+        let mut views = Vec::new();
+        for (&block, at) in blocks.iter().zip(10..) {
+            assert_eq!(r.pages(block, &[(at, 1)], page), RGFX_STATUS_OK);
+            views.push(r.view(block));
+        }
+        let held: Vec<usize> = views.iter().map(Arc::strong_count).collect();
+        let hits = r.dec.surface_worker().cap_hits();
+        r.dec.views_let_go().hold();
+        for &block in &blocks {
+            r.dec
+                .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
+        }
+        assert!(
+            r.dec.views_let_go().cap_hits() > 0,
+            "the burst outnumbers the let-go worker's threads"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        r.dec.hand_off_surface_pages(BLOCK, move |settle| {
+            let _ = tx.send(());
+            drop(settle);
+            None
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the SURFACE_PAGES is carried out while the burst waits");
+        assert_eq!(
+            r.dec.surface_worker().cap_hits(),
+            hits,
+            "it waited for no thread of the surface worker"
+        );
+        let now: Vec<usize> = views.iter().map(Arc::strong_count).collect();
+        assert_eq!(now, held, "the blocks' holds still wait to go");
+        r.dec.views_let_go().release();
+        r.dec.flush_surfaces();
+        let after: Vec<usize> = views.iter().map(Arc::strong_count).collect();
+        let less: Vec<usize> = held.iter().map(|h| h - 1).collect();
+        assert_eq!(after, less, "each block's hold went there");
     }
 
     /// A view's host view, which a device that pins a pointer's pages registers (CUDA's
@@ -4777,7 +4862,7 @@ pub(super) mod tests {
                 RGFX_STATUS_OK
             );
         }
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(
             gone.load(Ordering::SeqCst),
             "the view went, its identity with it"
@@ -4790,14 +4875,14 @@ pub(super) mod tests {
         };
         assert_eq!(torn_down(), 0, "the device's hold keeps the mapping");
         drop(host);
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert_eq!(torn_down(), 1, "torn down on the worker once the hold went");
     }
 
     /// A destroy that gives back a name the guest picked lets go of its object at once, though the
-    /// block it lies over has a view and the surface worker is held: a texture over the view's
-    /// buffer (its resource id) and a buffer over the block's host memory (its GPU address), which
-    /// the guest's next create may take at once. The view's buffer waits for the worker
+    /// block it lies over has a view and the views' let-go worker is held: a texture over the
+    /// view's buffer (its resource id) and a buffer over the block's host memory (its GPU address),
+    /// which the guest's next create may take at once. The view's buffer waits for the worker
     #[test]
     fn a_destroy_that_gives_back_a_guest_s_name_waits_for_no_worker() {
         let mut r = rig(64);
@@ -4806,7 +4891,7 @@ pub(super) mod tests {
         r.dec.hold_resource_ids(0, 1);
         assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
         assert_eq!(r.buffer(10, BLOCK, page), Ok(()));
-        r.dec.surface_worker().hold();
+        r.dec.views_let_go().hold();
         let send = |r: &mut Rig, bytes: &[u8]| r.dec.decode(&r.device, bytes).unwrap();
         let destroy = |obj_id| RgfxObjectDestroy {
             header: header(RGFX_CMD_OBJECT_DESTROY),
@@ -4877,13 +4962,13 @@ pub(super) mod tests {
             buffers,
             "the view's buffer waits"
         );
-        r.dec.surface_worker().release();
-        r.dec.surface_worker().flush();
+        r.dec.views_let_go().release();
+        r.dec.flush_surfaces();
         assert_eq!(world.live("MTLBuffer").len(), buffers - 1);
     }
 
-    /// A view's mapping goes on the surface worker wherever its last hold goes: a texture over a
-    /// surface's buffer and a pages block's buffer, each the last hold of its view once the
+    /// A view's mapping goes on the views' let-go worker wherever its last hold goes: a texture
+    /// over a surface's buffer and a pages block's buffer, each the last hold of its view once the
     /// buffer, the blocks and the cache let theirs go, are let go of at once at their
     /// `OBJECT_DESTROY`, on ring 0's thread, and the views' mappings wait for the worker
     #[test]
@@ -4942,7 +5027,7 @@ pub(super) mod tests {
                 RGFX_STATUS_OK
             );
         }
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         let bases = [&surface, &private].map(|v| v.upgrade().expect("the view lives").base());
         assert_eq!(
             surface.strong_count(),
@@ -4964,7 +5049,7 @@ pub(super) mod tests {
                 .filter(|&at| bases.iter().any(|b| b.addr() == at))
                 .collect()
         };
-        r.dec.surface_worker().hold();
+        r.dec.views_let_go().hold();
         let mark = r.p.call_log().mark();
         let (textures, buffers) = (
             world.live("MTLTexture").len(),
@@ -4987,8 +5072,8 @@ pub(super) mod tests {
             unmaps(&r, mark).is_empty(),
             "the mappings wait for the worker"
         );
-        r.dec.surface_worker().release();
-        r.dec.surface_worker().flush();
+        r.dec.views_let_go().release();
+        r.dec.flush_surfaces();
         let mut unmapped = unmaps(&r, mark);
         unmapped.sort_unstable();
         let mut want = bases.map(|b| b.addr());
@@ -5141,8 +5226,8 @@ pub(super) mod tests {
             assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
         }
         assert!(!r.dec.span_in_use(BLOCK, 0x2000));
-        // The block's hold of it goes on the surface worker.
-        r.dec.surface_worker().flush();
+        // The block's hold of it goes on the views' let-go worker.
+        r.dec.flush_surfaces();
         assert_eq!(
             Arc::strong_count(&view),
             3,
@@ -5229,8 +5314,8 @@ pub(super) mod tests {
         destroy(&mut r, 12);
         r.dec
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        // The block's entry goes on the surface worker.
-        r.dec.surface_worker().flush();
+        // The block's views go on the views' let-go worker.
+        r.dec.flush_surfaces();
         assert_eq!(r.dec.views_of_surfaces().view_addresses_held(), 0);
 
         // The device's reset gives back the addresses of the blocks it drops.
@@ -5444,7 +5529,7 @@ pub(super) mod tests {
         assert!(log.lock().3.contains(&at), "known while its block lives");
         r.dec
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(log.lock().1.is_empty(), "the cache keeps the import");
         assert!(!log.lock().3.contains(&at), "and no longer knows it");
 
@@ -5468,7 +5553,7 @@ pub(super) mod tests {
         assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
         r.dec
             .block_released(&r.device, read_only, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(!log.lock().3.contains(&read_only_at), "cached, not known");
         let writable = BLOCK + 0x10000;
         assert_eq!(
@@ -5535,7 +5620,7 @@ pub(super) mod tests {
         assert_eq!(*log.lock(), [file_cow], "asked unchanging, copy-on-write");
         r.dec
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
 
         // The same kind over the same runs takes the cached view.
         let again = BLOCK + 0x8000;
@@ -5547,7 +5632,7 @@ pub(super) mod tests {
         assert_eq!(log.lock().len(), 1, "no import more");
         r.dec
             .block_released(&r.device, again, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
 
         // A read-only block, and an unchanging one not copy-on-write, over the same runs: each an
         // import of its own.
@@ -5648,7 +5733,7 @@ pub(super) mod tests {
         destroy(&mut r, 10);
         r.dec
             .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert_eq!(
             r.dec.views_of_surfaces().len(),
             (0, 1),
@@ -5698,7 +5783,7 @@ pub(super) mod tests {
         destroy(&mut r, 13);
         r.dec
             .block_released(&r.device, big, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert_eq!(r.dec.views_of_surfaces().len().1, 1, "the first view alone");
         assert_eq!(Arc::strong_count(&big_view), 1, "only the test holds it");
     }
@@ -5727,7 +5812,7 @@ pub(super) mod tests {
             assert_eq!(r.dec.decode(&r.device, m.as_bytes()).unwrap(), Ok(()));
             r.dec
                 .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
-            r.dec.surface_worker().flush();
+            r.dec.flush_surfaces();
         };
         cycle(&mut r, BLOCK, &[(5, 1), (1, 1)], 10);
         cycle(&mut r, BLOCK + 0x8000, &[(5, 1), (1, 1)], 11);
@@ -5801,7 +5886,7 @@ pub(super) mod tests {
             assert_eq!(r.dec.decode(&r.device, m.as_bytes()).unwrap(), Ok(()));
             r.dec
                 .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
-            r.dec.surface_worker().flush();
+            r.dec.flush_surfaces();
         }
         let steps: Vec<String> = (logs.take().into_iter())
             .filter(|(level, target, line)| {
@@ -6173,7 +6258,7 @@ pub(super) mod tests {
         let release = |r: &mut Rig, block: u64| {
             r.dec
                 .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
-            r.dec.surface_worker().flush();
+            r.dec.flush_surfaces();
         };
         let made = |r: &Rig, mark| {
             let sels = r.p.call_log().sels_since(mark);
@@ -6518,14 +6603,14 @@ pub(super) mod tests {
                 RGFX_STATUS_OK
             );
         }
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(
             gone.upgrade().is_some(),
             "the heap's deallocator holds the view"
         );
         assert_eq!(r.torn_down(at), 0, "mapped until the deallocator ran");
         r.p.world().run_late_deallocators();
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(
             gone.upgrade().is_none(),
             "the view went with the deallocator"
@@ -6569,14 +6654,14 @@ pub(super) mod tests {
                 RGFX_STATUS_OK
             );
         }
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(
             gone.upgrade().is_some(),
             "the buffer's deallocator holds the view"
         );
         assert_eq!(r.torn_down(at), 0, "mapped until the deallocator ran");
         r.p.world().run_late_deallocators();
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(
             gone.upgrade().is_none(),
             "the view went with the deallocator"
@@ -6614,7 +6699,7 @@ pub(super) mod tests {
         assert_eq!(holds(), before + 3, "and the buffer's deallocator");
         r.destroy(20);
         r.destroy(21);
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert_eq!(
             holds(),
             before + 2,
@@ -6862,7 +6947,7 @@ pub(super) mod tests {
             made.push(at);
             r.dec
                 .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
-            r.dec.surface_worker().flush();
+            r.dec.flush_surfaces();
             let (views, bytes, _) = r.dec.views_of_surfaces().cache_load();
             assert!(
                 views <= CACHED_VIEWS && bytes <= CACHED_BYTES,
@@ -6893,7 +6978,7 @@ pub(super) mod tests {
         let at = r.dec.pages_address(&r.device, big);
         r.dec
             .block_released(&r.device, big, 0, || (), Box::new(|| ()), no_raise());
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert_eq!(
             r.dec.views_of_surfaces().len().1,
             CACHED_VIEWS,
@@ -7021,7 +7106,7 @@ pub(super) mod tests {
         assert_eq!(dec.decode(&device, destroy.as_bytes()).unwrap(), Ok(()));
         dec.end_message();
         dec.block_released(&device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
-        dec.surface_worker().flush();
+        dec.flush_surfaces();
         assert!(view.upgrade().is_some(), "the cache keeps the view");
         assert_eq!(dec.views_of_surfaces().len().1, 1, "cached");
         assert!(
@@ -7122,7 +7207,7 @@ pub(super) mod tests {
             }
             made.push(at);
             dec.block_released(&device, block, 0, || (), Box::new(|| ()), no_raise());
-            dec.surface_worker().flush();
+            dec.flush_surfaces();
             let (views, bytes, _) = dec.views_of_surfaces().cache_load();
             assert!(
                 views <= CACHED_VIEWS && bytes <= CACHED_BYTES,

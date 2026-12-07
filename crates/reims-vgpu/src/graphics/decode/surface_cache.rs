@@ -21519,7 +21519,7 @@ pub(super) mod tests {
         assert_eq!(cache_id(&r), cache, "the same cache");
         // The view no buffer was made over goes, and its mapping with it on the surface worker
         // (`SurfaceView`'s drop): done before the next mark, which it would land after.
-        r.dec.surface_worker().flush();
+        r.dec.flush_surfaces();
         assert!(
             r.p.call_log()
                 .sels_since(attached)

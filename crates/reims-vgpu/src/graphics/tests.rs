@@ -12586,7 +12586,7 @@ fn a_surface_s_view_is_made_off_ring_0_and_the_messages_naming_it_wait_for_it() 
     let second = complete_of(&guest.event().expect("the BLOCK_RELEASE's answer"));
     assert_eq!(second, (release_seqno, RGFX_STATUS_OK));
     assert!(objects_become(&device, 2), "both events, the buffer gone");
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let made = platform.call_log().sels_since(mark);
     assert_eq!(
         buffers(&made),
@@ -12611,7 +12611,7 @@ fn a_reset_drops_a_surface_pages_not_yet_carried_out() {
     let reset = eventually(|| worker.views_of_surfaces().resets() == 1);
     assert!(reset, "the reset waited for the worker");
     worker.surface_worker().release();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     assert!(
         platform.call_log().sels_since(mark).is_empty(),
         "no view made"
@@ -12730,7 +12730,7 @@ fn creates_over_pages_after_take(take: impl FnOnce(u32) -> u32, hold: bool) -> (
     let pages_seqno = guest.seqno;
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
-    device.control.decoder().surface_worker().flush();
+    device.control.decoder().flush_surfaces();
     guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
     let was = counted(CREATES_ANSWERED);
 
@@ -12804,13 +12804,13 @@ fn two_buffers_over_one_pages_block_lie_in_its_one_view() {
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let mark = platform.call_log().mark();
 
     guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
     guest.send(&device, buffer_over_pages(obj(1, 12), 3 * page));
     assert!(objects_become(&device, 2), "both buffers made");
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let made = platform.call_log().sels_since(mark);
     let buffers = made
         .iter()
@@ -12885,7 +12885,7 @@ fn a_pages_block_s_answer_carries_its_view_s_address_where_the_guest_took_import
     let release = block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE);
     assert_eq!(answered(&device, &mut guest, release), RGFX_STATUS_OK);
     let decoder = device.control.decoder();
-    decoder.surface_worker().flush();
+    decoder.flush_surfaces();
     assert_eq!(decoder.views_of_surfaces().view_addresses_held(), 0);
     let (_, answer) = send_pages(&device, &mut guest, page);
     let (_, status, next) = pages_answer(&answer);
@@ -13219,7 +13219,7 @@ fn a_reset_ends_pages_views_made_after_their_answers_cleanly() {
     );
     decoder.view_worker().release();
     decoder.view_worker().flush();
-    decoder.surface_worker().flush();
+    decoder.flush_surfaces();
     assert_eq!(imports.begun(), 1, "no view made after the reset");
     assert_eq!(device.decoder_object_count(), 0, "nor the buffer");
     assert_eq!(decoder.views_of_surfaces().len(), (0, 0));
@@ -13281,7 +13281,7 @@ fn a_pages_block_s_view_is_made_off_ring_0_and_its_context_waits_for_it() {
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     worker.surface_worker().hold();
     let mark = platform.call_log().mark();
 
@@ -13322,7 +13322,7 @@ fn a_pages_block_s_view_is_made_off_ring_0_and_its_context_waits_for_it() {
         objects_become(&device, 3),
         "the three events, the buffer gone"
     );
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let made = platform.call_log().sels_since(mark);
     assert_eq!(
         buffers(&made),
@@ -13356,7 +13356,7 @@ fn a_heap_over_a_pages_block_s_view_is_made_off_ring_0() {
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     worker.surface_worker().hold();
     let mark = platform.call_log().mark();
 
@@ -13395,7 +13395,7 @@ fn a_heap_over_a_pages_block_s_view_is_made_off_ring_0() {
         objects_become(&device, 3),
         "the heap, then the event after it"
     );
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let made = platform.call_log().sels_since(mark);
     assert!(
         made.contains(&"newHeapWithDescriptor:"),
@@ -13446,7 +13446,7 @@ fn a_buffer_of_a_context_making_a_pages_buffer_is_not_answered_at_its_doorbell()
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     worker.surface_worker().hold();
     let mark = platform.call_log().mark();
 
@@ -13749,7 +13749,7 @@ fn a_close_s_slow_release_of_a_pages_view_holds_up_no_other_context_s_pages() {
     guest.send(&device, event_create(obj(1, 12)));
     assert!(objects_become(&device, 1), "the buffer made and gone");
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     assert_eq!(worker.views_of_surfaces().counts().private, 1);
     let world = platform.world();
     // The buffer over the view goes once the walks and workers that saw it let it go.

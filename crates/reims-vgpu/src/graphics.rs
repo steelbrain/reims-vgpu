@@ -3757,7 +3757,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         (self.decoder()).wait_copies_into(pages.block_offset, &runs);
         let me = Arc::clone(self);
         let block = pages.block_offset;
-        let job = move |settle: Settle| -> Option<Job> {
+        let job = move |mut settle: Settle| -> Option<Job> {
+            // Its debug line times ring 0's wait before the begin from it.
+            settle.asked = begun;
             let wants_address = answer.wants_address();
             let (status, at, answer) = {
                 let _carried = me.reset_gate.read_recursive();
