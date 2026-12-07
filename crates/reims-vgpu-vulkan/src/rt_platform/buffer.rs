@@ -186,7 +186,9 @@
 //! refuses is nil, counted under rt's kind, but for a linear texture of a shape rt makes no
 //! texture over a buffer of (below). A Private buffer of bytes, which a copy on the GPU
 //! fills, is unbuilt ([`Unbuilt::Buffer`]), and so is a texture over a surface's plane of a format
-//! that reads beside the plane ([`Unbuilt::IosurfaceTexture`]).
+//! that reads beside the plane ([`Unbuilt::IosurfaceTexture`]), but for a texture over plane 0 of
+//! a two-plane surface of one of the four YCbCr formats rt holds as their planes, which rt makes
+//! over both planes ([`ycbcr_conversion`]).
 //!
 //! **Tiled textures** (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): of a 2D texture of
 //! more than one level, a copy of the bytes, taken at its first use (`super::tiled`); of any other,
@@ -237,7 +239,8 @@ use crate::core::platform::resource::ExportedMemory;
 use crate::core::platform::resource::{Buffer, GpuResource, MemoryFor};
 use crate::core::platform::types::NsRange;
 use crate::core::platform::values::{
-    BufferDeallocator, BufferDesc, PagesAccess, SurfacePlane, TextureDesc,
+    BufferDeallocator, BufferDesc, PagesAccess, SurfaceFacts, SurfaceMatrix, SurfacePlane,
+    TextureDesc,
 };
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -2798,11 +2801,47 @@ impl RtObj<RtBuffer> {
         (offset, bytes_per_row): (u64, u64),
         taken: u64,
     ) -> Option<RtObj<RtTexture>> {
-        // A deferred buffer's memory first: nil where rt refuses it, counted.
-        let made = self.made(Some(MemoryFor::Texture))?;
-        let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
+        let over = |made: &rt::Buffer, d: &rt::TextureDescriptor, index: Option<u32>| {
             made.new_texture(d, index, offset, bytes_per_row)
         };
+        self.texture_made(sel, descriptor, (offset, bytes_per_row), taken, over)
+    }
+
+    /// rt's texture of a two-plane YCbCr format over plane 0 of the surface the buffer stands
+    /// for, as [`Self::texture`] makes one: its luma plane from `planes[0]`'s offset, rows its
+    /// bytes per row apart, its chroma plane from `planes[1]`'s, read by the surface's range and
+    /// matrix `conversion` (rt's `Buffer::new_ycbcr_texture`). It lies over the luma plane's
+    /// bytes ([`Self::lies_under`]). Nil where rt refuses it, counted under rt's kind.
+    fn ycbcr_texture(
+        &self,
+        sel: &'static str,
+        descriptor: &RtObj<TextureFields>,
+        planes: [(u64, u64); 2],
+        conversion: (rt::YCbCrRange, rt::YCbCrMatrix),
+    ) -> Option<RtObj<RtTexture>> {
+        let over = |made: &rt::Buffer, d: &rt::TextureDescriptor, index: Option<u32>| {
+            made.new_ycbcr_texture(d, index, planes, conversion)
+        };
+        self.texture_made(sel, descriptor, planes[0], texture::STORAGE_BITS, over)
+    }
+
+    /// The texture `over` makes of the buffer's rt buffer, rt's descriptor and its index, lying
+    /// from `offset`, rows `bytes_per_row` apart, as [`Self::texture_taking`] says.
+    fn texture_made(
+        &self,
+        sel: &'static str,
+        descriptor: &RtObj<TextureFields>,
+        (offset, bytes_per_row): (u64, u64),
+        taken: u64,
+        over: impl FnOnce(
+            &rt::Buffer,
+            &rt::TextureDescriptor,
+            Option<u32>,
+        ) -> Result<rt::Texture, rt::Error>,
+    ) -> Option<RtObj<RtTexture>> {
+        // A deferred buffer's memory first: nil where rt refuses it, counted.
+        let made = self.made(Some(MemoryFor::Texture))?;
+        let over = |d: &rt::TextureDescriptor, index: Option<u32>| over(made, d, index);
         let held = (self.options, taken);
         let in_buffer = InBuffer {
             bytes_per_row,
@@ -3137,7 +3176,13 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// as Metal's. A format that reads beside its plane over a surface of two planes or more (a
     /// two-plane YCbCr format the Vulkan platform's runtime reads, a two-plane XR10 one:
     /// `crate::gpu::device::plane_facts_taken`) is unbuilt: nil ([`Unbuilt::IosurfaceTexture`]),
-    /// as rt's texture over a buffer reads one plane. Without facts the texture is the buffer's.
+    /// as rt's texture over a buffer reads one plane; but over plane 0, a format rt holds as its
+    /// planes, `RGB8_420_2P` (540), `RGB8_444_2P` (542), `YCBCR8_444_2P` (503) or
+    /// `YCBCR10_420_2P` (505), is rt's texture over both planes, plane 1 where the facts place it,
+    /// read by the surface's range and matrix ([`ycbcr_conversion`], which says where it stays
+    /// unbuilt), nil where rt refuses it, counted under rt's kind. Metal makes such a texture over
+    /// plane 1 too, and the XR10 formats, which stay unbuilt. Without facts the texture is the
+    /// buffer's.
     fn new_texture_over_surface_plane(
         &self,
         on: OnFault,
@@ -3165,14 +3210,90 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 let pf = raw.and_then(|raw| metal2vulkan::metal::PixelFormat::try_from(raw).ok());
                 let beside = pf.and_then(crate::gpu::device::plane_facts_taken);
                 if beside.is_some() && facts.plane_count >= 2 {
-                    refuse_create(Unbuilt::IosurfaceTexture, sel);
-                    return Ok(None);
+                    let conversion = (pf.filter(|_| plane.plane == 0))
+                        .and_then(|pf| ycbcr_conversion(pf, &facts));
+                    let Some(conversion) = conversion else {
+                        refuse_create(Unbuilt::IosurfaceTexture, sel);
+                        return Ok(None);
+                    };
+                    let planes = [
+                        (plane.offset, plane.bytes_per_row),
+                        (facts.chroma_offset, facts.chroma_bytes_per_row),
+                    ];
+                    return Ok(self.ycbcr_texture(sel, descriptor, planes, conversion));
                 }
             }
             Ok(self.texture(sel, descriptor, plane.offset, plane.bytes_per_row))
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
+    }
+}
+
+/// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
+/// (rt's `Buffer::new_ycbcr_texture`), for the four formats rt holds as their planes
+/// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
+/// whose texels are their codes, and `YCBCR8_444_2P` (503) and `YCBCR10_420_2P` (505), whose texels
+/// are their codes converted by the range and matrix. `None` for any other format, and for a
+/// converted one over a surface whose OSType names no range here or whose matrix has no value
+/// here, which stays unbuilt.
+///
+/// The range is the one CoreVideo's `CVPixelBuffer.h` names for the surface's OSType, of the
+/// format's own layout: `'420v'` video and `'420f'` full range for 8-bit 4:2:0, `'444v'` and
+/// `'444f'` for 8-bit 4:4:4, `'x420'` and `'xf20'` for 10-bit 4:2:0. The matrix is the surface's
+/// `kIOSurfaceYCbCrMatrix`: `ITU_R_601_4`, `ITU_R_709_2` and `ITU_R_2020` are rt's BT.601, BT.709
+/// and BT.2020. A `YCBCR8_444_2P` texture over a surface with none reads as BT.601 (measured:
+/// metal2vulkan's conformance case `ycbcr-plane-reads`, recorded on an Apple M3 Max under macOS
+/// 27.0.1, 3 runs, reads one over a `'444f'` surface with no matrix as rt's BT.601 conversion of
+/// full range, bit for bit); Metal's answer for a `YCBCR10_420_2P` one over a surface with none is
+/// not on file, and it stays unbuilt. rt has no value of `SMPTE_240M_1995`, `DCI_P3`, `P3_D65` or
+/// any other.
+///
+/// A texture of codes reads neither the range nor the matrix (read from code: metal2vulkan's
+/// `lower::texture::planes` reads them in its conversions alone, and its texel of codes is red
+/// Cr, green Y and blue Cb "whatever the range and matrix"): over a surface of any OSType it takes
+/// the surface's range and matrix where they have rt's values, else video range and BT.601, which
+/// nothing reads.
+fn ycbcr_conversion(
+    pf: metal2vulkan::metal::PixelFormat,
+    facts: &SurfaceFacts,
+) -> Option<(rt::YCbCrRange, rt::YCbCrMatrix)> {
+    use metal2vulkan::metal::PixelFormat as P;
+    // The OSTypes of the format's video and full range, whether its texels are its codes, and
+    // whether Metal's answer over a surface with no matrix is on file.
+    let (video, full, codes, unmatrixed) = match pf {
+        P::RGB84202P => (*b"420v", *b"420f", true, false),
+        P::RGB84442P => (*b"444v", *b"444f", true, false),
+        P::YCBCR84442P => (*b"444v", *b"444f", false, true),
+        P::YCBCR104202P => (*b"x420", *b"xf20", false, false),
+        _ => return None,
+    };
+    let os_type = facts.pixel_format.to_be_bytes();
+    let range = if os_type == video {
+        Some(rt::YCbCrRange::Video)
+    } else if os_type == full {
+        Some(rt::YCbCrRange::Full)
+    } else {
+        None
+    };
+    let matrix = match facts.ycbcr_matrix {
+        None => unmatrixed.then_some(rt::YCbCrMatrix::Bt601),
+        Some(SurfaceMatrix::Itu601) => Some(rt::YCbCrMatrix::Bt601),
+        Some(SurfaceMatrix::Itu709) => Some(rt::YCbCrMatrix::Bt709),
+        Some(SurfaceMatrix::Itu2020) => Some(rt::YCbCrMatrix::Bt2020),
+        Some(
+            SurfaceMatrix::Smpte240M1995
+            | SurfaceMatrix::DciP3
+            | SurfaceMatrix::P3D65
+            | SurfaceMatrix::Other,
+        ) => None,
+    };
+    match codes {
+        true => Some((
+            range.unwrap_or(rt::YCbCrRange::Video),
+            matrix.unwrap_or(rt::YCbCrMatrix::Bt601),
+        )),
+        false => Some((range?, matrix?)),
     }
 }
 
@@ -4143,7 +4264,11 @@ mod tests {
     /// test holds: each reads its plane's texels at the plane's offset and rows, the CPU's writes
     /// after it was made among them. Of the surface's facts, Metal's answers: a plane past 0 of a
     /// surface without planes is Metal's refusal, counted, and a plane past the last nil; a
-    /// two-plane YCbCr format over plane 0 is unbuilt, counted; without facts the texture is the
+    /// two-plane YCbCr format rt does not hold as its planes over plane 0 (`YCBCR8_420_2P`), one it
+    /// does over plane 1 and over plane 0 of a surface with no matrix (`YCBCR10_420_2P`), and a
+    /// two-plane XR10 one (`RGB10A8_2P_XR10`) are unbuilt, counted, and `YCBCR10_420_2P` over
+    /// plane 0 of a surface of BT.709 is not: rt's texture over both planes
+    /// (`ycbcr_textures_over_a_surface_s_luma_plane_on_vulkan`); without facts the texture is the
     /// buffer's.
     #[test]
     fn textures_over_surface_planes_on_vulkan() {
@@ -4356,13 +4481,275 @@ mod tests {
         assert!(over(descriptor(20, 8, 4), lone).is_none());
         assert_eq!(counted(metal), before.0 + 1);
         assert!(over(descriptor(20, 8, 4), plane(2, 160, Some(facts))).is_none());
-        // YCbCr8_420_2P.
+        // YCBCR8_420_2P, YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix,
+        // and RGB10A8_2P_XR10.
         assert!(over(descriptor(500, 8, 4), plane(0, 32, Some(facts))).is_none());
+        assert!(over(descriptor(505, 4, 2), plane(1, 160, Some(facts))).is_none());
+        assert!(over(descriptor(505, 8, 4), plane(0, 32, Some(facts))).is_none());
+        assert!(over(descriptor(550, 8, 4), plane(0, 32, Some(facts))).is_none());
         assert_eq!(
             (counted(metal), counted(unbuilt)),
-            (before.0 + 1, before.1 + 1)
+            (before.0 + 1, before.1 + 4)
         );
+        // YCBCR10_420_2P over plane 0 of a surface of BT.709 is rt's to make or refuse, not
+        // unbuilt.
+        let bt709 = SurfaceFacts {
+            ycbcr_matrix: Some(SurfaceMatrix::Itu709),
+            ..facts
+        };
+        drop(over(descriptor(505, 8, 4), plane(0, 32, Some(bt709))));
+        assert_eq!(counted(unbuilt), before.1 + 4);
         assert!(over(descriptor(20, 8, 4), plane(0, 32, None)).is_some());
+    }
+
+    /// Textures of the four two-plane YCbCr formats rt holds as their planes, over plane 0 of a
+    /// 4 x 2 surface a Shared buffer stands for, on the GPU the test holds: `RGB8_420_2P` over a
+    /// `'420f'` surface, `RGB8_444_2P` over a `'444v'` one of BT.709, `YCBCR8_444_2P` over a
+    /// `'444f'` one with no matrix, and `YCBCR10_420_2P` over an `'x420'` one of BT.2020. Each is
+    /// made, answers its descriptor, carries the surface's range and matrix in its word, and a
+    /// kernel's nearest samples read Metal's texels of its planes (metal2vulkan's
+    /// `bind::ycbcr_convert`, measured): a format of codes red Cr, green Y and blue Cb, exactly; a
+    /// converted one its conversion, within a step of the kernel's 8-bit packing. A converted
+    /// format over a surface whose OSType or matrix has no value here stays unbuilt, counted, and
+    /// so does `YCBCR10_420_2P` over a surface with no matrix; a format of codes is made over
+    /// either, its word video range and BT.601 where the surface's have no value. On a device whose limits
+    /// hold no second-plane array rt refuses each make, counted as its gap, and the test says so.
+    #[test]
+    fn ycbcr_textures_over_a_surface_s_luma_plane_on_vulkan() {
+        use metal2vulkan::metal::resource_word::TextureWord;
+
+        use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use crate::core::platform::resource::{Library as _, Texture as _};
+        use crate::core::platform::types::MtlSize;
+        use crate::core::platform::values::SamplerDesc;
+        const SAMPLE: &[u8] = include_bytes!("../../../../tests/shaders/compute_sample.metallib");
+        /// The surface's rows, of either plane, and its chroma plane's first byte.
+        const ROW: u64 = 256;
+        const CHROMA_AT: u64 = 2 * ROW;
+        /// Each column's luma code, every row alike, and the chroma plane's one Cb and Cr pair,
+        /// of 8 bits and of 10.
+        const LUMA: [[u16; 4]; 2] = [[16, 100, 180, 235], [64, 400, 720, 940]];
+        const CHROMA: [[u16; 2]; 2] = [[90, 200], [360, 800]];
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let shared = |length: u64| {
+            let made = device.new_buffer_of_length(on, length, 0);
+            made.expect("never a raise").expect("a Shared buffer")
+        };
+        let library = device.new_library(SAMPLE).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = library.new_function(on, "sample_k").expect("never a raise");
+        let function = function.expect("a function of the table");
+        let state = device.new_compute_pipeline_state_for_function(Some(&function));
+        let state = state.expect("a compute state").expect("a compute state");
+        // Metal's default: nearest filters, clamped to the edge.
+        let sampler = device.new_sampler_state(&SamplerDesc::default());
+        let sampler = sampler.expect("never a raise").expect("a sampler state");
+        // `sample_k`'s 8 samples, packed: column 0's left of the texture, then each column's centre
+        // of the middle row.
+        let sampled = |texture: &RtObj<RtTexture>| -> Vec<u32> {
+            let out = shared(32);
+            let cb = queue.command_buffer(on).expect("never a raise");
+            let cb = cb.expect("a command buffer");
+            let encoder = cb.compute_encoder(on).expect("never a raise");
+            let encoder = encoder.expect("a compute encoder");
+            let cmds = [
+                ComputeCmd::SetComputePipelineState {
+                    state: Some(&state),
+                },
+                ComputeCmd::SetTextures {
+                    textures: &[Some(texture)],
+                    range: NsRange::new(0, 1),
+                },
+                ComputeCmd::SetSamplerStates {
+                    samplers: &[Some(&sampler)],
+                    range: NsRange::new(0, 1),
+                },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&out)],
+                    offsets: &[0],
+                    range: NsRange::new(0, 1),
+                },
+                ComputeCmd::DispatchThreads {
+                    threads_per_grid: MtlSize::new(8, 1, 1),
+                    threads_per_threadgroup: MtlSize::new(8, 1, 1),
+                },
+                ComputeCmd::EndEncoding,
+            ];
+            for cmd in cmds {
+                let encoded = encoder.encode(on, cmd);
+                assert_eq!(encoded.map(crate::core::platform::Encoded::go_on), Ok(()));
+            }
+            assert_eq!(cb.commit(on), Ok(()));
+            assert_eq!(cb.wait_until_completed(on), Ok(()));
+            (read(out.contents(), 32).chunks_exact(4))
+                .map(|w| u32::from_le_bytes(w.try_into().expect("a word")))
+                .collect()
+        };
+        // A surface of `os_type` and `matrix` for a format of `bits`-bit codes, its chroma plane
+        // `chroma_width` pairs wide and `chroma_height` high: the buffer that stands for it and its
+        // facts.
+        let surface = |os_type: &[u8; 4], matrix, bits: u32, (chroma_width, chroma_height)| {
+            let buffer = shared(4096);
+            let ten = usize::from(bits == 10);
+            let mut bytes = vec![0u8; 4096];
+            let mut put = |at: u64, code: u16| {
+                let at = at.to_usize();
+                match ten {
+                    1 => bytes[at..at + 2].copy_from_slice(&(code << 6).to_le_bytes()),
+                    _ => bytes[at] = u8::try_from(code).expect("a byte code"),
+                }
+            };
+            let unit = 1 + ten.to_u64();
+            for y in 0..2 {
+                for (x, &code) in (0..).zip(&LUMA[ten]) {
+                    put(y * ROW + x * unit, code);
+                }
+            }
+            for y in 0..chroma_height {
+                for x in 0..chroma_width {
+                    let at = CHROMA_AT + y * ROW + 2 * x * unit;
+                    put(at, CHROMA[ten][0]);
+                    put(at + unit, CHROMA[ten][1]);
+                }
+            }
+            // SAFETY: a Shared buffer's contents are mapped, 4096 bytes long.
+            unsafe {
+                let at = buffer.contents().as_ptr::<u8>();
+                at.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            }
+            let facts = SurfaceFacts {
+                pixel_format: u32::from_be_bytes(*os_type),
+                plane_count: 2,
+                width: 4,
+                height: 2,
+                chroma_offset: CHROMA_AT,
+                chroma_bytes_per_row: ROW,
+                ycbcr_matrix: matrix,
+            };
+            (buffer, facts)
+        };
+        let over = |pixel_format: u64, (buffer, facts): &(RtObj<RtBuffer>, SurfaceFacts)| {
+            let desc = platform.texture_descriptor(&TextureDesc {
+                pixel_format,
+                width: 4,
+                height: 2,
+                usage: 0x1,
+                ..TextureDesc::default()
+            });
+            let at = SurfacePlane {
+                plane: 0,
+                offset: 0,
+                bytes_per_row: ROW,
+                planar: true,
+                facts: Some(*facts),
+            };
+            (buffer.new_texture_over_surface_plane(on, &desc, at)).expect("never a raise")
+        };
+        // Metal's texel of luma code `y` and the chroma pair, packed as `sample_k` packs it: a
+        // format of codes red Cr, green Y and blue Cb; a converted one, each channel `v / 2048`,
+        // `v = clamp((L + kb Cb' + kr Cr' + 2048) >> 12, 0, 2048)` of the channel's `(kb, kr)` of
+        // the range and matrix (metal2vulkan's `bind::ycbcr_convert`, its coefficients for those
+        // used here); alpha 1.
+        let texel = |pf: u64, ten: usize, y: u16| -> u32 {
+            let [cb, cr] = CHROMA[ten];
+            let codes = |r: u16, g: u16, b: u16| {
+                u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16 | 0xff << 24
+            };
+            let (full, weights) = match pf {
+                540 | 542 => return codes(cr, y, cb),
+                503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
+                _ => (false, [(0, 13806), (-1540, -5349), (17614, -1)]),
+            };
+            let u = 2 - 2 * u32::try_from(ten).expect("0 or 1");
+            let (y, cb, cr) = (i64::from(y), i64::from(cb << u) - 512, i64::from(cr << u) - 512);
+            let luma = match full {
+                true => 256 * ((32768 * y + 127) / 255),
+                false => 9576 * ((y << u) - 64),
+            };
+            let channel = |(kb, kr): (i64, i64)| {
+                let v = ((luma + kb * cb + kr * cr + 2048) >> 12).clamp(0, 2048);
+                let byte = (v as f64 / 2048.0 * 255.0).round();
+                u32::from(u8::try_from(byte as i64).expect("a byte"))
+            };
+            let [r, g, b] = weights.map(channel);
+            r | g << 8 | b << 16 | 0xff << 24
+        };
+        let within_a_step = |got: u32, want: u32| {
+            let (got, want) = (got.to_le_bytes(), want.to_le_bytes());
+            got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 1)
+        };
+        // Format, OSType, matrix, the word's range and matrix, bits, chroma pairs across and down.
+        let (video, full) = (rt::YCbCrRange::Video, rt::YCbCrRange::Full);
+        let (bt601, bt709, bt2020) = (
+            rt::YCbCrMatrix::Bt601,
+            rt::YCbCrMatrix::Bt709,
+            rt::YCbCrMatrix::Bt2020,
+        );
+        let cases = [
+            (540, b"420f", None, (full, bt601), 8, (2, 1)),
+            (542, b"444v", Some(SurfaceMatrix::Itu709), (video, bt709), 8, (4, 2)),
+            (503, b"444f", None, (full, bt601), 8, (4, 2)),
+            (505, b"x420", Some(SurfaceMatrix::Itu2020), (video, bt2020), 10, (2, 1)),
+        ];
+        let (gap, unbuilt) = (RtRefusal::Gap.code(), Unbuilt::IosurfaceTexture.code());
+        for (pf, os_type, matrix, conversion, bits, chroma) in cases {
+            let held = surface(os_type, matrix, bits, chroma);
+            let before = (counted(gap), crate::rt_platform::diag::gaps_named("YCbCrPlanes"));
+            let Some(texture) = over(pf, &held) else {
+                assert_eq!(
+                    (counted(gap), crate::rt_platform::diag::gaps_named("YCbCrPlanes")),
+                    (before.0 + 1, before.1 + 1),
+                    "{pf}: refused as rt's gap"
+                );
+                eprintln!("SKIPPED {pf}: the device holds no second-plane array; refused, counted");
+                continue;
+            };
+            assert_eq!(
+                (texture.pixel_format(), texture.width(), texture.height()),
+                (pf, 4, 2),
+                "{pf}: its descriptor"
+            );
+            let word = TextureWord(texture.rt().gpu_resource_id().word);
+            assert_eq!(word.ycbcr_conversion(), Ok(Some(conversion)), "{pf}: its word");
+            let ten = usize::from(bits == 10);
+            let want: Vec<u32> = [0, 0, 0, 0, 0, 1, 2, 3]
+                .map(|x| texel(pf, ten, LUMA[ten][x]))
+                .to_vec();
+            let got = sampled(&texture);
+            match pf {
+                540 | 542 => assert_eq!(got, want, "{pf}: its codes"),
+                _ => assert!(
+                    got.iter().zip(&want).all(|(&g, &w)| within_a_step(g, w)),
+                    "{pf}: its texels {got:08x?}, Metal's {want:08x?}"
+                ),
+            }
+        }
+
+        // Over a surface whose OSType names no range for the format, and over one whose matrix rt
+        // has no value of.
+        let before = counted(unbuilt);
+        let odd = [
+            (b"420f", None),
+            (b"444f", Some(SurfaceMatrix::P3D65)),
+        ];
+        assert!(over(505, &surface(b"x420", None, 10, (2, 1))).is_none());
+        for (os_type, matrix) in odd {
+            assert!(over(503, &surface(os_type, matrix, 8, (4, 2))).is_none());
+            let made = over(542, &surface(os_type, matrix, 8, (4, 2)));
+            if let Some(texture) = made {
+                let word = TextureWord(texture.rt().gpu_resource_id().word);
+                let unread = match os_type {
+                    b"444f" => (full, bt601),
+                    _ => (video, bt601),
+                };
+                assert_eq!(word.ycbcr_conversion(), Ok(Some(unread)), "542 over {os_type:?}");
+            }
+        }
+        assert_eq!(counted(unbuilt), before + 3, "505 once, 503 twice, 542 never");
     }
 
     /// On Linux, on the GPU the test holds, where the GPU takes no pointer to a no-copy buffer's
