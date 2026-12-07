@@ -3985,10 +3985,15 @@ mod tests {
     /// A start leaves the pid file and the QMP socket where they are, a running QEMU's among
     /// them: QEMU's lock on its pid file is what ends a second QEMU of the VM, from a start
     /// racing this one, before it opens the disks the first one writes.
+    ///
+    /// Its VMs are in a directory short enough for each one's own socket on Linux and macOS,
+    /// whatever `$TMPDIR` is ([`crate::testenv::SocketDir`]): under a long one, as a CI job's,
+    /// both VMs, named alike, would get one socket, `t.qmp` in the runtime directory
+    /// ([`crate::vm::qmp_socket_in`]), which the interface's tests' VMs, named "t", use too.
     #[test]
     fn a_start_leaves_the_pid_file_and_socket_to_qemu() {
-        let d = std::env::temp_dir().join(format!("reims-ctl-prepare-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let dir = crate::testenv::SocketDir::new("prepare");
+        let d = dir.0.clone();
         let config = r#"
             name = "t"
             profile = "q35-x86_64"
@@ -4025,7 +4030,6 @@ mod tests {
         assert!(vm.logs_dir().is_dir());
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_file(&theirs);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A QMP socket's path too long for a socket, as a long `%TEMP%` makes it on Windows, is
