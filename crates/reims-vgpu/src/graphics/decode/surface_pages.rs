@@ -6227,7 +6227,7 @@ pub(super) mod tests {
         let mut r = rig(large + 8);
         r.dec
             .views_of_surfaces()
-            .set_cache_bounds(bytes, CACHED_IMPORTS);
+            .set_cache_bounds(bytes, KEPT_IMPORTS);
         let private = RGFX_SURFACE_PAGES_PRIVATE;
         let destroy = |r: &mut Rig, obj_id: u64| {
             let m = RgfxObjectDestroy {
