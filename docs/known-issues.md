@@ -389,10 +389,9 @@ character it types. Text that your host puts together doesn't reach the guest: w
 method makes of your keys (for Chinese, Japanese or Korean, say), dictation, and on Windows,
 characters a program sends as text instead of as key presses (`VK_PACKET` input).
 
-To type Chinese, Japanese or Korean, use an input source in the guest. In the guest, open System
-Settings > Keyboard, click Edit next to Input Sources, and add one with the + button (on macOS 11
-and 12, it's System Preferences > Keyboard > Input Sources, then +). Pick it from the input menu in
-the guest's menu bar, and the guest composes the text itself, with its own candidate window.
+To type Chinese, Japanese or Korean, add an input source in the guest's keyboard settings and pick
+it from the input menu in the guest's menu bar. The guest then composes the text itself, with its
+own candidate window.
 
 ## Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
