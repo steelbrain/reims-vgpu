@@ -1810,12 +1810,14 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// A new decoder for `platform` over its `region`, with no objects. The first one made turns
     /// on the contexts' counts where the log names their target ([`work`]), the host's summary
-    /// where the log names its ([`super::summary`]), and the trip's line where the log names its
-    /// ([`super::trip`]).
+    /// where the log names its ([`super::summary`]), the trip's line where the log names its
+    /// ([`super::trip`]), and the command buffers' stamps where the log names theirs
+    /// ([`super::cb_times`]).
     pub fn new(platform: Arc<P>, region: Arc<Region>) -> Self {
         work::start(&platform);
         super::summary::start(&platform);
         super::trip::start(&platform);
+        super::cb_times::start(&platform);
         let made_at = platform.clock().now_mono();
         // The views' reset count, which ring 0 reads without the views' lock.
         let views_resets = Arc::new(AtomicU64::new(0));

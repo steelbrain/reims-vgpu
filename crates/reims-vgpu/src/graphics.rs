@@ -183,6 +183,7 @@ use crate::window::WindowLink;
 
 mod answers;
 mod av1;
+mod cb_times;
 mod color;
 mod compile;
 mod completion;
@@ -4080,12 +4081,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         )
         .then(|| self.pool.now());
         // A queue's command buffer taken from its ring: the presents' late-show lines keep when
-        // the host first saw it (`present`).
+        // the host first saw it (`present`), and its take's stamp is written where it is on
+        // (`cb_times`).
         if r#type == RGFX_CMD_COMMAND_BUFFER
             && let Some(queue) = poster.queue_obj_id()
         {
-            self.presents
-                .buffer_seen(queue, message_identity(message).1);
+            let seqno = message_identity(message).1;
+            self.presents.buffer_seen(queue, seqno);
+            cb_times::taken(Some(queue), seqno);
         }
         // A pipeline create waits for its reply from its take, here (`create_waits`).
         if create_waits::is_create(r#type) {
@@ -4294,6 +4297,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let handled = present::handled();
             let (presents, poster) = (Arc::clone(&presents), queue_poster.clone());
             let then: Then = Box::new(move || {
+                // Its completion written: the answer's stamp, where it is on (`cb_times`).
+                cb_times::answered(queue, seqno);
                 // A present waiting for the buffer is shown once its completion is posted; the
                 // buffer's GPU run goes with it to the presents' late-show lines, where they are
                 // on.
@@ -4330,6 +4335,17 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let ahead = queue.map(|queue| {
             let ahead_poster = poster.clone();
             let post: CompletionSink = Arc::new(move |record: RgfxCbComplete, then: Then| {
+                // Its completion written: the answer's stamp, where it is on (`cb_times`).
+                let then: Then = match cb_times::on() {
+                    true => {
+                        let seqno = record.header.seqno;
+                        Box::new(move || {
+                            cb_times::answered(Some(queue), seqno);
+                            then();
+                        })
+                    }
+                    false => then,
+                };
                 ahead_poster.post_unwaiting(record.as_bytes(), Some(then));
             });
             let (presents, finished_poster) = (Arc::clone(&self.presents), poster.clone());
@@ -5718,6 +5734,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             return;
         };
         poster.post(cb_failed(cb.cb_obj_id, header.seqno).as_bytes());
+        cb_times::answered(poster.queue_obj_id(), header.seqno);
         // Ahead of the buffers before it, which may still run: it finishes alone.
         if let Some(queue) = poster.queue_obj_id() {
             self.presents.failed_at_once(queue, header.seqno, poster);
