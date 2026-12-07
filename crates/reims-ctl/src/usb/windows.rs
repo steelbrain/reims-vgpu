@@ -174,10 +174,6 @@ fn libusb() -> Option<&'static Libusb> {
     .as_ref()
 }
 
-fn usbdk_disabled_by_env() -> bool {
-    std::env::var_os("QEMU_USB_USBDK").is_some_and(|v| v == "0")
-}
-
 /// Opens a fresh libusb context, switching to UsbDk when available (matching QEMU's
 /// `usb_host_init`). Returns `(ctx, using_usbdk)`.
 fn open_ctx(lib: &Libusb) -> Option<(*mut c_void, bool)> {
@@ -186,9 +182,7 @@ fn open_ctx(lib: &Libusb) -> Option<(*mut c_void, bool)> {
     if unsafe { (lib.init)(&mut ctx) } != 0 || ctx.is_null() {
         return None;
     }
-    let using_usbdk = if !usbdk_disabled_by_env()
-        && let Some(set_option) = lib.set_option
-    {
+    let using_usbdk = if let Some(set_option) = lib.set_option {
         // SAFETY: `ctx` is initialized; `LIBUSB_OPTION_USE_USBDK` takes no extra arguments.
         unsafe { set_option(ctx, LIBUSB_OPTION_USE_USBDK) == 0 }
     } else {
