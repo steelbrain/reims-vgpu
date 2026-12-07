@@ -218,7 +218,7 @@ fn open_ctx(lib: &Libusb) -> Option<(*mut c_void, Backend)> {
     }
     let usbdk = match lib.set_option {
         // SAFETY: `ctx` is initialized; `LIBUSB_OPTION_USE_USBDK` takes no extra arguments.
-        Some(set_option) => unsafe { set_option(ctx, LIBUSB_OPTION_USE_USBDK) } == 0,
+        Some(set_option) => unsafe { set_option(ctx, LIBUSB_OPTION_USE_USBDK) == 0 },
         None => false,
     };
     Some((ctx, if usbdk { Backend::UsbDk } else { Backend::WinUsb }))
