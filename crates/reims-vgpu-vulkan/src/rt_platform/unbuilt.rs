@@ -76,9 +76,9 @@ pub enum Unbuilt {
     Buffer,
     /// A texture over a plane of an IOSurface (`newTextureWithDescriptor:iosurface:plane:`) of a
     /// format that reads beside its plane (a two-plane YCbCr or XR10 format over a surface of two
-    /// planes or more), which rt makes none of yet, but for the four YCbCr formats rt holds as
-    /// their planes over plane 0 (`super::buffer`'s `ycbcr_conversion`, which says where those stay
-    /// unbuilt too). Each answers nil.
+    /// planes or more), which rt makes none of yet, but for three of the four YCbCr formats rt
+    /// holds as their planes over plane 0 (`super::buffer`'s `ycbcr_conversion`, which says where
+    /// those stay unbuilt too, and why the fourth, `YCBCR10_420_2P`, does). Each answers nil.
     IosurfaceTexture,
     /// Shared textures and their handles (`newSharedTextureWithDescriptor:`), which rt has none
     /// of. Each answers nil.

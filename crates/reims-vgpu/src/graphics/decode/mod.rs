@@ -13929,8 +13929,14 @@ lacks {part}"
     /// Metal's answer to [`ycbcr_through_the_decoder`]'s probe of the same bytes over a real
     /// 'x420' surface of BT.2020, recorded on an Apple M3 Max under macOS 27.0.1: each sample's
     /// red, green and blue, as their bits, in the grid's rows; every alpha is 1. What the 505
-    /// texture's test prints its largest difference from
-    /// ([`on_vulkan_rt_makes_the_505_texture_over_the_bundle_s_copy`]).
+    /// texture's test compares with once the Vulkan platform makes the texture
+    /// ([`on_vulkan_rt_leaves_the_505_texture_over_the_bundle_s_copy_unbuilt`]). rt's texture
+    /// sampled red, green and blue up to 0.21, 0.08 and 0.29 away from these on a Radeon 780M,
+    /// which is why the platform leaves it unbuilt for now.
+    #[expect(
+        dead_code,
+        reason = "the Vulkan platform leaves the 505 texture unbuilt, which its test asserts"
+    )]
     const METAL_505: [[u32; 3]; 40] = [
         [0x3f800000, 0x3f16c000, 0x00000000],
         [0x3e1b8000, 0x3f0d0000, 0x3e398000],
@@ -15542,41 +15548,17 @@ lacks {part}"
 
     /// On the rt platform, the 505 texture WindowServer composites the wallpaper's video frames
     /// through, over the bundle's copy of its 'x420' surface of BT.2020 with the surface's facts,
-    /// is made, unbuilt no longer: rt's texture over both planes, which the probe samples, every
-    /// alpha 1. Its linear samples filter each plane where Metal filters its converted texels
-    /// (rt's `PlaneSampleConversion` note, which records no bound for 505): the test prints the
-    /// largest difference from Metal's samples over the real surface ([`METAL_505`]). On a device
-    /// whose limits hold no second-plane array rt refuses it, counted as its gap, and the test
-    /// says so.
+    /// is unbuilt, counted (`rt-unbuilt-iosurface-texture`): the platform leaves 505 unbuilt while
+    /// rt's linear samples' difference from Metal's ([`METAL_505`]) is under read (the Vulkan
+    /// platform's `ycbcr_conversion`).
     #[test]
-    fn on_vulkan_rt_makes_the_505_texture_over_the_bundle_s_copy() {
-        let (unbuilt, gap) = ("rt-unbuilt-iosurface-texture", "rt-refused-gap");
-        let before = (
-            crate::platform::counted(unbuilt),
-            crate::platform::counted(gap),
-        );
+    fn on_vulkan_rt_leaves_the_505_texture_over_the_bundle_s_copy_unbuilt() {
+        let refused = crate::platform::counted("rt-unbuilt-iosurface-texture");
         let ours = ycbcr_through_the_decoder::<reims_vgpu_vulkan::RtPlatform>();
-        assert_eq!(crate::platform::counted(unbuilt), before.0, "not unbuilt");
-        let Some(ours) = ours else {
-            assert_eq!(
-                crate::platform::counted(gap),
-                before.1 + 1,
-                "refused as rt's gap"
-            );
-            eprintln!("SKIPPED: the device holds no second-plane array; refused, counted");
-            return;
-        };
-        assert_eq!(ours.len(), METAL_505.len());
-        assert!(ours.iter().all(|s| s[3] == 1.0), "every alpha 1: {ours:?}");
-        let largest = [0, 1, 2].map(|c| {
-            (ours.iter().zip(&METAL_505))
-                .map(|(s, m)| (s[c] - f32::from_bits(m[c])).abs())
-                .fold(0.0f32, f32::max)
-        });
-        println!(
-            "PROBE 505 over the bundle's copy: largest difference from Metal's, red {}, green {}, \
-             blue {}",
-            largest[0], largest[1], largest[2]
+        assert_eq!(ours, None, "the 505 texture is unbuilt");
+        assert_eq!(
+            crate::platform::counted("rt-unbuilt-iosurface-texture") - refused,
+            1
         );
     }
 
