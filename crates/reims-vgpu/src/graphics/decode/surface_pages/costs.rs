@@ -18,8 +18,8 @@
 //! - and apart, the same steps one at a time: the range mapping, the first buffer over it, a
 //!   second, and each one's drop.
 //!
-//! `RGK_BENCH_ITERS` surfaces a case (default 40, past the cache's 32 views, so its drops are
-//! counted), `RGK_BENCH_RAM_MIB` MiB of RAM (default 768), `RGK_BENCH_THP=1` asks for huge pages
+//! `RGK_BENCH_ITERS` surfaces a case (default 40, past the [`KEPT`] views the cache keeps here,
+//! so its drops are counted), `RGK_BENCH_RAM_MIB` MiB of RAM (default 768), `RGK_BENCH_THP=1` asks for huge pages
 //! of the memfd, and `RGK_BENCH_CASES` a comma list of the cases' names to run.
 //!
 //! **A pages slab's take** (`pages_take_costs_*`, run as above with `test(/pages_take_costs/)`):
@@ -427,6 +427,11 @@ fn header(r#type: u32) -> RgfxMsgHeader {
     }
 }
 
+/// The views the cache keeps here, its bound of imports set so (each view here holds one), and the
+/// steps one at a time keep alike: fewer than the default `RGK_BENCH_ITERS`, so the views' drops
+/// are counted.
+const KEPT: u64 = 32;
+
 /// Measures every case on `platform`, printing a line per step.
 fn measure<P: ApiPlatform>(label: &str) {
     let platform = P::process();
@@ -442,6 +447,8 @@ fn measure<P: ApiPlatform>(label: &str) {
     let region = Arc::new(crate::platform::test_region(&*platform, size.to_usize()));
     let mut dec = GraphicsDecoder::<P>::new(Arc::clone(&platform), region);
     dec.set_guest_memory(Arc::clone(&core), Arc::clone(&lease));
+    dec.views_of_surfaces()
+        .set_cache_bounds(super::CACHED_BYTES, KEPT);
     let mut rng = XorShift(0x9e37_79b9_7f4a_7c15);
     eprintln!(
         "{label}: {} MiB of guest RAM, {iters} surfaces a case",
@@ -557,7 +564,7 @@ fn measure<P: ApiPlatform>(label: &str) {
                 .expect("a second buffer over the view");
             steps[3].time(|| drop(alias));
             kept.push_back((view, import));
-            if kept.len() > super::CACHED_VIEWS {
+            if kept.len().to_u64() > KEPT {
                 let (view, import) = kept.pop_front().expect("a view");
                 steps[4].time(|| drop(import));
                 steps[5].time(|| drop(view));
