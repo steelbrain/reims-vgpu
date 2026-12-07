@@ -1177,6 +1177,43 @@ mod tests {
         assert!(read_devices(&s.0.join("none"), || USB_IDS_TEXT).is_empty());
     }
 
+    /// An interface's class, subclass and protocol name what it is by USB-IF's class codes
+    /// (usb.org, "Defined Class Codes"), and Android's vendor-specific interfaces (class 0xff,
+    /// subclass 0x42) by AOSP's: ADB is protocol 1, Fastboot 3. Others name nothing.
+    #[test]
+    fn interfaces_name_their_kinds_by_their_class_codes() {
+        for (class, sub, proto, kind) in [
+            (0x03, 0x01, 0x01, Some("keyboard")),
+            (0x03, 0x01, 0x02, Some("mouse")),
+            // HID without the boot protocol: a game controller, a security key.
+            (0x03, 0x00, 0x00, None),
+            (0x01, 0x01, 0x00, Some("audio")),
+            (0x01, 0x02, 0x20, Some("audio")),
+            // CDC: ACM, then ECM and NCM; and RNDIS, under the wireless controller class.
+            (0x02, 0x02, 0x01, Some("serial")),
+            (0x02, 0x06, 0x00, Some("network")),
+            (0x02, 0x0d, 0x00, Some("network")),
+            (0xe0, 0x01, 0x03, Some("network")),
+            // Still Imaging, which PTP and MTP both use.
+            (0x06, 0x01, 0x01, Some("PTP/MTP")),
+            (0x07, 0x01, 0x02, Some("printer")),
+            (0x08, 0x06, 0x50, Some("storage")),
+            (0x0b, 0x00, 0x00, Some("smart card")),
+            (0x0e, 0x01, 0x00, Some("camera")),
+            (0xe0, 0x01, 0x01, Some("Bluetooth")),
+            (0xff, 0x42, 0x01, Some("ADB")),
+            (0xff, 0x42, 0x03, Some("Fastboot")),
+            (0xff, 0x42, 0x02, None),
+            (0xff, 0x00, 0x00, None),
+        ] {
+            assert_eq!(
+                class_kind(class, sub, proto),
+                kind,
+                "{class:#04x} {sub:#04x} {proto:#04x}"
+            );
+        }
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn names_from_usb_ids() {
