@@ -185,6 +185,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | WHPX offers the guest no TSC deadline timer where Hyper-V refuses its register (`WHvX64RegisterTscDeadline`): the CPU model's `tsc-deadline` is filtered out as a feature the host lacks, and a macOS guest arms the local APIC's timer ("Windows hosts", below). It asks at init, of the one vCPU of a partition made for the question and deleted after it, which has the guest's partition's local APIC emulation, nested virtualization and processor feature banks: after a vCPU 0 made and deleted on the guest's own partition, Windows 10 19045 refused to make the guest's vCPU 0 (reported on that release). Where a step of that partition fails, QEMU warns, naming the step, and offers the timer | `c3704402`, "whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition", `8b67676b` |
 | WHPX resets the partition (`WHvResetPartition`, at vCPU 0's reset-level put) only where Windows has the call: Windows 10 lacks it, and there a reset puts each vCPU's registers alone, where QEMU called the missing entry point and crashed at the machine's first reset (reported on Windows 10 22H2, 19045) | "whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition" |
 | WHPX with kernel-irqchip, where the host's processor features offer nested virtualization but Hyper-V refuses the partition's `NestedVirtualization` property (`WHV_E_UNKNOWN_PROPERTY`, reported on Windows 11 24H2 hosts), warns and goes on with the banks' `NestedVirtSupport` cleared, where QEMU exited | "whpx: make nested virtualization property failure non-fatal", `30d11097` |
+| WHPX's accelerator takes `nested-virt` (OnOffAuto, on by default): off asks Hyper-V for no `NestedVirtualization` on the partition and clears `NestedVirtSupport` from the processor features it is given, where QEMU asked for it wherever kernel-irqchip was on and the host offered it ("Windows hosts", below) | `767eaed1` |
 | on Windows, the `file` driver's thread-pool requests (what reims-ctl's disks use: aio=threads, cache=writeback) answer a failed ReadFile or WriteFile with its error, where a failed read came back as zeros with success; a failed flush frees its request; a truncate sets the end of file without the handle's shared file pointer, which a request finishing between the two calls could move; requests run as coroutines; buffered files take requests at any alignment, where they were aligned to the volume's sector. aio=native's IOCP completion, AioContext moves and direct I/O are fixed in the same change and unused by reims-ctl. A full host disk now pauses the VM, as on Linux (contributor's PR 22, taken whole; measured on a Windows host's USB NVMe system disk, the commit gives the rows) | `2655904c`, `da50fbf9` |
 | on Windows a coroutine's fiber reserves its 1 MiB stack and commits 64 KiB of it at first (`CreateFiberEx`), the rest as the stack grows into it, where `CreateFiber` committed the whole stack, and a NULL fiber, which the host's spent commit charge gave, crashed in `SwitchToFiber`; a fiber that cannot be made, or a thread that cannot become one, is reported (`error_report`) before QEMU aborts, and a thread that already is a fiber is taken as it is (`GetCurrentFiber`) | "util/coroutine-windows: reserve 1 MiB stack with 64 KiB initial commit and check fiber creation", `2d8960b8` |
 | WHPX writes an MMIO exit's aligned 32-bit store itself where it is a `MOV r/m32, r32` or `MOV r/m32, imm32` in 64-bit mode, with no prefix but a REX without REX.W, through a base, a SIB or RIP, decoded from the exit's instruction bytes (`whpx_decode_mov_store32`, `target/i386/whpx/whpx-mmio.h`): it reads only the registers the store names, takes the store only where its address is the exit's guest virtual address, 4-aligned and at the guest physical address's place in its page, writes the 4 bytes and moves RIP past the store, with no page walk and no full register sync. Every other exit goes to the emulator as before, as does a store while the vCPU single-steps, is debugged, is in an interrupt shadow, has an interruption pending or has registers QEMU changed; a write the memory system refuses (`MEMTX_ACCESS_ERROR`) leaves RIP at the store, as the emulator does. `tests/unit/test-whpx-mmio.c` holds the decoder and the address check on any host | "whpx: fast-path aligned 32-bit MMIO MOV stores", `2517812e`, `30d11097` |
@@ -1289,13 +1290,32 @@ the library and `ninja -j12 qemu-system-x86_64.exe` 293 s, beside SDL
 - **No `dump-guest-core=off`.** QEMU refuses it on Windows ("Dumping guest
   memory cannot be disabled on this host") and exits, so a Windows host's
   `-machine` leaves it out.
-- **Nested virtualization and `ssd`.** On Q35 VMs under WHPX, `reims-ctl`
-  passes `-accel whpx,nested-virt=off` when `qemu -object whpx-accel,help` lists
-  `nested-virt` (vendor/qemu `767eaed1`), disabling unused nested
-  virtualization without failing on older QEMU builds (`-accel whpx` fallback).
-  `ssd` is left at its default because `ssd=off` clears
-  `SeparateSecurityDomain` and speculative store bypass mitigations
-  (`SsbdSupport`, `IbrsAllSupport`, `PsfdSupport`).
+- **Nested virtualization.** `reims-ctl` runs an x86-64 VM on
+  `-accel whpx,nested-virt=off` where the QEMU it runs lists `nested-virt`
+  in `-object whpx-accel,help`, and on `-accel whpx` where it does not, as a
+  QEMU ends at its start on an accelerator property it does not know.
+  Without the switch, QEMU gives the partition nested virtualization
+  wherever the host's processor features offer it (`NestedVirtSupport`,
+  which the Windows host's i7-8700B (Mac mini 2018, Windows 11 build 26300)
+  reports). The guest has no VMX either way: WHPX answers CPUID leaf 1 from
+  QEMU's CPU model, whose bit is clear in `reims-ctl`'s
+  `Skylake-Client-noTSX-IBRS`, and `reims-ctl` adds `vmx=on` only on a Linux
+  host whose KVM offers it.
+  **Measured** on that host (2026-12-07, reims-ctl `57b71e38`, QEMU at
+  `cb715e98`), six cold boots of a macOS 26.7.2 guest on the reims-graphics
+  device, alternating `-accel whpx` and the switch in `reims-ctl`'s command,
+  three of each (medians, and the spread: the largest less the smallest,
+  over the median):
+  - QEMU's start to the Dock: 31.71 s (4.3%) without the switch and 30.97 s
+    (1.3%) with it;
+  - a CPU loop in one process per vCPU, timed by the guest: 5.56 s (13.9%)
+    and 5.35 s (4.8%); in one process, 4.59 s both ways.
+
+  Both gaps, 2.4% and 3.8%, lie inside the spread of the boots without the
+  switch: no gain is shown, on one host.
+- **`ssd` stays at its default.** `ssd=off` would give the partition no
+  separate security domain and the guest none of the processor features
+  IBRS, STIBP, IBPB, SSBD, IBRS_ALL and PSFD (`target/i386/whpx/whpx-all.c`).
 - **An AMD host.** Hyper-V on a Ryzen 5 5600G (Windows 11 Pro 26200, an
   RTX 3060 beside its Radeon iGPU) answers with #GP what an Intel guest
   does there that AMD's CPU does not, and macOS stopped at the Apple logo
