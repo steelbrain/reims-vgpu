@@ -7225,7 +7225,8 @@ pub(super) mod tests {
         let first = GuestRam::with_range(RAM, 4 * page).unwrap();
         dec.set_guest_memory(map_of(&first), Arc::new(()));
         let host = first.host_addr(RAM).unwrap().addr().to_u64();
-        let named = [host..host + page];
+        let first = host..host + page;
+        let named = std::slice::from_ref(&first);
         assert_eq!(dec.ring_host_runs(&runs), named, "the map's");
         // Another map, which holds none of the runs' pages, given again.
         let second = GuestRam::with_range(RAM + 0x1000_0000, 4 * page).unwrap();
