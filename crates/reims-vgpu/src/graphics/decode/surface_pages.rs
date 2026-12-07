@@ -5991,6 +5991,70 @@ pub(super) mod tests {
         assert_eq!(Arc::strong_count(&big_view), 1, "only the test holds it");
     }
 
+    /// A compute benchmark's OpenCL pass, on an Iris Xe host, released and sent again the pages
+    /// blocks of a cycle of 81 buffers, each of 0x7e9000 bytes in about 1,970 one-page runs, 20
+    /// to 21 times each: each block over a released buffer's runs takes its view from the cache,
+    /// so after the cycle's first round no view is made again. Here each of the 81 views is three
+    /// one-page runs laid backwards, as the guest lays its pages out; the guest's own 81 views'
+    /// bytes fit the cache's
+    #[test]
+    fn a_cycle_of_81_released_pages_views_is_taken_again_from_the_cache() {
+        const CYCLE: u64 = 81;
+        assert!(CYCLE * 0x7e_9000 <= CACHED_BYTES, "the guest's cycle fits");
+        let mut r = rig(3 * CYCLE + 8);
+        let runs = |i: u64| [(3 * i + 2, 1), (3 * i + 1, 1), (3 * i, 1)];
+        for round in 0..3 {
+            let before = r.dec.views_of_surfaces().counts();
+            for i in 0..CYCLE {
+                let block = BLOCK + (i % 16) * 0x4000;
+                drop(pages_cycle(&mut r, block, &runs(i), 10 + i));
+            }
+            let after = r.dec.views_of_surfaces().counts();
+            let made = after.private - before.private;
+            let taken = after.private_reused - before.private_reused;
+            if round == 0 {
+                assert_eq!((made, taken), (CYCLE, 0), "the first round makes each view");
+            } else {
+                assert_eq!(
+                    (made, taken),
+                    (0, CYCLE),
+                    "round {round}: each view from the cache"
+                );
+            }
+        }
+    }
+
+    /// A compute benchmark's OpenCL pass, on an Iris Xe host, released and sent again pages blocks
+    /// whose views map more than 32 MiB (38 to 113 MiB, each sent 20 to 21 times): such a view is
+    /// kept at its block's release, as every view the cache's bytes hold, and a block over the
+    /// same runs takes it again, with no view made. Here a view of 40 MiB in four runs laid
+    /// backwards
+    #[test]
+    fn a_released_pages_view_past_32_mib_is_taken_again_from_the_cache() {
+        let page = FakePlatform::new().vm().page_size();
+        let quarter = (10 << 20) / page;
+        let mut r = rig(4 * quarter + 8);
+        let runs = [
+            (3 * quarter, quarter),
+            (2 * quarter, quarter),
+            (quarter, quarter),
+            (0, quarter),
+        ];
+        let first = pages_cycle(&mut r, BLOCK, &runs, 10);
+        let before = r.dec.views_of_surfaces().counts();
+        let again = pages_cycle(&mut r, BLOCK + 0x8000, &runs, 11);
+        let after = r.dec.views_of_surfaces().counts();
+        assert_eq!(
+            (
+                after.private - before.private,
+                after.private_reused - before.private_reused
+            ),
+            (0, 1),
+            "taken from the cache, none made"
+        );
+        assert!(first.ptr_eq(&again), "the released block's view");
+    }
+
     /// The views' debug lines name a pages block's runs by one hash: its view made anew, kept in
     /// the cache at its block's release, taken from the cache by a block over the same runs, and
     /// let go of for the room the unheld views leave free, with that bound named; blocks over
