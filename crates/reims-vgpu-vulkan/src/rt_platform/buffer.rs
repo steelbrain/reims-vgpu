@@ -4590,7 +4590,11 @@ mod tests {
         let plane_0: Vec<u8> = (0..4_usize)
             .flat_map(|row| surface_bytes[32 + 32 * row..][..32].to_vec())
             .collect();
-        assert_eq!(read(words.contents(), 128), plane_0, "plane 0's colour words");
+        assert_eq!(
+            read(words.contents(), 128),
+            plane_0,
+            "plane 0's colour words"
+        );
         // Shader-write usage, and Metal's unknown usage, which takes it, are rt's gap; over plane
         // 1 the texture is unbuilt.
         let (gap, named) = (RtRefusal::Gap.code(), "TextureOverBuffer");
