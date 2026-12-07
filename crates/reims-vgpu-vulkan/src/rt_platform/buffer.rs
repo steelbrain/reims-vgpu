@@ -4311,6 +4311,7 @@ mod tests {
     fn textures_over_surface_planes_on_vulkan() {
         use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use crate::core::platform::resource::Texture as _;
         use crate::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
         use crate::core::platform::values::SurfaceFacts;
 
