@@ -9,7 +9,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HMODULE};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
     RegQueryValueExW,
@@ -122,21 +124,33 @@ unsafe fn load_sym<T>(module: HMODULE, name: &[u8]) -> Option<T> {
     Some(unsafe { std::mem::transmute_copy(&sym) })
 }
 
+/// Loads the DLL at `path`, an absolute path, and the DLLs it imports from its own directory or
+/// System32 only: never from the search path, where a DLL of the same name in the current
+/// directory or on PATH would be loaded into reims-ctl instead.
 fn load_libusb_at(path: &Path) -> Option<HMODULE> {
-    let w = wide(path.as_os_str());
-    // SAFETY: `w` is NUL-terminated UTF-16.
-    let h = unsafe { LoadLibraryW(w.as_ptr()) };
+    let w = wide(std::path::absolute(path).ok()?.as_os_str());
+    // SAFETY: `w` is NUL-terminated UTF-16 naming an absolute path, as
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR requires.
+    let h = unsafe {
+        LoadLibraryExW(
+            w.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
     (!h.is_null()).then_some(h)
 }
 
+/// QEMU's own `libusb-1.0.dll`, beside its binary, where scripts/install-ctl.sh copies the
+/// CLANG64 DLLs QEMU loads: the listing then sees the devices through the libusb QEMU drives
+/// them with. None where QEMU or its libusb is missing.
 fn libusb() -> Option<&'static Libusb> {
     static LIB: OnceLock<Option<Libusb>> = OnceLock::new();
     LIB.get_or_init(|| {
         let module = crate::install::qemu_binary(Profile::Q35X86_64)
             .ok()
             .and_then(|q| q.parent().map(|d| d.join("libusb-1.0.dll")))
-            .and_then(|p| load_libusb_at(&p))
-            .or_else(|| load_libusb_at(Path::new("libusb-1.0.dll")))?;
+            .and_then(|p| load_libusb_at(&p))?;
         // SAFETY: `module` is a loaded `libusb-1.0.dll` exporting these C functions.
         unsafe {
             Some(Libusb {
@@ -341,8 +355,15 @@ fn cfgmgr32() -> Option<&'static CfgMgr32> {
     static CM: OnceLock<Option<CfgMgr32>> = OnceLock::new();
     CM.get_or_init(|| {
         let w = wide_str("cfgmgr32.dll");
-        // SAFETY: `w` is NUL-terminated UTF-16.
-        let module = unsafe { LoadLibraryW(w.as_ptr()) };
+        // SAFETY: `w` is NUL-terminated UTF-16. Windows' own copy, from System32 alone, never one
+        // of the same name on the search path.
+        let module = unsafe {
+            LoadLibraryExW(
+                w.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if module.is_null() {
             return None;
         }
