@@ -80,6 +80,26 @@ VM while your screen is off or blanked, its window opens when you wake the scree
 hasn't opened after 10 seconds, `reims-ctl start` says so, and says what to try if your screen is on
 and the window still doesn't open.
 
+## On an NVIDIA GTX 10-series GPU on Windows, a VM's window could freeze while it starts
+
+People with a GTX 1050 and a GTX 1070 Max-Q on Windows reported that the VM's window stopped
+changing partway through the VM's start, while macOS went on starting behind it. The GPU stopped
+working ("device lost") when reims-vgpu copied the guest's screen into the window, and the window
+couldn't draw again until the VM restarted.
+
+reims-vgpu no longer copies anything into the window. It draws the guest's screen into it on every
+GPU, the way it already did whenever the guest's screen wasn't the window's size. The picture is
+the same, byte for byte. We don't have one of these GPUs to try it on, so this fix is unproven on
+a GTX 10-series GPU until someone with one runs it. If your window still freezes, please tell us.
+
+Two settings worked around this before: `REIMS_VGPU_READBACK_PRESENT` and
+`REIMS_VGPU_FORCE_SCANOUT_DRAW`. They're gone now, and setting them does nothing. If you set them
+on a VM, you can clear them:
+
+```sh
+reims-ctl set mac --env REIMS_VGPU_READBACK_PRESENT= --env REIMS_VGPU_FORCE_SCANOUT_DRAW=
+```
+
 ## Video on Windows
 
 We've found three bugs when a guest plays 4K H.264 video on a Windows host. We test that on an
