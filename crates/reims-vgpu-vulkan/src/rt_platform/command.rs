@@ -24,7 +24,12 @@
 //!   for the device ([`RtDevice::loss`]); every other command buffer rt ends at the loss or after
 //!   (in flight after it, held, not yet submitted or committed later) is a victim, so where none
 //!   was in flight every one is. A command buffer rt ended without running (its device quiesced,
-//!   its queue abandoned) is `Internal` (1) too. Each command buffer's answer is made as it
+//!   its queue abandoned) is `Internal` (1) too. One rt failed for a command that used a texture
+//!   of `Memoryless` storage as Metal fails it (rt's `InvalidResource`: a blit that reads or
+//!   writes one, mipmaps of one past its first level, a draw or a dispatch whose function uses a
+//!   texture slot that holds one, a `useResource:` of one, a pass that resolves into one) is
+//!   `InvalidResource` (9), as Metal's is (metal2vulkan's probes `memoryless_uses.m` and
+//!   `memoryless_bind.m`, an M3 Max under macOS 27.0.1). Each command buffer's answer is made as it
 //!   completes, by a completed handler its commit adds ahead of core's ([`Failure`]), and kept:
 //!   its handlers and `error` read the same one.
 //! - **A lost device's line.** rt writes nothing at a loss, and nothing makes the device again:
@@ -193,6 +198,9 @@ const IN_FLIGHT_NAMED: usize = 8;
 
 /// `MTLCommandBufferErrorOutOfMemory`.
 const ERROR_OUT_OF_MEMORY: i64 = 8;
+
+/// `MTLCommandBufferErrorInvalidResource`.
+const ERROR_INVALID_RESOURCE: i64 = 9;
 
 /// A handler as rt runs it.
 type Handler = Box<dyn FnOnce(&rt::CommandBuffer) + Send>;
@@ -1185,7 +1193,8 @@ fn status(status: rt::CommandBufferStatus) -> CommandBufferStatus {
 }
 
 /// rt's error as Metal's `NSError` (the module's docs): `Timeout` for the first command buffer
-/// lost in flight on the device whose loss is `loss`, `Internal` for any other; a command buffer
+/// lost in flight on the device whose loss is `loss`, `InvalidResource` for one a command failed
+/// that used a texture of `Memoryless` storage, `Internal` for any other; a command buffer
 /// that fails with its device lost tells `loss`, with rt's cause, which `cause` reads
 /// ([`DeviceLoss::lost`]), and one lost in flight the guest's names for its work, `work`, where
 /// its caller named them, or its number on the device's list of command buffers in flight,
@@ -1209,6 +1218,7 @@ fn ns_error(
         {
             ERROR_TIMEOUT
         }
+        rt::CommandBufferError::InvalidResource => ERROR_INVALID_RESOURCE,
         _ => ERROR_INTERNAL,
     };
     NsErrorText {
@@ -1839,11 +1849,12 @@ mod tests {
     /// rt's errors are Metal's, in Metal's command buffer domain, as Metal answers its GPU's
     /// recovery: of a lost device's work, the first command buffer lost in flight the hang,
     /// `Timeout` (2), once for the device, and every other its victim, `Internal` (1), as is a
-    /// command buffer ended unrun; each command buffer keeps the answer of its first read. rt's
-    /// statuses are Metal's values.
+    /// command buffer ended unrun; one a command failed that used a memoryless texture
+    /// `InvalidResource` (9), which takes nothing of the device's hang; each command buffer keeps
+    /// the answer of its first read. rt's statuses are Metal's values.
     #[test]
     fn rt_s_errors_and_statuses_are_metal_s() {
-        use rt::CommandBufferError::{DeviceLost, NotRun};
+        use rt::CommandBufferError::{DeviceLost, InvalidResource, NotRun};
         let codes = |errors: &[rt::CommandBufferError]| {
             let loss = DeviceLoss::new("a GPU".to_owned());
             (errors.iter())
@@ -1857,6 +1868,8 @@ mod tests {
         assert_eq!(codes(&[in_flight, in_flight, held]), [2, 1, 1]);
         assert_eq!(codes(&[held, NotRun, in_flight, in_flight]), [1, 1, 2, 1]);
         assert_eq!(codes(&[NotRun, held]), [1, 1]);
+        let codes_of_invalid = codes(&[InvalidResource, in_flight, InvalidResource, in_flight]);
+        assert_eq!(codes_of_invalid, [9, 2, 9, 1]);
         // A command buffer keeps its answer; the device's next one lost in flight is a victim.
         let loss = Arc::new(DeviceLoss::new("a GPU".to_owned()));
         let failure = |loss: &Arc<DeviceLoss>| Failure {
@@ -2118,6 +2131,76 @@ mod tests {
         assert_eq!((told.0, answered(told.1)), failed);
         let lines = said_lost(reported);
         assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    /// On the GPU the test holds, a command buffer whose blit reads a texture of `Memoryless`
+    /// storage, which rt fails as Metal fails it (rt's `CommandBufferError::InvalidResource`),
+    /// ends with Metal's `MTLCommandBufferErrorInvalidResource` (9), its status an error, as its
+    /// completed handler is told. The blit's encode answers as recorded, as Metal's call takes it,
+    /// and no refusal is counted.
+    #[test]
+    fn a_memoryless_texture_s_blit_fails_its_command_buffer_as_invalid_resource_on_vulkan() {
+        use crate::core::platform::types::{MtlOrigin, MtlSize};
+        use crate::core::platform::values::TextureDesc;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let desc = TextureDesc {
+            pixel_format: 70,
+            width: 4,
+            height: 4,
+            usage: 0x4,
+            // MTLResourceStorageModeMemoryless.
+            resource_options: Some(0x30),
+            ..TextureDesc::default()
+        };
+        let made = device.new_texture(on, &platform.texture_descriptor(&desc));
+        let memoryless = made.expect("never a raise").expect("a memoryless texture");
+        let out = device.new_buffer_of_length(on, 64, 0);
+        let out = out.expect("never a raise").expect("a buffer");
+        let refusals = RtRefusal::ALL.map(|kind| counted(kind.code()));
+        let made = queue.command_buffer(on).expect("never a raise");
+        let made = made.expect("a command buffer");
+        let told = Arc::new(Mutex::new(None));
+        let tell = Arc::clone(&told);
+        let see: CompletedHandler = Box::new(move |info: CompletedInfo| {
+            *tell.lock() = Some((info.status, info.error));
+        });
+        assert_eq!(made.add_completed_handler(on, see), Ok(()));
+        let blit = made.blit_encoder(on).expect("never a raise");
+        let blit = blit.expect("a blit encoder");
+        let copy = BlitCmd::CopyTextureToBuffer {
+            source_texture: &memoryless,
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::default(),
+            source_size: MtlSize::new(4, 4, 1),
+            destination_buffer: &out,
+            destination_offset: 0,
+            destination_bytes_per_row: 16,
+            destination_bytes_per_image: 64,
+        };
+        assert_eq!(
+            blit.encode(on, copy),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            blit.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(made.commit(on), Ok(()));
+        assert_eq!(made.wait_until_completed(on), Ok(()));
+        let answered = |e: Option<NsErrorText>| e.map(|e| (e.domain, e.code));
+        let failed = (
+            CommandBufferStatus::ERROR,
+            Some((ERROR_DOMAIN.to_owned(), ERROR_INVALID_RESOURCE)),
+        );
+        assert_eq!((made.status(), answered(made.error())), failed);
+        let told = told.lock().take().expect("the completed handler ran");
+        assert_eq!((told.0, answered(told.1)), failed);
+        assert_eq!(RtRefusal::ALL.map(|kind| counted(kind.code())), refusals);
     }
 
     /// On the GPU the test holds, the device's settle waits for a command buffer committed before

@@ -194,12 +194,14 @@ what it last held, where Metal leaves its contents undefined (`MTLResource.h`; a
 zeros, metal2vulkan's probe `memoryless_load_heap.m`). `heapTextureSizeAndAlignWithDescriptor:` of
 a memoryless descriptor answers rt's device image's size and alignment, never 0, where an M3 Max
 answers its own (16384 and 128 at 64 x 64 `RGBA8Unorm`, against 16512 and 128 for a Private one,
-the same probe). Metal fails a command buffer that misuses one with
-`MTLCommandBufferErrorInvalidResource` (metal2vulkan's probe `memoryless_bind.m`), where the
-platform's completes: a blit that reads or writes one, or generates its mipmaps past one level,
-encodes nothing, rt's refusal of Metal's rule (`Refusal::MemorylessBlit`, counted
-`rt-refused-metal`); a draw or a dispatch that reads one through a texture slot its function uses,
-or a `useResource:` of one, runs and reads the image. A view of one is nil on the device, as
+the same probe). A command buffer that uses one as Metal fails it ends as Metal's does, its status
+an error and its error `MTLCommandBufferErrorInvalidResource` (9) (metal2vulkan's probes
+`memoryless_uses.m`, `memoryless_more.m` and `memoryless_bind.m`, an M3 Max under macOS 27.0.1;
+rt's `CommandBufferError::InvalidResource`): a blit that reads or writes one, or generates its
+mipmaps past one level, a draw or a dispatch whose function uses a texture slot that holds one,
+and a `useResource:` of one each encode nothing, and a render pass that resolves into one runs.
+The rest of the command buffer runs, where Metal documents nothing of what a failed command buffer
+ran. A view of one is nil on the device, as
 Metal's is (`Refusal::MemorylessView`, counted `rt-refused-metal`), but the guest's bundle answers a
 view's create before the host makes it, so the guest holds a view that names nothing on the host,
 each use counted `refused-object-named`. One placed in a heap is made as an Apple GPU makes one,
