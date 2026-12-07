@@ -363,7 +363,7 @@
 //! the texture blocks held whole (`texture_block_held_bytes`), and the Private blocks taken and not
 //! given back (`private_take_bytes`). A fifth is the size of the data in the device's
 //! `VkPipelineCache` (`pipeline_cache_bytes`), which rt measures at its seed and when its reaper
-//! last looked, once creation was quiet, and which falls when the reaper replaces a cache past 128
+//! last looked, once creation was quiet, and which falls when the reaper replaces a cache past 256
 //! MiB with a fresh one. Two more are the resolve images a device holds (`resolve_images`) and the
 //! bytes of their memory (`resolve_image_bytes`), and two the plane stand-ins it holds
 //! (`plane_stand_ins`, above) and the bytes of theirs (`plane_stand_in_bytes`). Two are the
