@@ -12,8 +12,10 @@
 //!   `CB_COMPLETE` is written onto its queue's completion ring, on the thread that writes it: a
 //!   completion's post, one posted at its decode, or a failure's. Where the completion gives the
 //!   GPU's run (`gpu_start_ns` not 0, `gpu_end_ns` no earlier), the line goes on `, GPU from G us
-//!   for R us`: its start on the same clock, and its length (for a buffer committed in parts, its
-//!   parts' GPU time summed).
+//!   for R us`: its start as the completion gives it, on the clock the rt platform times the GPU
+//!   on, which need not be T's (on Linux rt's `CLOCK_MONOTONIC`, where T is the platform's
+//!   `CLOCK_BOOTTIME`), and its length (for a buffer committed in parts, its parts' GPU time
+//!   summed).
 //! - Q is the queue's object id, C the context its high bits name, S the buffer's seqno on its
 //!   queue's ring, and T the platform's monotonic clock in microseconds, the same clock for both
 //!   lines.
@@ -83,8 +85,8 @@ pub(crate) fn answered(queue: Option<u64>, seqno: u64, gpu: (u64, u64)) {
     log::debug!(target: TARGET, "{text}");
 }
 
-/// The GPU's run `gpu` (start and end, in nanoseconds of the monotonic clock), as an answer's
-/// line ends with it (the module docs); empty where the completion gives none.
+/// The GPU's run `gpu` (start and end, in nanoseconds of the clock the completion's times are
+/// on), as an answer's line ends with it (the module docs); empty where the completion gives none.
 fn ran((start, end): (u64, u64)) -> String {
     if start == 0 || end < start {
         return String::new();
