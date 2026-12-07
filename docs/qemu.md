@@ -2228,17 +2228,29 @@ What differs, read from reims-ctl's code (usb/windows.rs) and QEMU's
   holds on Windows too, read from Windows' device tree and volumes where
   Linux's reads sysfs (usb/pnp.rs, `held`, on Windows' answers from
   usb/windows/pnp.rs). A disk the host uses is one with a volume mounted at
-  a drive letter or a folder, or with the volume Windows runs from. Its USB
-  device is the first USB device among the disk's ancestors in the device
-  tree (`CM_Get_Parent`), not an interface of one, and is found in libusb's
-  listing by its IDs and the ports it and its hubs are plugged into (under
-  UsbDk, its port on its own hub, as libusb 1.0.27's UsbDk backend gives
-  it). A second device with the same IDs keeps its own answer, except where
-  those ports can't tell the two apart (the same ports on another bus; under
-  UsbDk, the same port on another hub) or Windows gives no port, where both
-  are refused. `reims-ctl usb` says such a device holds the disk, and a
-  choice or a start that gives it is refused with the Linux guard's
-  sentence.
+  a drive letter or a folder, or with the volume Windows runs from. A
+  volume's disks are those its extents lie on
+  (`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`, asked again with room for as many
+  as it has), else, where those can't be read, the disk its own device is a
+  partition of (none for an optical disc's). A mounted volume whose disks
+  Windows does not say is on every disk: each USB device holding a disk is
+  then refused, with "maybe mounted at `E:\` (Windows doesn't say which
+  disks the volume is on)". Its USB device is the first USB device among the
+  disk's ancestors in the device tree (`CM_Get_Parent`), not an interface of
+  one, and is found in libusb's listing by its IDs and the ports it and its
+  hubs are plugged into (under UsbDk, its port on its own hub, as libusb
+  1.0.27's UsbDk backend gives it). A second device with the same IDs keeps
+  its own answer, except where those ports can't tell the two apart (the
+  same ports on another bus; under UsbDk, the same port on another hub) or
+  Windows gives no port, where both are refused; and where no device is
+  listed at the ports Windows gives, as where libusb numbers them otherwise,
+  every device listed with those IDs is refused. `reims-ctl usb` says such a
+  device holds the disk, and a choice or a start that gives it is refused
+  with the Linux guard's sentence.
+- A card reader whose empty slot keeps a drive letter may be refused as
+  holding a disk mounted there: **inferred**, where Windows does not give
+  that volume's extents but does give its device's number. No card reader
+  has been tried on our Windows host.
 - Under WinUSB, Windows' storage driver also keeps QEMU from opening such a
   device. Under UsbDk QEMU can open every device, so without the guard a VM
   given the USB disk Windows runs from would take it from Windows as QEMU
@@ -2278,6 +2290,19 @@ build's libusb, so that no command could start a QEMU (none ran):
   (`...\qemu-system-x86_64.exe` is missing): run `scripts\install.ps1` in
   your reims-vgpu checkout, or set REIMS_CTL_QEMU to a qemu-system binary",
   and so did doctor's usb line.
+
+**Measured** on the same host, 2026-12-07, with reims-ctl's debug builds of
+`b9fba485cc`, before the guard, and `73b88c3c4c`, with it failing closed,
+built and run alternately in one run with the host to itself:
+- A listing with each device's answer took 13.6 to 14.4 ms before the guard
+  and 18.1 to 18.8 ms with it (median of 30, three runs each). The guard
+  alone (`held`) took 4.1 ms, 3.5 ms of it reading the disks and their
+  device instances and 0.3 ms reading the volumes. Nothing is cached: the
+  TUI's USB view lists every second.
+- A run of `reims-ctl usb` took 71 to 79 ms before the guard and 75 to 80 ms
+  with it (10 runs each).
+- The enclosure's disk was mounted at `C:\`, read from the volume's extents;
+  no mounted volume was one whose disks Windows does not say.
 
 **Unknown**: a device in a guest through `usb-host` on a Windows host of
 ours, through WinUSB or UsbDk: none has been given one here, and UsbDk has
