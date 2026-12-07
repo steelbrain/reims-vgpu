@@ -6,7 +6,8 @@
 //! - A disk the host uses is one a volume on it is mounted from, at a drive letter or a folder,
 //!   or one the volume Windows runs from is on: as on Linux, a disk with a partition mounted. A
 //!   volume is on each disk its extents lie on (IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS), so one
-//!   that spans disks keeps each of them.
+//!   that spans disks keeps each of them. A volume whose disks Windows does not say is on every
+//!   disk, and the device holding each is told so ([`uses`]).
 //! - A disk's USB device is the first of its ancestors in the device tree (`CM_Get_Parent`) that
 //!   is a USB device, `USB\VID_vvvv&PID_pppp\<instance>`, and not an interface of a composite
 //!   device, `USB\VID_vvvv&PID_pppp&MI_nn\<instance>`: a stick's disk and a UAS enclosure's are
@@ -20,8 +21,9 @@
 //!   UsbDk's DeviceAccess.cpp). Neither bus number is Windows' to read: libusb numbers root hubs
 //!   as it finds them, and UsbDk its hub filters. So two devices alike in the same ports of two
 //!   buses (under UsbDk, the same port of two hubs) share one answer, and so does every device
-//!   with the IDs of one whose ports Windows does not give: the guest is kept from a stick beside
-//!   a disk the host uses rather than given the disk.
+//!   with the IDs of one whose ports Windows does not give, or of one at ports no device listed
+//!   is at, as where libusb numbers them otherwise than Windows' tree: the guest is kept from a
+//!   stick beside a disk the host uses rather than given the disk.
 
 use super::HostDevice;
 use crate::disks::HostDisk;
@@ -34,8 +36,9 @@ pub struct Volume {
     pub paths: Vec<String>,
     /// Whether Windows runs from it: it holds Windows' own directory.
     pub system: bool,
-    /// The disks it lies on, by number (`\\.\PhysicalDriveN`).
-    pub disks: Vec<u32>,
+    /// The disks it lies on, by number (`\\.\PhysicalDriveN`); None where Windows does not say,
+    /// which puts it on every disk.
+    pub disks: Option<Vec<u32>>,
 }
 
 /// A disk of the host's.
@@ -69,13 +72,15 @@ const DEPTH: usize = 64;
 
 /// The disk the host uses that each of `devices`, libusb's listing, holds, in the listing's
 /// order, with what the host uses it for ([`HostDisk::uses`]); None for a device holding none.
-/// `usbdk`: the listing is UsbDk's, whose port is each device's port on its own hub.
+/// `usbdk`: the listing is UsbDk's, whose port is each device's port on its own hub. A disk's
+/// device is the one listed with its IDs at its ports, and where none is, each listed with its
+/// IDs.
 pub fn held(devices: &[HostDevice], usbdk: bool, q: &impl Query) -> Vec<Option<HostDisk>> {
+    let mut out = vec![None; devices.len()];
     if devices.is_empty() {
-        return Vec::new();
+        return out;
     }
     let volumes = q.volumes();
-    let mut on_usb = Vec::new();
     for disk in q.disks() {
         let used = uses(&volumes, disk.number);
         if used.is_empty() {
@@ -84,6 +89,15 @@ pub fn held(devices: &[HostDevice], usbdk: bool, q: &impl Query) -> Vec<Option<H
         let Some((usb, ids)) = usb_device(q, &disk.instance) else {
             continue;
         };
+        let chain = ports(q, &usb);
+        let twins: Vec<usize> = (0..devices.len())
+            .filter(|&i| (devices[i].vendor, devices[i].product) == ids)
+            .collect();
+        let at: Vec<usize> = twins
+            .iter()
+            .copied()
+            .filter(|&i| same_ports(&devices[i].port, chain.as_deref(), usbdk))
+            .collect();
         let k = HostDisk {
             kernel: format!("PhysicalDrive{}", disk.number),
             path: PathBuf::from(format!(r"\\.\PhysicalDrive{}", disk.number)),
@@ -93,29 +107,32 @@ pub fn held(devices: &[HostDevice], usbdk: bool, q: &impl Query) -> Vec<Option<H
             devs: Vec::new(),
             uses: used,
         };
-        on_usb.push((ids, ports(q, &usb), k));
+        // Where no device is listed at the disk's ports, libusb numbers them otherwise than
+        // Windows' tree, and each device with the disk's IDs is kept from the guest.
+        let holders = if at.is_empty() { twins } else { at };
+        for i in holders {
+            if out[i].is_none() {
+                out[i] = Some(k.clone());
+            }
+        }
     }
-    devices
-        .iter()
-        .map(|d| {
-            on_usb
-                .iter()
-                .find(|(ids, ports, _)| {
-                    *ids == (d.vendor, d.product) && same_ports(&d.port, ports.as_deref(), usbdk)
-                })
-                .map(|(.., k)| k.clone())
-        })
-        .collect()
+    out
 }
 
 /// What the host uses disk `number` for, a phrase each: each place a volume on it is mounted,
-/// and Windows' own volume where that is mounted nowhere.
+/// and Windows' own volume where that is mounted nowhere; and those of each volume whose disks
+/// Windows does not say, each a `maybe` with why.
 fn uses(volumes: &[Volume], number: u32) -> Vec<String> {
     let mut out = Vec::new();
-    for v in volumes.iter().filter(|v| v.disks.contains(&number)) {
-        out.extend(v.paths.iter().map(|p| format!("mounted at {p}")));
+    for v in volumes {
+        let (maybe, why) = match &v.disks {
+            Some(disks) if disks.contains(&number) => ("", ""),
+            Some(_) => continue,
+            None => ("maybe ", " (Windows doesn't say which disks the volume is on)"),
+        };
+        out.extend(v.paths.iter().map(|p| format!("{maybe}mounted at {p}{why}")));
         if v.system && v.paths.is_empty() {
-            out.push("Windows runs from it".into());
+            out.push(format!("{maybe}Windows runs from it{why}"));
         }
     }
     out
@@ -243,7 +260,7 @@ mod tests {
         let volume = |paths: &[&str], system: bool, disks: &[u32]| Volume {
             paths: paths.iter().map(|p| p.to_string()).collect(),
             system,
-            disks: disks.to_vec(),
+            disks: Some(disks.to_vec()),
         };
         Fake {
             volumes: vec![
@@ -476,7 +493,7 @@ mod tests {
 
     /// Under UsbDk, whose listing gives each device its port on its own hub and numbers its hub
     /// filters for buses, the sticks alike are still told apart by their ports, 3 and 4; read as
-    /// WinUSB's chains, those ports place neither stick.
+    /// WinUSB's chains, those ports place neither stick, so both are kept from the guest.
     #[test]
     fn under_usbdk_devices_alike_are_told_apart_by_their_port_on_their_hub() {
         let devices = vec![
@@ -487,11 +504,71 @@ mod tests {
         ];
         let d1 = Some("PhysicalDrive1".to_string());
         let d0 = Some("PhysicalDrive0".to_string());
-        assert_eq!(held_on(&devices, true, &host()), [d1, None, d0, None]);
+        assert_eq!(held_on(&devices, true, &host()), [d1.clone(), None, d0, None]);
+        assert_eq!(held_on(&devices[..2], false, &host()), [d1.clone(), d1]);
+    }
+
+    /// Where libusb lists the device of a disk the host uses at ports Windows' tree does not give
+    /// it, each device listed with its IDs holds the disk, and none with other IDs does: the
+    /// enclosure listed at a port of its own, beside the headset at the enclosure's port, and the
+    /// sticks alike behind a hub at a port of its own.
+    #[test]
+    fn a_device_listed_at_ports_windows_does_not_give_is_still_refused() {
+        let devices = vec![
+            listed("1-7", "0bda:9210", "Storage Device"),
+            listed("1-2", "05ac:8103", "Headset"),
+            listed("1-8.3", "0781:5583", "SanDisk Ultra Fit"),
+            listed("1-8.4", "0781:5583", "SanDisk Ultra Fit"),
+        ];
+        let d0 = Some("PhysicalDrive0".to_string());
+        let d1 = Some("PhysicalDrive1".to_string());
+        assert_eq!(held_on(&devices, false, &host()), [d0, None, d1.clone(), d1]);
+        assert!(refusal(&choice_of(&devices[0], &devices), &devices).is_some());
+        assert_eq!(refusal(&choice_of(&devices[1], &devices), &devices), None);
+    }
+
+    /// A volume mounted where Windows does not say which disks it lies on is on every disk: each
+    /// device holding one is refused, told why, and a disk on PCI is still on no USB device. Such
+    /// a volume mounted nowhere puts no disk in use, and Windows' own puts each disk in use where
+    /// it is mounted nowhere.
+    #[test]
+    fn a_mounted_volume_whose_disks_windows_does_not_say_is_on_every_disk() {
+        let mut h = host();
+        h.volumes[3].disks = None;
+        h.volumes[4].disks = None;
+        let maybe = r"maybe mounted at E:\ (Windows doesn't say which disks the volume is on)";
         assert_eq!(
-            held_on(&devices[..2], false, &host()),
-            [None::<String>, None]
+            summary(&held(&winusb_listing(), false, &h)),
+            [
+                Some(("PhysicalDrive1", vec![maybe])),
+                Some(("PhysicalDrive2", vec![maybe])),
+                Some(("PhysicalDrive0", vec![r"mounted at C:\", maybe])),
+                None,
+                Some((
+                    "PhysicalDrive3",
+                    vec![maybe, r"mounted at F:\", r"mounted at C:\mnt\card\"]
+                )),
+            ]
         );
+        let mut h = host();
+        for v in &mut h.volumes {
+            v.paths.clear();
+        }
+        h.volumes[1].disks = None;
+        let windows =
+            "maybe Windows runs from it (Windows doesn't say which disks the volume is on)";
+        assert_eq!(
+            summary(&held(&winusb_listing(), false, &h)),
+            [
+                Some(("PhysicalDrive1", vec![windows])),
+                Some(("PhysicalDrive2", vec![windows])),
+                Some(("PhysicalDrive0", vec![windows])),
+                None,
+                Some(("PhysicalDrive3", vec![windows])),
+            ]
+        );
+        h.volumes[1].system = false;
+        assert!(held(&winusb_listing(), false, &h).iter().all(Option::is_none));
     }
 
     /// Where Windows gives no port for a stick holding a disk the host uses, every device with

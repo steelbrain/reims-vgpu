@@ -4,7 +4,8 @@
 //! `cfgmgr32.dll`. A volume or a disk is opened for no access, which its questions need
 //! (IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, IOCTL_STORAGE_GET_DEVICE_NUMBER and
 //! IOCTL_DISK_GET_DRIVE_GEOMETRY_EX are FILE_ANY_ACCESS ioctls): no administrator, and nothing
-//! read from a disk.
+//! read from a disk. A volume's disks are its extents', in as many as it has, else its own
+//! device's where that is a partition of a disk; else Windows does not say them ([`extents`]).
 
 use super::{load_sym, wide_str};
 use crate::usb::pnp::{Disk, Query, Volume};
@@ -12,15 +13,16 @@ use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{DEVPROPKEY, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{DEVPROPKEY, ERROR_MORE_DATA, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetVolumeNameForVolumeMountPointW,
-    GetVolumePathNameW, GetVolumePathNamesForVolumeNameW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+    FILE_DEVICE_CD_ROM, FILE_DEVICE_DISK, FILE_DEVICE_DVD, FindFirstVolumeW, FindNextVolumeW,
+    FindVolumeClose, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+    GetVolumePathNamesForVolumeNameW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     DISK_EXTENT, DISK_GEOMETRY_EX, GUID_DEVINTERFACE_DISK, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
-    IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
+    IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER, VOLUME_DISK_EXTENTS,
 };
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
@@ -205,33 +207,79 @@ fn open(path: &str) -> Option<File> {
     std::fs::OpenOptions::new().access_mode(0).open(path).ok()
 }
 
-/// The answer of the ioctl `code`, which takes no input, on `f`; None where it fails.
-fn ioctl<O: Copy + Default>(f: &File, code: u32) -> Option<O> {
-    let mut out = O::default();
+/// Asks the ioctl `code`, which takes no input, on `f`, for its answer into the `len` bytes at
+/// `out`; the error Windows gives where it fails.
+///
+/// # Safety
+///
+/// `out` is writable for `len` bytes.
+unsafe fn ask(f: &File, code: u32, out: *mut u8, len: usize) -> Result<(), i32> {
     let mut got = 0u32;
-    // SAFETY: `out` is writable for its size, which the call is told; the call is synchronous, on
-    // a handle opened without overlapped I/O.
+    // SAFETY: `out` is writable for `len` bytes, which the call is told; the call is synchronous,
+    // on a handle opened without overlapped I/O.
     let ok = unsafe {
         DeviceIoControl(
             f.as_raw_handle(),
             code,
             std::ptr::null(),
             0,
-            std::ptr::from_mut(&mut out).cast(),
-            size_of::<O>() as u32,
+            out.cast(),
+            len as u32,
             &mut got,
             std::ptr::null_mut(),
         )
     } != 0;
-    ok.then_some(out)
+    if ok {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+    }
 }
 
-/// IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS's answer, `VOLUME_DISK_EXTENTS` with room for 32 extents.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Extents {
-    count: u32,
-    extents: [DISK_EXTENT; 32],
+/// The answer of the ioctl `code`, which takes no input, on `f`, into `out`; the error Windows
+/// gives where it fails.
+fn ioctl_into(f: &File, code: u32, out: &mut [u8]) -> Result<(), i32> {
+    // SAFETY: `out` is writable for its length.
+    unsafe { ask(f, code, out.as_mut_ptr(), out.len()) }
+}
+
+/// The answer of the ioctl `code`, which takes no input, on `f`; None where it fails.
+fn ioctl<O: Copy + Default>(f: &File, code: u32) -> Option<O> {
+    let mut out = O::default();
+    // SAFETY: `out` is writable for its size.
+    unsafe { ask(f, code, std::ptr::from_mut(&mut out).cast(), size_of::<O>()) }
+        .ok()
+        .map(|()| out)
+}
+
+/// Where `VOLUME_DISK_EXTENTS`' extents begin, and each one's size.
+const EXTENTS_AT: usize = std::mem::offset_of!(VOLUME_DISK_EXTENTS, Extents);
+const EXTENT: usize = size_of::<DISK_EXTENT>();
+/// The most extents [`extents`] makes room for; a volume said to have more has disks Windows
+/// does not say.
+const MOST_EXTENTS: usize = 4096;
+
+/// The disks of the extents in `buf`, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS's answer
+/// (`VOLUME_DISK_EXTENTS`: its count of extents, then each extent, its disk's number first); the
+/// bytes that hold them all where `buf` holds fewer.
+fn extent_disks(buf: &[u8]) -> Result<Vec<u32>, usize> {
+    let word = |at: usize| Some(u32::from_le_bytes(buf.get(at..at + 4)?.try_into().ok()?));
+    let count = word(0).ok_or(EXTENTS_AT + EXTENT)? as usize;
+    (0..count)
+        .map(|i| word(EXTENTS_AT + i * EXTENT))
+        .collect::<Option<_>>()
+        .ok_or(EXTENTS_AT + count * EXTENT)
+}
+
+/// The disks a volume lies on by its own device's number (IOCTL_STORAGE_GET_DEVICE_NUMBER,
+/// `kind` and `number`), where its extents can't be read: the disk it is a partition of; none
+/// for an optical disc's volume, whose drive is no disk; None for any other.
+fn device_disks(kind: u32, number: u32) -> Option<Vec<u32>> {
+    match kind {
+        FILE_DEVICE_DISK => Some(vec![number]),
+        FILE_DEVICE_CD_ROM | FILE_DEVICE_DVD => Some(Vec::new()),
+        _ => None,
+    }
 }
 
 /// IOCTL_DISK_GET_DRIVE_GEOMETRY_EX's answer, with room after it for the partition and detection
@@ -243,15 +291,30 @@ struct Geometry {
     more: [u64; 32],
 }
 
-/// The disks the volume `volume` (`\\?\Volume{GUID}\`) lies on, by number.
-fn extents(volume: &str) -> Vec<u32> {
-    let Some(e) = open(volume.trim_end_matches('\\'))
-        .and_then(|f| ioctl::<Extents>(&f, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS))
-    else {
-        return Vec::new();
-    };
-    let n = (e.count as usize).min(e.extents.len());
-    e.extents[..n].iter().map(|x| x.DiskNumber).collect()
+/// The disks the volume `volume` (`\\?\Volume{GUID}\`) lies on, by number: its extents', asked
+/// again with room for as many as it has (ERROR_MORE_DATA, up to [`MOST_EXTENTS`]), else its own
+/// device's ([`device_disks`]); None where Windows does not say.
+fn extents(volume: &str) -> Option<Vec<u32>> {
+    let f = open(volume.trim_end_matches('\\'))?;
+    let mut buf = vec![0u8; EXTENTS_AT + 32 * EXTENT];
+    for _ in 0..4 {
+        match (
+            ioctl_into(&f, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &mut buf),
+            extent_disks(&buf),
+        ) {
+            (Ok(()), Ok(disks)) => return Some(disks),
+            (Err(e), Err(need))
+                if e == ERROR_MORE_DATA as i32
+                    && need > buf.len()
+                    && need <= EXTENTS_AT + MOST_EXTENTS * EXTENT =>
+            {
+                buf.resize(need, 0)
+            }
+            _ => break,
+        }
+    }
+    let n = ioctl::<STORAGE_DEVICE_NUMBER>(&f, IOCTL_STORAGE_GET_DEVICE_NUMBER)?;
+    device_disks(n.DeviceType, n.DeviceNumber)
 }
 
 /// Where the volume `volume` is mounted: its drive letters and folders.
@@ -446,5 +509,48 @@ impl Query for Live {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS's answer, as Windows lays it out, holding `room`
+    /// extents of which the count says `count`, the `i`th on disk `disks[i]`.
+    fn answer(count: u32, disks: &[u32], room: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; EXTENTS_AT + room * EXTENT];
+        buf[..4].copy_from_slice(&count.to_le_bytes());
+        for (i, d) in disks.iter().enumerate() {
+            let at = EXTENTS_AT + i * EXTENT;
+            buf[at..at + 4].copy_from_slice(&d.to_le_bytes());
+            buf[at + 8..at + 16].copy_from_slice(&(1u64 << 20).to_le_bytes());
+        }
+        buf
+    }
+
+    /// A volume's disks are read from each of its extents, a spanned one's on each disk; an
+    /// answer with more extents than its buffer holds asks for the bytes that hold them all,
+    /// which a volume of 33 extents needs beyond the 32 asked for first.
+    #[test]
+    fn a_volumes_disks_are_read_from_each_extent_and_more_room_is_asked_for() {
+        assert_eq!((EXTENTS_AT, EXTENT), (8, 24));
+        assert_eq!(extent_disks(&answer(1, &[3], 1)), Ok(vec![3]));
+        assert_eq!(extent_disks(&answer(2, &[0, 5], 32)), Ok(vec![0, 5]));
+        assert_eq!(extent_disks(&answer(0, &[], 1)), Ok(vec![]));
+        assert_eq!(extent_disks(&answer(33, &[], 32)), Err(8 + 33 * 24));
+        assert_eq!(extent_disks(&[]), Err(8 + 24));
+        let disks: Vec<u32> = (0..33).collect();
+        assert_eq!(extent_disks(&answer(33, &disks, 33)), Ok(disks));
+    }
+
+    /// A volume whose extents can't be read is on the disk its device is a partition of; an
+    /// optical disc's is on no disk; any other's disks are unknown.
+    #[test]
+    fn a_volumes_own_device_says_its_disk_where_its_extents_cant() {
+        assert_eq!(device_disks(FILE_DEVICE_DISK, 2), Some(vec![2]));
+        assert_eq!(device_disks(FILE_DEVICE_CD_ROM, 0), Some(vec![]));
+        assert_eq!(device_disks(FILE_DEVICE_DVD, 1), Some(vec![]));
+        assert_eq!(device_disks(0x22, 0), None);
     }
 }
