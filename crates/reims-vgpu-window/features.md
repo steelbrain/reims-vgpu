@@ -208,7 +208,7 @@ Unset or unparsable values give the defaults below.
   `test: geometry::a_smaller_mode_of_the_window_s_ratio_fills_it`,
   `test: reims-vgpu::graphics::sink::a_frame_of_another_size_than_its_place_is_sampled_over_it`,
   `test: reims-vgpu::graphics::sink::on_vulkan_a_smaller_frame_fills_its_place`,
-  `test: reims-vgpu::graphics::sink::at_the_display_s_first_mode_every_draw_is_as_before`,
+  `test: reims-vgpu::graphics::sink::at_its_own_size_a_frame_is_drawn_by_a_pass_and_the_drawable_takes_no_copy`,
   `manual` (choose a smaller mode in the guest's Displays settings: the
   window keeps its size, the image fills it, and a click lands under the
   pointer)

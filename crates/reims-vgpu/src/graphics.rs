@@ -3,9 +3,10 @@
 //!
 //! The device's region (BAR 2) is made here and shared: the device takes the guest's commands
 //! from its rings, and the window's sink imports the region's pages under the scanout as a
-//! no-copy buffer on the Vulkan platform and blits the scanout out of it into each drawable, on
-//! the GPU, with no copy on the CPU (`sink`). The buffer's deallocator holds the region, so it stays mapped until
-//! the GPU has let the buffer go, after the device and the window.
+//! no-copy buffer on the Vulkan platform and draws the scanout from it into each drawable by a
+//! render pass, on the GPU, with no copy on the CPU (`sink`). The buffer's deallocator holds the
+//! region, so it stays mapped until the GPU has let the buffer go, after the device and the
+//! window.
 //!
 //! **The window** ([`WindowScreen`]) is a display window of `reims-vgpu-window` that keeps its size
 //! (`WindowConfig::keeps_its_size`): the guest follows it. It opens sized for the config's mode,
@@ -2595,10 +2596,11 @@ pub(crate) type ShownRefs<P> = (
 );
 
 /// The display's own view of a texture over a surface it shows: the whole texture in its own
-/// pixel format, which the platform places at one of its own indices, never at one the guest
-/// places (on the Vulkan platform, `rt_platform::texture`'s `OwnIndices`). The window's draws
-/// that sample the texture (the present shaders' and the colour's) read it through this view
-/// (`sink`'s module doc, "The display's view"): the texture's own index is the guest's, which goes
+/// pixel format, or for an 8-bit sRGB format in its unorm twin's ([`raw_view_format`]), which the
+/// platform places at one of its own indices, never at one the guest places (on the Vulkan
+/// platform, `rt_platform::texture`'s `OwnIndices`). The window's draws that sample the texture
+/// (the present shaders' and the colour's) read it through this view (`sink`'s module doc, "The
+/// display's view"): the texture's own index is the guest's, which goes
 /// back to the guest's kext as the process that made the texture ends (a logout, a window
 /// server's restart), and the next texture made at that index takes its element at once, which a
 /// draw of the texture through its index would then read. Made at the first such draw of the
@@ -2621,7 +2623,7 @@ impl<P: Platform> ShownView<P> {
         if let Some(view) = self.0.get() {
             return Some(view);
         }
-        let view = no_catch(texture.new_texture_view(texture.pixel_format()))?;
+        let view = no_catch(texture.new_texture_view(raw_view_format(texture.pixel_format())))?;
         // A lost device's lines name it so (`fault_walk::name_role`).
         fault_walk::name_role::<P>(Role::DisplayView, HostObject::Texture(&view));
         // A draw on another thread that made one first keeps its own: this one goes.
@@ -2637,6 +2639,22 @@ impl<P: Platform> ShownView<P> {
     /// Whether the view was made (the host's summary, `summary::kept`).
     pub(crate) fn is_made(&self) -> bool {
         self.0.get().is_some()
+    }
+}
+
+/// The pixel format of the display's view of a texture of `format` ([`ShownView`]): an 8-bit sRGB
+/// format's unorm twin (`BGRA8Unorm_sRGB` 81 to `BGRA8Unorm` 80, `RGBA8Unorm_sRGB` 71 to
+/// `RGBA8Unorm` 70), so a pass that samples the surface reads its bytes as they are, undecoded,
+/// as the display shows a scanout's; `format` itself for any other. Metal views a texture in its
+/// sRGB sibling's format whatever its usage (`MTLTextureUsagePixelFormatView`: "Don't set this
+/// option if your texture view only converts between linear space and sRGB"), and so does the
+/// Vulkan platform, whose images list the sibling among their views' formats
+/// (metal2vulkan-runtime's `view_formats`).
+pub(crate) fn raw_view_format(format: u64) -> u64 {
+    match format {
+        81 => 80,
+        71 => 70,
+        other => other,
     }
 }
 
