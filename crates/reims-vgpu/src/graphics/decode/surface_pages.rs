@@ -391,10 +391,12 @@
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
+use std::panic::Location;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_BUFFER,
@@ -414,19 +416,20 @@ use reims_vgpu_vulkan::core::memory::map::MemoryMap;
 use reims_vgpu_vulkan::core::memory::mapping::Mapping;
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
 use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, NoCopyDeallocator};
-use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
+use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Heap as _};
 use reims_vgpu_vulkan::core::platform::values::{
     BufferDesc, HeapDesc, OptionSet, PagesAccess, PagesPlane, pages_why_as,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{RaiseResult, refusals};
-use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::sync::{Mutex, MutexGuard};
 
 use crate::platform::{KnownSwitch, ViewImports};
 use crate::pool::HostAddresses;
 use crate::trail;
 
+use super::surface_cache::Now;
 use super::tables::BytesKeep;
 use super::views_let_go::ViewsLetGo;
 use super::worker::Settle;
@@ -519,6 +522,95 @@ fn runs_hash(runs: &[(u64, u64)]) -> u64 {
         .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
         })
+}
+
+/// The hold of the views' lock, or a known import's switch under it, past which it is logged at
+/// debug with who held it ([`ViewsLock`]).
+const LONG_HOLD: Duration = Duration::from_millis(1);
+
+/// The target of those lines: the `SURFACE_PAGES`' own, which a boot that times them logs at
+/// debug.
+const HOLDS: &str = "reims_vgpu::graphics::surface_pages";
+
+/// The views' lock: the [`SurfaceViews`] under a mutex, each hold of which longer than
+/// [`LONG_HOLD`] is logged at debug with who held it, where the lock was taken and on which thread,
+/// at a stamp's cost, two reads of the platform's clock a hold. The surface worker's carry-outs,
+/// ring 0's releases and buffers, and the age take it, and ring 0's `SURFACE_PAGES` begin took it
+/// until it read what it needs with no lock held: which holds keep the others waiting, and how
+/// long, is what those lines tell.
+pub(crate) struct ViewsLock<P: Platform> {
+    views: Mutex<SurfaceViews<P>>,
+    /// The platform's clock the holds are timed on.
+    now: Now,
+}
+
+impl<P: Platform> ViewsLock<P> {
+    /// `views` under the lock, its holds timed on `now`.
+    pub(crate) fn new(views: SurfaceViews<P>, now: Now) -> Self {
+        ViewsLock {
+            views: Mutex::new(views),
+            now,
+        }
+    }
+
+    /// The views, held until the returned hold drops, which logs a long hold with where this was
+    /// called.
+    #[track_caller]
+    pub(crate) fn lock(&self) -> HeldViews<'_, P> {
+        let by = Location::caller();
+        let guard = self.views.lock();
+        let at = (self.now)();
+        HeldViews {
+            guard,
+            at,
+            by,
+            now: &self.now,
+        }
+    }
+
+    /// The platform's clock the holds are timed on.
+    pub(crate) fn clock(&self) -> Now {
+        Arc::clone(&self.now)
+    }
+}
+
+/// A hold of the views' lock ([`ViewsLock::lock`]): taken at `at`, where `by` called.
+pub(crate) struct HeldViews<'a, P: Platform> {
+    guard: MutexGuard<'a, SurfaceViews<P>>,
+    at: MonoTime,
+    by: &'static Location<'static>,
+    now: &'a Now,
+}
+
+impl<P: Platform> Deref for HeldViews<'_, P> {
+    type Target = SurfaceViews<P>;
+
+    fn deref(&self) -> &SurfaceViews<P> {
+        &self.guard
+    }
+}
+
+impl<P: Platform> DerefMut for HeldViews<'_, P> {
+    fn deref_mut(&mut self) -> &mut SurfaceViews<P> {
+        &mut self.guard
+    }
+}
+
+impl<P: Platform> Drop for HeldViews<'_, P> {
+    /// The hold logged where it was long, just before the lock goes.
+    fn drop(&mut self) {
+        let held = (self.now)().saturating_duration_since(self.at);
+        if held > LONG_HOLD {
+            log::debug!(
+                target: HOLDS,
+                "the IOSurface views' lock was held {} us, taken at {}:{} on {}",
+                held.as_micros(),
+                self.by.file(),
+                self.by.line(),
+                std::thread::current().name().unwrap_or("a thread with no name")
+            );
+        }
+    }
 }
 
 /// The host addresses of the guest pages of `runs` in the mapping of the guest's RAM `memory`
@@ -1172,6 +1264,8 @@ pub(crate) struct SurfaceViews<P: Platform> {
     surfaces_unviewed: bool,
     /// The age's timer, told as a view is cached ([`Self::set_age`]).
     age: Option<Arc<age::ViewsAge>>,
+    /// The platform's clock, which times a known import's switch ([`Self::switched`]).
+    now: Now,
 }
 
 /// What a `SURFACE_PAGES` found under the views' lock ([`SurfaceViews::surface_pages`]).
@@ -1212,11 +1306,13 @@ impl<P: Platform> Released<P> {
 
 impl<P: Platform> SurfaceViews<P> {
     /// No views, made through `memory`, each let go of on `teardown` ([`SurfaceView`]), the
-    /// device's resets counted in `resets`, which ring 0 reads ([`Self::resets`]).
+    /// device's resets counted in `resets`, which ring 0 reads ([`Self::resets`]), the known
+    /// imports' switches timed on `now`.
     pub(crate) fn new(
         memory: Option<(Arc<MemoryMap<P>>, Lease)>,
         teardown: Option<Arc<ViewsLetGo>>,
         resets: Arc<AtomicU64>,
+        now: Now,
     ) -> Self {
         SurfaceViews {
             memory,
@@ -1235,6 +1331,7 @@ impl<P: Platform> SurfaceViews<P> {
             staged: false,
             surfaces_unviewed: false,
             age: None,
+            now,
         }
     }
 
@@ -1457,7 +1554,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// [`Worker`]: super::worker::Worker
     #[allow(clippy::too_many_arguments)] // the block, its runs, and how its message asks
     pub(crate) fn surface_pages(
-        views: &Mutex<SurfaceViews<P>>,
+        views: &ViewsLock<P>,
         platform: &P,
         device: &P::Device,
         pages: &RgfxSurfacePages,
@@ -1537,7 +1634,7 @@ impl<P: Platform> SurfaceViews<P> {
     ///
     /// [`GpuDevice::surface_pages_never_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::surface_pages_never_in_place
     pub(crate) fn ram_runs(
-        views: &Mutex<SurfaceViews<P>>,
+        views: &ViewsLock<P>,
         platform: &P,
         pages: &RgfxSurfacePages,
         runs: &[RgfxPageRun],
@@ -1561,7 +1658,7 @@ impl<P: Platform> SurfaceViews<P> {
     ///
     /// [`GpuDevice::surface_pages_never_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::surface_pages_never_in_place
     pub(crate) fn cache_unmade(
-        views: &Mutex<SurfaceViews<P>>,
+        views: &ViewsLock<P>,
         platform: &P,
         pages: &RgfxSurfacePages,
         runs: &[RgfxPageRun],
@@ -1593,7 +1690,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// `SURFACE_PAGES` of a deferred block (`RGFX_SURFACE_PAGES_DEFERRED`), which has no pages
     /// yet, and so no view: any view the block had goes, once the lock is let go, on this thread.
     /// False where the device was reset since `settle` began it.
-    pub(crate) fn deferred(views: &Mutex<SurfaceViews<P>>, block: u64, settle: &Settle) -> bool {
+    pub(crate) fn deferred(views: &ViewsLock<P>, block: u64, settle: &Settle) -> bool {
         let old = {
             let mut v = views.lock();
             if v.resets() != settle.resets {
@@ -1618,7 +1715,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// had goes once the lock is let go, on this thread. `None` where the device was reset since
     /// `settle` began it.
     pub(crate) fn private_pages(
-        views: &Mutex<SurfaceViews<P>>,
+        views: &ViewsLock<P>,
         platform: &P,
         pages: &RgfxSurfacePages,
         runs: &[RgfxPageRun],
@@ -1913,7 +2010,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// lacks; none where all of them would not.
     ///
     /// [`HostVm::view_mappings`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::view_mappings
-    fn make_room_for(views: &Mutex<SurfaceViews<P>>, platform: &P, runs: usize) {
+    fn make_room_for(views: &ViewsLock<P>, platform: &P, runs: usize) {
         let needed = runs.to_u64().saturating_add(2);
         let vm = platform.vm();
         let Some(room) = vm.view_room().filter(|&room| room < needed) else {
@@ -1993,7 +2090,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// to let go of there ([`AGED`]), waiting for room at its bound and for the releases deferred
     /// there before it, with no lock held. Whether the cache still keeps a view, for which the next
     /// look is due.
-    pub(crate) fn age(views: &Mutex<SurfaceViews<P>>, now: u64) -> bool {
+    pub(crate) fn age(views: &ViewsLock<P>, now: u64) -> bool {
         let mut v = views.lock();
         for cached in v.cache.iter_mut() {
             if cached.idle() {
@@ -2147,7 +2244,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// import was. `None` where the block is no such pages block, or the view or its import is not
     /// made, which is counted, or the block went while it was made.
     pub(crate) fn private_view(
-        views: &Mutex<SurfaceViews<P>>,
+        views: &ViewsLock<P>,
         platform: &P,
         device: &P::Device,
         block: u64,
@@ -2317,7 +2414,7 @@ impl<P: Platform> SurfaceViews<P> {
         // makes its own.
         let switch = cached.switch.as_ref().filter(|_| known).map(Arc::clone);
         if let Some(switch) = &switch
-            && !switch(true)
+            && !self.switched(switch, true)
         {
             self.cache.insert(at, cached);
             return None;
@@ -2366,7 +2463,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// A view of `runs`, `length` bytes, through the views' memory map, mapped with `views`
     /// unlocked.
     fn map_runs(
-        views: &Mutex<SurfaceViews<P>>,
+        views: &ViewsLock<P>,
         runs: &[(u64, u64)],
         length: u64,
     ) -> Result<Arc<SurfaceView<P>>, PagesRefusal> {
@@ -2441,7 +2538,7 @@ impl<P: Platform> SurfaceViews<P> {
     /// The view is made apart from the blocks' views and their cache, with no buffer over it, and
     /// its mapping is let go of on the views' let-go worker as theirs is.
     pub(crate) fn lent_view(
-        views: &Mutex<SurfaceViews<P>>,
+        views: &ViewsLock<P>,
         platform: &P,
         runs: &[(u64, u64)],
         length: u64,
@@ -2646,12 +2743,37 @@ impl<P: Platform> SurfaceViews<P> {
     /// Forgets for now the known import that `switch` switches ([`KnownSwitch`]), the view's,
     /// where no live pages block that knows it holds `view`: the cache keeps it so until a block
     /// takes the view (the module doc, "Pages blocks").
+    #[track_caller]
     fn unknow_unless_held(&self, view: &Arc<SurfaceView<P>>, switch: &KnownSwitch) {
         let held = (self.private.values())
             .any(|p| p.known && (p.view.as_ref()).is_some_and(|(held, _)| Arc::ptr_eq(held, view)));
         if !held {
-            switch(false);
+            self.switched(switch, false);
         }
+    }
+
+    /// `switch` to `know` ([`KnownSwitch`]), under the views' lock: whether the import is known.
+    /// A switch longer than [`LONG_HOLD`] is logged at debug with where it was asked and on which
+    /// thread, at a stamp's cost, as the lock's long holds are ([`ViewsLock`]).
+    #[track_caller]
+    fn switched(&self, switch: &KnownSwitch, know: bool) -> bool {
+        let by = Location::caller();
+        let at = (self.now)();
+        let known = switch(know);
+        let took = (self.now)().saturating_duration_since(at);
+        if took > LONG_HOLD {
+            log::debug!(
+                target: HOLDS,
+                "a known import's switch to {} took {} us under the IOSurface views' lock, asked \
+                 at {}:{} on {}",
+                if know { "known" } else { "forgotten" },
+                took.as_micros(),
+                by.file(),
+                by.line(),
+                std::thread::current().name().unwrap_or("a thread with no name")
+            );
+        }
+        known
     }
 
     /// The device's reset: every block's view and every cached one go, each buffer over them

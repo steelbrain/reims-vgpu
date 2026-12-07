@@ -1132,8 +1132,9 @@ pub(crate) struct Shared<P: Platform> {
     /// CPU copy's address, which the platform keeps, or the buffer is kept where it made it
     /// ([`GraphicsDecoder::set_managed_at_copy`]).
     managed_at_copy: AtomicBool,
-    /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]).
-    surface_views: Mutex<surface_pages::SurfaceViews<P>>,
+    /// The views of the IOSurfaces whose blocks name their own guest pages ([`surface_pages`]),
+    /// under their lock, whose long holds are logged ([`surface_pages::ViewsLock`]).
+    surface_views: surface_pages::ViewsLock<P>,
     /// The device's resets so far, the views' count ([`surface_pages::SurfaceViews::resets`]):
     /// raised under the views' lock at the reset, and read without it, Acquire, at a
     /// `SURFACE_PAGES`' begin on ring 0 ([`GraphicsDecoder::begin_surface_pages`]).
@@ -1845,11 +1846,15 @@ impl<P: Platform> GraphicsDecoder<P> {
             pins_in_blocks: AtomicBool::new(false),
             refuses_shared_heaps: AtomicBool::new(false),
             managed_at_copy: AtomicBool::new(false),
-            surface_views: Mutex::new(surface_pages::SurfaceViews::new(
-                None,
-                None,
-                Arc::clone(&views_resets),
-            )),
+            surface_views: surface_pages::ViewsLock::new(
+                surface_pages::SurfaceViews::new(
+                    None,
+                    None,
+                    Arc::clone(&views_resets),
+                    Arc::clone(&views_now),
+                ),
+                Arc::clone(&views_now),
+            ),
             views_resets,
             guest_memory: OnceLock::new(),
             views_age: OnceLock::new(),
@@ -2085,8 +2090,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let teardown = Some(Arc::clone(&self.shared.views_let_go));
         let resets = Arc::clone(&self.shared.views_resets);
+        let now = self.shared.surface_views.clock();
         *self.shared.surface_views.lock() =
-            surface_pages::SurfaceViews::new(Some((memory, lease)), teardown, resets);
+            surface_pages::SurfaceViews::new(Some((memory, lease)), teardown, resets, now);
     }
 
     /// Runs the views' cache's age bound on a timer of its own from now on, the platform's clock
@@ -4486,9 +4492,7 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// The surfaces' views, locked (for the tests).
     #[cfg(test)]
-    pub(crate) fn views_of_surfaces(
-        &self,
-    ) -> reims_vgpu_vulkan::core::sync::MutexGuard<'_, surface_pages::SurfaceViews<P>> {
+    pub(crate) fn views_of_surfaces(&self) -> surface_pages::HeldViews<'_, P> {
         self.shared.surface_views.lock()
     }
 
