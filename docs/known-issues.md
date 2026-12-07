@@ -381,6 +381,19 @@ a step smaller. The guest also gets the distance only, not the gesture: macOS do
 begin or end. arm64 guests scroll through their own virtual tablet instead, which gets the
 gesture too.
 
+## Text your host composes doesn't reach the guest
+
+The VM's window works like a keyboard plugged into the guest. Each key you press reaches the guest
+as the key in that place on the keyboard, and the guest's own keyboard layout decides which
+character it types. Text that your host puts together doesn't reach the guest: what a host input
+method makes of your keys (for Chinese, Japanese or Korean, say), dictation, and on Windows,
+characters a program sends as text instead of as key presses (`VK_PACKET` input).
+
+To type Chinese, Japanese or Korean, use an input source in the guest. In the guest, open System
+Settings > Keyboard, click Edit next to Input Sources, and add one with the + button (on macOS 11
+and 12, it's System Preferences > Keyboard > Input Sources, then +). Pick it from the input menu in
+the guest's menu bar, and the guest composes the text itself, with its own candidate window.
+
 ## Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
 An Intel Mac guest has no Bluetooth, because the VM has no Bluetooth controller. macOS's Bluetooth
