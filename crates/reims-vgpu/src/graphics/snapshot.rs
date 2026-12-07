@@ -327,6 +327,7 @@ impl LiveLog {
         let mut st = self.state.lock();
         st.records.clear();
         st.surface_pages.clear();
+        st.library_bytes_by_key.clear();
         st.standalone_textures.clear();
         st.presented_surfaces.fill(0);
     }
