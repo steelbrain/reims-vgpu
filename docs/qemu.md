@@ -1985,7 +1985,8 @@ hw/usb/host-libusb.c):
   a USB stick or disk loses its disk mid-use, with what the host had not
   written to it yet. reims-ctl refuses to give a guest a USB device that holds
   a disk the host uses (mounted, swap, part of another device), as the device
-  is chosen and at each start (usb.rs, `refuse_in_use`). It does not see a
+  is chosen and at each start (usb.rs, `refuse_in_use`; on a Windows host,
+  "USB passthrough on Windows hosts", below). It does not see a
   chosen device plugged in while its VM runs, which QEMU takes within 2 s,
   whether or not the host's desktop has mounted it by then: write nothing to
   such a device on the host in those seconds, and take it back from the VM
@@ -2211,17 +2212,38 @@ What differs, read from reims-ctl's code (usb/windows.rs) and QEMU's
 - reims-ctl lists the devices through QEMU's own `libusb-1.0.dll`, beside
   QEMU's binary, where scripts/install-ctl.sh copies it: one libusb context
   a listing, on UsbDk where libusb takes it, as QEMU asks. With no QEMU
-  installed it lists none. It counts a device as one QEMU can open under
-  UsbDk, and else where an instance of its IDs has one of those drivers.
+  installed, or no libusb beside it, it lists none, and `reims-ctl usb`,
+  doctor and the interface's USB view say why in reims-ctl's words for a
+  missing QEMU (`QEMU is not installed (...)`) or for a file missing beside
+  it (`...\libusb-1.0.dll is missing: reinstall with scripts\install.ps1`),
+  not that no device is plugged in. It counts a device as one QEMU can open
+  under UsbDk, and else where an instance of its IDs has one of those
+  drivers.
 - Names come from Windows' records of its devices: the product string a
   device reported on its bus, else its `FriendlyName` or `DeviceDesc`.
   Names and drivers are looked up by vendor and product ID, so two devices
-  with the same IDs get one name and one answer.
+  with the same IDs get one name and one answer of whether QEMU can open
+  them.
 - The guard that refuses a device holding a disk the host uses (above)
-  reads Linux's sysfs, and refuses nothing on Windows yet. Under WinUSB a
-  USB disk on Windows' storage driver is one QEMU can't open; under UsbDk
-  the listing counts every device as one QEMU can open, the host's disks
-  among them.
+  holds on Windows too, read from Windows' device tree and volumes where
+  Linux's reads sysfs (usb/pnp.rs, `held`, on Windows' answers from
+  usb/windows/pnp.rs). A disk the host uses is one with a volume mounted at
+  a drive letter or a folder, or with the volume Windows runs from. Its USB
+  device is the first USB device among the disk's ancestors in the device
+  tree (`CM_Get_Parent`), not an interface of one, and is found in libusb's
+  listing by its IDs and the ports it and its hubs are plugged into (under
+  UsbDk, its port on its own hub, as libusb 1.0.27's UsbDk backend gives
+  it). A second device with the same IDs keeps its own answer, except where
+  those ports can't tell the two apart (the same ports on another bus; under
+  UsbDk, the same port on another hub) or Windows gives no port, where both
+  are refused. `reims-ctl usb` says such a device holds the disk, and a
+  choice or a start that gives it is refused with the Linux guard's
+  sentence.
+- Under WinUSB, Windows' storage driver also keeps QEMU from opening such a
+  device. Under UsbDk QEMU can open every device, so without the guard a VM
+  given the USB disk Windows runs from would take it from Windows as QEMU
+  starts: **inferred** from UsbDk's design, not shown, as UsbDk has not been
+  installed on our Windows host.
 
 **Measured** on the Windows host (Mac mini 2018, i7-8700B, Windows 11,
 UsbDk not installed), 2026-12-07, with reims-ctl's debug build at
@@ -2236,6 +2258,26 @@ UsbDk not installed), 2026-12-07, with reims-ctl's debug build at
   costs nothing; the TUI's USB view lists every second and asks every row
   on each draw. A run of `reims-ctl usb` took 77 to 82 ms at the first,
   and 72 to 78 ms at the second.
+
+**Measured** on the same host, 2026-12-07, with reims-ctl's debug build at
+`89fbd92faf`, settings in scratch directories, and `REIMS_CTL_QEMU` naming a
+`qemu-system-x86_64.exe` that was not there, beside a copy of that QEMU
+build's libusb, so that no command could start a QEMU (none ran):
+- `reims-ctl usb` listed the Headset as "you can't open it", and the
+  enclosure as "storage, holds KINGSTON SNV2S2000G SCSI Disk Device, 2 TB
+  (`\\.\PhysicalDrive1`), which is this host's: mounted at `C:\`" (the
+  disk's name, as Windows gives it, has two spaces after KINGSTON).
+- On a scratch VM, `reims-ctl usb VM --add 0bda:9210` was refused, and so was
+  `reims-ctl start VM` with the enclosure in the VM's settings, before
+  QEMU, each with "USB device Ugreen Storage Device (0bda:9210) holds" the
+  disk as above, then "Unmount or eject it on the host first: a guest given
+  a disk the host uses would destroy it".
+- With no libusb beside the QEMU named, `reims-ctl usb` said
+  "`...\libusb-1.0.dll` is missing: reinstall with `scripts\install.ps1`";
+  with no QEMU at all it said "QEMU is not installed
+  (`...\qemu-system-x86_64.exe` is missing): run `scripts\install.ps1` in
+  your reims-vgpu checkout, or set REIMS_CTL_QEMU to a qemu-system binary",
+  and so did doctor's usb line.
 
 **Unknown**: a device in a guest through `usb-host` on a Windows host of
 ours, through WinUSB or UsbDk: none has been given one here, and UsbDk has
