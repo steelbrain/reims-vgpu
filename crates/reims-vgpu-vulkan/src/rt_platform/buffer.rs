@@ -2811,8 +2811,10 @@ impl RtObj<RtBuffer> {
     /// rt's texture of a two-plane YCbCr format over plane 0 of the surface the buffer stands
     /// for, as [`Self::texture`] makes one: its luma plane from `planes[0]`'s offset, rows its
     /// bytes per row apart, its chroma plane from `planes[1]`'s, read by the surface's range and
-    /// matrix `conversion` (rt's `Buffer::new_ycbcr_texture`). It lies over the luma plane's
-    /// bytes ([`Self::lies_under`]). Nil where rt refuses it, counted under rt's kind.
+    /// matrix `conversion` (rt's `Buffer::new_ycbcr_texture`). Of `RGB10A8_2P_XR10`, its colour
+    /// words from `planes[0]` and its alpha bytes from `planes[1]`, `conversion` unread
+    /// ([`ycbcr_conversion`]). It lies over the first plane's bytes ([`Self::lies_under`]). Nil
+    /// where rt refuses it, counted under rt's kind.
     fn ycbcr_texture(
         &self,
         sel: &'static str,
@@ -3181,8 +3183,10 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// planes, `RGB8_420_2P` (540), `RGB8_444_2P` (542) or `YCBCR8_444_2P` (503), is rt's texture
     /// over both planes, plane 1 where the facts place it, read by the surface's range and matrix
     /// ([`ycbcr_conversion`], which says where it stays unbuilt, and why `YCBCR10_420_2P` (505)
-    /// does), nil where rt refuses it, counted under rt's kind. Metal makes such a texture over
-    /// plane 1 too, and the XR10 formats, which stay unbuilt. Without facts the texture is the
+    /// does), and so is `RGB10A8_2P_XR10` (550), its colour words over plane 0 and its alpha
+    /// bytes over plane 1; each nil where rt refuses it, counted under rt's kind. Metal makes
+    /// such a texture over plane 1 too, which stays unbuilt, and of the sRGB twin
+    /// `RGB10A8_2P_XR10_sRGB` (551), which rt makes none of. Without facts the texture is the
     /// buffer's.
     fn new_texture_over_surface_plane(
         &self,
@@ -3235,8 +3239,26 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// (rt's `Buffer::new_ycbcr_texture`), for three of the four formats rt holds as their planes
 /// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
 /// whose texels are their codes, and `YCBCR8_444_2P` (503), whose texels are its codes converted
-/// by the range and matrix. `None` for any other format, and for 503 over a surface whose OSType
-/// names no range here or whose matrix has no value here, which stays unbuilt.
+/// by the range and matrix; and for `RGB10A8_2P_XR10` (550), whose texture reads neither. `None`
+/// for any other format, and for 503 over a surface whose OSType names no range here or whose
+/// matrix has no value here, which stays unbuilt.
+///
+/// `RGB10A8_2P_XR10` (550), a format with a second plane of its own
+/// (`metal2vulkan::metal::format::second_plane`), is rt's texture over both planes over a surface
+/// of any OSType (Metal's are `'b3a8'`): its own image, `BGR10_XR`'s, over plane 0, the colour
+/// words, and an `R8Unorm` texture over plane 1, the alpha bytes, from which a function lowered
+/// for it reads its alpha. rt reads neither the range nor the matrix of it (read from code:
+/// metal2vulkan ea3ae5c095's `new_ycbcr_texture` takes such a format to its `over_two_planes`,
+/// which takes no conversion, and the texture keeps its own word), so it takes video range and
+/// BT.601, which nothing reads. Each plane is in place where the device's linear image lies at
+/// its offset and pitch, and elsewhere rt's counted copy (`rt-over-copies` and its cause's
+/// `rt-over-copies-<cause>`, `super::device`): on the RTX 2080 and 3090 (NVIDIA 620.70.06),
+/// whose linear images render neither plane's format, both planes of a render target are copied
+/// (metal2vulkan's README, measured). rt refuses shader-write usage, Metal's unknown usage among
+/// it, as its gap `TextureOverBuffer` (`rt-refused-gap`), and a view of the texture that shaders
+/// read or a pass renders as its gap `TextureView` of `SecondPlane`. Its sRGB twin,
+/// `RGB10A8_2P_XR10_sRGB` (551), is `None`: rt holds that format raw and makes no texture of it
+/// (its `TextureFormat` gap), so it stays unbuilt.
 ///
 /// `None` for the fourth, `YCBCR10_420_2P` (505), over any surface: it stays unbuilt, as its
 /// linear samples differ from Metal's beyond what rt's `PlaneSampleConversion` note names. rt's
@@ -3274,6 +3296,8 @@ fn ycbcr_conversion(
         P::RGB84202P => (*b"420v", *b"420f", true, false),
         P::RGB84442P => (*b"444v", *b"444f", true, false),
         P::YCBCR84442P => (*b"444v", *b"444f", false, true),
+        // RGB10A8_2P_XR10: its texture reads neither (the doc above says why).
+        P::RGB10A82PXR10 => return Some((rt::YCbCrRange::Video, rt::YCbCrMatrix::Bt601)),
         // YCBCR10_420_2P: unbuilt, its linear samples differing from Metal's beyond rt's
         // `PlaneSampleConversion` note (the doc above says why).
         _ => return None,
@@ -4276,9 +4300,13 @@ mod tests {
     /// surface without planes is Metal's refusal, counted, and a plane past the last nil; a
     /// two-plane YCbCr format rt does not hold as its planes over plane 0 (`YCBCR8_420_2P`), one
     /// it does but whose linear samples differ from Metal's (`YCBCR10_420_2P`, `ycbcr_conversion`)
-    /// over plane 1, over plane 0 of a surface with no matrix and over plane 0 of one of BT.709,
-    /// and a two-plane XR10 one (`RGB10A8_2P_XR10`) are unbuilt, counted; without facts the
-    /// texture is the buffer's.
+    /// over plane 1, over plane 0 of a surface with no matrix and over plane 0 of one of BT.709
+    /// are unbuilt, counted; without facts the texture is the buffer's. The two-plane XR10 format
+    /// (`RGB10A8_2P_XR10`) over plane 0 of a `'b3a8'` surface's two planes is rt's texture over
+    /// both, of render-target and shader-read usage (0x5), the guest's: it answers its
+    /// descriptor, and a copy out of it moves plane 0's colour words; of shader-write usage
+    /// (0x3) and Metal's unknown usage (0) it is rt's gap `TextureOverBuffer`, counted; over
+    /// plane 1 it is unbuilt, counted.
     #[test]
     fn textures_over_surface_planes_on_vulkan() {
         use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
@@ -4490,15 +4518,13 @@ mod tests {
         assert!(over(descriptor(20, 8, 4), lone).is_none());
         assert_eq!(counted(metal), before.0 + 1);
         assert!(over(descriptor(20, 8, 4), plane(2, 160, Some(facts))).is_none());
-        // YCBCR8_420_2P, YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix,
-        // and RGB10A8_2P_XR10.
+        // YCBCR8_420_2P, YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix.
         assert!(over(descriptor(500, 8, 4), plane(0, 32, Some(facts))).is_none());
         assert!(over(descriptor(505, 4, 2), plane(1, 160, Some(facts))).is_none());
         assert!(over(descriptor(505, 8, 4), plane(0, 32, Some(facts))).is_none());
-        assert!(over(descriptor(550, 8, 4), plane(0, 32, Some(facts))).is_none());
         assert_eq!(
             (counted(metal), counted(unbuilt)),
-            (before.0 + 1, before.1 + 4)
+            (before.0 + 1, before.1 + 3)
         );
         // YCBCR10_420_2P over plane 0 of a surface of BT.709 is unbuilt too (`ycbcr_conversion`).
         let bt709 = SurfaceFacts {
@@ -4506,8 +4532,78 @@ mod tests {
             ..facts
         };
         assert!(over(descriptor(505, 8, 4), plane(0, 32, Some(bt709))).is_none());
-        assert_eq!(counted(unbuilt), before.1 + 5);
+        assert_eq!(counted(unbuilt), before.1 + 4);
         assert!(over(descriptor(20, 8, 4), plane(0, 32, None)).is_some());
+
+        // RGB10A8_2P_XR10 over a 'b3a8' surface's two planes: plane 0, 8 x 4 colour words, 32
+        // bytes in, rows 32 apart, and plane 1, 8 x 4 alpha bytes, where the facts place it.
+        let b3a8 = SurfaceFacts {
+            pixel_format: u32::from_be_bytes(*b"b3a8"),
+            ..facts
+        };
+        let xr10 = |usage| {
+            platform.texture_descriptor(&TextureDesc {
+                pixel_format: 550,
+                width: 8,
+                height: 4,
+                usage,
+                ..TextureDesc::default()
+            })
+        };
+        let made = over(xr10(0x5), plane(0, 32, Some(b3a8)));
+        let made = made.expect("an RGB10A8_2P_XR10 texture over the surface's planes");
+        assert_eq!(
+            (made.pixel_format(), made.width(), made.height()),
+            (550, 8, 4),
+            "its descriptor"
+        );
+        // A copy out of it moves its colour words alone, as Metal's does: plane 0's.
+        let words = of(128);
+        let made_cb = queue.command_buffer(on).expect("never a raise");
+        let made_cb = made_cb.expect("a command buffer");
+        let encoder = made_cb.blit_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a blit encoder");
+        let cmd = BlitCmd::CopyTextureToBuffer {
+            source_texture: &made,
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::default(),
+            source_size: MtlSize::new(8, 4, 1),
+            destination_buffer: &words,
+            destination_offset: 0,
+            destination_bytes_per_row: 32,
+            destination_bytes_per_image: 128,
+        };
+        assert_eq!(
+            encoder.encode(on, cmd),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(made_cb.commit(on), Ok(()));
+        assert_eq!(made_cb.wait_until_completed(on), Ok(()));
+        assert_eq!(made_cb.status(), CommandBufferStatus::COMPLETED);
+        let surface_bytes = read(surface.contents(), 4096);
+        let plane_0: Vec<u8> = (0..4_usize)
+            .flat_map(|row| surface_bytes[32 + 32 * row..][..32].to_vec())
+            .collect();
+        assert_eq!(read(words.contents(), 128), plane_0, "plane 0's colour words");
+        // Shader-write usage, and Metal's unknown usage, which takes it, are rt's gap; over plane
+        // 1 the texture is unbuilt.
+        let (gap, named) = (RtRefusal::Gap.code(), "TextureOverBuffer");
+        let gaps = || crate::rt_platform::diag::gaps_named(named);
+        let before = (counted(gap), gaps(), counted(unbuilt));
+        assert!(over(xr10(0x3), plane(0, 32, Some(b3a8))).is_none());
+        assert!(over(xr10(0x0), plane(0, 32, Some(b3a8))).is_none());
+        assert_eq!(
+            (counted(gap), gaps(), counted(unbuilt)),
+            (before.0 + 2, before.1 + 2, before.2),
+            "shader write and unknown usage: rt's gap"
+        );
+        assert!(over(xr10(0x5), plane(1, 160, Some(b3a8))).is_none());
+        assert_eq!(counted(unbuilt), before.2 + 1, "over plane 1: unbuilt");
     }
 
     /// Textures of three of the four two-plane YCbCr formats rt holds as their planes, over plane
