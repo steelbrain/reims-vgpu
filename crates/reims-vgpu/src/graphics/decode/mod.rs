@@ -15574,7 +15574,11 @@ lacks {part}"
             eprintln!("SKIPPED 505: the device holds no second-plane array; refused, counted");
             return;
         };
-        assert_eq!(after[0] - before[0], 0, "the 505 texture: made, never unbuilt");
+        assert_eq!(
+            after[0] - before[0],
+            0,
+            "the 505 texture: made, never unbuilt"
+        );
         assert!(after[2] > before[2], "the 505 texture: its make noted");
         assert_eq!(ours.len(), METAL_505.len(), "a sample for each of Metal's");
         let mut largest = [0f32; 3];
