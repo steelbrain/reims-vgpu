@@ -13929,14 +13929,8 @@ lacks {part}"
     /// Metal's answer to [`ycbcr_through_the_decoder`]'s probe of the same bytes over a real
     /// 'x420' surface of BT.2020, recorded on an Apple M3 Max under macOS 27.0.1: each sample's
     /// red, green and blue, as their bits, in the grid's rows; every alpha is 1. What the 505
-    /// texture's test compares with once the Vulkan platform makes the texture
-    /// ([`on_vulkan_rt_leaves_the_505_texture_over_the_bundle_s_copy_unbuilt`]). rt's texture
-    /// sampled red, green and blue up to 0.21, 0.08 and 0.29 away from these on a Radeon 780M,
-    /// which is why the platform leaves it unbuilt for now.
-    #[expect(
-        dead_code,
-        reason = "the Vulkan platform leaves the 505 texture unbuilt, which its test asserts"
-    )]
+    /// texture's samples on the Vulkan platform are compared with
+    /// ([`on_vulkan_rt_s_505_texture_samples_metal_s_within_its_recorded_bound`]).
     const METAL_505: [[u32; 3]; 40] = [
         [0x3f800000, 0x3f16c000, 0x00000000],
         [0x3e1b8000, 0x3f0d0000, 0x3e398000],
@@ -15546,19 +15540,61 @@ lacks {part}"
         sampler_create_cost::<reims_vgpu_vulkan::RtPlatform>();
     }
 
+    /// The bound of rt's `PlaneSampleConversion` note that metal2vulkan recorded for a linear
+    /// sample of a `YCBCR10_420_2P` texture over a video-range 'x420' surface of BT.2020: the
+    /// largest difference from Metal's sample over 12 x 6 texels of 10-bit noise codes under edge,
+    /// border and repeat addressing (its docs/API.md at ce1d6ab05b).
+    const BOUND_505_VIDEO_BT2020: f32 = 0.3320;
+
     /// On the rt platform, the 505 texture WindowServer composites the wallpaper's video frames
     /// through, over the bundle's copy of its 'x420' surface of BT.2020 with the surface's facts,
-    /// is unbuilt, counted (`rt-unbuilt-iosurface-texture`): the platform leaves 505 unbuilt, as
-    /// rt's linear samples differ from Metal's ([`METAL_505`]) beyond its `PlaneSampleConversion`
-    /// note (the Vulkan platform's `ycbcr_conversion` says why).
+    /// is rt's texture over both planes: never counted as unbuilt, its make noted under rt's
+    /// `PlaneSampleConversion` note (`metal2vulkan-degrade-plane-sample-conversion`). Its linear,
+    /// clamp-to-edge samples of noise codes ([`ycbcr_bytes`], [`ycbcr_probe`]) each lie within
+    /// that note's recorded bound for the surface's range and matrix
+    /// ([`BOUND_505_VIDEO_BT2020`]) of Metal's ([`METAL_505`]), their alpha 1; the largest
+    /// difference of each channel is printed. On a device whose limits hold no second-plane array
+    /// rt refuses the make, counted as its gap, and the test says so.
     #[test]
-    fn on_vulkan_rt_leaves_the_505_texture_over_the_bundle_s_copy_unbuilt() {
-        let refused = crate::platform::counted("rt-unbuilt-iosurface-texture");
+    fn on_vulkan_rt_s_505_texture_samples_metal_s_within_its_recorded_bound() {
+        let codes = [
+            "rt-unbuilt-iosurface-texture",
+            "rt-refused-gap",
+            "metal2vulkan-degrade-plane-sample-conversion",
+        ];
+        let before = codes.map(crate::platform::counted);
         let ours = ycbcr_through_the_decoder::<reims_vgpu_vulkan::RtPlatform>();
-        assert_eq!(ours, None, "the 505 texture is unbuilt");
-        assert_eq!(
-            crate::platform::counted("rt-unbuilt-iosurface-texture") - refused,
-            1
+        let after = codes.map(crate::platform::counted);
+        let Some(ours) = ours else {
+            assert_eq!(
+                (after[0] - before[0], after[1] - before[1]),
+                (0, 1),
+                "the 505 texture: refused as rt's gap, never unbuilt"
+            );
+            eprintln!("SKIPPED 505: the device holds no second-plane array; refused, counted");
+            return;
+        };
+        assert_eq!(after[0] - before[0], 0, "the 505 texture: made, never unbuilt");
+        assert!(after[2] > before[2], "the 505 texture: its make noted");
+        assert_eq!(ours.len(), METAL_505.len(), "a sample for each of Metal's");
+        let mut largest = [0f32; 3];
+        for (i, (got, metal)) in ours.iter().zip(&METAL_505).enumerate() {
+            assert!(got[3] == 1.0, "sample {i}: alpha {}", got[3]);
+            let channels = got.iter().zip(metal).zip(&mut largest);
+            for (c, ((&sampled, &recorded), largest)) in channels.enumerate() {
+                let recorded = f32::from_bits(recorded);
+                let apart = (sampled - recorded).abs();
+                *largest = largest.max(apart);
+                assert!(
+                    apart <= BOUND_505_VIDEO_BT2020,
+                    "sample {i}, channel {c}: {sampled} where Metal's is {recorded}, {apart} apart"
+                );
+            }
+        }
+        let [r, g, b] = largest;
+        println!(
+            "505 over an 'x420' surface of BT.2020: the largest difference from Metal's sample, \
+             red {r:.4}, green {g:.4}, blue {b:.4} (bound {BOUND_505_VIDEO_BT2020})"
         );
     }
 

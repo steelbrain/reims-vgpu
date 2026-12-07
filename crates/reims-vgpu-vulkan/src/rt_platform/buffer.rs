@@ -187,9 +187,8 @@
 //! texture over a buffer of (below). A Private buffer of bytes, which a copy on the GPU
 //! fills, is unbuilt ([`Unbuilt::Buffer`]), and so is a texture over a surface's plane of a format
 //! that reads beside the plane ([`Unbuilt::IosurfaceTexture`]), but for a texture over plane 0 of
-//! a two-plane surface of three of the four YCbCr formats rt holds as their planes, which rt makes
-//! over both planes ([`ycbcr_conversion`], which says why the fourth, `YCBCR10_420_2P`, stays
-//! unbuilt).
+//! a two-plane surface of the four YCbCr formats rt holds as their planes, which rt makes over
+//! both planes ([`ycbcr_conversion`], which says where they stay unbuilt).
 //!
 //! **Tiled textures** (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): of a 2D texture of
 //! more than one level, a copy of the bytes, taken at its first use (`super::tiled`); of any other,
@@ -3180,10 +3179,10 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// two-plane YCbCr format the Vulkan platform's runtime reads, a two-plane XR10 one:
     /// `crate::gpu::device::plane_facts_taken`) is unbuilt: nil ([`Unbuilt::IosurfaceTexture`]),
     /// as rt's texture over a buffer reads one plane; but over plane 0, a format rt holds as its
-    /// planes, `RGB8_420_2P` (540), `RGB8_444_2P` (542) or `YCBCR8_444_2P` (503), is rt's texture
-    /// over both planes, plane 1 where the facts place it, read by the surface's range and matrix
-    /// ([`ycbcr_conversion`], which says where it stays unbuilt, and why `YCBCR10_420_2P` (505)
-    /// does), and so is `RGB10A8_2P_XR10` (550), its colour words over plane 0 and its alpha
+    /// planes, `RGB8_420_2P` (540), `RGB8_444_2P` (542), `YCBCR8_444_2P` (503) or
+    /// `YCBCR10_420_2P` (505), is rt's texture over both planes, plane 1 where the facts place it,
+    /// read by the surface's range and matrix ([`ycbcr_conversion`], which says where it stays
+    /// unbuilt), and so is `RGB10A8_2P_XR10` (550), its colour words over plane 0 and its alpha
     /// bytes over plane 1; each nil where rt refuses it, counted under rt's kind. Metal makes
     /// such a texture over plane 1 too, which stays unbuilt, and of the sRGB twin
     /// `RGB10A8_2P_XR10_sRGB` (551), which rt makes none of. Without facts the texture is the
@@ -3236,12 +3235,12 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 }
 
 /// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
-/// (rt's `Buffer::new_ycbcr_texture`), for three of the four formats rt holds as their planes
+/// (rt's `Buffer::new_ycbcr_texture`), for the four formats rt holds as their planes
 /// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
-/// whose texels are their codes, and `YCBCR8_444_2P` (503), whose texels are its codes converted
-/// by the range and matrix; and for `RGB10A8_2P_XR10` (550), whose texture reads neither. `None`
-/// for any other format, and for 503 over a surface whose OSType names no range here or whose
-/// matrix has no value here, which stays unbuilt.
+/// whose texels are their codes, and `YCBCR8_444_2P` (503) and `YCBCR10_420_2P` (505), whose
+/// texels are their codes converted by the range and matrix; and for `RGB10A8_2P_XR10` (550),
+/// whose texture reads neither. `None` for any other format, and for 503 or 505 over a surface
+/// whose OSType names no range here or whose matrix has no value here, which stays unbuilt.
 ///
 /// `RGB10A8_2P_XR10` (550), a format with a second plane of its own
 /// (`metal2vulkan::metal::format::second_plane`), is rt's texture over both planes over a surface
@@ -3260,25 +3259,32 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// `RGB10A8_2P_XR10_sRGB` (551), is `None`: rt holds that format raw and makes no texture of it
 /// (its `TextureFormat` gap), so it stays unbuilt.
 ///
-/// `None` for the fourth, `YCBCR10_420_2P` (505), over any surface: it stays unbuilt, as its
-/// linear samples differ from Metal's beyond what rt's `PlaneSampleConversion` note names. rt's
-/// texture of it over the decoder's copy of an `'x420'` surface of BT.2020 sampled, through a
-/// linear sampler, red, green and blue up to 0.21, 0.08 and 0.29 away from Metal's samples of the
-/// same bytes over the real surface (measured on a Radeon 780M, RADV; Metal's recorded on an
-/// Apple M3 Max under macOS 27.0.1: the decoder's `METAL_505`). The difference has two causes: rt
-/// filters each plane, then converts and clamps, where Metal converts and clamps each texel and
-/// then filters; and, on top of that, a bug in metal2vulkan's translator of a sampler's border
-/// mode, which metal2vulkan is fixing. No bound of it is stated here: it is still being recorded.
+/// A linear sample of a converted texture is rt's `PlaneSampleConversion` note: rt filters each
+/// plane, then converts and clamps, where Metal converts and clamps each texel and then filters;
+/// "a nearest sample, a read and a pixel fetch are Metal's texel exactly" (metal2vulkan's
+/// docs/API.md at ce1d6ab05b, read). For `YCBCR10_420_2P` the bound depends on the surface's
+/// range and matrix, and the same docs record two pairs, each over 12 x 6 texels of 10-bit noise
+/// codes under edge, border and repeat addressing and over a smooth gradient. Full range and
+/// BT.601, taken on an `'xf20'` surface with no matrix attached: up to 0.2735 from Metal's sample
+/// on the cards and KosmicKrisp and 0.2732 on lavapipe, and up to 0.0211 over the gradient. Video
+/// range and BT.2020, taken on an `'x420'` surface whose `IOSurfaceYCbCrMatrix` is `ITU_R_2020`:
+/// up to 0.3320 on each, lavapipe among them, and up to 0.0248 over the gradient. The other four
+/// pairs, video range with BT.601 or BT.709 and full range with BT.709 or BT.2020, are not
+/// recorded. Past a border edge its texels are the border colour under both border modes, as
+/// Metal's are, and under clamp to edge and repeat it clamps to its edge (the same docs).
 ///
 /// The range is the one CoreVideo's `CVPixelBuffer.h` names for the surface's OSType, of the
 /// format's own layout: `'420v'` video and `'420f'` full range for 8-bit 4:2:0, `'444v'` and
-/// `'444f'` for 8-bit 4:4:4. The matrix is the surface's
-/// `kIOSurfaceYCbCrMatrix`: `ITU_R_601_4`, `ITU_R_709_2` and `ITU_R_2020` are rt's BT.601, BT.709
-/// and BT.2020. A `YCBCR8_444_2P` texture over a surface with none reads as BT.601 (measured:
-/// metal2vulkan's conformance case `ycbcr-plane-reads`, recorded on an Apple M3 Max under macOS
-/// 27.0.1, 3 runs, reads one over a `'444f'` surface with no matrix as rt's BT.601 conversion of
-/// full range, bit for bit). rt has no value of `SMPTE_240M_1995`, `DCI_P3`, `P3_D65` or any
-/// other.
+/// `'444f'` for 8-bit 4:4:4, and `'x420'` and `'xf20'` for 10-bit 4:2:0. The matrix is the
+/// surface's `kIOSurfaceYCbCrMatrix`: `ITU_R_601_4`, `ITU_R_709_2` and `ITU_R_2020` are rt's
+/// BT.601, BT.709 and BT.2020. A `YCBCR8_444_2P` texture over a surface with none reads as BT.601
+/// (measured: metal2vulkan's conformance case `ycbcr-plane-reads`, recorded on an Apple M3 Max
+/// under macOS 27.0.1, 3 runs, reads one over a `'444f'` surface with no matrix as rt's BT.601
+/// conversion of full range, bit for bit), and so does a `YCBCR10_420_2P` texture, of either
+/// range (read from metal2vulkan's conformance suite at ce1d6ab05b: its Metal side gives a
+/// surface of BT.601 no matrix, as a surface with none reads as BT.601 on an Apple M3 Max under
+/// macOS 27.0.1, and its `'xf20'` cases, whose bound is above, sample such a surface). rt has no
+/// value of `SMPTE_240M_1995`, `DCI_P3`, `P3_D65` or any other.
 ///
 /// A texture of codes reads neither the range nor the matrix (read from code: metal2vulkan's
 /// `lower::texture::planes` reads them in its conversions alone, and its texel of codes is red
@@ -3291,15 +3297,14 @@ fn ycbcr_conversion(
 ) -> Option<(rt::YCbCrRange, rt::YCbCrMatrix)> {
     use metal2vulkan::metal::PixelFormat as P;
     // The OSTypes of the format's video and full range, whether its texels are its codes, and
-    // whether Metal's answer over a surface with no matrix is on file.
+    // whether a surface with no matrix reads as BT.601 (the doc above).
     let (video, full, codes, unmatrixed) = match pf {
         P::RGB84202P => (*b"420v", *b"420f", true, false),
         P::RGB84442P => (*b"444v", *b"444f", true, false),
         P::YCBCR84442P => (*b"444v", *b"444f", false, true),
+        P::YCBCR104202P => (*b"x420", *b"xf20", false, true),
         // RGB10A8_2P_XR10: its texture reads neither (the doc above says why).
         P::RGB10A82PXR10 => return Some((rt::YCbCrRange::Video, rt::YCbCrMatrix::Bt601)),
-        // YCBCR10_420_2P: unbuilt, its linear samples differing from Metal's beyond rt's
-        // `PlaneSampleConversion` note (the doc above says why).
         _ => return None,
     };
     let os_type = facts.pixel_format.to_be_bytes();
@@ -4298,10 +4303,12 @@ mod tests {
     /// test holds: each reads its plane's texels at the plane's offset and rows, the CPU's writes
     /// after it was made among them. Of the surface's facts, Metal's answers: a plane past 0 of a
     /// surface without planes is Metal's refusal, counted, and a plane past the last nil; a
-    /// two-plane YCbCr format rt does not hold as its planes over plane 0 (`YCBCR8_420_2P`), one
-    /// it does but whose linear samples differ from Metal's (`YCBCR10_420_2P`, `ycbcr_conversion`)
-    /// over plane 1, over plane 0 of a surface with no matrix and over plane 0 of one of BT.709
-    /// are unbuilt, counted; without facts the texture is the buffer's. The two-plane XR10 format
+    /// two-plane YCbCr format rt does not hold as its planes over plane 0 (`YCBCR8_420_2P`), and
+    /// one it does (`YCBCR10_420_2P`, `ycbcr_conversion`) over plane 1, are unbuilt, counted; over
+    /// plane 0 of an `'x420'` surface with no matrix and of one of BT.709 that one is rt's texture
+    /// over both planes, answering its descriptor, or on a device whose limits hold no
+    /// second-plane array rt's gap, counted, and the test says so; without facts the texture is
+    /// the buffer's. The two-plane XR10 format
     /// (`RGB10A8_2P_XR10`) over plane 0 of a `'b3a8'` surface's two planes is rt's texture over
     /// both, of render-target and shader-read usage (0x5), the guest's: it answers its
     /// descriptor, and a copy out of it moves plane 0's colour words; of shader-write usage
@@ -4519,21 +4526,44 @@ mod tests {
         assert!(over(descriptor(20, 8, 4), lone).is_none());
         assert_eq!(counted(metal), before.0 + 1);
         assert!(over(descriptor(20, 8, 4), plane(2, 160, Some(facts))).is_none());
-        // YCBCR8_420_2P, YCBCR10_420_2P over plane 1 and over plane 0 of a surface with no matrix.
+        // YCBCR8_420_2P, and YCBCR10_420_2P over plane 1.
         assert!(over(descriptor(500, 8, 4), plane(0, 32, Some(facts))).is_none());
         assert!(over(descriptor(505, 4, 2), plane(1, 160, Some(facts))).is_none());
-        assert!(over(descriptor(505, 8, 4), plane(0, 32, Some(facts))).is_none());
         assert_eq!(
             (counted(metal), counted(unbuilt)),
-            (before.0 + 1, before.1 + 3)
+            (before.0 + 1, before.1 + 2)
         );
-        // YCBCR10_420_2P over plane 0 of a surface of BT.709 is unbuilt too (`ycbcr_conversion`).
+        // YCBCR10_420_2P over plane 0 of the 'x420' surface with no matrix, and of one of BT.709,
+        // is rt's texture over both planes (`ycbcr_conversion`), or rt's gap on a device whose
+        // limits hold no second-plane array.
         let bt709 = SurfaceFacts {
             ycbcr_matrix: Some(SurfaceMatrix::Itu709),
             ..facts
         };
-        assert!(over(descriptor(505, 8, 4), plane(0, 32, Some(bt709))).is_none());
-        assert_eq!(counted(unbuilt), before.1 + 4);
+        let (gap, named) = (RtRefusal::Gap.code(), "YCbCrPlanes");
+        let gaps = || crate::rt_platform::diag::gaps_named(named);
+        for (matrix, at) in [("no matrix", facts), ("BT.709", bt709)] {
+            let before_gap = (counted(gap), gaps());
+            match over(descriptor(505, 8, 4), plane(0, 32, Some(at))) {
+                Some(made) => assert_eq!(
+                    (made.pixel_format(), made.width(), made.height()),
+                    (505, 8, 4),
+                    "505 over plane 0 of a surface of {matrix}: its descriptor"
+                ),
+                None => {
+                    assert_eq!(
+                        (counted(gap), gaps()),
+                        (before_gap.0 + 1, before_gap.1 + 1),
+                        "505 over plane 0 of a surface of {matrix}: refused as rt's gap"
+                    );
+                    eprintln!(
+                        "SKIPPED 505 ({matrix}): the device holds no second-plane array; refused, \
+                         counted"
+                    );
+                }
+            }
+        }
+        assert_eq!(counted(unbuilt), before.1 + 2);
         assert!(over(descriptor(20, 8, 4), plane(0, 32, None)).is_some());
 
         // RGB10A8_2P_XR10 over a 'b3a8' surface's two planes: plane 0, 8 x 4 colour words, 32
@@ -4611,19 +4641,19 @@ mod tests {
         assert_eq!(counted(unbuilt), before.2 + 1, "over plane 1: unbuilt");
     }
 
-    /// Textures of three of the four two-plane YCbCr formats rt holds as their planes, over plane
-    /// 0 of a 4 x 2 surface a Shared buffer stands for, on the GPU the test holds: `RGB8_420_2P`
-    /// over a `'420f'` surface, `RGB8_444_2P` over a `'444v'` one of BT.709 and `YCBCR8_444_2P`
-    /// over a `'444f'` one with no matrix. Each is made, answers its descriptor, carries the
-    /// surface's range and matrix in its word, and a kernel's nearest samples read Metal's texels
-    /// of its planes (metal2vulkan's `bind::ycbcr_convert`, measured): a format of codes red Cr,
-    /// green Y and blue Cb, exactly; a converted one its conversion, within a step of the kernel's
-    /// 8-bit packing. The fourth, `YCBCR10_420_2P`, stays unbuilt, counted, over an `'x420'`
-    /// surface of BT.2020 and over one with no matrix (`ycbcr_conversion`: its linear samples
-    /// differ from Metal's). A converted format over a surface whose OSType or matrix has no value
-    /// here stays unbuilt, counted; a format of codes is made over either, its word video range
-    /// and BT.601 where the surface's have no value. On a device whose limits hold no
-    /// second-plane array rt refuses each make, counted as its gap, and the test says so.
+    /// Textures of the four two-plane YCbCr formats rt holds as their planes, over plane 0 of a
+    /// 4 x 2 surface a Shared buffer stands for, on the GPU the test holds: `RGB8_420_2P` over a
+    /// `'420f'` surface, `RGB8_444_2P` over a `'444v'` one of BT.709, `YCBCR8_444_2P` over a
+    /// `'444f'` one with no matrix, and `YCBCR10_420_2P` over an `'x420'` one of BT.2020, an
+    /// `'xf20'` one with no matrix and an `'x420'` one with no matrix. Each is made, answers its
+    /// descriptor, carries the surface's range and matrix in its word, BT.601 where the surface has
+    /// none (`ycbcr_conversion`), and a kernel's nearest samples read Metal's texels of its planes
+    /// (metal2vulkan's `bind::ycbcr_convert`, measured): a format of codes red Cr, green Y and blue
+    /// Cb, exactly; a converted one its conversion, within a step of the kernel's 8-bit packing. A
+    /// converted format over a surface whose OSType or matrix has no value here stays unbuilt,
+    /// counted; a format of codes is made over either, its word video range and BT.601 where the
+    /// surface's have no value. On a device whose limits hold no second-plane array rt refuses
+    /// each make, counted as its gap, and the test says so.
     #[test]
     fn ycbcr_textures_over_a_surface_s_luma_plane_on_vulkan() {
         use metal2vulkan::metal::resource_word::TextureWord;
@@ -4760,21 +4790,23 @@ mod tests {
             (buffer.new_texture_over_surface_plane(on, &desc, at)).expect("never a raise")
         };
         // Metal's texel of luma code `y` and the chroma pair, packed as `sample_k` packs it: a
-        // format of codes red Cr, green Y and blue Cb; a converted one, each channel `v / 2048`,
-        // `v = clamp((L + kb Cb' + kr Cr' + 2048) >> 12, 0, 2048)` of the channel's `(kb, kr)` of
-        // the range and matrix (metal2vulkan's `bind::ycbcr_convert`, its coefficients for those
-        // used here); alpha 1.
-        let texel = |pf: u64, ten: usize, y: u16| -> u32 {
+        // format of codes red Cr, green Y and blue Cb; a converted one of the range and matrix,
+        // each channel `v / 2048`, `v = clamp((L + kb Cb' + kr Cr' + 2048) >> 12, 0, 2048)` of the
+        // channel's `(kb, kr)` (metal2vulkan's `bind::ycbcr_convert`, its coefficients for the
+        // pairs used here), a full-range `L` of a code of `b` bits `256 ((32768 Y + m / 2) / m)`,
+        // `m = 2^b - 1`; alpha 1.
+        let texel = |pf: u64, ten: usize, y: u16, conversion| -> u32 {
+            let (range, matrix): (rt::YCbCrRange, rt::YCbCrMatrix) = conversion;
             let [cb, cr] = CHROMA[ten];
-            let codes = |r: u16, g: u16, b: u16| {
-                u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16 | 0xff << 24
-            };
-            let (full, weights) = match pf {
-                540 | 542 => return codes(cr, y, cb),
-                503 => (true, [(-8, 11483), (-2816, -5850), (14518, 8)]),
-                // YCBCR10_420_2P over a video-range 'x420' surface of BT.2020, which no case makes
-                // while it stays unbuilt (`ycbcr_conversion`).
-                _ => (false, [(0, 13806), (-1540, -5349), (17614, -1)]),
+            if matches!(pf, 540 | 542) {
+                return u32::from(cr) | u32::from(y) << 8 | u32::from(cb) << 16 | 0xff << 24;
+            }
+            let full = range == rt::YCbCrRange::Full;
+            let weights = match (full, matrix) {
+                (true, rt::YCbCrMatrix::Bt601) => [(-8, 11483), (-2816, -5850), (14518, 8)],
+                (false, rt::YCbCrMatrix::Bt601) => [(-9, 13123), (-3218, -6686), (16591, 9)],
+                (false, rt::YCbCrMatrix::Bt2020) => [(0, 13806), (-1540, -5349), (17614, -1)],
+                other => panic!("{pf}: no case of {other:?}"),
             };
             let u = 2 - 2 * u32::try_from(ten).expect("0 or 1");
             let (y, cb, cr) = (
@@ -4782,8 +4814,9 @@ mod tests {
                 i64::from(cb << u) - 512,
                 i64::from(cr << u) - 512,
             );
+            let max = (1 << (10 - u)) - 1;
             let luma = match full {
-                true => 256 * ((32768 * y + 127) / 255),
+                true => 256 * ((32768 * y + max / 2) / max),
                 false => 9576 * ((y << u) - 64),
             };
             let channel = |(kb, kr): (i64, i64)| {
@@ -4801,6 +4834,7 @@ mod tests {
         // Format, OSType, matrix, the word's range and matrix, bits, chroma pairs across and down.
         let (video, full) = (rt::YCbCrRange::Video, rt::YCbCrRange::Full);
         let (bt601, bt709) = (rt::YCbCrMatrix::Bt601, rt::YCbCrMatrix::Bt709);
+        let (bt2020, itu2020) = (rt::YCbCrMatrix::Bt2020, Some(SurfaceMatrix::Itu2020));
         let cases = [
             (540, b"420f", None, (full, bt601), 8, (2, 1)),
             (
@@ -4812,6 +4846,9 @@ mod tests {
                 (4, 2),
             ),
             (503, b"444f", None, (full, bt601), 8, (4, 2)),
+            (505, b"x420", itu2020, (video, bt2020), 10, (2, 1)),
+            (505, b"xf20", None, (full, bt601), 10, (2, 1)),
+            (505, b"x420", None, (video, bt601), 10, (2, 1)),
         ];
         let (gap, unbuilt) = (RtRefusal::Gap.code(), Unbuilt::IosurfaceTexture.code());
         for (pf, os_type, matrix, conversion, bits, chroma) in cases {
@@ -4845,7 +4882,7 @@ mod tests {
             );
             let ten = usize::from(bits == 10);
             let want: Vec<u32> = [0, 0, 0, 0, 0, 1, 2, 3]
-                .map(|x| texel(pf, ten, LUMA[ten][x]))
+                .map(|x| texel(pf, ten, LUMA[ten][x], conversion))
                 .to_vec();
             let got = sampled(&texture);
             match pf {
@@ -4857,14 +4894,10 @@ mod tests {
             }
         }
 
-        // YCBCR10_420_2P over an 'x420' surface of BT.2020 and over one with no matrix; then over
-        // a surface whose OSType names no range for the format, and over one whose matrix rt has
-        // no value of.
+        // Over a surface whose OSType names no range for the format, and over one whose matrix rt
+        // has no value of.
         let before = counted(unbuilt);
         let odd = [(b"420f", None), (b"444f", Some(SurfaceMatrix::P3D65))];
-        let bt2020 = Some(SurfaceMatrix::Itu2020);
-        assert!(over(505, &surface(b"x420", bt2020, 10, (2, 1))).is_none());
-        assert!(over(505, &surface(b"x420", None, 10, (2, 1))).is_none());
         for (os_type, matrix) in odd {
             assert!(over(503, &surface(os_type, matrix, 8, (4, 2))).is_none());
             let made = over(542, &surface(os_type, matrix, 8, (4, 2)));
@@ -4881,11 +4914,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            counted(unbuilt),
-            before + 4,
-            "505 twice, 503 twice, 542 never"
-        );
+        assert_eq!(counted(unbuilt), before + 2, "503 twice, 542 never");
     }
 
     /// On Linux, on the GPU the test holds, where the GPU takes no pointer to a no-copy buffer's
