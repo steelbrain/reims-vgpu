@@ -165,7 +165,7 @@ impl Presenter for ReadbackPresenter {
 fn blit(hwnd: isize, pixels: &[u8], width: u64, height: u64) {
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, GetDC, ReleaseDC, SRCCOPY,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, ReleaseDC, SRCCOPY,
         StretchDIBits,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
