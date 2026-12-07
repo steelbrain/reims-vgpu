@@ -2525,7 +2525,8 @@ impl<P: Platform> SurfaceViews<P> {
         host_runs(self.memory.as_ref().map(|(memory, _)| &**memory), runs)
     }
 
-    /// [`Self::host_runs`]'s pages ([`host_pages`]).
+    /// [`Self::host_runs`]'s pages ([`host_pages`]; for the tests).
+    #[cfg(test)]
     fn host_pages(&self, runs: &[RgfxPageRun]) -> Vec<u64> {
         host_pages(self.memory.as_ref().map(|(memory, _)| &**memory), runs)
     }
@@ -7224,7 +7225,7 @@ pub(super) mod tests {
         let first = GuestRam::with_range(RAM, 4 * page).unwrap();
         dec.set_guest_memory(map_of(&first), Arc::new(()));
         let host = first.host_addr(RAM).unwrap().addr().to_u64();
-        let named = std::slice::from_ref(&(host..host + page));
+        let named = [host..host + page];
         assert_eq!(dec.ring_host_runs(&runs), named, "the map's");
         // Another map, which holds none of the runs' pages, given again.
         let second = GuestRam::with_range(RAM + 0x1000_0000, 4 * page).unwrap();
