@@ -356,10 +356,12 @@ repeats the ones code cites.
     teardowns that pass its bound included: one a view, of at most the
     kext's 16,384 blocks and the cache's 32 views, and on Linux within the
     views' budget of `vm.max_map_count` less 16,384 mappings, 49,146 at the
-    kernel's default; `views-let-go-bound-waits`, the releases and age
-    looks that waited at its bound of 256 jobs or 1 GiB for room, and
-    `views-let-go-bound-wait-ns`, their wait in nanoseconds: no
-    degradation, `graphics/decode/views_let_go.rs`, "The bound"),
+    kernel's default; `views-let-go-bound-waits-jobs` and
+    `views-let-go-bound-waits-bytes`, the releases and age looks that
+    waited for room at its bound, by the bound they met as they came, its
+    256 jobs all taken, else its 1 GiB, and `views-let-go-bound-wait-ns`,
+    their wait in nanoseconds: no degradation,
+    `graphics/decode/views_let_go.rs`, "The bound"),
     `managed-at-copy-unkept`, the `Managed` buffers' creates at their CPU
     copies' addresses that the platform made at others, kept there
     (docs/graphics-kext/design.md, "Managed buffers at their copies"),

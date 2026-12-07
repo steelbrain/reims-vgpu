@@ -18,13 +18,14 @@
 //! 3090 showed the same, with fewer over 50 ms.
 //!
 //! **The bound.** At most [`MOST_WAITING`] jobs (256), holding views of at most [`MOST_BYTES`]
-//! (1 GiB) of guest pages, wait or run here at once, a job's bytes those of the views it may be the
-//! last hold of (what their mappings and imports keep). A hand-over that would pass either, a
+//! (1 GiB) of guest pages, wait or run here at once, a job's bytes those of the views it may be
+//! the last hold of (what their mappings and imports keep). A hand-over that would pass either, a
 //! block's release on ring 0's thread or the age's look on its own ([`ViewsLetGo::drop_later`]),
-//! waits there for room, counted with the time it waited ([`BOUND_WAITS`], [`BOUND_WAIT_NS`]); a
-//! job of more bytes than the cap alone is taken where nothing else is held. Two kinds never wait,
-//! bounded instead by where they come from, and are counted in the load, so the next release
-//! waits behind them and the gauge ([`HELD_MOST_KIB`]) shows the real peak:
+//! waits there for room, counted by the bound it met, the jobs' where they are all taken, else the
+//! bytes' ([`BOUND_WAITS_JOBS`], [`BOUND_WAITS_BYTES`]), with the time it waited
+//! ([`BOUND_WAIT_NS`]); a job of more bytes than the cap alone is taken where nothing else is held.
+//! Two kinds never wait, bounded instead by where they come from, and are counted in the load, so
+//! the next release waits behind them and the gauge ([`HELD_MOST_KIB`]) shows the real peak:
 //! - A view's mapping's teardown ([`ViewsLetGo::drop_from_release`]), its view's bytes, handed
 //!   over where the view's last hold goes, inside a release of the platform's or on this worker's
 //!   own threads, where a wait could hold what makes the room. One a view: a block holds one view
@@ -79,11 +80,16 @@ pub(crate) const MOST_BYTES: u64 = super::surface_pages::CACHED_BYTES;
 /// bound included (the module doc, "The bound"; no degradation).
 pub(crate) const HELD_MOST_KIB: &str = "views-let-go-held-most-kib";
 
-/// The code of a hand-over that waited at the bound for room (no degradation).
-pub(crate) const BOUND_WAITS: &str = "views-let-go-bound-waits";
+/// The code of a hand-over that waited for room at the bound of [`MOST_WAITING`] jobs, every one
+/// taken as it came (no degradation).
+pub(crate) const BOUND_WAITS_JOBS: &str = "views-let-go-bound-waits-jobs";
 
-/// The code whose count is the nanoseconds the hand-overs counted in [`BOUND_WAITS`] waited (no
-/// degradation).
+/// The code of a hand-over that waited for room at the bound of [`MOST_BYTES`], the jobs' not met
+/// as it came: its views' bytes beside those held would pass it (no degradation).
+pub(crate) const BOUND_WAITS_BYTES: &str = "views-let-go-bound-waits-bytes";
+
+/// The code whose count is the nanoseconds the hand-overs counted in [`BOUND_WAITS_JOBS`] and
+/// [`BOUND_WAITS_BYTES`] waited (no degradation).
 pub(crate) const BOUND_WAIT_NS: &str = "views-let-go-bound-wait-ns";
 
 /// The views' let-go worker, its bound and its load (the module doc).
@@ -114,11 +120,16 @@ struct Held {
 
 impl Load {
     /// One job of `bytes` taken into the load, once there is room for it where `wait`; a wait
-    /// counted with its time, and logged at debug.
+    /// counted by the bound it met as it came, the jobs' where they are all taken, else the
+    /// bytes', with its time, and logged at debug.
     fn enter(&self, bytes: u64, wait: bool) {
         let mut held = self.held.lock();
         if wait && self.full(&held, bytes) {
-            reims_vgpu_vulkan::answer::count_kind(BOUND_WAITS);
+            let (code, bound) = match held.jobs >= self.most_jobs {
+                true => (BOUND_WAITS_JOBS, "jobs"),
+                false => (BOUND_WAITS_BYTES, "bytes"),
+            };
+            reims_vgpu_vulkan::answer::count_kind(code);
             let (jobs, kib) = (held.jobs, held.bytes.div_ceil(1024));
             let start = (self.now)();
             while self.full(&held, bytes) {
@@ -130,7 +141,7 @@ impl Load {
             log::debug!(
                 target: "reims_vgpu::graphics",
                 "a hand-over of {bytes:#x} bytes of views to the views' let-go worker waited {} us \
-                 at its bound, {jobs} jobs and {kib} KiB held",
+                 at its bound of {bound}, {jobs} jobs and {kib} KiB held",
                 waited.as_micros()
             );
         }
@@ -292,12 +303,12 @@ mod tests {
     }
 
     /// A release's hand-over past the bound's jobs waits on its own thread until a job is let go
-    /// of, counted once; a mapping's teardown and a destroy's buffer, handed over meanwhile, wait
-    /// for nothing
+    /// of, counted once, at the jobs' bound; a mapping's teardown and a destroy's buffer, handed
+    /// over meanwhile, wait for nothing
     #[test]
     fn a_release_past_the_bound_waits_for_room_and_is_counted() {
         let let_go = Arc::new(ViewsLetGo::bounded(2, u64::MAX, ticks()));
-        let waits = counted(BOUND_WAITS);
+        let waits = [BOUND_WAITS_JOBS, BOUND_WAITS_BYTES].map(counted);
         let_go.worker.hold();
         let_go.drop_later(1, 1, 0, ());
         let_go.drop_later(2, 2, 0, ());
@@ -314,16 +325,22 @@ mod tests {
         done.recv_timeout(Duration::from_secs(10))
             .expect("room was made");
         let_go.flush();
-        assert_eq!(counted(BOUND_WAITS) - waits, 1, "one wait counted");
+        let after = [BOUND_WAITS_JOBS, BOUND_WAITS_BYTES].map(counted);
+        assert_eq!(
+            (after[0] - waits[0], after[1] - waits[1]),
+            (1, 0),
+            "one wait counted, at the jobs' bound"
+        );
         let held = let_go.load.held.lock();
         assert_eq!((held.jobs, held.bytes), (0, 0), "every job left the load");
     }
 
-    /// Views past the cap's bytes wait for room; one view of more than the cap alone is taken
-    /// where nothing else is held
+    /// Views past the cap's bytes wait for room, counted at the bytes' bound; one view of more
+    /// than the cap alone is taken where nothing else is held
     #[test]
     fn views_past_the_cap_wait_and_one_past_it_alone_is_taken() {
         let let_go = Arc::new(ViewsLetGo::bounded(100, 1000, ticks()));
+        let waits = [BOUND_WAITS_JOBS, BOUND_WAITS_BYTES].map(counted);
         let_go.worker.hold();
         let alone = Arc::clone(&let_go);
         handed(move || alone.drop_later(1, 1, 5000, ()))
@@ -340,6 +357,12 @@ mod tests {
         done.recv_timeout(Duration::from_secs(10))
             .expect("room was made");
         let_go.flush();
+        let after = [BOUND_WAITS_JOBS, BOUND_WAITS_BYTES].map(counted);
+        assert_eq!(
+            (after[0] - waits[0], after[1] - waits[1]),
+            (0, 1),
+            "one wait counted, at the bytes' bound"
+        );
     }
 
     /// Past the bound of [`MOST_WAITING`] jobs and [`MOST_BYTES`], releases wait on their own
@@ -350,8 +373,14 @@ mod tests {
     fn past_the_bound_releases_wait_and_teardowns_do_not() {
         const WAITERS: u64 = 3;
         const TEARDOWNS: u64 = 2 * MOST_WAITING as u64;
+        const CODES: [&str; 4] = [
+            BOUND_WAITS_JOBS,
+            BOUND_WAIT_NS,
+            HELD_MOST_KIB,
+            BOUND_WAITS_BYTES,
+        ];
         let let_go = Arc::new(ViewsLetGo::new(ticks()));
-        let before = [BOUND_WAITS, BOUND_WAIT_NS, HELD_MOST_KIB].map(counted);
+        let before = CODES.map(counted);
         let_go.worker.hold();
         // The cap's bytes in four releases, then the jobs' bound in releases of no bytes.
         for key in 0..4 {
@@ -368,13 +397,13 @@ mod tests {
             .collect();
         // At most 10 s for the releases' threads to reach the bound.
         for _ in 0..10_000 {
-            if counted(BOUND_WAITS) - before[0] >= WAITERS {
+            if counted(BOUND_WAITS_JOBS) - before[0] >= WAITERS {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(
-            counted(BOUND_WAITS) - before[0],
+            counted(BOUND_WAITS_JOBS) - before[0],
             WAITERS,
             "the releases reach the bound"
         );
@@ -400,8 +429,12 @@ mod tests {
                 .expect("room was made for each");
         }
         let_go.flush();
-        let after = [BOUND_WAITS, BOUND_WAIT_NS, HELD_MOST_KIB].map(counted);
-        assert_eq!(after[0] - before[0], WAITERS, "each release that waited");
+        let after = CODES.map(counted);
+        assert_eq!(
+            (after[0] - before[0], after[3] - before[3]),
+            (WAITERS, 0),
+            "each release that waited, at the jobs' bound, all taken as they came"
+        );
         assert!(after[1] > before[1], "their time");
         assert_eq!(
             after[2] - before[2],

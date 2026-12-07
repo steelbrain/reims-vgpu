@@ -3470,9 +3470,10 @@ blocks' `SURFACE_PAGES` waited behind such bursts, their answers up to 98 ms
 on an Iris Xe under a compute benchmark. At most 256 of its jobs, holding
 views of at most 1 GiB of guest pages, the most the cache of views keeps, wait
 or run at once; a block's release on ring 0 and the age's look wait for room
-past that, counted (`views-let-go-bound-waits`, with their time,
-`views-let-go-bound-wait-ns`, and the most held,
-`views-let-go-held-most-kib`). A mapping's teardown never waits there, as it
+past that, counted by the bound they met (`views-let-go-bound-waits-jobs`,
+`views-let-go-bound-waits-bytes`), with their time
+(`views-let-go-bound-wait-ns`), and the most held
+(`views-let-go-held-most-kib`). A mapping's teardown never waits there, as it
 is handed over where a view's last hold goes, inside a release of the
 platform's or on the worker's own threads: one a view, of at most the kext's
 16,384 blocks and the cache's 32 views, and on Linux within the views'
