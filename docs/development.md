@@ -188,13 +188,13 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   them from the same commit, in Arch Linux's container: Reims OS's packages (`os/build-pkgs.sh`),
   whose reims-vgpu is a build of the commit of its own against Arch Linux's libraries (the Linux
   archive links Ubuntu's), and the ISO that carries them (`os/build-iso.sh`), which must stay
-  under 2 GiB, the most a release takes in one file. Where the runner gives KVM, the job then
-  boots each of the ISO's UEFI entries in a VM (`os/check-boot.sh`, below), and a failed check
-  fails it; where it gives none, the job warns and boots nothing. A check job installs the
-  packages in new containers (`os/check-pkgs.sh` fresh and corrupt). Where either job fails, the
-  release is made with the archives alone, its notes say that Reims OS's jobs failed, and the run
-  ends failed. The run's artifacts keep the ISO's kernel, initramfs and volume label for 7 days,
-  for `os/check-iso.sh` in the lab, and the boot check's serial logs, reads and screendumps.
+  under 2 GiB, the most a release takes in one file. The job then boots each of the ISO's UEFI
+  entries in a VM with KVM (`os/check-boot.sh`, below), and a failed check fails it; where the
+  runner gives no KVM, the job fails without booting. A check job installs the packages in new
+  containers (`os/check-pkgs.sh` fresh and corrupt). Where either job fails, the release is made
+  with the archives alone, its notes say that Reims OS's jobs failed, and the run ends failed. The
+  run's artifacts keep the ISO's kernel, initramfs and volume label for 7 days, for
+  `os/check-iso.sh` in the lab, and the boot check's serial logs, reads and screendumps.
 - `.github/release.sh` holds the workflow's steps: the version, the packing, the check of an
   archive unpacked with no install and no checkout, the notes, and the choice of the nightlies to
   delete. Run `.github/release.sh` with no arguments for its usage.
