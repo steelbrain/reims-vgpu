@@ -491,12 +491,21 @@ pub(crate) const CACHED_BYTES: u64 = 1 << 30;
 /// driver, against about 4.29 billion on RADV, NVIDIA's Linux driver and ANV
 /// (metal2vulkan-runtime's README). On a device that lists every live import in every submission
 /// (RADV) each costs every submission while it lives (the module doc, "One import a view").
-/// **Measured** 2026-12-07, a compute benchmark's OpenCL pass in an x86-64 macOS 26.7.2 guest
-/// with up to 256 unheld views keeping their imports, against at most 32: on an RX 7900 XTX
-/// (RADV of Mesa 26.2.6) its two workloads of the most submissions took 139 us and 154 us more a
-/// submission, and on an RTX 3090 (NVIDIA 620.70.06) none took longer. The workloads that took
-/// cached views again kept at most 38 to 70 unheld views in the cache at once on the RX 7900 XTX,
-/// and one cycle on an Iris Xe needed 82 (the module doc, "Bytes").
+/// **Measured** 2026-12-07, a compute benchmark's OpenCL pass in an x86-64 macOS 26.7.2 guest,
+/// two runs a count, keeping 96 against none (each unheld view dropping its import at once):
+/// - on an RX 7900 XTX (RADV of Mesa 26.2.6), 132.3 s against 142.3 s, none making 3,279 imports
+///   again a pass, 0.57 ms each at the median;
+/// - on an RTX 3090 (NVIDIA 620.70.06), 151.9 s against 157.7 s, none making about 2,930 again,
+///   6.1 ms each at the median against 0.4 ms for a view made anew;
+/// - on an Iris Xe (ANV of Mesa 26.2.6), 269.4 s against 270.3 s, none making about 3,280 again,
+///   0.15 ms each at the median against 0.04 ms for a view made anew; one workload of the pass
+///   took 0.55 s longer with 96.
+///
+/// The Metal pass took the same with either. Kept imports cost RADV's submissions: up to 256
+/// against at most 32 took 139 us and 154 us more a submission in the pass's two workloads of the
+/// most submissions, and on the RTX 3090 none took longer. The workloads that took cached views
+/// again kept at most 38 to 70 unheld views in the cache at once on the RX 7900 XTX, and one cycle
+/// on an Iris Xe needed 82 (the module doc, "Bytes").
 pub(crate) const KEPT_IMPORTS: u64 = 96;
 
 /// How long a cached view stays with no block holding it before the cache lets it go (the module
