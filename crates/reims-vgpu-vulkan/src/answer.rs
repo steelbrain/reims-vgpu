@@ -171,7 +171,9 @@ pub fn out_of_host_memory_count() -> u64 {
 /// with each command buffer begun of a process that holds such a copy (`escaped-copy-commits`), and
 /// as its decoder drops what names an object whose posted create the host refused
 /// (`refused-object-named`) or an `UPLOADS_WRITTEN` record (`uploads-written-dropped`), makes a
-/// `Managed` texture two copies on unified memory (`managed-texture-two-copies`), answers a dynamic
+/// `Managed` 2D texture two copies on unified memory where the platform refused its texture over
+/// the CPU copy (`managed-texture-two-copies`) or a 2D array two copies there, as the platform
+/// makes no texture over a 2D array's CPU copy (`managed-2d-array-two-copies`), answers a dynamic
 /// library's create other than OK (`dynamic-library-create-failed`) and makes no function handle
 /// (`function-handle-unmade`), fails a pipeline create's finish (`pipeline-finish-failed`),
 /// answers refused a compute pipeline create held for its stage's fill (`stage-create-refused`)

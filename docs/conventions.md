@@ -193,11 +193,15 @@ repeats the ones code cites.
     `refused-object-named`, each use of an object whose posted create the
     host refused, what named it dropped (`graphics/decode/refused.rs`);
     `uploads-written-dropped`, an `UPLOADS_WRITTEN` record of no `Managed`
-    buffer, or past one, dropped, its command buffer running on, and
-    `managed-texture-two-copies`, a `Managed` texture of a shape that lies
-    over its CPU copy, on unified memory, that the platform made two copies
-    (`graphics/decode/managed.rs`); `dynamic-library-create-failed`, a
-    dynamic library's create answered other than `RGFX_STATUS_OK`;
+    buffer, or past one, dropped, its command buffer running on,
+    `managed-texture-two-copies`, a one-slice `Managed` 2D texture that
+    lies over its CPU copy, on unified memory, whose texture over that copy
+    the platform refused, so that it is two copies, and
+    `managed-2d-array-two-copies`, a one-level `Managed` 2D array on unified
+    memory that is two copies as the platform makes no texture over a 2D
+    array's CPU copy, the Vulkan platform's form for every such array and
+    no refusal (`graphics/decode/managed.rs`); `dynamic-library-create-failed`,
+    a dynamic library's create answered other than `RGFX_STATUS_OK`;
     `function-handle-unmade`, a `FUNCTION_HANDLE_CREATE` whose function the
     platform made none of, answered refused;
     `pipeline-finish-failed`, a pipeline create whose make's second step
