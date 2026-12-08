@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Boots each UEFI entry of Reims OS's installer ISO once, in a headless QEMU VM with KVM, and
-# checks what the entry is for (docs/development.md, "Reims OS's boot menus"). It installs
-# nothing and needs no GPU, and no network: the VM has none.
+# Boots each UEFI entry of Reims OS's installer ISO once, and its BIOS entry once, in a headless
+# QEMU VM with KVM, and checks what the entry is for (docs/development.md, "Reims OS's boot
+# menus"). It installs nothing and needs no GPU, and no network: the VM has none.
 #
 #   os/check-boot.sh ISO_DIR OUT_DIR
 #
@@ -13,14 +13,19 @@
 # Environment: QEMU, the qemu-system-x86_64 to run (default: reims-ctl's install's,
 # ~/.local/share/reims-ctl/qemu/current/bin/qemu-system-x86_64); OVMF_CODE, the UEFI firmware
 # (default: QEMU's install's share/qemu/edk2-x86_64-code.fd); OVMF_VARS, the template of its
-# variables (default: none, an empty file of 528 KiB, which OVMF formats). VM_MIB (default 4096)
-# and VM_CPUS (default 4) size each VM.
+# variables (default: none, an empty file of 528 KiB, which OVMF formats). The BIOS boot runs
+# QEMU's default firmware, SeaBIOS. VM_MIB (default 4096) and VM_CPUS (default 4) size each VM.
 #
-# The VM is the lab's (os/check-iso.sh): UEFI through OVMF, the ISO as a disc, and virtio-vga,
-# which the guest's Mesa draws on with its CPU. Each boot, one at a time:
+# The UEFI boots' VM is the lab's (os/check-iso.sh): UEFI through OVMF, the ISO as a disc, and
+# virtio-vga, which the guest's Mesa draws on with its CPU. Each boot, one at a time:
 #   1. "Reims OS installer", systemd-boot's default, which it boots after its 5 s timeout;
 #   2. "Reims OS installer (safe graphics)", chosen in systemd-boot's menu once it shows on the
-#      serial console: key 2, which selects the menu's second entry, then Enter.
+#      serial console: key 2, which selects the menu's second entry, then Enter;
+#   3. syslinux's one entry, "Reims OS installer", through SeaBIOS, with QEMU's standard VGA
+#      (-vga std), whose video BIOS sets the entry's VESA mode: once syslinux's menu shows in a
+#      screendump (its blue box), Tab opens the entry's command line, the keys type
+#      ` modprobe.blacklist=bochs` after it, which keeps std VGA's own DRM driver out so that
+#      only the firmware's framebuffer can give a DRM card, and Enter boots it.
 # Once the live session reports sway up on the serial console (reimsos-live-installer's REIMSOS
 # lines), it takes a screendump and logs liveuser in on the serial console's getty, which asks
 # no password, to read the guest: its kernel command line, its GPU modules and the driver of each
@@ -30,7 +35,10 @@
 #      and the kernel refuses to load it;
 #   2. the command line has nomodeset and module_blacklist=nouveau; each DRM card is driven by
 #      simpledrm (driver simple-framebuffer), the firmware's framebuffer;
-#   both: the session reaches sway.
+#   3. the command line has vga=0x318 and module_blacklist=nouveau; nouveau is not loaded, and
+#      the kernel refuses to load it; each DRM card is driven by simpledrm, on the mode the
+#      video BIOS set;
+#   each: the session reaches sway.
 # Each boot prints one line, `REIMSOS-ISO-CHECK entry=N boot_s=S kernel_line=yes|no
 # result=pass|fail`, where S is the seconds from QEMU's start to the session's sway, and a line
 # for each check. It exits 1 where a check fails or a boot misses a step, and prints summary.txt
@@ -69,23 +77,27 @@ trap 'rm -rf "$sock"' EXIT
 
 summary=$out/summary.txt
 echo "iso $(basename "$iso") $(stat -c %s "$iso") bytes; VMs: $mib MiB, $cpus CPUs, KVM," \
-    "virtio-vga with no GPU, no network" | tee -a "$summary"
+    "virtio-vga (UEFI) or std VGA (BIOS) with no GPU, no network" | tee -a "$summary"
 failed=0
 
 # Boots entry $1 and checks it: boot ENTRY.
 boot() {
-    local entry=$1 name=entry$1 pid
-    if [[ -n ${OVMF_VARS:-} ]]; then
-        cp "$OVMF_VARS" "$out/$name-vars.fd"
+    local entry=$1 name=entry$1 pid fw
+    # UEFI's entries through OVMF with virtio-vga; BIOS's (3) through SeaBIOS with std VGA.
+    if ((entry == 3)); then
+        fw=(-vga std)
     else
-        head -c 540672 /dev/zero > "$out/$name-vars.fd"
+        if [[ -n ${OVMF_VARS:-} ]]; then
+            cp "$OVMF_VARS" "$out/$name-vars.fd"
+        else
+            head -c 540672 /dev/zero > "$out/$name-vars.fd"
+        fi
+        fw=(-drive "if=pflash,format=raw,readonly=on,file=$code"
+            -drive "if=pflash,format=raw,file=$out/$name-vars.fd" -device virtio-vga)
     fi
     "$qemu" -name "reimsos-check-boot-$name" \
-        -machine q35,accel=kvm -cpu host -smp "$cpus" -m "$mib" \
-        -drive "if=pflash,format=raw,readonly=on,file=$code" \
-        -drive "if=pflash,format=raw,file=$out/$name-vars.fd" \
-        -cdrom "$iso" -boot d \
-        -device virtio-vga -display none -nic none \
+        -machine q35,accel=kvm -cpu host -smp "$cpus" -m "$mib" "${fw[@]}" \
+        -cdrom "$iso" -boot d -display none -nic none \
         -chardev "socket,id=serial0,path=$sock/$name.serial,server=on,wait=off,logfile=$out/$name.serial" \
         -serial chardev:serial0 \
         -qmp "unix:$sock/$name.qmp,server=on,wait=off" \
@@ -215,6 +227,34 @@ if entry == 2:
             break
         time.sleep(0.25)
     say(f"menu_seen={'yes' if seen else 'no'} keys=2,ret at_s={elapsed():.0f}")
+elif entry == 3:
+    # syslinux draws its menu on the screen alone: a blue box (menu.c32's colours) in a
+    # screendump. Tab opens the entry's command line, the keys type the words after it, Enter
+    # boots it. Where the menu never shows, the entry boots as it is, and its checks fail.
+    def blue(path):
+        data = open(path, "rb").read()
+        pix = data.split(b"\n", 3)[3]
+        return sum(1 for i in range(0, len(pix) - 2, 3)
+                   if pix[i + 2] > 128 and pix[i] < 64 and pix[i + 1] < 64)
+
+    seen = False
+    poll = os.path.join(sock, f"{name}-poll.ppm")
+    while elapsed() < 30 and not find(kernel):
+        qmp("screendump", {"filename": poll})
+        try:
+            seen = blue(poll) > 5000
+        except (OSError, IndexError):
+            seen = False
+        if seen:
+            break
+        time.sleep(0.3)
+    typed = " modprobe.blacklist=bochs"
+    if seen:
+        names = {" ": ["spc"], "=": ["equal"], ".": ["dot"], "_": ["shift", "minus"]}
+        for keys in [["tab"]] + [names.get(c, [c]) for c in typed] + [["ret"]]:
+            qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in keys]})
+            time.sleep(0.8 if keys == ["tab"] else 0.06)
+    say(f"menu_seen={'yes' if seen else 'no'} keys=tab,'{typed.strip()}',ret at_s={elapsed():.0f}")
 
 up = wait(rb"REIMSOS session sway up", SESSION_TIMEOUT)
 boot_s = elapsed()
@@ -295,6 +335,15 @@ if entry == 1:
          and not any(line == "/sys/module/nouveau" for line in got["sysmodule"])),
         ("the kernel refuses nouveau", refused),
     ]
+elif entry == 3:
+    checks += [
+        ("cmdline has vga=0x318", "vga=0x318" in args),
+        ("cmdline has module_blacklist=nouveau", "module_blacklist=nouveau" in args),
+        ("nouveau not loaded", not any(line.startswith("nouveau ") for line in got["lsmod"])
+         and not any(line == "/sys/module/nouveau" for line in got["sysmodule"])),
+        ("the kernel refuses nouveau", refused),
+        ("each DRM card on simpledrm", bool(drivers) and all(d == "simple-framebuffer" for d in drivers)),
+    ]
 else:
     checks += [
         ("cmdline has nomodeset", "nomodeset" in args),
@@ -332,11 +381,12 @@ PY
     done
     kill "$pid" 2> /dev/null || true
     wait "$pid" 2> /dev/null || true
-    rm -f "$sock/$name.serial" "$sock/$name.qmp" "$out/$name-vars.fd"
+    rm -f "$sock/$name.serial" "$sock/$name.qmp" "$sock/$name-poll.ppm" "$out/$name-vars.fd"
 }
 
 boot 1
 boot 2
+boot 3
 
 if ((failed == 0)); then
     echo "PASS" | tee -a "$summary"

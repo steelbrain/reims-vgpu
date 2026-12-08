@@ -15,12 +15,12 @@
 # Beside those builds, from the same commit and with the same version, the Reims OS job builds
 # Reims OS (os/): its packages (os/build-pkgs.sh), reims-vgpu's among them, a build of the commit
 # of its own against Arch Linux's libraries rather than the Linux archive, which links Ubuntu's;
-# and its installer ISO (os/build-iso.sh), which carries them; then it boots each of the ISO's
-# UEFI entries in a VM with KVM (os/check-boot.sh), and fails where the runner gives no KVM. The
-# check job installs the packages in new containers (os/check-pkgs.sh). Where both pass, the
-# release gets the ISO and its package list too, and SHA256SUMS covers them; where either fails,
-# the binaries are published all the same, the release's notes say that Reims OS's jobs failed,
-# and the run ends failed.
+# and its installer ISO (os/build-iso.sh), which carries them; then it boots each of the ISO's UEFI
+# entries and its BIOS entry in a VM with KVM (os/check-boot.sh), and fails where the runner gives
+# no KVM. The check job installs the packages in new containers (os/check-pkgs.sh). Where both
+# pass, the release gets the ISO and its package list too, and SHA256SUMS covers them; where either
+# fails, the binaries are published all the same, the release's notes say that Reims OS's jobs
+# failed, and the run ends failed.
 #
 # A push that changes this file, .github/release.sh, os/, scripts/install-ctl.sh (each platform's
 # build) or scripts/install.ps1 (which runs install-ctl.sh on a user's Windows), on any branch but
@@ -260,10 +260,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-      # The ISO booted in a VM with KVM, each UEFI entry once (os/check-boot.sh): the container
-      # is privileged, so it sees the runner's /dev/kvm. Its first line says whether there is
-      # one, and each entry's line its seconds to the live session. Without KVM it boots nothing
-      # and fails, so this job fails and the release's notes say that Reims OS's jobs failed.
+      # The ISO booted in a VM with KVM, each UEFI entry and the BIOS entry once
+      # (os/check-boot.sh): the container is privileged, so it sees the runner's /dev/kvm. Its
+      # first line says whether there is one, and each entry's line its seconds to the live
+      # session. Without KVM it boots nothing and fails, so this job fails and the release's
+      # notes say that Reims OS's jobs failed.
       - name: os/check-boot.sh
         id: check-boot
         timeout-minutes: 10
@@ -275,9 +276,10 @@ jobs:
             echo "::error::this runner gives no KVM (/dev/kvm): the ISO's boot entries were not booted"
             exit 1
           fi
-          # virtio-vga is a module of QEMU's, and holds a virtio-gpu device, another.
+          # virtio-vga is a module of QEMU's, and holds a virtio-gpu device, another; SeaBIOS is
+          # the BIOS boot's firmware.
           pacman -S --noconfirm --needed qemu-base qemu-hw-display-virtio-vga \
-            qemu-hw-display-virtio-gpu edk2-ovmf python
+            qemu-hw-display-virtio-gpu edk2-ovmf seabios python
           QEMU=/usr/bin/qemu-system-x86_64 OVMF_CODE=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
             OVMF_VARS=/usr/share/edk2/x64/OVMF_VARS.4m.fd \
             os/check-boot.sh "$GITHUB_WORKSPACE/out/iso" "$GITHUB_WORKSPACE/out/check-boot"
