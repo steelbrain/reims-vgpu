@@ -4,15 +4,17 @@
 //! under the contract, and the stamps change nothing the guest or the host observes.
 //!
 //! - **The line** is `trip at <wall s.ms> over <s> s: <ours> || <rt's> || <window's> || imports
-//!   pointer <n> dma_buf <n> copy <n>`: the wall time (`CLOCK_REALTIME`, seconds since the Unix
+//!   pointer <n> dma_buf <n> copy <n> blocks <n>`: the wall time (`CLOCK_REALTIME`, seconds since the Unix
 //!   epoch to the millisecond), then the device's counts and stage histograms
 //!   (reims-vgpu-graphics' `trip`, whose doc names each stage and count, on the device's clock),
 //!   then rt's (`reims_vgpu_vulkan::rt_platform::trip`, on rt's host clock), once rt's device is
 //!   made, then the windows' own times in the period, as the summary's `window:` part writes its
 //!   ten seconds' (`reims_vgpu_vulkan::rt_platform::window_times`, counted apart from the
 //!   summary's), then the imports of the host's memory live at the line, by how rt took them
-//!   (`reims_vgpu_vulkan::rt_platform::buffer::live_imports`). A period that counted nothing
-//!   writes no line.
+//!   (`reims_vgpu_vulkan::rt_platform::buffer::live_imports`), then the device's live
+//!   `VkDeviceMemory` allocations at the line, rt's `Gauges::blocks`
+//!   (`reims_vgpu_vulkan::rt_platform::device::live_blocks_now`; `-` before rt's device is made).
+//!   A period that counted nothing writes no line.
 //! - **rt's metrics** follow each such line, whole: `rt metrics at <wall s.ms>: <rt's Metrics,
 //!   {:?}>`, as `rt_platform::trip::Stages` read them, counted since rt's device was made.
 //! - **The card's lines** follow, `card at <wall s.ms> dev <ns> n <records>: <record> ...`, each
@@ -75,7 +77,9 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
                     let part = rt.take();
                     let window = window_times::line(&window_times::take_trip());
                     let imports = reims_vgpu_vulkan::rt_platform::buffer::live_imports();
-                    if let Some(line) = line(ms, over, &ours, part.as_deref(), &window, imports) {
+                    let blocks = reims_vgpu_vulkan::rt_platform::device::live_blocks_now();
+                    let live = (imports, blocks);
+                    if let Some(line) = line(ms, over, &ours, part.as_deref(), &window, live) {
                         log::debug!(target: TARGET, "{line}");
                         if let Some(metrics) = rt.metrics() {
                             log::debug!(
@@ -160,26 +164,28 @@ pub(crate) fn started(start: u64, begun: u64, handed: u64) {
 }
 
 /// The line of a period `over` that time, ending at wall time `ms` (milliseconds since the Unix
-/// epoch), of the device's `ours`, rt's part `rt`, the windows' part `window` and the live
-/// `imports` by pointer, dma-buf and copy; `None` where the device counted nothing.
+/// epoch), of the device's `ours`, rt's part `rt`, the windows' part `window`, the live `imports`
+/// by pointer, dma-buf and copy, and the live device memories, `blocks`, where rt's device is
+/// made; `None` where the device counted nothing.
 fn line(
     ms: u64,
     over: Duration,
     ours: &trip::Taken,
     rt: Option<&str>,
     window: &str,
-    [pointer, dma_buf, copy]: [u64; 3],
+    ([pointer, dma_buf, copy], blocks): ([u64; 3], Option<u64>),
 ) -> Option<String> {
     if ours.counts.iter().all(|&n| n == 0) {
         return None;
     }
     Some(format!(
         "trip at {}.{:03} over {:.3} s: {ours} || {} || {window} || imports pointer {pointer} \
-         dma_buf {dma_buf} copy {copy}",
+         dma_buf {dma_buf} copy {copy} blocks {}",
         ms / 1_000,
         ms % 1_000,
         over.as_secs_f64(),
-        rt.unwrap_or("rt: none")
+        rt.unwrap_or("rt: none"),
+        blocks.map_or_else(|| "-".to_owned(), |n| n.to_string())
     ))
 }
 
@@ -219,7 +225,8 @@ mod tests {
     }
 
     /// A period that counted something writes its line, stamped, with rt's part after ours, then
-    /// the windows' part, and the live imports last; one that counted nothing writes none
+    /// the windows' part, the live imports and the live device memories last, `-` before rt's
+    /// device is made; one that counted nothing writes none
     #[test]
     fn a_period_that_counted_writes_its_line() {
         let mut ours = trip::Taken {
@@ -229,7 +236,14 @@ mod tests {
             fine: Vec::new(),
         };
         assert_eq!(
-            line(1_500, PERIOD, &ours, Some("rt: x"), "window: w", [0; 3]),
+            line(
+                1_500,
+                PERIOD,
+                &ours,
+                Some("rt: x"),
+                "window: w",
+                ([0; 3], Some(1))
+            ),
             None
         );
         ours.counts[0] = 2;
@@ -239,7 +253,7 @@ mod tests {
             &ours,
             None,
             "window: w",
-            [3, 1, 0],
+            ([3, 1, 0], Some(412)),
         )
         .unwrap();
         assert!(
@@ -247,8 +261,12 @@ mod tests {
             "{line}"
         );
         assert!(
-            line.ends_with(" || rt: none || window: w || imports pointer 3 dma_buf 1 copy 0"),
+            line.ends_with(
+                " || rt: none || window: w || imports pointer 3 dma_buf 1 copy 0 blocks 412"
+            ),
             "{line}"
         );
+        let before = super::line(1_000, PERIOD, &ours, None, "window: w", ([0; 3], None));
+        assert!(before.unwrap().ends_with(" copy 0 blocks -"));
     }
 }

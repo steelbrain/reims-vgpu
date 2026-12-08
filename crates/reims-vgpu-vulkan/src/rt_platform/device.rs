@@ -1311,6 +1311,12 @@ pub(super) fn gauges() -> Option<rt::Gauges> {
     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.gauges())
 }
 
+/// The process's device's live `VkDeviceMemory` allocations now (rt's `Gauges::blocks`): a
+/// diagnostic's read, by reims-vgpu's trip line; `None` before the device is made.
+pub fn live_blocks_now() -> Option<u64> {
+    gauges().map(|g| g.blocks)
+}
+
 /// rt's last ended makes of compute kernels' pipelines for a dispatch's variant, of the process's
 /// device, oldest first (`rt::Counters::variant_makes`, `super::overlap`); `None` before it is
 /// made.
