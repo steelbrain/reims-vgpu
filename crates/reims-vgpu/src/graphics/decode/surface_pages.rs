@@ -1315,6 +1315,10 @@ pub(crate) struct SurfaceViews<P: Platform> {
     /// The cache's bounds: [`CACHED_BYTES`], and the [`KEPT_IMPORTS`] unheld views that keep their
     /// import, which a test may set lower (`set_cache_bounds`, in tests).
     bounds: CacheBounds,
+    /// The views the walks over the cache's imports visited ([`Self::imports_past_kept`]), for
+    /// the tests.
+    #[cfg(test)]
+    imports_walked: u64,
     counts: ViewCounts,
     /// The read-only pages blocks that are not unchanging made, by their guest's why ([`whys`]).
     read_only_whys: [whys::WhyCounts; whys::WHYS],
@@ -1405,6 +1409,8 @@ impl<P: Platform> SurfaceViews<P> {
             private: HashMap::new(),
             cache: cache::Cache::default(),
             bounds: CacheBounds::default(),
+            #[cfg(test)]
+            imports_walked: 0,
             counts: ViewCounts::default(),
             read_only_whys: [whys::WhyCounts::default(); whys::WHYS],
             resets,
@@ -2712,11 +2718,21 @@ impl<P: Platform> SurfaceViews<P> {
     /// those that hold one (the bound a test may set lower), taken out, each view kept with its
     /// mapping as one whose import was dropped (the module doc, "The cache"), counted and
     /// logged: for the caller to let go of, with what switched those the platform knew, with no
-    /// lock held.
+    /// lock held. It runs under the views' lock at every block's release and every look of the
+    /// age's, so it visits no view where the cache holds no more imports in all than the bound,
+    /// and else only the views that hold one ([`cache::Cache::imported`]), never those that keep
+    /// their mapping alone.
     fn imports_past_kept(&mut self) -> Vec<(P::Buffer, Option<KnownSwitch>)> {
+        if self.cache.kept().imports <= self.bounds.kept {
+            return Vec::new();
+        }
+        #[cfg(test)]
+        {
+            self.imports_walked += self.cache.imported_len().to_u64();
+        }
         let kept = self.bounds.kept.to_usize();
-        let past: Vec<cache::Turn> = (self.cache.iter().rev())
-            .filter(|(_, c)| c.import.is_some() && c.idle())
+        let past: Vec<cache::Turn> = (self.cache.imported())
+            .filter(|(_, c)| c.idle())
             .skip(kept)
             .map(|(turn, _)| turn)
             .collect();
@@ -6313,7 +6329,12 @@ pub(super) mod tests {
     #[test]
     fn the_cache_filled_past_its_bytes_kept_imports_and_mappings_budget_lets_the_oldest_go() {
         use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
-        const GAUGES: [&str; 3] = [cache::MOST_KIB, cache::MOST_IMPORTS, cache::MOST_MAPPINGS];
+        const GAUGES: [&str; 4] = [
+            cache::MOST_KIB,
+            cache::MOST_IMPORTS,
+            cache::MOST_MAPPINGS,
+            cache::MOST_VIEWS,
+        ];
         let mut r = rig(64);
         let page = r.page;
         // Its address space, shared.
@@ -6375,8 +6396,8 @@ pub(super) mod tests {
         // The most it kept at once: three views, nine pages and nine mappings, two imports.
         let gauges = GAUGES.map(crate::platform::counted);
         assert_eq!(
-            [0, 1, 2].map(|i| gauges[i] - before[i]),
-            [(9 * page).div_ceil(1024), 2, 9],
+            [0, 1, 2, 3].map(|i| gauges[i] - before[i]),
+            [(9 * page).div_ceil(1024), 2, 9, 3],
             "the most kept, the bounds kept"
         );
     }
@@ -7842,6 +7863,53 @@ pub(super) mod tests {
                 .unwrap(),
             bytes
         );
+    }
+
+    /// A cache of many views that keep their mapping alone, their imports dropped, and a block's
+    /// release that drops no import: no walk over the imports visits one of them. Each release
+    /// that dropped an import walked only the views that hold one, its own here, counted through
+    /// the cache's index of them, not the cache; while the cache holds no more imports in all
+    /// than the bound, a release returns before any walk
+    #[test]
+    fn a_release_that_drops_no_import_visits_none_of_the_views_that_keep_their_mapping_alone() {
+        const VIEWS: u64 = 64;
+        let mut r = rig(VIEWS + 8);
+        r.dec.views_of_surfaces().set_cache_bounds(CACHED_BYTES, 0);
+        for i in 0..VIEWS {
+            let block = BLOCK + (i % 16) * 0x4000;
+            drop(pages_cycle(&mut r, block, &[(i, 1)], 10 + i));
+        }
+        {
+            let views = r.dec.views_of_surfaces();
+            assert_eq!(views.len().1, VIEWS.to_usize(), "every view kept");
+            assert_eq!(
+                views.counts().imports_dropped,
+                VIEWS,
+                "each release dropped its own"
+            );
+            assert_eq!(
+                (views.cache.kept().imports, views.cache.imported_len()),
+                (0, 0),
+                "none holds an import, none indexed"
+            );
+            assert_eq!(
+                views.imports_walked, VIEWS,
+                "each release's walk visited its own view alone"
+            );
+        }
+
+        // One import kept: the next release's stays within the bound, with no walk.
+        r.dec.views_of_surfaces().set_cache_bounds(CACHED_BYTES, 1);
+        drop(pages_cycle(&mut r, BLOCK, &[(VIEWS, 1)], 10 + VIEWS));
+        let views = r.dec.views_of_surfaces();
+        assert_eq!(views.counts().imports_dropped, VIEWS, "it dropped none");
+        assert_eq!(views.imports_walked, VIEWS, "no view visited");
+        assert_eq!(
+            (views.cache.kept().imports, views.cache.imported_len()),
+            (1, 1),
+            "its import alone indexed"
+        );
+        assert_eq!(views.len().1, (VIEWS + 1).to_usize());
     }
 
     /// [`rt_pages_rig`]'s rig: the platform, its device, the test's RAM, what keeps the RAM's map,

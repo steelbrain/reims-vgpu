@@ -9,12 +9,17 @@
 //!   pages block whose buffers lie over copies holds none, nor one whose import was dropped);
 //! - [`MOST_MAPPINGS`], the most kernel mappings they took at once, counted a mapping a run, the
 //!   most a view's runs take: fewer where runs join, or the platform mapped the view another way
-//!   (on Linux through dma-bufs, `HostVm::view_mappings`).
+//!   (on Linux through dma-bufs, `HostVm::view_mappings`);
+//! - [`MOST_VIEWS`], the most views it kept at once.
+//!
+//! It also keeps the turns of the views that hold an import apart ([`Cache::imported`]), so a walk
+//! over the imports visits none of the views that keep their mapping alone, which a cache bounded
+//! by bytes alone can hold by the hundred thousand (1 GiB of one-page views).
 //!
 //! The bounds the views are let go of at are the cache's owner's (`SurfaceViews::cache_view`);
 //! here the oldest go first where it asks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use reims_vgpu_vulkan::core::num::ToU64 as _;
@@ -35,17 +40,22 @@ pub(crate) const MOST_IMPORTS: &str = "views-cached-imports-most";
 /// run (the module doc; no degradation).
 pub(crate) const MOST_MAPPINGS: &str = "views-cached-mappings-most";
 
+/// The code whose count is the most views the cache kept at once (the module doc; no
+/// degradation).
+pub(crate) const MOST_VIEWS: &str = "views-cached-most";
+
 /// A view's place in the order: a view takes the next as it is cached or taken, so the oldest
 /// has the least.
 pub(super) type Turn = u64;
 
 /// What views keep: the bytes of guest pages they map, the imports of them they hold, and the
-/// kernel mappings they take, a mapping a run (the module doc).
+/// kernel mappings they take, a mapping a run; and how many they are (the module doc).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Kept {
     pub(super) bytes: u64,
     pub(super) imports: u64,
     pub(super) mappings: u64,
+    pub(super) views: u64,
 }
 
 impl Kept {
@@ -55,6 +65,7 @@ impl Kept {
             bytes: cached.view.length(),
             imports: u64::from(cached.import.is_some()),
             mappings: cached.runs.len().to_u64(),
+            views: 1,
         }
     }
 }
@@ -67,6 +78,8 @@ pub(super) struct Cache<P: Platform> {
     by_hash: HashMap<u64, Vec<Turn>>,
     /// The turn of each view, by its address.
     by_view: HashMap<usize, Turn>,
+    /// The turns of the views that hold an import (the module doc).
+    imported: BTreeSet<Turn>,
     /// The turn the next view cached or taken takes.
     next: Turn,
     /// What the views keep now.
@@ -81,6 +94,7 @@ impl<P: Platform> Default for Cache<P> {
             by_turn: BTreeMap::new(),
             by_hash: HashMap::new(),
             by_view: HashMap::new(),
+            imported: BTreeSet::new(),
             next: 0,
             kept: Kept::default(),
             most: Kept::default(),
@@ -126,11 +140,15 @@ impl<P: Platform> Cache<P> {
         let keeps = Kept::of(&cached);
         self.by_hash.entry(cached.hash).or_default().push(turn);
         self.by_view.insert(view_key(&cached.view), turn);
+        if cached.import.is_some() {
+            self.imported.insert(turn);
+        }
         self.by_turn.insert(turn, cached);
         self.kept = Kept {
             bytes: self.kept.bytes.saturating_add(keeps.bytes),
             imports: self.kept.imports.saturating_add(keeps.imports),
             mappings: self.kept.mappings.saturating_add(keeps.mappings),
+            views: self.kept.views.saturating_add(keeps.views),
         };
     }
 
@@ -144,11 +162,13 @@ impl<P: Platform> Cache<P> {
             }
         }
         self.by_view.remove(&view_key(&cached.view));
+        self.imported.remove(&turn);
         let keeps = Kept::of(&cached);
         self.kept = Kept {
             bytes: self.kept.bytes.saturating_sub(keeps.bytes),
             imports: self.kept.imports.saturating_sub(keeps.imports),
             mappings: self.kept.mappings.saturating_sub(keeps.mappings),
+            views: self.kept.views.saturating_sub(keeps.views),
         };
         Some(cached)
     }
@@ -188,6 +208,19 @@ impl<P: Platform> Cache<P> {
         self.by_turn.iter().map(|(&turn, cached)| (turn, cached))
     }
 
+    /// The views that hold an import, with their turns, the latest first: those alone, however
+    /// many views keep their mapping alone (the module doc).
+    pub(super) fn imported(&self) -> impl Iterator<Item = (Turn, &Cached<P>)> {
+        (self.imported.iter().rev())
+            .filter_map(|&turn| self.by_turn.get(&turn).map(|cached| (turn, cached)))
+    }
+
+    /// How many views [`Self::imported`] gives: how many a walk over the imports visits.
+    #[cfg(test)]
+    pub(super) fn imported_len(&self) -> usize {
+        self.imported.len()
+    }
+
     /// The import of the view at `turn`, with what switched it where it was a known one, taken
     /// out, the view kept with its mapping, marked as one whose import was dropped (the module
     /// doc of `surface_pages`, "The cache"); `None` where the cache keeps no view there, or it
@@ -197,6 +230,7 @@ impl<P: Platform> Cache<P> {
         let import = cached.import.take()?;
         cached.dropped = true;
         cached.known = false;
+        self.imported.remove(&turn);
         self.kept.imports = self.kept.imports.saturating_sub(1);
         Some((import, cached.switch.take()))
     }
@@ -217,6 +251,7 @@ impl<P: Platform> Cache<P> {
         cached.dropped = false;
         cached.known = known;
         cached.switch = switch;
+        self.imported.insert(turn);
         self.kept.imports = self.kept.imports.saturating_add(1);
         None
     }
@@ -248,6 +283,7 @@ impl<P: Platform> Cache<P> {
     pub(super) fn take(&mut self) -> Vec<Cached<P>> {
         self.by_hash.clear();
         self.by_view.clear();
+        self.imported.clear();
         self.kept = Kept::default();
         std::mem::take(&mut self.by_turn).into_values().collect()
     }
@@ -270,6 +306,10 @@ impl<P: Platform> Cache<P> {
         if now.mappings > most.mappings {
             reims_vgpu_vulkan::answer::count_kind_by(MOST_MAPPINGS, now.mappings - most.mappings);
             most.mappings = now.mappings;
+        }
+        if now.views > most.views {
+            reims_vgpu_vulkan::answer::count_kind_by(MOST_VIEWS, now.views - most.views);
+            most.views = now.views;
         }
     }
 }

@@ -372,7 +372,8 @@ repeats the ones code cites.
     them and kernel mappings, a mapping a run, that the views the cache kept
     at once held, as its bounds left them: at most 1 GiB, and the imports
     of the views blocks hold with those of the latest 96 no block holds
-    (`KEPT_IMPORTS`): no degradation, `graphics/decode/surface_pages/cache.rs`),
+    (`KEPT_IMPORTS`); and `views-cached-most`, the most views it kept at
+    once: no degradation, `graphics/decode/surface_pages/cache.rs`),
     `managed-at-copy-unkept`, the `Managed` buffers' creates at their CPU
     copies' addresses that the platform made at others, kept there
     (docs/graphics-kext/design.md, "Managed buffers at their copies"),
