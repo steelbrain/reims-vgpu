@@ -29,7 +29,9 @@
 //!   writes one, mipmaps of one past its first level, a draw or a dispatch whose function uses a
 //!   texture slot that holds one, a `useResource:` of one, a pass that resolves into one) is
 //!   `InvalidResource` (9), as Metal's is (metal2vulkan's probes `memoryless_uses.m` and
-//!   `memoryless_bind.m`, an M3 Max under macOS 27.0.1). Each command buffer's answer is made as it
+//!   `memoryless_bind.m`, an M3 Max under macOS 27.0.1). One rt ended because the submission of
+//!   a part of it ran out of memory twice, its device kept (rt's `OutOfMemory`), is
+//!   `OutOfMemory` (8), the code Metal names for it. Each command buffer's answer is made as it
 //!   completes, by a completed handler its commit adds ahead of core's ([`Failure`]), and kept:
 //!   its handlers and `error` read the same one.
 //! - **A lost device's line.** rt writes nothing at a loss, and nothing makes the device again:
@@ -1194,7 +1196,8 @@ fn status(status: rt::CommandBufferStatus) -> CommandBufferStatus {
 
 /// rt's error as Metal's `NSError` (the module's docs): `Timeout` for the first command buffer
 /// lost in flight on the device whose loss is `loss`, `InvalidResource` for one a command failed
-/// that used a texture of `Memoryless` storage, `Internal` for any other; a command buffer
+/// that used a texture of `Memoryless` storage, `OutOfMemory` for one rt ended because its
+/// submission ran out of memory, its device kept, `Internal` for any other; a command buffer
 /// that fails with its device lost tells `loss`, with rt's cause, which `cause` reads
 /// ([`DeviceLoss::lost`]), and one lost in flight the guest's names for its work, `work`, where
 /// its caller named them, or its number on the device's list of command buffers in flight,
@@ -1219,6 +1222,7 @@ fn ns_error(
             ERROR_TIMEOUT
         }
         rt::CommandBufferError::InvalidResource => ERROR_INVALID_RESOURCE,
+        rt::CommandBufferError::OutOfMemory => ERROR_OUT_OF_MEMORY,
         _ => ERROR_INTERNAL,
     };
     NsErrorText {
@@ -1850,11 +1854,12 @@ mod tests {
     /// recovery: of a lost device's work, the first command buffer lost in flight the hang,
     /// `Timeout` (2), once for the device, and every other its victim, `Internal` (1), as is a
     /// command buffer ended unrun; one a command failed that used a memoryless texture
-    /// `InvalidResource` (9), which takes nothing of the device's hang; each command buffer keeps
-    /// the answer of its first read. rt's statuses are Metal's values.
+    /// `InvalidResource` (9), and one rt ended because its submission ran out of memory
+    /// `OutOfMemory` (8), neither of which takes anything of the device's hang; each command
+    /// buffer keeps the answer of its first read. rt's statuses are Metal's values.
     #[test]
     fn rt_s_errors_and_statuses_are_metal_s() {
-        use rt::CommandBufferError::{DeviceLost, InvalidResource, NotRun};
+        use rt::CommandBufferError::{DeviceLost, InvalidResource, NotRun, OutOfMemory};
         let codes = |errors: &[rt::CommandBufferError]| {
             let loss = DeviceLoss::new("a GPU".to_owned());
             (errors.iter())
@@ -1870,6 +1875,7 @@ mod tests {
         assert_eq!(codes(&[NotRun, held]), [1, 1]);
         let codes_of_invalid = codes(&[InvalidResource, in_flight, InvalidResource, in_flight]);
         assert_eq!(codes_of_invalid, [9, 2, 9, 1]);
+        assert_eq!(codes(&[OutOfMemory, in_flight, OutOfMemory]), [8, 2, 8]);
         // A command buffer keeps its answer; the device's next one lost in flight is a victim.
         let loss = Arc::new(DeviceLoss::new("a GPU".to_owned()));
         let failure = |loss: &Arc<DeviceLoss>| Failure {
