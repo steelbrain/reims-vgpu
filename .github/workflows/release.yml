@@ -15,10 +15,11 @@
 # Beside those builds, from the same commit and with the same version, the Reims OS job builds
 # Reims OS (os/): its packages (os/build-pkgs.sh), reims-vgpu's among them, a build of the commit
 # of its own against Arch Linux's libraries rather than the Linux archive, which links Ubuntu's;
-# and its installer ISO (os/build-iso.sh), which carries them. The check job installs the packages
-# in new containers (os/check-pkgs.sh). Where both pass, the release gets the ISO and its package
-# list too, and SHA256SUMS covers them; where either fails, the binaries are published all the
-# same, the release's notes say that Reims OS's jobs failed, and the run ends failed.
+# and its installer ISO (os/build-iso.sh), which carries them; then it boots each of the ISO's
+# UEFI entries in a VM, where the runner gives KVM (os/check-boot.sh). The check job installs the
+# packages in new containers (os/check-pkgs.sh). Where both pass, the release gets the ISO and its
+# package list too, and SHA256SUMS covers them; where either fails, the binaries are published
+# all the same, the release's notes say that Reims OS's jobs failed, and the run ends failed.
 #
 # A push that changes this file, .github/release.sh, os/, scripts/install-ctl.sh (each platform's
 # build) or scripts/install.ps1 (which runs install-ctl.sh on a user's Windows), on any branch but
@@ -202,7 +203,8 @@ jobs:
   # devtmpfs in the tree it fills. The packages carry the run's version: build-pkgs.sh reads it
   # from the commit as release.sh's `version` does, and the job checks that the two agree. The
   # ISO, reimsos-<version>-x86_64.iso, must stay under 2 GiB, the most a release takes in one
-  # file: build-iso.sh fails this job, and this job alone, where it is not.
+  # file: build-iso.sh fails this job, and this job alone, where it is not. A boot entry that
+  # fails its check (os/check-boot.sh) fails this job alone too.
   os:
     name: Reims OS
     needs: version
@@ -256,6 +258,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # The ISO booted in a VM, each UEFI entry once (os/check-boot.sh), where the runner gives
+      # KVM: the container is privileged, so it sees the runner's /dev/kvm. Its first line says
+      # whether there is one, and each entry's line its seconds to the live session. Without
+      # KVM it boots nothing and warns, and the lab's check stays the release's.
+      - name: os/check-boot.sh
+        id: check-boot
+        timeout-minutes: 10
+        run: |
+          if [ -c /dev/kvm ]; then
+            echo "REIMSOS-ISO-CHECK kvm=present"
+          else
+            echo "REIMSOS-ISO-CHECK kvm=absent"
+            echo "::warning::this runner gives no KVM (/dev/kvm): the ISO's boot entries were not booted"
+            exit 0
+          fi
+          # virtio-vga is a module of QEMU's, and holds a virtio-gpu device, another.
+          pacman -S --noconfirm --needed qemu-base qemu-hw-display-virtio-vga \
+            qemu-hw-display-virtio-gpu edk2-ovmf python
+          QEMU=/usr/bin/qemu-system-x86_64 OVMF_CODE=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+            OVMF_VARS=/usr/share/edk2/x64/OVMF_VARS.4m.fd \
+            os/check-boot.sh "$GITHUB_WORKSPACE/out/iso" "$GITHUB_WORKSPACE/out/check-boot"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.check-boot.outcome != 'skipped' }}
+        with:
+          name: reimsos-check-boot
+          path: out/check-boot/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # Reims OS's packages installed, each check in a new container of its own: a fresh install with
   # its first start's migrations, and pacman's refusal of a package whose bytes are not the
