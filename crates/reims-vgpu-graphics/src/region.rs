@@ -422,8 +422,13 @@ impl Region {
                 && self.tail_open.load(Ordering::Acquire))
     }
 
-    /// A copy of the `len` bytes at `offset`, or `None` where they do not lie inside the region.
+    /// A copy of the `len` bytes at `offset`, or `None` where they do not lie inside the region,
+    /// refused before the copy is allocated: `len` can be the guest's (a ring message's size, a
+    /// run's bytes), and the host allocates nothing for a span the region does not hold.
     pub fn read(&self, offset: u64, len: usize) -> Option<Vec<u8>> {
+        if !self.contains(offset, len as u64) {
+            return None;
+        }
         let mut out = vec![0u8; len];
         self.read_into(offset, &mut out).then_some(out)
     }
@@ -620,6 +625,16 @@ mod tests {
         assert!(region.read(64 * 1024 - 2, 3).is_none());
         assert!(region.read(u64::MAX, 1).is_none());
         assert!(Region::new(0).is_none());
+    }
+
+    /// A read whose span the region does not hold is refused before its copy is allocated: the
+    /// guest names the length of some reads, and a length no allocation could hold answers
+    /// `None`, not an allocation's failure
+    #[test]
+    fn a_read_past_the_region_is_refused_before_its_copy_is_allocated() {
+        let region = Region::new(64 * 1024).unwrap();
+        assert!(region.read(0, usize::MAX / 2).is_none());
+        assert!(region.read(64 * 1024 - 2, usize::MAX / 2).is_none());
     }
 
     /// A region's scanouts' tail lies right past its size, and holds no span the guest names
