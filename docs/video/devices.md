@@ -447,7 +447,8 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   would on a Mac's GPU. Each queue's latest such buffer is the cache's mark for that queue, the
   value of the queue's end event at its end; a decode waits for every mark, an encode, which
   only reads its source, for the writers' alone. An output that lies in the pages and no device
-  cache keeps no marks, and its decode waits for none (docs/known-issues.md). The caches' summary
+  cache keeps no marks, and its decode waits for none ([known-issues.md](../known-issues.md), "A
+  decoded video picture can mix with the next one in a rare case"). The caches' summary
   line counts these waits, the longest, and the other queues' uses they found in flight. Each
   wait lasts as long as that takes, as a Mac's video work waits for the GPU's
   earlier work on its surface: a GPU slowed by other work slows the picture and fails nothing.
