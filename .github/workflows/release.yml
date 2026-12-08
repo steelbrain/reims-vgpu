@@ -262,11 +262,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-      # The ISO booted in a VM with KVM, each UEFI entry and the BIOS entry once
-      # (os/check-boot.sh): the container is privileged, so it sees the runner's /dev/kvm. Its
-      # first line says whether there is one, and each entry's line its seconds to the live
-      # session. Without KVM it boots nothing and fails, so this job fails and the release's
-      # notes say that Reims OS's jobs failed.
+      # The ISO booted in a VM with KVM, each UEFI entry and the BIOS entry once, a UEFI entry
+      # twice where OVMF stalls before systemd-boot (os/check-boot.sh): the container is
+      # privileged, so it sees the runner's /dev/kvm. Its first line says whether there is one,
+      # and each entry's line its seconds to the live session and its restarts. Without KVM it
+      # boots nothing and fails, so this job fails and the release's notes say that Reims OS's
+      # jobs failed.
       - name: os/check-boot.sh
         id: check-boot
         timeout-minutes: 10
