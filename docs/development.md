@@ -226,7 +226,7 @@ udev finds their cards.
   nouveau would otherwise take over in the initramfs. The installed system is not affected: on an
   NVIDIA card it boots NVIDIA's own driver, whose package blacklists nouveau.
 - UEFI's second entry, "Reims OS installer (safe graphics)", is the default's with `nomodeset`,
-  for a screen that stops during boot: none of the GPUs' kernel drivers loads, and the live
+  for a screen that stops during boot: the GPUs' kernel drivers drive no card, and the live
   session draws on the firmware's framebuffer whatever the GPU. It is the fallback where another
   driver than nouveau stops a boot, such as i915 or xe, which load at the same point.
 - BIOS's one entry keeps nouveau. A BIOS boot gives simpledrm no framebuffer to draw on, so on a
