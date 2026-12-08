@@ -214,6 +214,23 @@ The workflow uses the run's own `GITHUB_TOKEN`, with `contents: write` in its pu
 and no other secret. macOS's binaries are ad-hoc signed and not notarized, which would need
 Apple's credentials.
 
+### Reims OS's boot menus
+
+The ISO boots through UEFI with systemd-boot (`os/profile/efiboot/loader/entries`) and through
+BIOS with syslinux (`os/profile/syslinux/syslinux.cfg`). Its initramfs carries the GPUs' kernel
+modules, nouveau, i915 and xe among them (mkinitcpio's kms hook), which load as the initramfs's
+udev finds their cards.
+
+- UEFI's default entry, "Reims OS installer", boots with `module_blacklist=nouveau`. On an NVIDIA
+  card the live session then draws on the framebuffer the firmware set up (simpledrm), which
+  nouveau would otherwise take over in the initramfs. The installed system is not affected: on an
+  NVIDIA card it boots NVIDIA's own driver, whose package blacklists nouveau.
+- BIOS's one entry keeps nouveau. A BIOS boot gives simpledrm no framebuffer to draw on, so on a
+  machine whose only GPU is an NVIDIA card, nouveau is the live session's only display.
+
+These entries have not been booted on a machine with an NVIDIA card: the lab boots the ISO in
+VMs alone (`os/check-iso.sh`, with virtio-vga under OVMF).
+
 ## The Rust library
 
 [architecture.md](architecture.md) describes the crates, threads and locks, the raise and death
