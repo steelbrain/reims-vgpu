@@ -355,7 +355,7 @@ repeats the ones code cites.
     views waiting there to be let go of held at once, the mappings'
     teardowns that pass its bound and the releases deferred included: a
     teardown one a view, of at most the kext's 16,384 blocks and the cache's
-    views within its bounds, 1 GiB of guest pages and 256 imports, and on
+    views within its bound of 1 GiB of guest pages, and on
     Linux within the views' budget of `vm.max_map_count` less 16,384
     mappings, 49,146 at the kernel's default, and the deferred
     releases at most the kext's 256 unanswered; `views-let-go-deferred-jobs`
@@ -370,8 +370,9 @@ repeats the ones code cites.
     (`views-cached-most-kib`, `views-cached-imports-most` and
     `views-cached-mappings-most`, the most KiB of guest pages, imports of
     them and kernel mappings, a mapping a run, that the views the cache kept
-    at once held, as its bounds left them, at most 1 GiB and 256 imports: no
-    degradation, `graphics/decode/surface_pages/cache.rs`),
+    at once held, as its bounds left them: at most 1 GiB, and the imports
+    of the views blocks hold with those of the latest 96 no block holds
+    (`KEPT_IMPORTS`): no degradation, `graphics/decode/surface_pages/cache.rs`),
     `managed-at-copy-unkept`, the `Managed` buffers' creates at their CPU
     copies' addresses that the platform made at others, kept there
     (docs/graphics-kext/design.md, "Managed buffers at their copies"),

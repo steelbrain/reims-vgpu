@@ -3484,8 +3484,8 @@ thread, waits for room and for the deferred releases instead
 on ring 0's thread waits for the worker. A mapping's teardown never waits
 there, as it is handed over where a view's last hold goes, inside a release of
 the platform's or on the worker's own threads: one a view, of at most the
-kext's 16,384 blocks and the cache's views within its bounds (1 GiB of guest
-pages, 256 imports), and on Linux within the views' mappings budget. Nor does a destroy's buffer, which holds no view's bytes of
+kext's 16,384 blocks and the cache's views within its bound (1 GiB of guest
+pages), and on Linux within the views' mappings budget. Nor does a destroy's buffer, which holds no view's bytes of
 its own. The one order this moves: a `SURFACE_PAGES` of another block no
 longer waits behind a release's let-go, nor for ring 0 to hand a release over,
 so a new view may be mapped beside an old view of the same pages waiting to
@@ -5827,9 +5827,12 @@ thread waits on the answer: the process's free returns at once, and the
 release worker posts and retires releases as their answers come. A pages
 block's answer also waits for the host to forget its view's import as a block
 the platform knows (metal2vulkan-runtime's), and to let go of the view where it
-keeps none: the host keeps a view of at most 1 GiB with its import for a later
-block over the same pages, as it keeps an IOSurface's, and knows the import
-again only as such a block takes it. So after the answer no pin resolves in the
+keeps none: the host keeps a view of at most 1 GiB for a later block over the
+same pages, as it keeps an IOSurface's. It keeps the view's import only while
+the view is among the latest 96 that no block holds (`KEPT_IMPORTS`); past
+those the view keeps its mapping alone, and a block that takes it makes a new
+import, at a new GPU address. The host knows a kept import again only as such a
+block takes it. So after the answer no pin resolves in the
 import, no buffer the host makes lies over the pages, and the command buffers
 that used them have finished. A kept import still maps the pages until the
 host lets the view go (at most 10 s after its last block's release, plus two of

@@ -49,7 +49,7 @@
 //!   2026-12-07 on an Iris Xe (Mesa ANV 26.2.6), an x86-64 macOS 26.7.2 guest running a compute
 //!   benchmark's OpenCL pass, the views' debug lines on: 1,712 pages blocks' views made in the
 //!   pass. One of its workloads released and sent again a cycle of 81 buffers' blocks, each of
-//!   0x7e9000 bytes in about 1,970 one-page runs, so a bound of 32 views kept none of them for
+//!   0x7e9000 bytes in about 1,970 one-page runs, so the old bound, a count of 32, kept none for
 //!   their next block: replayed in the cache's order, the cycle's views needed 82 kept, at most 633
 //!   MiB and 134,927 mappings. Two others sent again views of 38 to 113 MiB, each 20 to 21 times,
 //!   which a bound of 32 MiB a view at the release let go of every time: 15 and 6 views kept would
@@ -8117,7 +8117,7 @@ pub(super) mod tests {
     }
 
     /// On the rt platform, released pages blocks' views of 32 MiB each, past [`CACHED_BYTES`] in
-    /// all, leave the cache holding at most that many bytes, 32 views, the oldest's import freed
+    /// all, leave the cache holding at most that many bytes, 32 of them, the oldest's import freed
     /// by rt, and none of the cached views' imports known
     #[test]
     fn on_vulkan_released_pages_views_past_1_gib_leave_at_most_1_gib_cached_none_known() {
