@@ -190,12 +190,13 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   archive links Ubuntu's), and the ISO that carries them (`os/build-iso.sh`), which must stay
   under 2 GiB, the most a release takes in one file. The job then boots each of the ISO's UEFI
   entries and its BIOS entry in a VM with KVM (`os/check-boot.sh`, below), and a failed check
-  fails it; where the runner gives no KVM, the job fails without booting. A check job installs
-  the packages in new containers (`os/check-pkgs.sh` fresh and corrupt). Where either job fails,
-  the release is made with the archives alone, its notes say that Reims OS's jobs failed, and the
-  run ends failed. The run's artifacts keep the ISO's kernel, initramfs and volume label for 7
-  days, for `os/check-iso.sh` in the lab, and the boot check's serial logs, reads and
-  screendumps.
+  fails it; where the runner gives no KVM, the job fails without booting. It also checks what the
+  installer's driver step gives an NVIDIA card (`os/check-chwd.sh`, below), and a failed check
+  fails it too. A check job installs the packages in new containers (`os/check-pkgs.sh` fresh and
+  corrupt). Where either job fails, the release is made with the archives alone, its notes say
+  that Reims OS's jobs failed, and the run ends failed. The run's artifacts keep the ISO's kernel,
+  initramfs and volume label for 7 days, for `os/check-iso.sh` in the lab, and the boot check's
+  serial logs, reads and screendumps.
 - `.github/release.sh` holds the workflow's steps: the version, the packing, the check of an
   archive unpacked with no install and no checkout, the notes, and the choice of the nightlies to
   delete. Run `.github/release.sh` with no arguments for its usage.
@@ -250,6 +251,41 @@ entry's command line, its DRM card on simpledrm, and the session's sway; the BIO
 line, nouveau not loaded and refused, its DRM card on simpledrm, and the session's sway. These
 entries have not been booted on a machine with an NVIDIA card: the release job and the lab
 (`os/check-iso.sh`, `os/check-boot.sh`) boot the ISO in VMs alone.
+
+### NVIDIA's drivers on Reims OS
+
+The ISO carries no NVIDIA driver: its live session draws on the firmware's framebuffer
+(simpledrm) on an NVIDIA card, and the installer installs the driver into the installed system.
+Its driver step is CachyOS's chwd (Calamares's chwd job runs `chwd --autoconfigure` in the
+installed system after pacstrap), which installs, for each GPU, the matching profile of highest
+priority in its `graphic_drivers/profiles.toml`, from the repositories, as the rest of the online
+install does: the install needs the network, which the installer's welcome page requires. By
+NVIDIA's generation, the ISO's chwd (1.25.0) chooses:
+
+- Turing (RTX 20 and GTX 16) and every later card, the RTX 50 series among them:
+  `nvidia-open-dkms`, NVIDIA's open kernel modules, prebuilt for each CachyOS kernel installed
+  (`linux-cachyos-nvidia-open`), with `nvidia-utils` and NVIDIA's libraries;
+- Maxwell, Pascal and Volta (the ids in chwd's `nvidia-580.ids`): `nvidia-dkms-580xx`, NVIDIA's
+  closed 580xx driver, which DKMS builds;
+- Kepler (`nvidia-470.ids`): `nvidia-dkms-470xx`, NVIDIA's closed 470xx driver;
+- Fermi and older (`nouveau.ids`): `nouveau`, the base's choice, unchanged.
+
+The driver packages of the first three, `nvidia-utils`, `nvidia-580xx-utils` and
+`nvidia-470xx-utils`, each blacklist nouveau and nova (`/usr/lib/modprobe.d/`, read from the
+repositories' packages on 2026-12-08), so nouveau stays off the installed system wherever chwd
+installs NVIDIA's driver. On that driver sway shows a swaynag bar saying that proprietary GPU
+drivers are not supported, unless `SWAY_UNSUPPORTED_GPU=true` is set, which reimsos-settings'
+`/etc/profile.d/reimsos-session.sh` does on every machine.
+
+No machine with an NVIDIA card has run the install. `os/check-chwd.sh`, in the release's Reims OS
+job, checks the ISO's own chwd and profiles: chwd's choice for fake cards (a PCI tree of its own
+in a mount namespace, the chassis read as a desktop's), which must be `nvidia-open-dkms` for a
+Turing card and a 50-series card, with what a Pascal card and a Fermi card get printed; that the
+open profile's packages, with the modules of the kernels the installed system has when chwd runs
+(`linux-cachyos` and `linux-cachyos-lts`, which `reimsos-kernels` removes after it), resolve in
+the repositories on the build's day; and that `linux-cachyos-nvidia-open`'s `nvidia.ko` is built
+for the ISO's kernel (its vermagic), so a kernel update whose module is not yet built fails the
+job.
 
 ## The Rust library
 

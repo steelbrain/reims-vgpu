@@ -17,10 +17,11 @@
 # of its own against Arch Linux's libraries rather than the Linux archive, which links Ubuntu's;
 # and its installer ISO (os/build-iso.sh), which carries them; then it boots each of the ISO's UEFI
 # entries and its BIOS entry in a VM with KVM (os/check-boot.sh), and fails where the runner gives
-# no KVM. The check job installs the packages in new containers (os/check-pkgs.sh). Where both
-# pass, the release gets the ISO and its package list too, and SHA256SUMS covers them; where either
-# fails, the binaries are published all the same, the release's notes say that Reims OS's jobs
-# failed, and the run ends failed.
+# no KVM, and checks what the installer's driver step, chwd, gives an NVIDIA card
+# (os/check-chwd.sh). The check job installs the packages in new containers (os/check-pkgs.sh).
+# Where both pass, the release gets the ISO and its package list too, and SHA256SUMS covers them;
+# where either fails, the binaries are published all the same, the release's notes say that Reims
+# OS's jobs failed, and the run ends failed.
 #
 # A push that changes this file, .github/release.sh, os/, scripts/install-ctl.sh (each platform's
 # build) or scripts/install.ps1 (which runs install-ctl.sh on a user's Windows), on any branch but
@@ -206,7 +207,7 @@ jobs:
   # ISO, reimsos-<version>-x86_64.iso, must stay under 2 GiB, the most a release takes in one
   # file: build-iso.sh fails this job, and this job alone, where it is not. A boot entry that
   # fails its check (os/check-boot.sh), or a runner with no KVM to boot it, fails this job alone
-  # too.
+  # too, as does a failed check of chwd's choice for NVIDIA's cards (os/check-chwd.sh).
   os:
     name: Reims OS
     needs: version
@@ -241,6 +242,7 @@ jobs:
           got=$(cat "$GITHUB_WORKSPACE/out/repo/version.txt")
           [ "$got" = "$VERSION" ] || { echo "::error::the packages' version is $got, not the run's $VERSION"; exit 1; }
       - name: os/build-iso.sh
+        id: iso
         run: |
           os/build-iso.sh --out "$GITHUB_WORKSPACE/out/iso" --work /tmp/reimsos-work \
             --repo "$GITHUB_WORKSPACE/out/repo" --version "$VERSION"
@@ -290,6 +292,21 @@ jobs:
           path: out/check-boot/
           if-no-files-found: ignore
           retention-days: 7
+      # What the installer's driver step, chwd, gives an NVIDIA card (os/check-chwd.sh), with the
+      # ISO's own chwd and profiles: NVIDIA's open modules for a fake Turing card and a fake
+      # 50-series one, those packages found in the repositories on the build's day, and the
+      # prebuilt module built for the ISO's kernel. It mounts a fake PCI tree in a mount namespace
+      # of its own, which the privileged container allows; where it cannot, it fails, and so does
+      # this job. It runs whether or not the boot check passed.
+      - name: os/check-chwd.sh
+        if: ${{ !cancelled() && steps.iso.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          os/check-chwd.sh "$GITHUB_WORKSPACE/out/iso" "$GITHUB_WORKSPACE/out/check-chwd" || {
+            echo "::error::os/check-chwd.sh failed: $(grep -h 'result=fail' \
+              "$GITHUB_WORKSPACE/out/check-chwd/summary.txt" 2> /dev/null | head -n 3 | tr '\n' ' ')"
+            exit 1
+          }
 
   # Reims OS's packages installed, each check in a new container of its own: a fresh install with
   # its first start's migrations, and pacman's refusal of a package whose bytes are not the
