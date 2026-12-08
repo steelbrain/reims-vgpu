@@ -1354,10 +1354,11 @@ enum Found<P: Platform> {
     },
     /// The cache's view whose import was dropped (the module doc, "The cache"), its pages to
     /// import again outside the lock, the import's making and its free events of the trail
-    /// naming `held`.
+    /// naming `held`, boxed: its runs make it 304 bytes, where the other variants take at most
+    /// 64, and a block takes it only at a cache hit whose import was dropped.
     Import {
         view: Arc<SurfaceView<P>>,
-        held: trail::Held,
+        held: Box<trail::Held>,
     },
 }
 
@@ -1706,7 +1707,7 @@ impl<P: Platform> SurfaceViews<P> {
             Found::Import { view, held } => {
                 let clock = platform.clock();
                 let begun = views_debug().then(|| clock.now_mono());
-                let import = match import_over(device, &view, held) {
+                let import = match import_over(device, &view, *held) {
                     Ok(import) => import,
                     Err(raise) => {
                         views.lock().not_imported_again(&view);
@@ -2043,7 +2044,10 @@ impl<P: Platform> SurfaceViews<P> {
             self.cache.push(cached);
             self.counts.reused += 1;
             if again {
-                return Found::Import { view, held };
+                return Found::Import {
+                    view,
+                    held: Box::new(held),
+                };
             }
             return Found::Done(Ok(view));
         }
