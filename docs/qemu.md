@@ -180,7 +180,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | WHPX answers CPUID leaf 4 from the CPU model: its exit list lacked the leaf, so Hyper-V answered it with no cache levels, and macOS panicked 1.3 s into boot ("Windows hosts", below) | `cc128f0e` |
 | on Windows, shared RAM (`memory-backend-ram,share=on`, any RAM_SHARED block) is a view of a section the paging file backs, whose handle the RAMBlock keeps (`qemu_ram_get_section`); `qemu_win32_map_alloc` passes a size's high 32 bits ("Windows hosts: guest RAM in a section", below) | `6c2cae16` |
 | `reims-graphics-pci` on Windows: meson looks for the library there too, the memory walk passes each range of RAM that is a view of a section with the section's handle and the range's offset in it, and the control ring's doorbell is the EventNotifier's event | `a86885f8` |
-| the `dsound` audiodev plays where Windows has no recording device: its capture object is optional, where realize failed without one and QEMU exited ("Could not initialize DirectSoundCapture"); an input voice then fails to initialize, and reims-ctl gives such a host's input device a `none` audiodev of its own ("Windows hosts: sound", below) | `e435673c` |
+| the `dsound` audiodev opens no device at its realize, so QEMU starts whatever sound devices Windows has, where it exited without an output device, and before `e435673c` without a recording device too ("Could not initialize DirectSoundCapture"). Each voice opens its direction's default device as it starts, the voices of a direction sharing one; a voice whose device can't be opened, or whose buffer or device is lost, logs one "unavailable" line, tries again at most once a second, and logs one "recovered" line when it plays again. Meanwhile an output voice drops the guest's audio at its rate by the virtual clock, and an input voice gives the guest nothing. reims-ctl still gives the input device a `none` audiodev of its own where Windows has no recording device, and the VM's sound `none` where it has no output device ("Windows hosts: sound", below) | `e435673c`, `e887a6a1` |
 | WHPX on a host that is not Intel's intercepts the #GP of an MSR access (`intercept-msr-gp`, on by default there): an Intel guest's write of a 64-bit IA32_SYSENTER_ESP or _EIP gives Hyper-V the low 32 bits (QEMU's CPU state keeps all 64 until the vCPU's next full register read, and a read Hyper-V answers itself gives the low 32), and QEMU answers MISC_ENABLE, FEATURE_CONTROL and PLATFORM_INFO, which Hyper-V on AMD answers with #GP: macOS panicked on the first two at boot ("Windows hosts", below) | `40257041` |
 | WHPX offers the guest no TSC deadline timer where Hyper-V refuses its register (`WHvX64RegisterTscDeadline`): the CPU model's `tsc-deadline` is filtered out as a feature the host lacks, and a macOS guest arms the local APIC's timer ("Windows hosts", below). It asks at init, of the one vCPU of a partition made for the question and deleted after it, which has the guest's partition's local APIC emulation, nested virtualization and processor feature banks: after a vCPU 0 made and deleted on the guest's own partition, Windows 10 19045 refused to make the guest's vCPU 0 (reported on that release). Where a step of that partition fails, QEMU warns, naming the step, and offers the timer | `c3704402`, "whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition", `8b67676b` |
 | WHPX resets the partition (`WHvResetPartition`, at vCPU 0's reset-level put) only where Windows has the call: Windows 10 lacks it, and there a reset puts each vCPU's registers alone, where QEMU called the missing entry point and crashed at the machine's first reset (reported on Windows 10 22H2, 19045) | "whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition" |
@@ -1646,10 +1646,11 @@ add's answer.
 
 Of the Windows build's audio backends (none, dbus, dsound, wav, as
 `reims-ctl doctor` lists them), `dsound` plays on the host's own devices,
-and is reims-ctl's default there. Its realize, as QEMU starts, opens
-Windows' default output and recording devices; QEMU exits where the output
-device fails, and before `e435673c` where the recording device fails too
-(read from code: `audio/dsoundaudio.c`, `audio_dsound_realize`).
+and is reims-ctl's default there. Until vendor/qemu `e887a6a1` its
+realize, as QEMU started, opened Windows' default output and recording
+devices, and QEMU exited where the output device failed, and before
+`e435673c` where the recording device failed too (read from code:
+`audio/dsoundaudio.c`, `audio_dsound_realize`).
 **Measured** on the Windows host (2026-11-16, `m3-max-36142`, QEMU at `979d171c`,
 realized paused): it has two output devices and no recording device
 (`waveOutGetNumDevs` 2, `waveInGetNumDevs` 0), and QEMU exited with "Could
@@ -1659,9 +1660,9 @@ device alike; on `none` it realized. So none of these options avoided it,
 and the walk's VM started only on `wav` (`m3-max-35999`, where three
 `afplay` pings in the guest grew `qemu.wav` from 442 KB to 1.66 MB).
 
-From `e435673c` the recording device is optional: where it can't be
-opened, `dsound` plays and logs the failure, and an input voice on it then
-fails to initialize (read from code). `reims-ctl` counts Windows' devices
+From `e435673c` the recording device was optional: where it couldn't be
+opened, `dsound` played and logged the failure, and an input voice on it
+then failed to initialize (read from code). `reims-ctl` counts Windows' devices
 as `waveOutGetNumDevs` and `waveInGetNumDevs` do at each start
 (`os::sound_devices`), and routes a VM on `dsound` by them
 (`qemu::sound_routing`): with no recording device the input device,
@@ -1673,6 +1674,58 @@ says so, and `doctor` says which devices there are.
 `dsound` started with its input device on `none`, the start warning so. The
 guest listed an output and an input "Apple Virtual Sound Device", and
 `afplay` of a system sound exited 0 (no one listened at the host).
+
+From vendor/qemu `e887a6a1`, `dsound` opens no device at its realize, which
+loads `dsound.dll` and finds `DirectSoundCreate` and
+`DirectSoundCaptureCreate` in it. Each voice opens its direction's default
+device as it starts, and the voices of a direction share it (read from code:
+`audio/dsoundaudio.c`, `audio/dsound_template.h`). So QEMU starts on `dsound`
+whatever devices Windows has, and reims-ctl's routing above is unchanged.
+- A voice whose device can't be opened, or whose buffer or device is lost,
+  logs one line, "dsound: playback buffer unavailable (HRESULT ...)" or
+  "dsound: capture buffer unavailable (HRESULT ...)", and tries again at
+  most once a second (`DSOUND_RETRY_NS`). When it works again it logs
+  "dsound: playback buffer recovered" (or "capture buffer recovered").
+- A lost playback buffer is restored in place where DirectSound restores
+  it; a capture buffer is made again. An error that names the device
+  (`DSERR_NODRIVER`, `DSERR_BUFFERLOST`, `AUDCLNT_E_DEVICE_INVALIDATED`,
+  `DSERR_INVALIDCALL`, `DSERR_GENERIC` and a few more) closes the device the
+  direction's voices share, and each voice opens the next one.
+- While it has no device, an output voice drops the guest's audio at the
+  voice's rate by the virtual clock, so the guest's stream keeps its pace
+  and nothing plays; an input voice gives the guest no audio at all, not
+  silence.
+
+**Measured** on the Windows host (2026-12-08, job `m3-max-93512`, a program
+of ours calling `DirectSoundCaptureCreate` as the backend does, on the host
+with no recording device): each call failed with `DSERR_NODRIVER` in 95 µs
+at the median (p10 94.4 µs, p90 98.8 µs, at most 129 µs, over 100 calls),
+and a process's first call took 47 to 53 ms. So a capture voice's retry
+costs about 0.1 ms a second. An output device's open (`DirectSoundCreate`
+and its cooperative level), which a voice makes when its device comes back,
+took 3.9 ms at the median.
+
+**Measured** on the Windows host (2026-12-08, job `m3-max-93518`, QEMU at
+`e887a6a1`, reims-ctl's command for a 26.7.2 x86-64 guest, a two-tone sine
+at -70 dBFS played by `afplay`), from QEMU's log, its `virtio_snd_*` traces
+and its audio session's peak meter:
+- From QEMU's start to the Dock and through a 30 s tone, QEMU logged no
+  `dsound:` line. The guest completed 11 to 12 periods a second, and QEMU's
+  session on the default output was active at the tone's level.
+- With a 70 s tone playing, the default output was moved to the host's
+  other output and back, and then the output QEMU played on was disabled
+  for 10 s and enabled again (by the Sound control panel's own calls).
+  QEMU logged nothing: Windows moved its session to the other output and
+  back.
+- With both outputs disabled for 6 s, QEMU logged "playback buffer
+  unavailable (HRESULT 0x88780096)", `DSERR_BUFFERLOST`, once. The guest
+  went on completing 10 to 12 periods a second, and its 70 s tone took
+  70.8 s. Less than 0.5 s after the outputs came back, QEMU logged
+  "playback buffer recovered", and its session was active at the tone's
+  level again.
+- With no output device, a `DirectSoundCreate` of our own program failed
+  with `DSERR_NODRIVER` in 163 µs at the median (10 calls, after a first of
+  10.4 ms), so an output voice's retry costs about 0.16 ms a second.
 
 On `dsound`, a guest's sound clicked: QEMU wrote audio into the part of
 DirectSound's buffer that DirectSound had already mixed. **Measured** on the

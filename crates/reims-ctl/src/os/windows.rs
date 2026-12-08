@@ -755,7 +755,7 @@ pub fn whpx_present() -> Option<bool> {
 }
 
 /// Whether Windows has a sound output device and a recording device, as waveOut and waveIn count
-/// them. QEMU's DirectSound opens the default of each as it starts.
+/// them. QEMU's DirectSound opens the default of each as its voices start.
 pub fn sound_devices() -> super::SoundDevices {
     use windows_sys::Win32::Media::Audio::{waveInGetNumDevs, waveOutGetNumDevs};
     // SAFETY: neither takes an argument.
