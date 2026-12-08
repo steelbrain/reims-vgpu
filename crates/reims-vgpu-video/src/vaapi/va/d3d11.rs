@@ -20,9 +20,11 @@
 //! their first texel, and nothing past it. The DXGI_FORMAT page lists both the normalised and the
 //! integer two-channel formats as an NV12 or P010 resource's chroma views. The chroma is read
 //! through the normalised one: a driver whose read of a decoded pool texture's chroma through the
-//! integer view (`R16G16_UINT`) answered at texel x the plane's 16-bit sample x/2 in both
-//! channels, as if the plane were one sample a texel, wrote striped chroma, while its luma through
-//! `R16_UINT` read right (read from a Windows host's diagnostic line, an Intel Arc 140T on driver
+//! integer view (`R8G8_UINT`, `R16G16_UINT`) answered each 16 bytes of the plane as the same 16
+//! bytes reordered, its Cb bytes first and then its Cr bytes (eight and eight at 8 bits; at 10,
+//! four Cb samples and then four Cr), wrote striped chroma, while its luma through the integer
+//! view (`R8_UINT`, `R16_UINT`) read right, at both depths and at every picture size logged, from
+//! 480x270 up (read from two of a Windows host's diagnostic logs, an Intel Arc 140T on driver
 //! 101.9150; not reproduced in the lab).
 //!
 //! A picture's targets are made without the [`PlaneDraw`]'s lock, as both devices' methods are
