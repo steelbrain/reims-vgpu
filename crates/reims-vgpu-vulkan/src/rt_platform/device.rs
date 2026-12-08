@@ -1891,6 +1891,21 @@ pub(crate) fn shared_options(
     (options, fences)
 }
 
+/// The formats Metal's `supports32BitFloatFiltering` answers for together: `R32Float`,
+/// `RG32Float` and `RGBA32Float` (`MTLDevice.h`), as Vulkan names them.
+const FLOAT32_FILTERED: [vk::Format; 3] = [
+    vk::Format::R32_SFLOAT,
+    vk::Format::R32G32_SFLOAT,
+    vk::Format::R32G32B32A32_SFLOAT,
+];
+
+/// `supports32BitFloatFiltering` of a device whose optimal-tiling features of
+/// [`FLOAT32_FILTERED`]'s formats, in its order, are `optimal`: yes only where each of the three
+/// filters linearly.
+fn float32_filtering(optimal: [vk::FormatFeatureFlags; 3]) -> bool {
+    (optimal.iter()).all(|f| f.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR))
+}
+
 /// What the answers of `device`, made with rt's floor answers `floor`, of `deviceUUID` `uuid`, on
 /// a host of `page_size`-byte pages, depend on ([`Facts`]).
 fn facts(
@@ -1908,11 +1923,12 @@ fn facts(
             instance.get_physical_device_features(physical),
         )
     };
+    let filtering = float32_filtering(FLOAT32_FILTERED.map(|format| {
+        // SAFETY: as above.
+        unsafe { instance.get_physical_device_format_properties(physical, format) }
+            .optimal_tiling_features
+    }));
     let float = vk::Format::R32G32B32A32_SFLOAT;
-    // SAFETY: as above.
-    let filtering = unsafe { instance.get_physical_device_format_properties(physical, float) }
-        .optimal_tiling_features
-        .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
     // SAFETY: as above.
     let msaa = unsafe {
         instance.get_physical_device_image_format_properties(
@@ -3401,6 +3417,36 @@ mod tests {
         for other in [T::OTHER, T::DISCRETE_GPU, T::VIRTUAL_GPU, T::CPU] {
             assert!(!integrated(other), "device type {}", other.as_raw());
         }
+    }
+
+    /// [`float32_filtering`] of a device whose `R32_SFLOAT`, `R32G32_SFLOAT` and
+    /// `R32G32B32A32_SFLOAT`, in that order, each sample in an optimal image, and filter linearly
+    /// where `linear` says yes.
+    fn float32_filtering_where(linear: [bool; 3]) -> bool {
+        let sampled = vk::FormatFeatureFlags::SAMPLED_IMAGE;
+        let filtered = sampled | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+        float32_filtering(linear.map(|yes| if yes { filtered } else { sampled }))
+    }
+
+    /// `supports32BitFloatFiltering` is yes on a device that filters `R32_SFLOAT`,
+    /// `R32G32_SFLOAT` and `R32G32B32A32_SFLOAT` linearly
+    #[test]
+    fn float32_filtering_is_true_where_all_three_filter() {
+        assert!(float32_filtering_where([true, true, true]));
+    }
+
+    /// `supports32BitFloatFiltering` is no on a device that filters `R32G32_SFLOAT` and
+    /// `R32G32B32A32_SFLOAT` linearly but not `R32_SFLOAT`: Metal's answer covers `R32Float`
+    #[test]
+    fn float32_filtering_is_false_without_r32f() {
+        assert!(!float32_filtering_where([false, true, true]));
+    }
+
+    /// `supports32BitFloatFiltering` is no on a device that filters `R32_SFLOAT` and
+    /// `R32G32B32A32_SFLOAT` linearly but not `R32G32_SFLOAT`: Metal's answer covers `RG32Float`
+    #[test]
+    fn float32_filtering_is_false_without_rg32f() {
+        assert!(!float32_filtering_where([true, false, true]));
     }
 
     /// Each fold counts what each over-copy metric rose by since the last, under its code, so the

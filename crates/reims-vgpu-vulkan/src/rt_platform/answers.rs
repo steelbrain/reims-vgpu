@@ -192,7 +192,9 @@ pub struct Facts {
     pub bc: bool,
     /// Whether rt enabled `VK_KHR_fragment_shader_barycentric`.
     pub barycentrics: bool,
-    /// Whether the device filters `R32G32B32A32_SFLOAT` linearly in an optimal image.
+    /// Whether the device filters `R32_SFLOAT`, `R32G32_SFLOAT` and `R32G32B32A32_SFLOAT` each
+    /// linearly in an optimal image: Metal's `supports32BitFloatFiltering` answers for
+    /// `R32Float`, `RG32Float` and `RGBA32Float` together (`MTLDevice.h`).
     pub float32_filtering: bool,
     /// Whether the device renders `R32G32B32A32_SFLOAT` at 4 samples.
     pub float32_msaa: bool,
