@@ -171,17 +171,19 @@ pub fn out_of_host_memory_count() -> u64 {
 /// with each command buffer begun of a process that holds such a copy (`escaped-copy-commits`), and
 /// as its decoder drops what names an object whose posted create the host refused
 /// (`refused-object-named`) or an `UPLOADS_WRITTEN` record (`uploads-written-dropped`), makes a
-/// `Managed` texture two copies on unified memory (`managed-texture-two-copies`), answers a dynamic
+/// `Managed` 2D texture two copies on unified memory where the platform refused its texture over
+/// the CPU copy (`managed-texture-two-copies`) or a 2D array two copies there, as the platform
+/// makes no texture over a 2D array's CPU copy (`managed-2d-array-two-copies`), answers a dynamic
 /// library's create other than OK (`dynamic-library-create-failed`) and makes no function handle
 /// (`function-handle-unmade`), fails a pipeline create's finish (`pipeline-finish-failed`),
 /// answers refused a compute pipeline create held for its stage's fill (`stage-create-refused`)
-/// and carries out no message a raise kept it from (`decode-faulted`), and as a pages block's runs
-/// meet another live block's (`pages-block-overlaps`, and the most live at once,
-/// `pages-block-overlaps-live-most`), the platform refuses a copy of the surfaces' device caches'
-/// own (`surface-copy-refused`) or a writers' fence update (`surface-fence-refused`) and the
-/// decoder a deferred block's `SURFACE_PAGES` (`surface-carry-refused`, and their bytes,
-/// `surface-carry-refused-bytes`), the platform refuses the display's view, colour table or frame
-/// (`display-view-refused`, `display-table-refused`, `display-frame-refused`), a ring-0 answer
+/// and carries out no message a raise kept it from (`decode-faulted`), and as the platform refuses
+/// a copy of the surfaces' device caches' own (`surface-copy-refused`) or a writers' fence update
+/// (`surface-fence-refused`) and the decoder a deferred block's `SURFACE_PAGES`
+/// (`surface-carry-refused`, and their bytes, `surface-carry-refused-bytes`), the platform refuses
+/// the display's view, colour table or frame (`display-view-refused`, `display-table-refused`,
+/// `display-frame-refused`), the decoder holds no live texture over a surface the guest presents,
+/// answered invalid (`present-surface-no-texture`), a ring-0 answer
 /// goes on its ring a frame or more late over a make (`slow-answer-over-make`, and the longest,
 /// `slow-answer-over-make-max-ns`) or meets the dispatches' first-use waits
 /// (`slow-answer-first-use-waits`, of `rt-first-use-variant-waits`), pipeline creates' replies

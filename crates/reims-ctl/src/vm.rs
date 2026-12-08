@@ -1362,13 +1362,13 @@ impl Vm {
     /// [`qmp_socket_outside`] the VM's directory, in the runtime directory, for every VM: Windows
     /// makes a Unix socket a reparse point, which exFAT and FAT32 do not hold, so QEMU could not
     /// listen in a VM's directory on such a drive. Elsewhere it is [`qmp_socket_in`] the VM's
-    /// directory where that path fits.
+    /// directory where that path fits, and the same socket outside it where it does not.
     pub fn qmp_socket_made(&self) -> PathBuf {
         let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
         if cfg!(windows) {
             qmp_socket_outside(&self.dir, &runtime, &short)
         } else {
-            qmp_socket_in(&self.dir, &self.config.name, &runtime, &short)
+            qmp_socket_in(&self.dir, &runtime, &short)
         }
     }
 
@@ -1424,26 +1424,17 @@ fn hashed_name(bytes: &[u8]) -> String {
     format!("{hash:016x}.qmp")
 }
 
-/// The QMP socket of the VM named `name` in `dir`: `qmp.sock` in `dir` where that path is
-/// shorter than 100 bytes; else `<name>.qmp` in `runtime`, where that fits a socket; else, for
-/// a long name, `<hash>.qmp` there, 16 hex digits of the name's FNV-1a hash; else, where a long
-/// `runtime` leaves no room even for that, `<hash>.qmp` in `short`, which always fits. A VM's
-/// socket stays where earlier reims-ctl put it wherever that path fits, so a VM it started is
-/// found.
-pub fn qmp_socket_in(dir: &Path, name: &str, runtime: &Path, short: &Path) -> PathBuf {
+/// The QMP socket of the VM in `dir`: `qmp.sock` in `dir` where that path is shorter than 100
+/// bytes, where earlier reims-ctl put it too, so a VM it started is found; else the socket
+/// [`qmp_socket_outside`] `dir`, named for the directory, as on Windows. A socket named for the
+/// VM would be one socket for same-named VMs of two lists of VMs, and the second QEMU to start
+/// would take its path from the first.
+pub fn qmp_socket_in(dir: &Path, runtime: &Path, short: &Path) -> PathBuf {
     let own = dir.join(OWN_QMP_SOCKET);
     if own.as_os_str().len() < 100 {
         return own;
     }
-    let named = runtime.join(format!("{name}.qmp"));
-    if named.as_os_str().len() <= SOCKET_PATH_MAX {
-        return named;
-    }
-    let hashed = runtime.join(hashed_name(name.as_bytes()));
-    if hashed.as_os_str().len() <= SOCKET_PATH_MAX {
-        return hashed;
-    }
-    short.join(hashed_name(name.as_bytes()))
+    qmp_socket_outside(dir, runtime, short)
 }
 
 /// The QMP socket of the VM in `dir`, outside it whatever the file system `dir` is on:
@@ -1683,32 +1674,34 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every VM name has a QMP socket that binds, with a runtime directory as long as macOS's
-    /// `$TMPDIR/reims-ctl-<uid>` and a VM directory too long for its own; and a VM keeps the
-    /// socket earlier reims-ctl gave it wherever that fits.
+    /// A VM directory too long for its own QMP socket has one that binds, named for the
+    /// directory ([`qmp_socket_outside`]), with a runtime directory as long as macOS's
+    /// `$TMPDIR/reims-ctl-<uid>`; a directory of the default length keeps its own socket, the path
+    /// earlier reims-ctl gave it, byte for byte.
     #[test]
-    fn every_name_has_a_qmp_socket_that_binds() {
+    fn a_long_vm_directory_has_a_qmp_socket_that_binds() {
         let dir = Path::new("/Users/someone/VMs").join("d".repeat(80));
         let runtime = Path::new("/var/folders/rk/50k022t15gq2j9zcy6wcfkh00000gn/T/reims-ctl-501");
         let short = Path::new("/tmp/reims-ctl-501");
         for n in 1..=64 {
-            let s = qmp_socket_in(&dir, &"n".repeat(n), runtime, short);
+            let d = dir.join("n".repeat(n));
+            let s = qmp_socket_in(&d, runtime, short);
             assert!(s.as_os_str().len() <= SOCKET_PATH_MAX, "{}", s.display());
+            assert_eq!(s, qmp_socket_outside(&d, runtime, short));
             assert_eq!(s.parent(), Some(runtime));
         }
+        // The default directories, on macOS and Linux, where alone this naming is used.
+        if cfg!(unix) {
+            for home in ["/Users/someone", "/home/someone"] {
+                let d = PathBuf::from(format!("{home}/.local/share/reims-ctl/vms/macos-26"));
+                let own = format!("{home}/.local/share/reims-ctl/vms/macos-26/qmp.sock");
+                let s = qmp_socket_in(&d, runtime, short);
+                assert_eq!(s.to_str(), Some(own.as_str()));
+            }
+        }
         assert_eq!(
-            qmp_socket_in(&dir, "macos-26", runtime, short),
-            runtime.join("macos-26.qmp")
-        );
-        assert_eq!(
-            qmp_socket_in(Path::new("/vms/a"), "a", runtime, short),
+            qmp_socket_in(Path::new("/vms/a"), runtime, short),
             Path::new("/vms/a/qmp.sock")
-        );
-        let long = "a".repeat(64);
-        let other = format!("{}b", "a".repeat(63));
-        assert_ne!(
-            qmp_socket_in(&dir, &long, runtime, short),
-            qmp_socket_in(&dir, &other, runtime, short)
         );
         // Bound where it falls, in the runtime directory or the short one: under a `$TMPDIR`
         // too long for even a hashed name, as a CI job's can be, the short one.
@@ -1721,7 +1714,7 @@ pub(crate) mod tests {
         for d in [&tmp, &short_tmp] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let s = qmp_socket_in(&dir, &long, &tmp, &short_tmp);
+        let s = qmp_socket_in(&dir, &tmp, &short_tmp);
         let bound =
             crate::os::UnixListener::bind(&s).and_then(|_l| crate::os::UnixStream::connect(&s));
         for d in [&tmp, &short_tmp] {
@@ -1729,6 +1722,40 @@ pub(crate) mod tests {
         }
         assert!(s.as_os_str().len() <= SOCKET_PATH_MAX, "{}", s.display());
         bound.unwrap_or_else(|e| panic!("{}: {e}", s.display()));
+    }
+
+    /// Two VMs of one name, in two lists of VMs, in directories too long for their own sockets,
+    /// get two sockets, each named for its VM's directory: one named for the VM would be one
+    /// path for both, which the second QEMU to start would take from the first.
+    #[test]
+    fn two_vms_of_one_name_in_two_long_directories_get_two_sockets() {
+        let config: VmConfig = toml::from_str(
+            r#"
+            name = "mac"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.qcow2"
+            [q35]
+            opencore = "opencore.qcow2"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            "#,
+        )
+        .unwrap();
+        let long = "d".repeat(80);
+        let at = |list: &str| Vm {
+            dir: PathBuf::from(format!("/Users/someone/{list}/{long}/mac")),
+            config: config.clone(),
+        };
+        let (a, b) = (at("first"), at("second"));
+        assert_eq!(a.name(), b.name());
+        assert_ne!(a.qmp_socket_made(), b.qmp_socket_made());
+        for vm in [&a, &b] {
+            let s = vm.qmp_socket_made();
+            assert_ne!(s.parent(), Some(vm.dir.as_path()), "{}", s.display());
+            assert!(s.as_os_str().len() <= SOCKET_PATH_MAX, "{}", s.display());
+        }
     }
 
     /// A `$TMPDIR` or `$XDG_RUNTIME_DIR` so long that not even a hashed name fits there puts the
@@ -1740,13 +1767,13 @@ pub(crate) mod tests {
         let runtime = Path::new("/Users/someone").join("t".repeat(88));
         let short = Path::new("/tmp/reims-ctl-4294967295");
         for n in 1..=64 {
-            let s = qmp_socket_in(&dir, &"n".repeat(n), &runtime, short);
+            let s = qmp_socket_in(&dir.join("n".repeat(n)), &runtime, short);
             assert!(s.as_os_str().len() <= SOCKET_PATH_MAX, "{}", s.display());
             assert_eq!(s.parent(), Some(short), "{n}");
         }
         let fits = Path::new("/Users/someone").join("t".repeat(60));
         assert_eq!(
-            qmp_socket_in(&dir, &"n".repeat(64), &fits, short).parent(),
+            qmp_socket_in(&dir.join("n".repeat(64)), &fits, short).parent(),
             Some(fits.as_path())
         );
         #[cfg(unix)]

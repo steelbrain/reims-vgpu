@@ -597,9 +597,9 @@ code:
   honour faults it the same way, except one to an object whose create the host refused, whose uses
   are dropped (`decode/refused.rs`).
 - **The window's draw** imports the region's pages under the scanout as a no-copy buffer on the
-  platform and blits the scanout out of it into each drawable, on the GPU, with no copy on the CPU
-  (`sink.rs`); the buffer's deallocator holds the region, so it stays mapped until the GPU has let
-  the buffer go, after the device and the window.
+  platform and draws the scanout from it into each drawable by a render pass, on the GPU, with no
+  copy on the CPU and none into the drawable (`sink.rs`); the buffer's deallocator holds the
+  region, so it stays mapped until the GPU has let the buffer go, after the device and the window.
 
 ---
 

@@ -18,10 +18,13 @@
 // newResidencySetWithDescriptor:error:, its error out set to nil from an error it held: the x86
 // device's nil, as the x86 Macs answer (measured: macOS 26.7.1, the AMD Radeon Pro 5300M and the
 // Intel UHD 630), and the arm64 device's set of its own; the refusals Metal answers at a URL before it reads it
-// (checkUrlRefusals); and that each call Metal's device ends the process at for its argument
+// (checkUrlRefusals); the device's `name` from the host's GPU name, on either guest
+// (checkName); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
 #import <Foundation/Foundation.h>
+
+#include "reims_graphics_wire.h"
 
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -241,6 +244,68 @@ void checkTargetDeviceArchitecture(Class device)
 		                                cpuType, subType, (unsigned long long)driver, combined]);
 }
 
+// The device's `name` (src/RgfxMetalDevice.mm) from the host's GPU name in the caps it holds. On
+// an x86-64 guest it is the x86-64 name (rgfxMetalNameOf, src/RgfxCaps.hpp): the host's name as it
+// is where it begins with the word AMD, as an AMD GPU's name does on RADV ("AMD Radeon RX 7900 XTX
+// (RADV NAVI31)") and on AMD's own driver ("AMD Radeon 780M Graphics"), and else "AMD - " and the
+// name without "Intel" and "NVIDIA", "Radeon RX 580 Series" too. On an arm64 guest it is the host's
+// name whole. A host that gave no name, or caps never loaded, is "AMD - reims-graphics" on x86-64
+// and "reims-graphics" on arm64. The device is made with +alloc alone and never released (no init
+// opens an accelerator, so its dealloc would run on a device none made), and the bundle's own
+// RgfxCaps::load takes each name into its caps, which the device's `caps` gives.
+void checkName(Class device, const char *bundle)
+{
+	using Load = bool (*)(void *caps, const RgfxDeviceInfo &info);
+	void *image = dlopen(bundle, RTLD_NOW | RTLD_NOLOAD);
+	const auto load = image ? reinterpret_cast<Load>(dlsym(image, "_ZN8RgfxCaps4loadERK14RgfxDeviceInfo")) : nullptr;
+	SEL nameSel = sel_registerName("name"), capsSel = sel_registerName("caps");
+	if (load == nullptr || class_getInstanceMethod(device, capsSel) == nullptr) {
+		fail(@"the bundle exports no RgfxCaps::load, or the device answers no caps");
+		return;
+	}
+	id d = ((id(*)(id, SEL))objc_msgSend)((id)device, sel_registerName("alloc"));
+	const auto nameOf = [&]() {
+		NSString *name = ((NSString * (*)(id, SEL)) objc_msgSend)(d, nameSel);
+		return std::string(name != nil ? name.UTF8String : "(nil)");
+	};
+#if defined(__x86_64__)
+	const bool x86 = true;
+#else
+	const bool x86 = false;
+#endif
+	const std::string none = x86 ? "AMD - reims-graphics" : "reims-graphics";
+	if (nameOf() != none)
+		fail([NSString stringWithFormat:@"name with no caps loaded answers \"%s\" (want \"%s\")", nameOf().c_str(), none.c_str()]);
+	const struct {
+		const char *host;
+		const char *x86;
+	} cases[] = {
+	    {"AMD Radeon RX 7900 XTX (RADV NAVI31)", "AMD Radeon RX 7900 XTX (RADV NAVI31)"},
+	    {"AMD Radeon 780M Graphics (RADV PHOENIX)", "AMD Radeon 780M Graphics (RADV PHOENIX)"},
+	    {"AMD Radeon 780M Graphics", "AMD Radeon 780M Graphics"},
+	    {"Radeon RX 580 Series", "AMD - Radeon RX 580 Series"},
+	    {"NVIDIA GeForce RTX 3090", "AMD - GeForce RTX 3090"},
+	    {"Intel(R) Iris(R) Xe Graphics (RPL-P)", "AMD - Iris(R) Xe Graphics (RPL-P)"},
+	    {"", nullptr},
+	};
+	void *caps = const_cast<void *>(((const void *(*)(id, SEL))objc_msgSend)(d, capsSel));
+	for (const auto &c : cases) {
+		static RgfxDeviceInfo info;
+		memset(&info, 0, sizeof(info));
+		info.version = RGFX_DEVICE_INFO_VERSION;
+		info.name_len = static_cast<uint32_t>(strlen(c.host));
+		memcpy(info.name, c.host, info.name_len);
+		if (!load(caps, info)) {
+			fail([NSString stringWithFormat:@"RgfxCaps::load refused a device info of \"%s\"", c.host]);
+			continue;
+		}
+		const std::string want = !c.host[0] ? none : x86 ? c.x86 : c.host;
+		if (nameOf() != want)
+			fail([NSString stringWithFormat:@"name of the host's \"%s\" answers \"%s\" (want \"%s\")", c.host,
+			                                nameOf().c_str(), want.c_str()]);
+	}
+}
+
 // The device's refusals at a URL that Metal answers before it reads the URL: newArchiveWithURL:error:
 // a device without Metal 4's, and newBinaryLibraryWithOptions:url:error: of no option, "At least one
 // option must be set.", each at every URL, nil among them (measured: macOS 26.7.1, the AMD Radeon
@@ -379,6 +444,7 @@ int main(int argc, char **argv)
 		checkTargetDeviceArchitecture(device);
 		checkResidencySetAnswer(device);
 		checkUrlRefusals(device);
+		checkName(device, argv[1]);
 		for (const Death &d : kDeaths)
 			checkDies(d, argv[1]);
 		NSDictionary<NSString *, NSValue *> *ours = ownMethods(device);

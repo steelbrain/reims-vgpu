@@ -142,7 +142,7 @@
 //! over one in.
 //!
 //! **Its pipeline cache past its bound.** rt's reaper replaces the device's `VkPipelineCache` with
-//! a fresh, empty one at a look that finds it past its bound of 128 MiB, and the pipelines the old
+//! a fresh, empty one at a look that finds it past its bound of 256 MiB, and the pipelines the old
 //! one held compile again where made again (rt's `Metrics::pipeline_caches_replaced`); and rt skips
 //! a write of the cache's data over the device's blob where the data is past that bound, as at the
 //! device's teardown where the cache grew past it after the reaper's last look, so the blob keeps
@@ -296,6 +296,16 @@
 //! carries them as an amount, [`STENCIL_BIT_DRAWS_CODE`], so a host's line says whether its draws
 //! took that route.
 //!
+//! **Its executions of indirect command buffers.** rt counts each execution of an indirect command
+//! buffer's commands that a render encoder recorded, each `executeCommandsInBuffer:withRange:` and
+//! `executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:` that rt answered `Ok`, an empty
+//! range's included (`Metrics::indirect_executions`), and the commands their ranges named: a range
+//! the CPU gives by its length, and a range a buffer holds, which only the GPU reads, by the
+//! indirect command buffer's size, the most it runs (`Metrics::indirect_execution_commands`). Metal
+//! counts neither. The counts line carries both as amounts, [`INDIRECT_EXECUTIONS_CODE`] and
+//! [`INDIRECT_EXECUTION_COMMANDS_CODE`], so a host's line says how many executions its draws took
+//! and how many commands they reached; no count of the library's own is kept.
+//!
 //! **Its Direct3D 11 planes' hand-overs.** On Windows, each submission whose command buffers keep
 //! a plane of a Direct3D 11 surface (`super::d3d11_surface`), or whose uploads copy into or out of
 //! one, acquires those planes from `VK_QUEUE_FAMILY_EXTERNAL` in a command buffer of rt's own
@@ -363,7 +373,7 @@
 //! the texture blocks held whole (`texture_block_held_bytes`), and the Private blocks taken and not
 //! given back (`private_take_bytes`). A fifth is the size of the data in the device's
 //! `VkPipelineCache` (`pipeline_cache_bytes`), which rt measures at its seed and when its reaper
-//! last looked, once creation was quiet, and which falls when the reaper replaces a cache past 128
+//! last looked, once creation was quiet, and which falls when the reaper replaces a cache past 256
 //! MiB with a fresh one. Two more are the resolve images a device holds (`resolve_images`) and the
 //! bytes of their memory (`resolve_image_bytes`), and two the plane stand-ins it holds
 //! (`plane_stand_ins`, above) and the bytes of theirs (`plane_stand_in_bytes`). Two are the
@@ -594,12 +604,12 @@ pub const RESTORING_MAKE_SHARED_WAIT_NS_CODE: &str = "rt-restoring-make-shared-w
 pub const EXPORTED_BLOCKS_ADDRESSED_CODE: &str = "rt-exported-blocks-addressed";
 
 /// The code of the replacements of the device's `VkPipelineCache` by a fresh, empty one past its
-/// bound of 128 MiB (`Metrics::pipeline_caches_replaced`), an amount on the counts line
+/// bound of 256 MiB (`Metrics::pipeline_caches_replaced`), an amount on the counts line
 /// ([`fold_metrics`]).
 pub const PIPELINE_CACHES_REPLACED_CODE: &str = "rt-pipeline-caches-replaced";
 
 /// The code of the writes of the pipeline cache's data over the device's blob that rt skipped
-/// because the data was past the bound of 128 MiB (`Metrics::pipeline_cache_writes_skipped`),
+/// because the data was past the bound of 256 MiB (`Metrics::pipeline_cache_writes_skipped`),
 /// an amount on the counts line ([`fold_metrics`]).
 pub const PIPELINE_CACHE_WRITES_SKIPPED_CODE: &str = "rt-pipeline-cache-writes-skipped";
 
@@ -750,6 +760,16 @@ pub const ATTACHMENT_READ_COPY_BEYOND_HELD_CODE: &str = "rt-attachment-read-copy
 /// ([`fold_metrics`]).
 pub const STENCIL_BIT_DRAWS_CODE: &str = "rt-stencil-bit-draws";
 
+/// The code of the executions of an indirect command buffer's commands that render encoders
+/// recorded, an empty range's included (`Metrics::indirect_executions`), an amount on the counts
+/// line ([`fold_metrics`]).
+pub const INDIRECT_EXECUTIONS_CODE: &str = "rt-indirect-executions";
+
+/// The code of the commands those executions' ranges named, a range in a buffer counted at the
+/// indirect command buffer's size (`Metrics::indirect_execution_commands`), an amount on the
+/// counts line ([`fold_metrics`]).
+pub const INDIRECT_EXECUTION_COMMANDS_CODE: &str = "rt-indirect-execution-commands";
+
 /// The code of the most bytes of preprocess regions that executions of indirect command buffers
 /// held at a look (`Gauges::preprocess_used_bytes`, [`note_gauges`]).
 pub const PREPROCESS_USED_MOST_CODE: &str = "rt-preprocess-used-bytes-most";
@@ -847,13 +867,14 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// that read one in place on a device without it and the in-pass barriers before such reads, the
 /// copies into attachments' shadows on a device without it, their bytes and those bytes by read
 /// and by moment, the draws of stencil
-/// output by bits, the main pipelines the states' finishes made and their nanoseconds, the
+/// output by bits, the executions of indirect command buffers and the commands their ranges
+/// named, the main pipelines the states' finishes made and their nanoseconds, the
 /// first-use waits for an unfinished main pipeline and their nanoseconds, the over-copies of a
 /// kind rt kept none of, the flushes and invalidates of Shared memory, their bytes and the calls
 /// that failed, and the restoring makes, their two waits' nanoseconds, the submissions their
 /// waits began behind, and those of them whose restore rode uploads of shared memory and their
 /// waits' nanoseconds.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 61;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 63;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -889,7 +910,8 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// moves out of the undefined layout, its draws' reads of their own attachments through the
 /// feedback loop, its draws' reads of them in place on a device without it and its in-pass barriers
 /// before those, and its copies into the attachments' shadows on a device without it, its draws of
-/// stencil output by bits, its states' finishes and their waits, its over-copies of a kind rt kept
+/// stencil output by bits, its executions of indirect command buffers and the commands they named,
+/// its states' finishes and their waits, its over-copies of a kind rt kept
 /// none of, its flushes and invalidates of Shared memory and its restoring makes and their waits
 /// rose by since the last fold
 /// ([`folded_counts`]), so the counts line carries their totals, then its maxima
@@ -1102,7 +1124,9 @@ fn over_copy_kind_line(
 /// ([`IN_PASS_BARRIERS_CODE`]), the copies into attachments' shadows on a device without it
 /// ([`ATTACHMENT_READ_COPIES_CODE`]) and their bytes
 /// ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the draws of stencil output by bits
-/// ([`STENCIL_BIT_DRAWS_CODE`]), the main pipelines the states' finishes made
+/// ([`STENCIL_BIT_DRAWS_CODE`]), the executions of indirect command buffers
+/// ([`INDIRECT_EXECUTIONS_CODE`]) and the commands their ranges named
+/// ([`INDIRECT_EXECUTION_COMMANDS_CODE`]), the main pipelines the states' finishes made
 /// ([`FINISHED_PIPELINES_CODE`]) and their nanoseconds ([`FINISHED_PIPELINE_NS_CODE`]), the
 /// first-use waits for an unfinished main pipeline ([`UNFINISHED_WAITS_CODE`]) and their
 /// nanoseconds ([`UNFINISHED_WAIT_NS_CODE`]), the over-copies of a kind rt kept none of
@@ -1199,6 +1223,11 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
             m.attachment_read_copy_bytes_beyond_held,
         ),
         (STENCIL_BIT_DRAWS_CODE, m.stencil_bit_draws),
+        (INDIRECT_EXECUTIONS_CODE, m.indirect_executions),
+        (
+            INDIRECT_EXECUTION_COMMANDS_CODE,
+            m.indirect_execution_commands,
+        ),
         (FINISHED_PIPELINES_CODE, m.finished_pipelines),
         (FINISHED_PIPELINE_NS_CODE, m.finished_pipeline_nanos),
         (UNFINISHED_WAITS_CODE, m.first_use_unfinished_waits),
@@ -1264,6 +1293,14 @@ pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_CO
     )
 }
 
+/// The over-copy metrics of the process's device now, each with its code as the counts line
+/// names it ([`over_copy_counts`]): a diagnostic's read, which folds nothing into the counts
+/// (`reims-vgpu`'s line of the copies so far, `graphics::copy_counts`); `None` before a device
+/// is made.
+pub fn over_copy_counts_now() -> Option<Vec<(&'static str, u64)>> {
+    metrics().map(|m| over_copy_counts(&m).to_vec())
+}
+
 /// rt's metrics of the process's device now (`super::diag`); `None` before it is made.
 pub(super) fn metrics() -> Option<rt::Metrics> {
     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())
@@ -1272,6 +1309,12 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
 /// rt's gauges of the process's device now (`super::diag`); `None` before it is made.
 pub(super) fn gauges() -> Option<rt::Gauges> {
     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.gauges())
+}
+
+/// The process's device's live `VkDeviceMemory` allocations now (rt's `Gauges::blocks`): a
+/// diagnostic's read, by reims-vgpu's trip line; `None` before the device is made.
+pub fn live_blocks_now() -> Option<u64> {
+    gauges().map(|g| g.blocks)
 }
 
 /// rt's last ended makes of compute kernels' pipelines for a dispatch's variant, of the process's
@@ -3392,8 +3435,8 @@ mod tests {
     /// layout, the draws that read an attachment of their own pass through the feedback loop,
     /// those that read one in place on a device without it and the in-pass barriers before such
     /// reads, the copies into attachments' shadows on a device without it and their bytes, the
-    /// draws of
-    /// stencil output by bits, the main pipelines the states' finishes made and their
+    /// draws of stencil output by bits, the executions of indirect command buffers and the
+    /// commands their ranges named, the main pipelines the states' finishes made and their
     /// nanoseconds, the first-use waits for an unfinished main pipeline and their nanoseconds, the
     /// over-copies of a kind rt kept none of, the flushes and invalidates of Shared memory, their
     /// bytes and the calls that failed, and the restoring makes, their two waits' nanoseconds, the
@@ -3459,6 +3502,8 @@ mod tests {
             ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE,
             ATTACHMENT_READ_COPY_BEYOND_HELD_CODE,
             STENCIL_BIT_DRAWS_CODE,
+            INDIRECT_EXECUTIONS_CODE,
+            INDIRECT_EXECUTION_COMMANDS_CODE,
             FINISHED_PIPELINES_CODE,
             FINISHED_PIPELINE_NS_CODE,
             UNFINISHED_WAITS_CODE,
@@ -3531,6 +3576,8 @@ mod tests {
         m.attachment_read_copy_bytes_after_barrier = 262_144;
         m.attachment_read_copy_bytes_beyond_held = 262_144;
         m.stencil_bit_draws = 8;
+        m.indirect_executions = 4;
+        m.indirect_execution_commands = 96;
         m.finished_pipelines = 2;
         m.finished_pipeline_nanos = 12_000_000;
         m.first_use_unfinished_waits = 1;
@@ -3599,6 +3646,8 @@ mod tests {
         m.attachment_read_copy_bytes_after_barrier = 3 * 262_144;
         m.attachment_read_copy_bytes_beyond_held = 3 * 262_144;
         m.stencil_bit_draws = 8 + 16;
+        m.indirect_executions = 4 + 6;
+        m.indirect_execution_commands = 96 + 150;
         m.finished_pipelines = 5;
         m.finished_pipeline_nanos = 12_000_000 + 6_750_000;
         m.first_use_unfinished_waits = 3;
@@ -3625,9 +3674,9 @@ mod tests {
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 5, 3, 98_304, 9, 4,
                 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
                 14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17, 3,
-                3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 5, 18_750_000, 3,
-                1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000, 7, 2,
-                7_000_000
+                3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
+                18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000,
+                7, 2, 7_000_000
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);

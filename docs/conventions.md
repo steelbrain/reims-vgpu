@@ -193,11 +193,15 @@ repeats the ones code cites.
     `refused-object-named`, each use of an object whose posted create the
     host refused, what named it dropped (`graphics/decode/refused.rs`);
     `uploads-written-dropped`, an `UPLOADS_WRITTEN` record of no `Managed`
-    buffer, or past one, dropped, its command buffer running on, and
-    `managed-texture-two-copies`, a `Managed` texture of a shape that lies
-    over its CPU copy, on unified memory, that the platform made two copies
-    (`graphics/decode/managed.rs`); `dynamic-library-create-failed`, a
-    dynamic library's create answered other than `RGFX_STATUS_OK`;
+    buffer, or past one, dropped, its command buffer running on,
+    `managed-texture-two-copies`, a one-slice `Managed` 2D texture that
+    lies over its CPU copy, on unified memory, whose texture over that copy
+    the platform refused, so that it is two copies, and
+    `managed-2d-array-two-copies`, a one-level `Managed` 2D array on unified
+    memory that is two copies as the platform makes no texture over a 2D
+    array's CPU copy, the Vulkan platform's form for every such array and
+    no refusal (`graphics/decode/managed.rs`); `dynamic-library-create-failed`,
+    a dynamic library's create answered other than `RGFX_STATUS_OK`;
     `function-handle-unmade`, a `FUNCTION_HANDLE_CREATE` whose function the
     platform made none of, answered refused;
     `pipeline-finish-failed`, a pipeline create whose make's second step
@@ -350,10 +354,33 @@ repeats the ones code cites.
     microseconds; `private-take-span` and `private-take-span-us`, those of
     them longer than the guest's 16 MiB block, an object's own span, and the
     source's time for them; `private-take-lane-us-most`, the longest a take
-    held the thread that carried it out), `managed-at-copy-unkept`, the
-    `Managed` buffers' creates at their CPU copies' addresses that the
-    platform made at others, kept there (docs/graphics-kext/design.md,
-    "Managed buffers at their copies"),
+    held the thread that carried it out), the views' let-go worker's
+    (`views-let-go-held-most-kib`, the most KiB of guest pages that the
+    views waiting there to be let go of held at once, the mappings'
+    teardowns that pass its bound and the releases deferred included: a
+    teardown one a view, of at most the kext's 16,384 blocks and the cache's
+    views within its bound of 1 GiB of guest pages, and on
+    Linux within the views' budget of `vm.max_map_count` less 16,384
+    mappings, 49,146 at the kernel's default, and the deferred
+    releases at most the kext's 256 unanswered; `views-let-go-deferred-jobs`
+    and `views-let-go-deferred-bytes`, the blocks' releases deferred at its
+    bound, ring 0 going on, by the bound they met as they came, its 256 jobs
+    all taken, else its 1 GiB; `views-let-go-answer-held-most-ns`, the most
+    nanoseconds a release's answer waited for its let-go there, from its
+    hand-over on ring 0; `views-let-go-bound-waits-jobs` and
+    `views-let-go-bound-waits-bytes`, the age's looks that waited for room
+    at its bound, by the bound they met: no degradation,
+    `graphics/decode/views_let_go.rs`, "The bound"), the cache of views'
+    (`views-cached-most-kib`, `views-cached-imports-most` and
+    `views-cached-mappings-most`, the most KiB of guest pages, imports of
+    them and kernel mappings, a mapping a run, that the views the cache kept
+    at once held, as its bounds left them: at most 1 GiB, and the imports
+    of the views blocks hold with those of the latest 96 no block holds
+    (`KEPT_IMPORTS`); and `views-cached-most`, the most views it kept at
+    once: no degradation, `graphics/decode/surface_pages/cache.rs`),
+    `managed-at-copy-unkept`, the `Managed` buffers' creates at their CPU
+    copies' addresses that the platform made at others, kept there
+    (docs/graphics-kext/design.md, "Managed buffers at their copies"),
     `destroys-at-rt-address-in-flight-<kind>`, the objects made at the
     platform's own address, a pin it did not keep or none, whose
     `OBJECT_DESTROY` came while a command buffer of their context was posted
@@ -372,7 +399,11 @@ repeats the ones code cites.
     read and drawable format, whose draws took the colour's pass: "The
     colour as a table"; `display-frame-refused`, a frame of the window the
     platform refused a pass or a command of, not presented, the window
-    keeping its last complete frame: "A refused encode"), the surfaces' device
+    keeping its last complete frame: "A refused encode";
+    `present-surface-no-texture`, a guest's present of a surface over which
+    the decoder held no live texture, answered `RGFX_STATUS_INVALID_ARGUMENT`
+    with nothing shown, counted apart from `rt-presents`: `graphics.rs`),
+    the surfaces' device
     caches' (`surface-copy-refused`, a copy of the host's own between a cache,
     its shapes, its wide home and its pages that the platform refused a
     command or the encoder of, counted at each refusal and made again only at
@@ -394,12 +425,9 @@ repeats the ones code cites.
     are not whole guest pages summing to its surface's bytes in the guest's
     RAM, or carry no page, answered `RGFX_STATUS_INVALID_ARGUMENT` with
     nothing made, with `surface-carry-refused-bytes`, those surfaces' bytes
-    summed: `graphics/decode/mod.rs`; `pages-block-overlaps`, a pages
-    block whose runs met another live pages block's as its import was
-    made, once a block, and `pages-block-overlaps-live-most`, the most such
-    blocks live at once: `graphics/decode/surface_pages/overlaps.rs`), the
-    pool's (`pool-host-memory-refused`, a take of host memory refused, the
-    host giving no memory or the device not importing it:
+    summed: `graphics/decode/mod.rs`), the pool's
+    (`pool-host-memory-refused`, a take of host memory refused, the host
+    giving no memory or the device not importing it:
     `pool/host_memory_blocks.rs`; and its takes' and zeroer's work:
     `pool-take-zeroed-bytes`, the bytes the take workers zeroed,
     `pool-take-zero-skipped-prezeroed-bytes`, a carve's bytes they did not

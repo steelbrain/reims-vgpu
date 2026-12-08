@@ -282,13 +282,21 @@ pub fn create_with(
                 DOWNLOAD_ELSEWHERE,
             )?;
         }
-        // A macOS whose x86-64 guests the host's CPU cannot run is refused before its download
-        // where the asked version names it, and after it where only the download does (a build).
-        let asked = asked_major(&d.version, &reims_util::versions);
-        if let Some(why) = asked.and_then(crate::host::without_avx2) {
-            bail!("{why}");
+        // A macOS below 11, which reims-ctl does not download, and one whose x86-64 guests the
+        // host's CPU cannot run, are refused before the download where the asked version names
+        // it, by reims-util's whole list, and after it where only the download does (a build).
+        if let Some(v) = asked_version(&d.version, &reims_util::listed) {
+            if !reims_util::downloads(&v) {
+                bail!("{}", reims_util::not_downloaded(&v));
+            }
+            if let Some(why) = crate::host::without_avx2(reims_util::major(&v)) {
+                bail!("{why}");
+            }
         }
         let i = reims_util::installer(&d, progress)?;
+        if !reims_util::downloads(&i.version) {
+            bail!("{}", reims_util::not_downloaded(&i.version));
+        }
         if let Some(why) = crate::host::without_avx2(reims_util::major(&i.version)) {
             bail!("{why}");
         }
@@ -1090,26 +1098,31 @@ fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
     })
 }
 
-/// The number of the macOS `asked` names, as `--macos` takes it, without a download: a number
-/// ("26") or a release ("26.6.2") by itself, a name ("tahoe") or `latest` by reims-util's list of
-/// `versions`, newest first. None for a build ("25G83"), which only its download names, or where
-/// the list cannot be read.
-fn asked_major(
+/// The version of the macOS `asked` names, as `--macos` takes it, without a download: a number
+/// ("26") or a release ("26.6.2") by itself, a name or `latest` by reims-util's list of
+/// `versions`, newest first, as that macOS's number ("26"). A name is taken in the forms
+/// reims-util takes: its slug or its name, in any case, with or without spaces, hyphens and
+/// "macOS" before it ("high-sierra", "High Sierra", "highsierra", "macOS High Sierra"). None for
+/// a build ("25G83"), which only its download names, or where the list cannot be read.
+fn asked_version(
     asked: &str,
     versions: &dyn Fn() -> Result<Vec<reims_util::Version>>,
-) -> Option<u32> {
-    let a = asked.trim();
+) -> Option<String> {
+    let a = asked.trim().to_ascii_lowercase();
+    let a = a.strip_prefix("macos").unwrap_or(&a).trim();
     let first = a.split('.').next().unwrap_or_default();
     if !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit()) {
-        return first.parse().ok();
+        return Some(a.to_string());
     }
     let list = versions().ok()?;
-    let v = if a.eq_ignore_ascii_case("latest") {
+    let squash = |s: &str| s.to_ascii_lowercase().replace([' ', '-'], "");
+    let v = if a == "latest" {
         list.first()
     } else {
-        list.iter().find(|v| v.slug.eq_ignore_ascii_case(a))
+        list.iter()
+            .find(|v| squash(&v.slug) == squash(a) || squash(v.short_name()) == squash(a))
     }?;
-    v.number().split('.').next()?.parse().ok()
+    Some(v.number().to_string())
 }
 
 fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageFormat) -> VmConfig {
@@ -1749,9 +1762,9 @@ mod tests {
     use super::*;
 
     /// The macOS `--macos` asks for is known before its download by its number, its release, its
-    /// name or `latest`, the newest of reims-util's list; a build is not, nor a name where the
-    /// list can't be read. A create refuses macOS 13 and later before its download on a CPU
-    /// without AVX2 by it (crate::host::without_avx2).
+    /// name in any form reims-util takes or `latest`, the newest of reims-util's list; a build is
+    /// not, nor a name where the list can't be read. A create refuses macOS below 11, and macOS
+    /// 13 and later on a CPU without AVX2 (crate::host::without_avx2), before its download by it.
     #[test]
     fn the_asked_macos_is_known_before_its_download_but_a_build_s() {
         let v = |name: &str, slug: &str| reims_util::Version {
@@ -1762,16 +1775,91 @@ mod tests {
             Ok(vec![
                 v("macOS Tahoe 26", "tahoe"),
                 v("macOS Sequoia 15", "sequoia"),
+                v("macOS Big Sur 11", "big-sur"),
+                v("macOS High Sierra 10.13", "high-sierra"),
             ])
         };
-        assert_eq!(asked_major("26", &list), Some(26));
-        assert_eq!(asked_major("26.6.2", &list), Some(26));
-        assert_eq!(asked_major("15.7.4", &list), Some(15));
-        assert_eq!(asked_major("tahoe", &list), Some(26));
-        assert_eq!(asked_major("Sequoia", &list), Some(15));
-        assert_eq!(asked_major("latest", &list), Some(26));
-        assert_eq!(asked_major("25G83", &list), None);
-        assert_eq!(asked_major("tahoe", &|| bail!("no reims-util")), None);
+        let asked = |a: &str| asked_version(a, &list);
+        assert_eq!(asked("26").as_deref(), Some("26"));
+        assert_eq!(asked("26.6.2").as_deref(), Some("26.6.2"));
+        assert_eq!(asked("15.7.4").as_deref(), Some("15.7.4"));
+        assert_eq!(asked("macOS 10.15").as_deref(), Some("10.15"));
+        assert_eq!(asked("tahoe").as_deref(), Some("26"));
+        assert_eq!(asked("Sequoia").as_deref(), Some("15"));
+        for name in ["big-sur", "Big Sur", "bigsur", "macOS Big Sur"] {
+            assert_eq!(asked(name).as_deref(), Some("11"), "{name}");
+        }
+        for name in [
+            "high-sierra",
+            "High Sierra",
+            "HIGHSIERRA",
+            "macOS High Sierra",
+        ] {
+            assert_eq!(asked(name).as_deref(), Some("10.13"), "{name}");
+        }
+        assert_eq!(asked("latest").as_deref(), Some("26"));
+        assert_eq!(asked("25G83"), None);
+        assert_eq!(asked("cheetah"), None);
+        assert_eq!(asked_version("tahoe", &|| bail!("no reims-util")), None);
+    }
+
+    /// A create refuses macOS below 11, which reims-ctl does not download, before any download
+    /// where `--macos` names it, by number, release or a name reims-util's whole list gives
+    /// one, and after the download where only that names it (a build): reims-util downloads
+    /// nothing in the first case, and no VM is made in either.
+    #[test]
+    fn a_create_refuses_to_download_macos_below_11() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("create-below-11");
+        let downloaded = env.root.join("downloaded");
+        let list = r#"{"event":"done","result":[{"name":"macOS Tahoe 26","slug":"tahoe"},{"name":"macOS Big Sur 11","slug":"big-sur"},{"name":"macOS Catalina 10.15","slug":"catalina"},{"name":"macOS High Sierra 10.13","slug":"high-sierra"}]}"#;
+        // A build's offline installer, which turns out to be macOS 10.15.7's.
+        let done =
+            r#"{"event":"done","result":{"installer":{"version":"10.15.7"},"image":"/x.img"}}"#;
+        let script = format!(
+            "#!/bin/sh\nif [ \"$2 $3\" = 'online-installer list' ]; then echo '{list}'; exit; fi\n\
+             touch '{}'\necho '{done}'\n",
+            downloaded.display()
+        );
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        let dir = env.root.join("vms/t");
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let refused = |version: &str, offline: bool| {
+            let spec = Spec {
+                dir: Some(dir.clone()),
+                profile: Some(Profile::Q35X86_64),
+                disk: Some(DiskSource::New { size_mib: 1024 }),
+                macos: Some(Download {
+                    version: version.into(),
+                    offline,
+                }),
+                ..Spec::new("t")
+            };
+            let e = format!("{:#}", create(spec, host, &mut |_| {}).unwrap_err());
+            assert!(!dir.exists(), "{version}: {e}");
+            assert!(Registry::load().unwrap().find("t").is_none(), "{version}");
+            e
+        };
+        let not = |v: &str| format!("reims-ctl downloads macOS 11 and later, not macOS {v}");
+        for (asked, v) in [
+            ("10.15", "10.15"),
+            ("10.15.7", "10.15.7"),
+            ("10", "10"),
+            ("catalina", "10.15"),
+            ("High Sierra", "10.13"),
+            ("macOS High Sierra", "10.13"),
+        ] {
+            assert_eq!(refused(asked, false), not(v), "{asked}");
+            assert_eq!(refused(asked, true), not(v), "{asked} offline");
+            assert!(!downloaded.exists(), "{asked}: reims-util downloaded");
+        }
+        // A build is downloaded first, and refused once its download names macOS 10.15.7.
+        assert_eq!(refused("19H15", true), not("10.15.7"));
+        assert!(downloaded.exists());
     }
 
     thread_local! {

@@ -507,7 +507,7 @@ fn preflight_on(vm: &Vm, host: Host, kernel: &dyn Fn() -> Option<(u32, u32)>) ->
                 );
             }
             if !c.usb.is_empty() && host.os != Os::Linux {
-                bail!("{}", crate::usb::LINUX_ONLY);
+                bail!("{}", crate::usb::ONLY);
             }
         }
     }
@@ -1064,6 +1064,8 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         }),
         Profile::Q35X86_64 => None,
     };
+    let nested_vmx = crate::host::kvm_nested_vmx();
+    let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
     let avx512_xstate = avx512_xstate(vm, host, &qemu);
     let cpu_extra_features = cpu_extra_features(vm);
     let smbios_memory_type = smbios_memory_type(vm, &qemu);
@@ -1074,7 +1076,8 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         qemu,
         audio_backend,
         sound: crate::os::sound_devices(),
-        nested_vmx: crate::host::kvm_nested_vmx(),
+        nested_vmx,
+        whpx_nested_virt_off,
         model_without_avx2: crate::host::host_model_without_avx2(),
         avx512_xstate,
         cpu_extra_features,
@@ -1089,12 +1092,22 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
     })
 }
 
+/// Whether an x86-64 VM on WHPX asks for a partition without nested virtualization
+/// (`-accel whpx,nested-virt=off`): where `qemu`'s `whpx-accel` has the property
+/// ([`crate::install::object_has_property`]), which an older QEMU, ending at its start on it, has
+/// not.
+fn whpx_nested_virt_off(vm: &Vm, host: Host, qemu: &Path) -> bool {
+    vm.config.profile == Profile::Q35X86_64
+        && vm.config.profile.accel(host) == "whpx"
+        && crate::install::object_has_property(qemu, "whpx-accel", "nested-virt") == Some(true)
+}
+
 /// Whether an x86-64 VM's CPU lists the AVX-512 state components in CPUID leaf 0xD
 /// ([`qemu::avx512_xstate`]), from this host's facts, the VM's OpenCore image and `qemu`.
 fn avx512_xstate(vm: &Vm, host: Host, qemu: &Path) -> bool {
     vm.config.profile == Profile::Q35X86_64
         && qemu::avx512_xstate(
-            vm.config.profile.accel(host) == "kvm",
+            matches!(vm.config.profile.accel(host), "kvm" | "whpx"),
             crate::host::avx512_xstate_offsets(),
             || crate::opencore::holds_guest_kexts(vm),
             || crate::install::cpu_has_property(qemu, "x-avx512-xstate") == Some(true),
@@ -1211,6 +1224,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
     let vm = &moved;
     let ctx = context(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
+        let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
         let cpu_extra_features = cpu_extra_features(vm);
         let smbios_memory_type = smbios_memory_type(vm, &qemu);
@@ -1222,6 +1236,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
             audio_backend: crate::install::default_audio_backend(&[]),
             sound: crate::os::sound_devices(),
             nested_vmx: crate::host::kvm_nested_vmx(),
+            whpx_nested_virt_off,
             model_without_avx2: crate::host::host_model_without_avx2(),
             avx512_xstate,
             cpu_extra_features,
@@ -3985,10 +4000,14 @@ mod tests {
     /// A start leaves the pid file and the QMP socket where they are, a running QEMU's among
     /// them: QEMU's lock on its pid file is what ends a second QEMU of the VM, from a start
     /// racing this one, before it opens the disks the first one writes.
+    ///
+    /// Its VMs are in a directory short enough for each one's own socket on Linux and macOS,
+    /// whatever `$TMPDIR` is ([`crate::testenv::SocketDir`]), so it writes nothing in the runtime
+    /// directory there.
     #[test]
     fn a_start_leaves_the_pid_file_and_socket_to_qemu() {
-        let d = std::env::temp_dir().join(format!("reims-ctl-prepare-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let dir = crate::testenv::SocketDir::new("prepare");
+        let d = dir.0.clone();
         let config = r#"
             name = "t"
             profile = "q35-x86_64"
@@ -4025,7 +4044,6 @@ mod tests {
         assert!(vm.logs_dir().is_dir());
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_file(&theirs);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A QMP socket's path too long for a socket, as a long `%TEMP%` makes it on Windows, is
@@ -4064,35 +4082,61 @@ mod tests {
     }
 
     /// [`fake_qmp`], replying to each command but qmp_capabilities with the whole reply `reply`
-    /// gives for its name: its `return`, or QMP's `error`.
+    /// gives for its name: its `return`, or QMP's `error`. Each client is served on a thread of
+    /// its own, where QEMU serves one at a time (qmp.rs), so a client whose close the fake has not
+    /// read yet holds up none after it; a line that is not JSON, or a client whose socket can't
+    /// be cloned, ends that client alone, and a failed accept the next accept, never the fake.
+    /// A command is recorded before its reply is sent, so a client's commands come before those
+    /// of each client it connects after it has its replies.
     fn fake_qmp_replying(
         sock: &Path,
         reply: impl Fn(&str) -> serde_json::Value + Send + 'static,
     ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-        use std::io::BufRead;
         let listener = crate::os::UnixListener::bind(sock).unwrap();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let record = seen.clone();
+        let reply = std::sync::Arc::new(std::sync::Mutex::new(reply));
         std::thread::spawn(move || {
-            for mut conn in listener.incoming().map_while(Result::ok) {
-                let _ = conn.write_all(b"{\"QMP\": {}}\n");
-                let reader = std::io::BufReader::new(conn.try_clone().unwrap());
-                for line in reader.lines().map_while(Result::ok) {
-                    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
-                    let command = v["execute"].as_str().unwrap_or_default().to_string();
-                    let reply = if command == "qmp_capabilities" {
-                        json!({ "return": {} })
-                    } else {
-                        record.lock().unwrap().push(command.clone());
-                        reply(&command)
-                    };
-                    let mut bytes = serde_json::to_vec(&reply).unwrap();
-                    bytes.push(b'\n');
-                    let _ = conn.write_all(&bytes);
-                }
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                let (record, reply) = (record.clone(), reply.clone());
+                std::thread::spawn(move || {
+                    serve_qmp(conn, |command| {
+                        record.lock().unwrap().push(command.to_string());
+                        (*reply.lock().unwrap_or_else(|e| e.into_inner()))(command)
+                    })
+                });
             }
         });
         seen
+    }
+
+    /// Serves one client of a fake QMP server ([`fake_qmp_replying`]): greets it, then replies to
+    /// each command it sends, qmp_capabilities with an empty `return` and every other with what
+    /// `reply` gives for its name, until it leaves or sends a line that is not JSON.
+    fn serve_qmp(mut conn: crate::os::UnixStream, reply: impl Fn(&str) -> serde_json::Value) {
+        use std::io::BufRead;
+        let _ = conn.write_all(b"{\"QMP\": {}}\n");
+        let Ok(read) = conn.try_clone() else {
+            return;
+        };
+        for line in std::io::BufReader::new(read).lines().map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                return;
+            };
+            let command = v["execute"].as_str().unwrap_or_default();
+            let reply = if command == "qmp_capabilities" {
+                json!({ "return": {} })
+            } else {
+                reply(command)
+            };
+            let mut bytes = serde_json::to_vec(&reply).unwrap_or_default();
+            bytes.push(b'\n');
+            let _ = conn.write_all(&bytes);
+        }
     }
 
     /// The file a [`FakeQemu`]'s disk writes, which `query-block` names.
@@ -4101,10 +4145,9 @@ mod tests {
     /// A running VM for a test whose fake QMP answers as QEMU does: a test QEMU running for it,
     /// and `status`, as `query-status` answers it, which `cont` makes `running` unless the
     /// host's disk is still `full`; each command `refused` names gets QMP's error for a command
-    /// QEMU does not have. Its VM is named for `tag` and the process: where the temporary
-    /// directory's path is too long for its QMP socket, the socket is named for the VM in the
-    /// runtime directory, which the interface's tests, whose VMs are "t", ask whether QEMU paused
-    /// them.
+    /// QEMU does not have. Its VM and its directory are named for `tag` and the process: where
+    /// the temporary directory's path is too long for its QMP socket, the socket in the runtime
+    /// directory is named for that directory (`vm::qmp_socket_in`), which no other test's VM has.
     struct FakeQemu {
         vm: Vm,
         status: std::sync::Arc<std::sync::Mutex<&'static str>>,
@@ -4645,9 +4688,9 @@ mod tests {
     fn a_stop_timeout_of_0_waits_for_the_guest() {
         let d = std::env::temp_dir().join(format!("reims-ctl-stop-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        // A name of its own: where the directory's path is too long for its QMP socket, the
-        // socket is named for the VM in the runtime directory, which the interface's tests,
-        // whose VMs are "t", ask whether QEMU paused them.
+        // A directory of its own: where its path is too long for its QMP socket, the socket in
+        // the runtime directory is named for that directory (vm::qmp_socket_in), which no other
+        // test's VM has.
         let config = format!(
             r#"
             name = "stop-{}"

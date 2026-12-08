@@ -1,8 +1,10 @@
 //! [`ScanoutDraw`]: what a graphics display's window sink draws with, on any platform: the
 //! region's pages under the guest's scanout, imported as a no-copy buffer, and a command queue
-//! of its own on the platform's default device. Each draw blits the guest's scanout out of the
-//! buffer into the drawable's texture, at the image's place, in one command buffer: the GPU reads
-//! the guest's pixels in place, and the CPU copies nothing.
+//! of its own on the platform's default device. Each draw puts the guest's scanout into the
+//! drawable's texture, at the image's place, by a render pass, in one command buffer: the GPU
+//! reads the guest's pixels from the buffer, and the CPU copies nothing. Only render passes write
+//! the drawable, never a copy (a blit): a GTX 10xx on Windows was reported to lose the device at
+//! a copy into a window's image.
 //!
 //! **Sizes.** The guest sets a scanout of a mode the display offers: first the window's size in
 //! pixels, its width rounded down to a multiple of 16 and its height to even, so the image is the
@@ -11,38 +13,37 @@
 //! left (`geometry::offered_mode`); or a smaller mode of its ratio, or on a screen above 1x a
 //! larger one, a HiDPI mode's backing (`reims-vgpu-graphics`' `display::offered_modes`), which
 //! the layout scales to fill the drawable, the window keeping its size. One rule draws what the
-//! display shows, the scanout or a presented surface: a copy
-//! where it is the size of the image's place (the layout's region), and otherwise a draw of the
-//! display's present shaders (core's [`DisplayPipelineCache`]), which sample it over the whole
-//! region, filtering linearly, so it fills the region whatever its size: a smaller mode, the
-//! larger one, and the guest's last mode while the window is resized and the guest not yet
-//! following. The scanout's
-//! draw samples a texture over the scanout's pixels in its import (below), made at its first such
-//! draw and kept with the import; where the platform refuses it the draw is `None`, counted as
-//! the display's refused view is ("The display's view"). At the display's first mode the draw is
-//! the copy it was, and makes nothing more.
+//! display shows, the scanout or a presented surface: a draw of the display's present shaders
+//! (core's [`DisplayPipelineCache`]), which sample it over the whole image's place (the layout's
+//! region), filtering linearly, so it fills the region whatever its size: its own, a smaller
+//! mode, the larger one, and the guest's last mode while the window is resized and the guest not
+//! yet following. At its own size each drawable pixel samples one texel at its centre, so the
+//! drawable takes the texel's bytes. The scanout's draw samples a texture over the scanout's
+//! pixels in its import (below), made at its first draw and kept with the import; where the
+//! platform refuses it the draw is `None`, counted as the display's refused view is ("The
+//! display's view").
 //!
 //! **A presented surface.** While the display pipe shows an IOSurface (`PRESENT_SURFACE`), the
-//! draw puts the texture the decoder made over it into the drawable instead, on the GPU: a copy,
-//! texture to texture, where the two have one pixel format (BGRA8, with or without sRGB) and the
-//! surface is the size of the image's place ("Sizes"), and otherwise a draw of the display's
-//! present shaders, which sample the surface in its own format (WindowServer's display surfaces
-//! are 10-bit, `BGR10A2Unorm`) and write the drawable's. The first surface of each format
-//! is logged.
+//! draw puts the texture the decoder made over it into the drawable instead, on the GPU, by the
+//! display's present shaders ("Sizes"), which sample the surface through the display's view of it
+//! (WindowServer's display surfaces are 10-bit, `BGR10A2Unorm`) and write the drawable's format.
+//! An 8-bit sRGB surface is read through a view of its unorm twin, its bytes undecoded, as the
+//! scanout's are: at its own size, a `BGRA8Unorm_sRGB` surface's bytes are the drawable's. The
+//! first surface of each format is logged.
 //!
-//! **The display's view.** The passes that sample a presented surface (the present shaders'
-//! and the colour's) read its texture through the display's own view of it
-//! ([`super::ShownView`]): the whole texture in its own pixel format, at one of the platform's
-//! own indices, not the texture's own index, which is the guest's. The guest's indices are its
-//! processes': as one ends (a logout, a window server's restart) its indices go back to the
-//! guest's kext, and the next process's texture made at one takes its element at once, while the
-//! display may still show, and draw again at each refresh, the texture that held it. The view is
-//! made at the texture's first such draw, and kept while the decoder holds the texture and while
-//! the display shows it, so a present of a texture shown before costs nothing more; the copy
-//! reads the texture's image, through no index, and makes none. Where the platform refuses the
-//! view, the draw is `None` ([`ScanoutDraw::encode_shown`]), counted (`display-view-refused`):
-//! the window keeps the frame it shows, and the host's read of the display answers black, as
-//! where the display shows nothing; the next draw asks for the view again.
+//! **The display's view.** The passes that sample a presented surface (the present shaders' and the
+//! colour's) read its texture through the display's own view of it ([`super::ShownView`]): the
+//! whole texture in its own pixel format, or an 8-bit sRGB one's in its unorm twin's
+//! ([`super::raw_view_format`]), at one of the platform's own indices, not the texture's own index,
+//! which is the guest's. The guest's indices are its processes': as one ends (a logout, a window
+//! server's restart) its indices go back to the guest's kext, and the next process's texture made
+//! at one takes its element at once, while the display may still show, and draw again at each
+//! refresh, the texture that held it. The view is made at the texture's first such draw, and kept
+//! while the decoder holds the texture and while the display shows it, so a present of a texture
+//! shown before costs nothing more. Where the platform refuses the view, the draw is `None`
+//! ([`ScanoutDraw::encode_shown`]), counted (`display-view-refused`): the window keeps the frame it
+//! shows, and the host's read of the display answers black, as where the display shows nothing; the
+//! next draw asks for the view again.
 //!
 //! **Clears.** A draw clears the drawable to black first only where what it draws does not cover
 //! all of it: a pass whose draw covers the drawable writes each of its pixels, so it loads none
@@ -77,18 +78,19 @@
 //! **The display's colour.** While any stage of the display pipe's colour is on (`color`: gamma
 //! tables and a colour matrix a transaction set), the draw puts what the display shows through it:
 //! a presented surface is drawn into the drawable by the colour's fragment function
-//! (`displayPipeColorFragment`), in place of the copy or the plain present shaders, and the
-//! scanout by its twin (`displayPipeColorScanoutFragment`), which reads the guest's pixels in
-//! place from the imported pages, as the blit does, one drawable pixel for each, where the
-//! scanout is the size of the image's place; a scanout of another size, by the surface's
-//! function over the scanout's texture ("Sizes"). The colour's buffers are made again only when a present changes it. With every
-//! stage off, the draw is as before.
+//! (`displayPipeColorFragment`), in place of the plain present shaders, and the scanout by its twin
+//! (`displayPipeColorScanoutFragment`), which reads the guest's pixels in place from the imported
+//! pages, one drawable pixel for each, where the scanout is the size of the image's place; a
+//! scanout of another size, by the surface's function over the scanout's texture ("Sizes"). The
+//! colour's buffers are made again only when a present changes it. With every stage off, the draw
+//! is as before.
 //!
 //! **The colour as a table.** A colour with no matrix maps each channel on its own: its output
 //! in red depends only on the input's red, and so on. Where the drawable is 8-bit unorm and what
 //! the draw reads takes only `n` values per channel (the scanout's bytes, 256; an 8-bit unorm
-//! surface, 256; a 10-bit unorm one, 1024, drawn at its own size, so each drawable pixel samples
-//! one of its texels), the draw then looks each channel up in a table of every input value
+//! surface, 256, an 8-bit sRGB one too, as the display's view reads it in its unorm twin's
+//! format; a 10-bit unorm one, 1024, drawn at its own size, so each drawable pixel samples one of
+//! its texels), the draw then looks each channel up in a table of every input value
 //! (`displayPipeLutFragment`, `displayPipeLutScanoutFragment`) in place of running the stages at
 //! each pixel. The table is `n` × 1 pixels of the drawable's format, which the colour's function
 //! itself draws, through the very pipeline the pass would use, from a ramp of every value in the
@@ -114,12 +116,15 @@
 //! its size, so the region's other pages stay the guest's alone: an import pins what it covers
 //! (the Vulkan platform's does, on every driver), and the region's untouched pages then cost the
 //! host nothing (`Region`). A refused import is logged once for its pages, and the window shows
-//! nothing of that scanout. A draw that samples the scanout ("Sizes") reads it through a texture
-//! over the import's bytes, in place, kept with the import while the scanout keeps its shape and
-//! made again after a recovery of the device. The buffer's deallocator holds the region, which
-//! keeps the region
-//! mapped while a command buffer still reads it: Metal (or the runtime) runs it once the buffer
-//! has gone, after the sink, a later import and every command buffer that used it.
+//! nothing of that scanout. A draw that samples the scanout ("Sizes"), every draw of it but the
+//! colour's twin, reads it through a texture over the import's bytes, kept with the import while
+//! the scanout keeps its shape and made again after a recovery of the device. The texture reads
+//! the bytes in place where the platform holds it so: on the Vulkan platform, on unified memory;
+//! on a discrete card the runtime copies them into an image of its own at the head of each
+//! submission that reads it, a copy into the runtime's image, not the drawable. The buffer's
+//! deallocator holds the region, which keeps the region mapped while a command buffer still reads
+//! it: Metal (or the runtime) runs it once the buffer has gone, after the sink, a later import
+//! and every command buffer that used it.
 //!
 //! **A recovered device.** Where the platform recovers the device's GPU (on the Vulkan platform,
 //! its lost `VkDevice` made again, `device-recovered`), the textures, pipelines and pooled
@@ -288,8 +293,8 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     ///
     /// [`GpuDevice::recoveries`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::recoveries
     made_at: AtomicU64,
-    /// The present shaders' pipelines and the strip's two buffers, made at the first surface
-    /// whose format a copy cannot carry; `None` inside where the platform refused them.
+    /// The present shaders' pipelines and the strip's two buffers, made at the first draw that
+    /// samples what the display shows; `None` inside where the platform refused them.
     converter: Kept<Converter<P>>,
     /// The colour's fragment functions ([`COLOR_FRAGMENTS`]), made at the first draw through a
     /// colour; `None` inside where the platform's library holds them not.
@@ -572,7 +577,7 @@ const SCANOUT_TEXTURE_USAGE: u64 = 0x1;
 /// `MTLResourceStorageModeShared`, the CPU's pages.
 const IMPORT_OPTIONS: u64 = 0;
 
-/// What draws a presented surface of another format into the drawable: core's display pipelines
+/// What draws the scanout or a presented surface into the drawable: core's display pipelines
 /// and the full-viewport strip they draw (positions at vertex buffer 0, texture coordinates at 1).
 struct Converter<P: Platform> {
     /// The display's present pipelines, by the drawable's format.
@@ -591,7 +596,8 @@ const STRIP_COORDINATES: [f32; 8] = [0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0];
 /// `MTLPrimitiveTypeTriangleStrip`.
 const TRIANGLE_STRIP: u64 = 4;
 
-/// `MTLPixelFormatBGRA8Unorm` and its sRGB form, which copy into each other.
+/// `MTLPixelFormatBGRA8Unorm` and its sRGB form: the drawables whose middle row the shown
+/// frame's log reads, 4 bytes a pixel in BGRA order.
 const BGRA8_FORMATS: [u64; 2] = [80, 81];
 
 /// The target of the shown frame's middle-row lines, at debug, which the filter names to turn
@@ -860,6 +866,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         Some(texture)
     }
 
+    /// The texture over the scanout's pixels that a pass samples, with the scanout it was made
+    /// for, as the draw keeps it with its import (for the tests).
+    #[cfg(test)]
+    pub(crate) fn scanout_read(&self) -> Option<(Scanout, P::Texture)> {
+        let import = self.import.lock();
+        let (scanout, texture) = import.as_ref()?.texture.as_ref()?;
+        Some((*scanout, texture.clone_ref()))
+    }
+
     /// The `length` bytes of the region at `start` as a no-copy buffer; `None`, logged, where
     /// the platform refuses them.
     fn import_pages(&self, start: u64, length: u64) -> Option<P::Buffer> {
@@ -906,13 +921,13 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         });
     }
 
-    /// A command buffer of the sink's queue with the scanout blitted into `texture` at `region`
-    /// (the module doc), not committed, and the presents it shows, which the caller hands it
-    /// before its commit ([`DrawnPresents::after`]); `None`, with nothing encoded, where the
-    /// guest has no scanout or the queue gives no command buffer. The presents the draw shows are
-    /// those made so far, whatever it draws: where it shows the scanout in place of a surface it
-    /// cannot draw, or nothing, they are answered at the next refresh, so the guest's compositor
-    /// does not wait on a window that cannot show them.
+    /// A command buffer of the sink's queue with what the display shows drawn into `texture` at
+    /// `region` by render passes alone (the module doc), not committed, and the presents it shows,
+    /// which the caller hands it before its commit ([`DrawnPresents::after`]); `None`, with nothing
+    /// encoded, where the guest has no scanout or the queue gives no command buffer. The presents
+    /// the draw shows are those made so far, whatever it draws: where it shows the scanout in place
+    /// of a surface it cannot draw, or nothing, they are answered at the next refresh, so the
+    /// guest's compositor does not wait on a window that cannot show them.
     ///
     /// Where the window draws the guest's cursor itself (`cursor`, the guest moving it on its
     /// own), `cursor` is drawn over what the display shows, in a pass of its own after it
@@ -1196,9 +1211,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         encoder.end();
     }
 
-    /// A debug line where the draw of what the display shows takes another `route` than the
-    /// last, or draws a `frame` of another size, or into a `place` of another size: a copy, or a
-    /// pass that samples the frame (the module doc, "Sizes"). The window's draws and the host's
+    /// A debug line where the draw of what the display shows takes another `route` than the last,
+    /// or draws a `frame` of another size, or into a `place` of another size: a pass that samples
+    /// the frame, or the colour's twin (the module doc, "Sizes"). The window's draws and the host's
     /// reads of the display each name theirs.
     fn note_route(&self, route: &'static str, frame: (u64, u64), place: PixelRect) {
         let now = Some((route, frame, (place.width, place.height)));
@@ -1246,34 +1261,25 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         if let Some((surface, view, hold)) = self.presented.shown() {
             let (from, to) = (surface.pixel_format(), texture.pixel_format());
             self.presented.seen_format(from, to);
-            let copied = BGRA8_FORMATS.contains(&from) && BGRA8_FORMATS.contains(&to);
-            // A copy where the surface is its place's size, else a pass that samples it over
-            // the place (the module doc, "Sizes").
-            let unscaled = (surface.width(), surface.height()) == (region.width, region.height);
+            // A pass samples the surface over its place, whatever its size and format, through
+            // the display's view of it (the module doc, "Sizes" and "The display's view").
             let frame = (surface.width(), surface.height());
-            let drawn = if color.is_none() && copied && unscaled {
-                self.note_route("a presented surface, copied", frame, region);
-                self.encode_surface(&surface, texture, region, recorded)
-            } else {
-                self.note_route("a presented surface, sampled", frame, region);
-                // A pass samples the surface through the display's view of it (the module doc,
-                // "The display's view").
-                let Some(read) = view.of(&surface) else {
-                    reims_vgpu_vulkan::answer::count_kind(VIEW_REFUSED_CODE);
-                    log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = VIEW_REFUSED_CODE;
-                        "the platform refused the display's view of the presented IOSurface's \
-                         texture (pixel format {from}): the window keeps the frame it shows \
-                         ({VIEW_REFUSED_CODE})"
-                    );
-                    return None;
-                };
-                match &color {
-                    Some((changes, color)) => {
-                        self.encode_colored(*changes, color, read, texture, region, recorded)
-                    }
-                    None => self.encode_converted(read, texture, region, recorded),
+            self.note_route("a presented surface, sampled", frame, region);
+            let Some(read) = view.of(&surface) else {
+                reims_vgpu_vulkan::answer::count_kind(VIEW_REFUSED_CODE);
+                log::warn!(
+                    target: "reims_vgpu::graphics", kind:% = VIEW_REFUSED_CODE;
+                    "the platform refused the display's view of the presented IOSurface's \
+                     texture (pixel format {from}): the window keeps the frame it shows \
+                     ({VIEW_REFUSED_CODE})"
+                );
+                return None;
+            };
+            let drawn = match &color {
+                Some((changes, color)) => {
+                    self.encode_colored(*changes, color, read, texture, region, recorded)
                 }
+                None => self.encode_converted(read, texture, region, recorded),
             };
             if let Some(drawn) = drawn {
                 return Some((drawn, Some(hold)));
@@ -1289,27 +1295,24 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let scanout = (*self.shown.scanout.lock())?;
         let frame = (u64::from(scanout.width), u64::from(scanout.height));
         let unscaled = frame == (region.width, region.height);
-        let command_buffer = if unscaled {
-            match &color {
-                Some((changes, color)) => {
-                    self.note_route("the scanout, drawn through its colour", frame, region);
-                    self.encode_scanout_colored(*changes, color, texture, region, recorded)
-                }
-                None => {
-                    self.note_route("the scanout, copied", frame, region);
-                    self.encode_scanout(texture, region, recorded)
-                }
+        let command_buffer = match &color {
+            // Its place's size, through its colour: the colour's twin reads its pages in place,
+            // a drawable pixel for each (the module doc, "The display's colour").
+            Some((changes, color)) if unscaled => {
+                self.note_route("the scanout, drawn through its colour", frame, region);
+                self.encode_scanout_colored(*changes, color, texture, region, recorded)
             }
-        } else {
-            // Of another size than its place: a pass samples it over the place (the module doc,
-            // "Sizes"), through a texture over its pixels.
-            self.note_route("the scanout, sampled", frame, region);
-            let read = self.scanout_texture(&scanout)?;
-            match &color {
-                Some((changes, color)) => {
-                    self.encode_colored(*changes, color, &read, texture, region, recorded)
+            // Otherwise a pass samples it over its place, whatever its size, through a texture
+            // over its pixels (the module doc, "Sizes").
+            _ => {
+                self.note_route("the scanout, sampled", frame, region);
+                let read = self.scanout_texture(&scanout)?;
+                match &color {
+                    Some((changes, color)) => {
+                        self.encode_colored(*changes, color, &read, texture, region, recorded)
+                    }
+                    None => self.encode_converted(&read, texture, region, recorded),
                 }
-                None => self.encode_converted(&read, texture, region, recorded),
             }
         }?;
         Some((command_buffer, None))
@@ -1321,9 +1324,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// A command buffer of the sink's queue with the scanout drawn into `texture` at `region`
-    /// through `color` (the module doc), clipped as [`Self::encode_scanout`] clips its blit, after
-    /// a clear of the drawable to black where that does not cover it; not committed. `None` where the guest has no scanout, or
-    /// the platform refuses its pages, the colour's pipeline or buffers. Folds the platform's
+    /// through `color` (the module doc), a guest pixel to a drawable pixel from `region`'s top
+    /// left, clipped to `region` and the texture, after a clear of the drawable to black where
+    /// that does not cover it; not committed. `None` where the guest has no scanout, or the
+    /// platform refuses its pages, the colour's pipeline or buffers. Folds the platform's
     /// answers into `recorded` ([`fold`]).
     fn encode_scanout_colored(
         &self,
@@ -1884,105 +1888,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         Some(())
     }
 
-    /// A command buffer of the sink's queue with the scanout blitted into `texture` at `region`,
-    /// not committed; `None` where the guest has no scanout or the queue gives no command buffer,
-    /// or the platform refuses the blit's encoder, which with the clear's and the copy's answers
-    /// it folds into `recorded` ([`fold`]).
-    fn encode_scanout(
-        &self,
-        texture: &P::Texture,
-        region: PixelRect,
-        recorded: &mut Encoded,
-    ) -> Option<P::CommandBuffer> {
-        let scanout = (*self.shown.scanout.lock())?;
-        let (buffer, source_offset) = self.scanout_buffer(&scanout)?;
-        let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-        let (texture_width, texture_height) = (texture.width(), texture.height());
-        let x = region.x.min(texture_width);
-        let y = region.y.min(texture_height);
-        let width = u64::from(scanout.width)
-            .min(region.width)
-            .min(texture_width - x);
-        let height = u64::from(scanout.height)
-            .min(region.height)
-            .min(texture_height - y);
-        if (x, y, width, height) != (0, 0, texture_width, texture_height) {
-            fold(recorded, self.clear(&command_buffer, texture));
-        }
-        if width > 0 && height > 0 {
-            let Some(blit) = no_catch(command_buffer.blit_encoder(OnFault::Die)) else {
-                fold(recorded, Encoded::REFUSED);
-                return None;
-            };
-            let blit = Open::new(blit, end_blit::<P>);
-            let stride = u64::from(scanout.stride);
-            let copied = no_catch(blit.get().encode(
-                OnFault::Die,
-                BlitCmd::CopyBufferToTexture {
-                    source_buffer: &buffer,
-                    source_offset,
-                    source_bytes_per_row: stride,
-                    source_bytes_per_image: stride * height,
-                    source_size: MtlSize::new(width, height, 1),
-                    destination_texture: texture,
-                    destination_slice: 0,
-                    destination_level: 0,
-                    destination_origin: MtlOrigin::new(x, y, 0),
-                },
-            ));
-            fold(recorded, copied);
-            blit.end();
-        }
-        Some(command_buffer)
-    }
-
-    /// A command buffer of the sink's queue with the presented `surface` copied into `texture` at
-    /// `region`, clipped to both, after a clear where it does not cover the texture; not
-    /// committed. `None` where the queue gives no command buffer or the platform refuses the
-    /// copy's encoder, which with the clear's and the copy's answers it folds into `recorded`
-    /// ([`fold`]).
-    fn encode_surface(
-        &self,
-        surface: &P::Texture,
-        texture: &P::Texture,
-        region: PixelRect,
-        recorded: &mut Encoded,
-    ) -> Option<P::CommandBuffer> {
-        let command_buffer = self.surface_command_buffer()?;
-        let (texture_width, texture_height) = (texture.width(), texture.height());
-        let x = region.x.min(texture_width);
-        let y = region.y.min(texture_height);
-        let width = surface.width().min(region.width).min(texture_width - x);
-        let height = surface.height().min(region.height).min(texture_height - y);
-        if (x, y, width, height) != (0, 0, texture_width, texture_height) {
-            fold(recorded, self.clear(&command_buffer, texture));
-        }
-        if width > 0 && height > 0 {
-            let Some(blit) = no_catch(command_buffer.blit_encoder(OnFault::Die)) else {
-                fold(recorded, Encoded::REFUSED);
-                return None;
-            };
-            let blit = Open::new(blit, end_blit::<P>);
-            let copied = no_catch(blit.get().encode(
-                OnFault::Die,
-                BlitCmd::CopyTextureRegion {
-                    source_texture: surface,
-                    source_slice: 0,
-                    source_level: 0,
-                    source_origin: MtlOrigin::new(0, 0, 0),
-                    source_size: MtlSize::new(width, height, 1),
-                    destination_texture: texture,
-                    destination_slice: 0,
-                    destination_level: 0,
-                    destination_origin: MtlOrigin::new(x, y, 0),
-                },
-            ));
-            fold(recorded, copied);
-            blit.end();
-        }
-        Some(command_buffer)
-    }
-
     /// The converter, made at its first use; `None` where the platform refuses its library, a
     /// pipeline or a buffer.
     fn converter(&self) -> Option<Arc<Converter<P>>> {
@@ -2144,9 +2049,9 @@ mod tests {
 
     const FRAGMENT_BUFFER: &str = "setFragmentBuffer:offset:atIndex:";
     const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
-    const COPY_IN: &str = "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:\
-                           sourceSize:toTexture:destinationSlice:destinationLevel:\
-                           destinationOrigin:";
+    /// A blit encoder: a draw makes none with the shown frame's row off, as only render passes
+    /// write the drawable.
+    const BLIT: &str = "blitCommandEncoder";
     const NEW_BUFFER: &str = "newBufferWithLength:options:";
     const NEW_TEXTURE: &str = "newTextureWithDescriptor:";
     const NEW_VIEW: &str = "newTextureViewWithPixelFormat:";
@@ -2280,7 +2185,8 @@ mod tests {
 
     /// With no scanout and no presented surface, display 0's window draws nothing, and the window
     /// of a display after it clears its drawable to black: one render pass, which copies and
-    /// draws nothing of the guest's; once the guest sets a scanout there, it blits the scanout
+    /// draws nothing of the guest's; once the guest sets a scanout there, a pass draws the
+    /// scanout, and nothing is copied
     #[test]
     fn a_display_after_display_0_draws_black_while_the_guest_shows_nothing_there() {
         let platform = Arc::new(FakePlatform::new());
@@ -2313,18 +2219,20 @@ mod tests {
         let mark = log.mark();
         let _scanout = drawn_shown(&draw, &drawable, WHOLE).expect("the scanout's draw");
         let calls = log.since(mark);
-        assert_eq!(count(&calls, "copyFrom"), 1, "{calls:?}");
+        assert_eq!(count(&calls, "drawPrimitives"), 1, "{calls:?}");
+        assert_eq!(count(&calls, BLIT), 0, "{calls:?}");
     }
 
-    /// On the runtime's own device a presented surface is drawn from the runtime's texture, with
-    /// no import of its pages and no compare kernel
+    /// On the runtime's own device a presented surface is drawn from the runtime's texture, through
+    /// the display's view of it, with no import of its pages and no compare kernel
     #[test]
     fn on_the_runtimes_device_a_surface_is_drawn_from_its_texture() {
         let (platform, draw, presented, drawable) = rig();
         let surface = texture(&draw, 80);
+        let view = Arc::<ShownView<FakePlatform>>::default();
         *presented.texture.lock() = Some(ShownTexture {
             texture: surface.clone_ref(),
-            view: Arc::default(),
+            view: Arc::clone(&view),
             hold: Arc::new(DisplayHold {
                 span: None,
                 answers: Mutex::default(),
@@ -2341,11 +2249,13 @@ mod tests {
                 .any(|c| c.sel.starts_with("newBufferWithBytesNoCopy")
                     || c.sel.starts_with("dispatchThreadgroups"))
         );
-        let copies: Vec<_> = (calls.iter())
-            .filter(|c| c.sel.starts_with("copyFromTexture"))
-            .map(|c| c.args[0].as_obj())
+        let viewed: Vec<_> = (calls.iter())
+            .filter(|c| c.sel == NEW_VIEW)
+            .map(|c| c.obj)
             .collect();
-        assert_eq!(copies, [Some(surface.id())]);
+        assert_eq!(viewed, [surface.id()]);
+        let made = view.made().expect("the display's view");
+        assert_eq!(fragment_textures(&platform, mark), [(made.id(), 0)]);
     }
 
     /// `copyFromTexture:…toBuffer:…`, the shown frame's middle row's copy.
@@ -2452,13 +2362,15 @@ mod tests {
     /// With the shown frame's row off, as where the filter does not name its target, a window's
     /// draw of a presented surface copies nothing out of the drawable, makes no buffer for it,
     /// and adds no handler of its own: the one completed handler is the draw's hold of the
-    /// surface's block (`DrawnPresents::after`)
+    /// surface's block (`DrawnPresents::after`). The pass's own pipeline and strip are made at
+    /// the first draw, before the one looked at
     #[test]
     fn with_the_shown_frame_s_row_off_a_draw_copies_and_makes_nothing_of_it() {
         let (platform, draw, presented, drawable) = rig();
         let surface = texture(&draw, 80);
         let _hold = show_held(&presented, &surface, true);
         let log = platform.call_log();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
         let mark = log.mark();
         let (command_buffer, presents) = draw.encode(&drawable, WHOLE, None, None).unwrap();
         presents.after(&command_buffer);
@@ -2512,27 +2424,36 @@ mod tests {
     }
 
     /// Where the window draws the guest's cursor, the draw puts its glyph over the frame, after
-    /// the frame's blit, in a render pass of its own: a pipeline of the present shaders that
+    /// the frame's pass, in a render pass of its own: a pipeline of the present shaders that
     /// blends, made once for the drawable's format; the glyph's texture, made and filled once
     /// for each glyph; the glyph's rectangle as the viewport, its hot spot at the cursor, and the
     /// scissor; and one draw of the strip. The next frame with the same glyph makes nothing; a
     /// new glyph makes its texture alone. With no cursor, and while the display's panel is off,
-    /// the draw has no pass of the cursor's
+    /// the draw has no pass of the cursor's. (A first frame with no cursor makes the frame's own
+    /// pipeline and the texture over the scanout's pixels first.)
     #[test]
     fn the_guest_s_cursor_is_drawn_over_the_frame_in_a_pass_of_its_own() {
         const BEGIN: &str = "renderCommandEncoderWithDescriptor:";
         let (platform, draw, _, drawable) = rig();
         let log = platform.call_log();
         let cursor = drawn_cursor();
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
+        let read = scanout_read(&draw);
+        let frame_viewport = Arg::val(&MtlViewport {
+            origin_x: 0.0,
+            origin_y: 0.0,
+            width: 64.0,
+            height: 32.0,
+            znear: 0.0,
+            zfar: 1.0,
+        });
 
         let mark = log.mark();
         let _ = draw.encode(&drawable, WHOLE, Some(&cursor), None).unwrap();
         let calls = log.since(mark);
         let sels: Vec<_> = calls.iter().map(|c| c.sel).collect();
-        let blit = sels.iter().position(|s| *s == COPY_IN).expect("the blit");
-        let begin = sels.iter().position(|s| *s == BEGIN).expect("the pass");
-        assert!(blit < begin, "{sels:?}");
-        assert_eq!(sels.iter().filter(|s| **s == BEGIN).count(), 1);
+        assert_eq!(sels.iter().filter(|s| **s == BEGIN).count(), 2, "{sels:?}");
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
         let pipelines: Vec<_> = (calls.iter())
             .filter(|c| c.sel == NEW_PIPELINE)
             .map(|c| format!("{:?}", c.args[0]))
@@ -2546,7 +2467,10 @@ mod tests {
             .collect();
         assert_eq!(filled.len(), 1);
         assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 1);
-        assert_eq!(fragment_textures(&platform, mark), [(filled[0], 0)]);
+        assert_eq!(
+            fragment_textures(&platform, mark),
+            [(read, 0), (filled[0], 0)]
+        );
         let arg = |sel: &str| {
             (calls.iter())
                 .filter(|c| c.sel == sel)
@@ -2555,14 +2479,17 @@ mod tests {
         };
         assert_eq!(
             arg("setViewport:"),
-            [Arg::val(&MtlViewport {
-                origin_x: 9.0,
-                origin_y: 19.0,
-                width: 4.0,
-                height: 4.0,
-                znear: 0.0,
-                zfar: 1.0,
-            })]
+            [
+                frame_viewport.clone(),
+                Arg::val(&MtlViewport {
+                    origin_x: 9.0,
+                    origin_y: 19.0,
+                    width: 4.0,
+                    height: 4.0,
+                    znear: 0.0,
+                    zfar: 1.0,
+                })
+            ]
         );
         assert_eq!(
             arg("setScissorRect:"),
@@ -2574,9 +2501,9 @@ mod tests {
             })]
         );
         let draws: Vec<_> = (calls.iter()).filter(|c| c.sel == DRAW).collect();
-        assert_eq!(draws.len(), 1);
+        assert_eq!(draws.len(), 2, "the frame's, then the cursor's");
         assert_eq!(
-            draws[0].args,
+            draws[1].args,
             [Arg::U64(TRIANGLE_STRIP), Arg::U64(0), Arg::U64(4)]
         );
 
@@ -2586,8 +2513,11 @@ mod tests {
         for made in [NEW_PIPELINE, NEW_TEXTURE, REPLACE] {
             assert_eq!(count_since(&platform, mark, made), 0, "{made}");
         }
-        assert_eq!(fragment_textures(&platform, mark), [(filled[0], 0)]);
-        assert_eq!(count_since(&platform, mark, DRAW), 1);
+        assert_eq!(
+            fragment_textures(&platform, mark),
+            [(read, 0), (filled[0], 0)]
+        );
+        assert_eq!(count_since(&platform, mark, DRAW), 2);
 
         // A new glyph: its texture alone.
         let moved = DrawnCursor {
@@ -2599,12 +2529,16 @@ mod tests {
         assert_eq!(count_since(&platform, mark, NEW_PIPELINE), 0);
         assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 1);
         assert_eq!(count_since(&platform, mark, REPLACE), 1);
-        assert_ne!(fragment_textures(&platform, mark), [(filled[0], 0)]);
+        assert_ne!(
+            fragment_textures(&platform, mark),
+            [(read, 0), (filled[0], 0)]
+        );
 
-        // No cursor, and the panel off.
+        // No cursor, and the panel off: the frame's pass alone, then none that draws.
         let mark = log.mark();
         let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
-        assert_eq!(count_since(&platform, mark, BEGIN), 0);
+        assert_eq!(count_since(&platform, mark, BEGIN), 1);
+        assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
         draw.shown
             .asleep
             .store(true, std::sync::atomic::Ordering::Release);
@@ -2633,6 +2567,8 @@ mod tests {
             }),
             at: (2, 3),
         };
+        // The frame's own pipeline and the texture over the scanout's pixels, made first.
+        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
 
         let mark = log.mark();
         let _ = draw
@@ -2644,13 +2580,12 @@ mod tests {
             .filter(|(_, s)| **s == BEGIN)
             .map(|(at, _)| at)
             .collect();
-        let blit = sels.iter().position(|s| *s == COPY_IN).expect("the blit");
         assert_eq!(
             passes.len(),
-            2,
-            "the cursor's, then the overlay's: {sels:?}"
+            3,
+            "the frame's, the cursor's, then the overlay's: {sels:?}"
         );
-        assert!(blit < passes[0]);
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
         let pipelines: Vec<_> = (calls.iter())
             .filter(|c| c.sel == NEW_PIPELINE)
             .map(|c| format!("{:?}", c.args[0]))
@@ -2668,7 +2603,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            arg("setViewport:")[1],
+            arg("setViewport:")[2],
             Arg::val(&MtlViewport {
                 origin_x: 2.0,
                 origin_y: 3.0,
@@ -2687,7 +2622,7 @@ mod tests {
                 height: 4,
             })
         );
-        assert_eq!(count_since(&platform, mark, DRAW), 2);
+        assert_eq!(count_since(&platform, mark, DRAW), 3);
 
         // The same image again: nothing made.
         let mark = log.mark();
@@ -2695,7 +2630,11 @@ mod tests {
         for made in [NEW_PIPELINE, NEW_TEXTURE, REPLACE] {
             assert_eq!(count_since(&platform, mark, made), 0, "{made}");
         }
-        assert_eq!(count_since(&platform, mark, DRAW), 1);
+        assert_eq!(
+            count_since(&platform, mark, DRAW),
+            2,
+            "the frame's, the overlay's"
+        );
 
         // The panel off: the overlay over black, with no cursor.
         draw.shown
@@ -2730,11 +2669,13 @@ mod tests {
         let (platform, draw, _, drawable) = rig();
         let log = platform.call_log();
         let cursor = drawn_cursor();
-        platform.script().push(DRAW, Step::crash());
+        // The frame's draw runs; the cursor's, the second, dies.
+        platform.script().after(DRAW, 1, Step::crash());
         let mark = log.mark();
         assert!(draw.encode(&drawable, WHOLE, Some(&cursor), None).is_none());
         let sels = log.sels_since(mark);
-        let died = sels.iter().position(|s| *s == DRAW).expect("the draw");
+        let died = sels.iter().rposition(|s| *s == DRAW).expect("the draw");
+        assert_eq!(sels.iter().filter(|s| **s == DRAW).count(), 2, "{sels:?}");
         assert_eq!(&sels[died + 1..], ["endEncoding"], "{sels:?}");
         assert!(!sels.contains(&"commit"));
 
@@ -2745,11 +2686,10 @@ mod tests {
         command_buffer.commit(OnFault::Die).unwrap();
         let sels = log.sels_since(mark);
         assert_eq!(
-            sels.iter().filter(|s| **s == COPY_IN).count(),
-            1,
-            "{sels:?}"
+            sels.iter().filter(|s| **s == DRAW).count(),
+            2,
+            "the frame's, then the cursor's: {sels:?}"
         );
-        assert_eq!(sels.iter().filter(|s| **s == DRAW).count(), 1, "{sels:?}");
         assert!(sels.contains(&"commit"));
     }
 
@@ -2963,7 +2903,7 @@ mod tests {
         words.iter().map(|w| u32::from_le_bytes(*w)).collect()
     }
 
-    /// A death in a draw (the platform's, at the scanout's copy, or at a draw through the
+    /// A death in a draw (the platform's, at the scanout's pass, or at a draw through the
     /// display's colour) refuses that draw alone: it answers nothing, the encoder it held open is
     /// ended after the death, nothing is committed, and the next draw draws. The colour's pass,
     /// with no table (a death in a draw through the colour's table:
@@ -2981,7 +2921,7 @@ mod tests {
             height: 32,
         };
         let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
-        for (at, color) in [(COPY_IN, None), (DRAW, Some(post))] {
+        for (at, color) in [(DRAW, None), (DRAW, Some(post))] {
             if let Some(post) = color {
                 set_color(&presented, 1, [None, None, None, Some(post)]);
             }
@@ -3081,8 +3021,9 @@ mod tests {
         }
     }
 
-    /// With every stage off, the scanout is blitted into the drawable and nothing is drawn; with
-    /// a stage on, it is drawn into the drawable by the scanout's colour function, reading the
+    /// With every stage off, the scanout is drawn into the drawable by the present shaders'
+    /// pass, through the texture over its pixels, and nothing is copied; with a stage on, it is
+    /// drawn into the drawable by the scanout's colour function, reading the
     /// imported pages in place (no copy), with the properties at fragment buffer 0 (the matrix's
     /// rows, each stage's entry count), the gamma tables at 1 to 3, the pages at 4 and the
     /// scanout's place at 5 (the drawable pixel of its top left, its row and first pixel in
@@ -3103,17 +3044,10 @@ mod tests {
 
         let mark = log.mark();
         let _ = draw.encode(&drawable, region, None, None).unwrap();
-        let blits: Vec<_> = log
-            .since(mark)
-            .into_iter()
-            .filter(|c| c.sel == COPY_IN)
-            .collect();
-        assert_eq!(blits.len(), 1);
-        assert!(blits[0].args.contains(&Arg::obj(&drawable)));
-        assert_eq!(
-            log.sels_since(mark).iter().filter(|s| **s == DRAW).count(),
-            0
-        );
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
+        assert_eq!(count_since(&platform, mark, DRAW), 1);
+        let read = scanout_read(&draw);
+        assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
         let (pages, _) = draw.scanout_buffer(&SCANOUT).unwrap();
 
         let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
@@ -3132,10 +3066,12 @@ mod tests {
             named.ends_with(&COLOR_FRAGMENTS.map(|f| Arg::Str(f.to_owned()))),
             "{named:?}"
         );
-        assert!(
-            !calls.iter().any(|c| c.sel == COPY_IN),
+        assert_eq!(
+            calls.iter().filter(|c| c.sel == BLIT).count(),
+            0,
             "the pages are read in place"
         );
+        assert!(fragment_textures(&platform, mark).is_empty());
         assert_eq!(calls.iter().filter(|c| c.sel == NEW_TEXTURE).count(), 0);
         assert_eq!(calls.iter().filter(|c| c.sel == DRAW).count(), 1);
         let bound = fragment_buffers(&platform, mark);
@@ -3221,23 +3157,17 @@ mod tests {
         assert_eq!(bound[0].1, buffers.properties.id());
         assert_eq!(scanout_words(&made, bound[5].1), [8, 4, 64, 0]);
 
-        // Every stage off again: the blit, as before.
+        // Every stage off again: the present shaders' pass, as before.
         set_color(&presented, 3, Default::default());
         let mark = log.mark();
         let _ = draw.encode(&drawable, region, None, None).unwrap();
-        assert_eq!(
-            log.sels_since(mark).iter().filter(|s| **s == DRAW).count(),
-            0
-        );
-        assert!(
-            log.since(mark)
-                .iter()
-                .any(|c| c.sel == COPY_IN && c.args.contains(&Arg::obj(&drawable)))
-        );
+        assert_eq!(count_since(&platform, mark, DRAW), 1);
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
+        assert_eq!(fragment_textures(&platform, mark), [(read, 0)]);
     }
 
     /// A presented surface is drawn through the colour (a stage on) by the surface's colour
-    /// function, in place of the copy a BGRA8 surface takes, sampled through the display's view
+    /// function, in place of the present shaders' pass, sampled through the display's view
     /// of the surface (the module doc, "The display's view"). The colour's pass, with no table
     /// (`a_surface_takes_the_table_at_its_own_size_in_unorm`)
     #[test]
@@ -3268,11 +3198,7 @@ mod tests {
         let _ = draw.encode(&drawable, region, None, None).unwrap();
         let calls = log.since(mark);
         assert_eq!(calls.iter().filter(|c| c.sel == DRAW).count(), 1);
-        assert!(
-            !calls
-                .iter()
-                .any(|c| c.sel == COPY_IN || c.sel.starts_with("copyFromTexture"))
-        );
+        assert_eq!(calls.iter().filter(|c| c.sel == BLIT).count(), 0);
         let sampled: Vec<_> = calls
             .iter()
             .filter(|c| c.sel == "setFragmentTexture:atIndex:")
@@ -3304,6 +3230,15 @@ mod tests {
         (platform.call_log().sels_since(mark).iter())
             .filter(|s| **s == sel)
             .count()
+    }
+
+    /// The texture over the scanout's pixels in its import, which a pass samples (the module
+    /// doc, "The import"), as `draw` keeps it.
+    fn scanout_read(draw: &ScanoutDraw<FakePlatform>) -> ObjId {
+        let (_, texture) = draw
+            .scanout_read()
+            .expect("a texture over the scanout's pixels");
+        texture.id()
     }
 
     /// A colour with no matrix draws the scanout through its table (the module doc). The first
@@ -3488,13 +3423,13 @@ mod tests {
         assert_eq!(refused(), before + 1);
     }
 
-    /// A frame of the window in which the platform refuses a pass or a command with no death
-    /// (the fake's nil: the scanout's blit, the draw of the colour's pass, the cursor's draw, the
-    /// cursor's pass; for a smaller scanout, sampled over its place, the pass that samples it, its
-    /// draw, and the draw of the colour's pass over it) is not presented: the draw answers nothing
-    /// and commits nothing, so the window keeps its last complete frame, and each such frame is
-    /// counted (`display-frame-refused`). The next frame, refused nothing, is drawn and judged
-    /// afresh
+    /// A frame of the window in which the platform refuses a pass or a command with no death (the
+    /// fake's nil: the pass that samples the scanout and its draw, the draw of the colour's pass,
+    /// the cursor's draw, the cursor's pass; for a smaller scanout, sampled over its place, the
+    /// pass that samples it, its draw, and the draw of the colour's pass over it) is not presented:
+    /// the draw answers nothing and commits nothing, so the window keeps its last complete frame,
+    /// and each such frame is counted (`display-frame-refused`). The next frame, refused nothing,
+    /// is drawn and judged afresh
     #[test]
     fn a_frame_the_platform_refuses_part_of_is_not_presented() {
         use reims_vgpu_vulkan::core::testkit::Step;
@@ -3514,20 +3449,21 @@ mod tests {
             height: 16,
             ..SCANOUT
         };
-        // What is refused, whether the display's colour is on, and the scanout. The frame's own
-        // draw is the colour's pass where the colour is on, else the scanout's blit, or for the
-        // smaller scanout the pass that samples it: the first pass and draw are the frame's own,
-        // but beside the blit, where they are the cursor's.
+        // What is refused, after how many of its calls ran, whether the display's colour is on,
+        // and the scanout. The frame's own draw is the colour's pass where the colour is on, else
+        // the pass that samples the scanout: the first pass and draw are the frame's own, the
+        // second the cursor's.
         let cases = [
-            (COPY_IN, false, SCANOUT),
-            (DRAW, true, SCANOUT),
-            (DRAW, false, SCANOUT),
-            (BEGIN, false, SCANOUT),
-            (BEGIN, false, smaller),
-            (DRAW, false, smaller),
-            (DRAW, true, smaller),
+            (DRAW, 0, false, SCANOUT),
+            (BEGIN, 0, false, SCANOUT),
+            (DRAW, 0, true, SCANOUT),
+            (DRAW, 1, false, SCANOUT),
+            (BEGIN, 1, false, SCANOUT),
+            (BEGIN, 0, false, smaller),
+            (DRAW, 0, false, smaller),
+            (DRAW, 0, true, smaller),
         ];
-        for (changes, (at, colored, scanout)) in (1..).zip(cases) {
+        for (changes, (at, skip, colored, scanout)) in (1..).zip(cases) {
             *draw.shown.scanout.lock() = Some(scanout);
             let stages = match colored {
                 true => [None, None, None, Some(Arc::clone(&post))],
@@ -3535,16 +3471,16 @@ mod tests {
             };
             set_color(&presented, changes, stages);
             let before = refused();
-            platform.script().push(at, Step::Nil);
+            platform.script().after(at, skip, Step::Nil);
             let mark = log.mark();
             assert!(
                 draw.encode(&drawable, WHOLE, Some(&cursor), None).is_none(),
-                "{at} {colored} {scanout:?}: a frame refused in part was presented"
+                "{at} {skip} {colored} {scanout:?}: a frame refused in part was presented"
             );
             let sels = log.sels_since(mark);
             assert!(sels.contains(&at), "{at} {scanout:?}: {sels:?}");
             assert!(!sels.contains(&"commit"), "{at} {scanout:?}: {sels:?}");
-            assert_eq!(refused(), before + 1, "{at} {colored} {scanout:?}");
+            assert_eq!(refused(), before + 1, "{at} {skip} {colored} {scanout:?}");
 
             let mark = log.mark();
             let (command_buffer, presents) =
@@ -3555,7 +3491,7 @@ mod tests {
             assert_eq!(
                 refused(),
                 before + 1,
-                "{at} {colored} {scanout:?}: the next frame"
+                "{at} {skip} {colored} {scanout:?}: the next frame"
             );
         }
     }
@@ -3565,7 +3501,9 @@ mod tests {
     /// of the surface's format (made once for each format, its width the table's, pixel k value
     /// k in every channel) by the surface's colour function, then the surface through the table
     /// at texture 1, sampled through the display's view of it, made at the first draw alone. A
-    /// surface drawn at another size, or of an sRGB format, takes the pass
+    /// surface drawn at another size takes the pass. An 8-bit sRGB surface at its own size takes
+    /// its unorm twin's table, its ramp the twin's, as the display's view reads it in the twin's
+    /// format (the module doc, "The display's view")
     #[test]
     fn a_surface_takes_the_table_at_its_own_size_in_unorm() {
         let (platform, draw, presented, drawable) = rig();
@@ -3646,23 +3584,48 @@ mod tests {
         let (_, pixel) = table_values(80).unwrap();
         assert_eq!(pixel(7), [7, 7, 7, 0xff]);
 
-        // At another size, and in sRGB: the pass.
+        // At another size: the pass.
         let surface = texture(&draw, 80);
-        show(&surface);
         let quarter = PixelRect {
             x: 0,
             y: 0,
             width: 32,
             height: 16,
         };
-        let srgb = texture(&draw, 81);
-        for (shown, at) in [(&surface, quarter), (&srgb, region)] {
-            let view = show(shown);
+        let view = show(&surface);
+        let mark = log.mark();
+        let _ = draw.encode(&drawable, quarter, None, None).unwrap();
+        assert_eq!(count_since(&platform, mark, DRAW), 1);
+        let viewed = view.made().expect("the display's view");
+        assert_eq!(fragment_textures(&platform, mark), [(viewed.id(), 0)]);
+
+        // In 8-bit sRGB at its own size: the twin's table, from the twin's ramp, kept.
+        for (format, twin) in [(81, 80), (71, 70)] {
+            let srgb = texture(&draw, format);
+            let view = show(&srgb);
             let mark = log.mark();
-            let _ = draw.encode(&drawable, at, None, None).unwrap();
-            assert_eq!(count_since(&platform, mark, DRAW), 1);
-            let viewed = view.made().expect("the display's view");
-            assert_eq!(fragment_textures(&platform, mark), [(viewed.id(), 0)]);
+            let _ = draw.encode(&drawable, region, None, None).unwrap();
+            let viewed = view.made().expect("the display's view").clone_ref();
+            assert_eq!(viewed.pixel_format(), twin, "{format}");
+            assert_eq!(count_since(&platform, mark, DRAW), 2, "{format}");
+            assert_eq!(
+                count_since(&platform, mark, NEW_TEXTURE),
+                1,
+                "{format}: the table"
+            );
+            let ramp = (draw.ramps.lock().iter())
+                .find(|(f, _)| *f == twin)
+                .map(|(_, r)| r.clone_ref())
+                .unwrap();
+            let table = (draw.color_table.lock().as_ref())
+                .and_then(|t| t.made.as_ref())
+                .map(|(texture, _)| texture.clone_ref())
+                .unwrap();
+            assert_eq!(
+                fragment_textures(&platform, mark),
+                [(ramp.id(), 0), (table.id(), 1), (viewed.id(), 0)],
+                "{format}"
+            );
         }
     }
 
@@ -3805,45 +3768,69 @@ mod tests {
         })
     }
 
-    /// At the display's first mode, each frame the size of its place (the window's pixels), every
-    /// draw is the one it was before the display offered smaller modes, and makes nothing more:
-    /// the scanout a copy from its pages; a BGRA8 surface a texture copy, with no view; a 10-bit
-    /// surface, WindowServer's, one pass of the present shaders through the display's view. No
-    /// draw makes a texture over the scanout's pages
+    /// At its own size, the size of its place (the window's pixels at the display's first mode),
+    /// every frame is drawn into the drawable by one pass of the present shaders, as a frame of
+    /// another size is, and the drawable takes no copy: no draw makes a blit encoder. The scanout
+    /// is sampled through a texture over its pixels in its pages' import, made at its first draw;
+    /// a presented surface through the display's view of it, in the surface's own format but
+    /// for an 8-bit sRGB one, viewed in its unorm twin's (`BGRA8Unorm_sRGB` 81 as 80,
+    /// `RGBA8Unorm_sRGB` 71 as 70), so that its bytes are read undecoded, as the scanout's are
     #[test]
-    fn at_the_display_s_first_mode_every_draw_is_as_before() {
+    fn at_its_own_size_a_frame_is_drawn_by_a_pass_and_the_drawable_takes_no_copy() {
         let (platform, draw, presented, drawable) = rig();
         let log = platform.call_log();
         let mark = log.mark();
         let _ = draw
             .encode(&drawable, WHOLE, None, None)
             .expect("the scanout");
-        assert_eq!(count_since(&platform, mark, COPY_IN), 1);
-        assert_eq!(starting(&platform, mark, RENDER_ENCODER), 0);
-        assert_eq!(count_since(&platform, mark, NEW_OVER_BUFFER), 0);
-
-        let surface = texture(&draw, 80);
-        let _held = show_held(&presented, &surface, false);
-        let mark = log.mark();
-        let _ = draw
-            .encode(&drawable, WHOLE, None, None)
-            .expect("a BGRA8 surface");
-        assert_eq!(starting(&platform, mark, "copyFromTexture"), 1);
-        assert_eq!(starting(&platform, mark, RENDER_ENCODER), 0);
-        assert_eq!(count_since(&platform, mark, NEW_VIEW), 0);
-        assert_eq!(count_since(&platform, mark, NEW_OVER_BUFFER), 0);
-
-        let surface = texture(&draw, 94);
-        let _held = show_held(&presented, &surface, false);
-        let mark = log.mark();
-        let _ = draw
-            .encode(&drawable, WHOLE, None, None)
-            .expect("a 10-bit surface");
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
         assert_eq!(starting(&platform, mark, RENDER_ENCODER), 1);
         assert_eq!(count_since(&platform, mark, DRAW), 1);
+        assert_eq!(count_since(&platform, mark, NEW_OVER_BUFFER), 1);
+        assert_eq!(
+            fragment_textures(&platform, mark),
+            [(scanout_read(&draw), 0)]
+        );
         assert_eq!(viewports(&platform, mark), [viewport_over(WHOLE)]);
-        assert_eq!(starting(&platform, mark, "copyFrom"), 0);
-        assert_eq!(count_since(&platform, mark, NEW_OVER_BUFFER), 0);
+
+        let formats = [(80, 80), (81, 80), (70, 70), (71, 70), (94, 94), (90, 90)];
+        for (format, viewed_as) in formats {
+            let surface = texture(&draw, format);
+            let view = Arc::<ShownView<FakePlatform>>::default();
+            *presented.texture.lock() = Some(ShownTexture {
+                texture: surface.clone_ref(),
+                view: Arc::clone(&view),
+                hold: Arc::new(DisplayHold {
+                    span: None,
+                    answers: Mutex::default(),
+                    queued: false,
+                }),
+            });
+            let mark = log.mark();
+            let _ = draw
+                .encode(&drawable, WHOLE, None, None)
+                .expect("a surface");
+            assert_eq!(count_since(&platform, mark, BLIT), 0, "{format}");
+            assert_eq!(starting(&platform, mark, RENDER_ENCODER), 1, "{format}");
+            assert_eq!(count_since(&platform, mark, DRAW), 1, "{format}");
+            let made: Vec<_> = (log.since(mark).into_iter())
+                .filter(|c| c.sel == NEW_VIEW)
+                .map(|c| (c.obj, c.args[0].clone()))
+                .collect();
+            assert_eq!(made, [(surface.id(), Arg::U64(viewed_as))], "{format}");
+            let viewed = view.made().expect("the display's view");
+            assert_eq!(viewed.pixel_format(), viewed_as, "{format}");
+            assert_eq!(
+                fragment_textures(&platform, mark),
+                [(viewed.id(), 0)],
+                "{format}"
+            );
+            assert_eq!(
+                viewports(&platform, mark),
+                [viewport_over(WHOLE)],
+                "{format}"
+            );
+        }
     }
 
     /// A frame of another size than its place, a smaller mode's or the guest's last mode in a
@@ -3890,7 +3877,7 @@ mod tests {
                 assert_eq!(made[0].args[1].as_u64(), Some(offset));
                 assert_eq!(made[0].args[2].as_u64(), Some(u64::from(scanout.stride)));
             }
-            assert_eq!(count_since(&platform, mark, COPY_IN), 0);
+            assert_eq!(count_since(&platform, mark, BLIT), 0);
             assert_eq!(fragment_textures(&platform, mark), [(over.id(), 0)]);
             assert_eq!(viewports(&platform, mark), [viewport_over(place)]);
         }
@@ -3908,7 +3895,7 @@ mod tests {
         });
         let mark = log.mark();
         let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
-        assert_eq!(starting(&platform, mark, "copyFrom"), 0);
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
         let viewed = view.made().expect("the display's view");
         assert_eq!(fragment_textures(&platform, mark), [(viewed.id(), 0)]);
         assert_eq!(viewports(&platform, mark), [viewport_over(WHOLE)]);
@@ -3938,7 +3925,7 @@ mod tests {
             (import.as_ref().unwrap().texture.as_ref()).expect("a texture over the scanout");
         assert_eq!(*made_for, larger);
         assert_eq!(count_since(&platform, mark, NEW_OVER_BUFFER), 1);
-        assert_eq!(count_since(&platform, mark, COPY_IN), 0);
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
         assert_eq!(fragment_textures(&platform, mark), [(over.id(), 0)]);
         assert_eq!(viewports(&platform, mark), [viewport_over(WHOLE)]);
         drop(import);
@@ -3956,15 +3943,15 @@ mod tests {
         });
         let mark = log.mark();
         let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
-        assert_eq!(starting(&platform, mark, "copyFrom"), 0);
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
         let viewed = view.made().expect("the display's view");
         assert_eq!(fragment_textures(&platform, mark), [(viewed.id(), 0)]);
         assert_eq!(viewports(&platform, mark), [viewport_over(WHOLE)]);
     }
 
-    /// Where the platform refuses the texture over the scanout's pixels a draw of another size
-    /// would sample, the draw answers nothing, the refusal counted as the display's refused view:
-    /// nothing is encoded; the next draw makes the texture and draws through it
+    /// Where the platform refuses the texture over the scanout's pixels a draw would sample, the
+    /// draw answers nothing, the refusal counted as the display's refused view: nothing is encoded;
+    /// the next draw makes the texture and draws through it
     #[test]
     fn a_refused_texture_over_the_scanout_draws_nothing_and_is_counted() {
         use reims_vgpu_vulkan::core::testkit::Step;
@@ -3986,7 +3973,7 @@ mod tests {
         assert!(draw.encode(&drawable, WHOLE, None, None).is_none());
         assert_eq!(refused(), before + 1);
         assert_eq!(starting(&platform, mark, RENDER_ENCODER), 0);
-        assert_eq!(starting(&platform, mark, "copyFrom"), 0);
+        assert_eq!(count_since(&platform, mark, BLIT), 0);
 
         let mark = log.mark();
         let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
@@ -4657,6 +4644,136 @@ mod tests {
                 let black = pixels.find(|&(x, y)| at(x, y) == [0, 0, 0, 255]);
                 assert_eq!(black, None, "{source}: a black pixel in its place");
             }
+        }
+    }
+    /// On the Vulkan platform a frame at its own size, drawn by the present shaders' pass, puts
+    /// each of its bytes into the drawable as a copy would: a 48 x 20 scanout of bytes of every
+    /// value, alpha among them, its rows 256 bytes apart from a room's start, and 48 x 20
+    /// surfaces of the same bytes in `BGRA8Unorm` and in `BGRA8Unorm_sRGB` (read undecoded,
+    /// through the display's view in its unorm twin), each drawn at the top left of a 63 x 21
+    /// drawable, as the layout places a mode a pixel to a pixel: inside the place the drawable's
+    /// bytes are the frame's, byte for byte, and outside it black. The draw makes no blit encoder
+    #[test]
+    fn on_vulkan_a_frame_at_its_own_size_is_drawn_byte_for_byte() {
+        let platform = crate::rt_test_end::platform();
+        crate::entry::run(|_| a_frame_is_drawn_byte_for_byte(&platform));
+    }
+
+    /// [`on_vulkan_a_frame_at_its_own_size_is_drawn_byte_for_byte`]'s body, inside the library's
+    /// entry.
+    fn a_frame_is_drawn_byte_for_byte<P: ApiPlatform>(platform: &Arc<P>) {
+        use reims_vgpu_graphics::wire::{RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_STRIDE_ALIGN};
+
+        const WIDTH: usize = 48;
+        const HEIGHT: usize = 20;
+        const DRAWABLE: (usize, usize) = (WIDTH + 15, HEIGHT + 1);
+        // Bytes of every value, each 256 a permutation of them (113 is odd), no two neighbours
+        // alike.
+        let pixels: Vec<u8> = (0..WIDTH * HEIGHT * 4)
+            .map(|i| u8::try_from((i * 113 + i / 256) % 256).unwrap())
+            .collect();
+        let region = Arc::new(crate::platform::test_region(
+            &**platform,
+            reims_vgpu_graphics::REGION_SIZE as usize,
+        ));
+        let stride = RGFX_SCANOUT_STRIDE_ALIGN;
+        for (row, bytes) in pixels.chunks(WIDTH * 4).enumerate() {
+            // SAFETY: the row lies inside the region, mapped while it lives.
+            unsafe {
+                let at = RGFX_ALLOCATIONS_OFFSET as usize + row * stride as usize;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), region.base().add(at), bytes.len());
+            }
+        }
+        let shown = Arc::new(Shown::default());
+        *shown.scanout.lock() = Some(Scanout {
+            width: WIDTH as u32,
+            height: HEIGHT as u32,
+            stride,
+            offset: RGFX_ALLOCATIONS_OFFSET,
+        });
+        let presented = Arc::new(Presented::<P>::default());
+        let draw = ScanoutDraw::new(Arc::clone(platform), &region, &shown, &presented).unwrap();
+        let new_texture = |format: u64, usage: u64, (width, height): (usize, usize)| {
+            let descriptor = platform.texture_descriptor(&TextureDesc {
+                pixel_format: format,
+                width: width as u64,
+                height: height as u64,
+                usage,
+                resource_options: Some(0),
+                ..TextureDesc::default()
+            });
+            (platform.metal_device(None).unwrap())
+                .new_texture(OnFault::Die, &descriptor)
+                .unwrap()
+                .unwrap()
+        };
+        let surface = |format: u64| {
+            let surface = new_texture(format, 0x1, (WIDTH, HEIGHT));
+            // SAFETY: the bytes live across the call, which copies them out.
+            let range = unsafe {
+                HostRange::new(
+                    HostPtr::from_ptr(pixels.as_ptr().cast_mut()),
+                    pixels.len() as u64,
+                )
+            };
+            surface
+                .replace_region(
+                    MtlRegion {
+                        origin: MtlOrigin::new(0, 0, 0),
+                        size: MtlSize::new(WIDTH as u64, HEIGHT as u64, 1),
+                    },
+                    0,
+                    0,
+                    range,
+                    (WIDTH * 4) as u64,
+                    pixels.len() as u64,
+                )
+                .unwrap();
+            surface
+        };
+        let rect = PixelRect {
+            x: 0,
+            y: 0,
+            width: WIDTH as u64,
+            height: HEIGHT as u64,
+        };
+        for (source, format) in [
+            ("the scanout", None),
+            ("a BGRA8Unorm surface", Some(80)),
+            ("a BGRA8Unorm_sRGB surface", Some(81)),
+        ] {
+            *presented.texture.lock() = format.map(|format| ShownTexture {
+                texture: surface(format),
+                view: Arc::default(),
+                hold: Arc::new(DisplayHold {
+                    span: None,
+                    answers: Mutex::default(),
+                    queued: false,
+                }),
+            });
+            let target = new_texture(80, 0x1 | 0x4, DRAWABLE);
+            let (command_buffer, hold) = drawn_shown(&draw, &target, rect).expect(source);
+            command_buffer.commit(OnFault::Die).unwrap();
+            command_buffer.wait_until_completed(OnFault::Die).unwrap();
+            assert_eq!(
+                command_buffer.status(),
+                CommandBufferStatus::COMPLETED,
+                "{source}"
+            );
+            drop(hold);
+            let mut bytes = vec![0; DRAWABLE.0 * DRAWABLE.1 * 4];
+            platform.read_pixels(&target, &mut bytes, DRAWABLE.0 * 4);
+            let unlike = (0..DRAWABLE.0 * DRAWABLE.1)
+                .map(|p| (p % DRAWABLE.0, p / DRAWABLE.0))
+                .find_map(|(x, y)| {
+                    let drawn = &bytes[(y * DRAWABLE.0 + x) * 4..][..4];
+                    let want = match x < WIDTH && y < HEIGHT {
+                        true => &pixels[(y * WIDTH + x) * 4..][..4],
+                        false => &[0, 0, 0, 255][..],
+                    };
+                    (drawn != want).then(|| (x, y, drawn.to_vec(), want.to_vec()))
+                });
+            assert_eq!(unlike, None, "{source}: a pixel unlike the frame's");
         }
     }
 }

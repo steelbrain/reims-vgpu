@@ -1,5 +1,6 @@
 //! USB passthrough: the host's USB devices a VM's guest is given, through QEMU's `usb-host` on
-//! the VM's xHCI controllers ([`start_buses`]), on Linux hosts, to x86-64 and arm64 VMs alike.
+//! the VM's xHCI controllers ([`start_buses`]), on Linux hosts (x86-64 and arm64 VMs) and Windows
+//! hosts (x86-64 VMs via UsbDk or WinUSB).
 //!
 //! - An x86-64 VM's first controller takes four devices beside the keyboard and the tablet, and
 //!   each further one six ([`controllers`]). A start of a VM given any device has the controllers
@@ -31,12 +32,22 @@
 
 use crate::disks::HostDisk;
 use crate::host::{Host, Os, Profile};
-use crate::vm::{UsbDevice, Vm, parse_usb_port};
+#[cfg(not(windows))]
+use crate::vm::parse_usb_port;
+use crate::vm::{UsbDevice, Vm};
 use crate::{qmp, runtime};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
+#[cfg(not(windows))]
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+#[cfg(any(windows, test))]
+mod pnp;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::listing;
 
 /// The udev rule scripts/install-ctl.sh writes, and where: USB devices other than hubs to the
 /// kvm group (over SSH too) and to the user at the host's screen (`uaccess`, which needs a file
@@ -46,10 +57,13 @@ pub const UDEV_RULE_FILE: &str = "/etc/udev/rules.d/70-reims-ctl-usb.rules";
 pub const UDEV_RULE: &str = r#"SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}!="09", GROUP="kvm", MODE="0664", TAG+="uaccess""#;
 
 /// Where Linux lists the host's USB devices, and lsusb's names for them.
+#[cfg(not(windows))]
 const SYSFS: &str = "/sys/bus/usb/devices";
 /// Linux's sysfs, where `block/<disk>` leads to the disk's device, below its bus's and, on USB,
 /// its USB device's ([`disks_on`]).
+#[cfg(not(windows))]
 const SYS: &str = "/sys";
+#[cfg(not(windows))]
 const USB_IDS: &str = "/usr/share/hwdata/usb.ids";
 
 /// A USB device plugged into the host, other than a hub.
@@ -66,6 +80,14 @@ pub struct HostDevice {
     pub name: String,
     /// What its interfaces say it is, where they say: a keyboard, storage, Bluetooth.
     pub kinds: Vec<&'static str>,
+    /// On Windows, whether QEMU's libusb can open it, decided with the listing
+    /// ([`windows::listing`]).
+    #[cfg(windows)]
+    pub openable: bool,
+    /// On Windows, the disk the host uses that it holds, where it holds one ([`pnp::held`]),
+    /// decided with the listing.
+    #[cfg(windows)]
+    pub holds: Option<HostDisk>,
 }
 
 impl HostDevice {
@@ -75,14 +97,38 @@ impl HostDevice {
     }
 
     /// The file QEMU opens it by.
+    #[cfg(not(windows))]
     pub fn file(&self) -> PathBuf {
         PathBuf::from(format!("/dev/bus/usb/{:03}/{:03}", self.bus, self.address))
     }
 
-    /// Whether this process may open its file to drive it, as QEMU, which runs as this user,
-    /// opens it.
+    /// Whether the guest can have it: on Linux, whether this process may open its file, as
+    /// QEMU, which runs as this user, opens it; on Windows, what the listing decided: QEMU's
+    /// libusb can open it (`openable`, which two devices with the same IDs share), and it holds
+    /// no disk the host uses ([`Self::holds`]).
     pub fn usable(&self) -> bool {
-        crate::os::may_read_write(&self.file())
+        #[cfg(windows)]
+        {
+            self.openable && self.holds.is_none()
+        }
+        #[cfg(not(windows))]
+        {
+            crate::os::may_read_write(&self.file())
+        }
+    }
+
+    /// The disk the host uses that it holds, as the listing found it: on Windows ([`pnp::held`]).
+    /// On Linux none here, where a choice and a start read the host's disks
+    /// ([`refuse_in_use`]).
+    pub fn holds(&self) -> Option<&HostDisk> {
+        #[cfg(windows)]
+        {
+            self.holds.as_ref()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
     }
 
     /// Whether `u` names it.
@@ -92,21 +138,78 @@ impl HostDevice {
     }
 }
 
-/// The USB devices plugged into the host, other than hubs, by bus and port; none on a host
-/// that has no Linux sysfs.
-pub fn host_devices() -> Vec<HostDevice> {
-    // Read once, where a device first needs it: the interface's view rescans every second.
-    static IDS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    read_devices(Path::new(SYSFS), || {
-        IDS.get_or_init(|| {
-            String::from_utf8_lossy(&std::fs::read(USB_IDS).unwrap_or_default()).into_owned()
-        })
+/// What reims-ctl says where the host has no USB device to list but hubs.
+pub const NONE_PLUGGED_IN: &str = "No USB devices are plugged into this host, other than hubs.";
+
+/// Why the host's USB devices can't be listed, where they can't: on Windows, where QEMU's own
+/// libusb, which lists them, can't be loaded ([`libusb_beside`]); never on Linux, which lists
+/// them from sysfs.
+pub fn unlisted() -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::unlisted()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// What reims-ctl says where it lists no USB device: why it can't list them, `unlisted`
+/// ([`unlisted`]), else that none is plugged in but hubs.
+pub fn none_listed(unlisted: Option<String>) -> String {
+    unlisted.unwrap_or_else(|| NONE_PLUGGED_IN.to_string())
+}
+
+/// QEMU's own libusb, which lists the host's USB devices on Windows (usb/windows.rs): the
+/// `libusb-1.0.dll` beside `qemu` (where QEMU is, or why it is not there:
+/// [`crate::install::qemu_binary`]), as `load` loads it. Else why the devices can't be listed,
+/// in reims-ctl's words for a missing QEMU and for a file missing beside it.
+#[cfg(any(windows, test))]
+fn libusb_beside<T>(
+    qemu: &Result<std::path::PathBuf>,
+    load: impl FnOnce(&std::path::Path) -> Option<T>,
+) -> Result<T, String> {
+    let q = qemu.as_ref().map_err(|e| format!("{e:#}"))?;
+    let dll = q.with_file_name("libusb-1.0.dll");
+    let reinstall = crate::install::INSTALL_SCRIPT;
+    if !dll.is_file() {
+        return Err(format!(
+            "{} is missing: reinstall with {reinstall}",
+            dll.display()
+        ));
+    }
+    load(&dll).ok_or_else(|| {
+        format!(
+            "{} can't be loaded: reinstall with {reinstall}",
+            dll.display()
+        )
     })
+}
+
+/// The USB devices plugged into the host, other than hubs, by bus and port: on Linux from sysfs,
+/// on Windows through QEMU's libusb and from Windows' records of its devices (usb/windows.rs).
+pub fn host_devices() -> Vec<HostDevice> {
+    #[cfg(windows)]
+    {
+        listing().0
+    }
+    #[cfg(not(windows))]
+    {
+        // Read once, where a device first needs it: the interface's view rescans every second.
+        static IDS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        read_devices(Path::new(SYSFS), || {
+            IDS.get_or_init(|| {
+                String::from_utf8_lossy(&std::fs::read(USB_IDS).unwrap_or_default()).into_owned()
+            })
+        })
+    }
 }
 
 /// The devices under `sysfs` (Linux's `/sys/bus/usb/devices`, where every device and interface
 /// has an entry), named from lsusb's `usb.ids`, which `usb_ids` gives, where a device gives no
 /// name of its own.
+#[cfg(not(windows))]
 fn read_devices<'a>(sysfs: &Path, usb_ids: impl Fn() -> &'a str) -> Vec<HostDevice> {
     let Ok(dir) = std::fs::read_dir(sysfs) else {
         return Vec::new();
@@ -171,7 +274,7 @@ fn read_devices<'a>(sysfs: &Path, usb_ids: impl Fn() -> &'a str) -> Vec<HostDevi
 }
 
 /// A port's place among its bus's: by bus, then port by port.
-fn port_order(port: &str) -> Vec<u32> {
+pub(crate) fn port_order(port: &str) -> Vec<u32> {
     port.split(['-', '.'])
         .map(|n| n.parse().unwrap_or(u32::MAX))
         .collect()
@@ -179,6 +282,7 @@ fn port_order(port: &str) -> Vec<u32> {
 
 /// A device's name from its own strings: its product, after its maker where the product does
 /// not name it.
+#[cfg(not(windows))]
 fn name_of(manufacturer: Option<String>, product: Option<String>) -> Option<String> {
     let product = product?;
     let named = |m: &str| {
@@ -193,6 +297,7 @@ fn name_of(manufacturer: Option<String>, product: Option<String>) -> Option<Stri
 
 /// lsusb's name for a device in `usb.ids`: its vendor's line, `vvvv  Name`, then the product's
 /// line under it, a tab before `pppp  Name`.
+#[cfg(not(windows))]
 fn usb_ids_name(ids: &str, vendor: u16, product: u16) -> Option<String> {
     let v = format!("{vendor:04x}  ");
     let p = format!("\t{product:04x}  ");
@@ -208,8 +313,30 @@ fn usb_ids_name(ids: &str, vendor: u16, product: u16) -> Option<String> {
     })
 }
 
+/// What a USB interface's class, subclass and protocol say it is (USB-IF class codes, plus
+/// Android's ADB and Fastboot vendor-specific interfaces).
+pub(crate) fn class_kind(class: u8, sub: u8, proto: u8) -> Option<&'static str> {
+    match (class, sub, proto) {
+        (0x03, 0x01, 0x01) => Some("keyboard"),
+        (0x03, 0x01, 0x02) => Some("mouse"),
+        (0x01, ..) => Some("audio"),
+        (0x02, 0x02, _) => Some("serial"),
+        (0x02, 0x06 | 0x0d, _) | (0xe0, 0x01, 0x03) => Some("network"),
+        (0x06, 0x01, 0x01) => Some("PTP/MTP"),
+        (0x07, ..) => Some("printer"),
+        (0x08, ..) => Some("storage"),
+        (0x0b, ..) => Some("smart card"),
+        (0x0e, ..) => Some("camera"),
+        (0xe0, 0x01, 0x01) => Some("Bluetooth"),
+        (0xff, 0x42, 0x01) => Some("ADB"),
+        (0xff, 0x42, 0x03) => Some("Fastboot"),
+        _ => None,
+    }
+}
+
 /// What an interface says its device is, by its class, subclass and protocol (USB-IF's class
 /// codes), or by the network or Bluetooth device Linux made of it.
+#[cfg(not(windows))]
 fn interface_kinds(dir: &Path) -> Vec<&'static str> {
     let hex = |f: &str| {
         std::fs::read_to_string(dir.join(f))
@@ -217,26 +344,13 @@ fn interface_kinds(dir: &Path) -> Vec<&'static str> {
             .and_then(|s| u8::from_str_radix(s.trim(), 16).ok())
     };
     let mut kinds = Vec::new();
-    let class = (
+    if let (Some(c), Some(s), Some(p)) = (
         hex("bInterfaceClass"),
         hex("bInterfaceSubClass"),
         hex("bInterfaceProtocol"),
-    );
-    kinds.extend(match class {
-        (Some(0x03), Some(0x01), Some(0x01)) => Some("keyboard"),
-        (Some(0x03), Some(0x01), Some(0x02)) => Some("mouse"),
-        (Some(0x01), ..) => Some("audio"),
-        (Some(0x02), Some(0x02), _) => Some("serial"),
-        (Some(0x02), Some(0x06 | 0x0d), _) | (Some(0xe0), Some(0x01), Some(0x03)) => {
-            Some("network")
-        }
-        (Some(0x07), ..) => Some("printer"),
-        (Some(0x08), ..) => Some("storage"),
-        (Some(0x0b), ..) => Some("smart card"),
-        (Some(0x0e), ..) => Some("camera"),
-        (Some(0xe0), Some(0x01), Some(0x01)) => Some("Bluetooth"),
-        _ => None,
-    });
+    ) {
+        kinds.extend(class_kind(c, s, p));
+    }
     if dir.join("net").is_dir() {
         kinds.push("network");
     }
@@ -291,7 +405,9 @@ impl Row {
                         n.push(format!("the VM takes one of these {alike}"));
                     }
                 }
-                if !d.usable() {
+                if let Some(k) = d.holds() {
+                    n.push(holding(k));
+                } else if !d.usable() {
                     n.push("you can't open it".into());
                 }
             }
@@ -380,15 +496,16 @@ pub fn qemu_id(u: &UsbDevice) -> String {
     id
 }
 
-/// What reims-ctl says where it gives no VM the host's USB devices.
-pub const LINUX_ONLY: &str = "USB passthrough is for VMs on Linux hosts";
+/// What reims-ctl says where it gives a VM none of the host's USB devices: an arm64 VM on a host
+/// other than Linux ([`available`]).
+pub const ONLY: &str = "USB passthrough is for VMs on Linux hosts and x86-64 VMs on Windows hosts";
 
-/// Whether this host's VMs can be given its USB devices: where they run, on Linux. x86-64 VMs on
-/// Windows are not refused, as before, though `host_devices` lists none there. Else why not.
+/// Whether this host's VMs can be given its USB devices: any VM on Linux, and x86-64 VMs on
+/// Windows. Else why not.
 pub fn available(host: Host) -> Result<(), &'static str> {
     match host.default_profile() {
         None => Err(crate::host::UNSUPPORTED),
-        Some(Profile::VmappleArm64) if host.os != Os::Linux => Err(LINUX_ONLY),
+        Some(Profile::VmappleArm64) if host.os != Os::Linux => Err(ONLY),
         Some(_) => Ok(()),
     }
 }
@@ -693,6 +810,7 @@ pub fn apply(
 
 /// The host's disks on `d`, a USB stick's or a USB disk's: each of `disks` whose device, where
 /// `sys` (Linux's sysfs) leads `block/<disk>`, lies below `d`'s port.
+#[cfg(not(windows))]
 fn disks_on<'a>(d: &HostDevice, sys: &Path, disks: &'a [HostDisk]) -> Vec<&'a HostDisk> {
     let below = |k: &&HostDisk| {
         std::fs::canonicalize(sys.join("block").join(&k.kernel))
@@ -705,51 +823,88 @@ fn disks_on<'a>(d: &HostDevice, sys: &Path, disks: &'a [HostDisk]) -> Vec<&'a Ho
 /// device), a sentence in [`crate::disks::refusal`]'s form; None where it uses none. QEMU takes
 /// the device from the host's drivers (`libusb_detach_kernel_driver`), and a file system the
 /// host has mounted on it would lose its disk mid-use, with what the host had not written yet.
+#[cfg(not(windows))]
 fn in_use(d: &HostDevice, sys: &Path, disks: &[HostDisk]) -> Option<String> {
     let k = disks_on(d, sys, disks)
         .into_iter()
         .find(|k| !k.uses.is_empty())?;
-    Some(format!(
-        "USB device {} ({}) holds {} ({}), which is this host's: {}. Unmount or eject it on the \
-         host first: a guest given a disk the host uses would destroy it",
-        d.name,
-        d.id(),
+    Some(in_use_why(d, k))
+}
+
+/// Why a USB device holding `k`, a disk the host uses, is kept from the guest: the disk and what
+/// the host uses it for, which the list says beside the device and the refusal after its name.
+fn holding(k: &HostDisk) -> String {
+    format!(
+        "holds {} ({}), which is this host's: {}",
         k.label(),
         k.path.display(),
         k.uses.join(", ")
-    ))
+    )
+}
+
+/// The refusal of `d`, a USB device holding `k`, a disk the host uses ([`in_use`], on Windows
+/// [`HostDevice::holds`]).
+fn in_use_why(d: &HostDevice, k: &HostDisk) -> String {
+    format!(
+        "USB device {} ({}) {}. Unmount or eject it on the host first: a guest given a disk the \
+         host uses would destroy it",
+        d.name,
+        d.id(),
+        holding(k)
+    )
 }
 
 /// Refuses to give a guest any of `chosen` that is plugged in, among `devices`, while the host
-/// uses a disk on it ([`in_use`]), `disks` the host's disks as `sys` leads to them.
-fn refuse_in_use(
+/// uses a disk on it: `why` says why of a device, where it does.
+fn refuse_listed(
     chosen: &[&UsbDevice],
     devices: &[HostDevice],
-    sys: &Path,
-    disks: &[HostDisk],
+    why: impl Fn(&HostDevice) -> Option<String>,
 ) -> Result<()> {
     let found = chosen
         .iter()
         .flat_map(|u| devices.iter().filter(|d| d.is(u)))
-        .find_map(|d| in_use(d, sys, disks));
+        .find_map(why);
     match found {
         Some(why) => bail!("{why}"),
         None => Ok(()),
     }
 }
 
-/// [`refuse_in_use`] on this host's USB devices and disks; none where `chosen` is empty.
+/// [`refuse_listed`] by [`in_use`], `disks` the host's disks as `sys` leads to them.
+#[cfg(not(windows))]
+fn refuse_in_use(
+    chosen: &[&UsbDevice],
+    devices: &[HostDevice],
+    sys: &Path,
+    disks: &[HostDisk],
+) -> Result<()> {
+    refuse_listed(chosen, devices, |d| in_use(d, sys, disks))
+}
+
+/// The guard on this host's USB devices and disks; none where `chosen` is empty. On Linux
+/// [`refuse_in_use`], from sysfs; on Windows, by the disk each device holds as the listing found
+/// it ([`HostDevice::holds`], from Windows' device tree and volumes: [`pnp`]).
 fn refuse_in_use_here(chosen: &[&UsbDevice]) -> Result<()> {
     if chosen.is_empty() {
         return Ok(());
     }
-    let disks = crate::disks::host_disks();
-    refuse_in_use(chosen, &host_devices(), Path::new(SYS), &disks)
+    #[cfg(windows)]
+    {
+        refuse_listed(chosen, &host_devices(), |d| {
+            d.holds().map(|k| in_use_why(d, k))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let disks = crate::disks::host_disks();
+        refuse_in_use(chosen, &host_devices(), Path::new(SYS), &disks)
+    }
 }
 
 /// Refuses a start that would give the guest a USB device the host uses a disk on
-/// ([`in_use`]): one chosen and plugged in. One plugged in while the VM runs is QEMU's to take
-/// (`usb_host_auto_check`), unseen here.
+/// ([`refuse_in_use_here`]): one chosen and plugged in. One plugged in while the VM runs is
+/// QEMU's to take (`usb_host_auto_check`), unseen here.
 pub fn check_start(vm: &Vm) -> Result<()> {
     let chosen: Vec<&UsbDevice> = vm.config.usb.iter().collect();
     refuse_in_use_here(&chosen)
@@ -757,22 +912,36 @@ pub fn check_start(vm: &Vm) -> Result<()> {
 
 /// Why `d` can't be opened, and what lets QEMU open it.
 pub fn unusable(d: &HostDevice) -> String {
-    format!("you can't open {}: {}", d.file().display(), fix())
+    #[cfg(windows)]
+    {
+        format!("{} ({}) can't be opened: {}", d.name, d.id(), fix())
+    }
+    #[cfg(not(windows))]
+    {
+        format!("you can't open {}: {}", d.file().display(), fix())
+    }
 }
 
-/// What lets QEMU, as this user, open USB devices: the udev rule the install adds, or, where it
-/// is there, the kvm group it gives them to.
+/// What lets QEMU, as this user, open USB devices: UsbDk or WinUSB on Windows; on Linux, the udev
+/// rule the install adds or the kvm group it gives them to.
 pub fn fix() -> String {
-    if Path::new(UDEV_RULE_FILE).exists() {
-        "the udev rule reims-ctl's install added gives USB devices to the kvm group and to \
-         whoever is at this host's screen: add yourself to kvm (sudo usermod -aG kvm $USER) and \
-         log in again"
-            .into()
-    } else {
-        format!(
-            "run reims-ctl update, whose install adds the udev rule {UDEV_RULE_FILE} for USB \
-             devices (reims-ctl usb --help shows it)"
-        )
+    #[cfg(windows)]
+    {
+        "install UsbDk, or give the device the WinUSB driver with Zadig".into()
+    }
+    #[cfg(not(windows))]
+    {
+        if Path::new(UDEV_RULE_FILE).exists() {
+            "the udev rule reims-ctl's install added gives USB devices to the kvm group and to \
+             whoever is at this host's screen: add yourself to kvm (sudo usermod -aG kvm $USER) and \
+             log in again"
+                .into()
+        } else {
+            format!(
+                "run reims-ctl update, whose install adds the udev rule {UDEV_RULE_FILE} for USB \
+                 devices (reims-ctl usb --help shows it)"
+            )
+        }
     }
 }
 
@@ -797,10 +966,10 @@ pub fn problems(vm: &Vm) -> Vec<String> {
                     .map(|p| format!(" at port {p}"))
                     .unwrap_or_default()
             )),
-            Some(d) if !d.usable() => p.push(format!(
-                "USB device {name} can't be the guest's: {}.",
-                unusable(d)
-            )),
+            Some(d) if !d.usable() => p.push(match d.holds() {
+                Some(k) => format!("{}.", in_use_why(d, k)),
+                None => format!("USB device {name} can't be the guest's: {}.", unusable(d)),
+            }),
             Some(_) => {}
         }
     }
@@ -1011,6 +1180,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     const USB_IDS_TEXT: &str = "# usb.ids\n\
         0bda  Realtek Semiconductor Corp.\n\
         \t5458  BillBoard Device\n\
@@ -1116,6 +1286,44 @@ mod tests {
         assert!(read_devices(&s.0.join("none"), || USB_IDS_TEXT).is_empty());
     }
 
+    /// An interface's class, subclass and protocol name what it is by USB-IF's class codes
+    /// (usb.org, "Defined Class Codes"), and Android's vendor-specific interfaces (class 0xff,
+    /// subclass 0x42) by AOSP's: ADB is protocol 1, Fastboot 3. Others name nothing.
+    #[test]
+    fn interfaces_name_their_kinds_by_their_class_codes() {
+        for (class, sub, proto, kind) in [
+            (0x03, 0x01, 0x01, Some("keyboard")),
+            (0x03, 0x01, 0x02, Some("mouse")),
+            // HID without the boot protocol: a game controller, a security key.
+            (0x03, 0x00, 0x00, None),
+            (0x01, 0x01, 0x00, Some("audio")),
+            (0x01, 0x02, 0x20, Some("audio")),
+            // CDC: ACM, then ECM and NCM; and RNDIS, under the wireless controller class.
+            (0x02, 0x02, 0x01, Some("serial")),
+            (0x02, 0x06, 0x00, Some("network")),
+            (0x02, 0x0d, 0x00, Some("network")),
+            (0xe0, 0x01, 0x03, Some("network")),
+            // Still Imaging, which PTP and MTP both use.
+            (0x06, 0x01, 0x01, Some("PTP/MTP")),
+            (0x07, 0x01, 0x02, Some("printer")),
+            (0x08, 0x06, 0x50, Some("storage")),
+            (0x0b, 0x00, 0x00, Some("smart card")),
+            (0x0e, 0x01, 0x00, Some("camera")),
+            (0xe0, 0x01, 0x01, Some("Bluetooth")),
+            (0xff, 0x42, 0x01, Some("ADB")),
+            (0xff, 0x42, 0x03, Some("Fastboot")),
+            (0xff, 0x42, 0x02, None),
+            (0xff, 0x00, 0x00, None),
+        ] {
+            assert_eq!(
+                class_kind(class, sub, proto),
+                kind,
+                "{class:#04x} {sub:#04x} {proto:#04x}"
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn names_from_usb_ids() {
         assert_eq!(
@@ -1149,6 +1357,10 @@ mod tests {
             address: 9,
             name: name.into(),
             kinds: vec![],
+            #[cfg(windows)]
+            openable: true,
+            #[cfg(windows)]
+            holds: None,
         }
     }
 
@@ -1438,14 +1650,45 @@ mod tests {
     /// A host's VMs take its USB devices where it runs them on Linux: x86-64 VMs there and on
     /// Windows, as before, and arm64 VMs on arm64 Linux and on Linux on x86-64; not on a Mac.
     #[test]
-    fn vms_take_usb_devices_on_linux_hosts() {
+    fn vms_take_usb_devices_on_linux_and_x86_64_ones_on_windows() {
         use crate::host::Arch;
         let on = |os, arch| available(Host { os, arch });
         assert_eq!(on(Os::Linux, Arch::X86_64), Ok(()));
         assert_eq!(on(Os::Linux, Arch::Aarch64), Ok(()));
         assert_eq!(on(Os::Windows, Arch::X86_64), Ok(()));
-        assert_eq!(on(Os::Mac, Arch::Aarch64), Err(LINUX_ONLY));
+        assert_eq!(on(Os::Mac, Arch::Aarch64), Err(ONLY));
         assert_eq!(on(Os::Mac, Arch::X86_64), Err(crate::host::UNSUPPORTED));
+    }
+
+    /// Where QEMU's libusb, which lists the host's USB devices on Windows, can't be loaded, the
+    /// listing says why, in reims-ctl's words for a missing QEMU and for a file missing beside
+    /// it, and never that no device is plugged in; where it loads, the listing's own words stand.
+    #[test]
+    fn a_missing_qemu_or_libusb_is_said_and_not_that_no_device_is_plugged_in() {
+        let env = crate::testenv::Env::new("usb-libusb");
+        let none = crate::install::qemu_binary(Profile::Q35X86_64);
+        let why = libusb_beside(&none, |_| Some(())).unwrap_err();
+        assert!(why.starts_with("QEMU is not installed ("), "{why}");
+        assert_eq!(why, format!("{:#}", none.as_ref().unwrap_err()));
+        assert_eq!(none_listed(Some(why.clone())), why);
+        env.set("REIMS_CTL_QEMU", env.root.join("qemu-system-x86_64.exe"));
+        let qemu = crate::install::qemu_binary(Profile::Q35X86_64);
+        let dll = env.root.join("libusb-1.0.dll");
+        let script = crate::install::INSTALL_SCRIPT;
+        assert_eq!(
+            libusb_beside(&qemu, |_| Some(())).unwrap_err(),
+            format!("{} is missing: reinstall with {script}", dll.display())
+        );
+        std::fs::write(&dll, b"").unwrap();
+        assert_eq!(
+            libusb_beside(&qemu, |_| None::<()>).unwrap_err(),
+            format!("{} can't be loaded: reinstall with {script}", dll.display())
+        );
+        assert_eq!(libusb_beside(&qemu, |p| Some(p.to_path_buf())), Ok(dll));
+        assert_eq!(
+            none_listed(None),
+            "No USB devices are plugged into this host, other than hubs."
+        );
     }
 
     /// The rule `usb --help` shows and the fix names is the one scripts/install-ctl.sh writes,

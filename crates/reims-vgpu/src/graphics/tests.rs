@@ -3168,13 +3168,14 @@ fn windowed_draw(
     (draw, drawable)
 }
 
-/// `copyFromBuffer:...toTexture:...`, the blit of the scanout into a drawable.
-const SCANOUT_BLIT: &str = "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:\
-                            sourceSize:toTexture:destinationSlice:destinationLevel:\
-                            destinationOrigin:";
+/// `blitCommandEncoder`: a draw of the display makes none, as only render passes write what it
+/// draws into (`sink`'s module doc).
+const BLIT_ENCODER: &str = "blitCommandEncoder";
 
-/// Whether the window's next draw blits the scanout at `stride` bytes a row into `drawable`, at
-/// its whole size: what the window shows then.
+/// Whether the window's next draw samples the scanout at `stride` bytes a row over `drawable`, at
+/// its whole size, in one pass of its own and no copy: what the window shows then. The pass reads
+/// the texture over the scanout's pixels the draw keeps, made over its import from its first row
+/// (the last texture over a buffer made), `stride` bytes a row.
 fn draws_the_scanout(
     platform: &FakePlatform,
     draw: &sink::ScanoutDraw<FakePlatform>,
@@ -3182,21 +3183,32 @@ fn draws_the_scanout(
     stride: u64,
 ) -> bool {
     use reims_vgpu_vulkan::core::platform::resource::Texture as _;
-    let blits = platform.call_log().count(SCANOUT_BLIT);
+    let log = platform.call_log();
+    let mark = log.mark();
     let rect = reims_vgpu_window::PixelRect {
         x: 0,
         y: 0,
         width: drawable.width(),
         height: drawable.height(),
     };
-    if draw.encode(drawable, rect, None, None).is_none()
-        || platform.call_log().count(SCANOUT_BLIT) != blits + 1
-    {
+    if draw.encode(drawable, rect, None, None).is_none() {
         return false;
     }
-    let calls = platform.call_log().calls();
-    let blit = calls.iter().rev().find(|c| c.sel == SCANOUT_BLIT).unwrap();
-    blit.args[1..3] == [Arg::U64(0), Arg::U64(stride)]
+    let Some((scanout, read)) = draw.scanout_read() else {
+        return false;
+    };
+    let sampled: Vec<_> = (log.since(mark).into_iter())
+        .filter(|c| c.sel == "setFragmentTexture:atIndex:")
+        .map(|c| c.args[0].clone())
+        .collect();
+    let calls = log.calls();
+    let Some(over) = calls.iter().rev().find(|c| c.sel == TEXTURE_OVER_BUFFER) else {
+        return false;
+    };
+    u64::from(scanout.stride) == stride
+        && sampled == [Arg::obj(&read)]
+        && over.args[1..3] == [Arg::U64(0), Arg::U64(stride)]
+        && !log.sels_since(mark).contains(&BLIT_ENCODER)
 }
 
 /// The frames `device`'s window was asked to draw so far.
@@ -3214,7 +3226,7 @@ fn frames_asked_past(device: &GraphicsDevice<FakePlatform>, from: u64, count: u6
 /// the device to take it, starts it and asks `GET_DISPLAYS`, and resets it on the way out. The
 /// window keeps the firmware's scanout, so the frames the OS then draws into the firmware's
 /// framebuffer reach it: each refresh asks the window to draw that scanout again, and the
-/// window's draw blits it out of the region
+/// window's draw samples it from the region
 #[test]
 fn a_failure_after_the_take_keeps_the_firmware_s_scanout_in_the_window() {
     let (device, platform) = windowed();
@@ -3439,6 +3451,45 @@ fn a_present_needs_the_surface_s_texture() {
         assert_eq!(done.status, status, "IOSurface {id}");
         assert!(device.control.presented[0].texture.lock().is_none());
     }
+}
+
+/// A present of a surface whose last texture was destroyed is answered invalid with nothing
+/// shown, as before, and counted ([`PRESENT_SURFACE_NO_TEXTURE`]): once for one, twice for two,
+/// and logged at WARN once a boot, the rest at debug
+#[test]
+fn a_present_of_a_surface_with_no_live_texture_is_counted_and_logged_once() {
+    use crate::platform::counted;
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = counted(PRESENT_SURFACE_NO_TEXTURE);
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (mut guest, _ring) = surface_and_queue(&device);
+    guest.send(&device, object_destroy(obj(1, 3)));
+    for n in 1..=2 {
+        guest.send(&device, present_surface(0x77));
+        let seqno = guest.seqno;
+        assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_INVALID_ARGUMENT);
+        assert_eq!(shown_width(&device), None);
+        assert_eq!(
+            counted(PRESENT_SURFACE_NO_TEXTURE) - before,
+            n,
+            "present {n} of a surface with no live texture"
+        );
+    }
+    logging::clear_hook();
+    let said = (lines.lock().iter())
+        .filter(|line| line.contains(PRESENT_SURFACE_NO_TEXTURE))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("IOSurface 119 on display 0"), "{said:?}");
 }
 
 /// A headless device, with no window to draw its presents, answers each at its show and logs its
@@ -12574,7 +12625,7 @@ fn a_surface_s_view_is_made_off_ring_0_and_the_messages_naming_it_wait_for_it() 
     let second = complete_of(&guest.event().expect("the BLOCK_RELEASE's answer"));
     assert_eq!(second, (release_seqno, RGFX_STATUS_OK));
     assert!(objects_become(&device, 2), "both events, the buffer gone");
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let made = platform.call_log().sels_since(mark);
     assert_eq!(
         buffers(&made),
@@ -12599,7 +12650,7 @@ fn a_reset_drops_a_surface_pages_not_yet_carried_out() {
     let reset = eventually(|| worker.views_of_surfaces().resets() == 1);
     assert!(reset, "the reset waited for the worker");
     worker.surface_worker().release();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     assert!(
         platform.call_log().sels_since(mark).is_empty(),
         "no view made"
@@ -12718,7 +12769,7 @@ fn creates_over_pages_after_take(take: impl FnOnce(u32) -> u32, hold: bool) -> (
     let pages_seqno = guest.seqno;
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
-    device.control.decoder().surface_worker().flush();
+    device.control.decoder().flush_surfaces();
     guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
     let was = counted(CREATES_ANSWERED);
 
@@ -12792,13 +12843,13 @@ fn two_buffers_over_one_pages_block_lie_in_its_one_view() {
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let mark = platform.call_log().mark();
 
     guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
     guest.send(&device, buffer_over_pages(obj(1, 12), 3 * page));
     assert!(objects_become(&device, 2), "both buffers made");
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let made = platform.call_log().sels_since(mark);
     let buffers = made
         .iter()
@@ -12873,7 +12924,7 @@ fn a_pages_block_s_answer_carries_its_view_s_address_where_the_guest_took_import
     let release = block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE);
     assert_eq!(answered(&device, &mut guest, release), RGFX_STATUS_OK);
     let decoder = device.control.decoder();
-    decoder.surface_worker().flush();
+    decoder.flush_surfaces();
     assert_eq!(decoder.views_of_surfaces().view_addresses_held(), 0);
     let (_, answer) = send_pages(&device, &mut guest, page);
     let (_, status, next) = pages_answer(&answer);
@@ -13207,7 +13258,7 @@ fn a_reset_ends_pages_views_made_after_their_answers_cleanly() {
     );
     decoder.view_worker().release();
     decoder.view_worker().flush();
-    decoder.surface_worker().flush();
+    decoder.flush_surfaces();
     assert_eq!(imports.begun(), 1, "no view made after the reset");
     assert_eq!(device.decoder_object_count(), 0, "nor the buffer");
     assert_eq!(decoder.views_of_surfaces().len(), (0, 0));
@@ -13269,7 +13320,7 @@ fn a_pages_block_s_view_is_made_off_ring_0_and_its_context_waits_for_it() {
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     worker.surface_worker().hold();
     let mark = platform.call_log().mark();
 
@@ -13310,7 +13361,7 @@ fn a_pages_block_s_view_is_made_off_ring_0_and_its_context_waits_for_it() {
         objects_become(&device, 3),
         "the three events, the buffer gone"
     );
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let made = platform.call_log().sels_since(mark);
     assert_eq!(
         buffers(&made),
@@ -13344,7 +13395,7 @@ fn a_heap_over_a_pages_block_s_view_is_made_off_ring_0() {
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     worker.surface_worker().hold();
     let mark = platform.call_log().mark();
 
@@ -13383,7 +13434,7 @@ fn a_heap_over_a_pages_block_s_view_is_made_off_ring_0() {
         objects_become(&device, 3),
         "the heap, then the event after it"
     );
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     let made = platform.call_log().sels_since(mark);
     assert!(
         made.contains(&"newHeapWithDescriptor:"),
@@ -13434,7 +13485,7 @@ fn a_buffer_of_a_context_making_a_pages_buffer_is_not_answered_at_its_doorbell()
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     worker.surface_worker().hold();
     let mark = platform.call_log().mark();
 
@@ -13737,7 +13788,7 @@ fn a_close_s_slow_release_of_a_pages_view_holds_up_no_other_context_s_pages() {
     guest.send(&device, event_create(obj(1, 12)));
     assert!(objects_become(&device, 1), "the buffer made and gone");
     let worker = device.control.decoder();
-    worker.surface_worker().flush();
+    worker.flush_surfaces();
     assert_eq!(worker.views_of_surfaces().counts().private, 1);
     let world = platform.world();
     // The buffer over the view goes once the walks and workers that saw it let it go.
@@ -14009,10 +14060,6 @@ fn on_vulkan_an_identity_colour_matrix_reads_as_no_colour() {
     assert_eq!(read(), swapped, "with red and blue swapped");
 }
 
-/// `copyFromTexture:...toTexture:...`, a presented surface's copy into a drawable.
-const SURFACE_COPY: &str = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:\
-                            toTexture:destinationSlice:destinationLevel:destinationOrigin:";
-
 /// A `SET_SCANOUT` of display 0: `width` × `height` pixels, `stride` bytes a row, at the region's
 /// allocations.
 fn set_scanout(width: u32, height: u32, stride: u32) -> Vec<u8> {
@@ -14035,12 +14082,13 @@ fn set_scanout(width: u32, height: u32, stride: u32) -> Vec<u8> {
 /// The host's read of the display (`read_display`) has the display's mode, 1920 × 1080 without
 /// a window: a buffer short of it is refused with nothing written, and the size is given all the
 /// same. With no scanout the display shows black, and the read draws nothing. With one of the
-/// mode's size, the read blits it into its texture of the mode's size, kept from the read before,
-/// as the window draws it, waits for that draw and reads the texture back (the testkit's pixels
-/// read as zero). A smaller scanout, a smaller mode's, is sampled over the whole texture through
-/// a texture over its pixels, as the window draws it, and never blitted. A presented surface is
-/// drawn into the read's texture in place of the scanout: this one, smaller than the mode, sampled
-/// over it through the display's view of it, never copied. The guest is told nothing of any read
+/// mode's size, the read samples it into its texture of the mode's size, kept from the read
+/// before, through a texture over its pixels, as the window draws it, waits for that draw and
+/// reads the texture back (the testkit's pixels read as zero). A smaller scanout, a smaller
+/// mode's, is sampled over the whole texture the same way, through a texture over its pixels of
+/// its own shape. A presented surface is drawn into the read's texture in place of the scanout:
+/// this one, smaller than the mode, sampled over it through the display's view of it. None is
+/// copied (no draw makes a blit encoder). The guest is told nothing of any read
 #[test]
 fn a_read_of_the_display_draws_what_it_shows() {
     let raised = Arc::new(AtomicU32::new(0));
@@ -14102,8 +14150,9 @@ fn a_read_of_the_display_draws_what_it_shows() {
         0,
         "a read of the same size made a texture"
     );
-    assert_eq!(count(SCANOUT_BLIT), 1);
-    assert_eq!(count(TEXTURE_OVER_BUFFER), 0);
+    assert_eq!(count(BLIT_ENCODER), 0);
+    assert_eq!(count(TEXTURE_OVER_BUFFER), 1, "the texture over its pixels");
+    assert_eq!(count("renderCommandEncoderWithDescriptor:"), 1);
     assert_eq!(count("commit"), 1);
     assert_eq!(count("waitUntilCompleted"), 1);
     assert!(quiet(&guest), "a read told the guest something");
@@ -14116,7 +14165,7 @@ fn a_read_of_the_display_draws_what_it_shows() {
     assert_eq!(device.read_display(&mut dst), (mode, Ok(())));
     let sels = log.sels_since(mark);
     let count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
-    assert_eq!(count(SCANOUT_BLIT), 0, "a smaller scanout was blitted");
+    assert_eq!(count(BLIT_ENCODER), 0, "a smaller scanout was copied");
     assert_eq!(count(TEXTURE_OVER_BUFFER), 1, "the texture over its pixels");
     assert_eq!(count("renderCommandEncoderWithDescriptor:"), 1);
     assert_eq!(count("commit"), 1);
@@ -14132,10 +14181,9 @@ fn a_read_of_the_display_draws_what_it_shows() {
     assert_eq!(device.read_display(&mut dst), (mode, Ok(())));
     let sels = log.sels_since(mark);
     assert!(
-        !sels.contains(&SURFACE_COPY),
+        !sels.contains(&BLIT_ENCODER),
         "a smaller surface was copied"
     );
-    assert!(!sels.contains(&SCANOUT_BLIT));
     assert!(!sels.contains(&TEXTURE_OVER_BUFFER));
     let viewed = view.made().expect("the display's view of the surface");
     assert_ne!(viewed.id(), surface.id());
@@ -14148,12 +14196,12 @@ fn a_read_of_the_display_draws_what_it_shows() {
 }
 
 /// `newTextureWithDescriptor:offset:bytesPerRow:`, a texture over a buffer's bytes: the one over
-/// a smaller scanout's pixels, which a draw of the display samples.
+/// the scanout's pixels, which a draw of the display samples.
 const TEXTURE_OVER_BUFFER: &str = "newTextureWithDescriptor:offset:bytesPerRow:";
 
 /// Where the platform refuses a pass or a command of a read's draw with no death (the fake's nil:
-/// the blit of a scanout of the mode's size; the pass that samples a smaller scanout over the
-/// texture, then its draw; and so for a smaller presented surface), the read fails as a refused
+/// the pass that samples a scanout of the mode's size over the texture, then its draw; and so
+/// for a smaller scanout and a smaller presented surface), the read fails as a refused
 /// draw does, with nothing written and nothing committed: it never answers the last read's
 /// pixels, which its texture holds. The next read, refused nothing, draws and reads again
 #[test]
@@ -14170,9 +14218,9 @@ fn a_read_whose_draw_the_platform_refuses_fails() {
     let (mut guest, _ring) = surface_and_queue(&device);
     for (shown, message, refusals) in [
         (
-            "the mode's scanout, blitted",
+            "the mode's scanout, sampled",
             set_scanout(1920, 1080, 1920 * 4),
-            &[SCANOUT_BLIT][..],
+            &[PASS, DRAW][..],
         ),
         (
             "a smaller scanout, sampled",
@@ -14254,12 +14302,7 @@ fn a_read_of_the_display_is_black_while_its_panel_is_off() {
     let sels = log.sels_since(mark);
     let count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
     assert_eq!(
-        count(SCANOUT_BLIT),
-        0,
-        "a read while the panel is off blitted"
-    );
-    assert_eq!(
-        count(SURFACE_COPY),
+        count(BLIT_ENCODER),
         0,
         "a read while the panel is off copied"
     );
@@ -14281,7 +14324,7 @@ fn a_read_of_the_display_is_black_while_its_panel_is_off() {
         .map(|c| c.args[0].clone())
         .collect();
     assert_eq!(drawn, [Arg::obj(viewed)]);
-    assert!(!log.sels_since(mark).contains(&SURFACE_COPY));
+    assert!(!log.sels_since(mark).contains(&BLIT_ENCODER));
     assert!(quiet(&guest), "a read told the guest something");
 }
 

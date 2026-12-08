@@ -134,14 +134,16 @@ Unset or unparsable values give the defaults below.
 ## The picture
 
 - One GPU pass from the guest's frame into the window's drawable, with the
-  display's gamma and colour matrix, and no CPU copy. With the colour at
-  identity the pass is a GPU copy into the drawable, of the guest's scanout
-  or of a presented surface in the drawable's format (BGRA8, with or without
-  sRGB), where the frame is the size of the image's place; otherwise it is a
-  draw of the display's present or colour shaders, which scale a frame of
-  another size to its place.
+  display's gamma and colour matrix, and no CPU copy: a draw of the display's
+  present or colour shaders, whatever the frame's size. With the colour at
+  identity, a frame the size of the image's place puts each of its pixels
+  into one drawable pixel, its bytes unchanged (an 8-bit sRGB surface's
+  undecoded); a frame of another size is scaled to its place. Nothing is
+  copied into the drawable: only render passes write it.
   The window makes no other copy of the frame: the pass writes the image of a
   swapchain over the window's layer, which is the drawable, as on Linux.
+  `test: reims-vgpu::graphics::sink::at_its_own_size_a_frame_is_drawn_by_a_pass_and_the_drawable_takes_no_copy`,
+  `test: reims-vgpu::graphics::sink::on_vulkan_a_frame_at_its_own_size_is_drawn_byte_for_byte`,
   `manual`
 - Each guest frame is drawn as it arrives, up to the screen's refresh rate
   (120 Hz on ProMotion). `manual`
@@ -202,13 +204,14 @@ Unset or unparsable values give the defaults below.
   those two rows, where a fit would leave a row or more of black; the
   pointer lands on the guest pixel drawn under it, and the guest's cursor is
   drawn at the image's scale. The guest is told the same scale at every
-  mode, and at the window's own mode the frame is drawn as before.
+  mode, and at the window's own mode the frame is drawn a guest pixel to a
+  pixel of the window.
   `test: reims-vgpu-graphics::display::a_display_offers_its_screen_s_ratio_at_a_mac_s_steps`,
   `test: reims-vgpu-graphics::display::no_smaller_mode_is_below_the_floor`,
   `test: geometry::a_smaller_mode_of_the_window_s_ratio_fills_it`,
   `test: reims-vgpu::graphics::sink::a_frame_of_another_size_than_its_place_is_sampled_over_it`,
   `test: reims-vgpu::graphics::sink::on_vulkan_a_smaller_frame_fills_its_place`,
-  `test: reims-vgpu::graphics::sink::at_the_display_s_first_mode_every_draw_is_as_before`,
+  `test: reims-vgpu::graphics::sink::at_its_own_size_a_frame_is_drawn_by_a_pass_and_the_drawable_takes_no_copy`,
   `manual` (choose a smaller mode in the guest's Displays settings: the
   window keeps its size, the image fills it, and a click lands under the
   pointer)

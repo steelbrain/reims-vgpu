@@ -3,9 +3,10 @@
 //!
 //! The device's region (BAR 2) is made here and shared: the device takes the guest's commands
 //! from its rings, and the window's sink imports the region's pages under the scanout as a
-//! no-copy buffer on the Vulkan platform and blits the scanout out of it into each drawable, on
-//! the GPU, with no copy on the CPU (`sink`). The buffer's deallocator holds the region, so it stays mapped until
-//! the GPU has let the buffer go, after the device and the window.
+//! no-copy buffer on the Vulkan platform and draws the scanout from it into each drawable by a
+//! render pass, on the GPU, with no copy on the CPU (`sink`). The buffer's deallocator holds the
+//! region, so it stays mapped until the GPU has let the buffer go, after the device and the
+//! window.
 //!
 //! **The window** ([`WindowScreen`]) is a display window of `reims-vgpu-window` that keeps its size
 //! (`WindowConfig::keeps_its_size`): the guest follows it. It opens sized for the config's mode,
@@ -182,9 +183,11 @@ use crate::window::WindowLink;
 
 mod answers;
 mod av1;
+mod cb_times;
 mod color;
 mod compile;
 mod completion;
+mod copy_counts;
 mod create_waits;
 mod decode;
 #[cfg(any(target_os = "linux", windows))]
@@ -2583,10 +2586,11 @@ pub(crate) type ShownRefs<P> = (
 );
 
 /// The display's own view of a texture over a surface it shows: the whole texture in its own
-/// pixel format, which the platform places at one of its own indices, never at one the guest
-/// places (on the Vulkan platform, `rt_platform::texture`'s `OwnIndices`). The window's draws
-/// that sample the texture (the present shaders' and the colour's) read it through this view
-/// (`sink`'s module doc, "The display's view"): the texture's own index is the guest's, which goes
+/// pixel format, or for an 8-bit sRGB format in its unorm twin's ([`raw_view_format`]), which the
+/// platform places at one of its own indices, never at one the guest places (on the Vulkan
+/// platform, `rt_platform::texture`'s `OwnIndices`). The window's draws that sample the texture
+/// (the present shaders' and the colour's) read it through this view (`sink`'s module doc, "The
+/// display's view"): the texture's own index is the guest's, which goes
 /// back to the guest's kext as the process that made the texture ends (a logout, a window
 /// server's restart), and the next texture made at that index takes its element at once, which a
 /// draw of the texture through its index would then read. Made at the first such draw of the
@@ -2609,7 +2613,7 @@ impl<P: Platform> ShownView<P> {
         if let Some(view) = self.0.get() {
             return Some(view);
         }
-        let view = no_catch(texture.new_texture_view(texture.pixel_format()))?;
+        let view = no_catch(texture.new_texture_view(raw_view_format(texture.pixel_format())))?;
         // A lost device's lines name it so (`fault_walk::name_role`).
         fault_walk::name_role::<P>(Role::DisplayView, HostObject::Texture(&view));
         // A draw on another thread that made one first keeps its own: this one goes.
@@ -2625,6 +2629,22 @@ impl<P: Platform> ShownView<P> {
     /// Whether the view was made (the host's summary, `summary::kept`).
     pub(crate) fn is_made(&self) -> bool {
         self.0.get().is_some()
+    }
+}
+
+/// The pixel format of the display's view of a texture of `format` ([`ShownView`]): an 8-bit sRGB
+/// format's unorm twin (`BGRA8Unorm_sRGB` 81 to `BGRA8Unorm` 80, `RGBA8Unorm_sRGB` 71 to
+/// `RGBA8Unorm` 70), so a pass that samples the surface reads its bytes as they are, undecoded,
+/// as the display shows a scanout's; `format` itself for any other. Metal views a texture in its
+/// sRGB sibling's format whatever its usage (`MTLTextureUsagePixelFormatView`: "Don't set this
+/// option if your texture view only converts between linear space and sRGB"), and so does the
+/// Vulkan platform, whose images list the sibling among their views' formats
+/// (metal2vulkan-runtime's `view_formats`).
+pub(crate) fn raw_view_format(format: u64) -> u64 {
+    match format {
+        81 => 80,
+        71 => 70,
+        other => other,
     }
 }
 
@@ -3731,7 +3751,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         (self.decoder()).wait_copies_into(pages.block_offset, &runs);
         let me = Arc::clone(self);
         let block = pages.block_offset;
-        let job = move |settle: Settle| -> Option<Job> {
+        let job = move |mut settle: Settle| -> Option<Job> {
+            // Its debug line times ring 0's wait before the begin from it.
+            settle.asked = begun;
             let wants_address = answer.wants_address();
             let (status, at, answer) = {
                 let _carried = me.reset_gate.read_recursive();
@@ -4058,12 +4080,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         )
         .then(|| self.pool.now());
         // A queue's command buffer taken from its ring: the presents' late-show lines keep when
-        // the host first saw it (`present`).
+        // the host first saw it (`present`), and its take's stamp is written where it is on
+        // (`cb_times`).
         if r#type == RGFX_CMD_COMMAND_BUFFER
             && let Some(queue) = poster.queue_obj_id()
         {
-            self.presents
-                .buffer_seen(queue, message_identity(message).1);
+            let seqno = message_identity(message).1;
+            self.presents.buffer_seen(queue, seqno);
+            cb_times::taken(Some(queue), seqno);
         }
         // A pipeline create waits for its reply from its take, here (`create_waits`).
         if create_waits::is_create(r#type) {
@@ -4272,6 +4296,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let handled = present::handled();
             let (presents, poster) = (Arc::clone(&presents), queue_poster.clone());
             let then: Then = Box::new(move || {
+                // Its completion written: the answer's stamp, where it is on (`cb_times`).
+                cb_times::answered(queue, seqno, gpu);
                 // A present waiting for the buffer is shown once its completion is posted; the
                 // buffer's GPU run goes with it to the presents' late-show lines, where they are
                 // on.
@@ -4308,6 +4334,18 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let ahead = queue.map(|queue| {
             let ahead_poster = poster.clone();
             let post: CompletionSink = Arc::new(move |record: RgfxCbComplete, then: Then| {
+                // Its completion written: the answer's stamp, where it is on (`cb_times`).
+                let then: Then = match cb_times::on() {
+                    true => {
+                        let seqno = record.header.seqno;
+                        let gpu = (record.gpu_start_ns, record.gpu_end_ns);
+                        Box::new(move || {
+                            cb_times::answered(Some(queue), seqno, gpu);
+                            then();
+                        })
+                    }
+                    false => then,
+                };
                 ahead_poster.post_unwaiting(record.as_bytes(), Some(then));
             });
             let (presents, finished_poster) = (Arc::clone(&self.presents), poster.clone());
@@ -4470,7 +4508,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         if let Some(prepass) = &prepass {
             let of = CompileOf::new(CompileKind::Prepass, prepass.cb_obj_id());
             for _ in 0..prepass.handed() {
-                if self.pool.submit(of, prepass.job()).is_err() {
+                if self.pool.submit_noted(of, prepass.job()).is_err() {
                     break;
                 }
             }
@@ -5592,7 +5630,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// it ([`PresentQueue`]), with the colour stages staged for it since its last present
     /// ([`ColorStaging::take`]), answering once its window shows it; answered invalid at once,
     /// with nothing changed and the colour still staged, where the decoder holds no texture over
-    /// it, or the device has no such display (which the device never hands on).
+    /// it, counted ([`PRESENT_SURFACE_NO_TEXTURE`]), or the device has no such display (which the
+    /// device never hands on).
     fn present_surface(
         &self,
         display: usize,
@@ -5660,7 +5699,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     fill,
                 );
             }
-            None => answer.answer(RGFX_STATUS_INVALID_ARGUMENT),
+            None => {
+                present_without_texture(display, iosurface_id);
+                answer.answer(RGFX_STATUS_INVALID_ARGUMENT);
+            }
         }
     }
 
@@ -5710,11 +5752,33 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             return;
         };
         poster.post(cb_failed(cb.cb_obj_id, header.seqno).as_bytes());
+        cb_times::answered(poster.queue_obj_id(), header.seqno, (0, 0));
         // Ahead of the buffers before it, which may still run: it finishes alone.
         if let Some(queue) = poster.queue_obj_id() {
             self.presents.failed_at_once(queue, header.seqno, poster);
         }
     }
+}
+
+/// The guest's presents of an IOSurface over which the decoder held no live texture, each
+/// answered `RGFX_STATUS_INVALID_ARGUMENT` with nothing shown
+/// ([`GraphicsControl::present_surface`], [`present_without_texture`]). Such a present is a
+/// refusal the guest can meet, whose answer only the guest's kext reads, and which the kext writes
+/// to the guest's own log only within the first 48 lines its display pipe's client logs: this code
+/// is the host's record of it. It is counted apart from `rt-presents`, which counts every present
+/// that asks the decoder for a texture where the surfaces' device caches are staged, found or not.
+const PRESENT_SURFACE_NO_TEXTURE: &str = "present-surface-no-texture";
+
+/// Counts a present of IOSurface `iosurface_id` on display `display` that found no live texture
+/// over it ([`PRESENT_SURFACE_NO_TEXTURE`]), and logs it once a boot (docs/conventions.md).
+fn present_without_texture(display: usize, iosurface_id: u32) {
+    reims_vgpu_vulkan::answer::count_kind(PRESENT_SURFACE_NO_TEXTURE);
+    log::warn!(
+        target: "reims_vgpu::graphics",
+        "a present of IOSurface {iosurface_id} on display {display} found no live texture over \
+         it, so it was answered INVALID_ARGUMENT with nothing shown \
+         ({PRESENT_SURFACE_NO_TEXTURE}; the rest are counted)"
+    );
 }
 
 /// The host's callbacks and its stage-3 decoder as the device's [`Host`].

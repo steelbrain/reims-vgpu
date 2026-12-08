@@ -185,6 +185,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | WHPX offers the guest no TSC deadline timer where Hyper-V refuses its register (`WHvX64RegisterTscDeadline`): the CPU model's `tsc-deadline` is filtered out as a feature the host lacks, and a macOS guest arms the local APIC's timer ("Windows hosts", below). It asks at init, of the one vCPU of a partition made for the question and deleted after it, which has the guest's partition's local APIC emulation, nested virtualization and processor feature banks: after a vCPU 0 made and deleted on the guest's own partition, Windows 10 19045 refused to make the guest's vCPU 0 (reported on that release). Where a step of that partition fails, QEMU warns, naming the step, and offers the timer | `c3704402`, "whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition", `8b67676b` |
 | WHPX resets the partition (`WHvResetPartition`, at vCPU 0's reset-level put) only where Windows has the call: Windows 10 lacks it, and there a reset puts each vCPU's registers alone, where QEMU called the missing entry point and crashed at the machine's first reset (reported on Windows 10 22H2, 19045) | "whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition" |
 | WHPX with kernel-irqchip, where the host's processor features offer nested virtualization but Hyper-V refuses the partition's `NestedVirtualization` property (`WHV_E_UNKNOWN_PROPERTY`, reported on Windows 11 24H2 hosts), warns and goes on with the banks' `NestedVirtSupport` cleared, where QEMU exited | "whpx: make nested virtualization property failure non-fatal", `30d11097` |
+| WHPX's accelerator takes `nested-virt` (OnOffAuto, on by default): off asks Hyper-V for no `NestedVirtualization` on the partition and clears `NestedVirtSupport` from the processor features it is given, where QEMU asked for it wherever kernel-irqchip was on and the host offered it ("Windows hosts", below) | `767eaed1` |
 | on Windows, the `file` driver's thread-pool requests (what reims-ctl's disks use: aio=threads, cache=writeback) answer a failed ReadFile or WriteFile with its error, where a failed read came back as zeros with success; a failed flush frees its request; a truncate sets the end of file without the handle's shared file pointer, which a request finishing between the two calls could move; requests run as coroutines; buffered files take requests at any alignment, where they were aligned to the volume's sector. aio=native's IOCP completion, AioContext moves and direct I/O are fixed in the same change and unused by reims-ctl. A full host disk now pauses the VM, as on Linux (contributor's PR 22, taken whole; measured on a Windows host's USB NVMe system disk, the commit gives the rows) | `2655904c`, `da50fbf9` |
 | on Windows a coroutine's fiber reserves its 1 MiB stack and commits 64 KiB of it at first (`CreateFiberEx`), the rest as the stack grows into it, where `CreateFiber` committed the whole stack, and a NULL fiber, which the host's spent commit charge gave, crashed in `SwitchToFiber`; a fiber that cannot be made, or a thread that cannot become one, is reported (`error_report`) before QEMU aborts, and a thread that already is a fiber is taken as it is (`GetCurrentFiber`) | "util/coroutine-windows: reserve 1 MiB stack with 64 KiB initial commit and check fiber creation", `2d8960b8` |
 | WHPX writes an MMIO exit's aligned 32-bit store itself where it is a `MOV r/m32, r32` or `MOV r/m32, imm32` in 64-bit mode, with no prefix but a REX without REX.W, through a base, a SIB or RIP, decoded from the exit's instruction bytes (`whpx_decode_mov_store32`, `target/i386/whpx/whpx-mmio.h`): it reads only the registers the store names, takes the store only where its address is the exit's guest virtual address, 4-aligned and at the guest physical address's place in its page, writes the 4 bytes and moves RIP past the store, with no page walk and no full register sync. Every other exit goes to the emulator as before, as does a store while the vCPU single-steps, is debugged, is in an interrupt shadow, has an interruption pending or has registers QEMU changed; a write the memory system refuses (`MEMTX_ACCESS_ERROR`) leaves RIP at the store, as the emulator does. `tests/unit/test-whpx-mmio.c` holds the decoder and the address check on any host | "whpx: fast-path aligned 32-bit MMIO MOV stores", `2517812e`, `30d11097` |
@@ -1289,6 +1290,32 @@ the library and `ninja -j12 qemu-system-x86_64.exe` 293 s, beside SDL
 - **No `dump-guest-core=off`.** QEMU refuses it on Windows ("Dumping guest
   memory cannot be disabled on this host") and exits, so a Windows host's
   `-machine` leaves it out.
+- **Nested virtualization.** `reims-ctl` runs an x86-64 VM on
+  `-accel whpx,nested-virt=off` where the QEMU it runs lists `nested-virt`
+  in `-object whpx-accel,help`, and on `-accel whpx` where it does not, as a
+  QEMU ends at its start on an accelerator property it does not know.
+  Without the switch, QEMU gives the partition nested virtualization
+  wherever the host's processor features offer it (`NestedVirtSupport`,
+  which the Windows host's i7-8700B (Mac mini 2018, Windows 11 build 26300)
+  reports). The guest has no VMX either way: WHPX answers CPUID leaf 1 from
+  QEMU's CPU model, whose bit is clear in `reims-ctl`'s
+  `Skylake-Client-noTSX-IBRS`, and `reims-ctl` adds `vmx=on` only on a Linux
+  host whose KVM offers it.
+  **Measured** on that host (2026-12-07, reims-ctl `57b71e38`, QEMU at
+  `cb715e98`), six cold boots of a macOS 26.7.2 guest on the reims-graphics
+  device, alternating `-accel whpx` and the switch in `reims-ctl`'s command,
+  three of each (medians, and the spread: the largest less the smallest,
+  over the median):
+  - QEMU's start to the Dock: 31.71 s (4.3%) without the switch and 30.97 s
+    (1.3%) with it;
+  - a CPU loop in one process per vCPU, timed by the guest: 5.56 s (13.9%)
+    and 5.35 s (4.8%); in one process, 4.59 s both ways.
+
+  Both gaps, 2.4% and 3.8%, lie inside the spread of the boots without the
+  switch: no gain is shown, on one host.
+- **`ssd` stays at its default.** `ssd=off` would give the partition no
+  separate security domain and the guest none of the processor features
+  IBRS, STIBP, IBPB, SSBD, IBRS_ALL and PSFD (`target/i386/whpx/whpx-all.c`).
 - **An AMD host.** Hyper-V on a Ryzen 5 5600G (Windows 11 Pro 26200, an
   RTX 3060 beside its Radeon iGPU) answers with #GP what an Intel guest
   does there that AMD's CPU does not, and macOS stopped at the Apple logo
@@ -1985,7 +2012,8 @@ hw/usb/host-libusb.c):
   a USB stick or disk loses its disk mid-use, with what the host had not
   written to it yet. reims-ctl refuses to give a guest a USB device that holds
   a disk the host uses (mounted, swap, part of another device), as the device
-  is chosen and at each start (usb.rs, `refuse_in_use`). It does not see a
+  is chosen and at each start (usb.rs, `refuse_in_use`; on a Windows host,
+  "USB passthrough on Windows hosts", below). It does not see a
   chosen device plugged in while its VM runs, which QEMU takes within 2 s,
   whether or not the host's desktop has mounted it by then: write nothing to
   such a device on the host in those seconds, and take it back from the VM
@@ -2198,6 +2226,114 @@ controller; whether macOS 12 to 15 guests drive a controller with 14 ports
 as 11.7.11 and 26.7.2 do (above); a guest's boot with more than two
 controllers or more than one device passed through, of which the paused
 realize above checks QEMU's side alone.
+
+### x86-64 macOS guests: USB passthrough on Windows hosts
+
+On a Windows host, reims-ctl gives an x86-64 VM the host's USB devices with
+the same `usb-host` devices and `qemu-xhci` controllers as on Linux (above).
+What differs, read from reims-ctl's code (usb/windows.rs) and QEMU's
+(hw/usb/host-libusb.c, `usb_host_init`):
+- QEMU asks libusb for UsbDk at every start. Where UsbDk is not installed,
+  libusb's WinUSB backend opens only a device whose Windows driver is
+  WinUSB, libusbK or libusb0 (Zadig gives a device one).
+- reims-ctl lists the devices through QEMU's own `libusb-1.0.dll`, beside
+  QEMU's binary, where scripts/install-ctl.sh copies it: one libusb context
+  a listing, on UsbDk where libusb takes it, as QEMU asks. With no QEMU
+  installed, or no libusb beside it, it lists none, and `reims-ctl usb`,
+  doctor and the interface's USB view say why in reims-ctl's words for a
+  missing QEMU (`QEMU is not installed (...)`) or for a file missing beside
+  it (`...\libusb-1.0.dll is missing: reinstall with scripts\install.ps1`),
+  not that no device is plugged in. It counts a device as one QEMU can open
+  under UsbDk, and else where an instance of its IDs has one of those
+  drivers.
+- Names come from Windows' records of its devices: the product string a
+  device reported on its bus, else its `FriendlyName` or `DeviceDesc`.
+  Names and drivers are looked up by vendor and product ID, so two devices
+  with the same IDs get one name and one answer of whether QEMU can open
+  them.
+- The guard that refuses a device holding a disk the host uses (above)
+  holds on Windows too, read from Windows' device tree and volumes where
+  Linux's reads sysfs (usb/pnp.rs, `held`, on Windows' answers from
+  usb/windows/pnp.rs). A disk the host uses is one with a volume mounted at
+  a drive letter or a folder, or with the volume Windows runs from. A
+  volume's disks are those its extents lie on
+  (`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`, asked again with room for as many
+  as it has), else, where those can't be read, the disk its own device is a
+  partition of (none for an optical disc's). A mounted volume whose disks
+  Windows does not say is on every disk: each USB device holding a disk is
+  then refused, with "maybe mounted at `E:\` (Windows doesn't say which
+  disks the volume is on)". Its USB device is the first USB device among the
+  disk's ancestors in the device tree (`CM_Get_Parent`), not an interface of
+  one, and is found in libusb's listing by its IDs and the ports it and its
+  hubs are plugged into (under UsbDk, its port on its own hub, as libusb
+  1.0.27's UsbDk backend gives it). A second device with the same IDs keeps
+  its own answer, except where those ports can't tell the two apart (the
+  same ports on another bus; under UsbDk, the same port on another hub) or
+  Windows gives no port, where both are refused; and where no device is
+  listed at the ports Windows gives, as where libusb numbers them otherwise,
+  every device listed with those IDs is refused. `reims-ctl usb` says such a
+  device holds the disk, and a choice or a start that gives it is refused
+  with the Linux guard's sentence.
+- A card reader whose empty slot keeps a drive letter may be refused as
+  holding a disk mounted there: **inferred**, where Windows does not give
+  that volume's extents but does give its device's number. No card reader
+  has been tried on our Windows host.
+- Under WinUSB, Windows' storage driver also keeps QEMU from opening such a
+  device. Under UsbDk QEMU can open every device, so without the guard a VM
+  given the USB disk Windows runs from would take it from Windows as QEMU
+  starts: **inferred** from UsbDk's design, not shown, as UsbDk has not been
+  installed on our Windows host.
+
+**Measured** on the Windows host (Mac mini 2018, i7-8700B, Windows 11,
+UsbDk not installed), 2026-12-07, with reims-ctl's debug build at
+`0a480f0be9` and the libusb of a QEMU build of reims-vgpu's:
+- `reims-ctl usb` listed two devices, one of Apple's that Windows names
+  Headset (`05ac:8103`), and the Realtek RTL9210 enclosure of the NVMe disk
+  Windows runs from (`0bda:9210`, storage), each "you can't open it":
+  through WinUSB, as neither has a WinUSB, libusbK or libusb0 driver.
+- A listing with each device's answer took 17.5 ms (median of 30) at
+  `57b71e3884`, where each answer set up libusb again (1.6 ms each), and
+  14.1 ms at `0a480f0be9`, where a listing sets it up once and an answer
+  costs nothing; the TUI's USB view lists every second and asks every row
+  on each draw. A run of `reims-ctl usb` took 77 to 82 ms at the first,
+  and 72 to 78 ms at the second.
+
+**Measured** on the same host, 2026-12-07, with reims-ctl's debug build at
+`89fbd92faf`, settings in scratch directories, and `REIMS_CTL_QEMU` naming a
+`qemu-system-x86_64.exe` that was not there, beside a copy of that QEMU
+build's libusb, so that no command could start a QEMU (none ran):
+- `reims-ctl usb` listed the Headset as "you can't open it", and the
+  enclosure as "storage, holds KINGSTON SNV2S2000G SCSI Disk Device, 2 TB
+  (`\\.\PhysicalDrive1`), which is this host's: mounted at `C:\`" (the
+  disk's name, as Windows gives it, has two spaces after KINGSTON).
+- On a scratch VM, `reims-ctl usb VM --add 0bda:9210` was refused, and so was
+  `reims-ctl start VM` with the enclosure in the VM's settings, before
+  QEMU, each with "USB device Ugreen Storage Device (0bda:9210) holds" the
+  disk as above, then "Unmount or eject it on the host first: a guest given
+  a disk the host uses would destroy it".
+- With no libusb beside the QEMU named, `reims-ctl usb` said
+  "`...\libusb-1.0.dll` is missing: reinstall with `scripts\install.ps1`";
+  with no QEMU at all it said "QEMU is not installed
+  (`...\qemu-system-x86_64.exe` is missing): run `scripts\install.ps1` in
+  your reims-vgpu checkout, or set REIMS_CTL_QEMU to a qemu-system binary",
+  and so did doctor's usb line.
+
+**Measured** on the same host, 2026-12-07, with reims-ctl's debug builds of
+`b9fba485cc`, before the guard, and `73b88c3c4c`, with it failing closed,
+built and run alternately in one run with the host to itself:
+- A listing with each device's answer took 13.6 to 14.4 ms before the guard
+  and 18.1 to 18.8 ms with it (median of 30, three runs each). The guard
+  alone (`held`) took 4.1 ms, 3.5 ms of it reading the disks and their
+  device instances and 0.3 ms reading the volumes. Nothing is cached: the
+  TUI's USB view lists every second.
+- A run of `reims-ctl usb` took 71 to 79 ms before the guard and 75 to 80 ms
+  with it (10 runs each).
+- The enclosure's disk was mounted at `C:\`, read from the volume's extents;
+  no mounted volume was one whose disks Windows does not say.
+
+**Unknown**: a device in a guest through `usb-host` on a Windows host of
+ours, through WinUSB or UsbDk: none has been given one here, and UsbDk has
+not been installed on our Windows host.
 
 ### x86-64 macOS guests: sleep
 
@@ -2535,12 +2671,12 @@ components on, with no AVX-512 for apps:
 
 `reims-ctl` adds `x-avx512-xstate=on` to `-cpu`, after `vmx=on` and before
 the VM's `cpu_flags`, only where all of these hold (`qemu::avx512_xstate`):
-- the accelerator is KVM;
-- the host's XCR0 has bits 5 to 7 (`host::avx512_xstate_offsets`, which
-  also reads where the host's own leaf 0xD puts components 5 to 7: a Zen 4
-  core's are 832, 896 and 1408, Intel's 1088, 1152 and 1664). Either
-  layout qualifies. On Intel's, XNU's own copy is right, and the gain is
-  unmeasured: no host measured below has that layout;
+- the accelerator is KVM or WHPX;
+- the host's XCR0 has bits 5 to 7 (`host::avx512_xstate_offsets`, on x86-64
+  Linux and Windows, which also reads where the host's own leaf 0xD puts
+  components 5 to 7: a Zen 4 core's are 832, 896 and 1408, Intel's 1088, 1152
+  and 1664). Either layout qualifies. On Intel's, XNU's own copy is right, and
+  the gain is unmeasured: no host measured below has that layout;
 - the VM is on reims-vgpu graphics and its OpenCore image holds this
   `reims-ctl`'s kexts, since without the route XNU's own promotion copies
   the state at Intel's offsets;
@@ -2549,7 +2685,7 @@ the VM's `cpu_flags`, only where all of these hold (`qemu::avx512_xstate`):
   refuse it.
 
 There is no vendor or model check. Everywhere else (hosts without AVX-512
-state, WHPX and the Mac) the command is the same byte for byte.
+state, macOS and TCG) the command is the same byte for byte.
 `x-avx512-xstate=off` at the end of a VM's `cpu_flags` turns it off for
 that VM, since QEMU applies `name=value` flags in order. A guest on a
 DEVELOPMENT or DEBUG kernel (a KDK's) on an AMD host needs that: such a
@@ -2586,9 +2722,26 @@ as Intel's, which holds AMD's).
     run each: 78.77 s without and 77.98 s with, cold; 78.03 s and 77.68 s
     warm.
 
+**Cited** from the change that gave WHPX the property (pull request 245,
+2026-12-07): measured under WHPX on a Ryzen 7 8845H (Zen 4) with Windows 11,
+a macOS 26.7.3 (25G342) guest with 8 vCPUs and the route. Graft's log had
+the route installed at Zen 4's offsets (832, 896 and 1408),
+`hw.optional.avx512f` read 0, and `guest/rgfxgate/tests/xstate_sigproof`
+passed a 60 s load on 16 threads, every one at XCR0 0xe7: zmm0's upper
+half, zmm16 and k3 held across signal handlers and through
+`thread_get_state` of itself, another thread's AVX-512 state was refused,
+and the system log had no `xstate` or RgfxGate errors. That run's command
+was not reims-ctl's own: it added `ssd=off` and `nested-virt=off` to
+`-accel whpx`, and preallocated the guest's RAM on 8 threads
+(`prealloc=on,prealloc-threads=8`).
+
 **Unknown**: the gain on Zen 5 and on Intel hosts with AVX-512, where the
-property applies the same way (their layout decides, not their op cache);
-WHPX on a Zen 4 host, which builds leaf 0xD itself, and is left out.
+property applies the same way (their layout decides, not their op cache).
+Under WHPX, any gain: nothing was timed there, with the property or
+without; and macOS 11 to 15, which were not run there. No host of ours runs
+Windows on a CPU with AVX-512 state (the Windows host is an i7-8700B), so
+the property under WHPX is unproven on our hardware, and on reims-ctl's own
+command.
 
 **Host cryptographic extensions.** On a VM that stays on
 `Skylake-Client-noTSX-IBRS`, `reims-ctl` adds `sha-ni=on`, `vaes=on` and

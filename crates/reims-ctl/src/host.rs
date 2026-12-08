@@ -84,10 +84,13 @@ pub fn kvm_nested_vmx() -> bool {
 
 /// Where this CPU's standard XSAVE layout puts the AVX-512 state components 5, 6 and 7 (the
 /// opmask, ZMM_Hi256 and Hi16_ZMM), as CPUID leaf 0xD's sub-leaves report them, where the host's OS
-/// keeps them (XCR0 bits 5-7, which KVM offers its guests only where they are set); None where it
-/// does not, and on a host other than x86-64 Linux. Intel's CPUs put them at 1088, 1152 and 1664,
-/// AMD's Zen 4 at 832, 896 and 1408.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// keeps them (XCR0 bits 5-7, which KVM and WHPX offer their guests where they are set); None where
+/// it does not, and on a host other than x86-64 Linux or Windows. Intel's CPUs put them at 1088,
+/// 1152 and 1664, AMD's Zen 4 at 832, 896 and 1408.
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
     use std::arch::x86_64::{__cpuid_count, _xgetbv};
     // CPUID.1:ECX.OSXSAVE: the OS turned XSAVE on, so XGETBV reads XCR0.
@@ -100,8 +103,11 @@ pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
 }
 
 /// Where this CPU's standard XSAVE layout puts the AVX-512 state components; None on a host other
-/// than x86-64 Linux.
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+/// than x86-64 Linux or Windows.
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+)))]
 pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
     None
 }
@@ -733,6 +739,36 @@ pub(crate) mod tests {
         }
         #[cfg(not(target_arch = "x86_64"))]
         assert!(live.is_empty());
+    }
+
+    /// This host's AVX-512 state offsets: none where its XCR0 lacks bits 5 to 7 or the host is
+    /// not x86-64 Linux or Windows, and where it has them, the opmask's, ZMM_Hi256's and
+    /// Hi16_ZMM's, each past the one before, as both Intel's layout and Zen 4's put them.
+    #[test]
+    fn avx512_state_offsets_ascend_where_xcr0_has_them_and_are_none_elsewhere() {
+        let live = avx512_xstate_offsets();
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
+        {
+            use std::arch::x86_64::{__cpuid_count, _xgetbv};
+            let osxsave = __cpuid_count(1, 0).ecx & (1 << 27) != 0;
+            // SAFETY: XGETBV is valid when OSXSAVE is set.
+            let xcr0_has_them = osxsave && (unsafe { _xgetbv(0) } & 0xe0 == 0xe0);
+            match live {
+                Some(o) => {
+                    assert!(xcr0_has_them, "{o:?}");
+                    assert!(0 < o[0] && o[0] < o[1] && o[1] < o[2], "{o:?}");
+                }
+                None => assert!(!xcr0_has_them),
+            }
+        }
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        )))]
+        assert_eq!(live, None);
     }
 
     /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.

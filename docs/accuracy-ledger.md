@@ -60,7 +60,7 @@ many times. The pieces, by code:
 | Code | What is not built |
 |---|---|
 | `rt-unbuilt-buffer` | a Private buffer made with contents (`newBufferWithDescriptor:` with bytes): nil |
-| `rt-unbuilt-iosurface-texture` | a texture over a plane of an IOSurface of a format that reads beside its plane (a two-plane YCbCr or XR10 format over a surface of two planes or more): nil |
+| `rt-unbuilt-iosurface-texture` | a texture over a plane of an IOSurface of a format that reads beside its plane (a two-plane YCbCr or XR10 format over a surface of two planes or more): nil. Built over plane 0, rt's texture over both planes: `RGB8_420_2P` (540) and `RGB8_444_2P` (542) over a surface of any OSType, `YCBCR8_444_2P` (503) over a `'444v'` or `'444f'` surface and `YCBCR10_420_2P` (505) over an `'x420'` or `'xf20'` surface, each with no YCbCr matrix (read as BT.601) or BT.601, BT.709 or BT.2020; a linear sample of one filters each plane where Metal filters its converted texels (rt's `PlaneSampleConversion` note), and a nearest sample, a read and a pixel fetch are Metal's texel exactly. For 505 metal2vulkan's docs record two bounds of that note: full range and BT.601, taken on an `'xf20'` surface with no matrix attached, up to 0.2735 over noise codes (0.2732 on lavapipe) and 0.0211 over a gradient; video range and BT.2020, taken on an `'x420'` surface whose `IOSurfaceYCbCrMatrix` is `ITU_R_2020`, up to 0.3320 over noise and 0.0248 over a gradient. The other four pairs (video range with BT.601 or BT.709, full range with BT.709 or BT.2020) are not recorded; and `RGB10A8_2P_XR10` (550) over a surface of any OSType, its colour words over plane 0 and its alpha bytes over plane 1, each in place where the device's linear image lies there and otherwise copied, counted (`rt-over-copies` and its cause's code), with shader-write usage, Metal's unknown usage among it, refused as rt's gap (`rt-refused-gap`, `TextureOverBuffer`). Still nil: those formats over plane 1, the other two-plane YCbCr formats, 550's sRGB twin (551), which rt makes no texture of, and 503 or 505 over a surface of another OSType or matrix (`crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs`, `ycbcr_conversion`) |
 | `rt-unbuilt-shared-texture` | the platform's own shared textures and their handles (`newSharedTextureWithDescriptor:`, `newSharedTextureWithHandle:withResourceIndex:`): nil. The guest's shared textures take neither: the device makes one texture, and a view of it in each process that opens it ([design.md](graphics-kext/design.md), "Shared textures across processes") |
 | `rt-unbuilt-heap` | sparse heaps: nil |
 | `rt-unbuilt-mesh-pipeline` | mesh render pipeline states: nil and an `NSError` |
@@ -194,12 +194,14 @@ what it last held, where Metal leaves its contents undefined (`MTLResource.h`; a
 zeros, metal2vulkan's probe `memoryless_load_heap.m`). `heapTextureSizeAndAlignWithDescriptor:` of
 a memoryless descriptor answers rt's device image's size and alignment, never 0, where an M3 Max
 answers its own (16384 and 128 at 64 x 64 `RGBA8Unorm`, against 16512 and 128 for a Private one,
-the same probe). Metal fails a command buffer that misuses one with
-`MTLCommandBufferErrorInvalidResource` (metal2vulkan's probe `memoryless_bind.m`), where the
-platform's completes: a blit that reads or writes one, or generates its mipmaps past one level,
-encodes nothing, rt's refusal of Metal's rule (`Refusal::MemorylessBlit`, counted
-`rt-refused-metal`); a draw or a dispatch that reads one through a texture slot its function uses,
-or a `useResource:` of one, runs and reads the image. A view of one is nil on the device, as
+the same probe). A command buffer that uses one as Metal fails it ends as Metal's does, its status
+an error and its error `MTLCommandBufferErrorInvalidResource` (9) (metal2vulkan's probes
+`memoryless_uses.m`, `memoryless_more.m` and `memoryless_bind.m`, an M3 Max under macOS 27.0.1;
+rt's `CommandBufferError::InvalidResource`): a blit that reads or writes one, or generates its
+mipmaps past one level, a draw or a dispatch whose function uses a texture slot that holds one,
+and a `useResource:` of one each encode nothing, and a render pass that resolves into one runs.
+The rest of the command buffer runs, where Metal documents nothing of what a failed command buffer
+ran. A view of one is nil on the device, as
 Metal's is (`Refusal::MemorylessView`, counted `rt-refused-metal`), but the guest's bundle answers a
 view's create before the host makes it, so the guest holds a view that names nothing on the host,
 each use counted `refused-object-named`. One placed in a heap is made as an Apple GPU makes one,
@@ -227,18 +229,47 @@ over its covered samples, and a read at a run-time sample index of an interpolan
 whole variable. The render pipeline state's creator answers their `NSError`. The same reads in the
 first block, before any discard, are made where they stand.
 
-Among them too, a render pipeline state that fetches a colour attachment of one of Apple's
-extended-range formats (`BGR10_XR`, `BGRA10_XR`, `RGB10A8_2P_XR10` and their `_sRGB` twins), or
-blends onto one, is refused on every device, where Metal makes it (`Translation-Format`): Metal's
-tile holds such an attachment as `half` through the pass, so a fetch, and a blend after an
-earlier draw of the pass wrote it, read that draw's `half`, which the device's attachment, holding
-the format's codes, does not keep. A write with blending off is made. rt makes no texture of
-those formats either (`rt-refused-texture-format-<n>`). A fragment function whose SIMD-group
-operations read, combine or count other lanes is made where the device reports
-`shaderQuadControl` (`VK_KHR_shader_quad_control`), its quads run whole, helpers included, as
-Metal runs them, and is refused elsewhere (`Translation-SubgroupOperations`): metal2vulkan
-measured KosmicKrisp on the M3 Max and the UHD 630's Windows driver without it, and RADV, ANV,
-NVIDIA and lavapipe with it.
+Among them too, a render pipeline state that fetches a colour attachment of one of the `_sRGB`
+twins of Apple's extended-range formats (`BGR10_XR_sRGB`, `BGRA10_XR_sRGB`,
+`RGB10A8_2P_XR10_sRGB`), or blends onto one, is refused on every device, where Metal makes it
+(`Translation-Format`): Metal's tile holds such an attachment as `half` through the pass, so a
+fetch, and a blend after an earlier draw of the pass wrote it, read that draw's `half`, which the
+device's attachment, holding the format's codes raw, does not keep. A write with blending off is
+made. Of `BGR10_XR`, `BGRA10_XR` and `RGB10A8_2P_XR10`, whose attachments hold the UNORM codes of
+their bits, the fetch and the blend are made, each with a precision note (metal2vulkan
+37c2dccc50, read from code). A fetch decodes the codes and rounds the value to `half` at each
+draw, where Metal rounds once at the store (`metal2vulkan-degrade-extended-range-fetch`). A blend
+is the device's blend of the codes, with a source term the function corrects to Metal's blend of
+the values, rounded to the field at each draw; `RGB10A8_2P_XR10`'s alpha plane blends its byte
+uncorrected (`metal2vulkan-degrade-extended-range-blend`). Where the corrected source term, or a
+destination factor read from a second output, can leave `[0, 1]`, Vulkan clamps it, so a source
+outside that window stores a code up to 386 from Metal's
+(`metal2vulkan-degrade-extended-range-blend-window`). rt makes textures of three of the six
+formats, each the UNORM codes of its bits, which a function maps to Metal's values: `BGR10_XR` as
+`A2R10G10B10_UNORM`, `BGRA10_XR` as `R16G16B16A16_UNORM`, and `RGB10A8_2P_XR10` as `BGR10_XR`'s
+image of its colour words, with its alpha plane in an `R8_UNORM` image of its own (metal2vulkan's
+`metal::format`, `second_plane`). It makes no texture of the three `_sRGB` twins, which it holds
+raw (`metal::format::ExtendedRange::of`), a form its texture make leaves unmade: nil, counted as
+`rt-refused-texture-format-553`, `-555` and `-551` (rt's `TextureFormat` gap; read from code at
+metal2vulkan ea3ae5c095, `texture.rs`'s `viewed`), so no pass renders one, whatever pipeline state
+the guest made for it. Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
+that format, over a texture that holds its alpha plane, is made too: it takes that plane of its
+own levels and slices. Since metal2vulkan ea3ae5c095, a texture of it over plane 0 of a two-plane
+IOSurface that is not a view of a shape's image of the surface's device cache is rt's texture over
+both planes, its colour words over plane 0 and its alpha bytes over plane 1
+(`Buffer::new_ycbcr_texture`; the `rt-unbuilt-iosurface-texture` row above). Still nil for
+`RGB10A8_2P_XR10`: such a texture over plane 1 (`rt-unbuilt-iosurface-texture`,
+`crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs`), and one over the two planes of shader-write
+usage, Metal's unknown usage among it (rt's `TextureOverBuffer` gap); a view in another pixel
+format, of a texture whose image holds no alpha plane, or that shaders read or a pass renders of a
+texture over a surface's two planes (rt's `TextureView` gap of `SecondPlane`); and a texture or
+view that shaders read through a swizzle other than each channel from itself (rt's `TwoPlaneUse`
+gap of `Swizzle`). A fragment function whose SIMD-group operations read, combine or count other
+lanes is made where the device reports `shaderQuadControl`
+(`VK_KHR_shader_quad_control`), its quads run whole, helpers included, as Metal runs them, and
+is refused elsewhere (`Translation-SubgroupOperations`): metal2vulkan measured KosmicKrisp on
+the M3 Max and the UHD 630's Windows driver without it, and RADV, ANV, NVIDIA and lavapipe with
+it.
 
 Among them too, a compute pipeline state whose kernel reads a visible function table through an
 argument buffer is refused on every device, where Metal makes it: nil and an `NSError` at the
