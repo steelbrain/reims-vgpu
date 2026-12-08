@@ -177,7 +177,8 @@
 //! **Answers.** A buffer's resource options are the asked ones without bits 20 and 24, Metal's
 //! default hazard tracking resolved to tracked, as the Vulkan platform's runtime answers them. A
 //! Private buffer's `contents` is NULL. `didModifyRange:` of a Managed buffer is rt's, which copies
-//! the range into the device copy at the next commit; of any other it does nothing, as Metal's.
+//! the range into the device copy at the first commit, on any queue, of a command buffer whose
+//! encoders name the buffer; of any other it does nothing, as Metal's.
 //!
 //! **Refusals.** What Metal refuses is nil, counted as Metal's refusal (`rt-refused-metal`): a
 //! length of 0 or past rt's longest buffer, an option value Metal has none of, a Memoryless
@@ -2985,7 +2986,8 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 return Ok(());
             }
             // Over a copy, the bytes named are copied in before rt is told: rt fills its device
-            // copy from the copy at the next commit of any command buffer.
+            // copy from the copy at the first commit, on any queue, of a command buffer whose
+            // encoders name the buffer.
             if let Some(copied) = &self.copied
                 && self.gpu_copy_apart()
             {
