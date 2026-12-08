@@ -5620,7 +5620,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// it ([`PresentQueue`]), with the colour stages staged for it since its last present
     /// ([`ColorStaging::take`]), answering once its window shows it; answered invalid at once,
     /// with nothing changed and the colour still staged, where the decoder holds no texture over
-    /// it, or the device has no such display (which the device never hands on).
+    /// it, counted ([`PRESENT_SURFACE_NO_TEXTURE`]), or the device has no such display (which the
+    /// device never hands on).
     fn present_surface(
         &self,
         display: usize,
@@ -5686,7 +5687,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     fill,
                 );
             }
-            None => answer.answer(RGFX_STATUS_INVALID_ARGUMENT),
+            None => {
+                present_without_texture(display, iosurface_id);
+                answer.answer(RGFX_STATUS_INVALID_ARGUMENT);
+            }
         }
     }
 
@@ -5742,6 +5746,27 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             self.presents.failed_at_once(queue, header.seqno, poster);
         }
     }
+}
+
+/// The guest's presents of an IOSurface over which the decoder held no live texture, each
+/// answered `RGFX_STATUS_INVALID_ARGUMENT` with nothing shown
+/// ([`GraphicsControl::present_surface`], [`present_without_texture`]). Such a present is a
+/// refusal the guest can meet, whose answer only the guest's kext reads, and which the kext writes
+/// to the guest's own log only within the first 48 lines its display pipe's client logs: this code
+/// is the host's record of it. It is counted apart from `rt-presents`, which counts every present
+/// that asks the decoder for a texture where the surfaces' device caches are staged, found or not.
+const PRESENT_SURFACE_NO_TEXTURE: &str = "present-surface-no-texture";
+
+/// Counts a present of IOSurface `iosurface_id` on display `display` that found no live texture
+/// over it ([`PRESENT_SURFACE_NO_TEXTURE`]), and logs it once a boot (docs/conventions.md).
+fn present_without_texture(display: usize, iosurface_id: u32) {
+    reims_vgpu_vulkan::answer::count_kind(PRESENT_SURFACE_NO_TEXTURE);
+    log::warn!(
+        target: "reims_vgpu::graphics",
+        "a present of IOSurface {iosurface_id} on display {display} found no live texture over \
+         it, so it was answered INVALID_ARGUMENT with nothing shown \
+         ({PRESENT_SURFACE_NO_TEXTURE}; the rest are counted)"
+    );
 }
 
 /// The host's callbacks and its stage-3 decoder as the device's [`Host`].

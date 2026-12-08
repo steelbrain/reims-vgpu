@@ -3453,6 +3453,45 @@ fn a_present_needs_the_surface_s_texture() {
     }
 }
 
+/// A present of a surface whose last texture was destroyed is answered invalid with nothing
+/// shown, as before, and counted ([`PRESENT_SURFACE_NO_TEXTURE`]): once for one, twice for two,
+/// and logged at WARN once a boot, the rest at debug
+#[test]
+fn a_present_of_a_surface_with_no_live_texture_is_counted_and_logged_once() {
+    use crate::platform::counted;
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = counted(PRESENT_SURFACE_NO_TEXTURE);
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (mut guest, _ring) = surface_and_queue(&device);
+    guest.send(&device, object_destroy(obj(1, 3)));
+    for n in 1..=2 {
+        guest.send(&device, present_surface(0x77));
+        let seqno = guest.seqno;
+        assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_INVALID_ARGUMENT);
+        assert_eq!(shown_width(&device), None);
+        assert_eq!(
+            counted(PRESENT_SURFACE_NO_TEXTURE) - before,
+            n,
+            "present {n} of a surface with no live texture"
+        );
+    }
+    logging::clear_hook();
+    let said = (lines.lock().iter())
+        .filter(|line| line.contains(PRESENT_SURFACE_NO_TEXTURE))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("IOSurface 119 on display 0"), "{said:?}");
+}
+
 /// A headless device, with no window to draw its presents, answers each at its show and logs its
 /// timing line there, at debug, as a window's device logs it at a refresh. Its display does not
 /// refresh during the test ([`headless_unrefreshed`]): a refresh between the present's take and

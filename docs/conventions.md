@@ -399,7 +399,11 @@ repeats the ones code cites.
     read and drawable format, whose draws took the colour's pass: "The
     colour as a table"; `display-frame-refused`, a frame of the window the
     platform refused a pass or a command of, not presented, the window
-    keeping its last complete frame: "A refused encode"), the surfaces' device
+    keeping its last complete frame: "A refused encode";
+    `present-surface-no-texture`, a guest's present of a surface over which
+    the decoder held no live texture, answered `RGFX_STATUS_INVALID_ARGUMENT`
+    with nothing shown, counted apart from `rt-presents`: `graphics.rs`),
+    the surfaces' device
     caches' (`surface-copy-refused`, a copy of the host's own between a cache,
     its shapes, its wide home and its pages that the platform refused a
     command or the encoder of, counted at each refusal and made again only at

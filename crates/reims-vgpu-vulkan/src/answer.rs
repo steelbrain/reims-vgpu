@@ -182,7 +182,8 @@ pub fn out_of_host_memory_count() -> u64 {
 /// (`surface-fence-refused`) and the decoder a deferred block's `SURFACE_PAGES`
 /// (`surface-carry-refused`, and their bytes, `surface-carry-refused-bytes`), the platform refuses
 /// the display's view, colour table or frame (`display-view-refused`, `display-table-refused`,
-/// `display-frame-refused`), a ring-0 answer
+/// `display-frame-refused`), the decoder holds no live texture over a surface the guest presents,
+/// answered invalid (`present-surface-no-texture`), a ring-0 answer
 /// goes on its ring a frame or more late over a make (`slow-answer-over-make`, and the longest,
 /// `slow-answer-over-make-max-ns`) or meets the dispatches' first-use waits
 /// (`slow-answer-first-use-waits`, of `rt-first-use-variant-waits`), pipeline creates' replies
