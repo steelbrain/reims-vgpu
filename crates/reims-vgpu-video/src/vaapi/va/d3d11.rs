@@ -25,7 +25,9 @@
 //! four Cb samples and then four Cr), wrote striped chroma, while its luma through the integer
 //! view (`R8_UINT`, `R16_UINT`) read right, at both depths and at every picture size logged, from
 //! 480x270 up (read from two of a Windows host's diagnostic logs, an Intel Arc 140T on driver
-//! 101.9150; not reproduced in the lab).
+//! 101.9150; not reproduced in the lab). Through the normalised view the same card's chroma read
+//! right: its user saw no stripes on a build from abc5591f05, which reads the chroma so (reported
+//! 2026-12-08).
 //!
 //! A picture's targets are made without the [`PlaneDraw`]'s lock, as both devices' methods are
 //! free-threaded (neither is made single-threaded); the draws' device opens each by its NT handle
