@@ -43,6 +43,14 @@ Unset or unparsable values give the defaults below.
 - The VM is an app: Dock icon, ⌘Tab entry, a menu bar with Quit, Hide and
   Hide Others, and a Window menu with Minimize, Zoom and Full Screen.
   `manual`
+- The Dock and ⌘Tab show reims-vgpu's icon, the icon on its navy plate:
+  512 pixels with the plate 412 across, where Apple's icon grid puts an
+  app's, so it is the size of the Dock's other icons. The application takes
+  it as it launches, before it shows in the Dock; a process with no bundle
+  would show the generic icon. In an application the host made itself, the
+  host's icon stays.
+  `test: icon::the_icon_decodes_at_its_size`, `manual` (the Dock and ⌘Tab
+  on a VM boot)
 - The title is "Reims vGPU", with " (port N)" for a display on port N above
   0. `test: handle::a_window_s_title_is_reims_vgpu_and_its_port`
 - Each window tells QEMU's stderr once whether it shows:
@@ -703,6 +711,17 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: sdl::units::a_window_opens_a_guest_point_per_host_point_in_sdl_s_sizes`,
   `test: screens::display_i_opens_on_screen_i`, `manual` (X11 at a content
   scale above 1 among them)
+- The task bar shows reims-vgpu's icon, the icon on its navy plate, 256
+  pixels, the plate filling it, which SDL's window takes before it shows.
+  On X11 it is the window's `_NET_WM_ICON`. On Wayland SDL gives it to the
+  compositor through xdg-toplevel-icon-v1 where the compositor has it;
+  where it does not, the compositor has only the window's app ID,
+  `reims-vgpu`, whose desktop entry reims-ctl's install writes with no
+  icon. On a Windows host it is the window's icon (`WM_SETICON`), which the
+  taskbar and the title bar show. Where SDL refuses it, a debug line says
+  why and the window opens without it.
+  `test: icon::the_icon_decodes_at_its_size`, `manual` (the task bar on a
+  boot: KWin on Wayland and through XWayland, and a Windows host)
 - Wayland lets no client place a windowed window: the compositor does.
   Borderless windows fill the screen named, over its panels. At a
   fractional scale a borderless window is the compositor's points for the

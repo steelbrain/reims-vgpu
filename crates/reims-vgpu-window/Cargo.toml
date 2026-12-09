@@ -120,6 +120,8 @@ objc2-app-kit = { workspace = true, features = [
 
 [dev-dependencies]
 reims-vgpu-vulkan = { workspace = true, features = ["testkit"] }
+# The icons' record (`icon/derived.sha256`), checked against the files (`icon::tests`).
+sha2.workspace = true
 
 [lints]
 workspace = true

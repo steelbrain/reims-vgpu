@@ -233,6 +233,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
         shell::refused("no window", window.title());
         return None;
     }
+    set_icon(sdl);
     let centered = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
     // SAFETY: `sdl` is the window just made, on this thread.
     unsafe {
@@ -275,6 +276,31 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
             placed: place(sdl),
         },
     })
+}
+
+/// Gives SDL's window `sdl`, hidden, reims-vgpu's icon (`crate::icon`), which SDL keeps a copy of
+/// and the task bar shows: on X11 as the window's `_NET_WM_ICON`; on Wayland through the
+/// compositor's xdg-toplevel-icon-v1, as the window shows, where the compositor has it (SDL
+/// refuses the icon where it does not, and the compositor has the window's app ID alone,
+/// `reims-vgpu`); on Windows as the window's icon, big and small (`WM_SETICON`). Where SDL
+/// cannot decode it, a warning says so, and where SDL refuses it, a debug line says why: the
+/// window opens without it.
+fn set_icon(sdl: *mut SDL_Window) {
+    let Some(icon) = crate::icon::surface() else {
+        log::warn!(
+            target: "reims_vgpu_window",
+            "the window's icon could not be decoded ({})",
+            sdl_error()
+        );
+        return;
+    };
+    // SAFETY: `sdl` is the window just made, on this thread; SDL copies the surface.
+    let set = unsafe { SDL_SetWindowIcon(sdl, icon.as_ptr()) };
+    if !set {
+        log::debug!(target: "reims_vgpu_window", "the window takes no icon ({})", sdl_error());
+    }
+    // SAFETY: the surface `surface` made, which nothing else holds.
+    unsafe { SDL_DestroySurface(icon.as_ptr()) };
 }
 
 /// Resizes a window following the guest's mode for `mode`, as it would open on its screen.
