@@ -571,26 +571,151 @@ fn the_release_gives_a_held_piece_back_only_once_its_hold_ends() {
     assert_eq!(host.calls().len(), 1);
 }
 
+/// An ask's block the source made while the range filled finds the range full at its place: it
+/// goes back, and the host is asked to map nothing. Here the ask's block waits at the source,
+/// the range having room for it as the pool's taker asked, while a take's own block takes the
+/// range's room
 #[test]
 fn a_full_range_gives_the_block_back() {
     let host = Arc::new(Host::default());
-    let (pool, blocks) = pool(
-        PoolConfig {
-            physical_address: BASE,
-            physical_length: BLOCK_LEN + 2 * MIB,
-        },
-        &host,
-        LONG,
-    );
+    let source = Held::new(|len| len <= BLOCK_LEN);
+    let own = BLOCK_LEN + 2 * MIB;
+    let pool = source.pool_over(own, &host);
+    let _open = source.opener();
     pool.grow(BLOCK_LEN);
-    host.wait_for(1);
-    pool.grow(BLOCK_LEN);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while blocks.counts() != (1, 1) {
-        assert!(Instant::now() < deadline, "{:?}", blocks.counts());
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    source.wait_waiting(1);
+    let ledger = pool.ledger();
+    let long = BLOCK_LEN + TAKE_ALIGN;
+    let rx = take(&ledger, 1, long);
+    // [`HostBlocks`] rounds a block longer than a unit up to 2 MiB: the range's every byte.
+    assert_eq!(host.wait_for(1), [Call::Add(BASE, own)]);
+    pool.added(BASE).unwrap();
+    assert_eq!(answer(&rx), Some((0, long)));
+    source.open();
+    wait_counts(&source.blocks, 1, 1);
+    settled(&pool);
+    assert_eq!(source.blocks.counts(), (1, 1));
     assert_eq!(host.calls().len(), 1);
+}
+
+/// A take's own block the source made while the range filled finds the range full at its place:
+/// it goes back, the host is asked to map nothing for it, and the take is refused as one the
+/// range holds no room for. Here the take's block waits at the source, the range having room for
+/// it as its worker asked, while the host's ask for a piece takes the range's room
+#[test]
+fn a_take_whose_range_filled_while_its_block_was_made_is_refused() {
+    let host = Arc::new(Host::default());
+    let source = Held::new(|len| len > BLOCK_LEN);
+    let pool = source.pool_over(BLOCK_LEN + 2 * MIB, &host);
+    let _open = source.opener();
+    let ledger = pool.ledger();
+    let rx = take(&ledger, 1, BLOCK_LEN + TAKE_ALIGN);
+    source.wait_waiting(1);
+    pool.grow(BLOCK_LEN);
+    assert_eq!(host.wait_for(1), [Call::Add(BASE, BLOCK_LEN)]);
+    source.open();
+    assert_eq!(answer(&rx), None);
+    // The source frees a block longer than a unit at once as it comes back.
+    wait_counts(&source.blocks, 1, 0);
+    assert_eq!(host.calls().len(), 1);
+}
+
+/// A source that counts its takes; its blocks are [`HostBlocks`]'.
+struct Counted {
+    blocks: HostBlocks,
+    takes: std::sync::atomic::AtomicUsize,
+}
+
+impl Counted {
+    fn new() -> Arc<Counted> {
+        Arc::new(Counted {
+            blocks: HostBlocks::new(),
+            takes: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// Its takes so far.
+    fn takes(&self) -> usize {
+        self.takes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl BlockSource for Counted {
+    fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
+        self.takes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.blocks.take_block(class, len)
+    }
+
+    fn release_block(&self, block: BlockId) -> Result<(), BlockError> {
+        self.blocks.release_block(block)
+    }
+}
+
+/// Waits until the pool's taker took up every ask and the pool's thread placed every block
+/// taken, or the test fails after 10 s: every take of the source's they make is made by then.
+fn settled(pool: &Pool) {
+    spin_until("the pool's asks taken up and its blocks placed", || {
+        let st = pool.shared.state.lock();
+        st.asks.is_empty() && st.serving == 0 && st.ahead.is_empty() && st.own.is_empty()
+    });
+}
+
+/// A pool whose range holds two pieces, its blocks from a [`Counted`], with both pieces live and
+/// filled by context 1's takes, and the asks for more pool their use made taken up: the range is
+/// full. A ledger of it.
+fn full_pool(host: &Arc<Host>) -> (Pool, Arc<Counted>, PoolLedger) {
+    let source = Counted::new();
+    let range = PoolConfig {
+        physical_address: BASE,
+        physical_length: 2 * BLOCK_LEN,
+    };
+    let blocks: Arc<dyn BlockSource> = Arc::clone(&source) as _;
+    let pool = Pool::with_delay(range, None, host.pool_host(), LONG, now(), blocks).unwrap();
+    pool.grow(BLOCK_LEN);
+    pool.grow(BLOCK_LEN);
+    let second = BASE + BLOCK_LEN;
+    assert_eq!(
+        host.wait_for(2),
+        [Call::Add(BASE, BLOCK_LEN), Call::Add(second, BLOCK_LEN)]
+    );
+    pool.added(BASE).unwrap();
+    pool.added(second).unwrap();
+    assert_eq!(source.takes(), 2);
+    let ledger = pool.ledger();
+    assert_eq!(answer(&take(&ledger, 1, BLOCK_LEN)), Some((0, BLOCK_LEN)));
+    let filled = Some((BLOCK_LEN, BLOCK_LEN));
+    assert_eq!(answer(&take(&ledger, 1, BLOCK_LEN)), filled);
+    settled(&pool);
+    (pool, source, ledger)
+}
+
+/// A take a full range holds no room for is refused before the source is asked for its block:
+/// the source makes no block for it, so a guest that keeps asking at the bound makes the driver
+/// allocate nothing
+#[test]
+fn a_take_a_full_range_holds_no_room_for_takes_no_block_of_the_source() {
+    let host = Arc::new(Host::default());
+    let (_pool, source, ledger) = full_pool(&host);
+    let takes = source.takes();
+    for context in [1, 2, 1] {
+        assert_eq!(answer(&take(&ledger, context, BLOCK_LEN)), None);
+    }
+    assert_eq!(source.takes(), takes);
+    assert_eq!(host.calls().len(), 2);
+}
+
+/// The headroom's asks and the host's at a full range take no block of the source: the pool's
+/// taker lets go of each ask the range holds no room for before it asks the source
+#[test]
+fn an_ask_at_a_full_range_takes_no_block_of_the_source() {
+    let host = Arc::new(Host::default());
+    let (pool, source, ledger) = full_pool(&host);
+    // Its pieces are used: the headroom asks a block for each of its pieces, and the host one.
+    assert!(ledger.keep_headroom());
+    pool.grow(BLOCK_LEN);
+    settled(&pool);
+    assert_eq!(source.takes(), 2);
+    assert_eq!(host.calls().len(), 2);
 }
 
 /// Waits until the source holds `out` blocks handed out and `ready` ready.
@@ -1519,6 +1644,17 @@ impl Held {
     fn pool(self: &Arc<Self>, host: &Arc<Host>, delay: Duration, clock: PoolNow) -> Pool {
         let source: Arc<dyn BlockSource> = Arc::clone(self) as _;
         Pool::with_delay(range(64), None, host.pool_host(), delay, clock, source).unwrap()
+    }
+
+    /// The pool over `length` bytes from [`BASE`] on `host`, its pieces kept, its blocks from
+    /// `self`.
+    fn pool_over(self: &Arc<Self>, length: u64, host: &Arc<Host>) -> Pool {
+        let range = PoolConfig {
+            physical_address: BASE,
+            physical_length: length,
+        };
+        let source: Arc<dyn BlockSource> = Arc::clone(self) as _;
+        Pool::with_delay(range, None, host.pool_host(), LONG, now(), source).unwrap()
     }
 
     /// Waits until `n` takes wait at the gate, or the test fails after 10 s.

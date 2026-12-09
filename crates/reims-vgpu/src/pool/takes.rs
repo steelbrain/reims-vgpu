@@ -25,6 +25,10 @@
 //! (below, "Zeros ahead"). A piece's source says nothing of its block's bytes as it hands it
 //! out, so every other byte of a carve is zeroed at its take.
 //!
+//! A take the pool's range holds no room for, no free address of the range holding a block of its
+//! length, is refused before its worker asks the source for a block
+//! ([`super::FULL_REFUSED_BYTES_CODE`]; the pool's module doc, "Growth").
+//!
 //! Each answered take's wait, from its carry-out to its answer, is counted by its cause
 //! ([`super::TAKE_WAIT_CODES`]): behind its context's earlier takes (its worker's start among
 //! them), for a piece of its own, and its worker's zeroing, which for a piece of its own runs
@@ -121,7 +125,7 @@ use super::{
     TAKE_CLAIM_WAITS_CODE, TAKE_WAIT_CODES, TAKE_WAITS_CODE, TAKE_ZERO_PREZEROED_BYTES_CODE,
     TAKE_ZEROED_BYTES_CODE, ZERO_HOLD_LONG, ZERO_HOLD_MAX_NS_CODE, ZERO_HOLD_PART_MAX_NS_CODES,
     ZERO_HOLDS_LONG_CODE, ZERO_LONG_HOLD_PART_NS_CODES, ZERO_WRITE_MAX_NS_CODE, ZERO_WRITE_NS_CODE,
-    ZEROED_AHEAD_BYTES_CODE,
+    ZEROED_AHEAD_BYTES_CODE, first_fit,
 };
 
 /// A block's alignment and its length's granule: 64 KiB, the wire's `RGFX_POOL_BLOCK_ALIGN`.
@@ -1152,7 +1156,8 @@ impl Shared {
     /// take waits for its allocation, and hands it to the pool's thread to place. Where the
     /// pool's thread carved the take at the piece's first byte, zeroes the carve while the host
     /// maps the piece and waits for its map; otherwise waits for its place and the host's map and
-    /// carves again; until a carve is mapped, no piece comes, or the take is stale. Where the
+    /// carves again; until a carve is mapped, no piece comes, the pool's range holds no room for
+    /// the block, before the source is asked or at its place, or the take is stale. Where the
     /// zeroer's claimed chunk alone keeps it out, it waits for the chunk's write instead, counted
     /// (the module doc's "Zeros ahead").
     fn carve_grown(
@@ -1185,6 +1190,12 @@ impl Shared {
                 // The zeroer claims nothing until the take is carved, with the lock held from here.
                 st.claim_waits = st.claim_waits.saturating_sub(1);
                 continue;
+            }
+            if first_fit(self.range, &st.pieces, len).is_none() {
+                // The range holds no room for a piece of its length: refused with no block of
+                // the source's. A block taken past here may still find the range full at its
+                // place, filled while the source made it, and goes back ([`Placed::Full`]).
+                return Grown::Full;
             }
             asked = asked.or_else(|| Some((self.now)()));
             let Some(source) = st.source.clone() else {

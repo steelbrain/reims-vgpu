@@ -21,6 +21,14 @@
 //! again after the pool gave it back is placed and mapped anew, as any block is: its piece went
 //! before it went back.
 //!
+//! Before the pool's taker or a take's worker asks the source for a block, it looks for the
+//! range's room with the pool's lock held, as the pool's thread does to place a block
+//! ([`first_fit`]): where no free address of the range holds the length asked, no block is taken,
+//! so a full range costs the driver no allocation. The ask goes, and the take is refused
+//! (`takes`). A block taken where the range held room may still find it full at its place, filled
+//! while the source made the block: it goes back to the source unmapped, and its take, where one
+//! waits on it, is refused the same way.
+//!
 //! # Headroom and giving blocks back
 //!
 //! A new piece is empty: nothing of the guest's lies in it. The guest's processes take blocks of
@@ -1069,8 +1077,8 @@ impl Pool {
         self.shared.range
     }
 
-    /// Asks for at least `length` more bytes of pool: the pool's taker takes a block, and the
-    /// pool's thread has the host map it. Waits for nothing.
+    /// Asks for at least `length` more bytes of pool: the pool's taker takes a block, where the
+    /// range holds room for it, and the pool's thread has the host map it. Waits for nothing.
     pub fn grow(&self, length: u64) {
         let ask = Ask { length };
         self.shared.state.lock().asks.push_back(ask);
@@ -1532,7 +1540,8 @@ impl Shared {
 
     /// The pool's taker: takes a Shared block for each ask no take waits on ([`State::asks`]),
     /// oldest first, with the pool's lock let go of, and hands it to the pool's thread to place
-    /// ([`State::ahead`]), until the pool closes. A block it takes once the device's release began
+    /// ([`State::ahead`]), until the pool closes; an ask the range holds no room for goes with no
+    /// block taken (the module doc's "Growth"). A block it takes once the device's release began
     /// goes back with no word to the host, which removed its pieces before the release.
     fn take_ahead(self: &Arc<Self>, source: &dyn BlockSource) {
         let mut st = self.state.lock();
@@ -1544,6 +1553,12 @@ impl Shared {
                 self.changed.wait(&mut st);
                 continue;
             };
+            if first_fit(self.range, &st.pieces, length).is_none() {
+                // The range holds no room for its block: the ask goes, with no block of the
+                // source's. A block taken past here may still find the range full at its place,
+                // filled while the source made it, and goes back ([`Self::fit_piece`]).
+                continue;
+            }
             st.serving = length;
             let block =
                 MutexGuard::unlocked(&mut st, || source.take_block(MemoryClass::Shared, length));
