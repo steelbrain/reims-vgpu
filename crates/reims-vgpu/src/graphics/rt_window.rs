@@ -326,10 +326,13 @@ mod tests {
         let showed = on_the_desktop(config, (1920, 1080), |window| {
             println!("SHAPED WINDOW SHOWN");
             let (closed, input) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = std::io::stdin().read_to_end(&mut Vec::new());
-                let _ = closed.send(());
-            });
+            std::thread::Builder::new()
+                .name("drag-stdin".into())
+                .spawn(move || {
+                    let _ = std::io::stdin().read_to_end(&mut Vec::new());
+                    let _ = closed.send(());
+                })
+                .expect("the thread reading standard input");
             for _ in 0..12_000 {
                 if input.try_recv().is_ok() {
                     break;
