@@ -4091,7 +4091,8 @@ presented surface, the host presents the scanout buffer to the display's
 window at a refresh only where its dirty log of the scanout's pages says the
 guest wrote them since the refresh before (`scanout_written`, docs/api.md,
 "The scanout's watch"), and at every refresh on a host that cannot tell; an
-accelerated desktop keeps no log. The GPU reads the buffer in place: the host
+accelerated desktop keeps no log (owner, 2026-12-09). The GPU reads the buffer
+in place: the host
 pages under the scanout are imported at its first draw, and again only when
 the guest moves the scanout or changes its size, so no copy is made on the way
 to the window, and no other page of the region is pinned for it. While vblank is
