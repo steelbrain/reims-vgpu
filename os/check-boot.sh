@@ -16,9 +16,11 @@
 # (default: QEMU's install's share/qemu/edk2-x86_64-code.fd); OVMF_VARS, the template of its
 # variables (default: none, an empty file of 528 KiB, which OVMF formats). The BIOS boot runs
 # QEMU's default firmware, SeaBIOS. VM_MIB (default 4096) and VM_CPUS (default 4) size each VM.
-# CHECK_BOOT_TEST_ONLY_STALL=ENTRY:N, for testing this script alone and never set by a release:
-# the VM of UEFI entry ENTRY's first N attempts (N 1 or 2) is paused (QMP stop) as OVMF's line
-# for starting the boot loader arrives, so that the attempt stalls there; unset, nothing changes.
+# CHECK_BOOT_TEST_ONLY_STALL=ENTRY:N:DISK, for testing this script alone and never set by a
+# release: the VM of UEFI entry ENTRY's first N attempts (N 1 or 2) also gets DISK, a raw disk
+# image, as a virtio disk that OVMF boots before the ISO. A disk whose boot loader never returns
+# and prints nothing (a UEFI application that loops forever) stalls the attempt right after
+# OVMF's line for starting it, with the VM's CPU running; unset, nothing changes.
 #
 # The UEFI boots' VM is the lab's (os/check-iso.sh): UEFI through OVMF, the ISO as a disc, and
 # virtio-vga, which the guest's Mesa draws on with its CPU. Each boot, one at a time:
@@ -45,15 +47,20 @@
 #   each: the session reaches sway.
 # A UEFI boot whose serial console ends at OVMF's line for starting the boot loader
 # (`BdsDxe: starting Boot...`), with nothing at all after it for 60 s, is stopped and booted once
-# more, with new UEFI variables: OVMF stalled there once on a release's runner, before
-# systemd-boot drew its menu. The restart is printed, and the stalled attempt's serial log,
-# QEMU's log and a screendump are kept as entryN-stall1.serial, entryN-stall1.qemu.log and
-# entryN-stall1.ppm. A second stall is not restarted, and fails as a boot that misses the
-# session does. Nothing else is restarted: once anything follows that line, a miss fails.
+# more, with new UEFI variables: OVMF stalled there on a release's runner, before systemd-boot
+# drew its menu. This is checked from the VM's start in QEMU's own log of the serial console,
+# entryN.serial, which QEMU writes whether or not the waiter's socket is connected (the socket
+# gets only what the VM writes while it is). The restart is printed with the seconds QEMU's
+# process ran on the CPU in those quiet seconds (qemu_cpu_s, from /proc), and the stalled
+# attempt's serial log, QEMU's log and a screendump are kept as entryN-stall1.serial,
+# entryN-stall1.qemu.log and entryN-stall1.ppm. A second stall is not restarted, and fails as a
+# boot that misses the session does. Nothing else is restarted: once anything follows that line,
+# a miss fails (os/check-boot-test.py tests the check).
 # Each boot prints one line, `REIMSOS-ISO-CHECK entry=N boot_s=S kernel_line=yes|no restarts=R
-# result=pass|fail`, where S is the seconds from QEMU's start to the session's sway and R is 0,
-# or 1 and its reason in parentheses, and a line for each check. It exits 1 where a check fails
-# or a boot misses a step, and prints summary.txt either way.
+# serial_bytes=socket:B,log:L result=pass|fail`, where S is the seconds from QEMU's start to the
+# session's sway, R is 0, or 1 and its reason in parentheses, and B and L are the bytes of the
+# serial console the waiter's socket got and QEMU's log holds; and a line for each check. It
+# exits 1 where a check fails or a boot misses a step, and prints summary.txt either way.
 set -euo pipefail
 
 die() {
@@ -77,8 +84,13 @@ command -v python3 > /dev/null || die "no python3"
 mib=${VM_MIB:-4096}
 cpus=${VM_CPUS:-4}
 test_stall=${CHECK_BOOT_TEST_ONLY_STALL:-}
-[[ -z $test_stall || $test_stall =~ ^[12]:[12]$ ]] ||
-    die "CHECK_BOOT_TEST_ONLY_STALL is ENTRY:N, ENTRY 1 or 2 and N 1 or 2"
+[[ -z $test_stall || $test_stall =~ ^[12]:[12]:. ]] ||
+    die "CHECK_BOOT_TEST_ONLY_STALL is ENTRY:N:DISK, ENTRY 1 or 2 and N 1 or 2"
+test_entry=${test_stall%%:*}
+test_n=${test_stall#*:}
+test_n=${test_n%%:*}
+test_disk=${test_stall#*:*:}
+[[ -z $test_stall || -f $test_disk ]] || die "no disk at $test_disk (CHECK_BOOT_TEST_ONLY_STALL)"
 
 shopt -s nullglob
 isos=("$src"/reimsos-*.iso)
@@ -97,7 +109,7 @@ failed=0
 # Boots entry $1 and checks it: boot ENTRY. A UEFI entry's first attempt that stalls in OVMF (the
 # header says when; the waiter then exits 3) is stopped, and the entry booted once more.
 boot() {
-    local entry=$1 name=entry$1 restarts=0 pid fw rc pause
+    local entry=$1 name=entry$1 restarts=0 pid fw rc hang
     while :; do
         # UEFI's entries through OVMF with virtio-vga, each attempt on new variables; BIOS's (3)
         # through SeaBIOS with std VGA.
@@ -112,13 +124,14 @@ boot() {
             fw=(-drive "if=pflash,format=raw,readonly=on,file=$code"
                 -drive "if=pflash,format=raw,file=$out/$name-vars.fd" -device virtio-vga)
         fi
-        pause=0
-        if [[ $test_stall == "$entry":* ]] && ((restarts < ${test_stall#*:})); then
-            pause=1
+        hang=()
+        if [[ $entry == "$test_entry" ]] && ((restarts < test_n)); then
+            hang=(-drive "if=none,id=testhang,format=raw,readonly=on,file=$test_disk"
+                -device "virtio-blk-pci,drive=testhang,bootindex=0")
         fi
         "$qemu" -name "reimsos-check-boot-$name" \
             -machine q35,accel=kvm -cpu host -smp "$cpus" -m "$mib" "${fw[@]}" \
-            -cdrom "$iso" -boot d -display none -nic none \
+            ${hang[@]+"${hang[@]}"} -cdrom "$iso" -boot d -display none -nic none \
             -chardev "socket,id=serial0,path=$sock/$name.serial,server=on,wait=off,logfile=$out/$name.serial" \
             -serial chardev:serial0 \
             -qmp "unix:$sock/$name.qmp,server=on,wait=off" \
@@ -126,18 +139,19 @@ boot() {
             -no-reboot > "$out/$name.qemu.log" 2>&1 &
         pid=$!
         rc=0
-        python3 -I - "$out" "$sock" "$name" "$entry" "$pid" "$restarts" "$pause" <<'PY' | tee -a "$summary" || rc=$?
+        python3 -I - "$out" "$sock" "$name" "$entry" "$pid" "$restarts" "${#hang[@]}" <<'PY' | tee -a "$summary" || rc=$?
 import json, os, re, socket, sys, threading, time
 
 out, sock, name = sys.argv[1:4]
 entry, qemu_pid = int(sys.argv[4]), int(sys.argv[5])
-restarts, test_pause = int(sys.argv[6]), sys.argv[7] == "1"
+restarts, test_disk = int(sys.argv[6]), sys.argv[7] != "0"
 start = time.monotonic()
 SESSION_TIMEOUT = 240
 LOGIN_TIMEOUT = 90
 READ_TIMEOUT = 120
-# A UEFI boot's first attempt whose serial log ends at OVMF's line for starting the boot loader,
-# with nothing after it for STALL_TIMEOUT, exits 3, and is booted again (the header says why).
+# A UEFI boot's first attempt whose serial log (QEMU's) ends at OVMF's line for starting the boot
+# loader, with nothing after it for STALL_TIMEOUT, exits 3, and is booted again (the header says
+# why).
 STALL_TIMEOUT = 60
 STALL_REASON = f"firmware: no output after BdsDxe for {STALL_TIMEOUT} s"
 RESTARTS = f"restarts=1 ({STALL_REASON})" if restarts else "restarts=0"
@@ -160,6 +174,36 @@ def qemu_alive():
         return False
 
 
+# The serial console: what the waiter's socket got, and QEMU's own log of it, which holds every
+# byte the VM wrote.
+buf = bytearray()
+lock = threading.Lock()
+log_path = os.path.join(out, f"{name}.serial")
+# The log's size when last seen to change, when, and QEMU's CPU seconds then.
+log_seen = {"size": -1, "at": start, "cpu": None}
+
+
+def tally():
+    # The line's restarts and serial_bytes words.
+    with lock:
+        got = len(buf)
+    try:
+        logged = os.path.getsize(log_path)
+    except OSError:
+        logged = 0
+    return f"{RESTARTS} serial_bytes=socket:{got},log:{logged}"
+
+
+def qemu_cpu_s():
+    # The user and system CPU seconds of QEMU's process, or None where /proc does not give them.
+    try:
+        with open(f"/proc/{qemu_pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def connect(path):
     while True:
         try:
@@ -168,21 +212,16 @@ def connect(path):
             return s
         except OSError:
             if not qemu_alive() or elapsed() > 30:
-                say(f"boot_s=none {RESTARTS} result=fail: QEMU"
+                say(f"boot_s=none {tally()} result=fail: QEMU"
                     f" {'ended' if not qemu_alive() else 'made no ' + path}")
                 sys.exit(1)
             time.sleep(0.2)
 
 
 serial = connect(os.path.join(sock, f"{name}.serial"))
-buf = bytearray()
-lock = threading.Lock()
-last_data = start
-bds_seen = threading.Event()
 
 
 def reader():
-    global last_data
     while True:
         try:
             data = serial.recv(65536)
@@ -192,9 +231,6 @@ def reader():
             return
         with lock:
             buf.extend(data)
-            last_data = time.monotonic()
-            if test_pause and not bds_seen.is_set() and re.search(bds_start, buf):
-                bds_seen.set()
 
 
 threading.Thread(target=reader, daemon=True).start()
@@ -222,14 +258,12 @@ try:
     qmp_file.readline()
     qmp("qmp_capabilities")
 except OSError:
-    say(f"boot_s=none {RESTARTS} result=fail: QEMU ended")
+    say(f"boot_s=none {tally()} result=fail: QEMU ended")
     sys.exit(1)
 
-if test_pause:
-    # TEST ONLY (CHECK_BOOT_TEST_ONLY_STALL, the header): the VM is paused as OVMF's line for
-    # starting the boot loader arrives, so that this attempt stalls where OVMF stalled.
-    paused = bds_seen.wait(30) and qmp("stop") is not None
-    say(f"test_only_stall={'paused' if paused else 'missed'} at_s={elapsed():.0f}")
+if test_disk:
+    # TEST ONLY (CHECK_BOOT_TEST_ONLY_STALL, the header): OVMF boots the disk that never returns.
+    say("test_only_stall=disk")
 
 
 def find(pattern, since=0):
@@ -238,14 +272,39 @@ def find(pattern, since=0):
 
 
 def stalled():
-    # A UEFI boot's first attempt: its serial log ends at OVMF's first line for starting the boot
-    # loader, and nothing has followed it for STALL_TIMEOUT.
+    # A UEFI boot's first attempt: QEMU's serial log ends at OVMF's first line for starting the
+    # boot loader, and has not grown for STALL_TIMEOUT. QEMU writes the log whether or not the
+    # socket is connected, so the check holds from the VM's start.
     if entry == 3 or restarts:
         return False
-    with lock:
-        m = re.search(bds_start, buf)
-        return (m is not None and m.end() == len(buf)
-                and time.monotonic() - last_data >= STALL_TIMEOUT)
+    try:
+        size = os.path.getsize(log_path)
+    except OSError:
+        return False
+    now = time.monotonic()
+    if size != log_seen["size"]:
+        log_seen.update(size=size, at=now, cpu=qemu_cpu_s())
+        return False
+    if now - log_seen["at"] < STALL_TIMEOUT:
+        return False
+    with open(log_path, "rb") as f:
+        data = f.read()
+    m = re.search(bds_start, data)
+    return m is not None and m.end() == len(data)
+
+
+def check_stall():
+    # Called from every loop that waits on the VM: a stalled attempt exits 3, to be booted again.
+    if not stalled():
+        return
+    quiet = time.monotonic() - log_seen["at"]
+    cpu, was = qemu_cpu_s(), log_seen["cpu"]
+    ran = "unknown" if cpu is None or was is None else f"{cpu - was:.2f}"
+    qmp("screendump", {"filename": os.path.join(out, f"{name}-stall1.ppm")})
+    say(f"restart at_s={elapsed():.0f} {tally()} quiet_s={quiet:.0f} qemu_cpu_s={ran}:"
+        f" {STALL_REASON}; booting it again with new UEFI variables, and keeping"
+        f" {name}-stall1.serial, .qemu.log and .ppm")
+    sys.exit(3)
 
 
 def wait(pattern, timeout, since=0):
@@ -256,11 +315,7 @@ def wait(pattern, timeout, since=0):
             return m
         if not qemu_alive():
             return None
-        if stalled():
-            qmp("screendump", {"filename": os.path.join(out, f"{name}-stall1.ppm")})
-            say(f"restart at_s={elapsed():.0f}: {STALL_REASON}; booting it again with new UEFI"
-                f" variables, and keeping {name}-stall1.serial, .qemu.log and .ppm")
-            sys.exit(3)
+        check_stall()
         time.sleep(0.25)
     return None
 
@@ -283,8 +338,10 @@ if entry == 2:
             time.sleep(0.5)
             qmp("send-key", {"keys": [{"type": "qcode", "data": "ret"}]})
             break
+        check_stall()
         time.sleep(0.25)
-    say(f"menu_seen={'yes' if seen else 'no'} keys=2,ret at_s={elapsed():.0f}")
+    say(f"menu_seen={'yes' if seen else 'no'} keys={'2,ret' if seen else 'none'}"
+        f" at_s={elapsed():.0f}")
 elif entry == 3:
     # syslinux draws its menu on the screen alone: a blue box (menu.c32's colours) in a
     # screendump. Tab opens the entry's command line, the keys type the words after it, Enter
@@ -305,6 +362,7 @@ elif entry == 3:
             seen = False
         if seen:
             break
+        check_stall()
         time.sleep(0.3)
     typed = " modprobe.blacklist=bochs"
     if seen:
@@ -312,13 +370,14 @@ elif entry == 3:
         for keys in [["tab"]] + [names.get(c, [c]) for c in typed] + [["ret"]]:
             qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in keys]})
             time.sleep(0.8 if keys == ["tab"] else 0.06)
-    say(f"menu_seen={'yes' if seen else 'no'} keys=tab,'{typed.strip()}',ret at_s={elapsed():.0f}")
+    sent = f"tab,'{typed.strip()}',ret" if seen else "none"
+    say(f"menu_seen={'yes' if seen else 'no'} keys={sent} at_s={elapsed():.0f}")
 
 up = wait(rb"REIMSOS session sway up", SESSION_TIMEOUT)
 boot_s = elapsed()
 k = find(kernel)
 if up is None:
-    say(f"boot_s=none {RESTARTS} result=fail: no 'REIMSOS session sway up' in {SESSION_TIMEOUT} s"
+    say(f"boot_s=none {tally()} result=fail: no 'REIMSOS session sway up' in {SESSION_TIMEOUT} s"
         f"{'' if qemu_alive() else ' (QEMU ended)'}")
     qmp("screendump", {"filename": os.path.join(out, f"{name}-end.ppm")})
     sys.exit(1)
@@ -328,7 +387,7 @@ qmp("screendump", {"filename": os.path.join(out, f"{name}-session.ppm")})
 mark = len(buf)
 send("\r")
 if not wait(rb"login: ", LOGIN_TIMEOUT, mark):
-    say(f"boot_s={boot_s:.0f} {RESTARTS} result=fail: no login prompt on the serial console")
+    say(f"boot_s={boot_s:.0f} {tally()} result=fail: no login prompt on the serial console")
     sys.exit(1)
 mark = len(buf)
 send("liveuser\r")
@@ -338,7 +397,7 @@ if m and m.group(1) == b"Password: ":
     send("\r")
     m = wait(rb"\$ ", 30, mark)
 if not m:
-    say(f"boot_s={boot_s:.0f} {RESTARTS} result=fail: no shell after the login")
+    say(f"boot_s={boot_s:.0f} {tally()} result=fail: no shell after the login")
     sys.exit(1)
 # The prefix is built in the shell, so its echo never holds it.
 reads = [
@@ -366,7 +425,7 @@ for tag, cmd in reads:
     time.sleep(0.3)
 send('echo "$P end"\r')
 if not wait(rb"RVG: end", READ_TIMEOUT, mark):
-    say(f"boot_s={boot_s:.0f} {RESTARTS} result=fail: the reads did not end in {READ_TIMEOUT} s")
+    say(f"boot_s={boot_s:.0f} {tally()} result=fail: the reads did not end in {READ_TIMEOUT} s")
     sys.exit(1)
 with lock:
     text = bytes(buf[mark:]).decode(errors="replace")
@@ -409,7 +468,7 @@ else:
         ("each DRM card on simpledrm", bool(drivers) and all(d == "simple-framebuffer" for d in drivers)),
     ]
 ok = all(passed for _, passed in checks)
-say(f"boot_s={boot_s:.0f} kernel_line={'yes' if k else 'no'} {RESTARTS}"
+say(f"boot_s={boot_s:.0f} kernel_line={'yes' if k else 'no'} {tally()}"
     f" result={'pass' if ok else 'fail'}")
 for check, passed in checks:
     say(f"check={check.replace(' ', '_')} {'ok' if passed else 'FAIL'}")

@@ -250,9 +250,11 @@ line, nouveau not loaded and refused by the kernel, and the session's sway; the 
 entry's command line, its DRM card on simpledrm, and the session's sway; the BIOS entry's command
 line, nouveau not loaded and refused, its DRM card on simpledrm, and the session's sway. A UEFI
 boot whose serial console ends at OVMF's line for starting systemd-boot, with nothing after it
-for 60 s (OVMF stalled there once on a release's runner), is booted once more with new UEFI
+for 60 s (OVMF stalled there on a release's runner), is booted once more with new UEFI
 variables, the restart printed on the entry's line (`restarts=1`) and the stalled attempt's
-serial log and screendump kept, and a second stall fails the entry. These entries have not been
+serial log and screendump kept, and a second stall fails the entry. The check reads QEMU's own
+log of the serial console from the VM's start, not the script's socket, which gets only what the
+VM writes while it is connected; `os/check-boot-test.py` tests it. These entries have not been
 booted on a machine with an NVIDIA card: the release job and the lab (`os/check-iso.sh`,
 `os/check-boot.sh`) boot the ISO in VMs alone.
 
