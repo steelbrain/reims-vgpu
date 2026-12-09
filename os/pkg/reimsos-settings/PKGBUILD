@@ -6,7 +6,8 @@
 #   a package can't express, and /usr/lib/reimsos/migrations, the migrations, NNNN-name, from
 #   0001, which changes nothing and starts the record; 0002 puts every person's account in the
 #   kvm group, as the installer does since; 0003 sets Reims OS's boot splash, as the installer
-#   does since;
+#   does since; 0004 writes the initramfs again, which carries the splash's image, for
+#   reims-vgpu's new mark;
 # - reimsos-migrate.service, which runs them at the start after an update, before any login,
 #   enabled by its link in /usr/lib/systemd/system/multi-user.target.wants, and the pacman hook
 #   that queues them;
