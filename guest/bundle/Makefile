@@ -58,6 +58,10 @@
 #   make managed-loop
 #                   Managed textures made and freed on a thread with no autorelease pool
 #                   (tools/managed_loop.mm), build/managed_loop-x86_64; ARCH=arm64 likewise.
+#   make refused-probe
+#                   what a command buffer that names a buffer the host refused answers, and its
+#                   event's waiter (tools/refused_probe.mm), build/refused_probe-x86_64; ARCH=arm64
+#                   likewise.
 #   make shtex-probe
 #                   a texture shared across processes, drawn in one and read in another
 #                   (tools/shtex_probe.m), build/shtex_probe-x86_64; ARCH=arm64 likewise.
@@ -673,6 +677,19 @@ $(MANAGEDLOOPBIN): tools/managed_loop.mm Makefile
 		-Wall -Wextra -Werror -Wno-unused-parameter tools/managed_loop.mm -framework Foundation \
 		-framework Metal -o $@
 
+# --- a command buffer that names a buffer the host refused (tools/refused_probe.mm says what it
+# checks). One binary for ARCH (x86_64, a guest's; ARCH=arm64 for an Apple-silicon Mac), run on a
+# real device, never in `make test`.
+REFUSEDPROBEBIN = $(BUILD)/refused_probe-$(ARCH)
+
+refused-probe: $(REFUSEDPROBEBIN)
+
+$(REFUSEDPROBEBIN): tools/refused_probe.mm Makefile
+	@mkdir -p $(@D)
+	$(CXX) -arch $(ARCH) -isysroot $(SDK) -mmacosx-version-min=11.0 -std=c++17 -fobjc-arc -O2 \
+		-Wall -Wextra -Werror -Wno-unused-parameter tools/refused_probe.mm -framework Foundation \
+		-framework Metal -o $@
+
 # --- a texture shared across processes (tools/shtex_probe.m says what each case checks) -----------
 # One binary for ARCH (x86_64, a guest's or an Intel Mac's; ARCH=arm64 for an Apple-silicon Mac),
 # run on a real device, never in `make test`.
@@ -779,5 +796,6 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all test autorelease-check bundle package sweep bench pipelines res submit-probe upload-probe managed-loop \
+	refused-probe \
 	shtex-probe icb-probe encode-probe reflection-check pipeline-reflection-check peer-test peer-test-build clean
 
