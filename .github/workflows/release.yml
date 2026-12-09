@@ -10,10 +10,11 @@
 # Each platform's build is scripts/install-ctl.sh, as a user's install runs it, into a staging
 # directory. The Linux builds run in Debian 13's container, so the archives link Debian 13's
 # libraries and need its glibc, release.sh's GLIBC_FLOOR, or a newer one. .github/release.sh packs
-# what the install holds into an archive, and checks the archive unpacked in an empty directory,
-# with no install and no checkout; on Linux, that each of its programs loads in the container
-# and needs no newer glibc. The publish job writes SHA256SUMS over the archives and attaches all
-# of them to each release it makes.
+# what the install holds into an archive, with the guest's kexts and option ROM its reims-ctl
+# embeds, and checks the archive unpacked in an empty directory, with no install and no checkout:
+# on Linux, that each of its programs loads in the container and needs no newer glibc, and on
+# every platform, that the guest's files are the bytes its reims-ctl embeds. The publish job
+# writes SHA256SUMS over the archives and attaches all of them to each release it makes.
 #
 # Beside those builds, from the same commit and with the same version, the Reims OS job builds
 # Reims OS (os/): its packages (os/build-pkgs.sh), reims-vgpu's among them, a build of the commit

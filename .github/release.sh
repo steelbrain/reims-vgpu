@@ -8,12 +8,16 @@
 #   .github/release.sh package PLATFORM VERSION STAGE OUT
 #       The archive of what scripts/install-ctl.sh installed into STAGE (its XDG_DATA_HOME is
 #       STAGE/data, its CARGO_INSTALL_ROOT STAGE/cargo), written into OUT as
-#       reims-vgpu-VERSION-PLATFORM.tar.gz, or .zip on Windows; prints the archive's path.
+#       reims-vgpu-VERSION-PLATFORM.tar.gz, or .zip on Windows; prints the archive's path. Beside
+#       the programs it holds the guest's side that reims-ctl embeds, at their paths in this
+#       checkout (GUEST_FILES): the guest's kext sets and the device's option ROM, with their
+#       records.
 #   .github/release.sh check ARCHIVE PLATFORM VERSION
 #       Unpacks ARCHIVE into an empty directory and checks it there, with no install and no
 #       checkout. First what it holds: on Linux, that each of its ELF files loads on this host,
 #       every library, version and symbol it names bound (ldd -r), and needs no glibc newer than
-#       GLIBC_FLOOR. Then it runs it: each program's version, QEMU's, and a VM's QEMU command (on
+#       GLIBC_FLOOR; on every platform, that the guest's files are the bytes its reims-ctl
+#       embeds. Then it runs it: each program's version, QEMU's, and a VM's QEMU command (on
 #       x86-64 hosts) or doctor's QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
 #   .github/release.sh routes ARCHIVE PLATFORM VERSION STAGE
 #       This commit built as a user builds it, with no version given, so each build reads it from
@@ -71,6 +75,12 @@ VERSION_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}'
 # The newest glibc a Linux archive may need: Debian 13's, the system release.yml builds the Linux
 # archives on, so that they run there and on the distributions with a newer glibc.
 GLIBC_FLOOR=2.41
+# What an archive carries of the guest's side, at its path in the checkout: the kext sets
+# reims-ctl adds to an x86-64 VM's OpenCore image and to an arm64 VM's Ambrosia bundle, and the
+# device's option ROM, each with the record of what it was built from. reims-ctl embeds each
+# (crates/reims-ctl/src/prebuilt.rs); the archive gives them as files, of its own build.
+GUEST_FILES=(guest/prebuilt guest/prebuilt-arm64e firmware/prebuilt/ReimsGraphics.rom
+  firmware/prebuilt/ReimsGraphics.toml)
 
 die() {
   echo "release.sh: $*" >&2
@@ -283,6 +293,11 @@ package() { # PLATFORM VERSION STAGE OUT
   cp "$ROOT/LICENSE" "$root/"
   cp -R "$ROOT/LICENSES" "$root/"
   cp "$ROOT/vendor/qemu/COPYING" "$ROOT/vendor/qemu/LICENSE" "$root/third-party/qemu/"
+  for f in "${GUEST_FILES[@]}"; do
+    [[ -e $ROOT/$f ]] || die "the checkout has no $f"
+    mkdir -p "$(dirname "$root/$f")"
+    cp -R "$ROOT/$f" "$root/$f"
+  done
   if [[ -f $root/bin/reims-util$exe ]]; then
     util_rev=$(sed -n 's/^pub const REV: &str = "\([0-9a-f]*\)";$/\1/p' "$ROOT/crates/reims-ctl/src/reims_util.rs")
     # cargo's checkout of the commit it installed reims-util from.
@@ -379,6 +394,47 @@ glibc_need() {
   return "$bad"
 }
 
+# embedded ROOT EXE: whether the guest's files below ROOT (GUEST_FILES) are the ones its
+# reims-ctl, ROOT/bin/EXE, embeds: each file's bytes are in reims-ctl's, but the records
+# (.toml), which reims-ctl's build reads and does not embed; each kext of a set.toml has its
+# Info.plist, and its executable the SHA-256 the set records; the ROM has the SHA-256
+# ReimsGraphics.toml records.
+embedded() {
+  local root=$1 exe=$2 f files=()
+  for f in "${GUEST_FILES[@]}"; do
+    [[ -e $root/$f ]] || { echo "check: the archive has no $f" >&2; return 1; }
+  done
+  while IFS= read -r -d '' f; do files+=("$f"); done < <(cd "$root" &&
+    find "${GUEST_FILES[@]}" -type f ! -name '*.toml' -print0 | LC_ALL=C sort -z)
+  python3 -I - "$(native "$root")" "bin/$exe" "${files[@]}" <<'EOF'
+import hashlib, os, re, sys
+root, exe, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+read = lambda p: open(os.path.join(root, p), "rb").read()
+sha = lambda p: hashlib.sha256(read(p)).hexdigest()
+blob, bad = read(exe), []
+bad += [f"{f} is not a file {exe} embeds" for f in files if read(f) not in blob]
+for d in ("guest/prebuilt", "guest/prebuilt-arm64e"):
+    text = open(os.path.join(root, d, "set.toml"), encoding="utf-8").read()
+    kexts = re.split(r"^\[\[kext\]\][ \t]*$", text, flags=re.M)[1:]
+    bad += [f"{d}/set.toml lists no kext"] if not kexts else []
+    for k in kexts:
+        kv = dict(re.findall(r'^(\w+) = "([^"]*)"', k, re.M))
+        bundle = f"{d}/{kv.get('BundlePath')}"
+        if not os.path.isfile(os.path.join(root, bundle, kv.get("PlistPath", "Contents/Info.plist"))):
+            bad.append(f"{bundle} has no Info.plist")
+        if kv.get("ExecutablePath") and sha(f"{bundle}/{kv['ExecutablePath']}") != kv.get("sha256"):
+            bad.append(f"{bundle}/{kv['ExecutablePath']} is not the build {d}/set.toml records")
+rom = re.search(r'^rom = "([0-9a-f]{64})"', read("firmware/prebuilt/ReimsGraphics.toml").decode(), re.M)
+if not rom or sha("firmware/prebuilt/ReimsGraphics.rom") != rom.group(1):
+    bad.append("firmware/prebuilt/ReimsGraphics.rom is not the ROM ReimsGraphics.toml records")
+for b in bad:
+    print(f"check: {b}", file=sys.stderr)
+if not bad:
+    print(f"check: the guest's {len(files)} files are the bytes {exe} embeds, as their records say")
+sys.exit(1 if bad else 0)
+EOF
+}
+
 check() { # ARCHIVE PLATFORM VERSION
   local platform=$2 version=$3 dir root exe='' out q bad=0
   [[ $platform == windows-* ]] && exe=.exe
@@ -389,6 +445,7 @@ check() { # ARCHIVE PLATFORM VERSION
     loads "$root" || bad=1
     glibc_need "$root" || bad=1
   fi
+  embedded "$root" "reims-ctl$exe" || bad=1
   ((bad == 0)) || die "the archive is not one a release takes: its misses are above"
   # No install and no checkout: reims-ctl's directories empty, and no QEMU named.
   mkdir -p "$dir/home/data" "$dir/home/config" "$dir/home/cache"
@@ -507,8 +564,9 @@ notes() { # weekly|nightly VERSION COMMIT DIR
 
 Each archive holds reims-ctl, reims-restore, reims-util on x86-64 hosts, and the QEMU they run,
 with reims-vgpu's device built in. SHA256SUMS lists the archives' SHA-256 hashes. In each
-archive, VERSION names the commit and vendor/qemu's commit, and THIRD-PARTY.txt lists what in it
-is not ours and what its programs need from the system.
+archive, VERSION names the commit and vendor/qemu's commit, THIRD-PARTY.txt lists what in it is
+not ours and what its programs need from the system, and guest/ and firmware/prebuilt/ hold the
+guest's kexts and the device's option ROM that its reims-ctl carries, with their records.
 
 - Linux binaries are built on Debian 13. They need glibc $GLIBC_FLOOR or later, Debian 13's, the
   shared libraries THIRD-PARTY.txt lists, and a Vulkan driver from your distribution.

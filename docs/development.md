@@ -178,7 +178,10 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   runner, on Linux in Debian 13's container: `bin/` (reims-ctl, reims-restore, and reims-util
   where x86-64 VMs run) and `qemu/`, the QEMU build with reims-vgpu's device, without the headers,
   static libraries and pkg-config files its install holds for builds, which reims-ctl runs from
-  beside its `bin/` (`crates/reims-ctl/src/install.rs`, `packed_qemu`). `VERSION` names the
+  beside its `bin/` (`crates/reims-ctl/src/install.rs`, `packed_qemu`). Beside them, at their
+  paths in the checkout, is the guest's side that reims-ctl embeds, as files: the kext sets
+  `guest/prebuilt/` and `guest/prebuilt-arm64e/`, and the option ROM
+  `firmware/prebuilt/ReimsGraphics.rom` with its record, `ReimsGraphics.toml`. `VERSION` names the
   commit and vendor/qemu's, and `THIRD-PARTY.txt` lists what is not ours (on Windows, the MSYS2
   packages whose DLLs QEMU loads, with their licence texts in `third-party/`: each package's own,
   or where it installs no licence text, our copies of the texts its licence names, from
@@ -208,8 +211,9 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   serial logs, reads and screendumps.
 - `.github/release.sh` holds the workflow's steps: the version, the packing, the check of an
   archive unpacked with no install and no checkout (on Linux, that its programs load and need no
-  newer glibc), the notes, and the choice of the nightlies to delete. Run `.github/release.sh`
-  with no arguments for its usage.
+  newer glibc; everywhere, that its guest files are the bytes its reims-ctl embeds), the notes,
+  and the choice of the nightlies to delete. Run `.github/release.sh` with no arguments for its
+  usage.
 - A push that changes the workflow, `release.sh`, `os/`, `scripts/install-ctl.sh` (each
   platform's build) or `scripts/install.ps1` (which runs it on a user's Windows), on any branch but
   master, runs it all as a test, making no release and no tag and deleting nothing: it prints what
