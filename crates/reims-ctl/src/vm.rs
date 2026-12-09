@@ -245,8 +245,9 @@ impl DiskController {
 }
 
 /// reims-vgpu's displays, one by default and up to [`DISPLAYS_MAX`], each in a window of its own:
-/// each window opens at its display's size of the resolution ([`Display::window_sizes`]) and keeps
-/// the size the person gives it, which its display follows, at the refresh rate of the host
+/// each window opens at its display's size of the resolution ([`Display::window_sizes`]), or keeps
+/// its display's shape of it ([`WindowSize::Shape`]), and keeps the size the person gives it,
+/// which its display follows, at the refresh rate of the host
 /// screen it is on, or at the VM's own refresh rate ([`Display::refresh_rate`]). The guest starts
 /// a HiDPI desktop by itself on a display whose window is at least 3840 pixels wide, and offers one
 /// in its Displays settings from 2880 (the kext's HiDPI modes, whose pixels halve exactly: the
@@ -265,8 +266,9 @@ pub struct Display {
         deserialize_with = "saved_display_count"
     )]
     pub count: u32,
-    /// The size each window opens at, `<width>x<height>`: one size for every display, or one for
-    /// each display, comma-separated, in the displays' order.
+    /// The size each window opens at, `<width>x<height>`, or the shape it keeps,
+    /// `<width>:<height>` ([`WindowSize`]): one for every display, or one for each display,
+    /// comma-separated, in the displays' order.
     pub resolution: String,
     /// Borderless windows that fill their screens: every display's.
     pub borderless: bool,
@@ -325,32 +327,34 @@ impl Display {
         (self.count != 1).then_some(self.count)
     }
 
-    /// The size each of reims-vgpu's windows opens at, display i's at i, from the resolution: one
-    /// size for every display, or a comma-separated list of one for each. In the host's points (a
-    /// guest point per host point), shrunk to fit the screen, which its guest takes in pixels and
-    /// follows: measured on a Linux desktop at 2.1x, 1280x720 opened 1280x720 points and the
-    /// guest ran 2688x1512. On a headless start, each display's mode. An error for a size that is
-    /// not one, or a list of another count of sizes than the displays.
-    pub fn window_sizes(&self) -> Result<Vec<(u32, u32)>> {
+    /// What each of reims-vgpu's windows opens at, display i's at i, from the resolution: one size
+    /// or shape for every display, or a comma-separated list of one for each ([`WindowSize`]). A
+    /// size is in the host's points (a guest point per host point), shrunk to fit the screen,
+    /// which its guest takes in pixels and follows: measured on a Linux desktop at 2.1x, 1280x720
+    /// opened 1280x720 points and the guest ran 2688x1512. On a headless start, each display's
+    /// mode is its size, or its shape's opening size. An error for an entry that is neither, a
+    /// shape refused ([`parse_window_size`]), or a list of another count than the displays.
+    pub fn window_sizes(&self) -> Result<Vec<WindowSize>> {
         let sizes = (self.resolution.split(','))
-            .map(|s| parse_resolution(s.trim()))
+            .map(|s| parse_window_size(s.trim()))
             .collect::<Result<Vec<_>>>()?;
         let count = self.count.max(1) as usize;
         match sizes.len() {
             1 => Ok(vec![sizes[0]; count]),
             n if n == count => Ok(sizes),
             n => bail!(
-                "the resolution gives {n} sizes for {count} display{}: give one size for every \
-                 display, or one for each display, comma-separated, as 2560x1440,1920x1080",
+                "the resolution gives {n} sizes for {count} display{}: give one size or shape for \
+                 every display, or one for each display, comma-separated, as 2560x1440,16:9",
                 if count == 1 { "" } else { "s" }
             ),
         }
     }
 
     /// The device's `resolution`, from [`Display::window_sizes`]: none where every display opens
-    /// at the device's own 1920x1080, as a QEMU built before the property takes; one size where
-    /// every display has it; else each display's, comma-separated, which QEMU's line writes with
-    /// each comma doubled ([`crate::qemu::opt`]). None for a resolution reims-ctl does not take.
+    /// at the device's own 1920x1080, as a QEMU built before the property takes; one size or
+    /// shape where every display has it; else each display's, comma-separated, which QEMU's line
+    /// writes with each comma doubled ([`crate::qemu::opt`]). None for a resolution reims-ctl does
+    /// not take.
     pub fn qemu_resolution(&self) -> Option<String> {
         self.qemu_resolution_of(self.count.max(1))
     }
@@ -360,12 +364,17 @@ impl Display {
     /// display 0's size.
     pub fn qemu_resolution_of(&self, displays: u32) -> Option<String> {
         let mut sizes = self.window_sizes().ok()?;
-        let named = |&(w, h): &(u32, u32)| format!("{w}x{h}");
         if sizes.iter().all(|s| *s == sizes[0]) {
-            (sizes[0] != (1920, 1080)).then(|| named(&sizes[0]))
+            (sizes[0] != WindowSize::Size(1920, 1080)).then(|| sizes[0].named())
         } else {
             sizes.resize(sizes.len().max(displays as usize), sizes[0]);
-            Some(sizes.iter().map(named).collect::<Vec<_>>().join(","))
+            Some(
+                sizes
+                    .iter()
+                    .map(|s| s.named())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
         }
     }
 
@@ -425,10 +434,133 @@ fn check_refresh_rate(hz: f64) -> Result<()> {
     Ok(())
 }
 
+/// What a display's window opens at, an entry of the resolution ([`parse_window_size`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowSize {
+    /// `<width>x<height>`: the window opens at that size, and the person resizes it freely.
+    Size(u32, u32),
+    /// `<width>:<height>`, as written (16:10 stays 16:10, which is 8:5 reduced): the window keeps
+    /// that shape. Every size the person drags it to is a whole number of the shape's steps
+    /// ([`shape_step`]), so the guest is offered its pixels whole and fills it, and it opens at
+    /// [`WindowSize::opening`]. The library's window does the keeping (reims-vgpu-window's
+    /// `geometry::Shape`), as QEMU's `resolution` property gives it the shape; reims-ctl checks
+    /// the shape as the library does, and links nothing of it.
+    Shape(u32, u32),
+}
+
+/// The most pixels a shape's step may be either way ([`shape_step`]): the library's
+/// `SHAPE_STEP_MAX`, past which it refuses the shape, as QEMU's `resolution` property does.
+pub const SHAPE_STEP_MAX: u32 = 256;
+
+/// The most rows a window of a shape opens at ([`WindowSize::opening`]): the library's
+/// `SHAPE_DEFAULT_HEIGHT`.
+pub const SHAPE_DEFAULT_HEIGHT: u32 = 1080;
+
+/// The step of shape `a:b`: the least size of its ratio exactly that is a multiple of 16 pixels
+/// wide and an even number high, the guest's modes being so; every size a window of the shape
+/// takes is a whole number of them. 16:9 steps by 32x18, 16:10 by 16x10, 4:3 by 16x12, 64:27 by
+/// 128x54 and 21:9 (7:3) by 112x48.
+pub fn shape_step(a: u32, b: u32) -> (u32, u32) {
+    let g = gcd(a, b).max(1);
+    let (a, b) = (a / g, b / g);
+    let lcm = |x: u32, y: u32| x / gcd(x, y) * y;
+    let k = lcm(16 / gcd(a, 16), 2 / gcd(b, 2));
+    (k * a, k * b)
+}
+
+/// The greatest common divisor of `a` and `b`.
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+impl WindowSize {
+    /// The entry as the resolution and QEMU's `resolution` property write it: `2560x1440`, or
+    /// `16:9`.
+    pub fn named(self) -> String {
+        match self {
+            WindowSize::Size(w, h) => format!("{w}x{h}"),
+            WindowSize::Shape(a, b) => format!("{a}:{b}"),
+        }
+    }
+
+    /// The size the window opens at: a size's own, or for a shape the largest of whole steps at
+    /// most [`SHAPE_DEFAULT_HEIGHT`] high, one step at least (16:9 opens at 1920x1080, 16:10 at
+    /// 1728x1080, 4:3 at 1440x1080, 21:9 at 2464x1056), which the window shrinks by whole steps to
+    /// fit its screen.
+    pub fn opening(self) -> (u32, u32) {
+        match self {
+            WindowSize::Size(w, h) => (w, h),
+            WindowSize::Shape(a, b) => {
+                let (w, h) = shape_step(a, b);
+                let steps = (SHAPE_DEFAULT_HEIGHT / h).max(1);
+                (w * steps, h * steps)
+            }
+        }
+    }
+}
+
+/// An entry of the resolution: a size, `<width>x<height>` ([`parse_resolution`]), or a shape,
+/// `<width>:<height>`, each side 1 to 65535. A shape whose step is more than [`SHAPE_STEP_MAX`]
+/// pixels either way is refused (43:18, 3440x1440's, steps by 688x288), saying its reduced
+/// ratio and the nearest shape that is not ([`nearest_shape`]).
+pub fn parse_window_size(s: &str) -> Result<WindowSize> {
+    let Some((a, b)) = s.split_once(':') else {
+        let (w, h) = parse_resolution(s)?;
+        return Ok(WindowSize::Size(w, h));
+    };
+    let side = |v: &str| {
+        v.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|v| (1..=65535).contains(v))
+    };
+    let (Some(a), Some(b)) = (side(a), side(b)) else {
+        bail!("a shape is <width>:<height>, each 1 to 65535, as 16:9, not {s:?}");
+    };
+    let (w, h) = shape_step(a, b);
+    if w > SHAPE_STEP_MAX || h > SHAPE_STEP_MAX {
+        let g = gcd(a, b);
+        let (a, b) = (a / g, b / g);
+        let (p, q) = nearest_shape(a, b);
+        let (pw, ph) = shape_step(p, q);
+        bail!(
+            "a window keeping {a}:{b} could take only sizes in whole steps of {w}x{h} pixels, and \
+             a step is at most {SHAPE_STEP_MAX} pixels either way: the nearest shape that works is \
+             {p}:{q}, in steps of {pw}x{ph}"
+        );
+    }
+    Ok(WindowSize::Shape(a, b))
+}
+
+/// The shape nearest `a:b` whose step is at most [`SHAPE_STEP_MAX`] pixels either way, of sides
+/// up to 64: the nearest ratio (by their logarithms' distance), then the smaller step. 43:18 has
+/// 12:5, and 683:384 (1366x768's) has 16:9.
+pub fn nearest_shape(a: u32, b: u32) -> (u32, u32) {
+    let target = (f64::from(a) / f64::from(b)).ln();
+    let mut best = ((1, 1), f64::INFINITY, u32::MAX);
+    for p in 1..=64 {
+        for q in 1..=64 {
+            let (w, h) = shape_step(p, q);
+            if gcd(p, q) != 1 || w > SHAPE_STEP_MAX || h > SHAPE_STEP_MAX {
+                continue;
+            }
+            let off = ((f64::from(p) / f64::from(q)).ln() - target).abs();
+            if off < best.1 || (off == best.1 && w.max(h) < best.2) {
+                best = ((p, q), off, w.max(h));
+            }
+        }
+    }
+    best.0
+}
+
+/// A size of the resolution, `<width>x<height>`, each side 1 to 65535 pixels.
 pub fn parse_resolution(s: &str) -> Result<(u32, u32)> {
-    let (w, h) = s
-        .split_once(['x', 'X'])
-        .with_context(|| format!("resolution must be <width>x<height>, not {s:?}"))?;
+    let (w, h) = s.split_once(['x', 'X']).with_context(|| {
+        format!("resolution must be <width>x<height> or a shape, <width>:<height>, not {s:?}")
+    })?;
     let w: u32 = w
         .trim()
         .parse()
@@ -1554,7 +1686,10 @@ pub(crate) mod tests {
             resolution: resolution.into(),
             ..Default::default()
         };
-        assert_eq!(d("2560x1440").window_sizes().unwrap(), [(2560, 1440)]);
+        assert_eq!(
+            d("2560x1440").window_sizes().unwrap(),
+            [WindowSize::Size(2560, 1440)]
+        );
         assert_eq!(
             d("2560x1440").qemu_resolution().as_deref(),
             Some("2560x1440")
@@ -1592,10 +1727,13 @@ pub(crate) mod tests {
         };
         assert_eq!(
             d(3, "2560x1440").window_sizes().unwrap(),
-            [(2560, 1440), (2560, 1440), (2560, 1440)]
+            [WindowSize::Size(2560, 1440); 3]
         );
         let two = d(2, "2560x1440, 1920x1080");
-        assert_eq!(two.window_sizes().unwrap(), [(2560, 1440), (1920, 1080)]);
+        assert_eq!(
+            two.window_sizes().unwrap(),
+            [WindowSize::Size(2560, 1440), WindowSize::Size(1920, 1080)]
+        );
         assert_eq!(
             two.qemu_resolution().as_deref(),
             Some("2560x1440,1920x1080")
@@ -1608,8 +1746,8 @@ pub(crate) mod tests {
         let wrong = d(3, "2560x1440,1920x1080").check().unwrap_err().to_string();
         assert_eq!(
             wrong,
-            "the resolution gives 2 sizes for 3 displays: give one size for every display, or one \
-             for each display, comma-separated, as 2560x1440,1920x1080"
+            "the resolution gives 2 sizes for 3 displays: give one size or shape for every \
+             display, or one for each display, comma-separated, as 2560x1440,16:9"
         );
         let one = d(1, "2560x1440,1920x1080").check().unwrap_err().to_string();
         assert!(
@@ -1617,6 +1755,108 @@ pub(crate) mod tests {
             "{one}"
         );
         assert!(d(2, "2560x1440,0x1080").check().is_err());
+    }
+
+    /// A shape, `<width>:<height>`, keeps a display's window at it: its step the least size of
+    /// its ratio a multiple of 16 wide and even high (32:18's is 16:9's), the window opening at
+    /// the largest size of whole steps at most 1080 high. It mixes with sizes in a list, one for
+    /// each display (16:9,2560x1440 keeps the first window at 16:9 and leaves the second free),
+    /// and reaches the device as written.
+    #[test]
+    fn a_shape_keeps_its_display_s_window_at_it() {
+        let d = |count: u32, resolution: &str| Display {
+            count,
+            resolution: resolution.into(),
+            ..Default::default()
+        };
+        for (shape, step, opening) in [
+            ((16, 9), (32, 18), (1920, 1080)),
+            ((32, 18), (32, 18), (1920, 1080)),
+            ((16, 10), (16, 10), (1728, 1080)),
+            ((8, 5), (16, 10), (1728, 1080)),
+            ((4, 3), (16, 12), (1440, 1080)),
+            ((64, 27), (128, 54), (2560, 1080)),
+            ((7, 3), (112, 48), (2464, 1056)),
+            ((32, 9), (64, 18), (3840, 1080)),
+            ((9, 16), (144, 256), (576, 1024)),
+        ] {
+            assert_eq!(shape_step(shape.0, shape.1), step, "{shape:?}");
+            assert_eq!(
+                WindowSize::Shape(shape.0, shape.1).opening(),
+                opening,
+                "{shape:?}"
+            );
+        }
+        assert_eq!(
+            d(1, "16:9").window_sizes().unwrap(),
+            [WindowSize::Shape(16, 9)]
+        );
+        assert_eq!(d(1, " 32:18").qemu_resolution().as_deref(), Some("32:18"));
+        assert_eq!(d(1, "21:9").qemu_resolution().as_deref(), Some("21:9"));
+        assert_eq!(d(1, "16:10").qemu_resolution().as_deref(), Some("16:10"));
+        let mixed = d(2, "16:9,2560x1440");
+        assert_eq!(
+            mixed.window_sizes().unwrap(),
+            [WindowSize::Shape(16, 9), WindowSize::Size(2560, 1440)]
+        );
+        assert_eq!(mixed.qemu_resolution().as_deref(), Some("16:9,2560x1440"));
+        assert_eq!(
+            mixed.qemu_resolution_of(4).as_deref(),
+            Some("16:9,2560x1440,16:9,16:9")
+        );
+        assert_eq!(
+            d(3, "16:9").window_sizes().unwrap(),
+            [WindowSize::Shape(16, 9); 3]
+        );
+        for bad in [
+            "16:", ":9", "0:9", "16:0", "16:9:1", "a:b", "70000:1", "16x9:1",
+        ] {
+            assert!(d(1, bad).check().is_err(), "{bad}");
+            assert_eq!(d(1, bad).qemu_resolution(), None, "{bad}");
+        }
+    }
+
+    /// A shape whose step is more than 256 pixels either way is refused, saying its step, the
+    /// bound and the nearest shape that works: 43:18 (3440x1440's) steps by 688x288, and 12:5 is
+    /// nearest; 1366x768's ratio, 683:384, has 16:9. The bound's own shapes pass: 9:16 steps by
+    /// 144x256.
+    #[test]
+    fn a_shape_past_the_step_bound_is_refused_naming_the_nearest() {
+        let refused = parse_window_size("43:18").unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "a window keeping 43:18 could take only sizes in whole steps of 688x288 pixels, and a \
+             step is at most 256 pixels either way: the nearest shape that works is 12:5, in steps \
+             of 48x20"
+        );
+        let wide = parse_window_size("3440:1440").unwrap_err().to_string();
+        assert!(
+            wide.starts_with("a window keeping 43:18 could take "),
+            "{wide}"
+        );
+        assert_eq!(nearest_shape(683, 384), (16, 9));
+        assert_eq!(nearest_shape(1, 128), (1, 16));
+        assert_eq!(parse_window_size("9:16").unwrap(), WindowSize::Shape(9, 16));
+        assert!(parse_window_size("1:128").is_err());
+        for a in 1..=64 {
+            for b in 1..=64 {
+                let g = gcd(a, b);
+                let (w, h) = shape_step(a, b);
+                assert_eq!((w, h), shape_step(a / g, b / g), "{a}:{b}");
+                assert_eq!(w * b, h * a, "{a}:{b}");
+                assert!(w % 16 == 0 && h % 2 == 0, "{a}:{b}");
+                assert_eq!(
+                    parse_window_size(&format!("{a}:{b}")).is_ok(),
+                    w <= SHAPE_STEP_MAX && h <= SHAPE_STEP_MAX,
+                    "{a}:{b}"
+                );
+                if g == 1 && (w > SHAPE_STEP_MAX || h > SHAPE_STEP_MAX) {
+                    let (p, q) = nearest_shape(a, b);
+                    let (pw, ph) = shape_step(p, q);
+                    assert!(pw <= SHAPE_STEP_MAX && ph <= SHAPE_STEP_MAX, "{a}:{b}");
+                }
+            }
+        }
     }
 
     #[test]
