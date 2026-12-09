@@ -20,7 +20,7 @@
 #                   over .metallibs built from tests/air_arguments.metal,
 #                   tests/air_arguments_old.metal and tests/air_arguments_11.metal, the module
 #                   of every function of the first, and the repo's committed metallibs), the
-#                   Metal-shell wrapper/routing check (this Mac's native arch; the
+#                   Metal-shell wrapper/routing check (x86_64, under Rosetta; the
 #                   device shell is not in its binary), and the device's base-class
 #                   check (x86_64, under Rosetta), which loads the bundle
 #                   (tests/inherited_tests.mm), the protocol members' check against
@@ -88,8 +88,9 @@
 # Everything lands in build/, never committed.
 
 SDK     ?= $(shell xcrun --sdk macosx --show-sdk-path)
-# ARCH is the guest's arch (serialiser core + the bundle); NATIVE is this Mac's
-# arch (the shell wrapper unit test). No inline comments on these two: make keeps
+# ARCH is the guest's arch (serialiser core, the bundle and its checks); NATIVE is this
+# Mac's arch (the wire round trip against the host's library, and the native objects
+# the bundle's sync check reads). No inline comments on these two: make keeps
 # the spaces before a `#`, and a trailing space breaks the object paths below.
 ARCH    ?= x86_64
 NATIVE  ?= $(shell uname -m)
@@ -165,7 +166,7 @@ VIDEO_OBJ_ARCH = $(VIDEO_SRCS:src/%.cpp=$(BUILD)/obj/$(ARCH)/core/%.o)
 # so each later slice's wrappers + category are picked up with no Makefile edit.
 SHELL_SRCS = $(wildcard src/*.mm)
 # The NSObject-based wrappers alone: the device shell + its category slices subclass the
-# Apple-private base, so they compile only into the bundle, never the native unit test.
+# Apple-private base, so they compile only into the bundle, never the shell unit test.
 WRAP_SRCS  = $(filter-out $(wildcard src/RgfxMetalDevice*.mm),$(wildcard src/*.mm))
 
 # Objects are kept per-arch (so the x86_64 and native builds never clobber) and
@@ -173,6 +174,7 @@ WRAP_SRCS  = $(filter-out $(wildcard src/RgfxMetalDevice*.mm),$(wildcard src/*.m
 # directory — GNU make 3.81 mishandles two pattern rules sharing one target dir.
 CORE_OBJ_ARCH  = $(CORE_SRCS:src/%.cpp=$(BUILD)/obj/$(ARCH)/core/%.o)
 SHELL_OBJ_ARCH = $(SHELL_SRCS:src/%.mm=$(BUILD)/obj/$(ARCH)/shell/%.o)
+WRAP_OBJ_ARCH  = $(WRAP_SRCS:src/%.mm=$(BUILD)/obj/$(ARCH)/shell/%.o)
 CORE_OBJ_NAT   = $(CORE_SRCS:src/%.cpp=$(BUILD)/obj/$(NATIVE)/core/%.o)
 WRAP_OBJ_NAT   = $(WRAP_SRCS:src/%.mm=$(BUILD)/obj/$(NATIVE)/shell/%.o)
 
@@ -219,8 +221,10 @@ $(SER_TESTBIN): $(CORE_OBJ_ARCH) tests/serializer_tests.cpp tests/slab_tests.cpp
 	$(CXX) -arch $(ARCH) $(CXXFLAGS) -I tests $(CORE_OBJ_ARCH) tests/serializer_tests.cpp \
 		tests/slab_tests.cpp tests/library_stream_tests.cpp tests/function_constants_tests.cpp -o $@
 
-# --- the Metal-shell wrapper/routing check (native arch) ---------------------
-# The NSObject wrappers + serialiser core + the routing test; no device shell.
+# --- the Metal-shell wrapper/routing check (x86_64, Rosetta) -----------------
+# The NSObject wrappers + serialiser core + the routing test; no device shell. Built from the
+# bundle's own objects for ARCH and run under `arch -$(ARCH)`, as the other checks, so its x86_64
+# branches run on an Apple-silicon Mac too, and its arm64 ones in the arm64 pass.
 
 SHELL_TESTSRCS = tests/shell_tests.mm tests/protocol_tests.mm tests/archive_tests.mm \
 	tests/resource_tests.mm tests/queue_tests.mm \
@@ -228,10 +232,10 @@ SHELL_TESTSRCS = tests/shell_tests.mm tests/protocol_tests.mm tests/archive_test
 	tests/gl_store_tests.mm tests/cl_mode_tests.mm tests/residency_tests.mm tests/files_tests.mm \
 	tests/pool_less_tests.mm
 
-$(SHELL_TESTBIN): $(CORE_OBJ_NAT) $(WRAP_OBJ_NAT) $(SHELL_TESTSRCS) $(HEADERS) $(TESTHEADERS) Makefile
+$(SHELL_TESTBIN): $(CORE_OBJ_ARCH) $(WRAP_OBJ_ARCH) $(SHELL_TESTSRCS) $(HEADERS) $(TESTHEADERS) Makefile
 	@mkdir -p $(@D)
-	$(CXX) -arch $(NATIVE) $(CXXFLAGS) $(OBJCXXFLAGS) $(PROTOCOL_QUIET) -I tests \
-		$(CORE_OBJ_NAT) $(WRAP_OBJ_NAT) $(SHELL_TESTSRCS) $(FRAMEWORKS) -framework CoreVideo -o $@
+	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) $(PROTOCOL_QUIET) -I tests \
+		$(CORE_OBJ_ARCH) $(WRAP_OBJ_ARCH) $(SHELL_TESTSRCS) $(FRAMEWORKS) -framework CoreVideo -o $@
 
 # A Core Image kernel library, compiled from tests/ci_kernel.metal for the shell tests' extern
 # functions; built here, never committed. Built for macOS 14 and Metal 3.1: a guest's Metal on
@@ -463,7 +467,8 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(AIR_LIB) $(AIR_OLD_LIB) $(AIR_11_LIB) $(AI
 	$(UNDECIDED_LOCATIONS_LIB) \
 	$(SHELL_TESTBIN) $(CI_KERNEL) $(STITCHABLE) $(STITCH_CONSTANTS) $(PATCH_LIB) $(STAGE_IN_ORACLE_LIB) \
 	$(INHERIT_TESTBIN) \
-	$(MEMBERS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) $(BUNDLEBIN)
+	$(MEMBERS_TESTBIN) $(VIDEO_TESTBIN) $(VIDEO_H265_TESTBIN) $(VIDEO_DRIVER_TESTBIN) $(BUNDLEBIN) \
+	$(WRAP_OBJ_NAT) $(CORE_OBJ_NAT)
 	bash tests/bundle_exit_check.sh $(BUNDLEBIN) $(CORE_OBJ_ARCH) $(SHELL_OBJ_ARCH) $(VIDEO_OBJ_ARCH)
 	arch -$(ARCH) $(SER_TESTBIN)
 	RGFX_AIR_ARGUMENTS=$(AIR_LIB) RGFX_AIR_MODULE=$(AIR_MODULE) RGFX_AIR_ARGUMENTS_OLD=$(AIR_OLD_LIB) \
@@ -476,7 +481,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(AIR_LIB) $(AIR_OLD_LIB) $(AIR_11_LIB) $(AI
 		RGFX_STAGE_IN_ORACLE=$(STAGE_IN_ORACLE_LIB) RGFX_ORACLE_FNREFLECT=$(ORACLE_FNREFLECT_LIB) \
 		RGFX_STAGE_ATTRIBUTES=$(STAGE_ATTRIBUTES_LIB) RGFX_STAGE_ATTRIBUTES_SRC=tests/stage_attributes.metal \
 		RGFX_PREDICATED_ARGUMENTS=$(PREDICATED_ARGUMENTS_LIB) RGFX_UNDECIDED_LOCATIONS=$(UNDECIDED_LOCATIONS_LIB) \
-		RGFX_ORACLE_FNREFLECT_SRC=tools/oracle/oracle_fnreflect.metal $(SHELL_TESTBIN)
+		RGFX_ORACLE_FNREFLECT_SRC=tools/oracle/oracle_fnreflect.metal arch -$(ARCH) $(SHELL_TESTBIN)
 	arch -$(ARCH) $(INHERIT_TESTBIN) $(BUNDLEBIN)
 	arch -$(ARCH) $(MEMBERS_TESTBIN) $(BUNDLEBIN) tests/protocol_members.txt \
 		tests/protocol_members_releases.txt src

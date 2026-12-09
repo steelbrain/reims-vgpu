@@ -1,8 +1,10 @@
 /*
- * shell_tests: the Metal shell's user-space check, run on the Mac's native arch
- * (guest/bundle/Makefile `test`). It exercises the NSObject-based object wrappers
- * — the part of the shell that does not need Apple's private device base — and
- * pins the ROUTING ASSERTION PATTERN the four later slices copy:
+ * shell_tests: the Metal shell's user-space check, run for the guest's arch: x86_64,
+ * under Rosetta on an Apple-silicon Mac, and arm64 in that Mac's arm64 pass
+ * (guest/bundle/Makefile `test`); its summary line names the arch. It exercises the
+ * NSObject-based object wrappers — the part of the shell that does not need Apple's
+ * private device base — and pins the ROUTING ASSERTION PATTERN the four later slices
+ * copy:
  *
  *   build a ring + serialiser (the shared tests/rgfx_test_ring.hpp harness, the
  *   same one the serialiser check uses) -> instantiate a wrapper, which routes its
@@ -27,6 +29,7 @@
 #include <map>
 #include <mach/mach.h>
 #include <memory>
+#include <sys/sysctl.h>
 #include <tuple>
 
 #import "RgfxBuffer.h"
@@ -24133,6 +24136,23 @@ void test_block_call()
 	CHECK(calls == 2);
 }
 
+// The arch this binary was built for, and whether Rosetta runs it, for the summary line: the
+// x86_64 and arm64 builds compile different branches of the shell and of these tests.
+static const char *testArch()
+{
+#if defined(__x86_64__)
+	int translated = 0;
+	size_t size = sizeof(translated);
+	if (sysctlbyname("sysctl.proc_translated", &translated, &size, nullptr, 0) == 0 && translated == 1)
+		return "x86_64, under Rosetta";
+	return "x86_64";
+#elif defined(__arm64__)
+	return "arm64";
+#else
+#error "shell_tests builds for x86_64 or arm64"
+#endif
+}
+
 int main(int argc, char **argv)
 {
 	g_self = argv[0];
@@ -24398,6 +24418,6 @@ int main(int argc, char **argv)
 		rgfxPoolLessTests();      // tests/pool_less_tests.mm
 		test_gl_function_encoder_ends_the_process();
 	}
-	std::printf("shell_tests: OK (%d checks)\n", g_checks.load());
+	std::printf("shell_tests (%s): OK (%d checks)\n", testArch(), g_checks.load());
 	return 0;
 }
