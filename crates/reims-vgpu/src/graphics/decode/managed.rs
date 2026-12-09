@@ -873,13 +873,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             log_two_copies_on_unified_memory(&m);
         }
         let descriptor = self.platform.texture_descriptor(&desc);
-        match device.new_texture(OnFault::Return, &descriptor)? {
-            Some(texture) => {
+        // Refused for what the platform says it was ([`DecodeError::refused_for`]).
+        match device.new_texture_or_cause(OnFault::Return, &descriptor)? {
+            Ok(texture) => {
                 self.count_texture_pick(m.gpu_address);
                 let copy = (bytes, Some(cpu), layout, made_at);
                 self.store_managed_texture(m.obj_id, texture, span, copy)
             }
-            None => Ok(Err(DecodeError::Refused)),
+            Err(cause) => Ok(Err(DecodeError::refused_for(cause))),
         }
     }
 
@@ -2910,6 +2911,23 @@ mod tests {
                     "copy {cpu}, {step:?}"
                 );
             }
+        }
+    }
+
+    /// A `Managed` texture whose texture the platform refuses for want of memory answers
+    /// [`DecodeError::OutOfMemory`], which stands its id refused for memory
+    /// ([`super::super::refused::Cause::Memory`]); one the platform refuses for anything else
+    /// answers [`DecodeError::Refused`].
+    #[test]
+    fn a_managed_texture_refused_for_memory_answers_out_of_memory() {
+        let mut r = rig(false);
+        assert_eq!(r.buffer(20, BLOCKS + 0x1_0000, 42240, 0), Ok(()));
+        for (step, answer) in [
+            (Step::OutOfMemory, Err(DecodeError::OutOfMemory)),
+            (Step::Nil, Err(DecodeError::Refused)),
+        ] {
+            r.p.script().push("newTextureWithDescriptor:", step.clone());
+            assert_eq!(r.texture(21, 20, rgba(100, 60, 3)), answer, "{step:?}");
         }
     }
 

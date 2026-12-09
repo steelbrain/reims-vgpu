@@ -334,8 +334,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         desc.swizzle = None;
         desc.resource_index = None;
         let descriptor = self.platform.texture_descriptor(&desc);
-        let Some(storage) = device.new_texture(OnFault::Return, &descriptor)? else {
-            return Ok(Err(DecodeError::Refused));
+        // Refused for what the platform says it was ([`DecodeError::refused_for`]).
+        let storage = match device.new_texture_or_cause(OnFault::Return, &descriptor)? {
+            Ok(storage) => storage,
+            Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
         };
         let Some(view) = view_over::<P>(&storage, &m.desc, m.resource_id)? else {
             return Ok(Err(DecodeError::Refused));
@@ -748,6 +750,37 @@ mod tests {
                 .unwrap(),
             Err(DecodeError::BadResourceId)
         );
+        assert_eq!(dec.shared.shared_textures.storages(), 0);
+        dec.set_context(None);
+    }
+
+    /// A shared texture whose storage the platform refuses for want of memory answers
+    /// [`DecodeError::OutOfMemory`], which stands its id refused for memory
+    /// ([`super::super::refused::Cause::Memory`]); one the platform refuses for anything else
+    /// answers [`DecodeError::Refused`].
+    #[test]
+    fn a_shared_texture_refused_for_memory_answers_out_of_memory() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let p = Arc::new(FakePlatform::new());
+        let device = p.device();
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(
+            Arc::clone(&p),
+            Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
+        );
+        dec.hold_resource_ids(1, 0);
+        dec.set_context(Some(1));
+        for (n, step, answer) in [
+            (10, Step::OutOfMemory, Err(DecodeError::OutOfMemory)),
+            (11, Step::Nil, Err(DecodeError::Refused)),
+        ] {
+            p.script().push("newTextureWithDescriptor:", step.clone());
+            assert_eq!(
+                dec.decode(&device, &create(obj(1, n), 3 + n, shape(STORAGE_PRIVATE)))
+                    .unwrap(),
+                answer,
+                "{step:?}"
+            );
+        }
         assert_eq!(dec.shared.shared_textures.storages(), 0);
         dec.set_context(None);
     }

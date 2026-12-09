@@ -304,8 +304,8 @@ device or host memory, or refusing an import of the guest's memory), else with
 `MTLCommandBufferErrorInvalidResource` (9), as rt fails a buffer that uses a memoryless texture
 outside a pass; Metal documents nothing of what such a buffer ran. Where the platform's refusal
 does not say why, its buffers fail with 9 even where memory was the cause: a buffer or heap over
-pages, a resource placed in a heap, a texture over a buffer or an IOSurface, a shared or Managed
-texture, an event, fence, sampler, depth/stencil state, video session or pipeline
+pages, a resource placed in a heap, a texture over a buffer or an IOSurface, an event, fence,
+sampler, depth/stencil state, video session or pipeline
 (`crates/reims-vgpu/src/graphics/decode/refused.rs`).
 A texture whose create was refused, named by its resource id inside an argument buffer, reads as
 zeros, and such a sampler samples as rt's default sampler, the elements rt writes at every index
