@@ -257,6 +257,23 @@ pub type GraphicsRouteDoorbellFn = Arc<dyn Fn(u64, u32, Option<RawDoorbell>) -> 
 pub type GraphicsRouteDoorbellPageFn =
     Arc<dyn Fn(u64, u32, u32, Option<RawDoorbell>) -> bool + Send + Sync>;
 
+/// `(display, span)`: with `Some((offset, length))`, whether the guest may have written any of the
+/// `length` bytes at region offset `offset` (display `display`'s scanout: in BAR 2, or in BAR 5
+/// from `RGFX_SCANOUTS_OFFSET`) since the display's last ask, from the host's dirty log of those
+/// pages (QEMU: `DIRTY_MEMORY_VGA` over the scanout's BAR, as QEMU's VGA keeps). The display's
+/// window draws the scanout again at a refresh only where it answers true. The first ask of a
+/// watch starts the host's log and answers true, as does an ask the host cannot tell (QEMU under
+/// WHPX, which tracks no writes); false is a log that saw no write. With `None`, the display's
+/// watch ends, and the host stops its log: the device asks it once the window shows a presented
+/// surface or its panel is off, or the guest blanks the scanout, so an accelerated desktop's
+/// refreshes keep no log, and asks again, starting a new watch, once the window shows the
+/// scanout again. The host ends every watch as the device is released. Called on the display's
+/// refresh thread (`reims-vgpu.graphics-refresh`, `reims-vgpu.graphics-refresh-<i>` for display
+/// `i` from 1), with no lock held that a function of the device's waits for; it must not block
+/// (QEMU takes the log on its main loop, so its answer is the log as the refresh before left it).
+/// Without it, the window draws the scanout again at every refresh while it shows it.
+pub type ScanoutWrittenFn = Arc<dyn Fn(u32, Option<(u64, u64)>) -> bool + Send + Sync>;
+
 /// Whether the device offers `DOORBELL_ASKS`, on which it routes its queues' plain doorbells to
 /// the host ([`GraphicsCallbacks::route_doorbell`]): where the host gives the route function, on
 /// Linux, whose eventfds the queues' threads sleep on and KVM's `ioeventfd` writes. A host on
@@ -327,6 +344,10 @@ pub struct GraphicsCallbacks {
     pub pool_add: Option<PoolAddFn>,
     /// Unmaps a piece of the pool ([`PoolRemoveFn`]); needed with [`GraphicsConfig::pool`].
     pub pool_remove: Option<PoolRemoveFn>,
+    /// Answers whether the guest wrote a display's scanout since its last ask
+    /// ([`ScanoutWrittenFn`]). Without it, every refresh draws the scanout again while the window
+    /// shows it.
+    pub scanout_written: Option<ScanoutWrittenFn>,
 }
 
 /// A graphics device's config.
@@ -5853,6 +5874,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         self.callbacks.route_doorbell_page.is_some()
     }
 
+    fn scanout_written(&self, display: u32, span: Option<(u64, u64)>) -> bool {
+        self.callbacks.scanout_written.as_ref().is_none_or(|f| f(display, span))
+    }
+
     fn unroute_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32) {
         match at {
             DoorbellAt::Register => {
@@ -6830,6 +6855,11 @@ impl Screen for HeadlessScreen {
         *self.shown.scanout.lock() = scanout;
     }
 
+    /// No window draws it: the host's reads read the scanout as they come, with no watch.
+    fn shows_scanout(&self) -> bool {
+        false
+    }
+
     fn present(&self) {}
 
     fn cursor_image(&self, _image: Option<CursorImage>) {}
@@ -6873,6 +6903,10 @@ impl Screen for SharedScreen {
         let (span, at) = (span.unwrap_or(0), trail::Held::at(None, offset));
         trail::record(trail::Kind::Scanout { span }, at);
         self.screen.scanout(scanout);
+    }
+
+    fn shows_scanout(&self) -> bool {
+        self.screen.shows_scanout()
     }
 
     fn present(&self) {
@@ -6972,6 +7006,10 @@ impl Screen for ScreenSlot {
 
     fn scanout(&self, scanout: Option<Scanout>) {
         self.state.lock().screen.scanout(scanout);
+    }
+
+    fn shows_scanout(&self) -> bool {
+        self.state.lock().screen.shows_scanout()
     }
 
     fn present(&self) {
@@ -7222,11 +7260,17 @@ impl Screen for WindowScreen {
         self.window.new_frame();
     }
 
+    /// It shows the scanout while it shows no presented surface (`Presented`) and the display's
+    /// panel is on.
+    fn shows_scanout(&self) -> bool {
+        !self.shown.asleep() && !(self.shows_surface)()
+    }
+
     /// The window draws the scanout again where it shows it; while it shows a presented surface,
     /// or black while the display's panel is off, a refresh draws nothing, and the guest's
     /// presents draw (`Presented`).
     fn present(&self) {
-        if !self.shown.asleep() && !(self.shows_surface)() {
+        if self.shows_scanout() {
             self.window.new_frame();
         }
     }

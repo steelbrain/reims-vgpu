@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use reims_vgpu::{
     GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GuestArch, PoolAddFn,
-    PoolConfig, PoolRemoveFn, RawDoorbell,
+    PoolConfig, PoolRemoveFn, RawDoorbell, ScanoutWrittenFn,
 };
 #[cfg(not(windows))]
 use reims_vgpu::{GraphicsRouteDoorbellFn, GraphicsRouteDoorbellPageFn};
@@ -267,6 +267,38 @@ pub type RvgGraphicsPoolAddFn = Option<
 pub type RvgGraphicsPoolRemoveFn =
     Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, physical_address: u64, length: u64)>;
 
+/// `scanout_written(ctx, display, bar, offset, length)`: whether the guest may have written any of
+/// the `length` bytes at `offset` in BAR `bar` (display `display`'s scanout: in
+/// RVG_GRAPHICS_PCI_BAR_REGION, or for display 1 and up on a device whose displays have a
+/// connected state in RVG_GRAPHICS_PCI_BAR_SCANOUTS) since the display's last call, from the
+/// host's dirty log of those pages (QEMU: DIRTY_MEMORY_VGA over the BAR's memory, as its VGA keeps
+/// one). The display's window draws the scanout again at a refresh only where it answers true. The
+/// first call of a watch starts the host's log and answers true; so does a call the host cannot
+/// tell (QEMU under WHPX, whose log marks every page written), and false is only a log that saw no
+/// write. With `length` 0 (`bar` and `offset` 0) the display's watch ends and the host stops its
+/// log; the answer is not read. The device ends a watch once the display's window shows a
+/// presented surface, its panel goes off or the guest blanks the scanout, so an accelerated
+/// desktop keeps no log, and starts a new one once the window shows the scanout again; the host
+/// ends every watch as it releases the device, which ends none. A display with no window keeps
+/// no watch.
+///
+/// Thread: the display's refresh thread (`reims-vgpu.graphics-refresh`, and
+/// `reims-vgpu.graphics-refresh-<i>` for display i from 1), with no lock of the library's held,
+/// never inside a call of the host's. It must not block: the display's `VBLANK` follows it, so a
+/// host whose log is read under a lock it holds while it calls the device (QEMU's BQL) takes the
+/// log on its own loop, and answers with what the log held as of its last take there (one refresh
+/// behind the guest's writes). May call: nothing of the library's. Without it, the window draws
+/// the scanout again at every refresh while it shows it, as for a host built before it.
+pub type RvgGraphicsScanoutWrittenFn = Option<
+    unsafe extern "C-unwind" fn(
+        ctx: *mut c_void,
+        display: u32,
+        bar: u32,
+        offset: u64,
+        length: u64,
+    ) -> bool,
+>;
+
 /// The graphics device's callbacks.
 ///
 /// The cursor's three tell the host the guest's cursor on the device's display, for a host that
@@ -322,6 +354,10 @@ pub struct RvgGraphicsCallbacks {
     pub pool_add: RvgGraphicsPoolAddFn,
     /// Unmaps a piece of the guest's Shared pool. A host built before it gives none.
     pub pool_remove: RvgGraphicsPoolRemoveFn,
+    /// Whether the guest wrote a display's scanout since the last call, from the host's dirty
+    /// log. A host built before it, whose `struct_size` ends before it, gives none: every refresh
+    /// draws the scanout again while the window shows it.
+    pub scanout_written: RvgGraphicsScanoutWrittenFn,
 }
 
 // SAFETY: repr(C), a u32 first; a pointer and optional function pointers.
@@ -709,6 +745,7 @@ unsafe fn create(
             route_doorbell_page,
             pool_add: pool_add(&table, callbacks.pool_add),
             pool_remove: pool_remove(&table, callbacks.pool_remove),
+            scanout_written: scanout_written(&table, callbacks.scanout_written),
         },
         window: window.is_some().then(|| window_configs.next()).flatten(),
         display_count: c.display_count,
@@ -760,6 +797,35 @@ fn pool_remove(table: &Arc<Table>, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRem
         });
     });
     Some(remove)
+}
+
+/// The host's scanout_written, called with the table's ctx: a span at a region offset from
+/// `RGFX_SCANOUTS_OFFSET` lies in BAR 5 (RVG_GRAPHICS_PCI_BAR_SCANOUTS), named by its offset
+/// there; any other in BAR 2 (RVG_GRAPHICS_PCI_BAR_REGION). A watch's end is BAR 0, offset 0 and
+/// length 0.
+fn scanout_written(table: &Arc<Table>, f: RvgGraphicsScanoutWrittenFn) -> Option<ScanoutWrittenFn> {
+    let f = f?;
+    let t = table.clone();
+    let written: ScanoutWrittenFn = Arc::new(move |display, span| {
+        let (bar, offset, length) = scanout_bar(span);
+        // SAFETY: the host's function over its ctx.
+        ffi::host_call("scanout_written", || unsafe {
+            f(t.ctx(), display, bar, offset, length)
+        })
+    });
+    Some(written)
+}
+
+/// The BAR, the offset in it and the length scanout_written names a span at a region offset by,
+/// as [`scanout_written`] says; `None`, a watch's end, as `(0, 0, 0)`.
+fn scanout_bar(span: Option<(u64, u64)>) -> (u32, u64, u64) {
+    let Some((offset, length)) = span else {
+        return (0, 0, 0);
+    };
+    match offset.checked_sub(reims_vgpu_graphics::wire::RGFX_SCANOUTS_OFFSET) {
+        Some(in_bar) => (RVG_GRAPHICS_PCI_BAR_SCANOUTS, in_bar, length),
+        None => (RVG_GRAPHICS_PCI_BAR_REGION, offset, length),
+    }
 }
 
 /// The host mapped the pool's piece at `physical_address` that pool_add asked for: the guest's

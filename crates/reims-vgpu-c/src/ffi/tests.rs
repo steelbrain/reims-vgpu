@@ -113,6 +113,7 @@ fn a_panic_in_a_callback_of_the_first_export_ends_in_the_hook() {
             cursor_move_at: None,
             pool_add: None,
             pool_remove: None,
+            scanout_written: None,
         };
         let config = crate::graphics::RvgGraphicsDeviceConfig {
             struct_size: crate::sized::size_u32::<crate::graphics::RvgGraphicsDeviceConfig>(),

@@ -27,6 +27,7 @@ fn callbacks() -> RvgGraphicsCallbacks {
         cursor_move_at: None,
         pool_add: None,
         pool_remove: None,
+        scanout_written: None,
     }
 }
 
@@ -355,6 +356,68 @@ fn a_callback_table_without_route_doorbell_is_taken() {
         assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
         rvg_graphics_device_release(device);
     }
+}
+
+/// A host's scanout_written, which no device of these tests calls.
+unsafe extern "C-unwind" fn scanout_written_cb(
+    _ctx: *mut c_void,
+    _display: u32,
+    _bar: u32,
+    _offset: u64,
+    _length: u64,
+) -> bool {
+    true
+}
+
+/// A callback table whose `struct_size` ends before `scanout_written`, as a host built before the
+/// field writes it, is taken, and the function past its size is not read: the host keeps no dirty
+/// log, and each refresh draws the scanout again while the window shows it, as `reims-vgpu`'s
+/// `a_refresh_draws_the_scanout_again_while_no_surface_shows` holds for a device without one
+#[test]
+fn a_callback_table_without_scanout_written_is_taken_and_keeps_no_log() {
+    let cb = RvgGraphicsCallbacks {
+        struct_size: std::mem::offset_of!(RvgGraphicsCallbacks, scanout_written) as u32,
+        destroy: None,
+        scanout_written: Some(scanout_written_cb),
+        ..callbacks()
+    };
+    // SAFETY: a live table, its size the field's offset.
+    let read = unsafe { sized::read(&cb) }.unwrap().unwrap();
+    assert!(read.scanout_written.is_none(), "the field past the size was read");
+    let whole = RvgGraphicsCallbacks {
+        struct_size: size_of::<RvgGraphicsCallbacks>() as u32,
+        ..cb
+    };
+    // SAFETY: a live table of the library's size.
+    let read = unsafe { sized::read(&whole) }.unwrap().unwrap();
+    assert!(read.scanout_written.is_some());
+    let c = config(&cb);
+    let mut device = std::ptr::null_mut();
+    // SAFETY: a live config and out-pointer; then a live device, released.
+    unsafe {
+        assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
+        rvg_graphics_device_release(device);
+    }
+}
+
+/// scanout_written names a span in BAR 2 by its region offset, one from `RGFX_SCANOUTS_OFFSET`
+/// (display 1 and up on a device whose displays have a connected state) by its offset in BAR 5,
+/// and a watch's end as BAR 0, offset 0 and length 0
+#[test]
+fn scanout_written_names_each_span_by_its_bar() {
+    let (alloc, scanouts) = (
+        RVG_GRAPHICS_ALLOCATIONS_OFFSET,
+        reims_vgpu_graphics::wire::RGFX_SCANOUTS_OFFSET,
+    );
+    assert_eq!(
+        scanout_bar(Some((alloc, 4096))),
+        (RVG_GRAPHICS_PCI_BAR_REGION, alloc, 4096)
+    );
+    assert_eq!(
+        scanout_bar(Some((scanouts + 0x1000, 64))),
+        (RVG_GRAPHICS_PCI_BAR_SCANOUTS, 0x1000, 64)
+    );
+    assert_eq!(scanout_bar(None), (0, 0, 0));
 }
 
 /// The doorbell pages the host maps decide the wire's `DOORBELL_PAGES` (`FEATURES_HI` bit 14): a

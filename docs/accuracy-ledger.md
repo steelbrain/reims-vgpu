@@ -2,7 +2,7 @@
 
 A ledger, not a journal: rows are edited in place. It lists where the Vulkan platform's answers
 can differ from Metal's. The platform (`RtPlatform`, over metal2vulkan-runtime) has no switches: no
-fast or exact form to choose, and no policy by device. What differs is of five kinds:
+fast or exact form to choose, and no policy by device. What differs is of six kinds:
 - **the device's own answers**: values the host's GPU computes (its maths, sampling, conversions,
   blends and resolves), which the contract makes the device's own (AGENTS.md, "The contract"),
   each with its bound where one was measured;
@@ -11,7 +11,9 @@ fast or exact form to choose, and no policy by device. What differs is of five k
 - **memory whose GPU writes Metal drops**, which the platform makes over a copy;
 - **the guest's host-memory bound**: Shared memory, and Private memory spilled out of the GPU's
   own, past the guest's RAM, refused where a Mac would page;
-- **the loss of the device**, which rt never recovers from.
+- **the loss of the device**, which rt never recovers from;
+- **what a host cannot tell the device**, where the device then does what it does without the
+  host's answer.
 
 The process ends only where Metal ends it, or where the platform has no form for a raw value the
 guest sends (the Vulkan crate's `answer`, `metal_reads_near_null` and `unrepresentable`).
@@ -335,3 +337,9 @@ no object holds.
 | What runs instead of Metal's answer | Where |
 |---|---|
 | The loss of rt's `VkDevice` is never recovered from, where Metal's device survives its GPU's recovery: rt makes its device once (`crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs`, "No device recovery"). Of the work the loss ends, the earliest submitted command buffer rt ends in flight fails as the hang, `Timeout` (2), once for the device, and every other as a victim, `Internal` (1), never `DeviceRemoved` (11) (`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`). Every later commit ends at once, `Internal` (1), its handlers run (metal2vulkan-runtime's `CommandBuffer::commit`), and a wait for a shared event's value that lost work owed answers false (its `SharedEvent::wait_until_signaled_value`). rt checks for no loss where it makes an object: a new one is made where the driver's Vulkan calls make it, and any call rt refuses after the loss answers as Metal's call answers where it fails, a nil object or nothing, counted under `rt-refused-<kind>` (`crates/reims-vgpu-vulkan/src/rt_platform/unbuilt.rs`); none of its GPU work runs. The window presents no frame after the loss: a frame whose command buffer did not run is never presented (`RtSwapchain::present`), and a take the lost device fails ends its presenter's draws, a new presenter made at most 3 times in a row before the window stays as it is (`crates/reims-vgpu/src/graphics/rt_window.rs`, `crates/reims-vgpu-window/src/present.rs`). The guest's presents are still answered at the display's refreshes, a failed command buffer finishing as a completed one does (`crates/reims-vgpu/src/graphics.rs`, `Presented`; `crates/reims-vgpu/src/graphics/present.rs`). Nothing on the platform ends the process at the loss or after it: the guest runs on, every command buffer failing, until the VM ends. The first command buffer that fails with the device lost writes one line on stderr, once for the device, naming the GPU (its name, PCI vendor and device IDs) and how many command buffers were committed and not complete then, and each command buffer that fails so is counted, `rt-device-lost` (`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`, "A lost device's line"); rt itself writes nothing at a loss. Lines of the driver's report of the fault follow it, where rt read one (`VK_EXT_device_fault`): each address it names, placed among the decoders' live objects and the blocks the host sees, with the nearest below and above where none holds it (`crates/reims-vgpu-vulkan/src/rt_platform/fault.rs`); the guest sees none of it. Each command buffer rt ends as in flight then writes a line of its own, once however many of its parts it ends so, naming the guest's command buffer and the first compute and render pipeline states its encoders set, by their object ids, or that it is the host's own, with what its encoders render into and bind and what its blits read and write (a window swapchain's image, the scanout's import, a presented surface's texture, ...): the first 8, then one line that the rest are counted only, each counted, `rt-device-lost-in-flight`. What the guest's apps and compositor do with these codes is not measured. Two rt walks lost their device while the platform answered 11 (`DeviceRemoved`) for every command buffer the loss ended: m3-max-53777 on an RTX 3090 and m3-max-54078 on an RX 7900 XTX. In each, the guest's running app logged nothing for its last ~3 minutes until the walk stopped it | device loss |
+
+## What a host cannot tell the device
+
+| What runs instead | Where |
+|---|---|
+| A display's window draws the guest's scanout again at a refresh only where the host's dirty log says the guest wrote it since the refresh before (`scanout_written`, docs/api.md, "The scanout's watch"). QEMU under WHPX keeps no dirty log of its own (its `log_sync` marks every page written), so on a Windows host the boot scanout is redrawn every refresh while the window shows it, as on a host built before the callback: at boot until the guest's accelerator first presents, and for the whole session where WindowServer composites in software (x86-64 Recovery and the installer). The guest sees nothing of it: its frames and `VBLANK`s are the same | a Windows host (WHPX) |

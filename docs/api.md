@@ -451,6 +451,44 @@ failed commit leaves the bit untaken, and the guest drives display 0 alone), and
 the region's memfd, touched on demand; either stays to the device's release, so a vCPU that
 reaches the old mapping between a close and its unmap reads memory still the device's.
 
+### The scanout's watch
+
+A display's window draws the guest's scanout again at a refresh only where the host's dirty log
+of the scanout's pages says the guest wrote them since the refresh before: the device asks
+`scanout_written` with the scanout's BAR (`RVG_GRAPHICS_PCI_BAR_REGION`, or
+`RVG_GRAPHICS_PCI_BAR_SCANOUTS` for display 1 and up on a device with a connected state), offset
+and length at each refresh while the window shows the scanout. The guest's scanout shows there
+at boot, until the guest's accelerator first presents (the firmware's and the kernel's
+framebuffer), and for the whole session where WindowServer composites in software (x86-64
+Recovery and the installer, a boot before the guest's bundle is installed);
+without the log the window would read the whole scanout at every refresh, 29.7 MB at 3648 x
+2038, which on a discrete GPU is a copy of the scanout into its own memory each time.
+- **A watch runs only while the window shows the scanout.** The first ask starts it, and the host
+  its log, and answers true; the device ends it (`length` 0) once the window shows a presented
+  surface, the display's panel goes off or the guest blanks its scanout, and the host stops its
+  log there, so an accelerated desktop's refreshes keep none. A display with no window keeps no
+  watch. The host ends every watch as it releases the device.
+- **True where the host cannot tell.** A host whose hypervisor tracks no writes (QEMU under WHPX,
+  whose log marks every page written) answers true at every ask, and its window draws the
+  scanout at every refresh, as a host without the function does (a table built before it, whose
+  `struct_size` ends before it). False is only a log that saw no write.
+- **The refresh thread, non-blocking.** The display's refresh thread asks, with no lock of the
+  library's held, and posts the display's `VBLANK` after it, so the answer must come at once. QEMU
+  reads its log under the BQL on its main loop: the callback answers with what the main loop's
+  last take found, and queues the next take, so a write shows one refresh later than a log taken
+  in the call would show it.
+- **QEMU's log.** `reims-graphics-pci` keeps `DIRTY_MEMORY_VGA` logging on a BAR's memory
+  (`memory_region_set_log`) while a watch over it runs, and takes the log of each BAR once a take,
+  over every watched span there (`memory_region_snapshot_and_clear_dirty`, which clears 64 target
+  pages around the range it is given), as QEMU's VGA does, in whole pages of the host's size (HVF
+  write-protects the cleared range and asserts on any other). A span counts as written at the
+  take after it is new, after the log starts and after the BAR moves or is mapped, where the log
+  may have missed a write (HVF maps a new range writable). While a watch runs,
+  KVM write-protects each page the take cleared, and the guest's next write to it faults once in
+  the kernel; HVF write-protects all of the BAR at the start and exits to QEMU at the first write
+  of each page, then again at a written scanout page after each take; TCG takes the first store
+  to each such page through its slow path.
+
 ## 2. The C header
 
 The header has every function, type, callback typedef and constant, with the thread and
@@ -597,6 +635,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `cursor_glyph`, `cursor_show`, `cursor_move` (display 0's), and `cursor_glyph_at`, `cursor_show_at`, `cursor_move_at` (each display's from 1, named) | the display thread: one serial worker for the whole process (after 5 s idle it exits, and the next callback starts a new one) | every display callback of the process: one at a time | the order the device's control thread took the guest's cursor and display power commands, of every display, and its resets |
 | `pool_add` | the device's pool thread, `reims-vgpu.graphics-pool`, with no lock of the library's held; never inside a call of the host's but `rvg_graphics_device_snapshot_load`, which calls it on the calling thread for each piece it takes again; it must not wait for a lock the host holds while it calls the device (QEMU queues the add for its main loop) | one at a time | the order the device places the pieces, each before its `pool_remove`; not called once the release has closed the pool, at its start; a call the pool thread began before that may still be running, and the release waits for it; the host answers each with `rvg_graphics_device_pool_added` once the guest's address space has it |
 | `pool_remove` | the device's pool thread, `reims-vgpu.graphics-pool`, before it gives the piece's block back to its block source, with no lock of the library's held; never inside a call of the host's; it must not wait for a lock the host holds while it calls the device | nothing | once a piece, after its `pool_add`; not called once the release has closed the pool, at its start; a call the pool thread began before that may still be running, and the release waits for it; the host answers with `rvg_graphics_device_pool_removed` once the piece is out of the guest's address space and no thread of its own touches it, and the device gives the block back, which the source may free, only then |
+| `scanout_written` | a display's refresh thread, `reims-vgpu.graphics-refresh` (display 0's) and `reims-vgpu.graphics-refresh-<i>` (display i's from 1), at a refresh while the display's window shows its scanout, with no lock of the library's held; never inside a call of the host's; it must not block, since the display's `VBLANK` follows it (QEMU answers from its main loop's last take of the log, and queues the next) | nothing: the displays' threads may call at once, each for its own display | one ask a refresh, each watch's asks after its start and before its end (`length` 0); none once the release has ended the device's threads ("The scanout's watch", section 1) |
 | a window's `pointer`, `wheel`, `key`, `close`, `scroll` | on macOS the process's main thread, where AppKit runs; on Linux and Windows the library's thread `reims-vgpu.ui`; never inside a call of the host's | every window callback of the process: one at a time | the order the events arrived; `wheel` and `scroll` are not called for scrolling the guest's own devices take (an x86-64 guest whose kext has its mouse up, from its start to its next reset), which the device sends the guest instead, at 10 points a line where the window reports lines (Linux, Windows) |
 | `destroy` (each table) | the device's: once its threads have ended, after their last callback, possibly on one of them after the release has returned; the window's: once the release has closed the window, on the releasing thread or, while a window callback runs, the window's thread once it returns; either, on the caller's thread, in a refused create | nothing | once, after every call of its table |
 

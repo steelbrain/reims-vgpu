@@ -4086,11 +4086,12 @@ sampled through a texture over its pixels in the pages' import below, in
 place. A mode whose height is less than two rows from the window's ratio fills
 the window, and the pointer maps through the image as at any mode
 (`reims-vgpu`'s `graphics/sink.rs`, "Sizes"; the window crate's `geometry`).
-At the first mode the draw is the copy it was. The host presents the
-scanout buffer to the display's window at each refresh while the window shows
-no presented surface, with no dirty log: the scanout shows only at boot and in
-recovery, where its full cost is paid for the simpler design (owner,
-2026-11-07). The GPU reads the buffer in place: the host
+At the first mode the draw is the copy it was. While the window shows no
+presented surface, the host presents the scanout buffer to the display's
+window at a refresh only where its dirty log of the scanout's pages says the
+guest wrote them since the refresh before (`scanout_written`, docs/api.md,
+"The scanout's watch"), and at every refresh on a host that cannot tell; an
+accelerated desktop keeps no log. The GPU reads the buffer in place: the host
 pages under the scanout are imported at its first draw, and again only when
 the guest moves the scanout or changes its size, so no copy is made on the way
 to the window, and no other page of the region is pinned for it. While vblank is

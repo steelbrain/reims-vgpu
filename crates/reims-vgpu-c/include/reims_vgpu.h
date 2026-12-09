@@ -391,6 +391,34 @@ typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
 // device. May call: nothing of the library's. Needed with a pool.
 typedef void (*RvgGraphicsPoolRemoveFn)(void *ctx, uint64_t physical_address, uint64_t length);
 
+// `scanout_written(ctx, display, bar, offset, length)`: whether the guest may have written any of
+// the `length` bytes at `offset` in BAR `bar` (display `display`'s scanout: in
+// RVG_GRAPHICS_PCI_BAR_REGION, or for display 1 and up on a device whose displays have a
+// connected state in RVG_GRAPHICS_PCI_BAR_SCANOUTS) since the display's last call, from the
+// host's dirty log of those pages (QEMU: DIRTY_MEMORY_VGA over the BAR's memory, as its VGA keeps
+// one). The display's window draws the scanout again at a refresh only where it answers true. The
+// first call of a watch starts the host's log and answers true; so does a call the host cannot
+// tell (QEMU under WHPX, whose log marks every page written), and false is only a log that saw no
+// write. With `length` 0 (`bar` and `offset` 0) the display's watch ends and the host stops its
+// log; the answer is not read. The device ends a watch once the display's window shows a
+// presented surface, its panel goes off or the guest blanks the scanout, so an accelerated
+// desktop keeps no log, and starts a new one once the window shows the scanout again; the host
+// ends every watch as it releases the device, which ends none. A display with no window keeps
+// no watch.
+//
+// Thread: the display's refresh thread (`reims-vgpu.graphics-refresh`, and
+// `reims-vgpu.graphics-refresh-<i>` for display i from 1), with no lock of the library's held,
+// never inside a call of the host's. It must not block: the display's `VBLANK` follows it, so a
+// host whose log is read under a lock it holds while it calls the device (QEMU's BQL) takes the
+// log on its own loop, and answers with what the log held as of its last take there (one refresh
+// behind the guest's writes). May call: nothing of the library's. Without it, the window draws
+// the scanout again at every refresh while it shows it, as for a host built before it.
+typedef bool (*RvgGraphicsScanoutWrittenFn)(void *ctx,
+                                            uint32_t display,
+                                            uint32_t bar,
+                                            uint64_t offset,
+                                            uint64_t length);
+
 // The graphics device's callbacks.
 //
 // The cursor's three tell the host the guest's cursor on the device's display, for a host that
@@ -440,6 +468,10 @@ typedef struct {
   RvgGraphicsPoolAddFn pool_add;
   // Unmaps a piece of the guest's Shared pool. A host built before it gives none.
   RvgGraphicsPoolRemoveFn pool_remove;
+  // Whether the guest wrote a display's scanout since the last call, from the host's dirty
+  // log. A host built before it, whose `struct_size` ends before it, gives none: every refresh
+  // draws the scanout again while the window shows it.
+  RvgGraphicsScanoutWrittenFn scanout_written;
 } RvgGraphicsCallbacks;
 
 // `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's

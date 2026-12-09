@@ -3356,8 +3356,10 @@ fn a_reset_shows_the_scanout_in_place_of_the_surface_shown() {
     assert_eq!(shown_width(&device), Some(64));
 }
 
-/// While the window shows the guest's scanout, each refresh asks it to draw the scanout again,
-/// as the guest may have written it since; before the guest sets one, a refresh asks for nothing
+/// With a host that keeps no dirty log of the scanout (no `scanout_written`, as a host built
+/// before it gives none), each refresh while the window shows the guest's scanout asks it to draw
+/// the scanout again, as the guest may have written it since; before the guest sets one, a
+/// refresh asks for nothing
 #[test]
 fn a_refresh_draws_the_scanout_again_while_no_surface_shows() {
     let (device, _platform) = windowed();
@@ -3381,6 +3383,76 @@ fn a_refresh_draws_the_scanout_again_while_no_surface_shows() {
         frames_asked_past(&device, frames, 3),
         "the refreshes drew the scanout {} times",
         frames_asked(&device) - frames
+    );
+}
+
+/// Where the host keeps a dirty log of the scanout's pages, each refresh while the window shows
+/// the scanout asks it, naming the scanout's span, and the window draws the scanout again only once
+/// the log saw the guest write it: refreshes over unwritten pages ask the window for no frame, so
+/// it makes no draw of the scanout (on a discrete GPU, no copy of its pages), and one write draws
+/// it once. Before the guest sets a scanout no refresh asks the host
+#[test]
+fn a_refresh_draws_the_scanout_only_after_its_pages_were_written() {
+    let written = Arc::new(AtomicBool::new(false));
+    let asks = Arc::new(Mutex::new(Vec::new()));
+    let (log, asked) = (Arc::clone(&written), Arc::clone(&asks));
+    let scanout_written: ScanoutWrittenFn = Arc::new(move |display, span| {
+        asked.lock().push((display, span));
+        log.swap(false, Ordering::SeqCst)
+    });
+    let platform = Arc::new(FakePlatform::new());
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            scanout_written: Some(scanout_written),
+            ..GraphicsCallbacks::default()
+        },
+        window: Some(WindowConfig::default()),
+        memory_map: None,
+        guest_arch: GuestArch::X86_64,
+        doorbell_pages: false,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    // Six refreshes at the window's 60 Hz.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        asks.lock().is_empty(),
+        "a refresh with no scanout asked the host"
+    );
+
+    assert_eq!(
+        answered(&device, &mut guest, set_scanout(64, 32, 256)),
+        RGFX_STATUS_OK
+    );
+    // The set draws the scanout once; the refreshes over unwritten pages then draw nothing.
+    assert!(
+        eventually(|| asks.lock().len() >= 3),
+        "no refresh asked the host"
+    );
+    let frames = frames_asked(&device);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        frames_asked(&device),
+        frames,
+        "a refresh over unwritten pages drew the scanout"
+    );
+    let span = Some((RGFX_ALLOCATIONS_OFFSET, 256 * 31 + 64 * 4));
+    let seen = asks.lock().clone();
+    assert!(seen.iter().all(|&ask| ask == (0, span)), "{seen:?}");
+
+    // One write, as the log saw it: one draw.
+    written.store(true, Ordering::SeqCst);
+    assert!(
+        frames_asked_past(&device, frames, 1),
+        "the written scanout was not drawn"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        frames_asked(&device),
+        frames + 1,
+        "one write drew the scanout more than once"
     );
 }
 
