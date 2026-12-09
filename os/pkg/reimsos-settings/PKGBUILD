@@ -6,8 +6,7 @@
 #   a package can't express, and /usr/lib/reimsos/migrations, the migrations, NNNN-name, from
 #   0001, which changes nothing and starts the record; 0002 puts every person's account in the
 #   kvm group, as the installer does since; 0003 sets Reims OS's boot splash, as the installer
-#   does since; 0004 writes the initramfs again, which carries the splash's image, for
-#   reims-vgpu's new mark;
+#   does since;
 # - reimsos-migrate.service, which runs them at the start after an update, before any login,
 #   enabled by its link in /usr/lib/systemd/system/multi-user.target.wants, and the pacman hook
 #   that queues them;
@@ -30,7 +29,9 @@
 #   NVIDIA's driver from showing;
 # - /usr/share/plymouth/themes/reimsos, the boot splash: reims-vgpu's mark from reims-vgpu.com's
 #   brand images (reims-vgpu-mark-512.png, as the site has it), on black, which the installer
-#   sets as plymouth's theme (plymouthcfg@reimsos);
+#   sets as plymouth's theme (plymouthcfg@reimsos), and the pacman hook that writes the
+#   initramfs again, which carries the theme, after an install or update of its files, where the
+#   splash is Reims OS's (reimsos-splash);
 # - /etc/sway/config.d/60-reimsos.conf, the sway session's background: that mark, centred on
 #   black, which sway draws through swaybg (the installer installs it with the session).
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
@@ -85,5 +86,7 @@ package() {
     for m in reimsos.plymouth reimsos.script reims-vgpu-mark-512.png; do
         install -m644 "$here/plymouth/$m" "$pkgdir/usr/share/plymouth/themes/reimsos/"
     done
+    install -Dm755 "$here/reimsos-splash" "$lib/reimsos/reimsos-splash"
+    install -Dm644 "$here/reimsos-splash.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-splash.hook"
     install -Dm644 "$here/sway/60-reimsos.conf" "$pkgdir/etc/sway/config.d/60-reimsos.conf"
 }

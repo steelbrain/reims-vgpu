@@ -1,0 +1,17 @@
+# Reims OS's boot splash from its theme's files as they now are (reimsos-splash): after pacman
+# installs or updates them (reimsos-settings' /usr/share/plymouth/themes/reimsos), the initramfs,
+# which carries them, is written again where the splash is Reims OS's. pacman reads a
+# transaction's hooks after its packages are in place, so the update that brings this hook runs
+# it too. It runs hooks in the order of their file names: where the same transaction updates a
+# kernel, its initramfs hook (90-mkinitcpio-install.hook, mkinitcpio's or, on a Limine install,
+# limine-mkinitcpio-hook's) writes the initramfs first, and this writes it once more.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/share/plymouth/themes/reimsos/*
+
+[Action]
+Description = Writing the initramfs again for Reims OS's boot splash...
+When = PostTransaction
+Exec = /usr/lib/reimsos/reimsos-splash
