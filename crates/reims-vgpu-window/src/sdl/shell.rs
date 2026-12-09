@@ -155,6 +155,243 @@ fn is_asked(size: (i32, i32), asked: (i32, i32)) -> bool {
     (size.0 - asked.0).abs() <= 1 && (size.1 - asked.1).abs() <= 1
 }
 
+/// A window's guest ratio and the last ratio SDL accepted.
+pub(crate) struct AspectLock {
+    desired_aspect: Option<f32>,
+    applied_aspect: Option<f32>,
+    resizes: Vec<ResizeRequest>,
+}
+
+struct ResizeRequest {
+    from: (i32, i32),
+    to: (i32, i32),
+}
+
+impl AspectLock {
+    fn new(enabled: bool, mode: (u16, u16)) -> Self {
+        Self {
+            desired_aspect: if enabled {
+                geometry::aspect_ratio(mode)
+            } else {
+                None
+            },
+            applied_aspect: None,
+            resizes: Vec::new(),
+        }
+    }
+
+    fn pending(&self) -> Option<f32> {
+        self.desired_aspect.filter(|target| {
+            self.applied_aspect
+                .is_none_or(|applied| (applied - target).abs() > 1e-4)
+        })
+    }
+
+    fn set_mode(&mut self, mode: (u16, u16)) -> bool {
+        let Some(target) = geometry::aspect_ratio(mode) else {
+            return false;
+        };
+        self.desired_aspect = Some(target);
+        true
+    }
+
+    fn guest_mode_requests(
+        &mut self,
+        mode: (u16, u16),
+        can_resize: bool,
+        follows_guest: bool,
+    ) -> (Option<f32>, bool) {
+        let changed = self.set_mode(mode);
+        let ratio = if changed && can_resize {
+            self.pending()
+        } else {
+            None
+        };
+        (ratio, can_resize && follows_guest)
+    }
+
+    fn pending_after_event(&self, kind: u32, can_resize: impl FnOnce() -> bool) -> Option<f32> {
+        if ![
+            SDL_EVENT_WINDOW_RESIZED.0,
+            SDL_EVENT_WINDOW_RESTORED.0,
+            SDL_EVENT_WINDOW_LEAVE_FULLSCREEN.0,
+        ]
+        .contains(&kind)
+            && !(cfg!(windows) && kind == SDL_EVENT_WINDOW_MOVED.0)
+        {
+            return None;
+        }
+        self.pending().filter(|_| can_resize())
+    }
+
+    fn apply(&mut self, sdl: *mut SDL_Window, ratio: f32, title: &str) -> Option<(i32, i32)> {
+        let current = window_size(sdl);
+        // SDL's aspect setter starts with the last unacknowledged size or the floating size.
+        let base = self
+            .resizes
+            .last()
+            .filter(|request| request.from == current)
+            .map_or(current, |request| request.to);
+        let expected = constrained_size(sdl, base, ratio);
+        // SAFETY: the window lives on the calling SDL video thread.
+        if !unsafe { SDL_SetWindowAspectRatio(sdl, ratio, ratio) } {
+            refused("could not lock the window's aspect ratio", title);
+            return None;
+        }
+        self.applied_aspect = Some(ratio);
+        self.expect_resize(current, expected);
+        Some(expected)
+    }
+
+    pub(crate) fn expect_resize(&mut self, from: (i32, i32), to: (i32, i32)) {
+        const MAX_PENDING_RESIZES: usize = 32;
+        let previous = self.resizes.last().map_or(from, |request| request.to);
+        if to != previous {
+            if self.resizes.len() == MAX_PENDING_RESIZES {
+                self.resizes.remove(0);
+            }
+            self.resizes.push(ResizeRequest { from, to });
+        }
+    }
+
+    fn keeps_following(&mut self, size: (i32, i32), asked: (i32, i32), following: bool) -> bool {
+        let program = self
+            .resizes
+            .iter()
+            .rposition(|request| is_asked(size, request.to));
+        if let Some(confirmed) = program {
+            // SDL can coalesce older size events into the one that acknowledges a later request.
+            self.resizes.drain(..=confirmed);
+        }
+        following && (program.is_some() || is_asked(size, asked))
+    }
+}
+
+pub(crate) fn window_size(sdl: *mut SDL_Window) -> (i32, i32) {
+    let mut size = (0, 0);
+    // SAFETY: the window lives on the calling SDL video thread; both outputs are writable.
+    unsafe { SDL_GetWindowSize(sdl, &mut size.0, &mut size.1) };
+    size
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "matches SDL's float sizing arithmetic"
+)]
+fn constrained_size(sdl: *mut SDL_Window, size: (i32, i32), ratio: f32) -> (i32, i32) {
+    let (mut w, mut h) = size;
+    let aspect = w as f32 / h as f32;
+    if aspect > ratio {
+        w = (h as f32 * ratio).round() as i32;
+    } else if aspect < ratio {
+        h = (w as f32 / ratio).round() as i32;
+    }
+    let (mut min_w, mut min_h, mut max_w, mut max_h) = (0, 0, 0, 0);
+    // SAFETY: the window lives on the calling SDL video thread; the outputs are writable.
+    unsafe {
+        SDL_GetWindowMinimumSize(sdl, &mut min_w, &mut min_h);
+        SDL_GetWindowMaximumSize(sdl, &mut max_w, &mut max_h);
+    }
+    // SDL_SetWindowSize applies size limits after the aspect constraint; zero means no limit.
+    (
+        w.max(min_w).min(if max_w > 0 { max_w } else { i32::MAX }),
+        h.max(min_h).min(if max_h > 0 { max_h } else { i32::MAX }),
+    )
+}
+
+impl Shell {
+    /// Resizes to the guest's requested size, tracking SDL's constrained request when locked.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn request_follow_size(&mut self, size: (i32, i32)) {
+        let expected = self
+            .os
+            .aspect
+            .applied_aspect
+            .map_or(size, |ratio| constrained_size(self.sdl, size, ratio));
+        if expected == self.asked {
+            return;
+        }
+        if self.os.aspect.applied_aspect.is_some() {
+            let current = window_size(self.sdl);
+            // SAFETY: the window lives on the calling SDL video thread.
+            if unsafe { SDL_SetWindowSize(self.sdl, size.0, size.1) } {
+                self.os.aspect.expect_resize(current, expected);
+                self.asked = expected;
+            }
+        } else {
+            self.asked = size;
+            // SAFETY: the window lives on the calling SDL video thread.
+            unsafe { SDL_SetWindowSize(self.sdl, size.0, size.1) };
+        }
+    }
+
+    fn can_resize_for_aspect(&self) -> bool {
+        // SAFETY: the window lives on the calling SDL video thread.
+        let flags = unsafe { SDL_GetWindowFlags(self.sdl) };
+        can_apply_aspect(flags, os::blocks_aspect(self))
+    }
+
+    fn apply_aspect(&mut self, ratio: f32) {
+        if let Some(expected) = self.os.aspect.apply(self.sdl, ratio, self.window.title()) {
+            self.asked = expected;
+        }
+    }
+}
+
+/// Opens a ratio lock for the current mode; a borderless window keeps the ratio pending.
+pub(crate) fn open_aspect(
+    sdl: *mut SDL_Window,
+    mode: (u16, u16),
+    borderless: bool,
+    window: &Window,
+) -> AspectLock {
+    let mut aspect = AspectLock::new(crate::env::settings().lock_aspect, mode);
+    if !borderless && let Some(ratio) = aspect.pending() {
+        aspect.apply(sdl, ratio, window.title());
+    }
+    aspect
+}
+
+/// The size requested by the initial aspect lock, if it changed the opening size.
+pub(crate) fn aspect_open_size(aspect: &AspectLock, size: (i32, i32)) -> (i32, i32) {
+    aspect.resizes.last().map_or(size, |request| request.to)
+}
+
+/// Records the guest mode's ratio, applies it if allowed, and says whether to follow the mode.
+pub(crate) fn sync_aspect(shell: &mut Shell, mode: (u16, u16)) -> bool {
+    if !crate::env::settings().lock_aspect {
+        return shell.follows_guest;
+    }
+    let can_resize = shell.can_resize_for_aspect();
+    let (ratio, follow) =
+        shell
+            .os
+            .aspect
+            .guest_mode_requests(mode, can_resize, shell.follows_guest);
+    if let Some(ratio) = ratio {
+        shell.apply_aspect(ratio);
+    }
+    follow
+}
+
+/// Applies a changed ratio after an event that can return the window to its floating size.
+pub(crate) fn apply_pending_aspect(shell: &mut Shell, kind: u32) {
+    if let Some(ratio) = shell
+        .os
+        .aspect
+        .pending_after_event(kind, || shell.can_resize_for_aspect())
+    {
+        shell.apply_aspect(ratio);
+    }
+}
+
+fn can_apply_aspect(flags: SDL_WindowFlags, native_fixed_size: bool) -> bool {
+    let fixed_size =
+        SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS;
+    (flags & (fixed_size | SDL_WINDOW_RESIZABLE)) == SDL_WINDOW_RESIZABLE && !native_fixed_size
+}
+
 /// The layout of a window of `bounds` points at `density` pixels a point, inside `insets`, for
 /// the guest's `mode` ([`geometry::layout`]), on a screen of the scale `screen_scale` answers for
 /// that density ([`os::screen_scale`]), which the guest is told.
@@ -267,9 +504,9 @@ fn destroy(id: u64) {
 pub(crate) fn guest_mode_changed(id: u64) {
     let taken = each_open(|s| (s.window.id() != id).then(|| os::frame_of(s)).flatten());
     with_shell(id, |shell| {
-        if shell.follows_guest
-            && !shell.closed
+        if !shell.closed
             && let Some(mode) = shell.window.mode()
+            && os::sync_aspect(shell, mode)
         {
             os::follow(shell, mode, &taken);
         }
@@ -369,9 +606,13 @@ impl Shell {
     fn event(&mut self, kind: u32, event: &SDL_Event) {
         let held_changed = match kind {
             k if k == SDL_EVENT_WINDOW_RESIZED.0 => {
-                // SAFETY: a window event.
+                // SAFETY: SDL fills these fields for a window resize event.
                 let size = unsafe { (event.window.data1, event.window.data2) };
-                if self.follows_guest && !is_asked(size, self.asked) {
+                let follows = self
+                    .os
+                    .aspect
+                    .keeps_following(size, self.asked, self.follows_guest);
+                if self.follows_guest && !follows {
                     self.follows_guest = false;
                     log::debug!(
                         target: "reims_vgpu_window",
@@ -428,6 +669,7 @@ impl Shell {
             }
             _ => os::input_event(self, kind, event),
         };
+        os::apply_pending_aspect(self, kind);
         self.flush();
         if held_changed {
             self.held_changed();
@@ -768,6 +1010,164 @@ pub(crate) fn keyboard_taken() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aspect_updates_keep_the_latest_valid_ratio_and_skip_equivalent_modes() {
+        let mut aspect = AspectLock::new(true, (1920, 1080));
+        assert_eq!(aspect.pending(), Some(16.0 / 9.0));
+        aspect.applied_aspect = aspect.pending();
+        assert!(aspect.set_mode((3840, 2160)));
+        assert_eq!(aspect.pending(), None);
+        assert!(aspect.set_mode((1920, 1200)));
+        assert_eq!(aspect.pending(), Some(8.0 / 5.0));
+        assert!(!aspect.set_mode((0, 1200)));
+        assert_eq!(aspect.pending(), Some(8.0 / 5.0));
+
+        let mut aspect = AspectLock::new(true, (9999, 10000));
+        aspect.applied_aspect = Some(1.0);
+        assert!(aspect.pending().is_some());
+        assert!(aspect.set_mode((19999, 20000)));
+        assert_eq!(aspect.pending(), None);
+        assert_eq!(AspectLock::new(false, (1920, 1080)).pending(), None);
+        assert_eq!(AspectLock::new(true, (1920, 0)).pending(), None);
+    }
+
+    #[test]
+    fn fixed_size_windows_defer_aspect_changes_until_floating() {
+        let mut aspect = AspectLock::new(true, (1920, 1080));
+        aspect.applied_aspect = aspect.pending();
+        assert!(aspect.set_mode((2560, 1600)));
+        let normal = SDL_WINDOW_RESIZABLE;
+        for fixed_size in [
+            SDL_WINDOW_MINIMIZED,
+            SDL_WINDOW_MAXIMIZED,
+            SDL_WINDOW_FULLSCREEN,
+            SDL_WINDOW_BORDERLESS,
+        ] {
+            assert!(!can_apply_aspect(normal | fixed_size, false));
+        }
+        assert!(!can_apply_aspect(normal, true));
+        assert!(can_apply_aspect(normal, false));
+        assert_eq!(aspect.pending(), Some(8.0 / 5.0));
+        aspect.applied_aspect = aspect.pending();
+        assert_eq!(aspect.pending(), None);
+    }
+
+    #[test]
+    fn a_guest_mode_change_issues_neither_resize_request_while_snapped() {
+        let mut aspect = AspectLock::new(true, (1920, 1080));
+        aspect.applied_aspect = aspect.pending();
+        let flags = SDL_WINDOW_RESIZABLE;
+        assert_eq!(
+            aspect.guest_mode_requests((2560, 1600), can_apply_aspect(flags, true), true),
+            (None, false),
+        );
+        assert_eq!(aspect.pending(), Some(1.6));
+        assert_eq!(
+            aspect.guest_mode_requests((2560, 1600), can_apply_aspect(flags, false), true),
+            (Some(1.6), true),
+        );
+        assert_eq!(
+            aspect.guest_mode_requests((2560, 1600), can_apply_aspect(flags, false), false),
+            (Some(1.6), false),
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_move_checks_the_pending_ratio_against_the_current_snap_state() {
+        let mut aspect = AspectLock::new(true, (1920, 1080));
+        aspect.applied_aspect = aspect.pending();
+        assert!(aspect.set_mode((2560, 1600)));
+        let flags = SDL_WINDOW_RESIZABLE;
+        let moved = SDL_EVENT_WINDOW_MOVED.0;
+        assert_eq!(
+            aspect.pending_after_event(moved, || can_apply_aspect(flags, true)),
+            None,
+        );
+        assert_eq!(aspect.pending(), Some(1.6));
+        assert_eq!(
+            aspect.pending_after_event(moved, || can_apply_aspect(flags, false)),
+            Some(1.6),
+        );
+    }
+
+    #[test]
+    fn settled_program_resizes_keep_following_without_masking_later_events() {
+        let mut aspect = AspectLock::new(true, (1920, 1080));
+        let initial = (1920, 1080);
+        let intermediate = (1728, 1080);
+        let final_size = (1600, 1000);
+        assert!(!aspect.keeps_following(intermediate, initial, true));
+        aspect.expect_resize(initial, intermediate);
+        aspect.expect_resize(initial, final_size);
+        assert!(aspect.keeps_following(intermediate, final_size, true));
+        assert!(aspect.keeps_following(final_size, final_size, true));
+        assert!(!aspect.keeps_following(intermediate, final_size, true));
+    }
+
+    #[test]
+    fn a_manual_resize_between_program_resizes_ends_following() {
+        let mut aspect = AspectLock::new(true, (1920, 1080));
+        let initial = (1920, 1080);
+        let intermediate = (1728, 1080);
+        let final_size = (1600, 1000);
+        aspect.expect_resize(initial, intermediate);
+        aspect.expect_resize(initial, final_size);
+        let following = aspect.keeps_following(intermediate, final_size, true);
+        assert!(following);
+        let following = aspect.keeps_following((1520, 950), final_size, following);
+        assert!(!following);
+        assert!(!aspect.keeps_following(final_size, final_size, following));
+        assert!(aspect.resizes.is_empty());
+    }
+
+    #[test]
+    fn late_program_resizes_still_match_their_requests() {
+        let mut aspect = AspectLock::new(true, (1920, 1080));
+        let initial = (1920, 1080);
+        let intermediate = (1728, 1080);
+        let final_size = (1600, 1000);
+        aspect.expect_resize(initial, intermediate);
+        aspect.expect_resize(initial, final_size);
+        let latest_size = (1440, 900);
+        aspect.expect_resize(initial, latest_size);
+        assert!(aspect.keeps_following((1727, 1080), latest_size, true));
+        assert!(aspect.keeps_following(final_size, latest_size, true));
+        assert!(aspect.keeps_following(latest_size, latest_size, true));
+        assert!(aspect.resizes.is_empty());
+    }
+
+    #[test]
+    fn coalesced_program_resizes_do_not_mask_a_manual_resize() {
+        let a = (1280, 720);
+        let b = (1600, 900);
+        let mut aspect = AspectLock::new(true, (1280, 720));
+        aspect.expect_resize(a, b);
+        aspect.expect_resize(b, a);
+        aspect.expect_resize(a, b);
+
+        let following = aspect.keeps_following(b, b, true);
+        assert!(following);
+        assert!(!aspect.keeps_following(a, b, following));
+        assert!(aspect.resizes.is_empty());
+    }
+
+    #[test]
+    fn repeated_coalesced_resizes_clear_each_batch() {
+        let a = (1280, 720);
+        let b = (1600, 900);
+        let mut aspect = AspectLock::new(true, (1600, 900));
+        for _ in 0..4 {
+            aspect.expect_resize(b, a);
+            aspect.expect_resize(a, b);
+            aspect.expect_resize(b, a);
+            aspect.expect_resize(a, b);
+
+            assert!(aspect.keeps_following(b, b, true));
+            assert!(aspect.resizes.is_empty());
+        }
+    }
 
     /// Only the window the pointer is in sets SDL's cursor, which is the process's: another
     /// window's refresh leaves it as it is, whatever it shows
