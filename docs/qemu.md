@@ -525,7 +525,14 @@ is its transport:
   pixel per host point,
   shrunk to fit the screen; then the window keeps the size the person gives
   it, and the display offers the guest that size in pixels at the host
-  screen's rate. On a KDE Wayland desktop of 3840x2160 at 2.1x, 1829x1029
+  screen's rate. An entry may be a shape, `<width>:<height>`
+  (`resolution=16:9,,2560x1440` keeps display 0's window at 16:9 and leaves
+  display 1's free): the window takes sizes in whole steps of the shape
+  alone (16:9's step is 32x18 pixels), opening at the largest at most 1080
+  pixels high, and with no window the display's mode is that size. A shape
+  whose step is more than `RVG_WINDOW_RATIO_STEP_MAX` (256) pixels either
+  way is refused at realize (43:18 steps by 688x288). On a KDE Wayland
+  desktop of 3840x2160 at 2.1x, 1829x1029
   points, `resolution=1280x720` opened the window at 1280x720 points, and a
   macOS 26.7.2 guest ran 2688x1512; `2560x1440` and the default opened it
   shrunk to 1744x981 points, the guest at 3662x2039 (**measured**). Its
