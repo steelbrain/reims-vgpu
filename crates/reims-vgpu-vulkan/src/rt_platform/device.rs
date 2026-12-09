@@ -1459,7 +1459,10 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (IDLE_FREES_BY_AGE_CODES[3], m.idle_frees_by_age[3]),
         (IDLE_FREES_BY_AGE_CODES[4], m.idle_frees_by_age[4]),
         (IDLE_FREES_BY_AGE_CODES[5], m.idle_frees_by_age[5]),
-        (PRIVATE_REMADE_AFTER_FREES_CODE, m.private_remade_after_frees),
+        (
+            PRIVATE_REMADE_AFTER_FREES_CODE,
+            m.private_remade_after_frees,
+        ),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
