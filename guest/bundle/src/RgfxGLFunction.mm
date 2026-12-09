@@ -156,7 +156,7 @@ void RgfxGLSetPluginReturnData(id<MTLFunction> function, NSData *data)
 	objc_setAssociatedObject(function, &kReturnDataKey, data, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-BOOL RgfxGLStageInKernel(id<MTLFunction> function, MTLStageInputOutputDescriptor *stageInput, id<MTLFunction> *kernel,
+BOOL RgfxGLStageInKernel(id<MTLFunction> function, MTLStageInputOutputDescriptor *stageInput, id<MTLFunction> __strong *kernel,
                          NSError **error)
 {
 	RgfxGLStageInVariant *variant =

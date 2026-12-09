@@ -24,6 +24,18 @@ the form this reads). With --embedded, each BINARY after it is a kext that carri
 (RgfxGate, guest/prebuilt and guest/prebuilt-arm64e as committed), and the bundle's executable it
 embeds is read: so `make test` checks the bundles the guests run, as well as the tree's fresh
 builds. Part of `make test`.
+
+With --sources DIR, the bundle's sources in DIR are read too, for the other way ARC parks an object
+of the bundle's in its caller's pool: a store to an out-parameter of an object pointer (`T **`,
+`id *`) that names no ownership, which ARC takes as __autoreleasing, so each store retains and
+autoreleases the object (an encode parked its source's two textures so in the encoding thread's
+pool, once a frame). The binary cannot tell such a store from one to an NSError **, the
+convention Metal's own methods keep, once the function is inlined, so the sources are read: each
+such parameter names __strong where the bundle's own caller takes the object, or __autoreleasing
+where Metal's or Cocoa's convention gives it (an override of Metal's), and an NSError ** may leave
+it unnamed. A pointee that is const (an input array, which ARC takes as __unsafe_unretained) is
+none. It fails too where it finds no NSError ** at all (its patterns then no longer read the
+sources).
 """
 import os
 import re
@@ -378,30 +390,129 @@ def embedded(kext, scratch):
     return out
 
 
+# Out-parameters of an object pointer in the sources (--sources): an ObjC object pointer type, `id`
+# or `id<...>` or a class's pointer, with its qualifiers, then a second `*` with its own, then the
+# parameter's name, if any, and the `,` or `)` after it.
+OWNERSHIP = r"(?:__strong|__weak|__autoreleasing|__unsafe_unretained)"
+QUALIFIER = r"(?:const|volatile|_Nullable|_Nonnull|_Null_unspecified|__kindof|nullable|nonnull)"
+OUT_PARAM = re.compile(
+    r"(?P<pre>(?:(?:%(o)s|%(q)s)\s+)*)"
+    r"(?:(?P<id>\bid\b(?:\s*<[^<>(){};]*>)?)|(?P<cls>\b[A-Z][A-Za-z0-9_]*)\b(?:\s*<[^(){};]*?>)?\s*\*)"
+    r"(?P<mid>(?:\s*(?:%(o)s|%(q)s)\b)*)\s*\*"
+    r"(?:\s*(?:%(q)s)\b)*\s*(?P<name>[A-Za-z_]\w*)?\s*[,)]" % {"o": OWNERSHIP, "q": QUALIFIER})
+# The Apple frameworks' class prefixes the bundle's sources use; the bundle's own classes are read
+# from their @interface and @class lines.
+APPLE_CLASS = re.compile(r"^(NS|MTL|CA|MTK|CI|AV)[A-Z]")
+
+
+def without_comments(text):
+    """`text` with its comments and its string and character literals blanked, newlines kept."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        two = text[i:i + 2]
+        if two == "//":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif two == "/*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(re.sub(r"[^\n]", " ", text[i:j]))
+            i = j
+        elif text[i] in "\"'":
+            q, j = text[i], i + 1
+            while j < n and text[j] != q and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append(q + " " * max(0, j - i - 2) + (q if j - i >= 2 else ""))
+            i = j
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def check_sources(directory):
+    """(fails, conventions): each out-parameter of an object pointer in the sources of `directory`
+    that names no ownership, but an NSError **, and the count of NSError ** ones."""
+    paths = sorted(os.path.join(directory, f) for f in os.listdir(directory)
+                   if f.endswith((".h", ".hpp", ".m", ".mm")))
+    texts = {p: without_comments(open(p, encoding="utf-8", errors="replace").read()) for p in paths}
+    classes = set()
+    for text in texts.values():
+        classes.update(re.findall(r"@interface\s+([A-Za-z_]\w*)", text))
+        for names in re.findall(r"@class\s+([^;]+);", text):
+            classes.update(n.strip() for n in names.split(","))
+    fails, conventions = [], 0
+    for path, text in texts.items():
+        for m in OUT_PARAM.finditer(text):
+            cls = m.group("cls")
+            if cls is not None and not (APPLE_CLASS.match(cls) or cls in classes):
+                continue  # a C or C++ type's
+            if cls == "NSError":
+                conventions += 1
+                continue
+            pre, mid = m.group("pre"), m.group("mid")
+            if re.search(OWNERSHIP, pre + " " + mid):
+                continue
+            if re.search(r"\bconst\b", mid) or (cls is None and re.search(r"\bconst\b", pre)):
+                continue  # a const pointee: an input array, which ARC does not store to
+            line = text.count("\n", 0, m.start("id") if cls is None else m.start("cls")) + 1
+            what = (m.group("id") or cls + " *").strip()
+            fails.append("%s:%d: out-parameter %s of %s * names no ownership: ARC parks each object "
+                         "stored to it in the caller's autorelease pool"
+                         % (path, line, m.group("name") or "(unnamed)", what))
+    return fails, conventions
+
+
 def main():
     args = sys.argv[1:]
     if not args:
-        die("usage: bundle_autorelease_check.py [--embedded] BINARY...")
-    binaries = []
+        die("usage: bundle_autorelease_check.py [--sources DIR] [--embedded] BINARY...")
+    binaries, sources = [], []
     scratch = tempfile.mkdtemp(prefix="bundle_autorelease_check.")
     kexts = False
-    for a in args:
-        if a == "--embedded":
+    it = iter(args)
+    for a in it:
+        if a == "--sources":
+            d = next(it, None)
+            if d is None or not os.path.isdir(d):
+                die("--sources takes a directory")
+            sources.append(d)
+        elif a == "--embedded":
             kexts = True
         elif kexts:
             binaries += [(p, "%s's bundle" % a) for p in embedded(a, scratch)]
         else:
             binaries.append((a, a))
     try:
-        failed = check_all(binaries)
+        binaries_failed = check_all(binaries)
     finally:
         for name in os.listdir(scratch):
             os.unlink(os.path.join(scratch, name))
         os.rmdir(scratch)
-    if failed:
+    failed = binaries_failed
+    for d in sources:
+        fails, conventions = check_sources(d)
+        if conventions == 0:
+            fails.append("no NSError ** out-parameter found: the patterns no longer read the sources")
+        if fails:
+            failed = True
+            print("bundle_autorelease_check: FAIL: %s: %d out-parameters of objects that ARC "
+                  "autoreleases into:" % (d, len(fails)))
+            for f in fails:
+                print("bundle_autorelease_check:   " + f)
+            print("bundle_autorelease_check: name __strong where the bundle's own caller takes the "
+                  "object, or __autoreleasing where Metal's or Cocoa's convention gives it")
+        else:
+            print("bundle_autorelease_check: %s: every out-parameter of an object names its "
+                  "ownership (%d NSError ** ones, Cocoa's convention)" % (d, conventions))
+    if binaries_failed:
         print("bundle_autorelease_check: read the bundle's buffers with RgfxBufferContents "
               "(src/RgfxBuffer.h), and another object through a variable of precise lifetime "
               "(NS_VALID_UNTIL_END_OF_SCOPE)")
+    if failed:
         sys.exit(1)
 
 
