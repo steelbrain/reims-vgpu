@@ -147,13 +147,18 @@ OS="$(uname -s)" ARCH="$(uname -m)"
 # arm64 VM. It is enabled by name, so that configure stops where it is
 # missing, as are libusb (usb-host, USB passthrough) and SPICE (-spice, a
 # display a SPICE client connects to): configure leaves out an optional
-# feature whose library it does not find, saying nothing.
+# feature whose library it does not find, saying nothing. On Linux, the VNC
+# server's JPEG encoding is disabled by name: Debian's GTK headers pull in
+# libjpeg, whose library there, libjpeg.so.62, Ubuntu's main archive and Arch
+# do not have (theirs is libjpeg.so.8), so a release archive built on Debian
+# with it would not load on them. reims-ctl starts no VNC server.
 case "$OS/$ARCH" in
   Linux/x86_64)
     PLATFORM=linux-x86_64
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --enable-gtk
-      --enable-slirp --enable-libusb --enable-spice --enable-gnutls)
+      --enable-slirp --enable-libusb --enable-spice --enable-gnutls
+      --disable-vnc-jpeg)
     ;;
   MINGW*/x86_64 | MSYS*/x86_64)
     [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
@@ -187,7 +192,7 @@ case "$OS/$ARCH" in
     PLATFORM=linux-arm64
     QEMU_TARGETS=(aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --disable-gtk --enable-slirp
-      --enable-libusb --enable-gnutls)
+      --enable-libusb --enable-gnutls --disable-vnc-jpeg)
     ;;
   *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux, and Linux and Windows on x86-64; this is $OS on $ARCH" ;;
 esac
