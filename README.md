@@ -6,10 +6,15 @@
 > platforms and GPU drivers, so how well it runs can still depend on your host and its GPU.
 > [docs/known-issues.md](docs/known-issues.md) lists what we know is wrong right now.
 
-reims-vgpu is a virtual GPU for macOS VMs. It gives x86-64 macOS running in QEMU on Linux or
-Windows accelerated graphics, on your GPU's Vulkan driver. The guest drives it with macOS drivers
-of our own, which `reims-ctl` puts in the VM's OpenCore image, so there's nothing to install in the
-guest yourself.
+reims-vgpu is a virtual GPU for macOS VMs. It gives macOS running in QEMU accelerated graphics, on
+your GPU's Vulkan driver, on x86-64 and arm64 hosts alike:
+
+- **x86-64 hosts**, Linux and Windows, run x86-64 macOS, and arm64 macOS with the CPU emulated.
+- **arm64 hosts**, Apple silicon Macs (under HVF) and arm64 Linux (under KVM), run arm64 macOS.
+
+The guest drives it with macOS drivers of our own, which `reims-ctl` adds to the VM for you (an
+x86-64 VM's OpenCore image carries them, and Ambrosia, our arm64 firmware, adds them as an arm64
+VM starts), so there's nothing to install in the guest yourself.
 
 Alongside the GPU, we ship a QEMU build that uses it, and `reims-ctl`, a small tool that creates
 and runs macOS VMs for you.
