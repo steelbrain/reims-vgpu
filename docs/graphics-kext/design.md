@@ -5570,7 +5570,17 @@ entry of it is nil; a render pass with it as
 an attachment, and a video encoder of its session, are skipped whole; a wait
 for it as an event is dropped, and a signal of it as a shared event still
 reaches the guest's value; a create over it stands refused in turn. The
-buffer then completes as it would have. So does a buffer with a pass the
+rest of the buffer runs, its signals of events among them, and where the
+platform completes it with no error of its own, its `CB_COMPLETE` tells the
+guest it named a refused object, as Metal tells an app of a buffer that
+referenced an invalid resource: `RGFX_CB_INTERNAL` with
+`MTLCommandBufferErrorOutOfMemory` (8) where an object it named was refused for
+memory (the platform's device or host memory ran out, or it refused an import
+of the guest's memory), else `RGFX_CB_INVALID_RESOURCE` with 9. Any op that
+names one counts, a binding no draw reads among them. A platform error
+stands over it. The guest's bundle notes the buffer's signals of
+plain events at such a completion, as at an `OK` one, so a later buffer that
+waits for one is not held. A buffer with a pass the
 platform makes no encoder of (on the Vulkan platform, a pass its runtime
 refuses, as a resolve it builds none of, which it counts): the pass is skipped
 whole, its ops dropped up to its end, as a Metal app's sends to a nil encoder

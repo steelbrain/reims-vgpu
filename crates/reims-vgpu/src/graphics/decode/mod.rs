@@ -1690,6 +1690,12 @@ pub struct GraphicsDecoder<P: Platform> {
     /// copy between the caches or a writers' fence update (the cache's module doc, "Refused
     /// copies").
     failed: Cell<Failure>,
+    /// What the command buffer's walk so far named of objects whose posted create the host
+    /// refused ([`refused`]): the cause its completion tells the guest
+    /// ([`Self::note_refused_named`]), memory's over any other's. Unlike [`Self::failed`], it
+    /// fails nothing of the platform's: the buffer's work, signals and staged copies all run as
+    /// they would, and only its completion's status and error change.
+    told: Cell<Option<refused::Cause>>,
     /// In the per-shape form, the shapes the encoder being walked may write, each by its block
     /// and once, in the order the walk last noted them ([`Self::note_shape`]): at the encoder's
     /// end each other shape of their planes takes their write ([`Self::reconcile_shapes`]).
@@ -1988,6 +1994,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             shapes_named: RefCell::new(Vec::new()),
             over_caches: RefCell::new(Vec::new()),
             failed: Cell::new(Failure::None),
+            told: Cell::new(None),
             encoder_shapes: RefCell::new(Vec::new()),
             encoder_unshaped: RefCell::new(Vec::new()),
             slot_shapes: RefCell::new(Vec::new()),
@@ -8440,7 +8447,7 @@ macro_rules! resolvers {
                 pub(crate) fn $req(&self, id: u64) -> RaiseResult<&P::$assoc> {
                     match self.named(id) {
                         Some(ObjHandle::$variant(h)) => Ok(h),
-                        Some(ObjHandle::Refused(r)) => Err(r.reference(id)),
+                        Some(ObjHandle::Refused(r)) => Err(self.refused_named(r, id)),
                         _ => Err(bad_reference()),
                     }
                 }
@@ -8451,7 +8458,7 @@ macro_rules! resolvers {
                     }
                     match self.named(id) {
                         Some(ObjHandle::$variant(h)) => Ok(Some(h)),
-                        Some(ObjHandle::Refused(r)) => Err(r.reference(id)),
+                        Some(ObjHandle::Refused(r)) => Err(self.refused_named(r, id)),
                         _ => Err(bad_reference()),
                     }
                 }
@@ -8488,7 +8495,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(Entry {
                 handle: ObjHandle::Refused(r),
                 ..
-            }) => Err(r.reference(id)),
+            }) => Err(self.refused_named(r, id)),
             _ => Err(bad_reference()),
         }
     }
@@ -8537,7 +8544,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ..
             }) => {
                 self.note_slot_shape((stage, index), None);
-                Err(r.reference(id))
+                Err(self.refused_named(r, id))
             }
             _ => Err(bad_reference()),
         }
@@ -8707,7 +8714,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(Entry {
                 handle: ObjHandle::Refused(r),
                 ..
-            }) => Err(r.reference(id)),
+            }) => Err(self.refused_named(r, id)),
             _ => Err(bad_reference()),
         }
     }
@@ -8742,6 +8749,26 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// already where that is the greater ([`Self::failed`]).
     pub(crate) fn fail(&self, failure: Failure) {
         self.failed.set(self.failed.get().max(failure));
+    }
+
+    /// Notes that the command buffer being walked named an object whose posted create the host
+    /// refused for `cause` ([`Self::told`]): its completion tells the guest so, with Metal's
+    /// out-of-memory error where any such object's cause was memory, else with its
+    /// invalid-resource error, which Metal documents for a buffer that referenced an invalid
+    /// resource. What named the object is dropped as before ([`refused`]); the rest of the buffer
+    /// runs.
+    pub(crate) fn note_refused_named(&self, cause: refused::Cause) {
+        self.told.set(Some(cause.worse(self.told.get())));
+    }
+
+    /// The raise of a resolver that met `refused`, which `id` names
+    /// ([`refused::Refused::reference`]), noted for the command buffer being walked
+    /// ([`Self::note_refused_named`]).
+    #[cold]
+    #[inline(never)]
+    fn refused_named(&self, refused: &refused::Refused, id: u64) -> Raise {
+        self.note_refused_named(refused.cause);
+        refused.reference(id)
     }
 
     /// The buffer `id` names, `None` for 0; an exec fault when a non-zero `id` names no buffer.

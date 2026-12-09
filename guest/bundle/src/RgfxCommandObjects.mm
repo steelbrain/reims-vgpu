@@ -2008,6 +2008,8 @@ enum RgfxStage : unsigned {
 	// some found no chunk, noted as they go back (rgfxHostDone:).
 	std::shared_ptr<RgfxUploadArena> _uploads;
 	bool _uploadsFailed;
+	// It failed here, on no ring (rgfxFailUnposted:): the host ran none of it.
+	bool _failedUnposted;
 	uint64_t _traceId; // globalTraceObjectID
 	// What Metal's base command buffer keeps for its SPI (MTLCommandBufferSPI, below): the
 	// private data and its offset, a logging buffer it does not retain, the profiling and
@@ -2712,6 +2714,7 @@ enum RgfxStage : unsigned {
 	failed.status = RGFX_CB_INTERNAL;
 	failed.error_code = static_cast<uint32_t>(code);
 	RgfxCmdBuffer *strongSelf = self;
+	_failedUnposted = true;
 	[self rgfxHostDone:&failed];
 	[_queue rgfxDeliver:^{
 		@autoreleasepool {
@@ -2751,6 +2754,8 @@ enum RgfxStage : unsigned {
 // The NSError Metal gives a command buffer that failed with `code`, an `MTLCommandBufferError`.
 // Each description is the one Metal gave on the M3 Max (macOS 27.0.1), naming the IOGPU error
 // behind the code: Apple's x86-64 guest stack gives the same for a hang and for revoked access.
+// InvalidResource's on an x86-64 guest is the AMD 5300M's, which names IOAccelerator's error
+// (docs/graphics-kext/dgpu-oracle.md, an encoder made with another open).
 // Metal puts that IOGPU error under it (`NSUnderlyingError`, `IOGPUCommandQueueErrorDomain`,
 // its own description none): measured for InvalidResource, whose IOGPU code is 9 as its own
 // is, so only it carries one. Internal's is a recovery's victim, the one failure Metal was seen
@@ -2781,7 +2786,12 @@ static NSError *rgfxCommandBufferError(NSInteger code)
 	    {MTLCommandBufferErrorOutOfMemory,
 	     "Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)", false},
 	    {MTLCommandBufferErrorInvalidResource,
-	     "Invalid Resource (00000009:kIOGPUCommandBufferCallbackErrorInvalidResource)", true},
+#if defined(__x86_64__)
+	     "Invalid Resource (00000009:kIOAccelCommandBufferCallbackErrorInvalidResource)",
+#else
+	     "Invalid Resource (00000009:kIOGPUCommandBufferCallbackErrorInvalidResource)",
+#endif
+	     true},
 	};
 	for (const Known &k : known) {
 		if (k.code != code)
@@ -2925,6 +2935,16 @@ static NSError *rgfxInvalidInputError()
 		[self rgfxNameAccesses];
 }
 
+// Whether the host ran the buffer whose completion is `msg`, and so its signals of plain events:
+// completed, or failed only to tell the app of an object whose create the host refused, with
+// InvalidResource, or with OutOfMemory's code under Internal (the host's `cb_status`).
+static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+{
+	return msg->status == RGFX_CB_OK || msg->status == RGFX_CB_INVALID_RESOURCE ||
+	       (msg->status == RGFX_CB_INTERNAL &&
+	        msg->error_code == static_cast<uint32_t>(MTLCommandBufferErrorOutOfMemory));
+}
+
 - (void)rgfxHostDone:(const RgfxCbComplete *)msg
 {
 	// Failed at the device's stop (RgfxReplyReader::stop), or taken as it stopped.
@@ -2940,8 +2960,12 @@ static NSError *rgfxInvalidInputError()
 		std::lock_guard<std::mutex> g(_namedLock);
 		rgfxIOSurfaceNoteFinished(_namedWrites, _namedReads, [_queue rgfxObjId], _seqno);
 	}
-	// The plain events it signalled are at their values, where it ran.
-	if (msg->status == RGFX_CB_OK) {
+	// The plain events it signalled are at their values, where the host ran it: completed, or
+	// failed only to tell the app it named an object whose create the host refused, the rest of
+	// its work and its signals carried out (docs/graphics-kext/design.md, "Guest input the host
+	// refuses"), with InvalidResource, or OutOfMemory's code under Internal. Not one failed here,
+	// unposted, nor one its reader's stop failed with Internal's code.
+	if (!_failedUnposted && rgfxHostRanSignals(msg)) {
 		for (const auto &signal : _plainSignals)
 			[signal.first rgfxNoteSignalled:signal.second];
 	}

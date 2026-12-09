@@ -12544,7 +12544,7 @@ void test_reply_reader_completion()
 
 	// An invalid resource carries Metal's description and the IOGPU error under it, as Metal's
 	// does (measured on the M3 Max); a code Metal was not measured failing with carries the
-	// code alone.
+	// code alone. On an x86-64 guest the description is the AMD 5300M's.
 	auto failWith = [&](uint32_t status, uint32_t code) -> id<MTLCommandBuffer> {
 		id<MTLCommandBuffer> b = [queue commandBuffer];
 		uint64_t objId = ((RgfxResource *)b).rgfxObjId;
@@ -12567,8 +12567,13 @@ void test_reply_reader_completion()
 	id<MTLCommandBuffer> invalid = failWith(RGFX_CB_INVALID_RESOURCE, 9);
 	CHECK([invalid.error.domain isEqualToString:MTLCommandBufferErrorDomain]);
 	CHECK(invalid.error.code == MTLCommandBufferErrorInvalidResource);
+#if defined(__x86_64__)
+	CHECK([invalid.error.localizedDescription
+	    isEqualToString:@"Invalid Resource (00000009:kIOAccelCommandBufferCallbackErrorInvalidResource)"]);
+#else
 	CHECK([invalid.error.localizedDescription
 	    isEqualToString:@"Invalid Resource (00000009:kIOGPUCommandBufferCallbackErrorInvalidResource)"]);
+#endif
 	NSError *under = invalid.error.userInfo[NSUnderlyingErrorKey];
 	CHECK(under != nil && [under.domain isEqualToString:@"IOGPUCommandQueueErrorDomain"] &&
 	      under.code == 9 && under.userInfo.count == 0);
@@ -21622,6 +21627,108 @@ void test_iosurface_held_buffer_names_at_scheduling()
 	CFRelease(surface);
 }
 
+// The queue's count of held buffers (RgfxCommandQueue's rgfxPost bookkeeping), for the tests.
+@interface RgfxCommandQueue (HeldBuffersForTests)
+- (uint32_t)rgfxHeldBuffers;
+@end
+
+// A plain event a command buffer signals is at its value once the host completes the buffer, or
+// fails it only to tell the app it named an object whose create the host refused (the host ran
+// the rest of it, its signals among it: InvalidResource, or OutOfMemory's code under Internal), so
+// a later buffer that waits on the event is not held at its post. A buffer the host failed with
+// Internal's own code leaves the event as it was, and the waiter is held until it is scheduled.
+void test_plain_signals_noted_where_the_host_ran_them()
+{
+	// Never freed, as Fixture's: the queue and its buffers may go after the test.
+	TestRing &control = *new TestRing(0x8000);
+	control.setConsumerIdle(1);
+	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
+	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+	RgfxIdSpace &ids = *new RgfxIdSpace();
+	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
+	TestRing &submit = *new TestRing(0x8000);
+	submit.setConsumerIdle(1);
+	RgfxRingWriter &submitWriter =
+	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+	TestRing &completion = *new TestRing(0x8000);
+	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+	drainRing(control);
+	RgfxCommandQueue *queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
+	                                                   submitOffset:0
+	                                                 completeOffset:0
+	                                               completeDataSize:0
+	                                                            ids:&ids
+	                                                       maxCount:0
+	                                                         device:nil
+	                                                     serializer:&ser];
+	CHECK(queue != nil);
+	queue.replyReader = &reader;
+	(void)expectQueueCreate(control);
+	// The buffer `cb` committed: its seqno, as posted.
+	auto commit = [&](id<MTLCommandBuffer> cb) {
+		[cb commit];
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+		drainRing(control);
+		return h.seqno;
+	};
+	// The host's CB_SCHEDULED, then its CB_COMPLETE with `status` and `code`, of `cb` at `seqno`.
+	auto finished = [&](id<MTLCommandBuffer> cb, uint64_t seqno, uint32_t status, uint32_t code) {
+		const uint64_t objId = ((RgfxResource *)cb).rgfxObjId;
+		RgfxCbScheduled s = cbScheduled(seqno, objId);
+		CHECK(completion.postFromHost(&s, sizeof(s)));
+		CHECK(reader.pump() == 1);
+		RgfxCbComplete done = {};
+		done.header.type = RGFX_EVT_CB_COMPLETE;
+		done.header.size = sizeof(done);
+		done.header.seqno = seqno;
+		done.cb_obj_id = objId;
+		done.status = status;
+		done.error_code = code;
+		CHECK(completion.postFromHost(&done, sizeof(done)));
+		CHECK(reader.pump() == 1);
+		CHECK(cb.status == (status == RGFX_CB_OK ? MTLCommandBufferStatusCompleted
+		                                         : MTLCommandBufferStatusError));
+	};
+	@autoreleasepool {
+		RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&ser];
+		CHECK(event != nil);
+		drainRing(control);
+		struct Case {
+			uint32_t status, code;
+			bool ran; // the host ran its signal
+		};
+		const uint32_t oom = static_cast<uint32_t>(MTLCommandBufferErrorOutOfMemory);
+		const Case cases[] = {
+		    {RGFX_CB_OK, 0, true},
+		    {RGFX_CB_INVALID_RESOURCE, 9, true},
+		    {RGFX_CB_INTERNAL, oom, true},
+		    {RGFX_CB_INTERNAL, 1, false},
+		};
+		uint64_t value = 0;
+		for (const Case &c : cases) {
+			const uint64_t was = [event rgfxSignalledValue];
+			value++;
+			id<MTLCommandBuffer> signal = [queue commandBuffer];
+			[signal encodeSignalEvent:event value:value];
+			finished(signal, commit(signal), c.status, c.code);
+			CHECK([event rgfxSignalledValue] == (c.ran ? value : was));
+			// A buffer that waits on the event at the value: held at its post only where the
+			// event is not at it as far as the process knows.
+			id<MTLCommandBuffer> waiter = [queue commandBuffer];
+			[waiter encodeWaitForEvent:event value:value];
+			const uint64_t seqno = commit(waiter);
+			CHECK([queue rgfxHeldBuffers] == (c.ran ? 0u : 1u));
+			finished(waiter, seqno, RGFX_CB_OK, 0);
+			CHECK([queue rgfxHeldBuffers] == 0);
+			CHECK([event rgfxSignalledValue] == (c.ran ? value : was));
+		}
+		drainRing(control);
+	}
+	drainRing(control);
+}
+
 // The kext learns of a command buffer's writes of surfaces' shared blocks (RgfxIOSurface.h), so
 // a CPU lock of one waits for them: a commit of a buffer that draws a surface's copy names its
 // queue, its seqno and the block and surface once, before the commit returns, and records the
@@ -24234,6 +24341,7 @@ int main(int argc, char **argv)
 		test_iosurface_slots_free_at_completion();
 		test_iosurface_full_records_take_this_process_s_slots();
 		test_iosurface_held_buffer_names_at_scheduling();
+		test_plain_signals_noted_where_the_host_ran_them();
 		test_commit_order();
 		test_guest_times_where_the_queue_stamps();
 		test_commit_order_names_no_cycle();

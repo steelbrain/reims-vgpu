@@ -9415,10 +9415,11 @@ fn render_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64, event
 /// A command buffer whose draw sets a render pipeline the host refused (a create the bundle
 /// posts unanswered, as one equal to an accepted create, "Known pipeline creates") is carried out
 /// as Metal would carry it out with the pipeline made, but for the draw, which is dropped: it
-/// completes in its queue's order, unfailed, with the shared event values it signals posted ahead
-/// of its completion, and the buffer after it runs (`decode::refused`).
+/// completes in its queue's order, with the shared event values it signals posted ahead of its
+/// completion, and the buffer after it runs; its completion tells the guest of the refused
+/// pipeline, failing with Metal's invalid-resource error (`decode::refused`).
 #[test]
-fn a_command_buffer_naming_a_refused_pipeline_drops_its_draw_and_completes() {
+fn a_command_buffer_naming_a_refused_pipeline_drops_its_draw_and_is_told() {
     const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
@@ -9490,7 +9491,11 @@ fn a_command_buffer_naming_a_refused_pipeline_drops_its_draw_and_completes() {
             (RGFX_EVT_CB_COMPLETE, 100, u64::from(RGFX_CB_OK)),
             (RGFX_EVT_EVENT_SIGNALLED, obj(3, 20), 4),
             (RGFX_EVT_EVENT_SIGNALLED, obj(3, 20), 5),
-            (RGFX_EVT_CB_COMPLETE, 101, u64::from(RGFX_CB_OK)),
+            (
+                RGFX_EVT_CB_COMPLETE,
+                101,
+                u64::from(RGFX_CB_INVALID_RESOURCE)
+            ),
             (RGFX_EVT_CB_COMPLETE, 102, u64::from(RGFX_CB_OK)),
         ]
     );
@@ -9506,14 +9511,15 @@ fn op_of(tag: u16, body: &[u8]) -> (u16, Vec<u8>) {
     (tag, body.to_vec())
 }
 
-/// An object whose posted create the host refused fails no command buffer that names it, as
-/// Metal fails none for an object it made (`decode::refused`): a pass with it as an attachment is
+/// What names an object whose posted create the host refused is dropped, and the rest of the
+/// command buffer that names it runs (`decode::refused`): a pass with it as an attachment is
 /// skipped, a binding of it binds nil and the draws after it run, as with nil bound, a copy from
-/// it is dropped and the fill beside it is not, a wait for an event of it is
-/// dropped, and a signal of a shared event of it still reaches the guest. A create over it stands
-/// refused in turn, and its destroy lets the id go.
+/// it is dropped and the fill beside it is not, a wait for an event of it is dropped, and a
+/// signal of a shared event of it still reaches the guest. The buffer's completion tells the
+/// guest so, failing with Metal's invalid-resource error. A create over it stands refused in
+/// turn, and its destroy lets the id go.
 #[test]
-fn what_names_a_refused_create_is_dropped_and_its_command_buffer_completes() {
+fn what_names_a_refused_create_is_dropped_and_its_command_buffer_is_told() {
     use reims_vgpu_graphics::ops::blit::{
         RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, RGFX_OP_BLIT_FILL_BUFFER,
         RgfxBlitOpCopyTextureToBuffer, RgfxBlitOpFillBuffer,
@@ -9664,7 +9670,7 @@ fn what_names_a_refused_create_is_dropped_and_its_command_buffer_completes() {
     let done = RgfxCbComplete::read_from_bytes(&done).unwrap();
     assert_eq!(
         (done.cb_obj_id, done.status, done.error_code),
-        (100, RGFX_CB_OK, 0)
+        (100, RGFX_CB_INVALID_RESOURCE, 9)
     );
 
     let log = platform.call_log();
@@ -9753,6 +9759,275 @@ fn a_create_refused_for_memory_stands_refused_for_memory() {
             (view, Cause::Other),
         ]
     );
+}
+
+/// A `HEAP_OVER_HOST_MEMORY` of a Shared heap `obj_id` of `size_bytes` at region offset
+/// `offset`.
+fn heap_over_host_memory(obj_id: u64, offset: u64, size_bytes: u64) -> Vec<u8> {
+    RgfxHeapOverHostMemory {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+            size: 0,
+            seqno: 0,
+        },
+        obj_id,
+        region_offset: offset,
+        size_bytes,
+        ..RgfxHeapOverHostMemory::default()
+    }
+    .as_bytes()
+    .to_vec()
+}
+
+/// A command buffer that names an object whose posted create the platform refused for want of
+/// memory fails with Metal's out-of-memory error, under the internal status, whichever create
+/// it was: a Private buffer, a buffer over the guest's memory, a heap, a heap over the guest's
+/// memory, a texture (`decode::refused::Cause::Memory`). One that names an object refused for
+/// anything else, or one made over a refused object, fails with Metal's invalid-resource error;
+/// one that names both, with out-of-memory's; one that names neither completes.
+#[test]
+fn a_buffer_naming_an_object_refused_for_memory_fails_out_of_memory() {
+    use reims_vgpu_graphics::ops::blit::{
+        RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, RGFX_OP_BLIT_FILL_BUFFER,
+        RgfxBlitOpCopyTextureToBuffer, RgfxBlitOpFillBuffer,
+    };
+    use reims_vgpu_graphics::ops::compute::{
+        RGFX_OP_COMPUTE_USE_HEAPS, RgfxComputeHeapBinding, RgfxComputeOpUseHeaps,
+    };
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END,
+        RgfxComputePassDesc,
+    };
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform, mut guest, mut ring) = one_queue(&raised);
+    const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    guest.send(&device, block_grant(1, BLOCK, 0x2_0000));
+    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    guest.send(&device, resource_id_chunk(1, 7));
+    let made = obj(1, 30);
+    guest.send(&device, buffer_create(made));
+    carried_out_of(&device, &mut guest, 1);
+    let (buffer, over, heap, heap_over) = (obj(1, 10), obj(1, 11), obj(1, 12), obj(1, 13));
+    let (texture, other, view) = (obj(1, 14), obj(1, 15), obj(1, 16));
+    const BUFFER: &str = "newBufferWithDescriptor:";
+    const HEAP: &str = "newHeapWithDescriptor:";
+    const TEXTURE: &str = "newTextureWithDescriptor:";
+    let faults = platform.faults();
+    let mut refuse = |sel, fault, create| {
+        faults.at("MTLDevice", sel, 0, fault);
+        guest.send(&device, create);
+        carried_out_of(&device, &mut guest, 1);
+    };
+    refuse(BUFFER, Fault::OutOfMemory, buffer_create(buffer));
+    refuse(
+        BUFFER,
+        Fault::OutOfMemory,
+        buffer_over_host_memory(over, BLOCK, 0x8000),
+    );
+    refuse(HEAP, Fault::OutOfMemory, heap_create(heap));
+    refuse(
+        HEAP,
+        Fault::OutOfMemory,
+        heap_over_host_memory(heap_over, BLOCK + 0x1_0000, 0x1_0000),
+    );
+    refuse(TEXTURE, Fault::OutOfMemory, texture_create(texture, first));
+    refuse(TEXTURE, Fault::Nil, texture_create(other, first + 1));
+    guest.send(
+        &device,
+        texture_view(view, texture, first + 2, 80, (0, 1), (0, 1)),
+    );
+    carried_out_of(&device, &mut guest, 1);
+    assert_eq!(
+        device.decoder_refused_ids(),
+        [buffer, over, heap, heap_over, texture, other, view]
+    );
+
+    let fill = |buffer_obj_id| {
+        let fill = RgfxBlitOpFillBuffer {
+            buffer_obj_id,
+            range_location: 0,
+            range_length: 0x100,
+            value: 7,
+            ..RgfxBlitOpFillBuffer::default()
+        };
+        op_of(RGFX_OP_BLIT_FILL_BUFFER, fill.as_bytes())
+    };
+    let copy = |source_texture_obj_id| {
+        let copy = RgfxBlitOpCopyTextureToBuffer {
+            source_texture_obj_id,
+            destination_buffer_obj_id: made,
+            source_size_width: 64,
+            source_size_height: 1,
+            source_size_depth: 1,
+            destination_bytes_per_row: 256,
+            destination_bytes_per_image: 256,
+            ..RgfxBlitOpCopyTextureToBuffer::default()
+        };
+        op_of(RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, copy.as_bytes())
+    };
+    let blit = |op| {
+        vec![
+            op_of(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+            op,
+            op_of(RGFX_OP_ENCODER_END, &[]),
+        ]
+    };
+    let use_heap = |heap_obj_id| {
+        let mut body = RgfxComputeOpUseHeaps { count: 1 }.as_bytes().to_vec();
+        body.extend_from_slice(RgfxComputeHeapBinding { heap_obj_id }.as_bytes());
+        vec![
+            op_of(
+                RGFX_OP_ENCODER_BEGIN_COMPUTE,
+                RgfxComputePassDesc::default().as_bytes(),
+            ),
+            op_of(RGFX_OP_COMPUTE_USE_HEAPS, &body),
+            op_of(RGFX_OP_ENCODER_END, &[]),
+        ]
+    };
+    let memory = (RGFX_CB_INTERNAL, 8);
+    let invalid = (RGFX_CB_INVALID_RESOURCE, 9);
+    let cases = [
+        ("a Private buffer", blit(fill(buffer)), memory),
+        ("a buffer over the guest's memory", blit(fill(over)), memory),
+        ("a heap", use_heap(heap), memory),
+        (
+            "a heap over the guest's memory",
+            use_heap(heap_over),
+            memory,
+        ),
+        ("a texture", blit(copy(texture)), memory),
+        ("a texture refused for else", blit(copy(other)), invalid),
+        ("a view of a texture refused", blit(copy(view)), invalid),
+        (
+            "both",
+            [blit(copy(other)), blit(fill(buffer))].concat(),
+            memory,
+        ),
+        ("neither", blit(fill(made)), (RGFX_CB_OK, 0)),
+    ];
+    for (n, (_, ops, _)) in cases.iter().enumerate() {
+        let ops: Vec<(u16, &[u8])> = ops.iter().map(|(tag, body)| (*tag, &body[..])).collect();
+        ring.send(&device, command_buffer_of(obj(1, 1), 100 + n as u64, &ops));
+    }
+    committed(&platform, cases.len());
+    platform.world().complete_all(CompleteOn::Caller);
+    for (n, (what, _, (status, code))) in cases.iter().enumerate() {
+        let done = ring.event().expect("the buffer's completion");
+        let done = RgfxCbComplete::read_from_bytes(&done).unwrap();
+        assert_eq!(
+            (done.cb_obj_id, done.status, done.error_code),
+            (100 + n as u64, *status, *code),
+            "{what}"
+        );
+    }
+    assert!(!ring.has_event());
+}
+
+/// A command buffer told of an object whose posted create the host refused fails only in what
+/// its completion says (`decode::refused`): the rest of its work runs, its signals of a plain
+/// event and of a shared event are carried out, the shared event's value reaching the guest ahead
+/// of the completion, and a later buffer that waits on the plain event runs and completes.
+#[test]
+fn a_buffer_told_of_a_refused_object_still_signals_and_its_waiter_runs() {
+    use reims_vgpu_graphics::ops::blit::{RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer};
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END, RGFX_OP_SIGNAL_EVENT, RGFX_OP_WAIT_EVENT,
+        RgfxOpEvent,
+    };
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform, mut guest, mut ring) = one_queue(&raised);
+    let (event, shared, buffer, refused) = (obj(1, 10), obj(1, 11), obj(1, 12), obj(1, 13));
+    guest.send(&device, event_create(event));
+    guest.send(&device, shared_event_create(shared, 0));
+    guest.send(&device, buffer_create(buffer));
+    carried_out_of(&device, &mut guest, 1);
+    (platform.faults()).at("MTLDevice", "newBufferWithDescriptor:", 0, Fault::Nil);
+    guest.send(&device, buffer_create(refused));
+    carried_out_of(&device, &mut guest, 1);
+    assert_eq!(device.decoder_refused_ids(), [refused]);
+
+    let fill = |buffer_obj_id| {
+        let fill = RgfxBlitOpFillBuffer {
+            buffer_obj_id,
+            range_location: 0,
+            range_length: 0x100,
+            value: 7,
+            ..RgfxBlitOpFillBuffer::default()
+        };
+        op_of(RGFX_OP_BLIT_FILL_BUFFER, fill.as_bytes())
+    };
+    let event_op = |tag, event_obj_id, value| {
+        op_of(
+            tag,
+            RgfxOpEvent {
+                event_obj_id,
+                value,
+            }
+            .as_bytes(),
+        )
+    };
+    let first = [
+        op_of(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+        fill(refused),
+        fill(buffer),
+        op_of(RGFX_OP_ENCODER_END, &[]),
+        event_op(RGFX_OP_SIGNAL_EVENT, event, 1),
+        event_op(RGFX_OP_SIGNAL_EVENT, shared, 1),
+    ];
+    let second = [
+        event_op(RGFX_OP_WAIT_EVENT, event, 1),
+        op_of(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+        fill(buffer),
+        op_of(RGFX_OP_ENCODER_END, &[]),
+        event_op(RGFX_OP_SIGNAL_EVENT, shared, 2),
+    ];
+    for (cb, ops) in [(100, &first[..]), (101, &second[..])] {
+        let ops: Vec<(u16, &[u8])> = ops.iter().map(|(tag, body)| (*tag, &body[..])).collect();
+        ring.send(&device, command_buffer_of(obj(1, 1), cb, &ops));
+    }
+    committed(&platform, 2);
+    platform.world().complete_all(CompleteOn::Caller);
+    let mut got = Vec::new();
+    for _ in 0..4 {
+        let bytes = ring
+            .event()
+            .expect("an event on the queue's completion ring");
+        let (header, _) = RgfxMsgHeader::read_from_prefix(&bytes).unwrap();
+        got.push(match header.r#type {
+            RGFX_EVT_CB_COMPLETE => {
+                let done = RgfxCbComplete::read_from_bytes(&bytes).unwrap();
+                (
+                    header.r#type,
+                    done.cb_obj_id,
+                    done.status,
+                    done.error_code.into(),
+                )
+            }
+            RGFX_EVT_EVENT_SIGNALLED => {
+                let signalled = RgfxEventSignalled::read_from_bytes(&bytes).unwrap();
+                (header.r#type, signalled.obj_id, 0, signalled.value)
+            }
+            other => panic!("event {other:#x} on the queue's completion ring"),
+        });
+    }
+    assert_eq!(
+        got,
+        [
+            (RGFX_EVT_EVENT_SIGNALLED, shared, 0, 1),
+            (RGFX_EVT_CB_COMPLETE, 100, RGFX_CB_INVALID_RESOURCE, 9),
+            (RGFX_EVT_EVENT_SIGNALLED, shared, 0, 2),
+            (RGFX_EVT_CB_COMPLETE, 101, RGFX_CB_OK, 0),
+        ]
+    );
+    assert!(!ring.has_event());
+    let log = platform.call_log();
+    assert_eq!(
+        log.count("fillBuffer:range:value:"),
+        2,
+        "the fills of the buffer the host holds, the refused one's dropped"
+    );
+    assert_eq!(log.count("encodeSignalEvent:value:"), 3);
+    assert_eq!(log.count("encodeWaitForEvent:value:"), 1);
 }
 
 /// A `TEXTURE_FROM_IOSURFACE`: a BGRA8 texture `width` pixels square at resource id

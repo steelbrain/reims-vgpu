@@ -292,6 +292,25 @@ answer of the create's key is kept for the next runs; the pipeline is stored as 
 dispatch that needs the failed pipeline makes it again at its encode, and where that make fails
 too the platform answers the encode as one it refuses.
 
+A create the guest's bundle answers before the host makes it (a buffer, heap, texture, view,
+sampler, depth/stencil state, event, fence, video session, or a pipeline equal to one the device
+accepted) and that the platform then refuses leaves the guest holding an object that names nothing
+on the host, where Metal would have made it or answered nil at the call
+(`docs/graphics-kext/design.md`, "Guest input the host refuses"). What names it is dropped, each
+use counted `refused-object-named`, and the rest of the command buffer runs. Where the platform
+completes the buffer with no error of its own, the buffer fails with
+`MTLCommandBufferErrorOutOfMemory` (8) where an object it named was refused for memory (rt out of
+device or host memory, or refusing an import of the guest's memory), else with
+`MTLCommandBufferErrorInvalidResource` (9), as rt fails a buffer that uses a memoryless texture
+outside a pass; Metal documents nothing of what such a buffer ran. Where the platform's refusal
+does not say why, its buffers fail with 9 even where memory was the cause: a buffer or heap over
+pages, a resource placed in a heap, a texture over a buffer or an IOSurface, a shared or Managed
+texture, an event, fence, sampler, depth/stencil state, video session or pipeline
+(`crates/reims-vgpu/src/graphics/decode/refused.rs`).
+A texture whose create was refused, named by its resource id inside an argument buffer, reads as
+zeros, and such a sampler samples as rt's default sampler, the elements rt writes at every index
+no object holds.
+
 ## Memory whose GPU writes Metal drops
 
 | Entry | What runs instead of Metal's answer |

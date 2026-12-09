@@ -15,9 +15,10 @@
 //!
 //! The host emits [`cb_complete`] from the decoder's completion sink once a
 //! submitted command buffer's work lands, [`cb_unlanded`] once a buffer whose
-//! video decode's picture did not land completes, and [`cb_failed`] when the
-//! host could not carry a command buffer out at all, so a guest blocked on it
-//! unblocks.
+//! video decode's picture did not land completes, [`cb_refused_named`] once a
+//! buffer that named an object whose create the host refused completes, and
+//! [`cb_failed`] when the host could not carry a command buffer out at all, so a
+//! guest blocked on it unblocks.
 
 use reims_vgpu_graphics::wire::{
     RGFX_CB_ACCESS_REVOKED, RGFX_CB_INTERNAL, RGFX_CB_INVALID_RESOURCE, RGFX_CB_OK,
@@ -133,6 +134,30 @@ pub fn cb_unlanded(
     }
 }
 
+/// The completion record for the command buffer `cb_obj_id`, finished at submission `seqno` with
+/// the GPU times `gpu_start_ns` and `gpu_end_ns`, that named an object whose posted create the
+/// host refused (`decode::refused`): its work was carried out, what named the object dropped, and
+/// it fails as Metal fails a buffer whose resources it could not make resident, with
+/// `MTLCommandBufferErrorOutOfMemory` where `memory` was the cause of an object's refusal, else
+/// with `MTLCommandBufferErrorInvalidResource`, each mapped as [`cb_complete`] maps it.
+pub fn cb_refused_named(
+    cb_obj_id: u64,
+    seqno: u64,
+    gpu_start_ns: u64,
+    gpu_end_ns: u64,
+    memory: bool,
+) -> RgfxCbComplete {
+    let error = NsErrorText {
+        domain: String::from(MTL_CB_ERROR_DOMAIN),
+        code: match memory {
+            true => MTL_CB_ERROR_OUT_OF_MEMORY,
+            false => MTL_CB_ERROR_INVALID_RESOURCE,
+        },
+        description: String::new(),
+    };
+    cb_complete(cb_obj_id, seqno, gpu_start_ns, gpu_end_ns, Some(&error))
+}
+
 /// The completion record for a command buffer the host could not carry out: a malformed op
 /// stream, a reference the host does not hold, or an exec fault before the buffer was committed.
 /// No GPU ran it and no completion handler will fire for it, so the host posts this itself — an
@@ -194,6 +219,24 @@ mod tests {
             let m = cb_complete(1, 1, 0, 0, Some(&cb_error(code)));
             assert_eq!(m.status, status);
             assert_eq!(m.error_code, code as u32);
+        }
+    }
+
+    /// A command buffer that named an object whose create the host refused fails with Metal's
+    /// out-of-memory error, under the internal status, where memory was the cause, else with
+    /// its invalid-resource error, under its own status, its GPU times kept.
+    #[test]
+    fn a_buffer_that_named_a_refused_object_fails_with_its_cause() {
+        let memory = cb_refused_named(7, 42, 1_000, 2_000, true);
+        assert_eq!((memory.status, memory.error_code), (RGFX_CB_INTERNAL, 8));
+        let other = cb_refused_named(7, 42, 1_000, 2_000, false);
+        assert_eq!(
+            (other.status, other.error_code),
+            (RGFX_CB_INVALID_RESOURCE, 9)
+        );
+        for m in [memory, other] {
+            assert_eq!((m.cb_obj_id, m.header.seqno), (7, 42));
+            assert_eq!((m.gpu_start_ns, m.gpu_end_ns), (1_000, 2_000));
         }
     }
 

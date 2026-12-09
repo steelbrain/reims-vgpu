@@ -4793,8 +4793,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let prepared = decoder
                 .prepare_pipeline(message)
                 .map(|job| (self.pending.begin(job.obj_id), job));
-            // One the bundle posted unanswered stands refused: its draws are dropped, not its
-            // command buffers (`decode::refused`). Under the reset gate, as every store is.
+            // One the bundle posted unanswered stands refused: its draws are dropped, and the
+            // command buffers that name it run the rest and fail with Metal's invalid-resource
+            // error (`decode::refused`). Under the reset gate, as every store is.
             if prepared.is_err() {
                 let _carried = self.reset_gate.read();
                 if !poster.stale() {

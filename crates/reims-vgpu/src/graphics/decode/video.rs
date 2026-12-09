@@ -1314,7 +1314,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     pub(super) fn require_video_session(&self, id: u64) -> RaiseResult<SessionHold<P>> {
         match self.named(id) {
             Some(ObjHandle::VideoSession(session)) => Ok(session.another()),
-            Some(ObjHandle::Refused(r)) => Err(r.reference(id)),
+            Some(ObjHandle::Refused(r)) => Err(self.refused_named(r, id)),
             _ => Err(bad_reference()),
         }
     }
@@ -1732,7 +1732,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     fn plane_of(&self, id: u64) -> RaiseResult<(PlanePlace, &Entry<P>, &P::Buffer)> {
         let place = match self.entry(id).map(|e| (&e.handle, e.place)) {
             Some((ObjHandle::Texture(_), place)) => place,
-            Some((ObjHandle::Refused(r), _)) => return Err(r.reference(id)),
+            Some((ObjHandle::Refused(r), _)) => return Err(self.refused_named(r, id)),
             _ => None,
         }
         .ok_or_else(bad_reference)?;
