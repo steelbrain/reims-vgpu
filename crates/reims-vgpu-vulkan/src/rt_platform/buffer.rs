@@ -4430,7 +4430,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(again.is_some(), "a buffer of {LEN} bytes made again in 10 s");
+        assert!(
+            again.is_some(),
+            "a buffer of {LEN} bytes made again in 10 s"
+        );
         assert!(charge() <= LIMIT, "rt's charge {} past {LIMIT}", charge());
         drop((again, made));
     }
