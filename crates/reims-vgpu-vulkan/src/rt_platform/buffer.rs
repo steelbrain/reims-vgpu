@@ -329,14 +329,32 @@ pub const DEFERRED_BUFFER_NS_MOST_CODE: &str = "rt-deferred-buffers-buffer-ns-mo
 /// an allocation of rt's pool, no free range fitting them ([`pool_allocations_here`]).
 pub const DEFERRED_TAKE_ALLOCATION_NS_CODE: &str = "rt-deferred-buffers-take-allocation-ns";
 
-/// The code whose count is the most bytes of rt's Private allocations (`Gauges::
-/// private_allocation_bytes`: the blocks handed out, the free ranges between them and the idle
-/// allocations) seen after a take of a Private block ([`take`]), where they rise: the peak of
-/// the memory the platform's Private blocks hold, as of their takes.
-pub const PRIVATE_ALLOCATION_MOST_CODE: &str = "rt-private-allocation-bytes-most";
+/// The code whose count is the most bytes of rt's pool's Private allocations
+/// (`Gauges::private_allocation_bytes`: the blocks handed out, the free ranges between them and
+/// the idle allocations, process-wide) that a read right after a take of a Private block saw
+/// ([`take`]), counted by its rise over the most a read before saw, so never lowered: one
+/// high-water reading of the pool, taken only at those takes, not a sum of the takes. A rise
+/// that no take sees, such as a texture block's, is not in it: the gauges' log's Private peak
+/// reads more often (`super::device::note_private_peak`), and writes this one beside it in GiB
+/// (`super::gauge_log`).
+pub const PRIVATE_POOL_MOST_AT_TAKE_CODE: &str = "rt-private-pool-bytes-most-at-take";
 
-/// The most bytes of rt's Private allocations seen after a take ([`PRIVATE_ALLOCATION_MOST_CODE`]).
-static PRIVATE_ALLOCATION_MOST: AtomicU64 = AtomicU64::new(0);
+/// The most bytes of rt's pool's Private allocations a read at a take saw
+/// ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]).
+static PRIVATE_POOL_MOST_AT_TAKE: AtomicU64 = AtomicU64::new(0);
+
+/// Counts `now`, the bytes of rt's pool's Private allocations a read at a take saw, by its rise
+/// over `most`, and keeps it in `most` where it rose ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]).
+fn note_pool_at_take(most: &AtomicU64, now: u64) {
+    let was = most.fetch_max(now, Ordering::Relaxed);
+    crate::answer::count_kind_by(PRIVATE_POOL_MOST_AT_TAKE_CODE, now.saturating_sub(was));
+}
+
+/// The most bytes of rt's pool's Private allocations a read at a take saw so far
+/// ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]), for the gauges' log (`super::gauge_log`).
+pub(super) fn private_pool_most_at_take() -> u64 {
+    PRIVATE_POOL_MOST_AT_TAKE.load(Ordering::Relaxed)
+}
 
 /// The codes of the deferred buffers' makes by what they were made for: each [`MemoryFor`]'s, by
 /// its discriminant, then the use's own ([`DEFERRED_ON_USE_CODE`]): the count of makes, and the
@@ -1450,7 +1468,7 @@ pub(super) fn unaddressed(sel: &'static str, block: rt::BlockId) {
 
 /// A block of `class` for `length` bytes, for `sel`; `None` where rt refuses it, counted. A
 /// Private one's take counts rt's Private allocations where they rise past their most
-/// ([`PRIVATE_ALLOCATION_MOST_CODE`]), and is a read of the Private peak's
+/// ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]), and is a read of the Private peak's
 /// (`super::device::note_private_peak`).
 pub(super) fn take(
     device: &RtObj<RtDevice>,
@@ -1462,9 +1480,7 @@ pub(super) fn take(
         Ok(block) => {
             if class == rt::MemoryClass::Private {
                 let gauges = device.rt().counters().gauges();
-                let now = gauges.private_allocation_bytes;
-                let was = PRIVATE_ALLOCATION_MOST.fetch_max(now, Ordering::Relaxed);
-                crate::answer::count_kind_by(PRIVATE_ALLOCATION_MOST_CODE, now.saturating_sub(was));
+                note_pool_at_take(&PRIVATE_POOL_MOST_AT_TAKE, gauges.private_allocation_bytes);
                 super::device::note_private_peak(&gauges);
             }
             Some(block)
@@ -3357,6 +3373,33 @@ mod tests {
     use crate::core::platform::values::{OptionSet, TextureDesc};
     use crate::core::testkit::DeallocatorWatch;
     use crate::rt_platform::RtRefusal;
+
+    /// The counts line's high-water of rt's pool's Private allocations at the takes of Private
+    /// blocks is named for what it is, `rt-private-pool-bytes-most-at-take`, and counts one
+    /// reading at its highest, never lowered and never a sum of the takes' reads
+    /// ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]): a lower read leaves it as it was, and a higher one
+    /// raises it to itself.
+    #[test]
+    fn the_private_pool_at_take_counts_its_high_water_not_a_sum() {
+        assert_eq!(
+            PRIVATE_POOL_MOST_AT_TAKE_CODE,
+            "rt-private-pool-bytes-most-at-take"
+        );
+        let count = || {
+            (crate::answer::degradation_counts().into_iter())
+                .find(|(c, _)| c == PRIVATE_POOL_MOST_AT_TAKE_CODE)
+                .map_or(0, |(_, n)| n)
+        };
+        let before = count();
+        let most = AtomicU64::new(0);
+        note_pool_at_take(&most, 3 << 30);
+        note_pool_at_take(&most, 2 << 30);
+        assert_eq!(count() - before, 3 << 30);
+        note_pool_at_take(&most, 5 << 30);
+        note_pool_at_take(&most, 5 << 30);
+        assert_eq!(count() - before, 5 << 30);
+        assert_eq!(most.load(Ordering::Relaxed), 5 << 30);
+    }
 
     /// An import counts live by its path while its release lives, and no longer once the release
     /// runs or drops

@@ -53,14 +53,18 @@
 //!   last line of the run less the last line before it (`super::device`'s docs, "Its idle frees
 //!   and the Private memory made again").
 //! - **The Private peak's line.** Each look that writes lines also writes `rt private peak: NAME
-//!   VALUE, ...` ([`peak_line`]) where the peak rose since the line before: the read of rt's
+//!   VALUE, ...` ([`peak_line`]) where it rose since the line before: the read of rt's
 //!   gauges that saw the most bytes of the pool's Private allocations over the process's devices
 //!   (`super::device::note_private_peak`), at a look, a take of a Private block or a texture's
 //!   make: `private_allocation_bytes`, its parts `texture_block_held_bytes`,
 //!   `private_take_held_bytes` and `private_idle_bytes`, then `texture_block_bytes`,
 //!   `texture_own_bytes` and `command_buffers`, each the field of rt's `Gauges` it reads. Each is
 //!   a load of its own, not one snapshot of rt's: a change in flight between two loads can leave
-//!   the three parts off `private_allocation_bytes` by its bytes.
+//!   the three parts off `private_allocation_bytes` by its bytes. Last comes
+//!   `private_pool_bytes_most_at_take`, the counts line's `rt-private-pool-bytes-most-at-take`
+//!   (`super::buffer::PRIVATE_POOL_MOST_AT_TAKE_CODE`), in bytes and in GiB to two decimals: the
+//!   same high-water read only at the takes of Private blocks, which the peak's reads include, so
+//!   never above the peak's `private_allocation_bytes`.
 
 use std::sync::Once;
 use std::time::Duration;
@@ -145,8 +149,9 @@ fn idle_line(m: &rt::Metrics) -> String {
     format!("rt idle frees: {}", pairs.join(", "))
 }
 
-/// The Private peak's line of `peak` (the module docs).
-fn peak_line(peak: &super::device::PrivatePeak) -> String {
+/// The Private peak's line of `peak` and of `at_take`, the most bytes of the pool's Private
+/// allocations a read at a take of a Private block saw (the module docs).
+fn peak_line(peak: &super::device::PrivatePeak, at_take: u64) -> String {
     let named = named!(peak;
         private_allocation_bytes,
         texture_block_held_bytes,
@@ -156,9 +161,13 @@ fn peak_line(peak: &super::device::PrivatePeak) -> String {
         texture_own_bytes,
         command_buffers,
     );
-    let pairs: Vec<String> = (named.iter())
+    let mut pairs: Vec<String> = (named.iter())
         .map(|(name, value)| format!("{name} {value}"))
         .collect();
+    let gib = at_take as f64 / f64::from(1u32 << 30);
+    pairs.push(format!(
+        "private_pool_bytes_most_at_take {at_take} ({gib:.2} GiB)"
+    ));
     format!("rt private peak: {}", pairs.join(", "))
 }
 
@@ -196,8 +205,8 @@ struct Looks {
     handlers: String,
     /// The idle frees' line before.
     idle: String,
-    /// The Private peak of the line before, zero before the first.
-    peak: super::device::PrivatePeak,
+    /// The Private peak and the high-water at takes of the line before, zero before the first.
+    peak: (super::device::PrivatePeak, u64),
 }
 
 impl Looks {
@@ -227,9 +236,12 @@ impl Looks {
                 self.idle = now;
             }
         }
-        let peak = super::device::private_peak();
+        let peak = (
+            super::device::private_peak(),
+            super::buffer::private_pool_most_at_take(),
+        );
         if peak != self.peak {
-            log::debug!(target: TARGET, "{}", peak_line(&peak));
+            log::debug!(target: TARGET, "{}", peak_line(&peak.0, peak.1));
             self.peak = peak;
         }
     }
@@ -395,8 +407,8 @@ mod tests {
     }
 
     /// The Private peak's line names the peak's Private allocation bytes, their three parts, then
-    /// the texture places, the textures' own allocations and the command buffers (the module
-    /// docs).
+    /// the texture places, the textures' own allocations and the command buffers, and last the
+    /// high-water at the takes of Private blocks in bytes and in GiB (the module docs).
     #[test]
     fn a_private_peak_line_names_the_peak_and_its_parts() {
         let peak = super::super::device::PrivatePeak {
@@ -409,11 +421,12 @@ mod tests {
             command_buffers: 17,
         };
         assert_eq!(
-            peak_line(&peak),
+            peak_line(&peak, 5_771_362_304),
             "rt private peak: private_allocation_bytes 5838471168, \
              texture_block_held_bytes 4311744512, private_take_held_bytes 1476395008, \
              private_idle_bytes 50331648, texture_block_bytes 4026531840, \
-             texture_own_bytes 33554432, command_buffers 17"
+             texture_own_bytes 33554432, command_buffers 17, \
+             private_pool_bytes_most_at_take 5771362304 (5.38 GiB)"
         );
     }
 }

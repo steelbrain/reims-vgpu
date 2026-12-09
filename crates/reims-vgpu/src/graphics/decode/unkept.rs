@@ -47,7 +47,10 @@ pub(crate) enum Kind {
     /// at its address plus their offsets.
     Pool,
     /// A Private buffer (`BUFFER_CREATE`) or a heap not Shared (`HEAP_CREATE`): in the context's
-    /// Private blocks where the guest took `PRIVATE_BLOCKS`.
+    /// Private blocks where the guest took `PRIVATE_BLOCKS`. Its `rt-made-private-live-most` is
+    /// the most of these guest objects live at once, a count of objects, not bytes of rt's
+    /// memory: rt's Private memory is the counts line's `rt-private-pool-bytes-most-at-take` and
+    /// the Private peak of the gauges' log (`reims_vgpu::rt_gauges`).
     Private,
     /// A `Managed` buffer (`MANAGED_BUFFER_CREATE`, `BUFFER_MANAGED_AT_OFFSET`, a `Managed`
     /// `BUFFER_OVER_HOST_MEMORY`) on a GPU of its own memory, whose GPU copy is at the pin.
@@ -102,7 +105,8 @@ pub(crate) struct Codes {
     /// A pin of the kind's the platform did not keep: metal2vulkan-runtime's total's code,
     /// `rt-gpu-address-unpinned`, and the kind.
     pub(crate) unpinned: &'static str,
-    /// The kind's objects made, `rt-made-<kind>`, and the most live at once.
+    /// The kind's objects made, `rt-made-<kind>`, and the most live at once,
+    /// `rt-made-<kind>-live-most`: counts of the guest's objects, not of the memory they hold.
     pub(crate) made: MadeCodes,
     /// The platform's imports of the host's memory for the kind's makes, `rt-imports-<kind>`, and
     /// the most live at once.
