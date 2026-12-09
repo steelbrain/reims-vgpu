@@ -93,7 +93,10 @@ impl BlockSource for RtBlocks {
     /// the device's largest block (rt's `Limit::BlockLen`); [`BlockError::OutOfMemory`] for rt's
     /// every other answer: its other limits, a device out of memory or lost, or one quiesced; and
     /// for a block that states no GPU address (rt's `BlockInfo::gpu_address`), which rt states for
-    /// every block it takes, logged, the block given back.
+    /// every block it takes, logged, the block given back. A take rt refuses as it would take the
+    /// host memory the device holds past the guest's limit (rt's `Limit::HostMemory`) is counted as
+    /// the platform's creates count it, under rt's refused limits, the process's first with a line
+    /// (`reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused`).
     fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
         let rt_class = match class {
             MemoryClass::Private => rt::MemoryClass::Private,
@@ -112,6 +115,10 @@ impl BlockSource for RtBlocks {
         }
         let block = taken.map_err(|error| match error {
             rt::Error::Limit(rt::Limit::BlockLen { .. }) => BlockError::Length,
+            rt::Error::Limit(rt::Limit::HostMemory { .. }) => {
+                reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused("Device::take_block", &error);
+                BlockError::OutOfMemory
+            }
             _ => BlockError::OutOfMemory,
         })?;
         let Some(gpu_address) = block.gpu_address else {

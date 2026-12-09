@@ -789,8 +789,9 @@ pub fn rt_refused_nil(sel: &'static str, error: &rt::Error) -> NilCause {
 }
 
 /// What rt's refusal `error` of a create was for: memory where rt ran out of the device's or the
-/// host's memory, refused an allocation past the device's count, or refused an import of the
-/// host's memory; anything else otherwise.
+/// host's memory, refused an allocation past the device's count or past the host memory the
+/// device may hold (rt's `Limit::HostMemory`), or refused an import of the host's memory; anything
+/// else otherwise.
 pub fn nil_cause(error: &rt::Error) -> NilCause {
     use ash::vk::Result as Vk;
     match error {
@@ -800,6 +801,7 @@ pub fn nil_cause(error: &rt::Error) -> NilCause {
         }
         | rt::Error::Limit(
             rt::Limit::MemoryAllocations { .. }
+            | rt::Limit::HostMemory { .. }
             | rt::Limit::NoImport { .. }
             | rt::Limit::ImportType { .. }
             | rt::Limit::ImportCoherence { .. }
@@ -994,7 +996,8 @@ mod tests {
     }
 
     /// rt's refusals for the device's or the host's memory, an allocation past the device's
-    /// count and an import of the host's memory are memory's; any other is not.
+    /// count or past the host memory the device may hold, and an import of the host's memory are
+    /// memory's; any other is not.
     #[test]
     fn a_refusal_for_memory_is_memory_s() {
         use ash::vk::Result as Vk;
@@ -1007,6 +1010,11 @@ mod tests {
             vulkan(Vk::ERROR_OUT_OF_DEVICE_MEMORY),
             vulkan(Vk::ERROR_OUT_OF_HOST_MEMORY),
             rt::Error::Limit(rt::Limit::MemoryAllocations { max: 4096 }),
+            rt::Error::Limit(rt::Limit::HostMemory {
+                limit: 8 << 30,
+                held: (8 << 30) - (4 << 20),
+                len: 16 << 20,
+            }),
             rt::Error::Limit(rt::Limit::NoImport { handle }),
         ] {
             assert_eq!(nil_cause(&memory), NilCause::Memory, "{memory:?}");
