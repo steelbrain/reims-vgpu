@@ -367,6 +367,17 @@
 //! [`RESTORING_MAKE_WAIT_SUBMISSIONS_CODE`], [`RESTORING_MAKES_SHARED_CODE`] and
 //! [`RESTORING_MAKE_SHARED_WAIT_NS_CODE`], so a boot's line says what a restore span waited for.
 //!
+//! **Its allocations' retries.** Where the first call of an allocation of rt's pool, or of a
+//! texture's allocation of its own, answers out of device memory (a Shared one's out of host
+//! memory too) or reaches the device's count of allocations, rt frees the pool's idle allocations
+//! whose work completed, on the allocation's own thread, waits for the pool's frees another
+//! thread has in flight, and, where any free of the pool's ended after the first call began,
+//! calls once more in the same memory type (`Metrics::allocation_retries`); of those, it counts
+//! the ones whose second call made the allocation (`Metrics::allocation_retries_made`). The
+//! counts line carries both as amounts, [`ALLOCATION_RETRIES_CODE`] and
+//! [`ALLOCATION_RETRIES_MADE_CODE`], so a boot's line says how often an allocation ran short of
+//! memory while freed memory could make room, and how often its second call made it.
+//!
 //! **Its releases and its command buffers held unsubmitted.** rt keeps the longest a command
 //! buffer stayed committed and not yet scheduled, from its commit to its scheduling, or, for one
 //! still waiting, to the submit thread's last look (`Metrics::longest_unsubmitted_nanos`), a
@@ -620,6 +631,16 @@ pub const RESTORING_MAKES_SHARED_CODE: &str = "rt-restoring-makes-shared";
 /// The code of those makes' waits for their restore, in nanoseconds in all
 /// (`Metrics::restoring_make_shared_wait_nanos`).
 pub const RESTORING_MAKE_SHARED_WAIT_NS_CODE: &str = "rt-restoring-make-shared-wait-ns";
+
+/// The code of rt's allocations whose first call ran short of memory and that rt made once more
+/// in the same memory type after frees of the pool's idle memory (`Metrics::allocation_retries`),
+/// an amount on the counts line ([`fold_metrics`]; the module's docs, "Its allocations'
+/// retries").
+pub const ALLOCATION_RETRIES_CODE: &str = "rt-allocation-retries";
+
+/// The code of those retries whose second call made the allocation
+/// (`Metrics::allocation_retries_made`), an amount on the counts line ([`fold_metrics`]).
+pub const ALLOCATION_RETRIES_MADE_CODE: &str = "rt-allocation-retries-made";
 
 /// The code of the exported blocks a public call handed out a device address in, each counted at
 /// the first, which a block's make never is (`Metrics::exported_blocks_addressed`), an amount on
@@ -911,10 +932,11 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// named, the main pipelines the states' finishes made and their nanoseconds, the
 /// first-use waits for an unfinished main pipeline and their nanoseconds, the over-copies of a
 /// kind rt kept none of, the flushes and invalidates of Shared memory, their bytes and the calls
-/// that failed, and the restoring makes, their two waits' nanoseconds, the submissions their
+/// that failed, the restoring makes, their two waits' nanoseconds, the submissions their
 /// waits began behind, and those of them whose restore rode uploads of shared memory and their
-/// waits' nanoseconds.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 63;
+/// waits' nanoseconds, and the allocations made once more after a free of idle memory and those
+/// of them that the second call made.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 65;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -952,8 +974,8 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// before those, and its copies into the attachments' shadows on a device without it, its draws of
 /// stencil output by bits, its executions of indirect command buffers and the commands they named,
 /// its states' finishes and their waits, its over-copies of a kind rt kept
-/// none of, its flushes and invalidates of Shared memory and its restoring makes and their waits
-/// rose by since the last fold
+/// none of, its flushes and invalidates of Shared memory, its restoring makes and their waits,
+/// and its allocations' retries and those that made the allocation rose by since the last fold
 /// ([`folded_counts`]), so the counts line carries their totals, then its maxima
 /// ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their highest, and logs its
 /// over-copies' kinds the process had not logged ([`note_over_copy_kinds`]) (the module's docs).
@@ -1195,7 +1217,9 @@ fn over_copy_kind_line(
 /// restore ([`RESTORING_MAKE_WAIT_NS_CODE`]) in nanoseconds, the submissions those waits began
 /// behind ([`RESTORING_MAKE_WAIT_SUBMISSIONS_CODE`]), and the makes whose restore rode uploads of
 /// memory another API shares ([`RESTORING_MAKES_SHARED_CODE`]) and their waits' nanoseconds
-/// ([`RESTORING_MAKE_SHARED_WAIT_NS_CODE`]).
+/// ([`RESTORING_MAKE_SHARED_WAIT_NS_CODE`]), and the allocations made once more after a free of
+/// idle memory ([`ALLOCATION_RETRIES_CODE`]) and those of them that the second call made
+/// ([`ALLOCATION_RETRIES_MADE_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let more = [
@@ -1307,6 +1331,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
             RESTORING_MAKE_SHARED_WAIT_NS_CODE,
             m.restoring_make_shared_wait_nanos,
         ),
+        (ALLOCATION_RETRIES_CODE, m.allocation_retries),
+        (ALLOCATION_RETRIES_MADE_CODE, m.allocation_retries_made),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -3529,9 +3555,10 @@ mod tests {
     /// commands their ranges named, the main pipelines the states' finishes made and their
     /// nanoseconds, the first-use waits for an unfinished main pipeline and their nanoseconds, the
     /// over-copies of a kind rt kept none of, the flushes and invalidates of Shared memory, their
-    /// bytes and the calls that failed, and the restoring makes, their two waits' nanoseconds, the
+    /// bytes and the calls that failed, the restoring makes, their two waits' nanoseconds, the
     /// submissions their waits began behind, and those whose restore rode uploads of shared
-    /// memory with their waits' nanoseconds.
+    /// memory with their waits' nanoseconds, and the allocations made once more after a free of
+    /// idle memory and those of them that the second call made.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
         let codes = [
@@ -3610,6 +3637,8 @@ mod tests {
             RESTORING_MAKE_WAIT_SUBMISSIONS_CODE,
             RESTORING_MAKES_SHARED_CODE,
             RESTORING_MAKE_SHARED_WAIT_NS_CODE,
+            ALLOCATION_RETRIES_CODE,
+            ALLOCATION_RETRIES_MADE_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -3683,6 +3712,8 @@ mod tests {
         m.restoring_make_wait_submissions = 3;
         m.restoring_makes_shared = 1;
         m.restoring_make_shared_wait_nanos = 2_000_000;
+        m.allocation_retries = 3;
+        m.allocation_retries_made = 2;
         let mut folded = [0; FOLDED_METRICS];
         fold(&mut folded, folded_counts(&m));
         m.over_copies = 3;
@@ -3754,6 +3785,8 @@ mod tests {
         m.restoring_make_wait_submissions = 3 + 4;
         m.restoring_makes_shared = 1 + 1;
         m.restoring_make_shared_wait_nanos = 2_000_000 + 5_000_000;
+        m.allocation_retries = 3 + 4;
+        m.allocation_retries_made = 2 + 1;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let after = counts();
@@ -3766,7 +3799,7 @@ mod tests {
                 14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17, 3,
                 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
                 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000,
-                7, 2, 7_000_000
+                7, 2, 7_000_000, 7, 3
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
