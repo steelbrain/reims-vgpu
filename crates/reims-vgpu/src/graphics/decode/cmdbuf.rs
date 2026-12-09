@@ -11261,13 +11261,17 @@ mod tests {
     }
 
     /// The host's own ranges lie outside the guest's GPU addresses: a buffer the host places
-    /// itself meets none of `[RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END)`, and, with it, a queue's
-    /// range made and a texture buffer made over a buffer of the host's own, the first pick of
-    /// every unit the kext hands the contexts out in and the last unit's last pick are made. On rt the buffer lies at the
+    /// itself, a no-copy buffer over the region's memory that no known block maps (rt's import
+    /// of its pages, as a `BUFFER_OVER_HOST_MEMORY` with no pin makes it) and a Private block of
+    /// the device's source (a context's `PRIVATE_TAKE`'s) each meet none of
+    /// `[RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END)`, and, with them, a queue's range made and a
+    /// texture buffer made over a buffer of the host's own, the first pick of every unit the kext
+    /// hands the contexts out in and the last unit's last pick are made. On rt each lies at the
     /// driver's device address, below the range on some drivers and above its end on others
     /// (`reims_vgpu_vulkan::rt_platform::buffer`, "A pinned address").
     #[test]
     fn on_vulkan_the_host_s_own_ranges_lie_outside_every_unit() {
+        use crate::platform::ApiPlatform as _;
         use reims_vgpu_graphics::wire::{
             RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END, RGFX_CONTEXT_VA_UNIT, RGFX_CONTEXT_VA_UNITS,
         };
@@ -11275,17 +11279,33 @@ mod tests {
         let _pins = CONTEXT_RANGE_PINS.lock();
         let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
         let (mut dec, device) = decoder_with_a_texture_buffer();
+        let outside = |what: &str, at: u64, length: u64| {
+            let end = at.saturating_add(length);
+            assert!(
+                end <= RGFX_CONTEXT_VA_BASE || at >= RGFX_CONTEXT_VA_END,
+                "{what} at {at:#x}..{end:#x} meets the contexts' range \
+                 {RGFX_CONTEXT_VA_BASE:#x}..{RGFX_CONTEXT_VA_END:#x}"
+            );
+        };
         let placed = buffer_at(11, 0, 64 << 20);
         assert_eq!(dec.decode(&device, placed.as_bytes()).unwrap(), Ok(()));
         let Some(ObjHandle::Buffer(buffer)) = dec.object(11) else {
             panic!("no buffer 11");
         };
-        let (at, end) = (buffer.gpu_address(), buffer.gpu_address() + buffer.length());
-        assert!(
-            end <= RGFX_CONTEXT_VA_BASE || at >= RGFX_CONTEXT_VA_END,
-            "the host's buffer at {at:#x}..{end:#x} meets the contexts' range \
-             {RGFX_CONTEXT_VA_BASE:#x}..{RGFX_CONTEXT_VA_END:#x}"
-        );
+        outside("the host's buffer", buffer.gpu_address(), buffer.length());
+        // The region's first 64 KiB, Shared, no pin: no known block maps them, so rt imports
+        // their pages.
+        let import = dec.buffer_over_block(&device, 0, 0x1_0000, 0, None);
+        let import = import.unwrap().expect("a no-copy buffer over the region's memory");
+        outside("the host's import", import.gpu_address(), import.length());
+        drop(import);
+        let source = reims_vgpu_vulkan::RtPlatform::process().block_source(&device);
+        let source = source.expect("rt's blocks");
+        let block = source.take_block(crate::pool::MemoryClass::Private, 64 << 10);
+        let block = block.expect("a Private block of 64 KiB");
+        outside("the host's Private block", block.gpu_address, block.len);
+        source.release_block(block.id).unwrap();
+        drop(source);
         // A pick of 64 KiB holds 96 KiB: its four pages, the guard page, rounded up to 32 KiB.
         let units = u64::from(RGFX_CONTEXT_VA_UNITS);
         let last = RGFX_CONTEXT_VA_END - 0x1_8000;
