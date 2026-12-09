@@ -358,7 +358,12 @@ beside the power button, a third of its timeout in.
 A host names the guest physical addresses it can give the guest's Shared pool
 (`pool_physical_address`, `pool_physical_length`), 2 MiB-aligned and with no RAM under them, 0 and 0
 for none. The device takes from their start as many as the memory heaps of its GPU device hold,
-every heap summed, rounded up to 2 MiB. Its Shared blocks come from the heap of the first memory
+every heap summed, at most the guest's RAM that `memory_map` holds (the heaps alone without one),
+rounded up to 2 MiB: each block is host-visible memory, the host's RAM on every GPU, which a driver
+may hand out past what the host can spare (on an RTX 2080, 23.7 GiB to an 8 GiB guest with no
+refusal, until the host's OOM killer ended the VM), so past the guest's RAM a take of the pool is
+refused, where a Mac would page (docs/accuracy-ledger.md, "The Shared pool's bound"). Its Shared blocks come from
+the heap of the first memory
 type with `HOST_VISIBLE` and `HOST_CACHED` that a buffer of the device's usage can use, the first
 with `HOST_COHERENT` too where there is one, but a heap's size is how the driver accounts for
 memory, not the most it allocates: on an AMD
@@ -369,7 +374,8 @@ runtime takes Shared blocks until the driver refuses one. The bound is the heaps
 budget moves with what other processes hold, and RAM is bounded at each block's take. Where the
 heaps hold more than the addresses given, the range stops at their end and the device logs a warning
 once; where the GPU answers no heap, the guest has no pool. The device logs the range it took, the
-addresses it was given and the heaps' total once, at its creation; a device with no pool, whether
+addresses it was given, the heaps' total and the guest's RAM once, at its creation; a device with
+no pool, whether
 it was given no addresses, its GPU answers no heap or a Windows host has an arm64 guest, logs one
 warning there instead, which says why (`pool: the guest has no Shared pool: ...`).
 `rvg_graphics_device_pool_range` answers the range it took, 0 and 0 for none, and the host reserves

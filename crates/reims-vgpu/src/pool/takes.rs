@@ -116,11 +116,11 @@ use reims_vgpu_vulkan::answer::count_kind_by;
 use reims_vgpu_vulkan::core::trace;
 
 use super::{
-    Error, Live, Mapped, MemoryClass, MonoTime, Own, OwnTake, Piece, PieceKeep, Placed, Shared,
-    State, TAKE_CLAIM_WAIT_MAX_NS_CODE, TAKE_CLAIM_WAIT_NS_CODE, TAKE_CLAIM_WAITS_CODE,
-    TAKE_WAIT_CODES, TAKE_WAITS_CODE, TAKE_ZERO_PREZEROED_BYTES_CODE, TAKE_ZEROED_BYTES_CODE,
-    ZERO_HOLD_LONG, ZERO_HOLD_MAX_NS_CODE, ZERO_HOLD_PART_MAX_NS_CODES, ZERO_HOLDS_LONG_CODE,
-    ZERO_LONG_HOLD_PART_NS_CODES, ZERO_WRITE_MAX_NS_CODE, ZERO_WRITE_NS_CODE,
+    Error, FULL_REFUSED_BYTES_CODE, Live, Mapped, MemoryClass, MonoTime, Own, OwnTake, Piece,
+    PieceKeep, Placed, Shared, State, TAKE_CLAIM_WAIT_MAX_NS_CODE, TAKE_CLAIM_WAIT_NS_CODE,
+    TAKE_CLAIM_WAITS_CODE, TAKE_WAIT_CODES, TAKE_WAITS_CODE, TAKE_ZERO_PREZEROED_BYTES_CODE,
+    TAKE_ZEROED_BYTES_CODE, ZERO_HOLD_LONG, ZERO_HOLD_MAX_NS_CODE, ZERO_HOLD_PART_MAX_NS_CODES,
+    ZERO_HOLDS_LONG_CODE, ZERO_LONG_HOLD_PART_NS_CODES, ZERO_WRITE_MAX_NS_CODE, ZERO_WRITE_NS_CODE,
     ZEROED_AHEAD_BYTES_CODE,
 };
 
@@ -416,8 +416,11 @@ enum Grown {
     /// own where it asked for one; how long its worker zeroed it for, where it zeroed it while
     /// the host mapped the piece; and how long the source's takes of its blocks took.
     At(u64, u64, Option<Duration>, Option<Duration>, Duration),
-    /// The pool has no room for it.
+    /// The pool has no room for it: the source refused its block, or the block was not one the
+    /// host maps.
     NoRoom,
+    /// The pool's range holds no room for its block ([`super::PoolConfig::sized`]).
+    Full,
     /// The take ended unanswered: its context closed, the device was reset or released.
     Stale,
 }
@@ -1054,6 +1057,31 @@ impl Shared {
                     idle_since = (self.now)();
                     continue;
                 }
+                Grown::Full => {
+                    // The pool's first with a line, every one counted by the byte.
+                    let first = !std::mem::replace(&mut st.full_logged, true);
+                    MutexGuard::unlocked(&mut st, || {
+                        if first {
+                            let bound = match self.guest_ram.map(|ram| ram >> 20) {
+                                Some(mib) => format!("at most the guest's {mib} MiB of RAM"),
+                                None => "the GPU's memory heaps".to_owned(),
+                            };
+                            log::warn!(
+                                "pool: the Shared pool's {} MiB of guest addresses at {:#x}, \
+                                 {bound}, hold no room for context {context}'s block of {} \
+                                 bytes: the take is refused, and every later one counted \
+                                 ({FULL_REFUSED_BYTES_CODE})",
+                                self.range.physical_length >> 20,
+                                self.range.physical_address,
+                                job.len
+                            );
+                        }
+                        count_kind_by(FULL_REFUSED_BYTES_CODE, job.len);
+                        (job.answer)(None);
+                    });
+                    idle_since = (self.now)();
+                    continue;
+                }
                 Grown::Stale => {
                     idle_since = (self.now)();
                     continue;
@@ -1204,8 +1232,9 @@ impl Shared {
                 self.changed.wait(st);
             };
             let piece = match placed {
+                Placed::Full if st.stands(context, life) => return Grown::Full,
                 Placed::Nowhere if st.stands(context, life) => return Grown::NoRoom,
-                Placed::Nowhere => return Grown::Stale,
+                Placed::Full | Placed::Nowhere => return Grown::Stale,
                 Placed::At(piece, None) => piece,
                 Placed::At(piece, Some(serial)) => {
                     // Carved at its piece's first byte: zeroed while the host maps the piece, and

@@ -428,7 +428,10 @@ repeats the ones code cites.
     summed: `graphics/decode/mod.rs`), the pool's
     (`pool-host-memory-refused`, a take of host memory refused, the host
     giving no memory or the device not importing it:
-    `pool/host_memory_blocks.rs`; and its takes' and zeroer's work:
+    `pool/host_memory_blocks.rs`; `pool-full-refused-bytes`, the bytes of
+    the guest's takes refused as the pool's range, at most the guest's RAM,
+    held no room for them: `pool.rs`, docs/accuracy-ledger.md, "The Shared
+    pool's bound"; and its takes' and zeroer's work:
     `pool-take-zeroed-bytes`, the bytes the take workers zeroed,
     `pool-take-zero-skipped-prezeroed-bytes`, a carve's bytes they did not
     zero as the zeroer had, `pool-zeroed-ahead-bytes`, the bytes the zeroer

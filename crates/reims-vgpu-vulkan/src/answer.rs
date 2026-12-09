@@ -190,7 +190,8 @@ pub fn out_of_host_memory_count() -> u64 {
 /// are posted (`pipeline-create-replies`, with their nanoseconds, `pipeline-create-reply-ns`, the
 /// longest, `pipeline-create-reply-max-ns`, those of 16.7 ms or more,
 /// `pipeline-create-replies-over-16ms`, and the waits' union, `pipeline-create-waiting-ns`), the
-/// pool's host memory is refused (`pool-host-memory-refused`) and its takes and zeroer work
+/// pool's host memory is refused (`pool-host-memory-refused`), a take finds no room in its range
+/// (`pool-full-refused-bytes`, by the byte) and its takes and zeroer work
 /// (`pool-take-*`, `pool-zero*`, `pool-zeroed-ahead-bytes`: `reims-vgpu`'s `pool`),
 /// and as its VA-API video on the rt platform on Windows lands a picture by the CPU's copy, the
 /// GPU's copy declined (`rt-video-gpu-copy-declined`), and draws a picture into a cache's planes

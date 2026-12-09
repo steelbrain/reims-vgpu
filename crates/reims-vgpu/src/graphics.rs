@@ -368,9 +368,10 @@ pub struct GraphicsConfig {
     /// The guest physical addresses the host can give the guest's Shared pool, with no RAM
     /// under them, which the device fills with blocks as the pool grows (`crate::pool`); `None`
     /// is no pool. The device takes from their start as many as its GPU's memory heaps hold,
-    /// every heap summed ([`PoolConfig::sized`]), at most all of them, and none where the GPU
-    /// answers no heap: [`GraphicsDevice::pool_range`] answers the range it took, which the host
-    /// keeps free for the device's life. Given, it needs [`GraphicsCallbacks::pool_add`] and
+    /// every heap summed, at most the guest's RAM that [`Self::memory_map`] holds, the heaps alone
+    /// without a map ([`PoolConfig::sized`]), at most all of them, and none where the GPU answers
+    /// no heap: [`GraphicsDevice::pool_range`] answers the range it took, which the host keeps
+    /// free for the device's life. Given, it needs [`GraphicsCallbacks::pool_add`] and
     /// `pool_remove`, a range [`PoolConfig::is_valid`] takes, and none of
     /// [`Self::memory_map`]'s ranges overlapping it: otherwise [`Error::InvalidArgument`].
     pub pool: Option<PoolConfig>,
@@ -541,20 +542,21 @@ fn pool_host(config: &GraphicsConfig) -> Result<Option<(PoolConfig, PoolHost)>, 
 }
 
 /// The range the device's pool takes of `room`, the addresses the host can give it, on a GPU
-/// whose memory heaps hold `heaps` bytes, every heap summed ([`PoolConfig::sized`]), with a
-/// warning where the room holds less than the heaps, and the range stops at the room's end; the
-/// device's start line gives it with the room's size and its blocks' form ([`PoolMemory`]). `None`,
-/// and no pool, where the GPU answers no heap, which the device's line of no pool says
-/// ([`no_pool`]).
-fn pool_range(room: PoolConfig, heaps: u64) -> Option<PoolConfig> {
-    let range = room.sized(heaps)?;
-    if range.physical_length < heaps {
+/// whose memory heaps hold `heaps` bytes, every heap summed, for a guest of `guest_ram` bytes of
+/// RAM where the host says ([`PoolConfig::sized`]: the heaps, at most the guest's RAM), with a
+/// warning where the room holds less, and the range stops at the room's end; the device's start
+/// line gives it with the room's size and its blocks' form ([`PoolMemory`]). `None`, and no pool,
+/// where the GPU answers no heap, which the device's line of no pool says ([`no_pool`]).
+fn pool_range(room: PoolConfig, heaps: u64, guest_ram: Option<u64>) -> Option<PoolConfig> {
+    let range = room.sized(heaps, guest_ram)?;
+    let want = guest_ram.map_or(heaps, |ram| heaps.min(ram));
+    if range.physical_length < want {
         log::warn!(
-            "pool: the guest's {} MiB of addresses at {:#x} hold less than the GPU's {} MiB of \
-             memory heaps: the pool's range stops there",
+            "pool: the guest's {} MiB of addresses at {:#x} hold less than the {} MiB the pool \
+             may take: the pool's range stops there",
             room.physical_length >> 20,
             room.physical_address,
-            heaps >> 20
+            want >> 20
         );
     }
     Some(range)
@@ -816,16 +818,23 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let clock = Arc::clone(&platform);
             let pool = CompilePool::new(Box::new(move || clock.clock().now_mono()));
             let identity = gpu_device.identity_caps();
-            // The GPU's memory heaps, summed, which size the guest's Shared pool's range below.
+            // The GPU's memory heaps, summed, which size the guest's Shared pool's range below,
+            // at most the guest's RAM.
             let memory_heaps = gpu_device.memory_heaps_total();
+            // The guest's RAM, as much of it as the host maps: the working set a GPU that shares
+            // the CPU's memory answers follows it (`device_info`'s `lane_working_set`), and it
+            // bounds the pool's range, whose blocks are the host's RAM.
+            let guest_ram = (config.memory_map.as_ref())
+                .map(|map| map.ranges().iter().map(|r| r.physical_length).sum::<u64>())
+                .filter(|&bytes| bytes > 0);
             // The source of the guest's pool's blocks and of its contexts' Private blocks: the
             // platform's where it gives blocks (metal2vulkan-runtime's), else the process's own
             // memory for the pool and the host's picks of Private addresses.
             let block_source = platform.block_source(&gpu_device);
             // The guest's Shared pool, its blocks the source's. Its range is what the GPU's
-            // memory heaps hold, of the addresses the host can give.
+            // memory heaps hold, at most the guest's RAM, of the addresses the host can give.
             let shared_pool = match pool_host {
-                Some((room, host)) => match pool_range(room, memory_heaps) {
+                Some((room, host)) => match pool_range(room, memory_heaps, guest_ram) {
                     Some(range) => {
                         let clock = Arc::clone(&platform);
                         let now = Box::new(move || clock.clock().now_mono());
@@ -835,15 +844,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                             pool_host_memory,
                             block_source.clone(),
                         )?;
+                        let ram = match guest_ram {
+                            Some(ram) => format!("at most the guest's {} MiB of RAM", ram >> 20),
+                            None => "the host saying nothing of the guest's RAM".to_owned(),
+                        };
                         log::info!(
                             "pool: {} MiB of guest addresses at {:#x}, of {} MiB the host can \
-                             give, for the GPU's {} MiB of memory heaps; its blocks are {form}",
+                             give, for the GPU's {} MiB of memory heaps, {ram}; its blocks are \
+                             {form}",
                             range.physical_length >> 20,
                             range.physical_address,
                             room.physical_length >> 20,
                             memory_heaps >> 20
                         );
-                        Some(Pool::new(range, host, now, source)?)
+                        Some(Pool::new(range, guest_ram, host, now, source)?)
                     }
                     None => None,
                 },
@@ -869,11 +883,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let unified_memory = identity.flags.has_unified_memory.unwrap_or(false);
             let meshes = device_info::makes_mesh_pipelines(&identity);
             let makes_rate_maps = device_info::makes_rate_maps(&identity);
-            // The guest's RAM, as much of it as the host maps: the working set a GPU that shares
-            // the CPU's memory answers follows it (`device_info`'s `lane_working_set`).
-            let guest_ram = (config.memory_map.as_ref())
-                .map(|map| map.ranges().iter().map(|r| r.physical_length).sum::<u64>())
-                .filter(|&bytes| bytes > 0);
             let mut info = device_info(
                 &gpu_device.caps(),
                 identity,

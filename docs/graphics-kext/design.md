@@ -6321,8 +6321,8 @@ reads it once.
   its own process's kept and cached slabs and asks again (above, "Where no
   source has memory for a new slab"),
   never another's, so where the pool is full (its range holds as many bytes
-  as the host GPU's memory heaps, docs/qemu.md "The guest's Shared pool", and
-  the host's memory backs it) another process's take may be refused for up
+  as the host GPU's memory heaps, at most the guest's RAM, docs/qemu.md "The
+  guest's Shared pool", and the host's memory backs it) another process's take may be refused for up
   to 2 s where it would have found a block. Without them, a process that makes a
   buffer and frees it again and again in an otherwise empty class takes a
   block, makes a heap over it and gives the block back for each buffer, and

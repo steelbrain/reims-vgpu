@@ -15586,6 +15586,51 @@ fn the_pool_s_range_is_the_gpu_s_memory_heaps_at_most_the_addresses_given() {
     assert_eq!(headless(&raised).pool_range(), None);
 }
 
+/// The pool's range holds the GPU's memory heaps at most the guest's RAM that the config's memory
+/// map holds, rounded up to 2 MiB: the 1 MiB of RAM the fake GPU's guest has, not its 24 GiB of
+/// heaps
+#[test]
+fn the_pool_s_range_is_the_gpu_s_memory_heaps_at_most_the_guest_s_ram() {
+    use reims_vgpu_vulkan::core::testkit::GuestRam;
+
+    const BASE: u64 = 52 << 30;
+    let platform = Arc::new(FakePlatform::new());
+    let ram = GuestRam::with_range(0x10_0000, 0x10_0000).unwrap();
+    platform.fake_vm().adopt(&ram);
+    let mut map = crate::MemoryMap::new();
+    for r in ram.ranges() {
+        // SAFETY: the fake RAM stays mapped while the test, which holds it, runs.
+        unsafe {
+            map.push(
+                r.physical_address,
+                r.physical().physical_length,
+                r.host().as_ptr(),
+            );
+        }
+    }
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            pool_add: Some(Arc::new(|_, _, _| {})),
+            pool_remove: Some(Arc::new(|_, _| {})),
+            ..GraphicsCallbacks::default()
+        },
+        memory_map: Some(map),
+        pool: Some(PoolConfig {
+            physical_address: BASE,
+            physical_length: 43 << 30,
+        }),
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(platform, config).unwrap();
+    assert_eq!(
+        device.pool_range(),
+        Some(PoolConfig {
+            physical_address: BASE,
+            physical_length: 2 << 20,
+        })
+    );
+}
+
 /// A device with no Shared pool writes one warning at its start that says why, whatever kept it
 /// from one; a device with a pool writes none
 #[test]

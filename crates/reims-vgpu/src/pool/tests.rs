@@ -102,7 +102,7 @@ fn pool_at(
 ) -> (Pool, Arc<HostBlocks>) {
     let blocks = Arc::new(HostBlocks::new());
     let source: Arc<dyn BlockSource> = Arc::clone(&blocks) as _;
-    let pool = Pool::with_delay(range, host.pool_host(), delay, clock, source).unwrap();
+    let pool = Pool::with_delay(range, None, host.pool_host(), delay, clock, source).unwrap();
     (pool, blocks)
 }
 
@@ -240,6 +240,7 @@ fn a_range_must_be_whole_large_pages_and_not_empty() {
     assert_eq!(
         Pool::new(
             PoolConfig::default(),
+            None,
             host.pool_host(),
             now(),
             Arc::new(HostBlocks::new())
@@ -256,7 +257,7 @@ fn a_range_must_be_whole_large_pages_and_not_empty() {
 fn a_range_is_the_memory_heaps_rounded_to_large_pages_at_most_the_room() {
     let room = range(43);
     let sized = |heaps: u64| {
-        room.sized(heaps)
+        room.sized(heaps, None)
             .map(|r| (r.physical_address, r.physical_length))
     };
     assert_eq!(sized(24 << 30), Some((BASE, 24 << 30)));
@@ -268,8 +269,96 @@ fn a_range_is_the_memory_heaps_rounded_to_large_pages_at_most_the_room() {
     assert_eq!(sized(u64::MAX), Some((BASE, 43 << 30)));
     assert_eq!(sized(0), None);
     for heaps in [1, (24 << 30) - MIB, 64 << 30, u64::MAX] {
-        assert!(room.sized(heaps).unwrap().is_valid(), "{heaps:#x}");
+        assert!(room.sized(heaps, None).unwrap().is_valid(), "{heaps:#x}");
     }
+}
+
+/// A pool's range is the GPU's memory heaps at most the guest's RAM, rounded up to whole large
+/// pages: an RTX 2080's 30,826 MiB of heaps and a 780M's 16,972 MiB each take 8 GiB for a guest
+/// of 8 GiB, heaps that hold less than the guest's RAM take the heaps, and a GPU with no memory
+/// heaps gives no range whatever the guest's RAM
+#[test]
+fn a_range_is_the_memory_heaps_at_most_the_guest_s_ram() {
+    let room = range(256);
+    let length = |heaps: u64, ram: u64| room.sized(heaps, Some(ram)).unwrap().physical_length;
+    assert_eq!(length(30_826 * MIB, 8 << 30), 8 << 30);
+    assert_eq!(length(16_972 * MIB, 8 << 30), 8 << 30);
+    assert_eq!(length(16_972 * MIB, 64 << 30), 16_972 * MIB);
+    assert_eq!(length(64 << 30, (8 << 30) + 1), (8 << 30) + 2 * MIB);
+    assert_eq!(length(u64::MAX, MIB), 2 * MIB);
+    // Past the room: the room.
+    assert_eq!(length(u64::MAX, u64::MAX), 256 << 30);
+    assert_eq!(room.sized(0, Some(8 << 30)), None);
+}
+
+/// On a GPU whose memory heaps hold more than the guest's RAM, a take past the guest's RAM is
+/// refused, as the pool's range holds no room for it: answered no block, its bytes counted under
+/// `pool-full-refused-bytes`; the pool's first such take with a line that states the range, the
+/// guest's RAM, the context and the bytes refused, every later one counted alone
+#[test]
+fn a_take_past_the_guest_s_ram_is_refused() {
+    let host = Arc::new(Host::default());
+    // Two pieces of the guest's RAM, of 1 GiB of heaps.
+    let ram = Some(2 * BLOCK_LEN);
+    let bounded = range(64).sized(1 << 30, ram).unwrap();
+    let source = Arc::new(HostBlocks::new());
+    let pool = Pool::with_delay(bounded, ram, host.pool_host(), LONG, now(), source).unwrap();
+    let ledger = pool.ledger();
+    let refused = counted(FULL_REFUSED_BYTES_CODE);
+    let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        // The host: maps every piece the pool asks for at once.
+        s.spawn(|| {
+            let mut seen = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let calls = host.calls();
+                for call in &calls[seen..] {
+                    if let Call::Add(at, _) = *call {
+                        let _ = pool.added(at);
+                    }
+                }
+                seen = calls.len();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        // The host stops as the test's thread leaves the scope, a failed assertion's too.
+        struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let _stop = Stop(&stop);
+        assert!(ledger.keep_headroom());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while pool.live().len() < 2 {
+            assert!(Instant::now() < deadline, "{:?}", pool.live());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(answer(&take(&ledger, 1, BLOCK_LEN)), Some((0, BLOCK_LEN)));
+        assert_eq!(
+            answer(&take(&ledger, 1, BLOCK_LEN)),
+            Some((BLOCK_LEN, BLOCK_LEN))
+        );
+        assert_eq!(answer(&take(&ledger, 1, BLOCK_LEN)), None);
+        assert_eq!(answer(&take(&ledger, 2, BLOCK_LEN)), None);
+    });
+    assert_eq!(counted(FULL_REFUSED_BYTES_CODE) - refused, 2 * BLOCK_LEN);
+    let lines: Vec<_> = (logs.take().into_iter())
+        .filter(|(_, _, line)| line.contains("hold no room for context"))
+        .map(|(level, _, line)| (level, line))
+        .collect();
+    assert_eq!(
+        lines,
+        [(
+            log::Level::Warn,
+            "pool: the Shared pool's 32 MiB of guest addresses at 0xd00000000, at most the guest's \
+             32 MiB of RAM, hold no room for context 1's block of 16777216 bytes: the take is \
+             refused, and every later one counted (pool-full-refused-bytes)"
+                .to_owned()
+        )]
+    );
 }
 
 #[test]
@@ -1371,7 +1460,7 @@ fn a_take_that_uses_a_headroom_piece_has_the_next_made_at_once() {
     let still = (now())();
     let clock: PoolNow = Box::new(move || still);
     let source: Arc<dyn BlockSource> = Arc::new(HostBlocks::new());
-    let pool = Pool::with_delay(range(64), host.pool_host(), LONG, clock, source).unwrap();
+    let pool = Pool::with_delay(range(64), None, host.pool_host(), LONG, clock, source).unwrap();
     let ledger = pool.ledger();
     assert!(ledger.keep_headroom());
     assert_eq!(host.wait_for(KEPT_CALLS), headroom_adds());
@@ -1429,7 +1518,7 @@ impl Held {
     /// The pool over `range(64)` on `host` and `clock`, its blocks from `self`.
     fn pool(self: &Arc<Self>, host: &Arc<Host>, delay: Duration, clock: PoolNow) -> Pool {
         let source: Arc<dyn BlockSource> = Arc::clone(self) as _;
-        Pool::with_delay(range(64), host.pool_host(), delay, clock, source).unwrap()
+        Pool::with_delay(range(64), None, host.pool_host(), delay, clock, source).unwrap()
     }
 
     /// Waits until `n` takes wait at the gate, or the test fails after 10 s.
@@ -1567,7 +1656,7 @@ fn a_block_made_during_the_release_goes_back_with_no_add() {
         opened: Condvar::new(),
     });
     let source: Arc<dyn BlockSource> = Arc::clone(&gated) as _;
-    let pool = Pool::with_delay(range(64), host.pool_host(), LONG, now(), source).unwrap();
+    let pool = Pool::with_delay(range(64), None, host.pool_host(), LONG, now(), source).unwrap();
     pool.grow(BLOCK_LEN);
     // The pool's thread waits in the source's take.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1940,7 +2029,7 @@ fn a_block_of_a_source_with_addresses_lies_at_its_offset_in_its_piece_s_block() 
         blocks: HostBlocks::new(),
         handed: Mutex::new(0),
     });
-    let pool = Pool::with_delay(range(64), host.pool_host(), LONG, now(), source).unwrap();
+    let pool = Pool::with_delay(range(64), None, host.pool_host(), LONG, now(), source).unwrap();
     pool.grow(BLOCK_LEN);
     host.wait_for(1);
     pool.added(BASE).unwrap();
@@ -2007,7 +2096,7 @@ fn a_block_off_the_host_s_pages_goes_back_unmapped() {
         });
         let before = counted();
         let given: Arc<dyn BlockSource> = Arc::clone(&source) as _;
-        let pool = Pool::with_delay(range(4), host.pool_host(), LONG, now(), given).unwrap();
+        let pool = Pool::with_delay(range(4), None, host.pool_host(), LONG, now(), given).unwrap();
         pool.grow(BLOCK_LEN);
         if mapped {
             assert_eq!(host.wait_for(1), [Call::Add(BASE, BLOCK_LEN)]);
@@ -2058,7 +2147,7 @@ fn a_piece_is_its_block_s_length_on_a_source_of_64_kib_blocks() {
         asked: Mutex::default(),
     });
     let given: Arc<dyn BlockSource> = Arc::clone(&source) as _;
-    let pool = Pool::with_delay(range(64), host.pool_host(), LONG, now(), given).unwrap();
+    let pool = Pool::with_delay(range(64), None, host.pool_host(), LONG, now(), given).unwrap();
     pool.grow(1);
     pool.grow(BLOCK_LEN + 1);
     let grown = BLOCK_LEN + TAKE_ALIGN;

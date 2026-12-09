@@ -788,7 +788,7 @@ impl FuzzPool {
         };
         let source: Arc<dyn BlockSource> = Arc::new(HostBlocks::new());
         let now = Box::new(|| MonoTime::from_nanos(0));
-        let pool = SharedPool::new(range, host, now, source).expect("a pool");
+        let pool = SharedPool::new(range, None, host, now, source).expect("a pool");
         FuzzPool {
             ledger: pool.ledger(),
             pool,

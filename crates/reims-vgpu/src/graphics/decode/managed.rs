@@ -2610,7 +2610,7 @@ mod tests {
             physical_address: 52 << 30,
             physical_length: 4 << 30,
         };
-        let shared_pool = SharedPool::new(range, host, now, source).expect("a pool");
+        let shared_pool = SharedPool::new(range, None, host, now, source).expect("a pool");
         let ledger = shared_pool.ledger();
         assert!(ledger.keep_headroom());
         let at = adds.recv_timeout(Duration::from_secs(60)).expect("a piece");
@@ -2941,7 +2941,7 @@ mod tests {
             physical_length: 4 << 30,
         };
         let blocks = Arc::clone(&source) as Arc<dyn BlockSource>;
-        let shared_pool = SharedPool::new(range, host, now, blocks).expect("a pool");
+        let shared_pool = SharedPool::new(range, None, host, now, blocks).expect("a pool");
         let ledger = shared_pool.ledger();
         assert!(ledger.keep_headroom());
         let at = adds.recv_timeout(Duration::from_secs(60)).expect("a piece");

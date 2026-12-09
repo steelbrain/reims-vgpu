@@ -256,7 +256,8 @@ is its transport:
   shows no presented surface.
 - **The guest's Shared pool**: at realize the device reserves guest
   physical addresses with no RAM under them, as many as the host GPU's
-  memory heaps hold, every heap summed. It offers the library the room from
+  memory heaps hold, every heap summed, at most the guest's RAM (the
+  library's `PoolConfig::sized`). It offers the library the room from
   the host bridge's `pci-hole64-end` rounded up to 1 GiB (0xac0000000, 43
   GiB, on `reims-ctl`'s 8 GiB q35 machine) to three quarters of the guest's
   physical address space, and under KVM and WHPX at most to the end of the
@@ -297,7 +298,8 @@ is its transport:
   of a removal run on the library's thread, outside the BQL
   (`whpx_map_ahead`, `whpx_unmap_before_del`), and the listener skips them.
   The teardown takes every piece out before the library's release.
-- The memory heaps that size the pool's range, measured 11-18 with
+- The memory heaps that size the pool's range (at most the guest's RAM),
+  measured 11-18 with
   `vulkaninfo`, summed: 47.48 GiB on one RTX 3090 (24 GiB of its own,
   a 23.24 GiB host heap and a 0.24 GiB window) and 46.10 GiB on another;
   23.24 GiB on an Iris Xe, its one heap; 30.11 GiB on an RTX 2080, and

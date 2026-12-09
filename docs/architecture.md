@@ -956,9 +956,9 @@ write-back.
 
 The guest's Shared pool (`pool.rs`, api.md "The guest's Shared pool") is a range of guest physical
 addresses with no RAM under it. The host names the addresses it can give in the config, and the
-device takes as many as its GPU device's memory heaps hold, every heap summed (`pool_range` in
-`graphics.rs`, `PoolConfig::sized`, the sum from `GpuDevice::memory_heaps_total`), which the host
-then reserves (`rvg_graphics_device_pool_range`). The pool's taker takes Shared blocks from its
+device takes as many as its GPU device's memory heaps hold, every heap summed, at most the guest's
+RAM that the config's memory map holds (`pool_range` in `graphics.rs`, `PoolConfig::sized`, the
+sum from `GpuDevice::memory_heaps_total`), which the host then reserves (`rvg_graphics_device_pool_range`). The pool's taker takes Shared blocks from its
 block source for the pool's own asks, and a take that fits no piece takes a block of its own length
 on its context's take worker, so only that take waits for the source's allocation. The pool's thread
 places each block, the takes' first, at the range's lowest free 2 MiB-aligned address, carves a
