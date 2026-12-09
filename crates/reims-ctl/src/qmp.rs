@@ -23,8 +23,10 @@ pub struct Qmp {
 
 impl Qmp {
     pub fn connect(socket: &Path, timeout: Duration) -> Result<Qmp> {
-        let s = UnixStream::connect(socket)
-            .with_context(|| format!("connect to {}", socket.display()))?;
+        let s = UnixStream::connect(socket);
+        #[cfg(test)]
+        trace::note(socket, || trace::connected(&s));
+        let s = s.with_context(|| format!("connect to {}", socket.display()))?;
         s.set_read_timeout(Some(timeout))?;
         s.set_write_timeout(Some(timeout))?;
         let mut q = Qmp {
@@ -43,7 +45,10 @@ impl Qmp {
 
     fn read(&mut self) -> Result<Value> {
         let mut line = String::new();
-        match self.reader.read_line(&mut line) {
+        let read = self.reader.read_line(&mut line);
+        #[cfg(test)]
+        trace::note(&self.socket, || trace::read(&read, &line));
+        match read {
             Ok(0) => bail!("QMP closed the connection"),
             Ok(_) => Ok(serde_json::from_str(&line)?),
             Err(e) => Err(self.failed(e)),
@@ -72,7 +77,10 @@ impl Qmp {
         }
         let mut bytes = serde_json::to_vec(&msg)?;
         bytes.push(b'\n');
-        if let Err(e) = self.writer.write_all(&bytes) {
+        let wrote = self.writer.write_all(&bytes);
+        #[cfg(test)]
+        trace::note(&self.socket, || trace::wrote(command, &wrote));
+        if let Err(e) = wrote {
             return Err(self.failed(e));
         }
         loop {
@@ -84,6 +92,72 @@ impl Qmp {
                 let desc = e.get("desc").and_then(Value::as_str).unwrap_or("error");
                 bail!("QMP {command}: {desc}");
             }
+        }
+    }
+}
+
+/// Tests' record of this client's steps on a socket a test follows: what each connect, write
+/// and read returned, and when, so that a test whose fake QMP goes quiet can say at which step
+/// and on which side it waited.
+#[cfg(test)]
+pub(crate) mod trace {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    /// The sockets followed: each with the start of its clock and its steps, in ms from that
+    /// start.
+    type Followed = Vec<(PathBuf, Instant, Vec<(f64, String)>)>;
+    static FOLLOWED: Mutex<Followed> = Mutex::new(Vec::new());
+
+    /// Records the client's steps on `socket`, timed from `t0`, until [`take`].
+    pub fn follow(socket: &Path, t0: Instant) {
+        let mut f = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+        f.retain(|(s, _, _)| s != socket);
+        f.push((socket.to_path_buf(), t0, Vec::new()));
+    }
+
+    /// Notes `what` as a step on `socket`, where it is followed.
+    pub(super) fn note(socket: &Path, what: impl FnOnce() -> String) {
+        let mut f = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, t0, steps)) = f.iter_mut().find(|(s, _, _)| s == socket) {
+            steps.push((t0.elapsed().as_secs_f64() * 1000.0, what()));
+        }
+    }
+
+    /// "ok", or the error, of a step that returned `r`.
+    pub fn outcome<T>(r: &std::io::Result<T>) -> String {
+        match r {
+            Ok(_) => "ok".to_string(),
+            Err(e) => format!("{e} ({:?})", e.kind()),
+        }
+    }
+
+    /// The step of a connect that returned `r`.
+    pub(super) fn connected<T>(r: &std::io::Result<T>) -> String {
+        format!("connect returned {}", outcome(r))
+    }
+
+    /// The step of a read of `line` that returned `r`.
+    pub(super) fn read(r: &std::io::Result<usize>, line: &str) -> String {
+        match r {
+            Ok(0) => "read: the connection closed".to_string(),
+            Ok(_) => format!("read {}", line.trim_end()),
+            Err(_) => format!("read failed: {}", outcome(r)),
+        }
+    }
+
+    /// The step of a write of `command` that returned `r`.
+    pub(super) fn wrote(command: &str, r: &std::io::Result<()>) -> String {
+        format!("wrote {command}: {}", outcome(r))
+    }
+
+    /// The steps recorded on `socket`, which is followed no more.
+    pub fn take(socket: &Path) -> Vec<(f64, String)> {
+        let mut f = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+        match f.iter().position(|(s, _, _)| s == socket) {
+            Some(i) => f.remove(i).2,
+            None => Vec::new(),
         }
     }
 }

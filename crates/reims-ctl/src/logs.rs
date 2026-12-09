@@ -782,30 +782,91 @@ mod tests {
     /// answers.
     const ANSWERED: Duration = Duration::from_secs(60);
 
+    /// A fake QMP server's record: each command it was asked but qmp_capabilities, whole, and
+    /// its steps, each with its time in ms from the test's start.
+    struct Fake {
+        asked: Arc<Mutex<Vec<serde_json::Value>>>,
+        steps: Arc<Mutex<Vec<(f64, String)>>>,
+    }
+
     /// A QMP server at `sock` that greets, answers each command with `answer`, and records each
-    /// command but qmp_capabilities, whole.
-    fn fake_qmp(sock: &Path, answer: &'static str) -> Arc<Mutex<Vec<serde_json::Value>>> {
+    /// command but qmp_capabilities, whole. It serves one connection at a time, as QEMU's
+    /// monitor does, and notes each accept, write, read and connection's end, timed from `t0`.
+    fn fake_qmp(sock: &Path, answer: &'static str, t0: Instant) -> Fake {
+        use crate::qmp::trace::outcome;
         use std::io::BufRead;
         let listener = crate::os::UnixListener::bind(sock).unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let record = seen.clone();
+        let fake = Fake {
+            asked: Arc::default(),
+            steps: Arc::default(),
+        };
+        let (record, steps) = (fake.asked.clone(), fake.steps.clone());
+        let note = move |what: String| {
+            let at = t0.elapsed().as_secs_f64() * 1000.0;
+            steps.lock().unwrap().push((at, what));
+        };
         std::thread::spawn(move || {
-            for mut conn in listener.incoming().map_while(Result::ok) {
-                let _ = conn.write_all(b"{\"QMP\": {}}\n");
-                let reader = std::io::BufReader::new(conn.try_clone().unwrap());
-                for line in reader.lines().map_while(Result::ok) {
+            let mut incoming = listener.incoming();
+            for n in 1.. {
+                note(format!("waiting in accept for connection {n}"));
+                let conn = incoming.next().expect("a listener's connections never end");
+                note(format!("accept for connection {n} returned {}", outcome(&conn)));
+                let mut conn = match conn {
+                    Ok(conn) => conn,
+                    Err(_) => return,
+                };
+                let wrote = conn.write_all(b"{\"QMP\": {}}\n");
+                note(format!("connection {n}: greeting written: {}", outcome(&wrote)));
+                let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    let read = reader.read_line(&mut line);
+                    match read {
+                        Ok(0) => {
+                            note(format!("connection {n} ended: its read returned 0 bytes"));
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            let failed = outcome(&read);
+                            note(format!("connection {n} ended: its read failed: {failed}"));
+                            break;
+                        }
+                    }
                     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    note(format!("connection {n}: read {}", v["execute"]));
                     let reply = if v["execute"] == "qmp_capabilities" {
                         "{\"return\": {}}"
                     } else {
                         record.lock().unwrap().push(v);
                         answer
                     };
-                    let _ = conn.write_all(format!("{reply}\n").as_bytes());
+                    let wrote = conn.write_all(format!("{reply}\n").as_bytes());
+                    note(format!("connection {n}: reply written: {}", outcome(&wrote)));
                 }
             }
         });
-        seen
+        fake
+    }
+
+    /// The fakes' and the client's steps on each named socket, merged in time order, one a line:
+    /// what a test that waited on a fake prints where it fails.
+    fn record(fakes: &[(&str, &Path, &Fake)]) -> String {
+        let mut steps = Vec::new();
+        for (name, sock, fake) in fakes {
+            for (at, s) in crate::qmp::trace::take(sock) {
+                steps.push((at, format!("{name} client: {s}")));
+            }
+            for (at, s) in fake.steps.lock().unwrap().iter() {
+                steps.push((*at, format!("{name} fake: {s}")));
+            }
+        }
+        steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out = "the steps, in ms from the test's start:\n".to_string();
+        for (at, s) in steps {
+            out += &format!("{at:10.3} {s}\n");
+        }
+        out
     }
 
     /// A stopped VM's state.txt says why it stopped, and whether the degradation counts in its
@@ -867,10 +928,11 @@ mod tests {
             s
         };
         let (written, refused) = (socket("written"), socket("refused"));
-        let asked = fake_qmp(&written, "{\"return\": {}}");
+        let t0 = Instant::now();
+        let asked = fake_qmp(&written, "{\"return\": {}}", t0).asked;
         let no = "{\"error\": {\"class\": \"GenericError\", \
                   \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
-        let _ = fake_qmp(&refused, no);
+        let _ = fake_qmp(&refused, no, t0);
         let wrote = ask_counts(&written, ANSWERED);
         let not = ask_counts(&refused, ANSWERED);
         let none = ask_counts(&socket("none"), ANSWERED);
@@ -917,32 +979,43 @@ mod tests {
             s
         };
         let (written, refused) = (socket("written"), socket("refused"));
-        let asked = fake_qmp(&written, "{\"return\": {}}");
+        // Where an ask fails, the failure prints both sides' steps on each socket.
+        let t0 = Instant::now();
+        crate::qmp::trace::follow(&written, t0);
+        crate::qmp::trace::follow(&refused, t0);
+        let asked = fake_qmp(&written, "{\"return\": {}}", t0);
         let no = "{\"error\": {\"class\": \"GenericError\", \
                   \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
-        let refusals = fake_qmp(&refused, no);
+        let refusals = fake_qmp(&refused, no, t0);
         let apart = Duration::from_millis(300);
         let started = Instant::now();
         let wrote = ask_pacing(&written, apart, ANSWERED);
-        assert!(started.elapsed() >= apart);
+        let first_took = started.elapsed();
         let not = ask_pacing(&refused, apart, ANSWERED);
         for s in [&written, &refused] {
             let _ = std::fs::remove_file(s);
         }
+        let steps = record(&[
+            ("written", &written, &asked),
+            ("refused", &refused, &refusals),
+        ]);
+        assert!(first_took >= apart, "{steps}");
         // What each ask said first: where one failed, its line says why.
         assert_eq!(
             wrote,
             "degradation counts: the library wrote them into logs/qemu.log for this report, where \
              it had counted any\npacing: the library wrote its line over the 0 s between two asks \
-             into logs/qemu.log, where its build writes one"
+             into logs/qemu.log, where its build writes one",
+            "{steps}"
         );
         assert_eq!(
             not,
             "degradation counts: not written for this report: QMP qom-set: Property \
-             'vmware-svga.x-write-counts' not found"
+             'vmware-svga.x-write-counts' not found",
+            "{steps}"
         );
-        assert_eq!(asked.lock().unwrap().len(), 2);
-        assert_eq!(refusals.lock().unwrap().len(), 1);
+        assert_eq!(asked.asked.lock().unwrap().len(), 2, "{steps}");
+        assert_eq!(refusals.asked.lock().unwrap().len(), 1, "{steps}");
     }
 
     /// The library's build is the last a QEMU log names: a report's ask's line, or the line its
