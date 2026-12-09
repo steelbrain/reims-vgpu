@@ -129,7 +129,8 @@ struct ScanoutLog {
     /// The host keeps a log. One that keeps none answers every ask that the guest wrote the
     /// scanout, as a host with no log does.
     kept: bool,
-    /// The guest wrote the scanout since the last ask: the next ask answers so, and clears it.
+    /// The guest wrote the scanout since the last ask: the next ask of a span answers so, and
+    /// clears it.
     written: bool,
     /// The asks, in order: the display, and the span asked, or `None` for a watch's end.
     asks: Vec<(u32, Option<(u64, u64)>)>,
@@ -166,7 +167,8 @@ impl Host for TestHost {
     fn scanout_written(&self, display: u32, span: Option<(u64, u64)>) -> bool {
         let mut log = self.scanout_log.lock();
         log.asks.push((display, span));
-        !log.kept || std::mem::take(&mut log.written)
+        // A watch's end reads nothing of the log, so it leaves a write for the next watch's ask.
+        !log.kept || (span.is_some() && std::mem::take(&mut log.written))
     }
     fn ring_degraded(&self, kind: RingDegradation) {
         self.degraded.lock().push(kind);
@@ -1360,7 +1362,11 @@ fn a_refresh_presents_the_scanout_only_when_the_host_saw_it_written() {
     for _ in 0..REFRESHES {
         refresh(&mut rig);
     }
-    assert_eq!(rig.told(), [], "a refresh over unwritten pages showed the scanout");
+    assert_eq!(
+        rig.told(),
+        [],
+        "a refresh over unwritten pages showed the scanout"
+    );
     let span = Some((alloc, 128 * 3 + 16 * 4));
     assert_eq!(
         std::mem::take(&mut rig.scanout_log.lock().asks),
@@ -1381,13 +1387,19 @@ fn a_refresh_presents_the_scanout_only_when_the_host_saw_it_written() {
     refresh(&mut rig);
     refresh(&mut rig);
     assert_eq!(rig.told(), []);
-    assert_eq!(std::mem::take(&mut rig.scanout_log.lock().asks), [(0, None)]);
+    assert_eq!(
+        std::mem::take(&mut rig.scanout_log.lock().asks),
+        [(0, None)]
+    );
 
     // It shows the scanout again: a new watch asks, and shows what the log saw.
     rig.shows.store(true, Ordering::SeqCst);
     refresh(&mut rig);
     assert_eq!(rig.told(), [Told::Present]);
-    assert_eq!(std::mem::take(&mut rig.scanout_log.lock().asks), [(0, span)]);
+    assert_eq!(
+        std::mem::take(&mut rig.scanout_log.lock().asks),
+        [(0, span)]
+    );
     assert_eq!(
         counts,
         (1..=REFRESHES + 5).collect::<Vec<_>>(),
@@ -1400,7 +1412,10 @@ fn a_refresh_presents_the_scanout_only_when_the_host_saw_it_written() {
     rig.told();
     rig.refresh();
     rig.refresh();
-    assert_eq!(std::mem::take(&mut rig.scanout_log.lock().asks), [(0, None)]);
+    assert_eq!(
+        std::mem::take(&mut rig.scanout_log.lock().asks),
+        [(0, None)]
+    );
     assert_eq!(rig.told(), []);
 }
 

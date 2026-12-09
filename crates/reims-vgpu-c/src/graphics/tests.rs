@@ -383,7 +383,10 @@ fn a_callback_table_without_scanout_written_is_taken_and_keeps_no_log() {
     };
     // SAFETY: a live table, its size the field's offset.
     let read = unsafe { sized::read(&cb) }.unwrap().unwrap();
-    assert!(read.scanout_written.is_none(), "the field past the size was read");
+    assert!(
+        read.scanout_written.is_none(),
+        "the field past the size was read"
+    );
     let whole = RvgGraphicsCallbacks {
         struct_size: size_of::<RvgGraphicsCallbacks>() as u32,
         ..cb

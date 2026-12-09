@@ -5875,7 +5875,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     }
 
     fn scanout_written(&self, display: u32, span: Option<(u64, u64)>) -> bool {
-        self.callbacks.scanout_written.as_ref().is_none_or(|f| f(display, span))
+        self.callbacks
+            .scanout_written
+            .as_ref()
+            .is_none_or(|f| f(display, span))
     }
 
     fn unroute_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32) {
