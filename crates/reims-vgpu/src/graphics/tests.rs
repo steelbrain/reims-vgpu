@@ -10213,8 +10213,12 @@ fn a_present_waits_for_the_command_buffer_that_wrote_its_surface() {
 fn a_present_shown_late_logs_its_last_writer_to_finish() {
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_unrefreshed(&raised);
-    // The platform's clock 10 ms on, so the times counted back from it lie after its start.
-    platform.world().clock.advance(Duration::from_millis(10));
+    // The platform's clock set to rt's host clock. The line counts the buffer's GPU times back
+    // from its completion's post on rt's clock, against the platform's, which stands still: from
+    // rt's reading here, they lie after the platform clock's start unless the post comes more
+    // than the host's uptime later.
+    let now = metal2vulkan_runtime::host_time();
+    platform.world().clock.advance(Duration::from_nanos(now));
     let (mut guest, mut ring) = surface_and_queue(&device);
     let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
     ring.publish(command_buffer_at(obj(1, 1), 100, 4));
@@ -10226,9 +10230,13 @@ fn a_present_shown_late_logs_its_last_writer_to_finish() {
     let ids = committed(&platform, 2);
     let world = platform.world();
     let done = |id| world.complete(id, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller);
-    // Buffer 5 ran on the GPU for 2 ms, ending 1 ms ago on the platform's clock.
+    // Buffer 5 ran on the GPU for 2 ms, ending 1 ms ago on rt's clock.
     let start = metal2vulkan_runtime::host_time().saturating_sub(3_000_000);
     assert!(world.set_gpu_times(ids[1], start, start + 2_000_000));
+    // A stall of the host's between the GPU times' read and the buffer's completion leaves the
+    // line's GPU run as it is: the line counts the run back from the completion's post on rt's
+    // clock, which the stall moves on, against the platform's, which stands still.
+    std::thread::sleep(Duration::from_millis(20));
     assert!(done(ids[0]));
     assert!(done(ids[1]));
     let seqno = guest.seqno;
