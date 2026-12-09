@@ -1142,6 +1142,8 @@ pub(crate) fn decode_op<P: Platform>(
         RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER => {
             let m: RgfxOpExecuteCommandsInBuffer = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.indirect_command_buffer_obj_id)?;
+            let range = (m.range_location, m.range_length);
+            objs.note_icb_execute(m.indirect_command_buffer_obj_id, range.0, range.1);
             enc.encode(
                 on,
                 RenderCmd::ExecuteCommandsInBuffer {

@@ -41,7 +41,7 @@ use reims_vgpu_vulkan::core::platform::icb::{
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::IcbDesc;
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -49,6 +49,7 @@ use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::FromBytes;
 
+use super::refused::Cause;
 use super::{
     DecodeError, Entry, GraphicsDecoder, ObjHandle, op_fault, read, refused, refused_raise,
     refusing,
@@ -150,24 +151,39 @@ fn resets(op: u16) -> bool {
 /// range, a blit's `resetCommandsInBuffer:`) or copies another command over it
 /// (`copyIndirectCommandBuffer:`), where the platform records the blit. A command the GPU encodes
 /// is not seen here. Empty in every run that refuses nothing, where each record costs one load.
+/// Each command is held with what the object its encode named was refused for, which a command
+/// buffer that executes it is told ([`GraphicsDecoder::note_icb_execute`]).
 #[derive(Debug, Default)]
 pub(crate) struct Dropped {
     /// How many commands `commands` holds, read with no lock.
     count: AtomicUsize,
-    commands: Mutex<BTreeSet<u64>>,
+    commands: Mutex<BTreeMap<u64, Cause>>,
 }
 
 impl Dropped {
     /// Whether command `index`'s draws and dispatches are dropped.
     fn holds(&self, index: u64) -> bool {
-        self.count.load(Ordering::Acquire) != 0 && self.commands.lock().contains(&index)
+        self.count.load(Ordering::Acquire) != 0 && self.commands.lock().contains_key(&index)
     }
 
-    /// Command `index`'s draws and dispatches are dropped.
-    fn mark(&self, index: u64) {
+    /// Command `index`'s draws and dispatches are dropped: its encode named an object refused for
+    /// `cause`.
+    fn mark(&self, index: u64, cause: Cause) {
         let mut commands = self.commands.lock();
-        commands.insert(index);
+        let was = commands.get(&index).copied();
+        commands.insert(index, cause.worse(was));
         self.count.store(commands.len(), Ordering::Release);
+    }
+
+    /// What the dropped commands `len` from `start` named was refused for, memory's over any
+    /// other's; `None` where none of them is dropped.
+    pub(crate) fn cause_in(&self, start: u64, len: u64) -> Option<Cause> {
+        if self.count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let end = start.saturating_add(len);
+        let commands = self.commands.lock();
+        (commands.range(start..end)).fold(None, |was, (_, &cause)| Some(cause.worse(was)))
     }
 
     /// The commands `len` from `start`, the guest reset them, are carried out again.
@@ -177,26 +193,27 @@ impl Dropped {
         }
         let end = start.saturating_add(len);
         let mut commands = self.commands.lock();
-        commands.retain(|&i| i < start || i >= end);
+        commands.retain(|&i, _| i < start || i >= end);
         self.count.store(commands.len(), Ordering::Release);
     }
 
-    /// The commands `len` from `start` that are dropped.
-    fn of(&self, start: u64, len: u64) -> Vec<u64> {
+    /// The commands `len` from `start` that are dropped, each with its cause.
+    fn of(&self, start: u64, len: u64) -> Vec<(u64, Cause)> {
         if self.count.load(Ordering::Acquire) == 0 {
             return Vec::new();
         }
         let end = start.saturating_add(len);
-        self.commands.lock().range(start..end).copied().collect()
+        let commands = self.commands.lock();
+        commands.range(start..end).map(|(&i, &c)| (i, c)).collect()
     }
 
     /// `len` commands of `source` from `from` are copied over `self`'s from `to`: each copied
-    /// command is dropped where its source is, and carried out where it is not.
+    /// command is dropped where its source is, with its cause, and carried out where it is not.
     pub(crate) fn copied(&self, source: &Dropped, from: u64, to: u64, len: u64) {
         let dropped = source.of(from, len);
         self.clear(to, len);
-        for index in dropped {
-            self.mark(to.saturating_add(index - from));
+        for (index, cause) in dropped {
+            self.mark(to.saturating_add(index - from), cause);
         }
     }
 }
@@ -268,6 +285,22 @@ impl<P: Platform> GraphicsDecoder<P> {
             self.store(m.obj_id, entry);
         }
         Ok(Ok(id))
+    }
+
+    /// Notes an execute of the `len` commands from `start` of the indirect command buffer
+    /// `obj_id` names, in the command buffer being walked: where one of them is dropped
+    /// ([`Dropped`]), its encode having named an object whose create the host refused, the
+    /// command buffer is told so, with that object's cause
+    /// ([`GraphicsDecoder::note_refused_named`]). The execute runs as before, the dropped
+    /// commands drawing and dispatching nothing. An execute whose range lies in a GPU buffer
+    /// (`executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:`) is not noted: its range
+    /// is not read here.
+    pub(crate) fn note_icb_execute(&self, obj_id: u64, start: u64, len: u64) {
+        if let Some((_, dropped)) = self.icb_of(obj_id)
+            && let Some(cause) = dropped.cause_in(start, len)
+        {
+            self.note_refused_named(cause);
+        }
     }
 
     /// The indirect command buffer `obj_id` names, where it is one the current context may name,
@@ -1090,9 +1123,13 @@ impl From<Raise> for Failure {
 }
 
 impl Failure {
-    /// Whether it names an object whose posted create the host refused ([`refused`]).
-    fn refused(&self) -> bool {
-        matches!(self, Failure::Raise(raise) if refused::is_refused(raise))
+    /// What the object it names, one whose posted create the host refused ([`refused`]), was
+    /// refused for; `None` where it names none.
+    fn refused(&self) -> Option<Cause> {
+        match self {
+            Failure::Raise(raise) if refused::is_refused(raise) => Some(refused::cause_of(raise)),
+            _ => None,
+        }
     }
 }
 
@@ -1212,8 +1249,8 @@ fn command_fields<'s, Cmd, M: Fn(Place<'s>) -> Made<Cmd>, R: Fn() -> Cmd>(
             };
             match send(walk) {
                 Ok(true) => {
-                    if resetting.take().is_some() {
-                        dropped.mark(index);
+                    if let Some((_, cause)) = resetting.take() {
+                        dropped.mark(index, cause);
                     }
                     Stop::Done
                 }
@@ -1221,7 +1258,7 @@ fn command_fields<'s, Cmd, M: Fn(Place<'s>) -> Made<Cmd>, R: Fn() -> Cmd>(
                 Err(raise) => match at.get() {
                     None => Stop::Take(Box::new(raise.into())),
                     // The reset of a field naming a refused object raised: that field's.
-                    Some(place) if resetting.get() == Some(place) => {
+                    Some(place) if resetting.get().map(|(at, _)| at) == Some(place) => {
                         Stop::At(place, Err(Box::new(raise.into())))
                     }
                     Some(place) => {
@@ -1308,7 +1345,7 @@ struct Walk<'w, 's, M, R> {
     make: &'w M,
     reset: &'w R,
     at: &'w Cell<Option<usize>>,
-    resetting: &'w Cell<Option<usize>>,
+    resetting: &'w Cell<Option<(usize, Cause)>>,
     failed: &'w Cell<usize>,
     dropped: &'w Dropped,
     /// The buffer's id and the command's index.
@@ -1322,8 +1359,8 @@ impl<'s, Cmd, M: Fn(Place<'s>) -> Made<Cmd>, R: Fn() -> Cmd> Iterator for Walk<'
     #[inline(always)]
     fn next(&mut self) -> Option<Cmd> {
         let (obj, index) = self.command;
-        if self.resetting.take().is_some() {
-            self.dropped.mark(index);
+        if let Some((_, cause)) = self.resetting.take() {
+            self.dropped.mark(index, cause);
         }
         loop {
             let field = self.fields.next()?;
@@ -1334,11 +1371,11 @@ impl<'s, Cmd, M: Fn(Place<'s>) -> Made<Cmd>, R: Fn() -> Cmd> Iterator for Walk<'
                 Made::Send(cmd) => return Some(cmd),
                 Made::Skip => {}
                 Made::Fail(failure) => match failure.refused() {
-                    true => {
-                        self.resetting.set(Some(place));
+                    Some(cause) => {
+                        self.resetting.set(Some((place, cause)));
                         return Some((self.reset)());
                     }
-                    false => {
+                    None => {
                         self.failed.set(self.failed.get() + 1);
                         self.tally.count(obj, index, Err(failure));
                     }
@@ -1378,11 +1415,14 @@ fn settle(
     reset: impl FnOnce() -> RaiseResult<()>,
 ) -> Carried {
     match done {
-        Err(failure) if failure.refused() => {
-            raised(reset())?;
-            dropped.mark(index);
-            Ok(())
-        }
+        Err(failure) => match failure.refused() {
+            Some(cause) => {
+                raised(reset())?;
+                dropped.mark(index, cause);
+                Ok(())
+            }
+            None => Err(failure),
+        },
         done => done,
     }
 }
@@ -2544,6 +2584,48 @@ mod tests {
     const VB: &str = "setVertexBuffer:offset:atIndex:";
     const FB: &str = "setFragmentBuffer:offset:atIndex:";
     const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:";
+
+    /// A command buffer that executes a range of an indirect command buffer holding a command
+    /// whose encode named an object whose create the host refused is told so, with that object's
+    /// cause, as one that names the object itself is (`decode::refused`); one whose range holds
+    /// no such command is told nothing. A command copied from a dropped one keeps its cause.
+    #[test]
+    fn an_execute_over_a_dropped_command_is_told_its_cause() {
+        use super::super::refused::Cause;
+        let (p, mut dec) = setup();
+        dec.refuse(99, RGFX_CMD_BUFFER_CREATE, Cause::Memory);
+        let vb = |obj_id, index| {
+            let at = RgfxIcbBuffer {
+                obj_id,
+                offset: 0,
+                index: 0,
+                reserved_14: 0,
+            };
+            record(RGFX_ICB_OP_VERTEX_BUFFER, index, &at)
+        };
+        let drawn = |index| record(RGFX_ICB_OP_DRAW, index, &draw(4));
+        // Command 1's vertex buffer was refused for memory: it is dropped.
+        let records = [vb(2, 0), drawn(0), vb(99, 1), drawn(1)];
+        assert_eq!(
+            encodes_of(&p, &mut dec, RENDER_ICB, &records),
+            [VB, DRAW, "reset"]
+        );
+        let told = |dec: &Dec, start, len| {
+            dec.told.set(None);
+            dec.note_icb_execute(RENDER_ICB, start, len);
+            dec.told.get()
+        };
+        assert_eq!(told(&dec, 0, 1), None, "command 0 alone");
+        assert_eq!(told(&dec, 0, 2), Some(Cause::Memory));
+        assert_eq!(told(&dec, 1, 4), Some(Cause::Memory));
+        assert_eq!(told(&dec, 2, 2), None, "past the dropped command");
+        // Its copy over command 3 keeps the cause; the guest's reset of command 1 ends it there.
+        let (_, dropped) = dec.icb_of(RENDER_ICB).expect("the render ICB");
+        dropped.copied(dropped, 1, 3, 1);
+        dropped.clear(1, 1);
+        assert_eq!(told(&dec, 0, 2), None, "reset by the guest");
+        assert_eq!(told(&dec, 3, 1), Some(Cause::Memory), "the copy");
+    }
 
     /// An encode of a command that names an object whose create the host refused drops the
     /// command's draws ([`Dropped`]): the encode is dropped and the command reset; its later

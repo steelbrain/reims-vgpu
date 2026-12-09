@@ -189,6 +189,15 @@ pub(crate) fn is_refused(raise: &Raise) -> bool {
     matches!(raise.origin(), Origin::Boundary(site) if site == SITE || site == SITE_MEMORY)
 }
 
+/// What the object `raise`, one [`is_refused`] takes, named was refused for: memory where its
+/// [`reference()`] said so, anything else otherwise.
+pub(crate) fn cause_of(raise: &Raise) -> Cause {
+    match raise.origin() {
+        Origin::Boundary(site) if site == SITE_MEMORY => Cause::Memory,
+        _ => Cause::Other,
+    }
+}
+
 /// `got`, a nil-allowed resolve, with an object whose create the host refused resolved to nil:
 /// an entry of a use list.
 #[inline]

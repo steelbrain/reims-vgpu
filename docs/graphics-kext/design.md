@@ -5577,8 +5577,9 @@ referenced an invalid resource: `RGFX_CB_INTERNAL` with
 `MTLCommandBufferErrorOutOfMemory` (8) where an object it named was refused for
 memory (the platform's device or host memory ran out, or it refused an import
 of the guest's memory), else `RGFX_CB_INVALID_RESOURCE` with 9. Any op that
-names one counts, a binding no draw reads among them. A platform error
-stands over it. The guest's bundle notes the buffer's signals of
+names one counts, a binding no draw reads among them; an execute of an indirect
+command buffer's commands counts where a command in its range was dropped so. A
+platform error stands over it. The guest's bundle notes the buffer's signals of
 plain events at such a completion, as at an `OK` one, so a later buffer that
 waits for one is not held. A buffer with a pass the
 platform makes no encoder of (on the Vulkan platform, a pass its runtime

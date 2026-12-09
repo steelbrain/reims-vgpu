@@ -882,6 +882,7 @@ pub(crate) fn decode_op<P: Platform>(
             let m: RgfxComputeOpExecuteCommandsInBuffer = body(tag, payload)?;
             // The ICB must name an object.
             let icb = objs.require_indirect_command_buffer(m.indirect_command_buffer_obj_id)?;
+            objs.note_icb_execute(m.indirect_command_buffer_obj_id, m.location, m.length);
             enc.encode(
                 on,
                 ComputeCmd::ExecuteCommandsInBuffer {

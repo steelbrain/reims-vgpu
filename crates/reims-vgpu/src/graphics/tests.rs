@@ -12335,6 +12335,155 @@ fn an_icb_is_written_through_slots_and_executed_through_the_rings() {
     icb_through_the_rings(true);
 }
 
+/// A command buffer that executes a range of an indirect command buffer holding a command whose
+/// encode named a buffer the platform refused for want of memory fails with Metal's out-of-memory
+/// error, as one that names the buffer itself does (`decode::refused`): the command is dropped
+/// and the execute runs. One whose range holds no such command completes.
+#[test]
+fn an_execute_over_a_command_naming_a_refused_buffer_fails_its_buffer() {
+    use reims_vgpu_graphics::icb::{
+        RGFX_ICB_OP_DISPATCH_THREADGROUPS, RGFX_ICB_OP_KERNEL_BUFFER, RgfxIcbBuffer,
+        RgfxIcbDispatch, RgfxIcbRecord,
+    };
+    use reims_vgpu_graphics::ops::compute::{
+        RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER, RgfxComputeOpExecuteCommandsInBuffer,
+    };
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxComputePassDesc,
+    };
+    use reims_vgpu_vulkan::core::testkit::Step;
+    const SUBMIT_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const COMPLETE_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    const RING_DATA: u32 = 0x1_0000;
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_LO.into(),
+        RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let rings = (SUBMIT_OFF, COMPLETE_OFF);
+    assert_eq!(
+        create_queue(&device, &mut guest, 1, 1, rings, RING_DATA, 0),
+        RGFX_STATUS_OK
+    );
+    handle_made(&device, SUBMIT_OFF);
+    let (refused, icb) = (obj(1, 2), obj(1, 50));
+    (platform.faults()).at(
+        "MTLDevice",
+        "newBufferWithDescriptor:",
+        0,
+        Fault::OutOfMemory,
+    );
+    guest.send(&device, buffer_create(refused));
+    // Made as the script answers, as in `icb_through_the_rings`.
+    platform.script().push(
+        "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
+        Step::value(()),
+    );
+    platform
+        .script()
+        .always("indirectComputeCommandAtIndex:", Step::value(()));
+    guest.send(
+        &device,
+        RgfxIcbCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_ICB_CREATE,
+                size: 0,
+                seqno: 0,
+            },
+            obj_id: icb,
+            max_command_count: 4,
+            command_types: 0x20,
+            max_kernel_buffer_bind_count: 1,
+            ..RgfxIcbCreate::default()
+        }
+        .as_bytes()
+        .to_vec(),
+    );
+    let state = RgfxIcbState::read_from_bytes(&next_event(&mut guest, RGFX_EVT_ICB_STATE)).unwrap();
+    assert_eq!(state.status, RGFX_STATUS_OK);
+    // The CPU's encodes of command 1: its kernel buffer, the refused one, then its dispatch.
+    let record = |op: u16, body: &[u8]| {
+        let mut r = RgfxIcbRecord {
+            op,
+            size: (8 + body.len()) as u16,
+            command_index: 1,
+        }
+        .as_bytes()
+        .to_vec();
+        r.extend_from_slice(body);
+        r
+    };
+    let mut write = RgfxIcbWrite {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_ICB_WRITE,
+            size: 0,
+            seqno: 0,
+        },
+        obj_id: icb,
+    }
+    .as_bytes()
+    .to_vec();
+    let kernel_buffer = RgfxIcbBuffer {
+        obj_id: refused,
+        offset: 0,
+        index: 0,
+        reserved_14: 0,
+    };
+    write.extend(record(RGFX_ICB_OP_KERNEL_BUFFER, kernel_buffer.as_bytes()));
+    let dispatch = RgfxIcbDispatch {
+        grid: [1, 1, 1],
+        threadgroup: [32, 1, 1],
+    };
+    write.extend(record(
+        RGFX_ICB_OP_DISPATCH_THREADGROUPS,
+        dispatch.as_bytes(),
+    ));
+    guest.send(&device, write);
+    carried_out_of(&device, &mut guest, 1);
+    assert_eq!(device.decoder_refused_ids(), [refused]);
+
+    let mut ring = QueueRing::new(&device, SUBMIT_OFF, COMPLETE_OFF, u64::from(RING_DATA));
+    for (cb, location, length) in [(100, 0, 4), (101, 2, 2)] {
+        let execute = RgfxComputeOpExecuteCommandsInBuffer {
+            indirect_command_buffer_obj_id: icb,
+            location,
+            length,
+        };
+        let ops = [
+            op_of(
+                RGFX_OP_ENCODER_BEGIN_COMPUTE,
+                RgfxComputePassDesc::default().as_bytes(),
+            ),
+            op_of(
+                RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER,
+                execute.as_bytes(),
+            ),
+            op_of(RGFX_OP_ENCODER_END, &[]),
+        ];
+        let ops: Vec<(u16, &[u8])> = ops.iter().map(|(tag, body)| (*tag, &body[..])).collect();
+        ring.send(&device, command_buffer_of(obj(1, 1), cb, &ops));
+    }
+    committed(&platform, 2);
+    platform.world().complete_all(CompleteOn::Caller);
+    for (cb, status, code) in [(100, RGFX_CB_INTERNAL, 8), (101, RGFX_CB_OK, 0)] {
+        let done = ring.event().expect("the buffer's completion");
+        let done = RgfxCbComplete::read_from_bytes(&done).unwrap();
+        assert_eq!(
+            (done.cb_obj_id, done.status, done.error_code),
+            (cb, status, code)
+        );
+    }
+    assert!(!ring.has_event());
+    assert_eq!(
+        (platform.call_log()).count("executeCommandsInBuffer:withRange:"),
+        2,
+        "the executes run"
+    );
+}
+
 /// An indirect command buffer made, its command 1 written by the CPU (as slots where `slots`, as
 /// records else), and executed by a command buffer posted after.
 fn icb_through_the_rings(slots: bool) {
