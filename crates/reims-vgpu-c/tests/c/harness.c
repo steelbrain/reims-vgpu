@@ -137,6 +137,7 @@ static void check_graphics(void) {
                                NULL,
                                NULL,
                                NULL,
+                               NULL,
                                NULL};
     RvgGraphicsDeviceConfig c = {
         sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, 0, NULL, 0, 0, 0, 0, 0, NULL, 0};
