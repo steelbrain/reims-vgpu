@@ -307,6 +307,11 @@ does not say why, its buffers fail with 9 even where memory was the cause: a buf
 pages, a resource placed in a heap, a texture over a buffer or an IOSurface, an event, fence,
 sampler, depth/stencil state, video session or pipeline
 (`crates/reims-vgpu/src/graphics/decode/refused.rs`).
+The guest's bundle takes a completion with `RGFX_CB_INTERNAL` and code 8, which a buffer the
+platform itself failed with `MTLCommandBufferErrorOutOfMemory` also carries, as one whose signals
+the host ran, and notes the plain events it signalled at their values, so a later buffer that
+waits on one is not held at its post, where it would otherwise be held, its accesses named only at
+its scheduling.
 A texture whose create was refused, named by its resource id inside an argument buffer, reads as
 zeros, and such a sampler samples as rt's default sampler, the elements rt writes at every index
 no object holds.
