@@ -249,7 +249,10 @@ mod tests {
         assert_eq!(seen.get("report-pacing").map(Vec::len), Some(1));
         assert_eq!(seen.get("restart").map(Vec::len), Some(1));
         let shared: Vec<_> = seen.iter().filter(|(_, at)| at.len() > 1).collect();
-        assert!(shared.is_empty(), "tags of more than one test's directory: {shared:?}");
+        assert!(
+            shared.is_empty(),
+            "tags of more than one test's directory: {shared:?}"
+        );
     }
 
     /// A stand-in program runs as soon as it is written while other tests fork: each forked
