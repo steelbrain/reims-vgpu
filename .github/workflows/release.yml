@@ -267,7 +267,9 @@ jobs:
       # privileged, so it sees the runner's /dev/kvm. Its first line says whether there is one,
       # and each entry's line its seconds to the live session and its restarts. Without KVM it
       # boots nothing and fails, so this job fails and the release's notes say that Reims OS's
-      # jobs failed.
+      # jobs failed. The VMs run on the QEMU that reims-ctl runs, from the reims-vgpu package
+      # os/build-pkgs.sh built above (whose dependencies that step installed): its UEFI firmware
+      # and SeaBIOS are the ones its install carries, the check's defaults for that QEMU.
       - name: os/check-boot.sh
         id: check-boot
         timeout-minutes: 10
@@ -279,12 +281,9 @@ jobs:
             echo "::error::this runner gives no KVM (/dev/kvm): the ISO's boot entries were not booted"
             exit 1
           fi
-          # virtio-vga is a module of QEMU's, and holds a virtio-gpu device, another; SeaBIOS is
-          # the BIOS boot's firmware.
-          pacman -S --noconfirm --needed qemu-base qemu-hw-display-virtio-vga \
-            qemu-hw-display-virtio-gpu edk2-ovmf seabios python
-          QEMU=/usr/bin/qemu-system-x86_64 OVMF_CODE=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
-            OVMF_VARS=/usr/share/edk2/x64/OVMF_VARS.4m.fd \
+          pacman -U --noconfirm "$GITHUB_WORKSPACE"/out/repo/reims-vgpu-[0-9]*-x86_64.pkg.tar.zst
+          pacman -S --noconfirm --needed python
+          QEMU=/opt/reims-vgpu/qemu/bin/qemu-system-x86_64 \
             os/check-boot.sh "$GITHUB_WORKSPACE/out/iso" "$GITHUB_WORKSPACE/out/check-boot"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.check-boot.outcome != 'skipped' }}

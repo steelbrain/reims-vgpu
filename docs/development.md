@@ -255,8 +255,11 @@ its screen set-up on a release's runner, and on the same QEMU and OVMF in the la
 busy and QEMU's main loop idle, until a QMP command released it. The restart is printed on the
 entry's line (`restarts=1`) with the CPU seconds of QEMU's main thread and vCPU threads over the
 quiet seconds, the stalled attempt's serial log and screendump are kept, and a second stall
-fails the entry. The check reads QEMU's own log of the serial console from the VM's start, not
-the script's socket, which gets only what the VM writes while it is connected;
+fails the entry. The release's job runs these boots on the QEMU of the reims-vgpu package it has
+just built, with that install's own UEFI firmware and SeaBIOS, rather than on Arch Linux's, whose
+qemu-system-x86 11.1.4-1 with edk2-ovmf 202611-1 stalls in OVMF on about one UEFI boot in six
+until a QMP command wakes it. The check reads QEMU's own log of the serial console from the VM's
+start, not the script's socket, which gets only what the VM writes while it is connected;
 `os/check-boot-test.py` tests it. These entries have not been booted on a machine with an NVIDIA
 card: the release job and the lab (`os/check-iso.sh`, `os/check-boot.sh`) boot the ISO in VMs
 alone.
