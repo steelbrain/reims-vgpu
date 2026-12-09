@@ -114,6 +114,11 @@ msys2_ours() {
         .github/third-party/libidn2/COPYING.unicode
       ;;
     gnutls) printf '%s\n' LICENSES/LGPL-2.1-or-later.txt LICENSES/GPL-3.0-or-later.txt ;;
+    gstreamer) printf '%s\n' LICENSES/LGPL-2.1-or-later.txt ;;
+    # BSD-2-Clause and GPL-2.0-or-later: the library, liblz4, is under the BSD-2-Clause, whose
+    # terms, with lz4's copyright line, are the comment atop its lz4.h; its programs are under
+    # the GPL.
+    lz4) printf '%s\n' .github/third-party/lz4/BSD-2-Clause.txt LICENSES/GPL-2.0-or-later.txt ;;
     # BSD-3-Clause, whose terms are p11-kit's own COPYING.
     p11-kit) printf '%s\n' .github/third-party/p11-kit/COPYING ;;
   esac
