@@ -16046,6 +16046,60 @@ fn a_guest_s_pool_block_is_taken_held_by_its_heap_and_given_back() {
     assert_eq!(device.decoder_object_count(), 0);
 }
 
+/// A heap over a block of the Shared pool whose create the platform refuses for want of memory
+/// stands refused for memory (`decode::refused::Cause::Memory`), so a command buffer that names it
+/// fails with Metal's out-of-memory error, as a heap's over the guest's memory does
+/// (`a_buffer_naming_an_object_refused_for_memory_fails_out_of_memory`); one refused for anything
+/// else stands refused for something else.
+#[test]
+fn a_heap_over_the_pool_refused_for_memory_stands_refused_for_memory() {
+    use decode::refused::Cause;
+    const BASE: u64 = 52 << 30;
+    let (added, adds) = std::sync::mpsc::channel();
+    let added = Mutex::new(added);
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            raise_interrupt: Some(Arc::new(|_| {})),
+            pool_add: Some(Arc::new(move |at, _, _| {
+                let _ = added.lock().send(at);
+            })),
+            pool_remove: Some(Arc::new(|_, _| {})),
+            ..GraphicsCallbacks::default()
+        },
+        pool: Some(PoolConfig {
+            physical_address: BASE,
+            physical_length: 4 << 30,
+        }),
+        guest_arch: GuestArch::X86_64,
+        ..GraphicsConfig::default()
+    };
+    let platform = Arc::new(FakePlatform::new());
+    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_POOL >> 32) as u32,
+    );
+    let at = adds.recv_timeout(Duration::from_secs(10)).unwrap();
+    device.pool_added(at).unwrap();
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    guest.send(&device, pool_take(1, 0x2_0000));
+    assert_eq!(pool_block(&mut guest), (RGFX_STATUS_OK, 0, 0x2_0000, 0));
+    let faults = platform.faults();
+    for (obj_id, offset, fault) in [
+        (obj(1, 1), 0, Fault::OutOfMemory),
+        (obj(1, 2), 0x1_0000, Fault::Nil),
+    ] {
+        faults.at("MTLDevice", "newHeapWithDescriptor:", 0, fault);
+        guest.send(&device, heap_over_pool(obj_id, offset, 0x1_0000));
+        carried_out_of(&device, &mut guest, 1);
+    }
+    assert_eq!(
+        device.decoder_refused_causes(),
+        [(obj(1, 1), Cause::Memory), (obj(1, 2), Cause::Other)]
+    );
+}
+
 /// A guest of either architecture is offered the pool where its device has one, and a guest of a
 /// device with none is offered none
 #[test]

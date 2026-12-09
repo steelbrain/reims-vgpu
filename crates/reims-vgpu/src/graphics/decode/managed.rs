@@ -2854,6 +2854,65 @@ mod tests {
         }
     }
 
+    /// A `Managed` buffer's create whose buffer the platform refuses for want of memory answers
+    /// [`DecodeError::OutOfMemory`], which stands its id refused for memory
+    /// ([`super::super::refused::Cause::Memory`]), whichever create it is: over a block of the
+    /// region (`BUFFER_OVER_HOST_MEMORY`), at an offset in a heap (`BUFFER_MANAGED_AT_OFFSET`),
+    /// over a CPU copy (`MANAGED_BUFFER_CREATE`). One the platform refuses for anything else
+    /// answers [`DecodeError::Refused`].
+    #[test]
+    fn a_managed_buffer_refused_for_memory_answers_out_of_memory() {
+        let mut r = rig(false);
+        let at = BLOCKS + 0x4_0000;
+        assert_eq!(
+            r.send(&RgfxHeapOverHostMemory {
+                header: header(RGFX_CMD_HEAP_OVER_HOST_MEMORY),
+                obj_id: 30,
+                gpu_address: 0x2_0000_0000,
+                region_offset: at,
+                size_bytes: 0x2_0000,
+                options: 0,
+                heap_type: 1,
+            }),
+            Ok(())
+        );
+        let at_offset = RgfxBufferManagedAtOffset {
+            header: header(RGFX_CMD_BUFFER_MANAGED_AT_OFFSET),
+            obj_id: 11,
+            gpu_address: 0x1_0000_0000 + 11 * 0x10_0000,
+            heap_obj_id: 30,
+            offset: 0x3000,
+            length: 0x100,
+            options: MANAGED,
+            reserved_3c: 0,
+        };
+        for (step, answer) in [
+            (Step::OutOfMemory, Err(DecodeError::OutOfMemory)),
+            (Step::Nil, Err(DecodeError::Refused)),
+        ] {
+            r.p.script().push("newBufferWithDescriptor:", step.clone());
+            assert_eq!(r.buffer(10, BLOCKS, 0x100, MANAGED), answer, "{step:?}");
+            r.p.script().push("newBufferWithDescriptor:", step.clone());
+            assert_eq!(r.send(&at_offset), answer, "{step:?}");
+        }
+
+        let (mut r, ram, page) = pages_rig();
+        let copies = shared_copies(&mut r, &ram, page);
+        for (step, answer) in [
+            (Step::OutOfMemory, Err(DecodeError::OutOfMemory)),
+            (Step::Nil, Err(DecodeError::Refused)),
+        ] {
+            for (cpu, _) in copies {
+                r.p.script().push("newBufferWithDescriptor:", step.clone());
+                assert_eq!(
+                    r.send(&managed_over(60, cpu, 0x300, MANAGED)),
+                    answer,
+                    "copy {cpu}, {step:?}"
+                );
+            }
+        }
+    }
+
     /// A `MANAGED_BUFFER_CREATE` whose buffer the platform refuses is refused, as Metal's answers
     /// nil, with no other buffer made over its CPU copy in its place.
     #[test]
