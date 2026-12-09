@@ -32,7 +32,8 @@
 #                   tests/video_h265_tests.cpp, tests/video_driver_tests.cpp), and that the bundle
 #                   parks no object in its caller's autorelease pool to read a pointer into it
 #                   (tests/bundle_autorelease_check.py, over the built bundle) nor through an
-#                   out-parameter that names no ownership (the same, over src).
+#                   out-parameter that names no ownership (the same, over src), and that each
+#                   device makes one copy reserve, once, as it starts (tests/copy_reserve_check.py).
 #                   With ARCH=arm64 the arch's checks run natively instead, over the
 #                   arm64 bundle, as `make -C .. test` runs them on an Apple-silicon Mac
 #                   in BUILD=build/arm64.
@@ -482,6 +483,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(AIR_LIB) $(AIR_OLD_LIB) $(AIR_11_LIB) $(AI
 	bash tests/bundle_sync_check.sh $(BUNDLEBIN) src $(WRAP_OBJ_NAT) $(CORE_OBJ_NAT)
 	bash tests/bundle_log_check.sh $(BUNDLEBIN) Info.plist src/RgfxLog.hpp
 	python3 -I -B tests/bundle_autorelease_check.py --sources src $(BUNDLEBIN)
+	python3 -I -B tests/copy_reserve_check.py src
 
 # The bundle's reads through a pointer into an object, in the built bundle of ARCH alone
 # (tests/bundle_autorelease_check.py): `make -C .. test` runs it for arm64e, the arm64 guests'

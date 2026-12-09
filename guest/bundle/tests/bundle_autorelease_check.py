@@ -424,8 +424,11 @@ def without_comments(text):
             q, j = text[i], i + 1
             while j < n and text[j] != q and text[j] != "\n":
                 j += 2 if text[j] == "\\" else 1
-            j = min(j + 1, n)
-            out.append(q + " " * max(0, j - i - 2) + (q if j - i >= 2 else ""))
+            if j < n and text[j] == q:
+                j += 1
+                out.append(q + " " * (j - i - 2) + q)
+            else:
+                out.append(" " * (j - i))  # no closing quote on its line: the newline stays
             i = j
         else:
             out.append(text[i])
