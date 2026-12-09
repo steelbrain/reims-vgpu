@@ -66,7 +66,7 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let state = match runtime::pid(vm) {
         Some(p) => format!(
             "running, pid {p}\n{}\n",
-            ask_pacing(&vm.qmp_socket(), PACING_SPAN)
+            ask_pacing(&vm.qmp_socket(), PACING_SPAN, COUNTS_WAIT)
         ),
         None => stopped_state(&runtime::tail(&vm.qemu_log(), usize::MAX)),
     };
@@ -117,16 +117,17 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
 
 /// Asks the VM on QMP's `socket` to write its library's degradation counts into its QEMU log now
 /// (reims-graphics-pci's [`COUNTS_PROPERTY`]), with its build and, at an ask 2 to 60 s after
-/// another, its pacing line. A VM on VMware SVGA has no such property, and QMP says so.
-fn ask(socket: &Path) -> Result<()> {
-    let mut qmp = crate::qmp::Qmp::connect(socket, COUNTS_WAIT)?;
+/// another, its pacing line. A VM on VMware SVGA has no such property, and QMP says so. It waits
+/// up to `wait` for QMP's greeting and each answer: [`COUNTS_WAIT`] for a report.
+fn ask(socket: &Path, wait: Duration) -> Result<()> {
+    let mut qmp = crate::qmp::Qmp::connect(socket, wait)?;
     let set = json!({ "path": DISPLAY_PATH, "property": COUNTS_PROPERTY, "value": true });
     qmp.execute("qom-set", Some(set)).map(drop)
 }
 
 /// [`ask`]s once: state.txt's line that says whether the library wrote its counts.
-fn ask_counts(socket: &Path) -> String {
-    match ask(socket) {
+fn ask_counts(socket: &Path, wait: Duration) -> String {
+    match ask(socket, wait) {
         Ok(()) => "degradation counts: the library wrote them into logs/qemu.log for this report, \
                    where it had counted any"
             .to_string(),
@@ -137,13 +138,13 @@ fn ask_counts(socket: &Path) -> String {
 /// [`ask`]s twice, `apart` apart, so the library writes its pacing line over the span between
 /// the two at the second: state.txt's lines that say whether it did. Where the first ask fails,
 /// the second is not made.
-fn ask_pacing(socket: &Path, apart: Duration) -> String {
+fn ask_pacing(socket: &Path, apart: Duration, wait: Duration) -> String {
     let first = Instant::now();
-    if let Err(e) = ask(socket) {
+    if let Err(e) = ask(socket, wait) {
         return format!("degradation counts: not written for this report: {e:#}");
     }
     std::thread::sleep(apart.saturating_sub(first.elapsed()));
-    let counts = ask_counts(socket);
+    let counts = ask_counts(socket, wait);
     let pacing = if counts.contains("not written") {
         "pacing: not written for this report".to_string()
     } else {
@@ -774,6 +775,13 @@ fn dos_now() -> (u16, u16) {
 mod tests {
     use super::*;
 
+    /// How long the tests' asks wait for their fake QMP's greeting and answers, where a report
+    /// waits [`COUNTS_WAIT`]: the tests check what the asks do once answered, and their fake
+    /// answers at once, but not always within 3 s on a loaded host (a Windows CI run's second
+    /// pacing ask heard nothing for its whole 3 s). The bound only ends a run whose fake never
+    /// answers.
+    const ANSWERED: Duration = Duration::from_secs(60);
+
     /// A QMP server at `sock` that greets, answers each command with `answer`, and records each
     /// command but qmp_capabilities, whole.
     fn fake_qmp(sock: &Path, answer: &'static str) -> Arc<Mutex<Vec<serde_json::Value>>> {
@@ -863,9 +871,9 @@ mod tests {
         let no = "{\"error\": {\"class\": \"GenericError\", \
                   \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
         let _ = fake_qmp(&refused, no);
-        let wrote = ask_counts(&written);
-        let not = ask_counts(&refused);
-        let none = ask_counts(&socket("none"));
+        let wrote = ask_counts(&written, ANSWERED);
+        let not = ask_counts(&refused, ANSWERED);
+        let none = ask_counts(&socket("none"), ANSWERED);
         for s in [&written, &refused] {
             let _ = std::fs::remove_file(s);
         }
@@ -915,14 +923,13 @@ mod tests {
         let refusals = fake_qmp(&refused, no);
         let apart = Duration::from_millis(300);
         let started = Instant::now();
-        let wrote = ask_pacing(&written, apart);
+        let wrote = ask_pacing(&written, apart, ANSWERED);
         assert!(started.elapsed() >= apart);
-        let not = ask_pacing(&refused, apart);
+        let not = ask_pacing(&refused, apart, ANSWERED);
         for s in [&written, &refused] {
             let _ = std::fs::remove_file(s);
         }
-        assert_eq!(asked.lock().unwrap().len(), 2);
-        assert_eq!(refusals.lock().unwrap().len(), 1);
+        // What each ask said first: where one failed, its line says why.
         assert_eq!(
             wrote,
             "degradation counts: the library wrote them into logs/qemu.log for this report, where \
@@ -934,6 +941,8 @@ mod tests {
             "degradation counts: not written for this report: QMP qom-set: Property \
              'vmware-svga.x-write-counts' not found"
         );
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        assert_eq!(refusals.lock().unwrap().len(), 1);
     }
 
     /// The library's build is the last a QEMU log names: a report's ask's line, or the line its
