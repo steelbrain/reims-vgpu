@@ -625,7 +625,9 @@ impl RtBuffer {
                 let block = take(&self.device, DEFERRED_SEL, rt::MemoryClass::Private, length);
                 let taken = rt::host_time();
                 let allocations = pool_allocations_here().wrapping_sub(allocated);
-                let made = block.and_then(|block| {
+                // Its cause is the deferred memory's own refusal's (the module's docs, "Deferred
+                // memory"), which the caller answers.
+                let made = block.ok().and_then(|block| {
                     match (self.device.rt()).new_buffer(block.id, 0, length, Some(0)) {
                         Ok(made) => Some(made),
                         Err(error) => {
