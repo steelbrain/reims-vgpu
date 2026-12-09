@@ -33,10 +33,13 @@
 //!   for the next ones, and the textures' resolve images; then the live `VkDeviceMemory`
 //!   allocations, the imports, surface imports and exports among them, the live buffers and
 //!   textures, the resolve images, and the releases that wait for the command buffers committed
-//!   before them; then, on a device without the attachment feedback loop, where every pass
-//!   renders through a render pass object, and 0 on a device with it, the render pass objects
-//!   kept and the framebuffers of the passes in flight. A look at which none changed writes no
-//!   line ([`Lines`]).
+//!   before them, those of them waiting behind a command buffer committed and not yet submitted,
+//!   the bytes handed to rt's block-maker thread to free and not yet freed, the command buffers
+//!   committed and not yet scheduled, and the released textures over a Managed buffer's device
+//!   copy whose images their buffers keep for a copy back; then, on a device without the
+//!   attachment feedback loop, where every pass renders through a render pass object, and 0 on a
+//!   device with it, the render pass objects kept and the framebuffers of the passes in flight. A
+//!   look at which none changed writes no line ([`Lines`]).
 //! - **The completed handlers' line.** Each look that writes lines also writes the line of the
 //!   completed handlers that held rt's completion thread (`super::handler_times`), where it
 //!   changed since the line before, whether or not a device is made.
@@ -97,6 +100,10 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
         textures,
         resolve_images,
         releases_waiting,
+        releases_behind_unsubmitted,
+        unfreed_bytes,
+        unsubmitted_command_buffers,
+        managed_overs_released,
         render_passes,
         framebuffers,
     );
@@ -262,6 +269,10 @@ mod tests {
         gauges.textures = 5;
         gauges.resolve_images = 1;
         gauges.releases_waiting = 2;
+        gauges.releases_behind_unsubmitted = 1;
+        gauges.unfreed_bytes = 524_288;
+        gauges.unsubmitted_command_buffers = 1;
+        gauges.managed_overs_released = 2;
         gauges.render_passes = 3;
         gauges.framebuffers = 2;
         let expected = "rt gauges: private_allocation_bytes 33554432, private_idle_bytes 16777216, \
@@ -275,6 +286,8 @@ mod tests {
                         preprocess_used_bytes 1179648, preprocess_idle_bytes 524288, \
                         resolve_image_bytes 3686400, blocks 6, imports 3, surface_imports 0, \
                         exports 0, buffers 4, textures 5, resolve_images 1, releases_waiting 2, \
+                        releases_behind_unsubmitted 1, unfreed_bytes 524288, \
+                        unsubmitted_command_buffers 1, managed_overs_released 2, \
                         render_passes 3, framebuffers 2";
         assert_eq!(line(&gauges), expected);
 
@@ -290,7 +303,7 @@ mod tests {
         gauges.framebuffers = 1;
         let changed = lines.next(&gauges).expect("a gauge changed");
         assert!(
-            changed.ends_with("releases_waiting 2, render_passes 3, framebuffers 1"),
+            changed.ends_with("managed_overs_released 2, render_passes 3, framebuffers 1"),
             "{changed}"
         );
         let zeros = line(&rt::Gauges::default());

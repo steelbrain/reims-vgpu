@@ -367,6 +367,22 @@
 //! [`RESTORING_MAKE_WAIT_SUBMISSIONS_CODE`], [`RESTORING_MAKES_SHARED_CODE`] and
 //! [`RESTORING_MAKE_SHARED_WAIT_NS_CODE`], so a boot's line says what a restore span waited for.
 //!
+//! **Its releases and its command buffers held unsubmitted.** rt keeps the longest a command
+//! buffer stayed committed and not yet scheduled, from its commit to its scheduling, or, for one
+//! still waiting, to the submit thread's last look (`Metrics::longest_unsubmitted_nanos`), a
+//! maximum since the device was made, which the counts line carries at its longest over the
+//! process's devices, [`UNSUBMITTED_NS_MOST_CODE`], as an amount risen to it
+//! ([`note_highest_metrics`]). Four of rt's gauges go with it to the counts line at their highest
+//! (below): the command buffers committed and not yet scheduled
+//! ([`UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE`]), the releases waiting behind such a command buffer
+//! that may reach past what it keeps ([`RELEASES_BEHIND_UNSUBMITTED_MOST_CODE`]), the bytes of
+//! memory rt handed its block-maker thread to free and not yet freed
+//! ([`UNFREED_BYTES_MOST_CODE`]), and the released textures over a Managed buffer's device copy,
+//! each in an image of its own, whose images their buffers keep for the copy back the next
+//! submission makes ([`MANAGED_OVERS_RELEASED_MOST_CODE`]). So a boot's line says how long a
+//! command buffer waited unsubmitted and how many releases waited behind one, how far the frees
+//! fell behind, and how many released textures' images a Managed buffer kept at once.
+//!
 //! **Its memory at its highest.** Four of rt's gauges split the device memory a device holds past
 //! its places and blocks: the preprocess regions executions of indirect command buffers hold
 //! (`Gauges::preprocess_used_bytes`) and those kept idle for the next (`preprocess_idle_bytes`),
@@ -385,7 +401,9 @@
 //! first and the 56 dispatched last past them, beside those that work not yet retired held at its
 //! last make (`kernel_variants`), the variants of sampler states bound with LOD clamps of their
 //! own, at most 4,000 (`lod_clamp_variants`), and the runs of level elements textures hold, at most
-//! 4,096 (`level_elements`, above). The last two are a device's without the attachment feedback
+//! 4,096 (`level_elements`, above). Four more are the releases' and the unsubmitted command
+//! buffers' (above): `managed_overs_released`, `unfreed_bytes`, `unsubmitted_command_buffers` and
+//! `releases_behind_unsubmitted`. The last two are a device's without the attachment feedback
 //! loop, where every pass renders through a render pass object, and stay 0 on a device with it:
 //! the render pass objects it keeps (`render_passes`) and the framebuffers of its passes in flight
 //! (`framebuffers`). A gauge rises and falls, so the counts line carries the highest each reached
@@ -547,6 +565,11 @@ pub const UNFINISHED_WAIT_NS_CODE: &str = "rt-first-use-unfinished-wait-ns";
 /// (`Metrics::first_use_unfinished_wait_max_nanos`), an amount risen to it
 /// ([`note_highest_metrics`]).
 pub const UNFINISHED_WAIT_MAX_NS_CODE: &str = "rt-first-use-unfinished-wait-max-ns";
+
+/// The code of the longest a command buffer stayed committed and not yet scheduled, in
+/// nanoseconds (`Metrics::longest_unsubmitted_nanos`), an amount risen to it
+/// ([`note_highest_metrics`]).
+pub const UNSUBMITTED_NS_MOST_CODE: &str = "rt-unsubmitted-ns-most";
 
 /// The code of rt's `vkFlushMappedMemoryRanges` calls over Shared memory
 /// (`Metrics::shared_flushes`), an amount on the counts line ([`fold_metrics`]): 0, as are the
@@ -829,6 +852,23 @@ pub const LOD_CLAMP_VARIANTS_MOST_CODE: &str = "rt-lod-clamp-variants-most";
 /// storage views, at a look (`Gauges::level_elements`, [`note_gauges`]).
 pub const LEVEL_ELEMENTS_MOST_CODE: &str = "rt-level-elements-most";
 
+/// The code of the most released textures over a Managed buffer's device copy whose images their
+/// buffers kept for a copy back at a look (`Gauges::managed_overs_released`, [`note_gauges`]).
+pub const MANAGED_OVERS_RELEASED_MOST_CODE: &str = "rt-managed-overs-released-most";
+
+/// The code of the most bytes of memory handed to rt's block-maker thread to free and not yet
+/// freed at a look (`Gauges::unfreed_bytes`, [`note_gauges`]).
+pub const UNFREED_BYTES_MOST_CODE: &str = "rt-unfreed-bytes-most";
+
+/// The code of the most command buffers committed and not yet scheduled at a look
+/// (`Gauges::unsubmitted_command_buffers`, [`note_gauges`]).
+pub const UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE: &str = "rt-unsubmitted-command-buffers-most";
+
+/// The code of the most releases waiting behind a command buffer committed and not yet submitted
+/// that may reach past what it keeps at a look (`Gauges::releases_behind_unsubmitted`,
+/// [`note_gauges`]).
+pub const RELEASES_BEHIND_UNSUBMITTED_MOST_CODE: &str = "rt-releases-behind-unsubmitted-most";
+
 /// The code of the most render pass objects a device without the attachment feedback loop kept at
 /// a look (`Gauges::render_passes`, [`note_gauges`]).
 pub const RENDER_PASSES_MOST_CODE: &str = "rt-render-passes-most";
@@ -838,7 +878,7 @@ pub const RENDER_PASSES_MOST_CODE: &str = "rt-render-passes-most";
 pub const FRAMEBUFFERS_MOST_CODE: &str = "rt-framebuffers-most";
 
 /// The gauges the counts line carries at their highest ([`highest_gauges`]).
-const HIGHEST_GAUGES: usize = 16;
+const HIGHEST_GAUGES: usize = 20;
 
 /// The highest of each of [`highest_gauges`]'s gauges a look saw, in its order, over the
 /// process's devices.
@@ -878,7 +918,7 @@ const FOLDED_METRICS: usize = OVER_COPY_METRICS + 63;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
-const HIGHEST_METRICS: usize = 3;
+const HIGHEST_METRICS: usize = 4;
 
 /// The highest of each of [`highest_metrics`]'s metrics a fold saw, in its order, over the
 /// process's devices.
@@ -945,16 +985,19 @@ fn note_highest_metrics(m: &rt::Metrics) {
 /// The metrics of `m` the counts line carries at their highest, each with its code: the heaviest
 /// stage's weight of the render makes past the kernels' bound
 /// ([`RENDER_WEIGHT_PAST_KERNEL_BOUND_MOST_CODE`]), the longest first-use wait of a compute
-/// dispatch ([`FIRST_USE_WAIT_MAX_NS_CODE`]), and the longest wait for an unfinished main
-/// pipeline ([`UNFINISHED_WAIT_MAX_NS_CODE`]).
+/// dispatch ([`FIRST_USE_WAIT_MAX_NS_CODE`]), the longest wait for an unfinished main
+/// pipeline ([`UNFINISHED_WAIT_MAX_NS_CODE`]), and the longest a command buffer stayed committed
+/// and not yet scheduled ([`UNSUBMITTED_NS_MOST_CODE`]).
 fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
     let weight = m.render_weight_past_kernel_bound_max;
     let wait = m.first_use_variant_wait_max_nanos;
     let unfinished = m.first_use_unfinished_wait_max_nanos;
+    let unsubmitted = m.longest_unsubmitted_nanos;
     [
         (RENDER_WEIGHT_PAST_KERNEL_BOUND_MOST_CODE, weight),
         (FIRST_USE_WAIT_MAX_NS_CODE, wait),
         (UNFINISHED_WAIT_MAX_NS_CODE, unfinished),
+        (UNSUBMITTED_NS_MOST_CODE, unsubmitted),
     ]
 }
 
@@ -978,9 +1021,13 @@ pub(super) fn note_gauges(g: &rt::Gauges) {
 /// ([`KERNELS_MOST_CODE`]) and the entries of the map of compiled contents
 /// ([`KERNEL_ENTRIES_MOST_CODE`]), the kernels' `VkPipeline`s ([`KERNEL_VARIANTS_MOST_CODE`]), the
 /// sampler states' LOD clamp variants ([`LOD_CLAMP_VARIANTS_MOST_CODE`]), the runs of level
-/// elements textures hold ([`LEVEL_ELEMENTS_MOST_CODE`]), and, on a device without the attachment
-/// feedback loop, the render pass objects ([`RENDER_PASSES_MOST_CODE`]) and the framebuffers
-/// ([`FRAMEBUFFERS_MOST_CODE`]).
+/// elements textures hold ([`LEVEL_ELEMENTS_MOST_CODE`]), the released textures over a Managed
+/// buffer's device copy kept for a copy back ([`MANAGED_OVERS_RELEASED_MOST_CODE`]), the bytes
+/// handed to rt's block-maker thread and not yet freed ([`UNFREED_BYTES_MOST_CODE`]), the command
+/// buffers committed and not yet scheduled ([`UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE`]), the
+/// releases waiting behind one ([`RELEASES_BEHIND_UNSUBMITTED_MOST_CODE`]), and, on a device
+/// without the attachment feedback loop, the render pass objects ([`RENDER_PASSES_MOST_CODE`]) and
+/// the framebuffers ([`FRAMEBUFFERS_MOST_CODE`]).
 fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
     [
         (PREPROCESS_USED_MOST_CODE, g.preprocess_used_bytes),
@@ -997,6 +1044,16 @@ fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
         (KERNEL_VARIANTS_MOST_CODE, g.kernel_variants),
         (LOD_CLAMP_VARIANTS_MOST_CODE, g.lod_clamp_variants),
         (LEVEL_ELEMENTS_MOST_CODE, g.level_elements),
+        (MANAGED_OVERS_RELEASED_MOST_CODE, g.managed_overs_released),
+        (UNFREED_BYTES_MOST_CODE, g.unfreed_bytes),
+        (
+            UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE,
+            g.unsubmitted_command_buffers,
+        ),
+        (
+            RELEASES_BEHIND_UNSUBMITTED_MOST_CODE,
+            g.releases_behind_unsubmitted,
+        ),
         (RENDER_PASSES_MOST_CODE, g.render_passes),
         (FRAMEBUFFERS_MOST_CODE, g.framebuffers),
     ]
@@ -3739,7 +3796,7 @@ mod tests {
         assert_eq!(count() - before, 7_000);
         m.first_use_variant_wait_max_nanos = 2_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 7_000, 0]);
+        assert_eq!(highest, [0, 7_000, 0, 0]);
         assert_eq!(count() - before, 7_000);
     }
 
@@ -3765,22 +3822,52 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.first_use_unfinished_wait_max_nanos = 5_000_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 5_000_000]);
+        assert_eq!(highest, [0, 0, 5_000_000, 0]);
         assert_eq!(count() - before, 5_000_000);
     }
 
-    /// Sixteen of rt's gauges go to the counts at their highest ([`note_gauges`]): each
+    /// The longest a command buffer stayed committed and not yet scheduled goes to the counts at
+    /// its longest over the process's devices ([`note_highest_metrics`]): rt's maximum since a
+    /// device was made, counted by its rise over the longest counted, so a second device whose
+    /// longest is shorter leaves the count as it was and a longer one raises it to itself.
+    #[test]
+    fn the_longest_unsubmitted_wait_counts_its_rise_over_the_longest_counted() {
+        let count = || {
+            (crate::answer::degradation_counts().iter())
+                .find(|(c, _)| c == UNSUBMITTED_NS_MOST_CODE)
+                .map_or(0, |&(_, n)| n)
+        };
+        let before = count();
+        let mut highest = [0; HIGHEST_METRICS];
+        let mut m = rt::Metrics::default();
+        m.longest_unsubmitted_nanos = 2_400_000;
+        raise_to(&mut highest, highest_metrics(&m));
+        assert_eq!(count() - before, 2_400_000);
+        let mut second = rt::Metrics::default();
+        second.longest_unsubmitted_nanos = 700_000;
+        raise_to(&mut highest, highest_metrics(&second));
+        assert_eq!(count() - before, 2_400_000);
+        second.longest_unsubmitted_nanos = 9_100_000;
+        raise_to(&mut highest, highest_metrics(&second));
+        assert_eq!(highest, [0, 0, 0, 9_100_000]);
+        assert_eq!(count() - before, 9_100_000);
+    }
+
+    /// Twenty of rt's gauges go to the counts at their highest ([`note_gauges`]): each
     /// counted by its rise over the highest a look saw, so that one that falls leaves its count as
     /// it was and one that rises past it raises it, the pipeline cache's data falling as its
     /// reaper replaces a full cache with a fresh one, the resolve images as their textures drop,
     /// the plane stand-ins as their planes drop, the compiled kernels as their states drop while
     /// the map of compiled contents stays full, their `VkPipeline`s as work retires past the 64 a
     /// module keeps, the LOD clamp variants as their sampler states drop, the runs of level
-    /// elements as their textures drop, and, on a device without the attachment feedback loop,
-    /// the render pass objects as the contents and passes that held them go and the framebuffers
-    /// as their passes' command buffers retire.
+    /// elements as their textures drop, the released textures over a Managed buffer's device copy
+    /// as the next submission copies them back, the bytes handed to the block-maker thread as it
+    /// frees them, the command buffers held unsubmitted and the releases behind them as they are
+    /// submitted, and, on a device without the attachment feedback loop, the render pass objects
+    /// as the contents and passes that held them go and the framebuffers as their passes' command
+    /// buffers retire.
     #[test]
-    fn sixteen_gauges_count_at_their_highest() {
+    fn twenty_gauges_count_at_their_highest() {
         let codes = [
             PREPROCESS_USED_MOST_CODE,
             PREPROCESS_IDLE_MOST_CODE,
@@ -3796,6 +3883,10 @@ mod tests {
             KERNEL_VARIANTS_MOST_CODE,
             LOD_CLAMP_VARIANTS_MOST_CODE,
             LEVEL_ELEMENTS_MOST_CODE,
+            MANAGED_OVERS_RELEASED_MOST_CODE,
+            UNFREED_BYTES_MOST_CODE,
+            UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE,
+            RELEASES_BEHIND_UNSUBMITTED_MOST_CODE,
             RENDER_PASSES_MOST_CODE,
             FRAMEBUFFERS_MOST_CODE,
         ];
@@ -3819,6 +3910,10 @@ mod tests {
         g.kernel_variants = 90;
         g.lod_clamp_variants = 12;
         g.level_elements = 6;
+        g.managed_overs_released = 3;
+        g.unfreed_bytes = 96 << 20;
+        g.unsubmitted_command_buffers = 2;
+        g.releases_behind_unsubmitted = 40;
         g.render_passes = 5;
         g.framebuffers = 3;
         let mut highest = [0; HIGHEST_GAUGES];
@@ -3835,6 +3930,10 @@ mod tests {
         g.kernel_variants = 64;
         g.lod_clamp_variants = 3;
         g.level_elements = 2;
+        g.managed_overs_released = 0;
+        g.unfreed_bytes = 8 << 20;
+        g.unsubmitted_command_buffers = 0;
+        g.releases_behind_unsubmitted = 0;
         g.render_passes = 4;
         g.framebuffers = 1;
         raise_to(&mut highest, highest_gauges(&g));
@@ -3845,6 +3944,9 @@ mod tests {
         g.kernels = 1_150;
         g.lod_clamp_variants = 40;
         g.level_elements = 9;
+        g.managed_overs_released = 5;
+        g.unsubmitted_command_buffers = 4;
+        g.releases_behind_unsubmitted = 12;
         g.framebuffers = 6;
         raise_to(&mut highest, highest_gauges(&g));
         assert_eq!(
@@ -3864,6 +3966,10 @@ mod tests {
                 90,
                 40,
                 9,
+                5,
+                96 << 20,
+                4,
+                40,
                 5,
                 6
             ]
@@ -3950,7 +4056,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.render_weight_past_kernel_bound_max = 61_500;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [61_500, 0, 0]);
+        assert_eq!(highest, [61_500, 0, 0, 0]);
         assert_eq!(count() - before, 61_500);
     }
 
