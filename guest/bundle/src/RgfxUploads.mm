@@ -7,9 +7,11 @@
 #import "RgfxBuffer.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
+#include "RgfxLog.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxSlabs.hpp"
@@ -306,4 +308,96 @@ void RgfxUploadArena::giveBack()
 	if (m_pool != nullptr && !chunks.empty()) {
 		m_pool->giveBack(chunks);
 	}
+}
+
+RgfxCopyReserve::RgfxCopyReserve(RgfxRegion *region, RgfxSerializer *serializer,
+                                 id<MTLDevice> device, RgfxSlabs *slabs,
+                                 const RgfxPoolSlabSource *pool)
+    : m_region(region), m_serializer(serializer), m_slabs(slabs), m_pool(pool), m_device(device)
+{
+	std::lock_guard<std::mutex> hold(m_lock);
+	m_startRefused = make();
+	if (m_startRefused != nullptr)
+		rgfxLogLine(@"RGFX: the copy reserve was not made at the device's start: %s; a CPU copy whose "
+		            @"staging buffer the Shared pool refuses makes it once more, and the process ends "
+		            @"where that is refused too",
+		            m_startRefused);
+}
+
+RgfxCopyReserve::~RgfxCopyReserve()
+{
+	// The buffer's destroy goes first, then its block.
+	m_buffer = nil;
+	if (m_blockHeld && m_region != nullptr)
+		m_region->release(m_block.offset);
+}
+
+const char *RgfxCopyReserve::make()
+{
+	if (m_region == nullptr || m_serializer == nullptr)
+		return "the device has no region or no route to the host";
+	if (!m_blockHeld) {
+		const RgfxRegion::Block block = m_region->allocate(kSize);
+		if (!block.ok)
+			return "the device region had no block of 64 KiB";
+		m_block = block;
+		m_blockHeld = true;
+	}
+	uint8_t *bytes = const_cast<uint8_t *>(m_block.ptr);
+	RgfxBuffer *buffer = [RgfxBuffer bufferOverRegionAtHostAddress:bytes
+	                                                  regionOffset:m_block.offset
+	                                                        length:kSize
+	                                                       options:MTLResourceStorageModeShared
+	                                                        device:m_device
+	                                                    serializer:m_serializer];
+	if (buffer == nil)
+		return "the buffer's create went nowhere (the kext refused its post, or the ring had no room)";
+	// The host answers the buffer's address once it has carried the create out: none where it
+	// refused it, whose uses it would drop.
+	if (m_serializer->pagesBufferAddress([buffer rgfxObjId]) == 0)
+		return "the host refused the buffer over its block";
+	m_buffer = buffer;
+	return nullptr;
+}
+
+bool RgfxCopyReserve::held()
+{
+	std::lock_guard<std::mutex> hold(m_lock);
+	return m_buffer != nil;
+}
+
+uint64_t RgfxCopyReserve::objId()
+{
+	std::lock_guard<std::mutex> hold(m_lock);
+	return m_buffer != nil ? [static_cast<RgfxBuffer *>(m_buffer) rgfxObjId] : 0;
+}
+
+void RgfxCopyReserve::use(
+    uint64_t staging,
+    const std::function<void(id<MTLBuffer> buffer, uint8_t *bytes, uint64_t size)> &body)
+{
+	std::lock_guard<std::mutex> hold(m_lock);
+	if (m_buffer == nil) {
+		// The make at need: the start's, once; where it is refused the process ends here.
+		if (const char *why = make())
+			end(staging, why);
+	}
+	body(m_buffer, const_cast<uint8_t *>(m_block.ptr), kSize);
+}
+
+void RgfxCopyReserve::end(uint64_t staging, const char *why)
+{
+	RgfxSlabs::Stats stats = {};
+	if (m_slabs != nullptr)
+		stats = m_slabs->stats();
+	const uint64_t refused = m_pool != nullptr ? m_pool->takes().refused : 0;
+	rgfxLogDeathLine(@"RGFX: a CPU copy has no memory for its bytes: the Shared pool refused its staging "
+	                 @"buffer of %llu bytes (this process holds %llu bytes of the pool's blocks; %llu "
+	                 @"of its takes refused), the copy reserve was refused at the device's start "
+	                 @"(%s) and again at need (%s); the process ends rather than drop the bytes",
+	                 static_cast<unsigned long long>(staging),
+	                 static_cast<unsigned long long>(stats.slabBytes),
+	                 static_cast<unsigned long long>(refused),
+	                 m_startRefused != nullptr ? m_startRefused : "made", why);
+	abort();
 }

@@ -17,6 +17,7 @@
 #import "RgfxInterop.h"
 #import "RgfxIOSurface.h"
 #import "RgfxTexture.h"
+#import "RgfxUploads.h"
 #import "RgfxUnsupported.h"
 
 #include <IOKit/IOKitLib.h>
@@ -818,7 +819,7 @@ bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q)
 // ring id to the device, which (once BAR 0's registers are mapped) writes it to the
 // DOORBELL register. `context` is the device, valid for each ring writer's life (the
 // device owns them).
-@interface RgfxMetalDevice ()
+@interface RgfxMetalDevice () <RgfxCopyReserving>
 - (void)rgfxRingDoorbell:(uint32_t)ringId;
 - (uint64_t)rgfxListenQueue;
 @end
@@ -1091,6 +1092,8 @@ id rgfxTargetDeviceArchitecture()
 	id<MTLCommandQueue> _listenQueue;
 	// The bytes its resources take in this process (currentAllocatedSize), made with it.
 	std::shared_ptr<RgfxAllocationCount> _allocationCount;
+	// The reserve for the CPU's copies whose staging buffer is refused, made as it starts.
+	std::unique_ptr<RgfxCopyReserve> _copyReserve;
 }
 
 RGFX_LOG_UNRECOGNIZED
@@ -1441,7 +1444,23 @@ RGFX_LOG_UNRECOGNIZED
 		RgfxResourceWaitsStop();
 		_completions.reset();
 	}
+	// The reserve for the CPU's copies whose staging buffer the Shared pool refuses, made now,
+	// where it takes nothing from a full pool, and asked of the host (RgfxCopyReserve).
+	_copyReserve = std::make_unique<RgfxCopyReserve>(_region, _serializer, self, _slabs.get(),
+	                                                 _poolSource.get());
 	return self;
+}
+
+// RgfxCopyReserving: the copy runs holding the reserve (RgfxCopyReserve::use), which ends the
+// process where the reserve was refused at the start and again now.
+- (void)rgfxUseCopyReserveFor:(uint64_t)staging
+                         body:(NS_NOESCAPE void (^)(id<MTLBuffer> buffer, uint8_t *bytes,
+                                                     uint64_t size))body
+{
+	// Made by every start that answers a device (each other start answers nil).
+	_copyReserve->use(staging, [&](id<MTLBuffer> buffer, uint8_t *bytes, uint64_t size) {
+		body(buffer, bytes, size);
+	});
 }
 
 // The queue whose completion ring takes the values other processes give this process's shared

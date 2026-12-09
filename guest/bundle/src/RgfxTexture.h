@@ -140,14 +140,33 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
 /// `replaceRegion:` writes it and tells the host the region (RGFX_CMD_TEXTURE_REPLACE_REGION),
 /// `getBytes:` reads it, and a blit encoder's synchronize has the host copy the GPU's copy into
 /// it (docs/graphics-kext/design.md, Decided 4). Serialises the copy's Shared buffer and an
-/// RGFX_CMD_MANAGED_TEXTURE_CREATE. Nil for a pixel format or shape no CPU copy holds, or where
-/// the slabs or the region have no room or no resource id is left: the caller makes the texture
-/// without a CPU copy then.
+/// RGFX_CMD_MANAGED_TEXTURE_CREATE. Nil for a pixel format or shape no CPU copy holds
+/// (rgfxManagedCopyHolds:), or where the slabs or the region have no room or no resource id is
+/// left.
 + (nullable instancetype)managedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
                                                region:(RgfxRegion *)region
                                                 slabs:(nullable RgfxSlabs *)slabs
                                                device:(nullable id<MTLDevice>)device
                                            serializer:(RgfxSerializer *)serializer;
+
+/// Whether a CPU copy holds a Managed texture of `descriptor`: its pixel format has a block
+/// (rgfxPixelFormatBlock) and its shape a layout (RgfxManagedLayout::init). It asks for no memory.
++ (BOOL)rgfxManagedCopyHolds:(nullable MTLTextureDescriptor *)descriptor;
+
+/// newTextureWithDescriptor:'s texture of a Managed `descriptor` on a device with a region and a
+/// route. Where a CPU copy holds its format and shape, managedTextureWithDescriptor:'s texture,
+/// or nil, `*copyRefused` YES, where its copy could not be had: a Managed texture is never made
+/// without its CPU copy because memory for one was refused, as its uploads would have nowhere to
+/// go, and Metal's Managed texture has its copy or is not made. Where none holds them (depth,
+/// stencil, multisample and the formats of no block, which Metal makes in Managed storage on an
+/// Apple GPU, rgfxEndAtInvalidTextureDescriptor), the texture textureWithDescriptor: makes, with
+/// no copy and no memory asked for one.
++ (nullable instancetype)textureWithManagedDescriptor:(MTLTextureDescriptor *)descriptor
+                                               region:(RgfxRegion *)region
+                                                slabs:(nullable RgfxSlabs *)slabs
+                                               device:(nullable id<MTLDevice>)device
+                                           serializer:(RgfxSerializer *)serializer
+                                          copyRefused:(BOOL *_Nullable)copyRefused;
 
 /// newSharedTextureWithDescriptor:'s texture of shape `descriptor`, which the caller has checked
 /// as the device's plain create checks one: Private, other processes open it from its handles
@@ -298,6 +317,19 @@ void rgfxEndAtUnalignableLinearFormat(MTLPixelFormat format, id<MTLDevice> _Null
 /// The device's queue for the CPU's copies into and out of its textures, made at the first one
 /// and kept with the device; nil for a nil device.
 id<MTLCommandQueue> _Nullable rgfxCopyQueue(id<MTLDevice> _Nullable device);
+
+/// A device that holds a reserve for the CPU's copies into and out of its textures whose staging
+/// buffer was refused (RgfxCopyReserve, RgfxUploads.h): RgfxMetalDevice.
+@protocol RgfxCopyReserving <NSObject>
+/// Runs `body` with the reserve's buffer, its bytes and its size, one copy at a time: the reserve
+/// is the device's, made as it started, so the copy takes no memory. Where the device has none,
+/// it is made once more first, and where that is refused too the process ends
+/// (RgfxCopyReserve::use); so `body` always runs. `staging` is the staging buffer's length that
+/// was refused, which the end's line says.
+- (void)rgfxUseCopyReserveFor:(uint64_t)staging
+                         body:(NS_NOESCAPE void (^)(id<MTLBuffer> buffer, uint8_t *bytes,
+                                                     uint64_t size))body;
+@end
 
 /// What minimumLinearTextureAlignmentForPixelFormat: does at `format` on `device`
 /// (rgfxEndAtUnalignableLinearFormat): answers it, or ends the process as at a compressed format,

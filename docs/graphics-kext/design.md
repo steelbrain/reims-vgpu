@@ -6654,7 +6654,10 @@ device took the feature.
   would lie had the answer carried the address: what `gpuAddress` answers is
   unchanged. The bundle learns the address only where the process asks for it,
   with `PAGES_BUFFER_ADDRESS` (ring 0, `0x23d`), answered by an
-  `RgfxPagesAnswer` once the buffer is made. A host offers the bit only where
+  `RgfxPagesAnswer` once the buffer is made. The same ask answers a
+  `BUFFER_OVER_HOST_MEMORY` buffer of the sender's, `REFUSED` where the host
+  refused its create: the bundle asks it of its copy reserve alone
+  ("Managed storage"). A host offers the bit only where
   its platform imports the views as blocks it knows (`ViewImports`), so the
   Vulkan platform's guests see `IMPORT_ADDRESSES` alone, as before.
 
@@ -6899,7 +6902,29 @@ lies in the region.
   staging blit a Shared texture's calls wait for, which sees the GPU's writes
   with no synchronize, as the Intel 630's and the M3's Managed textures do
   (dgpu-oracle.md Q2). A depth or stencil texture in Managed storage ends the
-  process first, as on both x86 oracles.
+  process first, as on both x86 oracles; an Apple GPU's rules make it, and
+  it keeps no copy either. The format and shape decide, before any memory
+  is asked for: a Managed texture whose format a copy holds is made with
+  its copy or not at all (`newTextureWithDescriptor:` answers nil, which
+  Metal's header allows), never without the copy because the Shared pool
+  refused one (`+[RgfxTexture textureWithManagedDescriptor:...]`).
+- **A full Shared pool drops no upload.** A CPU copy through the staging
+  blit (a Shared texture's, a texture over a buffer past its length, a
+  tiled texture's other levels) whose staging buffer the pool refuses goes
+  through the device's copy reserve instead, in slices: 64 KiB of a block
+  of the device region and a Shared buffer over it at the host's own
+  address, made as the device starts (`RgfxCopyReserve`, `RgfxUploads.h`),
+  so the copy takes no memory. Each slice is the most whole rows of blocks
+  the reserve holds, or whole blocks of a row wider than it, one blit the
+  call waits for before the next. The device asks the reserve's address
+  with `PAGES_BUFFER_ADDRESS`, whose `REFUSED` tells it the host refused
+  the buffer, whose uses it would drop ("Guest input the host refuses"):
+  refused at the start, it is logged once and made again by the first copy
+  that needs it; refused there too, the process ends with one line naming
+  both refusals and the pool's bytes the process holds, where a Mac under
+  that pressure would page. The reserve costs each process 64 KiB of the
+  region's room, one import of the host's and one object id, and none of
+  its GPU addresses.
 - Until the device's identity answers carry `hasUnifiedMemory`, the host takes
   a texture's two copies on every GPU, which hold Metal's contract on any of
   them.

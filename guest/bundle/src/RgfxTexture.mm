@@ -1350,6 +1350,44 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	return t;
 }
 
++ (BOOL)rgfxManagedCopyHolds:(MTLTextureDescriptor *)descriptor
+{
+	if (descriptor == nil)
+		return NO;
+	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
+	RgfxFormatBlock block = {};
+	RgfxManagedLayout layout;
+	return rgfxPixelFormatBlock(desc.pixel_format, &block) && layout.init(desc, block);
+}
+
++ (instancetype)textureWithManagedDescriptor:(MTLTextureDescriptor *)descriptor
+                                      region:(RgfxRegion *)region
+                                       slabs:(RgfxSlabs *)slabs
+                                      device:(id<MTLDevice>)device
+                                  serializer:(RgfxSerializer *)serializer
+                                 copyRefused:(BOOL *)copyRefused
+{
+	if (copyRefused != nullptr)
+		*copyRefused = NO;
+	// The format and shape decide, before any memory is asked for: one a CPU copy holds is made
+	// with its copy or not at all, as Metal's Managed texture has its copy or is not made.
+	if ([RgfxTexture rgfxManagedCopyHolds:descriptor]) {
+		RgfxTexture *managed = [RgfxTexture managedTextureWithDescriptor:descriptor
+		                                                          region:region
+		                                                           slabs:slabs
+		                                                          device:device
+		                                                      serializer:serializer];
+		if (managed == nil && copyRefused != nullptr)
+			*copyRefused = YES;
+		return managed;
+	}
+	return [RgfxTexture textureWithDescriptor:descriptor
+	                                     heap:RGFX_OBJ_NONE
+	                               heapOffset:0
+	                                   device:device
+	                               serializer:serializer];
+}
+
 + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
                                buffer:(RgfxResource<MTLBuffer> *)buffer
                                offset:(uint64_t)offset
@@ -2426,10 +2464,114 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	return (_bufferBytesPerRow * rows + 127) / 128 * 128;
 }
 
+// rgfxCopyRegionByBlit:'s copy where the Shared pool refused its staging buffer of `staging`
+// bytes: through `device`'s reserve (RgfxCopyReserving), held for the whole call, in slices of at
+// most its size, one image at a time, each the most whole rows of blocks it holds, or, where one
+// row is more than it holds, the most whole blocks of a row; each slice a blit on `queue` the
+// call waits for before the next, so one is in flight at a time and the bytes arrive in the
+// order the caller's rows give them. No slice takes memory: the reserve was made as the device
+// started (RgfxCopyReserve). Slow only there: a commit and a wait a slice. NO where a slice's
+// command buffer is not made or the device fails its blit, logged once, as the one blit's are.
+- (BOOL)rgfxCopyRegionInSlices:(MTLRegion)region
+                   mipmapLevel:(NSUInteger)level
+                         slice:(NSUInteger)slice
+                         shape:(RgfxCopyShape)shape
+                         bytes:(uint8_t *)caller
+                   bytesPerRow:(uint64_t)bytesPerRow
+                    imageBytes:(uint64_t)imageBytes
+                       toBytes:(BOOL)toBytes
+                       staging:(uint64_t)staging
+                        device:(id<RgfxCopyReserving>)device
+                         queue:(id<MTLCommandQueue>)queue
+{
+	const RgfxBlockShape b = rgfxBlockShapeOf(self.pixelFormat);
+	const uint64_t rowBlocks = shape.rowBytes / b.bytes;
+	enum Failed { kNone, kNoCommandBuffer, kBlitFailed };
+	auto copySlices = [&](id<MTLBuffer> reserve, uint8_t *held, uint64_t size) -> Failed {
+		// The blocks of a row a slice takes, and its rows.
+		const uint64_t cols = std::min<uint64_t>(rowBlocks, size / b.bytes);
+		const uint64_t rows = cols < rowBlocks ? 1 : std::max<uint64_t>(1, size / shape.rowBytes);
+		for (uint64_t z = 0; z < shape.images; z++) {
+			for (uint64_t r0 = 0; r0 < shape.rows; r0 += rows) {
+				for (uint64_t c0 = 0; c0 < rowBlocks; c0 += cols) {
+					const uint64_t n = std::min(rows, shape.rows - r0);
+					const uint64_t m = std::min(cols, rowBlocks - c0);
+					const uint64_t pieceRow = m * b.bytes;
+					// Its texels: whole blocks, but at the region's right and bottom edges, whose
+					// last blocks the region may cut.
+					MTLRegion piece = region;
+					piece.origin.x += c0 * b.width;
+					piece.origin.y += r0 * b.height;
+					piece.origin.z += z;
+					piece.size.width =
+					    std::min<NSUInteger>(m * b.width, region.size.width - c0 * b.width);
+					piece.size.height =
+					    std::min<NSUInteger>(n * b.height, region.size.height - r0 * b.height);
+					piece.size.depth = 1;
+					uint8_t *at = caller + z * imageBytes + r0 * bytesPerRow + c0 * b.bytes;
+					if (!toBytes) {
+						for (uint64_t r = 0; r < n; r++)
+							std::memcpy(held + r * pieceRow, at + r * bytesPerRow, pieceRow);
+					}
+					id<MTLCommandBuffer> cb = [queue commandBuffer];
+					id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+					if (blit == nil)
+						return kNoCommandBuffer;
+					if (toBytes) {
+						[blit copyFromTexture:self
+						                 sourceSlice:slice
+						                 sourceLevel:level
+						                sourceOrigin:piece.origin
+						                  sourceSize:piece.size
+						                    toBuffer:reserve
+						           destinationOffset:0
+						      destinationBytesPerRow:pieceRow
+						    destinationBytesPerImage:pieceRow * n];
+					} else {
+						[blit copyFromBuffer:reserve
+						           sourceOffset:0
+						      sourceBytesPerRow:pieceRow
+						    sourceBytesPerImage:pieceRow * n
+						             sourceSize:piece.size
+						              toTexture:self
+						       destinationSlice:slice
+						       destinationLevel:level
+						      destinationOrigin:piece.origin];
+					}
+					[blit endEncoding];
+					[cb commit];
+					[cb waitUntilCompleted];
+					if (cb.status != MTLCommandBufferStatusCompleted)
+						return kBlitFailed;
+					if (toBytes) {
+						for (uint64_t r = 0; r < n; r++)
+							std::memcpy(at + r * bytesPerRow, held + r * pieceRow, pieceRow);
+					}
+				}
+			}
+		}
+		return kNone;
+	};
+	__block Failed failed = kNone;
+	[device rgfxUseCopyReserveFor:staging
+	                         body:^(id<MTLBuffer> reserve, uint8_t *held, uint64_t size) {
+		                         failed = copySlices(reserve, held, size);
+	                         }];
+	if (failed == kNoCommandBuffer) {
+		static std::atomic<bool> logged{false};
+		rgfxNoteCopyRefused(logged, @"no command buffer for a slice of a CPU copy", self);
+	} else if (failed == kBlitFailed) {
+		static std::atomic<bool> logged{false};
+		rgfxNoteCopyRefused(logged, @"the device failed a slice of a CPU copy's blit", self);
+	}
+	return failed == kNone;
+}
+
 // Copies `region` (of shape `shape`) of `level` and `slice` between the texture and the
 // caller's `caller`, rows `bytesPerRow` apart and images `imageBytes` apart, through a staging
 // buffer of the region's rows, packed, by a blit on the device's copy queue that the call waits
-// for: out of the texture when `toBytes`, else into it. NO where no staging buffer or command
+// for: out of the texture when `toBytes`, else into it. Where the Shared pool refuses the staging
+// buffer, through the device's reserve in slices (rgfxCopyRegionInSlices:). NO where no command
 // buffer is made or the device fails the blit, each logged once, having copied nothing out.
 - (BOOL)rgfxCopyRegionByBlit:(MTLRegion)region
                  mipmapLevel:(NSUInteger)level
@@ -2458,6 +2600,22 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	NS_VALID_UNTIL_END_OF_SCOPE id<MTLBuffer> stage =
 	    [device newBufferWithLength:stageImage * shape.images options:MTLResourceStorageModeShared];
 	uint8_t *staged = static_cast<uint8_t *>(RgfxBufferContents(stage));
+	// A staging buffer the Shared pool refused: the copy goes through the device's reserve, in
+	// slices, and its bytes arrive (rgfxCopyRegionInSlices:).
+	if (staged == nullptr && queue != nil &&
+	    [(id)device respondsToSelector:@selector(rgfxUseCopyReserveFor:body:)]) {
+		return [self rgfxCopyRegionInSlices:region
+		                        mipmapLevel:level
+		                              slice:slice
+		                              shape:shape
+		                              bytes:caller
+		                        bytesPerRow:bytesPerRow
+		                         imageBytes:imageBytes
+		                            toBytes:toBytes
+		                            staging:stageImage * shape.images
+		                             device:(id<RgfxCopyReserving>)device
+		                              queue:queue];
+	}
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 	if (staged == nullptr || blit == nil) {

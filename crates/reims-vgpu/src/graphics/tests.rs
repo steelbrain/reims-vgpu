@@ -7524,6 +7524,64 @@ fn a_linear_texture_is_made_by_the_platform_s_linear_form() {
     );
 }
 
+/// A `PAGES_BUFFER_ADDRESS` of a buffer a `BUFFER_OVER_HOST_MEMORY` made, posted right after the
+/// create on ring 0 (as the guest's bundle asks of its copy reserve, which names no address of
+/// its own), is carried out after it: `OK` and the address the host gave it. One whose create the
+/// host refused answers `REFUSED`, so the guest learns what it would otherwise never learn, that
+/// every use of the buffer would be dropped; an id of nothing answers `NOT_FOUND`.
+#[test]
+fn a_region_buffer_s_address_is_answered_after_its_create() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    const SIZE: u64 = 0x2_0000;
+    guest.send(&device, block_grant(1, BLOCK, SIZE));
+    let address_of = |obj_id| {
+        RgfxPagesBufferAddress {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_PAGES_BUFFER_ADDRESS,
+                size: 0,
+                seqno: 0,
+            },
+            obj_id,
+        }
+        .as_bytes()
+        .to_vec()
+    };
+    let ask = |guest: &mut Guest, obj_id| {
+        guest.send(&device, address_of(obj_id));
+        let asked = guest.seqno;
+        let answer = RgfxPagesAnswer::read_from_bytes(&guest.event().expect("an answer")).unwrap();
+        assert_eq!(
+            (answer.header.r#type, answer.header.seqno),
+            (RGFX_EVT_COMPLETE, asked)
+        );
+        (answer.status, answer.gpu_address)
+    };
+    // Made, at the host's address: the ask right behind the create finds it.
+    guest.send(&device, buffer_over_host_memory(obj(1, 1), BLOCK, 0x1_0000));
+    let (status, address) = ask(&mut guest, obj(1, 1));
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert_ne!(address, 0, "the host's own address");
+    #[cfg(not(windows))]
+    assert_eq!(device.decoder_gpu_address(obj(1, 1)), Some(address));
+    // Refused by the platform: REFUSED, and 0.
+    platform
+        .script()
+        .push("newBufferWithDescriptor:", Step::Nil);
+    guest.send(
+        &device,
+        buffer_over_host_memory(obj(1, 2), BLOCK + 0x1_0000, 0x1_0000),
+    );
+    assert_eq!(ask(&mut guest, obj(1, 2)), (RGFX_STATUS_REFUSED, 0));
+    // An id of nothing.
+    assert_eq!(ask(&mut guest, obj(1, 3)), (RGFX_STATUS_NOT_FOUND, 0));
+}
+
 /// A `TEXTURE_FROM_BUFFER` of more than one level, WindowServer's 54 x 54 BGRA8 of 6 levels at
 /// 256 bytes a row, is made by the platform's tiled form with the offset and the bytes per row
 /// the guest asked, and one of one level by the public form

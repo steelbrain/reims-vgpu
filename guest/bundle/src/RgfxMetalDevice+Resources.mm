@@ -208,20 +208,26 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 	}
 	// A Managed texture's CPU copy is a Shared buffer of the slabs where the host reads a copy
 	// wherever its buffer lies (RGFX_FEATURE_MANAGED_TEXTURE_SLABS), so the copies take the
-	// process's own pages and not the region every process shares; else a region block. One of
-	// a format or shape no CPU copy holds is made without one.
+	// process's own pages and not the region every process shares; else a region block
+	// (textureWithManagedDescriptor:, which makes none without its copy where one holds it).
 	if (descriptor != nil && descriptor.storageMode == MTLStorageModeManaged &&
 	    [self region] != nullptr && [self serializer] != nullptr) {
 		const bool inSlabs = ([self caps]->features() & RGFX_FEATURE_MANAGED_TEXTURE_SLABS) != 0;
-		RgfxTexture *managed = [RgfxTexture managedTextureWithDescriptor:descriptor
+		BOOL copyRefused = NO;
+		RgfxTexture *managed = [RgfxTexture textureWithManagedDescriptor:descriptor
 		                                                          region:[self region]
 		                                                           slabs:inSlabs ? [self slabs]
 		                                                                         : nullptr
 		                                                          device:self
-		                                                      serializer:[self serializer]];
-		if (managed != nil) {
-			return RgfxCounted(self, managed);
-		}
+		                                                      serializer:[self serializer]
+		                                                     copyRefused:&copyRefused];
+		if (managed == nil)
+			noteNil(creator,
+			        copyRefused ? "no memory for its CPU copy, or no resource id left: a Managed "
+			                      "texture is never made without its CPU copy"
+			                    : "no route, no resource id left, or the device never got the create",
+			        textureAsked(descriptor));
+		return RgfxCounted(self, managed);
 	}
 	RgfxTexture *texture = [RgfxTexture textureWithDescriptor:descriptor
 	                                                     heap:RGFX_OBJ_NONE

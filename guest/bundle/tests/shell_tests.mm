@@ -469,6 +469,9 @@ void syncAsCommitted(std::initializer_list<id> textures);
 }
 @end
 
+// The copy reserve's death (tests/pool_less_tests.mm), which dies_case runs.
+int rgfxPoolLessDies(const char *name);
+
 namespace {
 
 // A ring + id space + serialiser over a plain-buffer region, the fixture every
@@ -3009,6 +3012,7 @@ static int dies_case(const char *name)
 	signal(SIGABRT, [](int) { _exit(kAborted); });
 	Fixture fx;
 	@autoreleasepool {
+	rgfxPoolLessDies(name);
 	if (std::strncmp(name, "pipeline-unspecialised-", 23) == 0)
 		unspecialisedPipelineDies(fx, name + 23);
 	for (const SurfaceCase &c : kSurfaceCases) {
@@ -3621,6 +3625,16 @@ static void rateMapDiesCase(Fixture &fx, const char *name)
 }
 
 // A copy into a Private buffer and a coordinate map the host refuses end the process.
+// A CPU copy whose staging buffer the Shared pool refused, on a device whose copy reserve was
+// refused at its start and again at need, ends the process, naming both refusals
+// (RgfxCopyReserve::use), rather than drop the copy's bytes.
+void test_copy_reserve_refused_twice_ends_the_process()
+{
+	checkDies("copy-reserve-refused",
+	          "the copy reserve was refused at the device's start (the device region had no block "
+	          "of 64 KiB) and again at need (the device region had no block of 64 KiB)");
+}
+
 void test_rasterization_rate_map_deaths()
 {
 	checkDies("ratemap-private-copy",
@@ -24245,6 +24259,7 @@ int main(int argc, char **argv)
 		test_rasterization_rate_map();
 		test_function_pointers();
 		test_rasterization_rate_map_deaths();
+		test_copy_reserve_refused_twice_ends_the_process();
 		test_automatic_shared_heap_buffers_are_its_bytes();
 		test_memoryless_heap_textures_take_none_of_the_heap();
 		test_managed_texture_copy_block_after_destroys();

@@ -2713,16 +2713,17 @@
 // answer gave it plus the span's offset in the block, else the guest's own pick. Not answered.
 #define RGFX_CMD_HEAP_OVER_POOL 572
 
-// Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]), where the guest took
-// [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`]: the GPU address of buffer `obj_id`, one a
-// `BUFFER_OVER_PAGES` of the sender's made, answered by an [`RgfxPagesAnswer`], an
-// [`RGFX_EVT_COMPLETE`] of 32 bytes: [`RGFX_STATUS_OK`] and the address the buffer lies at, which
-// its `gpuAddress` answers; [`RGFX_STATUS_REFUSED`] and 0 for a buffer whose create the host
-// refused; [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no buffer over a pages block of
-// the sender's (another context's object among them); [`RGFX_STATUS_INVALID_ARGUMENT`] and 0
-// for a message too short. Carried out after the sender's messages before it, the buffer's
-// create among them, which waits for its block's view's address: the answer comes once the
-// buffer lies there. Makes nothing.
+// Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]): the GPU address of buffer
+// `obj_id`, a no-copy buffer a `BUFFER_OVER_PAGES` (where the guest took
+// [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`]) or a `BUFFER_OVER_HOST_MEMORY` of the sender's made,
+// answered by an [`RgfxPagesAnswer`], an [`RGFX_EVT_COMPLETE`] of 32 bytes: [`RGFX_STATUS_OK`]
+// and the address the buffer lies at, which a pages buffer's `gpuAddress` answers, and which the
+// host picked for a region buffer whose create named none; [`RGFX_STATUS_REFUSED`] and 0 for a
+// buffer whose create the host refused; [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no
+// such buffer of the sender's (another context's object among them);
+// [`RGFX_STATUS_INVALID_ARGUMENT`] and 0 for a message too short. Carried out after the sender's
+// messages before it, the buffer's create among them, which for a pages buffer waits for its
+// block's view's address: the answer comes once the buffer lies there. Makes nothing.
 #define RGFX_CMD_PAGES_BUFFER_ADDRESS 573
 
 // Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
@@ -7534,7 +7535,7 @@ typedef struct {
 typedef struct {
   // [`RGFX_CMD_PAGES_BUFFER_ADDRESS`].
   RgfxMsgHeader header;
-  // The buffer, one a `BUFFER_OVER_PAGES` of the sender's made.
+  // The buffer, one a `BUFFER_OVER_PAGES` or a `BUFFER_OVER_HOST_MEMORY` of the sender's made.
   uint64_t obj_id;
 } RgfxPagesBufferAddress;
 

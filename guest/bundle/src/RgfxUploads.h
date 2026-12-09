@@ -63,14 +63,16 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <os/lock.h>
 #include <vector>
 
 #include "RgfxEncoder.hpp"
+#include "RgfxRegion.hpp"
 
-class RgfxRegion;
+class RgfxPoolSlabSource;
 class RgfxSerializer;
 class RgfxSlabs;
 
@@ -248,6 +250,68 @@ private:
 	// Moved by each giveBack, under the lock: a cursor of an older one holds no run.
 	std::atomic<uint64_t> m_generation{1};
 	std::atomic<bool> m_failed{false}; // a put() found no chunk
+};
+
+/// A device's reserve for the CPU's copies into and out of its textures whose staging buffer is
+/// refused (RgfxTexture's rgfxCopyRegionByBlit, which then copies in slices of it, one at a time):
+/// kSize bytes of a block of the device region, where the processes' rings and message blocks
+/// lie, not of the Shared pool, and a Shared buffer over them (BUFFER_OVER_HOST_MEMORY) at the
+/// host's own address, so it takes one of the context's object ids and none of its GPU addresses.
+/// Both are made as the device starts (make), and the host's answer to the buffer's address ask
+/// (PAGES_BUFFER_ADDRESS) says whether the host made the buffer: one whose create the host
+/// refused is one whose uses it drops, so a copy through it would be lost. So a copy at a full
+/// pool takes nothing from anyone, and the region's block costs each process 64 KiB of the
+/// region's room and one import of the host's.
+///
+/// Where the start's make is refused (the region had no block, the create's post went nowhere, or
+/// the host refused the buffer), that is logged once then, and the first copy that needs the
+/// reserve makes it once more, by the same make; where that is refused too, the process ends with
+/// one line that names the refusal at the start, the Shared pool's bytes this process holds and
+/// its refused takes, and the refusal at need. A Mac under that pressure would page; the bundle
+/// drops no bytes. Thread-safe: one copy uses the reserve at a time.
+class RgfxCopyReserve {
+public:
+	static constexpr uint64_t kSize = 64 * 1024;
+
+	/// Makes the reserve now in `region` through `serializer` for `device` (weak; nil in a unit
+	/// test); `slabs` and `pool` (either may be null) say the Shared pool's state in the end's
+	/// line. The pointers are borrowed and outlive the reserve.
+	RgfxCopyReserve(RgfxRegion *region, RgfxSerializer *serializer, id<MTLDevice> device,
+	                RgfxSlabs *slabs = nullptr, const RgfxPoolSlabSource *pool = nullptr);
+	~RgfxCopyReserve();
+	RgfxCopyReserve(const RgfxCopyReserve &) = delete;
+	RgfxCopyReserve &operator=(const RgfxCopyReserve &) = delete;
+
+	/// Whether the reserve is made.
+	bool held();
+
+	/// Runs `body` with the reserve's buffer, its bytes and kSize, holding the reserve for it.
+	/// Where it is not made, makes it first, once; where that is refused, ends the process
+	/// (above), naming `staging`, the bytes of the staging buffer the pool refused.
+	void use(uint64_t staging,
+	         const std::function<void(id<MTLBuffer> buffer, uint8_t *bytes, uint64_t size)> &body);
+
+	/// The buffer's object id, 0 where none is made (the tests).
+	uint64_t objId();
+
+private:
+	/// The make, at the start and at need: the region's block, where none is held yet, then the
+	/// buffer over it, asked of the host. Null where made, else what was refused. Under m_lock.
+	const char *make();
+	/// Ends the process, the copy of `staging` bytes having no reserve: `why`, the make at need's
+	/// refusal, beside the start's.
+	[[noreturn]] void end(uint64_t staging, const char *why);
+
+	RgfxRegion *m_region;
+	RgfxSerializer *m_serializer;
+	RgfxSlabs *m_slabs;
+	const RgfxPoolSlabSource *m_pool;
+	__weak id<MTLDevice> m_device;
+	std::mutex m_lock;
+	RgfxRegion::Block m_block = {};
+	bool m_blockHeld = false;
+	id<MTLBuffer> m_buffer = nil;
+	const char *m_startRefused = nullptr; // what the start's make was refused, null where made
 };
 
 #endif // RGFX_UPLOADS_H_
