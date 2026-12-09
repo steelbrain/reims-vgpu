@@ -11296,7 +11296,9 @@ mod tests {
         // The region's first 64 KiB, Shared, no pin: no known block maps them, so rt imports
         // their pages.
         let import = dec.buffer_over_block(&device, 0, 0x1_0000, 0, None);
-        let import = import.unwrap().expect("a no-copy buffer over the region's memory");
+        let import = import
+            .unwrap()
+            .expect("a no-copy buffer over the region's memory");
         outside("the host's import", import.gpu_address(), import.length());
         drop(import);
         let source = reims_vgpu_vulkan::RtPlatform::process().block_source(&device);
