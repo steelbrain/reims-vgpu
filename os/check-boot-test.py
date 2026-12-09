@@ -21,8 +21,11 @@ import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# The serial console of a UEFI attempt that stalled in OVMF on a release's runner, all 290 bytes:
-# OVMF's screen set-up, its lines for loading and starting the DVD's boot loader, and nothing after.
+# The serial console that a release's runner kept from a UEFI attempt that stalled in OVMF, all
+# 290 bytes: OVMF's screen set-up, its lines for loading and starting the DVD's boot loader, and
+# nothing after. OVMF wrote the two lines only once the check's last screendump woke the VM: it had
+# stalled at the 73 bytes of its screen set-up (SET_UP), before them, as it did in the lab on the
+# runner's QEMU and OVMF.
 LOADING = (b"\x1b[2J\x1b[001;001H\x1b[=3h\x1b[2J\x1b[001;001H\x1b[2J\x1b[001;001H\x1b[8;042;160t"
            b"\x1b[2J\x1b[001;001H"
            b'BdsDxe: loading Boot0002 "UEFI QEMU DVD-ROM QM00005 " from PciRoot(0x0)/Pci(0x1F,0x2)'
@@ -31,6 +34,8 @@ STARTING = (b'BdsDxe: starting Boot0002 "UEFI QEMU DVD-ROM QM00005 " from PciRoo
             b"/Pci(0x1F,0x2)/Sata(0x2,0xFFFF,0x0)\r\n")
 STALLED = LOADING + STARTING
 assert len(STALLED) == 290
+SET_UP = LOADING[:LOADING.index(b"BdsDxe")]
+assert len(SET_UP) == 73
 
 
 class Clock:
@@ -95,6 +100,8 @@ def answers(steps, entry=2, restarts=0):
 CASES = [
     ("the log ends at OVMF's line for starting the boot loader, nothing for 60 s: a stall",
      dict(steps=[(1, STALLED), (30, b""), (60, b""), (62, b"")]), [False, False, False, True]),
+    ("the log ends in OVMF's screen set-up, before any BdsDxe line, nothing for 60 s: a stall",
+     dict(steps=[(1, SET_UP), (30, b""), (60, b""), (62, b"")]), [False, False, False, True]),
     ("the 60 s count from the log's last byte",
      dict(steps=[(1, LOADING), (30, STARTING), (61, b""), (91, b"")]), [False, False, False, True]),
     ("a byte after OVMF's line: no stall",

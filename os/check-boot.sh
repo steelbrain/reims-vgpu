@@ -45,17 +45,21 @@
 #      the kernel refuses to load it; each DRM card is driven by simpledrm, on the mode the
 #      video BIOS set;
 #   each: the session reaches sway.
-# A UEFI boot whose serial console ends at OVMF's line for starting the boot loader
-# (`BdsDxe: starting Boot...`), with nothing at all after it for 60 s, is stopped and booted once
-# more, with new UEFI variables: OVMF stalled there on a release's runner, before systemd-boot
-# drew its menu. This is checked from the VM's start in QEMU's own log of the serial console,
-# entryN.serial, which QEMU writes whether or not the waiter's socket is connected (the socket
-# gets only what the VM writes while it is). The restart is printed with the seconds QEMU's
-# process ran on the CPU in those quiet seconds (qemu_cpu_s, from /proc), and the stalled
-# attempt's serial log, QEMU's log and a screendump are kept as entryN-stall1.serial,
-# entryN-stall1.qemu.log and entryN-stall1.ppm. A second stall is not restarted, and fails as a
-# boot that misses the session does. Nothing else is restarted: once anything follows that line,
-# a miss fails (os/check-boot-test.py tests the check).
+# A UEFI boot whose serial console holds nothing past OVMF's first line for starting a boot
+# loader (`BdsDxe: starting Boot...`), that line or none, and has not grown for 60 s, is stopped
+# and booted once more, with new UEFI variables: OVMF stalled on a release's runner, and on the
+# same QEMU and OVMF in the lab, after its screen set-up and before that line, with a vCPU thread
+# busy and QEMU's main thread, which runs its main loop, idle, until a QMP command released it.
+# This is checked from the VM's start in QEMU's own log of the serial console, entryN.serial,
+# which QEMU writes whether or not the waiter's socket is connected (the socket gets only what the
+# VM writes while it is). The restart is printed with the seconds QEMU's process ran on the CPU
+# in those quiet seconds (qemu_cpu_s, from /proc), and its main thread (main_loop_cpu_s) and each
+# vCPU thread, by vCPU (vcpu_cpu_s); pattern=vcpu-busy-main-loop-idle where a vCPU thread ran for
+# at least half the quiet seconds and the main thread for less than 2% of them, as in that stall,
+# and pattern=other where not. The stalled attempt's serial log, QEMU's log and a screendump are
+# kept as entryN-stall1.serial, entryN-stall1.qemu.log and entryN-stall1.ppm. A second stall is
+# not restarted, and fails as a boot that misses the session does. Nothing else is restarted:
+# once anything follows that line, a miss fails (os/check-boot-test.py tests the check).
 # Each boot prints one line, `REIMSOS-ISO-CHECK entry=N boot_s=S kernel_line=yes|no restarts=R
 # serial_bytes=socket:B,log:L result=pass|fail`, where S is the seconds from QEMU's start to the
 # session's sway, R is 0, or 1 and its reason in parentheses, and B and L are the bytes of the
@@ -149,11 +153,11 @@ start = time.monotonic()
 SESSION_TIMEOUT = 240
 LOGIN_TIMEOUT = 90
 READ_TIMEOUT = 120
-# A UEFI boot's first attempt whose serial log (QEMU's) ends at OVMF's line for starting the boot
-# loader, with nothing after it for STALL_TIMEOUT, exits 3, and is booted again (the header says
-# why).
+# A UEFI boot's first attempt whose serial log (QEMU's) holds nothing past OVMF's first line for
+# starting a boot loader, that line or none, and has not grown for STALL_TIMEOUT, exits 3, and is
+# booted again (the header says why).
 STALL_TIMEOUT = 60
-STALL_REASON = f"firmware: no output after BdsDxe for {STALL_TIMEOUT} s"
+STALL_REASON = f"firmware: serial console quiet for {STALL_TIMEOUT} s in OVMF"
 RESTARTS = f"restarts=1 ({STALL_REASON})" if restarts else "restarts=0"
 bds_start = rb"BdsDxe: starting Boot[^\r\n]*\r\n"
 
@@ -179,8 +183,9 @@ def qemu_alive():
 buf = bytearray()
 lock = threading.Lock()
 log_path = os.path.join(out, f"{name}.serial")
-# The log's size when last seen to change, when, and QEMU's CPU seconds then.
-log_seen = {"size": -1, "at": start, "cpu": None}
+# The log's size when last seen to change, when, and QEMU's CPU seconds then, its process's and
+# each thread's.
+log_seen = {"size": -1, "at": start, "cpu": None, "threads": None}
 
 
 def tally():
@@ -202,6 +207,41 @@ def qemu_cpu_s():
         return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
     except (OSError, IndexError, ValueError):
         return None
+
+
+def qemu_threads_s():
+    # Each of QEMU's threads, by thread id: its name and its user and system CPU seconds; None
+    # where /proc does not give them.
+    try:
+        tids = os.listdir(f"/proc/{qemu_pid}/task")
+    except OSError:
+        return None
+    got = {}
+    for tid in tids:
+        try:
+            with open(f"/proc/{qemu_pid}/task/{tid}/stat") as f:
+                head, tail = f.read().rsplit(")", 1)
+            fields = tail.split()
+            got[int(tid)] = (head.split("(", 1)[1],
+                             (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"))
+        except (OSError, IndexError, ValueError):
+            pass
+    return got
+
+
+def threads_ran(was, now, quiet):
+    # The restart's words for what QEMU's main thread (its id is the process's) and its vCPU
+    # threads (named "CPU N/KVM") ran between two qemu_threads_s() readings, quiet seconds apart.
+    if not was or not now or qemu_pid not in now:
+        return "main_loop_cpu_s=unknown vcpu_cpu_s=unknown pattern=unknown"
+    ran = {tid: s - was[tid][1] if tid in was else s for tid, (_, s) in now.items()}
+    vcpus = sorted((int(m.group(1)), ran[tid]) for tid, (comm, _) in now.items()
+                   if (m := re.fullmatch(r"CPU (\d+)/KVM", comm)))
+    main = ran[qemu_pid]
+    busy = vcpus and max(s for _, s in vcpus) >= quiet / 2 and main < quiet / 50
+    return (f"main_loop_cpu_s={main:.2f}"
+            f" vcpu_cpu_s={','.join(f'{s:.2f}' for _, s in vcpus) or 'unknown'}"
+            f" pattern={'vcpu-busy-main-loop-idle' if busy else 'other'}")
 
 
 def connect(path):
@@ -272,9 +312,9 @@ def find(pattern, since=0):
 
 
 def stalled():
-    # A UEFI boot's first attempt: QEMU's serial log ends at OVMF's first line for starting the
-    # boot loader, and has not grown for STALL_TIMEOUT. QEMU writes the log whether or not the
-    # socket is connected, so the check holds from the VM's start.
+    # A UEFI boot's first attempt: QEMU's serial log holds nothing past OVMF's first line for
+    # starting a boot loader, that line or none, and has not grown for STALL_TIMEOUT. QEMU writes
+    # the log whether or not the socket is connected, so the check holds from the VM's start.
     if entry == 3 or restarts:
         return False
     try:
@@ -283,25 +323,27 @@ def stalled():
         return False
     now = time.monotonic()
     if size != log_seen["size"]:
-        log_seen.update(size=size, at=now, cpu=qemu_cpu_s())
+        log_seen.update(size=size, at=now, cpu=qemu_cpu_s(), threads=qemu_threads_s())
         return False
     if now - log_seen["at"] < STALL_TIMEOUT:
         return False
     with open(log_path, "rb") as f:
         data = f.read()
     m = re.search(bds_start, data)
-    return m is not None and m.end() == len(data)
+    return m is None or m.end() == len(data)
 
 
 def check_stall():
     # Called from every loop that waits on the VM: a stalled attempt exits 3, to be booted again.
     if not stalled():
         return
+    # Read before the screendump, whose QMP command can wake the VM.
     quiet = time.monotonic() - log_seen["at"]
     cpu, was = qemu_cpu_s(), log_seen["cpu"]
     ran = "unknown" if cpu is None or was is None else f"{cpu - was:.2f}"
+    threads = threads_ran(log_seen["threads"], qemu_threads_s(), quiet)
     qmp("screendump", {"filename": os.path.join(out, f"{name}-stall1.ppm")})
-    say(f"restart at_s={elapsed():.0f} {tally()} quiet_s={quiet:.0f} qemu_cpu_s={ran}:"
+    say(f"restart at_s={elapsed():.0f} {tally()} quiet_s={quiet:.0f} qemu_cpu_s={ran} {threads}:"
         f" {STALL_REASON}; booting it again with new UEFI variables, and keeping"
         f" {name}-stall1.serial, .qemu.log and .ppm")
     sys.exit(3)
