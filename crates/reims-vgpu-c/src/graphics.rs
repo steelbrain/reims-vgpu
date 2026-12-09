@@ -687,6 +687,15 @@ unsafe fn create(
         });
         route
     });
+    // Each window's config, refused where its ratio is no shape a window keeps.
+    let Ok(window_configs) = (window.iter().chain(display_windows.iter().flatten()))
+        .zip(&window_tables)
+        .map(|((w, wc), t)| w.to_config(window_callbacks(t, wc)))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return refuse(RVG_ERR_INVALID_ARGUMENT);
+    };
+    let mut window_configs = window_configs.into_iter();
     let config = GraphicsConfig {
         callbacks: GraphicsCallbacks {
             raise_interrupt,
@@ -701,14 +710,9 @@ unsafe fn create(
             pool_add: pool_add(&table, callbacks.pool_add),
             pool_remove: pool_remove(&table, callbacks.pool_remove),
         },
-        window: (window.iter().zip(&window_tables))
-            .map(|((w, wc), t)| w.to_config(window_callbacks(t, wc)))
-            .next(),
+        window: window.is_some().then(|| window_configs.next()).flatten(),
         display_count: c.display_count,
-        display_windows: (display_windows.iter().flatten())
-            .zip(window_tables.iter().skip(1))
-            .map(|((w, wc), t)| w.to_config(window_callbacks(t, wc)))
-            .collect(),
+        display_windows: window_configs.collect(),
         memory_map,
         guest_arch,
         doorbell_pages,

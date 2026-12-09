@@ -231,8 +231,10 @@ impl Presenter for RtPresenter {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU32;
+    use std::time::Duration;
 
     use ash::vk;
+    use reims_vgpu_window::{Window, WindowConfig};
 
     use super::*;
 
@@ -296,10 +298,53 @@ mod tests {
     #[test]
     #[ignore = "opens a window on the host's desktop"]
     fn on_vulkan_a_window_shows_on_the_desktop() {
-        use std::time::Duration;
+        let showed = on_the_desktop(WindowConfig::default(), (1280, 720), |_| {
+            // Up for a few seconds more, for a look at the desktop.
+            std::thread::sleep(Duration::from_secs(4));
+        });
+        assert!(showed, "the window presented no frame in 20 s");
+    }
 
-        use reims_vgpu_window::{Window, WindowConfig};
+    /// On the host's desktop, the reims-graphics display's window keeping 16:9 shows, and stays
+    /// up while the test's standard input stays open, ten minutes at most, a new frame each
+    /// 50 ms: the window the shape lock's legs on X11 and Wayland drag, reading its size from the
+    /// window system after each move and after the release (`reims-vgpu-window`'s
+    /// `features.md`, "A shape kept"). It prints `SHAPED WINDOW SHOWN` once it shows. Ignored,
+    /// as it opens a window on the desktop; run as the test above is, with the window system's
+    /// `WAYLAND_DISPLAY` or `DISPLAY`
+    #[test]
+    #[ignore = "opens a window on the host's desktop"]
+    fn on_vulkan_a_shaped_window_stays_up_for_a_drag() {
+        use std::io::Read as _;
+        use std::sync::mpsc;
 
+        let config = WindowConfig {
+            keeps_its_size: true,
+            shape: Some(reims_vgpu_window::geometry::Shape::new(16, 9).expect("16:9")),
+            ..WindowConfig::default()
+        };
+        let showed = on_the_desktop(config, (1920, 1080), |window| {
+            println!("SHAPED WINDOW SHOWN");
+            let (closed, input) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = std::io::stdin().read_to_end(&mut Vec::new());
+                let _ = closed.send(());
+            });
+            for _ in 0..12_000 {
+                if input.try_recv().is_ok() {
+                    break;
+                }
+                window.new_frame();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        assert!(showed, "the window presented no frame in 20 s");
+    }
+
+    /// Opens a display's window with `config` on rt's device, offering `mode`, and waits up to
+    /// 20 s for it to show, a new frame each 50 ms; where it shows, `held` has it, and it then
+    /// closes. Whether it showed.
+    fn on_the_desktop(config: WindowConfig, mode: (u16, u16), held: impl FnOnce(&Window)) -> bool {
         reims_vgpu_vulkan::core::logging::init();
         let platform = crate::rt_test_end::platform();
         let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
@@ -310,15 +355,10 @@ mod tests {
             ..Shown::default()
         });
         let presented = Arc::new(Presented::<RtPlatform>::default());
-        let window = Window::new(
-            WindowConfig::default(),
-            0,
-            reims_vgpu_window::handle::title(0),
-        );
-        window.offered_mode(1280, 720);
+        let window = Window::new(config, 0, reims_vgpu_window::handle::title(0));
+        window.offered_mode(mode.0, mode.1);
         let made = entry::run(|_| sink(Arc::clone(&platform), &region, &shown, &presented));
         window.attach(made.expect("a sink on rt's device"));
-        // 20 s at most, a new frame each 50 ms.
         for _ in 0..400 {
             if window.shown() {
                 break;
@@ -327,9 +367,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         let showed = window.shown();
-        // Up for a few seconds more, for a look at the desktop.
-        std::thread::sleep(Duration::from_secs(4));
+        if showed {
+            held(&window);
+        }
         entry::run(|_| window.close());
-        assert!(showed, "the window presented no frame in 20 s");
+        showed
     }
 }

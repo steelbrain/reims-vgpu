@@ -73,6 +73,15 @@ pub mod winsys;
 #[cfg(any(target_os = "linux", target_os = "windows", feature = "macos-sdl"))]
 mod sdl;
 
+/// Checks of a window that keeps a shape that need the process's main thread, which AppKit runs
+/// on: the `shape_checks` test, a harness of its own, runs them (`tests/shape_checks.rs`). Not
+/// part of the API.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod shape_checks {
+    pub use crate::native::shape_checks::*;
+}
+
 pub use config::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn, Landed,
     MomentumPhase, PointerBeyond, PointerFn, PointerMotion, ScrollEvent, ScrollFn, ScrollPhase,

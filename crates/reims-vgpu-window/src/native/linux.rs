@@ -9,10 +9,12 @@
 mod connectors;
 mod feedback;
 mod winsys;
+mod x11_steps;
 
 pub(super) use connectors::connector_rates;
 pub(super) use feedback::main_device_of as compositor_device;
 pub(super) use winsys::window_system;
+pub(super) use x11_steps::ask_steps as ask_x11_steps;
 
 use crate::grab::HostOs;
 

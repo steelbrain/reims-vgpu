@@ -67,7 +67,7 @@ use super::alert;
 use super::main_thread::{MainOnly, responds, shared_app};
 use super::view::{DisplayView, key_view};
 use crate::close::{self, Answer, Step};
-use crate::geometry::{self, Insets, Rect};
+use crate::geometry::{self, Insets, Rect, Shape};
 use crate::handle::Window;
 use crate::screens;
 
@@ -75,7 +75,7 @@ use crate::screens;
 const DEFAULT_MODE: (u16, u16) = (1920, 1080);
 
 /// The smallest a windowed window's content may be made, in points.
-const MIN_CONTENT: NSSize = NSSize::new(320.0, 200.0);
+pub(crate) const MIN_CONTENT: NSSize = NSSize::new(320.0, 200.0);
 
 /// A window's `NSWindow` state.
 #[derive(Debug)]
@@ -167,6 +167,8 @@ pub(crate) struct DelegateIvars {
     sized_by_person: Cell<bool>,
     /// The library is resizing the window ([`follow`]): the resize is not the person's.
     resizing: Cell<bool>,
+    /// The shape a windowed window keeps, where it keeps one ([`shaped_content`]).
+    shape: Option<Shape>,
 }
 
 define_class!(
@@ -226,10 +228,38 @@ define_class!(
             self.ivars().view.occlusion_changed();
         }
 
+        /// A windowed window that keeps a shape takes whole steps of it alone: the size a resize
+        /// asks, by the person's drag, a zoom or a tiling, is made the largest of whole steps
+        /// inside it, led by the side the drag moves ([`shaped_content`]). AppKit lays the window
+        /// out at the size answered. A window in full screen keeps the screen's size.
+        #[unsafe(method(windowWillResize:toSize:))]
+        fn window_will_resize(&self, window: &NSWindow, frame_size: NSSize) -> NSSize {
+            let _env = BlockEnv::foreign();
+            let ivars = self.ivars();
+            match ivars.shape {
+                Some(shape) if !ivars.borderless && !in_full_screen(window) => {
+                    shaped_frame_size(window, frame_size, shape)
+                }
+                _ => frame_size,
+            }
+        }
+
+        /// The window moved to a screen of another backing scale: it lays out again, and one
+        /// that keeps a shape takes the largest whole steps of it inside its content, as steps
+        /// at one scale need not be steps at another.
         #[unsafe(method(windowDidChangeBackingProperties:))]
         fn window_did_change_backing_properties(&self, _notification: &NSNotification) {
             let _env = BlockEnv::foreign();
-            self.ivars().view.relayout();
+            let ivars = self.ivars();
+            if let Some(shape) = ivars.shape.filter(|_| !ivars.borderless)
+                && let Some(window) = msg::get("window", || ivars.view.window())
+                && !in_full_screen(&window)
+            {
+                ivars.resizing.set(true);
+                fit_shape(&window, shape);
+                ivars.resizing.set(false);
+            }
+            ivars.view.relayout();
         }
 
         #[unsafe(method(windowDidChangeScreen:))]
@@ -255,6 +285,7 @@ impl WindowDelegate {
         mtm: MainThreadMarker,
         view: Retained<DisplayView>,
         borderless: bool,
+        shape: Option<Shape>,
     ) -> Retained<WindowDelegate> {
         // SAFETY: `init` is NSObject's designated initializer.
         msg::get("init", || unsafe {
@@ -263,6 +294,7 @@ impl WindowDelegate {
                 borderless,
                 sized_by_person: Cell::new(false),
                 resizing: Cell::new(false),
+                shape,
             });
             msg_send![super(this), init]
         })
@@ -436,6 +468,8 @@ struct Sizing {
     scale: f64,
     /// The title bar and borders: the frame less the content.
     chrome: NSSize,
+    /// The shape the window keeps, where it keeps one: its content is whole steps of it.
+    shape: Option<Shape>,
 }
 
 impl Sizing {
@@ -452,6 +486,11 @@ impl Sizing {
                 room.height - self.chrome.height,
             ),
         );
+        if let Some(shape) = self.shape {
+            // The largest whole steps inside, one at least.
+            let pixels = (to_pixels(width, self.scale), to_pixels(height, self.scale));
+            return of_steps(shape, shape.steps_in(pixels).max(1), self.scale);
+        }
         let whole = |points: f64, step: u64| {
             let (pixels, step) = ((points * self.scale).floor(), step as f64);
             let aligned = if pixels >= step {
@@ -532,7 +571,12 @@ struct Fit {
 /// The size of a windowed window showing a guest mode `mode` on `screen` (module doc): one guest
 /// pixel per host point, shrunk to fit the screen's visible area less the title bar, on whole
 /// pixels.
-fn windowed_fit(screen: Option<&NSScreen>, mode: (u16, u16), mtm: MainThreadMarker) -> Fit {
+fn windowed_fit(
+    screen: Option<&NSScreen>,
+    mode: (u16, u16),
+    shape: Option<Shape>,
+    mtm: MainThreadMarker,
+) -> Fit {
     let (visible, scale) = screen.map_or(
         (
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1920.0, 1080.0)),
@@ -557,6 +601,7 @@ fn windowed_fit(screen: Option<&NSScreen>, mode: (u16, u16), mtm: MainThreadMark
             framed.size.width - probe.size.width,
             framed.size.height - probe.size.height,
         ),
+        shape,
     };
     let content = sizing.content(visible.size);
     Fit {
@@ -572,6 +617,7 @@ fn windowed_fit(screen: Option<&NSScreen>, mode: (u16, u16), mtm: MainThreadMark
 pub(crate) fn windowed_frame(
     screen: Option<&NSScreen>,
     mode: (u16, u16),
+    shape: Option<Shape>,
     taken: &[NSRect],
     mtm: MainThreadMarker,
 ) -> NSRect {
@@ -580,7 +626,7 @@ pub(crate) fn windowed_frame(
         sizing,
         frame: frame_size,
         ..
-    } = windowed_fit(screen, mode, mtm);
+    } = windowed_fit(screen, mode, shape, mtm);
     let origin = NSPoint::new(
         visible.origin.x + ((visible.size.width - frame_size.width) / 2.0).floor(),
         visible.origin.y + ((visible.size.height - frame_size.height) / 2.0).floor(),
@@ -598,11 +644,12 @@ pub(crate) fn windowed_frame(
 fn windowed(
     screen: Option<&NSScreen>,
     mode: (u16, u16),
+    shape: Option<Shape>,
     taken: &[NSRect],
     mtm: MainThreadMarker,
 ) -> Retained<DisplayWindow> {
     let style = windowed_style();
-    let frame = windowed_frame(screen, mode, taken, mtm);
+    let frame = windowed_frame(screen, mode, shape, taken, mtm);
     let content_rect = msg::get("contentRectForFrameRect:styleMask:", || {
         NSWindow::contentRectForFrameRect_styleMask(frame, style, mtm)
     });
@@ -616,8 +663,122 @@ fn windowed(
     msg::get("setFrame:display:", || {
         window.setFrame_display(frame, false)
     });
-    step_resizes(&window);
+    match shape {
+        Some(shape) => keep_shape(&window, shape),
+        None => step_resizes(&window),
+    }
     window
+}
+
+/// Has windowed `window` keep `shape` as the person resizes it: AppKit's content aspect ratio,
+/// the shape's ratio, leads the drag (which side follows which), the delegate makes each size it
+/// asks whole steps ([`shaped_content`]), and the content is never below the fewest steps that
+/// reach [`MIN_CONTENT`] on one side. No resize increments: the steps are the delegate's.
+pub(crate) fn keep_shape(window: &NSWindow, shape: Shape) {
+    let scale = valid_backing_scale(msg::get("backingScaleFactor", || {
+        window.backingScaleFactor()
+    }));
+    let (a, b) = shape.ratio();
+    msg::get("setContentAspectRatio:", || {
+        window.setContentAspectRatio(NSSize::new(f64::from(a), f64::from(b)));
+    });
+    msg::get("setContentMinSize:", || {
+        window.setContentMinSize(fewest_content(shape, scale));
+    });
+}
+
+/// The smallest content, in points at backing scale `scale`, of a window that keeps `shape`:
+/// the fewest steps that reach [`MIN_CONTENT`] on one side (`Shape::min_steps`).
+pub(crate) fn fewest_content(shape: Shape, scale: f64) -> NSSize {
+    let scale = valid_backing_scale(scale);
+    of_steps(shape, shape.min_steps(min_content_pixels(scale)), scale)
+}
+
+/// A backing scale that is a positive number, else 1.
+fn valid_backing_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// `points` at `scale` in whole pixels, rounded down (past a float's error), at least 0.
+fn to_pixels(points: f64, scale: f64) -> u64 {
+    let pixels = (points * scale + 1e-6).floor();
+    if pixels.is_finite() && pixels > 0.0 {
+        pixels as u64
+    } else {
+        0
+    }
+}
+
+/// [`MIN_CONTENT`] in pixels at `scale`.
+fn min_content_pixels(scale: f64) -> (u64, u64) {
+    (
+        to_pixels(MIN_CONTENT.width, scale),
+        to_pixels(MIN_CONTENT.height, scale),
+    )
+}
+
+/// `steps` steps of `shape` in points at `scale`: whole points at 1x and 2x, as a step is a
+/// multiple of 16 wide and even high.
+fn of_steps(shape: Shape, steps: u64, scale: f64) -> NSSize {
+    let (width, height) = shape.of(steps);
+    NSSize::new(width as f64 / scale, height as f64 / scale)
+}
+
+/// The content a windowed window of `shape` at `current` points takes for a resize that asks
+/// `asked` points, at backing scale `scale`: the largest whole steps of the shape inside it, led
+/// by the side the resize moves (a drag of a side edge by its width, of the top or bottom edge by
+/// its height, of a corner by the fewer steps of the two: `Shape::steps_led`), never fewer than
+/// reach [`MIN_CONTENT`] on one side.
+pub(crate) fn shaped_content(current: NSSize, asked: NSSize, scale: f64, shape: Shape) -> NSSize {
+    let scale = valid_backing_scale(scale);
+    let pixels = |size: NSSize| (to_pixels(size.width, scale), to_pixels(size.height, scale));
+    let (current, asked) = (pixels(current), pixels(asked));
+    let fewest = shape.min_steps(min_content_pixels(scale));
+    let steps = shape.steps_led(asked, Shape::lead_of(current, asked), fewest);
+    of_steps(shape, steps, scale)
+}
+
+/// The frame size windowed `window`, which keeps `shape`, takes for a resize to `proposed`
+/// ([`shaped_content`]): its content made whole steps, with its title bar and borders.
+pub(crate) fn shaped_frame_size(window: &NSWindow, proposed: NSSize, shape: Shape) -> NSSize {
+    let scale = valid_backing_scale(msg::get("backingScaleFactor", || {
+        window.backingScaleFactor()
+    }));
+    let frame = msg::get("frame", || window.frame());
+    let content_of = |size: NSSize| {
+        msg::get("contentRectForFrameRect:", || {
+            window.contentRectForFrameRect(NSRect::new(frame.origin, size))
+        })
+        .size
+    };
+    let content = shaped_content(content_of(frame.size), content_of(proposed), scale, shape);
+    msg::get("frameRectForContentRect:", || {
+        window.frameRectForContentRect(NSRect::new(frame.origin, content))
+    })
+    .size
+}
+
+/// Gives windowed `window`, which keeps `shape`, the largest whole steps of it inside its
+/// content, its top left corner kept, where its content is not whole steps now.
+fn fit_shape(window: &NSWindow, shape: Shape) {
+    let frame = msg::get("frame", || window.frame());
+    let size = shaped_frame_size(window, frame.size, shape);
+    if size != frame.size {
+        let top = frame.origin.y + frame.size.height;
+        let fitted = NSRect::new(NSPoint::new(frame.origin.x, top - size.height), size);
+        msg::get("setFrame:display:", || {
+            window.setFrame_display(fitted, true)
+        });
+    }
+}
+
+/// Whether `window` is in full screen.
+fn in_full_screen(window: &NSWindow) -> bool {
+    msg::get("styleMask", || window.styleMask()).contains(NSWindowStyleMask::FullScreen)
 }
 
 /// The content resize increments of a windowed window at backing scale `scale`: a step of the
@@ -679,7 +840,7 @@ fn follow(
     mtm: MainThreadMarker,
 ) {
     let frame = msg::get("frame", || window.frame());
-    let resized = followed_frame(window, mode, taken, mtm);
+    let resized = followed_frame(window, mode, delegate.ivars().shape, taken, mtm);
     if resized != frame {
         delegate.ivars().resizing.set(true);
         msg::get("setFrame:display:", || {
@@ -691,15 +852,17 @@ fn follow(
 
 /// The frame windowed `window` takes for the guest mode `mode`, as it would open on its screen,
 /// keeping its top left corner, moved inside the screen's visible area
-/// ([`geometry::resized_frame`]), then clear of the frames `taken` ([`cascade`]).
+/// ([`geometry::resized_frame`]), then clear of the frames `taken` ([`cascade`]). A window that keeps
+/// `shape` takes the largest whole steps of it inside that size.
 pub(crate) fn followed_frame(
     window: &NSWindow,
     mode: (u16, u16),
+    shape: Option<Shape>,
     taken: &[NSRect],
     mtm: MainThreadMarker,
 ) -> NSRect {
     let screen = msg::get("screen", || window.screen()).or_else(|| main_screen(mtm));
-    let fit = windowed_fit(screen.as_deref(), mode, mtm);
+    let fit = windowed_fit(screen.as_deref(), mode, shape, mtm);
     let frame = msg::get("frame", || window.frame());
     let resized = y_up(geometry::resized_frame(
         y_down(frame),
@@ -840,24 +1003,7 @@ pub(crate) fn open(window: &Arc<Window>, mtm: MainThreadMarker) {
     let screen = target
         .and_then(|id| screen_with_id(id, mtm))
         .or_else(|| main_screen(mtm));
-    let ns_window = if borderless {
-        self::borderless(screen.as_deref(), mtm)
-    } else {
-        let taken = windowed_frames(None, mtm);
-        let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
-        windowed(screen.as_deref(), mode, &taken, mtm)
-    };
-    let frame = msg::get("frame", || ns_window.frame());
-    let bounds = msg::get("contentRectForFrameRect:", || {
-        ns_window.contentRectForFrameRect(frame)
-    })
-    .size;
-    let view = DisplayView::new(mtm, Arc::clone(window), borderless, bounds);
-    msg::get("setContentView:", || ns_window.setContentView(Some(&view)));
-    let delegate = WindowDelegate::new(mtm, view.clone(), borderless);
-    msg::get("setDelegate:", || {
-        ns_window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    });
+    let (ns_window, view, delegate) = assemble(window, borderless, screen.as_deref(), mtm);
     OPEN.get(mtm).borrow_mut().push(Shell {
         id: window.id(),
         window: ns_window.clone(),
@@ -885,6 +1031,54 @@ pub(crate) fn open(window: &Arc<Window>, mtm: MainThreadMarker) {
         window.title(),
         if borderless { "borderless" } else { "windowed" }
     );
+}
+
+/// `window`'s `NSWindow` on `screen`, borderless or windowed (clear of the windows open), with
+/// its view and delegate, not ordered on screen.
+fn assemble(
+    window: &Arc<Window>,
+    borderless: bool,
+    screen: Option<&NSScreen>,
+    mtm: MainThreadMarker,
+) -> (
+    Retained<DisplayWindow>,
+    Retained<DisplayView>,
+    Retained<WindowDelegate>,
+) {
+    let shape = window.shape();
+    let ns_window = if borderless {
+        self::borderless(screen, mtm)
+    } else {
+        let taken = windowed_frames(None, mtm);
+        let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
+        windowed(screen, mode, shape, &taken, mtm)
+    };
+    let frame = msg::get("frame", || ns_window.frame());
+    let bounds = msg::get("contentRectForFrameRect:", || {
+        ns_window.contentRectForFrameRect(frame)
+    })
+    .size;
+    let view = DisplayView::new(mtm, Arc::clone(window), borderless, bounds);
+    msg::get("setContentView:", || ns_window.setContentView(Some(&view)));
+    let delegate = WindowDelegate::new(mtm, view.clone(), borderless, shape);
+    msg::get("setDelegate:", || {
+        ns_window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    });
+    (ns_window, view, delegate)
+}
+
+/// `window`'s windowed `NSWindow` on the main screen, with its view and delegate, as a display's
+/// window opens, but never ordered on screen: for the checks that drive its delegate
+/// (`super::shape_checks`).
+pub(crate) fn hidden_windowed(
+    window: &Arc<Window>,
+    mtm: MainThreadMarker,
+) -> (
+    Retained<DisplayWindow>,
+    Retained<DisplayView>,
+    Retained<WindowDelegate>,
+) {
+    assemble(window, false, main_screen(mtm).as_deref(), mtm)
 }
 
 /// Closes window `id`, at its display's end: its input lets go, and the `NSWindow`, its view,
@@ -996,6 +1190,7 @@ mod tests {
             mode: (960, 540),
             scale: 2.0,
             chrome: NSSize::new(0.0, 32.0),
+            shape: None,
         };
         let first = rect((384.0, 295.0), (960.0, 572.0));
         assert_eq!(cascade(first, &sizing, visible, &[]), first);
@@ -1019,6 +1214,7 @@ mod tests {
             mode: (640, 400),
             scale: 1.0,
             chrome: NSSize::new(0.0, 30.0),
+            shape: None,
         };
         // The fit: 368x229 of content, centred.
         let first = rect((16.0, 0.0), (368.0, 259.0));
@@ -1043,6 +1239,7 @@ mod tests {
             mode: (1728, 1080),
             scale: 2.0,
             chrome: NSSize::new(0.0, 30.0),
+            shape: None,
         };
         let content = sizing.content(visible.size);
         assert_eq!(content, NSSize::new(1728.0, 1080.0));
@@ -1067,6 +1264,7 @@ mod tests {
             mode: (1728, 1080),
             scale: 2.0,
             chrome: NSSize::new(0.0, 30.0),
+            shape: None,
         };
         let content = sizing.content(NSSize::new(1700.0, 1100.0));
         let step = resize_increments(2.0);
@@ -1075,6 +1273,64 @@ mod tests {
             let height = (content.height - f64::from(n) * step.height) * 2.0;
             let drawable = (width as u64, height as u64);
             assert_eq!(geometry::offered_mode(drawable), drawable, "{n}");
+        }
+    }
+
+    /// A windowed window that keeps a shape: at 1x and 2x, each size a drag asks of its delegate
+    /// is answered with whole steps in pixels, the most the moved side holds (both for a
+    /// corner), never fewer than the fewest that reach the smallest content on one side; it
+    /// opens at whole steps, the most inside the screen's room, and its smallest content is the
+    /// fewest steps
+    #[test]
+    fn a_shaped_window_takes_whole_steps_at_1x_and_2x() {
+        let pixels = |size: NSSize, scale: f64| {
+            (
+                (size.width * scale + 1e-6).floor() as u64,
+                (size.height * scale + 1e-6).floor() as u64,
+            )
+        };
+        for (a, b) in [(16, 9), (16, 10), (4, 3), (64, 27), (7, 3), (9, 16)] {
+            let shape = Shape::new(a, b).unwrap();
+            for scale in [1.0, 2.0] {
+                let fewest = shape.min_steps(pixels(MIN_CONTENT, scale));
+                let least = fewest_content(shape, scale);
+                assert_eq!(pixels(least, scale), shape.of(fewest), "{a}:{b} {scale}x");
+                let sizing = Sizing {
+                    mode: (1920, 1080),
+                    scale,
+                    chrome: NSSize::new(0.0, 28.0),
+                    shape: Some(shape),
+                };
+                let opened = sizing.content(NSSize::new(1512.0, 945.0));
+                assert!(
+                    shape.holds(pixels(opened, scale)),
+                    "{a}:{b} {scale}x opens {opened:?}"
+                );
+                let mut now = opened;
+                let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+                for at in 0..300 {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let by = |bits: u64| ((bits % 181) as f64 - 90.0) / scale;
+                    let asked = match seed % 3 {
+                        0 => NSSize::new(now.width + by(seed >> 8), now.height),
+                        1 => NSSize::new(now.width, now.height + by(seed >> 16)),
+                        _ => NSSize::new(now.width + by(seed >> 8), now.height + by(seed >> 24)),
+                    };
+                    let asked = NSSize::new(asked.width.max(1.0), asked.height.max(1.0));
+                    let answered = shaped_content(now, asked, scale, shape);
+                    let got = pixels(answered, scale);
+                    let lead = Shape::lead_of(pixels(now, scale), pixels(asked, scale));
+                    let steps = shape.steps_led(pixels(asked, scale), lead, fewest);
+                    assert_eq!(
+                        got,
+                        shape.of(steps),
+                        "{a}:{b} {scale}x move {at}: {asked:?}"
+                    );
+                    now = answered;
+                }
+            }
         }
     }
 }

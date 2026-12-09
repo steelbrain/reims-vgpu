@@ -258,7 +258,7 @@ use crate::device::gate::{Gate, Look, Offer, Waited};
 use crate::device::lanes::{Hand, Key, Lanes};
 use crate::display::cursor_color::CursorColor;
 use crate::display::{
-    CursorImage, Mode, Scanout, ScanoutRoom, Screen, fixed_rate_mode, offered_modes_in,
+    CursorImage, Mode, Scanout, ScanoutRoom, Screen, fixed_rate_mode, offered_modes_shaped_in,
 };
 use crate::ops::RgfxCommandBuffer;
 use crate::region::Region;
@@ -4178,11 +4178,12 @@ impl Shared {
             .unwrap_or(0);
         let room = self.room(id as u32);
         let told = self.driver_took(RGFX_FEATURE_DISPLAY_SCALE);
+        let step = screen.shape_step();
         if !self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_RATE) {
-            return offered_modes_in(screen.mode(), &[], room, told);
+            return offered_modes_shaped_in(screen.mode(), &[], room, told, step);
         }
         let Some(fixed) = screen.fixed_rate() else {
-            return offered_modes_in(screen.mode(), &screen.rates(), room, told);
+            return offered_modes_shaped_in(screen.mode(), &screen.rates(), room, told, step);
         };
         let (mode, lowered) = fixed_rate_mode(screen.mode(), fixed);
         let to = if lowered { mode.refresh_mhz } else { 0 };
@@ -4195,7 +4196,7 @@ impl Shared {
                 hz(mode.refresh_mhz)
             );
         }
-        offered_modes_in(mode, &[], room, told)
+        offered_modes_shaped_in(mode, &[], room, told, step)
     }
 
     /// The time between `display`'s refreshes, in nanoseconds: the period of the rate the guest

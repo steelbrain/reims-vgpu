@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use crate::geometry::Shape;
+
 /// The left button, in a [`PointerFn`]'s `buttons`.
 pub const BUTTON_LEFT: u32 = 1 << 0;
 /// The right button.
@@ -225,6 +227,12 @@ pub struct WindowConfig {
     /// does once the person has resized it. The reims-graphics display's window, whose guest
     /// takes the window's size as its mode.
     pub keeps_its_size: bool,
+    /// The shape the window keeps, where it keeps one (the resolution setting's `16:9`,
+    /// [`Shape`]): every size the person drags it to is a whole number of the shape's steps, so
+    /// the guest is offered the window's pixels whole and the image fills it, and a size the
+    /// system picks shows the largest size of whole steps inside it, centred. `None`: the window
+    /// resizes freely.
+    pub shape: Option<Shape>,
     /// The callbacks.
     pub callbacks: WindowCallbacks,
 }

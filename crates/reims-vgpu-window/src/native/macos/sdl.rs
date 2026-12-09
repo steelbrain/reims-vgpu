@@ -28,13 +28,19 @@
 mod input;
 mod ui;
 
+use std::ptr::NonNull;
 use std::sync::Arc;
 
+use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSWindow, NSWindowOcclusionState, NSWindowStyleMask};
-use objc2_foundation::NSRect;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2_app_kit::{
+    NSWindow, NSWindowDidEndLiveResizeNotification, NSWindowOcclusionState, NSWindowStyleMask,
+};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSRect, NSSize};
 use objc2_quartz_core::CAMetalLayer;
+use reims_vgpu_vulkan::core::rt::BlockEnv;
 use reims_vgpu_vulkan::os::msg;
 use sdl3_sys::everything::*;
 
@@ -45,13 +51,13 @@ use super::main_thread::post_main;
 use super::render::{LayerRef, configure_layer};
 use super::shell as appkit;
 use crate::close::Answer;
-use crate::geometry::Insets;
+use crate::geometry::{Insets, Shape};
 use crate::handle::Window;
 use crate::screens;
-use crate::sdl::c_string;
 /// The SDL windows' shell, which the application's requests go to (`super`).
 pub(crate) use crate::sdl::shell as windows;
 use crate::sdl::shell::{self, DEFAULT_MODE, MIN_CONTENT, Opened, Shell};
+use crate::sdl::{c_string, sdl_error};
 
 /// SDL3's window is built in (`super::sdl_windows`).
 pub(crate) const BUILT_IN: bool = true;
@@ -63,6 +69,9 @@ pub(crate) type Frame = NSRect;
 pub(crate) struct State {
     /// SDL's `NSWindow`.
     ns_window: Retained<NSWindow>,
+    /// Where it keeps a shape, the observer of the end of its live resizes ([`keep_shape`]),
+    /// removed as the window closes.
+    resize_ended: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     /// SDL's Metal view, whose layer the render thread draws into.
     metal_view: SDL_MetalView,
     /// Whether it is borderless: it fills its screen.
@@ -86,7 +95,7 @@ pub(crate) fn frame_of(shell: &Shell) -> Option<Frame> {
 }
 
 /// SDL's `NSWindow` of `sdl`.
-fn cocoa_window(sdl: *mut SDL_Window) -> Option<Retained<NSWindow>> {
+pub(crate) fn cocoa_window(sdl: *mut SDL_Window) -> Option<Retained<NSWindow>> {
     // SAFETY: `sdl` is a live window of SDL's, on the main thread; the property is SDL's pointer
     // to its NSWindow, which lives while SDL's window does, and is retained here.
     unsafe {
@@ -141,6 +150,86 @@ fn attach_layer(window: &Window, sdl: *mut SDL_Window) -> Option<SDL_MetalView> 
     Some(view)
 }
 
+/// Has SDL's window `sdl`, whose `NSWindow` is `ns_window`, keep `shape`, through SDL's and
+/// AppKit's documented calls alone: SDL's aspect ratio (`SDL_SetWindowAspectRatio`, the shape's
+/// ratio as both bounds, which SDL 3.4.18 gives the `NSWindow` as its content aspect ratio,
+/// `Cocoa_SetWindowAspectRatio`), the fewest steps as its minimum size, and at the end of each
+/// live resize (`NSWindowDidEndLiveResizeNotification`, observed on `ns_window`) the largest whole
+/// steps inside the size the drag left ([`snap_to_shape`]). So the drag itself keeps the ratio to
+/// AppKit's rounding but not the steps: while it lasts the image is the largest whole steps of
+/// the shape inside the window, centred between bars of less than a step
+/// (`geometry::layout_shaped`), and once it ends the window is whole steps and the image fills it.
+/// AppKit's window, which a user's build opens, takes whole steps throughout the drag
+/// (`super::shell::shaped_content`); this one opens only where `REIMS_VGPU_WINDOW_IMPL=sdl` is
+/// set. The observer is the caller's to remove ([`forget_shape`]) before SDL's window goes.
+pub(crate) fn keep_shape(
+    sdl: *mut SDL_Window,
+    ns_window: &NSWindow,
+    shape: Shape,
+) -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
+    let (a, b) = shape.ratio();
+    let ratio = a as f32 / b as f32;
+    let scale = msg::get("backingScaleFactor", || ns_window.backingScaleFactor());
+    let fewest = appkit::fewest_content(shape, scale);
+    // SAFETY: SDL's window, on the main thread.
+    unsafe {
+        SDL_SetWindowMinimumSize(sdl, fewest.width as i32, fewest.height as i32);
+        if !SDL_SetWindowAspectRatio(sdl, ratio, ratio) {
+            log::debug!(target: "reims_vgpu_window", "SDL keeps no aspect ratio: {}", sdl_error());
+        }
+    }
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let _env = BlockEnv::foreign();
+        snap_to_shape(sdl, shape);
+    });
+    let center = msg::get("defaultCenter", NSNotificationCenter::defaultCenter);
+    // SAFETY: a constant AppKit defines.
+    let name = unsafe { NSWindowDidEndLiveResizeNotification };
+    // SAFETY: the block runs on the posting thread, AppKit's main thread, as the window's live
+    // resize ends; the caller removes the observer before SDL's window goes, so the window the
+    // block names is live whenever it runs.
+    msg::get("addObserverForName:object:queue:usingBlock:", || unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(name),
+            Some(ns_window.as_ref()),
+            None,
+            &block,
+        )
+    })
+}
+
+/// Removes the observer [`keep_shape`] added, where there is one.
+pub(crate) fn forget_shape(observer: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>) {
+    let Some(observer) = observer else {
+        return;
+    };
+    let center = msg::get("defaultCenter", NSNotificationCenter::defaultCenter);
+    // SAFETY: an observer the center returned.
+    msg::get("removeObserver:", || unsafe {
+        center.removeObserver(observer.as_ref());
+    });
+}
+
+/// Gives SDL's window `sdl`, which keeps `shape`, the largest whole steps of it inside its
+/// content, where its content is not whole steps now and it is not in full screen: SDL's size,
+/// in points (`SDL_SetWindowSize`), which keeps its top left corner.
+pub(crate) fn snap_to_shape(sdl: *mut SDL_Window, shape: Shape) {
+    let Some(ns_window) = cocoa_window(sdl) else {
+        return;
+    };
+    if msg::get("styleMask", || ns_window.styleMask()).contains(NSWindowStyleMask::FullScreen) {
+        return;
+    }
+    let scale = msg::get("backingScaleFactor", || ns_window.backingScaleFactor());
+    let (w, h) = sdl_size(sdl);
+    let now = NSSize::new(f64::from(w), f64::from(h));
+    let fitted = appkit::shaped_content(now, now, scale, shape);
+    if fitted != now {
+        // SAFETY: SDL's window, on the main thread.
+        unsafe { SDL_SetWindowSize(sdl, fitted.width as i32, fitted.height as i32) };
+    }
+}
+
 /// Tells the render thread whether any of `window` is on screen.
 fn occlusion_changed(window: &Window, ns_window: &NSWindow) {
     let visible = msg::get("occlusionState", || ns_window.occlusionState())
@@ -168,7 +257,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, taken: &[Frame]) -> O
         appkit::screen_frame(screen.as_deref())
     } else {
         let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
-        appkit::windowed_frame(screen.as_deref(), mode, taken, mtm)
+        appkit::windowed_frame(screen.as_deref(), mode, window.shape(), taken, mtm)
     };
     let title = c_string(window.title());
     let flags =
@@ -197,10 +286,16 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, taken: &[Frame]) -> O
     msg::get("setFrame:display:", || {
         ns_window.setFrame_display(frame, false);
     });
-    if !borderless {
-        appkit::step_resizes(&ns_window);
-    }
+    let resize_ended = match window.shape() {
+        _ if borderless => None,
+        Some(shape) => Some(keep_shape(sdl, &ns_window, shape)),
+        None => {
+            appkit::step_resizes(&ns_window);
+            None
+        }
+    };
     let Some(metal_view) = attach_layer(window, sdl) else {
+        forget_shape(resize_ended);
         destroy();
         return None;
     };
@@ -223,6 +318,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, taken: &[Frame]) -> O
         state: State {
             screen: screen.as_deref().and_then(appkit::display_id),
             ns_window,
+            resize_ended,
             metal_view,
             borderless,
         },
@@ -237,7 +333,7 @@ pub(crate) fn follow(shell: &mut Shell, mode: (u16, u16), taken: &[Frame]) {
     };
     let ns_window = &shell.os.ns_window;
     let frame = msg::get("frame", || ns_window.frame());
-    let resized = appkit::followed_frame(ns_window, mode, taken, mtm);
+    let resized = appkit::followed_frame(ns_window, mode, shell.window.shape(), taken, mtm);
     if resized != frame {
         msg::get("setFrame:display:", || {
             ns_window.setFrame_display(resized, true);
@@ -371,7 +467,8 @@ pub(crate) fn close(shell: &mut Shell) -> bool {
 
 /// The window goes: its Metal view goes, and the Dock and the menu bar come back once no
 /// borderless window is open.
-pub(crate) fn destroy(shell: Shell) {
+pub(crate) fn destroy(mut shell: Shell) {
+    forget_shape(shell.os.resize_ended.take());
     // SAFETY: SDL's view, made with the window, which nothing else destroys.
     unsafe { SDL_Metal_DestroyView(shell.os.metal_view) };
     if shell.os.borderless

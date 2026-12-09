@@ -71,7 +71,7 @@ use super::keymap;
 use super::render::Target;
 use crate::beyond::Hold;
 use crate::close::{self, Answer};
-use crate::geometry::Insets;
+use crate::geometry::{Insets, Lead, Shape};
 use crate::handle::Window;
 use crate::screens;
 use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
@@ -106,6 +106,18 @@ pub(crate) struct State {
     /// [`resized`]): what a resize's end tells which edges the person moved by.
     #[cfg(target_os = "windows")]
     placed: Option<((i32, i32), (i32, i32))>,
+    /// SDL's window is X11's: a window that keeps a shape takes whole steps of it once a drag
+    /// ends ([`resized`]).
+    #[cfg(target_os = "linux")]
+    x11: bool,
+    /// A window that keeps a shape was sized off its steps while a button was held, on X11: it
+    /// takes whole steps once none is ([`settle`]).
+    #[cfg(target_os = "linux")]
+    settling: bool,
+    /// The size a window that keeps a shape last asked SDL for to be whole steps, and the size it
+    /// asked from ([`take_steps`]): where the system puts the window back, it is not asked again.
+    #[cfg(target_os = "linux")]
+    stepped: Option<((i32, i32), (i32, i32))>,
 }
 
 /// A window's input: SDL's events, queued until the shell sends them (`super::input`).
@@ -196,9 +208,24 @@ fn units_of(display: SDL_DisplayID) -> Units {
     Units::new(density, content)
 }
 
+/// SDL's sizes of window `sdl` (`crate::sdl::units`): its own pixel density, with SDL's display
+/// scale of it.
+#[cfg(target_os = "linux")]
+fn window_units(sdl: *mut SDL_Window) -> Units {
+    // SAFETY: the window is SDL's, on this thread.
+    let (density, scale) = unsafe {
+        (
+            SDL_GetWindowPixelDensity(sdl),
+            SDL_GetWindowDisplayScale(sdl),
+        )
+    };
+    Units::new(density, scale)
+}
+
 /// The content size, in SDL's sizes, of a windowed window for a guest mode `mode`, on screen
-/// `display` (the module doc): at least `shell::MIN_CONTENT` points.
-fn windowed_size(display: SDL_DisplayID, mode: (u16, u16)) -> (i32, i32) {
+/// `display` (the module doc): at least `shell::MIN_CONTENT` points; for a window that keeps
+/// `shape`, the most whole steps of it inside that (`units::windowed_size_shaped`).
+fn windowed_size(display: SDL_DisplayID, mode: (u16, u16), shape: Option<Shape>) -> (i32, i32) {
     let mut usable = SDL_Rect {
         x: 0,
         y: 0,
@@ -208,7 +235,12 @@ fn windowed_size(display: SDL_DisplayID, mode: (u16, u16)) -> (i32, i32) {
     // SAFETY: SDL's video runs on this thread.
     let known = unsafe { SDL_GetDisplayUsableBounds(display, &mut usable) };
     let usable = known.then_some((usable.w, usable.h));
-    units::windowed_size(mode, usable, TITLE_ROOM, units_of(display))
+    match shape {
+        Some(shape) => {
+            units::windowed_size_shaped(mode, usable, TITLE_ROOM, units_of(display), shape)
+        }
+        None => units::windowed_size(mode, usable, TITLE_ROOM, units_of(display)),
+    }
 }
 
 /// Makes and shows `window`'s SDL window (the module doc), and hands its render thread SDL's
@@ -220,8 +252,10 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
         |s| SDL_DisplayID(s.id),
     );
     let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
-    let size = windowed_size(display, mode);
-    let min = units_of(display).min_content();
+    let shape = window.shape().filter(|_| !borderless);
+    let size = windowed_size(display, mode, shape);
+    let units = units_of(display);
+    let min = shape.map_or_else(|| units.min_content(), |shape| units.fewest(shape));
     let title = c_string(window.title());
     let flags = SDL_WINDOW_VULKAN
         | SDL_WINDOW_HIGH_PIXEL_DENSITY
@@ -235,6 +269,19 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
     }
     set_icon(sdl);
     let centered = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
+    #[cfg(target_os = "linux")]
+    let x11 = video_driver() == "x11";
+    if let Some(shape) = shape {
+        #[cfg(target_os = "linux")]
+        keep_shape(sdl, shape, x11);
+        #[cfg(target_os = "windows")]
+        super::super::windows::keep_shape(
+            // SAFETY: `sdl` is the window just made, on this thread.
+            unsafe { super::super::windows::handle_of(sdl) },
+            shape,
+            units,
+        );
+    }
     // SAFETY: `sdl` is the window just made, on this thread.
     unsafe {
         SDL_SetWindowMinimumSize(sdl, min.0, min.1);
@@ -274,8 +321,39 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
             full_screen,
             #[cfg(target_os = "windows")]
             placed: place(sdl),
+            #[cfg(target_os = "linux")]
+            x11,
+            #[cfg(target_os = "linux")]
+            settling: false,
+            #[cfg(target_os = "linux")]
+            stepped: None,
         },
     })
+}
+
+/// Has SDL's window `sdl`, windowed and hidden, keep `shape` as the person resizes it, on
+/// Linux: SDL's aspect ratio, the shape's ratio as both bounds, and on X11 the shape's step as
+/// the window manager's resize increments (`super::super::ask_x11_steps`), so a window manager
+/// that honours both gives a drag whole steps alone. Where a size is not whole steps all the
+/// same, the window takes them itself ([`resized`]).
+#[cfg(target_os = "linux")]
+fn keep_shape(sdl: *mut SDL_Window, shape: Shape, x11: bool) {
+    let (a, b) = shape.ratio();
+    let ratio = a as f32 / b as f32;
+    // SAFETY: the window is SDL's, on this thread.
+    if !unsafe { SDL_SetWindowAspectRatio(sdl, ratio, ratio) } {
+        log::debug!(
+            target: "reims_vgpu_window",
+            "the window takes no aspect ratio ({})",
+            sdl_error()
+        );
+    }
+    if x11 && !super::super::ask_x11_steps(sdl, shape.step()) {
+        log::debug!(
+            target: "reims_vgpu_window",
+            "the window manager is asked for no resize increments (no Xlib, or no X11 window)"
+        );
+    }
 }
 
 /// Gives SDL's window `sdl`, hidden, reims-vgpu's icon (`crate::icon`), which SDL keeps a copy of
@@ -305,7 +383,7 @@ fn set_icon(sdl: *mut SDL_Window) {
 
 /// Resizes a window following the guest's mode for `mode`, as it would open on its screen.
 pub(crate) fn follow(shell: &mut Shell, mode: (u16, u16), _taken: &[Frame]) {
-    let size = windowed_size(shell.os.display, mode);
+    let size = windowed_size(shell.os.display, mode, shell.window.shape());
     if size != shell.asked {
         shell.asked = size;
         // SAFETY: the window is SDL's, on this thread.
@@ -345,7 +423,112 @@ pub(crate) fn moved(shell: &mut Shell) {
 pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
     let was = shell.os.placed.map(|(position, _)| position);
     shell.os.placed = place(shell.sdl);
+    // SAFETY: the window is SDL's, on this thread.
+    let (hwnd, display) = unsafe {
+        (
+            super::super::windows::handle_of(shell.sdl),
+            SDL_GetDisplayForWindow(shell.sdl),
+        )
+    };
+    super::super::windows::shape_units(hwnd, units_of(display));
     !shell.follows_guest && fit_offered(shell, size, was)
+}
+
+/// The window's content was resized to `size`: a window that keeps a shape takes whole steps of
+/// it, on Linux ([`take_steps`]). On Wayland at once: the compositor's size is the largest the
+/// window may take during a drag (xdg-shell's resizing state), and a smaller one of whole steps
+/// is the window's to answer. On X11 once the drag ends, where a button is held now: a window
+/// manager that honours the window's resize increments and aspect ratio sizes it in whole steps
+/// alone (`super::super::ask_x11_steps`); one that does not gets the window's size back once the
+/// person lets go ([`settle`]), the window manager's own drag left alone till then. While a size
+/// is off the steps, the image is the largest of whole steps that fits, centred
+/// (`crate::geometry::layout_shaped`). A maximized or full-screen window keeps the size the
+/// system gave it, as does a window following the guest's mode, sized in whole steps. Answers
+/// whether it asked SDL for another size, whose own resize lays the window out.
+#[cfg(target_os = "linux")]
+pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
+    shell.os.settling = false;
+    let Some(shape) = shell.window.shape() else {
+        return false;
+    };
+    if shell.follows_guest || system_sized(shell.sdl) {
+        return false;
+    }
+    if shell.os.x11 && buttons_held() {
+        shell.os.settling = true;
+        return false;
+    }
+    take_steps(shell, size, shape)
+}
+
+/// Whether the system sizes SDL's window `sdl`: maximized, full screen or borderless.
+#[cfg(target_os = "linux")]
+fn system_sized(sdl: *mut SDL_Window) -> bool {
+    // SAFETY: the window is SDL's, on this thread.
+    let flags = unsafe { SDL_GetWindowFlags(sdl) };
+    (flags & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS)).0 != 0
+}
+
+/// Whether a mouse button is held, as the window system has it (`SDL_GetGlobalMouseState`, on
+/// X11 the pointer's own state, `XQueryPointer`, which a window manager's grab of the pointer
+/// leaves readable).
+#[cfg(target_os = "linux")]
+fn buttons_held() -> bool {
+    // SAFETY: SDL's video runs on this thread; the position is not asked for.
+    unsafe { SDL_GetGlobalMouseState(std::ptr::null_mut(), std::ptr::null_mut()) }.0 != 0
+}
+
+/// Whether a window waits for the person's drag to end before it takes whole steps ([`settle`]).
+#[cfg(target_os = "linux")]
+pub(crate) fn settling(shell: &Shell) -> bool {
+    shell.os.settling
+}
+
+/// A window that waits for the person's drag to end ([`resized`]) takes whole steps of its
+/// shape once no button is held, at the size it has then.
+#[cfg(target_os = "linux")]
+pub(crate) fn settle(shell: &mut Shell) {
+    if !shell.os.settling || buttons_held() {
+        return;
+    }
+    shell.os.settling = false;
+    let (mut w, mut h) = (0, 0);
+    // SAFETY: the window is SDL's, on this thread.
+    let known = unsafe { SDL_GetWindowSize(shell.sdl, &raw mut w, &raw mut h) };
+    if let Some(shape) = shell.window.shape()
+        && known
+        && !system_sized(shell.sdl)
+    {
+        take_steps(shell, (w, h), shape);
+    }
+}
+
+/// Asks SDL to make window `shell`, whose content is `size` in SDL's sizes, the most whole steps
+/// of `shape` inside that size (`units::Units::shaped`, both sides inside it), keeping its top
+/// left corner: nothing where it is whole steps already, or where the system put it back from
+/// the size last asked (a window manager or compositor that keeps its own size). Answers whether
+/// it asked.
+#[cfg(target_os = "linux")]
+fn take_steps(shell: &mut Shell, size: (i32, i32), shape: Shape) -> bool {
+    let to = window_units(shell.sdl).shaped(size, shape, Lead::Both);
+    match shell.os.stepped {
+        _ if to == size => {
+            shell.os.stepped = None;
+            return false;
+        }
+        Some((from, asked)) if from == size && asked == to => return false,
+        _ => {}
+    }
+    shell.os.stepped = Some((size, to));
+    log::debug!(
+        target: "reims_vgpu_window",
+        "window {:?}: {size:?} to whole steps of {:?}, {to:?}",
+        shell.window.title(),
+        shape.ratio()
+    );
+    // SAFETY: the window is SDL's, on this thread.
+    unsafe { SDL_SetWindowSize(shell.sdl, to.0, to.1) };
+    true
 }
 
 /// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`): for a
@@ -405,7 +588,11 @@ fn fit_offered(shell: &mut Shell, size: (i32, i32), was: Option<(i32, i32)>) -> 
     {
         return false;
     }
-    let fitted = units::offered_size(size, units_of(display));
+    let units = units_of(display);
+    let fitted = match shell.window.shape() {
+        Some(shape) => units.shaped(size, shape, Lead::Both),
+        None => units::offered_size(size, units),
+    };
     if fitted == size {
         return false;
     }
@@ -1031,8 +1218,15 @@ pub(crate) fn close(shell: &mut Shell) -> bool {
     false
 }
 
-/// The window goes: nothing of this side's stays.
-pub(crate) fn destroy(_shell: Shell) {}
+/// The window goes: nothing of this side's stays. On Windows the window's shape is forgotten
+/// (`super::super::windows::forget_shape`).
+pub(crate) fn destroy(shell: Shell) {
+    #[cfg(target_os = "windows")]
+    // SAFETY: the window is SDL's, open still, on this thread.
+    super::super::windows::forget_shape(unsafe { super::super::windows::handle_of(shell.sdl) });
+    #[cfg(not(target_os = "windows"))]
+    drop(shell);
+}
 
 #[cfg(test)]
 mod tests {

@@ -90,6 +90,13 @@ const FIRST_SNAPSHOT: Duration = Duration::from_secs(1);
 /// How long the UI thread waits in SDL at most before it looks at its work again, in ms.
 const WAIT_MS: i32 = 1000;
 
+/// How long it waits at most while a window waits for the person's drag to end, in ms: the
+/// window takes whole steps of its shape at most this long after the drag ends
+/// (`crate::sdl::shell::settle`). A window manager's drag sends the window no event as the
+/// person lets go.
+#[cfg(target_os = "linux")]
+const SETTLE_MS: i32 = 50;
+
 /// Work for the UI thread, with where it was posted.
 struct Job {
     /// Where [`post`] was called: the job's step of the exit gate begins there (the module doc).
@@ -339,8 +346,16 @@ fn run(sink: Option<Arc<dyn FrameSink>>) {
         run_jobs();
         // SAFETY: an all-zero event is a valid one for SDL to fill.
         let mut event: SDL_Event = unsafe { std::mem::zeroed() };
+        #[cfg(target_os = "linux")]
+        let wait = if crate::sdl::shell::settling() {
+            SETTLE_MS
+        } else {
+            WAIT_MS
+        };
+        #[cfg(not(target_os = "linux"))]
+        let wait = WAIT_MS;
         // SAFETY: SDL's video runs on this thread.
-        if unsafe { SDL_WaitEventTimeout(&mut event, WAIT_MS) } {
+        if unsafe { SDL_WaitEventTimeout(&mut event, wait) } {
             dispatch(&event);
             // SAFETY: as above.
             while unsafe { SDL_PollEvent(&mut event) } {
@@ -352,6 +367,8 @@ fn run(sink: Option<Arc<dyn FrameSink>>) {
             }
             crate::sdl::shell::batch_over();
         }
+        #[cfg(target_os = "linux")]
+        crate::sdl::shell::settle();
     }
 }
 

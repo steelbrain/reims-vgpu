@@ -78,6 +78,10 @@
 // The second side button (the host's fifth, "forward").
 #define RVG_WINDOW_BUTTON_EXTRA 16
 
+// The most pixels the step of a window's ratio may be either way (RvgWindowConfig's
+// `ratio_width`): a ratio whose step is more is refused.
+#define RVG_WINDOW_RATIO_STEP_MAX 256
+
 // In an RvgWindowScroll's `phase`: the event is in no gesture (a notched wheel, a device that
 // reports no phases, or momentum scrolling).
 #define RVG_WINDOW_SCROLL_PHASE_NONE 0
@@ -558,6 +562,21 @@ typedef struct {
   uint16_t mode_width;
   // As `mode_width`.
   uint16_t mode_height;
+  // The ratio the window keeps, `ratio_width:ratio_height` (16 and 9 for 16:9), where both are
+  // above 0; 0 in either, the window resizes freely. The ratio's step is the least size of the
+  // ratio a multiple of 16 pixels wide and 2 high (16:9's is 32 x 18, 16:10's 16 x 10, 4:3's
+  // 16 x 12): every size the person drags the window to is a whole number of steps, so the
+  // guest is offered the window's pixels whole and the image fills the window, unscaled; where
+  // the system picks the window's size (maximized or zoomed, full screen, snapped to a side
+  // of the screen on Windows), the guest is offered the largest size of whole steps inside
+  // it, drawn centred between black bars. The window opens at the largest size of whole steps
+  // inside `mode_width` x `mode_height`, or where they give none at the largest at most 1080
+  // rows high (16:9 at 1920 x 1080, 16:10 at 1728 x 1080, 4:3 at 1440 x 1080), shrunk as
+  // above. A ratio whose step is more than RVG_WINDOW_RATIO_STEP_MAX pixels either way
+  // (43:18's is 688 x 288) is refused (RVG_ERR_INVALID_ARGUMENT).
+  uint16_t ratio_width;
+  // As `ratio_width`.
+  uint16_t ratio_height;
 } RvgWindowConfig;
 
 // One range of guest physical memory and the host memory behind it.
