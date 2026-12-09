@@ -483,7 +483,9 @@ without the log the window would read the whole scanout at every refresh, 29.7 M
   pages around the range it is given), as QEMU's VGA does, in whole pages of the host's size (HVF
   write-protects the cleared range and asserts on any other). A span counts as written at the
   take after it is new, after the log starts and after the BAR moves or is mapped, where the log
-  may have missed a write (HVF maps a new range writable). While a watch runs,
+  may have missed a write (HVF maps a new range writable). Each log's stop logs one line per BAR:
+  how long it ran, its takes, the host pages they found written, and the host pages logged
+  elsewhere in the BAR, under HVF the exits the log cost. While a watch runs,
   KVM write-protects each page the take cleared, and the guest's next write to it faults once in
   the kernel; HVF write-protects all of the BAR at the start and exits to QEMU at the first write
   of each page, then again at a written scanout page after each take; TCG takes the first store
