@@ -1705,9 +1705,10 @@ pub(crate) mod tests {
         );
         // Bound where it falls, in the runtime directory or the short one: under a `$TMPDIR`
         // too long for even a hashed name, as a CI job's can be, the short one.
-        let tmp = std::env::temp_dir().join(format!("reims-ctl-qmp-{}", std::process::id()));
+        let name = format!("reims-ctl-qmp-{}", std::process::id());
+        let tmp = std::env::temp_dir().join(&name);
         #[cfg(unix)]
-        let short_tmp = Path::new("/tmp").join(format!("reims-ctl-qmp-{}", std::process::id()));
+        let short_tmp = Path::new("/tmp").join(&name);
         // Windows' short directory is the runtime one (`paths::short_runtime_dir`).
         #[cfg(windows)]
         let short_tmp = tmp.join("short");

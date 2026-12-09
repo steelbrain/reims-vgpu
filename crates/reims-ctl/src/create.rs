@@ -2934,8 +2934,8 @@ esac
     #[test]
     fn a_directory_is_claimed_once() {
         // A claim reads the registry: the test's own, not the user's.
-        let _env = crate::testenv::Env::new("claim");
-        let d = std::env::temp_dir().join(format!("reims-ctl-claim-{}", std::process::id()));
+        let env = crate::testenv::Env::new("claim");
+        let d = env.root.clone();
         let _ = std::fs::remove_dir_all(&d);
         let first = claim(&d, &mut |_| {}).unwrap();
         assert!(first.made);

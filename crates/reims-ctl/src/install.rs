@@ -768,7 +768,7 @@ mod tests {
             .iter()
             .map(|f| script_function(&text, f))
             .collect();
-        let root = std::env::temp_dir().join(format!("reims-ctl-prune-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("reims-ctl-prune-win-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let qemu = root.join("qemu");
         let builds = [

@@ -504,7 +504,7 @@ mod tests {
     /// kexts and ROM with the install's QEMU is refused with the note.
     #[test]
     fn a_binary_set_aside_and_copied_back_is_replaced() {
-        let d = std::env::temp_dir().join(format!("reims-ctl-aside-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("reims-ctl-copied-back-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let bin = d.join("reims-ctl.exe");
@@ -573,7 +573,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_names_a_replaced_running_binary_deleted() {
-        let d = std::env::temp_dir().join(format!("reims-ctl-replaced-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("reims-ctl-exe-deleted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let bin = d.join("sleeper");

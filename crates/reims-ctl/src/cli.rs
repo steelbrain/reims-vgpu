@@ -3549,7 +3549,7 @@ mod tests {
     fn a_held_installer_copy_refuses_a_dmg_and_is_said_to_stay() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
-        let d = std::env::temp_dir().join(format!("reims-ctl-held-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("reims-ctl-held-copy-{}", std::process::id()));
         std::fs::create_dir_all(d.join("vm")).unwrap();
         let config = r#"
             name = "t"
