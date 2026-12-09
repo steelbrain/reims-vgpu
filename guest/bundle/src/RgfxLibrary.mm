@@ -1460,9 +1460,12 @@ NSArray<id<MTLFunction>> *RgfxShadowFunctions(NSArray<id<MTLFunction>> *function
 static id<MTLLibrary> rgfxOursOver(id<MTLLibrary> metal, RgfxLibraryMaker makeLibrary, NSString *noBytes,
                                    NSError **error)
 {
-	NSData *bytes = [metal respondsToSelector:@selector(libraryDataContents)]
-	                    ? [(id<RgfxMetalLibraryInternals>)metal libraryDataContents]
-	                    : nil;
+	// Of precise lifetime, so -bytes does not park the library's bytes in the caller's autorelease
+	// pool (tests/bundle_autorelease_check.py): the dispatch data's block holds them.
+	NS_VALID_UNTIL_END_OF_SCOPE NSData *bytes =
+	    [metal respondsToSelector:@selector(libraryDataContents)]
+	        ? [(id<RgfxMetalLibraryInternals>)metal libraryDataContents]
+	        : nil;
 	if (bytes.length == 0) {
 		if (error)
 			*error = RgfxMakeError(RgfxMetalErrorRefused, noBytes);

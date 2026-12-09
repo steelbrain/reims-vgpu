@@ -202,6 +202,18 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 
 NS_ASSUME_NONNULL_END
 
+/// The CPU's address of `buffer`'s memory, as its `contents` answers, for the bundle's own reads: a
+/// function, which ARC does not extend. Metal's -contents returns a pointer into its receiver
+/// (NS_RETURNS_INNER_POINTER), and ARC keeps a receiver read from a local variable or a parameter
+/// alive for that pointer by retaining and autoreleasing it before the message: the buffer, and the
+/// slab or pool memory it holds, then lives until the calling thread's autorelease pool drains,
+/// which on an app's thread with no pool of its own is when the thread ends: a loop there making
+/// and freeing Managed textures kept every texture's CPU copy (tests/bundle_autorelease_check.py
+/// fails such a send). The caller keeps the buffer while it uses the pointer, in an object that
+/// holds it or in a variable of precise lifetime (NS_VALID_UNTIL_END_OF_SCOPE). NULL for nil, for
+/// a Private buffer, and for an object that is not the bundle's buffer (the device makes no other).
+void *_Nullable RgfxBufferContents(__unsafe_unretained id<MTLBuffer> _Nullable buffer);
+
 #ifdef __cplusplus
 /// The copy of app memory `resource` reaches: a no-copy buffer's, or that of the buffer under
 /// a texture, through its views; null for any other (or nil).

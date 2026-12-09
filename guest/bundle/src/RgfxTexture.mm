@@ -1301,7 +1301,9 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 		                                 serializer:serializer];
 		if (cpu == nil)
 			return nil;
-		bytes = static_cast<uint8_t *>([cpu contents]);
+		// Read without a message: -contents would park the copy in the caller's autorelease pool
+		// (RgfxBufferContents); the texture holds `cpu`.
+		bytes = static_cast<uint8_t *>(RgfxBufferContents(cpu));
 	} else {
 		RgfxRegion::Block copy = region->allocate(layout->size());
 		if (!copy.ok) {
@@ -2450,9 +2452,12 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 	id<MTLDevice> device = self.device;
 	id<MTLCommandQueue> queue = rgfxCopyQueue(device);
 	uint64_t stageImage = shape.rowBytes * shape.rows;
-	id<MTLBuffer> stage = [device newBufferWithLength:stageImage * shape.images
-	                                          options:MTLResourceStorageModeShared];
-	uint8_t *staged = static_cast<uint8_t *>([stage contents]);
+	// Held to the end of the call, past its last use (the blit), as the copy out reads its bytes
+	// after; read without a message, which would park it in the caller's autorelease pool
+	// (RgfxBufferContents).
+	NS_VALID_UNTIL_END_OF_SCOPE id<MTLBuffer> stage =
+	    [device newBufferWithLength:stageImage * shape.images options:MTLResourceStorageModeShared];
+	uint8_t *staged = static_cast<uint8_t *>(RgfxBufferContents(stage));
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 	if (staged == nullptr || blit == nil) {

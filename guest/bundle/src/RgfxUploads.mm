@@ -66,7 +66,9 @@ bool RgfxUploadPool::take(uint64_t size, RgfxUploadChunk *chunk)
 				m_made++;
 			}
 			chunk->buffer = buffer;
-			chunk->bytes = static_cast<uint8_t *>([buffer contents]);
+			// The chunk holds the buffer; read without a message, which would park it in the
+			// caller's autorelease pool (RgfxBufferContents).
+			chunk->bytes = static_cast<uint8_t *>(RgfxBufferContents(buffer));
 			chunk->size = bytes;
 			return true;
 		}

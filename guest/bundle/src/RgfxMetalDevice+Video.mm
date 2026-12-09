@@ -3,6 +3,7 @@
  * (RgfxVideoChannel.hpp). Our own ObjC++.
  */
 
+#import "RgfxBuffer.h"
 #import "RgfxCommandObjects.h"
 #import "RgfxIOSurface.h"
 #import "RgfxMetalDevice.h"
@@ -537,7 +538,9 @@ id<MTLBuffer> encodeOutput(rgfx::video::Session *session, size_t bytes)
 		free.clear();
 	}
 	id<MTLBuffer> b = [session->device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-	return b != nil && b.contents != nullptr ? b : nil;
+	// Read without a message, which would park the buffer in the caller's autorelease pool
+	// (RgfxBufferContents).
+	return RgfxBufferContents(b) != nullptr ? b : nil;
 }
 
 } // namespace

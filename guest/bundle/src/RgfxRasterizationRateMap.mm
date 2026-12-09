@@ -248,14 +248,18 @@ float RgfxRateMapMinFactorOf(MTLRasterizationRateMapDescriptor *d)
 			noteNoAnswer("copyParameterDataToBuffer:offset:", status);
 		return;
 	}
-	void *contents = buffer.contents;
+	// Read without a message, which would park the app's buffer in its autorelease pool
+	// (RgfxBufferContents); the app holds it through the call.
+	void *contents = RgfxBufferContents(buffer);
 	if (contents == nullptr || offset + size > buffer.length) {
 		// A copy past the buffer's end, which the host refuses too
 		// (RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA).
 		noteNoAnswer("copyParameterDataToBuffer:offset:", RGFX_STATUS_REFUSED);
 		return;
 	}
-	id<MTLBuffer> scratch = nil;
+	// Held to the end of the call, as its bytes are read last: another thread's copy may replace
+	// the map's scratch meanwhile.
+	NS_VALID_UNTIL_END_OF_SCOPE id<MTLBuffer> scratch = nil;
 	{
 		std::lock_guard<std::mutex> guard(_lock);
 		if (_scratch == nil || _scratch.length < size)
@@ -273,7 +277,7 @@ float RgfxRateMapMinFactorOf(MTLRasterizationRateMapDescriptor *d)
 		noteNoAnswer("copyParameterDataToBuffer:offset:", status);
 		return;
 	}
-	std::memcpy(static_cast<uint8_t *>(contents) + offset, scratch.contents,
+	std::memcpy(static_cast<uint8_t *>(contents) + offset, RgfxBufferContents(scratch),
 	            static_cast<size_t>(size));
 }
 

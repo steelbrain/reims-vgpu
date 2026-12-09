@@ -98,9 +98,12 @@ constexpr size_t kClPluginDataLength = 32;
 
 bool isRendererPluginData(NSData *data)
 {
-	if (data.length != kClPluginDataLength)
+	// Held in a variable of precise lifetime, so -bytes does not park the caller's data in its
+	// autorelease pool (tests/bundle_autorelease_check.py).
+	NS_VALID_UNTIL_END_OF_SCOPE NSData *held = data;
+	if (held.length != kClPluginDataLength)
 		return false;
-	const uint8_t *p = static_cast<const uint8_t *>(data.bytes);
+	const uint8_t *p = static_cast<const uint8_t *>(held.bytes);
 	for (size_t i = 0; i < kClPluginDataLength; i++)
 		if (p[i] != (i == 0 ? 2 : 0))
 			return false;

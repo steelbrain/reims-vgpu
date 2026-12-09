@@ -1363,6 +1363,15 @@ RGFX_RESOURCE_SPI
 	return nil;
 }
 
+// Inside the class's implementation, for its _contents, which -contents answers: no message, so
+// ARC neither retains nor autoreleases the buffer (RgfxBuffer.h).
+void *RgfxBufferContents(__unsafe_unretained id<MTLBuffer> buffer)
+{
+	if (![buffer isKindOfClass:[RgfxBuffer class]])
+		return nullptr;
+	return ((RgfxBuffer *)buffer)->_contents;
+}
+
 @end
 
 std::shared_ptr<RgfxMemoryShadow> rgfxShadowOf(id resource)

@@ -29,10 +29,14 @@
 #                   tests/protocol_members_releases.txt), and the
 #                   video driver's H.264 and HEVC parameter-set checks and its entry
 #                   points' check (x86_64, under Rosetta, tests/video_h264_tests.cpp,
-#                   tests/video_h265_tests.cpp, tests/video_driver_tests.cpp).
+#                   tests/video_h265_tests.cpp, tests/video_driver_tests.cpp), and that the bundle
+#                   parks no object in its caller's autorelease pool to read a pointer into it
+#                   (tests/bundle_autorelease_check.py, over the built bundle).
 #                   With ARCH=arm64 the arch's checks run natively instead, over the
 #                   arm64 bundle, as `make -C .. test` runs them on an Apple-silicon Mac
 #                   in BUILD=build/arm64.
+#   make autorelease-check
+#                   that last check alone, over the bundle built for ARCH (arm64e among them).
 #   make bundle     compile + bundle-link the whole x86_64 loadable bundle, device
 #                   shell included (links clean with -undefined dynamic_lookup; it
 #                   only needs to COMPILE off the guest, not run).
@@ -49,6 +53,9 @@
 #   make upload-probe
 #                   what the CPU's uploads into Managed resources cost at WindowServer's shapes
 #                   (tools/upload_probe.m), build/upload_probe-x86_64; ARCH=arm64 likewise.
+#   make managed-loop
+#                   Managed textures made and freed on a thread with no autorelease pool
+#                   (tools/managed_loop.mm), build/managed_loop-x86_64; ARCH=arm64 likewise.
 #   make shtex-probe
 #                   a texture shared across processes, drawn in one and read in another
 #                   (tools/shtex_probe.m), build/shtex_probe-x86_64; ARCH=arm64 likewise.
@@ -212,7 +219,8 @@ $(SER_TESTBIN): $(CORE_OBJ_ARCH) tests/serializer_tests.cpp tests/slab_tests.cpp
 SHELL_TESTSRCS = tests/shell_tests.mm tests/protocol_tests.mm tests/archive_tests.mm \
 	tests/resource_tests.mm tests/queue_tests.mm \
 	tests/create_tests.mm tests/known_pipeline_tests.mm tests/icb_tests.mm tests/gl_tests.mm \
-	tests/gl_store_tests.mm tests/cl_mode_tests.mm tests/residency_tests.mm tests/files_tests.mm
+	tests/gl_store_tests.mm tests/cl_mode_tests.mm tests/residency_tests.mm tests/files_tests.mm \
+	tests/pool_less_tests.mm
 
 $(SHELL_TESTBIN): $(CORE_OBJ_NAT) $(WRAP_OBJ_NAT) $(SHELL_TESTSRCS) $(HEADERS) $(TESTHEADERS) Makefile
 	@mkdir -p $(@D)
@@ -472,6 +480,13 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(AIR_LIB) $(AIR_OLD_LIB) $(AIR_11_LIB) $(AI
 	bash tests/bundle_files_check.sh $(BUNDLEBIN)
 	bash tests/bundle_sync_check.sh $(BUNDLEBIN) src $(WRAP_OBJ_NAT) $(CORE_OBJ_NAT)
 	bash tests/bundle_log_check.sh $(BUNDLEBIN) Info.plist src/RgfxLog.hpp
+	python3 -I -B tests/bundle_autorelease_check.py $(BUNDLEBIN)
+
+# The bundle's reads through a pointer into an object, in the built bundle of ARCH alone
+# (tests/bundle_autorelease_check.py): `make -C .. test` runs it for arm64e, the arm64 guests'
+# system processes' arch, whose build no check here runs.
+autorelease-check: $(BUNDLEBIN)
+	python3 -I -B tests/bundle_autorelease_check.py $(BUNDLEBIN)
 
 # --- the wire round trip against the host's library (native arch, this Mac's GPU) ----------
 # The bundle's own ring code (the serialiser, a queue's rings, reader and completion thread, a
@@ -642,6 +657,19 @@ $(UPLOADBIN): tools/upload_probe.m Makefile
 		-Wall -Wextra -Werror -Wno-unused-parameter tools/upload_probe.m -framework Foundation \
 		-framework Metal -o $@
 
+# --- Managed textures made and freed on a thread with no autorelease pool (tools/managed_loop.mm says
+# what it checks). One binary for ARCH (x86_64, a guest's or an Intel Mac's; ARCH=arm64 for an
+# Apple-silicon Mac), run on a real device, never in `make test`.
+MANAGEDLOOPBIN = $(BUILD)/managed_loop-$(ARCH)
+
+managed-loop: $(MANAGEDLOOPBIN)
+
+$(MANAGEDLOOPBIN): tools/managed_loop.mm Makefile
+	@mkdir -p $(@D)
+	$(CXX) -arch $(ARCH) -isysroot $(SDK) -mmacosx-version-min=14.0 -std=c++17 -fobjc-arc -O2 \
+		-Wall -Wextra -Werror -Wno-unused-parameter tools/managed_loop.mm -framework Foundation \
+		-framework Metal -o $@
+
 # --- a texture shared across processes (tools/shtex_probe.m says what each case checks) -----------
 # One binary for ARCH (x86_64, a guest's or an Intel Mac's; ARCH=arm64 for an Apple-silicon Mac),
 # run on a real device, never in `make test`.
@@ -747,6 +775,6 @@ $(PIPEREFLECTBIN): tools/pipeline_reflection_check.mm tools/oracle/oracle_walk.h
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test bundle package sweep bench pipelines res submit-probe upload-probe shtex-probe icb-probe \
-	encode-probe reflection-check pipeline-reflection-check peer-test peer-test-build clean
+.PHONY: all test autorelease-check bundle package sweep bench pipelines res submit-probe upload-probe managed-loop \
+	shtex-probe icb-probe encode-probe reflection-check pipeline-reflection-check peer-test peer-test-build clean
 

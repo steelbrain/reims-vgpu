@@ -23960,6 +23960,8 @@ void rgfxGLTests();
 void rgfxClModeTests();
 void rgfxFilesTests(const char *self);
 int rgfxFilesSandboxedCase(const char *directory, const char *name);
+void rgfxPoolLessTests();
+int rgfxPoolLessCase(const char *name);
 
 // A block's arguments come from its own signature, and a creation's completion handler is called
 // with the arguments its shape takes: (object, error), or (object, nil reflection, error); a
@@ -24041,6 +24043,9 @@ int main(int argc, char **argv)
 		return rgfxProtocolFairShareCase(argv[2]);
 	if (argc == 4 && std::strcmp(argv[1], "--files-sandboxed") == 0)
 		return rgfxFilesSandboxedCase(argv[2], argv[3]);
+	// One case of the reads that leave nothing in an autorelease pool, alone (tests/pool_less_tests.mm).
+	if (argc == 3 && std::strcmp(argv[1], "--pool-less") == 0)
+		return rgfxPoolLessCase(argv[2]);
 	// A measurement, run by hand: the guest's share of a buffer's scheduling and completion
 	// (tests/queue_tests.mm).
 	if (argc >= 2 && std::strcmp(argv[1], "--queue-timing") == 0)
@@ -24267,6 +24272,7 @@ int main(int argc, char **argv)
 		rgfxGLTests();            // tests/gl_tests.mm
 		rgfxClModeTests();        // tests/cl_mode_tests.mm
 		rgfxFilesTests(argv[0]);  // tests/files_tests.mm
+		rgfxPoolLessTests();      // tests/pool_less_tests.mm
 		test_gl_function_encoder_ends_the_process();
 	}
 	std::printf("shell_tests: OK (%d checks)\n", g_checks.load());
