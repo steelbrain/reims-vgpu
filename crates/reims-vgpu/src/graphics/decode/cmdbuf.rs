@@ -13877,7 +13877,7 @@ mod tests {
             p, mut dec, posted, ..
         } = splitting();
         let device = p.device();
-        dec.refuse(9, RGFX_CMD_TEXTURE_CREATE);
+        dec.refuse(9, RGFX_CMD_TEXTURE_CREATE, super::super::refused::Cause::Other);
         // The reference render ops, their pass's colour attachment texture 9.
         let refused = {
             let begin = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body());

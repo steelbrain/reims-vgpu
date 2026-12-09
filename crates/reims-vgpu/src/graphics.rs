@@ -4799,7 +4799,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let _carried = self.reset_gate.read();
                 if !poster.stale() {
                     let (ty, _, obj_id) = message_identity(message);
-                    decoder.refuse(obj_id, ty);
+                    decoder.refuse(obj_id, ty, decode::refused::Cause::Other);
                 }
             }
             prepared
