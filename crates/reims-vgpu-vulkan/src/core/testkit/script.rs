@@ -60,6 +60,10 @@ pub enum Step {
     Default,
     /// Metal returned nil (a creator), or a getter's zero.
     Nil,
+    /// A creator the platform refuses for want of memory (its device's or the host's, or an
+    /// import of the host's memory): nil, which a creator that says what its nil was for answers
+    /// as memory's ([`NilCause::Memory`](crate::core::platform::values::NilCause::Memory)).
+    OutOfMemory,
     /// A scripted return value, downcast to the method's return type; a value of another type is
     /// ignored and the model answers. [`Step::value`] builds one.
     Value(Arc<dyn Any + Send + Sync>),
@@ -149,6 +153,7 @@ impl std::fmt::Debug for Step {
         match self {
             Step::Default => f.write_str("Default"),
             Step::Nil => f.write_str("Nil"),
+            Step::OutOfMemory => f.write_str("OutOfMemory"),
             Step::Value(_) => f.write_str("Value(..)"),
             Step::Error(e) => f.debug_tuple("Error").field(e).finish(),
             Step::Gap(e) => f.debug_tuple("Gap").field(e).finish(),
@@ -211,7 +216,10 @@ impl Step {
 
     /// Whether the call should return nil.
     pub fn is_nil(&self) -> bool {
-        matches!(self, Step::Nil | Step::Error(_) | Step::Gap(_))
+        matches!(
+            self,
+            Step::Nil | Step::OutOfMemory | Step::Error(_) | Step::Gap(_)
+        )
     }
 
     /// The death this step scripts: a crash inside Metal is the platform's, at the marker
@@ -313,7 +321,7 @@ impl Step {
                 crate::core::platform::device::note_relayed_gap();
                 Ok(Err(e.clone()))
             }
-            Step::Nil => Ok(Ok(None)),
+            Step::Nil | Step::OutOfMemory => Ok(Ok(None)),
             _ => Ok(Ok(make())),
         }
     }

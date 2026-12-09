@@ -1,5 +1,5 @@
 //! The rt platform's textures ([`RtTexture`]): rt's textures, made by the device's
-//! `newTextureWithDescriptor:` ([`make`]) and by a texture's views, each an optimal image in
+//! `newTextureWithDescriptor:` ([`make_or_cause`]) and by a texture's views, each an optimal image in
 //! device-local memory (or a view of one) that the guest's CPU reaches only through
 //! `replaceRegion:`; and textures over a buffer's bytes, made by the buffers' piece
 //! (`super::buffer`) through [`make_over`], of the buffer's storage mode, a tiled one of more
@@ -119,7 +119,7 @@ use crate::core::platform::Platform;
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::resource::{GpuResource, Texture};
 use crate::core::platform::types::{MtlRegion, NsRange, Swizzle};
-use crate::core::platform::values::TextureDesc;
+use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 
@@ -794,19 +794,25 @@ fn undo(
 /// platform's own where shaders reach it (the module's docs). Nil where rt refuses it, counted.
 /// Each make is a read of the Private peak's (`super::device::note_private_peak`), as a texture
 /// placed in a texture block can take a new Private allocation that no take of a block makes.
-pub fn make(
+/// The nil's cause is rt's refusal's of the make (`super::unbuilt::nil_cause`), any other
+/// refusal's of no memory.
+pub fn make_or_cause(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     desc: &TextureDesc,
-) -> Option<RtObj<RtTexture>> {
+) -> Result<RtObj<RtTexture>, NilCause> {
     let options = desc.resource_options.unwrap_or(0);
+    let cause = std::cell::Cell::new(NilCause::Other);
     let make = |d: &rt::TextureDescriptor, index: Option<u32>| {
         let made = device.rt().new_texture(d, index);
         super::device::note_private_peak(&device.rt().counters().gauges());
+        if let Err(error) = &made {
+            cause.set(super::unbuilt::nil_cause(error));
+        }
         made
     };
     let diag = |shape: &Shape| Made::new(Call::Plain, shape);
-    made_of(device, sel, desc, options, make, diag)
+    made_of(device, sel, desc, options, make, diag).ok_or_else(|| cause.get())
 }
 
 /// `newTextureWithDescriptor:` of a texture buffer (`MTLTextureTypeTextureBuffer`) of
@@ -818,7 +824,7 @@ pub fn make(
 /// of the format (`Device::minimum_texture_buffer_alignment`, the device's
 /// `minimumTextureBufferAlignmentForPixelFormat:`); then the texture over it from offset 0, rows
 /// `bytesPerRow` apart, as the buffer's `newTextureWithDescriptor:offset:bytesPerRow:` makes it,
-/// at the index [`make`] would give it. The texture holds the buffer ([`RtTexture::held`]), which
+/// at the index [`make_or_cause`] would give it. The texture holds the buffer ([`RtTexture::held`]), which
 /// goes with it. The buffer is the platform's: the guest names it by no object id, GPU address or
 /// resource index, and the call stays the device's in a recording. Nil where rt refuses the
 /// format as a texture buffer, the buffer or the texture, counted under `sel`.
@@ -902,7 +908,7 @@ pub(super) fn make_texture_buffer_in(
 }
 
 /// A texture of `desc` over a buffer's or a heap's memory of the resource options `held`, for
-/// `sel`: the texture `over` makes of rt's descriptor at the index [`make`] would give it (rt's
+/// `sel`: the texture `over` makes of rt's descriptor at the index [`make_or_cause`] would give it (rt's
 /// `Buffer::new_texture`, `Device::new_heap_texture`), answering the descriptor's options with
 /// `held`'s bits `taken` (a buffer's storage mode, as rt makes the texture of the buffer's whatever
 /// the descriptor's; a heap's modes, which its resources take), what it is for the boot

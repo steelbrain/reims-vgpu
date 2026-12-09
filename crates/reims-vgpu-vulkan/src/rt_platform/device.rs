@@ -472,7 +472,7 @@ use crate::core::platform::types::{
 };
 use crate::core::platform::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
-    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc,
+    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, NilCause,
     RenderPipelineDesc, SamplerDesc,
 };
 use crate::core::platform::{Handle, Platform};
@@ -2850,8 +2850,8 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         recorded_answer
     }
 
-    /// rt's texture of the descriptor ([`super::texture::make`]); a texture buffer rt's over a
-    /// buffer of the platform's own that the texture holds
+    /// rt's texture of the descriptor ([`super::texture::make_or_cause`]); a texture buffer rt's
+    /// over a buffer of the platform's own that the texture holds
     /// ([`super::texture::make_texture_buffer`]). Nil where rt refuses it, counted, never a
     /// raise.
     fn new_texture(
@@ -2859,17 +2859,28 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         on: OnFault,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
+        Ok(self.new_texture_or_cause(on, descriptor)?.ok())
+    }
+
+    /// [`Self::new_texture`]'s, with what a nil was for: rt's refusal's of a texture's make
+    /// ([`super::texture::make_or_cause`]); a texture buffer's of no memory.
+    fn new_texture_or_cause(
+        &self,
+        on: OnFault,
+        descriptor: &<RtPlatform as Platform>::TextureDescriptor,
+    ) -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
         let recorded_call =
             crate::recorder::rec_call!("newTextureWithDescriptor:", self, descriptor);
         let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Texture>> {
+            || -> RaiseResult<Result<<RtPlatform as Platform>::Texture, NilCause>> {
                 let _ = on;
                 let sel = "newTextureWithDescriptor:";
                 let desc = descriptor.desc();
                 if desc.texture_type == super::texture::TYPE_TEXTURE_BUFFER {
-                    return Ok(super::texture::make_texture_buffer(self, sel, descriptor));
+                    let made = super::texture::make_texture_buffer(self, sel, descriptor);
+                    return Ok(made.ok_or(NilCause::Other));
                 }
-                Ok(super::texture::make(self, sel, &desc))
+                Ok(super::texture::make_or_cause(self, sel, &desc))
             },
         );
         crate::recorder::rec_done!(recorded_call, recorded_answer);
@@ -2979,6 +2990,14 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         &self,
         desc: BufferDesc<'_>,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+        Ok(self.new_buffer_or_cause(desc)?.ok())
+    }
+
+    /// [`Self::new_buffer`]'s, with what a nil was for ([`buffer::of_desc`]).
+    fn new_buffer_or_cause(
+        &self,
+        desc: BufferDesc<'_>,
+    ) -> RaiseResult<Result<<RtPlatform as Platform>::Buffer, NilCause>> {
         let mut recorded_call = crate::recorder::rec_call!("newBufferWithDescriptor:", self, desc);
         // The bytes a copy starts with; a no-copy buffer's arrive as writes, but those the create
         // copies into the device's own copy of a `Managed` one.
@@ -3000,7 +3019,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             }
         }
         let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
+            || -> RaiseResult<Result<<RtPlatform as Platform>::Buffer, NilCause>> {
                 Ok(buffer::of_desc(self, desc))
             },
         );
@@ -3014,8 +3033,10 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         let recorded_call = crate::recorder::rec_call!("newHeapWithDescriptor:", self, desc);
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<HeapMade<RtPlatform>> {
             let held = descriptor_options(HEAP_DESCRIPTOR_OPTIONS, &desc.options);
+            let made = heap::of_desc(self, desc, held);
             Ok(HeapMade {
-                heap: heap::of_desc(self, desc, held),
+                nil: made.as_ref().err().copied().unwrap_or_default(),
+                heap: made.ok(),
                 descriptor_resource_options: held,
             })
         });
@@ -3035,8 +3056,10 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             crate::recorder::rec_call!("m2v.newBlockWithLength:storageMode:", self, bytes, desc);
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<HeapMade<RtPlatform>> {
             let held = descriptor_options(HEAP_DESCRIPTOR_OPTIONS, &desc.options);
+            let made = heap::over_host_memory(self, bytes, desc, held, deallocator);
             Ok(HeapMade {
-                heap: heap::over_host_memory(self, bytes, desc, held, deallocator),
+                nil: made.as_ref().err().copied().unwrap_or_default(),
+                heap: made.ok(),
                 descriptor_resource_options: held,
             })
         });

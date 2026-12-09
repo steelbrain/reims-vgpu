@@ -101,7 +101,7 @@ use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer, Texture};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, NsRange};
-use reims_vgpu_vulkan::core::platform::values::{BufferDesc, OptionSet};
+use reims_vgpu_vulkan::core::platform::values::{BufferDesc, NilCause, OptionSet};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
 
@@ -394,7 +394,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// A no-copy buffer of `options` over the `length` bytes at region offset `at`, which the
     /// caller checked lie in a block of the sender's, at the guest's `pin` where it has one (a
     /// BUFFER_CREATE's alike): a `Shared` buffer, or a `Managed` one over its CPU copy. It keeps
-    /// the region mapped until the platform frees it.
+    /// the region mapped until the platform frees it. Where the platform makes none, what its nil
+    /// was for ([`NilCause`]).
     pub(super) fn buffer_over_block(
         &self,
         device: &P::Device,
@@ -402,7 +403,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         length: u64,
         options: u64,
         pin: Option<u64>,
-    ) -> RaiseResult<Option<P::Buffer>> {
+    ) -> RaiseResult<Result<P::Buffer, NilCause>> {
         let keep = std::sync::Arc::clone(&self.region);
         // SAFETY: the span lies inside the region (the caller checked), which stays mapped until
         // its last reference goes; the deallocator holds one until the platform frees the buffer.
@@ -412,7 +413,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 length,
             )
         };
-        device.new_buffer(BufferDesc {
+        device.new_buffer_or_cause(BufferDesc {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
@@ -434,10 +435,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         let options = u64::from(m.options);
         let pin = (m.gpu_address != 0).then_some(m.gpu_address);
         let kind = super::unkept::Kind::managed(self.unified());
-        let Some(buffer) = kind
-            .making(|| self.buffer_over_block(device, m.region_offset, m.length, options, pin))?
-        else {
-            return Ok(Err(DecodeError::Refused));
+        let made = kind
+            .making(|| self.buffer_over_block(device, m.region_offset, m.length, options, pin))?;
+        let buffer = match made {
+            Ok(buffer) => buffer,
+            Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
         };
         let live = self.made_as(kind, pin, buffer.gpu_address());
         self.store_managed_buffer(m.obj_id, buffer, (m.region_offset, m.length), live);
@@ -507,10 +509,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             _kept: self.ram_kept_of(m.heap_obj_id),
         };
         let kind = super::unkept::Kind::managed(self.unified());
-        let Some(buffer) = kind
-            .making(|| self.buffer_over_bytes(device, bytes, m.length, options, pin, keep, None))?
-        else {
-            return Ok(Err(DecodeError::Refused));
+        let made = kind
+            .making(|| self.buffer_over_bytes(device, bytes, m.length, options, pin, keep, None))?;
+        let buffer = match made {
+            Ok(buffer) => buffer,
+            Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
         };
         let live = self.made_as(kind, pin, buffer.gpu_address());
         let copy = ManagedCopy {
@@ -582,11 +585,12 @@ impl<P: Platform> GraphicsDecoder<P> {
             buffer: Some(cpu),
             worker: Arc::clone(&self.shared.surface_worker),
         });
-        let Some(buffer) = kind.making(|| {
+        let made = kind.making(|| {
             self.buffer_over_bytes(device, bytes, m.length, options, pin, keep, zero_from)
-        })?
-        else {
-            return Ok(Err(DecodeError::Refused));
+        })?;
+        let buffer = match made {
+            Ok(buffer) => buffer,
+            Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
         };
         let made = buffer.gpu_address();
         // The at-copy create the platform made elsewhere: kept there, as the create without the
@@ -624,7 +628,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// guest's `pin`: a `Managed` buffer over its CPU copy, whose bytes from `zero_from`, where
     /// the guest said so, read zero. It keeps `keep` ([`BytesHold`]) until the platform runs its
     /// deallocator, once it let go of its import of the bytes, so the guest's RAM or a pages
-    /// block's view they lie in stays mapped until then.
+    /// block's view they lie in stays mapped until then. Where the platform makes none, what its
+    /// nil was for ([`NilCause`]).
     #[expect(
         clippy::too_many_arguments,
         reason = "the buffer's descriptor, its guest bytes and what it keeps"
@@ -638,7 +643,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         pin: Option<u64>,
         keep: BytesHold<P>,
         zero_from: Option<u64>,
-    ) -> RaiseResult<Option<P::Buffer>> {
+    ) -> RaiseResult<Result<P::Buffer, NilCause>> {
         let region = Arc::clone(&self.region);
         let first = match bytes.ram {
             Some(first) => first.wrapping_add(bytes.at),
@@ -649,7 +654,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // region, which `region` keeps mapped; the deallocator holds both until the platform runs
         // it.
         let range = unsafe { HostRange::new(first, length) };
-        device.new_buffer(BufferDesc {
+        device.new_buffer_or_cause(BufferDesc {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,

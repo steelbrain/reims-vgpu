@@ -9706,6 +9706,55 @@ fn what_names_a_refused_create_is_dropped_and_its_command_buffer_completes() {
     assert_eq!(device.decoder_refused_ids(), [refused_event, view]);
 }
 
+/// A posted create the platform refuses for want of memory stands refused for memory; one it
+/// refuses for anything else, and one over a refused object, stand refused for something else
+/// (`decode::refused::Cause`).
+#[test]
+fn a_create_refused_for_memory_stands_refused_for_memory() {
+    use decode::refused::Cause;
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform, mut guest, _ring) = one_queue(&raised);
+    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    guest.send(&device, resource_id_chunk(1, 7));
+    let (buffer, heap, texture) = (obj(1, 10), obj(1, 11), obj(1, 12));
+    let (refused_texture, view) = (obj(1, 13), obj(1, 14));
+    let faults = platform.faults();
+    let mut refuse = |sel, fault, create| {
+        faults.at("MTLDevice", sel, 0, fault);
+        guest.send(&device, create);
+        carried_out_of(&device, &mut guest, 1);
+    };
+    const BUFFER: &str = "newBufferWithDescriptor:";
+    const TEXTURE: &str = "newTextureWithDescriptor:";
+    refuse(BUFFER, Fault::OutOfMemory, buffer_create(buffer));
+    refuse(
+        "newHeapWithDescriptor:",
+        Fault::OutOfMemory,
+        heap_create(heap),
+    );
+    refuse(TEXTURE, Fault::OutOfMemory, texture_create(texture, first));
+    refuse(
+        TEXTURE,
+        Fault::Nil,
+        texture_create(refused_texture, first + 1),
+    );
+    guest.send(
+        &device,
+        texture_view(view, texture, first + 2, 80, (0, 1), (0, 1)),
+    );
+    carried_out_of(&device, &mut guest, 1);
+    assert_eq!(
+        device.decoder_refused_causes(),
+        [
+            (buffer, Cause::Memory),
+            (heap, Cause::Memory),
+            (texture, Cause::Memory),
+            (refused_texture, Cause::Other),
+            (view, Cause::Other),
+        ]
+    );
+}
+
 /// A `TEXTURE_FROM_IOSURFACE`: a BGRA8 texture `width` pixels square at resource id
 /// `resource_id`, over the start of `buffer`, naming plane 0 of IOSurface `iosurface`, its copy's
 /// writers `writers_offset` bytes into the buffer.

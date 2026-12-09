@@ -180,6 +180,22 @@ pub struct HeapMade<P: Platform> {
     pub heap: Option<P::Heap>,
     /// The descriptor's `resourceOptions` as Metal reports them after the value was applied.
     pub descriptor_resource_options: u64,
+    /// What a nil heap was for ([`NilCause`]); [`NilCause::Other`] where the heap was made.
+    pub nil: NilCause,
+}
+
+/// What the platform's nil answer to a create was for, where the creator says
+/// (`GpuDevice::new_buffer_or_cause`, `GpuDevice::new_texture_or_cause`, [`HeapMade::nil`]): the
+/// graphics lane tells a command buffer that names an object it so refused why
+/// (`MTLCommandBufferErrorOutOfMemory` for memory, else `MTLCommandBufferErrorInvalidResource`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NilCause {
+    /// Memory: the platform's own device or host memory ran out, it refused an allocation of
+    /// memory, or it refused an import of the host's memory.
+    Memory,
+    /// Anything else: a refusal of Metal's or of the platform's own, a gap or a limit.
+    #[default]
+    Other,
 }
 
 /// `MTLSamplerDescriptor`, as a value: each field is sent when set. Order: min filter, mag filter,

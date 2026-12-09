@@ -16,6 +16,8 @@ use crate::core::platform::types::NsErrorText;
 pub enum Fault {
     /// Metal returns nil (a creator) or zero (a getter).
     Nil,
+    /// The platform refuses a creator for want of memory ([`Step::OutOfMemory`]).
+    OutOfMemory,
     /// Metal returns nil with this `NSError` (a creator with an error out-parameter).
     Error(NsErrorText),
     /// Metal raises `name` with `reason` at the send.
@@ -35,6 +37,7 @@ impl Fault {
     fn step(self) -> Step {
         match self {
             Fault::Nil => Step::Nil,
+            Fault::OutOfMemory => Step::OutOfMemory,
             Fault::Error(e) => Step::Error(e),
             Fault::Raise { name, reason } => Step::Raise { name, reason },
             Fault::Crash => Step::crash(),

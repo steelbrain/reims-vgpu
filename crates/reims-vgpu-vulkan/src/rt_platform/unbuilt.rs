@@ -60,6 +60,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::types::NsErrorText;
+use crate::core::platform::values::NilCause;
 use crate::core::sync::Mutex;
 
 use super::diag::FunctionName;
@@ -781,6 +782,33 @@ pub fn rt_refused_create(sel: &'static str, error: &rt::Error) -> RtRefusal {
     rt_refused(sel, error)
 }
 
+/// [`rt_refused_create`], answering what the nil was for ([`nil_cause`]).
+pub fn rt_refused_nil(sel: &'static str, error: &rt::Error) -> NilCause {
+    rt_refused_create(sel, error);
+    nil_cause(error)
+}
+
+/// What rt's refusal `error` of a create was for: memory where rt ran out of the device's or the
+/// host's memory, refused an allocation past the device's count, or refused an import of the
+/// host's memory; anything else otherwise.
+pub fn nil_cause(error: &rt::Error) -> NilCause {
+    use ash::vk::Result as Vk;
+    match error {
+        rt::Error::Vulkan {
+            result: Vk::ERROR_OUT_OF_DEVICE_MEMORY | Vk::ERROR_OUT_OF_HOST_MEMORY,
+            ..
+        }
+        | rt::Error::Limit(
+            rt::Limit::MemoryAllocations { .. }
+            | rt::Limit::NoImport { .. }
+            | rt::Limit::ImportType { .. }
+            | rt::Limit::ImportCoherence { .. }
+            | rt::Limit::ImportAlignment { .. },
+        ) => NilCause::Memory,
+        _ => NilCause::Other,
+    }
+}
+
 /// [`rt_refused`] of a call that makes or sizes a texture: a refusal of the texture for its pixel
 /// format (`Gap::TextureFormat`) is counted under its format's code ([`format_code`]), and the
 /// process's first of each format writes its line on stderr, naming the step that refused it (its
@@ -963,6 +991,33 @@ mod tests {
         (crate::answer::degradation_counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
+    }
+
+    /// rt's refusals for the device's or the host's memory, an allocation past the device's
+    /// count and an import of the host's memory are memory's; any other is not.
+    #[test]
+    fn a_refusal_for_memory_is_memory_s() {
+        use ash::vk::Result as Vk;
+        let vulkan = |result| rt::Error::Vulkan {
+            call: "vkAllocateMemory",
+            result,
+        };
+        let handle = rt::ImportHandle::HostMemory;
+        for memory in [
+            vulkan(Vk::ERROR_OUT_OF_DEVICE_MEMORY),
+            vulkan(Vk::ERROR_OUT_OF_HOST_MEMORY),
+            rt::Error::Limit(rt::Limit::MemoryAllocations { max: 4096 }),
+            rt::Error::Limit(rt::Limit::NoImport { handle }),
+        ] {
+            assert_eq!(nil_cause(&memory), NilCause::Memory, "{memory:?}");
+        }
+        for other in [
+            vulkan(Vk::ERROR_DEVICE_LOST),
+            rt::Error::Refused(rt::Refusal::EmptyBuffer),
+            rt::Error::Quiesced,
+        ] {
+            assert_eq!(nil_cause(&other), NilCause::Other, "{other:?}");
+        }
     }
 
     /// Each piece is in the list once, at its place, with a code of its own that names it as

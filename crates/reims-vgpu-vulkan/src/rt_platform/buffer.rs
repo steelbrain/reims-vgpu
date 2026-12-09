@@ -242,8 +242,8 @@ use crate::core::platform::resource::ExportedMemory;
 use crate::core::platform::resource::{Buffer, GpuResource, MemoryFor};
 use crate::core::platform::types::NsRange;
 use crate::core::platform::values::{
-    BufferDeallocator, BufferDesc, PagesAccess, SurfaceFacts, SurfaceMatrix, SurfacePlane,
-    TextureDesc,
+    BufferDeallocator, BufferDesc, NilCause, PagesAccess, SurfaceFacts, SurfaceMatrix,
+    SurfacePlane, TextureDesc,
 };
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -256,7 +256,7 @@ use super::device::RtDevice;
 use super::diag::{Call, ImportPath, InBuffer, Made, Shape};
 use super::texture::{self, RtTexture, refused_metal};
 use super::tiled::{self, Tiled};
-use super::unbuilt::{Unbuilt, refuse_create, rt_refused, rt_refused_create};
+use super::unbuilt::{Unbuilt, refuse_create, rt_refused, rt_refused_create, rt_refused_nil};
 use super::{RtObj, RtPlatform, TextureFields};
 
 /// The log target of the buffers' lines.
@@ -1015,7 +1015,7 @@ pub fn of_length(
     raw: u64,
 ) -> Option<RtObj<RtBuffer>> {
     match options(raw, false) {
-        Ok(o) => made(device, sel, length, o, None, None),
+        Ok(o) => made(device, sel, length, o, None, None).ok(),
         Err(why) => refused_metal(sel, &why),
     }
 }
@@ -1035,12 +1035,12 @@ pub fn scratch_of_length(
         Err(why) => return refused_metal(sel, &why),
     };
     if o.storage != Storage::Shared || length == 0 || length > rt::MAX_BUFFER_LENGTH {
-        return made(device, sel, length, o, None, None);
+        return made(device, sel, length, o, None, None).ok();
     }
     let clock = crate::os::OsClock::new();
     let allocated = pool_allocations_here();
     let began = clock.now_mono();
-    let block = take(device, sel, rt::MemoryClass::Shared, length)?;
+    let block = take(device, sel, rt::MemoryClass::Shared, length).ok()?;
     let taken = clock.now_mono();
     let allocations = pool_allocations_here().wrapping_sub(allocated);
     let made = device.rt().new_buffer(block.id, 0, length, None);
@@ -1203,7 +1203,7 @@ fn deferred_as(
         if let Some(export) = &deferred.export {
             return export.exportable(device, length, raw);
         }
-        return made(device, sel, length, o, None, None);
+        return made(device, sel, length, o, None, None).ok();
     }
     crate::answer::count_made(DEFERRED);
     crate::answer::count_made(DEFERRED_UNMADE);
@@ -1224,8 +1224,16 @@ fn deferred_as(
 /// `newBufferWithDescriptor:` of `desc` on `device`: a no-copy one as [`over_host_memory`]'s, its
 /// deallocator given the bytes' address and the length; another as [`of_length`]'s, at the
 /// pinned address where it lies in a known block, and holding a copy of the contents where given.
-/// Nil where Metal or rt refuses it, counted, the deallocator then dropped unrun.
-pub fn of_desc(device: &RtObj<RtDevice>, desc: BufferDesc<'_>) -> Option<RtObj<RtBuffer>> {
+/// Nil where Metal or rt refuses it, counted, with what it was for, the deallocator then dropped
+/// unrun.
+pub fn of_desc(
+    device: &RtObj<RtDevice>,
+    desc: BufferDesc<'_>,
+) -> Result<RtObj<RtBuffer>, NilCause> {
+    /// Metal's or rt's refusal, of no memory.
+    fn other<T>(refused: Option<T>) -> Result<T, NilCause> {
+        refused.ok_or(NilCause::Other)
+    }
     const SEL: &str = "newBufferWithDescriptor:";
     let raw = descriptor_options(BUFFER_DESCRIPTOR_OPTIONS, &desc.options);
     let BufferDesc {
@@ -1244,37 +1252,40 @@ pub fn of_desc(device: &RtObj<RtDevice>, desc: BufferDesc<'_>) -> Option<RtObj<R
             if bytes.len() < length {
                 drop(release);
                 let why = format!("contents of {} bytes for {length}", bytes.len());
-                return refused_metal(SEL, &why);
+                return other(refused_metal(SEL, &why));
             }
-            over_host_memory(device, SEL, bytes, length, raw, zero_from, pin, release)
+            over_host_memory_or_cause(device, SEL, bytes, length, raw, zero_from, pin, release)
         }
         (None, true, deallocator) => {
             drop(deallocator);
-            refused_metal(SEL, &"a no-copy buffer of no contents")
+            other(refused_metal(SEL, &"a no-copy buffer of no contents"))
         }
         (_, false, Some(deallocator)) => {
             drop(deallocator);
-            refused_metal(SEL, &"a deallocator of a buffer that is not no-copy")
+            other(refused_metal(
+                SEL,
+                &"a deallocator of a buffer that is not no-copy",
+            ))
         }
         (contents, false, None) => {
             let o = match options(raw, false) {
                 Ok(o) => o,
-                Err(why) => return refused_metal(SEL, &why),
+                Err(why) => return other(refused_metal(SEL, &why)),
             };
             let Some(bytes) = contents else {
                 return made(device, SEL, length, o, pin, zero_from);
             };
             if o.storage == Storage::Private {
                 refuse_create(Unbuilt::Buffer, SEL);
-                return None;
+                return Err(NilCause::Other);
             }
             if bytes.len() != length {
                 let why = format!("contents of {} bytes for {length}", bytes.len());
-                return refused_metal(SEL, &why);
+                return other(refused_metal(SEL, &why));
             }
             let buffer = made(device, SEL, length, o, pin, None)?;
             copy_in(SEL, &buffer, bytes);
-            Some(buffer)
+            Ok(buffer)
         }
     }
 }
@@ -1315,7 +1326,7 @@ fn copy_in(sel: &'static str, buffer: &RtObj<RtBuffer>, bytes: HostRange<'_>) {
 /// A buffer the device makes, of `length` bytes and options `o`, for `sel`: at the guest's `pin`
 /// where it lies in a known block of the buffer's class, zeroed from `zero_from` alone, a Private
 /// one from its first byte; else in blocks of its own, zeroed, a pin counted as not kept (the
-/// module's docs). Nil where Metal or rt refuses it, counted.
+/// module's docs). Nil where Metal or rt refuses it, counted, with what it was for.
 fn made(
     device: &RtObj<RtDevice>,
     sel: &'static str,
@@ -1323,9 +1334,10 @@ fn made(
     o: Options,
     pin: Option<u64>,
     zero_from: Option<u64>,
-) -> Option<RtObj<RtBuffer>> {
+) -> Result<RtObj<RtBuffer>, NilCause> {
     if length == 0 || length > rt::MAX_BUFFER_LENGTH {
-        return refused_metal(sel, &format!("a buffer of {length} bytes"));
+        let refused = refused_metal(sel, &format!("a buffer of {length} bytes"));
+        return refused.ok_or(NilCause::Other);
     }
     if let Some(pin) = pin {
         let zero_from = match o.storage {
@@ -1342,7 +1354,7 @@ fn made(
         Storage::Private => own(device, sel, rt::MemoryClass::Private, length),
         Storage::Managed => own_managed(device, sel, length),
     }?;
-    Some(buffer(device, made, o.answered))
+    Ok(buffer(device, made, o.answered))
 }
 
 /// The buffer's handle, of rt's buffer `rt` answering `options`.
@@ -1433,7 +1445,7 @@ fn in_known(
     o: Options,
     pin: u64,
     zero_from: Option<u64>,
-) -> Option<Option<RtObj<RtBuffer>>> {
+) -> Option<Result<RtObj<RtBuffer>, NilCause>> {
     let class = match o.storage {
         Storage::Shared => rt::MemoryClass::Shared,
         Storage::Private => rt::MemoryClass::Private,
@@ -1445,12 +1457,9 @@ fn in_known(
         // does (the module's docs, "A copy at the refusal point").
         Ok(made) => {
             let placed = (false, super::copied::of(block.id));
-            Some(Some(buffer_of(device, made, o.answered, placed, None)))
+            Some(Ok(buffer_of(device, made, o.answered, placed, None)))
         }
-        Err(error) => {
-            rt_refused_create(sel, &error);
-            Some(None)
-        }
+        Err(error) => Some(Err(rt_refused_nil(sel, &error))),
     }
 }
 
@@ -1466,8 +1475,8 @@ pub(super) fn unaddressed(sel: &'static str, block: rt::BlockId) {
     );
 }
 
-/// A block of `class` for `length` bytes, for `sel`; `None` where rt refuses it, counted. A
-/// Private one's take counts rt's Private allocations where they rise past their most
+/// A block of `class` for `length` bytes, for `sel`; what the nil was for where rt refuses it,
+/// counted. A Private one's take counts rt's Private allocations where they rise past their most
 /// ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]), and is a read of the Private peak's
 /// (`super::device::note_private_peak`).
 pub(super) fn take(
@@ -1475,7 +1484,7 @@ pub(super) fn take(
     sel: &'static str,
     class: rt::MemoryClass,
     length: u64,
-) -> Option<rt::Block> {
+) -> Result<rt::Block, NilCause> {
     match device.rt().take_block(class, length) {
         Ok(block) => {
             if class == rt::MemoryClass::Private {
@@ -1483,36 +1492,32 @@ pub(super) fn take(
                 note_pool_at_take(&PRIVATE_POOL_MOST_AT_TAKE, gauges.private_allocation_bytes);
                 super::device::note_private_peak(&gauges);
             }
-            Some(block)
+            Ok(block)
         }
-        Err(error) => {
-            rt_refused_create(sel, &error);
-            None
-        }
+        Err(error) => Err(rt_refused_nil(sel, &error)),
     }
 }
 
 /// rt's buffer of zeros, of `length` bytes, in a block of `class` of its own, for `sel`, which rt
-/// zeroes; `None` where rt refuses it, counted.
+/// zeroes; what the nil was for where rt refuses it, counted.
 fn own(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     class: rt::MemoryClass,
     length: u64,
-) -> Option<rt::Buffer> {
+) -> Result<rt::Buffer, NilCause> {
     let block = take(device, sel, class, length)?;
-    match device.rt().new_buffer(block.id, 0, length, Some(0)) {
-        Ok(made) => Some(made),
-        Err(error) => {
-            rt_refused_create(sel, &error);
-            None
-        }
-    }
+    (device.rt().new_buffer(block.id, 0, length, Some(0)))
+        .map_err(|error| rt_refused_nil(sel, &error))
 }
 
 /// rt's Managed buffer of zeros, of `length` bytes, its bytes and its device copy (where the GPU
-/// keeps one) in blocks of their own, for `sel`; `None` where rt refuses it, counted.
-fn own_managed(device: &RtObj<RtDevice>, sel: &'static str, length: u64) -> Option<rt::Buffer> {
+/// keeps one) in blocks of their own, for `sel`; what the nil was for where rt refuses it, counted.
+fn own_managed(
+    device: &RtObj<RtDevice>,
+    sel: &'static str,
+    length: u64,
+) -> Result<rt::Buffer, NilCause> {
     let bytes = take(device, sel, rt::MemoryClass::Shared, length)?;
     if let Some(at) = bytes.contents {
         // SAFETY: the block is this call's alone, mapped for its life, and its `len`, the length
@@ -1525,13 +1530,8 @@ fn own_managed(device: &RtObj<RtDevice>, sel: &'static str, length: u64) -> Opti
         false => Some(take(device, sel, rt::MemoryClass::Private, length)?),
     };
     let at = copy.as_ref().map(|copy| (copy.id, 0));
-    match device.rt().new_managed_buffer((bytes.id, 0), at, length, 0) {
-        Ok(made) => Some(made),
-        Err(error) => {
-            rt_refused_create(sel, &error);
-            None
-        }
-    }
+    (device.rt().new_managed_buffer((bytes.id, 0), at, length, 0))
+        .map_err(|error| rt_refused_nil(sel, &error))
 }
 
 /// The slot of a no-copy buffer's deallocator, which runs it once: rt's release of its import, or
@@ -1578,17 +1578,37 @@ pub fn over_host_memory(
     pin: Option<u64>,
     deallocator: Option<NoCopyDeallocator>,
 ) -> Option<RtObj<RtBuffer>> {
+    over_host_memory_or_cause(device, sel, bytes, length, raw, zero_from, pin, deallocator).ok()
+}
+
+/// [`over_host_memory`], with what a nil was for: memory where rt refused the import of the
+/// bytes' pages, or memory for the buffer.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the descriptor's no-copy fields, which the creators share"
+)]
+pub fn over_host_memory_or_cause(
+    device: &RtObj<RtDevice>,
+    sel: &'static str,
+    bytes: HostRange<'_>,
+    length: u64,
+    raw: u64,
+    zero_from: Option<u64>,
+    pin: Option<u64>,
+    deallocator: Option<NoCopyDeallocator>,
+) -> Result<RtObj<RtBuffer>, NilCause> {
     let slot: Slot = Arc::new(Mutex::new(deallocator));
     let length = length.min(bytes.len());
     let made = no_copy(device, sel, bytes.ptr(), length, raw, zero_from, pin, &slot);
-    if made.is_none() {
+    if made.is_err() {
         let_go_unrun(&slot);
     }
     made
 }
 
 /// [`over_host_memory`]'s buffer over the `length` bytes at `first`, its deallocator in `slot`.
-/// Where the buffer is not made, the deallocator stays in the slot.
+/// Where the buffer is not made, the deallocator stays in the slot, and the answer is what the
+/// nil was for: memory where rt refused the import of the pages ([`import_pages`]).
 #[expect(
     clippy::too_many_arguments,
     reason = "over_host_memory's arguments and the slot"
@@ -1602,13 +1622,14 @@ fn no_copy(
     zero_from: Option<u64>,
     pin: Option<u64>,
     slot: &Slot,
-) -> Option<RtObj<RtBuffer>> {
+) -> Result<RtObj<RtBuffer>, NilCause> {
     let o = match options(raw, true) {
         Ok(o) => o,
-        Err(why) => return refused_metal(sel, &why),
+        Err(why) => return refused_metal(sel, &why).ok_or(NilCause::Other),
     };
     if length == 0 || length > rt::MAX_BUFFER_LENGTH {
-        return refused_metal(sel, &format!("a buffer of {length} bytes"));
+        let refused = refused_metal(sel, &format!("a buffer of {length} bytes"));
+        return refused.ok_or(NilCause::Other);
     }
     // A Managed buffer's GPU copy, where the GPU keeps one, is what its address is of: at the pin
     // where a known Private block holds it, its bytes then the import of their pages.
@@ -1638,7 +1659,7 @@ fn no_copy(
                         false => PagesAccess::Writable,
                     };
                     let made = import_pages(device, sel, first, length, access, then);
-                    let (block, offset) = made?;
+                    let (block, offset) = made.ok_or(NilCause::Memory)?;
                     (block, offset, None)
                 }
             }
@@ -1651,21 +1672,24 @@ fn no_copy(
     let in_place = o.read_only && !super::copied::drops(block.id);
     let (bytes, storage) = ((&block, offset), o.storage);
     // The deallocator is let go of unrun before the import goes, whose release would run it.
-    let Some(made) = range_of(device, sel, bytes, length, storage, zero_from, copy) else {
-        let_go_unrun(slot);
-        return None;
+    let made = match range_of(device, sel, bytes, length, storage, zero_from, copy) {
+        Ok(made) => made,
+        Err(nil) => {
+            let_go_unrun(slot);
+            return Err(nil);
+        }
     };
     if in_place {
         read_only(sel);
     }
     let placed = (false, super::copied::of(block.id));
-    Some(buffer_of(device, made, o.answered, placed, deallocator))
+    Ok(buffer_of(device, made, o.answered, placed, deallocator))
 }
 
 /// rt's no-copy buffer of `length` bytes at `bytes`, an offset in a block, of `storage`, for `sel`:
 /// Shared over the bytes, or Managed over them with a device copy where the GPU keeps one, at
 /// `copy` (an offset in a known Private block) where given, else in a block of its own, whose
-/// bytes from `zero_from` start as zeros. `None` where rt refuses it, counted.
+/// bytes from `zero_from` start as zeros. What the nil was for where rt refuses it, counted.
 fn range_of(
     device: &RtObj<RtDevice>,
     sel: &'static str,
@@ -1674,7 +1698,7 @@ fn range_of(
     storage: Storage,
     zero_from: Option<u64>,
     copy: Option<(rt::BlockId, u64)>,
-) -> Option<rt::Buffer> {
+) -> Result<rt::Buffer, NilCause> {
     let (block, offset) = bytes;
     let made = match storage {
         Storage::Managed => {
@@ -1693,13 +1717,7 @@ fn range_of(
             (device.rt()).new_buffer(block.id, offset, length, None)
         }
     };
-    match made {
-        Ok(made) => Some(made),
-        Err(error) => {
-            rt_refused_create(sel, &error);
-            None
-        }
-    }
+    made.map_err(|error| rt_refused_nil(sel, &error))
 }
 
 /// rt's import of the host's pages that hold the `length` bytes at `first`, for `sel` (the module's

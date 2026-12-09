@@ -174,9 +174,9 @@ use reims_vgpu_vulkan::core::platform::types::{MtlSize, Swizzle};
 use reims_vgpu_vulkan::core::platform::values::{
     AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
     DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
-    FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, OptionSet, PagesAccess, PagesInPlace,
-    PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc, StencilDesc, SurfaceFacts,
-    SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc, VertexDesc,
+    FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, NilCause, OptionSet, PagesAccess,
+    PagesInPlace, PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc, StencilDesc,
+    SurfaceFacts, SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc, VertexDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
@@ -225,7 +225,7 @@ mod managed;
 mod pipeline_key;
 pub(crate) mod prepass;
 mod rate_map;
-mod refused;
+pub(crate) mod refused;
 mod render;
 mod sequencer;
 mod shared_textures;
@@ -713,6 +713,10 @@ pub enum DecodeError {
     UnknownCommand,
     /// The platform made no object.
     Refused,
+    /// The platform made no object for want of memory ([`NilCause::Memory`]): its device's or
+    /// the host's memory ran out, or it refused an import of the host's memory. Counted as
+    /// [`DecodeError::Refused`] is.
+    OutOfMemory,
     /// The message named an object the host does not hold, or of the wrong kind.
     BadReference,
     /// A texture create's resource id lies in no chunk its context holds
@@ -743,7 +747,7 @@ impl DecodeError {
         match self {
             DecodeError::Malformed => Some("decode-malformed"),
             DecodeError::UnknownCommand => Some("decode-unknown-command"),
-            DecodeError::Refused => Some("decode-refused"),
+            DecodeError::Refused | DecodeError::OutOfMemory => Some("decode-refused"),
             DecodeError::BadReference => Some("decode-bad-reference"),
             DecodeError::BadResourceId => Some("decode-bad-resource-id"),
             DecodeError::NoFunction => Some("decode-no-function"),
@@ -755,6 +759,14 @@ impl DecodeError {
     pub fn count(self) {
         if let Some(code) = self.code() {
             reims_vgpu_vulkan::answer::count_kind(code);
+        }
+    }
+
+    /// The refusal of a create the platform answered nil for `cause`.
+    pub(crate) fn refused_for(cause: NilCause) -> Self {
+        match cause {
+            NilCause::Memory => DecodeError::OutOfMemory,
+            NilCause::Other => DecodeError::Refused,
         }
     }
 }
@@ -4370,6 +4382,17 @@ impl<P: Platform> GraphicsDecoder<P> {
         ids
     }
 
+    /// The ids that stand for a refused create, each with what it was refused for
+    /// ([`refused::Cause`]), by id (for the tests).
+    #[cfg(test)]
+    pub(crate) fn refused_causes(&self) -> Vec<(u64, refused::Cause)> {
+        let contexts: Vec<Arc<Context<P>>> =
+            self.shared.contexts.lock().values().cloned().collect();
+        let mut ids: Vec<_> = contexts.iter().flat_map(|c| c.refused_causes()).collect();
+        ids.sort_unstable_by_key(|&(id, _)| id);
+        ids
+    }
+
     /// The device caches, locked (for the tests).
     #[cfg(test)]
     pub(crate) fn caches(&self) -> surface_cache::Locked<'_, P> {
@@ -5196,16 +5219,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         let outcome = refusing(|| self.decode(device, message));
         let carried = matches!(outcome, Ok(Ok(()) | Err(DecodeError::ContextClosed)));
         if !carried && let Some((kind, obj_id)) = refused::posted_create(message) {
-            self.refuse(obj_id, kind);
+            let cause = match matches!(outcome, Ok(Err(DecodeError::OutOfMemory))) {
+                true => refused::Cause::Memory,
+                false => refused::Cause::Other,
+            };
+            self.refuse(obj_id, kind, cause);
         }
         outcome
     }
 
-    /// `obj_id`, made by a posted create of message type `kind` the host did not carry out,
-    /// stands for a refused object ([`refused`]) until its destroy, its next create, its
+    /// `obj_id`, made by a posted create of message type `kind` the host did not carry out for
+    /// `cause`, stands for a refused object ([`refused`]) until its destroy, its next create, its
     /// context's close or the device's reset, in place of what it named: an id of a context
     /// other than the message's own is left as it is.
-    pub(crate) fn refuse(&self, obj_id: u64, kind: u32) {
+    pub(crate) fn refuse(&self, obj_id: u64, kind: u32, cause: refused::Cause) {
         if obj_id == 0 || !self.owned(obj_id) {
             return;
         }
@@ -5219,7 +5246,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         self.store(
             obj_id,
-            Entry::of(ObjHandle::Refused(refused::Refused::of(kind))),
+            Entry::of(ObjHandle::Refused(refused::Refused::of(kind, cause))),
         );
     }
 
@@ -5447,13 +5474,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                     zero_from: None,
                 };
                 let kind = unkept::Kind::of_buffer(m.options.into());
-                match kind.making(|| device.new_buffer(desc))? {
-                    Some(buffer) => {
+                match kind.making(|| device.new_buffer_or_cause(desc))? {
+                    Ok(buffer) => {
                         let live = self.made_as(kind, pin, buffer.gpu_address());
                         self.store(m.obj_id, Entry::of(ObjHandle::Buffer(buffer)).counted(live));
                         Ok(Ok(()))
                     }
-                    None => Ok(Err(DecodeError::Refused)),
+                    Err(cause) => Ok(Err(DecodeError::refused_for(cause))),
                 }
             }
             RGFX_CMD_BUFFER_OVER_HOST_MEMORY => {
@@ -5479,8 +5506,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let options = m.options.into();
                     self.buffer_over_block(device, m.region_offset, m.length, options, pin)
                 })?;
-                let Some(buffer) = made else {
-                    return Ok(Err(DecodeError::Refused));
+                let buffer = match made {
+                    Ok(buffer) => buffer,
+                    Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
                 };
                 let live = self.made_as(unkept::Kind::Region, pin, buffer.gpu_address());
                 // Its contents are its block's bytes.
@@ -5540,7 +5568,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     pinned_gpu_address: pin,
                 };
                 let kind = unkept::Kind::of_heap(m.options.into());
-                match kind.making(|| device.new_heap(&desc))?.heap {
+                let made = kind.making(|| device.new_heap(&desc))?;
+                match made.heap {
                     Some(heap) => {
                         let live = self.made_as(kind, pin, heap.gpu_address());
                         self.store(m.obj_id, Entry::of(ObjHandle::Heap(heap)).counted(live));
@@ -5554,7 +5583,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                             m.options,
                             m.gpu_address,
                         );
-                        Ok(Err(DecodeError::Refused))
+                        Ok(Err(DecodeError::refused_for(made.nil)))
                     }
                 }
             }
@@ -5612,7 +5641,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                             m.options,
                             m.gpu_address,
                         );
-                        Ok(Err(DecodeError::Refused))
+                        Ok(Err(DecodeError::refused_for(made.nil)))
                     }
                 }
             }
@@ -5659,22 +5688,26 @@ impl<P: Platform> GraphicsDecoder<P> {
                         let deallocator: NoCopyDeallocator = Box::new(move || drop(held));
                         device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
                     })?;
-                    Ok(made.heap.map(|heap| {
-                        let pin = desc.pinned_gpu_address;
-                        let live = self.made_as(unkept::Kind::Pool, pin, heap.gpu_address());
-                        let mut entry = Entry::of(ObjHandle::Heap(heap))
-                            .over(Some((span, length)))
-                            .counted(live);
-                        entry.ram = Some((at, length));
-                        entry.ram_kept = Some(kept);
-                        self.store(m.obj_id, entry);
-                    }))
+                    let nil = made.nil;
+                    Ok(made
+                        .heap
+                        .map(|heap| {
+                            let pin = desc.pinned_gpu_address;
+                            let live = self.made_as(unkept::Kind::Pool, pin, heap.gpu_address());
+                            let mut entry = Entry::of(ObjHandle::Heap(heap))
+                                .over(Some((span, length)))
+                                .counted(live);
+                            entry.ram = Some((at, length));
+                            entry.ram_kept = Some(kept);
+                            self.store(m.obj_id, entry);
+                        })
+                        .ok_or(nil))
                 });
                 match made {
                     None => Ok(Err(DecodeError::BadReference)),
                     Some(made) => match made? {
-                        Some(()) => Ok(Ok(())),
-                        None => {
+                        Ok(()) => Ok(Ok(())),
+                        Err(nil) => {
                             heap_refused(
                                 m.obj_id,
                                 m.size_bytes,
@@ -5682,7 +5715,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                                 m.options,
                                 m.gpu_address,
                             );
-                            Ok(Err(DecodeError::Refused))
+                            Ok(Err(DecodeError::refused_for(nil)))
                         }
                     },
                 }
@@ -5712,23 +5745,25 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let Some(ObjHandle::Heap(heap)) = self.named(m.heap_obj_id) else {
                         return Ok(Err(DecodeError::BadReference));
                     };
+                    // A heap's refusal of a texture's place is Metal's, of no memory: the heap's
+                    // memory is made.
                     let made = heap.new_texture(&descriptor, m.heap_offset)?;
                     if made.is_some() {
                         self.log_placed_texture(device, &m, &descriptor);
                     }
-                    made
+                    made.ok_or(NilCause::Other)
                 } else {
                     // Device-placed at the guest-picked GPU address, which the platform takes
                     // no pin of: the guest answers it.
-                    let made = device.new_texture(OnFault::Return, &descriptor)?;
-                    if made.is_some() {
+                    let made = device.new_texture_or_cause(OnFault::Return, &descriptor)?;
+                    if made.is_ok() {
                         self.count_texture_pick(m.gpu_address);
                     }
                     made
                 };
                 match made {
-                    Some(texture) => self.insert_over(m.obj_id, ObjHandle::Texture(texture), span),
-                    None => Ok(Err(DecodeError::Refused)),
+                    Ok(texture) => self.insert_over(m.obj_id, ObjHandle::Texture(texture), span),
+                    Err(cause) => Ok(Err(DecodeError::refused_for(cause))),
                 }
             }
             RGFX_CMD_BUFFER_AT_OFFSET => {
@@ -7068,11 +7103,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         live: impl Fn() -> bool,
     ) {
         let handle = compiled.handle.unwrap_or_else(|| {
-            ObjHandle::Refused(refused::Refused::of(match compiled.reflection.kind {
+            let kind = match compiled.reflection.kind {
                 RGFX_PIPELINE_KIND_COMPUTE => RGFX_CMD_COMPUTE_PIPELINE_CREATE,
                 RGFX_PIPELINE_KIND_MESH => RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
                 _ => RGFX_CMD_RENDER_PIPELINE_CREATE,
-            }))
+            };
+            // A pipeline's compile answers no memory of its own (`NsErrorText`).
+            ObjHandle::Refused(refused::Refused::of(kind, refused::Cause::Other))
         });
         self.store_if(compiled.obj_id, Entry::of(handle), seen_from, live);
     }

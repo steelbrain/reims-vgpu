@@ -62,17 +62,31 @@ const SITE: &str = "rgfx.decode.refused";
 /// it is dropped, counted per use ([`Refused::used`]).
 pub(crate) const REFUSED_OBJECT_NAMED: &str = "refused-object-named";
 
-/// What an id whose posted create the host refused stands for: the create's message type.
+/// What a posted create the host refused was refused for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// Memory: the platform's device or host memory ran out, or it refused an import of the
+    /// host's memory ([`super::DecodeError::OutOfMemory`]).
+    Memory,
+    /// Anything else: a refusal of Metal's or of the platform's own, a gap or a limit, a create
+    /// over a refused object among them.
+    Other,
+}
+
+/// What an id whose posted create the host refused stands for: the create's message type, and
+/// what it was refused for.
 #[derive(Debug)]
 pub(crate) struct Refused {
     /// The create's message type (`RGFX_CMD_*`).
     pub(crate) kind: u32,
+    /// What the create was refused for.
+    pub(crate) cause: Cause,
 }
 
 impl Refused {
-    /// The object a create of message type `kind` would have made.
-    pub(crate) fn of(kind: u32) -> Self {
-        Refused { kind }
+    /// The object a create of message type `kind`, refused for `cause`, would have made.
+    pub(crate) fn of(kind: u32, cause: Cause) -> Self {
+        Refused { kind, cause }
     }
 
     /// Whether the create was a shared event's.
@@ -425,8 +439,8 @@ mod tests {
         ));
         let before = crate::platform::counted(REFUSED_OBJECT_NAMED);
         let (buffer, texture) = (
-            Refused::of(RGFX_CMD_BUFFER_CREATE),
-            Refused::of(RGFX_CMD_TEXTURE_CREATE),
+            Refused::of(RGFX_CMD_BUFFER_CREATE, Cause::Other),
+            Refused::of(RGFX_CMD_TEXTURE_CREATE, Cause::Other),
         );
         buffer.used(5);
         buffer.used(5);

@@ -1621,6 +1621,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             .refused_ids()
     }
 
+    /// The ids that stand for a create the stage-3 decoder refused, each with what it was refused
+    /// for (`decode::refused::Cause`).
+    #[cfg(test)]
+    pub(crate) fn decoder_refused_causes(&self) -> Vec<(u64, decode::refused::Cause)> {
+        self.control
+            .decoders
+            .sender(None, Sinks::default())
+            .refused_causes()
+    }
+
     /// How many command queues have a per-queue ring and service thread: the tests check a
     /// `QUEUE_CREATE` with valid ring parameters made one.
     #[cfg(any(test, feature = "testkit"))]

@@ -2554,7 +2554,11 @@ mod tests {
     #[test]
     fn an_encode_naming_a_refused_object_drops_its_draws_until_a_reset() {
         let (p, mut dec) = setup();
-        dec.refuse(99, RGFX_CMD_BUFFER_CREATE);
+        dec.refuse(
+            99,
+            RGFX_CMD_BUFFER_CREATE,
+            super::super::refused::Cause::Other,
+        );
         let buffer = |op, obj_id, index| {
             record(
                 op,
@@ -2657,7 +2661,11 @@ mod tests {
     #[test]
     fn a_blit_carries_dropped_draws_only_where_the_platform_records_it() {
         let (p, mut dec) = setup();
-        dec.refuse(99, RGFX_CMD_BUFFER_CREATE);
+        dec.refuse(
+            99,
+            RGFX_CMD_BUFFER_CREATE,
+            super::super::refused::Cause::Other,
+        );
         let shape = draw(4);
         let drawn = |index| record(RGFX_ICB_OP_DRAW, index, &shape);
         let refused_vb = |index| {
@@ -2747,7 +2755,11 @@ mod tests {
     fn a_slot_naming_a_refused_object_drops_its_draw_until_a_reset() {
         let (p, mut dec, region) = slot_setup();
         let device = p.device();
-        dec.refuse(99, RGFX_CMD_BUFFER_CREATE);
+        dec.refuse(
+            99,
+            RGFX_CMD_BUFFER_CREATE,
+            super::super::refused::Cause::Other,
+        );
         let b0 = RGFX_ICB_SLOT_BUFFER_0;
         let drawing = |reset: bool| RgfxIcbRenderSlot {
             mask: RGFX_ICB_SLOT_PIPELINE
@@ -2844,7 +2856,11 @@ mod tests {
     fn a_slot_setter_that_stops_its_call_is_refused_alone() {
         let (p, mut dec, region) = slot_setup();
         let device = p.device();
-        dec.refuse(98, RGFX_CMD_BUFFER_CREATE);
+        dec.refuse(
+            98,
+            RGFX_CMD_BUFFER_CREATE,
+            super::super::refused::Cause::Other,
+        );
         let fixed = RgfxIcbRenderSlot {
             mask: RGFX_ICB_SLOT_PIPELINE
                 | RGFX_ICB_SLOT_ACTION
