@@ -10,9 +10,11 @@
 #       STAGE/data, its CARGO_INSTALL_ROOT STAGE/cargo), written into OUT as
 #       reims-vgpu-VERSION-PLATFORM.tar.gz, or .zip on Windows; prints the archive's path.
 #   .github/release.sh check ARCHIVE PLATFORM VERSION
-#       Unpacks ARCHIVE into an empty directory and runs it there, with no install and no
-#       checkout: each program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or
-#       doctor's QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
+#       Unpacks ARCHIVE into an empty directory and checks it there, with no install and no
+#       checkout. First what it holds: on Linux, that each of its ELF files loads on this host,
+#       every library, version and symbol it names bound (ldd -r), and needs no glibc newer than
+#       GLIBC_FLOOR. Then it runs it: each program's version, QEMU's, and a VM's QEMU command (on
+#       x86-64 hosts) or doctor's QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
 #   .github/release.sh routes ARCHIVE PLATFORM VERSION STAGE
 #       This commit built as a user builds it, with no version given, so each build reads it from
 #       git: by scripts/install-ctl.sh --skip-qemu, keeping the QEMU STAGE holds, and then by that
@@ -66,6 +68,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # A weekly's tag is the version; a nightly's is the version after `nightly-`.
 VERSION_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}'
+# The newest glibc a Linux archive may need: Debian 13's, the system release.yml builds the Linux
+# archives on, so that they run there and on the distributions with a newer glibc.
+GLIBC_FLOOR=2.41
 
 die() {
   echo "release.sh: $*" >&2
@@ -326,11 +331,65 @@ unpack() {
   echo "$root"
 }
 
+# elf_files ROOT: the ELF files below ROOT, each followed by a NUL, in byte order.
+elf_files() {
+  local f
+  while IFS= read -r -d '' f; do
+    [[ $(head -c 4 "$f" | od -An -tx1 | tr -d ' \n') != 7f454c46 ]] || printf '%s\0' "$f"
+  done < <(find "$1" -type f -print0 | LC_ALL=C sort -z)
+}
+
+# loads ROOT: whether each dynamically linked ELF file below ROOT loads on this host: every
+# library it names found, every version it requires defined, every symbol bound. ldd -r binds
+# them as the dynamic loader does at a program's start, and runs none of the program. Names each
+# line of ldd's that reports a miss.
+loads() {
+  local root=$1 f p out miss line n=0 bad=0
+  while IFS= read -r -d '' f; do
+    p=$(objdump -p "$f" 2>/dev/null || true)
+    grep -q '^ *NEEDED ' <<<"$p" || continue
+    n=$((n + 1))
+    out=$(ldd -r "$f" 2>&1 || true)
+    miss=$(grep -E 'not found|undefined symbol' <<<"$out" || true)
+    [[ -n $miss ]] || continue
+    while IFS= read -r line; do
+      echo "check: ${f#"$root"/} does not load here: ${line#"${line%%[![:space:]]*}"}" >&2
+    done <<<"$miss"
+    bad=1
+  done < <(elf_files "$root")
+  ((n > 0)) || { echo "check: the archive holds no dynamically linked ELF file" >&2; return 1; }
+  ((bad == 1)) || echo "check: each of the $n dynamically linked ELF files loads here, every library, version and symbol bound"
+  return "$bad"
+}
+
+# glibc_need ROOT: whether each ELF file below ROOT needs glibc GLIBC_FLOOR at most, by the
+# versions the dynamic loader checks (objdump -p's version references). Names each that needs a
+# newer one, the version, and the symbols that take it (objdump -T).
+glibc_need() {
+  local root=$1 f v syms bad=0
+  while IFS= read -r -d '' f; do
+    v=$({ objdump -p "$f" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' || true; } | sed 's/^GLIBC_//' | sort -uV | tail -1)
+    [[ -n $v && $(printf '%s\n' "$GLIBC_FLOOR" "$v" | sort -V | tail -1) != "$GLIBC_FLOOR" ]] || continue
+    syms=$(objdump -T "$f" 2>/dev/null | awk -v v="GLIBC_$v" '
+      { for (i = 1; i < NF; i++) { g = $i; gsub(/[()]/, "", g); if (g == v) print $NF } }' | sort -u | tr '\n' ' ')
+    echo "check: ${f#"$root"/} needs GLIBC_$v, newer than $GLIBC_FLOOR: ${syms% }" >&2
+    bad=1
+  done < <(elf_files "$root")
+  ((bad == 1)) || echo "check: no ELF file needs a glibc newer than $GLIBC_FLOOR"
+  return "$bad"
+}
+
 check() { # ARCHIVE PLATFORM VERSION
-  local platform=$2 version=$3 dir root exe='' out q
+  local platform=$2 version=$3 dir root exe='' out q bad=0
   [[ $platform == windows-* ]] && exe=.exe
   dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/unpacked.XXXXXX")
   root=$(unpack "$1" "$platform" "$version" "$dir")
+  # What the archive holds, every miss named before the check stops.
+  if [[ $platform == linux-* ]]; then
+    loads "$root" || bad=1
+    glibc_need "$root" || bad=1
+  fi
+  ((bad == 0)) || die "the archive is not one a release takes: its misses are above"
   # No install and no checkout: reims-ctl's directories empty, and no QEMU named.
   mkdir -p "$dir/home/data" "$dir/home/config" "$dir/home/cache"
   export XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
@@ -451,9 +510,8 @@ with reims-vgpu's device built in. SHA256SUMS lists the archives' SHA-256 hashes
 archive, VERSION names the commit and vendor/qemu's commit, and THIRD-PARTY.txt lists what in it
 is not ours and what its programs need from the system.
 
-- Linux binaries are built on Ubuntu 26.04. They need that release's shared libraries, or the
-  same libraries from your distribution (THIRD-PARTY.txt lists them), and a Vulkan driver from
-  your distribution.
+- Linux binaries are built on Debian 13. They need glibc $GLIBC_FLOOR or later, Debian 13's, the
+  shared libraries THIRD-PARTY.txt lists, and a Vulkan driver from your distribution.
 - macOS binaries are ad-hoc signed, not notarized. They need Homebrew's packages that
   THIRD-PARTY.txt lists, which include glib, pixman, libslirp, gnutls, vulkan-loader and mesa.
   A browser marks a download as quarantined, and macOS then refuses to run the programs; after

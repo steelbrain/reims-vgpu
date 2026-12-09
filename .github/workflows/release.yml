@@ -8,13 +8,16 @@
 # head's own; a weekly is never deleted.
 #
 # Each platform's build is scripts/install-ctl.sh, as a user's install runs it, into a staging
-# directory. .github/release.sh packs what it installed into an archive, and checks the archive
-# unpacked in an empty directory, with no install and no checkout. The publish job writes
-# SHA256SUMS over the archives and attaches all of them to each release it makes.
+# directory. The Linux builds run in Debian 13's container, so the archives link Debian 13's
+# libraries and need its glibc, release.sh's GLIBC_FLOOR, or a newer one. .github/release.sh packs
+# what the install holds into an archive, and checks the archive unpacked in an empty directory,
+# with no install and no checkout; on Linux, that each of its programs loads in the container
+# and needs no newer glibc. The publish job writes SHA256SUMS over the archives and attaches all
+# of them to each release it makes.
 #
 # Beside those builds, from the same commit and with the same version, the Reims OS job builds
 # Reims OS (os/): its packages (os/build-pkgs.sh), reims-vgpu's among them, a build of the commit
-# of its own against Arch Linux's libraries rather than the Linux archive, which links Ubuntu's;
+# of its own against Arch Linux's libraries rather than the Linux archive, which links Debian's;
 # and its installer ISO (os/build-iso.sh), which carries them; then it boots each of the ISO's UEFI
 # entries and its BIOS entry in a VM with KVM (os/check-boot.sh), and fails where the runner gives
 # no KVM, and checks what the installer's driver step, chwd, gives an NVIDIA card
@@ -121,11 +124,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux-x86_64, runner: ubuntu-26.04, shell: bash }
-          - { platform: linux-arm64, runner: ubuntu-26.04-arm, shell: bash }
+          # In Debian 13's container: release.sh's GLIBC_FLOOR is its glibc.
+          - { platform: linux-x86_64, runner: ubuntu-26.04, shell: bash, container: 'debian:13' }
+          - { platform: linux-arm64, runner: ubuntu-26.04-arm, shell: bash, container: 'debian:13' }
           - { platform: macos-arm64, runner: macos-26, shell: bash }
           # In MSYS2's CLANG64, as scripts/install.ps1 runs install-ctl.sh.
           - { platform: windows-x86_64, runner: windows-2025, shell: 'msys2 {0}' }
+    # None on macOS and Windows, whose builds run on the runner itself.
+    container: ${{ matrix.container }}
     defaults:
       run:
         shell: ${{ matrix.shell }}
@@ -140,6 +146,19 @@ jobs:
       GIT_CONFIG_KEY_0: url.https://github.com/qemu/.insteadOf
       GIT_CONFIG_VALUE_0: https://gitlab.com/qemu-project/
     steps:
+      # In the container, as root: debconf asking no questions; git, for the checkout below to be
+      # a repository with vendor/qemu (without it, the action downloads the tree as an archive,
+      # with no submodule); sudo, which install-ctl.sh installs its packages through; and the
+      # checkout, which the runner's user owns, taken as safe by git. And libseccomp-dev, which
+      # GitHub's Ubuntu runners hold and install-ctl.sh does not install, so that QEMU keeps its
+      # -sandbox, as the archives built on those runners had it.
+      - name: The container's git, sudo and libseccomp
+        if: matrix.container
+        run: |
+          echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates sudo libseccomp-dev
+          git config --global --add safe.directory '*'
       # vendor/qemu alone, at its gitlink; none of QEMU's own submodules.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
