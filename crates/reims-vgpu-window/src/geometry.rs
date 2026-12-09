@@ -28,26 +28,6 @@
 use crate::config::{BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE};
 use crate::handle::PixelRect;
 
-/// A guest mode's width divided by its height, if both are positive.
-pub fn aspect_ratio(mode: (u16, u16)) -> Option<f32> {
-    if mode.0 == 0 || mode.1 == 0 {
-        return None;
-    }
-    Some(f32::from(mode.0) / f32::from(mode.1))
-}
-
-/// A guest mode's width and height reduced to their smallest ratio, if both are positive.
-pub fn reduced_aspect(mode: (u16, u16)) -> Option<(u16, u16)> {
-    if mode.0 == 0 || mode.1 == 0 {
-        return None;
-    }
-    let (mut a, mut b) = mode;
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    Some((mode.0 / a, mode.1 / a))
-}
-
 /// A rectangle in points, y down.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -391,20 +371,6 @@ pub fn cursor_size(glyph: (u32, u32), hot_spot: (u16, u16), points_per_pixel: f6
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_mode_gives_its_aspect_ratio() {
-        for mode in [(1920, 1080), (2560, 1440), (3840, 2160)] {
-            assert_eq!(aspect_ratio(mode), Some(16.0 / 9.0));
-            assert_eq!(reduced_aspect(mode), Some((16, 9)));
-        }
-        assert_eq!(aspect_ratio((2560, 1600)), Some(16.0 / 10.0));
-        assert_eq!(reduced_aspect((2560, 1600)), Some((8, 5)));
-        for mode in [(0, 1080), (1920, 0), (0, 0)] {
-            assert_eq!(aspect_ratio(mode), None);
-            assert_eq!(reduced_aspect(mode), None);
-        }
-    }
 
     const NO_INSETS: Insets = Insets {
         top: 0.0,

@@ -51,8 +51,7 @@ use crate::screens;
 use crate::sdl::c_string;
 /// The SDL windows' shell, which the application's requests go to (`super`).
 pub(crate) use crate::sdl::shell as windows;
-use crate::sdl::shell::{self, AspectLock, DEFAULT_MODE, MIN_CONTENT, Opened, Shell};
-pub(crate) use crate::sdl::shell::{apply_pending_aspect, sync_aspect};
+use crate::sdl::shell::{self, DEFAULT_MODE, MIN_CONTENT, Opened, Shell};
 
 /// SDL3's window is built in (`super::sdl_windows`).
 pub(crate) const BUILT_IN: bool = true;
@@ -62,8 +61,6 @@ pub(crate) type Frame = NSRect;
 
 /// What macOS keeps of a window.
 pub(crate) struct State {
-    /// The desired and applied SDL content aspect ratios.
-    pub(crate) aspect: AspectLock,
     /// SDL's `NSWindow`.
     ns_window: Retained<NSWindow>,
     /// SDL's Metal view, whose layer the render thread draws into.
@@ -86,11 +83,6 @@ impl State {
 pub(crate) fn frame_of(shell: &Shell) -> Option<Frame> {
     (!shell.os.borderless && !shell.closed)
         .then(|| msg::get("frame", || shell.os.ns_window.frame()))
-}
-
-/// A borderless window styled through AppKit keeps its screen's size.
-pub(crate) fn blocks_aspect(shell: &Shell) -> bool {
-    shell.os.borderless
 }
 
 /// SDL's `NSWindow` of `sdl`.
@@ -172,10 +164,10 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, taken: &[Frame]) -> O
     let screen = target
         .and_then(|id| appkit::screen_with_id(id, mtm))
         .or_else(|| appkit::main_screen(mtm));
-    let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
     let frame = if borderless {
         appkit::screen_frame(screen.as_deref())
     } else {
+        let mode = window.mode().or(window.offered()).unwrap_or(DEFAULT_MODE);
         appkit::windowed_frame(screen.as_deref(), mode, taken, mtm)
     };
     let title = c_string(window.title());
@@ -205,10 +197,9 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, taken: &[Frame]) -> O
     msg::get("setFrame:display:", || {
         ns_window.setFrame_display(frame, false);
     });
-    if !borderless && !crate::env::settings().lock_aspect {
+    if !borderless {
         appkit::step_resizes(&ns_window);
     }
-    let aspect = shell::open_aspect(sdl, mode, borderless, window);
     let Some(metal_view) = attach_layer(window, sdl) else {
         destroy();
         return None;
@@ -225,13 +216,11 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, taken: &[Frame]) -> O
         });
     }
     occlusion_changed(window, &ns_window);
-    let asked = shell::aspect_open_size(&aspect, sdl_size(sdl));
     Some(Opened {
         sdl,
-        asked,
+        asked: sdl_size(sdl),
         input: Input::new(window),
         state: State {
-            aspect,
             screen: screen.as_deref().and_then(appkit::display_id),
             ns_window,
             metal_view,
@@ -249,18 +238,12 @@ pub(crate) fn follow(shell: &mut Shell, mode: (u16, u16), taken: &[Frame]) {
     let ns_window = &shell.os.ns_window;
     let frame = msg::get("frame", || ns_window.frame());
     let resized = appkit::followed_frame(ns_window, mode, taken, mtm);
-    let before = crate::env::settings()
-        .lock_aspect
-        .then(|| sdl_size(shell.sdl));
     if resized != frame {
         msg::get("setFrame:display:", || {
             ns_window.setFrame_display(resized, true);
         });
     }
     shell.asked = sdl_size(shell.sdl);
-    if let Some(before) = before {
-        shell.os.aspect.expect_resize(before, shell.asked);
-    }
 }
 
 /// The window's size in points and its pixels per point: its content view's bounds, at its

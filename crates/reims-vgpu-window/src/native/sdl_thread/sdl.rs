@@ -74,11 +74,9 @@ use crate::close::{self, Answer};
 use crate::geometry::Insets;
 use crate::handle::Window;
 use crate::screens;
-use crate::sdl::shell::{self, AspectLock, DEFAULT_MODE, Opened, Shell};
+use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
 use crate::sdl::units::{self, Units};
 use crate::sdl::{c_string, sdl_error};
-
-pub(crate) use crate::sdl::shell::{apply_pending_aspect, sync_aspect};
 
 /// Points of a screen's height kept for a window's title bar and a panel: Wayland gives a client
 /// no work area, nor the size of the compositor's decorations, and Windows's work area leaves out
@@ -98,8 +96,6 @@ pub(crate) fn frame_of(_shell: &Shell) -> Option<Frame> {
 pub(crate) struct State {
     /// The screen it opened on, which a resize for the guest's mode fits (the module doc).
     display: SDL_DisplayID,
-    /// The desired and applied SDL content aspect ratios.
-    pub(crate) aspect: AspectLock,
     /// The question a close asks in the window, while it is open ([`ask`]).
     #[cfg(target_os = "linux")]
     question: Option<super::question::Question>,
@@ -240,17 +236,14 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
     set_icon(sdl);
     let centered = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
     // SAFETY: `sdl` is the window just made, on this thread.
-    unsafe { SDL_SetWindowMinimumSize(sdl, min.0, min.1) };
-    let aspect = shell::open_aspect(sdl, mode, borderless, window);
-    // SAFETY: `sdl` is the window just made, on this thread.
     unsafe {
+        SDL_SetWindowMinimumSize(sdl, min.0, min.1);
         SDL_SetWindowPosition(sdl, centered, centered);
         if borderless {
             SDL_SetWindowFullscreen(sdl, true);
         }
         SDL_ShowWindow(sdl);
     }
-    let asked = shell::aspect_open_size(&aspect, size);
     // SAFETY: `sdl` is the window just made, on this thread; a borderless one is full screen once
     // shown (SDL applies the full screen asked of a hidden window as it shows it).
     #[cfg(target_os = "windows")]
@@ -266,7 +259,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
     let callbacks = window.callbacks();
     Some(Opened {
         sdl,
-        asked,
+        asked: size,
         input: Input(input::Input::with_links(
             callbacks
                 .as_ref()
@@ -275,7 +268,6 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
         )),
         state: State {
             display,
-            aspect,
             #[cfg(target_os = "linux")]
             question: None,
             #[cfg(target_os = "windows")]
@@ -311,23 +303,14 @@ fn set_icon(sdl: *mut SDL_Window) {
     unsafe { SDL_DestroySurface(icon.as_ptr()) };
 }
 
-/// A Windows window snapped to a side or corner keeps the system's size.
-/// SDL 3.4.18 stores Wayland tiling in SDL_Window::tiled (SDL_sysvideo.h); the
-/// sdl3-sys video bindings expose only SDL's public flags and Wayland object properties.
-pub(crate) fn blocks_aspect(_shell: &Shell) -> bool {
-    #[cfg(windows)]
-    // SAFETY: the window lives on the calling SDL video thread.
-    unsafe {
-        super::super::windows::is_arranged(_shell.sdl)
-    }
-    #[cfg(not(windows))]
-    false
-}
-
 /// Resizes a window following the guest's mode for `mode`, as it would open on its screen.
 pub(crate) fn follow(shell: &mut Shell, mode: (u16, u16), _taken: &[Frame]) {
     let size = windowed_size(shell.os.display, mode);
-    shell.request_follow_size(size);
+    if size != shell.asked {
+        shell.asked = size;
+        // SAFETY: the window is SDL's, on this thread.
+        unsafe { SDL_SetWindowSize(shell.sdl, size.0, size.1) };
+    }
 }
 
 /// Where SDL's window `sdl` is and its content's size, in SDL's sizes; `None` where SDL answers
@@ -362,7 +345,7 @@ pub(crate) fn moved(shell: &mut Shell) {
 pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
     let was = shell.os.placed.map(|(position, _)| position);
     shell.os.placed = place(shell.sdl);
-    !crate::env::settings().lock_aspect && !shell.follows_guest && fit_offered(shell, size, was)
+    !shell.follows_guest && fit_offered(shell, size, was)
 }
 
 /// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`): for a

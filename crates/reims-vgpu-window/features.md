@@ -23,7 +23,6 @@ them; its `manual` checks are on a Linux host's guest boot.
 |---|---|
 | `REIMS_VGPU_WINDOW=0` | QEMU stays headless under `-display none` (QEMU reads it) |
 | `REIMS_VGPU_WINDOW_BORDERLESS=1` | borderless windows that fill their screens |
-| `REIMS_VGPU_WINDOW_LOCK_ASPECT=1` | dragging a titled window keeps the guest mode's aspect ratio |
 | `REIMS_VGPU_WINDOW_REFRESH_RATE=60` | every display offers the guest each size at that one rate, in Hz, at most its screen's ("Matching the host's screen") |
 | `REIMS_VGPU_WINDOW_SCREENS=1,0` | display i opens on the host screen the list's i-th entry names |
 | `resolution=2560x1600` | the mode the window opens for, and the guest is offered until the window's pixels are known (QEMU's reims-graphics-pci property; 1920x1080 by default); with several displays, every window's |
@@ -35,27 +34,7 @@ Unset or unparsable values give the defaults below.
 `test: env::unset_or_unparsable_values_are_the_defaults`,
 `test: env::the_window_is_appkits_unless_sdl_is_named`,
 `test: env::borderless_takes_the_usual_words`,
-`test: env::aspect_lock_takes_the_usual_words_and_defaults_off`,
 `test: env::the_screen_list_is_all_or_nothing`
-
-With the aspect lock on, a guest mode change updates a titled window's
-ratio. SDL defers the ratio and skips resizing while the window is minimized,
-maximized, full screen, borderless, or snapped on Windows. A move can apply
-the pending ratio when a Windows window leaves snap. SDL exposes only the
-common window flags for this check on Wayland. The guest's offered modes
-still use the 16-by-2 pixel steps.
-`test: geometry::a_mode_gives_its_aspect_ratio`,
-`test: sdl::shell::aspect_updates_keep_the_latest_valid_ratio_and_skip_equivalent_modes`,
-`test: sdl::shell::fixed_size_windows_defer_aspect_changes_until_floating`,
-`test: sdl::shell::a_guest_mode_change_issues_neither_resize_request_while_snapped`,
-`test: sdl::shell::a_move_checks_the_pending_ratio_against_the_current_snap_state`,
-`test: sdl::shell::settled_program_resizes_keep_following_without_masking_later_events`,
-`test: sdl::shell::a_manual_resize_between_program_resizes_ends_following`,
-`test: sdl::shell::late_program_resizes_still_match_their_requests`,
-`test: sdl::shell::coalesced_program_resizes_do_not_mask_a_manual_resize`,
-`test: sdl::shell::repeated_coalesced_resizes_clear_each_batch`,
-`manual` (drag and change the guest mode in a titled window, then restore
-from maximized, full screen or Windows snap)
 
 ## Opening
 
