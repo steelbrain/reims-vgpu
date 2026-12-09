@@ -378,6 +378,34 @@
 //! [`ALLOCATION_RETRIES_MADE_CODE`], so a boot's line says how often an allocation ran short of
 //! memory while freed memory could make room, and how often its second call made it.
 //!
+//! **Its idle frees and the Private memory made again.** rt frees an allocation of its pool once
+//! it has been idle, holding no block anyone holds, for 250 ms, on its block-maker thread, and,
+//! whatever its age, in an allocation's own pass after its first call ran short of memory
+//! (above). It counts those frees, Shared and Private together, by how long each allocation had
+//! been idle as its free began (`Metrics::idle_frees_by_age`: under 250 ms, 250 to 275 ms, 275 to
+//! 350 ms, 350 to 500 ms, 500 ms to 1 s, and 1 s or more), and the Private allocations made within
+//! a second after the block-maker thread freed an idle Private one
+//! (`Metrics::private_remade_after_frees`): memory given back and taken again. The counts line
+//! carries the six buckets and the Private allocations made again as amounts,
+//! [`IDLE_FREES_BY_AGE_CODES`] and [`PRIVATE_REMADE_AFTER_FREES_CODE`], so a run's frees and
+//! remakes are its last counts line's less the last before it began; the gauges' log carries the
+//! device's own at each look (`super::gauge_log`, its idle frees' line).
+//!
+//! **Its Private memory at its peak.** rt keeps no peak of its gauges, so the library keeps one of
+//! its own ([`note_private_peak`]): where a read of rt's gauges sees the pool's Private
+//! allocations (`Gauges::private_allocation_bytes`) above the most a read saw before, over the
+//! process's devices, it keeps that read's parts of them, which by rt's docs are the whole of
+//! them: the texture blocks held whole (`texture_block_held_bytes`), the allocations holding a
+//! block the consumer took (`private_take_held_bytes`) and the idle ones (`private_idle_bytes`);
+//! and beside them the textures' places in those texture blocks (`texture_block_bytes`), the
+//! textures' allocations of their own, outside the pool (`texture_own_bytes`), and the command
+//! buffers not yet retired (`command_buffers`). The reads: each look at the gauges
+//! ([`note_gauges`]: the gauges' thread's every 5 s, the counts' folds, a device's let-go), each
+//! take of a Private block (`super::buffer::take`) and each texture's make (`super::texture`). Each
+//! gauge is a load of its own, not one snapshot of rt's, so a change in flight between two loads
+//! can leave the parts off their sum by its bytes. The gauges' log carries the peak
+//! (`super::gauge_log`, its Private peak's line).
+//!
 //! **Its releases and its command buffers held unsubmitted.** rt keeps the longest a command
 //! buffer stayed committed and not yet scheduled, from its commit to its scheduling, or, for one
 //! still waiting, to the submit thread's last look (`Metrics::longest_unsubmitted_nanos`), a
@@ -641,6 +669,25 @@ pub const ALLOCATION_RETRIES_CODE: &str = "rt-allocation-retries";
 /// The code of those retries whose second call made the allocation
 /// (`Metrics::allocation_retries_made`), an amount on the counts line ([`fold_metrics`]).
 pub const ALLOCATION_RETRIES_MADE_CODE: &str = "rt-allocation-retries-made";
+
+/// The codes of rt's idle allocations freed, Shared and Private together, by how long each had
+/// been idle as its free began (`Metrics::idle_frees_by_age`), in its buckets' order: under
+/// 250 ms, 250 to 275 ms, 275 to 350 ms, 350 to 500 ms, 500 ms to 1 s, and 1 s or more; amounts on
+/// the counts line ([`fold_metrics`]; the module's docs, "Its idle frees and the Private memory
+/// made again").
+pub const IDLE_FREES_BY_AGE_CODES: [&str; 6] = [
+    "rt-idle-frees-under-250ms",
+    "rt-idle-frees-250-275ms",
+    "rt-idle-frees-275-350ms",
+    "rt-idle-frees-350-500ms",
+    "rt-idle-frees-500ms-1s",
+    "rt-idle-frees-1s-up",
+];
+
+/// The code of rt's Private allocations made within a second after its block-maker thread freed
+/// an idle Private one (`Metrics::private_remade_after_frees`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const PRIVATE_REMADE_AFTER_FREES_CODE: &str = "rt-private-remade-after-frees";
 
 /// The code of the exported blocks a public call handed out a device address in, each counted at
 /// the first, which a block's make never is (`Metrics::exported_blocks_addressed`), an amount on
@@ -934,9 +981,10 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// kind rt kept none of, the flushes and invalidates of Shared memory, their bytes and the calls
 /// that failed, the restoring makes, their two waits' nanoseconds, the submissions their
 /// waits began behind, and those of them whose restore rode uploads of shared memory and their
-/// waits' nanoseconds, and the allocations made once more after a free of idle memory and those
-/// of them that the second call made.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 65;
+/// waits' nanoseconds, the allocations made once more after a free of idle memory and those
+/// of them that the second call made, and the idle allocations freed by their idle age and the
+/// Private allocations made again within a second of such a free.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 72;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -975,7 +1023,8 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// stencil output by bits, its executions of indirect command buffers and the commands they named,
 /// its states' finishes and their waits, its over-copies of a kind rt kept
 /// none of, its flushes and invalidates of Shared memory, its restoring makes and their waits,
-/// and its allocations' retries and those that made the allocation rose by since the last fold
+/// its allocations' retries and those that made the allocation, and its idle frees by their idle
+/// age and its Private allocations made again after them rose by since the last fold
 /// ([`folded_counts`]), so the counts line carries their totals, then its maxima
 /// ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their highest, and logs its
 /// over-copies' kinds the process had not logged ([`note_over_copy_kinds`]) (the module's docs).
@@ -1028,9 +1077,78 @@ fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
 /// module's docs). The looks: the gauges' thread's, every 5 s from the process's first device's
 /// open on, whether or not its lines are in the log (`super::gauge_log`); each fold
 /// ([`fold_metrics`]) and the open of a device after another ([`follow`]); and a let-go's, before
-/// rt's teardown of the device sets its gauges to zero (`RtPlatform::let_go_of_device`).
+/// rt's teardown of the device sets its gauges to zero (`RtPlatform::let_go_of_device`). Each
+/// look is a read of the Private peak's too ([`note_private_peak`]).
 pub(super) fn note_gauges(g: &rt::Gauges) {
     raise_to(&mut GAUGES_HIGHEST.lock(), highest_gauges(g));
+    note_private_peak(g);
+}
+
+/// rt's gauges of the pool's Private memory as one read saw them (the module's docs, "Its Private
+/// memory at its peak"), each its field of rt's `Gauges`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PrivatePeak {
+    /// The pool's Private allocations, the peak's measure.
+    pub(super) private_allocation_bytes: u64,
+    /// The texture blocks held, each whole.
+    pub(super) texture_block_held_bytes: u64,
+    /// The pool's Private allocations that hold a block the consumer took, each whole.
+    pub(super) private_take_held_bytes: u64,
+    /// The pool's idle Private allocations.
+    pub(super) private_idle_bytes: u64,
+    /// The textures' places in the texture blocks.
+    pub(super) texture_block_bytes: u64,
+    /// The textures' allocations of their own, outside the pool.
+    pub(super) texture_own_bytes: u64,
+    /// The command buffers not yet retired.
+    pub(super) command_buffers: u64,
+}
+
+impl PrivatePeak {
+    /// Its gauges of `g`.
+    fn of(g: &rt::Gauges) -> PrivatePeak {
+        PrivatePeak {
+            private_allocation_bytes: g.private_allocation_bytes,
+            texture_block_held_bytes: g.texture_block_held_bytes,
+            private_take_held_bytes: g.private_take_held_bytes,
+            private_idle_bytes: g.private_idle_bytes,
+            texture_block_bytes: g.texture_block_bytes,
+            texture_own_bytes: g.texture_own_bytes,
+            command_buffers: g.command_buffers,
+        }
+    }
+}
+
+/// The read of rt's gauges that saw the most Private allocation bytes, over the process's devices
+/// ([`note_private_peak`]).
+static PRIVATE_PEAK: crate::core::sync::Mutex<PrivatePeak> =
+    crate::core::sync::Mutex::new(PrivatePeak {
+        private_allocation_bytes: 0,
+        texture_block_held_bytes: 0,
+        private_take_held_bytes: 0,
+        private_idle_bytes: 0,
+        texture_block_bytes: 0,
+        texture_own_bytes: 0,
+        command_buffers: 0,
+    });
+
+/// Keeps `g`, a read of rt's gauges, as the Private peak where its Private allocation bytes are
+/// above the peak's (the module's docs, "Its Private memory at its peak"): a diagnostic, which
+/// changes nothing the guest or the host sees but the gauges' log.
+pub(super) fn note_private_peak(g: &rt::Gauges) {
+    raise_peak(&mut PRIVATE_PEAK.lock(), g);
+}
+
+/// Makes `g`'s gauges `peak` where its Private allocation bytes are above `peak`'s.
+fn raise_peak(peak: &mut PrivatePeak, g: &rt::Gauges) {
+    if g.private_allocation_bytes > peak.private_allocation_bytes {
+        *peak = PrivatePeak::of(g);
+    }
+}
+
+/// The Private peak so far ([`note_private_peak`]), for the gauges' log (`super::gauge_log`).
+pub(super) fn private_peak() -> PrivatePeak {
+    *PRIVATE_PEAK.lock()
 }
 
 /// The gauges of `g` the counts line carries at their highest, each with its code: the preprocess
@@ -1219,7 +1337,9 @@ fn over_copy_kind_line(
 /// memory another API shares ([`RESTORING_MAKES_SHARED_CODE`]) and their waits' nanoseconds
 /// ([`RESTORING_MAKE_SHARED_WAIT_NS_CODE`]), and the allocations made once more after a free of
 /// idle memory ([`ALLOCATION_RETRIES_CODE`]) and those of them that the second call made
-/// ([`ALLOCATION_RETRIES_MADE_CODE`]).
+/// ([`ALLOCATION_RETRIES_MADE_CODE`]), and the idle allocations freed by their idle age
+/// ([`IDLE_FREES_BY_AGE_CODES`]) and the Private allocations made again within a second of such a
+/// free ([`PRIVATE_REMADE_AFTER_FREES_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let more = [
@@ -1333,6 +1453,13 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         ),
         (ALLOCATION_RETRIES_CODE, m.allocation_retries),
         (ALLOCATION_RETRIES_MADE_CODE, m.allocation_retries_made),
+        (IDLE_FREES_BY_AGE_CODES[0], m.idle_frees_by_age[0]),
+        (IDLE_FREES_BY_AGE_CODES[1], m.idle_frees_by_age[1]),
+        (IDLE_FREES_BY_AGE_CODES[2], m.idle_frees_by_age[2]),
+        (IDLE_FREES_BY_AGE_CODES[3], m.idle_frees_by_age[3]),
+        (IDLE_FREES_BY_AGE_CODES[4], m.idle_frees_by_age[4]),
+        (IDLE_FREES_BY_AGE_CODES[5], m.idle_frees_by_age[5]),
+        (PRIVATE_REMADE_AFTER_FREES_CODE, m.private_remade_after_frees),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -3557,8 +3684,9 @@ mod tests {
     /// over-copies of a kind rt kept none of, the flushes and invalidates of Shared memory, their
     /// bytes and the calls that failed, the restoring makes, their two waits' nanoseconds, the
     /// submissions their waits began behind, and those whose restore rode uploads of shared
-    /// memory with their waits' nanoseconds, and the allocations made once more after a free of
-    /// idle memory and those of them that the second call made.
+    /// memory with their waits' nanoseconds, the allocations made once more after a free of idle
+    /// memory and those of them that the second call made, and the idle allocations freed by
+    /// their idle age and the Private allocations made again within a second of such a free.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
         let codes = [
@@ -3639,6 +3767,13 @@ mod tests {
             RESTORING_MAKE_SHARED_WAIT_NS_CODE,
             ALLOCATION_RETRIES_CODE,
             ALLOCATION_RETRIES_MADE_CODE,
+            IDLE_FREES_BY_AGE_CODES[0],
+            IDLE_FREES_BY_AGE_CODES[1],
+            IDLE_FREES_BY_AGE_CODES[2],
+            IDLE_FREES_BY_AGE_CODES[3],
+            IDLE_FREES_BY_AGE_CODES[4],
+            IDLE_FREES_BY_AGE_CODES[5],
+            PRIVATE_REMADE_AFTER_FREES_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -3714,6 +3849,8 @@ mod tests {
         m.restoring_make_shared_wait_nanos = 2_000_000;
         m.allocation_retries = 3;
         m.allocation_retries_made = 2;
+        m.idle_frees_by_age = [4, 1_600, 30, 2, 1, 0];
+        m.private_remade_after_frees = 1_500;
         let mut folded = [0; FOLDED_METRICS];
         fold(&mut folded, folded_counts(&m));
         m.over_copies = 3;
@@ -3787,6 +3924,8 @@ mod tests {
         m.restoring_make_shared_wait_nanos = 2_000_000 + 5_000_000;
         m.allocation_retries = 3 + 4;
         m.allocation_retries_made = 2 + 1;
+        m.idle_frees_by_age = [4 + 1, 1_600 + 1_700, 30, 2 + 3, 1, 6];
+        m.private_remade_after_frees = 1_500 + 1_650;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let after = counts();
@@ -3799,7 +3938,7 @@ mod tests {
                 14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17, 3,
                 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
                 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000,
-                7, 2, 7_000_000, 7, 3
+                7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
@@ -4010,6 +4149,56 @@ mod tests {
         let after = counts();
         let rose: Vec<u64> = (after.iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose, highest);
+    }
+
+    /// The Private peak keeps the whole read of rt's gauges that saw the most bytes of the pool's
+    /// Private allocations ([`note_private_peak`]): a read of fewer bytes leaves it as it was,
+    /// though its parts or its command buffers are higher, and a read of more replaces every part,
+    /// though some of them are lower.
+    #[test]
+    fn the_private_peak_keeps_the_read_of_the_most_private_bytes() {
+        let mut g = rt::Gauges::default();
+        g.private_allocation_bytes = 96 << 20;
+        g.texture_block_held_bytes = 48 << 20;
+        g.private_take_held_bytes = 32 << 20;
+        g.private_idle_bytes = 16 << 20;
+        g.texture_block_bytes = 40 << 20;
+        g.texture_own_bytes = 8 << 20;
+        g.command_buffers = 12;
+        let mut peak = PrivatePeak::default();
+        raise_peak(&mut peak, &g);
+        let first = PrivatePeak {
+            private_allocation_bytes: 96 << 20,
+            texture_block_held_bytes: 48 << 20,
+            private_take_held_bytes: 32 << 20,
+            private_idle_bytes: 16 << 20,
+            texture_block_bytes: 40 << 20,
+            texture_own_bytes: 8 << 20,
+            command_buffers: 12,
+        };
+        assert_eq!(peak, first);
+        let mut lower = g;
+        lower.private_allocation_bytes = 80 << 20;
+        lower.private_take_held_bytes = 64 << 20;
+        lower.private_idle_bytes = 0;
+        lower.texture_block_held_bytes = 16 << 20;
+        lower.command_buffers = 40;
+        raise_peak(&mut peak, &lower);
+        assert_eq!(peak, first, "fewer Private bytes keep the peak");
+        let mut higher = g;
+        higher.private_allocation_bytes = 112 << 20;
+        higher.texture_block_held_bytes = 32 << 20;
+        higher.private_take_held_bytes = 64 << 20;
+        higher.private_idle_bytes = 16 << 20;
+        higher.texture_block_bytes = 30 << 20;
+        higher.texture_own_bytes = 0;
+        higher.command_buffers = 3;
+        raise_peak(&mut peak, &higher);
+        assert_eq!(peak, PrivatePeak::of(&higher));
+        assert_eq!(
+            peak.texture_block_held_bytes + peak.private_take_held_bytes + peak.private_idle_bytes,
+            peak.private_allocation_bytes
+        );
     }
 
     /// The raise of rt's refusal names its error's class before its values ([`rt_refused_raise`]):

@@ -43,6 +43,24 @@
 //! - **The completed handlers' line.** Each look that writes lines also writes the line of the
 //!   completed handlers that held rt's completion thread (`super::handler_times`), where it
 //!   changed since the line before, whether or not a device is made.
+//! - **The idle frees' line.** Each look that writes lines also writes `rt idle frees: NAME VALUE,
+//!   ...` ([`idle_line`]) where it changed since the line before: of the latest device's metrics,
+//!   since the device was made, the idle allocations rt freed, Shared and Private together, by
+//!   how long each had been idle as its free began (`Metrics::idle_frees_by_age`, each bucket
+//!   named for its counts line code, `idle_frees_under_250ms` to `idle_frees_1s_up`), and the
+//!   Private allocations made within a second after such a free of a Private one
+//!   (`private_remade_after_frees`). A VM's process makes one device, so a run's frees are the
+//!   last line of the run less the last line before it (`super::device`'s docs, "Its idle frees
+//!   and the Private memory made again").
+//! - **The Private peak's line.** Each look that writes lines also writes `rt private peak: NAME
+//!   VALUE, ...` ([`peak_line`]) where the peak rose since the line before: the read of rt's
+//!   gauges that saw the most bytes of the pool's Private allocations over the process's devices
+//!   (`super::device::note_private_peak`), at a look, a take of a Private block or a texture's
+//!   make: `private_allocation_bytes`, its parts `texture_block_held_bytes`,
+//!   `private_take_held_bytes` and `private_idle_bytes`, then `texture_block_bytes`,
+//!   `texture_own_bytes` and `command_buffers`, each the field of rt's `Gauges` it reads. Each is
+//!   a load of its own, not one snapshot of rt's: a change in flight between two loads can leave
+//!   the three parts off `private_allocation_bytes` by its bytes.
 
 use std::sync::Once;
 use std::time::Duration;
@@ -113,6 +131,37 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
     format!("rt gauges: {}", pairs.join(", "))
 }
 
+/// The idle frees' line of `m`, the latest device's metrics (the module docs).
+fn idle_line(m: &rt::Metrics) -> String {
+    let codes = super::device::IDLE_FREES_BY_AGE_CODES;
+    let mut pairs: Vec<String> = (codes.into_iter().zip(m.idle_frees_by_age))
+        .map(|(code, n)| {
+            let name = code.strip_prefix("rt-").unwrap_or(code).replace('-', "_");
+            format!("{name} {n}")
+        })
+        .collect();
+    let remade = m.private_remade_after_frees;
+    pairs.push(format!("private_remade_after_frees {remade}"));
+    format!("rt idle frees: {}", pairs.join(", "))
+}
+
+/// The Private peak's line of `peak` (the module docs).
+fn peak_line(peak: &super::device::PrivatePeak) -> String {
+    let named = named!(peak;
+        private_allocation_bytes,
+        texture_block_held_bytes,
+        private_take_held_bytes,
+        private_idle_bytes,
+        texture_block_bytes,
+        texture_own_bytes,
+        command_buffers,
+    );
+    let pairs: Vec<String> = (named.iter())
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect();
+    format!("rt private peak: {}", pairs.join(", "))
+}
+
 /// The line before.
 #[derive(Default)]
 pub(crate) struct Lines {
@@ -145,12 +194,16 @@ struct Looks {
     lines: Lines,
     /// The completed handlers' line before.
     handlers: String,
+    /// The idle frees' line before.
+    idle: String,
+    /// The Private peak of the line before, zero before the first.
+    peak: super::device::PrivatePeak,
 }
 
 impl Looks {
     /// A look (the module docs): the latest device's gauges, where one was made, to the counts
-    /// line's highest, whatever the log; then, where `logs`, the completed handlers' line and the
-    /// gauges' line, each where it changed.
+    /// line's highest, whatever the log; then, where `logs`, the completed handlers' line, the
+    /// gauges' line, the idle frees' line and the Private peak's line, each where it changed.
     fn look(&mut self, logs: bool) {
         let gauges = super::device::gauges();
         if let Some(gauges) = &gauges {
@@ -166,6 +219,18 @@ impl Looks {
         }
         if let Some(line) = gauges.and_then(|gauges| self.lines.next(&gauges)) {
             log::debug!(target: TARGET, "{line}");
+        }
+        if let Some(metrics) = super::device::metrics() {
+            let now = idle_line(&metrics);
+            if now != self.idle {
+                log::debug!(target: TARGET, "{now}");
+                self.idle = now;
+            }
+        }
+        let peak = super::device::private_peak();
+        if peak != self.peak {
+            log::debug!(target: TARGET, "{}", peak_line(&peak));
+            self.peak = peak;
         }
     }
 }
@@ -311,6 +376,44 @@ mod tests {
             lines.next(&rt::Gauges::default()),
             Some(zeros),
             "a torn-down device's"
+        );
+    }
+
+    /// The idle frees' line names each bucket of rt's idle frees by its counts line code, in
+    /// rt's order, then the Private allocations made again (the module docs).
+    #[test]
+    fn an_idle_frees_line_names_each_bucket_and_the_private_remakes() {
+        let mut metrics = rt::Metrics::default();
+        metrics.idle_frees_by_age = [3, 1_612, 40, 7, 2, 1];
+        metrics.private_remade_after_frees = 1_590;
+        assert_eq!(
+            idle_line(&metrics),
+            "rt idle frees: idle_frees_under_250ms 3, idle_frees_250_275ms 1612, \
+             idle_frees_275_350ms 40, idle_frees_350_500ms 7, idle_frees_500ms_1s 2, \
+             idle_frees_1s_up 1, private_remade_after_frees 1590"
+        );
+    }
+
+    /// The Private peak's line names the peak's Private allocation bytes, their three parts, then
+    /// the texture places, the textures' own allocations and the command buffers (the module
+    /// docs).
+    #[test]
+    fn a_private_peak_line_names_the_peak_and_its_parts() {
+        let peak = super::super::device::PrivatePeak {
+            private_allocation_bytes: 5_838_471_168,
+            texture_block_held_bytes: 4_311_744_512,
+            private_take_held_bytes: 1_476_395_008,
+            private_idle_bytes: 50_331_648,
+            texture_block_bytes: 4_026_531_840,
+            texture_own_bytes: 33_554_432,
+            command_buffers: 17,
+        };
+        assert_eq!(
+            peak_line(&peak),
+            "rt private peak: private_allocation_bytes 5838471168, \
+             texture_block_held_bytes 4311744512, private_take_held_bytes 1476395008, \
+             private_idle_bytes 50331648, texture_block_bytes 4026531840, \
+             texture_own_bytes 33554432, command_buffers 17"
         );
     }
 }

@@ -1450,7 +1450,8 @@ pub(super) fn unaddressed(sel: &'static str, block: rt::BlockId) {
 
 /// A block of `class` for `length` bytes, for `sel`; `None` where rt refuses it, counted. A
 /// Private one's take counts rt's Private allocations where they rise past their most
-/// ([`PRIVATE_ALLOCATION_MOST_CODE`]).
+/// ([`PRIVATE_ALLOCATION_MOST_CODE`]), and is a read of the Private peak's
+/// (`super::device::note_private_peak`).
 pub(super) fn take(
     device: &RtObj<RtDevice>,
     sel: &'static str,
@@ -1460,9 +1461,11 @@ pub(super) fn take(
     match device.rt().take_block(class, length) {
         Ok(block) => {
             if class == rt::MemoryClass::Private {
-                let now = device.rt().counters().gauges().private_allocation_bytes;
+                let gauges = device.rt().counters().gauges();
+                let now = gauges.private_allocation_bytes;
                 let was = PRIVATE_ALLOCATION_MOST.fetch_max(now, Ordering::Relaxed);
                 crate::answer::count_kind_by(PRIVATE_ALLOCATION_MOST_CODE, now.saturating_sub(was));
+                super::device::note_private_peak(&gauges);
             }
             Some(block)
         }

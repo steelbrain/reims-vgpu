@@ -792,13 +792,19 @@ fn undo(
 /// `newTextureWithDescriptor:` of `desc` on `device`, for `sel`: rt's texture of the descriptor,
 /// at the guest's index where it places one and shaders reach the texture, else at one of the
 /// platform's own where shaders reach it (the module's docs). Nil where rt refuses it, counted.
+/// Each make is a read of the Private peak's (`super::device::note_private_peak`), as a texture
+/// placed in a texture block can take a new Private allocation that no take of a block makes.
 pub fn make(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     desc: &TextureDesc,
 ) -> Option<RtObj<RtTexture>> {
     let options = desc.resource_options.unwrap_or(0);
-    let make = |d: &rt::TextureDescriptor, index: Option<u32>| device.rt().new_texture(d, index);
+    let make = |d: &rt::TextureDescriptor, index: Option<u32>| {
+        let made = device.rt().new_texture(d, index);
+        super::device::note_private_peak(&device.rt().counters().gauges());
+        made
+    };
     let diag = |shape: &Shape| Made::new(Call::Plain, shape);
     made_of(device, sel, desc, options, make, diag)
 }
