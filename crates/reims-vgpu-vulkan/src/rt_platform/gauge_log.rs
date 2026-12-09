@@ -26,8 +26,10 @@
 //!   it reads, bytes and counts as rt keeps them: the Private and the Shared pool's allocations,
 //!   their idle allocations and reserve, the blocks taken from them, the live buffers in them and
 //!   the long allocations held again, the textures' places in texture blocks, which are Private
-//!   blocks, and outside the pools, the textures' allocations of their own, the spills, the
-//!   imports, the surface imports, and the preprocess regions, each a buffer on an allocation of
+//!   blocks, and outside the pools, the textures' allocations of their own, the spills, the bytes
+//!   rt holds in host memory against the guest's limit (the pool's Shared allocations and the
+//!   spills: `host_bytes`, which rt refuses to take past the limit), the imports, the surface
+//!   imports, and the preprocess regions, each a buffer on an allocation of
 //!   its own, that executions of indirect command buffers hold (each taken at an execution's
 //!   record and given back when its command buffer completes) and that no execution holds, kept
 //!   for the next ones, and the textures' resolve images; then the live `VkDeviceMemory`
@@ -112,6 +114,7 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
         texture_own_bytes,
         spilled_bytes,
         managed_spilled_bytes,
+        host_bytes,
         import_bytes,
         surface_import_bytes,
         preprocess_used_bytes,
@@ -344,6 +347,7 @@ mod tests {
         gauges.shared_placed_bytes = 65_536;
         gauges.shared_buffer_bytes = 65_536;
         gauges.texture_own_bytes = 2_097_152;
+        gauges.host_bytes = 16_777_216;
         gauges.import_bytes = 3_145_728;
         gauges.preprocess_used_bytes = 1_179_648;
         gauges.preprocess_idle_bytes = 524_288;
@@ -367,7 +371,7 @@ mod tests {
                         shared_idle_bytes 0, shared_reserve_bytes 0, shared_placed_bytes 65536, \
                         shared_buffer_bytes 65536, shared_long_reused_bytes 0, \
                         texture_own_bytes 2097152, spilled_bytes 0, managed_spilled_bytes 0, \
-                        import_bytes 3145728, surface_import_bytes 0, \
+                        host_bytes 16777216, import_bytes 3145728, surface_import_bytes 0, \
                         preprocess_used_bytes 1179648, preprocess_idle_bytes 524288, \
                         resolve_image_bytes 3686400, blocks 6, imports 3, surface_imports 0, \
                         exports 0, buffers 4, textures 5, resolve_images 1, releases_waiting 2, \

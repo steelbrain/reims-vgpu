@@ -463,18 +463,20 @@
 //! `releases_behind_unsubmitted`. The last two are a device's without the attachment feedback
 //! loop, where every pass renders through a render pass object, and stay 0 on a device with it:
 //! the render pass objects it keeps (`render_passes`) and the framebuffers of its passes in flight
-//! (`framebuffers`). A gauge rises and falls, so the counts line carries the highest each reached
-//! at a look, `rt-<gauge>-most` ([`highest_gauges`]), as an amount risen to it
-//! ([`note_gauges`]): the in-run highest, to within the looks. The gauges' thread looks every 5 s
-//! from the process's first device's open on, whether or not its lines are in the log
-//! (`super::gauge_log`); so do the counts' folds ([`fold_metrics`]: a guest device's reset, after
-//! its objects dropped, a host's ask for the counts and the process's exit), and the let-go of a
-//! device once every handle but the platform's is gone, before rt's quiesce and teardown of it
-//! (`RtPlatform::let_go_of_device`), since the teardown sets every gauge to zero and the counts
-//! line of an exit after a let-go, as at a host's quit, comes after it. A value rt held between two
-//! looks is not seen. The trace's `rtcounts` carries the compiled kernels and the map's entries as
-//! they are at each of its events (`super::command`), at most one each 50 ms while command buffers
-//! commit or complete, so a traced run shows them over time.
+//! (`framebuffers`). One more is the bytes rt holds in host memory against the guest's limit
+//! (`host_bytes`: the pool's Shared allocations and the Private memory that spilled out of the
+//! Private memory type, [`HOST_BYTES_MOST_CODE`]). A gauge rises and falls, so the counts line
+//! carries the highest each reached at a look, `rt-<gauge>-most` ([`highest_gauges`]), as an
+//! amount risen to it ([`note_gauges`]): the in-run highest, to within the looks. The gauges'
+//! thread looks every 5 s from the process's first device's open on, whether or not its lines are
+//! in the log (`super::gauge_log`); so do the counts' folds ([`fold_metrics`]: a guest device's
+//! reset, after its objects dropped, a host's ask for the counts and the process's exit), and the
+//! let-go of a device once every handle but the platform's is gone, before rt's quiesce and
+//! teardown of it (`RtPlatform::let_go_of_device`), since the teardown sets every gauge to zero and
+//! the counts line of an exit after a let-go, as at a host's quit, comes after it. A value rt held
+//! between two looks is not seen. The trace's `rtcounts` carries the compiled kernels and the
+//! map's entries as they are at each of its events (`super::command`), at most one each 50 ms while
+//! command buffers commit or complete, so a traced run shows them over time.
 
 use std::sync::{Arc, OnceLock};
 
@@ -991,8 +993,14 @@ pub const RENDER_PASSES_MOST_CODE: &str = "rt-render-passes-most";
 /// feedback loop at a look (`Gauges::framebuffers`, [`note_gauges`]).
 pub const FRAMEBUFFERS_MOST_CODE: &str = "rt-framebuffers-most";
 
+/// The code of the most bytes rt held in host memory against the guest's limit at a look
+/// (`Gauges::host_bytes`, [`note_gauges`]): the pool's Shared allocations and the Private memory
+/// that spilled out of the Private memory type, which rt refuses to take past the limit the
+/// device was opened with (`DeviceOptions::host_memory_limit`).
+pub const HOST_BYTES_MOST_CODE: &str = "rt-host-bytes-most";
+
 /// The gauges the counts line carries at their highest ([`highest_gauges`]).
-const HIGHEST_GAUGES: usize = 20;
+const HIGHEST_GAUGES: usize = 21;
 
 /// The highest of each of [`highest_gauges`]'s gauges a look saw, in its order, over the
 /// process's devices.
@@ -1217,7 +1225,8 @@ pub(super) fn private_peak() -> PrivatePeak {
 /// buffers committed and not yet scheduled ([`UNSUBMITTED_COMMAND_BUFFERS_MOST_CODE`]), the
 /// releases waiting behind one ([`RELEASES_BEHIND_UNSUBMITTED_MOST_CODE`]), and, on a device
 /// without the attachment feedback loop, the render pass objects ([`RENDER_PASSES_MOST_CODE`]) and
-/// the framebuffers ([`FRAMEBUFFERS_MOST_CODE`]).
+/// the framebuffers ([`FRAMEBUFFERS_MOST_CODE`]); and the bytes rt holds in host memory against the
+/// guest's limit ([`HOST_BYTES_MOST_CODE`]).
 fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
     [
         (PREPROCESS_USED_MOST_CODE, g.preprocess_used_bytes),
@@ -1246,6 +1255,7 @@ fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
         ),
         (RENDER_PASSES_MOST_CODE, g.render_passes),
         (FRAMEBUFFERS_MOST_CODE, g.framebuffers),
+        (HOST_BYTES_MOST_CODE, g.host_bytes),
     ]
 }
 
@@ -4142,7 +4152,7 @@ mod tests {
         assert_eq!(count() - before, 9_100_000);
     }
 
-    /// Twenty of rt's gauges go to the counts at their highest ([`note_gauges`]): each
+    /// Twenty-one of rt's gauges go to the counts at their highest ([`note_gauges`]): each
     /// counted by its rise over the highest a look saw, so that one that falls leaves its count as
     /// it was and one that rises past it raises it, the pipeline cache's data falling as its
     /// reaper replaces a full cache with a fresh one, the resolve images as their textures drop,
@@ -4154,9 +4164,9 @@ mod tests {
     /// frees them, the command buffers held unsubmitted and the releases behind them as they are
     /// submitted, and, on a device without the attachment feedback loop, the render pass objects
     /// as the contents and passes that held them go and the framebuffers as their passes' command
-    /// buffers retire.
+    /// buffers retire, and the bytes rt holds in host memory as its Shared allocations are freed.
     #[test]
-    fn twenty_gauges_count_at_their_highest() {
+    fn twenty_one_gauges_count_at_their_highest() {
         let codes = [
             PREPROCESS_USED_MOST_CODE,
             PREPROCESS_IDLE_MOST_CODE,
@@ -4178,6 +4188,7 @@ mod tests {
             RELEASES_BEHIND_UNSUBMITTED_MOST_CODE,
             RENDER_PASSES_MOST_CODE,
             FRAMEBUFFERS_MOST_CODE,
+            HOST_BYTES_MOST_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -4205,6 +4216,7 @@ mod tests {
         g.releases_behind_unsubmitted = 40;
         g.render_passes = 5;
         g.framebuffers = 3;
+        g.host_bytes = 256 << 20;
         let mut highest = [0; HIGHEST_GAUGES];
         raise_to(&mut highest, highest_gauges(&g));
         g.preprocess_used_bytes = 12 << 20;
@@ -4225,6 +4237,7 @@ mod tests {
         g.releases_behind_unsubmitted = 0;
         g.render_passes = 4;
         g.framebuffers = 1;
+        g.host_bytes = 64 << 20;
         raise_to(&mut highest, highest_gauges(&g));
         g.pipeline_cache_bytes = 31 << 20;
         raise_to(&mut highest, highest_gauges(&g));
@@ -4237,6 +4250,7 @@ mod tests {
         g.unsubmitted_command_buffers = 4;
         g.releases_behind_unsubmitted = 12;
         g.framebuffers = 6;
+        g.host_bytes = 320 << 20;
         raise_to(&mut highest, highest_gauges(&g));
         assert_eq!(
             highest,
@@ -4260,7 +4274,8 @@ mod tests {
                 4,
                 40,
                 5,
-                6
+                6,
+                320 << 20
             ]
         );
         let after = counts();
