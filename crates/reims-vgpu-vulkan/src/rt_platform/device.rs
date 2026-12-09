@@ -379,17 +379,35 @@
 //! memory while freed memory could make room, and how often its second call made it.
 //!
 //! **Its idle frees and the Private memory made again.** rt frees an allocation of its pool once
-//! it has been idle, holding no block anyone holds, for 250 ms, on its block-maker thread, and,
-//! whatever its age, in an allocation's own pass after its first call ran short of memory
-//! (above). It counts those frees, Shared and Private together, by how long each allocation had
-//! been idle as its free began (`Metrics::idle_frees_by_age`: under 250 ms, 250 to 275 ms, 275 to
-//! 350 ms, 350 to 500 ms, 500 ms to 1 s, and 1 s or more), and the Private allocations made within
-//! a second after the block-maker thread freed an idle Private one
+//! it has been idle, holding no block anyone holds, for 250 ms and for 1,024 of the device's
+//! events (its takes of blocks, its copies' spans of the staging region and its command buffers
+//! committed), or once the device has been quiet, nothing in flight and no event for a second,
+//! on its block-maker thread; a spilled allocation that emptied at once; and, whatever its age,
+//! in an allocation's own pass after its first call ran short of memory (above). It counts those
+//! frees, Shared and Private together, by how long each allocation had been idle as its free
+//! began (`Metrics::idle_frees_by_age`: under 250 ms, 250 to 275 ms, 275 to 350 ms, 350 to
+//! 500 ms, 500 ms to 1 s, and 1 s or more), and by why (`Metrics::idle_frees_by_cause`: passed
+//! over, the device quiet, short of memory, spilled), and the Private allocations made within a
+//! second after the block-maker thread freed an idle Private one
 //! (`Metrics::private_remade_after_frees`): memory given back and taken again. The counts line
-//! carries the six buckets and the Private allocations made again as amounts,
-//! [`IDLE_FREES_BY_AGE_CODES`] and [`PRIVATE_REMADE_AFTER_FREES_CODE`], so a run's frees and
-//! remakes are its last counts line's less the last before it began; the gauges' log carries the
-//! device's own at each look (`super::gauge_log`, its idle frees' line).
+//! carries the six age buckets, the four causes and the Private allocations made again as
+//! amounts, [`IDLE_FREES_BY_AGE_CODES`], [`IDLE_FREES_BY_CAUSE_CODES`] and
+//! [`PRIVATE_REMADE_AFTER_FREES_CODE`], so a run's frees and remakes are its last counts line's
+//! less the last before it began; the gauges' log carries the device's own at each look
+//! (`super::gauge_log`, its idle frees' line).
+//!
+//! **Its submit thread's barriers and its Managed overs' releases.** Of its upload barriers, rt
+//! counts apart those its submit thread records as it sends a submission
+//! (`Metrics::submit_barriers`): which submission takes an upload follows the grouping of command
+//! buffers into submissions, which follows completions, so two runs of one program may count
+//! them differently. It counts the releases of a texture over a Managed buffer's device copy, in
+//! an image of its own, that owed the copy back of texels a command wrote
+//! (`Metrics::managed_over_releases`), and the copies back the upload leading the next
+//! submission took for them, one for each such texture whose buffer still lived
+//! (`Metrics::managed_over_release_copies`), which rt counts among its over-copies too. The
+//! counts line carries the three as amounts, [`SUBMIT_BARRIERS_CODE`],
+//! [`MANAGED_OVER_RELEASES_CODE`] and [`MANAGED_OVER_RELEASE_COPIES_CODE`], so a boot's line says
+//! how many barriers the grouping placed and how many released textures owed a copy back.
 //!
 //! **Its Private memory at its peak.** rt keeps no peak of its gauges, so the library keeps one of
 //! its own ([`note_private_peak`]): where a read of rt's gauges sees the pool's Private
@@ -684,10 +702,38 @@ pub const IDLE_FREES_BY_AGE_CODES: [&str; 6] = [
     "rt-idle-frees-1s-up",
 ];
 
+/// The codes of rt's idle allocations freed, Shared and Private together, by why each was freed
+/// (`Metrics::idle_frees_by_cause`), in the order of its fields: passed over (idle for 250 ms and
+/// for 1,024 of the device's events, with the device in use), the device quiet, short of memory
+/// (freed for an allocation whose first call failed for want of it) and spilled (a spilled
+/// allocation that emptied); amounts on the counts line ([`fold_metrics`]; the module's docs,
+/// "Its idle frees and the Private memory made again").
+pub const IDLE_FREES_BY_CAUSE_CODES: [&str; 4] = [
+    "rt-idle-frees-passed-over",
+    "rt-idle-frees-quiet",
+    "rt-idle-frees-short-of-memory",
+    "rt-idle-frees-spilled",
+];
+
 /// The code of rt's Private allocations made within a second after its block-maker thread freed
 /// an idle Private one (`Metrics::private_remade_after_frees`), an amount on the counts line
 /// ([`fold_metrics`]).
 pub const PRIVATE_REMADE_AFTER_FREES_CODE: &str = "rt-private-remade-after-frees";
+
+/// The code of rt's upload barriers that its submit thread recorded as it sent a submission
+/// (`Metrics::submit_barriers`), an amount on the counts line ([`fold_metrics`]; the module's
+/// docs, "Its submit thread's barriers and its Managed overs' releases").
+pub const SUBMIT_BARRIERS_CODE: &str = "rt-submit-barriers";
+
+/// The code of rt's releases of a texture over a Managed buffer's device copy, in an image of its
+/// own, that owed the copy back of texels a command wrote (`Metrics::managed_over_releases`), an
+/// amount on the counts line ([`fold_metrics`]).
+pub const MANAGED_OVER_RELEASES_CODE: &str = "rt-managed-over-releases";
+
+/// The code of the copies back that the upload leading a submission took for those releases, one
+/// for each texture whose buffer still lived (`Metrics::managed_over_release_copies`), an amount
+/// on the counts line ([`fold_metrics`]); each counts among the over-copies too.
+pub const MANAGED_OVER_RELEASE_COPIES_CODE: &str = "rt-managed-over-release-copies";
 
 /// The code of the exported blocks a public call handed out a device address in, each counted at
 /// the first, which a block's make never is (`Metrics::exported_blocks_addressed`), an amount on
@@ -982,9 +1028,11 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// that failed, the restoring makes, their two waits' nanoseconds, the submissions their
 /// waits began behind, and those of them whose restore rode uploads of shared memory and their
 /// waits' nanoseconds, the allocations made once more after a free of idle memory and those
-/// of them that the second call made, and the idle allocations freed by their idle age and the
-/// Private allocations made again within a second of such a free.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 72;
+/// of them that the second call made, the idle allocations freed by their idle age and the
+/// Private allocations made again within a second of such a free, the idle allocations freed by
+/// their cause, the submit thread's barriers, and the Managed overs' releases that owed a copy
+/// back and the copies back taken for them.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 79;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1023,8 +1071,10 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// stencil output by bits, its executions of indirect command buffers and the commands they named,
 /// its states' finishes and their waits, its over-copies of a kind rt kept
 /// none of, its flushes and invalidates of Shared memory, its restoring makes and their waits,
-/// its allocations' retries and those that made the allocation, and its idle frees by their idle
-/// age and its Private allocations made again after them rose by since the last fold
+/// its allocations' retries and those that made the allocation, its idle frees by their idle
+/// age, its Private allocations made again after them, its idle frees by their cause, its submit
+/// thread's barriers, and its Managed overs' releases owing a copy back and the copies back taken
+/// for them rose by since the last fold
 /// ([`folded_counts`]), so the counts line carries their totals, then its maxima
 /// ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their highest, and logs its
 /// over-copies' kinds the process had not logged ([`note_over_copy_kinds`]) (the module's docs).
@@ -1337,9 +1387,12 @@ fn over_copy_kind_line(
 /// memory another API shares ([`RESTORING_MAKES_SHARED_CODE`]) and their waits' nanoseconds
 /// ([`RESTORING_MAKE_SHARED_WAIT_NS_CODE`]), and the allocations made once more after a free of
 /// idle memory ([`ALLOCATION_RETRIES_CODE`]) and those of them that the second call made
-/// ([`ALLOCATION_RETRIES_MADE_CODE`]), and the idle allocations freed by their idle age
+/// ([`ALLOCATION_RETRIES_MADE_CODE`]), the idle allocations freed by their idle age
 /// ([`IDLE_FREES_BY_AGE_CODES`]) and the Private allocations made again within a second of such a
-/// free ([`PRIVATE_REMADE_AFTER_FREES_CODE`]).
+/// free ([`PRIVATE_REMADE_AFTER_FREES_CODE`]), the idle allocations freed by their cause
+/// ([`IDLE_FREES_BY_CAUSE_CODES`]), the submit thread's barriers ([`SUBMIT_BARRIERS_CODE`]), and
+/// the Managed overs' releases that owed a copy back ([`MANAGED_OVER_RELEASES_CODE`]) and the
+/// copies back taken for them ([`MANAGED_OVER_RELEASE_COPIES_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let more = [
@@ -1462,6 +1515,22 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (
             PRIVATE_REMADE_AFTER_FREES_CODE,
             m.private_remade_after_frees,
+        ),
+        (
+            IDLE_FREES_BY_CAUSE_CODES[0],
+            m.idle_frees_by_cause.passed_over,
+        ),
+        (IDLE_FREES_BY_CAUSE_CODES[1], m.idle_frees_by_cause.quiet),
+        (
+            IDLE_FREES_BY_CAUSE_CODES[2],
+            m.idle_frees_by_cause.short_of_memory,
+        ),
+        (IDLE_FREES_BY_CAUSE_CODES[3], m.idle_frees_by_cause.spilled),
+        (SUBMIT_BARRIERS_CODE, m.submit_barriers),
+        (MANAGED_OVER_RELEASES_CODE, m.managed_over_releases),
+        (
+            MANAGED_OVER_RELEASE_COPIES_CODE,
+            m.managed_over_release_copies,
         ),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
@@ -3711,8 +3780,10 @@ mod tests {
     /// bytes and the calls that failed, the restoring makes, their two waits' nanoseconds, the
     /// submissions their waits began behind, and those whose restore rode uploads of shared
     /// memory with their waits' nanoseconds, the allocations made once more after a free of idle
-    /// memory and those of them that the second call made, and the idle allocations freed by
-    /// their idle age and the Private allocations made again within a second of such a free.
+    /// memory and those of them that the second call made, the idle allocations freed by their
+    /// idle age and the Private allocations made again within a second of such a free, the idle
+    /// allocations freed by their cause, the submit thread's barriers, and the Managed overs'
+    /// releases that owed a copy back and the copies back taken for them.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
         let codes = [
@@ -3800,6 +3871,13 @@ mod tests {
             IDLE_FREES_BY_AGE_CODES[4],
             IDLE_FREES_BY_AGE_CODES[5],
             PRIVATE_REMADE_AFTER_FREES_CODE,
+            IDLE_FREES_BY_CAUSE_CODES[0],
+            IDLE_FREES_BY_CAUSE_CODES[1],
+            IDLE_FREES_BY_CAUSE_CODES[2],
+            IDLE_FREES_BY_CAUSE_CODES[3],
+            SUBMIT_BARRIERS_CODE,
+            MANAGED_OVER_RELEASES_CODE,
+            MANAGED_OVER_RELEASE_COPIES_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -3877,6 +3955,12 @@ mod tests {
         m.allocation_retries_made = 2;
         m.idle_frees_by_age = [4, 1_600, 30, 2, 1, 0];
         m.private_remade_after_frees = 1_500;
+        m.idle_frees_by_cause.passed_over = 1_620;
+        m.idle_frees_by_cause.quiet = 12;
+        m.idle_frees_by_cause.spilled = 1;
+        m.submit_barriers = 40;
+        m.managed_over_releases = 6;
+        m.managed_over_release_copies = 5;
         let mut folded = [0; FOLDED_METRICS];
         fold(&mut folded, folded_counts(&m));
         m.over_copies = 3;
@@ -3952,6 +4036,13 @@ mod tests {
         m.allocation_retries_made = 2 + 1;
         m.idle_frees_by_age = [4 + 1, 1_600 + 1_700, 30, 2 + 3, 1, 6];
         m.private_remade_after_frees = 1_500 + 1_650;
+        m.idle_frees_by_cause.passed_over = 1_620 + 1_690;
+        m.idle_frees_by_cause.quiet = 12 + 8;
+        m.idle_frees_by_cause.short_of_memory = 2;
+        m.idle_frees_by_cause.spilled = 1;
+        m.submit_barriers = 40 + 25;
+        m.managed_over_releases = 6 + 3;
+        m.managed_over_release_copies = 5 + 4;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let after = counts();
@@ -3964,7 +4055,7 @@ mod tests {
                 14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17, 3,
                 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
                 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000,
-                7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150
+                7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310, 20, 2, 1, 65, 9, 9
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);

@@ -47,11 +47,14 @@
 //!   ...` ([`idle_line`]) where it changed since the line before: of the latest device's metrics,
 //!   since the device was made, the idle allocations rt freed, Shared and Private together, by
 //!   how long each had been idle as its free began (`Metrics::idle_frees_by_age`, each bucket
-//!   named for its counts line code, `idle_frees_under_250ms` to `idle_frees_1s_up`), and the
+//!   named for its counts line code, `idle_frees_under_250ms` to `idle_frees_1s_up`), the
 //!   Private allocations made within a second after such a free of a Private one
-//!   (`private_remade_after_frees`). A VM's process makes one device, so a run's frees are the
-//!   last line of the run less the last line before it (`super::device`'s docs, "Its idle frees
-//!   and the Private memory made again").
+//!   (`private_remade_after_frees`), and the same frees by why each was freed
+//!   (`Metrics::idle_frees_by_cause`, each cause named for its counts line code,
+//!   `idle_frees_passed_over`, `idle_frees_quiet`, `idle_frees_short_of_memory` and
+//!   `idle_frees_spilled`). A VM's process makes one device, so a run's frees are the last line
+//!   of the run less the last line before it (`super::device`'s docs, "Its idle frees and the
+//!   Private memory made again").
 //! - **The Private peak's line.** Each look that writes lines also writes `rt private peak: NAME
 //!   VALUE, ...` ([`peak_line`]) where it rose since the line before: the read of rt's
 //!   gauges that saw the most bytes of the pool's Private allocations over the process's devices
@@ -137,15 +140,20 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
 
 /// The idle frees' line of `m`, the latest device's metrics (the module docs).
 fn idle_line(m: &rt::Metrics) -> String {
-    let codes = super::device::IDLE_FREES_BY_AGE_CODES;
-    let mut pairs: Vec<String> = (codes.into_iter().zip(m.idle_frees_by_age))
-        .map(|(code, n)| {
-            let name = code.strip_prefix("rt-").unwrap_or(code).replace('-', "_");
-            format!("{name} {n}")
-        })
+    let named = |(code, n): (&str, u64)| {
+        let name = code.strip_prefix("rt-").unwrap_or(code).replace('-', "_");
+        format!("{name} {n}")
+    };
+    let ages = super::device::IDLE_FREES_BY_AGE_CODES;
+    let mut pairs: Vec<String> = (ages.into_iter().zip(m.idle_frees_by_age))
+        .map(named)
         .collect();
     let remade = m.private_remade_after_frees;
     pairs.push(format!("private_remade_after_frees {remade}"));
+    let by = m.idle_frees_by_cause;
+    let causes = [by.passed_over, by.quiet, by.short_of_memory, by.spilled];
+    let codes = super::device::IDLE_FREES_BY_CAUSE_CODES;
+    pairs.extend(codes.into_iter().zip(causes).map(named));
     format!("rt idle frees: {}", pairs.join(", "))
 }
 
@@ -392,17 +400,23 @@ mod tests {
     }
 
     /// The idle frees' line names each bucket of rt's idle frees by its counts line code, in
-    /// rt's order, then the Private allocations made again (the module docs).
+    /// rt's order, then the Private allocations made again, then the same frees by each cause,
+    /// named for its counts line code, in the order of rt's fields (the module docs).
     #[test]
-    fn an_idle_frees_line_names_each_bucket_and_the_private_remakes() {
+    fn an_idle_frees_line_names_each_bucket_the_private_remakes_and_each_cause() {
         let mut metrics = rt::Metrics::default();
         metrics.idle_frees_by_age = [3, 1_612, 40, 7, 2, 1];
         metrics.private_remade_after_frees = 1_590;
+        metrics.idle_frees_by_cause.passed_over = 1_655;
+        metrics.idle_frees_by_cause.quiet = 6;
+        metrics.idle_frees_by_cause.short_of_memory = 3;
+        metrics.idle_frees_by_cause.spilled = 1;
         assert_eq!(
             idle_line(&metrics),
             "rt idle frees: idle_frees_under_250ms 3, idle_frees_250_275ms 1612, \
              idle_frees_275_350ms 40, idle_frees_350_500ms 7, idle_frees_500ms_1s 2, \
-             idle_frees_1s_up 1, private_remade_after_frees 1590"
+             idle_frees_1s_up 1, private_remade_after_frees 1590, idle_frees_passed_over 1655, \
+             idle_frees_quiet 6, idle_frees_short_of_memory 3, idle_frees_spilled 1"
         );
     }
 
