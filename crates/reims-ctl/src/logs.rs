@@ -775,12 +775,12 @@ fn dos_now() -> (u16, u16) {
 mod tests {
     use super::*;
 
-    /// How long the tests' asks wait for their fake QMP's greeting and answers, where a report
-    /// waits [`COUNTS_WAIT`]: the tests check what the asks do once answered, and their fake
-    /// answers at once, but not always within 3 s on a loaded host (a Windows CI run's second
-    /// pacing ask heard nothing for its whole 3 s). The bound only ends a run whose fake never
-    /// answers.
-    const ANSWERED: Duration = Duration::from_secs(60);
+    /// How long the tests' asks wait for their fake QMP's greeting and answers: a report's own
+    /// [`COUNTS_WAIT`], 3 s. The fake answers each step in under a millisecond (measured: 0.1 to
+    /// 0.5 ms a step, and the pacing test whole, its 0.3 s between asks included, in 0.30 s), so
+    /// 3 s is thousands of times what the steps take. A 60 s wait hid nothing: a Windows CI run's
+    /// second pacing ask heard nothing for all 60 s.
+    const ANSWERED: Duration = COUNTS_WAIT;
 
     /// A fake QMP server's record: each command it was asked but qmp_capabilities, whole, and
     /// its steps, each with its time in ms from the test's start.
