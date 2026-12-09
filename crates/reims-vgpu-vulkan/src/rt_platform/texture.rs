@@ -1,6 +1,6 @@
 //! The rt platform's textures ([`RtTexture`]): rt's textures, made by the device's
-//! `newTextureWithDescriptor:` ([`make_or_cause`]) and by a texture's views, each an optimal image in
-//! device-local memory (or a view of one) that the guest's CPU reaches only through
+//! `newTextureWithDescriptor:` ([`make_or_cause`]) and by a texture's views, each an optimal
+//! image in device-local memory (or a view of one) that the guest's CPU reaches only through
 //! `replaceRegion:`; and textures over a buffer's bytes, made by the buffers' piece
 //! (`super::buffer`) through [`make_over`], of the buffer's storage mode, a tiled one of more
 //! levels among them, an image of the platform's own that takes the bytes at its first use
@@ -824,10 +824,11 @@ pub fn make_or_cause(
 /// of the format (`Device::minimum_texture_buffer_alignment`, the device's
 /// `minimumTextureBufferAlignmentForPixelFormat:`); then the texture over it from offset 0, rows
 /// `bytesPerRow` apart, as the buffer's `newTextureWithDescriptor:offset:bytesPerRow:` makes it,
-/// at the index [`make_or_cause`] would give it. The texture holds the buffer ([`RtTexture::held`]), which
-/// goes with it. The buffer is the platform's: the guest names it by no object id, GPU address or
-/// resource index, and the call stays the device's in a recording. Nil where rt refuses the
-/// format as a texture buffer, the buffer or the texture, counted under `sel`.
+/// at the index [`make_or_cause`] would give it. The texture holds the buffer
+/// ([`RtTexture::held`]), which goes with it. The buffer is the platform's: the guest names it by
+/// no object id, GPU address or resource index, and the call stays the device's in a recording.
+/// Nil where rt refuses the format as a texture buffer, the buffer or the texture, counted under
+/// `sel`.
 pub(super) fn make_texture_buffer(
     device: &RtObj<RtDevice>,
     sel: &'static str,
@@ -908,10 +909,10 @@ pub(super) fn make_texture_buffer_in(
 }
 
 /// A texture of `desc` over a buffer's or a heap's memory of the resource options `held`, for
-/// `sel`: the texture `over` makes of rt's descriptor at the index [`make_or_cause`] would give it (rt's
-/// `Buffer::new_texture`, `Device::new_heap_texture`), answering the descriptor's options with
-/// `held`'s bits `taken` (a buffer's storage mode, as rt makes the texture of the buffer's whatever
-/// the descriptor's; a heap's modes, which its resources take), what it is for the boot
+/// `sel`: the texture `over` makes of rt's descriptor at the index [`make_or_cause`] would give
+/// it (rt's `Buffer::new_texture`, `Device::new_heap_texture`), answering the descriptor's options
+/// with `held`'s bits `taken` (a buffer's storage mode, as rt makes the texture of the buffer's
+/// whatever the descriptor's; a heap's modes, which its resources take), what it is for the boot
 /// diagnostics `diag`'s of its shape, lying over `copied` where the memory is a copy of host
 /// pages (`super::copied`). Nil where rt refuses it, counted.
 pub(super) fn make_over(
