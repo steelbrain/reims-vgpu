@@ -810,13 +810,19 @@ mod tests {
             for n in 1.. {
                 note(format!("waiting in accept for connection {n}"));
                 let conn = incoming.next().expect("a listener's connections never end");
-                note(format!("accept for connection {n} returned {}", outcome(&conn)));
+                note(format!(
+                    "accept for connection {n} returned {}",
+                    outcome(&conn)
+                ));
                 let mut conn = match conn {
                     Ok(conn) => conn,
                     Err(_) => return,
                 };
                 let wrote = conn.write_all(b"{\"QMP\": {}}\n");
-                note(format!("connection {n}: greeting written: {}", outcome(&wrote)));
+                note(format!(
+                    "connection {n}: greeting written: {}",
+                    outcome(&wrote)
+                ));
                 let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
                 loop {
                     let mut line = String::new();
@@ -842,7 +848,10 @@ mod tests {
                         answer
                     };
                     let wrote = conn.write_all(format!("{reply}\n").as_bytes());
-                    note(format!("connection {n}: reply written: {}", outcome(&wrote)));
+                    note(format!(
+                        "connection {n}: reply written: {}",
+                        outcome(&wrote)
+                    ));
                 }
             }
         });
