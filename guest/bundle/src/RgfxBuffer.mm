@@ -1364,12 +1364,16 @@ RGFX_RESOURCE_SPI
 }
 
 // Inside the class's implementation, for its _contents, which -contents answers: no message, so
-// ARC neither retains nor autoreleases the buffer (RgfxBuffer.h).
+// ARC neither retains nor autoreleases the buffer (RgfxBuffer.h). Another object's -contents is
+// sent through a variable of precise lifetime, which ARC does not extend either.
 void *RgfxBufferContents(__unsafe_unretained id<MTLBuffer> buffer)
 {
-	if (![buffer isKindOfClass:[RgfxBuffer class]])
+	if (buffer == nil)
 		return nullptr;
-	return ((RgfxBuffer *)buffer)->_contents;
+	if ([buffer isKindOfClass:[RgfxBuffer class]])
+		return ((RgfxBuffer *)buffer)->_contents;
+	NS_VALID_UNTIL_END_OF_SCOPE id<MTLBuffer> held = buffer;
+	return [held contents];
 }
 
 @end

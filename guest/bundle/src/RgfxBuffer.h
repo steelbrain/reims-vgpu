@@ -210,8 +210,8 @@ NS_ASSUME_NONNULL_END
 /// which on an app's thread with no pool of its own is when the thread ends: a loop there making
 /// and freeing Managed textures kept every texture's CPU copy (tests/bundle_autorelease_check.py
 /// fails such a send). The caller keeps the buffer while it uses the pointer, in an object that
-/// holds it or in a variable of precise lifetime (NS_VALID_UNTIL_END_OF_SCOPE). NULL for nil, for
-/// a Private buffer, and for an object that is not the bundle's buffer (the device makes no other).
+/// holds it or in a variable of precise lifetime (NS_VALID_UNTIL_END_OF_SCOPE). NULL for nil and
+/// for a Private buffer; another class's buffer (a test's) answers its own -contents.
 void *_Nullable RgfxBufferContents(__unsafe_unretained id<MTLBuffer> _Nullable buffer);
 
 #ifdef __cplusplus
