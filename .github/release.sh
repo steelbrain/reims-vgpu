@@ -98,8 +98,9 @@ deb_of() {
 }
 
 # msys2_ours PACKAGE: reims-vgpu's copies of the licence texts of the MSYS2 package PACKAGE,
-# which installs none, a path below the checkout a line: the texts its licence (pacman -Qi's
-# Licenses) names, and the package's own notices, each beside a SOURCE naming where it came from.
+# which installs none, or none that is one, a path below the checkout a line: the texts its
+# licence (pacman -Qi's Licenses) names, and the package's own notices, each beside a SOURCE
+# naming where it came from.
 # LGPL-3.0 is GPL-3.0's terms with permissions added, so GPL-3.0's text goes with it.
 msys2_ours() {
   case ${1#mingw-w64-clang-x86_64-} in
@@ -114,7 +115,9 @@ msys2_ours() {
         .github/third-party/libidn2/COPYING.unicode
       ;;
     gnutls) printf '%s\n' LICENSES/LGPL-2.1-or-later.txt LICENSES/GPL-3.0-or-later.txt ;;
-    gstreamer) printf '%s\n' LICENSES/LGPL-2.1-or-later.txt ;;
+    # gst-plugins-base's one file named for a licence is license-translations.dict, the names of
+    # licences in other languages, not a licence's text.
+    gst-plugins-base | gstreamer) printf '%s\n' LICENSES/LGPL-2.1-or-later.txt ;;
     # BSD-2-Clause and GPL-2.0-or-later: the library, liblz4, is under the BSD-2-Clause, whose
     # terms, with lz4's copyright line, are the comment atop its lz4.h; its programs are under
     # the GPL.
@@ -125,35 +128,36 @@ msys2_ours() {
 }
 
 # msys2_licences PACKAGE DIR: copies the licence texts of the MSYS2 package PACKAGE into DIR, and
-# says where they came from: the files the package installs into share/licenses; else those it
-# installs elsewhere (share/doc and the like) named COPYING, LICENSE, LICENCE or NOTICE; else
-# reims-vgpu's copies, msys2_ours. A package with none of them stops the packing.
+# says where they came from: reims-vgpu's copies, where msys2_ours keeps them for PACKAGE; else
+# the files the package installs into share/licenses; else those it installs elsewhere
+# (share/doc and the like) named COPYING, LICENSE, LICENCE or NOTICE. A package with none of
+# them stops the packing.
 msys2_licences() {
   local pkg=$1 dir=$2 files f to names=() ours
-  files=$(pacman -Qlq "$pkg" | grep '^/clang64/share/licenses/.*[^/]$' ||
-    pacman -Qlq "$pkg" | grep -iE '^/clang64/.*/(copying|licen[cs]e|notice)[^/]*$' || true)
-  if [[ -n $files ]]; then
+  ours=$(msys2_ours "$pkg")
+  if [[ -n $ours ]]; then
+    mkdir -p "$dir"
     while read -r f; do
-      to=${f#/clang64/share/licenses/}
-      to=${to#/clang64/}
-      mkdir -p "$(dirname "$dir/$to")"
-      cp "$f" "$dir/$to"
-      names+=("$to")
-    done <<<"$files"
-    echo "    Licence texts, the package's own: ${names[*]}."
+      cp "$ROOT/$f" "$dir/"
+      names+=("${f##*/}")
+    done <<<"$ours"
+    echo "    Licence texts, reims-vgpu's copies: ${names[*]}."
+    while read -r f; do
+      [[ ! -f $ROOT/${f%/*}/SOURCE ]] || echo "    $(cat "$ROOT/${f%/*}/SOURCE")"
+    done <<<"$ours"
     return 0
   fi
-  ours=$(msys2_ours "$pkg")
-  [[ -n $ours ]] || die "$pkg installs no licence file, and release.sh keeps no text for it (msys2_ours)"
-  mkdir -p "$dir"
+  files=$(pacman -Qlq "$pkg" | grep '^/clang64/share/licenses/.*[^/]$' ||
+    pacman -Qlq "$pkg" | grep -iE '^/clang64/.*/(copying|licen[cs]e|notice)[^/]*$' || true)
+  [[ -n $files ]] || die "$pkg installs no licence file, and release.sh keeps no text for it (msys2_ours)"
   while read -r f; do
-    cp "$ROOT/$f" "$dir/"
-    names+=("${f##*/}")
-  done <<<"$ours"
-  echo "    Licence texts, reims-vgpu's copies, as the package installs none: ${names[*]}."
-  while read -r f; do
-    [[ ! -f $ROOT/${f%/*}/SOURCE ]] || echo "    $(cat "$ROOT/${f%/*}/SOURCE")"
-  done <<<"$ours"
+    to=${f#/clang64/share/licenses/}
+    to=${to#/clang64/}
+    mkdir -p "$(dirname "$dir/$to")"
+    cp "$f" "$dir/$to"
+    names+=("$to")
+  done <<<"$files"
+  echo "    Licence texts, the package's own: ${names[*]}."
 }
 
 # What the archive holds that is not ours, and what its programs need from the system, written
@@ -178,7 +182,7 @@ third_party() { # PLATFORM ARCHIVE-ROOT
       echo "- MSYS2's CLANG64 packages whose DLLs QEMU, qemu-img and reims-vgpu-compile load, copied"
       echo "  into qemu/bin by scripts/install-ctl.sh, with the version installed on the build host,"
       echo "  and the licence texts of each in third-party/msys2/<package>/: the package's own, or"
-      echo "  where it installs none, reims-vgpu's copies of the texts its licence names:"
+      echo "  where it installs no licence text, reims-vgpu's copies of the texts its licence names:"
       local dll pkg
       for dll in "$root"/qemu/bin/*.dll; do
         pkg=$(pacman -Qqo "/clang64/bin/${dll##*/}" 2>/dev/null) ||

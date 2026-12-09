@@ -181,7 +181,7 @@ GitHub releases, each day at 08:00 UTC, from master's head:
   (`crates/reims-ctl/src/install.rs`, `packed_qemu`). `VERSION` names the commit and
   vendor/qemu's, and `THIRD-PARTY.txt` lists what is not ours (on Windows, the MSYS2 packages
   whose DLLs QEMU loads, with their licence texts in `third-party/`: each package's own, or where
-  it installs none, our copies of the texts its licence names, from `LICENSES/` and
+  it installs no licence text, our copies of the texts its licence names, from `LICENSES/` and
   `.github/third-party/`) and what the programs need from the system.
 - Each release also has Reims OS's installer ISO, `reimsos-<version>-x86_64.iso`, and its package
   list, `reimsos-<version>-x86_64.pkgs.txt`, which `SHA256SUMS` covers too. The Reims OS job builds
