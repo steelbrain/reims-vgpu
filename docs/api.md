@@ -362,7 +362,7 @@ every heap summed, at most the guest's RAM that `memory_map` holds (the heaps al
 rounded up to 2 MiB: each block is host-visible memory, the host's RAM on every GPU, which a driver
 may hand out past what the host can spare (on an RTX 2080, 23.7 GiB to an 8 GiB guest with no
 refusal, until the host's OOM killer ended the VM), so past the guest's RAM a take of the pool is
-refused, where a Mac would page (docs/accuracy-ledger.md, "The Shared pool's bound"). Its Shared blocks come from
+refused, where a Mac would page (docs/accuracy-ledger.md, "The guest's host-memory bound"). Its Shared blocks come from
 the heap of the first memory
 type with `HOST_VISIBLE` and `HOST_CACHED` that a buffer of the device's usage can use, the first
 with `HOST_COHERENT` too where there is one, but a heap's size is how the driver accounts for

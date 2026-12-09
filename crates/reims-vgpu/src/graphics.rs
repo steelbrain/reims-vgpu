@@ -352,9 +352,11 @@ pub struct GraphicsConfig {
     /// 16 KiB for a guest that takes `RGFX_FEATURE_PAGES_16K`); `None` keeps each surface's GPU
     /// view a copy of its pages in the region. On a GPU that shares the CPU's memory the device
     /// answers `recommendedMaxWorkingSetSize` from the RAM the map holds (`device_info`'s
-    /// `lane_working_set`). The pages stay the guest's RAM, mapped, while the device lives and
-    /// after it, as [`MemoryMap::push_with_file`] says: a host that discards guest RAM (a
-    /// balloon, hot-unplug) gives none.
+    /// `lane_working_set`). The host memory the GPU's device holds for the guest beside the map
+    /// is at most the RAM the map holds (`ApiPlatform::limit_host_memory`), and unbounded with
+    /// none. The pages stay the guest's RAM, mapped, while the device lives and after it, as
+    /// [`MemoryMap::push_with_file`] says: a host that discards guest RAM (a balloon,
+    /// hot-unplug) gives none.
     pub memory_map: Option<MemoryMap>,
     /// The guest's architecture, which the device's answer of `isFramebufferReadSupported` follows
     /// (`device_info`'s `lane_flags`).
@@ -810,6 +812,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .or_else(|| Region::with_tail(size, tail))
                 .ok_or(Error::HostResources)?;
             let region = Arc::new(region);
+            // The guest's RAM, as much of it as the host maps: the working set a GPU that shares
+            // the CPU's memory answers follows it (`device_info`'s `lane_working_set`), it bounds
+            // the pool's range, whose blocks are the host's RAM, and it bounds the host memory
+            // the GPU's device holds for the guest beside it (`ApiPlatform::limit_host_memory`).
+            let guest_ram = (config.memory_map.as_ref())
+                .map(|map| map.ranges().iter().map(|r| r.physical_length).sum::<u64>())
+                .filter(|&bytes| bytes > 0);
+            // Before the device is made, which takes the limit as it is made.
+            platform.limit_host_memory(guest_ram);
             // The device the decoder drives, and its caps blob, which the guest bundle reads
             // before it makes any queue. A host with no GPU device cannot run the lane.
             let gpu_device = platform.metal_device(None).ok_or(Error::HostResources)?;
@@ -821,12 +832,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // The GPU's memory heaps, summed, which size the guest's Shared pool's range below,
             // at most the guest's RAM.
             let memory_heaps = gpu_device.memory_heaps_total();
-            // The guest's RAM, as much of it as the host maps: the working set a GPU that shares
-            // the CPU's memory answers follows it (`device_info`'s `lane_working_set`), and it
-            // bounds the pool's range, whose blocks are the host's RAM.
-            let guest_ram = (config.memory_map.as_ref())
-                .map(|map| map.ranges().iter().map(|r| r.physical_length).sum::<u64>())
-                .filter(|&bytes| bytes > 0);
             // The source of the guest's pool's blocks and of its contexts' Private blocks: the
             // platform's where it gives blocks (metal2vulkan-runtime's), else the process's own
             // memory for the pool and the host's picks of Private addresses.

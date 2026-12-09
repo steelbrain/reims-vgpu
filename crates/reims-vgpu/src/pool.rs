@@ -442,8 +442,11 @@ impl PoolConfig {
     /// no refusal, until the host's OOM killer ended the VM): a take past it is refused as the
     /// range is full (`takes`, [`FULL_REFUSED_BYTES_CODE`]), where a Mac would page. That is a
     /// known gap, against a host run out of memory with the VM killed (docs/accuracy-ledger.md,
-    /// "The Shared pool's bound"). Where the host gives no memory map (`guest_ram` `None`), the
-    /// heaps alone bound it.
+    /// "The guest's host-memory bound"). Where the host gives no memory map (`guest_ram` `None`),
+    /// the heaps alone bound it. rt's device holds the same bound over the host memory of the
+    /// pool's blocks and of the Private memory it spills out of the GPU's own
+    /// (`ApiPlatform::limit_host_memory`): a block past it is refused as one the host has no
+    /// memory for ([`BlockError::OutOfMemory`]).
     pub fn sized(self, heaps: u64, guest_ram: Option<u64>) -> Option<PoolConfig> {
         if heaps == 0 {
             return None;

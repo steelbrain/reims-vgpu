@@ -4369,6 +4369,72 @@ mod tests {
         drop((small, long));
     }
 
+    /// On a device the platform made under a host-memory limit
+    /// ([`RtPlatform::set_host_memory_limit`]), on the GPU the test holds: Shared buffers of
+    /// 48 MiB, each longer than the pool's 16 MiB allocations and so in one of its own, are made
+    /// until rt refuses one as it would take the host memory the device holds past the limit
+    /// (rt's `Limit::HostMemory`). rt's charge of that memory (`Gauges::host_bytes`) never passes
+    /// the limit; the nil is for memory ([`NilCause::Memory`]), as Metal's where its memory runs
+    /// out, and counted once under rt's refused limits; and once a buffer made is released, one
+    /// of its length is made again.
+    #[test]
+    fn a_shared_buffer_past_the_host_memory_limit_is_nil_for_memory_on_vulkan() {
+        const LIMIT: u64 = 256 << 20;
+        const LEN: u64 = 48 << 20;
+        let platform = RtPlatform::new();
+        platform.set_host_memory_limit(Some(LIMIT));
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let shared = || BufferDesc {
+            length: LEN,
+            options: vec![OptionSet::ResourceOptions(0)],
+            pinned_gpu_address: None,
+            contents: None,
+            no_copy: false,
+            deallocator: None,
+            zero_from: None,
+        };
+        let make = || device.new_buffer_or_cause(shared()).expect("never a raise");
+        let charge = || device.rt().counters().gauges().host_bytes;
+        let limit = RtRefusal::Limit.code();
+        let before = counted(limit);
+        let most = usize::try_from(LIMIT / LEN).unwrap();
+        let mut made = Vec::new();
+        let refused = loop {
+            assert!(
+                made.len() <= most,
+                "{} buffers of {LEN} bytes made under a limit of {LIMIT}",
+                made.len()
+            );
+            let buffer = make();
+            assert!(charge() <= LIMIT, "rt's charge {} past {LIMIT}", charge());
+            match buffer {
+                Ok(buffer) => made.push(buffer),
+                Err(cause) => break cause,
+            }
+        };
+        println!(
+            "{} buffers of {LEN} bytes made, rt's charge {}",
+            made.len(),
+            charge()
+        );
+        assert_eq!(refused, NilCause::Memory);
+        assert!(!made.is_empty(), "the limit held no buffer of {LEN} bytes");
+        assert_eq!(counted(limit), before + 1);
+        drop(made.pop());
+        // The released buffer's allocation goes idle, which rt frees before it refuses a take.
+        let mut again = None;
+        for _ in 0..1000 {
+            if let Ok(buffer) = make() {
+                again = Some(buffer);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(again.is_some(), "a buffer of {LEN} bytes made again in 10 s");
+        assert!(charge() <= LIMIT, "rt's charge {} past {LIMIT}", charge());
+        drop((again, made));
+    }
+
     /// Textures over the planes of a two-plane surface a Shared buffer stands for, on the GPU the
     /// test holds: each reads its plane's texels at the plane's offset and rows, the CPU's writes
     /// after it was made among them. Of the surface's facts, Metal's answers: a plane past 0 of a

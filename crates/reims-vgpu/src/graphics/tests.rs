@@ -16170,6 +16170,47 @@ fn the_pool_s_range_is_the_gpu_s_memory_heaps_at_most_the_guest_s_ram() {
     );
 }
 
+/// The device tells its platform the guest's RAM that the config's memory map holds as the most
+/// host memory the platform's device may hold for the guest, before it asks for that device,
+/// which takes the limit as it is made: the 1 MiB of RAM the fake GPU's guest has
+#[test]
+fn the_host_memory_limit_is_the_guest_s_ram_told_before_the_device() {
+    use reims_vgpu_vulkan::core::testkit::GuestRam;
+
+    let platform = Arc::new(FakePlatform::new());
+    let ram = GuestRam::with_range(0x10_0000, 0x10_0000).unwrap();
+    platform.fake_vm().adopt(&ram);
+    let mut map = crate::MemoryMap::new();
+    for r in ram.ranges() {
+        // SAFETY: the fake RAM stays mapped while the test, which holds it, runs.
+        unsafe {
+            map.push(
+                r.physical_address,
+                r.physical().physical_length,
+                r.host().as_ptr(),
+            );
+        }
+    }
+    let config = GraphicsConfig {
+        memory_map: Some(map),
+        ..GraphicsConfig::default()
+    };
+    let _device = GraphicsDevice::with_platform(platform, config).unwrap();
+    assert_eq!(
+        crate::platform::fake_host_memory_limits(),
+        [(Some(1 << 20), false)]
+    );
+}
+
+/// Without a memory map the device tells its platform no limit of the host memory its device
+/// may hold for the guest, before it asks for that device
+#[test]
+fn with_no_memory_map_the_host_memory_has_no_limit() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let _device = headless(&raised);
+    assert_eq!(crate::platform::fake_host_memory_limits(), [(None, false)]);
+}
+
 /// A device with no Shared pool writes one warning at its start that says why, whatever kept it
 /// from one; a device with a pool writes none
 #[test]

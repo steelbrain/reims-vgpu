@@ -365,10 +365,14 @@ pub struct RvgGraphicsDeviceConfig {
     /// is a copy of its pages in the region. On a host GPU that shares the CPU's memory the device
     /// answers `recommendedMaxWorkingSetSize` as three quarters of the RAM the map holds, rounded
     /// down to 16 KiB, or the host GPU's answer where that is less; with no map, and on a GPU of
-    /// its own memory, the host GPU's. The map's pages stay the guest's RAM, mapped, until the
-    /// process exits (`RvgMemoryRange`): a host that discards guest RAM (a balloon, virtio-mem,
-    /// hot-unplug) passes NULL. Its ranges may not overlap: a map whose ranges overlap, or one
-    /// of whose ranges runs past the address space, is refused (RVG_ERR_INVALID_ARGUMENT).
+    /// its own memory, the host GPU's. With a map, the host memory the device holds for the
+    /// guest's GPU memory beside the map (its Shared buffers, and its Private ones the GPU's own
+    /// memory does not hold) is at most the RAM the map holds: the device refuses, as out of
+    /// memory, an allocation of the guest's past it. The map's pages stay the guest's RAM, mapped,
+    /// until the process exits (`RvgMemoryRange`): a host that discards guest RAM (a balloon,
+    /// virtio-mem, hot-unplug) passes NULL. Its ranges may not overlap: a map whose ranges
+    /// overlap, or one of whose ranges runs past the address space, is refused
+    /// (RVG_ERR_INVALID_ARGUMENT).
     pub memory_map: *const RvgMemoryMap,
     /// With `memory_map`: the files behind its ranges, NULL for none, one entry per range, each
     /// duplicated during the create. Refused (RVG_ERR_INVALID_ARGUMENT), in this order: files

@@ -1817,9 +1817,12 @@ impl From<rt::Error> for Unopened {
 }
 
 /// Makes the process's rt device (the module's docs), on a host of pages of `page_size` bytes,
-/// and logs it, then the answers rt chose its forms on there ([`RtForms`]), then, at warn, the
-/// library's build and the device's Shared memory type ([`BuildLine`]).
-pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
+/// holding at most `host_memory_limit` bytes of the host's memory for the guest at once (rt's
+/// `DeviceOptions::host_memory_limit`: its pool's Shared allocations and Private memory spilled out
+/// of the Private memory type; `None`, no limit), and logs it, then the answers rt chose its forms
+/// on there ([`RtForms`]), then, at warn, the library's build and the device's Shared memory type
+/// ([`BuildLine`]).
+pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDevice>, Unopened> {
     let instance = crate::os::rt_instance(&crate::os::rt_instance_extensions())?;
     let listed = instance.physical_devices()?;
     let (_, raw) = instance.raw();
@@ -1894,6 +1897,10 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
     options.block_mappings = Some(Arc::clone(&allocations) as Arc<dyn rt::BlockMappings>);
     options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| dir.join(CACHE));
     options.pipeline_cache_cap = Some(SHADER_CACHE_CAPACITY);
+    // The guest's RAM, where a graphics device stated it (`RtPlatform::set_host_memory_limit`):
+    // the VM's device alone holds the guest's memory, so `shared_options`, which the stage
+    // helper's device takes too, leaves it out.
+    options.host_memory_limit = host_memory_limit;
     let device = rt::Device::new(physical, options)?;
     // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
     // from its files from the first (`buffer`'s docs, "Pages no pin takes").
