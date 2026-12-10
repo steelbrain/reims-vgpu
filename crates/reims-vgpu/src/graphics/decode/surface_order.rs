@@ -2038,7 +2038,11 @@ mod tests {
             .collect();
         assert_eq!(set, [(a, 12)], "set on the CPU");
         r.p.world().complete_all(CompleteOn::Caller);
-        assert_eq!(event.signaled_value(), 12, "B's wait for A's buffer 12 held");
+        assert_eq!(
+            event.signaled_value(),
+            12,
+            "B's wait for A's buffer 12 held"
+        );
     }
 
     /// A queue's destroy, and its context's close, signal the highest value a buffer of another
