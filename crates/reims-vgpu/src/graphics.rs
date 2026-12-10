@@ -3705,7 +3705,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// `PRIVATE_GIVE` (`Host::private_give`): not found where context `give.context` holds no
-    /// such Private block, refused at once where a buffer or heap the decoder holds lies in it,
+    /// such Private block, refused at once where a buffer or heap of the context's lies in it,
     /// else answered, and the block freed, once every command buffer of the context the decoder
     /// has begun has finished ([`PrivateBlocks::give`]). A command buffer posted on a ring and
     /// not yet begun is not waited for.
@@ -3715,7 +3715,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let decoder = self.decoder();
         let given =
             (self.private_blocks).give(give.context, give.gpu_address, give.length, |at, len| {
-                decoder.addresses_in_use(at, len)
+                decoder.addresses_in_use(give.context, at, len)
             });
         match given {
             PrivateGive::NotFound => answer.answer(RGFX_STATUS_NOT_FOUND),

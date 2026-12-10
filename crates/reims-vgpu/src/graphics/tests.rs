@@ -17021,6 +17021,44 @@ fn a_guest_s_private_block_is_taken_held_by_its_objects_and_given_back() {
     assert!(eventually(|| blocks.held().is_empty()));
 }
 
+/// A context's give of its Private block asks only whether an object of its own lies in it:
+/// another context's buffer pinned at an address in the block, its own pick there, which the
+/// testkit's platform keeps as it keeps every pin, does not keep the block from its holder.
+#[cfg(not(windows))]
+#[test]
+fn a_private_give_is_held_by_the_giver_s_objects_alone() {
+    use crate::pool::PRIVATE_BASE;
+    let raised = Arc::new(AtomicU32::new(0));
+    let device = headless(&raised);
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_PRIVATE_BLOCKS >> 32) as u32,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    guest.send(&device, private_take(1, 0x1_0000));
+    assert_eq!(
+        private_block(&mut guest),
+        (RGFX_STATUS_OK, PRIVATE_BASE, 0x1_0000)
+    );
+    guest.send(
+        &device,
+        private_buffer_at(obj(2, 1), PRIVATE_BASE + 0x1000, 0x1000),
+    );
+    assert!(eventually(|| device.decoder_object_count() == 1));
+    assert_eq!(
+        device.decoder_gpu_address(obj(2, 1)),
+        Some(PRIVATE_BASE + 0x1000),
+        "the testkit's platform keeps the pin"
+    );
+    let status = answered(&device, &mut guest, private_give(1, PRIVATE_BASE, 0x1_0000));
+    assert_eq!(
+        status, RGFX_STATUS_OK,
+        "no object of context 1's lies in it"
+    );
+    assert!(device.control.private_blocks.held().is_empty());
+}
+
 /// On the rt platform a display's window has a sink, the rt platform's (`rt_window`), on rt's
 /// device, and making it refuses nothing.
 #[test]

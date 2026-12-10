@@ -6626,30 +6626,31 @@ impl<P: Platform> GraphicsDecoder<P> {
         contexts.iter().any(|c| c.span_in(offset, size))
     }
 
-    /// Whether a buffer or heap the decoder holds starts in the `length` bytes of GPU addresses at
-    /// `gpu_address`: the Private block they make, in which the guest places each object whole
-    /// (`PRIVATE_TAKE`), is not to be given out again while one does. It looks at every object of
-    /// every context, as a block is given back seldom. It asks no device cache's buffer its
-    /// address ([`Entry::over_cache`]): the host makes it in a block of its own, never in a
-    /// guest's, and a video cache's lies in an exported block, whose `gpuAddress` would hand out
-    /// an address of it.
-    pub(crate) fn addresses_in_use(&self, gpu_address: u64, length: u64) -> bool {
+    /// Whether a buffer or heap of `context`'s starts in the `length` bytes of GPU addresses at
+    /// `gpu_address`: the Private block they make, which the context holds and in which its guest
+    /// places each of its objects whole (`PRIVATE_TAKE`), is not to be given out again while one
+    /// does. It looks at every object of the context alone: another context's pin there is that
+    /// context's own pick, made outside every block it does not hold (`Self::pin_block`), and
+    /// keeps no block from its holder. It asks no device cache's buffer its address
+    /// ([`Entry::over_cache`]): the host makes it in a block of its own, never in a guest's, and a
+    /// video cache's lies in an exported block, whose `gpuAddress` would hand out an address of
+    /// it.
+    pub(crate) fn addresses_in_use(&self, context: u32, gpu_address: u64, length: u64) -> bool {
         let end = gpu_address.saturating_add(length);
-        let contexts: Vec<Arc<Context<P>>> =
-            self.shared.contexts.lock().values().cloned().collect();
-        contexts.iter().any(|c| {
-            let mut found = false;
-            c.for_each_live(|_, entry| {
-                let at = match &entry.handle {
-                    ObjHandle::Buffer(_) if entry.over_cache => return,
-                    ObjHandle::Buffer(buffer) => buffer.gpu_address(),
-                    ObjHandle::Heap(heap) => heap.gpu_address(),
-                    _ => return,
-                };
-                found |= (gpu_address..end).contains(&at);
-            });
-            found
-        })
+        let Some(c) = self.shared.contexts.lock().get(&context).cloned() else {
+            return false;
+        };
+        let mut found = false;
+        c.for_each_live(|_, entry| {
+            let at = match &entry.handle {
+                ObjHandle::Buffer(_) if entry.over_cache => return,
+                ObjHandle::Buffer(buffer) => buffer.gpu_address(),
+                ObjHandle::Heap(heap) => heap.gpu_address(),
+                _ => return,
+            };
+            found |= (gpu_address..end).contains(&at);
+        });
+        found
     }
 
     /// Begins a drain of `context`'s command buffers: `answer` is given once every one the decoder
@@ -16055,7 +16056,7 @@ lacks {part}"
 
     /// A Private block's give-back asks no device cache's buffer its address
     /// (`addresses_in_use`), so a cache whose address lies in the block given back does not keep
-    /// it; a buffer the guest placed there does.
+    /// it; a buffer the giver's guest placed there does, and another context's there does not.
     #[test]
     fn a_private_give_asks_no_cache_buffer_its_address() {
         let p = Arc::new(FakePlatform::new());
@@ -16068,9 +16069,19 @@ lacks {part}"
         let (cache, placed) = (buffer().unwrap(), buffer().unwrap());
         let (cache_at, placed_at) = (cache.gpu_address(), placed.gpu_address());
         dec.store(1, Entry::of(ObjHandle::Buffer(cache)).over_cache(true));
-        assert!(!dec.addresses_in_use(cache_at, 0x100), "the cache's buffer");
+        assert!(
+            !dec.addresses_in_use(0, cache_at, 0x100),
+            "the cache's buffer"
+        );
         dec.store(2, Entry::of(ObjHandle::Buffer(placed)));
-        assert!(dec.addresses_in_use(placed_at, 0x100), "the guest's buffer");
+        assert!(
+            dec.addresses_in_use(0, placed_at, 0x100),
+            "the guest's buffer"
+        );
+        assert!(
+            !dec.addresses_in_use(1, placed_at, 0x100),
+            "another context's buffer"
+        );
     }
 
     /// A pin is named to the platform as a range of a Private block (`BufferDesc::pin_block`,

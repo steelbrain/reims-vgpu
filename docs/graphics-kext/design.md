@@ -6399,7 +6399,7 @@ its kext sets that bit and the device took the feature.
   goes back with its pick. Every call into the
   kext first posts the destroys the control ring holds, so the last object's
   destroy goes first. The kext posts `PRIVATE_GIVE` and returns. The host
-  refuses it while an object it holds still lies in the block, answers
+  refuses it while an object of the context's still lies in the block, answers
   `NOT_FOUND` for a block the context does not hold, and otherwise lets the
   block go once every command buffer the host has begun for the context has
   finished. A command buffer posted on a ring and not yet begun is not waited
