@@ -15,6 +15,13 @@
 //! user's manager answers and outlasts the start ([`launch`]); elsewhere, and where none does, in
 //! the cgroup of the process that starts it, with a warning on Linux.
 //!
+//! **Measured** (2026-12-10, systemd 262): `systemd-run --user --scope -- sleep 3` ran `sleep` in
+//! its own process, keeping its pid, which the start watches ([`came_up`]); and, told nothing of
+//! `--expand-environment=`, it replaced an argument `$X` or `${X}` with X's value, dropped one
+//! naming a variable that is not set, put X's value in `x${X}y` and made `$$` one `$`, leaving a
+//! `$X` inside a word as it was. So a scope's systemd-run is told `no` where it takes the switch
+//! ([`launched`]).
+//!
 //! QEMU's stdout and stderr go to `logs/qemu.log`, kept for the last five starts
 //! (`qemu.1.log`, ...), the serial console's likewise.
 //!
@@ -1520,6 +1527,9 @@ pub struct UserManager {
     pub caller_inside: bool,
     /// The manager stays after the user's last session ends (`loginctl enable-linger`).
     pub lingers: bool,
+    /// The systemd `systemd-run` is from, by its version's number (`systemd_version`); 0 where
+    /// it says none.
+    pub systemd_run: u32,
 }
 
 impl UserManager {
@@ -1544,7 +1554,8 @@ impl UserManager {
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         };
-        let answers = ok("systemd-run", &["--version"]).is_some()
+        let version = ok("systemd-run", &["--version"]);
+        let answers = version.is_some()
             && ok(
                 "systemctl",
                 &["--user", "show", "--property=Version", "--value"],
@@ -1567,9 +1578,27 @@ impl UserManager {
             answers,
             caller_inside,
             lingers,
+            systemd_run: version.as_deref().map_or(0, systemd_version),
         }
     }
 }
+
+/// The version of systemd that a `systemd-run --version` output is from: the number after
+/// `systemd ` on its first line, as in `systemd 262 (262.1-1-arch)`; 0 where there is none.
+#[cfg(any(target_os = "linux", test))]
+fn systemd_version(out: &str) -> u32 {
+    out.lines()
+        .next()
+        .and_then(|l| l.strip_prefix("systemd "))
+        .and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The first systemd whose `systemd-run` takes `--expand-environment=` (systemd's NEWS for 254),
+/// which has it expand `$` in its command's arguments as a unit's `ExecStart=` does: for a
+/// `--scope`, off by default in 254 to 257, and on from 258. Before 254 it expands nothing.
+const EXPAND_ENVIRONMENT_FROM: u32 = 254;
 
 /// How a start runs a VM's QEMU ([`launch`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1623,7 +1652,12 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
 /// `inv` run as `launch` says: in a scope, through `systemd-run --user --scope`, which moves
 /// itself into the new unit and then executes QEMU in its own process, with the environment it
 /// was given, so QEMU keeps its pid, its environment and its detachment.
-pub fn launched(inv: Invocation, name: &str, launch: &Launch) -> Invocation {
+///
+/// QEMU's program and arguments reach it as written, a path holding `$` among them, as a VM's
+/// directory may: a `systemd-run` of systemd `systemd_run` that takes `--expand-environment=`
+/// ([`EXPAND_ENVIRONMENT_FROM`]) is given `no`, as from 258 it expands them unless told not to
+/// (the module doc).
+pub fn launched(inv: Invocation, name: &str, launch: &Launch, systemd_run: u32) -> Invocation {
     let Launch::Scope(unit) = launch else {
         return inv;
     };
@@ -1634,9 +1668,12 @@ pub fn launched(inv: Invocation, name: &str, launch: &Launch) -> Invocation {
         "--collect".to_owned(),
         format!("--unit={unit}"),
         format!("--description=reims-ctl: {name}'s QEMU"),
-        "--".to_owned(),
-        inv.program.to_string_lossy().into_owned(),
     ];
+    if systemd_run >= EXPAND_ENVIRONMENT_FROM {
+        args.push("--expand-environment=no".to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(inv.program.to_string_lossy().into_owned());
     args.extend(inv.args);
     Invocation {
         program: "systemd-run".into(),
@@ -1864,7 +1901,8 @@ pub fn start(
         ..context(vm, host)?
     };
     let inv = qemu::invocation(vm, &ctx)?;
-    let launch = launch(vm.name(), UserManager::current());
+    let manager = UserManager::current();
+    let launch = launch(vm.name(), manager);
     if let Launch::Scope(unit) = &launch {
         scope_ended(
             vm.name(),
@@ -1900,14 +1938,23 @@ pub fn start(
             writeln!(log, "{HEADLESS_START}")?;
         }
         match (&launch, &note) {
-            (Launch::Scope(unit), _) => writeln!(log, "in the systemd user scope {unit}")?,
+            (Launch::Scope(unit), _) => {
+                writeln!(log, "in the systemd user scope {unit}")?;
+                if manager.systemd_run == 0 {
+                    writeln!(
+                        log,
+                        "reims-ctl: systemd-run's --version names no systemd version, so it is not \
+                         told to keep a $ in QEMU's arguments as written"
+                    )?;
+                }
+            }
             (_, Some(n)) => writeln!(log, "warning: {n}")?,
             _ => {}
         }
         log.write_all(inv.shell_script("the command").as_bytes())?;
         writeln!(log, "----")?;
 
-        let run = launched(inv.clone(), vm.name(), &launch);
+        let run = launched(inv.clone(), vm.name(), &launch, manager.systemd_run);
         let mut cmd = run.command();
         cmd.current_dir(&vm.dir);
         let detached = crate::os::spawn_detached(cmd, log)
@@ -3734,7 +3781,7 @@ mod tests {
         assert_eq!(plain.0, "/opt/qemu/bin/qemu-system-x86_64");
         assert_eq!(plain.2, env);
         let scope = Launch::Scope(scope_unit("kv-26"));
-        let (program, args, envs) = command_of(&launched(qemu_invocation(), "kv-26", &scope));
+        let (program, args, envs) = command_of(&launched(qemu_invocation(), "kv-26", &scope, 262));
         assert_eq!(program, "systemd-run");
         let mut want: Vec<String> = [
             "--user",
@@ -3743,6 +3790,7 @@ mod tests {
             "--collect",
             "--unit=reims-ctl-kv-26.scope",
             "--description=reims-ctl: kv-26's QEMU",
+            "--expand-environment=no",
             "--",
             "/opt/qemu/bin/qemu-system-x86_64",
         ]
@@ -3753,10 +3801,46 @@ mod tests {
         assert_eq!(envs, env);
         for no_scope in [Launch::Plain(None), Launch::Plain(Some("why"))] {
             assert_eq!(
-                command_of(&launched(qemu_invocation(), "kv-26", &no_scope)),
+                command_of(&launched(qemu_invocation(), "kv-26", &no_scope, 262)),
                 plain
             );
         }
+    }
+
+    /// A path holding `$`, as a VM's directory may, reaches QEMU through a scope as written: a
+    /// systemd-run of systemd 254 or later, which takes `--expand-environment=` (and from 258
+    /// expands a scope's arguments unless told not to), is given `no`, and an older one, which
+    /// expands nothing, is given nothing; `reims-ctl command` prints the same path. The version
+    /// is the number on the first line of `systemd-run --version`.
+    #[test]
+    fn a_path_holding_a_dollar_reaches_qemu_through_a_scope_as_written() {
+        let mut inv = qemu_invocation();
+        let written = ["/vms/${X}/disk.qcow2", "/vms/a$$b/OVMF_VARS.fd", "$X"];
+        inv.args.extend(written.map(String::from));
+        let mut qemu = vec![inv.program.to_string_lossy().into_owned()];
+        qemu.extend(inv.args.iter().cloned());
+        let scope = Launch::Scope(scope_unit("kv-26"));
+        for (systemd, told) in [(262, true), (258, true), (254, true), (253, false)] {
+            let (_, args, _) = command_of(&launched(inv.clone(), "kv-26", &scope, systemd));
+            let dashes = args.iter().position(|a| a == "--").unwrap();
+            assert_eq!(
+                args[..dashes].contains(&"--expand-environment=no".to_owned()),
+                told,
+                "systemd {systemd}: {args:?}"
+            );
+            assert_eq!(args[dashes + 1..], qemu, "systemd {systemd}");
+        }
+        let script = inv.shell_script("the command");
+        for w in written {
+            assert!(script.contains(&format!("'{w}'")), "{w}: {script}");
+        }
+        assert_eq!(
+            systemd_version("systemd 262 (262.1-1-arch)\n+PAM +AUDIT"),
+            262
+        );
+        assert_eq!(systemd_version("systemd 252 (252.39-1~deb12u1)"), 252);
+        assert_eq!(systemd_version("systemd-run 1.0"), 0);
+        assert_eq!(systemd_version(""), 0);
     }
 
     /// On Linux a start takes a scope of its own where the user's manager answers and outlasts
@@ -3768,6 +3852,7 @@ mod tests {
             answers,
             caller_inside,
             lingers,
+            systemd_run: 262,
         };
         let cases = [
             (m(true, true, false), true),
