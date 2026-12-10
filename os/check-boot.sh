@@ -44,7 +44,15 @@
 #   3. the command line has vga=0x318 and module_blacklist=nouveau; nouveau is not loaded, and
 #      the kernel refuses to load it; each DRM card is driven by simpledrm, on the mode the
 #      video BIOS set;
-#   each: the session reaches sway.
+#   each: the session reaches sway; and, once the reads are done, the guest powers itself off.
+# The power-off: liveuser's shell runs `sudo -n systemctl poweroff`, and QMP's SHUTDOWN event with
+# the reason guest-shutdown must come on the waiter's connection within 60 s, after which QEMU
+# exits. Under -no-reboot a reboot is a SHUTDOWN with the reason guest-reset, which fails, as do
+# QEMU's exit with no SHUTDOWN and no SHUTDOWN in the 60 s. A boot ended by QMP's quit alone would
+# pass a guest that never powers off (docs/lessons.md). The 60 s are over 5 times the slowest
+# power-off measured of our own guests, macOS's `shutdown -h now` in 6 to 11 s (docs/qemu.md,
+# docs/lessons.md); the live session's own has not been measured. QEMU is quit through QMP only
+# after that, or after a boot that missed a step, and its pid is killed 15 s later.
 # A UEFI boot whose serial console holds nothing past OVMF's first line for starting a boot
 # loader (`BdsDxe: starting Boot...`), that line or none, and has not grown for 60 s, is stopped
 # and booted once more, with new UEFI variables: OVMF stalled on a release's runner, and on the
@@ -63,8 +71,12 @@
 # Each boot prints one line, `REIMSOS-ISO-CHECK entry=N boot_s=S kernel_line=yes|no restarts=R
 # serial_bytes=socket:B,log:L result=pass|fail`, where S is the seconds from QEMU's start to the
 # session's sway, R is 0, or 1 and its reason in parentheses, and B and L are the bytes of the
-# serial console the waiter's socket got and QEMU's log holds; and a line for each check. It
-# exits 1 where a check fails or a boot misses a step, and prints summary.txt either way.
+# serial console the waiter's socket got and QEMU's log holds; and a line for each check. Before
+# it, a boot that read the guest prints its power-off: `poweroff_s=P shutdown=guest-shutdown`,
+# where P is the seconds from the shutdown to QMP's SHUTDOWN, or `poweroff_s=none result=fail:
+# guest did not power off within 60 s of its shutdown (QMP status: X)` (or what QEMU did instead);
+# its check is `guest_powers_off`. It exits 1 where a check fails or a boot misses a step, and
+# prints summary.txt either way. os/check-boot-test.py tests the stall check and the power-off.
 set -euo pipefail
 
 die() {
@@ -144,7 +156,7 @@ boot() {
         pid=$!
         rc=0
         python3 -I - "$out" "$sock" "$name" "$entry" "$pid" "$restarts" "${#hang[@]}" <<'PY' | tee -a "$summary" || rc=$?
-import json, os, re, socket, sys, threading, time
+import json, os, re, select, socket, sys, threading, time
 
 out, sock, name = sys.argv[1:4]
 entry, qemu_pid = int(sys.argv[4]), int(sys.argv[5])
@@ -158,6 +170,10 @@ READ_TIMEOUT = 120
 # booted again (the header says why).
 STALL_TIMEOUT = 60
 STALL_REASON = f"firmware: serial console quiet for {STALL_TIMEOUT} s in OVMF"
+# Once the reads are done, the guest's own power-off: liveuser's shell runs `sudo -n systemctl
+# poweroff`, and QMP's SHUTDOWN event with the reason guest-shutdown must come within
+# POWEROFF_TIMEOUT (the header says why and what it is based on).
+POWEROFF_TIMEOUT = 60
 RESTARTS = f"restarts=1 ({STALL_REASON})" if restarts else "restarts=0"
 bds_start = rb"BdsDxe: starting Boot[^\r\n]*\r\n"
 
@@ -366,6 +382,69 @@ def send(text):
     serial.sendall(text.encode())
 
 
+def qmp_next(got, until):
+    # QEMU's next message on the waiter's QMP connection by elapsed() UNTIL, read from its socket
+    # (no command waits on the connection by then): a dict, None at the stream's end, or "late".
+    # GOT keeps what was read past that message.
+    while True:
+        line, sep, rest = bytes(got).partition(b"\n")
+        if sep:
+            got[:] = rest
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                return msg
+            continue
+        if select.select([qmp_sock], [], [], 0)[0]:
+            try:
+                data = qmp_sock.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                return None
+            got.extend(data)
+        elif elapsed() >= until:
+            return "late"
+        else:
+            time.sleep(0.25)
+
+
+def power_off():
+    # The guest's own power-off: its shell runs the shutdown, and QEMU's SHUTDOWN event must come
+    # with the reason guest-shutdown within POWEROFF_TIMEOUT. Under -no-reboot a reboot is a
+    # SHUTDOWN too, with the reason guest-reset. Returns whether it passed, and its line's words.
+    send("sudo -n systemctl poweroff\r")
+    began, got, seen = elapsed(), bytearray(), []
+    while True:
+        msg = qmp_next(got, began + POWEROFF_TIMEOUT)
+        at = elapsed() - began
+        if msg == "late":
+            qmp_sock.sendall(b'{"execute": "query-status"}\n')
+            until = elapsed() + 10
+            while (isinstance(msg := qmp_next(got, until), dict)
+                   and "return" not in msg and "error" not in msg):
+                pass
+            status = (msg["return"].get("status", "unknown")
+                      if isinstance(msg, dict) and isinstance(msg.get("return"), dict)
+                      else "unread")
+            return False, (f"poweroff_s=none result=fail: guest did not power off within"
+                           f" {POWEROFF_TIMEOUT} s of its shutdown (QMP status: {status})"
+                           + (f"; events: {','.join(seen)}" if seen else ""))
+        if msg is None:
+            return False, (f"poweroff_s=none result=fail: QEMU ended {at:.0f} s after the"
+                           f" guest's shutdown with no SHUTDOWN event")
+        if msg.get("event") == "SHUTDOWN":
+            reason = (msg.get("data") or {}).get("reason", "unknown")
+            if reason == "guest-shutdown":
+                return True, f"poweroff_s={at:.0f} shutdown={reason}"
+            return False, (f"poweroff_s=none result=fail: QEMU shut down {at:.0f} s after the"
+                           f" guest's shutdown for {reason}, not the guest's power-off")
+        if "event" in msg:
+            seen.append(msg["event"])
+
+
 kernel = rb"\[ *[0-9]+\.[0-9]{6}\] "
 menu = rb"safe graphics"
 if entry == 2:
@@ -484,6 +563,8 @@ with open(os.path.join(out, f"{name}-reads.txt"), "w") as f:
             got[m.group(1)].append(m.group(2))
             f.write(m.group(0) + "\n")
 qmp("screendump", {"filename": os.path.join(out, f"{name}-end.ppm")})
+powered_off, poweroff_words = power_off()
+say(poweroff_words)
 
 args = " ".join(got["cmdline"]).split()
 drivers = [line.split()[1] for line in got["drm"] if len(line.split()) == 2]
@@ -514,6 +595,7 @@ else:
         ("cmdline has module_blacklist=nouveau", "module_blacklist=nouveau" in args),
         ("each DRM card on simpledrm", bool(drivers) and all(d == "simple-framebuffer" for d in drivers)),
     ]
+checks.append(("guest powers off", powered_off))
 ok = all(passed for _, passed in checks)
 say(f"boot_s={boot_s:.0f} kernel_line={'yes' if k else 'no'} {tally()}"
     f" result={'pass' if ok else 'fail'}")
@@ -529,6 +611,8 @@ PY
                 echo "check-boot: $name: QEMU's log: $(< "$out/$name.qemu.log")"
             fi
         fi
+        # QEMU's quit, which a boot whose guest powered off does not need, as QEMU exited then:
+        # one that missed a step or whose guest did not power off has failed already.
         python3 -I - "$sock/$name.qmp" <<'PY' 2> /dev/null || true
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

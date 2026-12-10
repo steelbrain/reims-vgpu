@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Tests os/check-boot.sh's stall check, `stalled()` in its waiter (the script's first python
-heredoc), with no VM:
+"""Tests os/check-boot.sh's waiter (the script's first python heredoc) with no VM: its stall
+check, `stalled()`, and its end, the guest's own power-off, `power_off()`:
 
     python3 -I os/check-boot-test.py
 
 Each case runs the waiter's definitions without their side effects: its functions, and each
-top-level assignment that uses none of them (no socket, no QEMU), on a clock of the test's own,
-with an empty socket buffer and a serial log in a new directory that the case writes as its
-times pass. It prints a line for each case and exits 1 where one fails.
+top-level assignment that uses none of them (no socket, no QEMU), on a clock of the test's own.
+A stall case gives it an empty socket buffer and a serial log in a new directory that the case
+writes as its times pass. A power-off case gives it the VM's serial console and QMP connection
+as socket pairs, whose far ends the case's VM works at each of the waiter's sleeps. It prints a
+line for each case and exits 1 where one fails.
 """
 import ast
 import json
 import os
 import re
+import select
 import socket
 import sys
 import tempfile
@@ -39,16 +42,20 @@ assert len(SET_UP) == 73
 
 
 class Clock:
-    """time for the waiter: monotonic() is what the case set."""
+    """time for the waiter: monotonic() is what the case set, and sleep() moves it on, then lets
+    the case's VM act (`then`)."""
 
     def __init__(self):
         self.now = 1000.0
+        self.then = None
 
     def monotonic(self):
         return self.now
 
     def sleep(self, seconds):
         self.now += seconds
+        if self.then:
+            self.then(self.now)
 
 
 def waiter():
@@ -73,8 +80,9 @@ def load(out, entry, restarts, clock):
             else:
                 body.append(node)
     argv = ["waiter", out, out, f"entry{entry}", str(entry), str(os.getpid()), str(restarts), "0"]
-    ns = {"json": json, "os": os, "re": re, "socket": socket, "threading": threading,
-          "sys": types.SimpleNamespace(argv=argv, exit=sys.exit), "time": clock}
+    ns = {"json": json, "os": os, "re": re, "select": select, "socket": socket,
+          "threading": threading, "sys": types.SimpleNamespace(argv=argv, exit=sys.exit),
+          "time": clock}
     exec(compile(ast.Module(body=body, type_ignores=[]), "check-boot.sh's waiter", "exec"), ns)
     return ns
 
@@ -112,6 +120,90 @@ CASES = [
      dict(steps=[(1, STALLED), (120, b"")], entry=3), [False, False]),
 ]
 
+POWEROFF = b"sudo -n systemctl poweroff\r"
+
+
+class VM:
+    """The VM's end of the waiter's serial console and QMP connection, worked at each of the
+    waiter's sleeps. The guest's shell takes what the waiter types. QEMU sends an RTC_CHANGE event
+    as the guest's shutdown starts, answers query-status with "running", and AFTER seconds after
+    the guest's `systemctl poweroff` does what DOES says: "off", the guest's power-off (QMP's
+    SHUTDOWN with the reason guest-shutdown, then QEMU's exit); "reboot", the guest's reboot,
+    which -no-reboot turns into a SHUTDOWN with the reason guest-reset, then the exit; "ends",
+    QEMU's exit with no event; "never", nothing, the guest running on."""
+
+    def __init__(self, does, after):
+        self.serial, self.serial_vm = socket.socketpair()
+        self.qmp, self.qmp_vm = socket.socketpair()
+        self.serial_vm.setblocking(False)
+        self.qmp_vm.setblocking(False)
+        self.does, self.after = does, after
+        self.typed, self.asked_at, self.ended = b"", None, False
+
+    def recv(self, s):
+        try:
+            return s.recv(65536)
+        except BlockingIOError:
+            return b""
+
+    def event(self, name, data=None):
+        msg = {"timestamp": {"seconds": 0, "microseconds": 0}, "event": name}
+        if data is not None:
+            msg["data"] = data
+        self.qmp_vm.sendall(json.dumps(msg).encode() + b"\r\n")
+
+    def __call__(self, now):
+        self.typed += self.recv(self.serial_vm)
+        if self.ended:
+            return
+        for line in self.recv(self.qmp_vm).splitlines():
+            if json.loads(line).get("execute") == "query-status":
+                self.qmp_vm.sendall(b'{"return": {"status": "running", "running": true}}\r\n')
+        if self.asked_at is None and POWEROFF in self.typed:
+            self.asked_at = now
+            self.event("RTC_CHANGE", {"offset": 0, "qom-path": "/machine/unattached/device[0]"})
+        if self.does == "never" or self.asked_at is None or now - self.asked_at < self.after:
+            return
+        if self.does in ("off", "reboot"):
+            self.event("SHUTDOWN", {"guest": True, "reason":
+                                    "guest-shutdown" if self.does == "off" else "guest-reset"})
+        self.qmp_vm.close()
+        self.ended = True
+
+
+def powers_off(does, after=9, entry=1):
+    """power_off()'s answer, (passed, the words of its line), against a VM that DOES as VM says,
+    AFTER seconds after the guest's shutdown; and whether the guest's shell got the shutdown."""
+    with tempfile.TemporaryDirectory() as out:
+        clock = Clock()
+        vm = VM(does, after)
+        clock.then = vm
+        ns = load(out, entry, 0, clock)
+        ns["serial"], ns["qmp_sock"] = vm.serial, vm.qmp
+        got = ns["power_off"]()
+        vm(clock.now)
+        return got, POWEROFF in vm.typed
+
+
+NEVER = "guest did not power off within 60 s of its shutdown (QMP status: running)"
+POWEROFF_CASES = [
+    ("the guest powers off 9 s after its shutdown: a pass",
+     dict(does="off"), (True, "poweroff_s=9 shutdown=guest-shutdown")),
+    ("the guest powers off 59 s after its shutdown: a pass",
+     dict(does="off", after=59), (True, "poweroff_s=59 shutdown=guest-shutdown")),
+    ("the guest never powers off: a failure naming the wait",
+     dict(does="never"), (False, f"poweroff_s=none result=fail: {NEVER}; events: RTC_CHANGE")),
+    ("the guest powers off 61 s after its shutdown: a failure naming the wait",
+     dict(does="off", after=61),
+     (False, f"poweroff_s=none result=fail: {NEVER}; events: RTC_CHANGE")),
+    ("the guest reboots: a failure",
+     dict(does="reboot"), (False, "poweroff_s=none result=fail: QEMU shut down 9 s after the"
+                                  " guest's shutdown for guest-reset, not the guest's power-off")),
+    ("QEMU ends with no SHUTDOWN: a failure",
+     dict(does="ends"), (False, "poweroff_s=none result=fail: QEMU ended 9 s after the guest's"
+                                " shutdown with no SHUTDOWN event")),
+]
+
 failed = 0
 for title, args, want in CASES:
     got = answers(**args)
@@ -119,6 +211,16 @@ for title, args, want in CASES:
     failed += not ok
     print(f"check-boot-test: {'ok' if ok else 'FAIL'}: {title}"
           + ("" if ok else f" (stalled() answered {got}, not {want})"))
-print(f"check-boot-test: {'FAIL' if failed else 'PASS'}"
-      f" ({len(CASES) - failed} of {len(CASES)} cases)")
+for title, args, want in POWEROFF_CASES:
+    try:
+        got, typed = powers_off(**args)
+    except Exception as e:  # noqa: BLE001 - a waiter without the power-off fails its cases
+        got, typed = f"{type(e).__name__}: {e}", False
+    ok = got == want and typed
+    failed += not ok
+    print(f"check-boot-test: {'ok' if ok else 'FAIL'}: {title}"
+          + ("" if ok else f" (power_off() answered {got!r}, not {want!r}"
+                           f"{'' if typed else '; the guest got no shutdown'})"))
+total = len(CASES) + len(POWEROFF_CASES)
+print(f"check-boot-test: {'FAIL' if failed else 'PASS'} ({total - failed} of {total} cases)")
 sys.exit(1 if failed else 0)

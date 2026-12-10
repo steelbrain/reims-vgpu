@@ -262,7 +262,10 @@ out at syslinux's prompt (`modprobe.blacklist=bochs`) so that only the video BIO
 can give a DRM card. It reads the guest over its serial console: the default entry's command
 line, nouveau not loaded and refused by the kernel, and the session's sway; the safe graphics
 entry's command line, its DRM card on simpledrm, and the session's sway; the BIOS entry's command
-line, nouveau not loaded and refused, its DRM card on simpledrm, and the session's sway. A UEFI
+line, nouveau not loaded and refused, its DRM card on simpledrm, and the session's sway. Each boot
+that read its guest ends by the guest's own power-off: `sudo -n systemctl poweroff` in its shell,
+then QMP's `SHUTDOWN` event with the reason `guest-shutdown` within 60 s, which fails the entry
+otherwise; QEMU is quit only after that ([lessons.md](lessons.md)). A UEFI
 boot whose serial console holds nothing past OVMF's line for starting systemd-boot, that line or
 none, and has not grown for 60 s, is booted once more with new UEFI variables: OVMF stalled after
 its screen set-up on a release's runner, and on the same QEMU and OVMF in the lab with a vCPU
@@ -274,9 +277,9 @@ just built, with that install's own UEFI firmware and SeaBIOS, rather than on Ar
 qemu-system-x86 11.1.4-1 with edk2-ovmf 202611-1 stalls in OVMF on about one UEFI boot in six
 until a QMP command wakes it. The check reads QEMU's own log of the serial console from the VM's
 start, not the script's socket, which gets only what the VM writes while it is connected;
-`os/check-boot-test.py` tests it. These entries have not been booted on a machine with an NVIDIA
-card: the release job and the lab (`os/check-iso.sh`, `os/check-boot.sh`) boot the ISO in VMs
-alone.
+`os/check-boot-test.py` tests it and the power-off. These entries have not been booted on a
+machine with an NVIDIA card: the release job and the lab (`os/check-iso.sh`, `os/check-boot.sh`)
+boot the ISO in VMs alone.
 
 ### NVIDIA's drivers on Reims OS
 
