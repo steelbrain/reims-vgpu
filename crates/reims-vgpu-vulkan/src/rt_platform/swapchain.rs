@@ -1454,11 +1454,14 @@ mod tests {
     }
 
     /// A headless surface (`VK_EXT_headless_surface`) on `device`'s instance, where the loader
-    /// offers one and the device's driver presents to it; `None`, saying why, where not.
+    /// offers one and the device's driver presents to it; `None`, with a line `skipped: ` and
+    /// why, where not, after which the test returns.
     fn headless_surface(device: &RtDevice) -> Option<vk::SurfaceKHR> {
         let headless = ash::ext::headless_surface::NAME;
         if !(device.instance().extensions().iter()).any(|e| e.as_c_str() == headless) {
-            eprintln!("the loader offers no VK_EXT_headless_surface: no window swapchain tested");
+            eprintln!(
+                "skipped: the loader offers no VK_EXT_headless_surface: no window swapchain tested"
+            );
             return None;
         }
         let (entry, instance) = device.instance().raw();
@@ -1473,7 +1476,9 @@ mod tests {
         let presents =
             unsafe { surfaces.get_physical_device_surface_support(physical, family, surface) };
         if presents != Ok(true) {
-            eprintln!("the device presents to no headless surface ({presents:?}): none tested");
+            eprintln!(
+                "skipped: the device presents to no headless surface ({presents:?}): none tested"
+            );
             // SAFETY: the surface is this test's, and nothing was made of it.
             unsafe { surfaces.destroy_surface(surface, None) };
             return None;
@@ -1714,8 +1719,11 @@ mod tests {
     /// without present fences) while rt's work runs there, holds the queue's lock only to enqueue
     /// its wait, not for the work's drain: another thread's call inside the lock (rt's own
     /// submissions, on every device, the presenting queue being the one queue rt submits on) goes
-    /// on meanwhile. The work: fills of a Private buffer, scheduled before the wait. Where the
-    /// queue idles within 40 ms all the same, the test says so and shows nothing.
+    /// on meanwhile. The work: fills of a Private buffer, passed to rt's `vkQueueSubmit2` before
+    /// the wait begins, so the wait lasts at least their run. rt can schedule a command buffer
+    /// that presents nothing before that call, which it counts (`Metrics::submissions`) inside the
+    /// queue's lock: past the scheduling, the test waits for the count, 10 s at most. A wait under
+    /// 40 ms, too short to tell a lock held for the drain from one let go of, fails the test.
     #[test]
     #[allow(clippy::disallowed_methods)] // a measurement, and real-time waits for the GPU's work
     fn a_wait_for_the_presenting_queue_to_idle_holds_its_lock_for_no_drain_on_vulkan() {
@@ -1753,8 +1761,21 @@ mod tests {
         assert_eq!(timed.wait_until_completed(on), Ok(()));
         let per_fill = t0.elapsed().as_secs_f64() / 16.0;
         let count = (0.2 / per_fill.max(1e-6)).clamp(64.0, 16384.0) as u64;
+        let submissions = || device.rt().counters().metrics().submissions;
+        let before = submissions();
         let work = fills(count);
         assert_eq!(work.wait_until_scheduled(), Ok(()));
+        // Scheduled, the fills may still wait for rt's `vkQueueSubmit2`; once rt has counted it,
+        // inside the queue's lock, the wait's fence goes behind them.
+        let t0 = std::time::Instant::now();
+        while submissions() == before {
+            let waited = t0.elapsed();
+            assert!(
+                waited < std::time::Duration::from_secs(10),
+                "rt passed no submission to vkQueueSubmit2 in {waited:?}"
+            );
+            std::thread::yield_now();
+        }
         let (idle, held) = std::thread::scope(|scope| {
             let (started, start) = std::sync::mpsc::channel::<()>();
             let rt = device.rt();
@@ -1775,12 +1796,11 @@ mod tests {
         drop(swapchain);
         assert_eq!(work.wait_until_completed(on), Ok(()));
         assert_eq!(work.status(), CommandBufferStatus::COMPLETED);
-        if idle < std::time::Duration::from_millis(40) {
-            eprintln!(
-                "the presenting queue idled in {idle:?}: it held none of rt's work, nothing shown"
-            );
-            return;
-        }
+        assert!(
+            idle >= std::time::Duration::from_millis(40),
+            "the presenting queue idled in {idle:?} behind {count} fills submitted before the \
+             wait: too short a wait to show where the lock was held"
+        );
         assert!(
             held < idle / 4,
             "the lock was held {held:?} into a wait for the queue to idle of {idle:?}"
