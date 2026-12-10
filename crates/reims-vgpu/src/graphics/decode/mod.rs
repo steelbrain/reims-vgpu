@@ -265,6 +265,7 @@ pub(crate) use library::LibraryKey;
 pub(crate) use library::tests::{metallib as test_metallib, sha as test_sha};
 #[cfg(test)]
 pub(crate) use library::verified_key as test_key;
+pub(crate) use library::whole_key as whole_library_key;
 #[cfg(test)]
 pub(crate) use library::whole_key as test_whole_key;
 use library::{Libraries, LibraryRef};
@@ -4140,26 +4141,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// What the guest holds here that no snapshot of this build carries: how many objects every
-    /// context's table holds (a refused create's stand-in among them), and whether any block's
-    /// IOSurface pages are registered. `GraphicsDevice::snapshot_save` refuses while it holds
-    /// either.
-    pub(crate) fn held_for_snapshot(&self) -> (usize, bool) {
-        let contexts: Vec<Arc<Context<P>>> =
-            self.shared.contexts.lock().values().cloned().collect();
-        let mut objects = 0;
-        for ctx in contexts {
-            ctx.for_each_live(|_, _| objects += 1);
-        }
-        (objects, self.shared.surface_views.lock().any_registered())
-    }
-
     /// Exports live GPU values (Events, SharedEvents, standalone Buffers, and Textures over a block's
     /// device cache) while quiesced.
     pub(crate) fn export_live_values(
         &self,
         device: &P::Device,
         known_ranges: &[(u64, u64)],
+        standalone_tex_ids: &std::collections::HashSet<u64>,
     ) -> Result<LiveValues, &'static str> {
         let mut values = LiveValues::default();
         let mut first_err: Option<&'static str> = None;
@@ -4216,7 +4204,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                             && entry
                                 .span
                                 .is_some_and(|(at, _)| self.surface_caches.lock().has(at));
-                        if is_deferred_cache {
+                        let is_standalone = standalone_tex_ids.contains(&id)
+                            && !entry.over_cache
+                            && !entry.over_view;
+                        if is_standalone || is_deferred_cache {
                             match device.read_standalone_texture(tex) {
                                 Ok(Some(bytes)) => values.textures.push((id, bytes)),
                                 Ok(None) => {}
