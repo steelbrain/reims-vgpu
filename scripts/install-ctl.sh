@@ -306,6 +306,12 @@ case "$OS/$ARCH" in
     ;;
   *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux, and Linux and Windows on x86-64; this is $OS on $ARCH" ;;
 esac
+# A rig that runs one guest architecture builds only that target: the other
+# half of the tree is half the build time and none of what it runs. Opt-in, so
+# the shipped defaults keep every target the host can run.
+if [[ -n ${REIMS_QEMU_TARGETS:-} ]]; then
+  IFS=',' read -r -a QEMU_TARGETS <<< "$REIMS_QEMU_TARGETS"
+fi
 EXE=""
 [[ $PLATFORM != windows-* ]] || EXE=.exe
 QEMU_BINARIES=()
@@ -851,8 +857,13 @@ if [[ $WINDOWS == 1 ]]; then
   # configure and meson read CC, CXX and AR; the cmake crate takes
   # CMAKE_GENERATOR_<target> before CMAKE_GENERATOR, and chooses MSYS Makefiles
   # itself where neither is set. CLANG64's ar is llvm-ar.
-  export CC=clang CXX=clang++ AR=llvm-ar CMAKE_GENERATOR="MSYS Makefiles"
-  export CC_x86_64_pc_windows_gnullvm=clang CXX_x86_64_pc_windows_gnullvm=clang++ \
+  # ccache, where the host has it, takes the C and C++ compiles: QEMU's tree is
+  # most of a build's minutes, and a rebuild that changes only the library
+  # compiles none of it differently.
+  ccache_prefix=""
+  command -v ccache >/dev/null 2>&1 && ccache_prefix="ccache "
+  export CC="${ccache_prefix}clang" CXX="${ccache_prefix}clang++" AR=llvm-ar CMAKE_GENERATOR="MSYS Makefiles"
+  export CC_x86_64_pc_windows_gnullvm="${ccache_prefix}clang" CXX_x86_64_pc_windows_gnullvm="${ccache_prefix}clang++" \
     AR_x86_64_pc_windows_gnullvm=llvm-ar CMAKE_GENERATOR_x86_64_pc_windows_gnullvm="MSYS Makefiles"
   # Python, which QEMU's configure, meson and QEMU's own build scripts run in,
   # writes to a pipe in Windows' code page, which the MSYS2 shell reads as

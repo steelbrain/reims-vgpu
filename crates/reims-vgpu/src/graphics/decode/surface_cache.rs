@@ -3358,6 +3358,79 @@ pub(crate) struct CachesLive {
     pub(crate) largest: [CacheLive; LARGEST],
 }
 
+/// `MTLResourceStorageModeShared`: an encode download's staging buffer, host bytes the GPU's copy
+/// writes and the CPU reads.
+#[cfg(windows)]
+const ENCODE_DOWNLOAD_STORAGE: u64 = 0;
+
+/// The queue an encode source's downloads go on and the host-visible buffers its planes land in
+/// (`exported`'s "Encodes"): made at the first frame that needs them, kept for the next, so a
+/// stream's frames cost no allocation.
+#[cfg(windows)]
+struct EncodeDownload<P: Platform> {
+    /// The queue the copies go on: one of the device's own, whose family takes the copy the
+    /// encoder's does not (`video_encode`'s constraint 1). Made at the first frame's.
+    queue: Option<P::CommandQueue>,
+    /// The buffers the two planes land in, by plane: one of at least the frame's bytes, made where
+    /// the kept one is shorter.
+    planes: [Option<P::Buffer>; 2],
+}
+
+#[cfg(windows)]
+impl<P: Platform> Default for EncodeDownload<P> {
+    fn default() -> Self {
+        Self {
+            queue: None,
+            planes: [None, None],
+        }
+    }
+}
+
+#[cfg(windows)]
+impl<P: Platform> EncodeDownload<P> {
+    /// The queue the copies go on, made at the first frame's.
+    fn queue(&mut self, device: &P::Device) -> Result<&P::CommandQueue, String> {
+        if self.queue.is_none() {
+            let queue = device
+                .new_command_queue()
+                .ok_or_else(|| "the device makes no command queue".to_owned())?;
+            // A label of the code's own, which no host or guest reads (docs/conventions.md).
+            queue.set_label("reims-vgpu.graphics-video-encode-download");
+            self.queue = Some(queue);
+        }
+        self.queue
+            .as_ref()
+            .ok_or_else(|| "no command queue".to_owned())
+    }
+
+    /// The buffers the two planes land in, at least `lengths` bytes each: the kept ones where they
+    /// are that long, else new ones made on `device`, Shared so the CPU reads what the GPU wrote.
+    fn buffers(&mut self, device: &P::Device, lengths: [u64; 2]) -> Result<[P::Buffer; 2], String> {
+        let mut made: Vec<P::Buffer> = Vec::new();
+        for (n, &length) in lengths.iter().enumerate() {
+            let kept = (self.planes[n].take()).filter(|buffer| buffer.length() >= length);
+            let buffer = match kept {
+                Some(buffer) => buffer,
+                None => device
+                    .new_buffer_of_length(length, ENCODE_DOWNLOAD_STORAGE)
+                    .filter(|buffer| !buffer.contents().is_null())
+                    .ok_or_else(|| {
+                        "an encode download's staging buffer is not host-readable".to_owned()
+                    })?,
+            };
+            made.push(buffer);
+        }
+        let Some(chroma) = made.pop() else {
+            return Err("no encode download's staging buffer for the chroma plane".to_owned());
+        };
+        let Some(luma) = made.pop() else {
+            return Err("no encode download's staging buffer for the luma plane".to_owned());
+        };
+        self.planes = [Some(luma.clone_ref()), Some(chroma.clone_ref())];
+        Ok([luma, chroma])
+    }
+}
+
 /// How many of the caches holding the most [`CachesLive::largest`] names one by one.
 pub(crate) const LARGEST: usize = 6;
 
@@ -9005,6 +9078,10 @@ pub(crate) struct Caches<P: Platform> {
     /// What tells, before the pages are imported for an image in place, that the platform would
     /// refuse it, where it can ([`Self::set_refused_ahead`]).
     refused_ahead: OnceLock<InPlaceRefusedAhead<P>>,
+    /// The encode source's downloads: the queue their copies go on and the buffers they land in,
+    /// made at the first encode that needs one (`exported`'s "Encodes").
+    #[cfg(windows)]
+    encode_download: Mutex<EncodeDownload<P>>,
     /// The region the cached blocks' headers lie in, whose hold words a make in place raises
     /// ([`Self::set_in_place`], [`HoldFence`]).
     hold_region: OnceLock<Arc<Region>>,
@@ -10169,6 +10246,8 @@ impl<P: Platform> Caches<P> {
             lands_out,
             #[cfg(windows)]
             drawn_spares: OnceLock::new(),
+            #[cfg(windows)]
+            encode_download: Mutex::new(EncodeDownload::default()),
         }
     }
 

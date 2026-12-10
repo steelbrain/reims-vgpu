@@ -148,6 +148,11 @@ impl<P: Platform> HandOff<P> {
 /// surface (`surface_cache::exported`'s module doc). Counted per decode op.
 const LANDING_BUFFER_CODE: &str = "video-landing-buffer";
 
+/// The code of an encode source's download the caches refused (docs/conventions.md, "Each
+/// degradation is logged once per boot, then counted"): the frame then reads the cache's buffer,
+/// which holds the older bytes, or fails.
+const SOURCE_DOWNLOAD_REFUSED_CODE: &str = "video-encode-source-download-refused";
+
 /// The host's hardware video for a graphics device: the codecs it takes, which the device's video
 /// caps answer, and its sessions.
 pub trait GraphicsVideo<P: Platform>: Send + Sync {
@@ -759,6 +764,11 @@ pub struct VideoPlane<'a, P: Platform> {
     /// ([`super::surface_cache`]'s `exported`) and the op is a decode that shows them whole: the
     /// plane there, which the picture lands in rather than the buffer.
     pub surface: Option<SurfaceTarget<P>>,
+    /// The plane's rows downloaded to host memory by its cache's own copies, where the op is an
+    /// encode and the plane's image is one no CPU reads (`surface_cache::exported`'s "Encodes"):
+    /// the bytes, a row every `row_bytes` from the first, and the bytes of one of its rows.
+    #[cfg(windows)]
+    pub downloaded: Option<(Vec<u8>, u64)>,
     /// Where the plane's cache keeps its planes over Direct3D 11 textures
     /// (`graphics::drawn`) and the op is a decode that shows them whole: the plane there, which
     /// the picture is drawn into rather than landing in the buffer.
@@ -1225,11 +1235,12 @@ fn encode_op<P: Platform>(
             )));
         }
     }
-    let (luma, chroma) = objs.video_planes(
+    let (luma, chroma) = objs.video_planes_over(
         tag,
         m.source_luma_texture_obj_id,
         m.source_chroma_texture_obj_id,
         false,
+        cb.device().as_ref(),
     )?;
     // After the buffers of other queues its command buffer runs after: the writes of the
     // source among them.
@@ -1401,6 +1412,23 @@ impl<P: Platform> GraphicsDecoder<P> {
         chroma_id: u64,
         decode: bool,
     ) -> RaiseResult<(VideoPlane<'_, P>, VideoPlane<'_, P>)> {
+        self.video_planes_over(tag, luma_id, chroma_id, decode, None)
+    }
+
+    /// [`Self::video_planes`], with `device`, the device's the command buffer being walked drives,
+    /// where the op has it: an encode of both planes whole over a cache made for the host's video
+    /// over Direct3D 11 textures asks one of them where the cache has none yet
+    /// ([`super::surface_cache::Caches::encode_drawn_planes`]). A decode and a test ask none.
+    fn video_planes_over(
+        &self,
+        tag: u16,
+        luma_id: u64,
+        chroma_id: u64,
+        decode: bool,
+        device: Option<&P::Device>,
+    ) -> RaiseResult<(VideoPlane<'_, P>, VideoPlane<'_, P>)> {
+        #[cfg(not(windows))]
+        let _ = device;
         // Each plane's buffer is noted, and its memory made where the picture lands there, in
         // the order a lookup of each plane that made it would take: luma's, then chroma's. A
         // cache's memory made so is zeroed for the host's video, which writes it itself, before
@@ -1470,9 +1498,49 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
         // An encode of both planes whole, in one cache, reads its surface's planes where the
         // cache answers them, after the waits ([`super::surface_cache::Caches::encode_planes`]).
-        let [luma_image, chroma_image] = match luma_cache.filter(|_| !decode && both_whole) {
+        let encoded_whole = !decode && both_whole;
+        let [luma_image, chroma_image] = match luma_cache.filter(|_| encoded_whole) {
             Some(block) => (self.surface_caches.encode_planes(block))
                 .map_or([None, None], |images| images.map(Some)),
+            None => [None, None],
+        };
+        // A cache whose planes only the GPU reads (the platform's images, which are Private): the
+        // caches download the pictures' bytes into host memory for the encode to read, through the
+        // download machinery a write-back uses, counted as their downloads
+        // (`surface_cache::exported`'s "Encodes").
+        #[cfg(windows)]
+        let [luma_downloaded, chroma_downloaded] = match luma_cache
+            .filter(|_| encoded_whole && luma_drawn.is_none() && luma_image.is_some())
+        {
+            Some(block) => (device.and_then(|device| {
+                let planes = [
+                    (luma_place.row_bytes, luma_place.height),
+                    (chroma_place.row_bytes, chroma_place.height),
+                ];
+                match self
+                    .surface_caches
+                    .encode_planes_downloaded(device, block, planes)
+                {
+                    Ok(found) => found,
+                    Err(why) => {
+                        // A degradation, not a fault: counted, its first line at warn for each
+                        // kind of reason, as every other is (docs/conventions.md).
+                        reims_vgpu_vulkan::answer::count_kind(SOURCE_DOWNLOAD_REFUSED_CODE);
+                        log::warn!(
+                            kind:% = why;
+                            "hardware video: the encode source's download was refused ({why}); \
+                             the frame reads the cache's buffer instead \
+                             ({SOURCE_DOWNLOAD_REFUSED_CODE}, the rest are counted)"
+                        );
+                        None
+                    }
+                }
+            }))
+            .map_or([None, None], |downloaded| {
+                let bytes = downloaded.bytes;
+                let [luma, chroma] = bytes;
+                [Some(luma), Some(chroma)]
+            }),
             None => [None, None],
         };
         // A surface gone during the waits leaves the picture to the buffer.
@@ -1514,6 +1582,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             image: None,
             surface: None,
             #[cfg(windows)]
+            downloaded: None,
+            #[cfg(windows)]
             drawn: None,
         };
         let mut luma = plane(luma_place, luma, luma_cache);
@@ -1523,6 +1593,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         #[cfg(windows)]
         {
             (luma.drawn, chroma.drawn) = (luma_drawn, chroma_drawn);
+            (luma.downloaded, chroma.downloaded) = (
+                luma_downloaded.map(|bytes| (bytes, luma_place.row_bytes)),
+                chroma_downloaded.map(|bytes| (bytes, chroma_place.row_bytes)),
+            );
         }
         Ok((luma, chroma))
     }

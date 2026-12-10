@@ -238,6 +238,8 @@ mod video_pass;
 mod videotoolbox;
 mod vt;
 mod vt_encode;
+#[cfg(any(target_os = "linux", windows))]
+mod vulkan_video;
 mod walks;
 
 pub(crate) use video_choice::rt_graphics_video;

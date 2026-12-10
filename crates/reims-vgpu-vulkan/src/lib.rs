@@ -39,5 +39,6 @@ pub mod recorder;
 pub mod rt_platform;
 pub mod stamp;
 pub mod swapchain;
+pub mod video_encode;
 
 pub use rt_platform::RtPlatform;

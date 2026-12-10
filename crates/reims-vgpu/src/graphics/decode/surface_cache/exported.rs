@@ -65,7 +65,11 @@
 //! before, and the encode's op waits on the CPU for no fill of the cache. A write the buffer
 //! lacks of another shape is written back first, as before, and the encode reads the planes all
 //! the same. Elsewhere the encode reads the buffer, as on Windows, whose encodes read the buffer
-//! always: the buffer then holds the newer bytes, or takes them in the fill the op waits for.
+//! until their cache has a surface over Direct3D 11 textures: the buffer then holds the newer
+//! bytes, or takes them in the fill the op waits for. An encode of both planes whole whose cache
+//! is made for the host's video over such textures and has no surface yet asks one once
+//! (`Caches::encode_drawn_planes`), its planes owing that fill, so the frames until it is made
+//! read the buffer as before.
 //!
 //! A decode whose luma and chroma textures show the planes whole is given the surface's planes
 //! (`Caches::surface_targets`), and its picture lands there, by the hardware or by a copy into
@@ -145,10 +149,18 @@
 
 use std::sync::Arc;
 
+#[cfg(windows)]
+use super::shapes::{DOWNLOAD_BYTES, DOWNLOADS};
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
+#[cfg(windows)]
+use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+#[cfg(windows)]
+use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+#[cfg(windows)]
+use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 #[cfg(windows)]
 use reims_vgpu_vulkan::core::platform::resource::{
     D3d11PlaneDesc, ImportedSurface, ImportedSurfaceMemory,
@@ -156,6 +168,8 @@ use reims_vgpu_vulkan::core::platform::resource::{
 use reims_vgpu_vulkan::core::platform::resource::{
     ExportedSurface, SurfaceDesc, SurfaceHandle, SurfaceMemory, SurfacePlaneDesc, Texture as _,
 };
+#[cfg(windows)]
+use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::PagesPlane;
 use reims_vgpu_vulkan::core::raise::refusals;
 
@@ -728,6 +742,13 @@ type InsertPlane<P> = fn(
     u64,
 ) -> (ShapeRef, Again);
 
+/// What an encode's download of a cache's planes brought the CPU: the bytes of each plane,
+/// a row every `row_bytes` from its first (`Caches::encode_planes_downloaded`).
+#[cfg(windows)]
+pub(crate) struct DownloadedPlanes {
+    pub(crate) bytes: [Vec<u8>; 2],
+}
+
 impl<P: Platform> Caches<P> {
     /// The plane shape `key` of the block at `block`'s cache, where `key` asks its surface's
     /// (module doc): the surface made of both planes with the lock let go of (exported, or on
@@ -787,14 +808,226 @@ impl<P: Platform> Caches<P> {
     /// waits for.
     pub(crate) fn encode_planes(&self, block: u64) -> Option<[P::Texture; 2]> {
         let state = self.state.lock();
-        if !state.encode_reads_planes(block) {
+        let cache = state.by_block.get(&block)?;
+        log::info!(
+            "hardware video: encode planes ENTER block={block:#x} made={} reads_planes={} shapes={}",
+            match cache.surface.made.as_ref() {
+                Some(MadeSurface::Exported(_)) => "exported",
+                #[cfg(windows)]
+                Some(MadeSurface::Drawn(_)) => "drawn",
+                None => "none",
+            },
+            state.encode_reads_planes(block),
+            cache.shapes.iter().count()
+        );
+        if let Some(MadeSurface::Exported(made)) = cache.surface.made.as_ref() {
+            if !state.encode_reads_planes(block) {
+                return None;
+            }
+            return Some([made.planes[0].clone_ref(), made.planes[1].clone_ref()]);
+        }
+        // A cache whose picture is the platform's own image rather than an imported surface: a
+        // video shape the platform would not make in place over the block's pages
+        // (`rt-shape-in-place-refused-video`) keeps every plane in an image of its own, and the
+        // guest's frame is there, not in the buffer. An encode of both planes whole reads those
+        // images as it reads a surface's planes; a shape owing a fill has nothing current yet.
+        if state.fill_deferred(block) || cache.unshaped_live() {
+            log::info!(
+                "hardware video: encode planes: no surface and no current shape for {block:#x} (fill_deferred={} unshaped_live={} shapes={})",
+                state.fill_deferred(block),
+                cache.unshaped_live(),
+                cache.shapes.iter().count()
+            );
             return None;
         }
-        let Some(MadeSurface::Exported(made)) = state.by_block.get(&block)?.surface.made.as_ref()
-        else {
-            return None;
+        let image = |plane: u64| {
+            cache
+                .shapes
+                .iter()
+                .filter(|shape| shape.key.plane == plane && !shape.owed)
+                // A cache may hold more than one shape over a plane: the video plane itself, whose
+                // texels are the picture's samples, and a wider one the guest made for its display
+                // (a BGRA texture of four bytes a texel over the same surface). The biggest is the
+                // display's, and reading it as the plane's samples would hand the encoder a
+                // picture of the wrong format, so only a plane format answers: one texel a luma
+                // sample, two a chroma pair (`video_host::plane_texel_bytes`).
+                .filter(|shape| {
+                    super::super::super::video_host::plane_texel_bytes(shape.image.pixel_format())
+                        .is_some()
+                })
+                .max_by_key(|shape| shape.bytes)
+                .map(|shape| shape.image.clone_ref())
         };
-        Some([made.planes[0].clone_ref(), made.planes[1].clone_ref()])
+        let planes = [image(0), image(1)];
+        match planes {
+            [Some(luma), Some(chroma)] => Some([luma, chroma]),
+            [luma, chroma] => {
+                log::info!(
+                    "hardware video: encode planes: shapes={} luma={} chroma={} (made={} plane_keys={:?})",
+                    cache.shapes.iter().count(),
+                    luma.is_some(),
+                    chroma.is_some(),
+                    cache.surface.made.is_some(),
+                    cache
+                        .shapes
+                        .iter()
+                        .map(|s| (s.plane, s.key.plane, s.owed))
+                        .collect::<Vec<_>>()
+                );
+                None
+            }
+        }
+    }
+
+    /// [`Self::encode_planes`]' download, for a cache whose pictures only the GPU reads: each plane
+    /// shape's rows copied by the GPU into a host-visible buffer of the caches' own, and read there,
+    /// which is where an encode of a device cache takes its source on Windows. This is the caches'
+    /// own download machinery, as a write-back uses it: the copies' bytes counted as the caches'
+    /// downloads (the copies line's "downloads of ... bytes"), recorded on a queue of the caches' own
+    /// — not the encoder's, whose family lists no transfer bit (`video_encode`'s constraint 1) — and
+    /// waited for before the CPU reads them.
+    ///
+    /// `planes` asks, per plane, the bytes of a row as the encoder reads them and the rows it reads.
+    /// `None` where the cache has no shape of a plane format for a plane, or one owes a fill: nothing
+    /// current is there to copy. `Err` where the platform refused a copy or its wait.
+    ///
+    /// Unlike [`ShapeTable::downloaded`], nothing is taken as written into the surface's pages: an
+    /// encode only reads, so the shapes stay as they were and the cache's buffer still owes them
+    /// (`super`'s module doc, "Straight downloads" is a write-back's rule, not a read's).
+    #[cfg(windows)]
+    pub(crate) fn encode_planes_downloaded(
+        &self,
+        device: &P::Device,
+        block: u64,
+        planes: [(u64, u64); 2],
+    ) -> Result<Option<DownloadedPlanes>, String> {
+        let lengths = planes.map(|(row_bytes, rows)| row_bytes.saturating_mul(rows));
+        if lengths.contains(&0) {
+            log::debug!("an encode download: a plane of no bytes ({lengths:?})");
+            return Ok(None);
+        }
+        let (queue, [luma, chroma]) = {
+            let mut download = self.encode_download.lock();
+            (
+                (download.queue(device))?.clone_ref(),
+                download.buffers(device, lengths)?,
+            )
+        };
+        let cb = (queue.command_buffer())
+            .ok_or_else(|| "an encode download: no command buffer".to_owned())?;
+        let blit =
+            (cb.blit_encoder()).ok_or_else(|| "an encode download: no blit encoder".to_owned())?;
+        {
+            let mut state = self.state.lock();
+            if state.fill_deferred(block) {
+                log::debug!("an encode download: the block at {block:#x} owes a fill");
+                return Ok(None);
+            }
+            let SurfaceCaches {
+                by_block, counts, ..
+            } = &mut *state;
+            let Some(cache) = by_block.get(&block) else {
+                log::debug!("an encode download: no cache at {block:#x}");
+                return Ok(None);
+            };
+            if cache.unshaped_live() {
+                log::debug!(
+                    "an encode download: the block at {block:#x} has a live unshaped write"
+                );
+                return Ok(None);
+            }
+            // The plane shapes an encode reads: the plane's own of a plane format, owing no fill,
+            // the biggest of them (a wider shape the guest displays is not the plane's samples).
+            let pick = |plane: u64| {
+                (cache.shapes.iter())
+                    .filter(|shape| shape.key.plane == plane && !shape.owed)
+                    .filter(|shape| {
+                        super::super::super::video_host::plane_texel_bytes(
+                            shape.image.pixel_format(),
+                        )
+                        .is_some()
+                    })
+                    .max_by_key(|shape| shape.bytes)
+            };
+            let (Some(from_luma), Some(from_chroma)) = (pick(0), pick(1)) else {
+                return Err(format!(
+                    "an encode download: no plane shape of a plane format for both planes \
+                     (luma={} chroma={} shapes={})",
+                    pick(0).is_some(),
+                    pick(1).is_some(),
+                    cache.shapes.iter().count()
+                ));
+            };
+            for (n, (shape, buffer)) in [(from_luma, &luma), (from_chroma, &chroma)]
+                .into_iter()
+                .enumerate()
+            {
+                let (row_bytes, rows) = planes[n];
+                let key = shape.key;
+                // The rows as the encoder reads them: the shape's texels, as many as its row holds.
+                let texels = key.width.min(row_bytes / key.texel_bytes.max(1));
+                let rows = rows.min(key.height);
+                if texels == 0 || rows == 0 {
+                    return Err(format!(
+                        "an encode download: a plane of no extent (texels {texels}, rows {rows}, \
+                         row bytes {row_bytes}, shape {}x{} of {} bytes a texel)",
+                        key.width, key.height, key.texel_bytes
+                    ));
+                }
+                let copied = blit.encode(BlitCmd::CopyTextureToBuffer {
+                    source_texture: Some(&shape.image),
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::default(),
+                    source_size: MtlSize::new(texels, rows, 1),
+                    destination_buffer: Some(buffer),
+                    destination_offset: 0,
+                    destination_bytes_per_row: row_bytes,
+                    destination_bytes_per_image: row_bytes.saturating_mul(rows),
+                    options: None,
+                });
+                if !copied.recorded() {
+                    return Err("an encode download: the platform refused a copy".to_owned());
+                }
+                counts.shapes.downloaded += 1;
+                counts.shapes.downloaded_bytes += shape.bytes;
+                reims_vgpu_vulkan::answer::count_kind(DOWNLOADS);
+                reims_vgpu_vulkan::answer::count_kind_by(DOWNLOAD_BYTES, shape.bytes);
+            }
+        }
+        let ended = blit.encode(BlitCmd::EndEncoding);
+        if !ended.recorded() {
+            return Ok(None);
+        }
+        // A copy whose commit or wait failed may write its buffer still: the buffers go, so no
+        // later frame stages a plane in them (`vulkan_video`'s `SourceDownload` parks one the
+        // same way).
+        if let Err(why) =
+            (cb.commit()).map_err(|raise| format!("an encode download's commit: {raise}"))
+        {
+            self.encode_download.lock().planes = [None, None];
+            return Err(why);
+        }
+        cb.wait_until_completed();
+        if cb.status() != CommandBufferStatus::COMPLETED {
+            self.encode_download.lock().planes = [None, None];
+            return Err(format!(
+                "an encode download's copy ended at status {}",
+                cb.status().raw()
+            ));
+        }
+        let mut out = [Vec::new(), Vec::new()];
+        for (n, buffer) in [&luma, &chroma].into_iter().enumerate() {
+            let length = usize::try_from(lengths[n]).unwrap_or(0);
+            let mut bytes = vec![0_u8; length];
+            // SAFETY: the platform keeps a Shared buffer's host memory readable (`buffers`), and the
+            // wait returned with the copies completed, so the GPU's writes are there.
+            let landed =
+                unsafe { std::slice::from_raw_parts(buffer.contents().as_ptr::<u8>(), length) };
+            bytes.copy_from_slice(landed);
+            out[n] = bytes;
+        }
+        Ok(Some(DownloadedPlanes { bytes: out }))
     }
 
     /// The plane image a texture that takes storage, of the shape `key` over the block at
