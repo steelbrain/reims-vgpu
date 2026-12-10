@@ -981,6 +981,31 @@ guest cold-boots to its desktop, and Safari loads wikipedia.org and quits,
 with none of 5,119 dma-buf requests refused: 5,095 took one dma-buf, and the
 rest 2 to 16.
 
+### Linux hosts: udmabuf's `list_limit`
+
+ANV binds no several dma-bufs behind one buffer (above), so a view of guest
+pages in more runs than udmabuf's `list_limit` is mapped from its files and
+imported by its pointer, and where the view is a surface's pages, each make
+of a texture in place over that import copies the bytes under the texture
+out and back (a restoring make,
+`crates/reims-vgpu-vulkan/src/rt_platform/device.rs`, "Its restoring makes'
+waits"). **Measured** on an Iris Xe (Mesa 26.2.6's ANV, Linux
+7.3.1-1-cachyos) with a colour-grading benchmark of about 153 s in an x86-64
+macOS 26.7.2 guest, two runs at each limit, alternated (potluck job
+`m3-max-96592`, 2026-12-09). At the kernel's default of 1,024, the guest's
+14 to 15 MiB window surfaces, each in more than 1,024 runs, were imported by
+their pointer. In each run, boot included, 206 and 196 restoring makes
+copied 4.07 and 3.44 GB, waited 3.15 and 2.86 s for the GPU work ahead of
+them, and spent 2.56 and 2.01 s in their spans (1.3 to 1.7% of the
+benchmark's time), and QEMU held up to 36,563 mappings. At 32,768 ANV took
+each of those surfaces as one dma-buf, refusing none: 82 and 53 restoring
+makes copied 60 MB a run and spent 0.11 and 0.06 s in their spans, and QEMU
+held up to 1,871 mappings. The benchmark's time and frame rate stayed the
+same (152 to 154 s, 3.9 to 4.0 frames a second at either limit): the GPU's
+work bounds it. The library reads the limit as the host has it and asks no
+host to change it. Reims OS sets it to 32,768 at each start
+(`os/pkg/reims-vgpu/PKGBUILD`).
+
 ### Linux hosts: Intel GPUs without a shared last-level cache
 
 Arrow Lake-S's iGPU (`deviceID` 0x7d67, Xe-LPG; ANV of Mesa 26.2.4 on i915,
