@@ -15,8 +15,9 @@
 //!   A move is sent where that pixel changes. A click in the image is sent, the one that focuses
 //!   the window too; a click outside the image is not sent and starts nothing. A button's release
 //!   is sent wherever it happens. The left, middle and right buttons and the two side buttons
-//!   each have their bit. Nothing holds the host's pointer but a game's lock and a drag gone on
-//!   onto another display, below.
+//!   each have their bit. Nothing holds the host's pointer but a game's lock, a drag gone on
+//!   onto another display and, where no warp moves the host's pointer, the pointer such a drag
+//!   left there, below.
 //! - **The wheel** over the image, once the guest has a mode: SDL's whole notches as wheel
 //!   notches, or, where the host takes smooth scrolling, each event's distance at
 //!   [`crate::scroll::POINTS_PER_LINE`] points a line, with its notches, in no gesture (SDL gives

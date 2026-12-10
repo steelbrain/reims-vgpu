@@ -296,11 +296,7 @@ fn start_video(sink: Option<&dyn FrameSink>) -> bool {
     log::info!(
         target: "reims_vgpu_window",
         "windows open through SDL's {driver} driver{}",
-        driver_note(
-            &driver,
-            std::env::var_os("WAYLAND_DISPLAY").is_some(),
-            choice
-        )
+        driver_note(&driver, super::sdl::wayland_session(), choice)
     );
     true
 }

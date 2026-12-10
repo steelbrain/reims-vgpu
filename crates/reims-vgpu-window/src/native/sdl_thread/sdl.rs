@@ -62,7 +62,7 @@
 //! SDL's focus loss, which lifts them too.
 
 use std::ffi::{CStr, c_int};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sdl3_sys::everything::*;
 
@@ -118,6 +118,10 @@ pub(crate) struct State {
     /// asked from ([`take_steps`]): where the system puts the window back, it is not asked again.
     #[cfg(target_os = "linux")]
     stepped: Option<((i32, i32), (i32, i32))>,
+    /// Whether SDL's warp moves the host's pointer here ([`warp_moves_the_pointer`]), answered
+    /// once as the window opened: where it does not, a drag's end past the image's edge keeps
+    /// the pointer away (`input::Input`'s `stays_away`), and [`put_pointer`] moves nothing.
+    warps: bool,
 }
 
 /// A window's input: SDL's events, queued until the shell sends them (`super::input`).
@@ -269,8 +273,10 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
     }
     set_icon(sdl);
     let centered = SDL_WINDOWPOS_CENTERED_DISPLAY(display);
+    let driver = video_driver();
     #[cfg(target_os = "linux")]
-    let x11 = video_driver() == "x11";
+    let x11 = driver == "x11";
+    let warps = warp_moves_the_pointer(&driver, wayland_session());
     if let Some(shape) = shape {
         #[cfg(target_os = "linux")]
         keep_shape(sdl, shape, x11);
@@ -314,10 +320,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
                     .and_then(|callbacks| callbacks.beyond.clone()),
                 callbacks.and_then(|callbacks| callbacks.motion),
             )
-            .staying_away_after_drops(!warp_moves_the_pointer(
-                &video_driver(),
-                std::env::var_os("WAYLAND_DISPLAY").is_some(),
-            )),
+            .staying_away_after_drops(!warps),
         ),
         state: State {
             display,
@@ -333,6 +336,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
             settling: false,
             #[cfg(target_os = "linux")]
             stepped: None,
+            warps,
         },
     })
 }
@@ -830,15 +834,13 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
 /// pointer's enter on that surface), and it is over the window the drag left, so the compositor
 /// leaves it where that window let it go; through XWayland the warp moves XWayland's own pointer
 /// and not the compositor's. There a drag's end keeps the pointer away (`input::Input`'s
-/// `stays_away`, set from [`warp_moves_the_pointer`] as the window opens), so none is dropped.
+/// `stays_away`, from the window's [`State`]'s `warps` as it opened), so no window drops one and
+/// none comes here; one that did would move nothing.
 pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
-    if !warp_moves_the_pointer(
-        &video_driver(),
-        std::env::var_os("WAYLAND_DISPLAY").is_some(),
-    ) {
+    if !shell.os.warps {
         log::debug!(
             target: "reims_vgpu_window",
-            "window {:?}: the drag past another image's edge ended here; in a Wayland session the pointer stays where the other window let it go",
+            "window {:?}: a drag past another image's edge ended here, where no warp moves the host's pointer: it is moved nowhere",
             shell.window.title()
         );
         return;
@@ -864,6 +866,14 @@ fn video_driver() -> String {
     unsafe { CStr::from_ptr(name) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// Whether a Wayland compositor runs the session (`WAYLAND_DISPLAY` is set), read once for the
+/// process: SDL's choice of driver logged (`super::ui`) and each window's [`State`]'s `warps`
+/// take this one answer.
+pub(crate) fn wayland_session() -> bool {
+    static SESSION: OnceLock<bool> = OnceLock::new();
+    *SESSION.get_or_init(|| std::env::var_os("WAYLAND_DISPLAY").is_some())
 }
 
 /// Whether SDL's warp moves the host's pointer, with SDL's `driver` and a Wayland compositor
