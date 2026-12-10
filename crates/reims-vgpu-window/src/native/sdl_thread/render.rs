@@ -525,6 +525,52 @@ mod tests {
         assert!(surface.next(None).is_none());
     }
 
+    /// A surface shown, laid out with `layout` and drawn once, with no draw left to make.
+    fn drawn_with(layout: Layout) -> Surface {
+        let surface = Surface::new();
+        surface.set_target(a_target());
+        surface.set_layout(layout);
+        surface.set_visible(true);
+        assert!(surface.state.lock().take().is_some(), "the first draw");
+        assert!(surface.state.lock().take().is_none(), "nothing left");
+        surface
+    }
+
+    /// A window resized while the guest presents nothing is drawn at its new size: the new
+    /// layout alone asks for the draw, with no new frame, as the device asks for none while the
+    /// guest's scanout shows and the host's dirty log saw no write
+    #[test]
+    fn a_resized_layout_asks_a_draw_with_no_new_frame() {
+        let surface = drawn_with(a_layout());
+        let resized = geometry::layout((200.0, 120.0), 2.0, Insets::default(), Some((1920, 1080)));
+        assert_ne!(resized, a_layout());
+        surface.set_layout(resized);
+        let work = surface.state.lock().take();
+        assert_eq!(
+            work.map(|w| w.layout),
+            Some(resized),
+            "drawn at the new size"
+        );
+        assert!(surface.state.lock().take().is_none(), "once");
+    }
+
+    /// A window moved to a screen of another scale while the guest presents nothing is drawn at
+    /// that scale: the layout at the new scale alone asks for the draw, with no new frame
+    #[test]
+    fn a_layout_at_another_scale_asks_a_draw_with_no_new_frame() {
+        let surface = drawn_with(a_layout());
+        let rescaled = geometry::layout((100.0, 50.0), 1.5, Insets::default(), Some((1920, 1080)));
+        assert_ne!(rescaled, a_layout());
+        surface.set_layout(rescaled);
+        let work = surface.state.lock().take();
+        assert_eq!(
+            work.map(|w| w.layout),
+            Some(rescaled),
+            "drawn at the new scale"
+        );
+        assert!(surface.state.lock().take().is_none(), "once");
+    }
+
     /// A presenter keeping the scale each draw is told.
     struct Told(Arc<Mutex<Vec<f64>>>);
 
