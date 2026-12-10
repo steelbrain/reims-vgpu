@@ -79,6 +79,10 @@ agreed:
 - *(class 3: the M3's are real too)* **GPU times are real.** `GPUStartTime`/`GPUEndTime` are on
   the host clock on x86. The host sends the platform's GPU times in each completion, where it
   sent 0 for both (Q7).
+- *(class 3)* **A failed command buffer's GPU times are its run.** A buffer that ends with an
+  error its GPU ran into answers real times on all three Macs, spanning what the GPU ran of it;
+  only the watchdog's timeout spans 0 (Q54, Q8). The host's record carries the times the
+  platform gives a failed buffer as it gives them.
 
 ## Q1: IOSurface-backed textures
 
@@ -505,8 +509,11 @@ The timeout's error, on both: domain `MTLCommandBufferErrorDomain`, code 2,
 `NSLocalizedDescription` "Caused GPU Timeout Error (00000002:kIOAccelCommandBufferCallbackErrorTimeout)",
 and, with `MTLCommandBufferErrorOptionEncoderExecutionStatus`, `MTLCommandBufferEncoderInfoErrorKey`
 naming the encoder with status 2. No `NSUnderlyingErrorKey`: x86 has no nested IOGPU error for
-it. `GPUStartTime` and `GPUEndTime` are 0. The Intel kernel's writes were lost; the AMD kernel's
-were kept. An 8 s kernel completes on both.
+it. Its GPU span (`GPUEndTime` less `GPUStartTime`, the one GPU time the probe prints) is 0.0 ms
+on both, where an 8 s kernel that completed spans 8039.0 ms (AMD) and 7288.1 ms (Intel); whether
+both times are 0 or equal is not measured. A buffer that fails in any other way measured spans
+its GPU's run (Q54). The Intel kernel's writes were lost; the AMD kernel's were kept. An 8 s
+kernel completes on both.
 
 Our stack: the bundle's code 2 carries the M3's "Caused GPU Hang Error
 (00000003:kIOGPUCommandBufferCallbackErrorHang)", and code 9 an underlying
@@ -3004,6 +3011,37 @@ compute or render encoder let go without its end ends it at its `dealloc`, in Me
 parallel encoder's sub-encoder let go so ends it at the parallel encoder's end, which holds its
 sub-encoders to then, as the M3 does, where the x86 Macs end it at its release *(class 2)*. The
 calls each Mac lets through with an encoder open are carried as before.
+
+## Q54: the GPU times of a command buffer that ends with an error
+
+Probe: `oracle_failways DEVICE plain SHAPE OPTIONS`, whose report gives each command buffer's
+`GPUStartTime` and `GPUEndTime` as raw doubles, 12-10, the shapes `prot` (options 2 and 0x10),
+`late` with 0x10 and `late` with 2, two runs each, each in a process of its own: the M3 Max under
+macOS 27.0.1 (m3-max-97117) and the AMD 5300M and the Intel 630 under macOS 26.7.1
+(m3-max-97118, one job holding both GPUs). The backing is `plain`, so no store faults; nothing
+hangs. Each process's next two buffers, on the same queue and on a new one, complete: the
+controls. Spans are `GPUEndTime` less `GPUStartTime`, in ms.
+
+| the buffer | AMD | Intel 630 | M3 |
+|---|---|---|---|
+| encoders made under options 2 or 0x10 (Q39) | Error, code 16, e0 ran: 0.0527 to 0.0770 | Error, code 16, every encoder ran: 0.0963 to 0.0979 | Error, code 16 (2) or 1 (0x10), e0 ran: 0.0089 to 0.0094 |
+| options 0x10 set after every encoder | Completed: 0.1511 to 0.1523 | Completed: 0.1068 to 0.1075 | Error, code 1, every encoder ran: 0.0251 to 0.0255 |
+| options 2 set after every encoder (the control) | Completed: 0.1514 to 0.1533 | Completed: 0.1072 to 0.1073 | Completed: 0.0249 to 0.0255 |
+| the next buffers, one marker encoder each | Completed: 0.0142 to 0.0178 | Completed: 0.0248 to 0.0255 | Completed: 0.0070 to 0.0094 |
+| one kernel past the watchdog (Q8, `oracle_errors DEVICE timeout`) | Error, code 2, after 20.2 s: 0.0 | Error, code 2, after 16.1 s: 0.0 | not run |
+
+A failed buffer's `GPUStartTime` and `GPUEndTime` are on the host clock with its neighbours'
+(the M3's first `prot 2` run: start 782091.663975875 s, end 782091.663985250 s; the next buffer
+on its queue 782091.664458500 to 782091.664465542 s), and span the run its GPU made: the M3's
+buffer that failed with every encoder run spans what the same buffer that completed spans, and
+the Intel's, which runs every encoder before it fails, spans most of its completed form's. Only
+the watchdog's timeout spans 0 *(class 3)*.
+
+What our stack does: the host's `CB_COMPLETE` carries the GPU times the platform gives a failed
+buffer as it gives them, 0 for each where it gives none: one whose work never ran, or that a
+reset cut (`graphics/completion.rs`, held by `decode/cmdbuf.rs`'s
+`a_failed_buffer_s_record_keeps_the_gpu_times_its_platform_gave`). The bundle answers them as it
+answers a completed buffer's (`rgfxNoteGPUTimes:`).
 
 ## Not measured
 
