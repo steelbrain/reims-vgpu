@@ -2831,7 +2831,10 @@ fn paths_line(kind: &str, t: &PathTotals, (views, views_most): (u64, u64)) -> St
 pub(super) fn paths_lines() -> Vec<String> {
     let views = views_past_one_dma_buf();
     let paths = PATHS.lock();
-    paths.iter().map(|(kind, t)| paths_line(kind, t, views)).collect()
+    paths
+        .iter()
+        .map(|(kind, t)| paths_line(kind, t, views))
+        .collect()
 }
 
 /// `origin` as a line names it: the selector, the message's type in hex, the thread, and

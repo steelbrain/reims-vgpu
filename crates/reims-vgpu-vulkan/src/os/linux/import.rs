@@ -217,7 +217,9 @@ impl FreshImports {
             IMPORTS_NEED_FILES.swap(false, Ordering::Relaxed),
             SEVERAL_DMA_BUFS_REFUSED.swap(false, Ordering::Relaxed),
         );
-        let views_were = VIEWS_PAST_ONE_DMA_BUF.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+        let views_were = VIEWS_PAST_ONE_DMA_BUF
+            .each_ref()
+            .map(|n| n.swap(0, Ordering::Relaxed));
         FreshImports {
             was,
             views_were,
