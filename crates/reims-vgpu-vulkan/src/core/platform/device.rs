@@ -21,8 +21,8 @@ use super::types::{
 };
 use super::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
-    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, PagesInPlace,
-    PagesPlane, RenderPipelineDesc, SamplerDesc,
+    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, NilCause,
+    PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
 };
 use super::{Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -490,6 +490,15 @@ pub trait GpuDevice<P: Platform>: Handle {
         on: OnFault,
         descriptor: &P::TextureDescriptor,
     ) -> RaiseResult<Option<P::Texture>>;
+    /// No Metal counterpart: [`new_texture`](GpuDevice::new_texture), with what a nil was for
+    /// ([`NilCause`]). The default answers every nil as [`NilCause::Other`].
+    fn new_texture_or_cause(
+        &self,
+        on: OnFault,
+        descriptor: &P::TextureDescriptor,
+    ) -> RaiseResult<Result<P::Texture, NilCause>> {
+        Ok(self.new_texture(on, descriptor)?.ok_or(NilCause::Other))
+    }
     /// sel: reserveResourceIndicesForResourceType:indices:indexCount: SPI
     /// (types 0, 1 and 5). `indexCount` is `indices.len()`.
     fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) -> RaiseResult<()>;
@@ -539,6 +548,14 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// sel: newBufferWithDescriptor: SPI — from a private `MTLBufferDescriptor` made from
     /// `desc`.
     fn new_buffer(&self, desc: BufferDesc<'_>) -> RaiseResult<Option<P::Buffer>>;
+    /// No Metal counterpart: [`new_buffer`](GpuDevice::new_buffer), with what a nil was for
+    /// ([`NilCause`]). The default answers every nil as [`NilCause::Other`].
+    fn new_buffer_or_cause(
+        &self,
+        desc: BufferDesc<'_>,
+    ) -> RaiseResult<Result<P::Buffer, NilCause>> {
+        Ok(self.new_buffer(desc)?.ok_or(NilCause::Other))
+    }
     /// sel: newHeapWithDescriptor: — from a heap descriptor made from `desc`, and that
     /// descriptor's `resourceOptions` read after the creation.
     fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<P>>;

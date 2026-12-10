@@ -26,7 +26,7 @@
 )]
 
 use super::shell::MIN_CONTENT;
-use crate::geometry;
+use crate::geometry::{self, Lead, Shape};
 
 /// A screen's pixels per host point, from its current mode's `pixel_density` and SDL's
 /// `content_scale` of it: the density where it is above 1 (Wayland at a scale above 1), else the
@@ -108,6 +108,152 @@ impl Units {
         let side = |points: i32| (f64::from(points) * self.per_point()).round() as i32;
         (side(MIN_CONTENT.0), side(MIN_CONTENT.1))
     }
+
+    /// The pixels SDL makes of `size`, one of its sizes, each way, none below 0.
+    fn pixels_of_size(self, size: (i32, i32)) -> (u64, u64) {
+        let side = |v: i32| u64::try_from(self.pixels_of(v)).unwrap_or(0);
+        (side(size.0), side(size.1))
+    }
+
+    /// The one size SDL takes that comes to `pixels` pixels, where one does: sizes a unit apart
+    /// are a pixel apart or more, so at most one does, and at a fractional scale some pixels have
+    /// none (at 1.5, 64 pixels lie between 42 and 43 points, 63 and 64.5 pixels).
+    fn size_of(self, pixels: u64) -> Option<i32> {
+        let guess = (pixels as f64 / self.pixels).round() as i64;
+        (guess - 1..=guess + 1)
+            .filter(|&size| size > 0 && self.pixels_of(size as i32) == pixels as i64)
+            .map(|size| size as i32)
+            .next()
+    }
+
+    /// The fewest steps of `shape` a window takes here: those that reach [`MIN_CONTENT`] on one
+    /// side (`Shape::min_steps`).
+    pub(crate) fn fewest_steps(self, shape: Shape) -> u64 {
+        shape.min_steps(self.pixels_of_size(self.min_content()))
+    }
+
+    /// The smallest size SDL takes, in its sizes, of a window that keeps `shape`: the fewest
+    /// steps ([`Units::fewest_steps`]) that have a size in SDL's sizes ([`Units::shaped`]).
+    pub(crate) fn fewest(self, shape: Shape) -> (i32, i32) {
+        self.shaped((0, 0), shape, Lead::Both)
+    }
+
+    /// The size SDL takes, in its sizes, of the most whole steps of `shape` inside `size`, led
+    /// by `lead` (`Shape::steps_led`), whose pixels SDL makes exactly those steps, never fewer
+    /// steps than [`Units::fewest_steps`]: at a fractional scale not every count of steps has a
+    /// size in points (at 1.5, 16:9's 2 steps, 64 x 36 pixels, have none), and the next fewer
+    /// that has one is taken, or, below the fewest, the next more.
+    pub(crate) fn shaped(self, size: (i32, i32), shape: Shape, lead: Lead) -> (i32, i32) {
+        let fewest = self.fewest_steps(shape);
+        let sized = |steps: u64| {
+            let (w, h) = shape.of(steps);
+            Some((self.size_of(w)?, self.size_of(h)?))
+        };
+        let most = shape.steps_led(self.pixels_of_size(size), lead, fewest);
+        (fewest..=most)
+            .rev()
+            .find_map(sized)
+            .or_else(|| (most + 1..most + 64).find_map(sized))
+            .unwrap_or(size)
+    }
+}
+
+/// A window's edge or corner, which Windows' sizing loop names (`WM_SIZING`'s `WMSZ_*`).
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "Windows alone sizes a drag's rectangle")
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    /// `WMSZ_LEFT`.
+    Left,
+    /// `WMSZ_RIGHT`.
+    Right,
+    /// `WMSZ_TOP`.
+    Top,
+    /// `WMSZ_TOPLEFT`.
+    TopLeft,
+    /// `WMSZ_TOPRIGHT`.
+    TopRight,
+    /// `WMSZ_BOTTOM`.
+    Bottom,
+    /// `WMSZ_BOTTOMLEFT`.
+    BottomLeft,
+    /// `WMSZ_BOTTOMRIGHT`.
+    BottomRight,
+}
+
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "Windows alone sizes a drag's rectangle")
+)]
+impl Edge {
+    /// The edge `WMSZ_*` `value` names (winuser.h: 1 left to 8 bottom right).
+    pub(crate) fn of_wmsz(value: usize) -> Option<Edge> {
+        Some(match value {
+            1 => Edge::Left,
+            2 => Edge::Right,
+            3 => Edge::Top,
+            4 => Edge::TopLeft,
+            5 => Edge::TopRight,
+            6 => Edge::Bottom,
+            7 => Edge::BottomLeft,
+            8 => Edge::BottomRight,
+            _ => return None,
+        })
+    }
+
+    /// The side the drag leads by: a side edge's width, the top or bottom edge's height, a
+    /// corner's both.
+    fn lead(self) -> Lead {
+        match self {
+            Edge::Left | Edge::Right => Lead::Width,
+            Edge::Top | Edge::Bottom => Lead::Height,
+            _ => Lead::Both,
+        }
+    }
+}
+
+/// Where Windows' sizing loop puts a window that keeps `shape`, whose person drags `edge` to the
+/// frame `rect` (screen pixels, in Win32's `RECT` order: left, top, right, bottom), with
+/// `chrome` the frame's borders past its content each side, in the same order: its content made the most whole steps inside the dragged size
+/// ([`Units::shaped`], led by the edge), at least the fewest. The edges the person dragged give
+/// up the difference, and the others stay: a drag of a side edge keeps the top edge and the
+/// opposite side, a drag of the top or bottom edge the left edge and the opposite one, and a
+/// corner's drag the opposite corner.
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "Windows alone sizes a drag's rectangle")
+)]
+pub(crate) fn shaped_drag(
+    edge: Edge,
+    rect: [i32; 4],
+    chrome: [i32; 4],
+    shape: Shape,
+    units: Units,
+) -> [i32; 4] {
+    let [left, top, right, bottom] = rect;
+    let content = (
+        right - left - chrome[0] - chrome[2],
+        bottom - top - chrome[1] - chrome[3],
+    );
+    let (w, h) = units.shaped(content, shape, edge.lead());
+    let (w, h) = (w + chrome[0] + chrome[2], h + chrome[1] + chrome[3]);
+    let from_left = |left: i32| (left, left + w);
+    let from_right = |right: i32| (right - w, right);
+    let from_top = |top: i32| (top, top + h);
+    let from_bottom = |bottom: i32| (bottom - h, bottom);
+    let ((l, r), (t, b)) = match edge {
+        Edge::Left => (from_right(right), from_top(top)),
+        Edge::Right => (from_left(left), from_top(top)),
+        Edge::Top => (from_left(left), from_bottom(bottom)),
+        Edge::Bottom => (from_left(left), from_top(top)),
+        Edge::TopLeft => (from_right(right), from_bottom(bottom)),
+        Edge::TopRight => (from_left(left), from_bottom(bottom)),
+        Edge::BottomLeft => (from_right(right), from_top(top)),
+        Edge::BottomRight => (from_left(left), from_top(top)),
+    };
+    [l, t, r, b]
 }
 
 /// The content size, in `units`, of a windowed window for a guest mode `mode`, on a screen whose
@@ -145,6 +291,26 @@ pub(crate) fn windowed_size(
             geometry::MODE_HEIGHT_STEP,
         ),
     )
+}
+
+/// [`windowed_size`] for a window that keeps `shape`: the most whole steps of it inside that
+/// size, whose pixels SDL makes exactly those steps ([`Units::shaped`]).
+pub(crate) fn windowed_size_shaped(
+    mode: (u16, u16),
+    usable: Option<(i32, i32)>,
+    title_room: f64,
+    units: Units,
+    shape: Shape,
+) -> (i32, i32) {
+    let per_point = units.per_point();
+    let room = usable.map_or((0.0, 0.0), |(w, h)| {
+        (
+            f64::from(w) / per_point,
+            f64::from(h) / per_point - title_room,
+        )
+    });
+    let (width, height) = geometry::initial_content_size(mode, room);
+    units.shaped((units.whole(width), units.whole(height)), shape, Lead::Both)
 }
 
 /// `size`, a content size in `units` the person gave a window, made the largest up to it whose
@@ -373,5 +539,159 @@ mod tests {
         assert_eq!(wayland_21.pixels_of(964), 2024);
         assert_eq!(wayland_21.aligned(974, 200, 16), 960);
         assert_eq!(wayland_21.pixels_of(960), 2016);
+    }
+
+    fn shape(w: u32, h: u32) -> Shape {
+        Shape::new(w, h).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    /// A window that keeps a shape opens at whole steps of it in pixels, at any scale: on
+    /// Wayland in points whose pixels are those steps, on X11 and Windows in the pixels
+    /// themselves; at 16:9 and 1920 x 1080 where that fits whole
+    #[test]
+    fn a_shaped_window_opens_at_whole_steps_at_any_scale() {
+        const ROOM: f64 = 48.0;
+        let sixteen_nine = shape(16, 9);
+        assert_eq!(
+            windowed_size_shaped(
+                (1920, 1080),
+                Some((2560, 1400)),
+                ROOM,
+                Units::new(1.0, 1.0),
+                sixteen_nine
+            ),
+            (1920, 1080)
+        );
+        for s in [
+            shape(16, 9),
+            shape(16, 10),
+            shape(4, 3),
+            shape(64, 27),
+            shape(7, 3),
+        ] {
+            let mode = s.default_size();
+            let mode = (mode.0 as u16, mode.1 as u16);
+            for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 2.1] {
+                let points = (
+                    (3840.0 / f64::from(scale)).round() as i32,
+                    (2160.0 / f64::from(scale)).round() as i32,
+                );
+                let wayland = Units::new(scale, 1.0);
+                let x11 = Units::new(1.0, scale);
+                for (units, usable) in [(wayland, points), (x11, (3840, 2160))] {
+                    let size = windowed_size_shaped(mode, Some(usable), ROOM, units, s);
+                    let pixels = units.pixels_of_size(size);
+                    assert!(s.holds(pixels), "{s:?} at {scale}: {size:?}, {pixels:?}");
+                }
+            }
+        }
+    }
+
+    /// The most whole steps inside a size, in SDL's sizes, at the scales desktops offer: the
+    /// pixels SDL makes of the size taken are whole steps, never fewer than the window's smallest
+    /// ([`Units::fewest`]: the fewest steps that reach the smallest content and have a size in
+    /// SDL's sizes), and inside the size given wherever more than the smallest fit in it. At 1.25,
+    /// 4:3's fewest steps, 21 (336 x 252 pixels), have no size in points, nor 22: the smallest is
+    /// 23 steps
+    #[test]
+    fn a_shaped_size_is_whole_steps_in_pixels_at_any_scale() {
+        for s in [
+            shape(16, 9),
+            shape(16, 10),
+            shape(4, 3),
+            shape(64, 27),
+            shape(7, 3),
+        ] {
+            for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 2.1, 2.25] {
+                for units in [Units::new(scale, 1.0), Units::new(1.0, scale)] {
+                    let least = units.pixels_of_size(units.fewest(s)).0 / s.step().0;
+                    assert!(least >= units.fewest_steps(s), "{s:?} {scale}");
+                    for w in (300..2600).step_by(37) {
+                        for h in (200..1600).step_by(41) {
+                            let shaped = units.shaped((w, h), s, Lead::Both);
+                            let pixels = units.pixels_of_size(shaped);
+                            assert!(s.holds(pixels), "{s:?} {scale}: {w}x{h} -> {shaped:?}");
+                            let steps = pixels.0 / s.step().0;
+                            assert!(steps >= least, "{s:?} {scale}: {w}x{h}");
+                            if steps > least {
+                                assert!(shaped.0 <= w && shaped.1 <= h, "{w}x{h} {shaped:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // At 1.5, 16:9's 2 steps (64 x 36 pixels) have no size in points.
+        assert_eq!(Units::new(1.5, 1.0).size_of(64), None);
+        assert_eq!(Units::new(1.5, 1.0).size_of(96), Some(64));
+        let wayland_125 = Units::new(1.25, 1.0);
+        assert_eq!(wayland_125.fewest_steps(shape(4, 3)), 21);
+        assert_eq!(
+            wayland_125.pixels_of_size(wayland_125.fewest(shape(4, 3))),
+            (368, 276)
+        );
+    }
+
+    /// A Windows drag of each edge and corner keeps the shape at every rectangle it passes
+    /// through: the content is whole steps, the dragged edges give up the difference, and the
+    /// opposite ones stay where they were
+    #[test]
+    fn a_windows_drag_keeps_the_shape_and_the_edges_not_dragged() {
+        let s = shape(16, 9);
+        let chrome = [8, 31, 8, 8];
+        let start = [100, 100, 100 + 1920 + 16, 100 + 1080 + 39];
+        for units in [Units::new(1.0, 1.0), Units::new(1.0, 1.5)] {
+            for edge in [
+                Edge::Left,
+                Edge::Right,
+                Edge::Top,
+                Edge::TopLeft,
+                Edge::TopRight,
+                Edge::Bottom,
+                Edge::BottomLeft,
+                Edge::BottomRight,
+            ] {
+                let mut rect = start;
+                for delta in [-7, -33, -1, -150, 12, 260, 3, -900, 40, 1] {
+                    // The pointer moves the dragged edges by `delta`.
+                    let [mut l, mut t, mut r, mut b] = rect;
+                    match edge {
+                        Edge::Left => l -= delta,
+                        Edge::Right => r += delta,
+                        Edge::Top => t -= delta,
+                        Edge::Bottom => b += delta,
+                        Edge::TopLeft => (l, t) = (l - delta, t - delta),
+                        Edge::TopRight => (r, t) = (r + delta, t - delta),
+                        Edge::BottomLeft => (l, b) = (l - delta, b + delta),
+                        Edge::BottomRight => (r, b) = (r + delta, b + delta),
+                    }
+                    let sized = shaped_drag(edge, [l, t, r, b], chrome, s, units);
+                    let content = (
+                        (sized[2] - sized[0] - 16) as u64,
+                        (sized[3] - sized[1] - 39) as u64,
+                    );
+                    assert!(s.holds(content), "{edge:?} {delta}: {content:?}");
+                    let kept = match edge {
+                        Edge::Left => [None, Some(rect[1]), Some(rect[2]), None],
+                        Edge::Right => [Some(rect[0]), Some(rect[1]), None, None],
+                        Edge::Top => [Some(rect[0]), None, None, Some(rect[3])],
+                        Edge::Bottom => [Some(rect[0]), Some(rect[1]), None, None],
+                        Edge::TopLeft => [None, None, Some(rect[2]), Some(rect[3])],
+                        Edge::TopRight => [Some(rect[0]), None, None, Some(rect[3])],
+                        Edge::BottomLeft => [None, Some(rect[1]), Some(rect[2]), None],
+                        Edge::BottomRight => [Some(rect[0]), Some(rect[1]), None, None],
+                    };
+                    for (side, kept) in kept.iter().enumerate() {
+                        if let Some(at) = kept {
+                            assert_eq!(sized[side], *at, "{edge:?} {delta}: side {side}");
+                        }
+                    }
+                    rect = sized;
+                }
+            }
+        }
+        assert_eq!(Edge::of_wmsz(1), Some(Edge::Left));
+        assert_eq!(Edge::of_wmsz(8), Some(Edge::BottomRight));
+        assert_eq!(Edge::of_wmsz(9), None);
     }
 }

@@ -3,6 +3,7 @@
  * (RgfxVideoChannel.hpp). Our own ObjC++.
  */
 
+#import "RgfxBuffer.h"
 #import "RgfxCommandObjects.h"
 #import "RgfxIOSurface.h"
 #import "RgfxMetalDevice.h"
@@ -470,10 +471,12 @@ namespace {
 // surface's 16-bit samples, the 10 bits high in each as P010 has them, for P010. False where the
 // surface is of another format or a texture is not made. Over the surface's pages where its block
 // is made here: the host reads a source's bytes on the CPU, so a device cache would only be one
-// more copy. The caller holds the session's lock.
+// more copy. The caller holds the session's lock. `luma` and `chroma` are the caller's strong
+// variables: an out-parameter left __autoreleasing parks both textures in the encoding thread's
+// autorelease pool each frame (tests/bundle_autorelease_check.py, --sources).
 bool sourceTextures(rgfx::video::Session *session, IOSurfaceRef source,
-                    const RgfxVideoEncodeSettings &settings, id<MTLTexture> *luma,
-                    id<MTLTexture> *chroma)
+                    const RgfxVideoEncodeSettings &settings, id<MTLTexture> __strong *luma,
+                    id<MTLTexture> __strong *chroma)
 {
 	const OSType format = IOSurfaceGetPixelFormat(source);
 	const bool deep = settings.format == RGFX_VIDEO_FORMAT_P010;
@@ -537,7 +540,9 @@ id<MTLBuffer> encodeOutput(rgfx::video::Session *session, size_t bytes)
 		free.clear();
 	}
 	id<MTLBuffer> b = [session->device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-	return b != nil && b.contents != nullptr ? b : nil;
+	// Read without a message, which would park the buffer in the caller's autorelease pool
+	// (RgfxBufferContents).
+	return RgfxBufferContents(b) != nullptr ? b : nil;
 }
 
 } // namespace

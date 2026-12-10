@@ -75,6 +75,10 @@ pub use host_os::make_ended;
 /// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
 /// (`os/<os>/thread_times.rs`).
 pub(crate) use host_os::thread_times;
+/// The views mapped from their files as more than one dma-buf holds, and the most runs of one, on
+/// Linux (`os/linux/import.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::views_past_one_dma_buf;
 /// Whether views are mapped from their files for the imports of their pages, and whether those
 /// more than one dma-buf holds are, on Linux, and those settings cleared for a test while it
 /// holds them (`os/linux/import.rs`).

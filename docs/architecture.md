@@ -525,8 +525,8 @@ so a block that takes a recursive lock its caller holds would re-enter it.
   with the first window or the first look at the host's screens, where SDL's video is initialized
   and every SDL call but a render thread's Vulkan surface is made: the window's opening, changes and
   end, its input and the host's window callbacks, one at a time. The process's main thread is never
-  used or waited for. The render thread presents on a queue made for presenting, which the runtime
-  keeps apart from the guest's queues where the device has one to spare.
+  used or waited for. The render thread presents on the runtime's own queue, under the lock every
+  submission of the runtime takes, on every device.
 - On Linux with glibc, the heap's trim thread (`reims-vgpu.heap-trim`, 256 KiB, started by the
   platform). It starts at the first pipeline make of 250 ms or more, and never ends. After such a
   make it hands back to Linux the heap that the make's translation left free, one trim at a time
@@ -956,9 +956,9 @@ write-back.
 
 The guest's Shared pool (`pool.rs`, api.md "The guest's Shared pool") is a range of guest physical
 addresses with no RAM under it. The host names the addresses it can give in the config, and the
-device takes as many as its GPU device's memory heaps hold, every heap summed (`pool_range` in
-`graphics.rs`, `PoolConfig::sized`, the sum from `GpuDevice::memory_heaps_total`), which the host
-then reserves (`rvg_graphics_device_pool_range`). The pool's taker takes Shared blocks from its
+device takes as many as its GPU device's memory heaps hold, every heap summed, at most the guest's
+RAM that the config's memory map holds (`pool_range` in `graphics.rs`, `PoolConfig::sized`, the
+sum from `GpuDevice::memory_heaps_total`), which the host then reserves (`rvg_graphics_device_pool_range`). The pool's taker takes Shared blocks from its
 block source for the pool's own asks, and a take that fits no piece takes a block of its own length
 on its context's take worker, so only that take waits for the source's allocation. The pool's thread
 places each block, the takes' first, at the range's lowest free 2 MiB-aligned address, carves a

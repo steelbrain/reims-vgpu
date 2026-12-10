@@ -30,6 +30,7 @@
 //!   (when the window asks, its words, and what an answer does), with each OS's question in its
 //!   `native` side: on Linux one the library draws in the window (`native/sdl_thread/question`);
 //! - the host's screens ([`screens`]), as the OS lists them;
+//! - reims-vgpu's icon, which the Dock or the task bar shows for the windows (`icon`);
 //! - what the host is told on stderr of whether a window shows (`told`);
 //! - the window itself: [`handle`] (the [`Window`] the display holds), and its OS side
 //!   (`native`, one directory per OS behind one file). On macOS (`native/macos/`) that is the
@@ -56,6 +57,7 @@ pub mod game;
 pub mod geometry;
 pub mod grab;
 pub mod handle;
+mod icon;
 pub mod keymap;
 pub mod keys;
 mod native;
@@ -70,6 +72,15 @@ pub mod winsys;
 // `macos-sdl` feature, behind `REIMS_VGPU_WINDOW_IMPL`.
 #[cfg(any(target_os = "linux", target_os = "windows", feature = "macos-sdl"))]
 mod sdl;
+
+/// Checks of a window that keeps a shape that need the process's main thread, which AppKit runs
+/// on: the `shape_checks` test, a harness of its own, runs them (`tests/shape_checks.rs`). Not
+/// part of the API.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub mod shape_checks {
+    pub use crate::native::shape_checks::*;
+}
 
 pub use config::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, CloseFn, KeyFn, Landed,

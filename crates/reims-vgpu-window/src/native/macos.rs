@@ -25,6 +25,7 @@ mod main_thread;
 mod metal_surface;
 mod render;
 mod screens;
+pub(crate) mod shape_checks;
 mod shell;
 mod view;
 // SDL3's window, or, without the `macos-sdl` feature, none.

@@ -831,11 +831,13 @@ fn audio_backend<'a>(vm: &'a Vm, ctx: &'a Ctx) -> &'a str {
         .unwrap_or(&ctx.audio_backend)
 }
 
-/// QEMU's DirectSound (`dsound`) opens Windows' output and recording devices as QEMU starts, and
-/// QEMU ends where there is no output device. Where Windows has none, the VM's sound goes to
-/// `none`; where it has no recording device, the input device alone gets an audiodev of its own,
-/// `none`, so the guest records silence. What it returns: the backend of `snd0`, and whether the
-/// input device is apart. Every other backend is as the VM names it.
+/// QEMU's DirectSound (`dsound`) opens Windows' output and recording devices as its voices start,
+/// and a voice whose device is missing tries again once a second: an output voice meanwhile drops
+/// the guest's audio, and an input voice gives the guest nothing (docs/qemu.md, "Windows hosts:
+/// sound"). Where Windows has no output device, the VM's sound goes to `none`; where it has no
+/// recording device, the input device alone gets an audiodev of its own, `none`, so the guest
+/// records silence. What it returns: the backend of `snd0`, and whether the input device is
+/// apart. Every other backend is as the VM names it.
 pub fn sound_routing(backend: &str, devices: crate::os::SoundDevices) -> (&str, bool) {
     match backend {
         "dsound" if !devices.output => ("none", false),
@@ -2461,8 +2463,8 @@ pub(crate) mod tests {
         assert!(!inv.args.iter().any(|a| a.contains("virtio-sound")));
     }
 
-    /// On DirectSound, which opens Windows' devices as QEMU starts: with no recording device the
-    /// input device records from an audiodev of its own, `none`, and with no output device the
+    /// On DirectSound, which opens Windows' devices as its voices start: with no recording device
+    /// the input device records from an audiodev of its own, `none`, and with no output device the
     /// VM's sound is all `none`, each said at the start; the other backends, and `none` itself,
     /// are as the VM names them whatever the host has.
     #[test]

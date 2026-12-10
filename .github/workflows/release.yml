@@ -8,17 +8,24 @@
 # head's own; a weekly is never deleted.
 #
 # Each platform's build is scripts/install-ctl.sh, as a user's install runs it, into a staging
-# directory. .github/release.sh packs what it installed into an archive, and checks the archive
-# unpacked in an empty directory, with no install and no checkout. The publish job writes
-# SHA256SUMS over the archives and attaches all of them to each release it makes.
+# directory. The Linux builds run in Debian 13's container, so the archives link Debian 13's
+# libraries and need its glibc, release.sh's GLIBC_FLOOR, or a newer one. .github/release.sh packs
+# what the install holds into an archive, with the guest's kexts and option ROM its reims-ctl
+# embeds, and checks the archive unpacked in an empty directory, with no install and no checkout:
+# on Linux, that each of its programs loads in the container and needs no newer glibc, and on
+# every platform, that the guest's files are the bytes its reims-ctl embeds. The publish job
+# writes SHA256SUMS over the archives and attaches all of them to each release it makes.
 #
 # Beside those builds, from the same commit and with the same version, the Reims OS job builds
 # Reims OS (os/): its packages (os/build-pkgs.sh), reims-vgpu's among them, a build of the commit
-# of its own against Arch Linux's libraries rather than the Linux archive, which links Ubuntu's;
-# and its installer ISO (os/build-iso.sh), which carries them. The check job installs the packages
-# in new containers (os/check-pkgs.sh). Where both pass, the release gets the ISO and its package
-# list too, and SHA256SUMS covers them; where either fails, the binaries are published all the
-# same, the release's notes say that Reims OS's jobs failed, and the run ends failed.
+# of its own against Arch Linux's libraries rather than the Linux archive, which links Debian's;
+# and its installer ISO (os/build-iso.sh), which carries them; then it boots each of the ISO's UEFI
+# entries and its BIOS entry in a VM with KVM (os/check-boot.sh), and fails where the runner gives
+# no KVM, and checks what the installer's driver step, chwd, gives an NVIDIA card
+# (os/check-chwd.sh). The check job installs the packages in new containers (os/check-pkgs.sh).
+# Where both pass, the release gets the ISO and its package list too, and SHA256SUMS covers them;
+# where either fails, the binaries are published all the same, the release's notes say that Reims
+# OS's jobs failed, and the run ends failed.
 #
 # A push that changes this file, .github/release.sh, os/, scripts/install-ctl.sh (each platform's
 # build) or scripts/install.ps1 (which runs install-ctl.sh on a user's Windows), on any branch but
@@ -118,11 +125,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux-x86_64, runner: ubuntu-26.04, shell: bash }
-          - { platform: linux-arm64, runner: ubuntu-26.04-arm, shell: bash }
+          # In Debian 13's container: release.sh's GLIBC_FLOOR is its glibc. The image is debian:13
+          # by its digest, the tag's index for both platforms as Docker Hub served it on 2026-12-10,
+          # so that every build runs the same system; it moves only with GLIBC_FLOOR.
+          - { platform: linux-x86_64, runner: ubuntu-26.04, shell: bash,
+              container: 'debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2' }
+          - { platform: linux-arm64, runner: ubuntu-26.04-arm, shell: bash,
+              container: 'debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2' }
           - { platform: macos-arm64, runner: macos-26, shell: bash }
           # In MSYS2's CLANG64, as scripts/install.ps1 runs install-ctl.sh.
           - { platform: windows-x86_64, runner: windows-2025, shell: 'msys2 {0}' }
+    # None on macOS and Windows, whose builds run on the runner itself.
+    container: ${{ matrix.container }}
     defaults:
       run:
         shell: ${{ matrix.shell }}
@@ -137,6 +151,19 @@ jobs:
       GIT_CONFIG_KEY_0: url.https://github.com/qemu/.insteadOf
       GIT_CONFIG_VALUE_0: https://gitlab.com/qemu-project/
     steps:
+      # In the container, as root: debconf asking no questions; git, for the checkout below to be
+      # a repository with vendor/qemu (without it, the action downloads the tree as an archive,
+      # with no submodule); sudo, which install-ctl.sh installs its packages through; and the
+      # checkout, which the runner's user owns, taken as safe by git. And libseccomp-dev, which
+      # GitHub's Ubuntu runners hold and install-ctl.sh does not install, so that QEMU keeps its
+      # -sandbox, as the archives built on those runners had it.
+      - name: The container's git, sudo and libseccomp
+        if: matrix.container
+        run: |
+          echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates sudo libseccomp-dev
+          git config --global --add safe.directory '*'
       # vendor/qemu alone, at its gitlink; none of QEMU's own submodules.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -202,7 +229,9 @@ jobs:
   # devtmpfs in the tree it fills. The packages carry the run's version: build-pkgs.sh reads it
   # from the commit as release.sh's `version` does, and the job checks that the two agree. The
   # ISO, reimsos-<version>-x86_64.iso, must stay under 2 GiB, the most a release takes in one
-  # file: build-iso.sh fails this job, and this job alone, where it is not.
+  # file: build-iso.sh fails this job, and this job alone, where it is not. A boot entry that
+  # fails its check (os/check-boot.sh), or a runner with no KVM to boot it, fails this job alone
+  # too, as does a failed check of chwd's choice for NVIDIA's cards (os/check-chwd.sh).
   os:
     name: Reims OS
     needs: version
@@ -237,6 +266,7 @@ jobs:
           got=$(cat "$GITHUB_WORKSPACE/out/repo/version.txt")
           [ "$got" = "$VERSION" ] || { echo "::error::the packages' version is $got, not the run's $VERSION"; exit 1; }
       - name: os/build-iso.sh
+        id: iso
         run: |
           os/build-iso.sh --out "$GITHUB_WORKSPACE/out/iso" --work /tmp/reimsos-work \
             --repo "$GITHUB_WORKSPACE/out/repo" --version "$VERSION"
@@ -256,6 +286,51 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # The ISO booted in a VM with KVM, each UEFI entry and the BIOS entry once, a UEFI entry
+      # twice where OVMF stalls before systemd-boot (os/check-boot.sh): the container is
+      # privileged, so it sees the runner's /dev/kvm. Its first line says whether there is one,
+      # and each entry's line its seconds to the live session and its restarts. Without KVM it
+      # boots nothing and fails, so this job fails and the release's notes say that Reims OS's
+      # jobs failed. The VMs run on the QEMU that reims-ctl runs, from the reims-vgpu package
+      # os/build-pkgs.sh built above (whose dependencies that step installed): its UEFI firmware
+      # and SeaBIOS are the ones its install carries, the check's defaults for that QEMU.
+      - name: os/check-boot.sh
+        id: check-boot
+        timeout-minutes: 10
+        run: |
+          if [ -c /dev/kvm ]; then
+            echo "REIMSOS-ISO-CHECK kvm=present"
+          else
+            echo "REIMSOS-ISO-CHECK kvm=absent"
+            echo "::error::this runner gives no KVM (/dev/kvm): the ISO's boot entries were not booted"
+            exit 1
+          fi
+          pacman -U --noconfirm "$GITHUB_WORKSPACE"/out/repo/reims-vgpu-[0-9]*-x86_64.pkg.tar.zst
+          pacman -S --noconfirm --needed python
+          QEMU=/opt/reims-vgpu/qemu/bin/qemu-system-x86_64 \
+            os/check-boot.sh "$GITHUB_WORKSPACE/out/iso" "$GITHUB_WORKSPACE/out/check-boot"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.check-boot.outcome != 'skipped' }}
+        with:
+          name: reimsos-check-boot
+          path: out/check-boot/
+          if-no-files-found: ignore
+          retention-days: 7
+      # What the installer's driver step, chwd, gives an NVIDIA card (os/check-chwd.sh), with the
+      # ISO's own chwd and profiles: NVIDIA's open modules for a fake Turing card and a fake
+      # 50-series one, those packages found in the repositories on the build's day, and the
+      # prebuilt module built for the ISO's kernel. It mounts a fake PCI tree in a mount namespace
+      # of its own, which the privileged container allows; where it cannot, it fails, and so does
+      # this job. It runs whether or not the boot check passed.
+      - name: os/check-chwd.sh
+        if: ${{ !cancelled() && steps.iso.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          os/check-chwd.sh "$GITHUB_WORKSPACE/out/iso" "$GITHUB_WORKSPACE/out/check-chwd" || {
+            echo "::error::os/check-chwd.sh failed: $(grep -h 'result=fail' \
+              "$GITHUB_WORKSPACE/out/check-chwd/summary.txt" 2> /dev/null | head -n 3 | tr '\n' ' ')"
+            exit 1
+          }
 
   # Reims OS's packages installed, each check in a new container of its own: a fresh install with
   # its first start's migrations, and pacman's refusal of a package whose bytes are not the

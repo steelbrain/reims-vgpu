@@ -15,8 +15,9 @@
 //!   A move is sent where that pixel changes. A click in the image is sent, the one that focuses
 //!   the window too; a click outside the image is not sent and starts nothing. A button's release
 //!   is sent wherever it happens. The left, middle and right buttons and the two side buttons
-//!   each have their bit. Nothing holds the host's pointer but a game's lock and a drag gone on
-//!   onto another display, below.
+//!   each have their bit. Nothing holds the host's pointer but a game's lock, a drag gone on
+//!   onto another display and, where no warp moves the host's pointer, the pointer such a drag
+//!   left there, below.
 //! - **The wheel** over the image, once the guest has a mode: SDL's whole notches as wheel
 //!   notches, or, where the host takes smooth scrolling, each event's distance at
 //!   [`crate::scroll::POINTS_PER_LINE`] points a line, with its notches, in no gesture (SDL gives
@@ -67,8 +68,11 @@
 //!   changes, on whichever display it lands on, through that display's window; the wheel goes on
 //!   where the pointer is. Back over the window's display, out of reach of the edge, the pointer
 //!   is unlocked there and is the window's again; the drag's last button up while away unlocks
-//!   it where it is, moved nowhere, the guest's cursor left where the drag took it; the release
-//!   chord, losing the keyboard and closing unlock it where it was held.
+//!   it where it is, moved nowhere, the guest's cursor left where the drag took it, except where
+//!   no warp can move the host's pointer (a Wayland session), where it stays locked and away,
+//!   its moves and buttons going on to the guest's desktop, until it comes back over the
+//!   window's display (`Input::stays_away`); the release chord, losing the keyboard and closing
+//!   unlock it where it was held.
 
 use std::sync::Arc;
 
@@ -202,6 +206,12 @@ pub(crate) struct Input {
     game: Game,
     /// A close's question is open over the window: nothing reaches the guest (the module doc).
     question: bool,
+    /// Whether a drag that went past the edge and ended over another display keeps the pointer
+    /// gone there: where no warp can move the host's pointer onto that display's window (a
+    /// Wayland session, `sdl::warp_moves_the_pointer`), the locked pointer goes on driving the
+    /// guest's cursor over the guest's desktop, its buttons with it, until the cursor comes back
+    /// over this window's display, where the host's pointer is let go over it.
+    stays_away: bool,
 }
 
 impl std::fmt::Debug for Input {
@@ -234,6 +244,13 @@ impl Input {
             motion,
             ..Input::default()
         }
+    }
+
+    /// `self`, a drag's end over another display keeping the pointer gone there where `on`
+    /// ([`Self::stays_away`]).
+    pub(crate) fn staying_away_after_drops(mut self, on: bool) -> Input {
+        self.stays_away = on;
+        self
     }
 
     /// Whether a drag has gone past the image's edge.
@@ -469,7 +486,14 @@ impl Input {
         if self.away.is_away() {
             self.away_buttons();
             if self.buttons == 0 {
-                self.drag_ended_away();
+                if self.stays_away {
+                    log::debug!(
+                        target: "reims_vgpu_window",
+                        "the drag ended past the image's edge: the pointer stays on the guest's desktop until it comes back over this display"
+                    );
+                } else {
+                    self.drag_ended_away();
+                }
             }
             return;
         }
@@ -1318,6 +1342,138 @@ mod tests {
             vec![pointer(130, 52, 0)],
             "the guest's cursor is elsewhere: sent"
         );
+    }
+
+    /// Where no warp moves the host's pointer (Wayland), a drag's end over another display keeps
+    /// the pointer there: its moves and clicks go on to the guest's desktop, the window sending
+    /// no pointer of its own, not even for a place SDL reports over it, and it comes back only
+    /// over the window's own display, out of reach of the edge, let go over the guest's cursor
+    /// there.
+    #[test]
+    fn a_drop_over_another_display_stays_there_where_no_warp_moves_the_pointer() {
+        let desktop = Arc::new(RightOfIt::default());
+        let beyond: Arc<dyn PointerBeyond> = desktop.clone();
+        let mut input = Input::with_links(Some(beyond), None).staying_away_after_drops(true);
+        input.focus_gained();
+        input.moved(&at((90.0, 25.0)));
+        input.button_down(BUTTON_LEFT, &at((90.0, 25.0)));
+        input.moved(&at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), Some(Hold::Lock));
+        assert_eq!(
+            input.take(),
+            vec![pointer(180, 50, 0), pointer(180, 50, BUTTON_LEFT)]
+        );
+        input.moved_by((10.0, 0.0), &at((99.9, 25.0)));
+        input.button_up(BUTTON_LEFT, &at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), None, "not let go");
+        assert!(input.is_away(), "still on the guest's desktop");
+        // A place SDL reports over the window while the pointer is away is the lock's own.
+        input.moved(&at((60.0, 25.0)));
+        input.button_down(BUTTON_LEFT, &at((99.9, 25.0)));
+        input.button_up(BUTTON_LEFT, &at((99.9, 25.0)));
+        input.moved_by((5.0, 0.0), &at((99.9, 25.0)));
+        assert_eq!(
+            desktop.told(),
+            [
+                "0 199,50 1",
+                "1 19,50 1",
+                "1 19,50 0",
+                "1 19,50 1",
+                "1 19,50 0",
+                "1 29,50 0"
+            ]
+        );
+        assert!(
+            input.take().is_empty(),
+            "the window sends no pointer of its own after the drop"
+        );
+        // Back over the window's own display, out of reach of the edge: let go there.
+        input.moved_by((-60.0, 0.0), &at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), Some(Hold::Unlock((54.75, 25.25))));
+        assert!(!input.is_away());
+        assert_eq!(desktop.told(), ["0 109,50 0", "back"]);
+        assert!(input.take().is_empty());
+    }
+
+    /// An input whose window has the keyboard, with `desktop` beyond its image's edges, where no
+    /// warp moves the host's pointer, after a drag went past the edge onto display 1 and ended
+    /// there, kept away (`Input::stays_away`); what it sent and the desktop was told, taken.
+    fn dropped_and_kept_away(desktop: &Arc<RightOfIt>) -> Input {
+        let beyond: Arc<dyn PointerBeyond> = desktop.clone();
+        let mut input = Input::with_links(Some(beyond), None).staying_away_after_drops(true);
+        input.focus_gained();
+        input.moved(&at((90.0, 25.0)));
+        input.button_down(BUTTON_LEFT, &at((90.0, 25.0)));
+        input.moved(&at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), Some(Hold::Lock));
+        input.moved_by((10.0, 0.0), &at((99.9, 25.0)));
+        input.button_up(BUTTON_LEFT, &at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), None, "not let go");
+        assert!(input.is_away());
+        input.take();
+        desktop.told();
+        input
+    }
+
+    /// Kept away after a drop (Wayland), a second drag over the other display ends there kept
+    /// away too, with no drop; a drag from there back over the window's own display, out of reach
+    /// of the edge, is the window's again with its button still held, the host's pointer let go
+    /// over the guest's cursor, and the window sends the rest of it, its button's up too.
+    #[test]
+    fn a_second_drop_stays_away_and_a_drag_back_over_the_window_s_display_is_the_window_s() {
+        let desktop = Arc::new(RightOfIt::default());
+        let mut input = dropped_and_kept_away(&desktop);
+        input.button_down(BUTTON_LEFT, &at((99.9, 25.0)));
+        input.moved_by((20.0, 0.0), &at((99.9, 25.0)));
+        input.button_up(BUTTON_LEFT, &at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), None, "not let go");
+        assert!(input.is_away());
+        assert_eq!(desktop.told(), ["1 19,50 1", "1 59,50 1", "1 59,50 0"]);
+        input.button_down(BUTTON_LEFT, &at((99.9, 25.0)));
+        input.moved_by((-60.0, 0.0), &at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), None, "within reach of the edge");
+        input.moved_by((-20.0, 0.0), &at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), Some(Hold::Unlock((49.75, 25.25))));
+        assert!(!input.is_away());
+        assert_eq!(
+            desktop.told(),
+            ["1 59,50 1", "0 139,50 1", "0 99,50 1", "back"]
+        );
+        assert!(input.take().is_empty());
+        input.moved(&at((40.0, 25.0)));
+        input.button_up(BUTTON_LEFT, &at((40.0, 25.0)));
+        assert_eq!(
+            input.take(),
+            vec![pointer(80, 50, BUTTON_LEFT), pointer(80, 50, 0)]
+        );
+        assert!(desktop.told().is_empty(), "no drop");
+    }
+
+    /// Kept away after a drop (Wayland), the release chord, losing the keyboard (a click on
+    /// another of the host's windows takes it) or closing gives the window the host's pointer
+    /// where it was held, the desktop told it is back: nothing keeps it away for good.
+    #[test]
+    fn letting_go_after_a_drop_kept_away_gives_the_pointer_back_where_it_was_held() {
+        let desktop = Arc::new(RightOfIt::default());
+        let mut input = dropped_and_kept_away(&desktop);
+        input.key(0xE0, true, false);
+        input.key(0xE2, true, false);
+        input.key(0xE3, true, false);
+        assert!(!input.holds_keyboard() && !input.is_away());
+        assert_eq!(input.take_hold(), Some(Hold::Unlock((99.9, 25.0))));
+        assert_eq!(desktop.told(), ["back"]);
+
+        let mut input = dropped_and_kept_away(&desktop);
+        input.focus_lost();
+        assert!(!input.is_away());
+        assert_eq!(input.take_hold(), Some(Hold::Unlock((99.9, 25.0))));
+        assert_eq!(desktop.told(), ["back"]);
+
+        let mut input = dropped_and_kept_away(&desktop);
+        input.closing();
+        assert!(!input.is_away());
+        assert_eq!(input.take_hold(), Some(Hold::Unlock((99.9, 25.0))));
+        assert_eq!(desktop.told(), ["back"]);
     }
 
     /// The release chord, losing the keyboard or closing while away gives the window the host's

@@ -55,7 +55,7 @@ use super::cursor::CursorCache;
 use super::os::{self, Input};
 use super::{c_string, sdl_error};
 use crate::close::{self, Answer, Step};
-use crate::geometry::{self, Layout};
+use crate::geometry::{self, Layout, Shape};
 use crate::handle::Window;
 
 /// The guest's mode a window is sized for before the guest sets one or the display offers one.
@@ -163,9 +163,11 @@ pub(crate) fn window_layout(
     density: f64,
     insets: geometry::Insets,
     mode: Option<(u16, u16)>,
+    shape: Option<Shape>,
     screen_scale: impl FnOnce(f64) -> f64,
 ) -> Layout {
-    geometry::layout(bounds, density, insets, mode).on_screen_of(screen_scale(density))
+    geometry::layout_shaped(bounds, density, insets, mode, shape)
+        .on_screen_of(screen_scale(density))
 }
 
 /// Opens `window`'s SDL window (the module doc), unless the window has ended.
@@ -380,10 +382,11 @@ impl Shell {
                     );
                 }
                 // On Windows a size of the person's becomes the next the guest is offered whole
-                // first, and the window is laid out at that size, as SDL tells it.
-                #[cfg(windows)]
+                // first, and on Linux and Windows a window that keeps a shape takes whole steps
+                // of it: the window is laid out at that size, as SDL tells it.
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
                 let refitted = os::resized(self, size);
-                #[cfg(not(windows))]
+                #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                 let refitted = false;
                 if !refitted {
                     self.relayout();
@@ -497,7 +500,8 @@ impl Shell {
             return;
         };
         let insets = os::insets(self);
-        let layout = window_layout(bounds, density, insets, self.window.mode(), |density| {
+        let (mode, shape) = (self.window.mode(), self.window.shape());
+        let layout = window_layout(bounds, density, insets, mode, shape, |density| {
             os::screen_scale(self, density)
         });
         if layout != self.layout || density.to_bits() != self.density.to_bits() {
@@ -749,6 +753,23 @@ fn ended(c: &mut impl Closing) {
     c.let_go_at_the_end();
     c.flush();
     c.ungrab();
+}
+
+/// Whether a window waits for the person's drag to end before it takes whole steps of its shape
+/// (X11: `native/sdl_thread/sdl.rs`, `settle`), for which the UI thread looks again soon.
+#[cfg(target_os = "linux")]
+pub(crate) fn settling() -> bool {
+    !each_open(|s| (!s.closed && os::settling(s)).then_some(())).is_empty()
+}
+
+/// Each window that waits for the person's drag to end takes whole steps of its shape where the
+/// drag has ended (`native/sdl_thread/sdl.rs`, `settle`).
+#[cfg(target_os = "linux")]
+pub(crate) fn settle() {
+    let ids = each_open(|s| (!s.closed && os::settling(s)).then(|| s.window.id()));
+    for id in ids {
+        with_shell(id, os::settle);
+    }
 }
 
 /// The compositor took the keyboard from the window that has it with no focus change SDL reports

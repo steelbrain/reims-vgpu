@@ -8,11 +8,17 @@
 #   .github/release.sh package PLATFORM VERSION STAGE OUT
 #       The archive of what scripts/install-ctl.sh installed into STAGE (its XDG_DATA_HOME is
 #       STAGE/data, its CARGO_INSTALL_ROOT STAGE/cargo), written into OUT as
-#       reims-vgpu-VERSION-PLATFORM.tar.gz, or .zip on Windows; prints the archive's path.
+#       reims-vgpu-VERSION-PLATFORM.tar.gz, or .zip on Windows; prints the archive's path. Beside
+#       the programs it holds the guest's side that reims-ctl embeds, at their paths in this
+#       checkout (GUEST_FILES): the guest's kext sets and the device's option ROM, with their
+#       records.
 #   .github/release.sh check ARCHIVE PLATFORM VERSION
-#       Unpacks ARCHIVE into an empty directory and runs it there, with no install and no
-#       checkout: each program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or
-#       doctor's QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
+#       Unpacks ARCHIVE into an empty directory and checks it there, with no install and no
+#       checkout. First what it holds: on Linux, that each of its ELF files loads on this host,
+#       every library, version and symbol it names bound (ldd -r), and needs no glibc newer than
+#       GLIBC_FLOOR; on every platform, that the guest's files are the bytes its reims-ctl
+#       embeds. Then it runs it: each program's version, QEMU's, and a VM's QEMU command (on
+#       x86-64 hosts) or doctor's QEMU line (on arm64 hosts, whose VMs are made from an IPSW).
 #   .github/release.sh routes ARCHIVE PLATFORM VERSION STAGE
 #       This commit built as a user builds it, with no version given, so each build reads it from
 #       git: by scripts/install-ctl.sh --skip-qemu, keeping the QEMU STAGE holds, and then by that
@@ -66,6 +72,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # A weekly's tag is the version; a nightly's is the version after `nightly-`.
 VERSION_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}'
+# The newest glibc a Linux archive may need: Debian 13's, the system release.yml builds the Linux
+# archives on, so that they run there and on the distributions with a newer glibc. release.yml
+# names Debian 13's image by its digest, which moves with this and only with it.
+GLIBC_FLOOR=2.41
+# What an archive carries of the guest's side, at its path in the checkout: the kext sets
+# reims-ctl adds to an x86-64 VM's OpenCore image and to an arm64 VM's Ambrosia bundle, and the
+# device's option ROM, each with the record of what it was built from. reims-ctl embeds each
+# (crates/reims-ctl/src/prebuilt.rs); the archive gives them as files, of its own build.
+GUEST_FILES=(guest/prebuilt guest/prebuilt-arm64e firmware/prebuilt/ReimsGraphics.rom
+  firmware/prebuilt/ReimsGraphics.toml)
 
 die() {
   echo "release.sh: $*" >&2
@@ -98,8 +114,9 @@ deb_of() {
 }
 
 # msys2_ours PACKAGE: reims-vgpu's copies of the licence texts of the MSYS2 package PACKAGE,
-# which installs none, a path below the checkout a line: the texts its licence (pacman -Qi's
-# Licenses) names, and the package's own notices, each beside a SOURCE naming where it came from.
+# which installs none, or none that is one, a path below the checkout a line: the texts its
+# licence (pacman -Qi's Licenses) names, and the package's own notices, each beside a SOURCE
+# naming where it came from.
 # LGPL-3.0 is GPL-3.0's terms with permissions added, so GPL-3.0's text goes with it.
 msys2_ours() {
   case ${1#mingw-w64-clang-x86_64-} in
@@ -114,41 +131,49 @@ msys2_ours() {
         .github/third-party/libidn2/COPYING.unicode
       ;;
     gnutls) printf '%s\n' LICENSES/LGPL-2.1-or-later.txt LICENSES/GPL-3.0-or-later.txt ;;
+    # gst-plugins-base's one file named for a licence is license-translations.dict, the names of
+    # licences in other languages, not a licence's text.
+    gst-plugins-base | gstreamer) printf '%s\n' LICENSES/LGPL-2.1-or-later.txt ;;
+    # BSD-2-Clause and GPL-2.0-or-later: the library, liblz4, is under the BSD-2-Clause, whose
+    # terms, with lz4's copyright line, are the comment atop its lz4.h; its programs are under
+    # the GPL.
+    lz4) printf '%s\n' .github/third-party/lz4/BSD-2-Clause.txt LICENSES/GPL-2.0-or-later.txt ;;
     # BSD-3-Clause, whose terms are p11-kit's own COPYING.
     p11-kit) printf '%s\n' .github/third-party/p11-kit/COPYING ;;
   esac
 }
 
 # msys2_licences PACKAGE DIR: copies the licence texts of the MSYS2 package PACKAGE into DIR, and
-# says where they came from: the files the package installs into share/licenses; else those it
-# installs elsewhere (share/doc and the like) named COPYING, LICENSE, LICENCE or NOTICE; else
-# reims-vgpu's copies, msys2_ours. A package with none of them stops the packing.
+# says where they came from: reims-vgpu's copies, where msys2_ours keeps them for PACKAGE; else
+# the files the package installs into share/licenses; else those it installs elsewhere
+# (share/doc and the like) named COPYING, LICENSE, LICENCE or NOTICE. A package with none of
+# them stops the packing.
 msys2_licences() {
   local pkg=$1 dir=$2 files f to names=() ours
-  files=$(pacman -Qlq "$pkg" | grep '^/clang64/share/licenses/.*[^/]$' ||
-    pacman -Qlq "$pkg" | grep -iE '^/clang64/.*/(copying|licen[cs]e|notice)[^/]*$' || true)
-  if [[ -n $files ]]; then
+  ours=$(msys2_ours "$pkg")
+  if [[ -n $ours ]]; then
+    mkdir -p "$dir"
     while read -r f; do
-      to=${f#/clang64/share/licenses/}
-      to=${to#/clang64/}
-      mkdir -p "$(dirname "$dir/$to")"
-      cp "$f" "$dir/$to"
-      names+=("$to")
-    done <<<"$files"
-    echo "    Licence texts, the package's own: ${names[*]}."
+      cp "$ROOT/$f" "$dir/"
+      names+=("${f##*/}")
+    done <<<"$ours"
+    echo "    Licence texts, reims-vgpu's copies: ${names[*]}."
+    while read -r f; do
+      [[ ! -f $ROOT/${f%/*}/SOURCE ]] || echo "    $(cat "$ROOT/${f%/*}/SOURCE")"
+    done <<<"$ours"
     return 0
   fi
-  ours=$(msys2_ours "$pkg")
-  [[ -n $ours ]] || die "$pkg installs no licence file, and release.sh keeps no text for it (msys2_ours)"
-  mkdir -p "$dir"
+  files=$(pacman -Qlq "$pkg" | grep '^/clang64/share/licenses/.*[^/]$' ||
+    pacman -Qlq "$pkg" | grep -iE '^/clang64/.*/(copying|licen[cs]e|notice)[^/]*$' || true)
+  [[ -n $files ]] || die "$pkg installs no licence file, and release.sh keeps no text for it (msys2_ours)"
   while read -r f; do
-    cp "$ROOT/$f" "$dir/"
-    names+=("${f##*/}")
-  done <<<"$ours"
-  echo "    Licence texts, reims-vgpu's copies, as the package installs none: ${names[*]}."
-  while read -r f; do
-    [[ ! -f $ROOT/${f%/*}/SOURCE ]] || echo "    $(cat "$ROOT/${f%/*}/SOURCE")"
-  done <<<"$ours"
+    to=${f#/clang64/share/licenses/}
+    to=${to#/clang64/}
+    mkdir -p "$(dirname "$dir/$to")"
+    cp "$f" "$dir/$to"
+    names+=("$to")
+  done <<<"$files"
+  echo "    Licence texts, the package's own: ${names[*]}."
 }
 
 # What the archive holds that is not ours, and what its programs need from the system, written
@@ -173,7 +198,7 @@ third_party() { # PLATFORM ARCHIVE-ROOT
       echo "- MSYS2's CLANG64 packages whose DLLs QEMU, qemu-img and reims-vgpu-compile load, copied"
       echo "  into qemu/bin by scripts/install-ctl.sh, with the version installed on the build host,"
       echo "  and the licence texts of each in third-party/msys2/<package>/: the package's own, or"
-      echo "  where it installs none, reims-vgpu's copies of the texts its licence names:"
+      echo "  where it installs no licence text, reims-vgpu's copies of the texts its licence names:"
       local dll pkg
       for dll in "$root"/qemu/bin/*.dll; do
         pkg=$(pacman -Qqo "/clang64/bin/${dll##*/}" 2>/dev/null) ||
@@ -195,7 +220,7 @@ third_party() { # PLATFORM ARCHIVE-ROOT
     linux-*)
       echo "- These shared libraries, which the programs name, from the distribution; the build"
       echo "  host's package of each in brackets:"
-      local elves needed glibc lib path cache
+      local elves needed lib path cache
       elves=$(find "$root/bin" "$root/qemu/bin" -type f -exec sh -c 'head -c 4 "$1" | grep -q ELF' _ {} \; -print)
       needed=$(while read -r f; do objdump -p "$f" | awk '$1 == "NEEDED" { print $2 }'; done <<<"$elves" | sort -u)
       cache=$({ ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null || true)
@@ -203,8 +228,11 @@ third_party() { # PLATFORM ARCHIVE-ROOT
         path=$(awk -v l="$lib" '$1 == l { print $NF; exit }' <<<"$cache")
         echo "  - $lib [$(deb_of "$path")]"
       done <<<"$needed"
-      glibc=$(while read -r f; do objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' || true; done <<<"$elves" | sort -uV | tail -1)
-      echo "- glibc ${glibc#GLIBC_} or later."
+      # The floor, not the newest glibc symbol the programs name: they were linked against Debian
+      # 13's releases of the libraries above, which a system older than Debian 13 may not have,
+      # whatever glibc it has. check fails where a program needs a glibc newer than the floor.
+      echo "- glibc $GLIBC_FLOOR or later, Debian 13's: the programs were built there, against"
+      echo "  its glibc and its releases of the libraries above."
       echo "- A Vulkan loader and driver, and for the guest's video VA-API's libva or NVIDIA's"
       echo "  driver: the library opens them as it runs."
       ;;
@@ -269,6 +297,11 @@ package() { # PLATFORM VERSION STAGE OUT
   cp "$ROOT/LICENSE" "$root/"
   cp -R "$ROOT/LICENSES" "$root/"
   cp "$ROOT/vendor/qemu/COPYING" "$ROOT/vendor/qemu/LICENSE" "$root/third-party/qemu/"
+  for f in "${GUEST_FILES[@]}"; do
+    [[ -e $ROOT/$f ]] || die "the checkout has no $f"
+    mkdir -p "$(dirname "$root/$f")"
+    cp -R "$ROOT/$f" "$root/$f"
+  done
   if [[ -f $root/bin/reims-util$exe ]]; then
     util_rev=$(sed -n 's/^pub const REV: &str = "\([0-9a-f]*\)";$/\1/p' "$ROOT/crates/reims-ctl/src/reims_util.rs")
     # cargo's checkout of the commit it installed reims-util from.
@@ -317,11 +350,107 @@ unpack() {
   echo "$root"
 }
 
+# elf_files ROOT: the ELF files below ROOT, each followed by a NUL, in byte order.
+elf_files() {
+  local f
+  while IFS= read -r -d '' f; do
+    [[ $(head -c 4 "$f" | od -An -tx1 | tr -d ' \n') != 7f454c46 ]] || printf '%s\0' "$f"
+  done < <(find "$1" -type f -print0 | LC_ALL=C sort -z)
+}
+
+# loads ROOT: whether each dynamically linked ELF file below ROOT loads on this host: every
+# library it names found, every version it requires defined, every symbol bound. ldd -r binds
+# them as the dynamic loader does at a program's start, and runs none of the program. Names each
+# line of ldd's that reports a miss.
+loads() {
+  local root=$1 f p out miss line n=0 bad=0
+  while IFS= read -r -d '' f; do
+    p=$(objdump -p "$f" 2>/dev/null || true)
+    grep -q '^ *NEEDED ' <<<"$p" || continue
+    n=$((n + 1))
+    out=$(ldd -r "$f" 2>&1 || true)
+    miss=$(grep -E 'not found|undefined symbol' <<<"$out" || true)
+    [[ -n $miss ]] || continue
+    while IFS= read -r line; do
+      echo "check: ${f#"$root"/} does not load here: ${line#"${line%%[![:space:]]*}"}" >&2
+    done <<<"$miss"
+    bad=1
+  done < <(elf_files "$root")
+  ((n > 0)) || { echo "check: the archive holds no dynamically linked ELF file" >&2; return 1; }
+  ((bad == 1)) || echo "check: each of the $n dynamically linked ELF files loads here, every library, version and symbol bound"
+  return "$bad"
+}
+
+# glibc_need ROOT: whether each ELF file below ROOT needs glibc GLIBC_FLOOR at most, by the
+# versions the dynamic loader checks (objdump -p's version references). Names each that needs a
+# newer one, the version, and the symbols that take it (objdump -T).
+glibc_need() {
+  local root=$1 f v syms bad=0
+  while IFS= read -r -d '' f; do
+    v=$({ objdump -p "$f" 2>/dev/null | grep -o 'GLIBC_[0-9][0-9.]*' || true; } | sed 's/^GLIBC_//' | sort -uV | tail -1)
+    [[ -n $v && $(printf '%s\n' "$GLIBC_FLOOR" "$v" | sort -V | tail -1) != "$GLIBC_FLOOR" ]] || continue
+    syms=$(objdump -T "$f" 2>/dev/null | awk -v v="GLIBC_$v" '
+      { for (i = 1; i < NF; i++) { g = $i; gsub(/[()]/, "", g); if (g == v) print $NF } }' | sort -u | tr '\n' ' ')
+    echo "check: ${f#"$root"/} needs GLIBC_$v, newer than $GLIBC_FLOOR: ${syms% }" >&2
+    bad=1
+  done < <(elf_files "$root")
+  ((bad == 1)) || echo "check: no ELF file needs a glibc newer than $GLIBC_FLOOR"
+  return "$bad"
+}
+
+# embedded ROOT EXE: whether the guest's files below ROOT (GUEST_FILES) are the ones its
+# reims-ctl, ROOT/bin/EXE, embeds: each file's bytes are in reims-ctl's, but the records
+# (.toml), which reims-ctl's build reads and does not embed; each kext of a set.toml has its
+# Info.plist, and its executable the SHA-256 the set records; the ROM has the SHA-256
+# ReimsGraphics.toml records.
+embedded() {
+  local root=$1 exe=$2 f files=()
+  for f in "${GUEST_FILES[@]}"; do
+    [[ -e $root/$f ]] || { echo "check: the archive has no $f" >&2; return 1; }
+  done
+  while IFS= read -r -d '' f; do files+=("$f"); done < <(cd "$root" &&
+    find "${GUEST_FILES[@]}" -type f ! -name '*.toml' -print0 | LC_ALL=C sort -z)
+  python3 -I - "$(native "$root")" "bin/$exe" "${files[@]}" <<'EOF'
+import hashlib, os, re, sys
+root, exe, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+read = lambda p: open(os.path.join(root, p), "rb").read()
+sha = lambda p: hashlib.sha256(read(p)).hexdigest()
+blob, bad = read(exe), []
+bad += [f"{f} is not a file {exe} embeds" for f in files if read(f) not in blob]
+for d in ("guest/prebuilt", "guest/prebuilt-arm64e"):
+    text = open(os.path.join(root, d, "set.toml"), encoding="utf-8").read()
+    kexts = re.split(r"^\[\[kext\]\][ \t]*$", text, flags=re.M)[1:]
+    bad += [f"{d}/set.toml lists no kext"] if not kexts else []
+    for k in kexts:
+        kv = dict(re.findall(r'^(\w+) = "([^"]*)"', k, re.M))
+        bundle = f"{d}/{kv.get('BundlePath')}"
+        if not os.path.isfile(os.path.join(root, bundle, kv.get("PlistPath", "Contents/Info.plist"))):
+            bad.append(f"{bundle} has no Info.plist")
+        if kv.get("ExecutablePath") and sha(f"{bundle}/{kv['ExecutablePath']}") != kv.get("sha256"):
+            bad.append(f"{bundle}/{kv['ExecutablePath']} is not the build {d}/set.toml records")
+rom = re.search(r'^rom = "([0-9a-f]{64})"', read("firmware/prebuilt/ReimsGraphics.toml").decode(), re.M)
+if not rom or sha("firmware/prebuilt/ReimsGraphics.rom") != rom.group(1):
+    bad.append("firmware/prebuilt/ReimsGraphics.rom is not the ROM ReimsGraphics.toml records")
+for b in bad:
+    print(f"check: {b}", file=sys.stderr)
+if not bad:
+    print(f"check: the guest's {len(files)} files are the bytes {exe} embeds, as their records say")
+sys.exit(1 if bad else 0)
+EOF
+}
+
 check() { # ARCHIVE PLATFORM VERSION
-  local platform=$2 version=$3 dir root exe='' out q
+  local platform=$2 version=$3 dir root exe='' out q bad=0
   [[ $platform == windows-* ]] && exe=.exe
   dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/unpacked.XXXXXX")
   root=$(unpack "$1" "$platform" "$version" "$dir")
+  # What the archive holds, every miss named before the check stops.
+  if [[ $platform == linux-* ]]; then
+    loads "$root" || bad=1
+    glibc_need "$root" || bad=1
+  fi
+  embedded "$root" "reims-ctl$exe" || bad=1
+  ((bad == 0)) || die "the archive is not one a release takes: its misses are above"
   # No install and no checkout: reims-ctl's directories empty, and no QEMU named.
   mkdir -p "$dir/home/data" "$dir/home/config" "$dir/home/cache"
   export XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
@@ -439,12 +568,12 @@ notes() { # weekly|nightly VERSION COMMIT DIR
 
 Each archive holds reims-ctl, reims-restore, reims-util on x86-64 hosts, and the QEMU they run,
 with reims-vgpu's device built in. SHA256SUMS lists the archives' SHA-256 hashes. In each
-archive, VERSION names the commit and vendor/qemu's commit, and THIRD-PARTY.txt lists what in it
-is not ours and what its programs need from the system.
+archive, VERSION names the commit and vendor/qemu's commit, THIRD-PARTY.txt lists what in it is
+not ours and what its programs need from the system, and guest/ and firmware/prebuilt/ hold the
+guest's kexts and the device's option ROM that its reims-ctl carries, with their records.
 
-- Linux binaries are built on Ubuntu 26.04. They need that release's shared libraries, or the
-  same libraries from your distribution (THIRD-PARTY.txt lists them), and a Vulkan driver from
-  your distribution.
+- Linux binaries are built on Debian 13. They need glibc $GLIBC_FLOOR or later, Debian 13's, the
+  shared libraries THIRD-PARTY.txt lists, and a Vulkan driver from your distribution.
 - macOS binaries are ad-hoc signed, not notarized. They need Homebrew's packages that
   THIRD-PARTY.txt lists, which include glib, pixman, libslirp, gnutls, vulkan-loader and mesa.
   A browser marks a download as quarantined, and macOS then refuses to run the programs; after

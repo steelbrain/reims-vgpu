@@ -7,6 +7,8 @@
 //! - otherwise [`ReimsApplication`] becomes the shared application, with our delegate, and
 //!   `[NSApp run]` runs, for good: it never returns, and the run loop the host parked the main
 //!   thread in runs inside it. Once it has launched, the application:
+//!   - takes reims-vgpu's icon (`crate::icon`), which the Dock and ⌘Tab show, where a process
+//!     with no bundle would show the generic one;
 //!   - becomes a regular one, with a Dock icon and a ⌘Tab entry (a process with no bundle starts
 //!     as one that may not);
 //!   - gets its main menu: the application's (Hide, Hide Others, Show All, Quit), titled with
@@ -198,6 +200,7 @@ fn host_application() -> Option<Retained<NSApplication>> {
 /// doc).
 fn launched(mtm: MainThreadMarker) {
     let app = shared_app(mtm);
+    set_icon(&app);
     let regular = msg::get("setActivationPolicy:", || {
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular)
     });
@@ -214,6 +217,19 @@ fn launched(mtm: MainThreadMarker) {
     native::launched(mtm);
     main_thread::drain(mtm);
     activate(&app);
+}
+
+/// Gives the application reims-vgpu's icon (`crate::icon`), before it shows in the Dock. Where
+/// AppKit cannot decode it, a warning says so, and the Dock shows the generic icon.
+fn set_icon(app: &NSApplication) {
+    let Some(image) = crate::icon::image() else {
+        log::warn!("the application's icon could not be decoded: the Dock shows the generic one");
+        return;
+    };
+    // SAFETY: the setter is given an image, not nil, and retains it.
+    msg::get("setApplicationIconImage:", || unsafe {
+        app.setApplicationIconImage(Some(&image));
+    });
 }
 
 /// Brings the application forward: `activate` (macOS 14), else `activateIgnoringOtherApps:`.

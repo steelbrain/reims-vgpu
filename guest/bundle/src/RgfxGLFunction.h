@@ -65,7 +65,7 @@ void RgfxGLSetPluginReturnData(id<MTLFunction> function, NSData *_Nullable data)
 /// nil, with `*error` set and the reason logged once, where it is not made. NO, writing nothing,
 /// for any other function or a nil descriptor.
 BOOL RgfxGLStageInKernel(id<MTLFunction> _Nullable function, MTLStageInputOutputDescriptor *_Nullable stageInput,
-                         id<MTLFunction> _Nullable *_Nonnull kernel, NSError *_Nullable *_Nullable error);
+                         id<MTLFunction> _Nullable __strong *_Nonnull kernel, NSError *_Nullable *_Nullable error);
 
 NS_ASSUME_NONNULL_END
 

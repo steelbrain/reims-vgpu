@@ -156,7 +156,7 @@ void RgfxGLSetPluginReturnData(id<MTLFunction> function, NSData *data)
 	objc_setAssociatedObject(function, &kReturnDataKey, data, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-BOOL RgfxGLStageInKernel(id<MTLFunction> function, MTLStageInputOutputDescriptor *stageInput, id<MTLFunction> *kernel,
+BOOL RgfxGLStageInKernel(id<MTLFunction> function, MTLStageInputOutputDescriptor *stageInput, id<MTLFunction> __strong *kernel,
                          NSError **error)
 {
 	RgfxGLStageInVariant *variant =
@@ -257,8 +257,11 @@ RGFX_LOG_UNRECOGNIZED
 	const uint8_t *payload = nullptr;
 	size_t length = 0;
 	RgfxGLIRPayload(_rgfxIR.bytes, &payload, &length);
-	const uint8_t *plugin = static_cast<const uint8_t *>(pluginData.bytes);
-	const size_t pluginLength = pluginData.length;
+	// Held in a variable of precise lifetime, so -bytes does not park the caller's data in its
+	// autorelease pool (tests/bundle_autorelease_check.py).
+	NS_VALID_UNTIL_END_OF_SCOPE NSData *pluginHeld = pluginData;
+	const uint8_t *plugin = static_cast<const uint8_t *>(pluginHeld.bytes);
+	const size_t pluginLength = pluginHeld.length;
 	RgfxGLLowered lowered;
 	std::string why;
 	RgfxGLStore *kept = store();

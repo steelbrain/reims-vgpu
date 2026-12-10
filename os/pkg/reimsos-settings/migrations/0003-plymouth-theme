@@ -1,12 +1,13 @@
 #!/bin/bash
 # Migration 3: Reims OS's boot splash, reimsos-settings' plymouth theme reimsos, on a system
 # installed before the installer set it (plymouthcfg@reimsos), which still shows CachyOS's.
-# plymouth-set-default-theme -R names the theme in /etc/plymouth/plymouthd.conf and writes the
-# initramfs again (mkinitcpio -P), as the initramfs carries the theme: the start after the one
-# that runs this shows it. A system without plymouth, or already on reimsos, is left as it is,
-# so it is safe to run again.
+# plymouth-set-default-theme names the theme in /etc/plymouth/plymouthd.conf, and reimsos-splash
+# writes the initramfs again, as the initramfs carries the theme: the start after the one that
+# runs this shows it. A system without plymouth, or already on reimsos, is left as it is, so it
+# is safe to run again.
 set -euo pipefail
 
 command -v plymouth-set-default-theme > /dev/null || exit 0
 [[ $(plymouth-set-default-theme) == reimsos ]] && exit 0
-plymouth-set-default-theme -R reimsos
+plymouth-set-default-theme reimsos
+/usr/lib/reimsos/reimsos-splash

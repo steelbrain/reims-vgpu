@@ -147,13 +147,18 @@ OS="$(uname -s)" ARCH="$(uname -m)"
 # arm64 VM. It is enabled by name, so that configure stops where it is
 # missing, as are libusb (usb-host, USB passthrough) and SPICE (-spice, a
 # display a SPICE client connects to): configure leaves out an optional
-# feature whose library it does not find, saying nothing.
+# feature whose library it does not find, saying nothing. On Linux, the VNC
+# server's JPEG encoding is disabled by name: Debian's GTK headers pull in
+# libjpeg, whose library there, libjpeg.so.62, Ubuntu's main archive and Arch
+# do not have (theirs is libjpeg.so.8), so a release archive built on Debian
+# with it would not load on them. reims-ctl starts no VNC server.
 case "$OS/$ARCH" in
   Linux/x86_64)
     PLATFORM=linux-x86_64
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --enable-gtk
-      --enable-slirp --enable-libusb --enable-spice --enable-gnutls)
+      --enable-slirp --enable-libusb --enable-spice --enable-gnutls
+      --disable-vnc-jpeg)
     ;;
   MINGW*/x86_64 | MSYS*/x86_64)
     [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
@@ -165,12 +170,16 @@ case "$OS/$ARCH" in
     # binaries in the prefix's bin, as reims-ctl runs them (qemu/current/bin);
     # SPICE's protocol headers, which build the qemu-vdagent chardev that carries
     # the guest's clipboard to the win32-clipboard object (the host's clipboard),
-    # required by name, and not the SPICE server, which nothing here uses;
-    # and no guest agent, which reims-ctl does not use and whose Windows build
-    # needs windmc, which none of the packages below provides.
+    # and the SPICE server (-spice, a display a SPICE client connects to), each
+    # required by name; -Wno-pragma-pack, since MSYS2's SPICE headers open
+    # #pragma pack(push,1) in start-packed.h and close it in end-packed.h, which
+    # clang warns of in every file that includes spice.h; and no guest agent,
+    # which reims-ctl does not use and whose Windows build needs windmc, which
+    # none of the packages below provides.
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
-    QEMU_CONFIGURE=(--enable-whpx --enable-spice-protocol --disable-sdl --enable-gtk --enable-slirp
-      --enable-libusb --enable-usb-redir --enable-gnutls --disable-guest-agent --bindir=bin)
+    QEMU_CONFIGURE=(--enable-whpx --enable-spice-protocol --enable-spice --disable-sdl --enable-gtk
+      --enable-slirp --enable-libusb --enable-usb-redir --enable-gnutls --disable-guest-agent
+      --extra-cflags=-Wno-pragma-pack --bindir=bin)
     ;;
   Darwin/arm64)
     PLATFORM=macos-arm64
@@ -183,7 +192,7 @@ case "$OS/$ARCH" in
     PLATFORM=linux-arm64
     QEMU_TARGETS=(aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --disable-gtk --enable-slirp
-      --enable-libusb --enable-gnutls)
+      --enable-libusb --enable-gnutls --disable-vnc-jpeg)
     ;;
   *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux, and Linux and Windows on x86-64; this is $OS on $ARCH" ;;
 esac
@@ -431,11 +440,11 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
 # and lld, which build the library (x86_64-pc-windows-gnullvm) and QEMU, QEMU's
 # build tools and the libraries it links (usbredir for its usb-redir device, which
 # reims-ctl attaches nothing through yet; gnutls and dtc for the arm64 VMs'
-# target; spice-protocol, headers alone, for the qemu-vdagent chardev, the
-# guest's clipboard); and libva and Mesa, whose VA-API driver on Direct3D 12 (vaon12)
+# target; spice-protocol for the qemu-vdagent chardev, the guest's clipboard,
+# and spice, the SPICE server, for -spice); and libva and Mesa, whose VA-API driver on Direct3D 12 (vaon12)
 # decodes the reims-graphics device's video.
 msys2_pkgs=(git curl diffutils make
-  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,usbredir,gnutls,dtc,spice-protocol,zstd,libva,mesa})
+  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,usbredir,gnutls,dtc,spice-protocol,spice,zstd,libva,mesa})
 case "$OS $distro_id $distro_like " in
   Darwin*) ;;
   MINGW* | MSYS*)

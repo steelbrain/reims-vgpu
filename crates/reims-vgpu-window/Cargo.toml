@@ -120,6 +120,14 @@ objc2-app-kit = { workspace = true, features = [
 
 [dev-dependencies]
 reims-vgpu-vulkan = { workspace = true, features = ["testkit"] }
+# The icons' record (`icon/derived.sha256`), checked against the files (`icon::tests`).
+sha2.workspace = true
+
+# The checks of a window that keeps a shape that need the main thread, AppKit's: a harness of its
+# own, which runs them from its `main` (`tests/shape_checks.rs`).
+[[test]]
+name = "shape_checks"
+harness = false
 
 [lints]
 workspace = true

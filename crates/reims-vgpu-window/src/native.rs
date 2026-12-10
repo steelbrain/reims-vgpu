@@ -24,14 +24,16 @@ mod windows;
 
 // What the OS adds under the SDL thread's windows: the window system they open through, the GPU
 // its compositor composites on, its names for the release chord's keys in the title, and on Linux
-// the rates a screen's DRM connector lists.
+// the rates a screen's DRM connector lists and an X11 window's resize steps.
 #[cfg(target_os = "linux")]
-use linux::{HOST_OS, compositor_device, connector_rates, window_system};
+use linux::{HOST_OS, ask_x11_steps, compositor_device, connector_rates, window_system};
 #[cfg(target_os = "windows")]
 use windows::{HOST_OS, compositor_device, window_system};
 
 #[cfg(all(target_os = "macos", feature = "macos-sdl"))]
 pub(crate) use macos::sdl as sdl_os;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::shape_checks;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     Surface, close, cursor_changed, guest_mode_changed, host_screens, input_takes, is_iso_keyboard,

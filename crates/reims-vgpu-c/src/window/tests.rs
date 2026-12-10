@@ -76,13 +76,44 @@ fn the_window_config_s_mode() {
             callbacks: std::ptr::null(),
             mode_width,
             mode_height,
+            ratio_width: 0,
+            ratio_height: 0,
         }
         .to_config(WindowCallbacks::default())
-        .mode
+        .map(|c| c.mode)
     };
-    assert_eq!(to(2560, 1600), Some((2560, 1600)));
-    assert_eq!(to(0, 1600), None);
-    assert_eq!(to(2560, 0), None);
+    assert_eq!(to(2560, 1600), Ok(Some((2560, 1600))));
+    assert_eq!(to(0, 1600), Ok(None));
+    assert_eq!(to(2560, 0), Ok(None));
+}
+
+/// The config's ratio is the shape the window keeps, reduced, none where either side is 0; a
+/// ratio whose step is more than 256 pixels either way is refused
+#[test]
+fn the_window_config_s_ratio() {
+    let to = |ratio_width, ratio_height| {
+        RvgWindowConfig {
+            struct_size: sized::size_u32::<RvgWindowConfig>(),
+            callbacks: std::ptr::null(),
+            mode_width: 0,
+            mode_height: 0,
+            ratio_width,
+            ratio_height,
+        }
+        .to_config(WindowCallbacks::default())
+        .map(|c| c.shape.map(|s| (s.ratio(), s.step())))
+    };
+    assert_eq!(to(16, 9), Ok(Some(((16, 9), (32, 18)))));
+    assert_eq!(to(32, 20), Ok(Some(((8, 5), (16, 10)))));
+    assert_eq!(to(64, 27), Ok(Some(((64, 27), (128, 54)))));
+    assert_eq!(to(0, 9), Ok(None));
+    assert_eq!(to(16, 0), Ok(None));
+    assert_eq!(to(43, 18), Err(RatioRefused));
+    // The ratio lies in what was the first version's padding: the size is the first version's.
+    assert_eq!(
+        std::mem::offset_of!(RvgWindowConfig, ratio_height) + size_of::<u16>(),
+        size_of::<RvgWindowConfig>()
+    );
 }
 
 /// Each closure calls its C function with the table's ctx and the arguments the window passes;

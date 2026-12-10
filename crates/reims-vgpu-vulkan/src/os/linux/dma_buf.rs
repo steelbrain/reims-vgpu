@@ -18,12 +18,15 @@
 //!   16,201 scattered 4 KiB pieces (with the limits below raised) 19 ms the first time and 3 ms
 //!   after, and RADV imports it in about 50 µs; two over the same pages both import.
 //!
-//! **Chunks.** udmabuf takes at most `list_limit` pieces (1024 by default) and `size_limit_mb` MiB
-//! (64) in one dma-buf, parameters of the `udmabuf` module only root can raise, and the library
-//! asks no one to. An import of a macOS 26 guest's boot took up to 16,201 runs of file pages
-//! (`docs/qemu.md`, "Linux hosts: AMD GPUs and udmabuf"), so a window is cut into chunks, each a
-//! dma-buf within the limits the host has now ([`within_limits`]), cut only where the runtime can
-//! bind the next ([`chunks`]); the runtime binds them in order behind one buffer.
+//! **Chunks.** udmabuf takes at most `list_limit` pieces and `size_limit_mb` MiB in one dma-buf,
+//! parameters of the `udmabuf` module only root can raise, and the library asks no one to. By
+//! default `list_limit` is 1,024 and `size_limit_mb` 64 on Linux 7.2, the oldest Linux the device
+//! runs on; from 7.3 `size_limit_mb` is `INT_MAX`, no limit, and `list_limit` still 1,024
+//! (**read**, upstream `drivers/dma-buf/udmabuf.c` at v7.2 and v7.3). An import of a macOS 26
+//! guest's boot took up to 16,201 runs of file pages (`docs/qemu.md`, "Linux hosts: AMD GPUs and
+//! udmabuf"), so a window is cut into chunks, each a dma-buf within the limits the host has now
+//! ([`within_limits`]), cut only where the runtime can bind the next ([`chunks`]); the runtime
+//! binds them in order behind one buffer.
 //!
 //! **Costs** (measured on the same host, 2026-10-12): a udmabuf pins every page it takes,
 //! allocating those never touched (64 MiB of untouched memory in 18 ms), and keeps showing a page
@@ -86,7 +89,9 @@ const FLAGS_CLOEXEC: u32 = 0x01;
 /// `UDMABUF_CREATE_LIST`, `_IOW('u', 0x43, struct udmabuf_create_list)`: the header's 8 bytes.
 const CREATE_LIST: u64 = (1 << 30) | (8 << 16) | ((b'u' as u64) << 8) | 0x43;
 
-/// udmabuf's defaults, taken where the system shows no parameters.
+/// udmabuf's defaults on Linux 7.2, the oldest Linux the device runs on, taken where the system
+/// shows no parameters: from 7.3 `size_limit_mb` is `INT_MAX` by default, so a dma-buf within
+/// these fits the defaults of every Linux the device runs on (module docs, "Chunks").
 const DEFAULT_LIST_LIMIT: u64 = 1024;
 const DEFAULT_SIZE_LIMIT_MB: u64 = 64;
 
@@ -165,10 +170,10 @@ pub(crate) struct Limits {
     pub(crate) bytes: u64,
 }
 
-/// udmabuf's limits as the host has them, its defaults where it shows none: read from the module's
-/// parameters at most once a second ([`LIMITS`]), so they are the host's within a second of now,
-/// and read again at a refusal they may have caused ([`within_limits`]). Each read of the two
-/// parameters cost a texture over a no-copy buffer's pages about 9% of its making's CPU on a
+/// udmabuf's limits as the host has them, Linux 7.2's defaults where it shows none: read from the
+/// module's parameters at most once a second ([`LIMITS`]), so they are the host's within a second
+/// of now, and read again at a refusal they may have caused ([`within_limits`]). Each read of the
+/// two parameters cost a texture over a no-copy buffer's pages about 9% of its making's CPU on a
 /// Radeon 780M (**measured** 2026-11-15, Geekbench 7.1.0's compute pass, 606 such textures). The
 /// tests read them so; the library reads them through [`within_limits`].
 #[cfg(test)]
@@ -248,11 +253,20 @@ fn within<T>(
     attempt(host)
 }
 
-/// udmabuf's limits as the host has them now, its defaults where it shows none.
+/// udmabuf's limits as the host has them now, Linux 7.2's defaults where it shows none.
 fn host_limits() -> Limits {
-    let parameter = |name: &str, default: u64| {
+    limits_of(|name| {
         let path = format!("/sys/module/udmabuf/parameters/{name}");
-        (std::fs::read_to_string(path).ok())
+        std::fs::read_to_string(path).ok()
+    })
+}
+
+/// udmabuf's limits from its parameters as `read` gives each by name: Linux 7.2's defaults
+/// ([`DEFAULT_LIST_LIMIT`], [`DEFAULT_SIZE_LIMIT_MB`]) for one it gives none of, or none that
+/// parses.
+fn limits_of(read: impl Fn(&str) -> Option<String>) -> Limits {
+    let parameter = |name: &str, default: u64| {
+        read(name)
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(default)
     };
@@ -426,11 +440,11 @@ pub(crate) fn of_ranges(ranges: &[(u64, u64)]) -> Result<OwnedFd, Refusal> {
     })
 }
 
-/// Whether one dma-buf takes the pages `pieces` show, in order, a view's: refused, with udmabuf's
-/// limits named, where they are more runs of file pages, or more bytes, than one takes. A run of
-/// file pages that goes on from one piece into the next counts once, as [`add_runs`] makes it
-/// one. Asked as the view is made (`super::vm`'s `map_view`).
-pub(crate) fn fits_view(pieces: &[files::Piece]) -> Result<(), Refusal> {
+/// Whether one dma-buf takes the pages `pieces` show, in order, a view's: refused, with their runs
+/// of file pages, where they are more runs, or more bytes, than one takes. A run of file pages
+/// that goes on from one piece into the next counts once, as [`add_runs`] makes it one. Asked as
+/// the view is made (`super::vm`'s `map_view`).
+pub(crate) fn fits_view(pieces: &[files::Piece]) -> Result<(), u64> {
     let mut runs: u64 = 0;
     let mut bytes: u64 = 0;
     // The last piece's file and the offset past its end.
@@ -446,7 +460,7 @@ pub(crate) fn fits_view(pieces: &[files::Piece]) -> Result<(), Refusal> {
         last = Some((&piece.backing.file, piece.backing.offset + piece.length));
         bytes = bytes.saturating_add(piece.length);
     }
-    fits_pieces(runs, bytes)
+    fits_pieces(runs, bytes).map_err(|_| runs)
 }
 
 /// Whether one dma-buf takes `pieces` pieces of `bytes` bytes in all, within udmabuf's limits as
@@ -755,7 +769,7 @@ mod tests {
         assert_eq!(chunks(&scattered, 0x4000, limits), None);
         assert_eq!(chunks(&scattered, 0x5000, limits), None);
         assert!(chunks(&one, 0x3000, limits).is_some());
-        // The most runs one import of a macOS 26 guest's boot took, at udmabuf's defaults.
+        // The most runs one import of a macOS 26 guest's boot took, at Linux 7.2's defaults.
         let boot: Vec<_> = (0..16_201u32)
             .map(|i| run(i, u64::from(i) * 0x2000, 0x1000))
             .collect();
@@ -904,7 +918,7 @@ mod tests {
     }
 
     /// udmabuf's limits are read from the module's parameters where the host shows them, and
-    /// are its defaults where it does not
+    /// are Linux 7.2's defaults where it does not
     #[test]
     fn the_limits_are_the_hosts() {
         let read = |name: &str| {
@@ -917,6 +931,28 @@ mod tests {
             bytes: read("size_limit_mb").unwrap_or(DEFAULT_SIZE_LIMIT_MB) << 20,
         };
         assert_eq!(limits(), expected);
+    }
+
+    /// A parameter the host shows none of, or none that parses, is Linux 7.2's default, the oldest
+    /// Linux the device runs on: 1,024 runs and 64 MiB; one it shows is the host's, 7.3's default
+    /// `size_limit_mb` of `INT_MAX` among them
+    #[test]
+    fn limits_the_host_shows_none_of_are_linux_7_2s_defaults() {
+        let linux_7_2 = Limits {
+            pieces: 1024,
+            bytes: 64 << 20,
+        };
+        assert_eq!(limits_of(|_| None), linux_7_2);
+        assert_eq!(limits_of(|_| Some(String::new())), linux_7_2);
+        let linux_7_3 = |name: &str| match name {
+            "size_limit_mb" => Some("2147483647\n".to_owned()),
+            _ => Some("1024\n".to_owned()),
+        };
+        let expected = Limits {
+            pieces: 1024,
+            bytes: 2_147_483_647 << 20,
+        };
+        assert_eq!(limits_of(linux_7_3), expected);
     }
 
     /// The limits are read from the host at most once a second: a read less than a second after

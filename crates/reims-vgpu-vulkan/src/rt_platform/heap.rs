@@ -86,7 +86,7 @@ use crate::core::platform::Handle as _;
 use crate::core::platform::device::NoCopyDeallocator;
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::resource::Heap;
-use crate::core::platform::values::{HeapDesc, PagesAccess};
+use crate::core::platform::values::{HeapDesc, NilCause, PagesAccess};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 
@@ -94,7 +94,7 @@ use super::buffer::{self, BIT_20, FIELDS, READ_ONLY, RtBuffer, known_at, take, u
 use super::device::RtDevice;
 use super::diag::{self, Call, Made};
 use super::texture::{self, RtTexture, refused_metal};
-use super::unbuilt::{Unbuilt, refuse_create, rt_refused_create};
+use super::unbuilt::{Unbuilt, refuse_create, rt_refused_create, rt_refused_nil};
 use super::{RtObj, RtPlatform, TextureFields};
 
 /// Metal's heap page: a heap's size is its descriptor's rounded up to it.
@@ -250,16 +250,21 @@ fn shape(desc: &HeapDesc, held: u64) -> Result<Option<Shape>, String> {
 
 /// `newHeapWithDescriptor:` of `desc` on `device`, its descriptor's options `held`: at the pin
 /// where it lies in a known block of its storage mode, else in a block of its own, zeroed (the
-/// module's docs). Nil where Metal or rt refuses it, or a sparse heap, counted.
-pub fn of_desc(device: &RtObj<RtDevice>, desc: &HeapDesc, held: u64) -> Option<RtObj<RtHeap>> {
+/// module's docs). Nil where Metal or rt refuses it, or a sparse heap, counted, with what it was
+/// for.
+pub fn of_desc(
+    device: &RtObj<RtDevice>,
+    desc: &HeapDesc,
+    held: u64,
+) -> Result<RtObj<RtHeap>, NilCause> {
     const SEL: &str = "newHeapWithDescriptor:";
     let (class, size, placement, options, read_only) = match shape(desc, held) {
         Ok(Some(shape)) => shape,
         Ok(None) => {
             refuse_create(Unbuilt::Heap, SEL);
-            return None;
+            return Err(NilCause::Other);
         }
-        Err(why) => return refused_metal(SEL, &why),
+        Err(why) => return refused_metal(SEL, &why).ok_or(NilCause::Other),
     };
     let pin = desc.pinned_gpu_address;
     let at = |pin| known_at(device, pin, size, class, None);
@@ -271,7 +276,7 @@ pub fn of_desc(device: &RtObj<RtDevice>, desc: &HeapDesc, held: u64) -> Option<R
                 unpinned(SEL, pin);
             }
             let block = zeroed(device, SEL, class, size)?;
-            let address = address_of(&block, SEL)?;
+            let address = address_of(&block, SEL).ok_or(NilCause::Other)?;
             (block, 0, address)
         }
     };
@@ -279,18 +284,18 @@ pub fn of_desc(device: &RtObj<RtDevice>, desc: &HeapDesc, held: u64) -> Option<R
         buffer::read_only(SEL);
     }
     let placed = (block, block_address, offset);
-    Some(heap(device, placed, size, placement, options, None))
+    Ok(heap(device, placed, size, placement, options, None))
 }
 
 /// A block of `class` of the `size` bytes of a heap of its own, for `sel`, zeroed: a Shared one
-/// through its mapping, counted by the byte, a Private one by rt's GPU fill. `None` where rt
-/// refuses it, counted.
+/// through its mapping, counted by the byte, a Private one by rt's GPU fill. What the nil was for
+/// where rt refuses it, counted.
 fn zeroed(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     class: rt::MemoryClass,
     size: u64,
-) -> Option<rt::Block> {
+) -> Result<rt::Block, NilCause> {
     let block = take(device, sel, class, size)?;
     match block.contents {
         Some(at) => {
@@ -301,38 +306,41 @@ fn zeroed(
         }
         None => {
             if let Err(error) = device.rt().zero_block_range(block.id, 0, size) {
-                rt_refused_create(sel, &error);
-                return None;
+                return Err(rt_refused_nil(sel, &error));
             }
         }
     }
-    Some(block)
+    Ok(block)
 }
 
 /// A heap over the host's memory of `desc` on `device` (core's `new_heap_over_host_memory`), its
 /// descriptor's options `held`: Shared, over `bytes`, at the pin where they are a known block's
 /// mapping there, else over rt's import of their pages (the module's docs), `deallocator` run
 /// once nothing reads or writes them ("Its deallocator"). Nil where Metal or rt refuses it,
-/// counted, `deallocator` then dropped unrun.
+/// counted, with what it was for (memory where rt refused the import of the pages), `deallocator`
+/// then dropped unrun.
 pub fn over_host_memory(
     device: &RtObj<RtDevice>,
     bytes: HostRange<'_>,
     desc: &HeapDesc,
     held: u64,
     deallocator: Option<NoCopyDeallocator>,
-) -> Option<RtObj<RtHeap>> {
+) -> Result<RtObj<RtHeap>, NilCause> {
     const SEL: &str = "newHeapWithDescriptor:";
+    /// Metal's refusal, of no memory.
+    fn other(why: &dyn std::fmt::Display) -> Result<RtObj<RtHeap>, NilCause> {
+        refused_metal(SEL, why).ok_or(NilCause::Other)
+    }
     let (class, size, placement, options, read_only) = match shape(desc, held) {
         Ok(Some(shape)) => shape,
-        Ok(None) => return refused_metal(SEL, &"a sparse heap over the host's memory"),
-        Err(why) => return refused_metal(SEL, &why),
+        Ok(None) => return other(&"a sparse heap over the host's memory"),
+        Err(why) => return other(&why),
     };
     if class != rt::MemoryClass::Shared {
-        return refused_metal(SEL, &"a Private heap over the host's memory");
+        return other(&"a Private heap over the host's memory");
     }
     if bytes.len() < size {
-        let why = format!("{} bytes for a heap of {size}", bytes.len());
-        return refused_metal(SEL, &why);
+        return other(&format!("{} bytes for a heap of {size}", bytes.len()));
     }
     let first = bytes.ptr();
     let pin = desc.pinned_gpu_address;
@@ -354,8 +362,9 @@ pub fn over_host_memory(
                     deallocator();
                 }
             };
-            let (block, offset) = buffer::import_pages(device, SEL, first, size, access, then)?;
-            let address = address_of(&block, SEL)?;
+            let imported = buffer::import_pages(device, SEL, first, size, access, then);
+            let (block, offset) = imported.ok_or(NilCause::Memory)?;
+            let address = address_of(&block, SEL).ok_or(NilCause::Other)?;
             (block, offset, address, None)
         }
     };
@@ -365,7 +374,7 @@ pub fn over_host_memory(
         buffer::read_only(SEL);
     }
     let placed = (block, block_address, offset);
-    Some(heap(device, placed, size, placement, options, deallocator))
+    Ok(heap(device, placed, size, placement, options, deallocator))
 }
 
 /// The GPU address of the first byte of `block`, which rt took or imported for a heap of `sel`

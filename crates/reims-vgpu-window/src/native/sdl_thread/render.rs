@@ -555,6 +555,7 @@ mod tests {
                 density,
                 Insets::default(),
                 Some((2560, 1600)),
+                None,
                 |d| crate::sdl::units::pixels_per_point(d, display_scale),
             );
             let surface = Surface::new();

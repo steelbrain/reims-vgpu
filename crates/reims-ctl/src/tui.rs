@@ -3250,10 +3250,14 @@ fn gpu_from_choice(id: &str, list: &[GpuInfo]) -> crate::vm::Gpu {
 }
 
 const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in the desktop's \
-     points, shrunk to fit the screen: one size for every display, or one for each display, \
-     comma-separated (2560x1440,1920x1080). The guest takes the window's size in pixels, and \
-     follows it as you resize it. It starts a HiDPI desktop by itself on a display whose window \
-     is at least 3840 pixels wide. On a headless start (reims-ctl start NAME --headless) it is \
+     points, shrunk to fit the screen, or the shape it keeps, WIDTH:HEIGHT: one for every \
+     display, or one for each display, comma-separated (2560x1440,16:9). The guest takes the \
+     window's size in pixels, and follows it as you resize it. It starts a HiDPI desktop by \
+     itself on a display whose window is at least 3840 pixels wide. A shape (16:9, 16:10, 4:3, \
+     21:9) keeps every size you drag the window to a whole number of the shape's steps (16:9 \
+     steps by 32x18 pixels), so the image fills the window, opening at the largest size of whole \
+     steps at most 1080 pixels high (16:9 at 1920x1080); a shape whose step is more than 256 \
+     pixels either way is refused. On a headless start (reims-ctl start NAME --headless) it is \
      each display's mode.";
 
 const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.94, that each \

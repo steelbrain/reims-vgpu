@@ -581,8 +581,9 @@ mod tests {
     use super::super::surface_cache::tests::{
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_round,
         complete_staged, copies, counted, download, download_answered, encoder_message,
-        encoder_with, fail_staged, pages_id, queues, ram_bytes, reading, release, surface_texture,
-        surface_texture_as, surface_textures, surfaces_message, use_flagged, use_surfaces,
+        encoder_with, fail_staged, lock_while_read, pages_id, queues, ram_at, ram_bytes, reading,
+        release, surface_texture, surface_texture_as, surface_textures, surfaces_message,
+        use_flagged, use_surfaces,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, one_plane, rig};
     use super::*;
@@ -8027,5 +8028,140 @@ mod tests {
             lacking,
             "none dropped"
         );
+    }
+
+    /// Where the caches' copies are staged, a new shape of a cache whose buffer lacks the pages
+    /// fills straight from them through a piece the host's CPU reads them into, with the caches'
+    /// lock let go of (`surface_cache`'s `OwedRead`): another thread takes the lock while the read
+    /// is held
+    #[test]
+    fn a_staged_straight_fill_of_a_new_shape_reads_the_pages_with_the_lock_let_go_of() {
+        let mut r = shaped_staged();
+        texture(&mut r, 21, 80, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 2, false)]);
+        complete_staged(&r);
+        texture(&mut r, 22, 80, (16, 4));
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let (reached, free, ()) = lock_while_read(&caches, ram_at(&r, 1, 2), || {
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, false)]);
+        });
+        complete_staged(&r);
+        assert_eq!(
+            (reached, free),
+            (true, true),
+            "(the new shape's fill read the pages, the lock was free meanwhile)"
+        );
+        assert_eq!(r.dec.caches().counts().shapes.straight_fills, 2);
+    }
+
+    /// Where the caches' copies are staged, a texture made over a cache's buffer that lacks the
+    /// pages has the buffer take them through a piece the host's CPU reads them into, with the
+    /// caches' lock let go of (`surface_cache`'s `OwedRead`): another thread takes the lock while
+    /// the read is held
+    #[test]
+    fn a_staged_refill_for_a_texture_over_the_buffer_reads_the_pages_with_the_lock_let_go_of() {
+        use reims_vgpu_graphics::wire::{
+            RGFX_CMD_TEXTURE_FROM_BUFFER, RgfxMsgHeader, RgfxTextureDescriptor,
+            RgfxTextureFromBuffer,
+        };
+        use zerocopy::IntoBytes as _;
+        let mut r = shaped_staged();
+        texture_image(&mut r, 21, 80, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        let m = RgfxTextureFromBuffer {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
+                size: size_of::<RgfxTextureFromBuffer>() as u32,
+                seqno: 0,
+            },
+            obj_id: 30,
+            resource_id: 0x41,
+            buffer_obj_id: 10,
+            offset: 0,
+            bytes_per_row: 64 * 4,
+            desc: RgfxTextureDescriptor {
+                pixel_format: 80,
+                texture_type: 2,
+                width: 64,
+                height: 16,
+                depth: 1,
+                mipmap_level_count: 1,
+                array_length: 1,
+                sample_count: 1,
+                usage: 1,
+                ..RgfxTextureDescriptor::default()
+            },
+        };
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let (reached, free, decoded) = lock_while_read(&caches, ram_at(&r, 1, 2), || {
+            r.dec.decode(&r.device, m.as_bytes()).unwrap()
+        });
+        assert_eq!(decoded, Ok(()));
+        complete_staged(&r);
+        assert_eq!(
+            (reached, free),
+            (true, true),
+            "(the buffer's refill read the pages, the lock was free meanwhile)"
+        );
+        let counts = r.dec.caches().counts();
+        assert_eq!((counts.buffer_refills, counts.buffer_refills_named), (1, 1));
+    }
+
+    /// Where the caches' copies are staged, a download of a cache whose buffer lacks the pages,
+    /// and whose shapes go into the buffer first, has the buffer take the pages through a piece
+    /// the host's CPU reads them into, with the caches' lock let go of (`surface_cache`'s
+    /// `OwedRead`): another thread takes the lock while the read is held
+    #[test]
+    fn a_staged_download_s_refill_reads_the_pages_with_the_lock_let_go_of() {
+        let mut r = shaped_staged();
+        r.dec.surface_caches.set_no_straight_downloads();
+        writable_at(&mut r, 25, 64);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 2, false)]);
+        complete_staged(&r);
+        shader_writes(&mut r, 0x101, 25);
+        complete_staged(&r);
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let (reached, free, done) =
+            lock_while_read(&caches, ram_at(&r, 1, 2), || download(&r, BLOCK));
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        assert_eq!(
+            (reached, free),
+            (true, true),
+            "(the download's refill read the pages, the lock was free meanwhile)"
+        );
+        assert_eq!(r.dec.caches().counts().buffer_refills, 1);
+    }
+
+    /// Where the caches' copies are staged, a guest's synchronize of a texture over a cache whose
+    /// buffer lacks the pages has the buffer take them, inside the guest's blit encoder, through a
+    /// piece the host's CPU reads them into with the caches' lock let go of, before the guest's
+    /// command buffer is committed (`surface_cache`'s `OwedRead`): another thread takes the lock
+    /// while the read is held
+    #[test]
+    fn a_staged_synchronize_s_refill_reads_the_pages_with_the_lock_let_go_of() {
+        let mut r = shaped_staged();
+        texture_image(&mut r, 21, 80, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        source(&mut r);
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let (reached, free, ()) = lock_while_read(&caches, ram_at(&r, 1, 2), || {
+            blits_with(
+                &mut r,
+                0x101,
+                true,
+                &[write_op(21, (32, 8)), sync_op(21, false)],
+            );
+        });
+        complete_staged(&r);
+        assert_eq!(
+            (reached, free),
+            (true, true),
+            "(the synchronize's refill read the pages, the lock was free meanwhile)"
+        );
+        let counts = r.dec.caches().counts();
+        assert_eq!((counts.synchronized, counts.buffer_refills), (1, 1));
     }
 }

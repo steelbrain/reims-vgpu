@@ -423,7 +423,10 @@ RGFX_LOG_UNRECOGNIZED
 				*error = invalidURL();
 			return nil;
 		}
-		NSData *data = directory ? nil : [NSData dataWithContentsOfURL:url];
+		// Of precise lifetime, so -bytes does not park the file's bytes in the caller's
+		// autorelease pool (tests/bundle_autorelease_check.py): they go at the end of the call.
+		NS_VALID_UNTIL_END_OF_SCOPE NSData *data =
+		    directory ? nil : [NSData dataWithContentsOfURL:url];
 		if (!directory && data == nil) {
 			if (error)
 				*error = invalidURL();

@@ -170,32 +170,61 @@ pub(crate) fn learn_dma_buf_granule(granule: Option<u64>) {
     );
 }
 
+/// The views mapped from their files as more than one dma-buf holds ([`SEVERAL_DMA_BUFS_REFUSED`];
+/// `super::vm`'s `past_one_dma_buf`), and the most runs of file pages of one: a diagnostic, which
+/// the rt platform's import-paths lines show (`crate::rt_platform::diag`).
+static VIEWS_PAST_ONE_DMA_BUF: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Counts a view of `runs` runs of file pages mapped from its files as more than one dma-buf holds
+/// ([`VIEWS_PAST_ONE_DMA_BUF`]).
+pub(super) fn view_past_one_dma_buf(runs: u64) {
+    let [views, most] = &VIEWS_PAST_ONE_DMA_BUF;
+    views.fetch_add(1, Ordering::Relaxed);
+    most.fetch_max(runs, Ordering::Relaxed);
+}
+
+/// The views mapped from their files as more than one dma-buf holds, and the most runs of file
+/// pages of one ([`VIEWS_PAST_ONE_DMA_BUF`]).
+pub(crate) fn views_past_one_dma_buf() -> (u64, u64) {
+    let [views, most] = &VIEWS_PAST_ONE_DMA_BUF;
+    (views.load(Ordering::Relaxed), most.load(Ordering::Relaxed))
+}
+
 /// One test at a time across the process's threads holds the settings ([`FreshImports`]).
 #[cfg(test)]
 static FRESH_IMPORTS: Mutex<()> = Mutex::new(());
 
 /// The process's settings of views mapped from their files ([`IMPORTS_NEED_FILES`],
-/// [`SEVERAL_DMA_BUFS_REFUSED`]), which their first causes set for good, cleared while it lives,
-/// as a process starts, and set back as they were as it drops, one at a time across the process's
-/// threads. A test whose views or imports read them, or whose imports set them, holds one first:
-/// the tests that ran before it in the process change nothing it checks, and it changes nothing
-/// a later one checks.
+/// [`SEVERAL_DMA_BUFS_REFUSED`]), which their first causes set for good, and its counts of views
+/// mapped from their files as more than one dma-buf holds ([`VIEWS_PAST_ONE_DMA_BUF`]), cleared
+/// while it lives, as a process starts, and set back as they were as it drops, one at a time
+/// across the process's threads. A test whose views or imports read them, or whose imports set
+/// them, holds one first: the tests that ran before it in the process change nothing it checks,
+/// and it changes nothing a later one checks.
 #[cfg(test)]
 pub(crate) struct FreshImports {
     was: (bool, bool),
+    views_were: [u64; 2],
     _one: crate::core::sync::MutexGuard<'static, ()>,
 }
 
 #[cfg(test)]
 impl FreshImports {
-    /// The settings cleared, as a process starts them, once no other test holds them.
+    /// The settings and counts cleared, as a process starts them, once no other test holds them.
     pub(crate) fn hold() -> Self {
         let one = FRESH_IMPORTS.lock();
         let was = (
             IMPORTS_NEED_FILES.swap(false, Ordering::Relaxed),
             SEVERAL_DMA_BUFS_REFUSED.swap(false, Ordering::Relaxed),
         );
-        FreshImports { was, _one: one }
+        let views_were = VIEWS_PAST_ONE_DMA_BUF
+            .each_ref()
+            .map(|n| n.swap(0, Ordering::Relaxed));
+        FreshImports {
+            was,
+            views_were,
+            _one: one,
+        }
     }
 }
 
@@ -204,6 +233,9 @@ impl Drop for FreshImports {
     fn drop(&mut self) {
         IMPORTS_NEED_FILES.store(self.was.0, Ordering::Relaxed);
         SEVERAL_DMA_BUFS_REFUSED.store(self.was.1, Ordering::Relaxed);
+        for (n, was) in VIEWS_PAST_ONE_DMA_BUF.iter().zip(self.views_were) {
+            n.store(was, Ordering::Relaxed);
+        }
     }
 }
 

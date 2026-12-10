@@ -330,8 +330,13 @@
 //!   copies as a copied one does (`CachePages::Copied`, "Deferred blocks", above), its block
 //!   named by its runs with no view ([`super::surface_pages`], "By runs"), and a deferred block's
 //!   pages taken so at their naming. A fill is the host's CPU reading the pages' bytes into
-//!   Shared pieces of its own, which the GPU then copies into the cache; a download is the GPU's
-//!   copy of the cache into such pieces, which the CPU empties into the pages once it is done.
+//!   Shared pieces of its own, which the GPU then copies into the cache. Each such read (a
+//!   cache's fill, [`SurfaceCaches::fill`], from its pages or a deferred block's carried ones,
+//!   the refill of a buffer that lacks the pages, and a straight fill of the shapes owed) is
+//!   made with the caches' lock let go of, before the commit of the command buffer that copies
+//!   its pieces ([`OwedRead`]); a release's answer, and a naming's, which give the pages back
+//!   to the guest, wait for it. A download is the GPU's copy of the cache into such pieces,
+//!   which the CPU empties into the pages once it is done.
 //!   A copy lays the bytes it moves back to back in pieces of at most metal2vulkan-runtime's unit
 //!   ([`PIECE`], 16 MiB), a range that crosses a piece's end split there ([`pack`]), so no
 //!   piece takes an allocation of a surface's length: rt carves each from its pool's free
@@ -1915,6 +1920,19 @@ fn after_landings(mut landings: Vec<Arc<Landing>>, answers: CopyAnswers) {
     }
 }
 
+/// `answers`, done once every read of `reads` is made too ([`OwedRead`]), on the thread that makes
+/// the last: a release's, whose pages the guest takes back at its answer.
+fn after_reads(reads: Vec<Arc<Landing>>, answers: CopyAnswers) -> CopyAnswers {
+    if reads.is_empty() {
+        return answers;
+    }
+    let failed = answers.clone();
+    CopyAnswers::new(
+        Box::new(move || after_landings(reads, answers)),
+        Box::new(move |raise| failed.failed(raise)),
+    )
+}
+
 /// The degradation code of a copy of the host's own between a cache and its shapes, home or
 /// pages that the platform refused a command or the encoder of, counted at each refusal (the
 /// module doc, "Refused copies"; docs/conventions.md).
@@ -2554,6 +2572,8 @@ impl CopiedPages {
     /// their block is named, which the guest's CPU may write meanwhile, as on a GPU of its own
     /// memory.
     unsafe fn copy(&self, spans: &[(Range<u64>, *mut u8)], into: bool) {
+        #[cfg(test)]
+        read_holds::reached(self.runs.first().map(|&(host, _)| host.addr()), into);
         let mut spans = spans.iter().peekable();
         let mut at = 0u64;
         for &(host, bytes) in &self.runs {
@@ -2585,6 +2605,80 @@ impl CopiedPages {
                 break;
             }
             at = end;
+        }
+    }
+}
+
+/// The tests' holds of the host's CPU reads out of copied pages ([`CopiedPages::copy`]), each
+/// over a range of host addresses the pages' first byte lies in (a test's guest RAM), so a test's
+/// hold stops no other test's reads: a read of held pages waits until the test lets it go, as a
+/// large surface's read takes milliseconds.
+#[cfg(test)]
+pub(super) mod read_holds {
+    use std::ops::Range;
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
+    use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+
+    /// A hold: whether a read reached it, and whether the test let the reads go; their moves.
+    #[derive(Default)]
+    pub(crate) struct ReadHold {
+        state: Mutex<(bool, bool)>,
+        moved: Condvar,
+    }
+
+    impl ReadHold {
+        /// Waits, `timeout` at most, for a read to reach the hold; whether one did.
+        pub(crate) fn reached(&self, timeout: Duration) -> bool {
+            let mut state = self.state.lock();
+            if !state.0 {
+                let _ = self.moved.wait_while_for(&mut state, |s| !s.0, timeout);
+            }
+            state.0
+        }
+
+        /// Lets every read that reached the hold, or reaches it, go on.
+        pub(crate) fn open(&self) {
+            self.state.lock().1 = true;
+            self.moved.notify_all();
+        }
+    }
+
+    /// Each hold, by the host addresses it holds the reads of pages from.
+    type Holds = Mutex<Vec<(Range<usize>, Arc<ReadHold>)>>;
+
+    /// The holds.
+    fn holds() -> &'static Holds {
+        static HOLDS: OnceLock<Holds> = OnceLock::new();
+        HOLDS.get_or_init(Mutex::default)
+    }
+
+    /// Holds the reads of the pages whose first byte lies at a host address in `at`, before any
+    /// hold made earlier over it.
+    pub(crate) fn hold(at: Range<usize>) -> Arc<ReadHold> {
+        let hold = Arc::new(ReadHold::default());
+        holds().lock().insert(0, (at, Arc::clone(&hold)));
+        hold
+    }
+
+    /// A copy of the pages whose first byte lies at `at` begins, a read unless `into`: a read
+    /// of held pages waits there until the test lets it go.
+    pub(super) fn reached(at: Option<usize>, into: bool) {
+        let Some(at) = at.filter(|_| !into) else {
+            return;
+        };
+        let held = (holds().lock().iter())
+            .find(|(of, _)| of.contains(&at))
+            .map(|(_, hold)| Arc::clone(hold));
+        let Some(hold) = held else {
+            return;
+        };
+        let mut state = hold.state.lock();
+        state.0 = true;
+        hold.moved.notify_all();
+        while !state.1 {
+            hold.moved.wait(&mut state);
         }
     }
 }
@@ -3093,6 +3187,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The transfer queue's command buffers encoded whole under the caches' lock and not yet
     /// committed, in the order encoded: committed once the lock is let go of ([`Commits`]).
     owed_commits: Vec<P::CommandBuffer>,
+    /// The staged copies' reads of their pages owed, made once the lock is let go of
+    /// ([`OwedRead`]).
+    owed_reads: OwedReads<P>,
     /// Each command queue's end event, by the queue's id, and the last value signalled: made with
     /// the queue ([`Caches::queue_made`]), or at its first buffer that uses a cache where it was
     /// not; let go of once the queue is gone and no cache names it any more
@@ -3606,6 +3703,10 @@ impl<P: Platform> SurfaceCaches<P> {
             by_block: HashMap::default(),
             transfer: None,
             owed_commits: Vec::new(),
+            owed_reads: OwedReads {
+                owed: Vec::new(),
+                by_block: HashMap::default(),
+            },
             ends: HashMap::default(),
             gone: HashSet::default(),
             watched,
@@ -6035,7 +6136,8 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Whether the pages of the block at `block` may not be copied out and back now
     /// ([`HoldFence::before`]): a command buffer begun and not finished uses its cache, or one
     /// committed has not ended on the GPU; a copy of the cache waits for command buffers; a copy
-    /// into its pages, or a fill out of them, is in flight; or the pages lack a byte the cache
+    /// into its pages, or a fill out of them, is in flight, a staged copy's read of them owed
+    /// among it ([`OwedRead`]); or the pages lack a byte the cache
     /// holds ([`SurfaceCache::behind`]), which a download inside the span would copy into them.
     /// Each would read or write the pages inside the span. True for a block with no cache.
     fn hold_busy(&mut self, block: u64) -> bool {
@@ -6058,7 +6160,10 @@ impl<P: Platform> SurfaceCaches<P> {
             || (cache.read_back.copies.iter()).any(|(_, landing)| !landing.landed())
             || (cache.read_back.copy.as_ref()).is_some_and(|c| !c.landing.landed());
         let filling = cache.filled_at != 0 && fills.is_some_and(|f| !f.reached(cache.filled_at));
-        copying || filling || self.unended(block, false, 0, u64::MAX).is_some()
+        copying
+            || filling
+            || self.unended(block, false, 0, u64::MAX).is_some()
+            || !self.owed_reads.of(block).is_empty()
     }
 
     /// Whether a make in place over the pages of the block at `block` would copy their bytes out
@@ -7220,7 +7325,8 @@ impl<P: Platform> SurfaceCaches<P> {
             // view, which needs no piece. A copy not made, its command buffer not committed,
             // leaves it lacking them still.
             let (lacks, changed) = (cache.lacks, cache.changed.clone());
-            let staging = (None, &self.spares, &mut Vec::new());
+            // A view or runs: the host's CPU reads none of the pages.
+            let staging = (None, &self.spares, &mut Vec::new(), None);
             let mut whole = refill::<P>(device, &cb, cache, block, &mut self.counts, staging)?;
             let view = match &cache.pages {
                 Some(CachePages::View(pages)) => Some(pages),
@@ -7372,6 +7478,9 @@ impl<P: Platform> SurfaceCaches<P> {
         // An image in place over the pages holds them already (the module doc of [`shapes`], "In
         // place").
         let every: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|s| s.in_place.is_none();
+        // Its staged read of the pages is made once the lock is let go of, before its command
+        // buffer's commit ([`OwedRead`]).
+        let mut read = None;
         let staged = copy::<P>(
             device,
             &cb,
@@ -7379,7 +7488,7 @@ impl<P: Platform> SurfaceCaches<P> {
             (Way::In, block, straight.then_some(every)),
             &mut self.counts,
             (timed, &self.spares, &mut reserve),
-            None,
+            (None, Some(&mut read)),
         );
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
@@ -7420,7 +7529,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 fills.finished(value)
             }),
         )?;
+        let at = self.owed_commits.len();
         self.owed_commits.push(cb);
+        self.owed_reads.owe(block, Some(at), read);
         if signal.is_some() {
             self.signal_with = None;
         }
@@ -7531,6 +7642,9 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut reserve = self.reserved.remove(&block).unwrap_or_default();
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
         let owed: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|s| s.owed;
+        // Its staged read of the pages is made once the lock is let go of, before its command
+        // buffer's commit ([`OwedRead`]).
+        let mut read = None;
         let mut filled = || -> RaiseResult<(Vec<u64>, Encoded)> {
             if clearing {
                 let (surface, counts) = (&cache.surface, &mut self.counts.shapes);
@@ -7545,8 +7659,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 // [`shapes`], "In place").
                 cache.shapes.in_place_took_pages();
                 let way = (Way::In, block, Some(owed));
+                let reads = (None, Some(&mut read));
                 let (staged, copied) =
-                    copy::<P>(device, &cb, cache, way, &mut self.counts, staging, None)?;
+                    copy::<P>(device, &cb, cache, way, &mut self.counts, staging, reads)?;
                 if let Some(staged) = staged {
                     cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| staged.done()))?;
                 }
@@ -7555,6 +7670,7 @@ impl<P: Platform> SurfaceCaches<P> {
             // A buffer that lacks the pages takes them first, the dirty shapes' writes over them,
             // and the shapes owed take the buffer once it holds both: none from a buffer whose
             // refill or write-back was refused (the module doc, "Refused copies").
+            let staging = (staging.0, staging.1, staging.2, Some(&mut read));
             let refilled = refill::<P>(device, &cb, cache, block, &mut self.counts, staging)?;
             if !refilled.recorded() {
                 return Ok((Vec::new(), refilled));
@@ -7590,7 +7706,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 fills.finished(value)
             }),
         )?;
+        let at = self.owed_commits.len();
         self.owed_commits.push(cb);
+        self.owed_reads.owe(block, Some(at), read);
         if signal.is_some() {
             self.signal_with = None;
         }
@@ -7816,8 +7934,9 @@ impl<P: Platform> SurfaceCaches<P> {
     /// (`RGFX_BLOCK_RELEASE_UNHELD`) copies nothing, no process holding the surface to read the
     /// pages, where `clients`, the count of the surface's clients in the block's header as the
     /// copy is made, is still 0; past 0, a process took the surface again before the answer
-    /// (the kext marks it so), and the cache is copied. The cache is returned, for the caller to
-    /// let go of.
+    /// (the kext marks it so), and the cache is copied. Either way `answers` wait for the staged
+    /// copies' reads of the pages owed and not made yet ([`OwedRead`]), as the kext gives the
+    /// pages back at the answer. The cache is returned, for the caller to let go of.
     #[allow(clippy::too_many_arguments)] // the release's, and its trace
     pub(crate) fn released(
         &mut self,
@@ -7833,6 +7952,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if let Some(trace) = trace {
             trace.cache(&self.by_block, block);
         }
+        let answers = after_reads(self.owed_reads.of(block), answers);
         let written = self.written_since_host(block);
         let flagged = flags & RGFX_BLOCK_RELEASE_UNHELD != 0;
         let unheld = written && flagged && clients == Some(0);
@@ -8198,8 +8318,10 @@ impl<P: Platform> SurfaceCaches<P> {
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
         // A buffer that lacks the pages takes them first ("Straight fills"), so the copy moves
         // the pages' own bytes beside the shapes' writes; not for a copy that moves none or goes
-        // straight, which reads nothing of the buffer.
-        let staging = (timed, &self.spares, &mut reserve);
+        // straight, which reads nothing of the buffer. Its staged read of the pages is made once
+        // the lock is let go of, before the commit ([`OwedRead`]).
+        let mut read = None;
+        let staging = (timed, &self.spares, &mut reserve, Some(&mut read));
         let refilled = if moves_none || straight {
             Ok(Encoded::RECORDED)
         } else {
@@ -8251,7 +8373,10 @@ impl<P: Platform> SurfaceCaches<P> {
                 (Way::Out, block, straight.then_some(dirty)),
                 &mut self.counts,
                 (timed, &self.spares, &mut reserve),
-                (transfer.rounds.as_ref()).map(|rounds| (&transfer.queue, rounds)),
+                (
+                    (transfer.rounds.as_ref()).map(|rounds| (&transfer.queue, rounds)),
+                    None,
+                ),
             ),
             false => Ok((None, Encoded::REFUSED)),
         };
@@ -8371,8 +8496,10 @@ impl<P: Platform> SurfaceCaches<P> {
                 cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| drop(held)))?;
             }
         }
+        let at = self.owed_commits.len();
         self.owed_commits.push(cb);
         self.owed_commits.extend(second);
+        self.owed_reads.owe(block, Some(at), read);
         if let Some(trace) = trace {
             trace.made(users, &landing);
         }
@@ -8473,8 +8600,11 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut stagings = Vec::new();
         let mut whole = Encoded::RECORDED;
         // The buffer takes the pages first where it lacks them, so the copy moves the pages' own
-        // bytes beside the shapes' writes ("Straight fills").
+        // bytes beside the shapes' writes ("Straight fills"). Its staged read of the pages is
+        // made once the lock is let go of, before the guest's command buffer is committed
+        // ([`OwedRead`]).
         let mut copied = Ok(());
+        let mut read = None;
         if cache.lacks {
             // A fill leaves the record whole where it copies nothing, as [`copy`]'s does.
             cache.changed = Changed::All;
@@ -8487,7 +8617,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 ways,
                 &mut self.counts,
                 staging,
-                (None, false),
+                (None, false, Some(&mut read)),
             ) {
                 Ok((staged, refilled)) => {
                     stagings.extend(staged);
@@ -8522,7 +8652,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 ways,
                 &mut self.counts,
                 staging,
-                (None, false),
+                (None, false, None),
             ) {
                 Ok((staged, out)) => {
                     stagings.extend(staged);
@@ -8535,6 +8665,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
         }
+        self.owed_reads.owe(block, None, read);
         copied?;
         self.counts.synchronized += 1;
         if whole.recorded() {
@@ -9664,16 +9795,27 @@ fn by_block<'u>(
 /// copy encodes whole under the lock is owed its commit ([`SurfaceCaches::owed_commits`]), handed
 /// here in the order encoded as the lock is let go of ([`Locked`]), and committed then, in that
 /// order, by the first thread to take [`Self::committing`], so the transfer event's values are
-/// signalled in order. A commit runs the platform's work at it, a sync of the guest's pages it
+/// signalled in order, across threads too: each is owed under the lock, so in the order encoded,
+/// and one with staged copies in is committed once their reads of the pages are made
+/// ([`OwedRead`]), the ones after it waiting behind it. Only a thread that handed some over
+/// commits, as it lets go of the lock or with it let go of ([`Locked::unlocked`]): one that owes
+/// none, a make in place's fence among them ([`HoldFence`]), leaves the others' to the threads
+/// that owe them and waits for none. A commit
+/// runs the platform's work at it, a sync of the guest's pages it
 /// imported as copies among it (2.4 ms a commit and up to 9.4 ms on the Radeon 780M host, at most
 /// 0.1 ms of it rt's own commit: **measured** 2026-11-19, a macOS guest's desktop walk, job
 /// m3-max-55211), which under the lock held every begin of a buffer that uses a cache.
 struct Commits<P: Platform> {
-    /// Owed, in the order encoded.
-    owed: Mutex<VecDeque<P::CommandBuffer>>,
+    /// Owed, in the order encoded, each with the reads of the pages its commit waits for, those of
+    /// its staged copies in ([`OwedRead`]).
+    owed: Mutex<VecDeque<OwedCommit<P>>>,
     /// Held while committing, so the commits are made in the order owed.
     committing: Mutex<()>,
 }
+
+/// A command buffer owed its commit ([`Commits`]), with the reads of the pages its commit waits
+/// for, those of its staged copies in ([`OwedRead`]).
+type OwedCommit<P> = (<P as Platform>::CommandBuffer, Vec<Arc<Landing>>);
 
 thread_local! {
     /// Whether this thread is committing the transfer queue's command buffers
@@ -9708,15 +9850,16 @@ impl<P: Platform> Commits<P> {
 
     /// Hands over `owed`, encoded under the caches' lock, which the caller holds: after those
     /// handed over before it.
-    fn owe(&self, owed: Vec<P::CommandBuffer>) {
+    fn owe(&self, owed: Vec<OwedCommit<P>>) {
         if !owed.is_empty() {
             self.owed.lock().extend(owed);
         }
     }
 
     /// Commits every command buffer owed, in order, once a commit on another thread ends: those
-    /// it hands over meanwhile among them. A refusal is logged where it was returned. Nothing on
-    /// a thread already committing them.
+    /// it hands over meanwhile among them, each one with staged copies in once their reads are
+    /// made ([`OwedRead`]). A refusal is logged where it was returned. Nothing on a thread already
+    /// committing them.
     fn commit_owed(&self) {
         if COMMITTING.get() || self.owed.lock().is_empty() {
             return;
@@ -9725,9 +9868,12 @@ impl<P: Platform> Commits<P> {
         let _here = CommittingHere::mark();
         loop {
             let next = self.owed.lock().pop_front();
-            let Some(cb) = next else {
+            let Some((cb, reads)) = next else {
                 break;
             };
+            for read in reads {
+                read.wait(&mut || false);
+            }
             if let Err(raise) = cb.commit(ON) {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = raise;
@@ -9740,9 +9886,10 @@ impl<P: Platform> Commits<P> {
 }
 
 /// The caches' lock, held ([`Caches::lock`]). As it is let go of, the transfer queue's command
-/// buffers encoded under it are handed over and committed ([`Commits`]); so are they before a
-/// wait on it ([`Self::wait`]) and before work with it let go of ([`Self::unlocked`]), so
-/// nothing waits for a copy its own thread owes.
+/// buffers encoded under it are handed over and committed ([`Commits`]), the staged copies' reads
+/// of their pages made first, with the lock let go of ([`OwedRead`]); so are they before a wait
+/// on it ([`Self::wait`]) and before work with it let go of ([`Self::unlocked`]), so nothing
+/// waits for a copy its own thread owes. A lock that encoded none commits none.
 pub(crate) struct Locked<'a, P: Platform> {
     /// `None` only as it is let go of.
     guard: Option<MutexGuard<'a, SurfaceCaches<P>>>,
@@ -9769,9 +9916,14 @@ impl<P: Platform> DerefMut for Locked<'_, P> {
     }
 }
 
-/// What [`Locked::hand_over`] gives to let go of once the lock is let go of: the scratch pieces,
-/// and the images of the shapes the age rule took out at a use ([`SurfaceCaches::aged`]).
-type LetGo<P> = (Vec<<P as Platform>::Buffer>, Vec<<P as Platform>::Texture>);
+/// What [`Locked::hand_over`] gives to let go of once the lock is let go of, in this order: the
+/// staged copies' reads of their pages, made as they go ([`OwedRead`]), the scratch pieces, and
+/// the images of the shapes the age rule took out at a use ([`SurfaceCaches::aged`]).
+type LetGo<P> = (
+    Vec<OwedRead<P>>,
+    Vec<<P as Platform>::Buffer>,
+    Vec<<P as Platform>::Texture>,
+);
 
 impl<P: Platform> Locked<'_, P> {
     /// Hands over the command buffers owed their commits under the lock, and gives back the
@@ -9781,37 +9933,66 @@ impl<P: Platform> Locked<'_, P> {
         for (_, left) in std::mem::take(&mut self.left_over) {
             self.give_back(left);
         }
+        let owed = std::mem::take(&mut self.owed_commits);
+        let reads = std::mem::take(&mut self.owed_reads.owed);
+        let any = !owed.is_empty();
+        // Each command buffer goes with what its commit waits for, its staged copies' reads.
+        let owed = (owed.into_iter().enumerate())
+            .map(|(at, cb)| {
+                let of = (reads.iter()).filter(|(of, _)| *of == Some(at));
+                (cb, of.map(|(_, read)| Arc::clone(&read.made)).collect())
+            })
+            .collect();
+        self.commits.owe(owed);
         let gone = (
+            reads.into_iter().map(|(_, read)| read).collect(),
             std::mem::take(&mut self.let_go),
             std::mem::take(&mut self.aged),
         );
-        let owed = std::mem::take(&mut self.owed_commits);
-        let any = !owed.is_empty();
-        self.commits.owe(owed);
         (any, gone)
     }
 
-    /// `f` with the lock let go of, the commits owed made first ([`Commits::commit_owed`]).
+    /// `f` with the lock let go of, the reads and commits this lock owes made first, where it owes
+    /// any ([`Commits::commit_owed`]): none of another thread's, which may wait for that thread's
+    /// reads.
     pub(crate) fn unlocked<R>(&mut self, f: impl FnOnce() -> R) -> R {
-        let (_, gone) = self.hand_over();
+        let (owed, gone) = self.hand_over();
         let commits = self.commits;
         match &mut self.guard {
             Some(guard) => MutexGuard::unlocked(guard, || {
                 drop(gone);
-                commits.commit_owed();
+                if owed {
+                    commits.commit_owed();
+                }
                 f()
             }),
             None => unreachable!("the caches' lock is held until let go of"),
         }
     }
 
+    /// `gone` let go of with the lock let go of, its reads made first, then, where this lock
+    /// `owed` commits, the commits owed made ([`Commits::commit_owed`]), which wait for those
+    /// reads.
+    fn let_go_of(&mut self, owed: bool, gone: LetGo<P>) {
+        let commits = self.commits;
+        match &mut self.guard {
+            Some(guard) => MutexGuard::unlocked(guard, || {
+                drop(gone);
+                if owed {
+                    commits.commit_owed();
+                }
+            }),
+            None => unreachable!("the caches' lock is held until let go of"),
+        }
+    }
+
     /// Waits on `moved` with the lock let go of, as `Condvar::wait`, and may wake without
-    /// cause, as it does; where this thread owes commits, or holds scratch pieces to let go of,
-    /// makes or lets go of them with the lock let go of instead, and returns.
+    /// cause, as it does; where this thread owes commits or reads, or holds scratch pieces to let
+    /// go of, makes or lets go of them with the lock let go of instead, and returns.
     fn wait(&mut self, moved: &Condvar) {
         let (owed, gone) = self.hand_over();
-        if owed || !gone.0.is_empty() || !gone.1.is_empty() {
-            self.unlocked(|| drop(gone));
+        if owed || !gone.0.is_empty() || !gone.1.is_empty() || !gone.2.is_empty() {
+            self.let_go_of(owed, gone);
             return;
         }
         match &mut self.guard {
@@ -9825,8 +10006,8 @@ impl<P: Platform> Locked<'_, P> {
     /// [`Self::wait`], for `timeout` at most.
     fn wait_for(&mut self, moved: &Condvar, timeout: std::time::Duration) {
         let (owed, gone) = self.hand_over();
-        if owed || !gone.0.is_empty() || !gone.1.is_empty() {
-            self.unlocked(|| drop(gone));
+        if owed || !gone.0.is_empty() || !gone.1.is_empty() || !gone.2.is_empty() {
+            self.let_go_of(owed, gone);
             return;
         }
         match &mut self.guard {
@@ -9839,11 +10020,16 @@ impl<P: Platform> Locked<'_, P> {
 }
 
 impl<P: Platform> Drop for Locked<'_, P> {
+    /// Hands over what the lock owes, lets go of it, makes its reads and lets go of the rest, then
+    /// commits what is owed where it owed any: a lock that encoded no commit waits for no other
+    /// thread's ([`Commits`]).
     fn drop(&mut self) {
-        let (_, gone) = self.hand_over();
+        let (owed, gone) = self.hand_over();
         drop(self.guard.take());
         drop(gone);
-        self.commits.commit_owed();
+        if owed {
+            self.commits.commit_owed();
+        }
     }
 }
 
@@ -10774,8 +10960,10 @@ impl<P: Platform> Caches<P> {
     /// `synchronizeResource:` or `synchronizeTexture:slice:level:` of a texture over the block at
     /// `block`'s surface, an op of the guest's blit encoder `blit` on `device`, after a walk that
     /// saw the block's shapes `written` so far: the cache's write goes into the pages there
-    /// ([`SurfaceCaches::synchronize`]). How the command buffer fails, and what lands a staged
-    /// copy's bytes in the pages once it completes, before its completion is posted.
+    /// ([`SurfaceCaches::synchronize`]), a staged refill's read of the pages made as the lock is
+    /// let go of here, before the caller commits the guest's command buffer ([`OwedRead`]). How
+    /// the command buffer fails, and what lands a staged copy's bytes in the pages once it
+    /// completes, before its completion is posted.
     pub(crate) fn synchronize(
         &self,
         device: &P::Device,
@@ -12537,6 +12725,17 @@ impl<P: Platform> Caches<P> {
         self.wait_unmade(&mut state, &[block]);
     }
 
+    /// Waits, on the calling thread, with no lock held, for the staged copies' reads of the block
+    /// at `block`'s pages owed and not made yet ([`OwedRead`]): for a `SURFACE_PAGES` that named
+    /// the block, once its cache took the pages it names, so no read of the pages it had is owed
+    /// after this, and before its answer, which lets the guest take those pages back.
+    pub(crate) fn wait_reads(&self, block: u64) {
+        let reads = self.lock().owed_reads.of(block);
+        for read in reads {
+            read.wait(&mut || false);
+        }
+    }
+
     /// Waits, on the calling thread, for every copy of a cache into the pages of host addresses
     /// `runs` ([`device_writes::sorted`]) asked and not yet landed
     /// ([`SurfaceCaches::copies_into`]), each `timeout` at most, with no lock held: for a
@@ -13317,6 +13516,138 @@ impl SyncLanding {
     }
 }
 
+/// The staged copies' reads of their pages owed under the caches' lock, made once it is let go of
+/// ([`OwedRead`], [`Locked`]).
+struct OwedReads<P: Platform> {
+    /// Each with the index in [`SurfaceCaches::owed_commits`] of the command buffer whose commit
+    /// waits for it, `None` for one in the guest's.
+    owed: Vec<(Option<usize>, OwedRead<P>)>,
+    /// What each read lands once made, by its block, until it is made: what a release's answer,
+    /// and a naming of the block's pages, wait for ([`Self::of`]).
+    by_block: HashMap<u64, Vec<Arc<Landing>>>,
+}
+
+impl<P: Platform> OwedReads<P> {
+    /// Owes `read`, where given, a staged copy's of the block at `block`'s pages: before the
+    /// commit of the command buffer of [`SurfaceCaches::owed_commits`] at `at`, or, `None`, of the
+    /// guest's it was encoded in.
+    fn owe(&mut self, block: u64, at: Option<usize>, read: Option<OwedRead<P>>) {
+        let Some(read) = read else {
+            return;
+        };
+        let reads = self.by_block.entry(block).or_default();
+        reads.retain(|read| !read.landed());
+        reads.push(Arc::clone(&read.made));
+        self.owed.push((at, read));
+    }
+
+    /// The reads of the block at `block`'s pages owed and not made yet, each landing once made.
+    fn of(&mut self, block: u64) -> Vec<Arc<Landing>> {
+        let Entry::Occupied(mut reads) = self.by_block.entry(block) else {
+            return Vec::new();
+        };
+        reads.get_mut().retain(|read| !read.landed());
+        match reads.get().is_empty() {
+            true => {
+                reads.remove();
+                Vec::new()
+            }
+            false => reads.get().clone(),
+        }
+    }
+}
+
+/// A staged copy's read of its cache's pages into its pieces by the host's CPU ([`copy_on`]): a
+/// fill's, a refill's of a buffer that lacks the pages ("Straight fills"), or a straight fill's of
+/// the shapes, from the pages or a deferred block's carried pages. The thread that encoded it
+/// makes it once it lets go of the caches' lock ([`Locked`]), before the copy's command buffer is
+/// committed: a transfer command buffer is handed over in order with the others and committed
+/// only once its reads are made ([`Commits::commit_owed`]), and the guest's, whose blit encoder a
+/// synchronize's refill encodes in ([`Caches::synchronize`]), is committed by that thread after
+/// it lets go of the lock. So no other thread waits under the lock while a large surface's bytes
+/// are read (a full-screen surface's take milliseconds). Nothing else reads, writes or reuses
+/// what the read touches meanwhile: its pieces are the copy's own until its command buffer
+/// completes ([`Staging`]), it holds the pages' mapping, and a make in place over the pages is
+/// refused as `busy` while it is owed ([`SurfaceCaches::hold_busy`]). The pages are the guest's
+/// again only once it is made: a release's answer waits for it ([`SurfaceCaches::released`]), and
+/// so does a `SURFACE_PAGES` that names the block's pages ([`Caches::wait_reads`]). Made as it is
+/// dropped, wherever that is, so nothing waits for it for good; `made` lands then.
+struct OwedRead<P: Platform> {
+    from: ReadFrom,
+    places: Vec<Place>,
+    /// The pieces' buffers, by the index each place names.
+    pieces: Vec<P::Buffer>,
+    /// Where the caches' copies are staged, the clock that times the read ([`FILLS`]).
+    timed: Option<Now>,
+    made: Arc<Landing>,
+}
+
+/// What an [`OwedRead`] reads: a copied cache's pages, or a deferred block's carried pages, each
+/// place of the latter at the byte of the run it is of ([`pack`] of the runs).
+enum ReadFrom {
+    Pages(Arc<CopiedPages>),
+    Carried(Arc<CarriedPages>),
+}
+
+impl<P: Platform> OwedRead<P> {
+    /// The read `from` into `pieces` at `places` ([`pack`]), timed by `timed`.
+    fn new(from: ReadFrom, places: &[Place], pieces: &[Piece<P>], timed: Option<&Now>) -> Self {
+        OwedRead {
+            from,
+            places: places.to_vec(),
+            pieces: pieces.iter().map(|piece| (**piece).clone_ref()).collect(),
+            timed: timed.cloned(),
+            made: Landing::new(),
+        }
+    }
+}
+
+impl<P: Platform> Drop for OwedRead<P> {
+    /// Makes the read, counted with the staged fills' CPU time ([`FILLS`]), and lands `made`, which
+    /// lets what waits for it go on.
+    fn drop(&mut self) {
+        let at = self.timed.as_ref().map(|now| now());
+        let spans: Vec<(Range<u64>, *mut u8)> = (self.places.iter())
+            .map(|place| {
+                let base = self.pieces[place.piece].contents().as_ptr::<u8>();
+                (place.bytes.clone(), base.wrapping_add(place.at.to_usize()))
+            })
+            .collect();
+        match &self.from {
+            // SAFETY: each place's bytes of its piece's Shared bytes, which no GPU work uses until
+            // the copy's command buffer is committed, after this; the pages' mapping is held by
+            // `pages`, and they are named, so wired, until the release's answer, which waits for
+            // this read.
+            ReadFrom::Pages(pages) => unsafe { pages.copy(&spans, false) },
+            ReadFrom::Carried(carried) => {
+                #[cfg(test)]
+                read_holds::reached(carried.runs.first().map(|&(_, host, _)| host.addr()), false);
+                for (place, &(_, into)) in self.places.iter().zip(&spans) {
+                    let (run, host, _) = carried.runs[place.of];
+                    let bytes = place.bytes.end - place.bytes.start;
+                    // SAFETY: `bytes` of the piece's Shared bytes from the place's offset, which
+                    // no GPU work uses until the copy's command buffer is committed, and of the
+                    // run's from the place's first byte; the carried pages are the kext's, wired
+                    // until their block's pages are named or its release is answered, each of
+                    // which waits for this read.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            host.as_ptr::<u8>()
+                                .add((place.bytes.start - run).to_usize()),
+                            into,
+                            bytes.to_usize(),
+                        );
+                    }
+                }
+            }
+        }
+        if let (Some(now), Some(at)) = (&self.timed, at) {
+            FILLS.took(now, at);
+        }
+        self.made.land();
+    }
+}
+
 /// A copied cache's Shared pieces for one copy ([`CachePages::Copied`], [`pack`]), which live
 /// until the copy's command buffer completes; for a copy out of the cache, with the pages its
 /// bytes go into then and the surface's bytes it moves into them, each at its place in the
@@ -14083,7 +14414,8 @@ impl StagedCodes {
 /// at `block`: by the pages' runs where the cache has them and the platform copies by them, else
 /// through the view, which a refused copy by runs makes now (the module doc; counted in
 /// `counts`); or, for copied pages, through Shared pieces of the copy's own ([`pack`]), which the
-/// host's CPU fills from the pages now for a copy in, and which the caller keeps until the
+/// host's CPU fills from the pages for a copy in, now, or once the caches' lock is let go of
+/// where `read_out` takes the read ([`ReadOut`]), and which the caller keeps until the
 /// command buffer completes, then empties into the pages for a copy out ([`Staging::done`]). A
 /// deferred block's carried pages, its pages not named, are copied in the same way, each run to
 /// its own bytes of the cache, the rest left as it is; nothing is copied out of such a cache.
@@ -14118,7 +14450,7 @@ fn copy<P: Platform>(
     (way, block, straight): (Way, u64, Straight<'_, P>),
     counts: &mut CacheCounts,
     (timed, spares, reserve): (Option<&Now>, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
-    rounds_on: Option<(&P::CommandQueue, &P::CommandQueue)>,
+    (rounds_on, read_out): (RoundsOn<'_, P>, ReadOut<'_, P>),
 ) -> RaiseResult<(Option<Staging<P>>, Encoded)> {
     if way == Way::In && cache.pages.is_some() {
         cache.changed = Changed::All;
@@ -14135,7 +14467,7 @@ fn copy<P: Platform>(
         ways,
         counts,
         staging,
-        (rounds_on, true),
+        (rounds_on, true, read_out),
     )
 }
 
@@ -14145,6 +14477,11 @@ type RoundsOn<'a, P> = Option<(
     &'a <P as Platform>::CommandQueue,
     &'a <P as Platform>::CommandQueue,
 )>;
+
+/// Where given, what a staged fill's read of its pages goes into, for the caller to make with the
+/// caches' lock let go of, before its command buffer's commit ([`OwedRead`]), rather than made by
+/// [`copy_on`] as it encodes the fill.
+type ReadOut<'a, P> = Option<&'a mut Option<OwedRead<P>>>;
 
 /// [`copy`]'s commands, encoded on `blit`, an encoder already open, which the copy ends where
 /// `end` (its own encoder) and leaves open for the caller's commands after it otherwise (the
@@ -14157,7 +14494,7 @@ fn copy_on<P: Platform>(
     (way, block, straight): (Way, u64, Straight<'_, P>),
     counts: &mut CacheCounts,
     (timed, spares, reserve): (Option<&Now>, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
-    (rounds_on, end): (RoundsOn<'_, P>, bool),
+    (rounds_on, end, mut read_out): (RoundsOn<'_, P>, bool, ReadOut<'_, P>),
 ) -> RaiseResult<(Option<Staging<P>>, Encoded)> {
     let mut whole = Encoded::RECORDED;
     let by_runs = match (&cache.pages, way) {
@@ -14296,11 +14633,19 @@ fn copy_on<P: Platform>(
             && let Some(packed) = &packed
             && let Some(pieces) = pieces.take()
         {
-            if way == Way::In {
-                let spans = addresses::<P>(&packed.places, &pieces);
-                // SAFETY: each place's bytes of its new piece's Shared bytes, which no GPU work
-                // uses yet; the pages are named, so wired.
-                unsafe { copied.copy(&spans, false) };
+            match (way, read_out.take()) {
+                // The caller makes the read with the caches' lock let go of, before the commit.
+                (Way::In, Some(out)) => {
+                    let from = ReadFrom::Pages(Arc::clone(copied));
+                    *out = Some(OwedRead::new(from, &packed.places, &pieces, timed));
+                }
+                (Way::In, None) => {
+                    let spans = addresses::<P>(&packed.places, &pieces);
+                    // SAFETY: each place's bytes of its new piece's Shared bytes, which no GPU
+                    // work uses yet; the pages are named, so wired.
+                    unsafe { copied.copy(&spans, false) };
+                }
+                (Way::Out, _) => {}
             }
             // A straight fill's shapes take their bytes from the pieces, the buffer none.
             let into_shapes = straight.filter(|_| way == Way::In);
@@ -14400,21 +14745,33 @@ fn copy_on<P: Platform>(
             && let Some(packed) = &packed
             && let Some(pieces) = pieces.take()
         {
+            // The caller makes the read with the caches' lock let go of, before the commit.
+            let deferred = match read_out.take() {
+                Some(out) => {
+                    let from = ReadFrom::Carried(Arc::clone(carried));
+                    *out = Some(OwedRead::new(from, &packed.places, &pieces, timed));
+                    true
+                }
+                None => false,
+            };
             let mut from = 0u64;
             for place in &packed.places {
                 let (run, host, _) = carried.runs[place.of];
                 let bytes = place.bytes.end - place.bytes.start;
-                // SAFETY: `bytes` of the new piece's Shared bytes from the place's offset, which
-                // no GPU work uses yet, and of the run's from the place's first byte; the carried
-                // pages are the kext's, wired until their block's pages are named, which drops
-                // them from the cache first.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        host.as_ptr::<u8>()
-                            .add((place.bytes.start - run).to_usize()),
-                        (pieces[place.piece].contents().as_ptr::<u8>()).add(place.at.to_usize()),
-                        bytes.to_usize(),
-                    );
+                if !deferred {
+                    // SAFETY: `bytes` of the new piece's Shared bytes from the place's offset,
+                    // which no GPU work uses yet, and of the run's from the place's first byte;
+                    // the carried pages are the kext's, wired until their block's pages are named,
+                    // which drops them from the cache first.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            host.as_ptr::<u8>()
+                                .add((place.bytes.start - run).to_usize()),
+                            (pieces[place.piece].contents().as_ptr::<u8>())
+                                .add(place.at.to_usize()),
+                            bytes.to_usize(),
+                        );
+                    }
                 }
                 let parts = cache.moves([(place.bytes.clone(), place.at)]);
                 let copied = between::<P>(
@@ -14474,14 +14831,15 @@ fn copy_on<P: Platform>(
 /// pieces kept until `cb` completes; counted in `counts`. The buffer then holds the pages as they
 /// are now, not as the straight fill read them. Its memory is made already. Nothing where it
 /// lacks none; where nothing was copied, it lacks them still, refused (the module doc, "Refused
-/// copies").
+/// copies"). A staged copy's read of the pages goes into `read_out` where given, as [`copy`]'s
+/// does.
 fn refill<P: Platform>(
     device: &P::Device,
     cb: &P::CommandBuffer,
     cache: &mut SurfaceCache<P>,
     block: u64,
     counts: &mut CacheCounts,
-    staging: (Option<&Now>, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
+    (timed, spares, reserve, read_out): Restaging<'_, P>,
 ) -> RaiseResult<Encoded> {
     if !cache.lacks {
         return Ok(Encoded::RECORDED);
@@ -14492,8 +14850,8 @@ fn refill<P: Platform>(
         cache,
         (Way::In, block, None),
         counts,
-        staging,
-        None,
+        (timed, spares, reserve),
+        (None, read_out),
     )?;
     if let Some(staged) = staged {
         cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| staged.done()))?;
@@ -14504,6 +14862,15 @@ fn refill<P: Platform>(
     }
     Ok(whole)
 }
+
+/// What a [`refill`] stages its copy with: the clock that times it, the spares and the pieces
+/// reserved for its block, and where its read of the pages goes ([`ReadOut`]).
+type Restaging<'a, P> = (
+    Option<&'a Now>,
+    &'a Arc<Spares<P>>,
+    &'a mut Vec<Piece<P>>,
+    ReadOut<'a, P>,
+);
 
 /// Where a fill goes straight from the pages into the shapes ([`copy`]), the shapes it fills;
 /// where a copy out goes straight from the shapes into the pages, the dirty shapes it copies
@@ -21178,6 +21545,95 @@ pub(super) mod tests {
         );
     }
 
+    /// A carrying deferral's first fill reads its carried pages with the caches' lock let go of
+    /// ([`OwedRead`]): while the read is held, another thread takes the lock; its piece then holds
+    /// the carried pages' bytes. The naming of the block's pages, after which the kext lets the
+    /// carried ones go, is answered once the read is made ([`Caches::wait_reads`])
+    #[test]
+    fn a_carrying_deferral_reads_its_carried_pages_with_the_lock_let_go_of() {
+        let mut r = deferring_carrying(8);
+        r.dec.set_staged_surface_copies();
+        let page = r.page;
+        assert_eq!(
+            defer_carrying(&mut r, BLOCK, 2, &[(0, 2), (1, 3)], None),
+            RGFX_STATUS_OK
+        );
+        let cache = cache_id(&r);
+        let ram = ram_bytes(&r, 2, 2 * page, Some(0x5a));
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let mark = r.p.call_log().mark();
+        let (reached, free, ()) = lock_while_read(&caches, ram_at(&r, 2, 2), || {
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        });
+        assert_eq!(
+            (reached, free),
+            (true, true),
+            "(the fill read the carried pages, the lock was free meanwhile)"
+        );
+        assert_eq!(
+            fill_piece(&r, &r.p.call_log().since(mark), cache)[..ram.len()],
+            ram
+        );
+        complete_staged(&r);
+
+        // A second deferral carrying pages 4 and 5, whose pages are named while its fill reads
+        // them.
+        let other = BLOCK + 0x10000;
+        assert_eq!(
+            defer_carrying(&mut r, other, 2, &[(0, 4), (1, 5)], None),
+            RGFX_STATUS_OK
+        );
+        let read = read_holds::hold(ram_at(&r, 4, 2));
+        let message = surfaces_message(1, 0x101, &[(other, 0, false)], false);
+        let named = RgfxSurfacePages {
+            header: RgfxMsgHeader {
+                r#type: reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
+                size: size_of::<RgfxSurfacePages>() as u32,
+                seqno: 0,
+            },
+            context: 0,
+            run_count: 1,
+            block_offset: other,
+            block_size: 0x3000,
+            runs_offset: other + 0x2000,
+            length: 2 * page,
+        };
+        let runs = [RgfxPageRun {
+            address: RAM + 4 * page,
+            length: 2 * page,
+        }];
+        let flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_ATTACH;
+        let (answered_held, status) = std::thread::scope(|scope| {
+            let mut begin = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            let filling = scope.spawn(move || begin.decode(&device, &message).unwrap());
+            assert!(
+                read.reached(std::time::Duration::from_secs(5)),
+                "the second deferral's fill reads its carried pages"
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            let naming = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            scope.spawn(move || {
+                let _ = tx.send(naming.surface_pages(&device, &named, &runs, flags));
+            });
+            let held = rx.recv_timeout(std::time::Duration::from_secs(1));
+            read.open();
+            assert_eq!(filling.join().unwrap(), Ok(()));
+            let answered_held = held.is_ok();
+            let status = held
+                .or_else(|_| rx.recv_timeout(std::time::Duration::from_secs(5)))
+                .expect("the naming is answered once the read is made");
+            (answered_held, status)
+        });
+        assert_eq!(status, RGFX_STATUS_OK);
+        assert!(
+            !answered_held,
+            "the naming was answered while the fill's read of the carried pages was held"
+        );
+        complete_staged(&r);
+    }
+
     /// A carrying deferral that asks with its surface's layout fills its carried page in whole,
     /// as every fill copies every byte in, those beside the rows' texels among them. Its pages,
     /// named at a CPU lock, are taken for the cache, and the download that follows copies each
@@ -21969,6 +22425,477 @@ pub(super) mod tests {
             ram_bytes(&r, 1, length, None).iter().all(|&b| b == 0xc3),
             "the pages hold what the GPU copied out of the cache"
         );
+    }
+
+    /// Where the caches' copies are staged, a cache's fill reads its pages into its piece with
+    /// the caches' lock let go of, before its command buffer's commit ([`OwedRead`]): while a
+    /// begin's fill reads them (a full-screen surface's read takes milliseconds; here held until
+    /// the test lets it go), another thread's make in place takes the lock for its fence
+    /// ([`HoldFence`]) and is answered, rather than waiting for the read. Once the read is let go,
+    /// the fill's piece holds the pages' bytes
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the fence's wait timed on the host
+    fn a_fence_waits_for_no_staged_fill_s_read_of_its_pages() {
+        let mut r = rig(8);
+        r.dec.set_staged_surface_copies();
+        queues(&mut r);
+        let page = r.page;
+        let length = 2 * page;
+        let written = ram_bytes(&r, 1, length, Some(0x11));
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(1, 2)], length, true),
+            RGFX_STATUS_OK
+        );
+        let ram = r.ram.host_addr(RAM).unwrap().addr();
+        let read = read_holds::hold(ram..ram + (8 * page).to_usize());
+        let mark = r.p.call_log().mark();
+        let message = surfaces_message(1, 0x100, &[(BLOCK, 1, false)], false);
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (decoded, in_time, (verdict, took)) = std::thread::scope(|scope| {
+            let mut begin = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            let filling = scope.spawn(move || begin.decode(&device, &message).unwrap());
+            assert!(
+                read.reached(std::time::Duration::from_secs(5)),
+                "the begin's fill reads the pages"
+            );
+            scope.spawn(move || {
+                let mut fence = HoldFence {
+                    caches: &*caches,
+                    block: BLOCK,
+                    word: None,
+                    generation: None,
+                    now: None,
+                    raised_at: None,
+                    before_ns: 0,
+                    open: false,
+                };
+                let start = std::time::Instant::now();
+                let verdict = fence.before();
+                tx.send((verdict, start.elapsed())).unwrap();
+            });
+            let answered = rx.recv_timeout(std::time::Duration::from_secs(2));
+            read.open();
+            let in_time = answered.is_ok();
+            let fenced = answered.or_else(|_| rx.recv()).unwrap();
+            (filling.join().unwrap(), in_time, fenced)
+        });
+        eprintln!("the fence's before() took {took:?} while the fill's read was held");
+        assert!(
+            in_time,
+            "the fence waited {took:?} for the fill's read of the pages, held 2 s"
+        );
+        assert_eq!(
+            verdict,
+            Err(NO_LOCK_HOLD),
+            "answered: the rig's driver took no hold"
+        );
+        assert_eq!(decoded, Ok(()));
+        let cache = cache_id(&r);
+        let filled: Vec<(u64, u64)> = (copies(&r.p.call_log().since(mark)).into_iter())
+            .filter(|&(_, into)| into == cache)
+            .collect();
+        assert_eq!(filled.len(), 1, "{filled:?}");
+        assert_eq!(
+            buffer_bytes(&r, filled[0].0, None)[..written.len()],
+            written,
+            "the pages' bytes, in the fill's staging piece before the GPU copies it"
+        );
+        complete_staged(&r);
+    }
+
+    /// The host addresses of `pages` pages of the rig's RAM from page `first`, as a hold of their
+    /// reads takes them ([`read_holds::hold`]).
+    pub(crate) fn ram_at(r: &Rig, first: u64, pages: u64) -> Range<usize> {
+        let ram = r.ram.host_addr(RAM).unwrap().addr();
+        let page = r.page.to_usize();
+        ram + first.to_usize() * page..ram + (first + pages).to_usize() * page
+    }
+
+    /// `op`, on this thread, while the host's CPU's reads of the pages whose first byte lies in
+    /// `held` are held ([`read_holds`]): whether one of `op`'s reached the hold, and whether
+    /// another thread then took `caches`' lock within 2 s, the read held (a read made with the
+    /// lock let go of, [`OwedRead`]); and what `op` gave, the reads let go after.
+    pub(crate) fn lock_while_read<T>(
+        caches: &Arc<Caches<FakePlatform>>,
+        held: Range<usize>,
+        op: impl FnOnce() -> T,
+    ) -> (bool, bool, T) {
+        let hold = read_holds::hold(held);
+        std::thread::scope(|scope| {
+            let watch = scope.spawn(|| {
+                let reached = hold.reached(std::time::Duration::from_secs(5));
+                let (tx, rx) = std::sync::mpsc::channel();
+                if reached {
+                    let caches = Arc::clone(caches);
+                    scope.spawn(move || {
+                        drop(caches.lock());
+                        let _ = tx.send(());
+                    });
+                }
+                let free = reached && rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+                hold.open();
+                (reached, free)
+            });
+            let out = op();
+            let (reached, free) = watch.join().unwrap();
+            (reached, free, out)
+        })
+    }
+
+    /// The rig of [`a_fence_waits_for_no_staged_fill_s_read_of_its_pages`]: copies staged, queues
+    /// 1 and 2, and [`BLOCK`] cached over pages 1 and 2, whose bytes are set; and those bytes.
+    fn staged_block() -> (Rig, Vec<u8>) {
+        let mut r = rig(8);
+        r.dec.set_staged_surface_copies();
+        queues(&mut r);
+        let length = 2 * r.page;
+        let written = ram_bytes(&r, 1, length, Some(0x11));
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(1, 2)], length, true),
+            RGFX_STATUS_OK
+        );
+        (r, written)
+    }
+
+    /// The bytes of the piece the fill of `cache` in `calls` copied into it from.
+    fn fill_piece(r: &Rig, calls: &[Call], cache: u64) -> Vec<u8> {
+        let filled: Vec<(u64, u64)> = (copies(calls).into_iter())
+            .filter(|&(_, into)| into == cache)
+            .collect();
+        assert_eq!(filled.len(), 1, "{filled:?}");
+        buffer_bytes(r, filled[0].0, None)
+    }
+
+    /// A release of a block whose cache's staged fill has not read its pages yet ([`OwedRead`])
+    /// is answered once the read is made, as the kext gives the pages back at the answer and the
+    /// guest may write them from then on: while a begin's fill reads them (held here), the
+    /// release, which copies nothing, is not answered, and the fill's piece holds the pages'
+    /// bytes from before the release, not what the guest writes into them after its answer
+    #[test]
+    fn a_release_is_answered_after_a_staged_fill_s_read_of_its_pages() {
+        let (r, written) = staged_block();
+        let length = 2 * r.page;
+        let cache = cache_id(&r);
+        let read = read_holds::hold(ram_at(&r, 1, 2));
+        let mark = r.p.call_log().mark();
+        let message = surfaces_message(1, 0x100, &[(BLOCK, 1, false)], false);
+        let (answered_held, decoded) = std::thread::scope(|scope| {
+            let mut begin = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            let filling = scope.spawn(move || begin.decode(&device, &message).unwrap());
+            assert!(
+                read.reached(std::time::Duration::from_secs(5)),
+                "the begin's fill reads the pages"
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            let releasing = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            scope.spawn(move || {
+                let done = Box::new(move || {
+                    let _ = tx.send(());
+                });
+                releasing.block_released(&device, BLOCK, 0, || (), done, no_raise());
+            });
+            let answered_held = rx.recv_timeout(std::time::Duration::from_secs(1)).is_ok();
+            // The guest writes the pages it took back at the answer.
+            if answered_held {
+                ram_bytes(&r, 1, length, Some(0x22));
+            }
+            read.open();
+            let answered =
+                answered_held || rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+            assert!(answered, "the release is answered once the read is made");
+            (answered_held, filling.join().unwrap())
+        });
+        assert_eq!(decoded, Ok(()));
+        let piece = fill_piece(&r, &r.p.call_log().since(mark), cache);
+        assert_eq!(
+            (answered_held, piece[..written.len()] == written[..]),
+            (false, true),
+            "(answered while the fill's read was held, the fill read the pages' bytes from before \
+             the release)"
+        );
+        complete_staged(&r);
+    }
+
+    /// A `SURFACE_PAGES` that names a block's pages again, over other pages, while its cache's
+    /// staged fill has not read the old ones yet ([`OwedRead`]) is answered once the read is made
+    /// ([`Caches::wait_reads`]), as the guest takes the old pages back at the answer: while a
+    /// begin's fill reads them (held here), the naming is not answered, and the fill's piece holds
+    /// the old pages' bytes from before the naming, not what the guest writes into them after
+    /// its answer
+    #[test]
+    fn a_naming_is_answered_after_a_staged_fill_s_read_of_the_pages_it_had() {
+        use reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES;
+        let (r, written) = staged_block();
+        let length = 2 * r.page;
+        let cache = cache_id(&r);
+        let read = read_holds::hold(ram_at(&r, 1, 2));
+        let mark = r.p.call_log().mark();
+        let message = surfaces_message(1, 0x100, &[(BLOCK, 1, false)], false);
+        let named = RgfxSurfacePages {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_SURFACE_PAGES,
+                size: size_of::<RgfxSurfacePages>() as u32,
+                seqno: 0,
+            },
+            context: 0,
+            run_count: 1,
+            block_offset: BLOCK,
+            block_size: 0x3000,
+            runs_offset: BLOCK + 0x2000,
+            length,
+        };
+        let runs = [RgfxPageRun {
+            address: RAM + 4 * r.page,
+            length,
+        }];
+        let (answered_held, status, decoded) = std::thread::scope(|scope| {
+            let mut begin = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            let filling = scope.spawn(move || begin.decode(&device, &message).unwrap());
+            assert!(
+                read.reached(std::time::Duration::from_secs(5)),
+                "the begin's fill reads the pages"
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            let naming = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            scope.spawn(move || {
+                let status =
+                    naming.surface_pages(&device, &named, &runs, RGFX_SURFACE_PAGES_CACHED);
+                let _ = tx.send(status);
+            });
+            let held = rx.recv_timeout(std::time::Duration::from_secs(1));
+            // The guest writes the old pages it took back at the answer.
+            if held.is_ok() {
+                ram_bytes(&r, 1, length, Some(0x22));
+            }
+            read.open();
+            let answered_held = held.is_ok();
+            let status = held
+                .or_else(|_| rx.recv_timeout(std::time::Duration::from_secs(5)))
+                .expect("the naming is answered once the read is made");
+            (answered_held, status, filling.join().unwrap())
+        });
+        assert_eq!(decoded, Ok(()));
+        assert_eq!(status, RGFX_STATUS_OK);
+        assert_ne!(cache_id(&r), cache, "a new cache, over the other pages");
+        let piece = fill_piece(&r, &r.p.call_log().since(mark), cache);
+        assert_eq!(
+            (answered_held, piece[..written.len()] == written[..]),
+            (false, true),
+            "(answered while the fill's read was held, the fill read the old pages' bytes from \
+             before the naming)"
+        );
+        complete_staged(&r);
+    }
+
+    /// A lock let go of for work with it let go of ([`Locked::unlocked`]) that encoded no copy
+    /// commits none of another thread's: while a begin's staged fill reads its pages (held
+    /// here), its command buffer handed over and owed until the read is made, another thread's
+    /// lock lets go for its work, which runs at once rather than after the read
+    #[test]
+    fn a_lock_let_go_of_for_work_commits_no_other_thread_s_copies() {
+        let (r, _) = staged_block();
+        let read = read_holds::hold(ram_at(&r, 1, 2));
+        let message = surfaces_message(1, 0x100, &[(BLOCK, 1, false)], false);
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let (in_time, decoded) = std::thread::scope(|scope| {
+            let mut begin = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            let filling = scope.spawn(move || begin.decode(&device, &message).unwrap());
+            assert!(
+                read.reached(std::time::Duration::from_secs(5)),
+                "the begin's fill reads the pages"
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let mut state = caches.lock();
+                let ran = state.unlocked(|| true);
+                drop(state);
+                let _ = tx.send(ran);
+            });
+            let in_time = rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+            read.open();
+            (in_time, filling.join().unwrap())
+        });
+        assert!(
+            in_time,
+            "the work with the lock let go of waited for another thread's read, held 2 s"
+        );
+        assert_eq!(decoded, Ok(()));
+        complete_staged(&r);
+    }
+
+    /// Each way a thread lets go of the caches' lock makes the staged copies' reads it owes
+    /// ([`OwedRead`]) before anything else, so what waits for one (a release's answer, a naming,
+    /// a commit) waits only for that thread's own copy of the pages' bytes, never for good: the
+    /// lock dropped; work with it let go of ([`Locked::unlocked`]), the read made before the work
+    /// runs; and a wait on it, timed or not ([`Locked::wait_for`], [`Locked::wait`]), which makes
+    /// the read and returns rather than parking: a waker here, which wakes a parked wait after 5 s
+    /// so a failure ends, never has to. Each read copies the page's bytes as they were when it was
+    /// owed, and none of the block's is left owed
+    #[test]
+    fn every_let_go_of_the_caches_lock_makes_the_reads_it_owes_first() {
+        let r = rig(8);
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let length = r.page;
+        let page = HostPtr::from_addr(ram_at(&r, 1, 1).start);
+        let spares = Spares::<FakePlatform>::new(0, length);
+        // A read of page 1 owed under `state`, the page's bytes set to `byte` first: its piece,
+        // and what lands as it is made.
+        let owe = |state: &mut Locked<'_, FakePlatform>, byte: u8| {
+            ram_bytes(&r, 1, length, Some(byte));
+            let piece = (spares.make(&r.device, length, None).unwrap()).expect("a scratch piece");
+            let from = CopiedPages::new(&[(page, length)], length, None).expect("the page's run");
+            let places = [Place {
+                bytes: 0..length,
+                piece: 0,
+                at: 0,
+                of: 0,
+            }];
+            let from = ReadFrom::Pages(Arc::new(from));
+            let read = OwedRead::new(from, &places, std::slice::from_ref(&piece), None);
+            let made = Arc::clone(&read.made);
+            state.owed_reads.owe(BLOCK, None, Some(read));
+            (piece, made)
+        };
+        let first_byte = |piece: &Piece<FakePlatform>| {
+            // SAFETY: the piece's first Shared byte, which no GPU work uses.
+            unsafe { *piece.contents().as_ptr::<u8>() }
+        };
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let woke = AtomicBool::new(false);
+        let (made, pieces) = std::thread::scope(|scope| {
+            // Wakes a wait that parked, each 5 s, so a failure ends rather than hangs, and says so.
+            let (waking, woke) = (&caches, &woke);
+            scope.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(std::time::Duration::from_secs(5))
+                {
+                    woke.store(true, Ordering::Relaxed);
+                    waking.moved.notify_all();
+                }
+            });
+            let mut state = caches.lock();
+            let (dropped, dropped_made) = owe(&mut state, 0x31);
+            drop(state);
+            let mut state = caches.lock();
+            let (worked, worked_made) = owe(&mut state, 0x32);
+            let made_before_work = state.unlocked(|| worked_made.landed());
+            let (timed, timed_made) = owe(&mut state, 0x33);
+            state.wait_for(&caches.moved, std::time::Duration::from_secs(10));
+            let timed_landed = timed_made.landed();
+            let (waited, waited_made) = owe(&mut state, 0x34);
+            state.wait(&caches.moved);
+            let waited_landed = waited_made.landed();
+            drop(state);
+            let _ = stop.send(());
+            let made = (
+                dropped_made.landed(),
+                made_before_work,
+                timed_landed,
+                waited_landed,
+            );
+            (made, [dropped, worked, timed, waited])
+        });
+        assert_eq!(
+            (made, woke.load(Ordering::Relaxed)),
+            ((true, true, true, true), false),
+            "((made as the lock was dropped, made before the work with it let go of, made at a \
+             timed wait, made at a wait), a wait parked until the waker woke it)"
+        );
+        assert_eq!(
+            pieces.each_ref().map(first_byte),
+            [0x31, 0x32, 0x33, 0x34],
+            "each read copied the page's bytes as they were when it was owed"
+        );
+        assert!(
+            caches.lock().owed_reads.of(BLOCK).is_empty(),
+            "no read of the block is left owed"
+        );
+    }
+
+    /// The transfer queue's command buffers that two threads encode commit in the order encoded,
+    /// whichever thread commits them ([`Commits`]): a begin's staged fill encoded first, its read
+    /// of its pages held here, goes before a second thread's fill of another block, which encodes
+    /// meanwhile, its read made at once, and which then waits for the first's read rather than
+    /// commit past it; the transfer event's values follow the same order. A guard of the order,
+    /// which no change here moved
+    #[test]
+    fn two_threads_fills_commit_in_the_order_encoded() {
+        use reims_vgpu_vulkan::core::platform::ObjId;
+        let (mut r, _) = staged_block();
+        let length = 2 * r.page;
+        let other = BLOCK + 0x10000;
+        assert_eq!(
+            r.pages_cached(other, &[(5, 2)], length, true),
+            RGFX_STATUS_OK
+        );
+        let first = read_holds::hold(ram_at(&r, 1, 2));
+        let second = read_holds::hold(ram_at(&r, 5, 2));
+        let mark = r.p.call_log().mark();
+        let one = surfaces_message(1, 0x100, &[(BLOCK, 1, false)], false);
+        let two = surfaces_message(2, 0x200, &[(other, 1, false)], false);
+        // Every hold is let go before any assertion, so a failure never leaves a thread held.
+        let (reached, early, decoded) = std::thread::scope(|scope| {
+            let mut begin = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            let a = scope.spawn(move || begin.decode(&device, &one).unwrap());
+            let a_reached = first.reached(std::time::Duration::from_secs(5));
+            let mut begin = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.device.clone_ref();
+            let b = scope.spawn(move || begin.decode(&device, &two).unwrap());
+            let b_reached = second.reached(std::time::Duration::from_secs(5));
+            second.open();
+            // The second's read made, its thread commits: not past the first's.
+            let mut early = false;
+            for _ in 0..200 {
+                early |= (r.p.call_log().since(mark).iter()).any(|c| c.sel == "commit");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            first.open();
+            let decoded = (a.join().unwrap(), b.join().unwrap());
+            ((a_reached, b_reached), early, decoded)
+        });
+        assert_eq!(decoded, (Ok(()), Ok(())));
+        let calls = r.p.call_log().since(mark);
+        let mut fills: Vec<ObjId> = Vec::new();
+        for c in calls.iter().filter(|c| c.sel == "blitCommandEncoder") {
+            if !fills.contains(&c.obj) {
+                fills.push(c.obj);
+            }
+        }
+        let committed: Vec<ObjId> = (calls.iter())
+            .filter(|c| c.sel == "commit" && fills.contains(&c.obj))
+            .map(|c| c.obj)
+            .collect();
+        let values: Vec<u64> = (fills.iter())
+            .map(|&cb| {
+                (calls.iter())
+                    .filter(|c| c.obj == cb && c.sel == SIGNAL)
+                    .find_map(|c| c.args[1].as_u64())
+                    .expect("its transfer event's value")
+            })
+            .collect();
+        assert_eq!(fills.len(), 2, "a fill of each block");
+        assert_eq!(
+            (
+                reached,
+                early,
+                committed == fills,
+                values.windows(2).all(|v| v[0] < v[1])
+            ),
+            ((true, true), false, true, true),
+            "((the first fill read its pages, the second encoded and read its own while the first's \
+             read was held), a commit before the first's read was made, committed in the order \
+             encoded, the transfer event's values in that order): {committed:?} {fills:?} \
+             {values:?}"
+        );
+        complete_staged(&r);
     }
 
     /// Where the caches' copies are staged, a download of a cache laid out at the GPU's pitch

@@ -487,6 +487,24 @@ RgfxCreated RgfxSerializer::createBufferOverHostMemory(uint64_t length, uint32_t
 	return out;
 }
 
+RgfxCreated RgfxSerializer::createBufferOverHostMemoryAtHostAddress(uint64_t length,
+                                                                    uint32_t options,
+                                                                    uint64_t region_offset)
+{
+	RgfxCreated out = {};
+	out.obj_id = m_ids.allocObjId();
+
+	RgfxBufferOverHostMemory msg = {};
+	msg.obj_id = out.obj_id;
+	msg.gpu_address = 0; // the host's own
+	msg.region_offset = region_offset;
+	msg.length = length;
+	msg.options = RgfxHostResourceOptions(options);
+	out.posted =
+	    m_control.tryPost(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, &msg, sizeof(msg), &out.seqno);
+	return out;
+}
+
 RgfxCreated RgfxSerializer::createBufferOverSurfacePages(uint64_t length, uint32_t options,
                                                          uint64_t block_offset,
                                                          uint64_t block_size)

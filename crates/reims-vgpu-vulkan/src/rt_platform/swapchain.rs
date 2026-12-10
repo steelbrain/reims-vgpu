@@ -38,9 +38,9 @@
 //! of presenting"). An image taken for a frame that then encodes nothing stays taken, its
 //! `drawable_acquired` made, for the next draw.
 //!
-//! **The presenting queue** is rt's: a queue of its own where the device's queue family has a
-//! second (NVIDIA's has 16), else the runtime's queue, under the lock every submission of rt's
-//! takes. A present takes [`WSI`] before it.
+//! **The presenting queue** is the runtime's own queue on every device, under the lock every
+//! submission of rt's takes: a present holds rt's submissions while it runs, and they run after
+//! it. A present takes [`WSI`] before it.
 //!
 //! **Its calls are timed** for the host's summary, where it counts them
 //! ([`super::window_times`]): each `vkAcquireNextImageKHR` call and each `vkQueuePresentKHR` call,
@@ -61,17 +61,16 @@
 //! **Without present fences** (no `swapchainMaintenance1` on the device), a retired swapchain's
 //! last present is known complete from Vulkan's rules alone, and where it is not in time, the
 //! swapchain waits for the presenting queue to idle ([`RtSwapchain::wait_idle`]): it submits no
-//! batch with a fence of its own inside `with_present_queue`, and waits for the fence with the
-//! lock let go of. Vulkan signals such a fence once all work submitted to the queue before it has
-//! completed (`vkQueueSubmit`), as `vkQueueWaitIdle` waits for a fence on every submission
-//! before it. Where the device has one queue, that queue is the runtime's, so the wait waits for
-//! rt's submitted work too, but holds the lock of rt's submissions only for the submission: rt's
-//! submit thread goes on meanwhile, where `vkQueueWaitIdle` in the lock held it for the whole
-//! drain, a stall at a resize or a window's close. The wait ends: rt holds a command buffer that
-//! waits for an event's value until a signal of it is submitted, and submits no semaphore wait
-//! for it (rt's `encode_wait_for_event`), so submitted work waits on nothing a later submission
-//! signals. Where no fence can be made, or the submission is refused, it waits as before, with
-//! `vkQueueWaitIdle` inside the lock.
+//! batch with a fence of its own inside `with_present_queue`, and waits for the fence with the lock
+//! let go of. Vulkan signals such a fence once all work submitted to the queue before it has
+//! completed (`vkQueueSubmit`), as `vkQueueWaitIdle` waits for a fence on every submission before
+//! it. That queue is the runtime's, so the wait waits for rt's submitted work too, but holds the
+//! lock of rt's submissions only for the submission: rt's submit thread goes on meanwhile, where
+//! `vkQueueWaitIdle` in the lock held it for the whole drain, a stall at a resize or a window's
+//! close. The wait ends: rt holds a command buffer that waits for an event's value until a signal
+//! of it is submitted, and submits no semaphore wait for it (rt's `encode_wait_for_event`), so
+//! submitted work waits on nothing a later submission signals. Where no fence can be made, or the
+//! submission is refused, it waits as before, with `vkQueueWaitIdle` inside the lock.
 //!
 //! **A lost device.** rt makes its device once and recovers none. Once the device is lost
 //! (`RtDevice::is_lost`, rt's `Device::loss`: set at rt's own Vulkan call that met the loss, before
@@ -1031,8 +1030,8 @@ impl RtSwapchain {
         }
     }
 
-    /// Waits for rt's presenting queue to idle (where the device has one queue, rt's own work on
-    /// it included, the module doc), after which every present made is taken as complete; `why`
+    /// Waits for rt's presenting queue to idle (rt's own work on it included, the module doc),
+    /// after which every present made is taken as complete; `why`
     /// is logged. The wait holds the queue's lock only to submit its fence ([`Self::drain`]);
     /// where that cannot be, it waits with `vkQueueWaitIdle` inside the lock.
     fn wait_idle(&mut self, why: &str) {

@@ -522,6 +522,12 @@ public:
 	                                       uint64_t region_offset,
 	                                       uint64_t align = kDefaultAddressAlign);
 
+	/// As createBufferOverHostMemory, with no GPU address of the context's: the message names 0,
+	/// and the host makes the buffer at an address of its own, which the host's own ranges keep
+	/// out of the contexts' range (RGFX_CONTEXT_VA_BASE); the answer's gpu_address is 0.
+	RgfxCreated createBufferOverHostMemoryAtHostAddress(uint64_t length, uint32_t options,
+	                                                    uint64_t region_offset);
+
 	/// A Shared buffer of `length` bytes over the IOSurface pages of the shared block at
 	/// `block_offset`, whose part its holders map is `block_size` bytes. No GPU address: the
 	/// create names none.

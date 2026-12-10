@@ -47,7 +47,10 @@
 #   make test   the parts' own tests: kext/, rgfxgate/ and bundle/, and on an
 #               Apple-silicon Mac bundle/'s again for arm64, natively, in a
 #               build of their own (bundle/build/arm64): the arm64 guest's
-#               bundle, with its 16 KiB pages and its own answers
+#               bundle, with its 16 KiB pages and its own answers; then the
+#               bundle's autorelease check (bundle/tests/bundle_autorelease_check.py)
+#               over its arm64e build (bundle/build/arm64e) and over the bundles
+#               prebuilt/ and prebuilt-arm64e/ carry, as committed
 #   make clean  remove build/
 #
 # Everything but prebuilt/ lands in build/ or the parts' own build/, never
@@ -116,6 +119,9 @@ test:
 	$(MAKE) -C rgfxgate test
 	$(MAKE) -C bundle test
 	$(if $(APPLE_SILICON),$(MAKE) -C bundle ARCH=arm64 BUILD=build/arm64 test)
+	$(MAKE) -C bundle ARCH=arm64e BUILD=build/arm64e autorelease-check
+	python3 -I -B bundle/tests/bundle_autorelease_check.py --embedded \
+		prebuilt/RgfxGate.kext/Contents/MacOS/RgfxGate prebuilt-arm64e/RgfxGate.kext/Contents/MacOS/RgfxGate
 
 clean:
 	rm -rf build

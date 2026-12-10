@@ -1016,6 +1016,21 @@ impl<P: Platform> Context<P> {
         refused.map(|(&id, _)| id).collect()
     }
 
+    /// The ids that stand for a refused create, each with what it was refused for
+    /// ([`super::refused::Cause`]; for the tests).
+    #[cfg(test)]
+    pub(crate) fn refused_causes(&self) -> Vec<(u64, super::refused::Cause)> {
+        let t = self.tables.read();
+        let refused = t
+            .live
+            .iter()
+            .filter_map(|(&id, o)| match &o.entry().handle {
+                ObjHandle::Refused(refused) => Some((id, refused.cause)),
+                _ => None,
+            });
+        refused.collect()
+    }
+
     /// How many objects the table holds, not counting the ids that stand for a refused create
     /// (for the tests).
     #[cfg(any(test, feature = "testkit"))]

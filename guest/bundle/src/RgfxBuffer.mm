@@ -338,6 +338,30 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 	return buffer;
 }
 
++ (instancetype)bufferOverRegionAtHostAddress:(void *)contents
+                                 regionOffset:(uint64_t)regionOffset
+                                       length:(NSUInteger)length
+                                      options:(MTLResourceOptions)options
+                                       device:(id<MTLDevice>)device
+                                   serializer:(RgfxSerializer *)serializer
+{
+	if (serializer == nullptr) {
+		return nil; // a buffer must have a route to the host
+	}
+	RgfxCreated created = serializer->createBufferOverHostMemoryAtHostAddress(
+	    length, static_cast<uint32_t>(options), regionOffset);
+	if (serializer->refused(created))
+		return nil; // the device never got it
+	return [[RgfxBuffer alloc] initWithObjId:created.obj_id
+	                              gpuAddress:0
+	                                  length:length
+	                                 options:options
+	                                contents:contents
+	                             deallocator:nil
+	                                  device:device
+	                              serializer:serializer];
+}
+
 + (instancetype)bufferOverSurfacePagesWithContents:(void *)contents
                                       blockOffset:(uint64_t)blockOffset
                                         blockSize:(uint64_t)blockSize
@@ -1361,6 +1385,19 @@ RGFX_RESOURCE_SPI
 {
 	RGFX_UNSUPPORTED_ERROR(error, "tensors");
 	return nil;
+}
+
+// Inside the class's implementation, for its _contents, which -contents answers: no message, so
+// ARC neither retains nor autoreleases the buffer (RgfxBuffer.h). Another object's -contents is
+// sent through a variable of precise lifetime, which ARC does not extend either.
+void *RgfxBufferContents(__unsafe_unretained id<MTLBuffer> buffer)
+{
+	if (buffer == nil)
+		return nullptr;
+	if ([buffer isKindOfClass:[RgfxBuffer class]])
+		return ((RgfxBuffer *)buffer)->_contents;
+	NS_VALID_UNTIL_END_OF_SCOPE id<MTLBuffer> held = buffer;
+	return [held contents];
 }
 
 @end

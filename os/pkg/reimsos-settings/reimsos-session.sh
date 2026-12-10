@@ -5,3 +5,5 @@
 # there drawn by Mesa's llvmpipe; on a GPU it changes nothing. ly's session setup
 # (/etc/ly/setup.sh) reads /etc/profile, which reads this file.
 export WLR_RENDERER_ALLOW_SOFTWARE=1
+# Without it, sway shows a swaynag bar against NVIDIA's driver, which chwd installs on its cards.
+export SWAY_UNSUPPORTED_GPU=true

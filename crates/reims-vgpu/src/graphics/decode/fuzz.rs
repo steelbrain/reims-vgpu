@@ -788,7 +788,7 @@ impl FuzzPool {
         };
         let source: Arc<dyn BlockSource> = Arc::new(HostBlocks::new());
         let now = Box::new(|| MonoTime::from_nanos(0));
-        let pool = SharedPool::new(range, host, now, source).expect("a pool");
+        let pool = SharedPool::new(range, None, host, now, source).expect("a pool");
         FuzzPool {
             ledger: pool.ledger(),
             pool,
@@ -1162,8 +1162,13 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
         .to_vec(),
         RGFX_CMD_PAGES_BUFFER_ADDRESS => RgfxPagesBufferAddress {
             header: header(r#type, 0),
-            // The pages buffer, or one a seeded create may have made.
-            obj_id: if rng.one_in(4) { obj_id } else { PAGES_BUFFER },
+            // One a seeded create may have made, the buffer over the context's region block, or
+            // the pages buffer.
+            obj_id: match rng.below(4) {
+                0 => obj_id,
+                1 => MEMORY_BUFFER,
+                _ => PAGES_BUFFER,
+            },
         }
         .as_bytes()
         .to_vec(),

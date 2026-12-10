@@ -441,8 +441,9 @@ impl HostSurface {
     /// A surface of `format`, `width` by `height`, imported from host
     /// memory made for it: refused where the memory cannot be made, as
     /// with no `/dev/udmabuf` the process may open, or more bytes than
-    /// udmabuf's `size_limit_mb` lets one dma-buf have (64 MiB at its
-    /// stock value), or where the driver refuses the import.
+    /// udmabuf's `size_limit_mb` lets one dma-buf have (by default 64 MiB
+    /// on Linux 7.2, and no limit from 7.3), or where the driver refuses
+    /// the import.
     pub(crate) fn new(
         display: &Display,
         format: HostFormat,

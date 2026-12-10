@@ -15,6 +15,15 @@
 # min_ttl_ms at 0. vm.max_map_count stays at Arch Linux's 1,048,576, which CachyOS's settings
 # keep.
 #
+# And one setting of Reims OS's own, which install-ctl.sh does not offer, as a user's host keeps
+# the kernel's: udmabuf's list_limit, the most runs of pages one dma-buf takes, at 32,768 for the
+# kernel's 1,024, so that a view of guest pages in more runs than 1,024 is one dma-buf on a GPU
+# that binds no several dma-bufs behind one buffer, not imported by its pointer and copied at
+# each restoring make (docs/qemu.md, "Linux hosts: udmabuf's list_limit"). CachyOS's kernel
+# builds udmabuf in (CONFIG_UDMABUF=y), so no modprobe.d options line reaches it, and the
+# parameter takes a write at any time: the tmpfiles.d line below writes it at each start, and as
+# the package is installed or updated (systemd's pacman hook).
+#
 # os/build-pkgs.sh builds it, setting REIMSOS_PKGVER and REIMSOS_VERSION from the commit and
 # REIMS_SRC to the checkout, whose vendor/qemu the build fetches where it is empty.
 
@@ -81,8 +90,15 @@ package() {
     # MGLRU's thrashing guard off: above 0 the kernel kills a process where it can't keep the
     # pages used in that many ms, even with RAM free, and a VM's QEMU can be the one
     # (scripts/install-ctl.sh, which offers the same line; measured at 100 on CachyOS hosts).
+    # udmabuf's list_limit at 32,768 runs of pages a dma-buf, up from the kernel's 1,024: a view
+    # of guest pages in more runs than the limit is otherwise imported by its pointer, on a GPU
+    # that binds no several dma-bufs behind one buffer, and its bytes copied at each restoring
+    # make (the header says more). `w` writes nothing where the parameter is not there.
     install -dm755 "$pkgdir/usr/lib/tmpfiles.d"
     printf '%s\n' "# MGLRU's min_ttl_ms off, so the kernel kills no VM's QEMU with RAM free (reims-vgpu)." \
-        'w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 0' > "$pkgdir/usr/lib/tmpfiles.d/reims-vgpu.conf"
+        'w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 0' \
+        "# udmabuf's list_limit up from 1,024: a view of guest pages in more runs is otherwise imported by its pointer and copied at each restoring make (reims-vgpu)." \
+        'w /sys/module/udmabuf/parameters/list_limit - - - - 32768' \
+        > "$pkgdir/usr/lib/tmpfiles.d/reims-vgpu.conf"
     chmod 644 "$pkgdir/usr/lib/tmpfiles.d/reims-vgpu.conf"
 }

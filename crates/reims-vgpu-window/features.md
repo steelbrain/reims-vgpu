@@ -26,6 +26,7 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `REIMS_VGPU_WINDOW_REFRESH_RATE=60` | every display offers the guest each size at that one rate, in Hz, at most its screen's ("Matching the host's screen") |
 | `REIMS_VGPU_WINDOW_SCREENS=1,0` | display i opens on the host screen the list's i-th entry names |
 | `resolution=2560x1600` | the mode the window opens for, and the guest is offered until the window's pixels are known (QEMU's reims-graphics-pci property; 1920x1080 by default); with several displays, every window's |
+| `resolution=16:9` | the shape the window keeps ("A shape kept" below; reims-ctl's `--resolution 16:9`, the C API's `ratio_width` and `ratio_height`); with several displays one for each, sizes and shapes mixed (`resolution=16:9,,2560x1440` keeps display 0's window at 16:9 and leaves display 1's free) |
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
 | `connected=1` | the displays plugged in, display i at bit i, on a device whose displays have a connected state (x86-64 guests; QEMU's reims-graphics-pci property, also set while the VM runs; 0, no connected state, by default): a window each only while plugged in ("Opening") |
 | `REIMS_VGPU_WINDOW_IMPL=sdl` | macOS, built with the `macos-sdl` feature (on by default): SDL3's window in place of AppKit's ("On macOS through SDL3" below) |
@@ -43,6 +44,14 @@ Unset or unparsable values give the defaults below.
 - The VM is an app: Dock icon, ⌘Tab entry, a menu bar with Quit, Hide and
   Hide Others, and a Window menu with Minimize, Zoom and Full Screen.
   `manual`
+- The Dock and ⌘Tab show reims-vgpu's icon, the icon on its navy plate:
+  512 pixels with the plate 412 across, where Apple's icon grid puts an
+  app's, so it is the size of the Dock's other icons. The application takes
+  it as it launches, before it shows in the Dock; a process with no bundle
+  would show the generic icon. In an application the host made itself, the
+  host's icon stays.
+  `test: icon::the_icon_decodes_at_its_size`, `manual` (the Dock and ⌘Tab
+  on a VM boot)
 - The title is "Reims vGPU", with " (port N)" for a display on port N above
   0. `test: handle::a_window_s_title_is_reims_vgpu_and_its_port`
 - Each window tells QEMU's stderr once whether it shows:
@@ -148,7 +157,7 @@ Unset or unparsable values give the defaults below.
 - Each guest frame is drawn as it arrives, up to the screen's refresh rate
   (120 Hz on ProMotion). `manual`
 - Colours are sRGB, not stretched over a P3 screen's gamut. `manual`
-- The window resizes, its content by
+- A window that keeps no shape resizes, its content by
   16 pixels wide and 2 high at a time (AppKit's content resize increments,
   in points at the scale of the screen it opened on): the steps of the
   guest's modes, so a window the person resizes shows the guest's whole
@@ -259,6 +268,72 @@ Unset or unparsable values give the defaults below.
   Saver's timer), the image is black and the guest's cursor does not show,
   as on a monitor whose panel is off; at the guest's wake, the image shows
   the guest's desktop again, with its cursor. `manual`
+
+## A shape kept
+
+- A window given a shape (`16:9`, the resolution's value for its display)
+  takes sizes in whole steps of it alone. The step is the least size of the
+  shape's ratio exactly that is a multiple of 16 pixels wide and an even
+  number high, the steps of the guest's modes: 32 × 18 for 16:9, 16 × 10 for
+  16:10, 16 × 12 for 4:3, 128 × 54 for 64:27 and 112 × 48 for 21:9 (7:3).
+  So each size the window takes is a mode the guest is offered whole, and
+  the image fills the window a guest pixel to a pixel, with no black beside
+  it and no pixel off the shape. A shape whose step is more than 256 pixels
+  either way is refused: by reims-ctl, which names the nearest shape that
+  works (43:18, 3440 × 1440's, steps by 688 × 288; 12:5 is nearest), by
+  QEMU's property at realize, and by the C API (`RVG_WINDOW_RATIO_STEP_MAX`,
+  `RVG_ERR_INVALID_ARGUMENT`).
+  `test: geometry::a_shape_steps_by_the_least_size_offered_whole`,
+  `test: geometry::a_shape_past_the_step_bound_is_refused`,
+  `test: reims-vgpu-c::window::tests::the_window_config_s_ratio`,
+  `test: reims-vgpu-c::graphics::tests::refused_display_configs`,
+  `test: reims-ctl::vm::a_shape_keeps_its_display_s_window_at_it`,
+  `test: reims-ctl::vm::a_shape_past_the_step_bound_is_refused_naming_the_nearest`
+- The person's drag takes whole steps at every size it passes through. The
+  window's content aspect ratio is the shape's, which leads the drag, and
+  its delegate (`windowWillResize:toSize:`) answers each size the drag asks
+  with the most whole steps inside it, led by the side the drag moves (a
+  side edge by the width, the top or bottom edge by the height, a corner by
+  the fewer steps of the two), never fewer than the fewest that reach the
+  smallest content, 320 × 200 points, on one side, which is the window's
+  smallest. AppKit lays the window out at each size its delegate answers.
+  No resize increments: the steps are the delegate's.
+  `test: native::macos::shell::a_shaped_window_takes_whole_steps_at_1x_and_2x`,
+  `test: native::macos::shape_checks::appkit_drag_takes_whole_steps` (the
+  `shape_checks` test drives the delegate of a display's window, never
+  ordered on screen, with 400 moves a shape, and checks each layout is the
+  delegate's answer, whole steps the image fills),
+  `test: geometry::a_drag_takes_whole_steps_alone`,
+  `manual` (an on-screen drag of each edge and corner, at 1x and 2x, owed
+  to the owner's walk: the window's size in pixels is whole steps at each
+  stop, and the guest's mode is the window's pixels)
+- Where the system sizes the window without its delegate's say (full
+  screen, where the delegate keeps the screen's size, and a zoom or tiling
+  that AppKit makes without asking the delegate), the window keeps that
+  size, and the guest is offered the largest size of whole steps inside it,
+  drawn a guest pixel to a pixel and centred on whole pixels between black
+  bars: not drift, as the size is the system's and the image keeps the
+  steps. A zoom or tiling that asks the delegate gets whole steps, as a
+  drag does. A borderless window, which fills its screen, shows the same.
+  A window moved to a screen of another scale takes the most whole steps
+  inside its content again, its top left corner kept.
+  `test: geometry::a_size_the_system_picks_shows_the_largest_steps_centred`,
+  `test: native::macos::shape_checks::appkit_system_size_shows_the_largest_steps_centred`,
+  `manual`
+- The guest's Displays settings list sizes of the shape alone: the window's
+  own pixels first, then the smaller modes at a Mac's fractions of its width
+  and the larger mode on a screen above 1x, each the most whole steps inside
+  its size, so every mode the guest can choose is of the shape exactly. A
+  1920 × 1080 window of 16:9 is offered 1664 × 936, 1504 × 846,
+  1440 × 810, 1280 × 720 and 2560 × 1440 after its own.
+  `test: reims-vgpu-graphics::display::a_shaped_display_offers_whole_steps_alone`
+- A window of a bare shape opens at the largest size of whole steps at most
+  1080 pixels high, a guest pixel per host point (16:9 at 1920 × 1080,
+  16:10 at 1728 × 1080, 4:3 at 1440 × 1080, 21:9 at 2464 × 1056), shrunk by
+  whole steps to fit the screen's visible area less its title bar; given a
+  size too (the C API's `mode_width`), at the most whole steps inside it.
+  `test: geometry::a_shape_opens_at_its_steps_up_to_1080_rows`,
+  `test: native::macos::shell::a_shaped_window_takes_whole_steps_at_1x_and_2x`
 
 ## Matching the host's screen
 
@@ -703,6 +778,17 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: sdl::units::a_window_opens_a_guest_point_per_host_point_in_sdl_s_sizes`,
   `test: screens::display_i_opens_on_screen_i`, `manual` (X11 at a content
   scale above 1 among them)
+- The task bar shows reims-vgpu's icon, the icon on its navy plate, 256
+  pixels, the plate filling it, which SDL's window takes before it shows.
+  On X11 it is the window's `_NET_WM_ICON`. On Wayland SDL gives it to the
+  compositor through xdg-toplevel-icon-v1 where the compositor has it;
+  where it does not, the compositor has only the window's app ID,
+  `reims-vgpu`, whose desktop entry reims-ctl's install writes with no
+  icon. On a Windows host it is the window's icon (`WM_SETICON`), which the
+  taskbar and the title bar show. Where SDL refuses it, a debug line says
+  why and the window opens without it.
+  `test: icon::the_icon_decodes_at_its_size`, `manual` (the task bar on a
+  boot: KWin on Wayland and through XWayland, and a Windows host)
 - Wayland lets no client place a windowed window: the compositor does.
   Borderless windows fill the screen named, over its panels. At a
   fractional scale a borderless window is the compositor's points for the
@@ -774,8 +860,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
 - A window that keeps its size (the reims-graphics display's) never follows
   the guest's mode, as on macOS: at a smaller mode it keeps its size and
   the image fills it, as above. `manual`
-- A resize's end, on a Windows host: once the person lets go of the edge,
-  the window takes the next smaller size that is a multiple of 16 pixels
+- A resize's end, on a Windows host, for a window that keeps no shape: once
+  the person lets go of the edge, the window takes the next smaller size that is a multiple of 16 pixels
   wide and even high, the size whose pixels the guest is offered whole, so
   the image fills it with no black beside it, as a window on macOS resizes
   by those steps. The edge the person dragged gives up the difference: a
@@ -793,6 +879,70 @@ runtime's own device. The switches above apply, and `resolution=` too.
   a window: each time the window's client area and the guest's mode are the
   same pixels afterwards, and the edge not dragged stays put; snap the
   window to half the screen: it keeps the half)
+- A shape kept ("A shape kept" above), on a Windows host: the person's drag
+  takes whole steps of the shape at every size it passes through. Windows'
+  sizing loop sends the window `WM_SIZING` with the frame's rectangle as the
+  pointer moves, before it sizes the window; SDL's message hook sees it
+  first, and the window makes the rectangle the frame of the most whole
+  steps inside it, led by the edge dragged (a side edge by the width, the
+  top or bottom edge by the height, a corner by the fewer steps), never
+  fewer than the window's smallest. The edges dragged give up the
+  difference, and the others stay where they were. SDL is given no aspect
+  ratio. A maximized, full-screen, borderless or arranged window keeps the
+  size Windows gave it, its image the largest whole steps inside, centred;
+  a size Windows sets otherwise (a move to a screen of another scale) is
+  made whole steps once it is set.
+  `test: native::windows::the_hook_keeps_a_shaped_window_s_drag_on_whole_steps`
+  (the hook driven with `WM_SIZING` rectangles for each edge and corner, at
+  100% and 150%, on a window of the test's own never shown),
+  `test: sdl::units::a_windows_drag_keeps_the_shape_and_the_edges_not_dragged`,
+  `manual` (an on-screen drag of each edge and corner on a Windows host's
+  desktop, by SendInput at 150%, of the window
+  `test: reims-vgpu::graphics::rt_window::on_vulkan_a_shaped_window_stays_up_for_a_drag`
+  holds open: the client area whole steps after each move, the release and
+  2 s later, the edges not dragged in place)
+- A shape kept, on X11: SDL's aspect ratio, the shape's as both bounds
+  (`PAspect`), and the shape's step as the window manager's resize
+  increments over a base size of none (`PResizeInc`, `PBaseSize`, set
+  through Xlib, which SDL has no call for), so a window manager that honours
+  ICCCM's size hints sizes the person's drag in whole steps. Under one that
+  does not, a size off the steps shows the largest whole steps inside it,
+  centred, never scaled off the shape, and once the person lets go (no
+  mouse button held, as X11 tells, read every 50 ms while the window waits)
+  the window takes the most whole steps inside the size the drag left. A
+  maximized or full-screen window keeps the size it is given, its image the
+  largest whole steps inside, centred.
+  `test: native::linux::x11_steps::a_shape_s_step_is_the_increments_over_no_base`,
+  `test: native::linux::x11_steps::size_hints_is_xlib_s_layout`,
+  `test: sdl::units::a_shaped_size_is_whole_steps_in_pixels_at_any_scale`,
+  `manual` (drags in a VM on lavapipe, Mesa 26.3.1, of the window
+  `test: reims-vgpu::graphics::rt_window::on_vulkan_a_shaped_window_stays_up_for_a_drag`
+  holds open: under openbox 3.6.1 on Xvfb 21.1.26, which honours the
+  hints, each lower corner grip and the bottom edge, whole steps after each
+  move, the release and 2 s later; with no window manager, sizes set with
+  a button held, kept until the release and then the most whole steps
+  inside)
+- A shape kept, on Wayland: the compositor's size during a drag is the
+  largest the window may take (xdg-shell's resizing state), and the window
+  takes the most whole steps not above it at once, in points whose pixels
+  are those steps at the window's scale. So a drag of an edge can make the
+  window smaller but not larger (the other side would have to pass the
+  compositor's size); a corner's drag makes it larger. SDL tells no tiled
+  state on Wayland, so a window the compositor tiles takes whole steps
+  inside the tile, which may leave the tile's edge, rather than the tile's
+  size with the image centred. A maximized or full-screen window keeps the
+  compositor's size, its image the largest whole steps inside, centred.
+  Where the window's size does not change, a compositor may still draw its
+  border at the size it asked for (sway does, as on an edge's drag
+  outward): room of the compositor's beside the window, whose image keeps
+  its whole steps.
+  `test: sdl::units::a_shaped_size_is_whole_steps_in_pixels_at_any_scale`,
+  `test: sdl::units::a_shaped_window_opens_at_whole_steps_at_any_scale`,
+  `manual` (drags in a VM on lavapipe, Mesa 26.3.1, of the same window,
+  under sway 1.12 on its X11 backend, nested in Xvfb 21.1.26: each corner
+  and edge of its border, the size the window gives its surface whole
+  steps after each move, the release and 2 s later, and a size sway sets
+  (`resize set`) the most whole steps inside it)
 - With several reims-graphics displays, each window is its own display's,
   offered its own mode, rate and scale and capped by its share of the
   scanout, and a window whose display the guest does not drive shows black,
@@ -849,14 +999,18 @@ runtime's own device. The switches above apply, and `resolution=` too.
   host's pointer let go there, over the guest's cursor. The drag's last button
   up while away lets the host's pointer go, and the window of the display the
   guest's cursor is on puts it over the cursor, so the two agree (SDL's warp:
-  an X server's, and Windows'). In a Wayland session the host's pointer stays
-  where the window let it go, and the guest's cursor where the drag left it:
-  Wayland lets a client place the pointer only over the surface it is over,
-  and XWayland's warp moves XWayland's own pointer and not the compositor's
-  (measured on KWin 6.8.3 with Xwayland 24.1.15).
-  The release chord
-  (Ctrl+Alt+Super), losing the keyboard or closing lets the host's pointer
-  go where it was held. Where the compositor
+  an X server's, and Windows'). In a Wayland session no window can put it
+  there: Wayland lets a client place the pointer only over the surface it is
+  over, and XWayland's warp moves XWayland's own pointer and not the
+  compositor's (measured on KWin 6.8.3 with Xwayland 24.1.15). There the
+  drag's end lets nothing go: the host's pointer stays locked and away, its
+  moves, buttons and wheel going on to the guest's desktop wherever the
+  guest's cursor is, later drags with them, until it comes back over the
+  window's own display, out of reach of the edge, where it is let go over the
+  guest's cursor. The release chord
+  (Ctrl+Alt+Super), losing the keyboard (a click on another of the host's
+  windows) or closing lets the host's pointer go where it was held, kept away
+  after a drop too. Where the compositor
   refuses the lock, and with a guest that does not place its displays
   (`DISPLAY_BOUNDS`: a kext built before it, or an arm64 guest before its
   cursor first went to the display past the edge), the pointer stays held
@@ -873,11 +1027,20 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
   `test: native::sdl_thread::sdl::a_drop_places_the_pointer_only_outside_a_wayland_session`,
   `test: native::sdl_thread::input::letting_go_while_away_gives_the_pointer_back_where_it_was_held`,
+  `test: native::sdl_thread::input::a_drop_over_another_display_stays_there_where_no_warp_moves_the_pointer`,
+  `test: native::sdl_thread::input::a_second_drop_stays_away_and_a_drag_back_over_the_window_s_display_is_the_window_s`,
+  `test: native::sdl_thread::input::letting_go_after_a_drop_kept_away_gives_the_pointer_back_where_it_was_held`,
   `test: handle::a_pointer_from_beyond_reaches_the_host_and_the_window_draws_the_cursor`,
   `test: handle::a_drop_from_beyond_is_posted_to_the_open_window_alone`,
   `test: reims-vgpu::graphics::tests::displays::a_drag_s_end_past_the_shared_edge_puts_the_host_s_pointer_on_the_guest_s_cursor`,
   `manual` (a VM with two displays: a Finder window dragged across and back,
-  display 1 right of display 0 and left of it)
+  display 1 right of display 0 and left of it; on Wayland, a Finder window
+  dropped on display 1 stays there, and the pointer comes back with the
+  guest's cursor; walked hands-free on KWin 6.8.3 on an RX 7900 XTX, display
+  1 right of display 0: the guest's cursor stayed on display 1 through three
+  small moves after the drop, and the return over display 0 and the release
+  chord after a second drop each gave the pointer back, potluck job
+  m3-max-96605)
 - In a game, as on macOS (Pointer), while the window has the keyboard and the
   pointer is over the image: the window locks the host's pointer
   (SDL's relative mode, the compositor's pointer lock on Wayland) and hands
@@ -1086,6 +1249,21 @@ takes, is borderless as AppKit's window is (the camera housing's room
 included), and gives AppKit's events to AppKit's window's input, so keys, a
 game's lock and scrolling's phases and momentum are the same. The cursor is
 SDL's, with an image at the screen's scale. `manual`
+
+A window that keeps a shape gets it through SDL's and AppKit's documented
+calls alone, nothing of SDL's patched: SDL's aspect ratio, which SDL gives
+the `NSWindow` as its content aspect ratio, the fewest steps as its smallest
+size, and at the end of each live resize (`NSWindowDidEndLiveResizeNotification`,
+observed on SDL's `NSWindow`, the observer removed as the window goes) the
+most whole steps inside the size the drag left. This path is not exact
+mid-drag: AppKit's aspect ratio keeps the ratio to its rounding but not the
+steps, so while the drag lasts the image is the largest whole steps inside
+the window, centred between bars of less than a step, and the window is
+whole steps once the drag ends. That does not reach users: this window
+opens only where `REIMS_VGPU_WINDOW_IMPL=sdl` is set, which nothing sets,
+and AppKit's window, the one users get, is exact at every size of the drag.
+`test: native::macos::shape_checks::sdl_live_resize_end_takes_the_next_smaller_steps`
+(the end posted on a window never ordered on screen), `manual`
 
 ## Not provided
 

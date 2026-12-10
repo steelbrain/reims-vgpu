@@ -66,7 +66,7 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let state = match runtime::pid(vm) {
         Some(p) => format!(
             "running, pid {p}\n{}\n",
-            ask_pacing(&vm.qmp_socket(), PACING_SPAN)
+            ask_pacing(&vm.qmp_socket(), PACING_SPAN, COUNTS_WAIT)
         ),
         None => stopped_state(&runtime::tail(&vm.qemu_log(), usize::MAX)),
     };
@@ -117,16 +117,17 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
 
 /// Asks the VM on QMP's `socket` to write its library's degradation counts into its QEMU log now
 /// (reims-graphics-pci's [`COUNTS_PROPERTY`]), with its build and, at an ask 2 to 60 s after
-/// another, its pacing line. A VM on VMware SVGA has no such property, and QMP says so.
-fn ask(socket: &Path) -> Result<()> {
-    let mut qmp = crate::qmp::Qmp::connect(socket, COUNTS_WAIT)?;
+/// another, its pacing line. A VM on VMware SVGA has no such property, and QMP says so. It waits
+/// up to `wait` for QMP's greeting and each answer: [`COUNTS_WAIT`] for a report.
+fn ask(socket: &Path, wait: Duration) -> Result<()> {
+    let mut qmp = crate::qmp::Qmp::connect(socket, wait)?;
     let set = json!({ "path": DISPLAY_PATH, "property": COUNTS_PROPERTY, "value": true });
     qmp.execute("qom-set", Some(set)).map(drop)
 }
 
 /// [`ask`]s once: state.txt's line that says whether the library wrote its counts.
-fn ask_counts(socket: &Path) -> String {
-    match ask(socket) {
+fn ask_counts(socket: &Path, wait: Duration) -> String {
+    match ask(socket, wait) {
         Ok(()) => "degradation counts: the library wrote them into logs/qemu.log for this report, \
                    where it had counted any"
             .to_string(),
@@ -137,13 +138,13 @@ fn ask_counts(socket: &Path) -> String {
 /// [`ask`]s twice, `apart` apart, so the library writes its pacing line over the span between
 /// the two at the second: state.txt's lines that say whether it did. Where the first ask fails,
 /// the second is not made.
-fn ask_pacing(socket: &Path, apart: Duration) -> String {
+fn ask_pacing(socket: &Path, apart: Duration, wait: Duration) -> String {
     let first = Instant::now();
-    if let Err(e) = ask(socket) {
+    if let Err(e) = ask(socket, wait) {
         return format!("degradation counts: not written for this report: {e:#}");
     }
     std::thread::sleep(apart.saturating_sub(first.elapsed()));
-    let counts = ask_counts(socket);
+    let counts = ask_counts(socket, wait);
     let pacing = if counts.contains("not written") {
         "pacing: not written for this report".to_string()
     } else {
@@ -774,30 +775,107 @@ fn dos_now() -> (u16, u16) {
 mod tests {
     use super::*;
 
+    /// How long the tests' asks wait for their fake QMP's greeting and answers: a report's own
+    /// [`COUNTS_WAIT`], 3 s. The fake answers each step in under a millisecond (measured: 0.1 to
+    /// 0.5 ms a step, and the pacing test whole, its 0.3 s between asks included, in 0.30 s), so
+    /// 3 s is thousands of times what the steps take. A 60 s wait hid nothing: a Windows CI run's
+    /// second pacing ask heard nothing for all 60 s.
+    const ANSWERED: Duration = COUNTS_WAIT;
+
+    /// A fake QMP server's record: each command it was asked but qmp_capabilities, whole, and
+    /// its steps, each with its time in ms from the test's start.
+    struct Fake {
+        asked: Arc<Mutex<Vec<serde_json::Value>>>,
+        steps: Arc<Mutex<Vec<(f64, String)>>>,
+    }
+
     /// A QMP server at `sock` that greets, answers each command with `answer`, and records each
-    /// command but qmp_capabilities, whole.
-    fn fake_qmp(sock: &Path, answer: &'static str) -> Arc<Mutex<Vec<serde_json::Value>>> {
+    /// command but qmp_capabilities, whole. It serves one connection at a time, as QEMU's
+    /// monitor does, and notes each accept, write, read and connection's end, timed from `t0`.
+    fn fake_qmp(sock: &Path, answer: &'static str, t0: Instant) -> Fake {
+        use crate::qmp::trace::outcome;
         use std::io::BufRead;
         let listener = crate::os::UnixListener::bind(sock).unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let record = seen.clone();
+        let fake = Fake {
+            asked: Arc::default(),
+            steps: Arc::default(),
+        };
+        let (record, steps) = (fake.asked.clone(), fake.steps.clone());
+        let note = move |what: String| {
+            let at = t0.elapsed().as_secs_f64() * 1000.0;
+            steps.lock().unwrap().push((at, what));
+        };
         std::thread::spawn(move || {
-            for mut conn in listener.incoming().map_while(Result::ok) {
-                let _ = conn.write_all(b"{\"QMP\": {}}\n");
-                let reader = std::io::BufReader::new(conn.try_clone().unwrap());
-                for line in reader.lines().map_while(Result::ok) {
+            let mut incoming = listener.incoming();
+            for n in 1.. {
+                note(format!("waiting in accept for connection {n}"));
+                let conn = incoming.next().expect("a listener's connections never end");
+                note(format!(
+                    "accept for connection {n} returned {}",
+                    outcome(&conn)
+                ));
+                let mut conn = match conn {
+                    Ok(conn) => conn,
+                    Err(_) => return,
+                };
+                let wrote = conn.write_all(b"{\"QMP\": {}}\n");
+                note(format!(
+                    "connection {n}: greeting written: {}",
+                    outcome(&wrote)
+                ));
+                let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    let read = reader.read_line(&mut line);
+                    match read {
+                        Ok(0) => {
+                            note(format!("connection {n} ended: its read returned 0 bytes"));
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            let failed = outcome(&read);
+                            note(format!("connection {n} ended: its read failed: {failed}"));
+                            break;
+                        }
+                    }
                     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    note(format!("connection {n}: read {}", v["execute"]));
                     let reply = if v["execute"] == "qmp_capabilities" {
                         "{\"return\": {}}"
                     } else {
                         record.lock().unwrap().push(v);
                         answer
                     };
-                    let _ = conn.write_all(format!("{reply}\n").as_bytes());
+                    let wrote = conn.write_all(format!("{reply}\n").as_bytes());
+                    note(format!(
+                        "connection {n}: reply written: {}",
+                        outcome(&wrote)
+                    ));
                 }
             }
         });
-        seen
+        fake
+    }
+
+    /// The fakes' and the client's steps on each named socket, merged in time order, one a line:
+    /// what a test that waited on a fake prints where it fails.
+    fn record(fakes: &[(&str, &Path, &Fake)]) -> String {
+        let mut steps = Vec::new();
+        for (name, sock, fake) in fakes {
+            for (at, s) in crate::qmp::trace::take(sock) {
+                steps.push((at, format!("{name} client: {s}")));
+            }
+            for (at, s) in fake.steps.lock().unwrap().iter() {
+                steps.push((*at, format!("{name} fake: {s}")));
+            }
+        }
+        steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out = "the steps, in ms from the test's start:\n".to_string();
+        for (at, s) in steps {
+            out += &format!("{at:10.3} {s}\n");
+        }
+        out
     }
 
     /// A stopped VM's state.txt says why it stopped, and whether the degradation counts in its
@@ -859,13 +937,14 @@ mod tests {
             s
         };
         let (written, refused) = (socket("written"), socket("refused"));
-        let asked = fake_qmp(&written, "{\"return\": {}}");
+        let t0 = Instant::now();
+        let asked = fake_qmp(&written, "{\"return\": {}}", t0).asked;
         let no = "{\"error\": {\"class\": \"GenericError\", \
                   \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
-        let _ = fake_qmp(&refused, no);
-        let wrote = ask_counts(&written);
-        let not = ask_counts(&refused);
-        let none = ask_counts(&socket("none"));
+        let _ = fake_qmp(&refused, no, t0);
+        let wrote = ask_counts(&written, ANSWERED);
+        let not = ask_counts(&refused, ANSWERED);
+        let none = ask_counts(&socket("none"), ANSWERED);
         for s in [&written, &refused] {
             let _ = std::fs::remove_file(s);
         }
@@ -909,31 +988,43 @@ mod tests {
             s
         };
         let (written, refused) = (socket("written"), socket("refused"));
-        let asked = fake_qmp(&written, "{\"return\": {}}");
+        // Where an ask fails, the failure prints both sides' steps on each socket.
+        let t0 = Instant::now();
+        crate::qmp::trace::follow(&written, t0);
+        crate::qmp::trace::follow(&refused, t0);
+        let asked = fake_qmp(&written, "{\"return\": {}}", t0);
         let no = "{\"error\": {\"class\": \"GenericError\", \
                   \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
-        let refusals = fake_qmp(&refused, no);
+        let refusals = fake_qmp(&refused, no, t0);
         let apart = Duration::from_millis(300);
         let started = Instant::now();
-        let wrote = ask_pacing(&written, apart);
-        assert!(started.elapsed() >= apart);
-        let not = ask_pacing(&refused, apart);
+        let wrote = ask_pacing(&written, apart, ANSWERED);
+        let first_took = started.elapsed();
+        let not = ask_pacing(&refused, apart, ANSWERED);
         for s in [&written, &refused] {
             let _ = std::fs::remove_file(s);
         }
-        assert_eq!(asked.lock().unwrap().len(), 2);
-        assert_eq!(refusals.lock().unwrap().len(), 1);
+        let steps = record(&[
+            ("written", &written, &asked),
+            ("refused", &refused, &refusals),
+        ]);
+        assert!(first_took >= apart, "{steps}");
+        // What each ask said first: where one failed, its line says why.
         assert_eq!(
             wrote,
             "degradation counts: the library wrote them into logs/qemu.log for this report, where \
              it had counted any\npacing: the library wrote its line over the 0 s between two asks \
-             into logs/qemu.log, where its build writes one"
+             into logs/qemu.log, where its build writes one",
+            "{steps}"
         );
         assert_eq!(
             not,
             "degradation counts: not written for this report: QMP qom-set: Property \
-             'vmware-svga.x-write-counts' not found"
+             'vmware-svga.x-write-counts' not found",
+            "{steps}"
         );
+        assert_eq!(asked.asked.lock().unwrap().len(), 2, "{steps}");
+        assert_eq!(refusals.asked.lock().unwrap().len(), 1, "{steps}");
     }
 
     /// The library's build is the last a QEMU log names: a report's ask's line, or the line its

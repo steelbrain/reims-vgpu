@@ -11,8 +11,9 @@
 //! A compute state's make refused so holds its create pending, unanswered, until the fill ends:
 //! the make is then made once more after a fill that filled the store, and its first refusal
 //! stands after one that failed or breached, or after the create's destroy. A command buffer
-//! that names the state meanwhile waits for it on its queue's lane. The reset and the quiesce let
-//! go of a held create, unstored. Each held create the fills leave refused for good is counted,
+//! that names the state meanwhile waits for it on its queue's lane, and fails with Metal's
+//! invalid-resource error (9) where its refusal stands. The reset and the quiesce let go of a held
+//! create, unstored. Each held create the fills leave refused for good is counted,
 //! once: after a fill that breached or failed, or a make refused again after one that filled.
 
 use reims_vgpu_vulkan::core::platform::stage::{FillEnd, Site};
@@ -354,7 +355,8 @@ fn a_make_refused_for_its_stage_is_made_again_after_its_fill() {
 
 /// A compute state's make whose stage's fill ends `end`, failed or breached, is answered its
 /// first refusal at the fill's end, and made no more; a command buffer that names the state
-/// meanwhile then runs with it refused, its dispatch dropped, and completes.
+/// meanwhile then runs with it refused, its dispatch dropped, and fails with Metal's
+/// invalid-resource error (9), as one that names any object the host refused does.
 fn a_make_after_its_fill_ended(end: FillEnd) {
     let (device, platform, mut guest, mut ring) = with_states(&[]);
     let world = platform.world();
@@ -366,21 +368,24 @@ fn a_make_after_its_fill_ended(end: FillEnd) {
     );
     assert!(world.stages().end(7, end));
     expect_reflection(&mut guest, obj(CONTEXT, 11), RGFX_PIPELINE_REFUSED);
-    assert_eq!(completed(&platform, &mut ring, 100), RGFX_CB_OK);
+    assert_eq!(
+        completed_with_code(&platform, &mut ring, 100),
+        (RGFX_CB_INVALID_RESOURCE, 9)
+    );
     assert_eq!(world.log.count(MAKE), 1);
     assert_eq!(world.log.count(THREADS), 0);
     assert!(!state_11_pending(&device));
 }
 
 /// A compute state's make whose stage's fill ends breached is answered its first refusal, and
-/// made no more; a command buffer that names it meanwhile completes
+/// made no more; a command buffer that names it meanwhile fails with the invalid-resource error
 #[test]
 fn a_make_whose_stage_breached_is_answered_its_refusal() {
     a_make_after_its_fill_ended(FillEnd::Breached);
 }
 
 /// A compute state's make whose stage's fill ends failed is answered its first refusal, and made
-/// no more; a command buffer that names it meanwhile completes
+/// no more; a command buffer that names it meanwhile fails with the invalid-resource error
 #[test]
 fn a_make_whose_stage_failed_is_answered_its_refusal() {
     a_make_after_its_fill_ended(FillEnd::Failed);

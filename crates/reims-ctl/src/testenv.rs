@@ -1,6 +1,10 @@
 //! Tests that set reims-ctl's environment (its directories, the QEMU and reims-util it runs)
 //! hold an [`Env`] while they run: the environment is the process's, shared by the tests that
 //! run at once.
+//!
+//! A test's own temporary directory, `reims-ctl-<tag>-<pid>`, an [`Env`]'s or [`SocketDir`]'s or
+//! one it names itself, has a tag no other test's has: the tests are threads of one process, and
+//! each removes its directory as it starts or ends (`no_two_tests_name_one_temporary_directory`).
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -164,6 +168,93 @@ pub fn program(path: &Path, script: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    /// The tags of the tests' own temporary directories in `text`, each with its line: the tag of
+    /// each [`super::Env`] and [`super::SocketDir`], and of each directory a test names
+    /// `reims-ctl-<tag>-<pid>` itself, a string `"reims-ctl-<tag>-{}"`. Each is the directory
+    /// `reims-ctl-<tag>-<pid>`, in the temporary directory or `/tmp`, which are one on a host
+    /// whose `$TMPDIR` is unset.
+    fn directory_tags(text: &str) -> Vec<(String, usize)> {
+        let tag = |s: &str| -> Option<(String, usize)> {
+            let n = s
+                .bytes()
+                .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+                .count();
+            (n > 0).then(|| (s[..n].to_string(), n))
+        };
+        // Spelled so that this file's own text holds none of them.
+        let quote = '"';
+        let makers = [
+            format!("Env::new({quote}"),
+            format!("SocketDir::new({quote}"),
+        ];
+        let named = format!("{quote}reims-ctl-");
+        let mut tags = Vec::new();
+        for (i, line) in text.lines().enumerate() {
+            for m in &makers {
+                for (at, _) in line.match_indices(m.as_str()) {
+                    let rest = &line[at + m.len()..];
+                    if let Some((t, n)) = tag(rest)
+                        && rest[n..].starts_with('"')
+                    {
+                        tags.push((t, i + 1));
+                    }
+                }
+            }
+            for (at, _) in line.match_indices(named.as_str()) {
+                let rest = &line[at + named.len()..];
+                if let Some((t, n)) = tag(rest)
+                    && t.ends_with('-')
+                    && rest[n..].starts_with("{}\"")
+                {
+                    tags.push((t.trim_end_matches('-').to_string(), i + 1));
+                }
+            }
+        }
+        tags
+    }
+
+    /// No two tests name one temporary directory. cargo test runs the tests as threads of one
+    /// process, so a directory named for the process's id alone is one for every test that names
+    /// it, and each such test's start or end, which removes it, takes the files another is using
+    /// from under it. Two of reims-ctl's update tests met so in a Linux CI run: one's remove_file
+    /// of the binary it had written found nothing (NotFound), the other having removed the
+    /// directory meanwhile.
+    #[test]
+    fn no_two_tests_name_one_temporary_directory() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut dirs = vec![src.clone()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    files.push(p);
+                }
+            }
+        }
+        let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            let shown = f.strip_prefix(&src).unwrap().display().to_string();
+            for (t, line) in directory_tags(&text) {
+                seen.entry(t).or_default().push(format!("{shown}:{line}"));
+            }
+        }
+        // The scan finds what it is for: an Env's tag, and a directory a test names itself.
+        assert_eq!(seen.get("report-pacing").map(Vec::len), Some(1));
+        assert_eq!(seen.get("restart").map(Vec::len), Some(1));
+        let shared: Vec<_> = seen.iter().filter(|(_, at)| at.len() > 1).collect();
+        assert!(
+            shared.is_empty(),
+            "tags of more than one test's directory: {shared:?}"
+        );
+    }
+
     /// A stand-in program runs as soon as it is written while other tests fork: each forked
     /// child holds this process's descriptors until it execs, and Linux refuses to exec a file
     /// open for writing anywhere (ETXTBSY). Here eight threads keep forking children that wait 1

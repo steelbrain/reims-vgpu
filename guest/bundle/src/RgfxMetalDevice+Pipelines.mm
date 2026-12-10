@@ -472,7 +472,9 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	const char *path = filePath.fileSystemRepresentation;
 	RgfxFileIdentity before = {}, after = {};
 	const bool identified = fileIdentity(path, before);
-	NSData *data = RgfxLibraryFileData(filePath, error);
+	// Of precise lifetime, so -bytes does not park the file's bytes in the caller's autorelease
+	// pool (tests/bundle_autorelease_check.py): the source's block holds them.
+	NS_VALID_UNTIL_END_OF_SCOPE NSData *data = RgfxLibraryFileData(filePath, error);
 	if (data == nil)
 		return nil;
 	const bool same = identified && fileIdentity(path, after) && after == before &&
@@ -738,7 +740,10 @@ static NSError *rgfxNotDynamicError()
 			           userInfo:@{NSLocalizedDescriptionKey : @"URL for dynamic library is nil"}];
 		return nil;
 	}
-	NSData *data = [NSData dataWithContentsOfURL:url options:0 error:error];
+	// Of precise lifetime, so -bytes does not park the file's bytes in the caller's autorelease
+	// pool (tests/bundle_autorelease_check.py): the source's block holds them.
+	NS_VALID_UNTIL_END_OF_SCOPE NSData *data =
+	    [NSData dataWithContentsOfURL:url options:0 error:error];
 	if (data == nil)
 		return nil;
 	const uint8_t *bytes = static_cast<const uint8_t *>(data.bytes);

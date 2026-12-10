@@ -820,10 +820,29 @@ pub struct CreateArgs {
     #[arg(long, value_name = "N")]
     pub displays: Option<u32>,
     /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
+    /// which its display follows, or the shape it keeps, WIDTH:HEIGHT: one for every display, or
+    /// one for each display, comma-separated (2560x1440,16:9); the guest starts a HiDPI desktop
+    /// by itself on a display whose window is at least 3840 pixels wide, and offers one in its
+    /// Displays settings from 2880; on a headless start (start --headless), each display's mode
+    ///
+    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
     /// which its display follows: one size for every display, or one for each display,
-    /// comma-separated (2560x1440,1920x1080); the guest starts a HiDPI desktop by itself on a
+    /// comma-separated (2560x1440,1920x1080). The guest starts a HiDPI desktop by itself on a
     /// display whose window is at least 3840 pixels wide, and offers one in its Displays settings
-    /// from 2880; on a headless start (start --headless), each display's mode
+    /// from 2880. On a headless start (start --headless), it is each display's mode.
+    ///
+    /// A shape, WIDTH:HEIGHT (16:9, 16:10, 4:3, 21:9), keeps the window at that shape: every
+    /// size you drag it to is a whole number of the shape's steps, the least size of its ratio
+    /// that is a multiple of 16 pixels wide and an even number high (16:9 steps by 32x18 pixels,
+    /// 16:10 by 16x10, 4:3 by 16x12, 21:9 by 112x48), so macOS is offered the window's pixels
+    /// whole and its image fills the window. Its Displays settings list sizes of that shape. A
+    /// size the system picks, maximized or full screen, shows the largest size of whole steps
+    /// that fits, centred between black bars. The window opens at the largest size of whole
+    /// steps at most 1080 pixels high (16:9 at 1920x1080, 16:10 at 1728x1080, 4:3 at 1440x1080),
+    /// shrunk by whole steps to fit the screen. A shape whose step is more than 256 pixels either
+    /// way is refused (43:18, 3440x1440's, steps by 688x288), naming the nearest shape that
+    /// works (12:5). 16:9,2560x1440 keeps the first display's window at 16:9 and leaves the
+    /// second's free
     #[arg(long)]
     pub resolution: Option<String>,
     /// Borderless windows that fill their screens, one for each display
@@ -888,9 +907,22 @@ pub struct SetArgs {
     /// its first start with no installer attached; ahci keeps it on SATA
     #[arg(long)]
     pub disk_controller: Option<String>,
-    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points:
-    /// one size for every display, or one for each display, comma-separated
-    /// (2560x1440,1920x1080); on a headless start (start --headless), each display's mode
+    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points, or
+    /// the shape it keeps, WIDTH:HEIGHT: one for every display, or one for each display,
+    /// comma-separated (2560x1440,16:9); on a headless start (start --headless), each display's
+    /// mode
+    ///
+    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points: one
+    /// size for every display, or one for each display, comma-separated (2560x1440,1920x1080). On
+    /// a headless start (start --headless), it is each display's mode.
+    ///
+    /// A shape, WIDTH:HEIGHT (16:9, 16:10, 4:3, 21:9), keeps the window at that shape: every
+    /// size you drag it to is a whole number of the shape's steps (16:9 steps by 32x18 pixels,
+    /// 16:10 by 16x10, 4:3 by 16x12, 21:9 by 112x48), so macOS is offered the window's pixels
+    /// whole and its image fills the window, and its Displays settings list sizes of that shape.
+    /// It opens at the largest size of whole steps at most 1080 pixels high (16:9 at 1920x1080),
+    /// shrunk to fit the screen. A shape whose step is more than 256 pixels either way is refused
+    /// (43:18 steps by 688x288), naming the nearest shape that works. See reims-ctl create --help
     #[arg(long)]
     pub resolution: Option<String>,
     /// Borderless windows that fill their screens, one for each display
@@ -1537,11 +1569,20 @@ fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
 }
 
 /// The sizes a VM's windows open at, as [`describe`] says them: one size where every window has
-/// it, else each window's in the displays' order, "2560x1440 and 1920x1080"; the device's own
-/// 1920x1080 for a resolution reims-ctl does not take.
+/// it, else each window's in the displays' order, "2560x1440 and 1920x1080", a window that keeps
+/// a shape named with it, "1920x1080 keeping 16:9"; the device's own 1920x1080 for a resolution
+/// reims-ctl does not take.
 fn window_sizes_named(d: &vm::Display) -> String {
-    let sizes = d.window_sizes().unwrap_or_else(|_| vec![(1920, 1080)]);
-    let named: Vec<String> = sizes.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+    let sizes = (d.window_sizes()).unwrap_or_else(|_| vec![vm::WindowSize::Size(1920, 1080)]);
+    let named: Vec<String> = (sizes.iter())
+        .map(|size| {
+            let (w, h) = size.opening();
+            match size {
+                vm::WindowSize::Size(..) => format!("{w}x{h}"),
+                vm::WindowSize::Shape(..) => format!("{w}x{h} keeping {}", size.named()),
+            }
+        })
+        .collect();
     match named.split_last() {
         Some((last, rest)) if named.iter().any(|s| s != last) => {
             format!("{} and {last}", rest.join(", "))
@@ -3352,6 +3393,12 @@ mod tests {
             each.starts_with("2, in 2 windows opening at 2560x1440 and 1920x1080, "),
             "{each}"
         );
+        vm.config.display.resolution = "16:9,2560x1440".into();
+        let shaped = line(&vm).1;
+        assert!(
+            shaped.starts_with("2, in 2 windows opening at 1920x1080 keeping 16:9 and 2560x1440, "),
+            "{shaped}"
+        );
         vm.config.display.borderless = true;
         assert_eq!(
             line(&vm),
@@ -3549,7 +3596,7 @@ mod tests {
     fn a_held_installer_copy_refuses_a_dmg_and_is_said_to_stay() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
-        let d = std::env::temp_dir().join(format!("reims-ctl-held-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("reims-ctl-held-copy-{}", std::process::id()));
         std::fs::create_dir_all(d.join("vm")).unwrap();
         let config = r#"
             name = "t"

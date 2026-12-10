@@ -1,0 +1,22 @@
+#!/bin/bash
+# Writes the initramfs again where the boot splash is Reims OS's (plymouth's theme reimsos), so
+# that the splash shows the theme's files as they now are. The initramfs carries them: plymouth's
+# mkinitcpio hook copies the theme's directory into it. Nothing else writes it when only the
+# theme's files change: mkinitcpio's pacman hook, and on a Limine install
+# limine-mkinitcpio-hook's in its place, runs for kernels, modules, firmware and mkinitcpio.
+#
+# On a Limine install it runs limine-mkinitcpio, which writes the initramfs Limine boots
+# (/boot/<machine-id>/<kernel>/initramfs) and its entries, as that hook does for a kernel's
+# update; elsewhere mkinitcpio -P, which writes its presets' initramfs, the one the other boot
+# loaders boot. A system without plymouth, or on another theme, is left as it is.
+#
+# reimsos-splash.hook runs it after pacman installs or updates the theme's files, and migration
+# 0003 after it sets the theme.
+set -euo pipefail
+
+command -v plymouth-set-default-theme > /dev/null || exit 0
+[[ $(plymouth-set-default-theme) == reimsos ]] || exit 0
+if [[ -x /usr/bin/limine-mkinitcpio ]]; then
+    exec /usr/bin/limine-mkinitcpio
+fi
+exec /usr/bin/mkinitcpio -P

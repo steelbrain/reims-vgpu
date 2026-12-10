@@ -210,6 +210,10 @@ pub struct RtPlatform {
     /// it, which every ask answers; empty until the first ask, and again once the device was let
     /// go of ([`RtPlatform::let_go_of_device`]), for the next ask to make a new one.
     device: Mutex<Option<Result<RtObj<RtDevice>, RtRefusal>>>,
+    /// The most bytes of the host's memory the next device made may hold for the guest at once,
+    /// which rt refuses an allocation past ([`RtPlatform::set_host_memory_limit`]); `None`, no
+    /// limit, until a graphics device states one.
+    host_memory_limit: Mutex<Option<u64>>,
     /// The devices a let-go took and did not see torn down within its bound
     /// ([`RtPlatform::let_go_of_device`]), for the exit's quiesce, which answers false while one
     /// lives.
@@ -294,7 +298,29 @@ impl RtPlatform {
             clock: OsClock::new(),
             threads: OsThreads::new(),
             device: Mutex::new(None),
+            host_memory_limit: Mutex::new(None),
             unended: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The most bytes of the host's memory each device the platform makes from now on may hold
+    /// at once for the guest, `bytes` (`None`: no limit): the pool's Shared allocations and the
+    /// Private memory that spilled out of the GPU's Private memory type, which rt counts
+    /// (`Gauges::host_bytes`) and refuses an allocation past, before it calls the driver (rt's
+    /// `DeviceOptions::host_memory_limit`, `Limit::HostMemory`). A graphics device states the
+    /// guest's RAM before it asks for its device (reims-vgpu's `ApiPlatform::limit_host_memory`),
+    /// and the device is made at the first ask ([`Self::system_default_device`]). Where a device
+    /// is made already, it keeps the limit it was made with, and a line at debug says so: the
+    /// limit given here is the next device's, after a let-go ([`Self::let_go_of_device`]). The
+    /// stage helper's device holds no memory of the guest's and takes none (`device::open`).
+    pub fn set_host_memory_limit(&self, bytes: Option<u64>) {
+        *self.host_memory_limit.lock() = bytes;
+        if matches!(*self.device.lock(), Some(Ok(_))) {
+            log::debug!(
+                target: TARGET,
+                "the host-memory limit {bytes:?} is the next device's: the process's device is \
+                 made already, with the limit it was made with"
+            );
         }
     }
 
@@ -312,7 +338,8 @@ impl RtPlatform {
         let mut slot = self.device.lock();
         let device = slot.get_or_insert_with(|| {
             made_now = true;
-            device::open(self.vm.page_size()).map_err(|unopened| unopened.refuse(sel))
+            let limit = *self.host_memory_limit.lock();
+            device::open(self.vm.page_size(), limit).map_err(|unopened| unopened.refuse(sel))
         });
         match device {
             Ok(device) => Some(device.clone_ref()),

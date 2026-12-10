@@ -31,9 +31,15 @@
 //! - a create over one (a texture over a refused buffer, a view of a refused texture) is refused
 //!   too, and stands refused in turn.
 //!
-//! The command buffer completes as it would have: what Metal fails it for, it fails for, and
-//! nothing else. An id that names nothing the host ever held is a guest protocol error as before,
-//! and faults its command buffer.
+//! The rest of the command buffer runs, its signals of events among them, and the platform
+//! completes it as it would have; its completion then tells the guest it named a refused object
+//! (`GraphicsDecoder::note_refused_named`), where the platform completed it with no error of its
+//! own: with Metal's out-of-memory error (`MTLCommandBufferErrorOutOfMemory`, under
+//! `RGFX_CB_INTERNAL`) where any object it named was refused for memory ([`Cause::Memory`]), else
+//! with Metal's invalid-resource error (`RGFX_CB_INVALID_RESOURCE`). A platform error stands
+//! over it. Every op that names one is a naming, a binding no draw reads among them. An id that
+//! names nothing the host ever held is a guest protocol error as before, and faults its command
+//! buffer.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -58,21 +64,49 @@ use super::read;
 /// The site of [`reference()`]'s raise.
 const SITE: &str = "rgfx.decode.refused";
 
+/// The site of [`reference()`]'s raise for an object refused for memory ([`Cause::Memory`]).
+const SITE_MEMORY: &str = "rgfx.decode.refused.memory";
+
 /// The degradation code of a use of an object whose posted create the host refused: what named
 /// it is dropped, counted per use ([`Refused::used`]).
 pub(crate) const REFUSED_OBJECT_NAMED: &str = "refused-object-named";
 
-/// What an id whose posted create the host refused stands for: the create's message type.
+/// What a posted create the host refused was refused for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// Memory: the platform's device or host memory ran out, or it refused an import of the
+    /// host's memory ([`super::DecodeError::OutOfMemory`]).
+    Memory,
+    /// Anything else: a refusal of Metal's or of the platform's own, a gap or a limit, a create
+    /// over a refused object among them.
+    Other,
+}
+
+impl Cause {
+    /// What a command buffer that named an object refused for this, and objects refused for
+    /// `was` before it, is told: memory's where any was refused for memory.
+    pub(crate) fn worse(self, was: Option<Cause>) -> Cause {
+        match (self, was) {
+            (Cause::Memory, _) | (_, Some(Cause::Memory)) => Cause::Memory,
+            _ => Cause::Other,
+        }
+    }
+}
+
+/// What an id whose posted create the host refused stands for: the create's message type, and
+/// what it was refused for.
 #[derive(Debug)]
 pub(crate) struct Refused {
     /// The create's message type (`RGFX_CMD_*`).
     pub(crate) kind: u32,
+    /// What the create was refused for.
+    pub(crate) cause: Cause,
 }
 
 impl Refused {
-    /// The object a create of message type `kind` would have made.
-    pub(crate) fn of(kind: u32) -> Self {
-        Refused { kind }
+    /// The object a create of message type `kind`, refused for `cause`, would have made.
+    pub(crate) fn of(kind: u32, cause: Cause) -> Self {
+        Refused { kind, cause }
     }
 
     /// Whether the create was a shared event's.
@@ -86,10 +120,11 @@ impl Refused {
         reims_vgpu_vulkan::answer::count_kind(REFUSED_OBJECT_NAMED);
         log::warn!(
             target: "reims_vgpu::graphics",
-            "object {obj_id:#x}, whose create (type {:#x}) the host refused, is named: what names \
-             it is dropped, and its command buffers go on ({REFUSED_OBJECT_NAMED}; the rest are \
-             counted)",
-            self.kind
+            "object {obj_id:#x}, whose create (type {:#x}) the host refused, is named: what \
+             names it is dropped, and its command buffers run the rest and fail with the error of \
+             its cause, {:?} ({REFUSED_OBJECT_NAMED}; the rest are counted)",
+            self.kind,
+            self.cause
         );
     }
 
@@ -98,18 +133,22 @@ impl Refused {
     #[inline(never)]
     pub(crate) fn reference(&self, obj_id: u64) -> Raise {
         self.used(obj_id);
-        reference(obj_id)
+        reference(obj_id, self.cause)
     }
 }
 
-/// The raise of a resolver that met `obj_id`, which stands for a refused object: the op that
-/// named it is dropped where the command buffer's walk takes it ([`is_refused`]), and elsewhere
-/// it is refused as any other raise is. Out of line, as is [`Refused::reference`], so no
-/// resolver's own code holds its detail's formatting.
+/// The raise of a resolver that met `obj_id`, which stands for an object refused for `cause`: the
+/// op that named it is dropped where the command buffer's walk takes it ([`is_refused`]), and
+/// elsewhere it is refused as any other raise is; its site says the cause. Out of line,
+/// as is [`Refused::reference`], so no resolver's own code holds its detail's formatting.
 #[cold]
 #[inline(never)]
-pub(crate) fn reference(obj_id: u64) -> Raise {
-    Raise::foreign(SITE).with_detail(format_args!(
+pub(crate) fn reference(obj_id: u64, cause: Cause) -> Raise {
+    let site = match cause {
+        Cause::Memory => SITE_MEMORY,
+        Cause::Other => SITE,
+    };
+    Raise::foreign(site).with_detail(format_args!(
         "an op named object {obj_id:#x}, whose create the host refused"
     ))
 }
@@ -147,7 +186,16 @@ pub(crate) fn lacking_pages(obj_id: u64) -> Raise {
 /// or of a cache's buffer refused its memory ([`out_of_memory()`]) or lacking its pages
 /// ([`lacking_pages()`]).
 pub(crate) fn is_refused(raise: &Raise) -> bool {
-    raise.origin() == Origin::Boundary(SITE)
+    matches!(raise.origin(), Origin::Boundary(site) if site == SITE || site == SITE_MEMORY)
+}
+
+/// What the object `raise`, one [`is_refused`] takes, named was refused for: memory where its
+/// [`reference()`] said so, anything else otherwise.
+pub(crate) fn cause_of(raise: &Raise) -> Cause {
+    match raise.origin() {
+        Origin::Boundary(site) if site == SITE_MEMORY => Cause::Memory,
+        _ => Cause::Other,
+    }
 }
 
 /// `got`, a nil-allowed resolve, with an object whose create the host refused resolved to nil:
@@ -425,8 +473,8 @@ mod tests {
         ));
         let before = crate::platform::counted(REFUSED_OBJECT_NAMED);
         let (buffer, texture) = (
-            Refused::of(RGFX_CMD_BUFFER_CREATE),
-            Refused::of(RGFX_CMD_TEXTURE_CREATE),
+            Refused::of(RGFX_CMD_BUFFER_CREATE, Cause::Other),
+            Refused::of(RGFX_CMD_TEXTURE_CREATE, Cause::Other),
         );
         buffer.used(5);
         buffer.used(5);
@@ -449,7 +497,10 @@ mod tests {
         let slot = Slot::state(Bound::Pipeline);
         let other = Slot::new(Stage::Fragment, Bound::Texture, 1);
         assert!(!marks.drops_draws());
-        assert_eq!(binding::<u32>(&marks, slot, Err(reference(7))), Ok(None));
+        assert_eq!(
+            binding::<u32>(&marks, slot, Err(reference(7, Cause::Other))),
+            Ok(None)
+        );
         assert!(marks.holds(slot) && marks.drops_draws());
         assert_eq!(binding(&marks, other, Ok(Some(&1u32))), Ok(Some(&1)));
         assert!(marks.holds(slot), "a binding elsewhere ends no mark");
@@ -469,7 +520,10 @@ mod tests {
             Slot::new(Stage::Kernel, Bound::Sampler, 1),
         ];
         for slot in resources {
-            assert_eq!(binding::<u32>(&marks, slot, Err(reference(7))), Ok(None));
+            assert_eq!(
+                binding::<u32>(&marks, slot, Err(reference(7, Cause::Other))),
+                Ok(None)
+            );
             assert!(marks.holds(slot));
         }
         assert!(!marks.drops_draws());
@@ -479,7 +533,10 @@ mod tests {
             Bound::TessellationFactors,
         ] {
             let state = Slot::state(bound);
-            assert_eq!(binding::<u32>(&marks, state, Err(reference(8))), Ok(None));
+            assert_eq!(
+                binding::<u32>(&marks, state, Err(reference(8, Cause::Other))),
+                Ok(None)
+            );
             assert!(marks.drops_draws());
             assert_eq!(binding(&marks, state, Ok(Some(&1u32))), Ok(Some(&1)));
             assert!(!marks.drops_draws());
@@ -501,7 +558,10 @@ mod tests {
     /// A use list's entry of a refused object is nil, and any other answer stands.
     #[test]
     fn a_use_list_entry_of_a_refused_object_is_nil() {
-        assert_eq!(some_or_nil::<u32>(Err(reference(9))), Ok(None));
+        assert_eq!(
+            some_or_nil::<u32>(Err(reference(9, Cause::Other))),
+            Ok(None)
+        );
         assert_eq!(some_or_nil(Ok(3u32)), Ok(Some(3)));
         let other = Raise::foreign("rgfx.decode.object");
         assert_eq!(or_nil::<u32>(Err(other.clone())), Err(other));

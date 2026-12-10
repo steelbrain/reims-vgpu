@@ -9,7 +9,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use reims_vgpu::{
-    CloseFn, KeyFn, MomentumPhase, PointerFn, ScrollEvent, ScrollFn, ScrollPhase, WheelFn,
+    CloseFn, KeyFn, MomentumPhase, PointerFn, ScrollEvent, ScrollFn, ScrollPhase, Shape, WheelFn,
     WindowCallbacks, WindowConfig,
 };
 
@@ -31,6 +31,12 @@ pub const RVG_WINDOW_BUTTON_SIDE: u32 = 8;
 
 /// The second side button (the host's fifth, "forward").
 pub const RVG_WINDOW_BUTTON_EXTRA: u32 = 16;
+
+/// The most pixels the step of a window's ratio may be either way (RvgWindowConfig's
+/// `ratio_width`): a ratio whose step is more is refused.
+pub const RVG_WINDOW_RATIO_STEP_MAX: u32 = 256;
+
+const _: () = assert!(RVG_WINDOW_RATIO_STEP_MAX as u64 == reims_vgpu::SHAPE_STEP_MAX);
 
 /// `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's
 /// pixels, in a mode `width` by `height`, with the RVG_WINDOW_BUTTON_* bits of the buttons held.
@@ -224,22 +230,56 @@ pub struct RvgWindowConfig {
     pub mode_width: u16,
     /// As `mode_width`.
     pub mode_height: u16,
+    /// The ratio the window keeps, `ratio_width:ratio_height` (16 and 9 for 16:9), where both are
+    /// above 0; 0 in either, the window resizes freely. The ratio's step is the least size of the
+    /// ratio a multiple of 16 pixels wide and 2 high (16:9's is 32 x 18, 16:10's 16 x 10, 4:3's
+    /// 16 x 12): every size the person drags the window to is a whole number of steps, so the
+    /// guest is offered the window's pixels whole and the image fills the window, unscaled; where
+    /// the system picks the window's size (maximized or zoomed, full screen, snapped to a side
+    /// of the screen on Windows), the guest is offered the largest size of whole steps inside
+    /// it, drawn centred between black bars. The window opens at the largest size of whole steps
+    /// inside `mode_width` x `mode_height`, or where they give none at the largest at most 1080
+    /// rows high (16:9 at 1920 x 1080, 16:10 at 1728 x 1080, 4:3 at 1440 x 1080), shrunk as
+    /// above. A ratio whose step is more than RVG_WINDOW_RATIO_STEP_MAX pixels either way
+    /// (43:18's is 688 x 288) is refused (RVG_ERR_INVALID_ARGUMENT).
+    pub ratio_width: u16,
+    /// As `ratio_width`.
+    pub ratio_height: u16,
 }
 
 // SAFETY: repr(C), a u32 first; integers and a pointer.
-unsafe impl HostStruct for RvgWindowConfig {}
+unsafe impl HostStruct for RvgWindowConfig {
+    /// The first version ends at `mode_height`, padded to the struct's alignment: the second's
+    /// `ratio_width` and `ratio_height` lie in that padding, so its size is the first's, and a
+    /// host built before them zeroes the struct, as a designated initializer does.
+    const V1_SIZE: usize = size_of::<RvgWindowConfig>();
+}
+
+/// Why a window config is refused ([`RvgWindowConfig::to_config`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RatioRefused;
 
 impl RvgWindowConfig {
     /// The Rust API's window config over `callbacks`, the table's closures: the mode is `mode`,
-    /// `None` where either side is 0.
-    pub(crate) fn to_config(self, callbacks: WindowCallbacks) -> WindowConfig {
+    /// `None` where either side is 0, and the shape `ratio_width:ratio_height`'s, `None` where
+    /// either side is 0. Refused where the ratio is no shape (its step is past the bound,
+    /// `reims_vgpu::Shape::new`).
+    pub(crate) fn to_config(
+        self,
+        callbacks: WindowCallbacks,
+    ) -> Result<WindowConfig, RatioRefused> {
         let mode = (self.mode_width != 0 && self.mode_height != 0)
             .then_some((self.mode_width, self.mode_height));
-        WindowConfig {
+        let shape = match (self.ratio_width, self.ratio_height) {
+            (0, _) | (_, 0) => None,
+            (w, h) => Some(Shape::new(u32::from(w), u32::from(h)).map_err(|_| RatioRefused)?),
+        };
+        Ok(WindowConfig {
             mode,
             keeps_its_size: false,
+            shape,
             callbacks,
-        }
+        })
     }
 }
 

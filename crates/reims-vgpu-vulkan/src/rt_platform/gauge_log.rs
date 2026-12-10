@@ -26,20 +26,50 @@
 //!   it reads, bytes and counts as rt keeps them: the Private and the Shared pool's allocations,
 //!   their idle allocations and reserve, the blocks taken from them, the live buffers in them and
 //!   the long allocations held again, the textures' places in texture blocks, which are Private
-//!   blocks, and outside the pools, the textures' allocations of their own, the spills, the
-//!   imports, the surface imports, and the preprocess regions, each a buffer on an allocation of
+//!   blocks, and outside the pools, the textures' allocations of their own, the spills, the bytes
+//!   rt holds in host memory against the guest's limit (the pool's Shared allocations and the
+//!   spills: `host_bytes`, which rt refuses to take past the limit), the imports, the surface
+//!   imports, and the preprocess regions, each a buffer on an allocation of
 //!   its own, that executions of indirect command buffers hold (each taken at an execution's
 //!   record and given back when its command buffer completes) and that no execution holds, kept
 //!   for the next ones, and the textures' resolve images; then the live `VkDeviceMemory`
 //!   allocations, the imports, surface imports and exports among them, the live buffers and
 //!   textures, the resolve images, and the releases that wait for the command buffers committed
-//!   before them; then, on a device without the attachment feedback loop, where every pass
-//!   renders through a render pass object, and 0 on a device with it, the render pass objects
-//!   kept and the framebuffers of the passes in flight. A look at which none changed writes no
-//!   line ([`Lines`]).
+//!   before them, those of them waiting behind a command buffer committed and not yet submitted,
+//!   the bytes handed to rt's block-maker thread to free and not yet freed, the command buffers
+//!   committed and not yet scheduled, and the released textures over a Managed buffer's device
+//!   copy whose images their buffers keep for a copy back; then, on a device without the
+//!   attachment feedback loop, where every pass renders through a render pass object, and 0 on a
+//!   device with it, the render pass objects kept and the framebuffers of the passes in flight. A
+//!   look at which none changed writes no line ([`Lines`]).
 //! - **The completed handlers' line.** Each look that writes lines also writes the line of the
 //!   completed handlers that held rt's completion thread (`super::handler_times`), where it
 //!   changed since the line before, whether or not a device is made.
+//! - **The idle frees' line.** Each look that writes lines also writes `rt idle frees: NAME VALUE,
+//!   ...` ([`idle_line`]) where it changed since the line before: of the latest device's metrics,
+//!   since the device was made, the idle allocations rt freed, Shared and Private together, by
+//!   how long each had been idle as its free began (`Metrics::idle_frees_by_age`, each bucket
+//!   named for its counts line code, `idle_frees_under_250ms` to `idle_frees_1s_up`), the
+//!   Private allocations made within a second after such a free of a Private one
+//!   (`private_remade_after_frees`), and the same frees by why each was freed
+//!   (`Metrics::idle_frees_by_cause`, each cause named for its counts line code,
+//!   `idle_frees_passed_over`, `idle_frees_quiet`, `idle_frees_short_of_memory` and
+//!   `idle_frees_spilled`). A VM's process makes one device, so a run's frees are the last line
+//!   of the run less the last line before it (`super::device`'s docs, "Its idle frees and the
+//!   Private memory made again").
+//! - **The Private peak's line.** Each look that writes lines also writes `rt private peak: NAME
+//!   VALUE, ...` ([`peak_line`]) where it rose since the line before: the read of rt's
+//!   gauges that saw the most bytes of the pool's Private allocations over the process's devices
+//!   (`super::device::note_private_peak`), at a look, a take of a Private block or a texture's
+//!   make: `private_allocation_bytes`, its parts `texture_block_held_bytes`,
+//!   `private_take_held_bytes` and `private_idle_bytes`, then `texture_block_bytes`,
+//!   `texture_own_bytes` and `command_buffers`, each the field of rt's `Gauges` it reads. Each is
+//!   a load of its own, not one snapshot of rt's: a change in flight between two loads can leave
+//!   the three parts off `private_allocation_bytes` by its bytes. Last comes
+//!   `private_pool_bytes_most_at_take`, the counts line's `rt-private-pool-bytes-most-at-take`
+//!   (`super::buffer::PRIVATE_POOL_MOST_AT_TAKE_CODE`), in bytes and in GiB to two decimals: the
+//!   same high-water read only at the takes of Private blocks, which the peak's reads include, so
+//!   never above the peak's `private_allocation_bytes`.
 
 use std::sync::Once;
 use std::time::Duration;
@@ -84,6 +114,7 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
         texture_own_bytes,
         spilled_bytes,
         managed_spilled_bytes,
+        host_bytes,
         import_bytes,
         surface_import_bytes,
         preprocess_used_bytes,
@@ -97,6 +128,10 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
         textures,
         resolve_images,
         releases_waiting,
+        releases_behind_unsubmitted,
+        unfreed_bytes,
+        unsubmitted_command_buffers,
+        managed_overs_released,
         render_passes,
         framebuffers,
     );
@@ -104,6 +139,47 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
         .map(|(name, value)| format!("{name} {value}"))
         .collect();
     format!("rt gauges: {}", pairs.join(", "))
+}
+
+/// The idle frees' line of `m`, the latest device's metrics (the module docs).
+fn idle_line(m: &rt::Metrics) -> String {
+    let named = |(code, n): (&str, u64)| {
+        let name = code.strip_prefix("rt-").unwrap_or(code).replace('-', "_");
+        format!("{name} {n}")
+    };
+    let ages = super::device::IDLE_FREES_BY_AGE_CODES;
+    let mut pairs: Vec<String> = (ages.into_iter().zip(m.idle_frees_by_age))
+        .map(named)
+        .collect();
+    let remade = m.private_remade_after_frees;
+    pairs.push(format!("private_remade_after_frees {remade}"));
+    let by = m.idle_frees_by_cause;
+    let causes = [by.passed_over, by.quiet, by.short_of_memory, by.spilled];
+    let codes = super::device::IDLE_FREES_BY_CAUSE_CODES;
+    pairs.extend(codes.into_iter().zip(causes).map(named));
+    format!("rt idle frees: {}", pairs.join(", "))
+}
+
+/// The Private peak's line of `peak` and of `at_take`, the most bytes of the pool's Private
+/// allocations a read at a take of a Private block saw (the module docs).
+fn peak_line(peak: &super::device::PrivatePeak, at_take: u64) -> String {
+    let named = named!(peak;
+        private_allocation_bytes,
+        texture_block_held_bytes,
+        private_take_held_bytes,
+        private_idle_bytes,
+        texture_block_bytes,
+        texture_own_bytes,
+        command_buffers,
+    );
+    let mut pairs: Vec<String> = (named.iter())
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect();
+    let gib = at_take as f64 / f64::from(1u32 << 30);
+    pairs.push(format!(
+        "private_pool_bytes_most_at_take {at_take} ({gib:.2} GiB)"
+    ));
+    format!("rt private peak: {}", pairs.join(", "))
 }
 
 /// The line before.
@@ -138,12 +214,16 @@ struct Looks {
     lines: Lines,
     /// The completed handlers' line before.
     handlers: String,
+    /// The idle frees' line before.
+    idle: String,
+    /// The Private peak and the high-water at takes of the line before, zero before the first.
+    peak: (super::device::PrivatePeak, u64),
 }
 
 impl Looks {
     /// A look (the module docs): the latest device's gauges, where one was made, to the counts
-    /// line's highest, whatever the log; then, where `logs`, the completed handlers' line and the
-    /// gauges' line, each where it changed.
+    /// line's highest, whatever the log; then, where `logs`, the completed handlers' line, the
+    /// gauges' line, the idle frees' line and the Private peak's line, each where it changed.
     fn look(&mut self, logs: bool) {
         let gauges = super::device::gauges();
         if let Some(gauges) = &gauges {
@@ -159,6 +239,21 @@ impl Looks {
         }
         if let Some(line) = gauges.and_then(|gauges| self.lines.next(&gauges)) {
             log::debug!(target: TARGET, "{line}");
+        }
+        if let Some(metrics) = super::device::metrics() {
+            let now = idle_line(&metrics);
+            if now != self.idle {
+                log::debug!(target: TARGET, "{now}");
+                self.idle = now;
+            }
+        }
+        let peak = (
+            super::device::private_peak(),
+            super::buffer::private_pool_most_at_take(),
+        );
+        if peak != self.peak {
+            log::debug!(target: TARGET, "{}", peak_line(&peak.0, peak.1));
+            self.peak = peak;
         }
     }
 }
@@ -252,6 +347,7 @@ mod tests {
         gauges.shared_placed_bytes = 65_536;
         gauges.shared_buffer_bytes = 65_536;
         gauges.texture_own_bytes = 2_097_152;
+        gauges.host_bytes = 16_777_216;
         gauges.import_bytes = 3_145_728;
         gauges.preprocess_used_bytes = 1_179_648;
         gauges.preprocess_idle_bytes = 524_288;
@@ -262,6 +358,10 @@ mod tests {
         gauges.textures = 5;
         gauges.resolve_images = 1;
         gauges.releases_waiting = 2;
+        gauges.releases_behind_unsubmitted = 1;
+        gauges.unfreed_bytes = 524_288;
+        gauges.unsubmitted_command_buffers = 1;
+        gauges.managed_overs_released = 2;
         gauges.render_passes = 3;
         gauges.framebuffers = 2;
         let expected = "rt gauges: private_allocation_bytes 33554432, private_idle_bytes 16777216, \
@@ -271,10 +371,12 @@ mod tests {
                         shared_idle_bytes 0, shared_reserve_bytes 0, shared_placed_bytes 65536, \
                         shared_buffer_bytes 65536, shared_long_reused_bytes 0, \
                         texture_own_bytes 2097152, spilled_bytes 0, managed_spilled_bytes 0, \
-                        import_bytes 3145728, surface_import_bytes 0, \
+                        host_bytes 16777216, import_bytes 3145728, surface_import_bytes 0, \
                         preprocess_used_bytes 1179648, preprocess_idle_bytes 524288, \
                         resolve_image_bytes 3686400, blocks 6, imports 3, surface_imports 0, \
                         exports 0, buffers 4, textures 5, resolve_images 1, releases_waiting 2, \
+                        releases_behind_unsubmitted 1, unfreed_bytes 524288, \
+                        unsubmitted_command_buffers 1, managed_overs_released 2, \
                         render_passes 3, framebuffers 2";
         assert_eq!(line(&gauges), expected);
 
@@ -290,7 +392,7 @@ mod tests {
         gauges.framebuffers = 1;
         let changed = lines.next(&gauges).expect("a gauge changed");
         assert!(
-            changed.ends_with("releases_waiting 2, render_passes 3, framebuffers 1"),
+            changed.ends_with("managed_overs_released 2, render_passes 3, framebuffers 1"),
             "{changed}"
         );
         let zeros = line(&rt::Gauges::default());
@@ -298,6 +400,51 @@ mod tests {
             lines.next(&rt::Gauges::default()),
             Some(zeros),
             "a torn-down device's"
+        );
+    }
+
+    /// The idle frees' line names each bucket of rt's idle frees by its counts line code, in
+    /// rt's order, then the Private allocations made again, then the same frees by each cause,
+    /// named for its counts line code, in the order of rt's fields (the module docs).
+    #[test]
+    fn an_idle_frees_line_names_each_bucket_the_private_remakes_and_each_cause() {
+        let mut metrics = rt::Metrics::default();
+        metrics.idle_frees_by_age = [3, 1_612, 40, 7, 2, 1];
+        metrics.private_remade_after_frees = 1_590;
+        metrics.idle_frees_by_cause.passed_over = 1_655;
+        metrics.idle_frees_by_cause.quiet = 6;
+        metrics.idle_frees_by_cause.short_of_memory = 3;
+        metrics.idle_frees_by_cause.spilled = 1;
+        assert_eq!(
+            idle_line(&metrics),
+            "rt idle frees: idle_frees_under_250ms 3, idle_frees_250_275ms 1612, \
+             idle_frees_275_350ms 40, idle_frees_350_500ms 7, idle_frees_500ms_1s 2, \
+             idle_frees_1s_up 1, private_remade_after_frees 1590, idle_frees_passed_over 1655, \
+             idle_frees_quiet 6, idle_frees_short_of_memory 3, idle_frees_spilled 1"
+        );
+    }
+
+    /// The Private peak's line names the peak's Private allocation bytes, their three parts, then
+    /// the texture places, the textures' own allocations and the command buffers, and last the
+    /// high-water at the takes of Private blocks in bytes and in GiB (the module docs).
+    #[test]
+    fn a_private_peak_line_names_the_peak_and_its_parts() {
+        let peak = super::super::device::PrivatePeak {
+            private_allocation_bytes: 5_838_471_168,
+            texture_block_held_bytes: 4_311_744_512,
+            private_take_held_bytes: 1_476_395_008,
+            private_idle_bytes: 50_331_648,
+            texture_block_bytes: 4_026_531_840,
+            texture_own_bytes: 33_554_432,
+            command_buffers: 17,
+        };
+        assert_eq!(
+            peak_line(&peak, 5_771_362_304),
+            "rt private peak: private_allocation_bytes 5838471168, \
+             texture_block_held_bytes 4311744512, private_take_held_bytes 1476395008, \
+             private_idle_bytes 50331648, texture_block_bytes 4026531840, \
+             texture_own_bytes 33554432, command_buffers 17, \
+             private_pool_bytes_most_at_take 5771362304 (5.38 GiB)"
         );
     }
 }

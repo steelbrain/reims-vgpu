@@ -530,8 +530,9 @@ fn each_headless_display_offers_its_own_of_the_configs_modes() {
     assert_eq!(displays_of(&c).1, one);
 }
 
-/// A display count past `RVG_GRAPHICS_DISPLAYS_MAX`, and display windows not given exactly where
-/// display 0's window is, are refused once the tables are the library's, running their destroys
+/// A display count past `RVG_GRAPHICS_DISPLAYS_MAX`, display windows not given exactly where
+/// display 0's window is, and a window whose ratio steps by more than 256 pixels, are refused once
+/// the tables are the library's, running their destroys
 #[test]
 fn refused_display_configs() {
     let cb = callbacks();
@@ -540,6 +541,8 @@ fn refused_display_configs() {
         callbacks: std::ptr::null(),
         mode_width: 0,
         mode_height: 0,
+        ratio_width: 0,
+        ratio_height: 0,
     };
     let one: [*const RvgWindowConfig; 1] = [&window];
     let none: [*const RvgWindowConfig; 1] = [std::ptr::null()];
@@ -567,6 +570,20 @@ fn refused_display_configs() {
     // Windows given for a device of one display.
     c.display_count = 1;
     c.display_windows = one.as_ptr();
+    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    // A window whose ratio, 43:18, steps by 688 x 288 pixels: display 0's, and display 1's.
+    let wide = RvgWindowConfig {
+        ratio_width: 43,
+        ratio_height: 18,
+        ..window
+    };
+    c.display_windows = std::ptr::null();
+    c.window = &wide;
+    assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
+    let wide_second: [*const RvgWindowConfig; 1] = [&wide];
+    c.display_count = 2;
+    c.window = &window;
+    c.display_windows = wide_second.as_ptr();
     assert_eq!(refused(&c), (RVG_ERR_INVALID_ARGUMENT, 1));
 }
 

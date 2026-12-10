@@ -24,6 +24,14 @@
 //! into a line), stayed a copy of the guest's pages, 2.54 ms of the GPU's time a plain frame and
 //! 3.94 ms a frame that reads its own pixels. Padding a row's bytes alone does not help: the
 //! row's last line still holds bytes past its last pixel.
+//!
+//! **A window may keep a shape** ([`Shape`]): a ratio, the resolution setting's `16:9`. Every size
+//! it takes while the person drags it is then a whole number of the shape's step, the least size
+//! of the ratio a multiple of 16 wide and even high, so the guest is offered the window's pixels
+//! whole ([`offered_mode_shaped`]) and the image fills the window, unscaled, with no black beside
+//! it. Where the system picks the size (zoom, full screen, tiling), the image's place is the
+//! largest size of whole steps inside it, centred between black bars ([`layout_shaped`]), and that
+//! is the mode the guest is offered: the shape is exact there too.
 
 use crate::config::{BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE};
 use crate::handle::PixelRect;
@@ -130,6 +138,23 @@ fn as_f64(pixels: u64) -> f64 {
 /// where the insets leave no room it is fitted into the whole drawable. With no guest mode yet
 /// (or an empty one) the image is that whole area.
 pub fn layout(bounds: (f64, f64), scale: f64, insets: Insets, guest: Option<(u16, u16)>) -> Layout {
+    layout_shaped(bounds, scale, insets, guest, None)
+}
+
+/// [`layout`] for a window that keeps `shape` ([`Shape`]), where it keeps one: the image's
+/// place is then the largest size of whole steps of the shape in the area, centred on whole
+/// pixels between black bars ([`Shape::place_in`]), which is the whole area where the window
+/// is a whole number of steps. A guest mode of the shape fills the place, unscaled where it is
+/// the place's size; a mode of another ratio (a boot mode, before the guest takes the display's)
+/// is fitted into the area as [`layout`] fits it. An area smaller than one step is laid out as
+/// [`layout`] lays it out.
+pub fn layout_shaped(
+    bounds: (f64, f64),
+    scale: f64,
+    insets: Insets,
+    guest: Option<(u16, u16)>,
+    shape: Option<Shape>,
+) -> Layout {
     let scale = valid_scale(scale);
     let drawable = (
         to_pixels(bounds.0, scale).max(1),
@@ -157,9 +182,13 @@ pub fn layout(bounds: (f64, f64), scale: f64, insets: Insets, guest: Option<(u16
             height: inset_height,
         }
     };
-    let pixels = match guest {
-        Some((w, h)) if w > 0 && h > 0 => fit(area, (w, h)),
-        _ => area,
+    let guest = guest.filter(|&(w, h)| w > 0 && h > 0);
+    let place = shape.and_then(|shape| shape.place_in(area));
+    let pixels = match (place, guest) {
+        (Some(place), Some(mode)) if shape.is_some_and(|s| s.holds_ratio_of(mode)) => place,
+        (Some(place), None) => place,
+        (_, Some(mode)) => fit(area, mode),
+        (None, None) => area,
     };
     Layout {
         drawable,
@@ -204,6 +233,226 @@ pub fn offered_mode(drawable: (u64, u64)) -> (u64, u64) {
         down(drawable.0, MODE_WIDTH_STEP),
         down(drawable.1, MODE_HEIGHT_STEP),
     )
+}
+
+/// The most pixels a [`Shape`]'s step may be either way. A window keeps its shape by resizing in
+/// whole steps, so a shape of a larger step would resize in jumps of more than this: such a
+/// shape is refused ([`ShapeRefused::StepTooLarge`]). Of the shapes of screens, 16:9 steps by
+/// 32 x 18, 16:10 by 16 x 10, 4:3 by 16 x 12, 21:9 (7:3) by 112 x 48, 32:9 by 64 x 18 and
+/// 64:27 by 128 x 54; 43:18 (3440 x 1440) steps by 688 x 288, and is refused.
+pub const SHAPE_STEP_MAX: u64 = 256;
+
+/// The most rows a window of a [`Shape`] opens at where it is given no size
+/// ([`Shape::default_size`]): the default resolution's, 1920 x 1080.
+pub const SHAPE_DEFAULT_HEIGHT: u64 = 1080;
+
+/// A ratio a window keeps, `width:height`, reduced (the resolution setting's `16:9`), with its
+/// step: the smallest size of the ratio whose width is a multiple of [`MODE_WIDTH_STEP`] and
+/// whose height a multiple of [`MODE_HEIGHT_STEP`], the steps of every mode the guest is offered
+/// ([`offered_mode`]). Every size of exactly that ratio that the guest can be offered whole is a
+/// whole number of steps, and each whole number of steps is one: the ratio is reduced, so a size
+/// of it is `m` times the ratio, whose width is a multiple of 16 exactly where `m` is a multiple of
+/// `16 / gcd(width, 16)`, and whose height is even exactly where `m` is a multiple of
+/// `2 / gcd(height, 2)`. A window of a shape takes only whole numbers of steps while the person
+/// drags it, so the guest is offered the window's pixels whole, of the shape, and the image fills
+/// the window, unscaled, at every size a drag passes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Shape {
+    /// The ratio, reduced: its width, then its height.
+    ratio: (u32, u32),
+    /// The step, in pixels: its width, then its height.
+    step: (u64, u64),
+}
+
+/// Why a ratio is not a [`Shape`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeRefused {
+    /// A side of 0.
+    Empty,
+    /// Its step is more than [`SHAPE_STEP_MAX`] pixels either way.
+    StepTooLarge {
+        /// The ratio, reduced.
+        ratio: (u32, u32),
+        /// Its step.
+        step: (u64, u64),
+    },
+}
+
+impl std::fmt::Display for ShapeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ShapeRefused::Empty => f.write_str("a ratio's sides are each at least 1"),
+            ShapeRefused::StepTooLarge { ratio, step } => write!(
+                f,
+                "{}:{} keeps its shape in steps of {} x {} pixels, more than {SHAPE_STEP_MAX}",
+                ratio.0, ratio.1, step.0, step.1
+            ),
+        }
+    }
+}
+
+/// The greatest common divisor of `a` and `b`; `a` where `b` is 0.
+fn gcd(a: u64, b: u64) -> u64 {
+    let (mut a, mut b) = (a, b);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// The step of the reduced ratio `ratio` ([`Shape`]): `k` times the ratio, where `k` is the least
+/// common multiple of `16 / gcd(width, 16)` and `2 / gcd(height, 2)`.
+pub fn shape_step(ratio: (u32, u32)) -> (u64, u64) {
+    let (a, b) = (u64::from(ratio.0), u64::from(ratio.1));
+    let for_width = MODE_WIDTH_STEP / gcd(a, MODE_WIDTH_STEP);
+    let for_height = MODE_HEIGHT_STEP / gcd(b, MODE_HEIGHT_STEP);
+    let k = for_width / gcd(for_width, for_height) * for_height;
+    (k * a, k * b)
+}
+
+/// Which side of a window the person's drag sizes it by ([`Shape::steps_led`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lead {
+    /// Its width: a drag of its left or right edge.
+    Width,
+    /// Its height: a drag of its top or bottom edge.
+    Height,
+    /// Both: a drag of a corner. The window takes the size of whole steps inside the size the
+    /// drag gives, so it never runs past the pointer.
+    Both,
+}
+
+impl Shape {
+    /// The shape of the ratio `width:height`, reduced; refused where a side is 0 or the step is
+    /// more than [`SHAPE_STEP_MAX`] pixels either way.
+    pub fn new(width: u32, height: u32) -> Result<Shape, ShapeRefused> {
+        if width == 0 || height == 0 {
+            return Err(ShapeRefused::Empty);
+        }
+        let divisor = gcd(u64::from(width), u64::from(height));
+        let ratio = (
+            u32::try_from(u64::from(width) / divisor).unwrap_or(u32::MAX),
+            u32::try_from(u64::from(height) / divisor).unwrap_or(u32::MAX),
+        );
+        let step = shape_step(ratio);
+        if step.0 > SHAPE_STEP_MAX || step.1 > SHAPE_STEP_MAX {
+            return Err(ShapeRefused::StepTooLarge { ratio, step });
+        }
+        Ok(Shape { ratio, step })
+    }
+
+    /// The ratio, reduced.
+    pub fn ratio(self) -> (u32, u32) {
+        self.ratio
+    }
+
+    /// The step, in pixels.
+    pub fn step(self) -> (u64, u64) {
+        self.step
+    }
+
+    /// The size of `steps` steps, in pixels.
+    pub fn of(self, steps: u64) -> (u64, u64) {
+        (
+            self.step.0.saturating_mul(steps),
+            self.step.1.saturating_mul(steps),
+        )
+    }
+
+    /// How many steps the largest size of whole steps inside `size` pixels has: 0 where not one
+    /// fits.
+    pub fn steps_in(self, size: (u64, u64)) -> u64 {
+        (size.0 / self.step.0).min(size.1 / self.step.1)
+    }
+
+    /// The largest size of whole steps inside `size` pixels, `None` where not one step fits.
+    pub fn largest_in(self, size: (u64, u64)) -> Option<(u64, u64)> {
+        let steps = self.steps_in(size);
+        (steps > 0).then(|| self.of(steps))
+    }
+
+    /// Whether `size` pixels is a whole number of steps, one at least.
+    pub fn holds(self, size: (u64, u64)) -> bool {
+        let steps = size.0 / self.step.0;
+        steps > 0 && self.of(steps) == size
+    }
+
+    /// Whether a guest mode `mode` is of the shape's ratio exactly.
+    pub fn holds_ratio_of(self, mode: (u16, u16)) -> bool {
+        let (a, b) = (u64::from(self.ratio.0), u64::from(self.ratio.1));
+        mode.0 > 0 && u64::from(mode.0) * b == u64::from(mode.1) * a
+    }
+
+    /// The image's place in `area`: the largest size of whole steps inside it, centred on whole
+    /// pixels (to within half a pixel), the rest black; `None` where not one step fits.
+    pub fn place_in(self, area: PixelRect) -> Option<PixelRect> {
+        let (width, height) = self.largest_in((area.width, area.height))?;
+        Some(PixelRect {
+            x: area.x + (area.width - width) / 2,
+            y: area.y + (area.height - height) / 2,
+            width,
+            height,
+        })
+    }
+
+    /// The size a window of the shape opens at where it is given none: the largest of whole steps
+    /// at most [`SHAPE_DEFAULT_HEIGHT`] high, one step at least. 16:9 opens at 1920 x 1080, 16:10
+    /// at 1728 x 1080, 4:3 at 1440 x 1080, 64:27 at 2560 x 1080.
+    pub fn default_size(self) -> (u64, u64) {
+        self.of((SHAPE_DEFAULT_HEIGHT / self.step.1).max(1))
+    }
+
+    /// The size a window of the shape opens at for the size `asked` it is given, where it is given
+    /// one: the largest of whole steps inside it, one step at least; else [`Shape::default_size`].
+    pub fn opening(self, asked: Option<(u16, u16)>) -> (u64, u64) {
+        match asked.filter(|&(w, h)| w > 0 && h > 0) {
+            Some((w, h)) => self.of(self.steps_in((u64::from(w), u64::from(h))).max(1)),
+            None => self.default_size(),
+        }
+    }
+
+    /// The fewest steps a window of the shape takes, where its content may be no smaller than
+    /// `min` pixels: the fewest that reach `min` on one side at least, one at least. On both sides
+    /// would make a window of a tall or wide shape larger than its screen.
+    pub fn min_steps(self, min: (u64, u64)) -> u64 {
+        min.0
+            .div_ceil(self.step.0)
+            .min(min.1.div_ceil(self.step.1))
+            .max(1)
+    }
+
+    /// How many steps a window the person drags to `size` pixels takes, led by `lead`: the steps
+    /// its width holds, or its height, or the fewer of the two for a corner, never fewer than
+    /// `fewest` ([`Shape::min_steps`]).
+    pub fn steps_led(self, size: (u64, u64), lead: Lead, fewest: u64) -> u64 {
+        let by_width = size.0 / self.step.0;
+        let by_height = size.1 / self.step.1;
+        let steps = match lead {
+            Lead::Width => by_width,
+            Lead::Height => by_height,
+            Lead::Both => by_width.min(by_height),
+        };
+        steps.max(fewest)
+    }
+
+    /// How a drag from `current` pixels to `proposed` leads ([`Lead`]): by the side that changed,
+    /// or by both where both did, or neither.
+    pub fn lead_of(current: (u64, u64), proposed: (u64, u64)) -> Lead {
+        match (proposed.0 != current.0, proposed.1 != current.1) {
+            (true, false) => Lead::Width,
+            (false, true) => Lead::Height,
+            _ => Lead::Both,
+        }
+    }
+}
+
+/// The guest mode a window that keeps `shape` offers first for a drawable of `drawable` pixels:
+/// the largest size of whole steps inside it ([`Shape::largest_in`]), which is the whole drawable
+/// where the window is a whole number of steps; where not one step fits, [`offered_mode`]'s.
+pub fn offered_mode_shaped(drawable: (u64, u64), shape: Shape) -> (u64, u64) {
+    shape
+        .largest_in(drawable)
+        .unwrap_or_else(|| offered_mode(drawable))
 }
 
 /// The largest rectangle of `guest`'s ratio in `area`, on whole pixels, centred (to within half
@@ -1051,5 +1300,209 @@ mod tests {
         assert_eq!(cursor_size((16, 8), (40, 40), 2.0).hot_spot, (30.0, 14.0));
         // An empty mode draws at a point per pixel.
         assert_eq!(cursor_points_per_pixel(image, (0, 0)), 1.0);
+    }
+
+    /// The shapes of screens, each with its step: the least size of the ratio a multiple of 16
+    /// wide and even high; every size of the ratio the guest can be offered whole is a whole
+    /// number of steps
+    #[test]
+    fn a_shape_steps_by_the_least_size_offered_whole() {
+        for (ratio, reduced, step) in [
+            ((16, 9), (16, 9), (32, 18)),
+            ((16, 10), (8, 5), (16, 10)),
+            ((4, 3), (4, 3), (16, 12)),
+            ((64, 27), (64, 27), (128, 54)),
+            ((21, 9), (7, 3), (112, 48)),
+            ((32, 9), (32, 9), (64, 18)),
+            ((1, 1), (1, 1), (16, 16)),
+            ((9, 16), (9, 16), (144, 256)),
+            ((1920, 1080), (16, 9), (32, 18)),
+            ((3, 2), (3, 2), (48, 32)),
+        ] {
+            let shape = Shape::new(ratio.0, ratio.1).unwrap_or_else(|e| unreachable!("{e}"));
+            assert_eq!(shape.ratio(), reduced, "{ratio:?}");
+            assert_eq!(shape.step(), step, "{ratio:?}");
+        }
+        // Every ratio of sides up to 64: the step is of the ratio exactly, a multiple of 16 wide
+        // and even high, and no fewer times the ratio is.
+        for a in 1..=64u32 {
+            for b in 1..=64u32 {
+                if gcd(u64::from(a), u64::from(b)) != 1 {
+                    continue;
+                }
+                let (w, h) = shape_step((a, b));
+                assert_eq!(w * u64::from(b), h * u64::from(a), "{a}:{b}");
+                assert!(
+                    w % MODE_WIDTH_STEP == 0 && h % MODE_HEIGHT_STEP == 0,
+                    "{a}:{b}"
+                );
+                let times = w / u64::from(a);
+                for fewer in 1..times {
+                    let (fw, fh) = (fewer * u64::from(a), fewer * u64::from(b));
+                    assert!(
+                        fw % MODE_WIDTH_STEP != 0 || fh % MODE_HEIGHT_STEP != 0,
+                        "{a}:{b} at {fewer}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A shape whose step is more than 256 pixels either way is refused, saying its step; one of
+    /// 256 is taken
+    #[test]
+    fn a_shape_past_the_step_bound_is_refused() {
+        assert_eq!(
+            Shape::new(43, 18),
+            Err(ShapeRefused::StepTooLarge {
+                ratio: (43, 18),
+                step: (688, 288)
+            })
+        );
+        assert_eq!(
+            Shape::new(3440, 1440),
+            Err(ShapeRefused::StepTooLarge {
+                ratio: (43, 18),
+                step: (688, 288)
+            })
+        );
+        assert_eq!(
+            Shape::new(1, 128),
+            Err(ShapeRefused::StepTooLarge {
+                ratio: (1, 128),
+                step: (16, 2048)
+            })
+        );
+        assert_eq!(Shape::new(0, 9), Err(ShapeRefused::Empty));
+        assert_eq!(Shape::new(16, 0), Err(ShapeRefused::Empty));
+        assert_eq!(
+            Shape::new(9, 16).map(Shape::step),
+            Ok((144, SHAPE_STEP_MAX))
+        );
+        assert_eq!(
+            ShapeRefused::StepTooLarge {
+                ratio: (43, 18),
+                step: (688, 288)
+            }
+            .to_string(),
+            "43:18 keeps its shape in steps of 688 x 288 pixels, more than 256"
+        );
+    }
+
+    /// The shape opens at its largest size of whole steps up to 1080 rows, or inside the size it
+    /// is given
+    #[test]
+    fn a_shape_opens_at_its_steps_up_to_1080_rows() {
+        let shape = |w, h| Shape::new(w, h).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(shape(16, 9).default_size(), (1920, 1080));
+        assert_eq!(shape(16, 10).default_size(), (1728, 1080));
+        assert_eq!(shape(4, 3).default_size(), (1440, 1080));
+        assert_eq!(shape(64, 27).default_size(), (2560, 1080));
+        assert_eq!(shape(7, 3).default_size(), (2464, 1056));
+        assert_eq!(shape(9, 16).default_size(), (576, 1024));
+        assert_eq!(shape(16, 9).opening(None), (1920, 1080));
+        assert_eq!(shape(16, 9).opening(Some((2560, 1440))), (2560, 1440));
+        assert_eq!(shape(16, 9).opening(Some((1000, 1000))), (992, 558));
+        assert_eq!(shape(16, 9).opening(Some((10, 10))), (32, 18));
+        // The fewest steps reach the smallest content on one side.
+        assert_eq!(shape(16, 9).min_steps((320, 200)), 10);
+        assert_eq!(shape(9, 16).min_steps((320, 200)), 1);
+        assert_eq!(shape(16, 9).min_steps((0, 0)), 1);
+    }
+
+    /// Every size a drag passes through is a whole number of steps, of the shape exactly: the
+    /// guest is offered the window's pixels whole and the image fills the window unscaled, with
+    /// no black beside it, at each of them
+    #[test]
+    fn a_drag_takes_whole_steps_alone() {
+        let mut seed = 0x2545_f491_u64;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for (w, h) in [
+            (16, 9),
+            (16, 10),
+            (4, 3),
+            (64, 27),
+            (7, 3),
+            (32, 9),
+            (9, 16),
+        ] {
+            let shape = Shape::new(w, h).unwrap_or_else(|e| unreachable!("{e}"));
+            let fewest = shape.min_steps((320, 200));
+            let mut size = shape.default_size();
+            for _ in 0..500 {
+                // The pointer moves an edge or a corner by up to 200 pixels either way.
+                let lead = [Lead::Width, Lead::Height, Lead::Both][next(3) as usize];
+                let mut delta = |n: u64| n.saturating_add(next(400)).saturating_sub(200).max(1);
+                let proposed = match lead {
+                    Lead::Width => (delta(size.0), size.1),
+                    Lead::Height => (size.0, delta(size.1)),
+                    Lead::Both => (delta(size.0), delta(size.1)),
+                };
+                let steps = shape.steps_led(proposed, Shape::lead_of(size, proposed), fewest);
+                size = shape.of(steps);
+                assert!(shape.holds(size), "{w}:{h} at {size:?}");
+                assert_eq!(size.0 * u64::from(h), size.1 * u64::from(w), "{w}:{h}");
+                assert!(steps >= fewest);
+                assert_eq!(offered_mode_shaped(size, shape), size);
+                let mode = (size.0 as u16, size.1 as u16);
+                for scale in [1.0, 2.0] {
+                    let bounds = (size.0 as f64 / scale, size.1 as f64 / scale);
+                    let l = layout_shaped(bounds, scale, NO_INSETS, Some(mode), Some(shape));
+                    let whole = PixelRect {
+                        x: 0,
+                        y: 0,
+                        width: size.0,
+                        height: size.1,
+                    };
+                    assert_eq!(l.drawable, size);
+                    assert_eq!(l.pixels, whole, "{w}:{h} at {size:?}, {scale}x");
+                }
+            }
+        }
+    }
+
+    /// Where the system picks a window's size (zoom, full screen, tiling), the guest is offered
+    /// the largest size of whole steps inside it, drawn unscaled and centred on whole pixels
+    /// between black bars; a mode of the shape smaller than it fills it
+    #[test]
+    fn a_size_the_system_picks_shows_the_largest_steps_centred() {
+        let shape = Shape::new(16, 9).unwrap_or_else(|e| unreachable!("{e}"));
+        for (drawable, place) in [
+            ((1920, 1200), (0, 60, 1920, 1080)),
+            ((2560, 1600), (0, 80, 2560, 1440)),
+            ((1001, 777), (4, 109, 992, 558)),
+            ((3024, 1964), (8, 136, 3008, 1692)),
+        ] {
+            let offered = offered_mode_shaped(drawable, shape);
+            assert_eq!(offered, (place.2, place.3), "{drawable:?}");
+            let mode = (offered.0 as u16, offered.1 as u16);
+            let bounds = (drawable.0 as f64, drawable.1 as f64);
+            let l = layout_shaped(bounds, 1.0, NO_INSETS, Some(mode), Some(shape));
+            let expected = PixelRect {
+                x: place.0,
+                y: place.1,
+                width: place.2,
+                height: place.3,
+            };
+            assert_eq!(l.pixels, expected, "{drawable:?}");
+            // A smaller mode of the shape the guest picks in its settings fills the same place.
+            let smaller = (mode.0 / 2 / 16 * 16, 0);
+            let smaller = (smaller.0, smaller.0 / 16 * 9);
+            let l = layout_shaped(bounds, 1.0, NO_INSETS, Some(smaller), Some(shape));
+            assert_eq!(l.pixels, expected, "{drawable:?} at {smaller:?}");
+        }
+        // A mode of another ratio (a boot mode) is fitted as any window fits it.
+        let bounds = (1920.0, 1080.0);
+        assert_eq!(
+            layout_shaped(bounds, 1.0, NO_INSETS, Some((1024, 768)), Some(shape)),
+            layout(bounds, 1.0, NO_INSETS, Some((1024, 768)))
+        );
+        // Smaller than one step: as any window.
+        assert_eq!(offered_mode_shaped((20, 10), shape), offered_mode((20, 10)));
     }
 }

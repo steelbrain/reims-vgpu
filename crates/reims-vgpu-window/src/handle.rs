@@ -53,6 +53,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 pub use crate::present::FrameSink;
 
 use crate::config::{WindowCallbacks, WindowConfig};
+use crate::geometry::Shape;
 use crate::native::{self, Surface};
 use crate::pace;
 use crate::screens::HostScreen;
@@ -242,6 +243,8 @@ pub struct Window {
     title: String,
     /// The config's `keeps_its_size`.
     keeps_its_size: bool,
+    /// The config's `shape`.
+    shape: Option<Shape>,
     /// The host's callbacks, until the window's end takes them out.
     callbacks: Mutex<Option<WindowCallbacks>>,
     /// What the guest last reported.
@@ -301,6 +304,7 @@ impl Window {
             port,
             title,
             keeps_its_size: config.keeps_its_size,
+            shape: config.shape,
             callbacks: Mutex::new(Some(config.callbacks)),
             guest: Mutex::new(GuestState::default()),
             offered: Mutex::new(None),
@@ -536,6 +540,11 @@ impl Window {
     /// Whether the window never resizes for the guest's mode (`WindowConfig::keeps_its_size`).
     pub fn keeps_its_size(&self) -> bool {
         self.keeps_its_size
+    }
+
+    /// The shape the window keeps, where it keeps one (`WindowConfig::shape`).
+    pub fn shape(&self) -> Option<Shape> {
+        self.shape
     }
 
     /// The host screen the window fills where it is borderless, as the OS's side last found it:

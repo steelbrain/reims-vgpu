@@ -1018,9 +1018,10 @@ Stages:
       views are then mapped from their files, a mapping a run
       (`views_need_files`; NVIDIA's driver). On a device that imports the
       view's dma-buf, RADV and Intel's ANV from metal2vulkan d122da6ae3, a view one
-      udmabuf holds, within 1,024 runs and 64 MiB at its stock limits, takes
-      one mapping): past that room the view's buffers would be copied rather
-      than imported. Such a cache's copies
+      udmabuf holds, within 1,024 runs (and 64 MiB on Linux 7.2, no byte
+      limit from 7.3) at its defaults, takes one mapping): past that room
+      the view's buffers would be copied rather than imported. Such a
+      cache's copies
       into the pages copy the surface's texels alone, each plane's rows from
       the layout the ask gave, so the bytes between rows stay as the guest's
       CPU wrote them, whatever a render over the cache leaves in its own
@@ -5570,7 +5571,18 @@ entry of it is nil; a render pass with it as
 an attachment, and a video encoder of its session, are skipped whole; a wait
 for it as an event is dropped, and a signal of it as a shared event still
 reaches the guest's value; a create over it stands refused in turn. The
-buffer then completes as it would have. So does a buffer with a pass the
+rest of the buffer runs, its signals of events among them, and where the
+platform completes it with no error of its own, its `CB_COMPLETE` tells the
+guest it named a refused object, as Metal tells an app of a buffer that
+referenced an invalid resource: `RGFX_CB_INTERNAL` with
+`MTLCommandBufferErrorOutOfMemory` (8) where an object it named was refused for
+memory (the platform's device or host memory ran out, or it refused an import
+of the guest's memory), else `RGFX_CB_INVALID_RESOURCE` with 9. Any op that
+names one counts, a binding no draw reads among them; an execute of an indirect
+command buffer's commands counts where a command in its range was dropped so. A
+platform error stands over it. The guest's bundle notes the buffer's signals of
+plain events at such a completion, as at an `OK` one, so a later buffer that
+waits for one is not held. A buffer with a pass the
 platform makes no encoder of (on the Vulkan platform, a pass its runtime
 refuses, as a resolve it builds none of, which it counts): the pass is skipped
 whole, its ops dropped up to its end, as a Metal app's sends to a nil encoder
@@ -6321,8 +6333,8 @@ reads it once.
   its own process's kept and cached slabs and asks again (above, "Where no
   source has memory for a new slab"),
   never another's, so where the pool is full (its range holds as many bytes
-  as the host GPU's memory heaps, docs/qemu.md "The guest's Shared pool", and
-  the host's memory backs it) another process's take may be refused for up
+  as the host GPU's memory heaps, at most the guest's RAM, docs/qemu.md "The
+  guest's Shared pool", and the host's memory backs it) another process's take may be refused for up
   to 2 s where it would have found a block. Without them, a process that makes a
   buffer and frees it again and again in an otherwise empty class takes a
   block, makes a heap over it and gives the block back for each buffer, and
@@ -6654,7 +6666,10 @@ device took the feature.
   would lie had the answer carried the address: what `gpuAddress` answers is
   unchanged. The bundle learns the address only where the process asks for it,
   with `PAGES_BUFFER_ADDRESS` (ring 0, `0x23d`), answered by an
-  `RgfxPagesAnswer` once the buffer is made. A host offers the bit only where
+  `RgfxPagesAnswer` once the buffer is made. The same ask answers a
+  `BUFFER_OVER_HOST_MEMORY` buffer of the sender's, `REFUSED` where the host
+  refused its create: the bundle asks it of its copy reserve alone
+  ("Managed storage"). A host offers the bit only where
   its platform imports the views as blocks it knows (`ViewImports`), so the
   Vulkan platform's guests see `IMPORT_ADDRESSES` alone, as before.
 
@@ -6899,7 +6914,29 @@ lies in the region.
   staging blit a Shared texture's calls wait for, which sees the GPU's writes
   with no synchronize, as the Intel 630's and the M3's Managed textures do
   (dgpu-oracle.md Q2). A depth or stencil texture in Managed storage ends the
-  process first, as on both x86 oracles.
+  process first, as on both x86 oracles; an Apple GPU's rules make it, and
+  it keeps no copy either. The format and shape decide, before any memory
+  is asked for: a Managed texture whose format a copy holds is made with
+  its copy or not at all (`newTextureWithDescriptor:` answers nil, which
+  Metal's header allows), never without the copy because the Shared pool
+  refused one (`+[RgfxTexture textureWithManagedDescriptor:...]`).
+- **A full Shared pool drops no upload.** A CPU copy through the staging
+  blit (a Shared texture's, a texture over a buffer past its length, a
+  tiled texture's other levels) whose staging buffer the pool refuses goes
+  through the device's copy reserve instead, in slices: 64 KiB of a block
+  of the device region and a Shared buffer over it at the host's own
+  address, made as the device starts (`RgfxCopyReserve`, `RgfxUploads.h`),
+  so the copy takes no memory. Each slice is the most whole rows of blocks
+  the reserve holds, or whole blocks of a row wider than it, one blit the
+  call waits for before the next. The device asks the reserve's address
+  with `PAGES_BUFFER_ADDRESS`, whose `REFUSED` tells it the host refused
+  the buffer, whose uses it would drop ("Guest input the host refuses"):
+  refused at the start, it is logged once and made again by the first copy
+  that needs it; refused there too, the process ends with one line naming
+  both refusals and the pool's bytes the process holds, where a Mac under
+  that pressure would page. The reserve costs each process 64 KiB of the
+  region's room, one import of the host's and one object id, and none of
+  its GPU addresses.
 - Until the device's identity answers carry `hasUnifiedMemory`, the host takes
   a texture's two copies on every GPU, which hold Metal's contract on any of
   them.

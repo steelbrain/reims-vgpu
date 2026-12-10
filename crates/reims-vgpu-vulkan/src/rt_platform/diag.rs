@@ -82,8 +82,11 @@
 //!   files behind them, and how many were refused as too large for one dma-buf or otherwise, with
 //!   their bytes; of those made by their pointer, how many were mapped from their files as too
 //!   large for one dma-buf, with their bytes and the most runs of one; the most runs and bytes of
-//!   one refused as too large, and the limits of one dma-buf; and every import asked, by size
-//!   ([`import_path`]).
+//!   one refused as too large, and the limits of one dma-buf; every import asked, by size
+//!   ([`import_path`]); and, the same on each kind's line, the views the process mapped from their
+//!   files as they were made, as more than one dma-buf holds where its device imports no several
+//!   dma-bufs behind one buffer, with the most runs of one (`crate::os`'s
+//!   `views_past_one_dma_buf`); their imports count by the path each took.
 //! - **Guest surface textures by declared usage.** Each texture the decoder made, or was refused,
 //!   over a surface's plane (`TEXTURE_FROM_IOSURFACE`), by the usage the guest declared, how it
 //!   was made (a view of a shape's image, or over the cache's buffer and why) and whether its
@@ -2760,8 +2763,9 @@ pub fn write() {
             origin_name(origin)
         );
     }
+    let views = views_past_one_dma_buf();
     for (kind, t) in PATHS.lock().iter() {
-        let _ = writeln!(out, "{}", paths_line(kind, t));
+        let _ = writeln!(out, "{}", paths_line(kind, t, views));
     }
     let _ = writeln!(out, "{}", plane_passes_line(&presenters));
     if !presenters.is_empty() {
@@ -2777,16 +2781,32 @@ pub fn write() {
     }
 }
 
-/// The import-paths line of the imports a make of kind `kind` asked (the module's docs, "Imports
-/// by path").
-fn paths_line(kind: &str, t: &PathTotals) -> String {
+/// The process's views mapped from their files as more than one dma-buf holds, as they were made,
+/// and the most runs of file pages of one (`crate::os`'s `views_past_one_dma_buf`).
+#[cfg(target_os = "linux")]
+fn views_past_one_dma_buf() -> (u64, u64) {
+    crate::os::views_past_one_dma_buf()
+}
+
+/// None off Linux, where no view is mapped through dma-bufs.
+#[cfg(not(target_os = "linux"))]
+fn views_past_one_dma_buf() -> (u64, u64) {
+    (0, 0)
+}
+
+/// The import-paths line of the imports a make of kind `kind` asked, ending with the process's
+/// views mapped from their files as more than one dma-buf holds, `views`, and the most runs of
+/// one, `views_most`, the same on every kind's line ([`views_past_one_dma_buf`]; the module's
+/// docs, "Imports by path").
+fn paths_line(kind: &str, t: &PathTotals, (views, views_most): (u64, u64)) -> String {
     let (c, kib) = (&t.counts, t.bytes.map(|b| b >> 10));
     let (files, files_bytes, files_most) = t.from_files;
     format!(
         "reims-vgpu: rt-diag import-paths: {kind}: pointer {} ({} KiB; from files as too large {} \
          ({} KiB; most {} runs)), dma-buf {} ({} KiB), too large {} ({} KiB; most {} runs, {} \
          KiB; one dma-buf takes {} runs, {} KiB), refused {} ({} KiB); asked up to 64 KiB, 256 \
-         KiB, 1 MiB, 4 MiB, 16 MiB, more: {:?}",
+         KiB, 1 MiB, 4 MiB, 16 MiB, more: {:?}; views from files as too large {views} (most \
+         {views_most} runs)",
         c[0],
         kib[0],
         files,
@@ -2804,6 +2824,17 @@ fn paths_line(kind: &str, t: &PathTotals) -> String {
         kib[3],
         t.sizes,
     )
+}
+
+/// The import-paths lines [`write()`] would write now, for a test.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn paths_lines() -> Vec<String> {
+    let views = views_past_one_dma_buf();
+    let paths = PATHS.lock();
+    paths
+        .iter()
+        .map(|(kind, t)| paths_line(kind, t, views))
+        .collect()
 }
 
 /// `origin` as a line names it: the selector, the message's type in hex, the thread, and
@@ -3092,7 +3123,8 @@ mod tests {
 
     /// An import made by its pointer once its pages were mapped from their files, as too large for
     /// one dma-buf, counts as made by its pointer, once on every count, and its bytes and runs as
-    /// such, which its line shows; an import refused as too large counts apart.
+    /// such, which its line shows; an import refused as too large counts apart. The line ends with
+    /// the views mapped from their files as too large it is given, and their most runs.
     #[test]
     fn imports_from_files_as_too_large_count_by_pointer() {
         let kind = "test-from-files";
@@ -3114,11 +3146,13 @@ mod tests {
         assert_eq!((t.most_pieces, t.most_bytes), (3000, 12 << 20));
         assert_eq!(t.limits, (1024, 64 << 20));
         assert_eq!(t.sizes, [2, 0, 0, 0, 3, 0]);
-        let line = paths_line(kind, t);
+        let line = paths_line(kind, t, (3, 1025));
         let shown = ": pointer 4 (14112 KiB; from files as too large 2 (14100 KiB; most 2025 \
                      runs)), dma-buf 0 (0 KiB), too large 1 (12288 KiB; most 3000 runs, 12288 \
                      KiB; one dma-buf takes 1024 runs, 65536 KiB), refused 0 (0 KiB);";
         assert!(line.contains(shown), "{line}");
+        let views = "more: [2, 0, 0, 0, 3, 0]; views from files as too large 3 (most 1025 runs)";
+        assert!(line.ends_with(views), "{line}");
     }
 
     /// A gap is counted by its kind, a draw's by its draw kind, an indirect command buffer's by

@@ -28,8 +28,8 @@ use crate::core::platform::types::{
 };
 use crate::core::platform::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
-    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, OptionSet,
-    PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
+    FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, NilCause,
+    OptionSet, PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
 };
 use crate::core::platform::{HostRange, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -692,8 +692,17 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         on: OnFault,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        Ok(self.new_texture_or_cause(on, descriptor)?.ok())
+    }
+
+    /// [`Self::new_texture`]'s, its nil memory's where scripted [`Step::OutOfMemory`].
+    fn new_texture_or_cause(
+        &self,
+        on: OnFault,
+        descriptor: &<FakePlatform as Platform>::TextureDescriptor,
+    ) -> RaiseResult<Result<<FakePlatform as Platform>::Texture, NilCause>> {
         let desc = descriptor.desc();
-        self.make(
+        self.make_or_cause(
             Policy::On(on),
             "newTextureWithDescriptor:",
             vec![Arg::obj(descriptor)],
@@ -798,6 +807,14 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         &self,
         desc: BufferDesc<'_>,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Buffer>> {
+        Ok(self.new_buffer_or_cause(desc)?.ok())
+    }
+
+    /// [`Self::new_buffer`]'s, its nil memory's where scripted [`Step::OutOfMemory`].
+    fn new_buffer_or_cause(
+        &self,
+        desc: BufferDesc<'_>,
+    ) -> RaiseResult<Result<<FakePlatform as Platform>::Buffer, NilCause>> {
         let arg = Arg::val(&desc);
         let opts = fold_options(&desc.options);
         let BufferDesc {
@@ -807,7 +824,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             mut deallocator,
             ..
         } = desc;
-        let made = self.make(Policy::Caught, "newBufferWithDescriptor:", vec![arg], |w| {
+        let made = self.make_or_cause(Policy::Caught, "newBufferWithDescriptor:", vec![arg], |w| {
             let backing = contents.map_or(Backing::Fresh, |c| Backing::At(c.ptr()));
             let b = new_buffer(w, length, opts, backing, w.kept_pin(pinned_gpu_address))?;
             if let Model::Buffer(m) = &mut b.state().model {
@@ -826,7 +843,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<FakePlatform>> {
         let opts = fold_options(&desc.options);
         let (size, pinned, heap_type) = (desc.size, desc.pinned_gpu_address, desc.heap_type);
-        let heap = self.make(
+        let heap = self.make_or_cause(
             Policy::Caught,
             "newHeapWithDescriptor:",
             vec![Arg::val(desc)],
@@ -849,7 +866,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             },
         )?;
         Ok(HeapMade {
-            heap,
+            nil: heap.as_ref().err().copied().unwrap_or_default(),
+            heap: heap.ok(),
             descriptor_resource_options: opts,
         })
     }
@@ -865,7 +883,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     ) -> RaiseResult<HeapMade<FakePlatform>> {
         let opts = fold_options(&desc.options);
         let (size, pinned, heap_type) = (desc.size, desc.pinned_gpu_address, desc.heap_type);
-        let heap = self.make(
+        let heap = self.make_or_cause(
             Policy::Caught,
             "newHeapWithDescriptor:",
             vec![
@@ -886,7 +904,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             },
         )?;
         Ok(HeapMade {
-            heap,
+            nil: heap.as_ref().err().copied().unwrap_or_default(),
+            heap: heap.ok(),
             descriptor_resource_options: opts,
         })
     }
