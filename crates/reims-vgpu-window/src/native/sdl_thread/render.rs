@@ -571,6 +571,21 @@ mod tests {
         assert!(surface.state.lock().take().is_none(), "once");
     }
 
+    /// A window exposed while it stays shown (`SDL_EVENT_WINDOW_EXPOSED` with no hide before it:
+    /// X11 with no compositing manager, where a window partly covered and uncovered must paint
+    /// the uncovered part again) is drawn again with no new frame: the window is told it shows
+    /// ([`crate::sdl::shell::batch_over`]), and that alone asks for the draw
+    #[test]
+    fn an_expose_of_a_shown_window_asks_a_draw() {
+        let surface = drawn_with(a_layout());
+        surface.set_visible(true);
+        assert!(
+            surface.state.lock().take().is_some(),
+            "an expose of a shown window was not drawn"
+        );
+        assert!(surface.state.lock().take().is_none(), "once");
+    }
+
     /// A presenter keeping the scale each draw is told.
     struct Told(Arc<Mutex<Vec<f64>>>);
 
