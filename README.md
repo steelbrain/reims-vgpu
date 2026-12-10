@@ -232,6 +232,12 @@ displays a size each. The guest follows each window as you resize it. The guest'
 one and the window keeps its size, showing the guest's picture scaled up to fill it.
 [docs/api.md](docs/api.md) section 2 lists every setting and variable.
 
+A display can also keep a shape instead of a size: `reims-ctl set mac --resolution 16:9` opens
+its window at 1920x1080 (smaller if your screen is), and wherever you drag its edges, it ends
+exactly 16:9, in whole steps of 32x18 pixels, so the guest's picture fills it edge to edge.
+Sizes and shapes mix, one per display: `--resolution 16:9,2560x1440`. In full screen or
+maximized, you get the largest 16:9 picture that fits, centred between black bars.
+
 ## What's here
 
 - The library: `crates/`. Core holds the behavior, generic over its platform; beside it are the
