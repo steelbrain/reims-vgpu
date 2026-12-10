@@ -442,15 +442,20 @@ if not m:
     say(f"boot_s={boot_s:.0f} {tally()} result=fail: no shell after the login")
     sys.exit(1)
 # The prefix is built in the shell, so its echo never holds it.
+# The two module reads ("lsmod", "lsmod-after") read the kernel's own list, /proc/modules, whose
+# lines start with the module's name as lsmod's do. lsmod walks each module's holders in /sys and
+# prints an error for a module that comes or goes meanwhile ("could not open
+# '/sys/module/xfs/holders'"), which the 2>&1 below added to a read that must be "none". A
+# /proc/modules that can't be read still shows: grep's error joins the read.
 reads = [
     ("cmdline", "cat /proc/cmdline"),
-    ("lsmod", "lsmod | grep -E '^(nouveau|virtio_gpu|i915|xe|amdgpu|bochs) ' || echo none"),
+    ("lsmod", "grep -E '^(nouveau|virtio_gpu|i915|xe|amdgpu|bochs) ' /proc/modules || echo none"),
     ("sysmodule", "ls -d /sys/module/nouveau"),
     ("drm", 'for c in /sys/class/drm/card*; do case ${c##*/} in *-*) continue ;; esac; '
             'echo "${c##*/} $(basename "$(readlink -f "$c/device/driver")")"; done'),
     ("modprobe-n", 'modprobe -n -v nouveau; echo "exit=$?"'),
     ("modprobe", 'sudo -n modprobe nouveau; echo "exit=$?"'),
-    ("lsmod-after", "lsmod | grep -E '^nouveau ' || echo none"),
+    ("lsmod-after", "grep -E '^nouveau ' /proc/modules || echo none"),
     ("dmesg", "sudo -n dmesg | grep -iE 'nouveau|blacklist|simpledrm|simple-framebuffer|virtio_gpu|"
               "virtio-gpu|efifb|fbcon' | tail -n 30"),
     ("sway", "pgrep -ax sway"),
