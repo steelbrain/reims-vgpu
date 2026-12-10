@@ -3084,8 +3084,8 @@ impl<P: Platform> DrawnPresents<P> {
     /// README, "Queues, command buffers and events"); and the draw, which presents the window's
     /// drawable (`rt_window`), is never held in a group, and is scheduled only once its
     /// submission has passed `vkQueueSubmit2` (the README, "Presenting"), so a command buffer
-    /// committed after it goes in a later submission. A second queue, where the device's queue
-    /// family has one, takes only the swapchain's presents. `reims-vgpu-vulkan`'s
+    /// committed after it goes in a later submission. The swapchain's presents go on the device's
+    /// one `VkQueue` too, under the lock every submission of rt's takes. `reims-vgpu-vulkan`'s
     /// `rt_platform::command` test `work_committed_after_a_scheduling_runs_after_it_on_vulkan`
     /// fails where the sink's queue and the guest's stop sharing that order. Where a write of
     /// the surface may go around the queue (the guest's CPU writing the pages or the copy the

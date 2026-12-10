@@ -9,8 +9,9 @@
 //! - **`vkQueuePresentKHR`**: the CPU time inside each call, from its start, holding the window
 //!   system's lock and rt's lock of its presenting queue, to its return; and apart, each
 //!   present's wait for that lock of rt's (`metal2vulkan_runtime::Device::with_present_queue`),
-//!   from the window system's lock taken to the call's start. Where the device's queue family has
-//!   one queue, that lock is the one every submission of rt's takes.
+//!   from the window system's lock taken to the call's start. The presenting queue is the one
+//!   queue rt submits all its work on, on every device, and that lock is the one every submission
+//!   of rt's takes.
 //! - **Frames on the GPU**: each window frame's command buffer (reims-vgpu's
 //!   `graphics::rt_window`: the display drawn into the swapchain's image, committed on rt's
 //!   queue), from its GPU start to its GPU end as its completed handler learns them

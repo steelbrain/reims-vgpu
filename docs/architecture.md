@@ -525,8 +525,10 @@ so a block that takes a recursive lock its caller holds would re-enter it.
   with the first window or the first look at the host's screens, where SDL's video is initialized
   and every SDL call but a render thread's Vulkan surface is made: the window's opening, changes and
   end, its input and the host's window callbacks, one at a time. The process's main thread is never
-  used or waited for. The render thread presents on the runtime's own queue, under the lock every
-  submission of the runtime takes, on every device.
+  used or waited for. The render thread presents on the one queue the runtime submits all its work
+  on, under the lock every submission of the runtime takes, on every device. Nothing presents on
+  another queue: a present on a second queue of the family the runtime submits on lost the device
+  on GTX 10-series cards ([lessons.md](lessons.md)).
 - On Linux with glibc, the heap's trim thread (`reims-vgpu.heap-trim`, 256 KiB, started by the
   platform). It starts at the first pipeline make of 250 ms or more, and never ends. After such a
   make it hands back to Linux the heap that the make's translation left free, one trim at a time
@@ -633,7 +635,8 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
   its sink. `graphics/rt_window.rs`'s sink (`RtScanoutSink`) makes a presenter over a swapchain
   of the window's surface (on macOS one of its `CAMetalLayer`) on rt's device
   (`rt_platform/swapchain.rs`), which draws into the swapchain's next image, commits, and presents
-  the image on rt's presenting queue once the command buffer is scheduled.
+  the image on rt's presenting queue, the one queue rt submits all its work on, once the command
+  buffer is scheduled.
   The guest's cursor is the host's cursor over the image, shown while the guest shows its cursor.
 - There is no host-object layer: no Metal device, dispatch queue or Objective-C type crosses the
   API as a config, handle or callback a host passes.

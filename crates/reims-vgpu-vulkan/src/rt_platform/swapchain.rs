@@ -38,9 +38,11 @@
 //! of presenting"). An image taken for a frame that then encodes nothing stays taken, its
 //! `drawable_acquired` made, for the next draw.
 //!
-//! **The presenting queue** is the runtime's own queue on every device, under the lock every
-//! submission of rt's takes: a present holds rt's submissions while it runs, and they run after
-//! it. A present takes [`WSI`] before it.
+//! **The presenting queue** is the one queue rt submits all its work on, on every device, under
+//! the lock every submission of rt's takes: a present holds rt's submissions while it runs, and
+//! they run after it. A present takes [`WSI`] before it. No present goes on any other queue, and
+//! the library takes no queue of rt's device: a present on a second queue of the family rt
+//! submits on lost the device on GTX 10-series cards (docs/lessons.md).
 //!
 //! **Its calls are timed** for the host's summary, where it counts them
 //! ([`super::window_times`]): each `vkAcquireNextImageKHR` call and each `vkQueuePresentKHR` call,
@@ -51,9 +53,10 @@
 //! drew into or presented one of its images has completed, waited for as it retires, and so has
 //! each of its presents (above). An image taken and not presented since, its `drawable_acquired`
 //! made (a frame that encoded nothing), has had a command buffer with commands committed after
-//! that call complete, which carried its move home: the retire commits a clear of the image on a
-//! queue of the swapchain's own and waits for it ([`RtSwapchain::settle_acquired`]). Then its
-//! images' textures go, then their semaphores and the swapchain. The clear is on the device's list
+//! that call complete, which carried its move home: the retire commits a clear of the image on an
+//! rt command queue of the swapchain's own, whose work rt submits on its one queue as it does all
+//! its work, and waits for it ([`RtSwapchain::settle_acquired`]). Then its images' textures go,
+//! then their semaphores and the swapchain. The clear is on the device's list
 //! of command buffers in flight from before its commit until the wait returns, so a loss's lines
 //! name it, with the swapchain image it renders (`super::fault`'s docs, "The command buffers in
 //! flight"), outside the commit order the platform's own indices go back by.
@@ -295,8 +298,8 @@ pub struct RtSwapchain {
     /// The image counts the last line of its present mode gave: the images asked for and those
     /// made ([`RtSwapchain::make`]).
     told: Option<(u32, usize)>,
-    /// The queue a retire commits its clears on ([`RtSwapchain::settle_acquired`]), made at the
-    /// first.
+    /// The rt command queue a retire commits its clears on ([`RtSwapchain::settle_acquired`]),
+    /// made at the first, whose work rt submits on its one queue as it does all its work.
     settling: Option<rt::CommandQueue>,
     /// The fence a wait for the presenting queue to idle submits with no batch and waits for
     /// ([`RtSwapchain::wait_idle`]), made at the first such wait; unsignalled, with nothing
@@ -935,8 +938,9 @@ impl RtSwapchain {
     }
 
     /// Commits a clear of each image of `chain` whose `drawable_acquired` was made and that no
-    /// committed command buffer presented since, on a queue of the swapchain's own, and waits for
-    /// it: a command buffer with commands committed after the call has then completed, which
+    /// committed command buffer presented since, on an rt command queue of the swapchain's own
+    /// (whose work rt submits on its one queue as it does all its work), and waits for it: a
+    /// command buffer with commands committed after the call has then completed, which
     /// carried the image's move home (the module doc, "Destroying a swapchain"). What the image
     /// held is never shown: the swapchain goes. A clear rt refuses is logged, and the swapchain
     /// goes all the same. With rt's device known lost, none is committed: nothing runs there any
@@ -957,8 +961,8 @@ impl RtSwapchain {
         }
     }
 
-    /// A clear of `texture` in a command buffer of the swapchain's own queue, committed and waited
-    /// for: listed among the device's command buffers committed and not complete, for a loss's
+    /// A clear of `texture` in a command buffer of the swapchain's own rt command queue, committed
+    /// and waited for: listed among the device's command buffers committed and not complete, for a loss's
     /// lines, from before its commit until the wait returns (`super::fault`'s docs, "The command
     /// buffers in flight"; [`retire_clear`]), which changes nothing it commits or when.
     fn clear(&mut self, texture: &RtObj<RtTexture>) -> Result<(), rt::Error> {
@@ -1030,9 +1034,9 @@ impl RtSwapchain {
         }
     }
 
-    /// Waits for rt's presenting queue to idle (rt's own work on it included, the module doc),
-    /// after which every present made is taken as complete; `why`
-    /// is logged. The wait holds the queue's lock only to submit its fence ([`Self::drain`]);
+    /// Waits for rt's presenting queue, the one queue rt submits all its work on, to idle (rt's
+    /// own work on it included, the module doc), after which every present made is taken as
+    /// complete; `why` is logged. The wait holds the queue's lock only to submit its fence ([`Self::drain`]);
     /// where that cannot be, it waits with `vkQueueWaitIdle` inside the lock.
     fn wait_idle(&mut self, why: &str) {
         log::debug!(target: TARGET, "waiting for the presenting queue to idle: {why}");
@@ -1707,10 +1711,9 @@ mod tests {
     /// presenting queue to idle (as at a window's end, or past [`RETIRED`] retired swapchains,
     /// without present fences) while rt's work runs there, holds the queue's lock only to enqueue
     /// its wait, not for the work's drain: another thread's call inside the lock (rt's own
-    /// submissions, where the device's family has one queue and that queue is rt's) goes on
-    /// meanwhile. The work: fills of a Private buffer, scheduled before the wait. A device whose
-    /// presenting queue holds none of rt's work (a queue of its own, NVIDIA's) idles at once,
-    /// and the test then says so and shows nothing.
+    /// submissions, on every device, the presenting queue being the one queue rt submits on) goes
+    /// on meanwhile. The work: fills of a Private buffer, scheduled before the wait. Where the
+    /// queue idles within 40 ms all the same, the test says so and shows nothing.
     #[test]
     #[allow(clippy::disallowed_methods)] // a measurement, and real-time waits for the GPU's work
     fn a_wait_for_the_presenting_queue_to_idle_holds_its_lock_for_no_drain_on_vulkan() {

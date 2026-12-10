@@ -83,19 +83,17 @@ and the window still doesn't open.
 ## On an NVIDIA GTX 10-series GPU on Windows, a VM's window could freeze while it starts
 
 People with a GTX 1050 and a GTX 1070 Max-Q on Windows reported that the VM's window stopped
-changing partway through the VM's start. The GPU stopped working ("device lost") while
-reims-vgpu wrote the guest's screen into the window, and the window couldn't draw again until the
-VM was stopped and started again.
+changing about 2 seconds after it opened. The GPU stopped working ("device lost"), and the window
+couldn't draw again until the VM was stopped and started again.
 
-reims-vgpu used to copy the guest's screen into the window. It now draws it into the window instead,
-on every GPU. We don't know yet whether that fixes it. On December 9, a person with a GTX 1070 Max-Q
-and NVIDIA's driver 581.29 reported that the device was still lost about 2 seconds after the window
-opened, while the guest's screen was being drawn into the window. Their build was made by another
-project from our code of December 7, which has this change, with changes of its own to the drawing
-code. Nobody has told us yet how our own build does on one of these GPUs.
+As far as their logs show, the device was lost while the window's frames were presented on a
+second queue of the GPU, apart from the queue the guest's graphics ran on. Builds from December 10
+on send the guest's graphics, the window's drawing and the window's presents all to one queue, on
+every GPU. On December 10, a person with a GTX 1070 Max-Q built our code of that day and reported
+that the device is no longer lost.
 
-We don't have one of these GPUs to test on. If you have one and run our build, please tell us what
-happens, with the log.
+We don't have one of these GPUs to test on. If yours still loses the device with a build from
+December 10 on, please tell us what happens, with the log.
 
 `REIMS_VGPU_READBACK_PRESENT` and `REIMS_VGPU_FORCE_SCANOUT_DRAW` are gone, and setting them does
 nothing. Before they went, setting both kept the GPU from writing into the window at all: each
