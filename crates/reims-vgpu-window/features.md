@@ -264,6 +264,15 @@ Unset or unparsable values give the defaults below.
 - Nothing is drawn while the window is fully hidden; it redraws when it
   shows again. `test: native::macos::render::a_hidden_window_is_drawn_when_it_shows`,
   `manual` (occlusion)
+- A window resized, moved to a screen of another scale, or uncovered after
+  being fully covered is drawn again at once, at its new size and scale,
+  also while the guest draws nothing (a boot screen it leaves still, an
+  installer waiting for input): the window draws on its own, with no new
+  frame from the guest. A window partly covered and uncovered needs no draw:
+  the window server keeps what it showed.
+  `test: native::macos::render::a_resized_layout_asks_a_draw_with_no_new_frame`,
+  `test: native::macos::render::a_layout_at_another_scale_asks_a_draw_with_no_new_frame`,
+  `test: native::macos::render::an_uncovered_window_asks_a_draw_with_no_new_frame`
 - While an x86-64 guest's display sleeps (`pmset displaysleepnow`, Energy
   Saver's timer), the image is black and the guest's cursor does not show,
   as on a monitor whose panel is off; at the guest's wake, the image shows
@@ -952,6 +961,18 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::render::a_hidden_window_is_drawn_when_it_shows`,
   `test: native::sdl_thread::render::nothing_is_drawn_before_the_window_and_layout`,
   `test: native::sdl_thread::render::what_asks_for_a_draw`
+- A window resized or moved to a screen of another scale is drawn again at
+  once, at its new size and scale, also while the guest draws nothing, as
+  on macOS. On X11 with no compositing manager, a window partly covered and
+  uncovered repaints the uncovered part at SDL's exposure, also while the
+  guest draws nothing, as does one hidden or minimized and shown again
+  within one batch of SDL's events: each time a batch's last show or hide
+  shows the window, it is drawn.
+  `test: native::sdl_thread::render::a_resized_layout_asks_a_draw_with_no_new_frame`,
+  `test: native::sdl_thread::render::a_layout_at_another_scale_asks_a_draw_with_no_new_frame`,
+  `test: native::sdl_thread::render::an_expose_of_a_shown_window_asks_a_draw`,
+  `manual` (X11 with no compositing manager: cover part of the window with
+  another during a boot's still screen and uncover it)
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the
