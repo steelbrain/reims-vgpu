@@ -11319,6 +11319,97 @@ mod tests {
         ]);
     }
 
+    /// A pin is a range of a Private block only where its sender holds the block, whatever
+    /// address the guest picked: on the Vulkan platform a context's Private buffer and heap pinned
+    /// in a block it took (`PRIVATE_TAKE`) lie at their pins there, and another context's pinned
+    /// in that block are its own picks, made at rt's own addresses outside the block and counted
+    /// as pins not kept (`rt-gpu-address-unpinned`), so no object of one context is a range of
+    /// another's memory. The block lies at the driver's device address, wherever that is.
+    #[test]
+    fn on_vulkan_a_pin_in_another_context_s_private_block_lies_at_rt_s_own() {
+        use crate::platform::ApiPlatform as _;
+        use reims_vgpu_graphics::wire::{
+            RGFX_CMD_HEAP_CREATE, RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxHeapCreate,
+        };
+        use reims_vgpu_vulkan::core::platform::Platform as _;
+        use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
+        let _pins = CONTEXT_RANGE_PINS.lock();
+        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let platform = reims_vgpu_vulkan::RtPlatform::process();
+        let device = platform.metal_device(None).unwrap();
+        let mut dec = GraphicsDecoder::new(
+            Arc::clone(&platform),
+            Arc::new(crate::platform::test_region(&*platform, 0x10000)),
+        );
+        let source = platform.block_source(&device).expect("rt's blocks");
+        let clock = Arc::clone(&platform);
+        let now = Box::new(move || clock.clock().now_mono());
+        let ledger = crate::pool::PrivateBlocks::new(Some(source), now);
+        dec.set_private_blocks(ledger.clone());
+        // Context 1's block of 128 KiB, one of rt's Private blocks.
+        let (tx, rx) = std::sync::mpsc::channel();
+        ledger.take(
+            1,
+            0x2_0000,
+            Box::new(move |taken| {
+                let _ = tx.send(taken);
+            }),
+        );
+        let taken = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let (block, len) = taken.expect("answered").expect("a Private block");
+        assert!(len >= 0x2_0000, "{len:#x}");
+        let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+        let private_buffer = |obj_id, at| RgfxBufferCreate {
+            options: 0x20,
+            ..buffer_at(obj_id, at, 0x1000)
+        };
+        let private_heap = |obj_id, at| RgfxHeapCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_HEAP_CREATE,
+                size: size_of::<RgfxHeapCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id,
+            gpu_address: at,
+            size_bytes: 0x4000,
+            options: 0x20,
+            heap_type: 0,
+        };
+        let unpinned = crate::platform::counted("rt-gpu-address-unpinned");
+        dec.set_context(Some(1));
+        let own = private_buffer(obj(1, 1), block + 0x8000);
+        assert_eq!(dec.decode(&device, own.as_bytes()).unwrap(), Ok(()));
+        let own = private_heap(obj(1, 2), block + 0x1_0000);
+        assert_eq!(dec.decode(&device, own.as_bytes()).unwrap(), Ok(()));
+        dec.set_context(Some(2));
+        let other = private_buffer(obj(2, 1), block + 0x1_8000);
+        assert_eq!(dec.decode(&device, other.as_bytes()).unwrap(), Ok(()));
+        let other = private_heap(obj(2, 2), block + 0x1_c000);
+        assert_eq!(dec.decode(&device, other.as_bytes()).unwrap(), Ok(()));
+        dec.set_context(None);
+        assert_eq!(dec.gpu_address_of(obj(1, 1)), Some(block + 0x8000));
+        assert_eq!(dec.gpu_address_of(obj(1, 2)), Some(block + 0x1_0000));
+        let others = [
+            (obj(2, 1), block + 0x1_8000, 0x1000),
+            (obj(2, 2), block + 0x1_c000, 0x4000),
+        ];
+        for (obj_id, pin, length) in others {
+            let at = dec.gpu_address_of(obj_id).expect("made");
+            assert!(
+                at.checked_add(length).is_some_and(|end| end <= block) || at >= block + len,
+                "context 2's {obj_id:#x} pinned at {pin:#x} lies at {at:#x}, in context 1's \
+                 block {block:#x}+{len:#x}"
+            );
+        }
+        assert_eq!(
+            crate::platform::counted("rt-gpu-address-unpinned") - unpinned,
+            2,
+            "context 2's two pins"
+        );
+        drop(dec);
+        ledger.close();
+    }
+
     /// The host's own ranges lie outside the guest's GPU addresses: a buffer the host places
     /// itself, a no-copy buffer over the region's memory that no known block maps (rt's import
     /// of its pages, as a `BUFFER_OVER_HOST_MEMORY` with no pin makes it) and a Private block of

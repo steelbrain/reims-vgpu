@@ -18,28 +18,37 @@
 //!
 //! **A pinned address.** The guest picks a buffer's GPU address (`setPinnedGPUAddress:`), and rt
 //! places no buffer at a chosen address: a buffer's address is Vulkan's device address. A pinned
-//! Shared or Private buffer whose range lies in a block the device knows of its class
-//! ([`KnownBlocks`], which the graphics lane fills with the blocks the guest sub-allocates) is that
-//! range of the block, at the pinned address. Its bytes are the block's as they are, Metal's zeros
-//! the block's owner's to give (at its take) and the guest's (in the ranges it takes again), but a
-//! Private buffer's, which the guest cannot reach, zeroed (rt's GPU fill). A no-copy buffer is such
-//! a range only where its bytes are the block's own mapping there; its deallocator then runs as the
-//! buffer goes, the block's memory held by rt for the work that still uses it. A no-copy Managed
-//! buffer on a GPU with memory of its own, whose address is its device copy's, keeps that copy at
-//! the pin where a known Private block holds it, its bytes where they lie (below); on a GPU that
-//! shares the CPU's memory it keeps no copy, so a pin lies at its bytes, as a Shared one's does.
-//! Any other pinned buffer is made as an unpinned one, at rt's address, which the guest observes as
-//! a `gpuAddress` other than the one it pinned: counted ([`UNPINNED_CODE`]), the process's first
-//! with a line. A known block is found by its address alone, so a pin the guest picks in its
-//! context's range, `[2^46, 2^47)` (reims-vgpu-graphics' `RGFX_CONTEXT_VA_BASE`), lies in no known
-//! block only while no device address of the driver's lies there. None did on any device measured
+//! Shared or Private buffer whose range lies in the block the device knows of its class
+//! ([`KnownBlocks`], which the graphics lane fills with the blocks the guest sub-allocates) that its
+//! descriptor names (core's `BufferDesc::pin_block`: the graphics lane names a Private block the
+//! guest's process that asked for the buffer holds) is that range of the block, at the pinned
+//! address. Its bytes are the block's as they are, Metal's zeros the block's owner's to give (at
+//! its take) and the guest's (in the ranges it takes again), but a Private buffer's, which the
+//! guest cannot reach, zeroed (rt's GPU fill). A no-copy buffer is such a range only where its
+//! bytes are the block's own mapping there; its deallocator then runs as the buffer goes, the
+//! block's memory held by rt for the work that still uses it. A no-copy Managed buffer on a GPU
+//! with memory of its own, whose address is its device copy's, keeps that copy at the pin where the
+//! known Private block its descriptor names holds it, its bytes where they lie (below); on a GPU
+//! that shares the CPU's memory it keeps no copy, so a pin lies at its bytes, as a Shared one's
+//! does. Any other pinned buffer is made as an unpinned one, at rt's address, which the guest
+//! observes as a `gpuAddress` other than the one it pinned: counted ([`UNPINNED_CODE`]), the
+//! process's first with a line. A pin's address alone names no block (`Naming`): a block is
+//! found by the number its caller names or by the bytes its mapping holds, so a process's pin is
+//! never a range of a block another process holds, whatever address its guest picked and wherever
+//! the driver's device addresses lie. reims-vgpu's test
+//! `on_vulkan_a_pin_in_another_context_s_private_block_lies_at_rt_s_own` holds it. The guest picks
+//! its own addresses in its context's range, `[2^46, 2^47)` (reims-vgpu-graphics'
+//! `RGFX_CONTEXT_VA_BASE`), where no device address of the driver's lay on any device measured
 //! (2026-11-20, a 64 MiB Shared buffer's): RADV's on the Radeon 780M lie in the upper canonical
 //! half (`0xffff8001_03400000`) and on the RX 550 below 2^46 (`0x1_0340_0000`), Intel's Windows
 //! driver's on the UHD 630 in the upper half (`0xffffb802_03a80000`), and those on the RTX 3090
-//! (NVIDIA) and the Iris Xe (ANV) below 2^46. Vulkan promises none of it. reims-vgpu's test
-//! `on_vulkan_the_host_s_own_ranges_lie_outside_every_unit` checks it on each device it runs on,
-//! for a buffer the device makes (a Shared block of rt's), an import of the host's pages
-//! ("Imports") and a Private block of the pool's source: rt's three ways to a block's address.
+//! (NVIDIA) and the Iris Xe (ANV) below 2^46. Vulkan promises none of it. Where one lies there, a
+//! process's own pick can be the address of a block the host gave another process: its buffer lies
+//! at rt's address, counted, but a GPU pointer the guest builds from its pick reaches that block's
+//! bytes. reims-vgpu's test `on_vulkan_the_host_s_own_ranges_lie_outside_every_unit` checks the
+//! range on each device it runs on, for a buffer the device makes (a Shared block of rt's), an
+//! import of the host's pages ("Imports") and a Private block of the pool's source: rt's three ways
+//! to a block's address.
 //! A no-copy buffer's bytes that a known Shared block maps are a range of that block, with no
 //! import of their own: a Managed buffer's in a slab of the pool or in a pages block's
 //! view, and those of a buffer whose pin no known block keeps, which then lies at the block's
@@ -1242,12 +1251,17 @@ pub fn of_desc(
     let BufferDesc {
         length,
         pinned_gpu_address: pin,
+        pin_block,
         contents,
         no_copy,
         deallocator,
         zero_from,
         ..
     } = desc;
+    let pin = pin.map(|at| Pin {
+        at,
+        block: pin_block,
+    });
     match (contents, no_copy, deallocator) {
         (Some(bytes), true, deallocator) => {
             let at = bytes.ptr();
@@ -1327,15 +1341,15 @@ fn copy_in(sel: &'static str, buffer: &RtObj<RtBuffer>, bytes: HostRange<'_>) {
 }
 
 /// A buffer the device makes, of `length` bytes and options `o`, for `sel`: at the guest's `pin`
-/// where it lies in a known block of the buffer's class, zeroed from `zero_from` alone, a Private
-/// one from its first byte; else in blocks of its own, zeroed, a pin counted as not kept (the
-/// module's docs). Nil where Metal or rt refuses it, counted, with what it was for.
+/// where it lies in the known block of the buffer's class the pin names, zeroed from `zero_from`
+/// alone, a Private one from its first byte; else in blocks of its own, zeroed, a pin counted as
+/// not kept (the module's docs). Nil where Metal or rt refuses it, counted, with what it was for.
 fn made(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     length: u64,
     o: Options,
-    pin: Option<u64>,
+    pin: Option<Pin>,
     zero_from: Option<u64>,
 ) -> Result<RtObj<RtBuffer>, NilCause> {
     if length == 0 || length > rt::MAX_BUFFER_LENGTH {
@@ -1350,7 +1364,7 @@ fn made(
         if let Some(made) = in_known(device, sel, length, o, pin, zero_from) {
             return made;
         }
-        unpinned(sel, pin);
+        unpinned(sel, pin.at);
     }
     let made = match o.storage {
         Storage::Shared => own(device, sel, rt::MemoryClass::Shared, length),
@@ -1418,35 +1432,59 @@ pub(super) fn private_options(raw: u64) -> Option<u64> {
     (o.storage == Storage::Private).then_some(o.answered)
 }
 
-/// The known block of `class` that holds the `length` bytes at GPU address `pin`, and their
-/// offset in it; where `bytes` is given, only one whose mapping holds them at that offset (rt's,
-/// or the host's of a dma-buf import, `KnownBlocks::contents_of`).
+/// A buffer's or heap's pinned GPU address (`setPinnedGPUAddress:`), with the block its caller
+/// names it a range of, where it names one (core's `BufferDesc::pin_block`, the module's docs, "A
+/// pinned address").
+#[derive(Clone, Copy, Debug)]
+pub struct Pin {
+    /// The address.
+    pub at: u64,
+    /// The number of the block (rt's `BlockId::get`) the caller names the pin a range of; `None`
+    /// for the guest's own pick.
+    pub block: Option<u32>,
+}
+
+/// What names the known block a pin is a range of (the module's docs, "A pinned address"): never
+/// the pin's address alone.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Naming {
+    /// The block's number, the caller's word that the pin lies in it ([`Pin::block`]).
+    Block(u32),
+    /// The bytes its mapping holds at the pin: rt's, or the host's of a dma-buf import
+    /// (`KnownBlocks::contents_of`).
+    Bytes(HostPtr),
+}
+
+/// The known block of `class` that holds the `length` bytes at GPU address `pin` and is the one
+/// `naming` names, and their offset in it.
 pub(super) fn known_at(
     device: &RtObj<RtDevice>,
     pin: u64,
     length: u64,
     class: rt::MemoryClass,
-    bytes: Option<HostPtr>,
+    naming: Naming,
 ) -> Option<(rt::Block, u64)> {
     let known = device.known_blocks();
     let (block, offset) = known.at(pin, length)?;
-    let mapped = |at: HostPtr| {
-        let first = known.contents_of(&block);
-        first.and_then(|first| first.checked_add(offset)) == Some(at.addr().to_u64())
+    let named = match naming {
+        Naming::Block(id) => block.id.get() == id,
+        Naming::Bytes(at) => {
+            let first = known.contents_of(&block);
+            first.and_then(|first| first.checked_add(offset)) == Some(at.addr().to_u64())
+        }
     };
-    let fits = block.class == class && bytes.is_none_or(mapped);
-    fits.then_some((block, offset))
+    (block.class == class && named).then_some((block, offset))
 }
 
-/// The buffer at `pin` of `length` bytes and options `o`, where the range lies in a known block
-/// of its class (Shared or Private), zeroed from `zero_from` alone: `Some(None)` where rt refuses
-/// it, counted; `None` where no such block holds it.
+/// The buffer at `pin` of `length` bytes and options `o`, where the range lies in the known block
+/// of its class (Shared or Private) the pin names, zeroed from `zero_from` alone: `Some(Err)` where
+/// rt refuses it, counted; `None` where no such block holds it, or the pin names none.
 fn in_known(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     length: u64,
     o: Options,
-    pin: u64,
+    pin: Pin,
     zero_from: Option<u64>,
 ) -> Option<Result<RtObj<RtBuffer>, NilCause>> {
     let class = match o.storage {
@@ -1454,7 +1492,8 @@ fn in_known(
         Storage::Private => rt::MemoryClass::Private,
         Storage::Managed => return None,
     };
-    let (block, offset) = known_at(device, pin, length, class, None)?;
+    let named = Naming::Block(pin.block?);
+    let (block, offset) = known_at(device, pin.at, length, class, named)?;
     match device.rt().new_buffer(block.id, offset, length, zero_from) {
         // In a copy's block, the buffer holds the copy and syncs it, as the copy's own buffer
         // does (the module's docs, "A copy at the refusal point").
@@ -1563,10 +1602,11 @@ fn let_go_unrun(slot: &Slot) {
 
 /// `newBufferWithBytesNoCopy:length:options:deallocator:` on `device`, for `sel`: a buffer of
 /// `length` bytes at `bytes`' first byte (no more than `bytes` covers), at the guest's `pin` where
-/// the bytes are a known block's mapping there, else over rt's import of their pages at rt's
-/// address (the module's docs, "A pinned address", "Imports"); a Managed one's bytes from
-/// `zero_from` read as zeros by its device copy. Nil where Metal or rt refuses it, counted,
-/// `deallocator` then dropped unrun.
+/// the bytes are a known block's mapping there (or, for a Managed one's device copy, in the known
+/// Private block the pin names), else over rt's import of their pages at rt's address (the
+/// module's docs, "A pinned address", "Imports"); a Managed one's bytes from `zero_from` read as
+/// zeros by its device copy. Nil where Metal or rt refuses it, counted, `deallocator` then
+/// dropped unrun.
 #[expect(
     clippy::too_many_arguments,
     reason = "the descriptor's no-copy fields, which the creators share"
@@ -1578,7 +1618,7 @@ pub fn over_host_memory(
     length: u64,
     raw: u64,
     zero_from: Option<u64>,
-    pin: Option<u64>,
+    pin: Option<Pin>,
     deallocator: Option<NoCopyDeallocator>,
 ) -> Option<RtObj<RtBuffer>> {
     over_host_memory_or_cause(device, sel, bytes, length, raw, zero_from, pin, deallocator).ok()
@@ -1597,7 +1637,7 @@ pub fn over_host_memory_or_cause(
     length: u64,
     raw: u64,
     zero_from: Option<u64>,
-    pin: Option<u64>,
+    pin: Option<Pin>,
     deallocator: Option<NoCopyDeallocator>,
 ) -> Result<RtObj<RtBuffer>, NilCause> {
     let slot: Slot = Arc::new(Mutex::new(deallocator));
@@ -1623,7 +1663,7 @@ fn no_copy(
     length: u64,
     raw: u64,
     zero_from: Option<u64>,
-    pin: Option<u64>,
+    pin: Option<Pin>,
     slot: &Slot,
 ) -> Result<RtObj<RtBuffer>, NilCause> {
     let o = match options(raw, true) {
@@ -1635,19 +1675,22 @@ fn no_copy(
         return refused.ok_or(NilCause::Other);
     }
     // A Managed buffer's GPU copy, where the GPU keeps one, is what its address is of: at the pin
-    // where a known Private block holds it, its bytes then the import of their pages.
+    // where the known Private block the pin names holds it, its bytes then the import of their
+    // pages.
     let two_copies = o.storage == Storage::Managed && !device.rt().has_unified_memory();
     let (shared, private) = (rt::MemoryClass::Shared, rt::MemoryClass::Private);
-    let copy = pin.filter(|_| two_copies);
-    let copy = copy.and_then(|pin| known_at(device, pin, length, private, None));
-    let at = |pin| known_at(device, pin, length, shared, Some(first));
+    let copy = pin.filter(|_| two_copies).and_then(|pin| {
+        let named = Naming::Block(pin.block?);
+        known_at(device, pin.at, length, private, named)
+    });
+    let at = |pin: Pin| known_at(device, pin.at, length, shared, Naming::Bytes(first));
     let (block, offset, deallocator) = match pin.filter(|_| !two_copies).and_then(at) {
         Some((block, offset)) => (block, offset, Some(Arc::clone(slot))),
         None => {
             if let Some(pin) = pin
                 && copy.is_none()
             {
-                unpinned(sel, pin);
+                unpinned(sel, pin.at);
             }
             // A read-only buffer with no pin kept lies over a copy of its own, which drops the
             // GPU's writes ("Read-only memory").
@@ -2636,9 +2679,9 @@ pub(super) fn unpinned(sel: &'static str, pin: u64) {
     if !UNPINNED.swap(true, Ordering::Relaxed) {
         log::warn!(
             target: TARGET,
-            "{sel}: the guest pinned it at {pin:#x}, in no block the device knows, so it lies at \
-             metal2vulkan-runtime's address, which the guest's pointers to it do not hold \
-             ({UNPINNED_CODE}), counted from here"
+            "{sel}: the guest pinned it at {pin:#x}, in no block the device knows that it names, \
+             so it lies at metal2vulkan-runtime's address, which the guest's pointers to it do not \
+             hold ({UNPINNED_CODE}), counted from here"
         );
     }
 }
@@ -3494,6 +3537,7 @@ mod tests {
             length: 64,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: Some(pin),
+            pin_block: None,
             no_copy: contents.is_some(),
             contents,
             deallocator: None,
@@ -3606,6 +3650,7 @@ mod tests {
                 length: 1000,
                 options: vec![OptionSet::ResourceOptions(READ_ONLY)],
                 pinned_gpu_address: None,
+                pin_block: None,
                 contents: Some(bytes),
                 no_copy: true,
                 deallocator: Some(Box::new(move |at, length| {
@@ -3639,7 +3684,9 @@ mod tests {
         assert_ne!(made.expect("a buffer at rt's address").gpu_address(), pin);
         assert_eq!(counted(UNPINNED_CODE), unpinned + 1);
 
-        // Pins in known blocks.
+        // Pins in known blocks: a buffer with no bytes there is a range of the one its descriptor
+        // names (`pin_block`), its class's; the pin's address alone names none, so one that names
+        // no block, or another, lies at rt's address, counted.
         let shared = (device.rt()).take_block(rt::MemoryClass::Shared, 0x10000);
         let private = (device.rt()).take_block(rt::MemoryClass::Private, 0x10000);
         let (shared, private) = (
@@ -3651,20 +3698,32 @@ mod tests {
         let private_at = known
             .know(private.clone())
             .expect("a taken block's address");
+        let (shared_id, private_id) = (Some(shared.id.get()), Some(private.id.get()));
+        let named = |pin, options, block| BufferDesc {
+            pin_block: block,
+            ..pinned(pin, options, None)
+        };
         let mapping = shared.contents.expect("a Shared block's mapping").as_ptr();
         let written = HostPtr::from_ptr(mapping.wrapping_add(0x100));
         // SAFETY: the block is mapped while it lives, and 0x100 + 64 bytes lie in it.
         unsafe { written.as_ptr::<u8>().write_bytes(0xab, 64) };
         let pin = shared_at + 0x100;
         let made = device
-            .new_buffer(pinned(pin, 0, None))
+            .new_buffer(named(pin, 0, shared_id))
             .expect("never a raise");
         let made = made.expect("a buffer in the known block");
         assert_eq!((made.gpu_address(), made.contents()), (pin, written));
         assert_eq!(read(made.contents(), 64), [0xab; 64]);
+        for block in [None, private_id] {
+            let made = device
+                .new_buffer(named(pin, 0, block))
+                .expect("never a raise");
+            let made = made.expect("a buffer at rt's address");
+            assert_ne!(made.gpu_address(), pin, "naming {block:?}");
+        }
         let pin = private_at + 0x200;
         let made = device
-            .new_buffer(pinned(pin, 0x20, None))
+            .new_buffer(named(pin, 0x20, private_id))
             .expect("never a raise");
         assert_eq!(
             made.expect("a Private buffer in its block").gpu_address(),
@@ -3672,7 +3731,7 @@ mod tests {
         );
         let pin = shared_at + 0x100;
         let made = device
-            .new_buffer(pinned(pin, 0x20, None))
+            .new_buffer(named(pin, 0x20, shared_id))
             .expect("never a raise");
         assert_ne!(made.expect("a Private buffer, unpinned").gpu_address(), pin);
 
@@ -3693,26 +3752,39 @@ mod tests {
         assert!(!ran.load(Ordering::Acquire));
         drop(made);
         assert!(ran.load(Ordering::Acquire));
-        assert_eq!(counted(UNPINNED_CODE), unpinned + 2);
+        assert_eq!(counted(UNPINNED_CODE), unpinned + 4);
 
         // Over the Shared block's mapping, pinned elsewhere: a range of the block with no import, a
         // Shared one at the block's address, counted as not kept; a Managed one's device copy at
-        // the pin in the Private block where the GPU keeps one, else counted as not kept too.
+        // the pin in the Private block its descriptor names where the GPU keeps one, else counted
+        // as not kept too; one that names no block keeps no copy at the pin, counted.
         let unified = device.rt().has_unified_memory();
         let (unpinned, imports) = (counted(UNPINNED_CODE), counted(IMPORTS_CODE));
         let pin = private_at + 0x800;
         for (options, kept) in [(0, false), (0x10, !unified)] {
             // SAFETY: the block's mapping lives while the test holds the block.
             let bytes = unsafe { HostRange::new(written, 64) };
-            let made = device.new_buffer(pinned(pin, options, Some(bytes)));
+            let desc = BufferDesc {
+                pin_block: private_id,
+                ..pinned(pin, options, Some(bytes))
+            };
+            let made = device.new_buffer(desc);
             let made = made
                 .expect("never a raise")
                 .expect("a buffer over the block");
             let at = if kept { pin } else { shared_at + 0x100 };
             assert_eq!((made.gpu_address(), made.contents()), (at, written));
         }
+        // SAFETY: the block's mapping lives while the test holds the block.
+        let bytes = unsafe { HostRange::new(written, 64) };
+        let made = device.new_buffer(pinned(pin, 0x10, Some(bytes)));
+        let made = made
+            .expect("never a raise")
+            .expect("a Managed buffer over the block");
+        assert_ne!(made.gpu_address(), pin, "a Managed buffer naming no block");
+        assert_eq!(made.contents(), written);
         assert_eq!(counted(IMPORTS_CODE), imports);
-        assert_eq!(counted(UNPINNED_CODE), unpinned + 1 + u64::from(unified));
+        assert_eq!(counted(UNPINNED_CODE), unpinned + 2 + u64::from(unified));
 
         // A Managed no-copy one over memory of the host's own, pinned in the Private block: its
         // device copy at the pin where the GPU keeps one; else lying at its bytes' import, the
@@ -3733,6 +3805,7 @@ mod tests {
         let bytes = unsafe { HostRange::new(at, 64) };
         let desc = BufferDesc {
             deallocator: Some(Box::new(move |_, _| done.store(true, Ordering::Release))),
+            pin_block: private_id,
             ..pinned(pin, 0x10, Some(bytes))
         };
         let made = device.new_buffer(desc).expect("never a raise");
@@ -3842,6 +3915,7 @@ mod tests {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: None,
+            pin_block: None,
             contents,
             no_copy,
             deallocator: None,
@@ -4245,7 +4319,10 @@ mod tests {
             .expect("never a raise");
         let out = out.expect("a Shared buffer");
         let private = |at: u64| {
-            let made = device.new_buffer(pinned(block_at + at, 0x20, None));
+            let made = device.new_buffer(BufferDesc {
+                pin_block: Some(block.id.get()),
+                ..pinned(block_at + at, 0x20, None)
+            });
             let made = made
                 .expect("never a raise")
                 .expect("a Private buffer in its block");
@@ -4389,6 +4466,7 @@ mod tests {
             length: LEN,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: None,
+            pin_block: None,
             contents: None,
             no_copy: false,
             deallocator: None,
@@ -6151,6 +6229,7 @@ mod tests {
             length: 2 * page,
             options: vec![OptionSet::ResourceOptions(READ_ONLY)],
             pinned_gpu_address: None,
+            pin_block: None,
             contents: Some(bytes),
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| done.store(true, Ordering::Release))),
@@ -6296,6 +6375,7 @@ mod tests {
                 length: 2 * page,
                 options: vec![OptionSet::ResourceOptions(READ_ONLY)],
                 pinned_gpu_address: None,
+                pin_block: None,
                 contents: Some(bytes),
                 no_copy: true,
                 deallocator: None,
@@ -6517,6 +6597,7 @@ mod tests {
             let pin = at + page + 64;
             let desc = BufferDesc {
                 length: 256,
+                pin_block: Some(block.id.get()),
                 ..pinned(pin, 0, None)
             };
             let made = device.new_buffer(desc).expect("never a raise");

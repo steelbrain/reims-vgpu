@@ -84,7 +84,10 @@
 //! held while a heap over a block of it is made and stored, and while a `POOL_GIVE` asks whether
 //! an object lies in the block), `libraries`, `contexts`, a context's table, then the compiles'
 //! pending set (`super::compile`, asked under the table's lock as a compiled pipeline is stored);
-//! and `surface_views` before `surface_caches`.
+//! and `surface_views` before `surface_caches`. The contexts' Private blocks' ledger
+//! ([`PrivateBlocks`]) comes before `contexts`: a `PRIVATE_GIVE` holds it while it asks whether an
+//! object lies in the block, and a make that looks up the block its pin lies in takes it alone
+//! (`GraphicsDecoder::pin_block`).
 //!
 //! A release's answer reads what was in flight ([`InFlightRead`]) on the thread that gives it,
 //! where a drain's last hold goes: no lock here is held there, but `surface_caches`' where a
@@ -102,7 +105,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
-use crate::pool::PoolLedger;
+use crate::pool::{BlockId, PoolLedger, PrivateBlocks};
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
@@ -1113,6 +1116,10 @@ pub(crate) struct Shared<P: Platform> {
     /// The ledger of the contexts' blocks of the guest's Shared pool, which `HEAP_OVER_POOL`
     /// makes its heaps over; unset where the device offers no pool.
     pool: OnceLock<PoolLedger>,
+    /// The ledger of the contexts' Private blocks, in which a pin is a range of a block only
+    /// where its sender holds the block ([`GraphicsDecoder::pin_block`]); unset in the decoder's
+    /// own tests, where every pin is the guest's own pick.
+    private: OnceLock<PrivateBlocks>,
     /// The libraries' chunks, makes and cache (`library`).
     libraries: Mutex<Libraries<P>>,
     /// The context holding each small chunk of the texture resource ids
@@ -1871,6 +1878,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             surfaces: Mutex::default(),
             video: OnceLock::new(),
             pool: OnceLock::new(),
+            private: OnceLock::new(),
             listener: OnceLock::new(),
             libraries: Mutex::new(Libraries::new()),
             id_chunks: Mutex::new(
@@ -2199,6 +2207,12 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `HEAP_OVER_POOL` makes its heaps: set once, at the device's make, where it offers the pool.
     pub(crate) fn set_pool(&self, ledger: PoolLedger) {
         let _ = self.shared.pool.set(ledger);
+    }
+
+    /// The ledger of the contexts' Private blocks (`PRIVATE_TAKE`), whose blocks a pin is a range
+    /// of only where its sender holds them ([`Self::pin_block`]): set once, at the device's make.
+    pub(crate) fn set_private_blocks(&self, ledger: PrivateBlocks) {
+        let _ = self.shared.private.set(ledger);
     }
 
     /// Sets the device's `maxBufferLength`, the one its info blob answers the guest: set once, at
@@ -4031,6 +4045,19 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// The number of the Private block the current context holds that the `length` bytes at GPU
+    /// address `pin` lie in (`PRIVATE_TAKE`), which the make's descriptor names to the platform
+    /// (`BufferDesc::pin_block`): the object is a range of that block, a carve of the sender's
+    /// own. `None` for no pin, a pin in no block the sender holds (the process's own pick, which
+    /// the platform makes as one, outside every block: another process's block is never named
+    /// for it, whatever address its guest picked), or a block of the host's pick, which has no
+    /// number (the testkit platform's, which keeps every pin). With no current context (the
+    /// decoder's own tests), a block any context holds.
+    pub(super) fn pin_block(&self, pin: Option<u64>, length: u64) -> Option<u32> {
+        let (ledger, pin) = (self.shared.private.get()?, pin?);
+        ledger.block_of(self.context, pin, length).map(BlockId::get)
+    }
+
     /// The `count` records of `stride` bytes from region offset `offset`, where they lie in one
     /// block the current context holds ([`Self::in_own_block`]), each with its first `taken`
     /// words swapped for 0 as it is copied ([`Region::take_records`]).
@@ -5480,6 +5507,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     length: m.length,
                     options: vec![OptionSet::ResourceOptions(m.options.into())],
                     pinned_gpu_address: pin,
+                    pin_block: self.pin_block(pin, m.length),
                     contents: None,
                     no_copy: false,
                     deallocator: None,
@@ -5578,6 +5606,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     heap_type: host_heap_type(m.heap_type),
                     options: vec![OptionSet::ResourceOptions(m.options.into())],
                     pinned_gpu_address: pin,
+                    pin_block: self.pin_block(pin, m.size_bytes),
                 };
                 let kind = unkept::Kind::of_heap(m.options.into());
                 let made = kind.making(|| device.new_heap(&desc))?;
@@ -5631,6 +5660,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     heap_type: host_heap_type(m.heap_type),
                     options: vec![OptionSet::ResourceOptions(m.options.into())],
                     pinned_gpu_address: pin,
+                    pin_block: None,
                 };
                 let made = unkept::Kind::Region.making(|| {
                     let deallocator: NoCopyDeallocator = Box::new(move || drop(region));
@@ -5686,6 +5716,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     heap_type: host_heap_type(m.heap_type),
                     options: vec![OptionSet::ResourceOptions(m.options.into())],
                     pinned_gpu_address: (m.gpu_address != 0).then_some(m.gpu_address),
+                    pin_block: None,
                 };
                 let made = ledger.over_held(context, m.region_offset, length, |first, keep| {
                     let at = HostPtr::from_ptr(first.as_ptr());
@@ -16040,5 +16071,142 @@ lacks {part}"
         assert!(!dec.addresses_in_use(cache_at, 0x100), "the cache's buffer");
         dec.store(2, Entry::of(ObjHandle::Buffer(placed)));
         assert!(dec.addresses_in_use(placed_at, 0x100), "the guest's buffer");
+    }
+
+    /// A pin is named to the platform as a range of a Private block (`BufferDesc::pin_block`,
+    /// `HeapDesc::pin_block`) only where its sender holds the block: a context's `BUFFER_CREATE`
+    /// and `HEAP_CREATE` in the block it took carry the block's number, another context's at
+    /// addresses in that block carry none, and so does a pin that runs past the block's end. The
+    /// number goes to the platform's descriptor alone: each object's `gpuAddress` is the guest's
+    /// pin, as the testkit's platform keeps every pin.
+    #[test]
+    fn a_pin_names_a_private_block_only_to_the_block_s_holder() {
+        use crate::pool::{BlockError, BlockInfo, BlockSource, MemoryClass};
+        use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxHeapCreate};
+        use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
+        /// One Private block of 128 KiB at 2^40, number 7.
+        struct Source;
+        impl BlockSource for Source {
+            fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
+                assert_eq!((class, len), (MemoryClass::Private, 0x2_0000));
+                Ok(BlockInfo {
+                    id: BlockId(7),
+                    class,
+                    len,
+                    gpu_address: 1 << 40,
+                    contents: None,
+                })
+            }
+            fn release_block(&self, _: BlockId) -> Result<(), BlockError> {
+                Ok(())
+            }
+        }
+        let p = Arc::new(FakePlatform::new());
+        let device = p.device();
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(
+            Arc::clone(&p),
+            Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
+        );
+        let now = Box::new(|| MonoTime::from_nanos(0));
+        let ledger = PrivateBlocks::new(Some(Arc::new(Source)), now);
+        dec.set_private_blocks(ledger.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        ledger.take(
+            1,
+            0x2_0000,
+            Box::new(move |taken| {
+                let _ = tx.send(taken);
+            }),
+        );
+        let taken = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("answered");
+        let block = 1 << 40;
+        assert_eq!(taken, Ok((block, 0x2_0000)));
+        let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+        let buffer = |obj_id, gpu_address, length| RgfxBufferCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_BUFFER_CREATE,
+                size: size_of::<RgfxBufferCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id,
+            gpu_address,
+            length,
+            options: 0x20,
+            ..RgfxBufferCreate::default()
+        };
+        let heap = |obj_id, gpu_address| RgfxHeapCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_HEAP_CREATE,
+                size: size_of::<RgfxHeapCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id,
+            gpu_address,
+            size_bytes: 0x4000,
+            options: 0x20,
+            heap_type: 0,
+        };
+        // The block number each make's descriptor names.
+        let named = |dec: &mut GraphicsDecoder<FakePlatform>, message: &[u8]| {
+            let mark = p.call_log().mark();
+            assert_eq!(dec.decode(&device, message).unwrap(), Ok(()));
+            let calls = p.call_log().since(mark);
+            let make = calls.iter().find(|c| c.sel.starts_with("new"));
+            let Some(Arg::Val(desc)) = make.and_then(|c| c.args.last()) else {
+                panic!("no descriptor: {calls:?}");
+            };
+            let at = desc.find("pin_block: ").unwrap() + "pin_block: ".len();
+            desc[at..].split([',', ' ']).next().unwrap().to_owned()
+        };
+        let makes = [
+            (
+                1,
+                buffer(obj(1, 1), block + 0x1000, 0x1000)
+                    .as_bytes()
+                    .to_vec(),
+                "Some(7)",
+            ),
+            (
+                1,
+                heap(obj(1, 2), block + 0x1_0000).as_bytes().to_vec(),
+                "Some(7)",
+            ),
+            (
+                1,
+                buffer(obj(1, 3), block + 0x1_f000, 0x2000)
+                    .as_bytes()
+                    .to_vec(),
+                "None",
+            ),
+            (
+                2,
+                buffer(obj(2, 1), block + 0x8000, 0x1000)
+                    .as_bytes()
+                    .to_vec(),
+                "None",
+            ),
+            (
+                2,
+                heap(obj(2, 2), block + 0x1_8000).as_bytes().to_vec(),
+                "None",
+            ),
+        ];
+        for (context, message, want) in &makes {
+            dec.set_context(Some(*context));
+            assert_eq!(named(&mut dec, message), *want, "context {context}");
+        }
+        dec.set_context(None);
+        for (obj_id, pin) in [
+            (obj(1, 1), block + 0x1000),
+            (obj(1, 2), block + 0x1_0000),
+            (obj(1, 3), block + 0x1_f000),
+            (obj(2, 1), block + 0x8000),
+            (obj(2, 2), block + 0x1_8000),
+        ] {
+            assert_eq!(dec.gpu_address_of(obj_id), Some(pin), "{obj_id:#x}");
+        }
+        ledger.close();
     }
 }

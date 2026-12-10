@@ -2727,6 +2727,7 @@ mod tests {
             heap_type: 0,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: None,
+            pin_block: None,
         });
         let heap = heap.expect("never a raise").heap.expect("a heap");
         // The Shared block the heap holds.

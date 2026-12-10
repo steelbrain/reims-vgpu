@@ -116,8 +116,8 @@ pub type BufferDeallocator = Box<dyn FnOnce(HostPtr, u64) + Send>;
 
 /// The private `MTLBufferDescriptor`, as a value. Order: `setLength:`; the options in list order
 /// (`ResourceOptionsOr` reads `resourceOptions` first; a hazard-tracking mode is not sent);
-/// `setPinnedGPUAddress:`; `setContents:`; `setNoCopy:`; `setDeallocator:`. `zero_from` is no
-/// setter of Metal's.
+/// `setPinnedGPUAddress:`; `setContents:`; `setNoCopy:`; `setDeallocator:`. `pin_block` and
+/// `zero_from` are no setters of Metal's.
 pub struct BufferDesc<'a> {
     /// `setLength:`.
     pub length: u64,
@@ -125,6 +125,13 @@ pub struct BufferDesc<'a> {
     pub options: Vec<OptionSet>,
     /// `setPinnedGPUAddress:`, when set.
     pub pinned_gpu_address: Option<u64>,
+    /// Where set with a pin, the caller's word that the pin lies in this block of the platform's,
+    /// by its number (rt's block number on the Vulkan platform), one the guest's process that
+    /// asked for the buffer holds: a platform that places pinned buffers only inside its blocks
+    /// makes the buffer a range of that block alone, where the block holds all of it. Unset, a
+    /// pin is the process's own pick, a range of no block but the one whose mapping holds a
+    /// no-copy buffer's contents there. Host-only: no answer carries it. No setter of Metal's.
+    pub pin_block: Option<u32>,
     /// `setContents:`, when set: only the pointer is sent, and the range's constructor keeps it
     /// mapped until the deallocator runs.
     pub contents: Option<HostRange<'a>>,
@@ -147,6 +154,7 @@ impl fmt::Debug for BufferDesc<'_> {
             .field("length", &self.length)
             .field("options", &self.options)
             .field("pinned_gpu_address", &self.pinned_gpu_address)
+            .field("pin_block", &self.pin_block)
             .field("contents", &self.contents)
             .field("no_copy", &self.no_copy)
             .field("deallocator", &self.deallocator.is_some())
@@ -161,7 +169,7 @@ fn id_of<H: Handle>(h: Option<&H>) -> Option<ObjId> {
 }
 
 /// `MTLHeapDescriptor`, as a value. Order: `setSize:`; `setType:`; the options;
-/// `setPinnedGPUAddress:`.
+/// `setPinnedGPUAddress:`. `pin_block` is no setter of Metal's.
 #[derive(Debug)]
 pub struct HeapDesc {
     /// `setSize:`.
@@ -172,6 +180,10 @@ pub struct HeapDesc {
     pub options: Vec<OptionSet>,
     /// `setPinnedGPUAddress:`, when set.
     pub pinned_gpu_address: Option<u64>,
+    /// Where set with a pin, the caller's word that the pin lies in this block of the platform's,
+    /// as [`BufferDesc::pin_block`]'s: a heap not over the host's memory is a range of that block
+    /// alone. Host-only: no answer carries it. No setter of Metal's.
+    pub pin_block: Option<u32>,
 }
 
 /// What `GpuDevice::new_heap` answers: the heap, and its descriptor's options.
@@ -1388,6 +1400,7 @@ mod tests {
                     OptionSet::ResourceOptionsOr(0x100),
                 ],
                 pinned_gpu_address: Some(0x5_0000_0000),
+                pin_block: None,
                 contents: Some(HostRange::of_slice(&bytes)),
                 no_copy: true,
                 deallocator: None,
@@ -1412,6 +1425,7 @@ mod tests {
                 heap_type: 1,
                 options: vec![OptionSet::StorageMode(2), OptionSet::HazardTrackingMode(2)],
                 pinned_gpu_address: None,
+                pin_block: None,
             })
             .unwrap();
         assert_eq!(made.descriptor_resource_options, 0x20);

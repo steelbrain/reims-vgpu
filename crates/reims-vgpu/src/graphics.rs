@@ -1309,6 +1309,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 }
             }));
             let answers = PipelineAnswers::open(gpu_device.pipeline_answers_identity().as_deref());
+            // The contexts' Private blocks, whose blocks the decoder names to the platform as the
+            // ones a sender's pins lie in (`decode::GraphicsDecoder::pin_block`).
+            let private_blocks = {
+                let clock = Arc::clone(&platform);
+                PrivateBlocks::new(block_source, Box::new(move || clock.clock().now_mono()))
+            };
+            decoder.set_private_blocks(private_blocks.clone());
             let control = Arc::new(GraphicsControl {
                 decoders: decoder.decoders(),
                 device: gpu_device,
@@ -1335,10 +1342,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 inline_walk_max: AtomicUsize::new(INLINE_WALK_MAX),
                 inline_walk_alone_max: AtomicUsize::new(INLINE_WALK_ALONE_MAX),
                 shared_pool: pool_ledger,
-                private_blocks: {
-                    let clock = Arc::clone(&platform);
-                    PrivateBlocks::new(block_source, Box::new(move || clock.clock().now_mono()))
-                },
+                private_blocks,
                 create_waits: {
                     let clock = Arc::clone(&platform);
                     create_waits::CreateWaits::new(Box::new(move || clock.clock().now_mono()))

@@ -106,9 +106,11 @@ pub trait ApiPlatform: Platform {
     const PLACED_SHAPE_IMAGES: bool = false;
 
     /// Whether the platform keeps a pinned buffer's or heap's GPU address only inside a block it
-    /// knows, and places it at an address of its own elsewhere (metal2vulkan-runtime's): a graphics
-    /// device on it counts each pin not kept by the kind of object
-    /// (`graphics::decode::unkept`). False by default: the platform keeps every pin.
+    /// knows that the make names (a Private block of the sender's, `BufferDesc::pin_block`, or the
+    /// block whose mapping holds a no-copy buffer's bytes), and places it at an address of its own
+    /// elsewhere (metal2vulkan-runtime's): a graphics device on it counts each pin not kept by the
+    /// kind of object (`graphics::decode::unkept`). False by default: the platform keeps every
+    /// pin.
     const PINS_IN_BLOCKS: bool = false;
 
     /// Whether a graphics device on the platform stages its IOSurface device caches' copies

@@ -2,10 +2,12 @@
 //! `newHeapWithDescriptor:` ([`of_desc`]) and over the host's memory ([`over_host_memory`]), and
 //! the buffers and textures placed in them.
 //!
-//! **Its block.** A heap pinned at a GPU address (`setPinnedGPUAddress:`) inside a block the device
-//! knows of its storage mode ([`KnownBlocks`](super::KnownBlocks)) is that range of the block, at
-//! the pinned address, its bytes the block's as they are (the block's owner and the guest zero
-//! them); one over the host's memory only where the memory is the block's own mapping there. Any
+//! **Its block.** A heap pinned at a GPU address (`setPinnedGPUAddress:`) inside the block the
+//! device knows ([`KnownBlocks`](super::KnownBlocks)) of its storage mode that its descriptor names
+//! (core's `HeapDesc::pin_block`, a block the guest's process that made it holds) is that range of
+//! the block, at the pinned address, its bytes the block's as they are (the block's owner and the
+//! guest zero them); one over the host's memory only where the memory is the block's own mapping
+//! there, a pin's address alone naming no block (`super::buffer`'s docs, "A pinned address"). Any
 //! other heap of the device's takes a block of its own (rt's `take_block`), its bytes zeroed as
 //! the Vulkan platform's runtime zeroes a new heap's (a Shared one's counted by the byte,
 //! [`buffer::ZEROED_BYTES_CODE`]): rt says nothing of a block's bytes as it is taken. Any other
@@ -90,7 +92,7 @@ use crate::core::platform::values::{HeapDesc, NilCause, PagesAccess};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 
-use super::buffer::{self, BIT_20, FIELDS, READ_ONLY, RtBuffer, known_at, take, unpinned};
+use super::buffer::{self, BIT_20, FIELDS, Naming, READ_ONLY, RtBuffer, known_at, take, unpinned};
 use super::device::RtDevice;
 use super::diag::{self, Call, Made};
 use super::texture::{self, RtTexture, refused_metal};
@@ -249,8 +251,8 @@ fn shape(desc: &HeapDesc, held: u64) -> Result<Option<Shape>, String> {
 }
 
 /// `newHeapWithDescriptor:` of `desc` on `device`, its descriptor's options `held`: at the pin
-/// where it lies in a known block of its storage mode, else in a block of its own, zeroed (the
-/// module's docs). Nil where Metal or rt refuses it, or a sparse heap, counted, with what it was
+/// where it lies in the known block of its storage mode the descriptor names (`pin_block`), else
+/// in a block of its own, zeroed (the module's docs). Nil where Metal or rt refuses it, or a sparse heap, counted, with what it was
 /// for.
 pub fn of_desc(
     device: &RtObj<RtDevice>,
@@ -267,7 +269,7 @@ pub fn of_desc(
         Err(why) => return refused_metal(SEL, &why).ok_or(NilCause::Other),
     };
     let pin = desc.pinned_gpu_address;
-    let at = |pin| known_at(device, pin, size, class, None);
+    let at = |pin| known_at(device, pin, size, class, Naming::Block(desc.pin_block?));
     let known = pin.and_then(|pin| at(pin).map(|known| (known, pin)));
     let (block, offset, block_address) = match known {
         Some(((block, offset), pin)) => (block, offset, pin - offset),
@@ -344,7 +346,7 @@ pub fn over_host_memory(
     }
     let first = bytes.ptr();
     let pin = desc.pinned_gpu_address;
-    let at = |pin| known_at(device, pin, size, class, Some(first));
+    let at = |pin| known_at(device, pin, size, class, Naming::Bytes(first));
     let known = pin.and_then(|pin| at(pin).map(|known| (known, pin)));
     let (block, offset, block_address, deallocator) = match known {
         Some(((block, offset), pin)) => (block, offset, pin - offset, deallocator),
@@ -645,6 +647,7 @@ mod tests {
             heap_type,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: None,
+            pin_block: None,
         }
     }
 
@@ -653,6 +656,7 @@ mod tests {
         HeapDesc {
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
+            pin_block: None,
             ..desc(size, PLACEMENT)
         }
     }
@@ -687,9 +691,10 @@ mod tests {
     /// answering its options and `NonVolatile`, Metal's refusals of a placement nil and counted, a
     /// texture placed in it; a Shared heap's texture placed, answering the heap's modes, where the
     /// device's image takes the Shared type, and rt's refusal, counted, where it takes none; a heap
-    /// pinned in a known block at the pin, and one pinned elsewhere at rt's address, counted; a
-    /// heap over the host's memory over rt's import of it, its buffers' bytes the host's, and one
-    /// over a known block's mapping at the pin with no import.
+    /// pinned in the known block its descriptor names at the pin, and one pinned there naming no
+    /// block, or of another class, at rt's address, counted; a heap over the host's memory over
+    /// rt's import of it, its buffers' bytes the host's, and one over a known block's mapping at
+    /// the pin with no import.
     #[test]
     fn heaps_on_vulkan() {
         let platform = RtPlatform::new();
@@ -753,11 +758,18 @@ mod tests {
         let block_at = block_at.expect("a taken block's address");
         let unpinned = counted(UNPINNED_CODE);
         let pin = block_at + 0x4000;
-        let known = heap(&placement(0x4000, 0, Some(pin))).expect("a heap in the block");
+        let named = |options, block| HeapDesc {
+            pin_block: block,
+            ..placement(0x4000, options, Some(pin))
+        };
+        let id = Some(block.id.get());
+        let known = heap(&named(0, id)).expect("a heap in the block");
         assert_eq!(known.gpu_address(), pin);
-        let other = heap(&placement(0x4000, 0x20, Some(pin))).expect("a Private heap");
+        let unnamed = heap(&named(0, None)).expect("a heap naming no block");
+        assert_ne!(unnamed.gpu_address(), pin);
+        let other = heap(&named(0x20, id)).expect("a Private heap");
         assert_ne!(other.gpu_address(), pin);
-        assert_eq!(counted(UNPINNED_CODE), unpinned + 1);
+        assert_eq!(counted(UNPINNED_CODE), unpinned + 2);
 
         // Over the host's memory: memory of its own, then the known block's mapping.
         let layout = Layout::from_size_align(0x10000, 0x10000).expect("a layout");
@@ -1087,14 +1099,18 @@ mod tests {
             let block_at = device.known_blocks().know(block.clone());
             let block_at = block_at.expect("a taken block's address");
             let what = format!("a {size:#x}-byte heap's texture at {align:#x}");
+            let in_block = |at| HeapDesc {
+                pin_block: Some(block.id.get()),
+                ..placement(size, 0x20, Some(at))
+            };
 
-            let off = heap(&placement(size, 0x20, Some(block_at + 0x8000)));
+            let off = heap(&in_block(block_at + 0x8000));
             let off = off.expect("a heap in the block");
             let placed = off.new_texture(&texture, 0).expect("never a raise");
             assert_eq!(placed.is_some(), align <= 0x8000, "{what}, 32 KiB in");
             refused += u64::from(align > 0x8000);
 
-            let at = heap(&placement(size, 0x20, Some(block_at + pinned)));
+            let at = heap(&in_block(block_at + pinned));
             let at = at.expect("a heap in the block");
             assert_eq!(at.gpu_address(), block_at + pinned);
             let own = heap(&placement(size, 0x20, None)).expect("a heap of its own");

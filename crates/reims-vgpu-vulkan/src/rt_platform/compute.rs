@@ -805,6 +805,7 @@ mod tests {
             heap_type: 0,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: None,
+            pin_block: None,
         });
         let heap = heap.expect("never a raise").heap.expect("a heap");
         let (input, once, twice) = (holding(&[7, 8, 9, 10]), buffer(16), buffer(16));
@@ -1517,6 +1518,7 @@ mod tests {
             heap_type: 1,
             options: vec![OptionSet::ResourceOptions(0x200)],
             pinned_gpu_address: None,
+            pin_block: None,
         });
         let heap = heap.expect("never a raise").heap.expect("a placement heap");
         let placed = |offset| {

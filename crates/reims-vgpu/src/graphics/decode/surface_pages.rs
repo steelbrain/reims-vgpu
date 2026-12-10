@@ -3362,6 +3362,7 @@ fn over<P: Platform>(
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
+            pin_block: None,
             contents: Some(bytes),
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| {
@@ -3411,6 +3412,7 @@ fn known_import_over<P: Platform>(
             length,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: Some(at),
+            pin_block: None,
             contents: Some(bytes),
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| {
@@ -3840,6 +3842,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             heap_type: super::host_heap_type(m.heap_type),
             options: vec![OptionSet::ResourceOptions(m.options.into())],
             pinned_gpu_address: (m.gpu_address != 0).then_some(m.gpu_address),
+            pin_block: None,
         };
         let kind = super::unkept::Kind::Pages;
         let made = kind.making(|| {

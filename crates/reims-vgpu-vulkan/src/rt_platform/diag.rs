@@ -3886,6 +3886,7 @@ mod tests {
             length: 0x1000,
             options: vec![OptionSet::ResourceOptions(READ_ONLY)],
             pinned_gpu_address: None,
+            pin_block: None,
             contents: Some(bytes),
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| take.store(true, Release))),

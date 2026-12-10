@@ -4590,6 +4590,7 @@ mod tests {
             heap_type: 2,
             options: vec![OptionSet::StorageMode(2)],
             pinned_gpu_address: None,
+            pin_block: None,
         };
         let (made, relayed) = relaying_gaps(|| device.new_heap(&sparse));
         assert!(made.is_ok_and(|made| made.heap.is_none()) && relayed);

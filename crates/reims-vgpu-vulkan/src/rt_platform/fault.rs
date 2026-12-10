@@ -2993,6 +2993,7 @@ mod tests {
             heap_type: 1,
             options: vec![OptionSet::ResourceOptions(0x20)],
             pinned_gpu_address: None,
+            pin_block: None,
         };
         let heap = device.new_heap(&desc).expect("never a raise").heap;
         let heap = heap.expect("a Private placement heap");

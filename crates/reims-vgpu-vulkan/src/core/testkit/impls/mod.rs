@@ -673,6 +673,7 @@ mod tests {
                 length: 64,
                 options: vec![OptionSet::ResourceOptions(0)],
                 pinned_gpu_address: None,
+                pin_block: None,
                 contents: Some(bytes),
                 no_copy: true,
                 deallocator: Some(watch.buffer_deallocator()),
@@ -696,6 +697,7 @@ mod tests {
             heap_type: 1,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: None,
+            pin_block: None,
         };
         let watch = DeallocatorWatch::new();
         p.script().push("newHeapWithDescriptor:", Step::Nil);
@@ -1019,6 +1021,7 @@ mod tests {
             heap_type: 1,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: None,
+            pin_block: None,
         };
         let heap = p.device().new_heap(&desc).unwrap().heap.unwrap();
         // 64 x 64 texels of 4 bytes: 16 KiB, one block of the fake's.
@@ -1062,6 +1065,7 @@ mod tests {
                 heap_type,
                 options: vec![OptionSet::ResourceOptions(2 << 4)],
                 pinned_gpu_address: None,
+                pin_block: None,
             };
             p.device().new_heap(&desc).unwrap().heap.unwrap()
         };
@@ -1285,6 +1289,7 @@ mod tests {
                 heap_type: 1,
                 options: vec![OptionSet::ResourceOptions(0)],
                 pinned_gpu_address: None,
+                pin_block: None,
             };
             d.new_heap(&desc).unwrap().heap.unwrap()
         };
