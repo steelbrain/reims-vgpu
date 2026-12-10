@@ -326,6 +326,11 @@ pub struct Detached {
 impl Detached {
     /// Whether it has ended: no process has its pid, or, on Linux, the process is a zombie its
     /// new parent has not collected yet. Never where its pid did not come.
+    ///
+    /// A pid that the process's new parent has collected, and that the system has given to
+    /// another process since, reads as not ended: a start then waits for QEMU's pid file as long
+    /// as it did before it watched the process (`PID_FILE_WAIT`, in `crate::runtime`), and never
+    /// takes a QEMU that runs for one that exited.
     pub fn ended(&self) -> bool {
         self.pid.is_some_and(|p| gone(p) || zombie(p))
     }
