@@ -19,6 +19,11 @@
 //! buffer that named an object whose create the host refused completes, and
 //! [`cb_failed`] when the host could not carry a command buffer out at all, so a
 //! guest blocked on it unblocks.
+//!
+//! Each record with an error status is counted as it is made, under a code of its status and
+//! code ([`FAILED_CODES`]); every record made is posted to the guest. The count is a diagnostic
+//! of what the guest is told, no degradation; each code's first record is logged once a boot, the
+//! rest counted (docs/conventions.md).
 
 use reims_vgpu_graphics::wire::{
     RGFX_CB_ACCESS_REVOKED, RGFX_CB_INTERNAL, RGFX_CB_INVALID_RESOURCE, RGFX_CB_OK,
@@ -48,6 +53,73 @@ const MTL_CB_ERROR_DEVICE_REMOVED: i64 = 11;
 const MTL_CB_ERROR_STACK_OVERFLOW: i64 = 12;
 /// `MTLCommandBufferErrorDomain`, the domain of every error Metal gives a failed command buffer.
 const MTL_CB_ERROR_DOMAIN: &str = "MTLCommandBufferErrorDomain";
+
+/// The counts code of a completion record posted with each error status and code the host gives
+/// a failed command buffer, `(status, code, counts code)`; a record of any other pair counts as
+/// [`FAILED_OTHER`] ([`failed_code`]).
+pub(crate) const FAILED_CODES: [(u32, i64, &str); 6] = [
+    (
+        RGFX_CB_INTERNAL,
+        MTL_CB_ERROR_INTERNAL,
+        "command-buffers-failed-internal",
+    ),
+    (
+        RGFX_CB_TIMEOUT,
+        MTL_CB_ERROR_TIMEOUT,
+        "command-buffers-failed-timeout",
+    ),
+    (
+        RGFX_CB_PAGE_FAULT,
+        MTL_CB_ERROR_PAGE_FAULT,
+        "command-buffers-failed-page-fault",
+    ),
+    (
+        RGFX_CB_ACCESS_REVOKED,
+        MTL_CB_ERROR_ACCESS_REVOKED,
+        "command-buffers-failed-access-revoked",
+    ),
+    (
+        RGFX_CB_INTERNAL,
+        MTL_CB_ERROR_OUT_OF_MEMORY,
+        "command-buffers-failed-out-of-memory",
+    ),
+    (
+        RGFX_CB_INVALID_RESOURCE,
+        MTL_CB_ERROR_INVALID_RESOURCE,
+        "command-buffers-failed-invalid-resource",
+    ),
+];
+
+/// The counts code of a completion record posted with an error status and code that
+/// [`FAILED_CODES`] does not name: Metal's not permitted, memoryless, device removed and stack
+/// overflow, which the Vulkan platform never gives.
+pub(crate) const FAILED_OTHER: &str = "command-buffers-failed-other";
+
+/// The counts code of a completion record posted with the error `status` and `code`.
+fn failed_code(status: u32, code: u32) -> &'static str {
+    FAILED_CODES
+        .iter()
+        .find(|&&(s, c, _)| s == status && c == i64::from(code))
+        .map_or(FAILED_OTHER, |&(_, _, name)| name)
+}
+
+/// `record`, made to be posted to the guest: one with an error status counted under the code of
+/// its status and code ([`failed_code`]), and logged once a boot for each such code, the rest
+/// counted (docs/conventions.md).
+fn posted(record: RgfxCbComplete) -> RgfxCbComplete {
+    if record.status != RGFX_CB_OK {
+        let code = failed_code(record.status, record.error_code);
+        reims_vgpu_vulkan::answer::count_kind(code);
+        log::warn!(
+            target: "reims_vgpu::graphics::completion", kind:% = code;
+            "a command buffer's completion tells the guest it failed, status {} and code {} \
+             ({code}; the rest are counted)",
+            record.status,
+            record.error_code
+        );
+    }
+    record
+}
 
 /// The `RGFX_CB_*` status and the `MTLCommandBufferError` code for a finished command buffer:
 /// `None` is success, `Some` the host's command-buffer error. An error of Metal's domain and
@@ -100,7 +172,7 @@ pub fn cb_complete(
     error: Option<&NsErrorText>,
 ) -> RgfxCbComplete {
     let (status, error_code) = cb_status(error);
-    RgfxCbComplete {
+    posted(RgfxCbComplete {
         header: RgfxMsgHeader {
             r#type: RGFX_EVT_CB_COMPLETE,
             size: size_of::<RgfxCbComplete>() as u32,
@@ -111,7 +183,7 @@ pub fn cb_complete(
         gpu_end_ns,
         status,
         error_code,
-    }
+    })
 }
 
 /// The completion record for the command buffer `cb_obj_id`, finished at submission `seqno` with
@@ -166,7 +238,7 @@ pub fn cb_refused_named(
 /// carries the code as its error's, and a failed buffer whose error is
 /// `MTLCommandBufferErrorNone` (0) is one Metal never gives.
 pub fn cb_failed(cb_obj_id: u64, seqno: u64) -> RgfxCbComplete {
-    RgfxCbComplete {
+    posted(RgfxCbComplete {
         header: RgfxMsgHeader {
             r#type: RGFX_EVT_CB_COMPLETE,
             size: size_of::<RgfxCbComplete>() as u32,
@@ -177,7 +249,7 @@ pub fn cb_failed(cb_obj_id: u64, seqno: u64) -> RgfxCbComplete {
         gpu_end_ns: 0,
         status: RGFX_CB_INTERNAL,
         error_code: MTL_CB_ERROR_INTERNAL as u32,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -322,5 +394,113 @@ mod tests {
             let m = cb_complete(1, 1, 0, 0, Some(&e));
             assert_eq!((m.status, m.error_code), internal, "{e:?}");
         }
+    }
+
+    /// The codes a failed record is counted under: [`FAILED_CODES`]', then [`FAILED_OTHER`].
+    fn failed_names() -> Vec<&'static str> {
+        FAILED_CODES
+            .iter()
+            .map(|&(_, _, name)| name)
+            .chain([FAILED_OTHER])
+            .collect()
+    }
+
+    /// The record `made` made, and what making it counted under each of [`failed_names`].
+    fn counting(made: impl FnOnce() -> RgfxCbComplete) -> (RgfxCbComplete, Vec<u64>) {
+        let counts = || {
+            failed_names()
+                .into_iter()
+                .map(crate::platform::counted)
+                .collect::<Vec<_>>()
+        };
+        let before = counts();
+        let record = made();
+        let after = counts();
+        let counted = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+        (record, counted)
+    }
+
+    /// One count under `name` and none under the rest, as [`counting`] reads them.
+    fn one_of(name: &str) -> Vec<u64> {
+        assert!(failed_names().contains(&name), "{name}");
+        failed_names()
+            .into_iter()
+            .map(|n| u64::from(n == name))
+            .collect()
+    }
+
+    /// A record with an error status is counted once as it is made, under the code of its status
+    /// and code: each pair the host gives a failed buffer its own, any other pair
+    /// `command-buffers-failed-other`; a record of a buffer that completed is counted under none
+    /// (docs/conventions.md). Each builder counts its record once, the unlanded decode's made
+    /// from the host's own failure's and the refused object's from a platform error's.
+    #[test]
+    fn a_failed_record_is_counted_once_by_its_status_and_code() {
+        let (m, counted) = counting(|| cb_complete(1, 1, 10, 20, None));
+        assert_eq!((m.status, counted), (RGFX_CB_OK, vec![0; 7]));
+        for (code, status, kind) in [
+            (1, RGFX_CB_INTERNAL, "internal"),
+            (2, RGFX_CB_TIMEOUT, "timeout"),
+            (3, RGFX_CB_PAGE_FAULT, "page-fault"),
+            (4, RGFX_CB_ACCESS_REVOKED, "access-revoked"),
+            (7, RGFX_CB_INTERNAL, "other"),
+            (8, RGFX_CB_INTERNAL, "out-of-memory"),
+            (9, RGFX_CB_INVALID_RESOURCE, "invalid-resource"),
+            (10, RGFX_CB_INTERNAL, "other"),
+            (11, RGFX_CB_INTERNAL, "other"),
+            (12, RGFX_CB_INTERNAL, "other"),
+            // An error Metal never gives a failed buffer is its internal error.
+            (5, RGFX_CB_INTERNAL, "internal"),
+        ] {
+            let (m, counted) = counting(|| cb_complete(1, 1, 10, 20, Some(&cb_error(code))));
+            let name = format!("command-buffers-failed-{kind}");
+            assert_eq!(m.status, status, "{code}");
+            assert_eq!(counted, one_of(&name), "{code}");
+        }
+        // The host's own failure, and a decode whose picture did not land.
+        let internal = one_of("command-buffers-failed-internal");
+        assert_eq!(counting(|| cb_failed(1, 1)).1, internal);
+        assert_eq!(counting(|| cb_unlanded(1, 1, 10, 20)).1, internal);
+        assert_eq!(
+            counting(|| cb_refused_named(1, 1, 10, 20, true)).1,
+            one_of("command-buffers-failed-out-of-memory"),
+            "a refused object named, refused for memory"
+        );
+        assert_eq!(
+            counting(|| cb_refused_named(1, 1, 10, 20, false)).1,
+            one_of("command-buffers-failed-invalid-resource"),
+            "a refused object named, refused for another cause"
+        );
+    }
+
+    /// Each code's first failed record is logged at WARN once a boot, naming its code, and the
+    /// rest at debug: two records of one code and one of another make two lines; a record of a
+    /// buffer that completed makes none.
+    #[test]
+    fn a_failed_record_is_logged_once_for_each_code() {
+        use reims_vgpu_vulkan::core::logging;
+        use reims_vgpu_vulkan::core::sync::Mutex;
+        use std::sync::Arc;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        cb_failed(1, 1);
+        cb_complete(2, 2, 0, 0, Some(&cb_error(MTL_CB_ERROR_INTERNAL)));
+        cb_complete(3, 3, 0, 0, Some(&cb_error(MTL_CB_ERROR_TIMEOUT)));
+        cb_complete(4, 4, 0, 0, None);
+        logging::clear_hook();
+        let lines = lines.lock().clone();
+        let said: Vec<_> = (lines.iter())
+            .filter(|line| line.contains("tells the guest it failed"))
+            .collect();
+        assert_eq!(said.len(), 2, "{lines:?}");
+        let internal = "(command-buffers-failed-internal;";
+        let timeout = "(command-buffers-failed-timeout;";
+        assert!(said[0].contains(internal), "{said:?}");
+        assert!(said[1].contains(timeout), "{said:?}");
     }
 }

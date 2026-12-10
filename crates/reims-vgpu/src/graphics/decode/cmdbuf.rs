@@ -9036,29 +9036,23 @@ mod tests {
         assert_eq!(times, [(140, 5_000_000_000, 5_002_000_000), (141, 0, 0)]);
     }
 
-    /// A command buffer that ends with an error keeps in its record the GPU times its platform
-    /// gave it, unchanged, whichever layer failed it: an error the platform gives (its runtime's,
-    /// or the platform's own for a buffer its runtime completed), a buffer that named an object
-    /// whose create the host refused, a video decode whose picture did not land, and a buffer
-    /// committed in parts one of whose parts failed (its parts' GPU time summed from its first
-    /// part's start, as a completed one's). This is what Metal answers, measured: a buffer its GPU
-    /// ran and then failed spans the run (an M3 Max under macOS 27.0.1, potluck job m3-max-97117;
-    /// an AMD Radeon Pro 5300M and an Intel UHD Graphics 630 under macOS 26.7.1, m3-max-97118:
-    /// `oracle_failways`, docs/graphics-kext/dgpu-oracle.md, Q54); only a buffer the watchdog
-    /// ended spans 0 (Q8), and the platform gives such a one none. Metal's header names no GPU
-    /// times for an `Error` buffer, so its words decide nothing here: the measurement does.
-    #[test]
-    fn a_failed_buffer_s_record_keeps_the_gpu_times_its_platform_gave() {
-        use super::super::refused::Cause;
-        use reims_vgpu_graphics::wire::RGFX_CB_PAGE_FAULT;
-        use reims_vgpu_vulkan::core::platform::types::NsErrorText;
-        let error = |code| NsErrorText {
+    /// Metal's command-buffer error of `code`, as a platform gives a failed buffer.
+    fn cb_error_of(code: i64) -> reims_vgpu_vulkan::core::platform::types::NsErrorText {
+        reims_vgpu_vulkan::core::platform::types::NsErrorText {
             domain: "MTLCommandBufferErrorDomain".to_owned(),
             code,
             description: String::new(),
-        };
-        // Whole buffers, each run 2 ms on the platform's clock and completed as `ends` says:
-        // with no error, or with the platform's error of that code.
+        }
+    }
+
+    /// The records of whole buffers, each run 2 ms on the platform's clock from 5 s and completed
+    /// as it says: 200 with no error; 201, 202 and 203 with the platform's `Internal` (an innocent
+    /// victim, or a command the platform refused), `OutOfMemory` (memory refused at a use) and
+    /// `InvalidResource` (a texture of `Memoryless` storage used); 204 and 205 with no error of
+    /// the platform's, each having named a texture whose create the host refused, for another
+    /// cause and for memory.
+    fn failing_whole_buffers() -> Vec<RgfxCbComplete> {
+        use super::super::refused::Cause;
         let (p, mut dec) = setup();
         let device = p.device();
         let captured = Arc::new(Mutex::new(Vec::<RgfxCbComplete>::new()));
@@ -9094,7 +9088,7 @@ mod tests {
             );
             let (status, failed) = match ends {
                 None => (CommandBufferStatus::COMPLETED, None),
-                Some(code) => (CommandBufferStatus::ERROR, Some(error(code))),
+                Some(code) => (CommandBufferStatus::ERROR, Some(cb_error_of(code))),
             };
             assert!(
                 p.world()
@@ -9112,32 +9106,12 @@ mod tests {
         // completed with no error of its own.
         run(204, &attaching(9), None);
         run(205, &attaching(10), None);
-        let whole: Vec<_> = (captured.lock().iter())
-            .map(|r| {
-                (
-                    r.cb_obj_id,
-                    r.status,
-                    r.error_code,
-                    r.gpu_start_ns,
-                    r.gpu_end_ns,
-                )
-            })
-            .collect();
-        let ran = (5_000_000_000, 5_002_000_000);
-        assert_eq!(
-            whole,
-            [
-                (200, RGFX_CB_OK, 0, ran.0, ran.1),
-                (201, RGFX_CB_INTERNAL, 1, ran.0, ran.1),
-                (202, RGFX_CB_INTERNAL, 8, ran.0, ran.1),
-                (203, RGFX_CB_INVALID_RESOURCE, 9, ran.0, ran.1),
-                (204, RGFX_CB_INVALID_RESOURCE, 9, ran.0, ran.1),
-                (205, RGFX_CB_INTERNAL, 8, ran.0, ran.1),
-            ],
-            "a failed buffer keeps its GPU run"
-        );
+        captured.lock().clone()
+    }
 
-        // A video decode whose picture did not land, its buffer run 2 µs.
+    /// The record of buffer 206, run from 7 to 9 µs on the platform's clock, whose video
+    /// decode's picture did not land.
+    fn failing_unlanded_decode() -> RgfxCbComplete {
         let (p, mut dec) = setup();
         let device = p.device();
         let seen = Arc::new(VideoSeen::default());
@@ -9187,19 +9161,12 @@ mod tests {
         assert_eq!(committed.len(), 1);
         assert!(p.world().set_gpu_times(committed[0], 7_000, 9_000));
         p.world().complete_all(CompleteOn::Caller);
-        let r = captured.lock()[0];
-        assert_eq!(
-            (r.cb_obj_id, r.status, r.error_code),
-            (206, RGFX_CB_INTERNAL, 1)
-        );
-        assert_eq!(
-            (r.gpu_start_ns, r.gpu_end_ns),
-            (7_000, 9_000),
-            "an unlanded decode's buffer keeps its GPU run"
-        );
+        captured.lock()[0]
+    }
 
-        // A buffer committed in three parts, its second failed: its parts' GPU time summed from
-        // its first part's start, 10 + 15 + 15.
+    /// The record of buffer 207, committed in three parts run from 110 to 120, 125 to 140 and 145
+    /// to 160 on the platform's clock, its second failed with a page fault.
+    fn failing_split_part() -> RgfxCbComplete {
         let Split {
             p,
             mut dec,
@@ -9220,14 +9187,126 @@ mod tests {
         let failed = CommandBufferStatus::ERROR;
         assert!(
             p.world()
-                .complete(parts[1], failed, Some(error(3)), CompleteOn::Caller)
+                .complete(parts[1], failed, Some(cb_error_of(3)), CompleteOn::Caller)
         );
         p.world().complete_all(CompleteOn::Caller);
-        let r = records.lock()[0];
+        records.lock()[0]
+    }
+
+    /// A command buffer that ends with an error keeps in its record the GPU times its platform
+    /// gave it, unchanged, whichever layer failed it: an error the platform gives (its runtime's,
+    /// or the platform's own for a buffer its runtime completed), a buffer that named an object
+    /// whose create the host refused, a video decode whose picture did not land, and a buffer
+    /// committed in parts one of whose parts failed (its parts' GPU time summed from its first
+    /// part's start, as a completed one's). This is what Metal answers, measured: a buffer its GPU
+    /// ran and then failed spans the run (an M3 Max under macOS 27.0.1, potluck job m3-max-97117;
+    /// an AMD Radeon Pro 5300M and an Intel UHD Graphics 630 under macOS 26.7.1, m3-max-97118:
+    /// `oracle_failways`, docs/graphics-kext/dgpu-oracle.md, Q54); only a buffer the watchdog
+    /// ended spans 0 (Q8), and the platform gives such a one none. Metal's header names no GPU
+    /// times for an `Error` buffer, so its words decide nothing here: the measurement does.
+    #[test]
+    fn a_failed_buffer_s_record_keeps_the_gpu_times_its_platform_gave() {
+        use reims_vgpu_graphics::wire::RGFX_CB_PAGE_FAULT;
+        let whole: Vec<_> = (failing_whole_buffers().iter())
+            .map(|r| {
+                (
+                    r.cb_obj_id,
+                    r.status,
+                    r.error_code,
+                    r.gpu_start_ns,
+                    r.gpu_end_ns,
+                )
+            })
+            .collect();
+        let ran = (5_000_000_000, 5_002_000_000);
+        assert_eq!(
+            whole,
+            [
+                (200, RGFX_CB_OK, 0, ran.0, ran.1),
+                (201, RGFX_CB_INTERNAL, 1, ran.0, ran.1),
+                (202, RGFX_CB_INTERNAL, 8, ran.0, ran.1),
+                (203, RGFX_CB_INVALID_RESOURCE, 9, ran.0, ran.1),
+                (204, RGFX_CB_INVALID_RESOURCE, 9, ran.0, ran.1),
+                (205, RGFX_CB_INTERNAL, 8, ran.0, ran.1),
+            ],
+            "a failed buffer keeps its GPU run"
+        );
+        let r = failing_unlanded_decode();
+        assert_eq!(
+            (r.cb_obj_id, r.status, r.error_code),
+            (206, RGFX_CB_INTERNAL, 1)
+        );
+        assert_eq!(
+            (r.gpu_start_ns, r.gpu_end_ns),
+            (7_000, 9_000),
+            "an unlanded decode's buffer keeps its GPU run"
+        );
+        // Its parts' GPU time summed from its first part's start, 10 + 15 + 15.
+        let r = failing_split_part();
         assert_eq!(
             (r.cb_obj_id, r.status, r.gpu_start_ns, r.gpu_end_ns),
             (207, RGFX_CB_PAGE_FAULT, 110, 150),
             "a buffer whose part failed keeps its parts' GPU run"
+        );
+    }
+
+    /// A command buffer whose record tells the guest it failed is counted once, under the code of
+    /// the record's status and code, on each path that fails one: the platform's error, an object
+    /// named whose create the host refused, a video decode whose picture did not land, and a part
+    /// of a buffer committed in parts; one that completed is counted under none
+    /// (`completion::FAILED_CODES`, docs/conventions.md).
+    #[test]
+    fn a_failed_buffer_s_record_is_counted_once_by_its_status_and_code() {
+        use super::super::super::completion::{FAILED_CODES, FAILED_OTHER};
+        let names: Vec<&str> = FAILED_CODES
+            .iter()
+            .map(|&(_, _, name)| name)
+            .chain([FAILED_OTHER])
+            .collect();
+        let counts = || {
+            names
+                .iter()
+                .map(|name| crate::platform::counted(name))
+                .collect::<Vec<_>>()
+        };
+        // What `made` counted under each name.
+        let counted = |made: &dyn Fn() -> Vec<RgfxCbComplete>| {
+            let before = counts();
+            made();
+            let after = counts();
+            after
+                .iter()
+                .zip(&before)
+                .map(|(a, b)| a - b)
+                .collect::<Vec<_>>()
+        };
+        // `told`'s counts under their names, none under the rest.
+        let only = |told: &[(&str, u64)]| {
+            let mut wanted = vec![0; names.len()];
+            for &(name, k) in told {
+                let at = names.iter().position(|n| *n == name);
+                wanted[at.expect(name)] = k;
+            }
+            wanted
+        };
+        assert_eq!(
+            counted(&failing_whole_buffers),
+            only(&[
+                ("command-buffers-failed-internal", 1),
+                ("command-buffers-failed-out-of-memory", 2),
+                ("command-buffers-failed-invalid-resource", 2),
+            ]),
+            "the platform's errors and the refused objects named, one buffer completed"
+        );
+        assert_eq!(
+            counted(&|| vec![failing_unlanded_decode()]),
+            only(&[("command-buffers-failed-internal", 1)]),
+            "a decode whose picture did not land"
+        );
+        assert_eq!(
+            counted(&|| vec![failing_split_part()]),
+            only(&[("command-buffers-failed-page-fault", 1)]),
+            "a buffer one of whose parts failed, counted once"
         );
     }
 

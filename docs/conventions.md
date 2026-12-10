@@ -190,6 +190,12 @@ repeats the ones code cites.
     protocol error; one of a context closed before it came is owed
     nothing, and not counted), and
     `decode-faulted`, those a raise kept it from, each kind's first logged;
+    `command-buffers-failed-<code>`, the completion records posted to the
+    guest with an error status, by their status and code (`internal`,
+    `timeout`, `page-fault`, `access-revoked`, `out-of-memory` and
+    `invalid-resource`, each the pair the host gives a failed buffer, and
+    `other` for any other pair), each code's first logged: a diagnostic of
+    what the guest is told, no degradation (`graphics/completion.rs`);
     `refused-object-named`, each use of an object whose posted create the
     host refused, what named it dropped (`graphics/decode/refused.rs`);
     `uploads-written-dropped`, an `UPLOADS_WRITTEN` record of no `Managed`
