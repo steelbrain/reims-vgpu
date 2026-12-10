@@ -74,8 +74,13 @@
 //!   `taken` and then reads `waited`, each sequentially consistent, so at least one of the two
 //!   sees the other.
 //! - **Nothing waits for good.** A named buffer that does not run still signals: a stand-in
-//!   signals at its seqno, and a buffer with none gets a command buffer of its own on its queue
-//!   that only signals ([`SurfaceOrder::release`]). A queue's destroy and its context's close
+//!   signals at its seqno, and a buffer with none, or whose stand-in the platform refused before
+//!   its commit, gets a command buffer of its own on its queue that only signals
+//!   ([`SurfaceOrder::release`]). A signal decided for a buffer, or for its stand-in, whose
+//!   command buffer the platform then refused before its commit is decided again
+//!   ([`Marks::unsent`]): the stand-in's or the release's signal stands for it, where the order
+//!   would otherwise read the queue signalled through that seqno. A queue's destroy and its
+//!   context's close
 //!   signal the highest value waited for of it ([`SurfaceOrder::ended`]). A queue the host does
 //!   not hold, or a seqno past every one its ring has published, names no buffer and waits for
 //!   nothing, so a slot a process left as it died, or one written wrong, holds nothing.
@@ -93,7 +98,8 @@
 //!   set.
 //! - **A signal never overtakes the queue's work.** Each value is signalled by a command buffer on
 //!   the queue's own host queue, after the work committed there before it. A CPU set stands in only
-//!   for a queue that makes no command buffer, and waits on the CPU first for the timeline to
+//!   for a queue that makes no command buffer, or whose command buffer made only to signal the
+//!   platform refused before its commit, and waits on the CPU first for the timeline to
 //!   reach what the queue's committed buffers signal, so it releases no waiter before them either
 //!   ([`Release::signal`]). The settle's set at the device's reset (above) waits for none of
 //!   them: the work is the rebooted guest's no more, and the settle waits for all of it.
@@ -295,11 +301,24 @@ impl Marks {
     }
 
     /// Notes the queue's buffer at `seqno` taken; whether it need signal nothing, for it holds no
-    /// op: no buffer of another queue waits past what the queue signalled. Where not, the buffer
-    /// signals under the order's lock ([`SurfaceOrder::signal`]).
+    /// op: no buffer of another queue waits past what the queue signalled, and no signal at
+    /// `seqno` was left uncommitted ([`Self::unsent`]). Where not, the buffer signals under the
+    /// order's lock ([`SurfaceOrder::signal`]).
     pub(crate) fn quiet(&self, seqno: u64) -> bool {
         self.taken.fetch_max(seqno, Ordering::SeqCst);
-        self.waited.load(Ordering::SeqCst) <= self.signalled.load(Ordering::SeqCst)
+        let waited = self.waited.load(Ordering::SeqCst);
+        let signalled = self.signalled.load(Ordering::SeqCst);
+        waited <= signalled && !self.unsent(seqno, signalled)
+    }
+
+    /// Whether the signal at `seqno`, which `signalled` (as read) counts, is one a command
+    /// buffer encoded and the platform then refused before its commit: the buffer at `seqno`, or
+    /// its stand-in, raised after its signal was decided, at a handler's add or at its commit.
+    /// Its stand-in, or the release for it, signals again ([`SurfaceOrder::signal_due`]), as
+    /// nothing else of the queue would: a later buffer that holds no op reads the queue signalled
+    /// through `seqno`.
+    fn unsent(&self, seqno: u64, signalled: u64) -> bool {
+        signalled == seqno && self.committed.load(Ordering::Acquire) < seqno
     }
 
     /// Whether the queue's buffers through `seqno` have finished, as far as its timeline's
@@ -380,11 +399,16 @@ pub(crate) struct Release<P: Platform> {
 
 impl<P: Platform> Release<P> {
     /// Signals the timeline to its value with a command buffer of `host_queue` holding that alone,
-    /// after the queue's work before it. Where there is no queue or it makes no command buffer (the
-    /// platform out of memory), sets it on the CPU, once the timeline has reached what the queue's
+    /// after the queue's work before it. Where there is no queue, it makes no command buffer (the
+    /// platform out of memory), or the platform refuses that command buffer before its commit (a
+    /// raise, or a death in its refusal scope, at its make, its signal's encode, its handler's add
+    /// or its commit; logged), sets it on the CPU, once the timeline has reached what the queue's
     /// command buffers committed before the release was decided signal, as the command buffer's
     /// signal would have come after them: waiting on the CPU, with no lock held, until it has or a
-    /// reset of the device comes (`cancel`), which ends every wait for another queue's buffers.
+    /// reset of the device comes (`cancel`), which ends every wait for another queue's buffers. A
+    /// refused command buffer is never committed, so it signals nothing: without the set, a
+    /// buffer of another queue waiting for the value would wait until the queue's next signal, its
+    /// end or the reset.
     pub(crate) fn signal(
         self,
         host_queue: Option<&P::CommandQueue>,
@@ -396,39 +420,54 @@ impl<P: Platform> Release<P> {
             value,
             after,
         } = self;
-        let cb = match host_queue {
-            Some(q) => q.command_buffer(ON)?,
-            None => None,
-        };
-        match cb {
-            Some(cb) => {
-                cb.encode_signal(Some(EventRef::Shared(&event)), value)?;
-                let done = Arc::clone(&marks);
-                // Raised as the platform sees the signal's buffer done, with no handler thread
-                // woken between.
-                cb.add_completion_seen_handler(
-                    ON,
-                    Box::new(move |_: CompletedInfo| {
-                        done.done.fetch_max(value, Ordering::AcqRel);
-                    }),
-                )?;
-                cb.commit(ON)?;
-                marks.committed.fetch_max(value, Ordering::AcqRel);
-            }
-            None => {
-                let begun = cancel.now();
-                while marks.done.load(Ordering::Acquire) < after && !cancel.cut_since(begun) {
-                    if event.wait_until_signaled_value(after, CPU_WAIT_SLICE_MS) {
-                        break;
-                    }
-                }
-                event.set_signaled_value(value)?;
-                marks.done.fetch_max(value, Ordering::AcqRel);
-                marks.committed.fetch_max(value, Ordering::AcqRel);
+        if let Some(queue) = host_queue {
+            match super::refusing(|| signal_on::<P>(queue, &event, &marks, value)) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(raise) => log::warn!(
+                    target: "reims_vgpu::graphics", kind:% = raise;
+                    "a command buffer made to signal a queue's surface timeline for a buffer that \
+                     did not run was refused, and the timeline is set on the CPU: {raise}"
+                ),
             }
         }
+        let begun = cancel.now();
+        while marks.done.load(Ordering::Acquire) < after && !cancel.cut_since(begun) {
+            if event.wait_until_signaled_value(after, CPU_WAIT_SLICE_MS) {
+                break;
+            }
+        }
+        event.set_signaled_value(value)?;
+        marks.done.fetch_max(value, Ordering::AcqRel);
+        marks.committed.fetch_max(value, Ordering::AcqRel);
         Ok(())
     }
+}
+
+/// Has a command buffer of `queue` holding a signal of `event` to `value` alone signal it, after
+/// the queue's work before it, raising `marks`' `done` as it ends ([`Release::signal`]); false
+/// where the queue makes no command buffer.
+fn signal_on<P: Platform>(
+    queue: &P::CommandQueue,
+    event: &P::SharedEvent,
+    marks: &Arc<Marks>,
+    value: u64,
+) -> RaiseResult<bool> {
+    let Some(cb) = queue.command_buffer(ON)? else {
+        return Ok(false);
+    };
+    cb.encode_signal(Some(EventRef::Shared(event)), value)?;
+    let done = Arc::clone(marks);
+    // Raised as the platform sees the signal's buffer done, with no handler thread woken between.
+    cb.add_completion_seen_handler(
+        ON,
+        Box::new(move |_: CompletedInfo| {
+            done.done.fetch_max(value, Ordering::AcqRel);
+        }),
+    )?;
+    cb.commit(ON)?;
+    marks.committed.fetch_max(value, Ordering::AcqRel);
+    Ok(true)
 }
 
 /// A set of a queue's timeline on the CPU at the device's reset, decided under the order's lock
@@ -1248,9 +1287,10 @@ impl<P: Platform> SurfaceOrder<P> {
         })
     }
 
-    /// Notes queue `queue`'s buffer at `seqno` taken; where it is to signal (it `names` the op, or
-    /// a buffer of another queue waits past what the queue has signalled, and nothing after it
-    /// signalled), the queue's timeline and marks, its signal counted in them.
+    /// Notes queue `queue`'s buffer at `seqno` taken; where it is to signal (it `names` the op, a
+    /// buffer of another queue waits past what the queue has signalled, or a signal decided at
+    /// `seqno` was never committed, [`Marks::unsent`]; and nothing after it signalled), the
+    /// queue's timeline and marks, its signal counted in them.
     fn signal_due(
         &mut self,
         device: &P::Device,
@@ -1262,7 +1302,10 @@ impl<P: Platform> SurfaceOrder<P> {
         let marks = Arc::clone(&q.marks);
         marks.taken.fetch_max(seqno, Ordering::SeqCst);
         let signalled = marks.signalled.load(Ordering::Acquire);
-        if !(names || marks.waited.load(Ordering::SeqCst) > signalled) || seqno < signalled {
+        let due = names
+            || marks.waited.load(Ordering::SeqCst) > signalled
+            || marks.unsent(seqno, signalled);
+        if !due || seqno < signalled {
             return None;
         }
         let event = q.event(device)?.clone_ref();
@@ -1871,6 +1914,131 @@ mod tests {
             .collect();
         assert_eq!(set, [(a, 2)], "set on the CPU once A's buffer 1 finished");
         assert_eq!(r.timeline(A)[0..2], [2, 2]);
+    }
+
+    /// What a buffer of another queue waits for of a buffer that did not run is signalled though
+    /// the platform refuses, before its commit, a command buffer that was to signal it: a
+    /// stand-in refused at its make, or at its commit after its signal was encoded, has a command
+    /// buffer of its own on its queue signal; the stand-in of a buffer that holds no op, whose
+    /// commit was refused after its signal was encoded, signals; and where the command buffer
+    /// made only to signal is refused too, the timeline is set on the CPU. Else the waiter waits
+    /// on the GPU until a later signal of the queue, its end or the device's reset: here, every
+    /// command buffer committed has run and the timeline stays below the value waited for.
+    #[test]
+    fn a_signal_the_platform_refused_before_its_commit_is_made_again() {
+        let raise = || Step::raise("NSInternalInconsistencyException", "refused");
+        let unknown_op = RgfxOpHeader {
+            tag: 0x0fff,
+            flags: 0,
+            len: 8,
+        };
+        let faults = ops(Some(&[]), unknown_op.as_bytes());
+        /// Calls the platform answers so, in order.
+        type Answers<'s> = Vec<(&'s str, Step)>;
+        // (case, A's buffer's ops, what the platform answers its walk, then its stand-in).
+        let cases: [(&str, Vec<u8>, Answers<'_>, Answers<'_>); 5] = [
+            (
+                "a stand-in refused at its make",
+                faults.clone(),
+                vec![],
+                vec![("commandBuffer", raise())],
+            ),
+            (
+                "a stand-in refused at its commit, its signal encoded",
+                faults.clone(),
+                vec![],
+                vec![("commit", raise())],
+            ),
+            (
+                "a buffer of no op refused at its commit, its signal encoded",
+                ops(None, &[]),
+                vec![("commit", raise())],
+                vec![],
+            ),
+            (
+                "no stand-in made, and the signal's command buffer refused at its make",
+                faults.clone(),
+                vec![],
+                vec![("commandBuffer", Step::Nil), ("commandBuffer", raise())],
+            ),
+            (
+                "a stand-in refused at its make, and the signal's command buffer too",
+                faults,
+                vec![],
+                vec![("commandBuffer", raise()), ("commandBuffer", raise())],
+            ),
+        ];
+        let mut stalled = Vec::new();
+        for (case, ops_a, walk, stand_in) in cases {
+            let mut r = rig();
+            // B's buffer waits on the GPU for A's at seqno 9, which the host has not taken.
+            let (_, calls) = r.commit(B, 1, &ops(Some(&[(A, 9)]), &[]));
+            let (a, event) = {
+                let order = r.dec.shared.surface_order.lock();
+                let (event, _) = order.state(A).unwrap();
+                (Arg::obj(&event).as_obj().unwrap().0, event)
+            };
+            assert_eq!(events(&calls, WAIT), [(a, 9)], "{case}");
+
+            let message = message(A, 9, &ops_a);
+            r.dec.set_context(Some(context(A)));
+            for (sel, step) in walk {
+                r.p.script().push(sel, step);
+            }
+            let walked = refusing(|| r.dec.decode(&r.device, &message));
+            assert!(!matches!(walked, Ok(Ok(()))), "{case}: A's buffer ran");
+            for (sel, step) in stand_in {
+                r.p.script().push(sel, step);
+            }
+            let _ = refusing(|| r.dec.stand_in_for_failed(&r.device, &message));
+            // Each refusal scripted was met: the command buffers it was to refuse were asked for.
+            let unmet = r.p.script().pending();
+
+            r.p.world().complete_all(CompleteOn::Caller);
+            let (value, timeline) = (event.signaled_value(), r.timeline(A));
+            if value < 9 || timeline[1] < 9 || unmet != 0 {
+                stalled.push(format!(
+                    "{case}: value {value}, timeline {timeline:?}, refusals unmet {unmet}"
+                ));
+            }
+        }
+        assert!(
+            stalled.is_empty(),
+            "A's buffer at 9 left unsignalled, B's wait for it held: {stalled:#?}"
+        );
+    }
+
+    /// A queue's destroy whose last signal's command buffer the platform refuses before its
+    /// commit sets the queue's timeline on the CPU to the highest value a buffer of another queue
+    /// waits for of it, which would otherwise wait on the GPU until the device's reset
+    #[test]
+    fn a_queue_gone_whose_last_signal_is_refused_sets_its_timeline_on_the_cpu() {
+        let mut r = rig();
+        let _ = r.commit(B, 1, &ops(Some(&[(A, 12)]), &[]));
+        let (event, _) = r.dec.shared.surface_order.lock().state(A).unwrap();
+        let a = Arg::obj(&event).as_obj().unwrap().0;
+        let destroy = RgfxObjectDestroy {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_OBJECT_DESTROY,
+                size: size_of::<RgfxObjectDestroy>() as u32,
+                seqno: 0,
+            },
+            obj_id: A,
+        };
+        r.dec.set_context(Some(1));
+        r.p.script().push(
+            "commandBuffer",
+            Step::raise("NSInternalInconsistencyException", "refused"),
+        );
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
+        let set: Vec<(u64, u64)> = (r.p.call_log().since(mark).iter())
+            .filter(|c| c.sel == SET)
+            .map(|c| (c.obj.0, c.args[0].as_u64().unwrap_or(0)))
+            .collect();
+        assert_eq!(set, [(a, 12)], "set on the CPU");
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(event.signaled_value(), 12, "B's wait for A's buffer 12 held");
     }
 
     /// A queue's destroy, and its context's close, signal the highest value a buffer of another

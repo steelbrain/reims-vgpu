@@ -2754,7 +2754,13 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// its values, on the GPU or in the guest, waits for good. `Ok(false)` where there is none,
     /// and the caller posts the failure at once, once the work handed off is done
     /// ([`GraphicsDecoder::wait_for_hand_offs`]): a message too short to name its queue, and a
-    /// queue the process does not hold or that makes no command buffer.
+    /// queue the process does not hold or that makes no command buffer. Where the platform
+    /// refuses the stand-in before its commit (a raise, or a death in its refusal scope, at its
+    /// make, an op's encode, its signal, a handler's add or its commit), its raise is answered,
+    /// and the caller posts the failure at once as where there is none; what a buffer of another
+    /// queue may wait for of it on the GPU is signalled all the same, as for a buffer with no
+    /// stand-in ([`Self::order_release`]): else that wait would last until a later buffer of the
+    /// queue signals, the queue ends or the device resets.
     pub(crate) fn stand_in_for_failed(
         &self,
         device: &P::Device,
@@ -2780,6 +2786,39 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(counts) = self.queue_counts(queue_obj_id) else {
             return Ok(false);
         };
+        let stood_in = refusing(|| self.stand_in(device, &m, ops, names, (queue, counts, drain)));
+        if stood_in.is_err() {
+            // In its turn, as its own signal would have been decided: a signal the stand-in
+            // encoded is decided again, as it was never committed ([`Marks::quiet`]).
+            self.wait_turn();
+            let marks = Some(&*counts.order);
+            if let Err(raise) =
+                self.order_release(device, queue_obj_id, marks, seqno, names, Some(queue))
+            {
+                log::warn!(
+                    target: "reims_vgpu::graphics", kind:% = raise;
+                    "queue {queue_obj_id:#x}'s surface timeline was to be signalled for its \
+                     buffer at seqno {seqno}, whose stand-in was refused, and the signal \
+                     faulted: {raise}"
+                );
+            }
+        }
+        stood_in
+    }
+
+    /// [`Self::stand_in_for_failed`]'s stand-in for the buffer `m`, of `ops`, which `names` the
+    /// order's op or not, on `queue`, whose counts are `counts`, holding `drain` (its context's)
+    /// until its completion handler has run: `Ok(false)` where the queue makes no command buffer,
+    /// with the release of what may be waited for of it made in its stead.
+    fn stand_in(
+        &self,
+        device: &P::Device,
+        m: &RgfxCommandBuffer,
+        ops: &[u8],
+        names: bool,
+        (queue, counts, drain): (&P::CommandQueue, &QueueCounts, Option<Arc<Drain>>),
+    ) -> RaiseResult<bool> {
+        let (queue_obj_id, seqno) = (m.queue_obj_id, m.header.seqno);
         let Some(cb) = queue.command_buffer(ON)? else {
             let marks = Some(&*counts.order);
             self.wait_turn();
