@@ -76,12 +76,30 @@
 //! mapping live, those waiting to go included: a view that would pass its headroom is mapped
 //! through dma-bufs instead (`SurfaceViews::make_room_for`, `os::linux::budget`).
 //!
+//! **Teardowns timed.** A view's mapping's teardown here is the unmap of every run it maps
+//! (`HostVm::deallocate`: on Linux `munmap` a MiB at a time, each holding the process's lock on
+//! its mappings, which every thread that maps or faults in a page waits on). Its time, from
+//! before the mapping and its lease are let go of to after, on the platform's clock, is counted:
+//! [`TEARDOWNS`], their nanoseconds in all ([`TEARDOWN_NS`]), and the longest
+//! ([`TEARDOWN_NS_MOST`]) with that teardown's view's bytes ([`TEARDOWN_NS_MOST_BYTES`]) and runs
+//! ([`TEARDOWN_NS_MOST_RUNS`]), the longest over the process, set together where a teardown is
+//! longer than every one before it, so a counts line never mixes two
+//! (`reims_vgpu_vulkan::answer::count_kinds_as`): those two are values of the longest teardown,
+//! not rises, and fall where a longer teardown is of fewer bytes. One taking [`LONG_TEARDOWN`]
+//! (20 ms) or more also writes a line at debug, its time, bytes and runs, so a walk places it
+//! beside the makes and imports it may have held up. The bound of those lines: one a view torn
+//! down that held its thread 20 ms or more, and the teardowns go one at a time
+//! ([`super::surface_pages::TEARDOWN`]), so at most 50 a second. A diagnostic: nothing decides on
+//! them. The views' imports are not freed here: rt frees an import on its own block-maker thread
+//! once nothing uses it, and its deallocator then lets go of the view's hold there.
+//!
 //! [`CACHED_BYTES`]: super::surface_pages::CACHED_BYTES
 //! [`KEPT_IMPORTS`]: super::surface_pages::KEPT_IMPORTS
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
@@ -123,6 +141,59 @@ pub(crate) const BOUND_WAITS_JOBS: &str = "views-let-go-bound-waits-jobs";
 /// The code of the age's look that waited for room at the bound of [`MOST_BYTES`], or for the
 /// releases deferred before it, the jobs' bound not met as it came (no degradation).
 pub(crate) const BOUND_WAITS_BYTES: &str = "views-let-go-bound-waits-bytes";
+
+/// The code of the views' mappings torn down here (the module doc, "Teardowns timed"; no
+/// degradation).
+pub(crate) const TEARDOWNS: &str = "views-let-go-teardowns";
+
+/// The code whose count is the nanoseconds the teardowns here took, in all (no degradation).
+pub(crate) const TEARDOWN_NS: &str = "views-let-go-teardown-ns";
+
+/// The code whose count is the nanoseconds the longest teardown here took (no degradation).
+pub(crate) const TEARDOWN_NS_MOST: &str = "views-let-go-teardown-ns-most";
+
+/// The code whose count is the bytes of the view whose teardown was the longest: a value of that
+/// teardown, not a rise (no degradation).
+pub(crate) const TEARDOWN_NS_MOST_BYTES: &str = "views-let-go-teardown-ns-most-bytes";
+
+/// The code whose count is the runs of the view whose teardown was the longest: a value of that
+/// teardown, not a rise (no degradation).
+pub(crate) const TEARDOWN_NS_MOST_RUNS: &str = "views-let-go-teardown-ns-most-runs";
+
+/// How long a teardown takes at least to write its line at debug (the module doc, "Teardowns
+/// timed").
+pub(crate) const LONG_TEARDOWN: Duration = Duration::from_millis(20);
+
+/// The longest teardown so far over the process: its nanoseconds, its view's bytes and runs.
+static LONGEST: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
+
+/// A view's mapping's teardown of `bytes` and `runs` took `took` (the module doc, "Teardowns
+/// timed"): counted, the longest's codes set where it is longer than every one before it, and
+/// its line written where it took [`LONG_TEARDOWN`] or more.
+fn torn_down(took: Duration, bytes: u64, runs: u64) {
+    let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
+    reims_vgpu_vulkan::answer::count_kind(TEARDOWNS);
+    reims_vgpu_vulkan::answer::count_kind_by(TEARDOWN_NS, ns);
+    {
+        let mut longest = LONGEST.lock();
+        if longest.is_none_or(|(most, _, _)| ns > most) {
+            *longest = Some((ns, bytes, runs));
+            reims_vgpu_vulkan::answer::count_kinds_as(&[
+                (TEARDOWN_NS_MOST, ns),
+                (TEARDOWN_NS_MOST_BYTES, bytes),
+                (TEARDOWN_NS_MOST_RUNS, runs),
+            ]);
+        }
+    }
+    if took >= LONG_TEARDOWN {
+        log::debug!(
+            target: TARGET,
+            "a view's mapping torn down on the views' let-go worker in {} us: {bytes:#x} bytes, \
+             {runs} runs",
+            took.as_micros()
+        );
+    }
+}
 
 /// The target of the debug lines here: the `SURFACE_PAGES`' own, which a boot that times them
 /// logs at debug.
@@ -272,12 +343,15 @@ impl Load {
 }
 
 /// A value handed over, and its share of the load, which it leaves once the value is let go of,
-/// a refused release's included; and, a release's, when it was handed over on ring 0.
+/// a refused release's included; and, a release's, when it was handed over on ring 0; and, a
+/// view's mapping's teardown's, its view's runs, the teardown timed as the value is let go of
+/// (the module doc, "Teardowns timed").
 struct Leaving<T> {
     value: Option<T>,
     bytes: u64,
     load: Arc<Load>,
     since: Option<MonoTime>,
+    runs: Option<u64>,
 }
 
 impl<T> Drop for Leaving<T> {
@@ -293,7 +367,15 @@ impl<T> Drop for Leaving<T> {
             }
         }
         let _leave = Leave(&self.load, self.bytes, self.since);
-        drop(self.value.take());
+        let value = self.value.take();
+        let Some(runs) = self.runs else {
+            drop(value);
+            return;
+        };
+        let start = (self.load.now)();
+        drop(value);
+        let took = (self.load.now)().saturating_duration_since(start);
+        torn_down(took, self.bytes, runs);
     }
 }
 
@@ -329,6 +411,7 @@ impl ViewsLetGo {
             bytes,
             load: Arc::clone(&self.load),
             since,
+            runs: None,
         }
     }
 
@@ -362,6 +445,7 @@ impl ViewsLetGo {
                 bytes,
                 load,
                 since: Some(since),
+                runs: None,
             };
             worker.drop_later(key, id, leaving);
         });
@@ -402,19 +486,22 @@ impl ViewsLetGo {
         (self.worker).drop_later(key, id, self.leaving(0, value, None));
     }
 
-    /// [`Worker::drop_from_release`] here: a view's mapping of `bytes`, whose last hold may go
-    /// inside a release of the platform's or on this worker's own threads, where a wait could
-    /// hold what makes the room: counted in the load, never waiting, bounded by the views live at
-    /// once (the module doc, "The bound"), and never let go of where it is handed over.
+    /// [`Worker::drop_from_release`] here: a view's mapping of `bytes` over `runs` runs, whose
+    /// last hold may go inside a release of the platform's or on this worker's own threads, where
+    /// a wait could hold what makes the room: counted in the load, never waiting, bounded by the
+    /// views live at once (the module doc, "The bound"), never let go of where it is handed over,
+    /// and its teardown timed (the module doc, "Teardowns timed").
     pub(crate) fn drop_from_release<T: Send + 'static>(
         &self,
         key: u64,
         id: u64,
-        bytes: u64,
+        (bytes, runs): (u64, u64),
         value: T,
     ) {
         self.load.enter(bytes, false);
-        (self.worker).drop_from_release(key, id, self.leaving(bytes, value, None));
+        let mut leaving = self.leaving(bytes, value, None);
+        leaving.runs = Some(runs);
+        (self.worker).drop_from_release(key, id, leaving);
     }
 
     /// Waits until no job here waits or runs ([`Worker::flush`]): a release deferred is handed
@@ -498,7 +585,7 @@ mod tests {
         let (tx, answered) = mpsc::channel();
         let_go.release_later(3, 3, 0, Told(3, tx));
         assert_eq!(let_go.deferred(), 1, "the third is deferred");
-        let_go.drop_from_release(4, 4, 1 << 20, ());
+        let_go.drop_from_release(4, 4, (1 << 20, 1), ());
         let_go.drop_later_unbounded(5, 5, ());
         assert_eq!(
             answered.try_recv(),
@@ -570,7 +657,7 @@ mod tests {
         }
         assert_eq!(let_go.deferred(), DEFERRED as usize, "each past the bound");
         for i in 0..TEARDOWNS {
-            let_go.drop_from_release(u64::MAX, i, 1 << 20, ());
+            let_go.drop_from_release(u64::MAX, i, (1 << 20, 1), ());
             let_go.drop_later_unbounded(2000 + i, 2000 + i, ());
         }
         assert_eq!(
@@ -630,6 +717,58 @@ mod tests {
             ),
             (1, 0, 1),
             "the release deferred, and the age's wait, at the jobs' bound"
+        );
+        assert_eq!(load(&let_go), (0, 0, 0, 0), "every job left the load");
+    }
+
+    /// A value that moves its clock on by its nanoseconds as it is let go of: a teardown that
+    /// takes that long.
+    struct Takes(Arc<AtomicU64>, u64);
+
+    impl Drop for Takes {
+        fn drop(&mut self) {
+            self.0.fetch_add(self.1, Ordering::Relaxed);
+        }
+    }
+
+    /// A view's mapping's teardown is timed as it is let go of here: the counts carry the
+    /// teardowns, their nanoseconds in all and the longest, with its view's bytes and runs, which
+    /// a longer teardown of fewer bytes sets lower, and a shorter one of more leaves as they are
+    #[test]
+    fn a_teardown_is_timed_and_the_longest_carries_its_bytes_and_runs() {
+        const MS: u64 = 1_000_000;
+        let at = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&at);
+        let now: Now = Arc::new(move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)));
+        let let_go = ViewsLetGo::bounded(100, u64::MAX, now);
+        let before = [TEARDOWNS, TEARDOWN_NS].map(counted);
+        let codes = [
+            TEARDOWN_NS_MOST,
+            TEARDOWN_NS_MOST_BYTES,
+            TEARDOWN_NS_MOST_RUNS,
+        ];
+        let longest = || codes.map(counted);
+        let mut seen = Vec::new();
+        for (ms, bytes, runs) in [(5, 1 << 20, 256), (9, 0x1000, 1), (2, 0x2232_8000, 79_248)] {
+            let took = Takes(Arc::clone(&at), ms * MS);
+            let_go.drop_from_release(u64::MAX, 0, (bytes, runs), took);
+            let_go.flush();
+            seen.push(longest());
+        }
+        assert_eq!(
+            seen,
+            [
+                [5 * MS, 1 << 20, 256],
+                [9 * MS, 0x1000, 1],
+                [9 * MS, 0x1000, 1]
+            ],
+            "the longest so far, its bytes and runs falling with a longer one of fewer"
+        );
+        let after = [TEARDOWNS, TEARDOWN_NS].map(counted);
+        assert_eq!(
+            (after[0] - before[0], after[1] - before[1]),
+            (3, 16 * MS),
+            "each teardown, and their time in all"
         );
         assert_eq!(load(&let_go), (0, 0, 0, 0), "every job left the load");
     }

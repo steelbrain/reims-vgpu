@@ -376,7 +376,17 @@ repeats the ones code cites.
     hand-over on ring 0; `views-let-go-bound-waits-jobs` and
     `views-let-go-bound-waits-bytes`, the age's looks that waited for room
     at its bound, by the bound they met: no degradation,
-    `graphics/decode/views_let_go.rs`, "The bound"), the cache of views'
+    `graphics/decode/views_let_go.rs`, "The bound"; `views-let-go-teardowns`,
+    the views' mappings torn down there, the unmap of every run each maps,
+    `views-let-go-teardown-ns`, their nanoseconds in all, and
+    `views-let-go-teardown-ns-most`, the longest, with
+    `views-let-go-teardown-ns-most-bytes` and
+    `views-let-go-teardown-ns-most-runs`, that teardown's view's bytes and
+    runs: those two are values of the longest teardown, set with it, not
+    rises, so they fall where a longer teardown is of fewer bytes, and a
+    boot's are read from its last line, as the lane gate reads every code;
+    a teardown of 20 ms or more also writes a line at debug, its time,
+    bytes and runs: a diagnostic, no degradation, "Teardowns timed"), the cache of views'
     (`views-cached-most-kib`, `views-cached-imports-most` and
     `views-cached-mappings-most`, the most KiB of guest pages, imports of
     them and kernel mappings, a mapping a run, that the views the cache kept

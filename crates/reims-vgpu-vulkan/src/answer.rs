@@ -285,6 +285,20 @@ pub fn count_kind_by(code: &'static str, n: u64) {
     }
 }
 
+/// Sets each code of `values` to its value, all under one hold of the counts, so a counts line
+/// carries all of them or none: a kind whose count is a value of one event, which may fall, such
+/// as the bytes of the longest of something whose length another of them carries, where
+/// [`count_kind_by`] only adds. A value of 0 leaves the code off the line.
+pub fn count_kinds_as(values: &[(&'static str, u64)]) {
+    let mut counted = COUNTED.lock();
+    for &(code, n) in values {
+        match counted.iter_mut().find(|(c, _)| *c == code) {
+            Some((_, k)) => *k = n,
+            None => counted.push((code, n)),
+        }
+    }
+}
+
 /// The codes of a kind of thing made, counted by [`count_made`]: how many were made, and the most
 /// live at once, which [`count_gone`] lowers the live count of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,6 +522,21 @@ mod tests {
         count_kind(code);
         count_kind(code);
         assert_eq!(counted(), Some((code.to_owned(), 2)));
+    }
+
+    /// A kind set by code ([`count_kinds_as`]) is in the degradation counts with the value it was
+    /// set to last, which may be less than before, and a value of 0 leaves it off the line
+    #[test]
+    fn a_kind_set_by_code_carries_its_last_value() {
+        let (a, b) = ("test-set-by-code-a", "test-set-by-code-b");
+        let counted = |code: &str| (degradation_counts().into_iter()).find(|(c, _)| c == code);
+        count_kinds_as(&[(a, 7), (b, 3)]);
+        assert_eq!(
+            (counted(a), counted(b)),
+            (Some((a.to_owned(), 7)), Some((b.to_owned(), 3)))
+        );
+        count_kinds_as(&[(a, 2), (b, 0)]);
+        assert_eq!((counted(a), counted(b)), (Some((a.to_owned(), 2)), None));
     }
 
     /// The counts line written again where the counts changed carries the change: a kind

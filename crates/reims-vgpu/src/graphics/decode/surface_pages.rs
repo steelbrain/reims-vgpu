@@ -767,6 +767,9 @@ struct MappingHold<P: Platform> {
     held: Option<(Arc<Mapping<P>>, Lease)>,
     /// The bytes it maps, which the views' let-go worker counts it by while it waits there.
     length: u64,
+    /// The runs of guest pages it maps, which the views' let-go worker's timing of its teardown
+    /// names (`views_let_go`, "Teardowns timed").
+    runs: u64,
     /// Where `held` is let go of; `None` where it goes where the hold does (the costs' runs).
     teardown: Option<Arc<ViewsLetGo>>,
     /// Whether `held` goes where the last hold does, whatever `teardown` says: a view the cache
@@ -782,7 +785,7 @@ impl<P: Platform> Drop for MappingHold<P> {
         };
         match self.teardown.take() {
             Some(worker) if !self.here.load(Ordering::Acquire) => {
-                worker.drop_from_release(TEARDOWN, 0, self.length, held);
+                worker.drop_from_release(TEARDOWN, 0, (self.length, self.runs), held);
             }
             _ => drop(held),
         }
@@ -851,9 +854,11 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
 pub(crate) type Lease = Arc<dyn Any + Send + Sync>;
 
 impl<P: Platform> SurfaceView<P> {
-    /// The view of `mapping`, which holds `lease` until it goes, let go of on `teardown`.
+    /// The view of `mapping`, of `runs` runs of guest pages, which holds `lease` until it goes,
+    /// let go of on `teardown`.
     pub(crate) fn new(
         mapping: Arc<Mapping<P>>,
+        runs: usize,
         lease: Lease,
         teardown: Option<Arc<ViewsLetGo>>,
     ) -> Self {
@@ -864,6 +869,7 @@ impl<P: Platform> SurfaceView<P> {
             held: Arc::new(MappingHold {
                 held: Some((mapping, lease)),
                 length,
+                runs: runs.to_u64(),
                 teardown,
                 here: AtomicBool::new(false),
             }),
@@ -3176,7 +3182,12 @@ fn map_view<P: Platform>(
     let Some(mapping) = memory.new_range_mapping(&ranges, length, 0) else {
         return Err(PagesRefusal::NotMapped);
     };
-    Ok(Arc::new(SurfaceView::new(mapping, lease, teardown)))
+    Ok(Arc::new(SurfaceView::new(
+        mapping,
+        key.len(),
+        lease,
+        teardown,
+    )))
 }
 
 /// The view of the runs `key` of the block `pages` names, through `on`'s memory, which holds its
@@ -4689,6 +4700,56 @@ pub(super) mod tests {
         assert_eq!(views.len(), (0, 0));
     }
 
+    /// A view's mapping torn down on the views' let-go worker is timed there, from before its
+    /// unmap to after, on the platform's clock: the counts carry the teardown, its nanoseconds,
+    /// and, as the longest, its time with its view's bytes and runs, so a walk tells whether a
+    /// long unmap of a large cached view of many runs held the host's makes and imports up
+    /// (`views_let_go`, "Teardowns timed")
+    #[test]
+    fn a_view_s_teardown_on_the_let_go_worker_is_timed_with_its_bytes_and_runs() {
+        use reims_vgpu_vulkan::core::testkit::{HeldCall, Step};
+        // On an RTX 3090 a cached view of 79,248 runs was let go of 38 ms before a Private make
+        // of 175.8 ms, which waited beside an import: here the unmap takes as long as that make.
+        const TOOK: std::time::Duration = std::time::Duration::from_micros(175_832);
+        const CODES: [&str; 5] = [
+            "views-let-go-teardowns",
+            "views-let-go-teardown-ns",
+            "views-let-go-teardown-ns-most",
+            "views-let-go-teardown-ns-most-bytes",
+            "views-let-go-teardown-ns-most-runs",
+        ];
+        let mut r = rig(64);
+        let page = r.page;
+        let view = pages_cycle(&mut r, BLOCK, &[(1, 1), (3, 2), (6, 1)], 10);
+        let unmap = HeldCall::new();
+        r.p.script()
+            .push("mach_vm_deallocate", Step::Hold(unmap.clone()));
+        let before = CODES.map(crate::platform::counted);
+        let at = 1_000_000_000;
+        assert!(age_at(&r, at), "unheld from here");
+        assert!(!age_at(&r, at + CACHED_IDLE_FOR), "past its age, it goes");
+        assert!(
+            unmap.reached(std::time::Duration::from_secs(10)),
+            "its mapping's unmap began on the worker"
+        );
+        r.p.virtual_clock().advance(TOOK);
+        unmap.open();
+        r.dec.flush_surfaces();
+        assert!(view.upgrade().is_none(), "the view went");
+        let after = CODES.map(crate::platform::counted);
+        let ns = u64::try_from(TOOK.as_nanos()).unwrap();
+        assert_eq!(
+            (after[0] - before[0], after[1] - before[1]),
+            (1, ns),
+            "one teardown, of the unmap's time"
+        );
+        assert_eq!(
+            [after[2], after[3], after[4]],
+            [ns, 4 * page, 3],
+            "the longest, its view's bytes and runs"
+        );
+    }
+
     /// A cached view a block holds never ages, however long it is held; its age starts at the
     /// first look that finds it unheld, a block's take of it clears it, and it goes once a look
     /// finds it unheld for [`CACHED_IDLE_FOR`] since the first look after that take
@@ -5312,7 +5373,7 @@ pub(super) mod tests {
         let before = [DEFERRED_JOBS, DEFERRED_BYTES].map(counted);
         r.dec.views_let_go().hold();
         for i in 0..MOST_WAITING as u64 {
-            (r.dec.views_let_go_bound()).drop_from_release(TEARDOWN, i, 0, ());
+            (r.dec.views_let_go_bound()).drop_from_release(TEARDOWN, i, (0, 0), ());
         }
         let (tx, answered) = mpsc::channel();
         r.dec.block_released_keeping(
