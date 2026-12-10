@@ -67,9 +67,11 @@
 //! device ID through a manifest of the stored one's file name ([`refind`]): where the stored one
 //! is gone or offers it no more, the settings name the one that does, saved, and the start says
 //! so; where none does, the start ends there, naming the GPU and how to pick another
-//! ([`crate::runtime`], `refind_gpu`). A manifest given by its path and nothing else has nothing
-//! to find again by: a start ends where the file is gone. Migrations 5 and 6 match a manifest by
-//! its whole path, once, at an update; they do not see a path that moved.
+//! ([`crate::runtime`], `refind_gpu`). QEMU's command as `reims-ctl command` prints it names
+//! the manifest so found, and saves nothing (`as_started`). A manifest given by its path and
+//! nothing else has nothing to find again by: a start ends where the file is gone. Migrations 5
+//! and 6 match a manifest by its whole path, once, at an update; they do not see a path that
+//! moved.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
