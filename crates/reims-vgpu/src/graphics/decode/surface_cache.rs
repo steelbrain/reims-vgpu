@@ -22730,6 +22730,95 @@ pub(super) mod tests {
         complete_staged(&r);
     }
 
+    /// Each way a thread lets go of the caches' lock makes the staged copies' reads it owes
+    /// ([`OwedRead`]) before anything else, so what waits for one (a release's answer, a naming,
+    /// a commit) waits only for that thread's own copy of the pages' bytes, never for good: the
+    /// lock dropped; work with it let go of ([`Locked::unlocked`]), the read made before the work
+    /// runs; and a wait on it, timed or not ([`Locked::wait_for`], [`Locked::wait`]), which makes
+    /// the read and returns rather than parking: a waker here, which wakes a parked wait after 5 s
+    /// so a failure ends, never has to. Each read copies the page's bytes as they were when it was
+    /// owed, and none of the block's is left owed
+    #[test]
+    fn every_let_go_of_the_caches_lock_makes_the_reads_it_owes_first() {
+        let r = rig(8);
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let length = r.page;
+        let page = HostPtr::from_addr(ram_at(&r, 1, 1).start);
+        let spares = Spares::<FakePlatform>::new(0, length);
+        // A read of page 1 owed under `state`, the page's bytes set to `byte` first: its piece,
+        // and what lands as it is made.
+        let owe = |state: &mut Locked<'_, FakePlatform>, byte: u8| {
+            ram_bytes(&r, 1, length, Some(byte));
+            let piece = (spares.make(&r.device, length, None).unwrap()).expect("a scratch piece");
+            let from = CopiedPages::new(&[(page, length)], length, None).expect("the page's run");
+            let places = [Place {
+                bytes: 0..length,
+                piece: 0,
+                at: 0,
+                of: 0,
+            }];
+            let from = ReadFrom::Pages(Arc::new(from));
+            let read = OwedRead::new(from, &places, std::slice::from_ref(&piece), None);
+            let made = Arc::clone(&read.made);
+            state.owed_reads.owe(BLOCK, None, Some(read));
+            (piece, made)
+        };
+        let first_byte = |piece: &Piece<FakePlatform>| {
+            // SAFETY: the piece's first Shared byte, which no GPU work uses.
+            unsafe { *piece.contents().as_ptr::<u8>() }
+        };
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let woke = AtomicBool::new(false);
+        let (made, pieces) = std::thread::scope(|scope| {
+            // Wakes a wait that parked, each 5 s, so a failure ends rather than hangs, and says so.
+            let (waking, woke) = (&caches, &woke);
+            scope.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(std::time::Duration::from_secs(5))
+                {
+                    woke.store(true, Ordering::Relaxed);
+                    waking.moved.notify_all();
+                }
+            });
+            let mut state = caches.lock();
+            let (dropped, dropped_made) = owe(&mut state, 0x31);
+            drop(state);
+            let mut state = caches.lock();
+            let (worked, worked_made) = owe(&mut state, 0x32);
+            let made_before_work = state.unlocked(|| worked_made.landed());
+            let (timed, timed_made) = owe(&mut state, 0x33);
+            state.wait_for(&caches.moved, std::time::Duration::from_secs(10));
+            let timed_landed = timed_made.landed();
+            let (waited, waited_made) = owe(&mut state, 0x34);
+            state.wait(&caches.moved);
+            let waited_landed = waited_made.landed();
+            drop(state);
+            let _ = stop.send(());
+            let made = (
+                dropped_made.landed(),
+                made_before_work,
+                timed_landed,
+                waited_landed,
+            );
+            (made, [dropped, worked, timed, waited])
+        });
+        assert_eq!(
+            (made, woke.load(Ordering::Relaxed)),
+            ((true, true, true, true), false),
+            "((made as the lock was dropped, made before the work with it let go of, made at a \
+             timed wait, made at a wait), a wait parked until the waker woke it)"
+        );
+        assert_eq!(
+            pieces.each_ref().map(first_byte),
+            [0x31, 0x32, 0x33, 0x34],
+            "each read copied the page's bytes as they were when it was owed"
+        );
+        assert!(
+            caches.lock().owed_reads.of(BLOCK).is_empty(),
+            "no read of the block is left owed"
+        );
+    }
+
     /// The transfer queue's command buffers that two threads encode commit in the order encoded,
     /// whichever thread commits them ([`Commits`]): a begin's staged fill encoded first, its read
     /// of its pages held here, goes before a second thread's fill of another block, which encodes
