@@ -206,6 +206,26 @@ mod tests {
         assert_eq!(m.error_code, 0);
     }
 
+    /// A command buffer that ends with an error keeps the GPU times its caller hands in, as a
+    /// clean finish does: every error, Metal's codes and those Metal never gives a failed buffer
+    /// alike. Metal answers a buffer its GPU ran and then failed with real times that span the run
+    /// (potluck jobs m3-max-97117 and m3-max-97118, docs/graphics-kext/dgpu-oracle.md, Q54); the
+    /// platform gives none where the GPU ran nothing, and the record then carries 0 for each.
+    #[test]
+    fn a_failed_buffer_keeps_the_gpu_times_its_caller_hands_in() {
+        let other = NsErrorText {
+            domain: String::from("NSPOSIXErrorDomain"),
+            code: 3,
+            description: String::new(),
+        };
+        let errors = (0..=13).map(cb_error).chain([cb_error(-1), other]);
+        for e in errors {
+            let m = cb_complete(7, 42, 1_000, 2_000, Some(&e));
+            assert_ne!(m.status, RGFX_CB_OK, "{e:?}");
+            assert_eq!((m.gpu_start_ns, m.gpu_end_ns), (1_000, 2_000), "{e:?}");
+        }
+    }
+
     /// Each measured boundary error maps to its own status, keeping the raw code.
     #[test]
     fn the_boundary_errors_map_one_for_one() {

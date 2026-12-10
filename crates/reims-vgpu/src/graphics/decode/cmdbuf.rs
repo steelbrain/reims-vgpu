@@ -9036,6 +9036,201 @@ mod tests {
         assert_eq!(times, [(140, 5_000_000_000, 5_002_000_000), (141, 0, 0)]);
     }
 
+    /// A command buffer that ends with an error keeps in its record the GPU times its platform
+    /// gave it, unchanged, whichever layer failed it: an error the platform gives (its runtime's,
+    /// or the platform's own for a buffer its runtime completed), a buffer that named an object
+    /// whose create the host refused, a video decode whose picture did not land, and a buffer
+    /// committed in parts one of whose parts failed (its parts' GPU time summed from its first
+    /// part's start, as a completed one's). This is what Metal answers, measured: a buffer its GPU
+    /// ran and then failed spans the run (an M3 Max under macOS 27.0.1, potluck job m3-max-97117;
+    /// an AMD Radeon Pro 5300M and an Intel UHD Graphics 630 under macOS 26.7.1, m3-max-97118:
+    /// `oracle_failways`, docs/graphics-kext/dgpu-oracle.md, Q54); only a buffer the watchdog
+    /// ended spans 0 (Q8), and the platform gives such a one none. Metal's header names no GPU
+    /// times for an `Error` buffer, so its words decide nothing here: the measurement does.
+    #[test]
+    fn a_failed_buffer_s_record_keeps_the_gpu_times_its_platform_gave() {
+        use super::super::refused::Cause;
+        use reims_vgpu_graphics::wire::RGFX_CB_PAGE_FAULT;
+        use reims_vgpu_vulkan::core::platform::types::NsErrorText;
+        let error = |code| NsErrorText {
+            domain: "MTLCommandBufferErrorDomain".to_owned(),
+            code,
+            description: String::new(),
+        };
+        // Whole buffers, each run 2 ms on the platform's clock and completed as `ends` says:
+        // with no error, or with the platform's error of that code.
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let captured = Arc::new(Mutex::new(Vec::<RgfxCbComplete>::new()));
+        let sink = Arc::clone(&captured);
+        dec.set_completion_sink(Arc::new(move |record| sink.lock().push(record)));
+        // The reference render ops, then a pass whose colour attachment is `texture`.
+        let attaching = |texture: u64| {
+            let mut body = begin_render_body();
+            let color = RgfxRenderPassColorAttachment {
+                texture_obj_id: texture,
+                load_action: 2,
+                store_action: 1,
+                clear_color_bits: [0, 0, 0, 1.0f64.to_bits()],
+                ..RgfxRenderPassColorAttachment::default()
+            };
+            body[size_of::<RgfxRenderPassDesc>()..].copy_from_slice(color.as_bytes());
+            let mut ops = render_ops();
+            ops.extend(op(RGFX_OP_ENCODER_BEGIN_RENDER, &body));
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+            ops
+        };
+        // Textures 9 and 10 stand refused, for another cause and for memory.
+        dec.refuse(9, RGFX_CMD_TEXTURE_CREATE, Cause::Other);
+        dec.refuse(10, RGFX_CMD_TEXTURE_CREATE, Cause::Memory);
+        let mut run = |cb_obj_id: u64, ops: &[u8], ends: Option<i64>| {
+            let message = command_buffer_message(cb_obj_id, cb_obj_id - 100, ops);
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            let committed = p.world().committed();
+            assert_eq!(committed.len(), 1, "{cb_obj_id}");
+            assert!(
+                p.world()
+                    .set_gpu_times(committed[0], 5_000_000_000, 5_002_000_000)
+            );
+            let (status, failed) = match ends {
+                None => (CommandBufferStatus::COMPLETED, None),
+                Some(code) => (CommandBufferStatus::ERROR, Some(error(code))),
+            };
+            assert!(
+                p.world()
+                    .complete(committed[0], status, failed, CompleteOn::Caller)
+            );
+        };
+        run(200, &render_ops(), None);
+        // The platform's errors: an innocent victim or a command the platform refused
+        // (`Internal`), memory refused at a use (`OutOfMemory`), a texture of `Memoryless`
+        // storage used (`InvalidResource`).
+        for (cb_obj_id, code) in [(201, 1), (202, 8), (203, 9)] {
+            run(cb_obj_id, &render_ops(), Some(code));
+        }
+        // A buffer that named a texture whose create the host refused, which the platform
+        // completed with no error of its own.
+        run(204, &attaching(9), None);
+        run(205, &attaching(10), None);
+        let whole: Vec<_> = (captured.lock().iter())
+            .map(|r| {
+                (
+                    r.cb_obj_id,
+                    r.status,
+                    r.error_code,
+                    r.gpu_start_ns,
+                    r.gpu_end_ns,
+                )
+            })
+            .collect();
+        let ran = (5_000_000_000, 5_002_000_000);
+        assert_eq!(
+            whole,
+            [
+                (200, RGFX_CB_OK, 0, ran.0, ran.1),
+                (201, RGFX_CB_INTERNAL, 1, ran.0, ran.1),
+                (202, RGFX_CB_INTERNAL, 8, ran.0, ran.1),
+                (203, RGFX_CB_INVALID_RESOURCE, 9, ran.0, ran.1),
+                (204, RGFX_CB_INVALID_RESOURCE, 9, ran.0, ran.1),
+                (205, RGFX_CB_INTERNAL, 8, ran.0, ran.1),
+            ],
+            "a failed buffer keeps its GPU run"
+        );
+
+        // A video decode whose picture did not land, its buffer run 2 µs.
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let seen = Arc::new(VideoSeen::default());
+        dec.set_video(Arc::new(FakeVideo(Arc::clone(&seen), p.device())));
+        let captured = Arc::new(Mutex::new(Vec::<RgfxCbComplete>::new()));
+        let sink = Arc::clone(&captured);
+        dec.set_completion_sink(Arc::new(move |record| sink.lock().push(record)));
+        assert_eq!(
+            dec.decode(&device, video_session_create(40).as_bytes())
+                .unwrap(),
+            Ok(())
+        );
+        let buffer = RgfxBufferCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_BUFFER_CREATE,
+                size: size_of::<RgfxBufferCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 6,
+            length: 65536,
+            ..RgfxBufferCreate::default()
+        };
+        assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
+        for t in [
+            surface_plane_texture(7, 0, 10, 32, 64, 16),
+            surface_plane_texture(8, 1, 30, 32 + 64 * 16, 32, 8),
+        ] {
+            assert_eq!(dec.decode(&device, t.as_bytes()).unwrap(), Ok(()));
+        }
+        let decode = RgfxVideoOpDecodeH264 {
+            bitstream_buffer_obj_id: 2,
+            bitstream_offset: 16,
+            bitstream_size: 100,
+            luma_texture_obj_id: 7,
+            chroma_texture_obj_id: 8,
+            parameter_sets_size: 0,
+            output_rows: 16,
+        };
+        let pass = RgfxOpVideoPass { session_obj_id: 40 };
+        let mut ops = op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes());
+        ops.extend(op(RGFX_OP_VIDEO_DECODE_H264, decode.as_bytes()));
+        ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        seen.unlanded.store(true, Ordering::Relaxed);
+        let message = command_buffer_message(206, 106, &ops);
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        let committed = p.world().committed();
+        assert_eq!(committed.len(), 1);
+        assert!(p.world().set_gpu_times(committed[0], 7_000, 9_000));
+        p.world().complete_all(CompleteOn::Caller);
+        let r = captured.lock()[0];
+        assert_eq!(
+            (r.cb_obj_id, r.status, r.error_code),
+            (206, RGFX_CB_INTERNAL, 1)
+        );
+        assert_eq!(
+            (r.gpu_start_ns, r.gpu_end_ns),
+            (7_000, 9_000),
+            "an unlanded decode's buffer keeps its GPU run"
+        );
+
+        // A buffer committed in three parts, its second failed: its parts' GPU time summed from
+        // its first part's start, 10 + 15 + 15.
+        let Split {
+            p,
+            mut dec,
+            records,
+            ..
+        } = splitting();
+        let device = p.device();
+        let ops = [render_ops(), render_ops(), render_ops()].concat();
+        let message = command_buffer_message(207, 107, &ops);
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        let parts = p.world().committed();
+        assert_eq!(parts.len(), 3, "committed in its parts");
+        for (part, (start, end)) in parts.iter().zip([(110, 120), (125, 140), (145, 160)]) {
+            assert!(p.world().set_gpu_times(*part, start, end));
+        }
+        let ok = CommandBufferStatus::COMPLETED;
+        assert!(p.world().complete(parts[0], ok, None, CompleteOn::Caller));
+        let failed = CommandBufferStatus::ERROR;
+        assert!(
+            p.world()
+                .complete(parts[1], failed, Some(error(3)), CompleteOn::Caller)
+        );
+        p.world().complete_all(CompleteOn::Caller);
+        let r = records.lock()[0];
+        assert_eq!(
+            (r.cb_obj_id, r.status, r.gpu_start_ns, r.gpu_end_ns),
+            (207, RGFX_CB_PAGE_FAULT, 110, 150),
+            "a buffer whose part failed keeps its parts' GPU run"
+        );
+    }
+
     /// With a scheduled sink, a command buffer gets a submission handler before its completion
     /// handler and its commit, and no scheduled or completed handler; once the platform takes its
     /// work, its `CB_SCHEDULED` goes to the guest at its seqno, ahead of its completion record.
