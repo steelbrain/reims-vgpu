@@ -881,10 +881,11 @@ mapping, which no kernel pin takes:
     and through dma-bufs past that.
   - It binds no several dma-bufs behind one buffer (rt's `dma_buf_granule`
     is `None`, read as the device is made), so a view more than one dma-buf
-    holds (udmabuf's defaults: 1,024 runs, 64 MiB) is mapped from its files
-    from the first (`vm.rs`, `past_one_dma_buf`), counted with the most runs
-    of one at the end of each `rt-diag import-paths` line (`views from files
-    as too large N (most M runs)`).
+    holds (udmabuf's defaults: 1,024 runs, and 64 MiB on Linux 7.2, no byte
+    limit from 7.3) is mapped from its files from the first (`vm.rs`,
+    `past_one_dma_buf`), counted with the most runs of one at the end of
+    each `rt-diag import-paths` line (`views from files as too large N
+    (most M runs)`).
 - **ANV** imports a view's pages as a dma-buf of the files behind them from
   metal2vulkan d122da6ae3 on: rt takes the first type the query offers that is
   listed, device-local, host-visible and host-coherent, type 1 on the Iris
@@ -972,10 +973,13 @@ one 1920x1080 display on an RTX 3090 host, where every import is host
 memory: at the idle desktop, 829 imports, the largest 63.3 MiB, 19 of more
 than 1024 runs of file pages and the most 16,201 (4 KiB pieces); with Safari
 open on wikipedia.org, 4,551 imports and 29 of more than 1024 runs. At
-udmabuf's defaults (1024 runs, 64 MiB) the 16,201-run import is 16 chunks. On
-a Radeon 780M at those defaults the same guest cold-boots to its desktop, and
-Safari loads wikipedia.org and quits, with none of 5,119 dma-buf requests
-refused: 5,095 took one dma-buf, and the rest 2 to 16.
+udmabuf's defaults (1024 runs, and 64 MiB on Linux 7.2, the oldest the device
+runs on, no byte limit from 7.3: `size_limit_mb` is `INT_MAX` there, read in
+upstream `drivers/dma-buf/udmabuf.c`) the 16,201-run import is 16 chunks, cut
+by `list_limit` alone. On a Radeon 780M at its kernel's defaults the same
+guest cold-boots to its desktop, and Safari loads wikipedia.org and quits,
+with none of 5,119 dma-buf requests refused: 5,095 took one dma-buf, and the
+rest 2 to 16.
 
 ### Linux hosts: Intel GPUs without a shared last-level cache
 

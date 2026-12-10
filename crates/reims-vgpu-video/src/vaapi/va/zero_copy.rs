@@ -14,8 +14,9 @@
 //! udmabuf's limits allow: the whole buffer where it fits in one dma-buf,
 //! else as many as the host's count of the pages' runs calls for against
 //! its `list_limit` and `size_limit_mb`. A guest's buffer lies nearly one
-//! run a page, so at the stock limits (1,024 runs, 64 MiB) a 1080p NV12
-//! buffer takes one strip and a 4K one three. Where the driver writes rows
+//! run a page, so at the default limits (1,024 runs, and 64 MiB on Linux
+//! 7.2, no byte limit from 7.3; `list_limit` binds first on both) a 1080p
+//! NV12 buffer takes one strip and a 4K one three. Where the driver writes rows
 //! of whole alignments alone, its luma plane at the dma-buf's first byte and
 //! its chroma plane whole rows after it ([`ImportWrite::whole_rows`]), each
 //! strip but the last is a multiple of the rows after which a luma row
