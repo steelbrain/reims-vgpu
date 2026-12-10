@@ -429,7 +429,13 @@ enum Grown {
     /// own where it asked for one; how long its worker zeroed it for, and whether it wrote zeros,
     /// where it zeroed it while the host mapped the piece; and how long the source's takes of its
     /// blocks took.
-    At(u64, u64, Option<Duration>, Option<(Duration, bool)>, Duration),
+    At(
+        u64,
+        u64,
+        Option<Duration>,
+        Option<(Duration, bool)>,
+        Duration,
+    ),
     /// The pool has no room for it: the source refused its block, or the block was not one the
     /// host maps.
     NoRoom,
