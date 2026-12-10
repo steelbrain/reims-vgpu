@@ -999,14 +999,18 @@ runtime's own device. The switches above apply, and `resolution=` too.
   host's pointer let go there, over the guest's cursor. The drag's last button
   up while away lets the host's pointer go, and the window of the display the
   guest's cursor is on puts it over the cursor, so the two agree (SDL's warp:
-  an X server's, and Windows'). In a Wayland session the host's pointer stays
-  where the window let it go, and the guest's cursor where the drag left it:
-  Wayland lets a client place the pointer only over the surface it is over,
-  and XWayland's warp moves XWayland's own pointer and not the compositor's
-  (measured on KWin 6.8.3 with Xwayland 24.1.15).
-  The release chord
-  (Ctrl+Alt+Super), losing the keyboard or closing lets the host's pointer
-  go where it was held. Where the compositor
+  an X server's, and Windows'). In a Wayland session no window can put it
+  there: Wayland lets a client place the pointer only over the surface it is
+  over, and XWayland's warp moves XWayland's own pointer and not the
+  compositor's (measured on KWin 6.8.3 with Xwayland 24.1.15). There the
+  drag's end lets nothing go: the host's pointer stays locked and away, its
+  moves, buttons and wheel going on to the guest's desktop wherever the
+  guest's cursor is, later drags with them, until it comes back over the
+  window's own display, out of reach of the edge, where it is let go over the
+  guest's cursor. The release chord
+  (Ctrl+Alt+Super), losing the keyboard (a click on another of the host's
+  windows) or closing lets the host's pointer go where it was held, kept away
+  after a drop too. Where the compositor
   refuses the lock, and with a guest that does not place its displays
   (`DISPLAY_BOUNDS`: a kext built before it, or an arm64 guest before its
   cursor first went to the display past the edge), the pointer stays held
@@ -1023,11 +1027,16 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
   `test: native::sdl_thread::sdl::a_drop_places_the_pointer_only_outside_a_wayland_session`,
   `test: native::sdl_thread::input::letting_go_while_away_gives_the_pointer_back_where_it_was_held`,
+  `test: native::sdl_thread::input::a_drop_over_another_display_stays_there_where_no_warp_moves_the_pointer`,
+  `test: native::sdl_thread::input::a_second_drop_stays_away_and_a_drag_back_over_the_window_s_display_is_the_window_s`,
+  `test: native::sdl_thread::input::letting_go_after_a_drop_kept_away_gives_the_pointer_back_where_it_was_held`,
   `test: handle::a_pointer_from_beyond_reaches_the_host_and_the_window_draws_the_cursor`,
   `test: handle::a_drop_from_beyond_is_posted_to_the_open_window_alone`,
   `test: reims-vgpu::graphics::tests::displays::a_drag_s_end_past_the_shared_edge_puts_the_host_s_pointer_on_the_guest_s_cursor`,
   `manual` (a VM with two displays: a Finder window dragged across and back,
-  display 1 right of display 0 and left of it)
+  display 1 right of display 0 and left of it; on Wayland, a Finder window
+  dropped on display 1 stays there, and the pointer comes back with the
+  guest's cursor)
 - In a game, as on macOS (Pointer), while the window has the keyboard and the
   pointer is over the image: the window locks the host's pointer
   (SDL's relative mode, the compositor's pointer lock on Wayland) and hands
