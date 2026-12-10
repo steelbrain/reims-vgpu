@@ -35,8 +35,10 @@
 //! while the host maps it and is left out of the wait for the piece; the whole wait apart, as the
 //! three leave out the waits for the pool's lock; and, of the wait for a piece, the source's take
 //! of its block. Each is counted in nanoseconds in all and at its longest, and a take whose whole
-//! wait is the longest yet is logged with its parts. Where the trace is on, each answered take
-//! is an event of it, `pooltake`, with its parts.
+//! wait is the longest yet is logged with its parts. A take whose worker wrote zeros is counted
+//! as one that waited for zeroing ([`super::TAKE_ZERO_WAITS_CODE`]); one whose bytes all read zero
+//! already writes none. Where the trace is on, each answered take is an event of it, `pooltake`,
+//! with its parts.
 //!
 //! # Zeros ahead
 //!
@@ -53,8 +55,9 @@
 //! the chunk's zeros through the piece's mapping, then, the lock held again, records the chunk in
 //! the piece as reading zero ([`Ranges`]) and lets the claim and the piece go ([`State::zeroed`]),
 //! and wakes the pool's waiters, where one waits for a mark, once the lock is let go of again.
-//! Counted: its bytes ([`super::ZEROED_AHEAD_BYTES_CODE`]), its writes' nanoseconds in all and the
-//! longest ([`super::ZERO_WRITE_NS_CODE`]), the longest it held the lock for a chunk
+//! Counted: its bytes ([`super::ZEROED_AHEAD_BYTES_CODE`]), its writes, one a chunk
+//! ([`super::ZERO_WRITES_CODE`]), and their nanoseconds in all and the longest
+//! ([`super::ZERO_WRITE_NS_CODE`]), the longest it held the lock for a chunk
 //! ([`super::ZERO_HOLD_MAX_NS_CODE`]) with the longest of each of its parts, the pick and the mark,
 //! and each hold longer than [`super::ZERO_HOLD_LONG`] with its parts' time
 //! ([`super::ZERO_HOLDS_LONG_CODE`]).
@@ -123,9 +126,10 @@ use super::{
     Error, FULL_REFUSED_BYTES_CODE, Live, Mapped, MemoryClass, MonoTime, Own, OwnTake, Piece,
     PieceKeep, Placed, Shared, State, TAKE_CLAIM_WAIT_MAX_NS_CODE, TAKE_CLAIM_WAIT_NS_CODE,
     TAKE_CLAIM_WAITS_CODE, TAKE_WAIT_CODES, TAKE_WAITS_CODE, TAKE_ZERO_PREZEROED_BYTES_CODE,
-    TAKE_ZEROED_BYTES_CODE, ZERO_HOLD_LONG, ZERO_HOLD_MAX_NS_CODE, ZERO_HOLD_PART_MAX_NS_CODES,
-    ZERO_HOLDS_LONG_CODE, ZERO_LONG_HOLD_PART_NS_CODES, ZERO_WRITE_MAX_NS_CODE, ZERO_WRITE_NS_CODE,
-    ZEROED_AHEAD_BYTES_CODE, first_fit,
+    TAKE_ZERO_WAITS_CODE, TAKE_ZEROED_BYTES_CODE, ZERO_HOLD_LONG, ZERO_HOLD_MAX_NS_CODE,
+    ZERO_HOLD_PART_MAX_NS_CODES, ZERO_HOLDS_LONG_CODE, ZERO_LONG_HOLD_PART_NS_CODES,
+    ZERO_WRITE_MAX_NS_CODE, ZERO_WRITE_NS_CODE, ZERO_WRITES_CODE, ZEROED_AHEAD_BYTES_CODE,
+    first_fit,
 };
 
 /// A block's alignment and its length's granule: 64 KiB, the wire's `RGFX_POOL_BLOCK_ALIGN`.
@@ -312,10 +316,11 @@ static TAKE_WAIT_MAX_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Counts an answered take's wait ([`TAKE_WAIT_CODES`]): its whole, then behind its context's
 /// earlier takes, for a piece of its own, zeroing, and of the wait for a piece the source's take;
-/// the take itself last ([`TAKE_WAITS_CODE`]), once its waits are counted. Logs the take, `len`
-/// bytes of context `context`'s, where its whole wait is the longest yet, and writes it to the
-/// trace where that is on.
-fn count_wait(context: u32, len: u64, waits: [Duration; 5]) {
+/// the take as one that waited for zeroing where its worker `wrote` zeros
+/// ([`TAKE_ZERO_WAITS_CODE`]); the take itself last ([`TAKE_WAITS_CODE`]), once its waits are
+/// counted. Logs the take, `len` bytes of context `context`'s, where its whole wait is the longest
+/// yet, and writes it to the trace where that is on.
+fn count_wait(context: u32, len: u64, waits: [Duration; 5], wrote: bool) {
     let ns = waits.map(|wait| u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX));
     let mut longest = false;
     for (i, &ns) in ns.iter().enumerate() {
@@ -348,6 +353,9 @@ fn count_wait(context: u32, len: u64, waits: [Duration; 5]) {
             ms(3)
         );
     }
+    if wrote {
+        count_kind_by(TAKE_ZERO_WAITS_CODE, 1);
+    }
     count_kind_by(TAKE_WAITS_CODE, 1);
 }
 
@@ -364,10 +372,11 @@ fn claim_waited(waited: Duration) {
     }
 }
 
-/// The zeroer's write of one chunk's zeros, `written` long: counted in all and at its longest
-/// ([`ZERO_WRITE_NS_CODE`], [`ZERO_WRITE_MAX_NS_CODE`]).
+/// The zeroer's write of one chunk's zeros, `written` long: counted, and its time in all and at
+/// its longest ([`ZERO_WRITES_CODE`], [`ZERO_WRITE_NS_CODE`], [`ZERO_WRITE_MAX_NS_CODE`]).
 fn zero_written(written: Duration) {
     let ns = u64::try_from(written.as_nanos()).unwrap_or(u64::MAX);
+    count_kind_by(ZERO_WRITES_CODE, 1);
     count_kind_by(ZERO_WRITE_NS_CODE, ns);
     let was = ZERO_WRITE_MAX_NS.fetch_max(ns, Ordering::Relaxed);
     if ns > was {
@@ -417,9 +426,10 @@ pub(super) struct Taker {
 /// What came of a carve that waited for the pool to grow.
 enum Grown {
     /// Carved at this address, under this number; how long the take waited for a piece of its
-    /// own where it asked for one; how long its worker zeroed it for, where it zeroed it while
-    /// the host mapped the piece; and how long the source's takes of its blocks took.
-    At(u64, u64, Option<Duration>, Option<Duration>, Duration),
+    /// own where it asked for one; how long its worker zeroed it for, and whether it wrote zeros,
+    /// where it zeroed it while the host mapped the piece; and how long the source's takes of its
+    /// blocks took.
+    At(u64, u64, Option<Duration>, Option<(Duration, bool)>, Duration),
     /// The pool has no room for it: the source refused its block, or the block was not one the
     /// host maps.
     NoRoom,
@@ -1093,8 +1103,8 @@ impl Shared {
             };
             // Where its worker zeroed it while the host mapped its piece, that time is its
             // zeroing's, not its growth's.
-            let (grown, zeroed) = match zeroed {
-                Some(zeroed) => (grown.saturating_sub(zeroed), zeroed),
+            let (grown, (zeroed, wrote)) = match zeroed {
+                Some((zeroed, wrote)) => (grown.saturating_sub(zeroed), (zeroed, wrote)),
                 None => (grown, self.zero_carve(&mut st, at, serial, job.len)),
             };
             let stands = st.stands(context, job.life);
@@ -1112,7 +1122,8 @@ impl Shared {
                     let whole = (self.now)().saturating_duration_since(job.asked);
                     let queued = started.saturating_duration_since(job.asked);
                     (job.answer)(Some(taken));
-                    count_wait(context, job.len, [whole, queued, grown, zeroed, sourced]);
+                    let waits = [whole, queued, grown, zeroed, sourced];
+                    count_wait(context, job.len, waits, wrote);
                     // Each wait for a piece, in every boot's log: the first line, then a count.
                     if let Some(waited) = waited {
                         log::info!(
@@ -1250,7 +1261,7 @@ impl Shared {
                 Placed::At(piece, Some(serial)) => {
                     // Carved at its piece's first byte: zeroed while the host maps the piece, and
                     // answered once it mapped it.
-                    let zeroed = self.zero_carve(st, piece, serial, len);
+                    let (zeroed, wrote) = self.zero_carve(st, piece, serial, len);
                     while st.stands(context, life)
                         && (st.pieces.get(&piece)).is_some_and(|p| p.mapped == Mapped::Adding)
                     {
@@ -1262,7 +1273,7 @@ impl Shared {
                             let all = (self.now)().saturating_duration_since(since);
                             all.saturating_sub(zeroed)
                         });
-                        return Grown::At(piece, serial, waited, Some(zeroed), sourced);
+                        return Grown::At(piece, serial, waited, Some((zeroed, wrote)), sourced);
                     }
                     // Its take ended, or the host took the piece out unmapped: the carve goes,
                     // and a take that stands carves again.
@@ -1289,17 +1300,18 @@ impl Shared {
     /// Zeroes the `len` bytes of the carve at `at` numbered `serial` that its piece's record
     /// lacks, all of them where it is no longer carved, through the piece's host mapping, with
     /// the lock `st` holds let go of, and counts them and the rest (the module doc's "A take"):
-    /// how long it took.
+    /// how long it took, and whether it wrote zeros.
     fn zero_carve(
         &self,
         st: &mut MutexGuard<'_, State>,
         at: u64,
         serial: u64,
         len: u64,
-    ) -> Duration {
+    ) -> (Duration, bool) {
         let host = st.host_of(at);
         let carve = st.carves.get(&at).filter(|c| c.serial == serial);
         let zero = carve.map_or_else(|| std::iter::once(0..len).collect(), |c| c.zero.clone());
+        let wrote = host.is_some() && total(&zero) > 0;
         let zeroing = (self.now)();
         MutexGuard::unlocked(st, || {
             let Some(host) = host else {
@@ -1324,7 +1336,7 @@ impl Shared {
         {
             st.zeroed_by[0] = st.zeroed_by[0].saturating_add(total(&zero));
         }
-        zeroed
+        (zeroed, wrote)
     }
 
     /// The pool's zeroer (the module doc's "Zeros ahead"): claims a chunk with the pool's lock

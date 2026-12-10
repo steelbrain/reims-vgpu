@@ -1061,8 +1061,9 @@ fn a_take_over_a_given_back_carve_and_past_it_zeroes_all_of_it() {
 }
 
 /// A freed block's bytes, in a piece another block still holds, are zeroed by the pool's zeroer
-/// with no take, and the carved block beside them is left as it is; a take over them then finds
-/// them zero and leaves them, counted as zeroed ahead
+/// with no take, and the carved block beside them is left as it is, the zeroer's write counted;
+/// a take over them then finds them zero and leaves them, counted as zeroed ahead and not as a
+/// take that waited for zeroing
 #[test]
 fn a_freed_blocks_bytes_are_zeroed_ahead_and_a_take_over_them_leaves_them() {
     let host = Arc::new(Host::default());
@@ -1075,6 +1076,7 @@ fn a_freed_blocks_bytes_are_zeroed_ahead_and_a_take_over_them_leaves_them() {
     fill(&pool, 0, TAKE_ALIGN, 0xa5);
     fill(&pool, TAKE_ALIGN, TAKE_ALIGN, 0x5a);
     let zeroed = counted(ZEROED_AHEAD_BYTES_CODE);
+    let writes = counted(ZERO_WRITES_CODE);
     let Give::Given(carve) = ledger.give(1, 0, TAKE_ALIGN, |_, _| false) else {
         panic!("not given");
     };
@@ -1091,6 +1093,13 @@ fn a_freed_blocks_bytes_are_zeroed_ahead_and_a_take_over_them_leaves_them() {
         assert!(start.elapsed() < Duration::from_secs(10), "counted");
         std::thread::sleep(Duration::from_millis(1));
     }
+    while counted(ZERO_WRITES_CODE) == writes {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the zeroer's write counted"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(
         counted(ZERO_HOLD_MAX_NS_CODE) > 0,
         "the zeroer's hold counted"
@@ -1099,10 +1108,26 @@ fn a_freed_blocks_bytes_are_zeroed_ahead_and_a_take_over_them_leaves_them() {
     // A byte the pool's record says reads zero, made 0x77 here: the take leaves it.
     fill(&pool, 0, 1, 0x77);
     let prezeroed = counted(TAKE_ZERO_PREZEROED_BYTES_CODE);
+    let waits = counted(TAKE_WAITS_CODE);
+    let zero_waits = counted(TAKE_ZERO_WAITS_CODE);
     assert_eq!(answer(&take(&ledger, 2, TAKE_ALIGN)), Some((0, TAKE_ALIGN)));
     assert!(all(&pool, 0, 1, 0x77));
     assert!(all(&pool, 1, TAKE_ALIGN - 1, 0));
     assert!(counted(TAKE_ZERO_PREZEROED_BYTES_CODE) >= prezeroed + TAKE_ALIGN);
+    // Counted on the take's worker, just after its answer: as a take, and not as one that waited
+    // for zeroing.
+    while counted(TAKE_WAITS_CODE) == waits {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the take is counted"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        counted(TAKE_ZERO_WAITS_CODE),
+        zero_waits,
+        "no zeroing waited"
+    );
 }
 
 /// The device's release returns once neither a take worker nor the zeroer holds the pool: their
@@ -1497,7 +1522,8 @@ fn a_take_only_the_claimed_chunk_keeps_out_waits_for_its_write_and_asks_no_piece
 /// its waits are: a take that fits no piece waits for one of its own, which the host maps 50 ms
 /// after its ask, and that wait, but for the zeroing its worker does meanwhile, is its growth
 /// part's and at most the longest's; its parts lie within its whole wait, and the source's take
-/// of its block within its growth part
+/// of its block within its growth part; its worker zeroed its new piece's bytes, so it is counted
+/// as a take that waited for zeroing
 #[test]
 fn a_takes_wait_is_counted_by_its_cause() {
     let codes = || {
@@ -1509,6 +1535,7 @@ fn a_takes_wait_is_counted_by_its_cause() {
             TAKE_WAIT_CODES[3].0,
             TAKE_WAIT_CODES[2].1,
             TAKE_WAIT_CODES[4].0,
+            TAKE_ZERO_WAITS_CODE,
         ]
         .map(counted)
     };
@@ -1548,6 +1575,7 @@ fn a_takes_wait_is_counted_by_its_cause() {
         grew(6),
         grew(3)
     );
+    assert!(grew(7) >= 1, "the take waited for its worker's zeroes");
 }
 
 /// The guest's driver's take of the pool asks for the headroom's pieces ahead of the first take,

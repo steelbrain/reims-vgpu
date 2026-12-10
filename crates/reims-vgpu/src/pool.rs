@@ -154,6 +154,10 @@ pub const TAKE_ZERO_PREZEROED_BYTES_CODE: &str = "pool-take-zero-skipped-prezero
 /// counted by the byte.
 pub const ZEROED_AHEAD_BYTES_CODE: &str = "pool-zeroed-ahead-bytes";
 
+/// The code of the pool's zeroer's writes of a chunk's zeros (`takes`, "Zeros ahead"), counted
+/// by the write, whose bytes [`ZEROED_AHEAD_BYTES_CODE`] counts and time [`ZERO_WRITE_NS_CODE`].
+pub const ZERO_WRITES_CODE: &str = "pool-zero-writes";
+
 /// The code of the nanoseconds the pool's zeroer spent writing its chunks' zeros, on its own
 /// thread with no lock held (`takes`, "Zeros ahead"), counted in all.
 pub const ZERO_WRITE_NS_CODE: &str = "pool-zero-write-ns";
@@ -199,6 +203,12 @@ pub const TAKE_CLAIM_WAIT_MAX_NS_CODE: &str = "pool-take-claim-wait-max-ns";
 
 /// The code of the takes answered, whose waits [`TAKE_WAIT_CODES`] count (`takes`).
 pub const TAKE_WAITS_CODE: &str = "pool-take-waits";
+
+/// The code of the takes answered that waited for their worker's zeroing (`takes`): those whose
+/// worker wrote zeros over bytes of their carve that did not read zero yet, counted by the take.
+/// The zeroing part of [`TAKE_WAIT_CODES`] counts every answered take's time there, these and
+/// those whose bytes all read zero already, which wrote none.
+pub const TAKE_ZERO_WAITS_CODE: &str = "pool-take-zero-waits";
 
 /// The codes of the answered takes' waits, from each take's carry-out to its answer (`takes`):
 /// the whole wait, then its parts behind the context's earlier takes, for a piece of the take's

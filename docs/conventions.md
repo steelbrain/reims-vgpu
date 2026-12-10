@@ -435,8 +435,9 @@ repeats the ones code cites.
     `pool-take-zeroed-bytes`, the bytes the take workers zeroed,
     `pool-take-zero-skipped-prezeroed-bytes`, a carve's bytes they did not
     zero as the zeroer had, `pool-zeroed-ahead-bytes`, the bytes the zeroer
-    zeroed ahead of their takes, `pool-zero-write-ns` and
-    `pool-zero-write-max-ns`, its writes' nanoseconds and the longest,
+    zeroed ahead of their takes, `pool-zero-writes`, its writes, one a
+    chunk, `pool-zero-write-ns` and `pool-zero-write-max-ns`, their
+    nanoseconds and the longest,
     `pool-zero-hold-max-ns`, `pool-zero-hold-pick-max-ns` and
     `pool-zero-hold-mark-max-ns`, its longest hold of the pool's lock for
     one chunk and of each of its parts, `pool-zero-holds-over-50us`, its
@@ -444,7 +445,8 @@ repeats the ones code cites.
     `pool-zero-long-hold-mark-ns` their parts' nanoseconds,
     `pool-take-claim-waits`, the takes that waited for the zeroer's
     claimed chunk, with `pool-take-claim-wait-ns` and
-    `pool-take-claim-wait-max-ns`, and `pool-take-waits`, the takes
+    `pool-take-claim-wait-max-ns`, `pool-take-zero-waits`, the takes
+    answered whose worker wrote zeros, and `pool-take-waits`, the takes
     answered, with `pool-take-wait-ns`, `pool-take-wait-queue-ns`,
     `pool-take-wait-growth-ns`, `pool-take-wait-zero-ns` and
     `pool-take-wait-growth-source-ns`, their waits and its parts, each
