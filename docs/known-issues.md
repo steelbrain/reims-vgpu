@@ -340,10 +340,17 @@ screen. In our tests on a 120 Hz screen, a fresh guest disk started at 60 Hz in 
 and the next start of one of those disks ran at 120 Hz; that second part rests on one pair of
 boots. Switching the guest's display to 120 Hz takes effect at once. To have it start at your
 screen's rate, set the VM's refresh rate to it (`reims-ctl set NAME --refresh-rate 120`), and
-the guest is offered that one rate alone. macOS may then start at a smaller size. In our tests on
-a 3840x2400 screen at 120 Hz, a fresh guest disk started at 1680x1050, scaled up to fill the
-window, in all three boots, and macOS didn't list the full 3840x2400 size at 120 Hz. You can
-pick another size, such as 1920x1200, in Displays settings.
+the guest is offered that one rate alone.
+
+On a screen 3840 pixels or more wide or tall, offering only rates above 119 Hz also changes the
+size the guest starts at, since macOS picks the starting size. The first time such a guest's disk
+starts, macOS starts it one size down, in HiDPI, and doesn't list the screen's full size at 1:1.
+In our tests with a macOS 26 guest on a 3840x2400 screen, with the VM's refresh rate set to 120,
+a fresh guest disk started at 1680x1050 HiDPI (drawn at 3360x2100 pixels and scaled up to fill
+the window) in all three boots, and 3840x2400 at 1:1 wasn't listed. You can still pick 1920x1200
+HiDPI at 120 Hz in Displays settings, which draws with all of the screen's 3840x2400 pixels. With
+the refresh rate set to 60 on the same screen, a fresh guest disk started at 1920x1200 HiDPI, and
+3840x2400 at 1:1 was listed.
 
 A rate that doesn't divide your screen's rate evenly also judders a little: at 50 Hz on a 120 Hz
 screen, each frame stays up for two or three of the screen's refreshes in turn. Rates that divide
