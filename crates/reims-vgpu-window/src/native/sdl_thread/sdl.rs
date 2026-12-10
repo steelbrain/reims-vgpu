@@ -307,12 +307,18 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
     Some(Opened {
         sdl,
         asked: size,
-        input: Input(input::Input::with_links(
-            callbacks
-                .as_ref()
-                .and_then(|callbacks| callbacks.beyond.clone()),
-            callbacks.and_then(|callbacks| callbacks.motion),
-        )),
+        input: Input(
+            input::Input::with_links(
+                callbacks
+                    .as_ref()
+                    .and_then(|callbacks| callbacks.beyond.clone()),
+                callbacks.and_then(|callbacks| callbacks.motion),
+            )
+            .staying_away_after_drops(!warp_moves_the_pointer(
+                &video_driver(),
+                std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            )),
+        ),
         state: State {
             display,
             #[cfg(target_os = "linux")]
@@ -823,7 +829,8 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
 /// is over (the pointer lock's cursor position hint as the lock ends, or pointer-warp with the
 /// pointer's enter on that surface), and it is over the window the drag left, so the compositor
 /// leaves it where that window let it go; through XWayland the warp moves XWayland's own pointer
-/// and not the compositor's.
+/// and not the compositor's. There a drag's end keeps the pointer away (`input::Input`'s
+/// `stays_away`, set from [`warp_moves_the_pointer`] as the window opens), so none is dropped.
 pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
     if !warp_moves_the_pointer(
         &video_driver(),
