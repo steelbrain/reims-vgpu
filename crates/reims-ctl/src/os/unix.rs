@@ -278,28 +278,74 @@ pub fn may_be_qemu(_pid: i32) -> bool {
 /// Runs `cmd` detached, its standard input empty and its output and errors into `log`, and
 /// returns once it runs: in a session of its own, so closing the terminal does not end it, and
 /// reparented away from this process by a double fork, so a process that stays open never holds
-/// it as a zombie once it exits.
-pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<()> {
+/// it as a zombie once it exits. The first fork's child sends this process the pid of the second,
+/// which runs `cmd`, before it exits, so the [`Detached`] it returns tells when `cmd` ends.
+pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<Detached> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     cmd.stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    // SAFETY: only async-signal-safe calls between fork and exec: setsid, fork, _exit.
+    // Both ends close on exec, so `cmd` holds neither.
+    let (mut pids, tell) = std::io::pipe()?;
+    let fd = tell.as_raw_fd();
+    // SAFETY: only async-signal-safe calls between fork and exec: setsid, fork, write, _exit.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
             match libc::fork() {
                 -1 => Err(io::Error::last_os_error()),
                 0 => Ok(()),
-                _ => libc::_exit(0),
+                pid => {
+                    let b = pid.to_ne_bytes();
+                    libc::write(fd, b.as_ptr().cast(), b.len());
+                    libc::_exit(0)
+                }
             }
         });
     }
     let mut child = cmd.spawn()?;
     let _ = child.wait();
-    Ok(())
+    // Its pid is in the pipe once the first child has exited; with this end closed, a pipe it
+    // wrote nothing to reads empty.
+    drop(tell);
+    let mut b = [0; 4];
+    let pid = pids.read_exact(&mut b).ok().map(|_| i32::from_ne_bytes(b));
+    Ok(Detached { pid })
+}
+
+/// A process [`spawn_detached`] ran.
+pub struct Detached {
+    /// Its pid, where the first fork's child sent it.
+    pid: Option<i32>,
+}
+
+impl Detached {
+    /// Whether it has ended: no process has its pid, or, on Linux, the process is a zombie its
+    /// new parent has not collected yet. Never where its pid did not come.
+    pub fn ended(&self) -> bool {
+        self.pid.is_some_and(|p| gone(p) || zombie(p))
+    }
+}
+
+/// Whether process `pid` has ended and waits, a zombie, for its parent to collect it: its state
+/// in `/proc/PID/stat`, the field after its name in parentheses, is `Z`.
+#[cfg(target_os = "linux")]
+fn zombie(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+    })
+}
+
+/// Whether process `pid` is a zombie: not told here, where a process that ended counts as ended
+/// once its parent has collected it ([`gone`]).
+#[cfg(not(target_os = "linux"))]
+fn zombie(_pid: i32) -> bool {
+    false
 }
 
 /// How long a stop waits for QEMU to end after QMP's `quit` before it ends it (`ENDS`): QEMU's

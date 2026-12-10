@@ -425,7 +425,9 @@ pub fn may_be_qemu(pid: i32) -> bool {
 /// list, so the process is made here from `cmd`'s program, arguments, environment changes and
 /// directory ([`command_line`], [`environment`]); its standard I/O settings are not read, nor an
 /// `env_clear`, which reims-ctl does not use.
-pub fn spawn_detached(cmd: Command, log: std::fs::File) -> io::Result<()> {
+///
+/// The [`Detached`] it returns holds the process open, which tells when it ends, until it drops.
+pub fn spawn_detached(cmd: Command, log: std::fs::File) -> io::Result<Detached> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
     use windows_sys::Win32::System::Threading::{
@@ -456,16 +458,27 @@ pub fn spawn_detached(cmd: Command, log: std::fs::File) -> io::Result<()> {
             log.as_raw_handle(),
         )
     };
-    match create(flags | CREATE_BREAKAWAY_FROM_JOB) {
+    let process = match create(flags | CREATE_BREAKAWAY_FROM_JOB) {
         // A job that keeps its processes refuses the breakaway.
         Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => create(flags),
         r => r,
+    }?;
+    Ok(Detached(process))
+}
+
+/// A process [`spawn_detached`] ran, open until this drops.
+pub struct Detached(Process);
+
+impl Detached {
+    /// Whether it has ended.
+    pub fn ended(&self) -> bool {
+        self.0.ended()
     }
 }
 
 /// Makes the process `line` runs, with `flags`, the environment block `env` (this process's
 /// where None) and the directory `dir` (this process's where None), its standard input `stdin`
-/// and its output and errors `out`, which are the only handles it inherits.
+/// and its output and errors `out`, which are the only handles it inherits, and returns it open.
 fn create_process(
     mut line: Vec<u16>,
     env: Option<&[u16]>,
@@ -473,7 +486,7 @@ fn create_process(
     flags: u32,
     stdin: windows_sys::Win32::Foundation::HANDLE,
     out: windows_sys::Win32::Foundation::HANDLE,
-) -> io::Result<()> {
+) -> io::Result<Process> {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
         CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -548,13 +561,11 @@ fn create_process(
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the new process's handles, this function's own, closed once.
-    unsafe {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
+    // SAFETY: the new process's thread handle, this function's own, closed once.
+    unsafe { CloseHandle(pi.hThread) };
     drop(list);
-    Ok(())
+    // Its process handle, with every access, closed once where the Process drops.
+    Ok(Process(pi.hProcess))
 }
 
 /// `cmd`'s program and arguments as a command line, NUL-terminated, written as std's `Command`
