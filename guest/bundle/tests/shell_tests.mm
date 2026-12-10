@@ -18639,11 +18639,14 @@ void test_texture_framebuffer_only()
 
 // A texture answers isDrawable from the private isDrawable of the descriptor it was made from, which
 // a CAMetalLayer sets on its drawables' descriptors: YES for a drawable's texture, NO for every
-// texture an app makes, over an IOSurface and over none. Metal's own answers, measured on the AMD
-// 5300M and the Intel UHD 630 under macOS 26.7.1: YES for a CAMetalLayer drawable's texture, NO
-// for private and IOSurface textures an app makes. CoreImage reads it of the texture it renders to,
-// and takes a texture that answers NO as one whose rows run from the picture's bottom, so a camera
-// picture it draws into a drawable that answers NO shows upside down.
+// texture an app makes, over an IOSurface and over none; and a view answers its texture's. Metal's
+// own answers, measured on the AMD 5300M and the Intel UHD 630 under macOS 26.7.1: YES for a
+// CAMetalLayer drawable's texture and for each of its views asked (one in the texture's format, one
+// in its sRGB format, and one naming its type, levels and slices), of a layer with framebufferOnly
+// YES and NO alike; NO for private and IOSurface textures an app makes, and for their views.
+// CoreImage reads it of the texture it renders to, and takes a texture that answers NO as one whose
+// rows run from the picture's bottom, so a camera picture it draws into a drawable that answers NO
+// shows upside down.
 void test_texture_is_drawable()
 {
 	Fixture fx;
@@ -18684,10 +18687,26 @@ void test_texture_is_drawable()
 			                                            device:nil
 			                                        serializer:&fx.ser];
 		};
+		// Each kind of view Metal was asked of answers its texture's.
+		auto viewsAnswer = [&](id<MTLTexture> t, bool want) {
+			id<MTLTexture> views[] = {
+			    [t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm],
+			    [t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB],
+			    [t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm
+			                         textureType:MTLTextureType2D
+			                              levels:NSMakeRange(0, 1)
+			                              slices:NSMakeRange(0, 1)],
+			};
+			for (id<MTLTexture> view : views)
+				CHECK(view != nil && static_cast<bool>(drawable(view)) == want);
+		};
 		RgfxTexture *plain = own();
 		RgfxIOSurfaceTexture *plainSurface = overSurface();
 		CHECK(plain != nil && !drawable(plain));
 		CHECK(plainSurface != nil && !drawable(plainSurface));
+		viewsAnswer(plain, false);
+		viewsAnswer(plainSurface, false);
+		drainRing(fx.ring);
 		SEL set = NSSelectorFromString(@"setIsDrawable:");
 		CHECK([desc respondsToSelector:set]);
 		((void (*)(id, SEL, BOOL))objc_msgSend)(desc, set, YES);
@@ -18695,6 +18714,16 @@ void test_texture_is_drawable()
 		RgfxTexture *drawableOwn = own();
 		CHECK(drawableSurface != nil && drawable(drawableSurface));
 		CHECK(drawableOwn != nil && drawable(drawableOwn));
+		viewsAnswer(drawableSurface, true);
+		viewsAnswer(drawableOwn, true);
+		drainRing(fx.ring);
+		// A drawable of a layer with framebufferOnly YES, and its views, answer the same.
+		SEL setFramebufferOnly = @selector(setFramebufferOnly:);
+		CHECK([desc respondsToSelector:setFramebufferOnly]);
+		((void (*)(id, SEL, BOOL))objc_msgSend)(desc, setFramebufferOnly, YES);
+		RgfxIOSurfaceTexture *onlySurface = overSurface();
+		CHECK(onlySurface != nil && onlySurface.isFramebufferOnly && drawable(onlySurface));
+		viewsAnswer(onlySurface, true);
 		drainRing(fx.ring);
 	}
 	drainRing(fx.ring);

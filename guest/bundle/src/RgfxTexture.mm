@@ -2002,6 +2002,8 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 		view->_allowGPUOptimizedContents = _allowGPUOptimizedContents;
 		view->_compressionType = _compressionType;
 		view->_framebufferOnly = _framebufferOnly;
+		// A view of a drawable's texture is a drawable's, as Metal's are (isDrawable).
+		view->_isDrawable = _isDrawable;
 	}
 	return view;
 }
@@ -2961,10 +2963,10 @@ RGFX_RESOURCE_SPI
 
 // A texture answers the private isDrawable of the descriptor it was made from
 // (rgfxTakeDescriptor:), which a CAMetalLayer sets on its drawables' descriptors: YES for a
-// drawable's texture, NO for every texture an app makes (private, shared, IOSurface) and for a
-// view, which is made from no descriptor. Metal answers the same for a drawable's texture and an
-// app's (RgfxMetalPrivate.h). CoreImage reads it of the texture it renders to, and takes a texture
-// that answers NO as one whose rows run from the picture's bottom.
+// drawable's texture, NO for every texture an app makes (private, shared, IOSurface); and a view,
+// which is made from no descriptor, answers its texture's. Metal answers the same for a drawable's
+// texture, an app's, and their views (RgfxMetalPrivate.h). CoreImage reads it of the texture it
+// renders to, and takes a texture that answers NO as one whose rows run from the picture's bottom.
 - (BOOL)isDrawable
 {
 	return _isDrawable;
