@@ -960,7 +960,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   on macOS; a draw waiting for an image is not made again meanwhile. A
   suspended window's FIFO present waits for a frame callback that does not
   come, on the window's presenting queue, which the guest's frames go through
-  too where the device has no queue to spare. The guest's frames and present
+  too: on every device it is the one queue the runtime submits all its work
+  on. The guest's frames and present
   callbacks go on as before: the window draws the display's current frame
   when it shows, and holds none back.
   `test: sdl::shell::a_covered_window_stops_drawing_until_exposed`,
