@@ -42,7 +42,9 @@
 //! the lock every submission of rt's takes: a present holds rt's submissions while it runs, and
 //! they run after it. A present takes [`WSI`] before it. No present goes on any other queue, and
 //! the library takes no queue of rt's device: a present on a second queue of the family rt
-//! submits on lost the device on GTX 10-series cards (docs/lessons.md).
+//! submits on lost the device on GTX 10-series cards (docs/lessons.md). The test
+//! `presents_stay_on_rt_s_one_queue` (the crate's `tests/one_queue.rs`) fails at a call of either
+//! anywhere but this module's present and the VA-API arm's own device.
 //!
 //! **Its calls are timed** for the host's summary, where it counts them
 //! ([`super::window_times`]): each `vkAcquireNextImageKHR` call and each `vkQueuePresentKHR` call,
