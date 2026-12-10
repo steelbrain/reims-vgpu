@@ -3975,11 +3975,21 @@ lacks the patch.
   `XYZ2Blend` that came a swap before its `Src2XYZ` (14.6.1's login, not at
   every boot; ReimsGraphics' `set_block`, RgfxMobileICC.hpp). The cursor's
   layer 1 logs none where the host converts the cursor (`CURSOR_COLOR`); the
-  read counts only where the log printed its header. `amfi-refuse`: last of the guest's checks,
-  a copy of `/usr/bin/true` signed ad hoc with `com.apple.rootless.install`
+  read counts only where the log printed its header. `amfi-refuse`: last of
+  the guest's checks before the power-off, a copy of `/usr/bin/true` signed
+  ad hoc with `com.apple.rootless.install`
   is killed by AMFI (exit 137), its refusal passing through RgfxGate's
   signature hook, and 5 s later `kern.bootsessionuuid` is still the
-  login's. `screen`: QMP's screendump at the end (`screen.png`, else
+  login's. `poweroff`: last, after the screendump, the guest's own `sudo
+  shutdown -h now` over SSH, then QMP's `SHUTDOWN` event with the reason
+  `guest-shutdown` within 60 s under HVF and KVM, 300 s under TCG, after which
+  QEMU exits; QEMU is stopped only after the wait. A run ended by QMP's quit
+  alone would pass a guest that never powers off ([lessons.md](lessons.md)).
+  The 60 s are over 5 times the slowest power-off measured of our own guests,
+  x86-64 macOS's `shutdown -h now` in 6 to 11 s; an arm64 guest's on Ambrosia
+  has not been measured. A failure names the wait and QMP's status at its end,
+  and `firmware/ambrosia/check-boot-test.py` tests the wait against a QMP
+  server of its own. `screen`: QMP's screendump at the end (`screen.png`, else
   `screen.ppm`) is not one colour or nearly so: its commonest colour covers
   at most 90% of it, and it has 1024 distinct colours or more. A desktop
   that WindowServer composites empty is one colour while it still presents,
