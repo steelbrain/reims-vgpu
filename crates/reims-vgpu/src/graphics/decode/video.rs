@@ -150,7 +150,9 @@ const LANDING_BUFFER_CODE: &str = "video-landing-buffer";
 
 /// The code of an encode source's download the caches refused (docs/conventions.md, "Each
 /// degradation is logged once per boot, then counted"): the frame then reads the cache's buffer,
-/// which holds the older bytes, or fails.
+/// which holds the older bytes, or fails. Windows alone downloads an encode's source: the other
+/// platforms' caches draw into the planes it reads.
+#[cfg(windows)]
 const SOURCE_DOWNLOAD_REFUSED_CODE: &str = "video-encode-source-download-refused";
 
 /// The host's hardware video for a graphics device: the codecs it takes, which the device's video

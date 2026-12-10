@@ -67,8 +67,9 @@ use reims_vgpu_graphics::ops::video::{
     RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RgfxVideoEncodeResult, RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_H264_BASELINE,
-    RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12,
+    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
+    RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_vulkan::core::platform::Handle as _;
@@ -196,21 +197,32 @@ fn probe_rt(device: &RtDevice) -> Result<(Probed, video_encode::Probed), String>
     let raw = device.rt().raw();
     let probed = video_encode::probe(raw.instance, raw.physical_device)?;
     let encoders = (probed.codecs.iter())
-        .map(|codec| EncoderCaps {
-            codec: RGFX_VIDEO_CODEC_H264,
-            // The encoder is opened for High 8-bit 4:2:0, which every H.264 profile's stream
-            // decodes: Baseline and Main are offered as the same encoder.
-            profiles: RGFX_VIDEO_H264_BASELINE | RGFX_VIDEO_H264_MAIN | RGFX_VIDEO_H264_HIGH,
-            max_level: codec.max_level,
-            min_size: codec.min_size,
-            max_size: codec.max_size,
-            max_dpb_slots: codec.max_dpb_slots,
-            max_active_references: codec.max_active_references,
-            // NV12 alone: the session's picture format is 8-bit 4:2:0, two planes.
-            formats: RGFX_VIDEO_FORMAT_NV12,
-            cbr: codec.cbr,
-            max_b_frames: codec.max_b_frames,
-            flags: codec.flags,
+        .map(|codec| {
+            // The profiles each codec's one encoder stands for: H.264 is opened for High 8-bit
+            // 4:2:0 and every profile's stream decodes it, and HEVC is opened for Main 8-bit 4:2:0
+            // alone, which is the one profile this arm codes.
+            let (wire, profiles) = if codec.codec == video_encode::CODEC_HEVC {
+                (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN)
+            } else {
+                (
+                    RGFX_VIDEO_CODEC_H264,
+                    RGFX_VIDEO_H264_BASELINE | RGFX_VIDEO_H264_MAIN | RGFX_VIDEO_H264_HIGH,
+                )
+            };
+            EncoderCaps {
+                codec: wire,
+                profiles,
+                max_level: codec.max_level,
+                min_size: codec.min_size,
+                max_size: codec.max_size,
+                max_dpb_slots: codec.max_dpb_slots,
+                max_active_references: codec.max_active_references,
+                // NV12 alone: the session's picture format is 8-bit 4:2:0, two planes.
+                formats: RGFX_VIDEO_FORMAT_NV12,
+                cbr: codec.cbr,
+                max_b_frames: codec.max_b_frames,
+                flags: codec.flags,
+            }
         })
         .collect();
     Ok((

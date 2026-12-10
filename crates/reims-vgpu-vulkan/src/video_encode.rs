@@ -1,6 +1,8 @@
-//! A GPU's H.264 encoder on Vulkan Video ([`Encoder`]): `VK_KHR_video_queue`,
-//! `VK_KHR_video_encode_queue`, `VK_KHR_video_encode_h264` and `VK_KHR_video_maintenance1` on a
-//! device of our own, over the physical device the platform's device was opened on.
+//! A GPU's H.264 and HEVC encoders on Vulkan Video ([`Encoder`]): `VK_KHR_video_queue`,
+//! `VK_KHR_video_encode_queue`, `VK_KHR_video_encode_h264`, `VK_KHR_video_encode_h265` and
+//! `VK_KHR_video_maintenance1` on a device of our own, over the physical device the platform's
+//! device was opened on. A codec is offered where the driver answers its capabilities
+//! ([`probe`]): HEVC is Main 8-bit 4:2:0, H.264 High 8-bit 4:2:0.
 //!
 //! **Why a device of our own.** The runtime's device is opened by `device_choice` with its floor's
 //! extensions and features, and a device takes no extension after its creation. The encoder
@@ -39,10 +41,19 @@
 //! it: the frame's planes are written into a `VK_IMAGE_TILING_LINEAR` `G8_B8R8` image from the CPU,
 //! as `vkenc.c`'s `VKLINEAR` path does, and a barrier takes it to `VIDEO_ENCODE_SRC_KHR`.
 //!
-//! **What it encodes.** One IDR picture a call, in one slice, CABAC, no B pictures, no reference
-//! lists. CBR where the caller asks for it and the driver lists the mode, CQP (the caller's QP)
-//! otherwise. Pictures the guest streams as P pictures are coded as IDRs for now: legal, and
-//! larger than they need to be (the module's open work).
+//! **What it encodes.** One IDR picture a call, CABAC, no B pictures, no reference lists. CBR
+//! where the caller asks for it and the driver lists the mode, CQP (the caller's QP) otherwise.
+//! Pictures the guest streams as P pictures are coded as IDRs for now: legal, and larger than they
+//! need to be (the module's open work).
+//!
+//! H.264's pictures are one slice each; HEVC's are `maxSliceSegmentCount` slices, each starting at
+//! a coding tree block of a 64 by 64 grid, because the driver codes a picture in slices and reads
+//! one NALU entry per slice ([`hevc_slice_addresses`]). HEVC's parameter sets are written here as
+//! H.264's are, and are measured off the working C reference (`experiments/vkenc_h265.c`): the SPS
+//! sets `sample_adaptive_offset_enabled_flag` (the driver writes the two slice-header SAO flags
+//! the flag makes room for) and `max_transform_hierarchy_depth_inter`/`_intra` of 1 (it codes a
+//! residual quadtree); either at 0 and a decoder reads a flat grey picture without an error. HEVC
+//! is coded at a fixed QP alone: its SPS writes no HRD the CBR mode would be read against.
 
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -66,6 +77,13 @@ const BITSTREAM_BYTES: u64 = 4 * 1024 * 1024;
 /// which both it and the reference run for hundreds of pictures. P pictures come back with the
 /// device's answer to why its second slot faults.
 const SLOTS_USED: u64 = 1;
+
+/// The codec a session is asked of, in the wire's numbering (`RGFX_VIDEO_CODEC_H264` and
+/// `RGFX_VIDEO_CODEC_HEVC`): the caller passes the codec it read off its guest's caps, and a
+/// probe answers the same numbers.
+pub const CODEC_H264: u32 = 1;
+/// HEVC, the second codec this arm codes: H.265 Main, 8 bits, 4:2:0 (`hevc_*` below).
+pub const CODEC_HEVC: u32 = 2;
 
 /// `STD_VIDEO_H264_NO_REFERENCE_PICTURE`: an empty entry of a reference list.
 const NO_REFERENCE_PICTURE: u8 = 0xFF;
@@ -101,6 +119,10 @@ pub struct CodecCaps {
     pub max_b_frames: u32,
     /// The caller's `RGFX_VIDEO_ENCODE_CAP_*` bits answered: none.
     pub flags: u32,
+    /// The most slice segments one picture may be coded in (`maxSliceSegmentCount`): 1 for H.264,
+    /// whose pictures this arm writes as one slice, and the driver's bound for HEVC, whose encoder
+    /// codes a picture in slices this arm must count for it (`coding_hevc`).
+    pub max_slices: u32,
 }
 
 /// What [`probe`] read of a physical device.
@@ -126,6 +148,9 @@ pub struct Probed {
     pub feedback_flags: vk::VideoEncodeFeedbackFlagsKHR,
     /// The session create's `pStdHeaderVersion`.
     pub std_header_version: vk::ExtensionProperties,
+    /// HEVC's own, where the device encodes HEVC: a session of a codec is made with that codec's
+    /// header version, and the two may differ.
+    pub hevc_std_header_version: Option<vk::ExtensionProperties>,
 }
 
 /// Why the physical device has no H.264 encoder, or what it answered.
@@ -191,7 +216,7 @@ pub fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<P
         .map_err(|_| "the queue family's index is past 32 bits".to_owned())?;
 
     let video_queue = ash::khr::video_queue::Instance::new(&entry, instance);
-    let profile = Profile::new();
+    let profile = Profile::new(CODEC_H264);
 
     let mut h264_caps = vk::VideoEncodeH264CapabilitiesKHR::default();
     let mut encode_caps = vk::VideoEncodeCapabilitiesKHR::default();
@@ -221,7 +246,7 @@ pub fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<P
         ));
     }
     let codec = CodecCaps {
-        codec: 0,
+        codec: CODEC_H264,
         profiles: 0,
         max_level: h264_level_idc(h264_caps.max_level_idc),
         min_size: [
@@ -238,9 +263,60 @@ pub fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<P
         cbr: (encode_caps.rate_control_modes).contains(vk::VideoEncodeRateControlModeFlagsKHR::CBR),
         max_b_frames: 0,
         flags: 0,
+        max_slices: 1,
     };
+    let mut codecs = vec![codec];
+    let mut std_header_version = None;
+    // HEVC, where the same queue family lists its encode: the driver's own capabilities decide
+    // whether the arm offers it (`hevc_parameter_sets` writes the pictures the caps describe).
+    if has(vk::KHR_VIDEO_ENCODE_H265_NAME)
+        && (video_properties[queue_family as usize].video_codec_operations)
+            .contains(vk::VideoCodecOperationFlagsKHR::ENCODE_H265)
+    {
+        let hevc_profile = Profile::new(CODEC_HEVC);
+        let mut h265_caps = vk::VideoEncodeH265CapabilitiesKHR::default();
+        let mut encode_caps = vk::VideoEncodeCapabilitiesKHR::default();
+        encode_caps.p_next = (&mut h265_caps as *mut vk::VideoEncodeH265CapabilitiesKHR).cast();
+        let mut capabilities = vk::VideoCapabilitiesKHR::default();
+        capabilities.p_next = (&mut encode_caps as *mut vk::VideoEncodeCapabilitiesKHR).cast();
+        // SAFETY: `hevc_profile` chains the H.265 profile, and both outputs live here.
+        let answered = unsafe {
+            (video_queue.fp().get_physical_device_video_capabilities_khr)(
+                physical,
+                &hevc_profile.main,
+                &mut capabilities,
+            )
+        };
+        // A driver that refuses the profile has no HEVC encoder for this arm: H.264 alone is
+        // offered rather than a codec whose pictures it would not code.
+        if answered == vk::Result::SUCCESS {
+            codecs.push(CodecCaps {
+                codec: CODEC_HEVC,
+                profiles: 0,
+                max_level: hevc_level_number(h265_caps.max_level_idc),
+                min_size: [
+                    capabilities.min_coded_extent.width,
+                    capabilities.min_coded_extent.height,
+                ],
+                max_size: [
+                    capabilities.max_coded_extent.width,
+                    capabilities.max_coded_extent.height,
+                ],
+                max_dpb_slots: capabilities.max_dpb_slots,
+                max_active_references: capabilities.max_active_reference_pictures,
+                formats: 0,
+                // The arm's HEVC pictures are coded at a fixed QP alone: their SPS carries no HRD
+                // the CBR mode would be read against (`hevc_sps_nal`).
+                cbr: false,
+                max_b_frames: 0,
+                flags: 0,
+                max_slices: h265_caps.max_slice_segment_count.max(1),
+            });
+            std_header_version = Some(capabilities.std_header_version);
+        }
+    }
     Ok(Probed {
-        codecs: vec![codec],
+        codecs,
         input_granularity: [
             encode_caps.encode_input_picture_granularity.width.max(1),
             encode_caps.encode_input_picture_granularity.height.max(1),
@@ -256,6 +332,7 @@ pub fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<P
         max_active_references: capabilities.max_active_reference_pictures,
         feedback_flags: encode_caps.supported_encode_feedback_flags & feedback,
         std_header_version: capabilities.std_header_version,
+        hevc_std_header_version: std_header_version,
     })
 }
 
@@ -583,22 +660,36 @@ fn copy_plane(
 /// where the value is moved: the allocation does not.
 struct Profile {
     h264: vk::VideoEncodeH264ProfileInfoKHR<'static>,
+    h265: vk::VideoEncodeH265ProfileInfoKHR<'static>,
     main: vk::VideoProfileInfoKHR<'static>,
 }
 
 impl Profile {
-    /// High profile, 8-bit 4:2:0, an encode.
-    fn new() -> Box<Self> {
+    /// The profile of `codec`'s encoder, 8-bit 4:2:0: High for H.264, Main for HEVC. Both are the
+    /// profiles every stream of their codec decodes at the arm's settings (`CODEC_H264`,
+    /// `CODEC_HEVC`).
+    fn new(codec: u32) -> Box<Self> {
         let mut profile = Box::new(Self {
             h264: vk::VideoEncodeH264ProfileInfoKHR::default(),
+            h265: vk::VideoEncodeH265ProfileInfoKHR::default(),
             main: vk::VideoProfileInfoKHR::default(),
         });
-        profile.h264.std_profile_idc = vstd::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH;
-        profile.main.video_codec_operation = vk::VideoCodecOperationFlagsKHR::ENCODE_H264;
         profile.main.chroma_subsampling = vk::VideoChromaSubsamplingFlagsKHR::TYPE_420;
         profile.main.luma_bit_depth = vk::VideoComponentBitDepthFlagsKHR::TYPE_8;
         profile.main.chroma_bit_depth = vk::VideoComponentBitDepthFlagsKHR::TYPE_8;
-        profile.main.p_next = (&profile.h264 as *const vk::VideoEncodeH264ProfileInfoKHR).cast();
+        if codec == CODEC_HEVC {
+            profile.h265.std_profile_idc =
+                vstd::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN;
+            profile.main.video_codec_operation = vk::VideoCodecOperationFlagsKHR::ENCODE_H265;
+            profile.main.p_next =
+                (&profile.h265 as *const vk::VideoEncodeH265ProfileInfoKHR).cast();
+        } else {
+            profile.h264.std_profile_idc =
+                vstd::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH;
+            profile.main.video_codec_operation = vk::VideoCodecOperationFlagsKHR::ENCODE_H264;
+            profile.main.p_next =
+                (&profile.h264 as *const vk::VideoEncodeH264ProfileInfoKHR).cast();
+        }
         profile
     }
 }
@@ -644,6 +735,8 @@ pub struct Session {
     memory: Vec<vk::DeviceMemory>,
     /// Its parameters: the one SPS and PPS this arm writes.
     parameters: vk::VideoSessionParametersKHR,
+    /// The VPS NAL unit: HEVC's, empty for H.264.
+    vps: Vec<u8>,
     /// The SPS NAL unit.
     sps: Vec<u8>,
     /// The PPS NAL unit.
@@ -683,6 +776,9 @@ pub struct Session {
     pool: vk::CommandPool,
     /// The fence the submission is waited on.
     fence: vk::Fence,
+    /// The slice segments one HEVC picture is coded in: the driver's bound, at most the picture's
+    /// coding tree blocks (`coding_hevc`).
+    slices: u32,
     /// What its encodes change.
     state: Mutex<Mutable>,
 }
@@ -705,11 +801,21 @@ impl Session {
         crop_width: u32,
         crop_height: u32,
     ) -> Result<Self, String> {
-        let profile = Profile::new();
+        let profile = Profile::new(codec);
+        let shared_slices = (shared.probed.codecs.iter())
+            .find(|entry| entry.codec == codec)
+            .map(|entry| entry.max_slices.max(1))
+            .unwrap_or(1);
         let mut h264_create = vk::VideoEncodeH264SessionCreateInfoKHR::default();
         h264_create.use_max_level_idc = vk::FALSE;
+        let mut h265_create = vk::VideoEncodeH265SessionCreateInfoKHR::default();
+        h265_create.use_max_level_idc = vk::FALSE;
         let mut create = vk::VideoSessionCreateInfoKHR::default();
-        create.p_next = (&h264_create as *const vk::VideoEncodeH264SessionCreateInfoKHR).cast();
+        create.p_next = if codec == CODEC_HEVC {
+            (&h265_create as *const vk::VideoEncodeH265SessionCreateInfoKHR).cast()
+        } else {
+            (&h264_create as *const vk::VideoEncodeH264SessionCreateInfoKHR).cast()
+        };
         create.queue_family_index = shared.family;
         create.p_video_profile = &profile.main;
         create.picture_format = PICTURE_FORMAT;
@@ -720,7 +826,16 @@ impl Session {
         // active reference picture cannot take the setup slot every picture passes, and a driver
         // that indexes the empty array reads outside it.
         create.max_active_reference_pictures = shared.probed.max_active_references.max(1);
-        create.p_std_header_version = &shared.probed.std_header_version;
+        // A session is made with its own codec's header version: the two may differ.
+        let std_header_version = if codec == CODEC_HEVC {
+            shared
+                .probed
+                .hevc_std_header_version
+                .unwrap_or(shared.probed.std_header_version)
+        } else {
+            shared.probed.std_header_version
+        };
+        create.p_std_header_version = &std_header_version;
         let mut video_session = vk::VideoSessionKHR::null();
         // SAFETY: the structures live until the call returns, and the command is loaded.
         unsafe {
@@ -744,6 +859,7 @@ impl Session {
             video_session,
             memory: Vec::new(),
             parameters: vk::VideoSessionParametersKHR::null(),
+            vps: Vec::new(),
             sps: Vec::new(),
             pps: Vec::new(),
             source_image: vk::Image::null(),
@@ -763,6 +879,7 @@ impl Session {
             query: vk::QueryPool::null(),
             pool: vk::CommandPool::null(),
             fence: vk::Fence::null(),
+            slices: shared_slices,
             state: Mutex::new(Mutable::default()),
         };
         let made = session
@@ -859,8 +976,12 @@ impl Session {
         .map_err(|error| format!("vkBindVideoSessionMemoryKHR answered {error}"))
     }
 
-    /// Makes the session's parameters from the SPS and PPS this arm writes.
+    /// Makes the session's parameters from the parameter sets this arm writes: the SPS and PPS
+    /// for H.264, the VPS, SPS and PPS for HEVC.
     fn make_parameters(&mut self) -> Result<(), String> {
+        if self.codec == CODEC_HEVC {
+            return self.make_hevc_parameters();
+        }
         let level = std_h264_level(40);
         self.sps = sps_nal(
             self.width,
@@ -912,9 +1033,60 @@ impl Session {
         Ok(())
     }
 
+    /// Makes the session's parameters from the VPS, SPS and PPS this arm writes: the structures the
+    /// driver codes against, and the NAL units a keyframe carries (`hevc_parameter_sets`).
+    fn make_hevc_parameters(&mut self) -> Result<(), String> {
+        let level = hevc_level_for(self.width, self.height);
+        let sets = hevc_parameter_sets(
+            self.width,
+            self.height,
+            self.width - self.crop_width,
+            self.height - self.crop_height,
+            level,
+        );
+        self.vps = sets.vps_nal.clone();
+        self.sps = sets.sps_nal.clone();
+        self.pps = sets.pps_nal.clone();
+
+        let mut add = vk::VideoEncodeH265SessionParametersAddInfoKHR::default();
+        add.std_vps_count = 1;
+        add.p_std_vp_ss = &sets.vps;
+        add.std_sps_count = 1;
+        add.p_std_sp_ss = &sets.sps;
+        add.std_pps_count = 1;
+        add.p_std_pp_ss = &sets.pps;
+        let mut h265_create = vk::VideoEncodeH265SessionParametersCreateInfoKHR::default();
+        h265_create.max_std_vps_count = 1;
+        h265_create.max_std_sps_count = 1;
+        h265_create.max_std_pps_count = 1;
+        h265_create.p_parameters_add_info = &add;
+        let mut create = vk::VideoSessionParametersCreateInfoKHR::default();
+        create.p_next =
+            (&h265_create as *const vk::VideoEncodeH265SessionParametersCreateInfoKHR).cast();
+        create.video_session = self.video_session;
+        let mut parameters = vk::VideoSessionParametersKHR::null();
+        // SAFETY: the structures live until the call returns.
+        unsafe {
+            (self
+                .shared
+                .video_queue
+                .fp()
+                .create_video_session_parameters_khr)(
+                self.shared.device.handle(),
+                &create,
+                std::ptr::null(),
+                &mut parameters,
+            )
+        }
+        .result()
+        .map_err(|error| format!("vkCreateVideoSessionParametersKHR answered {error}"))?;
+        self.parameters = parameters;
+        Ok(())
+    }
+
     /// Makes the source image (linear, host visible) and the reference pictures' image.
     fn make_images(&mut self) -> Result<(), String> {
-        let profile = Profile::new();
+        let profile = Profile::new(self.codec);
         let mut list = vk::VideoProfileListInfoKHR::default();
         list.profile_count = 1;
         list.p_profiles = &profile.main;
@@ -1045,7 +1217,7 @@ impl Session {
 
     /// Makes the bitstream buffer, host visible so the access unit is read back from it.
     fn make_output(&mut self) -> Result<(), String> {
-        let profile = Profile::new();
+        let profile = Profile::new(self.codec);
         let mut list = vk::VideoProfileListInfoKHR::default();
         list.profile_count = 1;
         list.p_profiles = &profile.main;
@@ -1092,7 +1264,7 @@ impl Session {
     /// Makes the feedback query pool: the profile itself is chained, never the profile list
     /// (constraint 2).
     fn make_query(&mut self) -> Result<(), String> {
-        let profile = Profile::new();
+        let profile = Profile::new(self.codec);
         let mut feedback = vk::QueryPoolVideoEncodeFeedbackCreateInfoKHR::default();
         feedback.encode_feedback_flags = self.shared.probed.feedback_flags;
         feedback.p_next = (&profile.main as *const vk::VideoProfileInfoKHR).cast();
@@ -1154,7 +1326,13 @@ impl Session {
         let offset_alignment = self.shared.probed.bitstream_offset_alignment.max(1);
         let mut prefix = Vec::new();
         if keyframe {
-            for nal in [&self.sps, &self.pps] {
+            // HEVC's pictures name their VPS before the SPS and PPS; H.264's have none.
+            let sets: &[&Vec<u8>] = if self.codec == CODEC_HEVC {
+                &[&self.vps, &self.sps, &self.pps]
+            } else {
+                &[&self.sps, &self.pps]
+            };
+            for nal in sets {
                 prefix.extend_from_slice(&[0, 0, 0, 1]);
                 prefix.extend_from_slice(nal);
             }
@@ -1478,6 +1656,10 @@ impl Session {
             width: self.width,
             height: self.height,
         };
+        if self.codec == CODEC_HEVC {
+            self.coding_hevc(state, command, source, keyframe, dst_offset);
+            return;
+        }
         let gop = u32::from(source.gop.max(1));
 
         // Where this picture goes in the DPB and where the picture it predicts from lies: two of
@@ -1655,6 +1837,156 @@ impl Session {
         }
     }
 
+    /// Records one HEVC picture: the begin's setup slot, the slice segments the driver codes it in,
+    /// the picture's info and the encode itself. Every picture this arm codes is an IDR
+    /// (`SLOTS_USED`), so the setup slot is the only slot the scope names.
+    ///
+    /// The driver codes a picture in slice segments and reads one NALU entry per segment: a
+    /// picture given one entry came out with only its first segment's CTBs and a decoder concealed
+    /// the rest (measured with `vkenc_h265.c`). The grid below is therefore the driver's own bound,
+    /// `maxSliceSegmentCount`, spread over the picture's coding tree blocks, the last segment
+    /// reaching the end.
+    fn coding_hevc(
+        &self,
+        state: &mut Mutable,
+        command: vk::CommandBuffer,
+        source: &Source<'_>,
+        keyframe: bool,
+        dst_offset: u64,
+    ) {
+        let extent = vk::Extent2D {
+            width: self.width,
+            height: self.height,
+        };
+        let gop = source.gop.max(1);
+        // One slot holds every picture in turn (`SLOTS_USED`), so each picture is an IDR and reads
+        // nothing: `keyframe` is always set here, and the caller's ask adds nothing to it.
+        let _ = keyframe;
+        let cur = (state.pictures % SLOTS_USED) as u32;
+
+        let mut resource = vk::VideoPictureResourceInfoKHR::default();
+        resource.coded_extent = extent;
+        resource.base_array_layer = cur;
+        resource.image_view_binding = self.dpb_view;
+
+        // SAFETY: the structure is plain data whose zero is the C `= {0}`.
+        let mut reference: vstd::StdVideoEncodeH265ReferenceInfo = unsafe { std::mem::zeroed() };
+        reference.pic_type = vstd::StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR;
+        reference.PicOrderCntVal = 0;
+        reference.TemporalId = 0;
+        let mut dpb = vk::VideoEncodeH265DpbSlotInfoKHR::default();
+        dpb.p_std_reference_info = &reference;
+
+        // Constraint 5: the begin binds the picture's resource unbound (-1), and the setup slot
+        // activates it at its own index.
+        let mut begin_slot = vk::VideoReferenceSlotInfoKHR::default();
+        begin_slot.slot_index = -1;
+        begin_slot.p_picture_resource = &resource;
+        begin_slot.p_next = (&dpb as *const vk::VideoEncodeH265DpbSlotInfoKHR).cast();
+        let mut setup = vk::VideoReferenceSlotInfoKHR::default();
+        setup.slot_index = cur.cast_signed();
+        setup.p_picture_resource = &resource;
+        setup.p_next = (&dpb as *const vk::VideoEncodeH265DpbSlotInfoKHR).cast();
+
+        let mut begin = vk::VideoBeginCodingInfoKHR::default();
+        begin.video_session = self.video_session;
+        begin.video_session_parameters = self.parameters;
+        begin.reference_slot_count = 1;
+        begin.p_reference_slots = &begin_slot;
+
+        let mut h265_rate = vk::VideoEncodeH265RateControlInfoKHR::default();
+        h265_rate.flags = vk::VideoEncodeH265RateControlFlagsKHR::REFERENCE_PATTERN_FLAT
+            | vk::VideoEncodeH265RateControlFlagsKHR::REGULAR_GOP;
+        h265_rate.gop_frame_count = gop;
+        h265_rate.idr_period = gop;
+        h265_rate.consecutive_b_frame_count = 0;
+        h265_rate.sub_layer_count = 1;
+        let mut rate = vk::VideoEncodeRateControlInfoKHR::default();
+        rate.p_next = (&h265_rate as *const vk::VideoEncodeH265RateControlInfoKHR).cast();
+        rate.rate_control_mode = vk::VideoEncodeRateControlModeFlagsKHR::DISABLED;
+        rate.virtual_buffer_size_in_ms = 8000;
+        rate.initial_virtual_buffer_size_in_ms = 4000;
+        // Constraint 4: a disabled mode carries no layer.
+        rate.layer_count = 0;
+        rate.p_layers = std::ptr::null();
+        begin.p_next = (&rate as *const vk::VideoEncodeRateControlInfoKHR).cast();
+
+        // The picture's coding tree blocks (the SPS's 64x64 CTB), and the slice segments its encode
+        // is asked for: the driver's bound, spread over them.
+        let addresses = hevc_slice_addresses(self.width, self.height, self.slices);
+        let mut headers = Vec::with_capacity(addresses.len());
+        for (index, address) in addresses.into_iter().enumerate() {
+            // SAFETY: the structure is plain data whose zero is the C `= {0}`.
+            let mut header: vstd::StdVideoEncodeH265SliceSegmentHeader =
+                unsafe { std::mem::zeroed() };
+            header
+                .flags
+                .set_first_slice_segment_in_pic_flag(u32::from(index == 0));
+            header.slice_type = vstd::StdVideoH265SliceType_STD_VIDEO_H265_SLICE_TYPE_I;
+            header.slice_segment_address = address;
+            header.MaxNumMergeCand = 5;
+            header.slice_qp_delta = 0;
+            headers.push(header);
+        }
+        let mut entries = Vec::with_capacity(headers.len());
+        for header in &headers {
+            let mut entry = vk::VideoEncodeH265NaluSliceSegmentInfoKHR::default();
+            entry.constant_qp = source.qp;
+            entry.p_std_slice_segment_header = header;
+            entries.push(entry);
+        }
+
+        // SAFETY: the structure is plain data whose zero is the C `= {0}`.
+        let mut picture: vstd::StdVideoEncodeH265PictureInfo = unsafe { std::mem::zeroed() };
+        picture.flags.set_is_reference(1);
+        picture.flags.set_IrapPicFlag(1);
+        picture.flags.set_pic_output_flag(1);
+        picture.pic_type = vstd::StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR;
+        picture.sps_video_parameter_set_id = 0;
+        picture.pps_seq_parameter_set_id = 0;
+        picture.pps_pic_parameter_set_id = 0;
+        picture.PicOrderCntVal = 0;
+        picture.TemporalId = 0;
+
+        let mut hevc_picture = vk::VideoEncodeH265PictureInfoKHR::default();
+        hevc_picture.nalu_slice_segment_entry_count = entries.len() as u32;
+        hevc_picture.p_nalu_slice_segment_entries = entries.as_ptr();
+        hevc_picture.p_std_picture_info = &picture;
+
+        let mut src_resource = vk::VideoPictureResourceInfoKHR::default();
+        src_resource.coded_extent = extent;
+        src_resource.base_array_layer = 0;
+        src_resource.image_view_binding = self.source_view;
+
+        let mut encode = vk::VideoEncodeInfoKHR::default();
+        encode.p_next = (&hevc_picture as *const vk::VideoEncodeH265PictureInfoKHR).cast();
+        encode.dst_buffer = self.output_buffer;
+        encode.dst_buffer_offset = dst_offset;
+        encode.dst_buffer_range = self.output_bytes_range(dst_offset);
+        encode.src_picture_resource = src_resource;
+        encode.p_setup_reference_slot = &setup;
+        // An IDR reads no reference picture: the setup slot is the picture's own.
+        encode.reference_slot_count = 0;
+        encode.p_reference_slots = std::ptr::null();
+
+        let end = vk::VideoEndCodingInfoKHR::default();
+        // SAFETY: every structure the calls name lives until they return, and the command buffer is
+        // recording.
+        unsafe {
+            (self.shared.video_queue.fp().cmd_begin_video_coding_khr)(command, &begin);
+            // Constraint 3: the query is begun and ended around the encode, never inlined.
+            self.shared.device.cmd_begin_query(
+                command,
+                self.query,
+                0,
+                vk::QueryControlFlags::empty(),
+            );
+            (self.shared.encode_queue.fp().cmd_encode_video_khr)(command, &encode);
+            self.shared.device.cmd_end_query(command, self.query, 0);
+            (self.shared.video_queue.fp().cmd_end_video_coding_khr)(command, &end);
+        }
+    }
+
     /// Sets the session's rate control and resets its DPB, in a coding scope of its own, before any
     /// picture is coded (`vkenc_gop.c`'s "configure the session once", and the reason its comment
     /// gives: every picture's begin may then *declare* the state, which the driver reads there).
@@ -1690,10 +2022,23 @@ impl Session {
         h264_rate.gop_frame_count = gop;
         h264_rate.consecutive_b_frame_count = 0;
         h264_rate.temporal_layer_count = 1;
+        let mut h265_rate = vk::VideoEncodeH265RateControlInfoKHR::default();
+        h265_rate.flags = vk::VideoEncodeH265RateControlFlagsKHR::REFERENCE_PATTERN_FLAT
+            | vk::VideoEncodeH265RateControlFlagsKHR::REGULAR_GOP;
+        h265_rate.idr_period = gop;
+        h265_rate.gop_frame_count = gop;
+        h265_rate.consecutive_b_frame_count = 0;
+        h265_rate.sub_layer_count = 1;
 
-        let cbr = source.bitrate > 0;
+        // HEVC is coded at a fixed QP alone: the SPS writes no HRD for the CBR mode to be read
+        // against (`hevc_sps_nal`), so a bitrate does not switch it on.
+        let cbr = source.bitrate > 0 && self.codec != CODEC_HEVC;
         let mut rate = vk::VideoEncodeRateControlInfoKHR::default();
-        rate.p_next = (&h264_rate as *const vk::VideoEncodeH264RateControlInfoKHR).cast();
+        rate.p_next = if self.codec == CODEC_HEVC {
+            (&h265_rate as *const vk::VideoEncodeH265RateControlInfoKHR).cast()
+        } else {
+            (&h264_rate as *const vk::VideoEncodeH264RateControlInfoKHR).cast()
+        };
         rate.rate_control_mode = if cbr {
             vk::VideoEncodeRateControlModeFlagsKHR::CBR
         } else {
@@ -2120,6 +2465,356 @@ fn pps_nal() -> Vec<u8> {
     w.put(0, 1); // redundant_pic_cnt_present_flag
     w.trailing();
     w.finish()
+}
+
+/// The `slice_segment_address` of each slice segment an HEVC picture of `width` by `height` is coded
+/// in: the first is 0, then every `per`-th coding tree block, at most `max_slices` segments. The
+/// driver codes a picture in slices and reads one NALU entry per slice, and a segment runs to the
+/// next entry's address (the last to the picture's end), so the entries must be in order and inside
+/// the picture.
+fn hevc_slice_addresses(width: u32, height: u32, max_slices: u32) -> Vec<u32> {
+    /// The SPS's coding tree block: 8 plus its `log2_diff_max_min_luma_coding_block_size`.
+    const CTB: u32 = 64;
+    let ctbs = width.div_ceil(CTB) * height.div_ceil(CTB);
+    let slices = max_slices.clamp(1, ctbs.max(1));
+    let per = ctbs.div_ceil(slices).max(1);
+    (0..slices)
+        .map(|index| (index * per).min(ctbs - 1))
+        .collect()
+}
+
+/// The profile, tier and level an HEVC VPS and SPS carry: Main, progressive, frames only, at
+/// `level_idc` (`general_level_idc`, 30 times the level).
+fn hevc_profile_tier_level(level_idc: u32) -> vstd::StdVideoH265ProfileTierLevel {
+    // SAFETY: the structure is plain data whose zero is the C `= {0}`.
+    let mut ptl: vstd::StdVideoH265ProfileTierLevel = unsafe { std::mem::zeroed() };
+    ptl.flags.set_general_tier_flag(0);
+    ptl.flags.set_general_progressive_source_flag(1);
+    ptl.flags.set_general_interlaced_source_flag(0);
+    ptl.flags.set_general_non_packed_constraint_flag(1);
+    ptl.flags.set_general_frame_only_constraint_flag(1);
+    ptl.general_profile_idc = vstd::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN;
+    ptl.general_level_idc = std_hevc_level(hevc_level_of_idc(level_idc));
+    ptl
+}
+
+/// The level an HEVC picture of `width` by `height` is coded at, as the level number the wire
+/// reports (50 is 5.0): 5.0, whose `MaxLumaPs` holds every picture to 4K, and the two levels above
+/// it. The measured reference codes 1080p at 5.0, and a level a picture does not need costs a
+/// decoder nothing.
+fn hevc_level_for(width: u32, height: u32) -> u32 {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels <= 8_912_896 {
+        50
+    } else if pixels <= 22_249_984 {
+        52
+    } else {
+        62
+    }
+}
+
+/// The `general_level_idc` of a level number: 30 times the level, plus 3 for each tenth (4.1 is
+/// 123, 5.0 is 150).
+fn hevc_level_idc_value(level: u32) -> u32 {
+    30 * (level / 10) + 3 * (level % 10)
+}
+
+/// The level number of a `general_level_idc` (123 is 4.1).
+fn hevc_level_of_idc(level_idc: u32) -> u32 {
+    (level_idc / 30) * 10 + (level_idc % 30) / 3
+}
+
+/// The `StdVideoH265LevelIdc` of a level number: the enum counts levels, 0 being 1.0.
+fn std_hevc_level(level: u32) -> vstd::StdVideoH265LevelIdc {
+    match level {
+        10 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_1_0,
+        20 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_2_0,
+        21 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_2_1,
+        30 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_3_0,
+        31 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_3_1,
+        40 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_4_0,
+        41 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_4_1,
+        50 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_0,
+        51 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_1,
+        52 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_2,
+        60 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_0,
+        61 => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_1,
+        _ => vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_2,
+    }
+}
+
+/// The level number of a `StdVideoH265LevelIdc`, the inverse of [`std_hevc_level`].
+fn hevc_level_number(level: vstd::StdVideoH265LevelIdc) -> u32 {
+    match level {
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_1_0 => 10,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_2_0 => 20,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_2_1 => 21,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_3_0 => 30,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_3_1 => 31,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_4_0 => 40,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_4_1 => 41,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_0 => 50,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_1 => 51,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_5_2 => 52,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_0 => 60,
+        vstd::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_1 => 61,
+        _ => 62,
+    }
+}
+
+/// An HEVC session's parameter sets: the structures the driver codes against, and the NAL units a
+/// keyframe carries. The two must say the same thing, and the units are written here rather than
+/// asked of the driver: `vkGetEncodedVideoSessionParametersKHR` answers zero bytes on amdvlk, for
+/// H.264 and HEVC alike.
+///
+/// The two fields that make a picture decode are the measured ones (`vkenc_h265.c`): the SPS's
+/// `sample_adaptive_offset_enabled_flag` is set, because the slice header the driver writes carries
+/// the two SAO flags that the flag makes room for, and `max_transform_hierarchy_depth_inter` and
+/// `_intra` are 1, because it codes a residual quadtree. Either at 0 and a decoder reads a flat
+/// grey picture, with no error from it.
+struct HevcParameterSets {
+    /// The profile, tier and level the VPS and the SPS point at.
+    ptl: vstd::StdVideoH265ProfileTierLevel,
+    /// The DPB's bounds the VPS and the SPS point at.
+    dpb: vstd::StdVideoH265DecPicBufMgr,
+    /// The VPS.
+    vps: vstd::StdVideoH265VideoParameterSet,
+    /// The SPS.
+    sps: vstd::StdVideoH265SequenceParameterSet,
+    /// The PPS.
+    pps: vstd::StdVideoH265PictureParameterSet,
+    /// The VPS's NAL unit.
+    vps_nal: Vec<u8>,
+    /// The SPS's NAL unit.
+    sps_nal: Vec<u8>,
+    /// The PPS's NAL unit.
+    pps_nal: Vec<u8>,
+}
+
+/// The parameter sets of a `coded_width` by `coded_height` HEVC session whose picture is
+/// `crop_width` by `crop_height` smaller, at `level` (a level number: 50 is 5.0).
+fn hevc_parameter_sets(
+    coded_width: u32,
+    coded_height: u32,
+    crop_width: u32,
+    crop_height: u32,
+    level: u32,
+) -> Box<HevcParameterSets> {
+    let level_idc = hevc_level_idc_value(level);
+    let ptl = hevc_profile_tier_level(level_idc);
+    // SAFETY: the structure is plain data whose zero is the C `= {0}`.
+    let mut dpb: vstd::StdVideoH265DecPicBufMgr = unsafe { std::mem::zeroed() };
+    // Two pictures are kept, as the H.264 SPS's `max_num_ref_frames` keeps one: the slot the
+    // picture is activated into, and the one the driver reconstructs into.
+    dpb.max_dec_pic_buffering_minus1[0] = 1;
+    dpb.max_num_reorder_pics[0] = 0;
+    dpb.max_latency_increase_plus1[0] = 0;
+
+    // SAFETY: the structures are plain data whose zero is the C `= {0}`.
+    let mut vps: vstd::StdVideoH265VideoParameterSet = unsafe { std::mem::zeroed() };
+    vps.flags.set_vps_temporal_id_nesting_flag(1);
+    vps.flags.set_vps_sub_layer_ordering_info_present_flag(1);
+    vps.vps_video_parameter_set_id = 0;
+    vps.vps_max_sub_layers_minus1 = 0;
+
+    // SAFETY: as above.
+    let mut sps: vstd::StdVideoH265SequenceParameterSet = unsafe { std::mem::zeroed() };
+    sps.flags.set_sps_temporal_id_nesting_flag(1);
+    sps.flags.set_sample_adaptive_offset_enabled_flag(1);
+    sps.chroma_format_idc = vstd::StdVideoH265ChromaFormatIdc_STD_VIDEO_H265_CHROMA_FORMAT_IDC_420;
+    sps.pic_width_in_luma_samples = coded_width;
+    sps.pic_height_in_luma_samples = coded_height;
+    sps.sps_video_parameter_set_id = 0;
+    sps.sps_max_sub_layers_minus1 = 0;
+    sps.sps_seq_parameter_set_id = 0;
+    sps.bit_depth_luma_minus8 = 0;
+    sps.bit_depth_chroma_minus8 = 0;
+    sps.log2_max_pic_order_cnt_lsb_minus4 = 4;
+    sps.log2_min_luma_coding_block_size_minus3 = 0; // 8x8
+    sps.log2_diff_max_min_luma_coding_block_size = 3; // 64x64 coding tree blocks
+    sps.log2_min_luma_transform_block_size_minus2 = 0; // 4x4
+    sps.log2_diff_max_min_luma_transform_block_size = 3; // 32x32
+    sps.max_transform_hierarchy_depth_inter = 1;
+    sps.max_transform_hierarchy_depth_intra = 1;
+    sps.num_short_term_ref_pic_sets = 0;
+    sps.num_long_term_ref_pics_sps = 0;
+    if crop_width > 0 || crop_height > 0 {
+        sps.flags.set_conformance_window_flag(1);
+        // SubWidthC and SubHeightC are 2 for 4:2:0.
+        sps.conf_win_right_offset = crop_width / 2;
+        sps.conf_win_bottom_offset = crop_height / 2;
+    }
+
+    // SAFETY: as above.
+    let mut pps: vstd::StdVideoH265PictureParameterSet = unsafe { std::mem::zeroed() };
+    pps.pps_pic_parameter_set_id = 0;
+    pps.pps_seq_parameter_set_id = 0;
+    pps.sps_video_parameter_set_id = 0;
+    pps.num_extra_slice_header_bits = 0;
+    pps.num_ref_idx_l0_default_active_minus1 = 0;
+    pps.num_ref_idx_l1_default_active_minus1 = 0;
+
+    let mut sets = Box::new(HevcParameterSets {
+        ptl,
+        dpb,
+        vps,
+        sps,
+        pps,
+        vps_nal: Vec::new(),
+        sps_nal: Vec::new(),
+        pps_nal: Vec::new(),
+    });
+    // The structures point at the two they share, which the box keeps still.
+    let ptl: *const vstd::StdVideoH265ProfileTierLevel = &sets.ptl;
+    let dpb: *const vstd::StdVideoH265DecPicBufMgr = &sets.dpb;
+    sets.vps.pProfileTierLevel = ptl;
+    sets.vps.pDecPicBufMgr = dpb;
+    sets.sps.pProfileTierLevel = ptl;
+    sets.sps.pDecPicBufMgr = dpb;
+
+    sets.vps_nal = hevc_vps_nal(level_idc);
+    sets.sps_nal = hevc_sps_nal(
+        coded_width,
+        coded_height,
+        crop_width,
+        crop_height,
+        level_idc,
+    );
+    sets.pps_nal = hevc_pps_nal();
+    sets
+}
+
+/// The VPS NAL unit (7.3.2.1): one layer, one sub-layer, the profile's tier and level.
+fn hevc_vps_nal(level_idc: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put(32 << 1, 8); // forbidden_zero 0, nal_unit_type 32, nuh_layer_id 0
+    w.put(1, 8); // nuh_layer_id's low bits 0, nuh_temporal_id_plus1 1
+    w.put(0, 4); // vps_video_parameter_set_id
+    w.put(1, 1); // vps_base_layer_internal_flag
+    w.put(1, 1); // vps_base_layer_available_flag
+    w.put(0, 6); // vps_max_layers_minus1
+    w.put(0, 3); // vps_max_sub_layers_minus1
+    w.put(1, 1); // vps_temporal_id_nesting_flag
+    w.put(0xFFFF, 16); // vps_reserved_0xffff_16bits
+    hevc_profile_tier_level_bits(&mut w, level_idc);
+    w.put(1, 1); // vps_sub_layer_ordering_info_present_flag
+    w.ue(1); // vps_max_dec_pic_buffering_minus1[0]
+    w.ue(0); // vps_max_num_reorder_pics[0]
+    w.ue(0); // vps_max_latency_increase_plus1[0]
+    w.put(0, 6); // vps_max_layer_id
+    w.ue(0); // vps_num_layer_sets_minus1
+    w.put(0, 1); // vps_timing_info_present_flag
+    w.put(0, 1); // vps_extension_flag
+    w.trailing();
+    w.finish()
+}
+
+/// The SPS NAL unit (7.3.2.2): Main 8-bit 4:2:0, the coded extent cropped to the picture.
+fn hevc_sps_nal(
+    coded_width: u32,
+    coded_height: u32,
+    crop_width: u32,
+    crop_height: u32,
+    level_idc: u32,
+) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put(33 << 1, 8); // nal_unit_type 33
+    w.put(1, 8); // nuh_layer_id 0, nuh_temporal_id_plus1 1
+    w.put(0, 4); // sps_video_parameter_set_id
+    w.put(0, 3); // sps_max_sub_layers_minus1
+    w.put(1, 1); // sps_temporal_id_nesting_flag
+    hevc_profile_tier_level_bits(&mut w, level_idc);
+    w.ue(0); // sps_seq_parameter_set_id
+    w.ue(1); // chroma_format_idc: 4:2:0
+    w.ue(coded_width); // pic_width_in_luma_samples
+    w.ue(coded_height); // pic_height_in_luma_samples
+    let cropped = crop_width > 0 || crop_height > 0;
+    w.put(u32::from(cropped), 1); // conformance_window_flag
+    if cropped {
+        w.ue(0); // conf_win_left_offset
+        w.ue(crop_width / 2); // conf_win_right_offset
+        w.ue(0); // conf_win_top_offset
+        w.ue(crop_height / 2); // conf_win_bottom_offset
+    }
+    w.ue(0); // bit_depth_luma_minus8
+    w.ue(0); // bit_depth_chroma_minus8
+    w.ue(4); // log2_max_pic_order_cnt_lsb_minus4
+    w.put(1, 1); // sps_sub_layer_ordering_info_present_flag
+    w.ue(1); // sps_max_dec_pic_buffering_minus1[0]
+    w.ue(0); // sps_max_num_reorder_pics[0]
+    w.ue(0); // sps_max_latency_increase_plus1[0]
+    w.ue(0); // log2_min_luma_coding_block_size_minus3
+    w.ue(3); // log2_diff_max_min_luma_coding_block_size
+    w.ue(0); // log2_min_luma_transform_block_size_minus2
+    w.ue(3); // log2_diff_max_min_luma_transform_block_size
+    w.ue(1); // max_transform_hierarchy_depth_inter
+    w.ue(1); // max_transform_hierarchy_depth_intra
+    w.put(0, 1); // scaling_list_enabled_flag
+    w.put(0, 1); // amp_enabled_flag
+    w.put(1, 1); // sample_adaptive_offset_enabled_flag
+    w.put(0, 1); // pcm_enabled_flag
+    w.ue(0); // num_short_term_ref_pic_sets
+    w.put(0, 1); // long_term_ref_pics_present_flag
+    w.put(0, 1); // sps_temporal_mvp_enabled_flag
+    w.put(0, 1); // strong_intra_smoothing_enabled_flag
+    w.put(0, 1); // vui_parameters_present_flag
+    w.put(0, 1); // sps_extension_present_flag
+    w.trailing();
+    w.finish()
+}
+
+/// The PPS NAL unit (7.3.2.3): every tool at its default, one slice segment a picture.
+fn hevc_pps_nal() -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.put(34 << 1, 8); // nal_unit_type 34
+    w.put(1, 8); // nuh_layer_id 0, nuh_temporal_id_plus1 1
+    w.ue(0); // pps_pic_parameter_set_id
+    w.ue(0); // pps_seq_parameter_set_id
+    w.put(0, 1); // dependent_slice_segments_enabled_flag
+    w.put(0, 1); // output_flag_present_flag
+    w.put(0, 3); // num_extra_slice_header_bits
+    w.put(0, 1); // sign_data_hiding_enabled_flag
+    w.put(0, 1); // cabac_init_present_flag
+    w.ue(0); // num_ref_idx_l0_default_active_minus1
+    w.ue(0); // num_ref_idx_l1_default_active_minus1
+    w.se(0); // init_qp_minus26
+    w.put(0, 1); // constrained_intra_pred_flag
+    w.put(0, 1); // transform_skip_enabled_flag
+    w.put(0, 1); // cu_qp_delta_enabled_flag
+    w.se(0); // pps_cb_qp_offset
+    w.se(0); // pps_cr_qp_offset
+    w.put(0, 1); // pps_slice_chroma_qp_offsets_present_flag
+    w.put(0, 1); // weighted_pred_flag
+    w.put(0, 1); // weighted_bipred_flag
+    w.put(0, 1); // transquant_bypass_enabled_flag
+    w.put(0, 1); // tiles_enabled_flag
+    w.put(0, 1); // entropy_coding_sync_enabled_flag
+    w.put(0, 1); // pps_loop_filter_across_slices_enabled_flag
+    w.put(0, 1); // deblocking_filter_control_present_flag
+    w.put(0, 1); // pps_scaling_list_data_present_flag
+    w.put(0, 1); // lists_modification_present_flag
+    w.ue(0); // log2_parallel_merge_level_minus2
+    w.put(0, 1); // slice_segment_header_extension_present_flag
+    w.put(0, 1); // pps_extension_present_flag
+    w.trailing();
+    w.finish()
+}
+
+/// `profile_tier_level(profilePresentFlag = 1, maxNumSubLayersMinus1 = 0)`'s bits (7.3.3), Main at
+/// `level_idc`.
+fn hevc_profile_tier_level_bits(w: &mut BitWriter, level_idc: u32) {
+    w.put(0, 2); // general_profile_space
+    w.put(0, 1); // general_tier_flag
+    w.put(1, 5); // general_profile_idc: Main
+    w.put(1 << 30, 32); // general_profile_compatibility_flag[1]
+    w.put(1, 1); // general_progressive_source_flag
+    w.put(0, 1); // general_interlaced_source_flag
+    w.put(1, 1); // general_non_packed_constraint_flag
+    w.put(1, 1); // general_frame_only_constraint_flag
+    w.put(0, 32); // general_reserved_zero_43bits, high half
+    w.put(0, 11); // ... and the rest of the 43 bits
+    w.put(0, 1); // general_inbld_flag
+    w.put(level_idc, 8); // general_level_idc
 }
 
 #[cfg(test)]
@@ -2839,5 +3534,188 @@ mod parameter_sets {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod hevc_parameter_sets {
+    use super::{hevc_level_for, hevc_level_idc_value, hevc_slice_addresses};
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The units of a 1920 by 1088 picture at level 5.0 must be the ones measured off the working
+    /// C reference (`experiments/vkenc_h265.c`, run on the Radeon 780M): a decoder reads these and
+    /// the picture decodes, so a byte that moves here is a stream that may not.
+    #[test]
+    fn writes_the_measured_units() {
+        let sets = super::hevc_parameter_sets(1920, 1088, 0, 0, 50);
+        assert_eq!(
+            hex(&sets.vps_nal),
+            "40010c01ffff014000000300b00000030000030096ac09"
+        );
+        assert_eq!(
+            hex(&sets.sps_nal),
+            "420101014000000300b00000030000030096a003c080110596b92448a080"
+        );
+        assert_eq!(hex(&sets.pps_nal), "4401c0718012");
+    }
+
+    /// A picture whose height is not a multiple of the coding tree block is cropped by the SPS's
+    /// conformance window: 1080 from 1088 is four chroma rows on each side? No: eight luma rows at
+    /// the bottom, which is four chroma rows.
+    #[test]
+    fn crops_a_picture_that_is_not_whole_blocks() {
+        let cropped = super::hevc_parameter_sets(1920, 1088, 0, 8, 50);
+        let whole = super::hevc_parameter_sets(1920, 1088, 0, 0, 50);
+        assert_eq!(cropped.sps.pic_height_in_luma_samples, 1088);
+        assert_eq!(cropped.sps.conf_win_bottom_offset, 4);
+        assert_eq!(whole.sps.flags.conformance_window_flag(), 0);
+        assert_eq!(whole.sps.conf_win_bottom_offset, 0);
+        // The window costs the SPS its crop syntax: eight more bits than the uncropped one.
+        assert!(cropped.sps_nal.len() > whole.sps_nal.len());
+    }
+
+    /// The level a picture is coded at is the smallest the level table holds it in.
+    #[test]
+    fn picks_the_level_the_picture_fits() {
+        assert_eq!(hevc_level_for(1920, 1088), 50);
+        assert_eq!(hevc_level_for(1280, 720), 50);
+        assert_eq!(hevc_level_for(3840, 2160), 50);
+        assert_eq!(hevc_level_for(5120, 2880), 52);
+        assert_eq!(hevc_level_for(8192, 4352), 62);
+        assert_eq!(hevc_level_idc_value(41), 123);
+        assert_eq!(hevc_level_idc_value(50), 150);
+    }
+
+    /// Every coding tree block is in one slice segment and the segments are in order: a picture
+    /// whose entries skip a block would have that block concealed by the decoder.
+    #[test]
+    fn the_slice_grid_covers_the_picture() {
+        for (width, height, bound) in [
+            (1920, 1088, 8),
+            (64, 64, 8),
+            (1920, 1088, 1),
+            (3840, 2160, 8),
+        ] {
+            let addresses = hevc_slice_addresses(width, height, bound);
+            let ctbs = (width.div_ceil(64) * height.div_ceil(64)) as usize;
+            assert!(addresses.len() <= ctbs);
+            assert_eq!(addresses[0], 0);
+            assert!(addresses.windows(2).all(|pair| pair[1] > pair[0]));
+            assert!(*addresses.last().unwrap() < ctbs as u32);
+            // The last segment's own extent reaches the end: per * (n - 1) < ctbs <= per * n.
+            let per = if addresses.len() > 1 {
+                addresses[1]
+            } else {
+                ctbs as u32
+            };
+            assert!((per as usize) * (addresses.len() - 1) < ctbs);
+        }
+        assert_eq!(
+            hevc_slice_addresses(1920, 1088, 8),
+            vec![0, 64, 128, 192, 256, 320, 384, 448]
+        );
+        assert_eq!(hevc_slice_addresses(64, 64, 8), vec![0]);
+    }
+}
+
+#[cfg(test)]
+mod gpu {
+    use ash::vk;
+
+    use crate::video_encode::{CODEC_HEVC, Encoder, PlaneSource, Source, probe};
+
+    /// The arm's HEVC pictures, coded on a device that has an HEVC encoder and read back by a
+    /// decoder: a GPU test, run with `cargo test -- --ignored` on such a host. It writes the access
+    /// unit to `RVG_HEVC_OUT` (or `hevc-au.h265`), which `ffmpeg -i` decodes to the ramp it coded:
+    /// the ramp the C reference (`experiments/vkenc_h265.c`) feeds, so the two are comparable
+    /// pixel for pixel.
+    #[test]
+    #[ignore = "needs a GPU whose driver encodes HEVC"]
+    fn encodes_a_picture_a_decoder_reads() {
+        // SAFETY: the loader is loaded and an instance made with no layers and no extensions.
+        let entry = unsafe { ash::Entry::load() }.expect("a Vulkan loader");
+        let app = vk::ApplicationInfo::default().api_version(vk::make_api_version(0, 1, 3, 0));
+        let create = vk::InstanceCreateInfo::default().application_info(&app);
+        // SAFETY: as above.
+        let instance = unsafe { entry.create_instance(&create, None) }.expect("an instance");
+        // SAFETY: the device is one of the instance's, read only.
+        let (physical, probed) = (unsafe { instance.enumerate_physical_devices() }
+            .expect("devices"))
+        .into_iter()
+        .find_map(|physical| {
+            probe(&instance, physical)
+                .ok()
+                .map(|probed| (physical, probed))
+        })
+        .expect("a device with a Vulkan Video encoder");
+        assert!(
+            (probed.codecs.iter()).any(|codec| codec.codec == CODEC_HEVC),
+            "the driver lists no HEVC encoder"
+        );
+        let encoder = Encoder::open(&instance, physical, &probed).expect("a device");
+        let (width, height) = (1920_u32, 1080_u32);
+        let session = encoder
+            .session(CODEC_HEVC, width, height)
+            .expect("a session");
+        let (coded_width, coded_height) = session.extent();
+
+        // The ramp the C reference feeds, and a neutral chroma.
+        let mut luma = vec![0_u8; (coded_width * coded_height) as usize];
+        for y in 0..coded_height {
+            for x in 0..coded_width {
+                let value = if x < 64 {
+                    235
+                } else {
+                    ((u64::from(x) * 120 / u64::from(width)) + u64::from(y / 24)) as u8
+                };
+                luma[(y * coded_width + x) as usize] = value;
+            }
+        }
+        let chroma = vec![128_u8; (coded_width * coded_height / 2) as usize];
+
+        let encoded = encoder
+            .encode(
+                &session,
+                &Source {
+                    luma: PlaneSource {
+                        bytes: &luma,
+                        bytes_per_row: coded_width as usize,
+                        row_bytes: width as usize,
+                        rows: height as usize,
+                    },
+                    chroma: PlaneSource {
+                        bytes: &chroma,
+                        bytes_per_row: coded_width as usize,
+                        row_bytes: width as usize,
+                        rows: (height / 2) as usize,
+                    },
+                    width,
+                    height,
+                    keyframe: true,
+                    gop: 1,
+                    bitrate: 0,
+                    frame_rate: (60, 1),
+                    qp: 27,
+                    level_idc: 0,
+                },
+            )
+            .expect("an encode");
+        assert!(encoded.keyframe, "the first picture is an IDR");
+        // The parameter sets ride the keyframe: the VPS's NAL unit comes first, then the SPS and
+        // PPS (`hevc_parameter_sets`).
+        assert!(
+            encoded.bytes.starts_with(&[0, 0, 0, 1, 0x40]),
+            "the access unit opens with the VPS: {:02x?}",
+            &encoded.bytes[..encoded.bytes.len().min(8)]
+        );
+        let out = std::env::var("RVG_HEVC_OUT").unwrap_or_else(|_| "hevc-au.h265".to_owned());
+        std::fs::write(&out, &encoded.bytes).expect("a write");
+        println!(
+            "wrote {out}: {} bytes of {width}x{height}",
+            encoded.bytes.len()
+        );
     }
 }

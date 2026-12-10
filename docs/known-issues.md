@@ -185,9 +185,12 @@ or has no player for them at all:
   encode a frame over again in its place. On a Linux host, GPUs that encode through VA-API can.
   On a Linux or a Windows host, NVIDIA GPUs can where their driver allows it. With any other GPU,
   the guest encodes HEVC in software.
-- **Any encoding on a Windows host with an Intel or AMD GPU.** Only NVIDIA GPUs encode the
-  guest's video on Windows so far. With an Intel or AMD GPU there, the guest encodes H.264 and
-  HEVC in software, and your GPU still decodes them.
+- **Encoding on a Windows host with an Intel or AMD GPU.** An AMD or Intel GPU encodes the
+  guest's H.264 on Windows through Vulkan Video, where its driver offers that profile, but not
+  at low latency ([video/bugs.md](video/bugs.md), B106). HEVC stays in software: the guest's
+  HEVC encoder plug-in asks one host for 8- and 10-bit pictures and for a frame coded again in
+  its place, and our arm offers Main 8-bit alone, the AMD driver listing no HEVC 10-bit encode.
+  Your GPU still decodes them.
 - **Low-latency H.264 encoding on Intel Mac guests, on Windows with an Intel or AMD GPU.** Some
   apps that share your screen or make video calls ask macOS for H.264 at low latency. On a Windows
   host with an Intel or AMD GPU, macOS 12 to 26 gives them an error instead, and doesn't turn to
