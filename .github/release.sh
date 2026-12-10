@@ -220,7 +220,7 @@ third_party() { # PLATFORM ARCHIVE-ROOT
     linux-*)
       echo "- These shared libraries, which the programs name, from the distribution; the build"
       echo "  host's package of each in brackets:"
-      local elves needed glibc lib path cache
+      local elves needed lib path cache
       elves=$(find "$root/bin" "$root/qemu/bin" -type f -exec sh -c 'head -c 4 "$1" | grep -q ELF' _ {} \; -print)
       needed=$(while read -r f; do objdump -p "$f" | awk '$1 == "NEEDED" { print $2 }'; done <<<"$elves" | sort -u)
       cache=$({ ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null || true)
@@ -228,8 +228,11 @@ third_party() { # PLATFORM ARCHIVE-ROOT
         path=$(awk -v l="$lib" '$1 == l { print $NF; exit }' <<<"$cache")
         echo "  - $lib [$(deb_of "$path")]"
       done <<<"$needed"
-      glibc=$(while read -r f; do objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' || true; done <<<"$elves" | sort -uV | tail -1)
-      echo "- glibc ${glibc#GLIBC_} or later."
+      # The floor, not the newest glibc symbol the programs name: they were linked against Debian
+      # 13's releases of the libraries above, which a system older than Debian 13 may not have,
+      # whatever glibc it has. check fails where a program needs a glibc newer than the floor.
+      echo "- glibc $GLIBC_FLOOR or later, Debian 13's: the programs were built there, against"
+      echo "  its glibc and its releases of the libraries above."
       echo "- A Vulkan loader and driver, and for the guest's video VA-API's libva or NVIDIA's"
       echo "  driver: the library opens them as it runs."
       ;;
