@@ -117,9 +117,9 @@ impl HostDevice {
         }
     }
 
-    /// The disk the host uses that it holds, as the listing found it: on Windows ([`pnp::held`]).
+    /// The disk the host uses that it holds, as the listing found it: on Windows (`pnp::held`).
     /// On Linux none here, where a choice and a start read the host's disks
-    /// ([`refuse_in_use`]).
+    /// (`refuse_in_use`).
     pub fn holds(&self) -> Option<&HostDisk> {
         #[cfg(windows)]
         {
@@ -142,7 +142,7 @@ impl HostDevice {
 pub const NONE_PLUGGED_IN: &str = "No USB devices are plugged into this host, other than hubs.";
 
 /// Why the host's USB devices can't be listed, where they can't: on Windows, where QEMU's own
-/// libusb, which lists them, can't be loaded ([`libusb_beside`]); never on Linux, which lists
+/// libusb, which lists them, can't be loaded (`libusb_beside`); never on Linux, which lists
 /// them from sysfs.
 pub fn unlisted() -> Option<String> {
     #[cfg(windows)]
@@ -842,7 +842,7 @@ fn holding(k: &HostDisk) -> String {
     )
 }
 
-/// The refusal of `d`, a USB device holding `k`, a disk the host uses ([`in_use`], on Windows
+/// The refusal of `d`, a USB device holding `k`, a disk the host uses (`in_use`, on Windows
 /// [`HostDevice::holds`]).
 fn in_use_why(d: &HostDevice, k: &HostDisk) -> String {
     format!(
@@ -883,8 +883,8 @@ fn refuse_in_use(
 }
 
 /// The guard on this host's USB devices and disks; none where `chosen` is empty. On Linux
-/// [`refuse_in_use`], from sysfs; on Windows, by the disk each device holds as the listing found
-/// it ([`HostDevice::holds`], from Windows' device tree and volumes: [`pnp`]).
+/// `refuse_in_use`, from sysfs; on Windows, by the disk each device holds as the listing found
+/// it ([`HostDevice::holds`], from Windows' device tree and volumes: `pnp`).
 fn refuse_in_use_here(chosen: &[&UsbDevice]) -> Result<()> {
     if chosen.is_empty() {
         return Ok(());
