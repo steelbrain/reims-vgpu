@@ -105,6 +105,10 @@ pub(crate) use host_os::{dma_bufs_of_host, through_dma_bufs};
 /// (`os/linux/import.rs`).
 #[cfg(target_os = "linux")]
 pub(crate) use host_os::{learn_dma_buf_granule, views_need_files};
+/// The views mapped from their files as more than one dma-buf holds, and the most runs of one, on
+/// Linux (`os/linux/import.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::views_past_one_dma_buf;
 /// The Objective-C message layer the window's AppKit side sends through, on macOS
 /// (`os/macos/msg.rs`).
 #[cfg(target_os = "macos")]

@@ -128,7 +128,8 @@
 //! platform's are where its device's probe finds them imported so, by rt's own answers: where the
 //! device binds no several dma-bufs behind one buffer (rt's `dma_buf_granule`, `None`, read as the
 //! device is made: `crate::os`'s `learn_dma_buf_granule`), each view more than one dma-buf holds,
-//! from the first; and from rt's first refusal of a view's one dma-buf on, which rt answers only
+//! from the first, counted with its runs (`crate::os`'s `views_past_one_dma_buf`, `super::diag`'s
+//! import paths); and from rt's first refusal of a view's one dma-buf on, which rt answers only
 //! at the call, every view (`crate::os`'s `views_need_files`). Such a view's import then takes
 //! its pointer with nothing mapped again. On NVIDIA's driver rt refuses the first view's one
 //! dma-buf so, by its rule for dma-bufs (it imports one only into a host-visible, host-coherent
@@ -5821,8 +5822,9 @@ mod tests {
     /// mapping, and its no-copy buffer maps none of its pages from their files again: by its
     /// pointer, or, where rt refuses that (RADV's, of a file's pages), as dma-bufs of the files
     /// behind them, or a copy, none counted as from its files. Nothing set views from their files
-    /// for every view. Its bytes are the pages the view shows. Where the host makes no dma-buf, or
-    /// udmabuf takes 4,096 runs or more, unchecked.
+    /// for every view. The import-paths lines count the view as mapped from its files as too large,
+    /// with its runs as the most. Its bytes are the pages the view shows. Where the host makes no
+    /// dma-buf, or udmabuf takes 4,096 runs or more, unchecked.
     #[cfg(target_os = "linux")]
     #[test]
     fn views_past_one_dma_buf_are_mapped_from_files_where_none_several_bind_on_vulkan() {
@@ -5890,6 +5892,12 @@ mod tests {
         assert!(
             !crate::os::imports_need_files(),
             "views of one dma-buf as before"
+        );
+        let views = format!("; views from files as too large 1 (most {n} runs)");
+        let lines = super::super::diag::paths_lines();
+        assert!(
+            lines.iter().any(|line| line.ends_with(&views)),
+            "the view and its runs on the import-paths lines: {lines:?}"
         );
         assert_eq!((buffer.contents(), buffer.length()), (view, n * page));
         for i in [0, 1, n / 2, n - 1] {

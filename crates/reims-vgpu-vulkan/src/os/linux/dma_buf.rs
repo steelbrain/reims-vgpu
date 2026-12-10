@@ -426,11 +426,11 @@ pub(crate) fn of_ranges(ranges: &[(u64, u64)]) -> Result<OwnedFd, Refusal> {
     })
 }
 
-/// Whether one dma-buf takes the pages `pieces` show, in order, a view's: refused, with udmabuf's
-/// limits named, where they are more runs of file pages, or more bytes, than one takes. A run of
-/// file pages that goes on from one piece into the next counts once, as [`add_runs`] makes it
-/// one. Asked as the view is made (`super::vm`'s `map_view`).
-pub(crate) fn fits_view(pieces: &[files::Piece]) -> Result<(), Refusal> {
+/// Whether one dma-buf takes the pages `pieces` show, in order, a view's: refused, with their runs
+/// of file pages, where they are more runs, or more bytes, than one takes. A run of file pages
+/// that goes on from one piece into the next counts once, as [`add_runs`] makes it one. Asked as
+/// the view is made (`super::vm`'s `map_view`).
+pub(crate) fn fits_view(pieces: &[files::Piece]) -> Result<(), u64> {
     let mut runs: u64 = 0;
     let mut bytes: u64 = 0;
     // The last piece's file and the offset past its end.
@@ -446,7 +446,7 @@ pub(crate) fn fits_view(pieces: &[files::Piece]) -> Result<(), Refusal> {
         last = Some((&piece.backing.file, piece.backing.offset + piece.length));
         bytes = bytes.saturating_add(piece.length);
     }
-    fits_pieces(runs, bytes)
+    fits_pieces(runs, bytes).map_err(|_| runs)
 }
 
 /// Whether one dma-buf takes `pieces` pieces of `bytes` bytes in all, within udmabuf's limits as

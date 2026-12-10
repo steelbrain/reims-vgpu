@@ -87,7 +87,9 @@
 //! lies in them from their files ([`unfold`]), for as long as the view lives. So is
 //! a view more than one dma-buf holds where the rt platform's device imports no several dma-bufs
 //! behind one buffer (rt's `dma_buf_granule`, read as the device is made: `super::import`'s
-//! `several_dma_bufs_refused`, [`past_one_dma_buf`]), whose import takes its pointer. Where those
+//! `several_dma_bufs_refused`, [`past_one_dma_buf`]), whose import takes its pointer; each such
+//! view is counted, with the most runs of one, on the rt platform's import-paths lines
+//! (`super::import`'s `views_past_one_dma_buf`). Where those
 //! mappings would come within the headroom of the views' budget (`super::budget`'s `claim`), a
 //! view is mapped through dma-bufs there too, and no view ends the process.
 //!
@@ -750,11 +752,19 @@ pub(super) fn mappings_added(pieces: &[files::Piece]) -> u64 {
 /// one holds them ([`past_one_dma_buf`]); and otherwise there once the pieces from their files
 /// would come within the headroom of the views' budget ([`budget::claim`]; module docs, "Views
 /// through dma-bufs" and "Imports of views"). Records them: all or nothing, the pieces mapped
-/// before a refusal put back.
+/// before a refusal put back. A view mapped from its files only as more than one dma-buf holds is
+/// counted with its runs (`super::import`'s `view_past_one_dma_buf`).
 fn map_view(target: u64, pieces: Vec<files::Piece>) -> Result<(), KernReturn> {
     trace_view(target, &pieces);
     let adding = mappings_added(&pieces);
-    let need_files = super::import::imports_need_files() || past_one_dma_buf(&pieces);
+    let for_imports = super::import::imports_need_files();
+    // The runs of a view that only its size maps from its files.
+    let past = if for_imports {
+        None
+    } else {
+        past_one_dma_buf(&pieces)
+    };
+    let need_files = for_imports || past.is_some();
     // Held until the pieces are recorded, which counts them.
     let claim = need_files.then(|| budget::claim(adding)).flatten();
     if pieces.len() > 1 && claim.is_none() {
@@ -783,6 +793,11 @@ fn map_view(target: u64, pieces: Vec<files::Piece>) -> Result<(), KernReturn> {
         }
     }
     files::record_pieces(target, pieces);
+    if let Some(runs) = past
+        && claim.is_some()
+    {
+        super::import::view_past_one_dma_buf(runs);
+    }
     Ok(())
 }
 
@@ -853,15 +868,17 @@ fn no_dma_bufs(refusal: &super::dma_buf::Refusal) {
     }
 }
 
-/// Whether `pieces`, a view's, are more than one dma-buf holds ([`super::dma_buf::fits_view`]), on
-/// a device of the process that imports no several dma-bufs behind one buffer
-/// (`super::import`'s `several_dma_bufs_refused`, rt's answer as its device is made): the view's
-/// import would map them from their files ([`unfold`]) whatever they are mapped through first, so
-/// they are mapped from their files at once (module docs, "Imports of views").
-fn past_one_dma_buf(pieces: &[files::Piece]) -> bool {
-    pieces.len() > 1
-        && super::import::several_dma_bufs_refused()
-        && super::dma_buf::fits_view(pieces).is_err()
+/// The runs of file pages of `pieces`, a view's, where they are more than one dma-buf holds
+/// ([`super::dma_buf::fits_view`]), on a device of the process that imports no several dma-bufs
+/// behind one buffer (`super::import`'s `several_dma_bufs_refused`, rt's answer as its device is
+/// made): the view's import would map them from their files ([`unfold`]) whatever they are mapped
+/// through first, so they are mapped from their files at once (module docs, "Imports of views").
+/// `None` otherwise.
+fn past_one_dma_buf(pieces: &[files::Piece]) -> Option<u64> {
+    if pieces.len() < 2 || !super::import::several_dma_bufs_refused() {
+        return None;
+    }
+    super::dma_buf::fits_view(pieces).err()
 }
 
 /// Maps `bufs`, dma-bufs of the pages `pieces` show from `target` ([`super::dma_buf::of_view`]),

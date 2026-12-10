@@ -882,7 +882,9 @@ mapping, which no kernel pin takes:
   - It binds no several dma-bufs behind one buffer (rt's `dma_buf_granule`
     is `None`, read as the device is made), so a view more than one dma-buf
     holds (udmabuf's defaults: 1,024 runs, 64 MiB) is mapped from its files
-    from the first (`vm.rs`, `past_one_dma_buf`).
+    from the first (`vm.rs`, `past_one_dma_buf`), counted with the most runs
+    of one at the end of each `rt-diag import-paths` line (`views from files
+    as too large N (most M runs)`).
 - **ANV** imports a view's pages as a dma-buf of the files behind them from
   metal2vulkan d122da6ae3 on: rt takes the first type the query offers that is
   listed, device-local, host-visible and host-coherent, type 1 on the Iris
@@ -891,7 +893,7 @@ mapping, which no kernel pin takes:
   file's pages too, so a view of one run goes by its pointer, held as
   below. It binds no several dma-bufs behind one buffer either, so a view
   more than one dma-buf holds is mapped from its files from the first and
-  imported by its pointer (`vm.rs`, `past_one_dma_buf`).
+  imported by its pointer (`vm.rs`, `past_one_dma_buf`), counted as above.
 - **An import whose pages cannot be mapped so**, within 8,192 mappings of
   the budget, or whose pointer and dma-buf rt both refuse, is made over a
   copy: a Shared block of rt's own that holds the pages' bytes, synced by
