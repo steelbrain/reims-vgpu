@@ -283,7 +283,8 @@
 //!   lowers the word once the bytes are back, and where a lock waited, posts
 //!   `RGFX_EVT_SURFACE_HOLD_LOWERED`, whose vector wakes it. Counted: the spans, their time in
 //!   all and the longest, the platform's from the raise to the fence's second call, the fence's
-//!   own time in its two calls, its waits for the caches' lock among it, in all and the longest,
+//!   own time in its two calls, its waits for the caches' lock among it (no staged fill reads
+//!   its pages under that lock), in all and the longest,
 //!   those a lock waited on, and the refusals ([`HOLD_SPANS`], [`HOLD_SPAN_NS`],
 //!   [`HOLD_SPAN_NS_MOST`], [`HOLD_FENCE_NS`], [`HOLD_FENCE_NS_MOST`], [`HOLD_WAITED`],
 //!   [`HOLD_UNSETTLED`]);
@@ -553,8 +554,10 @@ pub(crate) const IN_PLACE_MAKE_NS_MOST: &str = "rt-shape-in-place-make-ns-most";
 /// The counts' codes of the hold (the module doc, "The hold"): the makes in place that copied
 /// the pages' bytes out and back under it, their spans' nanoseconds in all and the longest (the
 /// platform's: from the raise to the fence's `after`), the fence's own nanoseconds in its two
-/// calls in all and the longest (its waits for the caches' lock among them), and those a CPU
-/// lock waited on; the makes it refused as a CPU lock moved the surface's generation
+/// calls in all and the longest (what they wait on: the caches' lock, in each, held by another
+/// thread's work under it, which reads no staged fill's pages there, as each read is made with
+/// the lock let go of; the first lets the lock go and commits no other thread's copies), and
+/// those a CPU lock waited on; the makes it refused as a CPU lock moved the surface's generation
 /// once the hold word was raised, and as the cache was in use or a copy of its pages in flight;
 /// the begins, releases and namings of pages again that waited for a make over the pages of a
 /// block they name, their waits' nanoseconds in all, and those that went on past the bound.
