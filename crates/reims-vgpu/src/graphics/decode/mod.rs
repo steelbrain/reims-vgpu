@@ -2551,7 +2551,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// block or its pages ([`Self::deferred_surface_pages`]); and one marked
     /// [`RGFX_SURFACE_PAGES_ASK_CACHE`], with its surface's `layout`, asks whether it needs one
     /// ([`Self::asks_cache`]). A summary of what the views did is logged at the first
-    /// [`VIEWS_LOGGED_AFTER`] after the last ([`views_log_due`]).
+    /// [`VIEWS_LOGGED_AFTER`] after the last ([`views_log_due`]). It returns once the device
+    /// caches' reads of the pages the block had are made, the guest taking them back at the
+    /// answer ([`surface_cache::Caches::wait_reads`]).
     pub(crate) fn carry_out_surface_pages(
         &self,
         device: &P::Device,
@@ -2575,6 +2577,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         if flags & RGFX_SURFACE_PAGES_CACHED != 0 && status == RGFX_STATUS_OK {
             self.surface_caches.note_hold_word(pages);
         }
+        // The pages the block had go back to the guest at the answer: after every staged copy's
+        // read of them ([`surface_cache::Caches::wait_reads`]).
+        self.surface_caches.wait_reads(pages.block_offset);
         log::debug!(
             target: "reims_vgpu::graphics::surface_pages",
             "SURFACE_PAGES of the block at {:#x} ({:#x} bytes, {} runs{}): {status} in {} us, {} \
