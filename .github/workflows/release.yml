@@ -125,9 +125,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # In Debian 13's container: release.sh's GLIBC_FLOOR is its glibc.
-          - { platform: linux-x86_64, runner: ubuntu-26.04, shell: bash, container: 'debian:13' }
-          - { platform: linux-arm64, runner: ubuntu-26.04-arm, shell: bash, container: 'debian:13' }
+          # In Debian 13's container: release.sh's GLIBC_FLOOR is its glibc. The image is debian:13
+          # by its digest, the tag's index for both platforms as Docker Hub served it on 2026-12-10,
+          # so that every build runs the same system; it moves only with GLIBC_FLOOR.
+          - { platform: linux-x86_64, runner: ubuntu-26.04, shell: bash,
+              container: 'debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2' }
+          - { platform: linux-arm64, runner: ubuntu-26.04-arm, shell: bash,
+              container: 'debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2' }
           - { platform: macos-arm64, runner: macos-26, shell: bash }
           # In MSYS2's CLANG64, as scripts/install.ps1 runs install-ctl.sh.
           - { platform: windows-x86_64, runner: windows-2025, shell: 'msys2 {0}' }

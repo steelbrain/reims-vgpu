@@ -73,7 +73,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # A weekly's tag is the version; a nightly's is the version after `nightly-`.
 VERSION_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}'
 # The newest glibc a Linux archive may need: Debian 13's, the system release.yml builds the Linux
-# archives on, so that they run there and on the distributions with a newer glibc.
+# archives on, so that they run there and on the distributions with a newer glibc. release.yml
+# names Debian 13's image by its digest, which moves with this and only with it.
 GLIBC_FLOOR=2.41
 # What an archive carries of the guest's side, at its path in the checkout: the kext sets
 # reims-ctl adds to an x86-64 VM's OpenCore image and to an arm64 VM's Ambrosia bundle, and the
