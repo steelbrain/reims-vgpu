@@ -1036,7 +1036,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `manual` (a VM with two displays: a Finder window dragged across and back,
   display 1 right of display 0 and left of it; on Wayland, a Finder window
   dropped on display 1 stays there, and the pointer comes back with the
-  guest's cursor)
+  guest's cursor; walked hands-free on KWin 6.8.3 on an RX 7900 XTX, display
+  1 right of display 0: the guest's cursor stayed on display 1 through three
+  small moves after the drop, and the return over display 0 and the release
+  chord after a second drop each gave the pointer back, potluck job
+  m3-max-96605)
 - In a game, as on macOS (Pointer), while the window has the keyboard and the
   pointer is over the image: the window locks the host's pointer
   (SDL's relative mode, the compositor's pointer lock on Wayland) and hands
