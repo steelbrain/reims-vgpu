@@ -9,10 +9,51 @@ The tested path is:
 
 - an existing `mac27` VM, made from the Golden Gate OpenCore image, with
   macOS 27.2 already installed;
-- a Windows x86-64 host with WHPX, 6 vCPU and 16 GiB of guest RAM;
+- the Windows x86-64 host below, with WHPX, 6 vCPU and 16 GiB of guest RAM;
 - QEMU with the `reims-graphics-pci` device and the matching
   `ReimsGraphics.rom`;
 - a display of 2848x1608, with WindowServer driving the Reims device.
+
+## Tested host and guest
+
+These are the machine this guide was written on and the VM it booted,
+read from Windows and from the guest. They are one data point, not a
+supported-hardware list.
+
+Host:
+
+| Item | Value |
+|---|---|
+| Machine | Lecoo N155A laptop |
+| OS | Windows 11 Pro, `10.0.26300`, build 26300, 64-bit |
+| CPU | AMD Ryzen 7 H 255 w/ Radeon 780M Graphics, 8 cores, 16 threads |
+| Host RAM | 33,035,005,952 bytes (30.8 GiB) |
+| GPU | AMD Radeon 780M Graphics, PCI `1002:1900`, driver `32.0.32029.2010` |
+| Vulkan | 1.4, AMD proprietary driver 26.11.2 (LLPC), 10.76 GiB device-local |
+| Hypervisor | Windows Hypervisor Platform, `-accel whpx,hyperv=off` |
+| Guest RAM on the host disk | 100 GiB virtual qcow2, 40.5 GiB allocated |
+
+`Win32_VideoController.AdapterRAM` reports 1 GiB for this GPU, which is a
+32-bit WMI field; the 10.76 GiB device-local figure is the one Vulkan
+reports and the one the VM has.
+
+Guest:
+
+| Item | Value |
+|---|---|
+| macOS | 27.2.1, build `26B131` |
+| Kernel | Darwin 27.2.0, `xnu-13432.41.4~25`, `x86_64` |
+| CPU / RAM | 6 vCPU / 17,179,869,184 bytes (16 GiB) |
+| Disk | NVMe, qcow2, 100 GiB virtual |
+| OpenCore image | raw, 285,212,672 bytes (272 MiB), GPT with a FAT32 ESP |
+| Firmware | OVMF code 3,653,632 bytes, variables 540,672 bytes |
+| Display | 2848x1608, 120 Hz, "UI Looks like 1424x804" |
+| GPU | Reims Display, vendor `0x1234`, device `0x5247`, Metal 3 |
+
+Host tools seen in the run: QEMU 11.1.90 (the tree at
+`D:\reims-ctl-data\qemu\20261211-52f7aaf5a`), `reims-ctl` built from
+`f86c73ab8`, and MinGW's LLVM toolchain in MSYS2's CLANG64 shell for the
+build.
 
 The guest reached the desktop with Darwin 27.2.0
 (`xnu-13432.41.4~25`), and About This Mac reports the presented
@@ -108,11 +149,17 @@ The isolated review branches are:
 
 ## Requirements
 
-- An x86-64 host. The tested host is Windows with WHPX; the code path is
-  also the one used on Linux with KVM, but this guide was only exercised on
-  Windows with WHPX.
-- Hardware or a host GPU that can run the Vulkan backend reims-vgpu uses,
-  and a QEMU build with `reims-graphics-pci` and its library.
+- An x86-64 host with hardware virtualization: Windows Hypervisor Platform
+  on Windows, KVM on Linux. The tested host is Windows 11 Pro with WHPX;
+  the code path is also the one used on Linux with KVM, but this guide was
+  only exercised on Windows with WHPX.
+- A host GPU whose Vulkan driver reims-vgpu's backend runs on, plus a QEMU
+  build with `reims-graphics-pci` and its library. On the tested host that
+  is an AMD Radeon 780M under Vulkan 1.4 with AMD's proprietary driver
+  26.11.2 (LLPC).
+- MSYS2's CLANG64 shell on Windows for the build. The tested build used
+  its LLVM/MinGW toolchain; `make check-ctl` also needs
+  `x86_64-w64-mingw32-clang` on the PATH.
 - A QEMU build and a `ReimsGraphics.rom` that belong together. A ROM from a
   different build can boot but is not a tested pair.
 - An existing macOS 27 x86-64 disk and an OpenCore image that already
@@ -322,10 +369,16 @@ rather than the per-VM path, the `qemu` setting was not read.
 
 ## Measured performance
 
-These are the counters from one completed login-window run on the tested
-Windows/WHPX host. The run existed from 13:34:45 to 13:53:16 local time
-(18 minutes 31 seconds). It was a cold, mostly static login screen, not a
-benchmark workload.
+Two runs are recorded: the login-window run whose screenshot appears
+above as the second image, and the signed-in desktop run whose About This
+Mac window is the first image. Both are counters from the graphics stack
+on the tested Windows/WHPX host, not benchmark scores.
+
+### Login-window run
+
+The run existed from 13:34:45 to 13:53:16 local time (18 minutes 31
+seconds). It was a cold, mostly static login screen, not a benchmark
+workload.
 
 | Measurement | Result |
 |---|---|
@@ -345,29 +398,56 @@ benchmark workload.
 | Longest texture-block allocation | 28.756 ms for 66,846,720 bytes |
 | Consumer allocation time | 1,376.394 ms over 1,305 calls |
 
-How to read these numbers:
+### Signed-in desktop run
 
-- **The 4,554 frames are not a frame-rate benchmark.** The login window is
-  mostly static; macOS presents frames when something changes. The average
-  presentation rate of about 4.1 per second says how often the screen
-  changed, not how fast a game or a compositor can render.
-- **The 32.4 seconds of pipeline compilation is a cold-start cost.** The
-  run includes first-use Metal pipeline creation at the login window. It
-  is not the steady-state cost of an already-warm pipeline cache.
-- **The completion-handler percentiles are the useful latency figure.**
-  99% of 36,530 handlers completed in 0.066 ms, and the maximum was
-  0.385 ms. These are host-side completion callbacks, not guest GPU frame
-  times.
+This run covers the session whose About This Mac window is the first
+image, from 14:41:48 to 15:07:10 local time (25 minutes 22 seconds). The
+guest was sitting on the desktop with Finder and About This Mac open, not
+running a benchmark.
+
+| Measurement | Result |
+|---|---|
+| Guest kernel | Darwin 27.2.0, `xnu-13432.41.4~25`, x86_64 |
+| Guest CPU / RAM | 6 vCPU / 16 GiB, WHPX |
+| WindowServer ownership | scanout owner was `WindowServer[173]` |
+| Frames presented | 4,598 after the first, over 25m22s |
+| Over-copies per frame | mean 2.49, worst 50 |
+| Over-copy bytes per frame | mean 712,944, worst 55,245,671 |
+| Submissions per frame | mean 5.25, worst 57 |
+| Pipelines created | 273 created, 270 finished |
+| Pipeline compilation time | 417.7 ms total |
+| First-use pipeline waits | 3 waits, 9.8 ms total, longest 9.5 ms |
+| Completion handlers | 37,140 run; p50 0.007 ms, p99 0.074 ms, max 0.588 ms |
+| Textures cleared | 1,092 textures, 1,068 MiB |
+| Metal fallbacks recorded | 8 degradation counters; the largest was color conversion |
+
+The desktop run's pipeline total is far below the login run's 32.4 s
+because the picture had already been drawn once and the pipeline cache was
+warm. Its `bytes mean` per frame is higher because dragging and redrawing
+windows moves larger regions than a static login screen.
+
+### What the numbers do and do not say
+
+- **Frames are not a frame rate.** The login window and an idle desktop
+  present frames only when something changes. 4,554 frames over 1,111 s
+  is about 4.1 per second, which measures screen changes, not rendering
+  throughput.
+- **Pipeline compilation is a cold-start cost.** The login run's 32.4 s
+  covers first-use Metal pipeline creation; the desktop run's 0.4 s is the
+  same work with a warm cache.
+- **Completion-handler percentiles are host-side latency.** At p99
+  0.066–0.074 ms, the library's completion callbacks are not the
+  bottleneck. They are not guest GPU frame times.
 - **No Geekbench, Cinebench or Metal score was measured.** The guest was
-  not logged in for a benchmark run. The table above must not be presented
-  as a CPU or GPU benchmark result.
+  not logged in for a scored run. These tables must not be presented as
+  CPU or GPU benchmark results.
+- **One host, one GPU.** The AMD Radeon 780M result says nothing about
+  other GPUs, drivers or hosts.
 
-The hot path for a first step is therefore the OpenCore image and the
-graphics stack, not a synthetic score. If you need score comparisons, log
-in to the guest, run the benchmark you intend to publish, and record the
-guest build, host build, QEMU revision, resolution, and whether the run was
-cold or warm. Do not compare a login-window counter run with a scored
-benchmark.
+If you need score comparisons, log in to the guest, run the benchmark you
+intend to publish, and record the guest build, host build, QEMU revision,
+resolution, GPU driver, and whether the run was cold or warm. Do not
+compare a login-window or desktop counter run with a scored benchmark.
 
 ## Troubleshooting
 
@@ -438,15 +518,17 @@ is in the backup directory.
 
 - Only x86-64 macOS is discussed here. arm64 guests use Ambrosia and a
   different configuration.
-- Only the tested Windows/WHPX host is claimed. The same settings are
-  intended to work on Linux/KVM, but no Linux boot is claimed by this
-  guide.
+- Only the tested host is claimed: a Lecoo N155A laptop with a Ryzen 7 H
+  255 and a Radeon 780M, Windows 11 Pro build 26300, WHPX, Vulkan 1.4 with
+  AMD's proprietary driver 26.11.2 (LLPC). The same settings are intended
+  to work on Linux/KVM and on other Vulkan GPUs, but no other host or GPU
+  was booted here.
 - Only the tested existing image is claimed. A fresh install may need a
   different OpenCore image and is outside this guide.
 - The merge is a targeted fix for images that already load the carried
   Reims bundles. It is not a general OpenCore image migration tool.
-- The performance table is a cold login-window counter run, not a
-  benchmark. No published score is claimed.
+- The performance tables are counter runs from a login window and an idle
+  desktop, not benchmarks. No published score is claimed.
 - macOS is Apple's software. Use it only where your licence allows it, and
   do not redistribute Apple's binaries, kexts or installers.
 
