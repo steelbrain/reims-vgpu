@@ -875,7 +875,8 @@ fn loads_as_the_set_does(entry: &plist::Dictionary, k: &Kext) -> bool {
 /// Replaces the guest's kext files in a copy of `old`, keeping everything else, and makes it the
 /// VM's image: the support kexts, drivers, patches and config.plist an older image holds stay,
 /// so macOS boots as it did. The copy is read back before it replaces the old image, which
-/// stays as it was if any step fails.
+/// stays as it was if any step fails. The VM's image becomes its directory's opencore.img: a
+/// merge is refused, before anything is copied, where another file than `old` is there.
 fn merge_guest_kexts(
     vm: &mut Vm,
     old: &Path,
@@ -890,6 +891,16 @@ fn merge_guest_kexts(
     let new = vm.dir.join("opencore.new.img");
     // A failure removes what is at `new`: never the VM's own image.
     refuse_at(&name, old, &new)?;
+    // The kept image replaces the directory's opencore.img. reims-ctl writes that file only as an
+    // image the VM's settings then name (create --opencore's copy, a merge's): another file there
+    // was put there by hand, and may be the user's.
+    ensure!(
+        std::fs::symlink_metadata(&image).is_err() || same_file(old, &image),
+        "{name}'s directory holds {}, which is not the OpenCore image its settings name, {}: move \
+         it, and its next start keeps that image",
+        paths::tilde(&image),
+        paths::tilde(old)
+    );
     progress(&format!(
         "keeping {}, replacing reims-vgpu's macOS drivers in it",
         paths::tilde(&image)
@@ -3378,9 +3389,10 @@ pub(crate) mod tests {
     /// another case than the one a merge writes, which a file system that matches names without
     /// regard to case (APFS's and NTFS's default) takes for that one; one outside the VM's
     /// directory, which stays; a link in it to one outside, which goes while its target stays; a
-    /// read-only one; one at the path a merge writes its copy at, which is refused; and merges
-    /// that fail after the copy, on a volume too full for the new kexts or with a directory where
-    /// the image goes, which leave the image and the settings as they were.
+    /// read-only one; one at the path a merge writes its copy at, and one whose directory holds
+    /// another file or a directory where the kept image goes, which are refused before the copy;
+    /// and a merge that fails after the copy, on a volume too full for the new kexts. A refusal
+    /// or a failure leaves the image, the settings and the other file as they were.
     #[test]
     fn a_merge_keeps_the_vms_image_and_the_users_own() {
         let env = crate::testenv::Env::new("merge-files");
@@ -3497,10 +3509,18 @@ pub(crate) mod tests {
         let (dir, mut v) = vm_with(case, "opencore.img", Path::new("opencore.img"), &full);
         refused(case, &dir, &mut v, "has no room");
 
+        let not_its_own = "which is not the OpenCore image its settings name";
+        let case = "another file where the image goes";
+        let (dir, mut v) = vm_with(case, "user.img", Path::new("user.img"), &image);
+        std::fs::write(dir.join("opencore.img"), b"the user's").unwrap();
+        refused(case, &dir, &mut v, not_its_own);
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), b"the user's");
+
         let case = "a directory where the image goes";
         let (dir, mut v) = vm_with(case, "user.img", Path::new("user.img"), &image);
         std::fs::create_dir_all(dir.join("opencore.img").join("held")).unwrap();
-        refused(case, &dir, &mut v, "replace");
+        refused(case, &dir, &mut v, not_its_own);
+        assert!(dir.join("opencore.img").join("held").is_dir());
     }
 
     /// A VM on VMware SVGA whose image loads a kext of the guest's set, as one made for
