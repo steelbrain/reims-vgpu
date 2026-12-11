@@ -565,7 +565,7 @@ pub(super) struct CopyUse {
 /// The most byte ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
 /// from that many takes every byte of the copy, so a sync goes through at most as many runs of
 /// chunks, plus one for the other side's.
-const MAX_RANGES: usize = 64;
+const MAX_RANGES: usize = 16;
 
 /// The bytes of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
 #[derive(Clone, Debug, PartialEq, Eq)]

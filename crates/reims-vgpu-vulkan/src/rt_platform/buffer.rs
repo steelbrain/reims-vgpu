@@ -169,7 +169,7 @@
 //! returns, the bytes the GPU changed in the copy are written into the pages where the CPU did not
 //! change them since, a byte both changed keeping the CPU's. Blits, buffer bindings and
 //! buffer-backed textures sync only the byte ranges they reach, rounded out to 4 KiB chunks, up to
-//! 64 ranges a copy and command buffer; heaps, textures not over a live buffer, ranges past 64 and
+//! 16 ranges a copy and command buffer; heaps, textures not over a live buffer, ranges past 16 and
 //! escaped copies sync the whole of the copy (`super::copied`, "By the bytes each use reaches"). A
 //! Managed buffer's `didModifyRange:` over a copy, on a GPU where rt keeps a device copy, copies
 //! the range in as it is named (`super::copied`, "Named to a device copy"). The import's
