@@ -7273,8 +7273,11 @@ mod tests {
         }
     }
 
-    /// A buffer pinned over one page of a two-page copy, used through `SynchronizeResource`
-    /// (`Used::buffer`), syncs its own page alone and leaves the sibling page untouched.
+    /// On the GPU the test holds: a buffer pinned over 256 bytes of the second page of a copy of
+    /// two pages, their pointer refused, synchronized (`super::copied`'s `Used::buffer`), syncs
+    /// the 4 KiB chunk of its own bytes alone, compared once at the commit and once at the
+    /// completion, and leaves the bytes of the first page as they are in the copy and in the
+    /// pages; the pages are freed once the copy's release ran.
     #[test]
     fn a_pinned_sub_buffer_syncs_only_its_own_chunks_on_vulkan() {
         use crate::core::num::ToUsize as _;
@@ -7289,9 +7292,11 @@ mod tests {
         // SAFETY: the layout's size is not 0.
         let memory = unsafe { std::alloc::alloc_zeroed(layout) };
         assert!(!memory.is_null());
-        // SAFETY: the test's own memory, never freed.
+        // SAFETY: the test's own memory, freed below once the copy's release ran.
         unsafe { memory.write_bytes(0x11, (2 * page).to_usize()) };
         let pages = HostPtr::from_ptr(memory);
+        let released = Arc::new(AtomicBool::new(false));
+        let release = Arc::clone(&released);
         POINTER_REFUSED.set(true);
         let known = import_known(
             &device,
@@ -7299,7 +7304,7 @@ mod tests {
             pages,
             2 * page,
             PagesAccess::Writable,
-            || {},
+            move || release.store(true, Ordering::Release),
         );
         POINTER_REFUSED.set(false);
         let (block, _, at) = known.expect("an import known to the device");
@@ -7327,12 +7332,16 @@ mod tests {
                 .as_ptr::<u8>()
                 .write_bytes(0x55, 64);
         }
+        // The bytes the syncs of copies whose GPU writes reach their pages went through.
+        let compared = super::super::copied::BYTES_CODES[0];
+        let before = counted(compared);
         blit_and_wait(
             &queue,
             vec![BlitCmd::SynchronizeResource {
                 resource: Some(ResourceRef::Buffer(&sub)),
             }],
         );
+        assert_eq!(counted(compared), before + 2 * 4096, "one chunk, twice");
         assert_eq!(read(copy, 64), [0x11; 64], "page 0 not copied in");
         assert_eq!(
             read(pages.wrapping_add(128), 64),
@@ -7349,5 +7358,11 @@ mod tests {
             [0x55; 64],
             "page 1 merged back"
         );
+        drop(sub);
+        drop(device.known_blocks().forget(block.id));
+        let ran = || released.load(Ordering::Acquire);
+        assert!(waits_for(ran), "the copy's release ran");
+        // SAFETY: the copy's release ran: nothing reads or writes the pages since.
+        unsafe { std::alloc::dealloc(memory, layout) };
     }
 }
