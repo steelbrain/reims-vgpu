@@ -531,6 +531,25 @@ pub fn contains(image: Rect, point: (f64, f64)) -> bool {
         && point.1 < image.y + image.height
 }
 
+/// `point` (in points) as a fraction of `image`: on each side `(point − origin) / extent`,
+/// held at 0..1 (an empty or non-finite extent, or point, gives 0 on that side), and whether
+/// the point is on the image at all ([`contains`]: left and top in, right and bottom out). For
+/// a host-drop over a window: where over the guest's image the files fell.
+pub fn normalized(point: (f64, f64), image: &Rect) -> (f64, f64, bool) {
+    let axis = |at: f64, origin: f64, extent: f64| -> f64 {
+        if at.is_finite() && origin.is_finite() && extent.is_finite() && extent > 0.0 {
+            ((at - origin) / extent).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    (
+        axis(point.0, image.x, image.width),
+        axis(point.1, image.y, image.height),
+        contains(*image, point),
+    )
+}
+
 /// The `BUTTON_*` bit of the host's mouse button `ns_button_number` (`NSEvent.buttonNumber`):
 /// 0 left, 1 right, 2 middle, 3 and 4 the side buttons. 0 for a button past those: the guest's
 /// tablet has five.
@@ -1096,6 +1115,41 @@ mod tests {
         assert!(!contains(image, (99.9, 300.0)));
         assert!(!contains(image, (500.0, 650.0)));
         assert!(!contains(image, (500.0, 49.0)));
+    }
+
+    /// A point as a fraction of the image: centre, corners and edges in its terms, points far
+    /// outside held at 0 or 1, and an empty image at 0
+    #[test]
+    fn a_point_normalizes_to_the_image() {
+        let image = Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 960.0,
+            height: 600.0,
+        };
+        // Centre, and the top-left corner (in, as `contains` has it).
+        assert_eq!(normalized((580.0, 350.0), &image), (0.5, 0.5, true));
+        assert_eq!(normalized((100.0, 50.0), &image), (0.0, 0.0, true));
+        assert_eq!(normalized((100.0, 350.0), &image), (0.0, 0.5, true));
+        // The right and bottom edges are out, at a fraction of 1.
+        assert_eq!(normalized((1060.0, 350.0), &image), (1.0, 0.5, false));
+        assert_eq!(normalized((580.0, 650.0), &image), (0.5, 1.0, false));
+        assert_eq!(normalized((1060.0, 650.0), &image), (1.0, 1.0, false));
+        // Just inside the far corner is in.
+        let (nx, ny, inside) = normalized((1059.9, 649.9), &image);
+        assert!(inside && nx < 1.0 && ny < 1.0, "{nx}, {ny}, {inside}");
+        // Far outside, on either side: held at the nearest edge, and out.
+        assert_eq!(normalized((-500.0, 9000.0), &image), (0.0, 1.0, false));
+        assert_eq!(normalized((1e9, -1e9), &image), (1.0, 0.0, false));
+        // An empty image: 0 on the empty sides, and out (no point is on it).
+        let flat = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 0.0,
+            height: 600.0,
+        };
+        assert_eq!(normalized((10.0, 320.0), &flat), (0.0, 0.5, false));
+        assert_eq!(normalized((10.0, 20.0), &Rect::default()), (0.0, 0.0, false));
     }
 
     /// A point outside the image holds at its nearest edge, on all four sides
