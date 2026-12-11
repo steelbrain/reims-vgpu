@@ -2049,4 +2049,132 @@ mod tests {
         assert_eq!(uses[0].reads, Ranges::All);
         assert_eq!(uses[0].writes, Ranges::All);
     }
+
+    /// A use that writes a buffer's bytes of a copy whose writes are dropped, and reaches no other
+    /// chunk, still has the whole of the pages written into the copy at its commit, which puts
+    /// back the GPU's byte in a chunk the use does not reach and takes the CPU's there; and while
+    /// it is in flight and at the first read after it, a read of another chunk does too ("Writes
+    /// dropped"), whatever bytes the uses reach.
+    #[test]
+    fn a_narrowed_write_of_a_dropping_copy_still_writes_it_whole() {
+        let mut pages = chunks(4);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).expect("the pages");
+        let len = 4 * CHUNK;
+        let (chunk, whole) = (CHUNK.to_u64(), len.to_u64());
+        // SAFETY: the pages are the test's own, written below only through `home`.
+        unsafe { home.as_ptr().write_bytes(0x11, len) };
+        // SAFETY: the pages live until the test's end, past the copy.
+        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Drops) }.expect("a copy"));
+
+        // A buffer of 256 bytes at the copy's second chunk, bound where a shader can write it.
+        let used = Used::default();
+        used.add_ranges(&copied, true, chunk, std::iter::once(0..256));
+        let uses = used.take();
+        let span = Ranges::Known(std::iter::once(CHUNK..CHUNK + 256).collect());
+        assert_eq!((&uses[0].reads, &uses[0].writes), (&Ranges::EMPTY, &span));
+        // The GPU wrote a byte of the last chunk; the CPU writes a byte of the first.
+        // SAFETY: inside the copy and the pages.
+        unsafe {
+            copied.copy.as_ptr().add(3 * CHUNK + 8).write(0x44);
+            home.as_ptr().add(8).write(0x22);
+        }
+        let bytes_code = BYTES_CODES[kind_at(Kind::Drops)];
+        let before = counted(bytes_code);
+        copy_in(&uses);
+        let mut want = vec![0x11; len];
+        want[8] = 0x22;
+        assert_eq!(bytes(copied.copy, len), want, "the whole of the pages");
+        assert_eq!(counted(bytes_code), before + whole, "whole at its commit");
+
+        let in_flight = InFlightDrops::new(&uses);
+        let third = || std::iter::once(2..3);
+        assert_eq!(copied.copy_in_use(third(), false).0, whole, "in flight");
+        drop(in_flight);
+        assert_eq!(copied.copy_in_use(third(), false).0, whole, "after");
+        assert_eq!(copied.copy_in_use(third(), false).0, chunk, "its chunk");
+    }
+
+    /// A use that writes a buffer's bytes of a copy of unchanging pages, and reaches no other
+    /// chunk, still has the whole of the pages written into the copy again at its completion,
+    /// which puts back the GPU's byte in a chunk the use does not reach ("Unchanging pages").
+    #[test]
+    fn a_narrowed_write_of_an_unchanging_copy_puts_it_back_whole() {
+        let mut pages = chunks(4);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).expect("the pages");
+        let len = 4 * CHUNK;
+        // SAFETY: the pages are the test's own, written below only through `home`.
+        unsafe { home.as_ptr().write_bytes(0x11, len) };
+        let kind = Kind::Unchanging {
+            copy_on_write: false,
+        };
+        // SAFETY: the pages live until the test's end, past the copy.
+        let copied = Arc::new(unsafe { copy_of(home, len, kind) }.expect("a copy"));
+
+        let used = Used::default();
+        used.add_ranges(&copied, true, CHUNK.to_u64(), std::iter::once(0..256));
+        let uses = used.take();
+        assert_eq!(uses[0].writes, Ranges::Known(vec![CHUNK..CHUNK + 256]));
+        // The GPU writes a byte inside the buffer and one in the last chunk.
+        // SAFETY: inside the copy.
+        unsafe {
+            copied.copy.as_ptr().add(CHUNK + 8).write(0x44);
+            copied.copy.as_ptr().add(3 * CHUNK + 8).write(0x55);
+        }
+        let before = counted(RESTORED_BYTES_CODE);
+        copy_in(&uses);
+        merge_back(&uses, false);
+        assert_eq!(bytes(copied.copy, len), vec![0x11; len], "put back");
+        assert_eq!(bytes(home, len), vec![0x11; len], "pages unwritten");
+        assert_eq!(counted(RESTORED_BYTES_CODE), before + len.to_u64());
+    }
+
+    /// A buffer's use of a copy whose GPU writes reach its pages compares only the chunks of the
+    /// buffer's bytes, at the commit and at the completion, where a use of every byte compares
+    /// the whole of the copy at each; the pages and the copy end with the same bytes either way,
+    /// the CPU's byte copied in and the GPU's merged back, each counted once.
+    #[test]
+    fn a_narrowed_use_of_a_merging_copy_compares_only_its_chunks() {
+        let len = 4 * CHUNK;
+        let codes = [
+            BYTES_CODES[kind_at(Kind::Merges)],
+            IN_BYTES_CODE,
+            BACK_BYTES_CODE,
+        ];
+        let mut ends = Vec::new();
+        for narrowed in [false, true] {
+            let mut pages = chunks(4);
+            let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).expect("the pages");
+            // SAFETY: the pages are the test's own, written below only through `home`.
+            unsafe { home.as_ptr().write_bytes(0x11, len) };
+            // SAFETY: the pages live until the end of this round, past the copy.
+            let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.expect("a copy"));
+            let used = Used::default();
+            if narrowed {
+                used.add_ranges(&copied, true, CHUNK.to_u64(), std::iter::once(0..256));
+            } else {
+                used.add(Some(&copied), true);
+            }
+            let uses = used.take();
+            // The CPU writes a byte of the buffer's, and the GPU another.
+            // SAFETY: inside the pages and the copy.
+            unsafe {
+                home.as_ptr().add(CHUNK + 8).write(0x22);
+                copied.copy.as_ptr().add(CHUNK + 16).write(0x44);
+            }
+            let before = codes.map(counted);
+            copy_in(&uses);
+            merge_back(&uses, false);
+            let compared = if narrowed { 2 * CHUNK } else { 2 * len };
+            let rose = [compared.to_u64(), 1, 1];
+            assert_eq!(codes.map(counted), [0, 1, 2].map(|i| before[i] + rose[i]));
+            ends.push((bytes(home, len), bytes(copied.copy, len)));
+            drop(copied);
+            drop(pages);
+        }
+        let mut want = vec![0x11; len];
+        want[CHUNK + 8] = 0x22;
+        want[CHUNK + 16] = 0x44;
+        assert_eq!(ends[0], (want.clone(), want), "a use of every byte");
+        assert_eq!(ends[1], ends[0], "a buffer's use, the same bytes");
+    }
 }
