@@ -713,6 +713,8 @@ fn renewal(
     }
     let image = vm.dir.join("opencore.qcow2");
     let new = vm.dir.join("opencore.new.qcow2");
+    // A failure removes what is at `new`: never the VM's own image.
+    refuse_at(&name, &old, &new)?;
     let dropped = holds_unused_guest_kexts(vm);
     let kexts = reims_util::kext_args(vm.config.graphics())?;
     let made = reims_util::opencore_as(&new, &id, picker, &kexts, &prev_lang, progress).and_then(|()| {
@@ -747,7 +749,10 @@ fn renewal(
         .and_then(|dir| Some((entry(&old)?, dir)))
         .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join("opencore.qcow2"))
         .map(|(e, _)| e);
-    std::fs::rename(&new, &image).with_context(|| format!("replace {}", image.display()))?;
+    if let Err(e) = std::fs::rename(&new, &image) {
+        let _ = std::fs::remove_file(&new);
+        return Err(e).with_context(|| format!("replace {}", image.display()));
+    }
     // The new image is read at the next ask, whatever its stamp: a file system may keep it with
     // the old one's length and time of last write, as one keeping times to two seconds may.
     KEPT.lock()
@@ -759,8 +764,11 @@ fn renewal(
         q.opencore_format = ImageFormat::Qcow2;
     }
     vm.save()?;
-    // An image the VM was given under another name, in its directory, is replaced too.
-    if let Some(e) = replaced {
+    // An image the VM was given under another name, in its directory, is replaced too, where
+    // that name is not the made image's own, as a name in another case may be.
+    if let Some(e) = replaced
+        && !same_file(&e, &image)
+    {
         let _ = std::fs::remove_file(e);
     }
     let runs = reims_util::model_runs(&id.model)
@@ -878,13 +886,18 @@ fn merge_guest_kexts(
     let name = vm.name().to_string();
     let image = vm.dir.join("opencore.img");
     let new = vm.dir.join("opencore.new.img");
-    let _ = std::fs::remove_file(&new);
-    std::fs::copy(old, &new).with_context(|| format!("copy {}", old.display()))?;
+    // A failure removes what is at `new`: never the VM's own image.
+    refuse_at(&name, old, &new)?;
     progress(&format!(
         "keeping {}, replacing reims-vgpu's macOS drivers in it",
         paths::tilde(&image)
     ));
     let written = (|| -> Result<()> {
+        let _ = std::fs::remove_file(&new);
+        std::fs::copy(old, &new).with_context(|| format!("copy {}", old.display()))?;
+        // A copy of a read-only image is read-only too.
+        crate::os::make_writable(&new)
+            .with_context(|| format!("make {} writable", new.display()))?;
         let disk = Disk::open_rw(&new, ImageFormat::Raw)?;
         let fat = Fat32::open(&disk, esp_start(&disk)?)?;
         for k in set {
@@ -918,7 +931,9 @@ fn merge_guest_kexts(
                 );
             }
         }
-        Ok(())
+        // Windows refuses a rename over a read-only file, which the old image may be.
+        let _ = crate::os::make_writable(&image);
+        std::fs::rename(&new, &image).with_context(|| format!("replace {}", image.display()))
     })();
     if let Err(e) = written {
         let _ = std::fs::remove_file(&new);
@@ -931,7 +946,6 @@ fn merge_guest_kexts(
         .and_then(|dir| Some((entry(old)?, dir)))
         .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join("opencore.img"))
         .map(|(e, _)| e);
-    std::fs::rename(&new, &image).with_context(|| format!("replace {}", image.display()))?;
     KEPT.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&image);
@@ -941,7 +955,9 @@ fn merge_guest_kexts(
         q.opencore_format = ImageFormat::Raw;
     }
     vm.save()?;
-    if let Some(e) = replaced {
+    if let Some(e) = replaced
+        && !same_file(&e, &image)
+    {
         let _ = std::fs::remove_file(e);
     }
     let bundles: Vec<&str> = set.iter().map(|k| k.bundle).collect();
@@ -964,6 +980,30 @@ fn merge_guest_kexts(
 fn entry(p: &Path) -> Option<std::path::PathBuf> {
     let name = p.file_name()?;
     Some(std::fs::canonicalize(p.parent()?).ok()?.join(name))
+}
+
+/// Whether `a` and `b` name one file, as [`crate::os::file_id`] tells it: two names that differ
+/// in case alone do on a file system that matches names without regard to case, as APFS and NTFS
+/// do by default, as do two hard links, or a link and its target. False where either names none.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| {
+        std::fs::metadata(p)
+            .ok()
+            .and_then(|m| crate::os::file_id(p, &m))
+    };
+    id(a).is_some_and(|a| Some(a) == id(b))
+}
+
+/// Refuses a renewal of `name`'s image at `old` where `old` is `at`, the file the renewal writes
+/// and removes on a failure.
+fn refuse_at(name: &str, old: &Path, at: &Path) -> Result<()> {
+    ensure!(
+        !same_file(old, at),
+        "{name}'s OpenCore image is {}, where a renewal writes its new image: move it, and name \
+         it where it is in the VM's settings",
+        paths::tilde(at)
+    );
+    Ok(())
 }
 
 /// OpenCore's configuration, on the image's EFI system partition.
@@ -3228,6 +3268,122 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
         assert_eq!(std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(), settings);
         assert_eq!(listed(&dir), before);
+    }
+
+    /// A merge never removes the VM's image, nor the image of the user's own it was given, and
+    /// never leaves the VM's settings naming no image, nor a copy behind: for an image named in
+    /// another case than the one a merge writes, which a file system that matches names without
+    /// regard to case (APFS's and NTFS's default) takes for that one; one outside the VM's
+    /// directory, which stays; a link in it to one outside, which goes while its target stays; a
+    /// read-only one; one at the path a merge writes its copy at, which is refused; and merges
+    /// that fail after the copy, on a volume too full for the new kexts or with a directory where
+    /// the image goes, which leave the image and the settings as they were.
+    #[test]
+    fn a_merge_keeps_the_vms_image_and_the_users_own() {
+        let env = crate::testenv::Env::new("merge-files");
+        std::fs::create_dir_all(env.root.join("elsewhere")).unwrap();
+        let image = image_loading(&set_entries(), b"another build", &[]);
+        // An image whose A.kext executable is empty and whose volume has no free cluster.
+        let full = {
+            let p = env.root.join("full.img");
+            std::fs::write(&p, image_loading(&set_entries(), b"", &[])).unwrap();
+            {
+                let disk = Disk::open_rw(&p, ImageFormat::Raw).unwrap();
+                let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+                let mut free = Vec::new();
+                fat.scan_free(2, &mut |c| {
+                    free.push(c);
+                    true
+                })
+                .unwrap();
+                for c in free {
+                    fat.set_next(c, 0x0fff_ffff).unwrap();
+                }
+            }
+            std::fs::read(&p).unwrap()
+        };
+        // A VM in a directory of its own whose settings name `named` as its image, with `bytes`
+        // at `at` (in its directory, where relative).
+        let vm_with = |case: &str, named: &str, at: &Path, bytes: &[u8]| {
+            let dir = env.root.join(case.replace(' ', "-"));
+            std::fs::create_dir_all(&dir).unwrap();
+            on_reims_vgpu(&dir, bytes, ImageFormat::Raw);
+            std::fs::remove_file(dir.join("opencore.img")).unwrap();
+            std::fs::write(dir.join(at), bytes).unwrap();
+            let file = dir.join(crate::vm::CONFIG_FILE);
+            let settings = std::fs::read_to_string(&file)
+                .unwrap()
+                .replace("\"opencore.img\"", &format!("{named:?}"));
+            std::fs::write(&file, settings).unwrap();
+            (dir.clone(), Vm::load(&dir).unwrap())
+        };
+        let merged = |case: &str, dir: &Path, v: &mut Vm| {
+            let said = renew_keeping(v, None, &mut |_| {}).unwrap();
+            assert!(said.contains("kept its OpenCore image"), "{case}: {said}");
+            let q = v.config.q35.clone().unwrap();
+            assert_eq!(q.opencore, Path::new("opencore.img"), "{case}");
+            assert_eq!(Vm::load(dir).unwrap().config, v.config, "{case}");
+            assert!(v.path(&q.opencore).is_file(), "{case}");
+            assert!(holds_guest_kexts(v), "{case}");
+            assert!(!dir.join("opencore.new.img").exists(), "{case}");
+        };
+        let refused = |case: &str, dir: &Path, v: &mut Vm, named: &str| {
+            let file = dir.join(crate::vm::CONFIG_FILE);
+            let settings = std::fs::read(&file).unwrap();
+            let q = v.config.q35.clone().unwrap();
+            let before = std::fs::read(v.path(&q.opencore)).unwrap();
+            let e = renew_keeping(v, None, &mut |_| {}).unwrap_err();
+            assert!(format!("{e:#}").contains(named), "{case}: {e:#}");
+            assert_eq!(std::fs::read(&file).unwrap(), settings, "{case}");
+            assert_eq!(std::fs::read(v.path(&q.opencore)).unwrap(), before, "{case}");
+            assert!(
+                !dir.join("opencore.new.img").exists()
+                    || q.opencore == Path::new("opencore.new.img"),
+                "{case}"
+            );
+        };
+
+        let case = "in another case";
+        let (dir, mut v) = vm_with(case, "OpenCore.img", Path::new("OpenCore.img"), &image);
+        merged(case, &dir, &mut v);
+
+        let case = "outside its directory";
+        let user = env.root.join("elsewhere").join("user.img");
+        let (dir, mut v) = vm_with(case, user.to_str().unwrap(), &user, &image);
+        merged(case, &dir, &mut v);
+        assert_eq!(std::fs::read(&user).unwrap(), image, "{case}");
+
+        #[cfg(unix)]
+        {
+            let case = "a link to one outside";
+            let target = env.root.join("elsewhere").join("target.img");
+            std::fs::write(&target, &image).unwrap();
+            let (dir, mut v) = vm_with(case, "link.img", Path::new("spare.img"), &image);
+            std::os::unix::fs::symlink(&target, dir.join("link.img")).unwrap();
+            merged(case, &dir, &mut v);
+            assert!(std::fs::symlink_metadata(dir.join("link.img")).is_err(), "{case}");
+            assert_eq!(std::fs::read(&target).unwrap(), image, "{case}");
+        }
+
+        let case = "read-only";
+        let (dir, mut v) = vm_with(case, "opencore.img", Path::new("opencore.img"), &image);
+        let mut perm = std::fs::metadata(dir.join("opencore.img")).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(dir.join("opencore.img"), perm).unwrap();
+        merged(case, &dir, &mut v);
+
+        let case = "at the copy's path";
+        let (dir, mut v) = vm_with(case, "opencore.new.img", Path::new("opencore.new.img"), &image);
+        refused(case, &dir, &mut v, "where a renewal writes its new image");
+
+        let case = "a volume too full";
+        let (dir, mut v) = vm_with(case, "opencore.img", Path::new("opencore.img"), &full);
+        refused(case, &dir, &mut v, "has no room");
+
+        let case = "a directory where the image goes";
+        let (dir, mut v) = vm_with(case, "user.img", Path::new("user.img"), &image);
+        std::fs::create_dir_all(dir.join("opencore.img").join("held")).unwrap();
+        refused(case, &dir, &mut v, "replace");
     }
 
     /// A VM on VMware SVGA whose image loads a kext of the guest's set, as one made for
