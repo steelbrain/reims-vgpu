@@ -24,25 +24,35 @@
 //!   shader-write or atomic usage bound to a shader's slot and a resource declared for writing
 //!   can; an index, indirect or tessellation factor buffer, a blit's source, another texture
 //!   bound to a shader's slot and a resource declared for reading alone cannot.
-//! - **By the bytes each use reaches** ([`Used::buffer_ranges`], [`Used::buffer`],
-//!   [`Used::buffer_read`], [`Used::texture`]): a blit's copy between buffers, a fill of a
-//!   buffer, and a copy between a buffer and a texture whose rows and images of the texture's
-//!   format say where its bytes lie (`super::blit`'s `buffer_image_ranges`) each note the exact
-//!   byte ranges of the copy they read or write. A buffer bound to a shader's slot, used as an
-//!   index, indirect, tessellation factor or visibility result buffer, synchronized, copied in a
-//!   combined depth-and-stencil blit with no option, or declared with `useResource:` notes that
-//!   buffer's own byte span within its copy (`offset..offset + byte_length`, from its rt
-//!   buffer's offset in the copy's block). A texture over a live buffer (`RtTexture::over`) notes
-//!   its texel byte range within that buffer's copy (or the backing buffer's full byte span for
-//!   two-plane textures whose `over()` records plane 0 alone, or when `over()` is empty). Ranges
-//!   are joined where they touch, at most [`MAX_RANGES`] apart a copy and command buffer; a sync
-//!   goes through each range's 4 KiB chunks alone ("Compared a chunk at a time"). Every other use
-//!   reaches every byte, and syncs the whole of the copy: a heap over the copy, a texture over a
-//!   heap or whose backing buffer went, a range apart from [`MAX_RANGES`] others, and an escaped
-//!   copy (below). A copy of pages whose GPU writes are dropped is written
-//!   whole, whatever its uses reach, at a commit whose uses can write it, at each sync while such
-//!   a command buffer is in flight and at the first after ("Writes dropped"), and one of
-//!   unchanging pages whole again at each completion ("Unchanging pages").
+//! - **By the bytes each use reaches** ([`Used::buffer_ranges`], [`Used::texture`]): each use of
+//!   a buffer over the copy (the copy's own, a heap's in it, one pinned in it) notes the bytes it
+//!   reaches from the buffer's offset in the copy's block, the copy's first byte being the
+//!   block's. A blit's copy between buffers, a fill of a buffer, and a copy between a buffer and a
+//!   texture whose rows and images of the texture's format say where its bytes lie
+//!   (`super::blit`'s `buffer_image_ranges`) note the bytes they read or write. A buffer bound to
+//!   a shader's slot, an index, indirect, tessellation factor or visibility result buffer, a
+//!   synchronize of a buffer, a copy between a buffer and a texture of a combined depth and
+//!   stencil format with no option, which names neither aspect's bytes, and a buffer declared
+//!   with `useResource:` note every byte of the buffer. A texture over a buffer (bound, declared,
+//!   an attachment, a blit's or a synchronize's), or a view of one, notes the bytes of the buffer
+//!   it lies over (`RtTexture::over`), and every byte of the buffer where it is rt's texture over
+//!   both planes of a surface (`RtTexture::is_two_plane`), whose bytes it names plane 0's of, or
+//!   where it lies over none of them. Metal asks no more: a command buffer's work reaches the
+//!   resources its encoders set and those they declare, `useResource:` for a resource reached
+//!   through an address ("must be called before encoding any dispatch commands which may access
+//!   the resource through an argument buffer", the macOS 27.2 SDK's
+//!   `MTLComputeCommandEncoder.h`), `useHeap:` for a heap's resources and a residency set for
+//!   its members; a shader reaches another resource's bytes only through that resource's
+//!   address, which makes the copy escaped (below), and no header names a byte past a buffer's
+//!   length as the buffer's. Ranges are joined where they touch, at most [`MAX_RANGES`] apart a
+//!   copy and command buffer; a sync goes through each range's 4 KiB chunks alone ("Compared a
+//!   chunk at a time"). Every other use reaches every byte, and syncs the whole of the copy: a
+//!   heap over the copy, whose resources its work may reach through their addresses; a texture
+//!   over a heap in it, or over a buffer that went; a range apart from [`MAX_RANGES`] others; and
+//!   an escaped copy (below). A copy of pages whose GPU writes are dropped is written whole,
+//!   whatever its uses reach, at a commit whose uses can write it, at each sync while such a
+//!   command buffer is in flight and at the first after ("Writes dropped"), and one of unchanging
+//!   pages whole again at each completion ("Unchanging pages").
 //! - **Named to a device copy** ([`modified`]): a Managed buffer over a copy, on a GPU with memory
 //!   of its own, has a device copy of rt's, which rt fills from the copy with the ranges
 //!   `didModifyRange:` named, at the next commit of any command buffer, one that uses no object
@@ -555,10 +565,11 @@ impl Drop for Fresh {
 pub(super) struct CopyUse {
     /// The copy.
     copied: Arc<Copied>,
-    /// The bytes its uses can read: a blit's sources' ranges, or every byte for any other use.
+    /// The bytes its uses can read: the ranges they reach, or every byte for a use that reaches
+    /// every byte ("By the bytes each use reaches").
     reads: Ranges,
-    /// The bytes its uses can write: a blit's destinations' ranges, or every byte for any other
-    /// use that can write it; none where its uses can only read it.
+    /// The bytes its uses can write: the ranges they reach, or every byte for a use that can
+    /// write it and reaches every byte; none where its uses can only read it.
     writes: Ranges,
 }
 
@@ -727,7 +738,8 @@ impl Used {
         });
     }
 
-    /// Records `span` of `copied` (writing where `writes`), or every byte where `span` is `None`.
+    /// The command buffer reads, or writes where `writes`, the bytes `span` names of `copied`,
+    /// its range from its offset ([`Self::add_ranges`]); every byte where `span` is `None`.
     fn add_span(&self, copied: &Arc<Copied>, writes: bool, span: Option<(u64, Range<u64>)>) {
         match span {
             Some((offset, range)) => {
@@ -750,9 +762,10 @@ impl Used {
         self.buffer_ranges(buffer, false, std::iter::once(0..buffer.byte_length()));
     }
 
-    /// The command buffer's work uses `texture`, writing where `writes`: its byte span within its
-    /// backing buffer's copy when known (full buffer span for two-plane textures whose `over()`
-    /// records plane 0 alone, or when `over()` is empty), else the whole copy.
+    /// The command buffer's work uses `texture`, writing where `writes`: the bytes of its copy it
+    /// lies over, where it lies over a buffer that lives ([`texture_span`]), from the buffer's
+    /// offset in the copy's block; every byte of the copy where it lies over no buffer (a heap's
+    /// texture) or over one that went.
     pub(super) fn texture(&self, texture: &super::texture::RtTexture, writes: bool) {
         let Some(copied) = texture.copied() else {
             return;
@@ -1282,10 +1295,12 @@ impl Copied {
     }
 }
 
-/// The byte span `(offset, range)` of a texture within its copy, given its live backing buffer's
-/// `(buf_offset, buf_len, over_range)` and whether it was made as a two-plane texture (`over`
-/// records plane 0 alone, so two-plane textures and empty ranges span `0..buf_len`), or `None`
-/// when the texture is not over a live buffer (falling back to the whole copy).
+/// The bytes of its copy a texture over a buffer lies over, as the buffer's offset in the copy's
+/// block and the range of the buffer's bytes from it, of `over`, the buffer's offset, its length
+/// and the bytes of it the texture lies over (`RtTexture::over`): those bytes, or every byte of
+/// the buffer where the texture is rt's texture over both planes of a surface (`two_plane`),
+/// whose bytes `over` names plane 0's of, or where it lies over none of them. `None` where it
+/// lies over no buffer that lives, whose use reaches the whole of the copy.
 fn texture_span(
     over: Option<(u64, u64, &Range<u64>)>,
     two_plane: bool,

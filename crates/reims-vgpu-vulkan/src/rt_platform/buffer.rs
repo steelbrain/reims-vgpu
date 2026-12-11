@@ -167,12 +167,13 @@
 //! each completion of a
 //! command buffer whose uses of it can write it, before its completed handlers run or a waiter
 //! returns, the bytes the GPU changed in the copy are written into the pages where the CPU did not
-//! change them since, a byte both changed keeping the CPU's. Blits, buffer bindings and
-//! buffer-backed textures sync only the byte ranges they reach, rounded out to 4 KiB chunks, up to
-//! 16 ranges a copy and command buffer; heaps, textures not over a live buffer, ranges past 16 and
-//! escaped copies sync the whole of the copy (`super::copied`, "By the bytes each use reaches"). A
-//! Managed buffer's `didModifyRange:` over a copy, on a GPU where rt keeps a device copy, copies
-//! the range in as it is named (`super::copied`, "Named to a device copy"). The import's
+//! change them since, a byte both changed keeping the CPU's. A command buffer syncs the bytes its
+//! uses reach alone, rounded out to 4 KiB chunks, up to 16 ranges a copy: a blit's, a buffer's
+//! and a texture's over a buffer; a heap, a texture over a heap or over a buffer that went, a
+//! range past 16 and an escaped copy sync the whole of the copy (`super::copied`, "By the bytes
+//! each use reaches"). A Managed buffer's `didModifyRange:` over a copy, on a GPU where rt keeps a
+//! device copy, copies the range in as it is named (`super::copied`, "Named to a device copy").
+//! The import's
 //! deallocator runs as the copy goes, after the objects over it and every command buffer that
 //! used it are gone (`super::copied`, "Released"); rt frees the block once no buffer over it and
 //! no command buffer that used it remains. Counted
@@ -2899,8 +2900,10 @@ impl RtObj<RtBuffer> {
     /// bytes per row apart, its chroma plane from `planes[1]`'s, read by the surface's range and
     /// matrix `conversion` (rt's `Buffer::new_ycbcr_texture`). Of `RGB10A8_2P_XR10`, its colour
     /// words from `planes[0]` and its alpha bytes from `planes[1]`, `conversion` unread
-    /// ([`ycbcr_conversion`]). It lies over the first plane's bytes ([`Self::lies_under`]). Nil
-    /// where rt refuses it, counted under rt's kind.
+    /// ([`ycbcr_conversion`]). It lies over the first plane's bytes ([`Self::lies_under`]),
+    /// noted as over both planes (`RtTexture::set_two_plane`), so a command buffer's use of it
+    /// syncs every byte of the buffer in a copy (`super::copied`). Nil where rt refuses it,
+    /// counted under rt's kind.
     fn ycbcr_texture(
         &self,
         sel: &'static str,

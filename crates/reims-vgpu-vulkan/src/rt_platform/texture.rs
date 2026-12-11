@@ -306,12 +306,14 @@ pub struct RtTexture {
     /// (`super::copied`); unset for any other.
     copied: OnceLock<Arc<Copied>>,
     /// The buffer it lies over and which bytes of it, and a view's of one: what the recorder
-    /// writes for it ([`crate::recorder`]), what fault diagnostics report (`super::fault`), and
-    /// what copied-page syncs scope to (`super::copied::Used::texture`); unset for any other.
+    /// writes for it ([`crate::recorder`]), what a lost device's tables give as its range
+    /// (`super::fault`), and the bytes of a copy a command buffer's use of it syncs
+    /// (`super::copied`'s `Used::texture`); unset for any other.
     over: OnceLock<(Weak<RtBuffer>, Range<u64>)>,
-    /// Set where this texture (or its parent, for a view) was created as a two-plane texture over
-    /// a buffer (`RtBuffer::ycbcr_texture`), so copied-page syncs cover the backing buffer's full
-    /// byte span rather than plane 0 alone.
+    /// Set where it is rt's texture over both planes of the surface a buffer stands for
+    /// (`RtBuffer::ycbcr_texture`), and a view's of one: `over` names plane 0's bytes alone, and
+    /// a command buffer's use of it syncs every byte of the buffer in a copy (`super::copied`'s
+    /// `Used::texture`); unset for any other.
     two_plane: OnceLock<()>,
     /// The buffer of the platform's own it lies over, a device-placed texture buffer's
     /// ([`make_texture_buffer`]), and a view's of one: held, so it goes with the last of them;
@@ -474,7 +476,8 @@ impl RtTexture {
     }
 
     /// The buffer it lies over and which bytes of it, where it lies over one, a view's of one
-    /// among them: what the recorder writes for it ([`crate::recorder`]).
+    /// among them: what the recorder writes for it ([`crate::recorder`]), and what a lost
+    /// device's tables and a copy's syncs read (`super::fault`, `super::copied`).
     pub(crate) fn over(&self) -> Option<&(Weak<RtBuffer>, Range<u64>)> {
         self.over.get()
     }
@@ -489,12 +492,14 @@ impl RtTexture {
         let _ = self.over.set((buffer, bytes));
     }
 
-    /// Notes that it was made as a two-plane texture over a buffer (`RtBuffer::ycbcr_texture`).
+    /// Notes that it is rt's texture over both planes of the surface a buffer stands for
+    /// (`RtBuffer::ycbcr_texture`): once, as the buffers' piece makes it.
     pub(super) fn set_two_plane(&self) {
         let _ = self.two_plane.set(());
     }
 
-    /// Whether it (or its parent, for a view) was made as a two-plane texture over a buffer.
+    /// Whether it is rt's texture over both planes of the surface a buffer stands for, or a view
+    /// of one.
     pub(super) fn is_two_plane(&self) -> bool {
         self.two_plane.get().is_some()
     }
