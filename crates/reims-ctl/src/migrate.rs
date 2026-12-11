@@ -10,7 +10,7 @@
 //!
 //! Migrations 1 to 4 each make a VM's OpenCore image again, presenting the same Mac
 //! ([`crate::opencore::renew`]), for the graphics it runs, the old image kept beside it as
-//! `<image>.pre-migration-<n>`; migration 5 changes only a VM's settings:
+//! `<image>.pre-migration-<n>`; migrations 5 to 7 change only a VM's settings:
 //! - Migration 1 is for the x86-64 VMs a reims-ctl from before reims-vgpu's own GPU device made:
 //!   their settings name no graphics, which is that device, and their image has no kexts for it,
 //!   and may hold the ported drivers images no longer carry.
@@ -40,6 +40,11 @@
 //!   settings' name and any device ID, they name it as a pick of that GPU from the list does
 //!   now, by its IDs, as migration 5's do; a running VM's too, and the probes run as migration
 //!   5's list does.
+//! - Migration 7 is for the VMs whose settings name a QEMU, accelerator, CPU or option ROM of
+//!   their own, or keep their OpenCore image as it is, which a reims-ctl of 2026-12-11 wrote
+//!   and this one reads past ([`crate::vm::RETIRED_PER_VM`]): their settings are saved without
+//!   them, and the line names them. A running VM's too: QEMU reads its settings at the VM's next
+//!   start.
 
 use crate::gpu::GpuInfo;
 use crate::opencore::{self, Config};
@@ -51,7 +56,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 /// The migrations this reims-ctl carries: 1 to this.
-pub const CURRENT: u32 = 6;
+pub const CURRENT: u32 = 7;
 
 /// The ported drivers older OpenCore images load, by bundle name: the seven kexts that run Apple's
 /// arm64 GPU driver on x86-64, which reims-util carried until its fe9bfe1.
@@ -127,6 +132,9 @@ enum Plan {
     Image(Why),
     /// Migrations 5 and 6: its GPU's settings replaced by these.
     Gpu(crate::vm::Gpu),
+    /// Migration 7: its settings saved without these, which it names, as
+    /// [`crate::vm::RETIRED_PER_VM`] writes them.
+    Retired(Vec<&'static str>),
 }
 
 /// Why a VM's image is made again.
@@ -252,6 +260,37 @@ fn plan_6(vm: &Vm, probes: impl FnOnce() -> Vec<Vec<GpuInfo>>) -> Plan {
     }
 }
 
+/// Migration 7's plan for `vm`: the settings of [`crate::vm::RETIRED_PER_VM`] its file names,
+/// which its load read past.
+fn plan_7(vm: &Vm) -> Plan {
+    let Some(saved) = std::fs::read_to_string(vm.dir.join(CONFIG_FILE))
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+    else {
+        return Plan::Skip;
+    };
+    let named: Vec<&'static str> = crate::vm::RETIRED_PER_VM
+        .into_iter()
+        .filter(|key| {
+            let (table, key) = key
+                .split_once('.')
+                .map_or((None, *key), |(t, k)| (Some(t), k));
+            match table {
+                None => saved.contains_key(key),
+                Some(t) => saved
+                    .get(t)
+                    .and_then(toml::Value::as_table)
+                    .is_some_and(|t| t.contains_key(key)),
+            }
+        })
+        .collect();
+    if named.is_empty() {
+        Plan::Skip
+    } else {
+        Plan::Retired(named)
+    }
+}
+
 /// What each of the host's manifests' probes found ([`crate::gpu::probes`]), probed at the first
 /// ask of a run.
 fn host_probes() -> Vec<Vec<GpuInfo>> {
@@ -303,6 +342,7 @@ fn plan_of(n: u32, vm: &Vm, running: bool) -> Plan {
         }
         5 => plan_5(vm, host_gpus),
         6 => plan_6(vm, host_probes),
+        7 => plan_7(vm),
         _ => Plan::Skip,
     }
 }
@@ -451,6 +491,28 @@ fn carry_out(vm: &mut Vm, plan: Plan, n: u32) -> Option<String> {
                  again, from reims-ctl gpus"
             ),
         }),
+        Plan::Retired(keys) => {
+            let keys: Vec<&str> = keys
+                .iter()
+                .map(|k| k.rsplit('.').next().unwrap_or(k))
+                .collect();
+            let keys = match keys.as_slice() {
+                [one] => one.to_string(),
+                [first @ .., last] => format!("{} and {last}", first.join(", ")),
+                [] => String::new(),
+            };
+            Some(match vm.save() {
+                Ok(()) => format!(
+                    "{name}: its settings named {keys}, which no VM chooses now: they are \
+                     dropped, and it starts as every VM does, on the QEMU, accelerator, CPU and \
+                     option ROM reims-ctl gives it"
+                ),
+                Err(e) => format!(
+                    "{name}: left as it was: {e:#}; reims-ctl reads past its settings' {keys}, \
+                     and their next save drops them"
+                ),
+            })
+        }
     }
 }
 
@@ -1573,5 +1635,69 @@ mod tests {
         let mut said = Vec::new();
         at_start(&mut v, &mut |s| said.push(s.to_string()));
         assert!(said.is_empty(), "{said:?}");
+    }
+
+    /// A VM whose settings name a QEMU, accelerator, CPU and option ROM of its own and keep its
+    /// OpenCore image, as a reims-ctl of 2026-12-11 wrote them, loads with them read past, as one
+    /// naming none; migration 7 saves its settings without them and names them in one line, and
+    /// finds nothing to do after. A VM naming none is left be.
+    #[test]
+    fn migration_7_drops_a_vms_own_qemu_accelerator_cpu_rom_and_kept_image() {
+        let env = crate::testenv::Env::new("migrate-retired");
+        let plain = vm(
+            &env.root.join("plain"),
+            "q35-x86_64",
+            Some("reims-vgpu"),
+            "",
+        );
+        assert_eq!(plan_of(7, &plain, false), Plan::Skip);
+        let dir = env.root.join("mac27");
+        vm(&dir, "q35-x86_64", Some("reims-vgpu"), "");
+        let file = dir.join(CONFIG_FILE);
+        let text = std::fs::read_to_string(&file)
+            .unwrap()
+            .replacen(
+                "cpus = 2\n",
+                "qemu = \"D:/qemu/bin/qemu-system-x86_64.exe\"\ncpus = 2\n",
+                1,
+            )
+            .replacen(
+                "[q35]\n",
+                "[q35]\naccel = \"whpx,hyperv=off\"\ncpu = \"Haswell-noTSX,stepping=3,enforce\"\n\
+                 graphics_rom = \"D:/prebuilt/ReimsGraphics.rom\"\nkeep_opencore = true\n",
+                1,
+            );
+        assert!(
+            text.contains("keep_opencore") && text.contains("qemu ="),
+            "{text}"
+        );
+        std::fs::write(&file, &text).unwrap();
+        let mut v = Vm::load(&dir).unwrap();
+        assert_eq!(v.config.q35, plain.config.q35);
+        let plan = plan_of(7, &v, false);
+        assert_eq!(
+            plan,
+            Plan::Retired(vec![
+                "qemu",
+                "q35.accel",
+                "q35.cpu",
+                "q35.graphics_rom",
+                "q35.keep_opencore"
+            ])
+        );
+        let line = carry_out(&mut v, plan, 7).unwrap();
+        assert_eq!(
+            line,
+            "mac27: its settings named qemu, accel, cpu, graphics_rom and keep_opencore, which \
+             no VM chooses now: they are dropped, and it starts as every VM does, on the QEMU, \
+             accelerator, CPU and option ROM reims-ctl gives it"
+        );
+        let saved = std::fs::read_to_string(&file).unwrap();
+        for key in ["qemu =", "accel", "cpu =", "graphics_rom", "keep_opencore"] {
+            assert!(!saved.contains(key), "{key}: {saved}");
+        }
+        let saved = Vm::load(&dir).unwrap();
+        assert_eq!(saved.config, v.config);
+        assert_eq!(plan_of(7, &saved, false), Plan::Skip);
     }
 }

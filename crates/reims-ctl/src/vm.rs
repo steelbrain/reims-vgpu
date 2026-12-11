@@ -20,13 +20,34 @@ pub const CONFIG_FILE: &str = "vm.toml";
 
 /// The settings an older reims-ctl wrote that this one reads past, and leaves out of a VM's next
 /// save ([`Vm::save`]): apple-gfx's video acceleration, HiDPI and refresh rate, and an x86-64
-/// VM's installer kind and SMC key, which settings held before 2026-10-12.
-pub(crate) const RETIRED: [&str; 5] = [
+/// VM's installer kind and SMC key, which settings held before 2026-10-12; and a VM's own QEMU,
+/// an x86-64 VM's own accelerator, CPU and option ROM, and the keeping of its OpenCore image as
+/// it was, which settings held from 2026-12-11 ([`RETIRED_PER_VM`]).
+pub(crate) const RETIRED: [&str; 10] = [
     "video_acceleration",
     "display.hidpi",
     "display.refresh",
     "q35.installer_kind",
     "q35.osk",
+    RETIRED_PER_VM[0],
+    RETIRED_PER_VM[1],
+    RETIRED_PER_VM[2],
+    RETIRED_PER_VM[3],
+    RETIRED_PER_VM[4],
+];
+
+/// The settings of a VM's own QEMU, accelerator, CPU, option ROM and OpenCore image that a
+/// reims-ctl of 2026-12-11 wrote: no VM chooses these. Each VM runs the QEMU, accelerator, CPU
+/// and ROM reims-ctl gives it, and a start keeps a raw OpenCore image of the user's own that
+/// loads the guest's kexts, replacing only their files ([`crate::opencore::renew_keeping`]). A
+/// VM whose settings name any of them is told once, at the first run of a reims-ctl without
+/// them ([`crate::migrate`], migration 7).
+pub(crate) const RETIRED_PER_VM: [&str; 5] = [
+    "qemu",
+    "q35.accel",
+    "q35.cpu",
+    "q35.graphics_rom",
+    "q35.keep_opencore",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,11 +60,6 @@ pub struct VmConfig {
     pub disk: PathBuf,
     #[serde(default)]
     pub disk_format: ImageFormat,
-    /// The QEMU binary this VM runs, relative to the VM's directory unless absolute; none for
-    /// the one reims-ctl installed for its profile ([`crate::install::qemu_binary`]), or the one
-    /// `REIMS_CTL_QEMU` names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qemu: Option<PathBuf>,
     /// How long `stop` waits for the guest to shut down before it powers the VM off; 0 for no
     /// limit ([`VmConfig::stop_timeout`]).
     #[serde(default = "default_stop_timeout")]
@@ -83,11 +99,6 @@ pub struct VmConfig {
 
 fn default_stop_timeout() -> u64 {
     DEFAULT_STOP_TIMEOUT.as_secs()
-}
-
-/// serde's `skip_serializing_if` for a flag setting that is off.
-fn is_false(b: &bool) -> bool {
-    !b
 }
 
 /// How long `stop` waits for the guest by default.
@@ -963,25 +974,6 @@ pub struct Q35 {
     pub cpu_model: String,
     #[serde(default = "default_cpu_flags")]
     pub cpu_flags: String,
-    /// The accelerator, QEMU's `-accel` value, given whole in place of the profile's
-    /// ([`crate::host::Profile::accel`]): `whpx,hyperv=off`, a build of QEMU whose WHPX wants
-    /// hyperv off. None for the profile's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accel: Option<String>,
-    /// The guest's CPU, QEMU's `-cpu` value, given whole in place of reims-ctl's model, its
-    /// flags and the host's brand string: a QEMU measured on one model, `Haswell-noTSX`, with
-    /// its own flags. None for reims-ctl's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cpu: Option<String>,
-    /// reims-vgpu's device's option ROM, QEMU's `romfile`, relative to the VM's directory unless
-    /// absolute; none for the one this reims-ctl carries ([`crate::prebuilt::graphics_rom`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub graphics_rom: Option<PathBuf>,
-    /// Keep the VM's OpenCore image as it is: a start makes it no new one, nor writes this
-    /// host's processor family into it, so an image made for another build of reims-vgpu's
-    /// guest kexts, or one of the user's own, stays as given.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub keep_opencore: bool,
     /// The system disk's controller, where the settings name one ([`Q35::controller`]): NVMe for
     /// every VM reims-ctl makes. Settings that name none, as those of every VM made before NVMe
     /// was the default do, have the disk on SATA until a start moves it to NVMe and names NVMe
@@ -1214,13 +1206,6 @@ impl VmConfig {
         self.network.check().with_context(|| self.name.clone())?;
         self.check_usb()?;
         self.check_host_disks()?;
-        if let Some(q) = &self.q35 {
-            for (key, value) in [("accel", &q.accel), ("cpu", &q.cpu)] {
-                if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
-                    bail!("{}: {key} is empty", self.name);
-                }
-            }
-        }
         match self.profile {
             Profile::Q35X86_64 if self.q35.is_none() => {
                 bail!("{}: no [q35] settings", self.name)
@@ -2214,7 +2199,6 @@ pub(crate) mod tests {
             memory_mib: 8192,
             disk: "disk.qcow2".into(),
             disk_format: ImageFormat::Qcow2,
-            qemu: None,
             stop_timeout_secs: 90,
             extra_args: vec!["-boot".into(), "menu=on".into()],
             graphics: None,
@@ -2242,10 +2226,6 @@ pub(crate) mod tests {
                 installer: Some("/isos/BaseSystem.img".into()),
                 cpu_model: default_cpu_model(),
                 cpu_flags: default_cpu_flags(),
-                accel: None,
-                cpu: None,
-                graphics_rom: None,
-                keep_opencore: false,
                 disk_controller: Some(DiskController::Nvme),
                 disk_port: 3,
             }),

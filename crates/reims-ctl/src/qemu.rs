@@ -403,9 +403,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("memory-backend-ram,id=ram,size={mem},share=on"),
         ]);
     }
-    let accel = if let Some(accel) = &q.accel {
-        accel.as_str()
-    } else if c.profile.accel(ctx.host) == "whpx" && ctx.whpx_nested_virt_off {
+    let accel = if c.profile.accel(ctx.host) == "whpx" && ctx.whpx_nested_virt_off {
         "whpx,nested-virt=off"
     } else {
         c.profile.accel(ctx.host)
@@ -468,7 +466,6 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         cpu.push(',');
         cpu.push_str(flag);
     }
-    let cpu = q.cpu.clone().unwrap_or(cpu);
     push(&["-cpu", &cpu]);
     push(&[
         "-smp",
@@ -622,21 +619,15 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         // Every display the device takes, with the VM's count plugged in at the start, which
         // `reims-ctl displays` changes while it runs; and the windows' first sizes only where they
         // are not the device's own, 1920x1080.
-        Graphics::ReimsVgpu => {
-            let rom = q
-                .graphics_rom
-                .as_ref()
-                .map_or_else(|| ctx.graphics_rom.clone(), |r| vm.path(r));
-            format!(
-                "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays={DISPLAYS_MAX},\
-                 connected={}{}",
-                optp(&rom),
-                c.display.qemu_connected(),
-                c.display
-                    .qemu_resolution_of(DISPLAYS_MAX)
-                    .map_or(String::new(), |r| format!(",resolution={}", opt(&r)))
-            )
-        }
+        Graphics::ReimsVgpu => format!(
+            "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays={DISPLAYS_MAX},\
+             connected={}{}",
+            optp(&ctx.graphics_rom),
+            c.display.qemu_connected(),
+            c.display
+                .qemu_resolution_of(DISPLAYS_MAX)
+                .map_or(String::new(), |r| format!(",resolution={}", opt(&r)))
+        ),
         Graphics::VmwareSvga => "vmware-svga,id=gfx,bus=pcie.0,addr=0x4".into(),
     };
     push(&["-device", &gfx]);
@@ -1048,7 +1039,6 @@ pub(crate) mod tests {
                 memory_mib: 12288,
                 disk: "disk.qcow2".into(),
                 disk_format: ImageFormat::Qcow2,
-                qemu: None,
                 stop_timeout_secs: 90,
                 extra_args: vec![],
                 graphics: None,
@@ -1070,10 +1060,6 @@ pub(crate) mod tests {
                     installer: None,
                     cpu_model: default_cpu_model(),
                     cpu_flags: default_cpu_flags(),
-                    accel: None,
-                    cpu: None,
-                    graphics_rom: None,
-                    keep_opencore: false,
                     disk_controller: Some(DiskController::Ahci),
                     disk_port: 3,
                 }),
@@ -1204,6 +1190,40 @@ pub(crate) mod tests {
 
     /// An arm64 VM on an x86-64 Linux host: vmapple under TCG, a thread for each vCPU, in memfd
     /// RAM, which the library on Linux needs.
+    /// A VM whose settings name a QEMU, accelerator, CPU, option ROM or kept OpenCore image of its
+    /// own, as a reims-ctl of 2026-12-11 wrote them ([`crate::vm::RETIRED_PER_VM`]), runs with the
+    /// command line of the same VM naming none, on a Linux host and on a Windows one.
+    #[test]
+    fn a_vms_retired_settings_leave_its_command_line_as_it_is() {
+        let env = crate::testenv::Env::new("qemu-retired");
+        let mut vm = q35_vm();
+        vm.dir = env.root.join("t");
+        std::fs::create_dir_all(&vm.dir).unwrap();
+        vm.save().unwrap();
+        let plain = Vm::load(&vm.dir).unwrap();
+        let file = vm.dir.join(CONFIG_FILE);
+        let text = std::fs::read_to_string(&file).unwrap().replacen(
+            "[q35]\n",
+            "[q35]\naccel = \"whpx,hyperv=off\"\ncpu = \"Haswell-noTSX,stepping=3,enforce\"\n\
+             graphics_rom = \"D:/prebuilt/ReimsGraphics.rom\"\nkeep_opencore = true\n",
+            1,
+        );
+        assert!(text.contains("keep_opencore"), "{text}");
+        std::fs::write(&file, format!("qemu = \"D:/qemu/qemu-system-x86_64.exe\"\n{text}")).unwrap();
+        let retired = Vm::load(&vm.dir).unwrap();
+        let windows = Host {
+            os: Os::Windows,
+            arch: Arch::X86_64,
+        };
+        for host in [linux(), windows] {
+            assert_eq!(
+                invocation(&retired, &ctx(host)).unwrap().args,
+                invocation(&plain, &ctx(host)).unwrap().args,
+                "{host:?}"
+            );
+        }
+    }
+
     #[test]
     fn arm64_on_x86_64_linux_runs_on_tcg() {
         let inv = invocation(&arm64_vm(), &arm64_ctx(linux())).unwrap();
