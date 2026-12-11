@@ -7,7 +7,9 @@
 //! ([`older_guest_kexts`]). [`renew`] replaces a VM's image with one the
 //! installed reims-util makes for the VM's graphics, presenting the same Mac, so macOS sees no
 //! new machine. reims-ctl keeps no copy of that identity: it is read from the old image's
-//! config.plist.
+//! config.plist. A start's renewal, and a change of graphics's ([`renew_keeping`]), keep a raw
+//! image of the user's own that already loads the guest's kexts, in their order, replacing only
+//! their files on its FAT32 volume, so the kexts, drivers and patches of its own stay.
 //!
 //! An image is read as reims-util writes it: qcow2 (or raw), a GPT, and a FAT32 EFI system
 //! partition holding EFI/OC/config.plist.
@@ -122,12 +124,14 @@ impl Config {
             .collect()
     }
 
-    /// The entry of Kernel > Add that names `bundle`, enabled or not.
+    /// The enabled entry of Kernel > Add that names `bundle`: the first, which OpenCore loads it
+    /// by.
     fn kext_entry(&self, bundle: &str) -> Option<&plist::Dictionary> {
         self.kext_entries().find(|e| {
-            e.get("BundlePath")
-                .and_then(plist::Value::as_string)
-                .is_some_and(|b| b.eq_ignore_ascii_case(bundle))
+            e.get("Enabled").and_then(plist::Value::as_boolean) == Some(true)
+                && e.get("BundlePath")
+                    .and_then(plist::Value::as_string)
+                    .is_some_and(|b| b.eq_ignore_ascii_case(bundle))
         })
     }
 
@@ -647,9 +651,35 @@ pub fn made_for_other_graphics(vm: &Vm) -> bool {
 /// `vm` becomes: others may be saved meanwhile. Returns what happened, and, where the old image
 /// loaded reims-vgpu's kexts on other graphics, what they left in the guest
 /// ([`crate::macos::gva_note`]).
+/// This is what update-opencore and the interface's "Make a new OpenCore image" ask for: a new
+/// image, whatever the old one holds. A start's renewal, and a change of graphics's, keep an
+/// image a merge can take instead ([`renew_keeping`]).
 pub fn renew(
     vm: &mut Vm,
     show_picker: Option<bool>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String> {
+    renewal(vm, show_picker, false, progress)
+}
+
+/// Renews a stopped VM's OpenCore image as a start does, where its image holds other builds of
+/// the guest's kexts or an older set ([`older_guest_kexts`]), and as a change of graphics does:
+/// an image of the user's own that a merge can take ([`mergeable_set`]), where `show_picker`
+/// asks for no other boot selection than its own, keeps everything but the guest's kext files,
+/// which are replaced ([`merge_guest_kexts`]); any other is made new, as [`renew`] makes it.
+pub fn renew_keeping(
+    vm: &mut Vm,
+    show_picker: Option<bool>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String> {
+    renewal(vm, show_picker, true, progress)
+}
+
+/// [`renew`], or, where `keep` says, [`renew_keeping`].
+fn renewal(
+    vm: &mut Vm,
+    show_picker: Option<bool>,
+    keep: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
     let name = vm.name().to_string();
@@ -671,11 +701,12 @@ pub fn renew(
     let id = config.identity().with_context(read)?;
     let picker = show_picker.unwrap_or_else(|| config.shows_picker());
     let prev_lang = config.prev_lang().unwrap_or_default();
-    // An image of an older reims-ctl that already loads reims-vgpu's kexts, and the support
-    // kexts, drivers and patches an image of the user's own may hold: keep all of it, replacing
-    // only the guest's kext files. A new image would not carry them over, and macOS would not
-    // boot.
-    if show_picker.is_none_or(|p| p == picker)
+    // An image of the user's own that already loads reims-vgpu's kexts, with the support kexts,
+    // drivers and patches it may hold: keep all of it, replacing only the guest's kext files,
+    // where the boot selection asked for is the one its config.plist, which a merge keeps,
+    // holds. A new image would not carry them over, and macOS would not boot.
+    if keep
+        && show_picker.is_none_or(|p| p == config.shows_picker())
         && let Some(set) = mergeable_set(vm, &config, &old)?
     {
         return merge_guest_kexts(vm, &old, &config, set, &id, picker, progress);
@@ -757,11 +788,20 @@ pub fn renew(
 }
 
 /// The guest's kexts this reims-ctl carries, where `old`'s image can take them without being
-/// made again: a raw image whose config loads each of the set and names each's executable at the
-/// path the set gives, with every file the set writes already on its EFI system partition. Then
-/// everything else the image holds — the support kexts, drivers and patches of an image of the
-/// user's own or an older reims-ctl — stays as it is. None where the image is qcow2, whose
-/// unallocated clusters no write can take ([`Qcow2::write`]), or lacks one of those.
+/// made again: a raw image whose config loads each of the set, in the set's order, and names
+/// each's executable at the path the set gives, with every file the set writes already on its EFI
+/// system partition. Then everything else the image holds — the support kexts, drivers and
+/// patches of an image of the user's own — stays as it is. None where the image is qcow2, whose
+/// unallocated clusters no write can take ([`Qcow2::write`]), or lacks one of those: it is made
+/// again. Every image reims-ctl has made is qcow2 (reims-util's, [`renew`]'s and create's), and
+/// a VM's raw image is one the user gave (create --opencore) or one a merge kept, so an image of
+/// reims-ctl's own is made new, as before merges.
+/// An image that loads the set out of its order, which holds it as an older image does
+/// ([`guest_kexts`]), is made again: a merge keeps its config, which would leave it so, merged
+/// again at every start. So is one whose first enabled entry for a kext of the set loads it
+/// otherwise than reims-util's entry does ([`loads_as_the_set_does`]): with no executable, or
+/// another, OpenCore would load none of its code, and on other Darwin versions not where the set
+/// is meant to load.
 fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static [Kext]>> {
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(None);
@@ -773,19 +813,17 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
     let loaded = config.loaded_kexts();
     let disk = Disk::open(old, q.opencore_format)?;
     let fat = Fat32::open(&disk, esp_start(&disk)?)?;
+    let mut last = None;
     for k in set {
-        if !loaded.iter().any(|b| b.eq_ignore_ascii_case(k.bundle)) {
+        let at = loaded.iter().position(|b| b.eq_ignore_ascii_case(k.bundle));
+        if at.is_none() || at <= last {
             return Ok(None);
         }
+        last = at;
         let Some(entry) = config.kext_entry(k.bundle) else {
             return Ok(None);
         };
-        if let Some(exe) = k.executable
-            && let Some(given) = entry
-                .get("ExecutablePath")
-                .and_then(plist::Value::as_string)
-            && given != exe
-        {
+        if !loads_as_the_set_does(entry, k) {
             return Ok(None);
         }
         for (path, _) in k.files {
@@ -798,6 +836,29 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
         }
     }
     Ok(Some(set))
+}
+
+/// Whether OpenCore loads `k` by `entry`, an enabled entry of Kernel > Add naming its bundle, as
+/// by the entry reims-util writes for it ([`reims_util::kext_args`]): its executable at the set's
+/// path and its plist at Contents/Info.plist, matched without regard to case, as FAT matches
+/// names; on x86-64 (Arch x86_64 or Any, or none); and on the Darwin versions the set gives it,
+/// MinKernel and MaxKernel as reims-util writes them (empty for no bound, and MinKernel 0.0.0
+/// where the set gives a MaxKernel alone).
+fn loads_as_the_set_does(entry: &plist::Dictionary, k: &Kext) -> bool {
+    let text = |key: &str| {
+        entry
+            .get(key)
+            .and_then(plist::Value::as_string)
+            .unwrap_or("")
+    };
+    let min = |v: &str| if v == "0.0.0" { "" } else { v };
+    text("ExecutablePath").eq_ignore_ascii_case(k.executable.unwrap_or(""))
+        && text("PlistPath").eq_ignore_ascii_case("Contents/Info.plist")
+        && ["", "Any", "x86_64"]
+            .iter()
+            .any(|a| text("Arch").eq_ignore_ascii_case(a))
+        && min(text("MinKernel")) == min(k.min_kernel.unwrap_or(""))
+        && text("MaxKernel") == k.max_kernel.unwrap_or("")
 }
 
 /// Replaces the guest's kext files in a copy of `old`, keeping everything else, and makes it the
@@ -2077,13 +2138,14 @@ pub(crate) mod tests {
 
     /// An image on reims-vgpu that already loads reims-vgpu's kexts, and other kexts and drivers
     /// of its own, keeps all of them: renewal replaces the guest's files only, allocating the
-    /// room a larger executable needs.
+    /// room a larger executable needs, and leaves its config.plist as it was. The start after
+    /// finds the image holding this reims-ctl's kexts, and changes nothing more.
     #[test]
     fn renew_keeps_an_images_other_kexts_and_drivers() {
         let env = crate::testenv::Env::new("renew-merge");
         let dir = env.root.join("vm");
         std::fs::create_dir_all(&dir).unwrap();
-        let kexts = enabled("A.kext") + &enabled("B.kext");
+        let kexts = set_entries();
         let more: &[(&str, &[u8])] = &[
             ("EFI/OC/Drivers/apfs_aligned.efi", b"apfs"),
             (
@@ -2095,8 +2157,9 @@ pub(crate) mod tests {
         // A.kext's executable is empty, so replacing it needs a cluster the image has not
         // allocated.
         let image = image_loading(&kexts, b"", more);
+        let old_config = plist(&kexts).into_bytes();
         let mut vm = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
-        let said = renew(&mut vm, None, &mut |_| {}).unwrap();
+        let said = renew_keeping(&mut vm, None, &mut |_| {}).unwrap();
         assert!(said.contains("kept its OpenCore image"), "{said}");
         let q = vm.config.q35.as_ref().unwrap();
         assert_eq!(q.opencore, Path::new("opencore.img"));
@@ -2124,11 +2187,249 @@ pub(crate) mod tests {
             read("EFI/OC/Drivers/apfs_aligned.efi").as_deref(),
             Some(&b"apfs"[..])
         );
-        let old_config = read_file(&dir.join("opencore.img"), ImageFormat::Raw, CONFIG_PLIST)
-            .unwrap()
-            .unwrap();
-        let config = read(CONFIG_PLIST).unwrap();
-        assert_eq!(config, old_config);
+        assert_eq!(read(CONFIG_PLIST).unwrap(), old_config);
+        // The next start finds it holding this reims-ctl's kexts: nothing is made or merged.
+        assert!(older_guest_kexts(&vm).is_none() && !guest_kexts_differ(&vm));
+    }
+
+    /// An image of the user's own that loads the guest's kexts, each of its files on its volume,
+    /// but out of the set's order, which a merge would keep, is made new, as an older image is:
+    /// merged, it would still hold them out of order, and every start would merge it again.
+    /// The start after the new image tells nothing.
+    #[test]
+    fn an_image_loading_the_set_out_of_order_is_made_new_once() {
+        let env = crate::testenv::Env::new("merge-order");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kexts = set_entry("B.kext") + &set_entry("A.kext");
+        let image = image_loading(&kexts, b"another build", &[]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        assert_eq!(older_guest_kexts(&v), Some(OlderKexts::Builds));
+        let mut said = Vec::new();
+        let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+        assert!(warned.is_empty(), "{warned:?}");
+        assert!(
+            said.iter().any(|s| s.contains("a new OpenCore image")),
+            "{said:?}"
+        );
+        assert!(
+            std::fs::read_to_string(&args)
+                .unwrap()
+                .contains("--add-kext")
+        );
+        assert_eq!(
+            v.config.q35.as_ref().unwrap().opencore,
+            Path::new("opencore.qcow2")
+        );
+        std::fs::remove_file(&args).unwrap();
+        let mut said = Vec::new();
+        crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+        assert!(said.is_empty() && !args.exists(), "{said:?}");
+    }
+
+    /// An image a merge can't take is made new, by the installed reims-util, as before merges:
+    /// one reims-ctl made, which is qcow2, as every image it makes is; a raw one lacking one of the
+    /// files the set writes, or whose entry for a kext of the set loads it otherwise than
+    /// reims-util's does (no executable, another executable or plist, another architecture, or
+    /// other Darwin versions); and, on other graphics, one that loads the set with every file,
+    /// which is made without it.
+    #[test]
+    fn an_image_a_merge_cannot_take_is_made_new() {
+        let env = crate::testenv::Env::new("merge-not");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let set = set_entries();
+        let whole = image_loading(&set, b"another build", &[]);
+        let no_info: Vec<u8> = image_of(&[
+            ("EFI/OC/config.plist", plist(&set).as_bytes()),
+            (
+                "EFI/OC/Kexts/A.kext/Contents/MacOS/A",
+                &b"another build"[..],
+            ),
+            (
+                "EFI/OC/Kexts/B.kext/Contents/Info.plist",
+                &b"<plist>b</plist>"[..],
+            ),
+        ]);
+        let no_path = image_loading(
+            &(enabled("A.kext") + &enabled("B.kext")),
+            b"another build",
+            &[],
+        );
+        // A.kext's entry changed as `from` to `to`.
+        let a_entry = |from: &str, to: &str| {
+            let a = set_entry("A.kext");
+            assert!(a.contains(from), "{from}");
+            let kexts = a.replace(from, to) + &set_entry("B.kext");
+            image_loading(&kexts, b"another build", &[])
+        };
+        for (case, image, format) in [
+            ("qcow2", qcow2(&whole), ImageFormat::Qcow2),
+            ("a file lacking", no_info, ImageFormat::Raw),
+            ("no executable path", no_path, ImageFormat::Raw),
+            (
+                "another executable path",
+                a_entry(">Contents/MacOS/A<", ">Contents/MacOS/B<"),
+                ImageFormat::Raw,
+            ),
+            (
+                "another plist path",
+                a_entry(">Contents/Info.plist<", ">Contents/Other.plist<"),
+                ImageFormat::Raw,
+            ),
+            ("another architecture", a_entry(">x86_64<", ">i386<"), ImageFormat::Raw),
+            ("a MaxKernel below the set's", a_entry(">25.99.99<", ">24.0.0<"), ImageFormat::Raw),
+            ("a MinKernel above the set's", a_entry(">25.4.0<", ">26.0.0<"), ImageFormat::Raw),
+        ] {
+            let (_, args) = older_set_vm(&env, &dir, &[]);
+            let mut v = on_reims_vgpu(&dir, &image, format);
+            let said = renew_keeping(&mut v, None, &mut |_| {}).unwrap();
+            assert!(said.contains("a new OpenCore image"), "{case}: {said}");
+            assert!(
+                std::fs::read_to_string(&args)
+                    .unwrap()
+                    .contains("--add-kext"),
+                "{case}"
+            );
+            assert!(holds_guest_kexts(&v), "{case}");
+            std::fs::remove_file(&args).unwrap();
+            let _ = std::fs::remove_file(dir.join("opencore.img"));
+        }
+        // On VMware SVGA, the image is made without the set.
+        let (_, args) = older_set_vm(&env, &dir, &[]);
+        let mut v = on_reims_vgpu(&dir, &whole, ImageFormat::Raw);
+        v.config.graphics = Some(Graphics::VmwareSvga);
+        v.save().unwrap();
+        let said = renew_keeping(&mut v, None, &mut |_| {}).unwrap();
+        assert!(said.contains("a new OpenCore image"), "{said}");
+        assert!(
+            !std::fs::read_to_string(&args)
+                .unwrap()
+                .contains("--add-kext")
+        );
+    }
+
+    /// An image listing a kext of the set in a disabled entry, naming no executable, before the
+    /// enabled entry OpenCore loads it by is kept: the enabled entry is the one read.
+    #[test]
+    fn a_disabled_entry_before_a_kexts_own_is_passed_over() {
+        let env = crate::testenv::Env::new("merge-disabled");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kexts = disabled("A.kext") + &set_entries();
+        let image = image_loading(&kexts, b"another build", &[]);
+        let mut vm = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        let said = renew_keeping(&mut vm, None, &mut |_| {}).unwrap();
+        assert!(said.contains("kept its OpenCore image"), "{said}");
+    }
+
+    /// A merge keeps the image's config.plist, which holds its boot selection: the selection it
+    /// has, given, keeps the image, and another makes it new, by the installed reims-util, as
+    /// given.
+    #[test]
+    fn a_boot_selection_other_than_the_images_makes_it_new() {
+        let env = crate::testenv::Env::new("merge-picker");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let shown = plist(&set_entries()).replacen(
+            "<key>Kernel</key>",
+            "<key>Misc</key><dict><key>Boot</key><dict><key>ShowPicker</key><true/></dict></dict>\
+             <key>Kernel</key>",
+            1,
+        );
+        let image = image_of_config(&shown, b"another build", &[]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        let said = renew_keeping(&mut v, Some(true), &mut |_| {}).unwrap();
+        assert!(said.contains("kept its OpenCore image"), "{said}");
+        assert!(!args.exists());
+        let said = renew_keeping(&mut v, Some(false), &mut |_| {}).unwrap();
+        assert!(said.contains("a new OpenCore image"), "{said}");
+        assert!(said.contains("its boot selection off"), "{said}");
+        assert!(
+            std::fs::read_to_string(&args)
+                .unwrap()
+                .contains("--add-kext")
+        );
+    }
+
+    /// What update-opencore and the interface's "Make a new OpenCore image" ask for ([`renew`]) is
+    /// a new image, by the installed reims-util, of an image a merge could keep as well.
+    #[test]
+    fn an_asked_for_renewal_makes_a_new_image_of_one_a_merge_could_keep() {
+        let env = crate::testenv::Env::new("merge-asked");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_loading(&set_entries(), b"another build", &[]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        let said = renew(&mut v, None, &mut |_| {}).unwrap();
+        assert!(said.contains("a new OpenCore image"), "{said}");
+        assert!(
+            std::fs::read_to_string(&args)
+                .unwrap()
+                .contains("--add-kext")
+        );
+        assert_eq!(
+            v.config.q35.as_ref().unwrap().opencore,
+            Path::new("opencore.qcow2")
+        );
+        assert!(holds_guest_kexts(&v));
+    }
+
+    /// The start after a start's renewal renews nothing, and runs no reims-util, whether the
+    /// renewal kept the image or made it new: for an image of the user's own that loads the set as
+    /// reims-util's does, or its executable path in another case; one with a disabled entry of a
+    /// kext of ours before its own; one with files of its own in our kexts' bundles, which stay;
+    /// one that loads the set in another order; and one with a kext of ours disabled.
+    #[test]
+    fn the_start_after_a_renewal_renews_nothing() {
+        let env = crate::testenv::Env::new("merge-once");
+        let none: &[(&str, &[u8])] = &[];
+        let extra: &[(&str, &[u8])] = &[
+            ("EFI/OC/Kexts/A.kext/Contents/Resources/extra.txt", b"x"),
+            (
+                "EFI/OC/Kexts/B.kext/Contents/PlugIns/C.kext/Contents/Info.plist",
+                b"<plist>c</plist>",
+            ),
+        ];
+        let a_disabled = set_entry("A.kext").replace("<true/>", "<false/>");
+        let lower = set_entry("A.kext").replace(">Contents/MacOS/A<", ">contents/macos/a<");
+        for (case, kexts, more, kept) in [
+            ("as reims-util's", set_entries(), none, true),
+            ("in another case", lower + &set_entry("B.kext"), none, true),
+            ("a disabled entry first", disabled("A.kext") + &set_entries(), none, true),
+            ("files of its own", set_entries(), extra, true),
+            ("in another order", set_entry("B.kext") + &set_entry("A.kext"), none, false),
+            ("a kext disabled", a_disabled + &set_entry("B.kext"), none, false),
+        ] {
+            let dir = env.root.join(case.replace(' ', "-"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let image = image_loading(&kexts, b"another build", more);
+            let (mut v, args) = older_set_vm(&env, &dir, &image);
+            assert!(older_guest_kexts(&v).is_some(), "{case}");
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+            assert!(warned.is_empty(), "{case}: {warned:?}");
+            let done = if kept {
+                "kept its OpenCore image"
+            } else {
+                "a new OpenCore image"
+            };
+            assert!(said.iter().any(|s| s.contains(done)), "{case}: {said:?}");
+            assert_eq!(args.exists(), !kept, "{case}");
+            assert!(holds_guest_kexts(&v), "{case}");
+            let q = v.config.q35.clone().unwrap();
+            for (path, bytes) in more {
+                let read = read_file(&v.path(&q.opencore), q.opencore_format, path).unwrap();
+                assert_eq!(read.as_deref(), Some(*bytes), "{case}: {path}");
+            }
+            let _ = std::fs::remove_file(&args);
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+            assert!(
+                warned.is_empty() && said.is_empty() && !args.exists(),
+                "{case}: {said:?} {warned:?}"
+            );
+        }
     }
 
     /// A VM on VMware SVGA whose image loads a kext of the guest's set, as one made for
@@ -2448,7 +2749,7 @@ pub(crate) mod tests {
         let mut said = Vec::new();
         let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
         assert!(
-            warned.len() == 1 && warned[0].contains("couldn't be made"),
+            warned.len() == 1 && warned[0].contains("couldn't replace them"),
             "{warned:?}"
         );
         assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
@@ -2516,6 +2817,38 @@ pub(crate) mod tests {
     pub(crate) fn enabled(bundle: &str) -> String {
         format!(
             "<dict><key>BundlePath</key><string>{bundle}</string><key>Enabled</key><true/></dict>"
+        )
+    }
+
+    /// The Kernel > Add entry reims-util writes for `bundle`, a kext of the set the tests carry:
+    /// enabled, with its executable, its plist, its architecture and its Darwin versions.
+    fn set_entry(bundle: &str) -> String {
+        let k = crate::prebuilt::set()
+            .unwrap()
+            .iter()
+            .find(|k| k.bundle == bundle)
+            .unwrap();
+        format!(
+            "<dict><key>Arch</key><string>x86_64</string>\
+             <key>BundlePath</key><string>{bundle}</string><key>Enabled</key><true/>\
+             <key>ExecutablePath</key><string>{}</string>\
+             <key>MaxKernel</key><string>{}</string><key>MinKernel</key><string>{}</string>\
+             <key>PlistPath</key><string>Contents/Info.plist</string></dict>",
+            k.executable.unwrap_or(""),
+            k.max_kernel.unwrap_or(""),
+            k.min_kernel.unwrap_or("")
+        )
+    }
+
+    /// [`set_entry`] of each kext of the set the tests carry, in its order.
+    fn set_entries() -> String {
+        set_entry("A.kext") + &set_entry("B.kext")
+    }
+
+    /// A Kernel > Add entry naming `bundle`, disabled, with no executable.
+    fn disabled(bundle: &str) -> String {
+        format!(
+            "<dict><key>BundlePath</key><string>{bundle}</string><key>Enabled</key><false/></dict>"
         )
     }
 

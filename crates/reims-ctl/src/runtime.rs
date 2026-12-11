@@ -1405,15 +1405,17 @@ fn private_dir(d: &Path) -> Result<()> {
 /// What a start of a stopped VM does to its settings and OpenCore image first, before [`start`]:
 /// an update's change that waited while it ran ([`crate::migrate::at_start`]); the move of its
 /// disk from SATA to NVMe, for a VM whose settings name no controller ([`move_to_nvme`]); then a
-/// new image
-/// ([`crate::opencore::renew`]) for one on another device whose image loads reims-vgpu's guest kexts, as an image made for
-/// reims-vgpu does after a change of graphics, without them; and for one on reims-vgpu whose
-/// image holds other builds of them, or an older set of reims-vgpu's own kexts, as one an older
-/// reims-ctl made does after an update (one made before 11-08 lacks Graft), with this
-/// reims-ctl's ([`crate::opencore::older_guest_kexts`]). An image that lists none of reims-vgpu's
-/// kexts is warned of instead (`warnings`): the image may be one the user gave, whose own kexts,
-/// patches and settings a new one would not carry over. Notes go to `progress`, the new image's
-/// with what the kexts left in the guest; warnings are returned, for a start that still runs.
+/// renewal of its image ([`crate::opencore::renew_keeping`]): for one on another device whose
+/// image loads reims-vgpu's guest kexts, as an image made for reims-vgpu does after a change of
+/// graphics, a new one without them; and for one on reims-vgpu whose image holds other builds of
+/// them, or an older set of reims-vgpu's own kexts, as one an older reims-ctl made does after an
+/// update (one made before 11-08 lacks Graft), this reims-ctl's
+/// ([`crate::opencore::older_guest_kexts`]): a raw image of the user's own that loads them in
+/// order keeps everything else, and any other is made new. An image that lists none of
+/// reims-vgpu's kexts is warned of instead (`warnings`): the image may be one the user gave, whose
+/// own kexts, patches and settings a new one would not carry over. Notes go to `progress`, the
+/// new image's with what the kexts left in the guest; warnings are returned, for a start that
+/// still runs.
 pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     let mut w = Vec::new();
     // A reims-ctl updated since it started would make the image again with its own build's
@@ -1439,7 +1441,7 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
             "its OpenCore image loads reims-vgpu's macOS drivers, which {graphics} has no use \
              for: making it a new one without them, presenting the same Mac"
         ));
-        match crate::opencore::renew(vm, None, progress) {
+        match crate::opencore::renew_keeping(vm, None, progress) {
             Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
             Err(e) => {
                 let first = crate::reims_util::before_update_opencore(
@@ -1463,18 +1465,19 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
             ),
         };
         progress(&format!(
-            "its OpenCore image holds {holds}: making it a new one with this reims-ctl's, \
-             presenting the same Mac"
+            "its OpenCore image holds {holds}: replacing them with this reims-ctl's, presenting \
+             the same Mac"
         ));
-        match crate::opencore::renew(vm, None, progress) {
+        match crate::opencore::renew_keeping(vm, None, progress) {
             Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
             Err(e) => {
                 let first = crate::reims_util::before_update_opencore(
                     crate::reims_util::stale_note().as_deref(),
                 );
                 w.push(format!(
-                    "{name}'s OpenCore image holds {holds}, and a new one with this reims-ctl's \
-                     couldn't be made ({e:#}): {first}reims-ctl update-opencore {name} makes it"
+                    "{name}'s OpenCore image holds {holds}, and this reims-ctl's couldn't \
+                     replace them ({e:#}): {first}reims-ctl update-opencore {name} makes it a new \
+                     image with them"
                 ))
             }
         }

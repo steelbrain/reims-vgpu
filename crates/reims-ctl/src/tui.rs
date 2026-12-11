@@ -2664,7 +2664,7 @@ impl App {
                     self.spawn_for(f, name, first, move |p| {
                         let mut done = Vec::new();
                         if image {
-                            done.push(opencore::renew(&mut vm, picker, p)?);
+                            done.push(opencore::renew_keeping(&mut vm, picker, p)?);
                         }
                         if let Some(path) = installer {
                             done.push(set_installer(&mut vm, path, p)?);

@@ -354,7 +354,10 @@ older reims-ctl made does after an update of reims-ctl; an \
 image with none of them, as one of your own may be, stays as it is, which reims-ctl start warns \
 of: make it again here. A change of graphics with reims-ctl set or the interface's edit form makes it \
 again where the VM is stopped, and a start on VMware SVGA makes one without the drivers where the \
-image holds them. The new image presents the same Mac (its model, \
+image holds them. A start's renewal and a change of graphics keep a raw image of your own (create \
+--opencore) that loads all of the drivers, in their order, with each of their files, replacing \
+only those files, so its other kexts, drivers and settings stay; this command makes a new image \
+whatever the old one holds. The new image presents the same Mac (its model, \
 serial number, MLB, UUID and ROM, read from the old image's config.plist), so macOS sees no new \
 machine, and the VM keeps its OVMF variables, which hold its boot entries. Its boot selection, \
 OpenCore's picker, is carried over unless --boot-selection gives it; hidden, OpenCore boots \
@@ -2117,7 +2120,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         let name = vm.name().to_string();
         let running = runtime::running(&vm);
         if !running {
-            match opencore::renew(&mut vm, None, &mut |p| println!("{name}: {p}")) {
+            match opencore::renew_keeping(&mut vm, None, &mut |p| println!("{name}: {p}")) {
                 Ok(s) => println!("{s}"),
                 Err(e) => {
                     let first =
