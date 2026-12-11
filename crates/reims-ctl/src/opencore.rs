@@ -804,7 +804,7 @@ fn renewal(
             // An image the VM was given under another name, in its directory, is replaced too,
             // where that name is not the made image's own, as a name in another case may be.
             if let Some(e) = replaced
-                && !same_file(&e, &image)
+                && other_files(&e, &image)
             {
                 let _ = std::fs::remove_file(e);
             }
@@ -1093,7 +1093,7 @@ fn merge_guest_kexts(
     }
     vm.save()?;
     if let Some(e) = replaced
-        && !same_file(&e, &image)
+        && other_files(&e, &image)
     {
         let _ = std::fs::remove_file(e);
     }
@@ -1119,23 +1119,48 @@ fn entry(p: &Path) -> Option<std::path::PathBuf> {
     Some(std::fs::canonicalize(p.parent()?).ok()?.join(name))
 }
 
-/// Whether `a` and `b` name one file, as [`crate::os::file_id`] tells it: two names that differ
-/// in case alone do on a file system that matches names without regard to case, as APFS and NTFS
-/// do by default, as do two hard links, or a link and its target. False where either names none.
-fn same_file(a: &Path, b: &Path) -> bool {
-    let id = |p: &Path| {
-        std::fs::metadata(p)
-            .ok()
-            .and_then(|m| crate::os::file_id(p, &m))
-    };
-    id(a).is_some_and(|a| Some(a) == id(b))
+/// The identity of the file `p` names, a link followed, as [`crate::os::file_id`] tells it: None
+/// where `p` names none, or its identity can't be read, as Windows may not give it.
+fn identity(p: &Path) -> Option<(u64, u64)> {
+    #[cfg(test)]
+    if tests::NO_IDENTITY.get() {
+        return None;
+    }
+    std::fs::metadata(p)
+        .ok()
+        .and_then(|m| crate::os::file_id(p, &m))
 }
 
-/// Refuses a renewal of `name`'s image at `old` where `old` is `at`, the file the renewal writes
-/// and removes on a failure.
+/// Whether `a` and `b` name one file ([`identity`]): two names that differ in case alone do on a
+/// file system that matches names without regard to case, as APFS and NTFS do by default, as do
+/// two hard links, or a link and its target. False where either names none, or either's identity
+/// can't be read.
+fn same_file(a: &Path, b: &Path) -> bool {
+    identity(a).is_some_and(|a| Some(a) == identity(b))
+}
+
+/// Whether `a` and `b` name two files, each of whose identities is known ([`identity`]): what a
+/// removal of `a` that must never take `b` asks. False where either's identity can't be read.
+fn other_files(a: &Path, b: &Path) -> bool {
+    matches!((identity(a), identity(b)), (Some(a), Some(b)) if a != b)
+}
+
+/// Refuses a renewal of `name`'s image at `old` where `old` may be `at`, the file the renewal
+/// writes and removes on a failure: where it is, and where `old`'s identity can't be read, or
+/// `at`'s while it names a file ([`identity`]).
 fn refuse_at(name: &str, old: &Path, at: &Path) -> Result<()> {
+    let ids = (identity(old), identity(at));
+    let there = std::fs::symlink_metadata(at).is_ok();
     ensure!(
-        !same_file(old, at),
+        ids.0.is_some() && (!there || ids.1.is_some()),
+        "reims-ctl can't tell {name}'s OpenCore image, {}, from {}, where a renewal writes its \
+         new image: it can't read which file {} is",
+        paths::tilde(old),
+        paths::tilde(at),
+        paths::tilde(if ids.0.is_none() { old } else { at })
+    );
+    ensure!(
+        !there || ids.0 != ids.1,
         "{name}'s OpenCore image is {}, where a renewal writes its new image: move it, and name \
          it where it is in the VM's settings",
         paths::tilde(at)
@@ -1969,6 +1994,9 @@ pub(crate) mod tests {
         /// Whether [`match_processor_type`] stops before its rename on this thread, as a write
         /// killed there does.
         pub(crate) static STOP_BEFORE_RENAME: Cell<bool> = const { Cell::new(false) };
+        /// Whether [`identity`] reads no file's identity on this thread, as Windows may not give
+        /// one.
+        pub(crate) static NO_IDENTITY: Cell<bool> = const { Cell::new(false) };
     }
 
     /// A directory entry of `name`, an 8.3 name, with no long name before it.
@@ -4084,6 +4112,47 @@ pub(crate) mod tests {
         let warned = crate::runtime::prepare(&mut v, &mut |_| {});
         assert!(warned.is_empty(), "{warned:?}");
         assert!(holds_guest_kexts(&v));
+    }
+
+    /// Where reims-ctl can't read which file an image is, as Windows may not say, a renewal is
+    /// refused before reims-util runs, and removes nothing. A VM whose settings name its image in
+    /// another case than the made image's name, which a file system that matches names without
+    /// regard to case (APFS's and NTFS's default) takes for that file, would otherwise lose the
+    /// new image to the removal of the old name.
+    #[test]
+    fn a_renewal_that_cant_tell_files_apart_removes_none() {
+        let env = crate::testenv::Env::new("renew-no-identity");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        std::fs::remove_file(dir.join("opencore.img")).unwrap();
+        std::fs::write(dir.join("OpenCore.qcow2"), qcow2(&image)).unwrap();
+        let q = v.config.q35.as_mut().unwrap();
+        q.opencore = "OpenCore.qcow2".into();
+        q.opencore_format = ImageFormat::Qcow2;
+        v.save().unwrap();
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        NO_IDENTITY.set(true);
+        let renewed = renew(&mut v, None, &mut |_| {});
+        NO_IDENTITY.set(false);
+        let saved = Vm::load(&dir).unwrap();
+        let q = saved.config.q35.clone().unwrap();
+        assert!(
+            saved.path(&q.opencore).is_file(),
+            "{renewed:?}: the image the VM's settings name is gone"
+        );
+        let e = renewed.unwrap_err();
+        assert!(format!("{e:#}").contains("can't tell"), "{e:#}");
+        assert!(!args.exists());
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
+        assert_eq!(
+            std::fs::read(dir.join("OpenCore.qcow2")).unwrap(),
+            qcow2(&image)
+        );
     }
 
     /// A renewal is refused before reims-util runs while another VM runs on the same image,
