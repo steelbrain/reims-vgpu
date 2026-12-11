@@ -3514,7 +3514,10 @@ pub(crate) mod tests {
         let (dir, mut v) = vm_with(case, "user.img", Path::new("user.img"), &image);
         std::fs::write(dir.join("opencore.img"), b"the user's").unwrap();
         refused(case, &dir, &mut v, not_its_own);
-        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), b"the user's");
+        assert_eq!(
+            std::fs::read(dir.join("opencore.img")).unwrap(),
+            b"the user's"
+        );
 
         let case = "a directory where the image goes";
         let (dir, mut v) = vm_with(case, "user.img", Path::new("user.img"), &image);
