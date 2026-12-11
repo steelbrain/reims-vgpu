@@ -60,8 +60,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install packages
         run: |
+          set -euo pipefail
           read -ra packages <<< "$LIBRARY_APT"
-          sudo apt-get update
+          # apt-get update reads Ubuntu's own source file alone: this step installs only from
+          # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
+          # failure of Ubuntu's archive still fails the step.
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
+          sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+            -o APT::Get::List-Cleanup=0
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
       - name: Install Rust
         run: rustup toolchain install
@@ -100,7 +107,14 @@ jobs:
       # x86_64-pc-windows-gnullvm; clang, for the Ambrosia module reims-ctl's build makes.
       - name: Install packages
         run: |
-          sudo apt-get update
+          set -euo pipefail
+          # apt-get update reads Ubuntu's own source file alone: this step installs only from
+          # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
+          # failure of Ubuntu's archive still fails the step.
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
+          sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+            -o APT::Get::List-Cleanup=0
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 clang
       - name: Install Rust
         run: rustup toolchain install
@@ -162,8 +176,15 @@ jobs:
       # QEMU's build tools and the libraries it links, as scripts/install-ctl.sh installs them.
       - name: Install packages
         run: |
+          set -euo pipefail
           read -ra packages <<< "$LIBRARY_APT"
-          sudo apt-get update
+          # apt-get update reads Ubuntu's own source file alone: this step installs only from
+          # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
+          # failure of Ubuntu's archive still fails the step.
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
+          sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+            -o APT::Get::List-Cleanup=0
           sudo apt-get install -y --no-install-recommends "${packages[@]}" \
             build-essential pkg-config python3 python3-venv ninja-build flex bison bzip2 binutils \
             libglib2.0-dev libpixman-1-dev libslirp-dev zlib1g-dev libfdt-dev libpipewire-0.3-dev \
@@ -223,8 +244,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install packages
         run: |
+          set -euo pipefail
           read -ra packages <<< "$LIBRARY_APT"
-          sudo apt-get update
+          # apt-get update reads Ubuntu's own source file alone: this step installs only from
+          # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
+          # failure of Ubuntu's archive still fails the step.
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
+          sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+            -o APT::Get::List-Cleanup=0
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
       - name: Install Rust
         run: rustup toolchain install
