@@ -2797,11 +2797,14 @@ pub(crate) mod tests {
             if format == ImageFormat::Raw {
                 assert!(said.contains("its old image is kept as"), "{case}: {said}");
                 assert_eq!(std::fs::read(&old).unwrap(), image, "{case}");
+                assert!(!dir.join("opencore.img").exists(), "{case}");
                 std::fs::remove_file(&old).unwrap();
             } else {
                 assert!(!old.exists(), "{case}");
+                // The empty raw image older_set_vm gave the VM before its qcow2 one, which its
+                // settings no longer name.
+                std::fs::remove_file(dir.join("opencore.img")).unwrap();
             }
-            assert!(!dir.join("opencore.img").exists(), "{case}");
         }
         // On VMware SVGA, the image is made without the set.
         let (_, args) = older_set_vm(&env, &dir, &[]);
