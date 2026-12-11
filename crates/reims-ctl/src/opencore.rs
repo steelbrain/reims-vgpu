@@ -801,7 +801,8 @@ fn renewal(
 /// again at every start. So is one whose first enabled entry for a kext of the set loads it
 /// otherwise than reims-util's entry does ([`loads_as_the_set_does`]): with no executable, or
 /// another, OpenCore would load none of its code, and on other Darwin versions not where the set
-/// is meant to load.
+/// is meant to load. A file of the set whose chain on the volume a merge could not follow, or
+/// that is a directory, is an error ([`Fat32::file_chain`]), before the image is copied.
 fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static [Kext]>> {
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(None);
@@ -827,12 +828,12 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
             return Ok(None);
         }
         for (path, _) in k.files {
-            if fat
-                .find(&format!("EFI/OC/Kexts/{}/{}", k.bundle, path))?
-                .is_none()
-            {
+            let path = format!("EFI/OC/Kexts/{}/{}", k.bundle, path);
+            let Some(e) = fat.find(&path)? else {
                 return Ok(None);
-            }
+            };
+            // Before the image is copied: a chain the merge could not follow is refused here.
+            fat.file_chain(&path, &e)?;
         }
     }
     Ok(Some(set))
@@ -1006,12 +1007,13 @@ pub(crate) fn partitions(disk: &Disk, kind: &[u8; 16]) -> Result<Vec<u64>> {
     ensure!((128..=4096).contains(&size), "GPT entries of {size} bytes");
     let count = u64::from(le32(&header, 80).min(128));
     let mut entries = vec![0u8; (count * size) as usize];
-    disk.read(le64(&header, 72) * SECTOR, &mut entries)?;
-    Ok(entries
+    let at = |lba: u64| lba.checked_mul(SECTOR).context("its GPT names a sector past any image");
+    disk.read(at(le64(&header, 72))?, &mut entries)?;
+    entries
         .chunks_exact(size as usize)
         .filter(|e| e[..16] == *kind)
-        .map(|e| le64(e, 32) * SECTOR)
-        .collect())
+        .map(|e| at(le64(e, 32)))
+        .collect()
 }
 
 /// An image's bytes as the guest sees them.
@@ -1216,14 +1218,24 @@ impl Qcow2 {
 /// write, and a corrupt or hostile one may give a directory a chain that loops, which only the
 /// FAT's end mark would end, as a directory's entry gives no size, or give a file's entry a size
 /// of up to 4 GiB. The one file read whole is config.plist, of tens of KiB; the guest's kexts are
-/// compared as they are read ([`Fat32::holds`]), and none of this bounds them.
+/// compared as they are read ([`Fat32::holds`]), and none of this bounds them. A file a merge
+/// replaces is bounded by it ([`Fat32::file_chain`]): the guest's executables are of a few MiB.
 const MOST: u64 = 16 << 20;
 
 /// A FAT32 volume (Microsoft's FAT specification, 1.03).
 struct Fat32<'a> {
     disk: &'a Disk,
-    /// Where its first FAT and its cluster 2 are in the image.
+    /// Where the FAT that reads take the chains from is in the image: the first, or, on a volume
+    /// that keeps its FATs apart (BPB_ExtFlags bit 7), the one it names active.
     fat: u64,
+    /// Where each FAT a change to the chains is written into is: every copy the volume has where
+    /// it mirrors them, as a volume does by default, so the copies stay equal; else the active
+    /// one alone.
+    fats: Vec<u64>,
+    /// Where its FSInfo sector is, where it has one whose three signatures hold: the count of
+    /// free clusters and the hint of the next free one, which a change to the chains keeps.
+    fsinfo: Option<u64>,
+    /// Where its cluster 2 is in the image.
     data: u64,
     cluster_size: u64,
     root: u32,
@@ -1247,24 +1259,141 @@ impl<'a> Fat32<'a> {
             sector >= 512 && per_cluster > 0,
             "a FAT32 volume of no clusters"
         );
-        let data = start + (reserved + u64::from(b[16]) * fat_sectors) * sector;
+        let count = u64::from(b[16]);
+        ensure!(count > 0, "a FAT32 volume of no FAT");
+        let data = (reserved + count * fat_sectors)
+            .checked_mul(sector)
+            .and_then(|n| n.checked_add(start))
+            .context("its FAT32 volume lies past any image")?;
         let cluster_size = per_cluster * sector;
         let size = disk.size();
         ensure!(size > data, "its FAT32 volume has no data area");
-        // The FAT's entries, and the clusters the data area holds after cluster 2: whichever
-        // ends first bounds the volume.
+        // The FAT's entries, the clusters the image holds after cluster 2, and those the volume's
+        // own count of sectors holds (BPB_TotSec16, else BPB_TotSec32; none where both are 0):
+        // whichever ends first bounds the volume. A FAT, a whole number of sectors, may have
+        // entries past the volume's end, and the image may hold another partition after it.
         let entries = fat_sectors * sector / 4;
         let data_clusters = (size - data) / cluster_size + 2;
-        let clusters = entries.min(data_clusters).min(u64::from(u32::MAX - 8)) as u32;
+        let total = match le16(&b, 19) {
+            0 => u64::from(le32(&b, 32)),
+            n => u64::from(n),
+        };
+        let volume_clusters = if total == 0 {
+            u64::MAX
+        } else {
+            let after = (total * sector)
+                .checked_sub(data - start)
+                .context("its FAT32 volume has no data area")?;
+            after / cluster_size + 2
+        };
+        let clusters = entries
+            .min(data_clusters)
+            .min(volume_clusters)
+            .min(u64::from(u32::MAX - 8)) as u32;
         ensure!(clusters > 2, "a FAT32 volume of no data clusters");
+        // BPB_ExtFlags: bit 7 clear, the FATs are mirrored; set, bits 0 to 3 name the one in use.
+        let ext_flags = le16(&b, 40);
+        let first = start + reserved * sector;
+        let nth = |n: u64| first + n * fat_sectors * sector;
+        let (fat, fats) = if ext_flags & 0x80 == 0 {
+            (first, (0..count).map(nth).collect())
+        } else {
+            let active = u64::from(ext_flags & 0x0f);
+            ensure!(
+                active < count,
+                "its FAT32 volume names FAT {active} in use, of {count}"
+            );
+            (nth(active), vec![nth(active)])
+        };
+        // BPB_FSInfo: its sector, among the reserved ones; 0 and 0xffff name none.
+        let fsinfo = match u64::from(le16(&b, 48)) {
+            n @ 1..0xffff if n < reserved => {
+                let at = start + n * sector;
+                let mut s = [0u8; SECTOR as usize];
+                disk.read(at, &mut s)?;
+                (le32(&s, 0) == 0x4161_5252
+                    && le32(&s, 484) == 0x6141_7272
+                    && le32(&s, 508) == 0xaa55_0000)
+                    .then_some(at)
+            }
+            _ => None,
+        };
         Ok(Fat32 {
             disk,
-            fat: start + reserved * sector,
+            fat,
+            fats,
+            fsinfo,
             data,
             cluster_size,
             root: le32(&b, 44),
             clusters,
         })
+    }
+
+    /// The cluster after `c` in its chain, as the FAT reads take the chains from holds it; an
+    /// error where `c` is not one of the volume's clusters, as a corrupt or hostile chain may
+    /// name, whose FAT entry and data would lie past the volume's.
+    fn next(&self, c: u32) -> Result<u32> {
+        let mut next = [0u8; 4];
+        self.disk.read(self.fat_entry(self.fat, c)?, &mut next)?;
+        Ok(u32::from_le_bytes(next) & 0x0fff_ffff)
+    }
+
+    /// Where cluster `c`'s entry of the FAT at `fat` is; an error where `c` is not one of the
+    /// volume's clusters.
+    fn fat_entry(&self, fat: u64, c: u32) -> Result<u64> {
+        ensure!(
+            (2..self.clusters).contains(&c),
+            "a cluster chain leaves its FAT32 volume, at cluster {c:#x}"
+        );
+        Ok(fat + u64::from(c) * 4)
+    }
+
+    /// Where cluster `c`'s data is; an error where `c` is not one of the volume's clusters.
+    fn cluster(&self, c: u32) -> Result<u64> {
+        self.fat_entry(self.fat, c)?;
+        Ok(self.data + u64::from(c - 2) * self.cluster_size)
+    }
+
+    /// Links cluster `c` to `value` (the next cluster, an end of chain, or 0 for free) in every
+    /// FAT a change is written into ([`Fat32::fats`]), keeping the entry's top four bits, which
+    /// FAT32 reserves.
+    fn set_next(&self, c: u32, value: u32) -> Result<()> {
+        for &fat in &self.fats {
+            let at = self.fat_entry(fat, c)?;
+            let mut old = [0u8; 4];
+            self.disk.read(at, &mut old)?;
+            let kept = u32::from_le_bytes(old) & 0xf000_0000;
+            self.disk
+                .write(at, &(kept | value & 0x0fff_ffff).to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the FSInfo sector's count of free clusters, where it knows one, as `taken` clusters
+    /// are allocated and `freed` freed; a count the volume could not have becomes unknown
+    /// (0xffffffff), which a reader works out from the FAT. Its hint of the next free cluster
+    /// becomes the cluster after `last`, the last allocated, where one was.
+    fn note_free(&self, taken: u32, freed: u32, last: Option<u32>) -> Result<()> {
+        let Some(at) = self.fsinfo else {
+            return Ok(());
+        };
+        let mut s = [0u8; SECTOR as usize];
+        self.disk.read(at, &mut s)?;
+        let free = le32(&s, 488);
+        if free != u32::MAX {
+            let now = (i64::from(free) - i64::from(taken) + i64::from(freed))
+                .try_into()
+                .ok()
+                .filter(|n: &u32| *n <= self.clusters - 2)
+                .unwrap_or(u32::MAX);
+            s[488..492].copy_from_slice(&now.to_le_bytes());
+        }
+        if let Some(c) = last {
+            let hint = if c + 1 < self.clusters { c + 1 } else { 2 };
+            s[492..496].copy_from_slice(&hint.to_le_bytes());
+        }
+        self.disk.write(at, &s)
     }
 
     /// The entry at `path`, `/` between its names, matched without regard to case as FAT
@@ -1280,6 +1409,9 @@ impl<'a> Fat32<'a> {
             };
             if names.peek().is_none() {
                 return Ok(Some((dir, at, e)));
+            }
+            if !e.dir {
+                return Ok(None);
             }
             dir = e.cluster;
         }
@@ -1323,11 +1455,9 @@ impl<'a> Fat32<'a> {
         let mut given = 0;
         while (2..0x0fff_fff8).contains(&c) && given < bytes.len() as u64 {
             let n = (bytes.len() as u64 - given).min(self.cluster_size);
-            spans.push((self.data + u64::from(c - 2) * self.cluster_size, given, n));
+            spans.push((self.cluster(c)?, given, n));
             given += n;
-            let mut next = [0u8; 4];
-            self.disk.read(self.fat + u64::from(c) * 4, &mut next)?;
-            c = u32::from_le_bytes(next) & 0x0fff_ffff;
+            c = self.next(c)?;
         }
         ensure!(given == bytes.len() as u64, "{path} is cut short");
         for (at, from, n) in spans {
@@ -1339,34 +1469,37 @@ impl<'a> Fat32<'a> {
 
     /// Replaces the file at `path` (as [`Fat32::find`] takes it) with `bytes`: its clusters hold
     /// them, more allocated from the volume's free ones or the old ones freed, and its directory
-    /// entry's size and first cluster follow. Everything else stays as it is.
+    /// entry's size and first cluster follow, as do each FAT a change is written into and the
+    /// FSInfo sector's free count ([`Fat32::set_next`], [`Fat32::note_free`]). Everything else
+    /// stays as it is. A file whose chain disagrees with its size ([`Fat32::file_chain`]), or a
+    /// volume without the free clusters it needs, is an error before anything is written.
     fn replace(&self, path: &str, bytes: &[u8]) -> Result<()> {
         ensure!(bytes.len() <= u32::MAX as usize, "{path} is too large");
         let (dir, slot, e) = self
             .find_slot(path)?
             .with_context(|| format!("there is no {path}"))?;
         let need = bytes.len().div_ceil(self.cluster_size as usize);
-        // The file's chain as it is, stopping where a corrupt one loops.
-        let mut chain = Vec::new();
-        let mut c = e.cluster;
-        while (2..0x0fff_fff8).contains(&c) {
-            ensure!(
-                chain.len() < self.clusters as usize,
-                "{path}'s cluster chain loops"
-            );
-            chain.push(c);
-            let mut next = [0u8; 4];
-            self.disk.read(self.fat + u64::from(c) * 4, &mut next)?;
-            c = u32::from_le_bytes(next) & 0x0fff_ffff;
-        }
+        // The file's chain as it is, and the directory cluster its entry is in.
+        let mut chain = self.file_chain(path, &e)?;
+        let entry_at = self.cluster(self.cluster_at(dir, slot as u64 / self.cluster_size)?)?
+            + (slot as u64 % self.cluster_size);
+        let had = chain.len();
+        let more = need.saturating_sub(had);
+        ensure!(
+            self.free_clusters(more)? == more,
+            "its EFI system partition has no room for {path}: it needs {more} free clusters more"
+        );
+        let mut last = None;
         while chain.len() < need {
-            chain.push(self.alloc()?);
+            let c = self.alloc(last.map_or(2, |l| l + 1))?;
+            chain.push(c);
+            last = Some(c);
         }
         // The clusters the file no longer needs are free, and the rest linked.
         for &c in &chain[need..] {
-            self.disk
-                .write(self.fat + u64::from(c) * 4, &0u32.to_le_bytes())?;
+            self.set_next(c, 0)?;
         }
+        let freed = chain.len() - need;
         chain.truncate(need);
         let mut done = 0usize;
         for (i, &c) in chain.iter().enumerate() {
@@ -1375,9 +1508,8 @@ impl<'a> Fat32<'a> {
             } else {
                 chain[i + 1]
             };
-            self.disk
-                .write(self.fat + u64::from(c) * 4, &link.to_le_bytes())?;
-            let at = self.data + u64::from(c - 2) * self.cluster_size;
+            self.set_next(c, link)?;
+            let at = self.cluster(c)?;
             let n = (bytes.len() - done).min(self.cluster_size as usize);
             if n > 0 {
                 self.disk.write(at, &bytes[done..done + n])?;
@@ -1390,47 +1522,94 @@ impl<'a> Fat32<'a> {
         }
         ensure!(done == bytes.len(), "{path} is cut short");
         // The entry's first cluster and size, in the directory cluster that holds it.
-        let cluster = self.cluster_at(dir, slot as u64 / self.cluster_size)?;
-        let at = self.data
-            + u64::from(cluster - 2) * self.cluster_size
-            + (slot as u64 % self.cluster_size);
         let mut entry = [0u8; 32];
-        self.disk.read(at, &mut entry)?;
+        self.disk.read(entry_at, &mut entry)?;
         let first = chain.first().copied().unwrap_or(0);
         entry[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
         entry[26..28].copy_from_slice(&(first as u16).to_le_bytes());
         entry[28..32].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-        self.disk.write(at, &entry)?;
-        Ok(())
+        self.disk.write(entry_at, &entry)?;
+        let taken = need.saturating_sub(had);
+        self.note_free(taken as u32, freed as u32, last)
     }
 
-    /// A free cluster, marked as the end of a chain and zeroed; an error where the volume has
-    /// none.
-    fn alloc(&self) -> Result<u32> {
+    /// The first free cluster from `from`, marked as the end of a chain and zeroed; an error where
+    /// the volume has none there. A replacement allocates from the cluster after the one it last
+    /// allocated, so its allocations read the FAT once.
+    fn alloc(&self, from: u32) -> Result<u32> {
+        let mut found = None;
+        self.scan_free(from, &mut |c| {
+            found = Some(c);
+            false
+        })?;
+        let found = found.context("its EFI system partition has no free cluster")?;
+        self.set_next(found, 0x0fff_ffff)?;
+        self.disk
+            .write(self.cluster(found)?, &vec![0u8; self.cluster_size as usize])?;
+        Ok(found)
+    }
+
+    /// How many free clusters the volume has, up to `most`: the FAT is read until it has found
+    /// as many, or to its end.
+    fn free_clusters(&self, most: usize) -> Result<usize> {
+        let mut n = 0;
+        if most > 0 {
+            self.scan_free(2, &mut |_| {
+                n += 1;
+                n < most
+            })?;
+        }
+        Ok(n)
+    }
+
+    /// Gives `found` each free cluster from `from` to the volume's last, in order, while it
+    /// returns true, reading the FAT reads take the chains from a chunk at a time.
+    fn scan_free(&self, from: u32, found: &mut dyn FnMut(u32) -> bool) -> Result<()> {
         const CHUNK: usize = 64 << 10;
         let mut buf = vec![0u8; CHUNK];
-        let mut c = 2u32;
+        let mut c = from.max(2);
         while c < self.clusters {
             let n = ((self.clusters - c) as usize).min(CHUNK / 4);
             let bytes = &mut buf[..n * 4];
-            self.disk.read(self.fat + u64::from(c) * 4, bytes)?;
+            self.disk.read(self.fat_entry(self.fat, c)?, bytes)?;
             for (i, e) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                if u32::from_le_bytes(*e) & 0x0fff_ffff == 0 {
-                    let found = c + i as u32;
-                    self.disk.write(
-                        self.fat + u64::from(found) * 4,
-                        &0x0fff_ffffu32.to_le_bytes(),
-                    )?;
-                    self.disk.write(
-                        self.data + u64::from(found - 2) * self.cluster_size,
-                        &vec![0u8; self.cluster_size as usize],
-                    )?;
-                    return Ok(found);
+                if u32::from_le_bytes(*e) & 0x0fff_ffff == 0 && !found(c + i as u32) {
+                    return Ok(());
                 }
             }
             c += n as u32;
         }
-        bail!("its EFI system partition has no free cluster")
+        Ok(())
+    }
+
+    /// The clusters of `e`, the file at `path`, in its chain's order: as many as its size takes,
+    /// none for an empty file. An error, before anything is written, where it is a directory, is
+    /// larger than reims-ctl reads ([`MOST`]), or its chain leaves the volume, loops, or ends
+    /// before or runs past its size: the walk is bounded by the size, and so by `MOST`, however
+    /// many clusters the volume has.
+    fn file_chain(&self, path: &str, e: &Entry) -> Result<Vec<u32>> {
+        ensure!(!e.dir, "{path} is a directory");
+        let size = u64::from(e.size);
+        ensure!(
+            size <= MOST,
+            "{path} is of {size} bytes, more than reims-ctl reads"
+        );
+        let clusters = size.div_ceil(self.cluster_size) as usize;
+        let mut chain = Vec::with_capacity(clusters);
+        let mut c = e.cluster;
+        while (2..0x0fff_fff8).contains(&c) {
+            ensure!(
+                chain.len() < clusters,
+                "{path}'s cluster chain runs past its size, or loops"
+            );
+            chain.push(c);
+            c = self.next(c)?;
+        }
+        ensure!(
+            chain.len() == clusters,
+            "{path}'s cluster chain ends before its size"
+        );
+        Ok(chain)
     }
 
     /// The cluster `index` clusters after `first` in its chain.
@@ -1441,14 +1620,13 @@ impl<'a> Fat32<'a> {
                 (2..0x0fff_fff8).contains(&c),
                 "a cluster chain is cut short"
             );
-            let mut next = [0u8; 4];
-            self.disk.read(self.fat + u64::from(c) * 4, &mut next)?;
-            c = u32::from_le_bytes(next) & 0x0fff_ffff;
+            c = self.next(c)?;
         }
         ensure!(
             (2..0x0fff_fff8).contains(&c),
             "a cluster chain is cut short"
         );
+        self.fat_entry(self.fat, c)?;
         Ok(c)
     }
 
@@ -1486,15 +1664,19 @@ impl<'a> Fat32<'a> {
     }
 
     /// Gives `part` the bytes of the clusters from `first`, a cluster at a time, until the chain
-    /// ends, `most` bytes are given (the last cluster's cut to them), or `part` returns false.
+    /// ends, `most` bytes are given (the last cluster's cut to them), or `part` returns false. A
+    /// chain of more clusters than the volume has loops, and one naming a cluster it does not have
+    /// leaves it: either is an error.
     fn chain(&self, first: u32, most: u64, part: &mut dyn FnMut(&[u8]) -> bool) -> Result<()> {
         let mut buf = vec![0u8; self.cluster_size as usize];
         let mut c = first;
         let mut given = 0;
+        let mut clusters = 0u32;
         while (2..0x0fff_fff8).contains(&c) && given < most {
+            ensure!(clusters < self.clusters, "a cluster chain loops");
+            clusters += 1;
             let n = (most - given).min(self.cluster_size) as usize;
-            let offset = self.data + u64::from(c - 2) * self.cluster_size;
-            self.disk.read(offset, &mut buf[..n])?;
+            self.disk.read(self.cluster(c)?, &mut buf[..n])?;
             if !part(&buf[..n]) {
                 break;
             }
@@ -1502,9 +1684,7 @@ impl<'a> Fat32<'a> {
             if given == most {
                 break;
             }
-            let mut next = [0u8; 4];
-            self.disk.read(self.fat + u64::from(c) * 4, &mut next)?;
-            c = u32::from_le_bytes(next) & 0x0fff_ffff;
+            c = self.next(c)?;
         }
         Ok(())
     }
@@ -1516,6 +1696,8 @@ struct Entry {
     short: String,
     cluster: u32,
     size: u32,
+    /// Whether it is a directory's (ATTR_DIRECTORY).
+    dir: bool,
 }
 
 impl Entry {
@@ -1567,6 +1749,7 @@ fn entries(bytes: &[u8]) -> Vec<(usize, Entry)> {
                         short: format!("{base}.{ext}").trim_end_matches('.').to_string(),
                         cluster: u32::from(le16(e, 20)) << 16 | u32::from(le16(e, 26)),
                         size: le32(e, 28),
+                        dir: attr & 0x10 != 0,
                     },
                 ));
             }
@@ -1699,6 +1882,74 @@ pub(crate) mod tests {
     /// [`image`]'s layout holding `files`, each at its path from the volume's root, `/` between
     /// its names: each directory and file in a chain of its own, in the order first named.
     pub(crate) fn image_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        image_laid_out(files, Layout::default())
+    }
+
+    /// How [`image_laid_out`] lays out its FAT32 volume beyond [`image_of`]'s.
+    #[derive(Clone, Copy)]
+    struct Layout {
+        /// Its FATs: 1 in [`image_of`]'s layout, 2 as most volumes have.
+        fats: u8,
+        /// The FAT in use where the volume keeps its FATs apart (BPB_ExtFlags bit 7 and bits 0
+        /// to 3); None where it mirrors them.
+        active: Option<u8>,
+        /// An FSInfo sector after the boot sector, with this count of free clusters
+        /// (0xffffffff: unknown) and no hint of the next free one; None for no FSInfo.
+        fsinfo: Option<u32>,
+        /// Bytes of 0xaa after the volume, which the image holds and the volume does not, as
+        /// another partition's would be: the boot sector's count of sectors ends the volume
+        /// before them, while its FAT has entries for clusters past its end, as a FAT, a whole
+        /// number of sectors, may.
+        trailing: usize,
+    }
+
+    impl Default for Layout {
+        fn default() -> Layout {
+            Layout {
+                fats: 1,
+                active: None,
+                fsinfo: None,
+                trailing: 0,
+            }
+        }
+    }
+
+    /// Where [`image_laid_out`]'s volume starts.
+    const ESP_AT: usize = 64 * 512;
+
+    /// The FATs of an image [`image_laid_out`] made, in order.
+    fn fats_of(img: &[u8]) -> Vec<&[u8]> {
+        let b = &img[ESP_AT..ESP_AT + 512];
+        let reserved = usize::from(le16(b, 14));
+        let sectors = le32(b, 36) as usize;
+        (0..usize::from(b[16]))
+            .map(|n| &img[ESP_AT + (reserved + n * sectors) * 512..][..sectors * 512])
+            .collect()
+    }
+
+    /// The free clusters of an image [`image_laid_out`] made, as its first FAT has them, of the
+    /// clusters its boot sector's count of sectors holds.
+    fn free_in_fat(img: &[u8]) -> u32 {
+        let b = &img[ESP_AT..ESP_AT + 512];
+        let used = usize::from(le16(b, 14)) + usize::from(b[16]) * le32(b, 36) as usize;
+        let clusters = le32(b, 32) as usize - used + 2;
+        let fat = fats_of(img)[0];
+        (2..clusters)
+            .filter(|&c| le32(fat, c * 4) & 0x0fff_ffff == 0)
+            .count() as u32
+    }
+
+    /// The FSInfo sector's count of free clusters and hint of the next free one, of an image
+    /// [`image_laid_out`] made with one.
+    fn fsinfo_of(img: &[u8]) -> (u32, u32) {
+        (le32(img, ESP_AT + 512 + 488), le32(img, ESP_AT + 512 + 492))
+    }
+
+    /// The free clusters [`image_laid_out`]'s volumes have after the allocated ones.
+    const FREE: usize = 8;
+
+    /// [`image_of`]'s volume holding `files`, laid out as `layout` says.
+    fn image_laid_out(files: &[(&str, &[u8])], layout: Layout) -> Vec<u8> {
         enum Node {
             Dir(Vec<(String, usize)>),
             File(Vec<u8>),
@@ -1762,18 +2013,20 @@ pub(crate) mod tests {
             first.push(if *s == 0 { 0 } else { next });
             next += s;
         }
-        const ESP: usize = 64 * 512;
+        const ESP: usize = ESP_AT;
         // Free clusters after the allocated ones, where an image's file can grow.
-        const FREE: usize = 8;
         let total = next + FREE;
         let put = |img: &mut Vec<u8>, at: usize, bytes: &[u8]| {
             img[at..at + bytes.len()].copy_from_slice(bytes)
         };
-        // The boot sector, one FAT, then cluster 2.
+        // The boot sector, the FSInfo sector where there is one, the FATs, then cluster 2.
+        let reserved = if layout.fsinfo.is_some() { 2 } else { 1 };
         let fat_sectors = (total * 4).div_ceil(512);
-        let data = ESP + (1 + fat_sectors) * 512;
+        let fat = |n: usize| ESP + (reserved + n * fat_sectors) * 512;
+        let data = fat(usize::from(layout.fats));
         let cluster = |c: usize| data + (c - 2) * 512;
         let mut img = vec![0u8; cluster(total)];
+        img.resize(cluster(total) + layout.trailing, 0xaa);
         put(&mut img, 512, b"EFI PART");
         put(&mut img, 512 + 72, &2u64.to_le_bytes());
         put(&mut img, 512 + 80, &1u32.to_le_bytes());
@@ -1782,11 +2035,34 @@ pub(crate) mod tests {
         put(&mut img, 1024 + 32, &(ESP as u64 / 512).to_le_bytes());
         put(&mut img, ESP + 11, &512u16.to_le_bytes());
         img[ESP + 13] = 1;
-        put(&mut img, ESP + 14, &1u16.to_le_bytes());
-        img[ESP + 16] = 1;
+        put(&mut img, ESP + 14, &(reserved as u16).to_le_bytes());
+        img[ESP + 16] = layout.fats;
+        put(
+            &mut img,
+            ESP + 32,
+            &(((cluster(total) - ESP) / 512) as u32).to_le_bytes(),
+        );
         put(&mut img, ESP + 36, &(fat_sectors as u32).to_le_bytes());
+        if let Some(a) = layout.active {
+            put(&mut img, ESP + 40, &(0x80 | u16::from(a)).to_le_bytes());
+        }
         put(&mut img, ESP + 44, &2u32.to_le_bytes());
         put(&mut img, ESP + 510, &[0x55, 0xaa]);
+        if let Some(free) = layout.fsinfo {
+            put(&mut img, ESP + 48, &1u16.to_le_bytes());
+            let s = ESP + 512;
+            put(&mut img, s, &0x4161_5252u32.to_le_bytes());
+            put(&mut img, s + 484, &0x6141_7272u32.to_le_bytes());
+            put(&mut img, s + 488, &free.to_le_bytes());
+            put(&mut img, s + 492, &u32::MAX.to_le_bytes());
+            put(&mut img, s + 508, &0xaa55_0000u32.to_le_bytes());
+        }
+        // The chains go into every FAT where the volume mirrors them, into the one in use alone
+        // where it keeps them apart: the others read as all free.
+        let chained: Vec<usize> = match layout.active {
+            None => (0..usize::from(layout.fats)).map(fat).collect(),
+            Some(a) => vec![fat(usize::from(a))],
+        };
         for (n, (at, size)) in nodes.iter().zip(first.iter().zip(&sizes)) {
             for c in *at..*at + *size {
                 let link = if c + 1 == at + size {
@@ -1794,7 +2070,9 @@ pub(crate) mod tests {
                 } else {
                     c as u32 + 1
                 };
-                put(&mut img, ESP + 512 + c * 4, &link.to_le_bytes());
+                for f in &chained {
+                    put(&mut img, f + c * 4, &link.to_le_bytes());
+                }
             }
             let bytes = match n {
                 Node::Dir(children) => entries_of(children, &first),
@@ -2430,6 +2708,526 @@ pub(crate) mod tests {
                 "{case}: {said:?} {warned:?}"
             );
         }
+    }
+
+    /// Where A.kext's executable is in [`set_files`]' images.
+    const A_EXE: &str = "EFI/OC/Kexts/A.kext/Contents/MacOS/A";
+
+    /// The files of an image of the user's own that loads the set the tests carry, A's
+    /// executable `a`: ten other kexts listed before the set's, so the set's entries are past the
+    /// first cluster of EFI/OC/Kexts, and twenty other files before A's executable, so its
+    /// entry is past the first two of its directory's.
+    fn set_files(config: &str, a: &'static [u8]) -> Vec<(String, Vec<u8>)> {
+        let mut files = vec![(
+            "EFI/OC/config.plist".to_string(),
+            config.as_bytes().to_vec(),
+        )];
+        files.extend((0..10).map(|i| {
+            (
+                format!("EFI/OC/Kexts/Other{i:02}.kext/Contents/Info.plist"),
+                b"<plist>o</plist>".to_vec(),
+            )
+        }));
+        files.extend((0..20).map(|i| {
+            (
+                format!("EFI/OC/Kexts/A.kext/Contents/MacOS/tool{i:02}"),
+                b"t".to_vec(),
+            )
+        }));
+        for (path, bytes) in [
+            (
+                "EFI/OC/Kexts/A.kext/Contents/Info.plist",
+                &b"<plist>a</plist>"[..],
+            ),
+            (A_EXE, a),
+            (
+                "EFI/OC/Kexts/B.kext/Contents/Info.plist",
+                &b"<plist>b</plist>"[..],
+            ),
+        ] {
+            files.push((path.to_string(), bytes.to_vec()));
+        }
+        files
+    }
+
+    /// [`image_laid_out`] of `files`.
+    fn laid_out(files: &[(String, Vec<u8>)], layout: Layout) -> Vec<u8> {
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        image_laid_out(&files, layout)
+    }
+
+    /// A merge into a volume of two FATs, as most have, writes each change of a chain into both,
+    /// which stay equal, and keeps the FSInfo sector's count of free clusters equal to the FAT's,
+    /// its hint of the next free cluster after the one it allocated: as A's executable grows,
+    /// from no cluster to one, and as it shrinks, from six to one. The entries it changes are
+    /// past the first cluster of their directories, as in a directory of many entries.
+    #[test]
+    fn a_merge_writes_every_fat_and_the_free_count() {
+        let env = crate::testenv::Env::new("merge-fats");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = plist(&set_entries());
+        let layout = Layout {
+            fats: 2,
+            fsinfo: Some(FREE as u32),
+            ..Layout::default()
+        };
+        // A's executable, of this reims-ctl's set, takes one cluster.
+        assert!(carried_a().len() <= 512);
+        for (case, old_a, free_after) in [
+            ("grows", &[][..], FREE as u32 - 1),
+            ("shrinks", &[7u8; 3000][..], FREE as u32 + 5),
+        ] {
+            let image = laid_out(&set_files(&config, old_a), layout);
+            assert_eq!(free_in_fat(&image), FREE as u32, "{case}");
+            {
+                let p = env.root.join("before.img");
+                std::fs::write(&p, &image).unwrap();
+                let disk = Disk::open(&p, ImageFormat::Raw).unwrap();
+                let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+                for path in ["EFI/OC/Kexts/A.kext", A_EXE] {
+                    let (_, slot, _) = fat.find_slot(path).unwrap().unwrap();
+                    assert!(slot >= 512, "{case}: {path} at {slot}");
+                }
+            }
+            let mut vm = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+            let said = renew_keeping(&mut vm, None, &mut |_| {}).unwrap();
+            assert!(said.contains("kept its OpenCore image"), "{case}: {said}");
+            let merged = std::fs::read(dir.join("opencore.img")).unwrap();
+            let fats = fats_of(&merged);
+            assert!(fats[0] == fats[1], "{case}: the FATs differ");
+            assert_ne!(fats_of(&image)[0], fats[0], "{case}: no chain changed");
+            let free = free_in_fat(&merged);
+            assert_eq!(free, free_after, "{case}");
+            let (count, hint) = fsinfo_of(&merged);
+            assert_eq!(count, free, "{case}");
+            let first = {
+                let disk = Disk::open(&dir.join("opencore.img"), ImageFormat::Raw).unwrap();
+                let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+                assert_eq!(
+                    fat.read_file(A_EXE).unwrap().as_deref(),
+                    Some(carried_a()),
+                    "{case}"
+                );
+                fat.find(A_EXE).unwrap().unwrap().cluster
+            };
+            if old_a.is_empty() {
+                assert_eq!(hint, first + 1, "{case}");
+            } else {
+                assert_eq!(hint, u32::MAX, "{case}");
+            }
+        }
+    }
+
+    /// A volume that keeps its FATs apart (BPB_ExtFlags bit 7) is read through the one it names
+    /// in use, and a merge writes that one alone: the other, which reads as all free here, stays
+    /// as it was.
+    #[test]
+    fn a_volume_keeping_its_fats_apart_is_merged_in_the_one_in_use() {
+        let env = crate::testenv::Env::new("merge-active-fat");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = plist(&set_entries());
+        let layout = Layout {
+            fats: 2,
+            active: Some(1),
+            ..Layout::default()
+        };
+        let image = laid_out(&set_files(&config, b""), layout);
+        let mut vm = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        let said = renew_keeping(&mut vm, None, &mut |_| {}).unwrap();
+        assert!(said.contains("kept its OpenCore image"), "{said}");
+        let merged = std::fs::read(dir.join("opencore.img")).unwrap();
+        assert!(fats_of(&merged)[0].iter().all(|&b| b == 0));
+        assert_ne!(fats_of(&image)[1], fats_of(&merged)[1]);
+        assert_eq!(
+            read_file(&dir.join("opencore.img"), ImageFormat::Raw, A_EXE)
+                .unwrap()
+                .as_deref(),
+            Some(carried_a())
+        );
+    }
+
+    /// A volume whose FAT has entries past the volume's end, with more bytes of the image after
+    /// it, as another partition's would be: a file that needs more clusters than the volume has
+    /// free is refused before anything is written, and one that needs as many as it has free
+    /// takes them, writing nothing past the volume's end.
+    #[test]
+    fn a_merge_allocates_nothing_past_the_volume() {
+        let env = crate::testenv::Env::new("merge-past");
+        std::fs::create_dir_all(&env.root).unwrap();
+        let config = plist(&set_entries());
+        let layout = Layout {
+            trailing: 64 << 10,
+            ..Layout::default()
+        };
+        let image = laid_out(&set_files(&config, b""), layout);
+        let p = env.root.join("opencore.img");
+        std::fs::write(&p, &image).unwrap();
+        let disk = Disk::open_rw(&p, ImageFormat::Raw).unwrap();
+        let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+        let refused = fat
+            .replace(A_EXE, &[1u8; (FREE + 4) * 512])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("has no room for"), "{refused}");
+        assert!(std::fs::read(&p).unwrap() == image, "a write before the refusal");
+        // In the image as it was, as many as it has free are taken.
+        drop(fat);
+        drop(disk);
+        std::fs::write(&p, &image).unwrap();
+        let disk = Disk::open_rw(&p, ImageFormat::Raw).unwrap();
+        let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+        fat.replace(A_EXE, &[1u8; FREE * 512]).unwrap();
+        assert_eq!(
+            fat.read_file(A_EXE).unwrap().as_deref(),
+            Some(&[1u8; FREE * 512][..])
+        );
+        let after = std::fs::read(&p).unwrap();
+        assert!(after[after.len() - (64 << 10)..].iter().all(|&b| b == 0xaa));
+    }
+
+    /// A volume the guest wrote, which may be corrupt or hostile, is read and merged into with an
+    /// error where its chains or fields are wrong, never a panic, a loop or a write past the
+    /// volume: each cluster's FAT entry set in turn to free, reserved, itself, past the volume or
+    /// the bad cluster's mark; the entry of A's executable's directory naming no cluster or one
+    /// past the volume; and the boot sector's fields naming no cluster, no FAT or a FAT past the
+    /// image. Where A's executable's own chain loops or leaves the volume, its replacement is
+    /// refused, naming that.
+    #[test]
+    fn a_corrupt_volume_is_an_error_never_a_panic_a_loop_or_a_write_past_it() {
+        let env = crate::testenv::Env::new("merge-corrupt");
+        std::fs::create_dir_all(&env.root).unwrap();
+        let config = plist(&set_entries());
+        const TRAILING: usize = 4096;
+        let layout = Layout {
+            fats: 2,
+            fsinfo: Some(FREE as u32),
+            trailing: TRAILING,
+            ..Layout::default()
+        };
+        let base = laid_out(&set_files(&config, &[3u8; 1300]), layout);
+        let p = env.root.join("opencore.img");
+        std::fs::write(&p, &base).unwrap();
+        let (a_chain, a_dir_entry, clusters, fat_at) = {
+            let disk = Disk::open(&p, ImageFormat::Raw).unwrap();
+            let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+            let mut chain = vec![fat.find(A_EXE).unwrap().unwrap().cluster];
+            while chain.len() < 3 {
+                let mut next = [0u8; 4];
+                disk.read(fat.fat + u64::from(*chain.last().unwrap()) * 4, &mut next)
+                    .unwrap();
+                chain.push(u32::from_le_bytes(next));
+            }
+            let (dir, slot, _) = fat
+                .find_slot("EFI/OC/Kexts/A.kext/Contents/MacOS")
+                .unwrap()
+                .unwrap();
+            let c = fat.cluster_at(dir, slot as u64 / 512).unwrap();
+            let entry = fat.data + u64::from(c - 2) * 512 + slot as u64 % 512;
+            (chain, entry as usize, fat.clusters, fat.fat as usize)
+        };
+        let fat_len = fats_of(&base)[0].len();
+        // What each read and the replacement give, the replacement's error where it has one.
+        let run = |img: &[u8]| -> Option<String> {
+            std::fs::write(&p, img).unwrap();
+            let disk = Disk::open_rw(&p, ImageFormat::Raw).unwrap();
+            let fat = Fat32::open(&disk, esp_start(&disk).ok()?).ok()?;
+            let _ = fat.read_file(CONFIG_PLIST);
+            let _ = fat.holds(A_EXE, carried_a());
+            let replaced = fat.replace(A_EXE, &[9u8; 2000]);
+            let after = std::fs::read(&p).unwrap();
+            assert!(
+                after[after.len() - TRAILING..].iter().all(|&b| b == 0xaa),
+                "a write past the volume"
+            );
+            replaced.err().map(|e| e.to_string())
+        };
+        let set = |img: &mut Vec<u8>, at: usize, v: u32| {
+            img[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        for c in 2..clusters {
+            for v in [0, 1, c, clusters, clusters + 5, 0x0fff_fff0, 0x0fff_fff7] {
+                let mut img = base.clone();
+                for f in 0..2 {
+                    set(&mut img, fat_at + f * fat_len + c as usize * 4, v);
+                }
+                let refused = run(&img);
+                if a_chain[..2].contains(&c) && v != 0 && v != 1 {
+                    let refused = refused.unwrap_or_default();
+                    let named = if v == c {
+                        "loops"
+                    } else {
+                        "leaves its FAT32 volume"
+                    };
+                    assert!(refused.contains(named), "{c} -> {v:#x}: {refused}");
+                }
+            }
+        }
+        for v in [0u32, 1, clusters, 0x0fff_fff0] {
+            let mut img = base.clone();
+            img[a_dir_entry + 20..a_dir_entry + 22]
+                .copy_from_slice(&((v >> 16) as u16).to_le_bytes());
+            img[a_dir_entry + 26..a_dir_entry + 28].copy_from_slice(&(v as u16).to_le_bytes());
+            assert!(run(&img).is_some(), "{v:#x}");
+        }
+        for (at, bytes) in [
+            (11, &[0u8, 0][..]),
+            (13, &[0]),
+            (16, &[0]),
+            (36, &[0xff, 0xff, 0xff, 0x0f]),
+            (44, &[0, 0, 0, 0]),
+            (44, &[0xf0, 0xff, 0xff, 0x0f]),
+        ] {
+            let mut img = base.clone();
+            let at = ESP_AT + at;
+            img[at..at + bytes.len()].copy_from_slice(bytes);
+            run(&img);
+        }
+    }
+
+    /// A volume the guest or another program wrote, which may be corrupt or hostile, each row
+    /// [`set_files`]' volume of two mirrored FATs and an FSInfo sector changed one way: its
+    /// replacement of A's executable ends in an error naming what is wrong, with the image as it
+    /// was, or in the right bytes, with both FATs equal and the FSInfo sector's count of free
+    /// clusters the FAT's; and nothing is ever written past the volume.
+    #[test]
+    fn a_hostile_volume_ends_in_an_error_or_the_right_bytes() {
+        let env = crate::testenv::Env::new("merge-hostile");
+        std::fs::create_dir_all(&env.root).unwrap();
+        const TRAILING: usize = 4096;
+        let layout = Layout {
+            fats: 2,
+            fsinfo: Some(FREE as u32),
+            trailing: TRAILING,
+            ..Layout::default()
+        };
+        let base = laid_out(&set_files(&plist(&set_entries()), &[3u8; 1300]), layout);
+        let p = env.root.join("opencore.img");
+        std::fs::write(&p, &base).unwrap();
+        // A's executable's chain and directory entry, its directory's chain, and the FAT.
+        let (a, a_entry, dir, clusters, fat_at) = {
+            let disk = Disk::open(&p, ImageFormat::Raw).unwrap();
+            let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+            let (dir, slot, e) = fat.find_slot(A_EXE).unwrap().unwrap();
+            let a = fat.file_chain(A_EXE, &e).unwrap();
+            let c = fat.cluster_at(dir, slot as u64 / 512).unwrap();
+            let a_entry = (fat.cluster(c).unwrap() + slot as u64 % 512) as usize;
+            let mut chain = vec![dir];
+            while chain.len() < 3 {
+                chain.push(fat.next(*chain.last().unwrap()).unwrap());
+            }
+            (a, a_entry, chain, fat.clusters, fat.fat as usize)
+        };
+        assert_eq!(a.len(), 3);
+        let fat_len = fats_of(&base)[0].len();
+        // How a row changes the volume: not at all; a byte; bytes from an offset; cluster `c`'s
+        // entry in both FATs, to `v`; or A's chain's entries, their reserved bits set.
+        enum Change {
+            None,
+            Byte(usize, u8),
+            Put(usize, Vec<u8>),
+            Link(u32, u32),
+            Reserved,
+        }
+        let link = |img: &mut Vec<u8>, c: u32, v: u32| {
+            for f in 0..2 {
+                let at = fat_at + f * fat_len + c as usize * 4;
+                img[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        let change = |img: &mut Vec<u8>, how: &Change| match how {
+            Change::None => {}
+            Change::Byte(at, b) => img[*at] = *b,
+            Change::Put(at, bytes) => img[*at..*at + bytes.len()].copy_from_slice(bytes),
+            Change::Link(c, v) => link(img, *c, *v),
+            Change::Reserved => {
+                for (i, &c) in a.iter().enumerate() {
+                    let next = a.get(i + 1).copied().unwrap_or(0x0fff_ffff);
+                    link(img, c, 0xa000_0000 | next);
+                }
+            }
+        };
+        let bpb = |at: usize| ESP_AT + at;
+        let le = |v: u64, n: usize| v.to_le_bytes()[..n].to_vec();
+        let new_a = [9u8; 2000];
+        let full = [9u8; (FREE + 4) * 512];
+        let (new_a, full, none) = (&new_a[..], &full[..], &[][..]);
+        let leaves = Some("leaves its FAT32 volume");
+        let early = Some("ends before its size");
+        for (case, how, bytes, refused) in [
+            ("its long names, its directory across clusters", Change::None, new_a, None),
+            ("an empty new file", Change::None, none, None),
+            ("FAT entries with their reserved bits set", Change::Reserved, new_a, None),
+            ("no FAT", Change::Byte(bpb(16), 0), new_a, Some("no FAT")),
+            ("FATs of no sectors", Change::Put(bpb(36), le(0, 4)), new_a, Some("not FAT32")),
+            ("sectors of no bytes", Change::Put(bpb(11), le(0, 2)), new_a, Some("no clusters")),
+            ("sectors of 256 bytes", Change::Put(bpb(11), le(256, 2)), new_a, Some("no clusters")),
+            ("clusters of no sectors", Change::Byte(bpb(13), 0), new_a, Some("no clusters")),
+            (
+                "a count of sectors ending in its FATs",
+                Change::Put(bpb(32), le(3, 4)),
+                new_a,
+                Some("no data area"),
+            ),
+            (
+                "a FAT in use past its FATs",
+                Change::Put(bpb(40), le(0x85, 2)),
+                new_a,
+                Some("names FAT 5 in use"),
+            ),
+            (
+                "a GPT whose entries lie past any image",
+                Change::Put(512 + 72, le(u64::MAX / 2, 8)),
+                new_a,
+                Some("past any image"),
+            ),
+            (
+                "a GPT whose EFI system partition lies past any image",
+                Change::Put(1024 + 32, le(u64::MAX / 2, 8)),
+                new_a,
+                Some("past any image"),
+            ),
+            ("a chain naming cluster 0", Change::Link(a[0], 0), new_a, early),
+            ("a chain naming cluster 1", Change::Link(a[0], 1), new_a, early),
+            (
+                "a chain naming the bad cluster's mark",
+                Change::Link(a[0], 0x0fff_fff7),
+                new_a,
+                leaves,
+            ),
+            (
+                "a chain naming a cluster past the volume",
+                Change::Link(a[0], clusters),
+                new_a,
+                leaves,
+            ),
+            ("a chain that loops", Change::Link(a[1], a[0]), new_a, Some("loops")),
+            ("a chain ending early", Change::Link(a[1], 0x0fff_ffff), new_a, early),
+            (
+                "a size its chain runs past",
+                Change::Put(a_entry + 28, le(1000, 4)),
+                new_a,
+                Some("runs past its size"),
+            ),
+            (
+                "a size past what reims-ctl reads",
+                Change::Put(a_entry + 28, le(MOST + 1, 4)),
+                new_a,
+                Some("more than reims-ctl reads"),
+            ),
+            ("a size with no first cluster", Change::Put(a_entry + 26, le(0, 2)), new_a, early),
+            (
+                "a first cluster past the volume",
+                Change::Put(a_entry + 26, le(u64::from(clusters), 2)),
+                new_a,
+                leaves,
+            ),
+            (
+                "a directory of the file's name",
+                Change::Byte(a_entry + 11, 0x10),
+                new_a,
+                Some("is a directory"),
+            ),
+            (
+                "its directory's chain naming a cluster past the volume",
+                Change::Link(dir[0], clusters),
+                new_a,
+                leaves,
+            ),
+            ("its directory's chain looping", Change::Link(dir[1], dir[0]), new_a, Some("loops")),
+            ("a volume too full for the new file", Change::None, full, Some("has no room")),
+        ] {
+            let mut img = base.clone();
+            change(&mut img, &how);
+            std::fs::write(&p, &img).unwrap();
+            let replaced = (|| -> Result<()> {
+                let disk = Disk::open_rw(&p, ImageFormat::Raw)?;
+                Fat32::open(&disk, esp_start(&disk)?)?.replace(A_EXE, bytes)
+            })();
+            let after = std::fs::read(&p).unwrap();
+            assert!(
+                after[after.len() - TRAILING..].iter().all(|&b| b == 0xaa),
+                "{case}: a write past the volume"
+            );
+            match (replaced, refused) {
+                (Err(e), Some(named)) => {
+                    let e = format!("{e:#}");
+                    assert!(e.contains(named), "{case}: {e}");
+                    assert!(after == img, "{case}: written before its error");
+                }
+                (Ok(()), None) => {
+                    let read = read_file(&p, ImageFormat::Raw, A_EXE).unwrap();
+                    assert_eq!(read.as_deref(), Some(bytes), "{case}");
+                    let fats = fats_of(&after);
+                    assert!(fats[0] == fats[1], "{case}: the FATs differ");
+                    assert_eq!(fsinfo_of(&after).0, free_in_fat(&after), "{case}");
+                }
+                (got, _) => panic!("{case}: {got:?}"),
+            }
+        }
+        // The reserved bits of the entries a replacement rewrites stay as they were.
+        let mut img = base.clone();
+        change(&mut img, &Change::Reserved);
+        std::fs::write(&p, &img).unwrap();
+        {
+            let disk = Disk::open_rw(&p, ImageFormat::Raw).unwrap();
+            let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+            fat.replace(A_EXE, new_a).unwrap();
+        }
+        let after = std::fs::read(&p).unwrap();
+        for f in fats_of(&after) {
+            for &c in &a {
+                assert_eq!(le32(f, c as usize * 4) >> 28, 0xa, "cluster {c}");
+            }
+        }
+    }
+
+    /// An image whose file of the set has a chain a merge could not follow is refused before it
+    /// is copied: the renewal's error names the chain, and the image, the VM's settings and its
+    /// directory stay as they were.
+    #[test]
+    fn a_merge_refuses_a_broken_chain_before_it_copies() {
+        let env = crate::testenv::Env::new("merge-broken");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = Layout {
+            fats: 2,
+            ..Layout::default()
+        };
+        let probe = env.root.join("probe.img");
+        std::fs::write(
+            &probe,
+            laid_out(&set_files(&plist(&set_entries()), &[3u8; 1300]), layout),
+        )
+        .unwrap();
+        {
+            let disk = Disk::open_rw(&probe, ImageFormat::Raw).unwrap();
+            let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+            let e = fat.find(A_EXE).unwrap().unwrap();
+            let a = fat.file_chain(A_EXE, &e).unwrap();
+            fat.set_next(a[1], a[0]).unwrap();
+        }
+        let image = std::fs::read(&probe).unwrap();
+        let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        let listed = |d: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = listed(&dir);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let refused = renew_keeping(&mut v, None, &mut |_| {}).unwrap_err();
+        assert!(format!("{refused:#}").contains("loops"), "{refused:#}");
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+        assert_eq!(std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(), settings);
+        assert_eq!(listed(&dir), before);
     }
 
     /// A VM on VMware SVGA whose image loads a kext of the guest's set, as one made for
