@@ -47,8 +47,11 @@
 //! swapchain and Vulkan surface go too ([`released`]), whichever of the two comes last.
 
 use std::cell::RefCell;
+use std::ffi::CStr;
 use std::sync::Arc;
 
+use reims_vgpu_vulkan::core::rt::spawn_named;
+use reims_vgpu_vulkan::os::OsThreads;
 use sdl3_sys::everything::*;
 
 use super::cursor::CursorCache;
@@ -57,12 +60,16 @@ use super::{c_string, sdl_error};
 use crate::close::{self, Answer, Step};
 use crate::geometry::{self, Layout, Shape};
 use crate::handle::Window;
+use crate::host_drop::{DropBatch, DropPayload};
 
 /// The guest's mode a window is sized for before the guest sets one or the display offers one.
 pub(crate) const DEFAULT_MODE: (u16, u16) = (1920, 1080);
 
 /// The smallest a windowed window's content may be made, in points.
 pub(crate) const MIN_CONTENT: (i32, i32) = (320, 200);
+
+/// The host-drop post thread's stack.
+const HOST_DROP_STACK: usize = 1024 * 1024;
 
 /// A window open on SDL's thread.
 pub(crate) struct Shell {
@@ -97,6 +104,8 @@ pub(crate) struct Shell {
     shown: Option<bool>,
     /// Its render thread has let its surface go.
     released: bool,
+    /// Files dropped on this window, being gathered to post (`crate::host_drop`).
+    batch: DropBatch,
 }
 
 /// What an OS made of a window that opened.
@@ -199,6 +208,7 @@ pub(crate) fn open(window: &Arc<Window>) {
             closed: false,
             shown: None,
             released: false,
+            batch: DropBatch::new(u32::try_from(window.port()).unwrap_or(u32::MAX)),
         });
     });
     with_shell(window.id(), |shell| {
@@ -354,6 +364,12 @@ pub(crate) fn event(event: &SDL_Event) {
             event.button.windowID.0
         },
         k if k == SDL_EVENT_MOUSE_WHEEL.0 => unsafe { event.wheel.windowID.0 },
+        k if k == SDL_EVENT_DROP_BEGIN.0
+            || k == SDL_EVENT_DROP_FILE.0
+            || k == SDL_EVENT_DROP_COMPLETE.0 =>
+        {
+            unsafe { event.drop.windowID.0 }
+        }
         _ => return,
     };
     let Some(id) = window_of(sdl_id) else {
@@ -429,12 +445,91 @@ impl Shell {
                 self.refresh_cursor();
                 false
             }
+            k if k == SDL_EVENT_DROP_BEGIN.0 => {
+                self.drop_begin();
+                false
+            }
+            k if k == SDL_EVENT_DROP_FILE.0 => {
+                self.drop_file(event);
+                false
+            }
+            k if k == SDL_EVENT_DROP_COMPLETE.0 => {
+                self.drop_complete(event);
+                false
+            }
             _ => os::input_event(self, kind, event),
         };
         self.flush();
         if held_changed {
             self.held_changed();
         }
+    }
+
+    /// A drop of files onto this window begins: the batch starts empty (`crate::host_drop`),
+    /// where host-drop has an endpoint; without one the drop is ignored, as it was before.
+    fn drop_begin(&mut self) {
+        if crate::env::settings().host_drop_url.is_some() {
+            self.batch.begin();
+        }
+    }
+
+    /// A file fell on this window at the event's point: its path joins the batch. SDL owns the
+    /// event's string only until the next event (`event.drop.data`), so it is copied here, at
+    /// once; a path that is not UTF-8 is taken lossily.
+    fn drop_file(&mut self, event: &SDL_Event) {
+        if crate::env::settings().host_drop_url.is_none() {
+            return;
+        }
+        // SAFETY: a DROP_FILE event; its point and its path are SDL's, valid for this call.
+        let (x, y, data) = unsafe {
+            (
+                f64::from(event.drop.x),
+                f64::from(event.drop.y),
+                event.drop.data,
+            )
+        };
+        if data.is_null() {
+            return;
+        }
+        // SAFETY: `data` is SDL's NUL-terminated path for this event, copied out at once.
+        let path = unsafe { CStr::from_ptr(data) }.to_string_lossy().into_owned();
+        self.batch.file(x, y, path);
+    }
+
+    /// A drop of files onto this window completed at the event's point: where the batch holds
+    /// files and host-drop has an endpoint, they are posted to it from a thread of their own
+    /// (`crate::host_drop::send`), at their place over this window's image now. A failed post
+    /// is logged with the endpoint's status or I/O fault alone: no token, no path.
+    fn drop_complete(&mut self, event: &SDL_Event) {
+        let settings = crate::env::settings();
+        let Some(url) = settings.host_drop_url.clone() else {
+            return;
+        };
+        // SAFETY: a DROP_COMPLETE event; its point is SDL's, valid for this call.
+        let (x, y) = unsafe { (f64::from(event.drop.x), f64::from(event.drop.y)) };
+        let Some(completed) = self.batch.complete(x, y) else {
+            return;
+        };
+        let Some(url) = crate::host_drop::parse_host_drop_url(&url) else {
+            return;
+        };
+        let payload = DropPayload::at(completed, &self.layout.image);
+        let token = settings.host_drop_token.clone();
+        spawn_named(
+            &OsThreads::new(),
+            "reims-vgpu.host-drop",
+            HOST_DROP_STACK,
+            Box::new(()),
+            move || {
+                if let Err(error) = crate::host_drop::send(&url, token.as_deref(), &payload) {
+                    log::warn!(
+                        target: "reims_vgpu_window", kind:% = "host-drop";
+                        "host-drop to 127.0.0.1:{} failed: {error}",
+                        url.port
+                    );
+                }
+            },
+        );
     }
 
     /// The person closed the window: the input lets go ([`os::Input::close_requested`]), and the

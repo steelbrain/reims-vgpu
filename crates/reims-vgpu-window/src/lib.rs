@@ -57,6 +57,7 @@ pub mod game;
 pub mod geometry;
 pub mod grab;
 pub mod handle;
+pub(crate) mod host_drop;
 mod icon;
 pub mod keymap;
 pub mod keys;
