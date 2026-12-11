@@ -1,359 +1,544 @@
-# reims-vgpu
+# Running macOS 27 on x86-64 with reims-vgpu
 
-[![License: GPL-2.0-or-later OR LGPL-3.0-or-later](https://img.shields.io/badge/License-GPL--2.0--or--later%20OR%20LGPL--3.0--or--later-blue.svg)](LICENSE) [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/D2AM9mrDgs)
+This branch carries the changes and the operating notes used to run an
+existing macOS 27.2 x86-64 guest on reims-vgpu. It is a working guide for
+this fork, not an upstream release note and not a general macOS installer
+guide.
 
-> **Beta.** reims-vgpu has largely stabilized. We're now working through differences between
-> platforms and GPU drivers, so how well it runs can still depend on your host and its GPU.
-> [docs/known-issues.md](docs/known-issues.md) lists what we know is wrong right now.
+The tested path is:
 
-reims-vgpu is a virtual GPU for macOS VMs. It gives macOS running in QEMU accelerated graphics, on
-your GPU's Vulkan driver, on x86-64 and arm64 hosts alike:
+- an existing `mac27` VM, made from the Golden Gate OpenCore image, with
+  macOS 27.2 already installed;
+- the Windows x86-64 host below, with WHPX, 6 vCPU and 16 GiB of guest RAM;
+- QEMU with the `reims-graphics-pci` device and the matching
+  `ReimsGraphics.rom`;
+- a display of 2848x1608, with WindowServer driving the Reims device.
 
-- **x86-64 hosts**, Linux and Windows, run x86-64 macOS, and arm64 macOS with the CPU emulated.
-- **arm64 hosts**, Apple silicon Macs (under HVF) and arm64 Linux (under KVM), run arm64 macOS.
+## Tested host and guest
 
-The guest drives it with macOS drivers of our own, which `reims-ctl` adds to the VM for you (an
-x86-64 VM's OpenCore image carries them, and Ambrosia, our arm64 firmware, adds them as an arm64
-VM starts), so there's nothing to install in the guest yourself.
+These are the machine this guide was written on and the VM it booted,
+read from Windows and from the guest. They are one data point, not a
+supported-hardware list.
 
-Alongside the GPU, we ship a QEMU build that uses it, and `reims-ctl`, a small tool that creates
-and runs macOS VMs for you.
+Host:
 
-![reims-vgpu running an x86_64 macOS 26 Tahoe guest desktop on a Linux host](assets/readme/reims-vgpu-macos-x86-desktop.png)
-
-*x86_64 macOS 26 Tahoe guest on a Linux host.*
-
-![reims-vgpu running an arm64 macOS 26 Tahoe guest desktop on an Apple Silicon host](assets/readme/reims-vgpu-macos-arm64-desktop.png)
-
-*arm64 macOS 26 Tahoe guest on an Apple Silicon host.*
-
-## Getting started
-
-We don't ship disk images: macOS comes straight from Apple. `reims-ctl` downloads the installer
-from Apple and sets the VM up for you, or uses a disk that already has macOS on it.
-
-x86-64 macOS needs an x86-64 Linux host or an x86-64 Windows PC. Our drivers load on macOS 26.4
-and later for now; we've tested macOS 26 on an RTX 5080 laptop GPU and a Radeon 780M on Linux, and
-on an Intel UHD 630 on Windows 11.
-
-On Linux, a VM on our virtual GPU needs Linux 7.2 or later. Before 7.2, the kernel hands an AMD
-GPU the wrong pages of the guest's memory, which can overwrite it. `reims-ctl` won't start one on
-an older kernel, and `reims-ctl doctor` shows the kernel it found.
-
-arm64 macOS 14 to 27 runs on QEMU too, with Ambrosia, our own arm64 firmware, and the same virtual
-GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM. An
-x86-64 Linux host runs arm64 VMs as well, with QEMU emulating the CPU (TCG), which is much slower;
-we've checked macOS 14, 15 and 26 that way. An x86-64 Windows PC runs them emulated the same way,
-also much slower. On Windows we have only a contributor's report so far: macOS 27.2.1 restored and
-booted to its desktop on Windows 11, on a laptop with a 12th-generation Intel Core i7 and an RTX
-3060 Laptop GPU; we haven't run one there ourselves yet. `reims-ctl` makes an arm64 VM by restoring
-macOS from an IPSW, Apple's restore image, onto a new disk, and boots it with Ambrosia, which adds
-our drivers to the guest as it starts. [docs/qemu.md](docs/qemu.md), "arm64 guests", has the
-details.
-
-### Install reims-ctl
-
-On Linux or an Apple silicon Mac, clone the repository (without `--recursive`: QEMU's own
-submodules are not needed) and run:
-
-```sh
-scripts/install-ctl.sh
-```
-
-It installs what the build needs (apt on Ubuntu and Debian, dnf on Fedora, pacman on Arch and
-CachyOS, Homebrew on a Mac; Rust through rustup.rs), and on Linux `vulkan-tools` too, whose `vulkaninfo` goes into
-`reims-ctl report`'s zip. It fetches `vendor/qemu`, builds the library on Vulkan (on a Mac,
-on Mesa's KosmicKrisp, from Homebrew's `mesa`) and QEMU on it, installs QEMU into `~/.local/share/reims-ctl/qemu`, and
-`reims-ctl` into `~/.cargo/bin`. Where x86-64 VMs run, it installs
-[reims-util](https://github.com/steelbrain/reims-util) beside it; where arm64 VMs run, it installs
-`reims-restore` beside it and downloads [Ambrosia](https://github.com/steelbrain/ambrosia)'s
-release, which `reims-ctl` checks against the hash it pins. `vendor/qemu` is
-fetched from its public repository (`steelbrain/qemu-reims-vgpu`), at the commit this checkout
-pins, and Cargo fetches metal2vulkan from its public repository, at the commit the workspace's
-`Cargo.toml` names. On Linux it also writes `~/.local/share/applications/reims-vgpu.desktop`, a
-hidden app entry for the VMs' windows, so GNOME can remember your answer when it asks whether a
-window may take its shortcuts; it leaves alone a file there it didn't write.
-`reims-ctl doctor` checks the host and the install.
-
-On Windows, open PowerShell and run:
-
-```powershell
-irm https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/install.ps1 | iex
-```
-
-It installs MSYS2 and Git for Windows with winget if you don't have them, turns on the Windows
-Hypervisor Platform that VMs run on (Windows asks for an administrator for that step alone, and you
-restart once before your first VM), clones the repository into your user folder (or into
-`C:\reims-vgpu` if your user folder's path has a space, since QEMU's build can't take one), and runs
-`scripts/install-ctl.sh` in MSYS2's CLANG64 shell. That builds the library and QEMU with MSYS2's
-clang, with the Rust toolchain that goes with it: it installs Rust if you don't have it, and adds
-that toolchain beside yours if your Rust is set up for Visual Studio, so you don't need Visual
-Studio. It installs `reims-ctl` into `%USERPROFILE%\.cargo\bin`. On an Intel Core i7-8700B a
-first install took about 20 minutes, and running it again about a minute, measured before the
-install also built QEMU for arm64 VMs and `reims-restore`. From a clone,
-`powershell -ExecutionPolicy Bypass -File scripts\install.ps1` does the same. Windows support is
-newer than Linux's. The guest's H.264 and HEVC video decodes on your GPU there through Mesa's VA-API
-driver for Direct3D 12, which the install adds from MSYS2. Encoding doesn't use your GPU on Windows
-yet, whichever GPU you have, so the guest encodes video in software there.
-
-Prebuilt archives are on the [releases page](https://github.com/steelbrain/reims-vgpu/releases),
-but building from source with `scripts/install-ctl.sh` is still the supported way to install.
-
-### Set up a VM
-
-1. **Host prep.** You need KVM (`/dev/kvm`) and a Vulkan driver; `reims-ctl gpus` lists the GPUs a
-   VM can be given. The guest's memory reaches the GPU through `/dev/udmabuf`, whatever your GPU,
-   so you need to be able to open it: without it the guest can crash at higher resolutions, at 4K
-   even at its desktop. That means being in the group that owns it (usually `kvm`, the same group
-   as `/dev/kvm`); a desktop session may let you open it anyway, but a VM started over ssh needs
-   the group. `scripts/install-ctl.sh` offers to add you, and `reims-ctl` warns when you can't.
-
-   On an NVIDIA GPU, raising `vm.max_map_count` makes things faster: past a point the GPU gets
-   copies of the guest's memory instead of the memory itself. `reims-ctl doctor` and the
-   installer tell you the value that avoids the copies, if yours is lower. It's optional: the
-   guest works at your distribution's default.
-
-   On Windows there's nothing to prepare once the installer has turned on the Windows Hypervisor
-   Platform and you've restarted, and on a Mac there's nothing to prepare at all.
-
-2. **Create a VM.** Run `reims-ctl`, press `n`, pick a macOS version and press Ctrl-S. It downloads
-   the installer from Apple and makes the VM's OpenCore image and disk; then press `s` to start it.
-   Or from a shell:
-
-   ```sh
-   reims-ctl create mac --macos tahoe --start              # about 1 GB; installs the newest Tahoe
-   reims-ctl create mac --macos 26.6.2 --offline --start   # one exact release, 13 to 20 GB
-   ```
-
-   The VM boots into macOS Recovery, which first asks which language to use, as a Mac does
-   (`--prev-lang en-US:0` at create picks one for it). Open Disk Utility, erase the VM's disk
-   (the largest QEMU
-   HARDDISK Media, about 137 GB on a new VM; the others are the installer and OpenCore's) as APFS,
-   and pick Reinstall macOS; with the offline installer, run
-   `sh /Volumes/Installer/install-macos.sh` in Terminal instead. Once macOS is installed,
-   `reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
-   the VM first. Downloads are kept for your next VM, in `~/.local/share/reims-ctl/installers`
-   (delete them there to get the space back, once your VMs' installers are ejected), and an
-   interrupted one picks up where it stopped.
-
-   Already have macOS on a disk? `--disk` uses it, copied or in place. The copy is instant where the
-   disk and the VM's folder are on one file system that makes reflinks, such as btrfs or XFS;
-   otherwise reims-ctl copies it in full, and says so, with its size, before it starts. Where the
-   OpenCore image it booted with sits beside it as `opencore.qcow2`, as in a VM's folder, the VM's
-   new image presents that same Mac; `--opencore` copies an image of yours instead, with OVMF beside
-   it, which keeps its Mac too. With neither, or when you copy the disk of one of your reims-ctl
-   VMs, which can then run beside it, the VM is a new Mac to that macOS, so it opens Setup Assistant
-   once at its first boot; finish it in the window, since it won't shut down until you do.
-   `--installer` takes an installer of your own.
-
-   An arm64 VM comes from an IPSW instead. On a Mac or arm64 Linux that's what `create` makes; on
-   x86-64 Linux and Windows, `--ipsw` asks for one:
-
-   ```sh
-   reims-ctl create mac --ipsw latest --start   # downloads the current macOS's IPSW, about 25 GB
-   reims-ctl create mac --ipsw ~/Downloads/UniversalMac_14.6.1_23G93_Restore.ipsw
-   ```
-
-   Apple offers only the current macOS to download, so an older one needs an IPSW you have. The
-   download is kept for your next VM. The VM's first boot makes macOS's Data volume and then
-   resets the VM, which won't start again until you finish it: stop it and run
-   `reims-restore finish-eacs` with the VM's folder. If it says the VM needs one more first boot,
-   start it, and after that boot stop it and finish again. Once it finishes, the next start goes
-   to Setup Assistant.
-
-### Day to day
-
-`reims-ctl` with no command opens its interactive interface: create a VM, start it (each of its
-displays opens in a window), stop it (the guest shuts down, or is powered off after a timeout),
-edit its CPUs, memory, displays (up to four), resolution, borderless windows, GPU, audio and
-logs, change its installer, print the exact QEMU command it runs, and zip its logs with the
-host's details into Downloads for a bug report.
-
-```sh
-reims-ctl list                  # the VMs and whether they run
-reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
-reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
-reims-ctl command mac           # the QEMU command it runs, as a shell script
-reims-ctl report mac            # logs, settings, the host's details and its vulkaninfo, zipped, for a bug report
-reims-ctl update                # pull the checkout and install again
-reims-ctl update --channel development   # switch to the development branch first (stable is master)
-```
-
-`reims-ctl help` lists every command; every option takes `--name value` or `--name=value`. A running
-VM keeps the QEMU it started with across an update.
-
-### The window takes your keyboard shortcuts
-
-Each of the guest's displays opens in a window the library owns (`crates/reims-vgpu-window`).
-While the window has the keyboard, your shortcuts go to the guest instead of the host. On Linux
-the window grabs the whole keyboard (SDL3's window, on Wayland or X11), so the compositor's
-shortcuts, Super and Alt+Tab among them, reach the guest; on Windows the Windows key, Alt+Tab and
-Alt+F4 do too. Keys reach the guest by position, so the guest's own layout applies, and the Super
-key (the Windows key on Windows) is the guest's ⌘. There's nothing to click first, and the mouse
-is never held: it moves in and out of the window freely, the window resizes as any other does,
-and a click on another window or the taskbar takes you out. **Ctrl+Alt+Super** together
-(**Ctrl+Alt+Win** on Windows) gives the host its shortcuts back until you next switch to the
-window; the title names those keys while the window holds the keyboard.
-
-On a Mac, every ⌘ shortcut goes to the guest while its window is in front, ⌘Q among them, so quit
-the VM from the menu or by closing its window. Some keys never reach the guest, because the system
-keeps them before any app sees them: Ctrl+Alt+Del and Win+L on Windows, and on a Mac ⌘Space, ⌘Tab,
-Mission Control and the screenshot keys.
-
-When a game hides the guest's cursor to steer by the mouse, the window holds the pointer still
-and hands the guest the mouse's motion, while the window has the keyboard and the pointer is over
-the picture. The title then names the keys that let the pointer go: Ctrl+Alt+Super, Ctrl+Alt+Win
-on Windows, ⌃⌥⌘ on a Mac.
-
-Losing focus, those keys or closing the window sends a key-up for every key still down, so
-nothing sticks. Closing a window first asks "Turn off the VM?": Turn Off powers the VM off at
-once, as if its power were cut, and Cancel keeps it running.
-
-Fn/Globe does not reach the guest (QEMU's USB keyboard cannot carry it), and there is no HDR output.
-[`crates/reims-vgpu-window/features.md`](crates/reims-vgpu-window/features.md) lists everything the
-window does: its sizing, HiDPI, pointer, scrolling and cursor, each entry with its guard.
-
-### Environment overrides
-
-Set in QEMU's environment (`reims-ctl set <vm> --env KEY=VALUE`). Every one is optional; the library
-reads them once per process, and an unset or unparsable value is the default.
-
-| Variable | Effect |
+| Item | Value |
 |---|---|
-| `REIMS_VGPU_LOG=info` | the library's log lines to stderr, filtered by a level and `target=level` pairs (`warn,reims_vgpu_graphics=debug`); unset, nowhere. `reims-ctl set <vm> --log-level` sets it |
-| `REIMS_VGPU_WINDOW=0` | QEMU stays headless under `-display none` (QEMU reads it, not the library). `reims-ctl start <vm> --headless` starts a VM so for that start alone, and `reims-ctl view <vm>` shows its screen |
-| `REIMS_VGPU_WINDOW_BORDERLESS=1` | a borderless window that fills its screen |
-| `REIMS_VGPU_STRICT=1` | end the process when the host runs out of memory, instead of answering the guest the way Metal does then |
+| Machine | Lecoo N155A laptop |
+| OS | Windows 11 Pro, `10.0.26300`, build 26300, 64-bit |
+| CPU | AMD Ryzen 7 H 255 w/ Radeon 780M Graphics, 8 cores, 16 threads |
+| Host RAM | 33,035,005,952 bytes (30.8 GiB) |
+| GPU | AMD Radeon 780M Graphics, PCI `1002:1900`, driver `32.0.32029.2010` |
+| Vulkan | 1.4, AMD proprietary driver 26.11.2 (LLPC), 10.76 GiB device-local |
+| Hypervisor | Windows Hypervisor Platform, `-accel whpx,hyperv=off` |
+| Guest RAM on the host disk | 100 GiB virtual qcow2, 40.5 GiB allocated |
 
-Each window opens at its size of QEMU's `reims-graphics-pci` property `resolution=` (1920x1080 by
-default), which `reims-ctl`'s resolution setting sets: one size for every display, or one for each
-display, comma-separated, so `reims-ctl set mac --resolution 2560x1440,1920x1080` gives a VM's two
-displays a size each. The guest follows each window as you resize it. The guest's Displays settings also list a few smaller sizes of the window's shape: pick
-one and the window keeps its size, showing the guest's picture scaled up to fill it.
-[docs/api.md](docs/api.md) section 2 lists every setting and variable.
+`Win32_VideoController.AdapterRAM` reports 1 GiB for this GPU, which is a
+32-bit WMI field; the 10.76 GiB device-local figure is the one Vulkan
+reports and the one the VM has.
 
-A display can also keep a shape instead of a size: `reims-ctl set mac --resolution 16:9` opens
-its window at 1920x1080 (smaller if your screen is), and wherever you drag its edges, it ends
-exactly 16:9, in whole steps of 32x18 pixels, so the guest's picture fills it edge to edge.
-Sizes and shapes mix, one per display: `--resolution 16:9,2560x1440`. In full screen or
-maximized, you get the largest 16:9 picture that fits, centred between black bars.
+Guest:
 
-## What's here
+| Item | Value |
+|---|---|
+| macOS | 27.2.1, build `26B131` |
+| Kernel | Darwin 27.2.0, `xnu-13432.41.4~25`, `x86_64` |
+| CPU / RAM | 6 vCPU / 17,179,869,184 bytes (16 GiB) |
+| Disk | NVMe, qcow2, 100 GiB virtual |
+| OpenCore image | raw, 285,212,672 bytes (272 MiB), GPT with a FAT32 ESP |
+| Firmware | OVMF code 3,653,632 bytes, variables 540,672 bytes |
+| Display | 2848x1608, 120 Hz, "UI Looks like 1424x804" |
+| GPU | Reims Display, vendor `0x1234`, device `0x5247`, Metal 3 |
 
-- The library: `crates/`. Core holds the behavior, generic over its platform; beside it are the
-  Vulkan platform, which runs on metal2vulkan, the reims-graphics device's host side (`crates/reims-vgpu-graphics`), a display's window, host video on VA-API and NVDEC/NVENC,
-  the Rust API and the C API ([docs/development.md](docs/development.md#crates)).
-- The guest's side: `guest/`, the kexts that drive the device and the Metal bundle that turns the
-  guest's Metal calls into its command stream. `guest/prebuilt` holds the built set, which
-  reims-ctl puts in each VM's OpenCore image.
-- QEMU: `vendor/qemu` tracks
-  [`steelbrain/qemu-reims-vgpu@steelbrain/reims-vgpu-rebase-2`](https://github.com/steelbrain/qemu-reims-vgpu/tree/steelbrain/reims-vgpu-rebase-2):
-  `reims-graphics-pci` in C on the C API, which finds the library through pkg-config and links it
-  statically.
-- The option ROM: `firmware/`, the device's UEFI driver, in C, which the guest's firmware runs.
-  `firmware/prebuilt` holds the built ROM, which reims-ctl gives the device. `firmware/ambrosia`
-  is the device's driver module for Ambrosia, which gives an arm64 guest's firmware an early
-  console on the device, with our configuration of Ambrosia and the check of a guest's boot on it.
-- The Vulkan platform's runtime: metal2vulkan's public repository, at the commit the workspace's
-  `Cargo.toml` names.
-- VMs: `reims-ctl` (`crates/reims-ctl`) creates, boots and manages them.
+Host tools seen in the run: QEMU 11.1.90 (the tree at
+`D:\reims-ctl-data\qemu\20261211-52f7aaf5a`), `reims-ctl` built from
+`f86c73ab8`, and MinGW's LLVM toolchain in MSYS2's CLANG64 shell for the
+build.
 
-## Developing
+The guest reached the desktop with Darwin 27.2.0
+(`xnu-13432.41.4~25`), and About This Mac reports the presented
+iMac20,1 with the host's Intel Core i7 family. The screenshots below are
+from that run: the desktop with About This Mac open, and the login window
+before signing in.
 
-The reims-graphics device (PCI `1234:5247`) and everything on both sides of it are ours. In the
-guest, our kexts drive the device, and our Metal bundle turns macOS's Metal calls into the
-device's command stream. On the host, QEMU's `reims-graphics-pci` hands that stream to the
-library, which runs it on Vulkan through [`metal2vulkan`](https://github.com/steelbrain/metal2vulkan)
-and draws the guest's display into a window of its own. On a Mac the library runs on Vulkan too,
-on Mesa's KosmicKrisp driver rather than on Metal, and the guest's side is built there. x86-64 VMs
-run on Linux and Windows hosts, and arm64 VMs under HVF on Apple silicon Macs, under KVM on arm64
-Linux and under TCG on x86-64 Linux and Windows ([docs/qemu.md](docs/qemu.md), "arm64 guests").
+![macOS 27 desktop with About This Mac on the tested x86-64 VM](docs/images/macos-27-desktop.png)
 
-The library's C API (`crates/reims-vgpu-c/include/reims_vgpu.h`, specified in
-[docs/api.md](docs/api.md)) is its interface to QEMU: `cargo xtask dist` writes the library, the
-header and a pkg-config package into `target/dist-vulkan`, which QEMU links.
-[AGENTS.md](AGENTS.md) has the rules for changing the code. `scripts/install-ctl.sh` installs what
-it needs itself; working on the code needs the following.
+About This Mac reports:
 
-### Requirements
+| Field | Value |
+|---|---|
+| Model | iMac |
+| Chip | 3.8 GHz 8-Core Intel Core i7 |
+| Memory | 16 GB 2666 MHz DDR4 |
+| Serial number | 9VT7B65NM7UZ |
+| macOS | Golden Gate 27.2.1 |
 
-- A Linux host for the library and for VMs (on x86-64, x86-64 VMs under KVM and arm64 VMs under
-  TCG; on arm64, arm64 VMs under KVM; VMs on our GPU need Linux 7.2 or later), and an Apple silicon Mac for the metallibs and the guest's
-  kexts, where arm64 VMs run under HVF. Every Rust binary built on the Mac is arm64
-  (`aarch64-apple-darwin`): rustc's arm64e target has no pointer authentication, and its binaries
-  crash before `main` (`rust-toolchain.toml`). An x86-64 Windows PC runs x86-64 VMs under WHPX
-  and arm64 VMs under TCG, with the library and QEMU built in MSYS2's CLANG64 shell
-  (`scripts/install.ps1`).
-- The toolchain `rust-toolchain.toml` pins: nightly-2026-11-03 with rustfmt and clippy, for rustc's
-  parallel front end (`-Zthreads`, in `.cargo/config.toml`). rustup installs it on first use.
-- `cargo-nextest`, which runs the tests in `cargo xtask check`
-  (`cargo install --locked cargo-nextest`).
-- cbindgen 0.29.4, for `cargo xtask header` (`cargo install --locked cbindgen --version 0.29.4`).
-- On the Mac, Xcode's clang, for objc2's exception helper (which the `cc` crate builds), Xcode's
-  Metal toolchain, with which the Vulkan platform's crate compiles its metallibs as it builds
-  (`xcodebuild -downloadComponent MetalToolchain`), and Homebrew's `vulkan-loader` and `mesa`,
-  whose KosmicKrisp, on macOS 26 and later, is the Vulkan driver the library runs on there. The
-  guest's kexts build with Xcode alone (`guest/Makefile`).
-- clang and lld for the option ROM and the Ambrosia module (`firmware/`; on a Mac, Homebrew's
-  `lld`). reims-ctl's build makes the module itself with clang and the Rust toolchain's own lld.
-- For `make qemu`: the `vendor/qemu` submodule (`git submodule update --init vendor/qemu`) and
-  QEMU's build dependencies (`meson`, `ninja`, `pkg-config`, `glib`, `pixman` and so on).
+The login window of the same VM:
 
-On x86-64 Linux the library builds on the Vulkan platform alone, with no Mac and no Xcode. It needs
-the toolchain above (cargo fetches metal2vulkan at the commit the workspace's `Cargo.toml` names),
-CMake and a C compiler for SDL3, which the build compiles from its pinned source, and `make` for
-jemalloc, the allocator the library uses, which the build also compiles.
+![macOS 27 login window on the tested x86-64 VM](docs/images/macos-27-login.png)
 
-### Building
+The guide is intentionally explicit about what was **not** measured. No
+Geekbench, Cinebench or Metal benchmark score was captured. The numbers in
+"Measured performance" are runtime counters from the graphics stack and
+the guest's login-window session, not benchmark scores.
+
+## The failure this fixes
+
+`reims-ctl update-opencore` (and the renewal a start performs when it finds
+older reims-vgpu kexts) used to have `reims-util` build a completely new
+OpenCore image. That image contained the guest kexts reims-ctl carries, but
+not the OpenCore support kexts, drivers and patches an existing Golden Gate
+image had.
+
+For the tested `mac27` image, the difference was:
+
+| Part | Golden Gate image | A freshly generated image |
+|---|---|---|
+| `Kernel > Add` | 10 kexts | 0, or only the 3 Reims kexts |
+| Support kexts | Lilu, CryptexFixup, IntelCommpage, HaoExec, VirtualSMC, AppleIntelCPUPowerManagement and its Client | missing |
+| Drivers | OpenRuntime, HfsPlus, `apfs_aligned` | no APFS driver |
+| `Kernel > Patch` | 5 entries | 2 entries |
+
+Booting the regenerated image with either QEMU build stalled after
+OpenCore handed control to XNU, because macOS no longer had the support
+kexts, the APFS driver or the three missing kernel patches. QEMU and the
+three Reims kexts were not the problem: the same QEMU booted the old image,
+and the old QEMU stalled on the new image too.
+
+The fix in this branch does not replace the image. It copies the old raw
+image and replaces **only the three carried Reims kext bundles** in place.
+Everything else stays byte for byte, including the other kexts, the APFS
+driver, `Kernel > Patch`, `config.plist`, the Mac identity and the picker.
+
+## What is in this branch
+
+The branch combines two changes and this guide:
+
+1. **A merging renewal** (`opencore::renew`).
+   When the old image is raw, its config loads every carried bundle, each
+   bundle's executable path matches the carried path (when the config names
+   one), and each bundle file exists, `renew`:
+   - copies the image to `opencore.new.img`;
+   - replaces the files of `Graft.kext`, `ReimsGraphics.kext` and
+     `RgfxGate.kext`;
+   - teaches the FAT32 writer to allocate or free clusters and to update a
+     directory entry when a file changes size;
+   - verifies the identity, the picker, the loaded kext list and every
+     written file;
+   - renames the verified copy over `opencore.img`.
+   Images that cannot be merged, including qcow2 images, keep the old
+   regeneration path. The merge deliberately does not touch a qcow2 image
+   whose unallocated clusters the current writer cannot allocate.
+
+2. **Per-VM QEMU, ROM, accelerator, CPU and image-retention settings.**
+   `vm.toml` can now name its own QEMU binary, its own Reims option ROM,
+   the whole `-accel` value, the whole `-cpu` value, and whether starts
+   must leave the OpenCore image alone. `create` and `set` expose the same
+   settings, and `reims-ctl show` prints the effective values.
+
+3. **This guide**, the desktop and login screenshots, and the measured
+   counters.
+
+The isolated review branches are:
+
+| Branch | Purpose |
+|---|---|
+| `steelbrain/renew-merge` | merging renewal only |
+| `steelbrain/vm-overrides` | per-VM settings only |
+| `steelbrain/macos-27-x86-64` | both changes and this guide |
+
+## Requirements
+
+- An x86-64 host with hardware virtualization: Windows Hypervisor Platform
+  on Windows, KVM on Linux. The tested host is Windows 11 Pro with WHPX;
+  the code path is also the one used on Linux with KVM, but this guide was
+  only exercised on Windows with WHPX.
+- A host GPU whose Vulkan driver reims-vgpu's backend runs on, plus a QEMU
+  build with `reims-graphics-pci` and its library. On the tested host that
+  is an AMD Radeon 780M under Vulkan 1.4 with AMD's proprietary driver
+  26.11.2 (LLPC).
+- MSYS2's CLANG64 shell on Windows for the build. The tested build used
+  its LLVM/MinGW toolchain; `make check-ctl` also needs
+  `x86_64-w64-mingw32-clang` on the PATH.
+- A QEMU build and a `ReimsGraphics.rom` that belong together. A ROM from a
+  different build can boot but is not a tested pair.
+- An existing macOS 27 x86-64 disk and an OpenCore image that already
+  contains the support kexts and APFS driver. The tested path is an
+  existing Golden Gate `mac27` image; this guide does not claim that a
+  freshly generated image is sufficient for a new install.
+- Enough free disk space for a full copy of the OpenCore image during the
+  merge (285 MB in the tested image), plus your normal backups.
+- Apple's macOS licence. Do not redistribute Apple binaries, kexts or
+  installation media.
+
+## Build and install reims-ctl
+
+Build the branch from its own workspace. On Windows, use MSYS2's CLANG64
+shell, because the project's QEMU and reims-ctl builds expect its tools.
 
 ```sh
-make              # the library (cargo xtask dist), in target/dist-vulkan
-make qemu         # qemu-system-x86_64 with reims-graphics-pci on the library, in build/qemu
-make clean        # remove build/
-make -C guest test     # the guest side's tests, on a Mac
-make -C firmware       # the option ROM, in firmware/build
-make -C firmware/ambrosia bundle   # the Ambrosia module and a bundle that starts it, in firmware/ambrosia/build
-make -C firmware/ambrosia config-bundle GRAFT=... REIMS_GRAPHICS=... RGFXGATE=...
-                                   # our configuration: the module, Graft and our kexts (arm64e builds)
+git switch steelbrain/macos-27-x86-64
+cd crates/reims-ctl
+cargo build --release
+cp target/release/reims-ctl.exe "$HOME/.cargo/bin/reims-ctl.exe"
+reims-ctl --version
 ```
 
-The Makefile's header describes every target and its variables. `make` runs `cargo`, which you can
-drive directly. [docs/development.md](docs/development.md) has the repository's layout, its tests,
-the crates, `cargo xtask` and the build profiles and features.
-
-If you have [kache](https://github.com/kunobi-ninja/kache) installed, run
-`. scripts/internal/dev-env.sh` before cargo and your builds go through it, so a new worktree reuses
-what other worktrees on your machine already compiled. It's optional: without kache, builds are
-cargo's own. See "Building through kache" in docs/development.md for the setup.
-
-The Vulkan platform's shaders are metallibs, which only Apple's compiler makes. A Mac compiles its
-own as it builds; any other host copies those a Mac compiled, committed in
-`crates/reims-vgpu-vulkan/metallibs`, once their `metallibs.toml` names each with the sha256 of the
-commands and sources this tree compiles it from (`crates/reims-vgpu-vulkan/build.rs`).
-`RVG_METALLIB_DIR=<dir>` takes them from `<dir>` instead.
+`make check-ctl` is the project check for this workspace. It runs rustfmt,
+clippy, the tests of `crates/reims-ctl` and the tests of
+`crates/reims-restore`:
 
 ```sh
-cargo xtask metallibs         # on a Mac: compile them into crates/reims-vgpu-vulkan/metallibs
-cargo xtask metallibs <dir>   # the same into <dir>, for RVG_METALLIB_DIR
+cd ../..
+make check-ctl
 ```
 
-A change to a `.metal` source of the Vulkan crate, `shaders.metal` among them, commits
-the metallibs `cargo xtask metallibs` writes with it: until then a test of `cargo xtask check` fails
-on the Mac (`the_committed_metallibs_are_this_trees`), and the build fails on Linux.
+The branch passed this check on Windows, with 485 reims-ctl tests and 135
+reims-restore tests passing. The isolated per-VM branch passes with 484
+reims-ctl tests because it does not carry the new renewal test.
 
-## License
+## Put the QEMU and ROM beside the VM
 
-The repository is free software under the GNU General Public License, version 2 or later, or the
-GNU Lesser General Public License, version 3 or later, at the recipient's choice:
-`GPL-2.0-or-later OR LGPL-3.0-or-later`, the workspace's `license` in `Cargo.toml`.
-[LICENSE](LICENSE) says so, and `LICENSES/` holds the texts, the GPL's version 3 among them, since
-the LGPL's version 3 adds its permissions to it.
+The tested VM names its binary and ROM explicitly, so a `reims-ctl` update
+does not silently change them. Keep the QEMU tree intact: its `bin/`
+directory contains the executable and its DLLs, and its data directory
+contains the firmware files QEMU needs.
 
-QEMU (`vendor/qemu`) keeps QEMU's licenses. The crates the build takes keep their own:
-metal2vulkan's, which the Vulkan platform links, and SDL3's sources, which the window crate builds
-and links statically, among them.
+Example values from the tested host:
 
-## Legal
+```text
+QEMU binary: D:/reims-ctl-data/qemu/20261211-52f7aaf5a/bin/qemu-system-x86_64.exe
+QEMU data:   D:/reims-ctl-data/qemu/20261211-52f7aaf5a/share
+ROM:         D:/reims-ctl-data/prebuilt/ReimsGraphics.rom
+```
 
-Metal and macOS are trademarks of Apple Inc. reims-vgpu is an independent project and is not
-affiliated with, sponsored by, or endorsed by Apple Inc.
+The QEMU data directory is the directory that contains files such as
+`bios-256k.bin` and `edk2-x86_64-code.fd`. In some builds that directory is
+`share/qemu`; in the tested build it is `share`. Check before setting it.
+
+## Configure the VM
+
+Back up the VM directory first. It contains `vm.toml`, the OpenCore image,
+the OVMF code and variables, and the logs:
+
+```sh
+cp -a "$VMS/mac27" "$VMS/mac27.backup-$(date +%Y%m%d-%H%M%S)"
+```
+
+Set the per-VM values. The paths below are examples; substitute your QEMU,
+data and ROM paths:
+
+```sh
+reims-ctl set mac27 \
+  --qemu 'D:/reims-ctl-data/qemu/20261211-52f7aaf5a/bin/qemu-system-x86_64.exe' \
+  --graphics-rom 'D:/reims-ctl-data/prebuilt/ReimsGraphics.rom' \
+  --accel 'whpx,hyperv=off' \
+  --cpu 'Haswell-noTSX,stepping=3,vendor=GenuineIntel,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+xsave,+xsaveopt,-arat,-pcid,-tsc-deadline,enforce'
+```
+
+The resulting `vm.toml` has, among its normal settings:
+
+```toml
+qemu = "D:/reims-ctl-data/qemu/20261211-52f7aaf5a/bin/qemu-system-x86_64.exe"
+graphics = "reims-vgpu"
+
+extra_args = [
+    "-global", "ICH9-LPC.disable_s4=1",
+    "-L", "D:/reims-ctl-data/qemu/20261211-52f7aaf5a/share",
+]
+
+[q35]
+opencore = "opencore.img"
+opencore_format = "raw"
+firmware_code = "OVMF_CODE.fd"
+firmware_vars = "OVMF_VARS.fd"
+accel = "whpx,hyperv=off"
+cpu = "Haswell-noTSX,stepping=3,vendor=GenuineIntel,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+xsave,+xsaveopt,-arat,-pcid,-tsc-deadline,enforce"
+graphics_rom = "D:/reims-ctl-data/prebuilt/ReimsGraphics.rom"
+keep_opencore = false
+disk_controller = "nvme"
+```
+
+Why these values matter:
+
+- `qemu` pins the binary that was measured with this image. Without it,
+  a `reims-ctl update` may prefer another installed QEMU.
+- `--accel` and `--cpu` are given whole. Putting the same `-accel` or
+  `-cpu` in `extra_args` as well would pass it twice, and QEMU would take
+  the last one. Use the per-VM settings instead.
+- `graphics_rom` pins the option ROM that belongs to the QEMU build.
+- `-L` must name the QEMU data directory. QEMU otherwise looks in its
+  compiled-in prefix, which may not be the directory you copied.
+- `keep_opencore = false` allows the next start or
+  `reims-ctl update-opencore mac27` to perform the merge. Set it to `true`
+  only when you want starts to leave the image completely alone, including
+  the host processor-family update.
+- With NVMe, reims-ctl presents OpenCore on an NVMe namespace as
+  `reims-oc` and the system disk on another. The OVMF variables keep their
+  boot entry.
+
+## Merge the image, do not regenerate it
+
+With the old image at `opencore.img` (raw), run:
+
+```sh
+reims-ctl update-opencore mac27
+```
+
+The expected first line is:
+
+```text
+mac27: keeping .../opencore.img, replacing reims-vgpu's macOS drivers in it
+```
+
+and the result line says:
+
+```text
+mac27: kept its OpenCore image, with reims-vgpu's macOS drivers
+(Graft.kext, ReimsGraphics.kext, RgfxGate.kext) replaced by this reims-ctl's
+```
+
+If the output says it made a **new** image instead, stop. Check:
+
+- the image is raw (`opencore_format = "raw"`);
+- the config loads `Graft.kext`, `ReimsGraphics.kext` and `RgfxGate.kext`;
+- the bundle files exist on the EFI system partition.
+
+The merge only runs when those conditions hold. A qcow2 image is not
+merged; the current writer refuses to allocate its unallocated clusters.
+For a qcow2 image, either keep the old image with `keep_opencore = true`,
+convert the image to raw with a QEMU built for this tree, or perform the
+merge manually with the same three files. Do not assume that regeneration
+preserves the support kexts.
+
+Before booting, verify the image contents. The tested image is a GPT with
+the EFI system partition starting at sector 2048. With mtools:
+
+```sh
+dd if=opencore.img of=esp.img bs=512 skip=2048 count=554975 status=none
+mdir -i esp.img ::/EFI/OC/Kexts
+mdir -i esp.img ::/EFI/OC/Drivers
+```
+
+For the tested image, the merge must leave:
+
+- the 10 kext bundles, including Lilu, CryptexFixup, IntelCommpage,
+  HaoExec, VirtualSMC and both AppleIntelCPUPowerManagement bundles;
+- OpenRuntime.efi, HfsPlus.efi and `apfs_aligned.efi`;
+- the same five `Kernel > Patch` entries;
+- the same `config.plist` bytes (apart from any later processor-family
+  update);
+- the three Reims executables with the hashes of this branch's
+  `guest/prebuilt` set.
+
+## Boot and verify
+
+```sh
+reims-ctl start mac27
+reims-ctl list
+reims-ctl logs mac27 --serial --lines 200
+```
+
+Success is visible in the serial log:
+
+```text
+Darwin Kernel Version 27.2.0 ... root:xnu-13432.41.4~25/RELEASE_X86_64
+ReimsGraphics: 4 displays, each a framebuffer of its own; display 0's scanout room ...
+ReimsGraphics: the scanout's owner is WindowServer[174], which holds the server connection
+ReimsGraphics: the VRAM range goes to the scanout's owner WindowServer[174]
+```
+
+The QEMU log should contain Metal pipeline creation, not a driver mismatch,
+and `reims-vgpu: window shown: display 0`. The guest then shows its login
+window, and signing in shows the desktop with the Reims device driving the
+screen. The two screenshots above are those points. About This Mac in the
+desktop screenshot names the presented iMac and the Intel Core i7 family,
+which the per-VM CPU and the processor-family update produce.
+
+Useful checks while the VM runs:
+
+```sh
+reims-ctl show mac27
+reims-ctl command mac27      # prints the exact QEMU command
+reims-ctl list               # running/stopped and the VM's resources
+```
+
+`reims-ctl show mac27` must print the per-VM QEMU, `opencore.img`, the
+accelerator, the CPU and the graphics ROM. If it prints the installed QEMU
+rather than the per-VM path, the `qemu` setting was not read.
+
+## Measured performance
+
+Two runs are recorded: the login-window run whose screenshot appears
+above as the second image, and the signed-in desktop run whose About This
+Mac window is the first image. Both are counters from the graphics stack
+on the tested Windows/WHPX host, not benchmark scores.
+
+### Login-window run
+
+The run existed from 13:34:45 to 13:53:16 local time (18 minutes 31
+seconds). It was a cold, mostly static login screen, not a benchmark
+workload.
+
+| Measurement | Result |
+|---|---|
+| Guest kernel | Darwin 27.2.0, `xnu-13432.41.4~25`, x86_64 |
+| Guest CPU / RAM | 6 vCPU / 16 GiB, WHPX |
+| Display | 2848x1608, 32 bits per pixel, 11520 bytes per row |
+| WindowServer ownership | scanout owner was `WindowServer[174]` |
+| Frames presented | 4,554 after the first, over 18m31s |
+| Over-copies per frame | mean 3.92, worst 116 |
+| Over-copy bytes per frame | mean 125,436, worst 55,173,952 |
+| Submissions per frame | mean 5.15, worst 55 |
+| Pipelines created | 312 created, 305 finished |
+| Pipeline compilation time | 32,448.9 ms total |
+| First-use pipeline waits | 8 waits, 15,011.5 ms total, longest 7,157.6 ms |
+| Completion handlers | 36,530 run; p50 0.007 ms, p99 0.066 ms, max 0.385 ms |
+| Textures cleared | 1,077 textures, 1,323 MiB |
+| Longest texture-block allocation | 28.756 ms for 66,846,720 bytes |
+| Consumer allocation time | 1,376.394 ms over 1,305 calls |
+
+### Signed-in desktop run
+
+This run covers the session whose About This Mac window is the first
+image, from 14:41:48 to 15:07:10 local time (25 minutes 22 seconds). The
+guest was sitting on the desktop with Finder and About This Mac open, not
+running a benchmark.
+
+| Measurement | Result |
+|---|---|
+| Guest kernel | Darwin 27.2.0, `xnu-13432.41.4~25`, x86_64 |
+| Guest CPU / RAM | 6 vCPU / 16 GiB, WHPX |
+| WindowServer ownership | scanout owner was `WindowServer[173]` |
+| Frames presented | 4,598 after the first, over 25m22s |
+| Over-copies per frame | mean 2.49, worst 50 |
+| Over-copy bytes per frame | mean 712,944, worst 55,245,671 |
+| Submissions per frame | mean 5.25, worst 57 |
+| Pipelines created | 273 created, 270 finished |
+| Pipeline compilation time | 417.7 ms total |
+| First-use pipeline waits | 3 waits, 9.8 ms total, longest 9.5 ms |
+| Completion handlers | 37,140 run; p50 0.007 ms, p99 0.074 ms, max 0.588 ms |
+| Textures cleared | 1,092 textures, 1,068 MiB |
+| Metal fallbacks recorded | 8 degradation counters; the largest was color conversion |
+
+The desktop run's pipeline total is far below the login run's 32.4 s
+because the picture had already been drawn once and the pipeline cache was
+warm. Its `bytes mean` per frame is higher because dragging and redrawing
+windows moves larger regions than a static login screen.
+
+### What the numbers do and do not say
+
+- **Frames are not a frame rate.** The login window and an idle desktop
+  present frames only when something changes. 4,554 frames over 1,111 s
+  is about 4.1 per second, which measures screen changes, not rendering
+  throughput.
+- **Pipeline compilation is a cold-start cost.** The login run's 32.4 s
+  covers first-use Metal pipeline creation; the desktop run's 0.4 s is the
+  same work with a warm cache.
+- **Completion-handler percentiles are host-side latency.** At p99
+  0.066–0.074 ms, the library's completion callbacks are not the
+  bottleneck. They are not guest GPU frame times.
+- **No Geekbench, Cinebench or Metal score was measured.** The guest was
+  not logged in for a scored run. These tables must not be presented as
+  CPU or GPU benchmark results.
+- **One host, one GPU.** The AMD Radeon 780M result says nothing about
+  other GPUs, drivers or hosts.
+
+If you need score comparisons, log in to the guest, run the benchmark you
+intend to publish, and record the guest build, host build, QEMU revision,
+resolution, GPU driver, and whether the run was cold or warm. Do not
+compare a login-window or desktop counter run with a scored benchmark.
+
+## Troubleshooting
+
+### The guest stops at the Apple logo or immediately after OpenCore
+
+Most likely the OpenCore image was regenerated and lost the support kexts,
+the APFS driver, or kernel patches. Check the image with the mtools commands
+above. Restore the backup:
+
+```sh
+rm -rf "$VMS/mac27"
+cp -a "$VMS/mac27.backup-<timestamp>" "$VMS/mac27"
+```
+
+Then run the merge again with the old raw image. Do not boot a regenerated
+image expecting the support kexts to be there.
+
+### `-accel` or `-cpu` appears more than once
+
+Remove it from `extra_args`. The per-VM `accel` and `cpu` settings are
+whole replacements for reims-ctl's generated values. For example, a
+`--extra-args` containing `-accel whpx,hyperv=off` on top of the `accel`
+setting produces two `-accel` options.
+
+### QEMU cannot find its firmware or BIOS files
+
+`-L` must point at the data directory of the same QEMU build. On the tested
+build that is `.../qemu/<version>/share`; other builds use
+`.../share/qemu`. The directory contains `bios-256k.bin` and the
+`edk2-*.fd` files. Do not point it at a different QEMU's `share` directory.
+
+### The merge refuses a qcow2 image
+
+This is deliberate. The current FAT32 writer can update a raw image but
+cannot allocate new qcow2 clusters. Keep the old image and set
+`keep_opencore = true`, convert the OpenCore image to raw with a matching
+`qemu-img`, or merge the three bundles with an external tool. Regeneration
+is not a merge and does not preserve the support kexts.
+
+### `keep_opencore` is on and the image does not change
+
+`keep_opencore = true` makes starts leave the image alone, including the
+host processor-family update. Set it to `false` when you want the next
+start or `update-opencore` to merge the carried kexts.
+
+### The VM window is black but the VM is running
+
+Check `reims-ctl show mac27` for the graphics device and ROM, the
+`reims-graphics-pci` line in `reims-ctl command mac27`, and the QEMU log for
+`window shown`. Check that the per-VM QEMU has the reims-graphics device
+and that the ROM is the one built for that QEMU.
+
+## Rollback
+
+The merge is designed to be reversible before you throw the backup away:
+
+```sh
+reims-ctl stop mac27
+rm -rf "$VMS/mac27"
+cp -a "$VMS/mac27.backup-<timestamp>" "$VMS/mac27"
+```
+
+If you also replaced the installed binary, restore the saved
+`reims-ctl.exe` and start with the old QEMU. The original `opencore.img`
+is in the backup directory.
+
+## Limits and status
+
+- Only x86-64 macOS is discussed here. arm64 guests use Ambrosia and a
+  different configuration.
+- Only the tested host is claimed: a Lecoo N155A laptop with a Ryzen 7 H
+  255 and a Radeon 780M, Windows 11 Pro build 26300, WHPX, Vulkan 1.4 with
+  AMD's proprietary driver 26.11.2 (LLPC). The same settings are intended
+  to work on Linux/KVM and on other Vulkan GPUs, but no other host or GPU
+  was booted here.
+- Only the tested existing image is claimed. A fresh install may need a
+  different OpenCore image and is outside this guide.
+- The merge is a targeted fix for images that already load the carried
+  Reims bundles. It is not a general OpenCore image migration tool.
+- The performance tables are counter runs from a login window and an idle
+  desktop, not benchmarks. No published score is claimed.
+- macOS is Apple's software. Use it only where your licence allows it, and
+  do not redistribute Apple's binaries, kexts or installers.
+
+## Legal and upstream
+
+This is a fork's working branch. The changes are written to be reviewable
+as separate commits, but they are not an official reims-vgpu change and
+have not been merged upstream. If you send them upstream, follow the
+project's `AGENTS.md`: `steelbrain/` branch prefixes, gitmoji subjects of at
+most 72 characters, bodies wrapped at 80 columns, one commit per task, and
+`make check-ctl` before a merge. The upstream maintainers may prefer a
+different renewal design; discuss the failure and the merge in an issue
+before assuming this exact patch will land.
