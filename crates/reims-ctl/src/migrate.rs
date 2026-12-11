@@ -496,6 +496,16 @@ fn carry_out(vm: &mut Vm, plan: Plan, n: u32) -> Option<String> {
                 .iter()
                 .map(|k| k.rsplit('.').next().unwrap_or(k))
                 .collect();
+            // A start renewed no image of a VM that kept its own: now one may.
+            let image = if keys.contains(&"keep_opencore") {
+                format!(
+                    "; a start may now make its OpenCore image new, and a raw one it replaces in \
+                     the VM's directory then stays there as {}",
+                    crate::opencore::OLD_IMAGE
+                )
+            } else {
+                String::new()
+            };
             let keys = match keys.as_slice() {
                 [one] => one.to_string(),
                 [first @ .., last] => format!("{} and {last}", first.join(", ")),
@@ -505,11 +515,11 @@ fn carry_out(vm: &mut Vm, plan: Plan, n: u32) -> Option<String> {
                 Ok(()) => format!(
                     "{name}: its settings named {keys}, which no VM chooses now: they are \
                      dropped, and it starts as every VM does, on the QEMU, accelerator, CPU and \
-                     option ROM reims-ctl gives it"
+                     option ROM reims-ctl gives it{image}"
                 ),
                 Err(e) => format!(
                     "{name}: left as it was: {e:#}; reims-ctl reads past its settings' {keys}, \
-                     and their next save drops them"
+                     and their next save drops them{image}"
                 ),
             })
         }
@@ -1690,7 +1700,9 @@ mod tests {
             line,
             "mac27: its settings named qemu, accel, cpu, graphics_rom and keep_opencore, which \
              no VM chooses now: they are dropped, and it starts as every VM does, on the QEMU, \
-             accelerator, CPU and option ROM reims-ctl gives it"
+             accelerator, CPU and option ROM reims-ctl gives it; a start may now make its \
+             OpenCore image new, and a raw one it replaces in the VM's directory then stays there \
+             as opencore.old.img"
         );
         let saved = std::fs::read_to_string(&file).unwrap();
         for key in ["qemu =", "accel", "cpu =", "graphics_rom", "keep_opencore"] {

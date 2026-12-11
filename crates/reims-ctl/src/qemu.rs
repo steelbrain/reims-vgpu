@@ -1055,6 +1055,7 @@ pub(crate) mod tests {
                 q35: Some(Q35 {
                     opencore: "opencore.qcow2".into(),
                     opencore_format: ImageFormat::Qcow2,
+                    opencore_kept: None,
                     firmware_code: "OVMF_CODE.fd".into(),
                     firmware_vars: "OVMF_VARS.fd".into(),
                     installer: None,

@@ -1456,6 +1456,7 @@ fn make_q35(
     c.q35 = Some(Q35 {
         opencore: oc_name,
         opencore_format: oc_format,
+        opencore_kept: None,
         firmware_code: "OVMF_CODE.fd".into(),
         firmware_vars: "OVMF_VARS.fd".into(),
         installer,
