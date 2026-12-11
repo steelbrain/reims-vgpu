@@ -87,8 +87,12 @@
 //! (`reims_vgpu_vulkan::answer::count_kinds_as`): those two are values of the longest teardown,
 //! not rises, and fall where a longer teardown is of fewer bytes. One taking [`LONG_TEARDOWN`]
 //! (20 ms) or more also writes a line at debug, its time, bytes and runs, so a walk places it
-//! beside the makes and imports it may have held up. The bound of those lines: one a view torn
-//! down that held its thread 20 ms or more, and the teardowns go one at a time
+//! beside the makes and imports it may have held up, and the thread that handed it over here with
+//! the microseconds from that hand-over to its begin, on the same clock, so a walk tells a teardown
+//! handed over late, where the view's last hold went, from one that waited here. The hand-over
+//! reads the clock once and takes its thread's handle (`std::thread::current`, a count on the
+//! handle, which holds the name: no copy of it), once a teardown. The bound of those lines: one a
+//! view torn down that held its thread 20 ms or more, and the teardowns go one at a time
 //! ([`super::surface_pages::TEARDOWN`]), so at most 50 a second. A diagnostic: nothing decides on
 //! them. The views' imports are not freed here: rt frees an import on its own block-maker thread
 //! once nothing uses it, and its deallocator then lets go of the view's hold there.
@@ -99,6 +103,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
+use std::thread::Thread;
 use std::time::Duration;
 
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
@@ -167,10 +172,11 @@ pub(crate) const LONG_TEARDOWN: Duration = Duration::from_millis(20);
 /// The longest teardown so far over the process: its nanoseconds, its view's bytes and runs.
 static LONGEST: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
 
-/// A view's mapping's teardown of `bytes` and `runs` took `took` (the module doc, "Teardowns
-/// timed"): counted, the longest's codes set where it is longer than every one before it, and
-/// its line written where it took [`LONG_TEARDOWN`] or more.
-fn torn_down(took: Duration, bytes: u64, runs: u64) {
+/// A view's mapping's teardown of `bytes` and `runs` took `took`, begun `waited` after `handing`
+/// handed it over (the module doc, "Teardowns timed"): counted, the longest's codes set where it
+/// is longer than every one before it, and its line written where it took [`LONG_TEARDOWN`] or
+/// more.
+fn torn_down(took: Duration, bytes: u64, runs: u64, handing: &Thread, waited: Duration) {
     let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
     reims_vgpu_vulkan::answer::count_kind(TEARDOWNS);
     reims_vgpu_vulkan::answer::count_kind_by(TEARDOWN_NS, ns);
@@ -189,8 +195,10 @@ fn torn_down(took: Duration, bytes: u64, runs: u64) {
         log::debug!(
             target: TARGET,
             "a view's mapping torn down on the views' let-go worker in {} us: {bytes:#x} bytes, \
-             {runs} runs",
-            took.as_micros()
+             {runs} runs, handed over on {} {} us before it began",
+            took.as_micros(),
+            handing.name().unwrap_or("unnamed"),
+            waited.as_micros()
         );
     }
 }
@@ -344,14 +352,25 @@ impl Load {
 
 /// A value handed over, and its share of the load, which it leaves once the value is let go of,
 /// a refused release's included; and, a release's, when it was handed over on ring 0; and, a
-/// view's mapping's teardown's, its view's runs, the teardown timed as the value is let go of
-/// (the module doc, "Teardowns timed").
+/// view's mapping's teardown's, its hand-over, the teardown timed as the value is let go of (the
+/// module doc, "Teardowns timed").
 struct Leaving<T> {
     value: Option<T>,
     bytes: u64,
     load: Arc<Load>,
     since: Option<MonoTime>,
-    runs: Option<u64>,
+    teardown: Option<Teardown>,
+}
+
+/// A view's mapping's teardown's hand-over here (the module doc, "Teardowns timed").
+struct Teardown {
+    /// The view's runs.
+    runs: u64,
+    /// The platform's clock at the hand-over.
+    at: MonoTime,
+    /// The thread that handed it over: its handle, which holds its name, so no copy of the name is
+    /// made.
+    handing: Thread,
 }
 
 impl<T> Drop for Leaving<T> {
@@ -368,14 +387,15 @@ impl<T> Drop for Leaving<T> {
         }
         let _leave = Leave(&self.load, self.bytes, self.since);
         let value = self.value.take();
-        let Some(runs) = self.runs else {
+        let Some(teardown) = self.teardown.take() else {
             drop(value);
             return;
         };
         let start = (self.load.now)();
         drop(value);
         let took = (self.load.now)().saturating_duration_since(start);
-        torn_down(took, self.bytes, runs);
+        let waited = start.saturating_duration_since(teardown.at);
+        torn_down(took, self.bytes, teardown.runs, &teardown.handing, waited);
     }
 }
 
@@ -411,7 +431,7 @@ impl ViewsLetGo {
             bytes,
             load: Arc::clone(&self.load),
             since,
-            runs: None,
+            teardown: None,
         }
     }
 
@@ -445,7 +465,7 @@ impl ViewsLetGo {
                 bytes,
                 load,
                 since: Some(since),
-                runs: None,
+                teardown: None,
             };
             worker.drop_later(key, id, leaving);
         });
@@ -490,7 +510,8 @@ impl ViewsLetGo {
     /// last hold may go inside a release of the platform's or on this worker's own threads, where
     /// a wait could hold what makes the room: counted in the load, never waiting, bounded by the
     /// views live at once (the module doc, "The bound"), never let go of where it is handed over,
-    /// and its teardown timed (the module doc, "Teardowns timed").
+    /// and its teardown timed, the thread that hands it over and when it does read here (the
+    /// module doc, "Teardowns timed").
     pub(crate) fn drop_from_release<T: Send + 'static>(
         &self,
         key: u64,
@@ -498,9 +519,11 @@ impl ViewsLetGo {
         (bytes, runs): (u64, u64),
         value: T,
     ) {
+        let at = (self.load.now)();
+        let handing = std::thread::current();
         self.load.enter(bytes, false);
         let mut leaving = self.leaving(bytes, value, None);
-        leaving.runs = Some(runs);
+        leaving.teardown = Some(Teardown { runs, at, handing });
         (self.worker).drop_from_release(key, id, leaving);
     }
 
@@ -769,6 +792,71 @@ mod tests {
             (after[0] - before[0], after[1] - before[1]),
             (3, 16 * MS),
             "each teardown, and their time in all"
+        );
+        assert_eq!(load(&let_go), (0, 0, 0, 0), "every job left the load");
+    }
+
+    /// A teardown of [`LONG_TEARDOWN`] or more writes its line at debug with the thread that
+    /// handed the view's mapping over and the microseconds from that hand-over to the teardown's
+    /// begin, on the platform's clock, beside its time, bytes and runs, so a walk tells a
+    /// teardown handed over late, inside a release of the platform's, from one that waited here;
+    /// an unnamed thread is named so, and a shorter teardown writes no line
+    #[test]
+    fn a_long_teardown_s_line_names_its_hand_over_thread_and_the_wait_to_its_begin() {
+        const MS: u64 = 1_000_000;
+        // On an RTX 3090 a view of 0x22328000 bytes over 83,597 runs was torn down in 115.6 ms,
+        // its teardown begun 206 ms after its view was let go of.
+        const VIEW: (u64, u64) = (0x2232_8000, 83_597);
+        let at = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&at);
+        let now: Now = Arc::new(move || MonoTime::from_nanos(clock.load(Ordering::Relaxed)));
+        let let_go = Arc::new(ViewsLetGo::bounded(100, u64::MAX, now));
+        let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
+        let mut lines = Vec::new();
+        for (named, waited, took) in [(true, 206, 115), (false, 3, 20), (true, 1, 19)] {
+            let_go.worker.hold();
+            let handing = Arc::clone(&let_go);
+            let teardown = Takes(Arc::clone(&at), took * MS);
+            let hand = move || handing.drop_from_release(u64::MAX, 0, VIEW, teardown);
+            let spawned = match named {
+                true => handed(hand),
+                false => {
+                    let (tx, rx) = mpsc::channel();
+                    (std::thread::Builder::new())
+                        .spawn(move || {
+                            hand();
+                            let _ = tx.send(());
+                        })
+                        .expect("an unnamed test thread");
+                    rx
+                }
+            };
+            (spawned.recv_timeout(Duration::from_secs(10))).expect("handed over");
+            at.fetch_add(waited * MS, Ordering::Relaxed);
+            let_go.worker.release();
+            let_go.flush();
+            lines.extend(
+                (logs.take().into_iter())
+                    .filter(|(_, target, message)| target == TARGET && message.contains("torn"))
+                    .map(|(level, _, message)| (level, message)),
+            );
+        }
+        let line = |took: u64, on: &str, waited: u64| {
+            format!(
+                "a view's mapping torn down on the views' let-go worker in {took} us: 0x22328000 \
+                 bytes, 83597 runs, handed over on {on} {waited} us before it began"
+            )
+        };
+        assert_eq!(
+            lines,
+            [
+                (
+                    log::Level::Debug,
+                    line(115_000, "views-let-go-test", 206_000)
+                ),
+                (log::Level::Debug, line(20_000, "unnamed", 3_000)),
+            ],
+            "the long teardowns' lines, with their hand-over threads and waits"
         );
         assert_eq!(load(&let_go), (0, 0, 0, 0), "every job left the load");
     }
