@@ -1209,7 +1209,11 @@ pub(crate) mod tests {
             1,
         );
         assert!(text.contains("keep_opencore"), "{text}");
-        std::fs::write(&file, format!("qemu = \"D:/qemu/qemu-system-x86_64.exe\"\n{text}")).unwrap();
+        std::fs::write(
+            &file,
+            format!("qemu = \"D:/qemu/qemu-system-x86_64.exe\"\n{text}"),
+        )
+        .unwrap();
         let retired = Vm::load(&vm.dir).unwrap();
         let windows = Host {
             os: Os::Windows,

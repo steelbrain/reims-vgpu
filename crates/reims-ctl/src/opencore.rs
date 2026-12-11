@@ -1049,7 +1049,10 @@ pub(crate) fn partitions(disk: &Disk, kind: &[u8; 16]) -> Result<Vec<u64>> {
     ensure!((128..=4096).contains(&size), "GPT entries of {size} bytes");
     let count = u64::from(le32(&header, 80).min(128));
     let mut entries = vec![0u8; (count * size) as usize];
-    let at = |lba: u64| lba.checked_mul(SECTOR).context("its GPT names a sector past any image");
+    let at = |lba: u64| {
+        lba.checked_mul(SECTOR)
+            .context("its GPT names a sector past any image")
+    };
     disk.read(at(le64(&header, 72))?, &mut entries)?;
     entries
         .chunks_exact(size as usize)
@@ -2597,9 +2600,21 @@ pub(crate) mod tests {
                 a_entry(">Contents/Info.plist<", ">Contents/Other.plist<"),
                 ImageFormat::Raw,
             ),
-            ("another architecture", a_entry(">x86_64<", ">i386<"), ImageFormat::Raw),
-            ("a MaxKernel below the set's", a_entry(">25.99.99<", ">24.0.0<"), ImageFormat::Raw),
-            ("a MinKernel above the set's", a_entry(">25.4.0<", ">26.0.0<"), ImageFormat::Raw),
+            (
+                "another architecture",
+                a_entry(">x86_64<", ">i386<"),
+                ImageFormat::Raw,
+            ),
+            (
+                "a MaxKernel below the set's",
+                a_entry(">25.99.99<", ">24.0.0<"),
+                ImageFormat::Raw,
+            ),
+            (
+                "a MinKernel above the set's",
+                a_entry(">25.4.0<", ">26.0.0<"),
+                ImageFormat::Raw,
+            ),
         ] {
             let (_, args) = older_set_vm(&env, &dir, &[]);
             let mut v = on_reims_vgpu(&dir, &image, format);
@@ -2716,10 +2731,25 @@ pub(crate) mod tests {
         for (case, kexts, more, kept) in [
             ("as reims-util's", set_entries(), none, true),
             ("in another case", lower + &set_entry("B.kext"), none, true),
-            ("a disabled entry first", disabled("A.kext") + &set_entries(), none, true),
+            (
+                "a disabled entry first",
+                disabled("A.kext") + &set_entries(),
+                none,
+                true,
+            ),
             ("files of its own", set_entries(), extra, true),
-            ("in another order", set_entry("B.kext") + &set_entry("A.kext"), none, false),
-            ("a kext disabled", a_disabled + &set_entry("B.kext"), none, false),
+            (
+                "in another order",
+                set_entry("B.kext") + &set_entry("A.kext"),
+                none,
+                false,
+            ),
+            (
+                "a kext disabled",
+                a_disabled + &set_entry("B.kext"),
+                none,
+                false,
+            ),
         ] {
             let dir = env.root.join(case.replace(' ', "-"));
             std::fs::create_dir_all(&dir).unwrap();
@@ -2916,7 +2946,10 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
         assert!(refused.contains("has no room for"), "{refused}");
-        assert!(std::fs::read(&p).unwrap() == image, "a write before the refusal");
+        assert!(
+            std::fs::read(&p).unwrap() == image,
+            "a write before the refusal"
+        );
         // In the image as it was, as many as it has free are taken.
         drop(fat);
         drop(disk);
@@ -3101,14 +3134,44 @@ pub(crate) mod tests {
         let leaves = Some("leaves its FAT32 volume");
         let early = Some("ends before its size");
         for (case, how, bytes, refused) in [
-            ("its long names, its directory across clusters", Change::None, new_a, None),
+            (
+                "its long names, its directory across clusters",
+                Change::None,
+                new_a,
+                None,
+            ),
             ("an empty new file", Change::None, none, None),
-            ("FAT entries with their reserved bits set", Change::Reserved, new_a, None),
+            (
+                "FAT entries with their reserved bits set",
+                Change::Reserved,
+                new_a,
+                None,
+            ),
             ("no FAT", Change::Byte(bpb(16), 0), new_a, Some("no FAT")),
-            ("FATs of no sectors", Change::Put(bpb(36), le(0, 4)), new_a, Some("not FAT32")),
-            ("sectors of no bytes", Change::Put(bpb(11), le(0, 2)), new_a, Some("no clusters")),
-            ("sectors of 256 bytes", Change::Put(bpb(11), le(256, 2)), new_a, Some("no clusters")),
-            ("clusters of no sectors", Change::Byte(bpb(13), 0), new_a, Some("no clusters")),
+            (
+                "FATs of no sectors",
+                Change::Put(bpb(36), le(0, 4)),
+                new_a,
+                Some("not FAT32"),
+            ),
+            (
+                "sectors of no bytes",
+                Change::Put(bpb(11), le(0, 2)),
+                new_a,
+                Some("no clusters"),
+            ),
+            (
+                "sectors of 256 bytes",
+                Change::Put(bpb(11), le(256, 2)),
+                new_a,
+                Some("no clusters"),
+            ),
+            (
+                "clusters of no sectors",
+                Change::Byte(bpb(13), 0),
+                new_a,
+                Some("no clusters"),
+            ),
             (
                 "a count of sectors ending in its FATs",
                 Change::Put(bpb(32), le(3, 4)),
@@ -3133,8 +3196,18 @@ pub(crate) mod tests {
                 new_a,
                 Some("past any image"),
             ),
-            ("a chain naming cluster 0", Change::Link(a[0], 0), new_a, early),
-            ("a chain naming cluster 1", Change::Link(a[0], 1), new_a, early),
+            (
+                "a chain naming cluster 0",
+                Change::Link(a[0], 0),
+                new_a,
+                early,
+            ),
+            (
+                "a chain naming cluster 1",
+                Change::Link(a[0], 1),
+                new_a,
+                early,
+            ),
             (
                 "a chain naming the bad cluster's mark",
                 Change::Link(a[0], 0x0fff_fff7),
@@ -3147,8 +3220,18 @@ pub(crate) mod tests {
                 new_a,
                 leaves,
             ),
-            ("a chain that loops", Change::Link(a[1], a[0]), new_a, Some("loops")),
-            ("a chain ending early", Change::Link(a[1], 0x0fff_ffff), new_a, early),
+            (
+                "a chain that loops",
+                Change::Link(a[1], a[0]),
+                new_a,
+                Some("loops"),
+            ),
+            (
+                "a chain ending early",
+                Change::Link(a[1], 0x0fff_ffff),
+                new_a,
+                early,
+            ),
             (
                 "a size its chain runs past",
                 Change::Put(a_entry + 28, le(1000, 4)),
@@ -3161,7 +3244,12 @@ pub(crate) mod tests {
                 new_a,
                 Some("more than reims-ctl reads"),
             ),
-            ("a size with no first cluster", Change::Put(a_entry + 26, le(0, 2)), new_a, early),
+            (
+                "a size with no first cluster",
+                Change::Put(a_entry + 26, le(0, 2)),
+                new_a,
+                early,
+            ),
             (
                 "a first cluster past the volume",
                 Change::Put(a_entry + 26, le(u64::from(clusters), 2)),
@@ -3180,8 +3268,18 @@ pub(crate) mod tests {
                 new_a,
                 leaves,
             ),
-            ("its directory's chain looping", Change::Link(dir[1], dir[0]), new_a, Some("loops")),
-            ("a volume too full for the new file", Change::None, full, Some("has no room")),
+            (
+                "its directory's chain looping",
+                Change::Link(dir[1], dir[0]),
+                new_a,
+                Some("loops"),
+            ),
+            (
+                "a volume too full for the new file",
+                Change::None,
+                full,
+                Some("has no room"),
+            ),
         ] {
             let mut img = base.clone();
             change(&mut img, &how);
@@ -3268,7 +3366,10 @@ pub(crate) mod tests {
         let refused = renew_keeping(&mut v, None, &mut |_| {}).unwrap_err();
         assert!(format!("{refused:#}").contains("loops"), "{refused:#}");
         assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
-        assert_eq!(std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(), settings);
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
         assert_eq!(listed(&dir), before);
     }
 
@@ -3337,7 +3438,11 @@ pub(crate) mod tests {
             let e = renew_keeping(v, None, &mut |_| {}).unwrap_err();
             assert!(format!("{e:#}").contains(named), "{case}: {e:#}");
             assert_eq!(std::fs::read(&file).unwrap(), settings, "{case}");
-            assert_eq!(std::fs::read(v.path(&q.opencore)).unwrap(), before, "{case}");
+            assert_eq!(
+                std::fs::read(v.path(&q.opencore)).unwrap(),
+                before,
+                "{case}"
+            );
             assert!(
                 !dir.join("opencore.new.img").exists()
                     || q.opencore == Path::new("opencore.new.img"),
@@ -3363,19 +3468,29 @@ pub(crate) mod tests {
             let (dir, mut v) = vm_with(case, "link.img", Path::new("spare.img"), &image);
             std::os::unix::fs::symlink(&target, dir.join("link.img")).unwrap();
             merged(case, &dir, &mut v);
-            assert!(std::fs::symlink_metadata(dir.join("link.img")).is_err(), "{case}");
+            assert!(
+                std::fs::symlink_metadata(dir.join("link.img")).is_err(),
+                "{case}"
+            );
             assert_eq!(std::fs::read(&target).unwrap(), image, "{case}");
         }
 
         let case = "read-only";
         let (dir, mut v) = vm_with(case, "opencore.img", Path::new("opencore.img"), &image);
-        let mut perm = std::fs::metadata(dir.join("opencore.img")).unwrap().permissions();
+        let mut perm = std::fs::metadata(dir.join("opencore.img"))
+            .unwrap()
+            .permissions();
         perm.set_readonly(true);
         std::fs::set_permissions(dir.join("opencore.img"), perm).unwrap();
         merged(case, &dir, &mut v);
 
         let case = "at the copy's path";
-        let (dir, mut v) = vm_with(case, "opencore.new.img", Path::new("opencore.new.img"), &image);
+        let (dir, mut v) = vm_with(
+            case,
+            "opencore.new.img",
+            Path::new("opencore.new.img"),
+            &image,
+        );
         refused(case, &dir, &mut v, "where a renewal writes its new image");
 
         let case = "a volume too full";
