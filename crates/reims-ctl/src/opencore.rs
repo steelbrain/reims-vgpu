@@ -860,7 +860,9 @@ fn loads_as_the_set_does(entry: &plist::Dictionary, k: &Kext) -> bool {
             .and_then(plist::Value::as_string)
             .unwrap_or("")
     };
-    let min = |v: &str| if v == "0.0.0" { "" } else { v };
+    fn min(v: &str) -> &str {
+        if v == "0.0.0" { "" } else { v }
+    }
     text("ExecutablePath").eq_ignore_ascii_case(k.executable.unwrap_or(""))
         && text("PlistPath").eq_ignore_ascii_case("Contents/Info.plist")
         && ["", "Any", "x86_64"]
