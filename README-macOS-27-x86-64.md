@@ -14,8 +14,25 @@ The tested path is:
   `ReimsGraphics.rom`;
 - a display of 2848x1608, with WindowServer driving the Reims device.
 
-The guest reached the macOS login window with Darwin 27.2.0
-(`xnu-13432.41.4~25`). The screenshot below is from that run.
+The guest reached the desktop with Darwin 27.2.0
+(`xnu-13432.41.4~25`), and About This Mac reports the presented
+iMac20,1 with the host's Intel Core i7 family. The screenshots below are
+from that run: the desktop with About This Mac open, and the login window
+before signing in.
+
+![macOS 27 desktop with About This Mac on the tested x86-64 VM](docs/images/macos-27-desktop.png)
+
+About This Mac reports:
+
+| Field | Value |
+|---|---|
+| Model | iMac |
+| Chip | 3.8 GHz 8-Core Intel Core i7 |
+| Memory | 16 GB 2666 MHz DDR4 |
+| Serial number | 9VT7B65NM7UZ |
+| macOS | Golden Gate 27.2.1 |
+
+The login window of the same VM:
 
 ![macOS 27 login window on the tested x86-64 VM](docs/images/macos-27-login.png)
 
@@ -78,7 +95,8 @@ The branch combines two changes and this guide:
    must leave the OpenCore image alone. `create` and `set` expose the same
    settings, and `reims-ctl show` prints the effective values.
 
-3. **This guide**, the login screenshot and the measured counters.
+3. **This guide**, the desktop and login screenshots, and the measured
+   counters.
 
 The isolated review branches are:
 
@@ -285,7 +303,10 @@ ReimsGraphics: the VRAM range goes to the scanout's owner WindowServer[174]
 
 The QEMU log should contain Metal pipeline creation, not a driver mismatch,
 and `reims-vgpu: window shown: display 0`. The guest then shows its login
-window. The screenshot above is that point.
+window, and signing in shows the desktop with the Reims device driving the
+screen. The two screenshots above are those points. About This Mac in the
+desktop screenshot names the presented iMac and the Intel Core i7 family,
+which the per-VM CPU and the processor-family update produce.
 
 Useful checks while the VM runs:
 
