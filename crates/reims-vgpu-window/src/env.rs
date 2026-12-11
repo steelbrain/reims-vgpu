@@ -14,6 +14,12 @@
 //!   place of AppKit's, in a build with the `macos-sdl` feature, on by default (one without it
 //!   logs that, and opens AppKit's). Default: AppKit's. Linux has SDL3's alone, and reads no
 //!   value.
+//! - `REIMS_HOST_DROP_URL`: `http://127.0.0.1:<port>/<path>` and nothing else (the literal
+//!   loopback address, a port in 1..=65535): files dropped on a guest window are posted there
+//!   (`crate::host_drop`). Any other value leaves host-drop off, logged once without the value.
+//!   Default: off.
+//! - `REIMS_HOST_DROP_TOKEN`: the bearer token such a post carries; empty is none. Default:
+//!   none.
 
 use std::sync::OnceLock;
 
@@ -27,6 +33,10 @@ pub const IMPL_VAR: &str = "REIMS_VGPU_WINDOW_IMPL";
 pub const REFRESH_RATE_VAR: &str = "REIMS_VGPU_WINDOW_REFRESH_RATE";
 /// The highest refresh rate the variable takes, in hertz.
 pub const REFRESH_RATE_MAX_HZ: f64 = 1000.0;
+/// The host-drop endpoint's variable.
+pub const HOST_DROP_URL_VAR: &str = "REIMS_HOST_DROP_URL";
+/// The host-drop post's bearer token's variable.
+pub const HOST_DROP_TOKEN_VAR: &str = "REIMS_HOST_DROP_TOKEN";
 /// What the variables say.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -38,6 +48,12 @@ pub struct Settings {
     pub window_impl: WindowImpl,
     /// The one refresh rate each display offers, in thousandths of a hertz; `None` when unset.
     pub refresh_mhz: Option<u32>,
+    /// Where files dropped on a guest window are posted, the loopback URL of
+    /// `REIMS_HOST_DROP_URL`; `None` (host-drop off) when unset, empty, or not that URL.
+    pub host_drop_url: Option<String>,
+    /// The bearer token such a post carries (`REIMS_HOST_DROP_TOKEN`); `None` when unset or
+    /// empty.
+    pub host_drop_token: Option<String>,
 }
 
 impl Default for Settings {
@@ -47,6 +63,8 @@ impl Default for Settings {
             screens: Vec::new(),
             window_impl: WindowImpl::AppKit,
             refresh_mhz: None,
+            host_drop_url: None,
+            host_drop_token: None,
         }
     }
 }
@@ -94,6 +112,32 @@ pub fn parse_refresh_rate(value: Option<&str>) -> Option<u32> {
     (mhz > 0).then_some(mhz)
 }
 
+/// The host-drop endpoint a value names, spaces aside: the value itself where it is the
+/// loopback URL of [`HOST_DROP_URL_VAR`] ([`crate::host_drop::parse_host_drop_url`]), else
+/// `None` — unset, empty, or any other value, which [`settings`] logs once without it.
+fn host_drop_url(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    crate::host_drop::parse_host_drop_url(value).map(|_| value.to_owned())
+}
+
+/// The bearer token a value gives, spaces aside: `None` where unset or empty, and where it
+/// holds whitespace or a control (no such token can ride in a header).
+fn host_drop_token(value: Option<&str>) -> Option<String> {
+    let token = value?.trim();
+    if token.is_empty()
+        || token
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        None
+    } else {
+        Some(token.to_owned())
+    }
+}
+
 /// Whether a switch's value turns it on.
 fn parse_switch(value: &str) -> bool {
     let value = value.trim();
@@ -117,9 +161,20 @@ pub fn settings() -> &'static Settings {
     SETTINGS.get_or_init(|| {
         let var = |name: &str| std::env::var(name).ok();
         let (borderless, screens) = (var(BORDERLESS_VAR), var(SCREENS_VAR));
+        let (drop_url, drop_token) = (var(HOST_DROP_URL_VAR), var(HOST_DROP_TOKEN_VAR));
+        let host_drop_url = host_drop_url(drop_url.as_deref());
+        // Read once, here: an unusable endpoint is logged once, and neither value is logged.
+        if drop_url.as_deref().is_some_and(|v| !v.trim().is_empty()) && host_drop_url.is_none() {
+            log::warn!(
+                target: "reims_vgpu_window",
+                "{HOST_DROP_URL_VAR} is not http://127.0.0.1:<port>/<path>: host-drop stays off"
+            );
+        }
         Settings {
             window_impl: parse_impl(var(IMPL_VAR).as_deref()),
             refresh_mhz: parse_refresh_rate(var(REFRESH_RATE_VAR).as_deref()),
+            host_drop_token: host_drop_token(drop_token.as_deref()),
+            host_drop_url,
             ..parse(borderless.as_deref(), screens.as_deref())
         }
     })
@@ -189,6 +244,34 @@ mod tests {
             assert_eq!(parse_impl(Some(other)), WindowImpl::AppKit, "{other:?}");
         }
         assert_eq!(parse_impl(None), WindowImpl::AppKit);
+    }
+
+    /// The host-drop endpoint is the literal loopback URL, spaces aside; unset or empty is off
+    #[test]
+    fn the_host_drop_url_is_the_loopback_url_or_off() {
+        assert_eq!(host_drop_url(None), None);
+        assert_eq!(host_drop_url(Some("")), None);
+        assert_eq!(host_drop_url(Some("  ")), None);
+        assert_eq!(
+            host_drop_url(Some(" http://127.0.0.1:7311/host-drop ")),
+            Some("http://127.0.0.1:7311/host-drop".to_owned())
+        );
+        assert_eq!(host_drop_url(Some("https://127.0.0.1:7311/host-drop")), None);
+        assert_eq!(host_drop_url(Some("http://localhost:7311/host-drop")), None);
+    }
+
+    /// The bearer token is the trimmed value; unset, empty, or holding whitespace is none
+    #[test]
+    fn the_host_drop_token_is_the_trimmed_value_or_none() {
+        assert_eq!(host_drop_token(None), None);
+        assert_eq!(host_drop_token(Some("")), None);
+        assert_eq!(host_drop_token(Some("  ")), None);
+        assert_eq!(
+            host_drop_token(Some(" sekrit ")),
+            Some("sekrit".to_owned())
+        );
+        assert_eq!(host_drop_token(Some("sek rit")), None);
+        assert_eq!(host_drop_token(Some("sek\trit")), None);
     }
 
     /// The settings are read once and kept

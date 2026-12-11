@@ -272,6 +272,8 @@ fn start_video(sink: Option<&dyn FrameSink>) -> bool {
         );
         return false;
     }
+    // Files dropped on a window are reported only where host-drop has an endpoint.
+    crate::sdl::gate_drop_events();
     // A modal loop of Windows' over a window lifts what its input holds as it starts.
     #[cfg(target_os = "windows")]
     super::super::windows::hook_messages();
