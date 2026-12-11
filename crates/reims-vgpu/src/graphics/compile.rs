@@ -11,15 +11,13 @@
 //!
 //! **Turns.** Metal compiles each process's pipelines in that process, so one process's burst of
 //! creates delays no other's. The pool's threads serve the processes (contexts) in turns: the
-//! next compile is of the context that owns the scanout where it has one waiting (the context of
+//! next eligible compile is of the context that owns the scanout where it has one (the context of
 //! the surface the display last presented, WindowServer's), else of the context with the fewest
 //! compiles running, the one longest without a turn among equals: a context goes to the back of
 //! the turns as a compile of it is taken and again as one ends, so a context whose compiles all
 //! ended before a thread took the next goes behind one that waited through them. Each context's
-//! own compiles go in the order it handed them over. So a context's single create waits for at
-//! most the first running compile to end, whatever another context has queued, and the scanout
-//! owner's waits
-//! behind no other context's. Library makes go before every pipeline compile: a pipeline that
+//! compiles of a kind go in the order it handed them over, apart from the ones asked for
+//! ("Order"). Library makes go before every pipeline compile: a pipeline that
 //! names a library another context is still making waits for it on its thread, and that library
 //! has then always been taken by a thread already. A command buffer's dispatches made ahead of its
 //! walk ([`super::decode::prepass`]) go after both, one make a compile, on every thread of the
@@ -31,6 +29,14 @@
 //! (`reims_vgpu::graphics::compile`), and, in the profiling trace
 //! ([`reims_vgpu_vulkan::core::trace`]), its hand-over, start and end as `cmphand`, `cmpstart`
 //! and `cmpend` events, each with the object's id.
+//!
+//! **A thread left for other work.** On a pool of two or more threads, the finishes and
+//! pre-passes of any one context can take at most all but one thread between them. These jobs
+//! can spend minutes in the driver's compiler. Priority alone cannot get the scanout owner a
+//! thread once every thread is busy. The limit applies even to a finish a command buffer asked
+//! for and to the scanout owner itself. Libraries and pipeline replies can use every thread.
+//! A lone context can finish fewer pipelines at once, and two contexts' driver jobs can still
+//! occupy every thread.
 //!
 //! **The compile in flight.** As a thread starts a compile it logs a begin line at debug: the
 //! context, the kind and the object id its end line names, and the description it was handed with
@@ -233,6 +239,13 @@ pub(crate) enum CompileKind {
     Prepass,
 }
 
+impl CompileKind {
+    /// The jobs that share the per-context limit ("A thread left for other work").
+    fn limited(self) -> bool {
+        matches!(self, Self::Finish | Self::Prepass)
+    }
+}
+
 /// A compile's object: its kind, its id, and the context that created it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CompileOf {
@@ -407,6 +420,15 @@ impl ContextQueue {
     }
 }
 
+/// A context's running jobs, counted two ways.
+#[derive(Default)]
+struct Running {
+    /// All but pre-passes, for taking turns.
+    compiles: usize,
+    /// Finishes and pre-passes, for the per-context limit.
+    limited: usize,
+}
+
 /// What the pool's threads share.
 #[derive(Default)]
 struct PoolState {
@@ -415,8 +437,9 @@ struct PoolState {
     /// The contexts with compiles waiting, in the order they take turns: a context goes to the
     /// back as a compile of it is taken and as one ends.
     turns: VecDeque<u32>,
-    /// The compiles each context has running, its pre-passes' not among them.
-    running: HashMap<u32, usize>,
+    /// Each context with work running, and how many finishes and pre-passes it may run together.
+    running: HashMap<u32, Running>,
+    per_context: usize,
     /// The pre-passes' makes running, and the most that run at once ([`prepass_limit`]): one
     /// thread fewer than the pool's where it has 4 threads or fewer, two fewer where it has 5 or
     /// more, one at the least.
@@ -443,38 +466,53 @@ impl PoolState {
         self.queues.values().map(ContextQueue::len).sum()
     }
 
-    /// Takes the next compile (the module doc, "Turns"), and counts it running.
-    fn take(&mut self) -> Option<Queued> {
-        let waits = |kind| self.queues.values().any(|q| q.holds(kind));
-        let promoted_finish = self.queues.values().any(ContextQueue::has_promoted_finish);
-        let kind = if waits(CompileKind::Library) {
-            CompileKind::Library
-        } else if promoted_finish {
-            CompileKind::Finish
-        } else if waits(CompileKind::Pipeline) {
-            CompileKind::Pipeline
-        } else if waits(CompileKind::Finish) {
-            CompileKind::Finish
-        } else if self.prepasses_running < self.prepasses_most {
-            CompileKind::Prepass
-        } else {
+    /// No queue has a job left and the last job taken has ended.
+    fn idle(&self) -> bool {
+        self.queues.is_empty() && self.running.is_empty()
+    }
+
+    /// The next context that can run a compile of this kind. A finish over its context's
+    /// limit must not keep an eligible job of a lower priority waiting.
+    fn next_of(&self, kind: CompileKind, promoted: bool) -> Option<u32> {
+        if kind == CompileKind::Prepass && self.prepasses_running >= self.prepasses_most {
             return None;
-        };
-        let holds = |c: &u32| {
+        }
+        let eligible = |c: &u32| {
             self.queues.get(c).is_some_and(|q| {
-                match promoted_finish && kind == CompileKind::Finish {
-                    true => q.has_promoted_finish(),
-                    false => q.holds(kind),
+                if promoted {
+                    q.has_promoted_finish()
+                } else {
+                    q.holds(kind)
                 }
-            })
+            }) && (!kind.limited()
+                || self
+                    .running
+                    .get(c)
+                    .is_none_or(|n| n.limited < self.per_context))
         };
-        let context = self.favoured.filter(holds).or_else(|| {
+        self.favoured.filter(eligible).or_else(|| {
             self.turns
                 .iter()
                 .copied()
-                .filter(holds)
-                .min_by_key(|c| self.running.get(c).copied().unwrap_or(0))
-        })?;
+                .filter(eligible)
+                .min_by_key(|c| self.running.get(c).map_or(0, |n| n.compiles))
+        })
+    }
+
+    /// Takes the next compile (the module doc, "Turns"), and counts it running.
+    fn take(&mut self) -> Option<Queued> {
+        if self.queues.is_empty() {
+            return None;
+        }
+        let (kind, context) = [
+            (CompileKind::Library, false),
+            (CompileKind::Finish, true),
+            (CompileKind::Pipeline, false),
+            (CompileKind::Finish, false),
+            (CompileKind::Prepass, false),
+        ]
+        .into_iter()
+        .find_map(|(kind, promoted)| Some((kind, self.next_of(kind, promoted)?)))?;
         let queue = self.queues.get_mut(&context)?;
         let queued = queue.of(kind).pop_front()?;
         if kind == CompileKind::Pipeline {
@@ -487,9 +525,14 @@ impl PoolState {
         } else {
             self.turns.push_back(context);
         }
-        match kind {
-            CompileKind::Prepass => self.prepasses_running += 1,
-            _ => *self.running.entry(context).or_default() += 1,
+        let n = self.running.entry(context).or_default();
+        if kind == CompileKind::Prepass {
+            self.prepasses_running += 1;
+        } else {
+            n.compiles += 1;
+        }
+        if kind.limited() {
+            n.limited += 1;
         }
         #[cfg(test)]
         self.taken.push(context);
@@ -505,11 +548,16 @@ impl PoolState {
         {
             self.compiling.swap_remove(at);
         }
-        if kind == CompileKind::Prepass {
-            self.prepasses_running = self.prepasses_running.saturating_sub(1);
-        } else if let Some(n) = self.running.get_mut(&context) {
-            *n -= 1;
-            if *n == 0 {
+        if let Some(n) = self.running.get_mut(&context) {
+            if kind == CompileKind::Prepass {
+                self.prepasses_running -= 1;
+            } else {
+                n.compiles -= 1;
+            }
+            if kind.limited() {
+                n.limited -= 1;
+            }
+            if n.compiles == 0 && n.limited == 0 {
                 self.running.remove(&context);
             }
         }
@@ -526,6 +574,9 @@ impl PoolState {
 struct Shared {
     state: Mutex<PoolState>,
     waiting: Condvar,
+    /// A thread waiting for the pool to empty must not take the wake of the one worker
+    /// left for another context's compile.
+    idle: Condvar,
     now: Now,
     pipelines: Overlap,
 }
@@ -596,6 +647,7 @@ impl CompilePool {
         let shared = Arc::new(Shared {
             state: Mutex::new(PoolState::default()),
             waiting: Condvar::new(),
+            idle: Condvar::new(),
             now,
             pipelines: Overlap::default(),
         });
@@ -629,6 +681,7 @@ impl CompilePool {
         }
         let mut state = shared.state.lock();
         state.prepasses_most = prepass_limit(started);
+        state.per_context = started.saturating_sub(1).max(1);
         if started == 0 {
             log::warn!(
                 target: "reims_vgpu::graphics",
@@ -809,11 +862,8 @@ impl CompilePool {
     /// Waits until all queued and running compile jobs have finished.
     pub(crate) fn wait_idle(&self) {
         let mut state = self.shared.state.lock();
-        while state.waiting() > 0
-            || state.running.values().copied().sum::<usize>() > 0
-            || state.prepasses_running > 0
-        {
-            self.shared.waiting.wait(&mut state);
+        while !state.idle() {
+            self.shared.idle.wait(&mut state);
         }
     }
 
@@ -924,9 +974,16 @@ fn run(shared: &Shared, queued: Queued) {
         made.map_or_else(String::new, |made| format!("; {made}")),
         parts.unwrap_or_default(),
     );
-    shared.state.lock().ended(of);
-    // Wake waiters (pre-pass limit or snapshot quiesce wait_idle).
+    let idle = {
+        let mut state = shared.state.lock();
+        state.ended(of);
+        state.idle()
+    };
+    // Other workers can take a job held back by either limit.
     shared.waiting.notify_all();
+    if idle {
+        shared.idle.notify_all();
+    }
     reims_vgpu_vulkan::os::make_ended(ended.saturating_duration_since(started));
 }
 
@@ -1371,6 +1428,15 @@ mod tests {
     /// meanwhile all wait as the thread takes its next, which a shut gate cannot make sure of,
     /// as a thread takes its compile before it passes the gate.
     fn occupy(pool: &CompilePool, starts: &Starts) -> mpsc::Sender<()> {
+        hold_compile(
+            pool,
+            starts,
+            CompileOf::new(CompileKind::Library, obj(9, 0)),
+        )
+    }
+
+    /// Hold a thread in a compile of our choosing until the sender goes, even on a failed check.
+    fn hold_compile(pool: &CompilePool, starts: &Starts, of: CompileOf) -> mpsc::Sender<()> {
         let (entered_tx, entered_rx) = mpsc::channel();
         let (go_tx, go_rx) = mpsc::channel::<()>();
         let starts = Arc::clone(starts);
@@ -1379,10 +1445,7 @@ mod tests {
             let _ = entered_tx.send(());
             let _ = go_rx.recv();
         });
-        assert!(
-            pool.submit(CompileOf::new(CompileKind::Library, obj(9, 0)), job)
-                .is_ok()
-        );
+        assert!(pool.submit(of, job).is_ok());
         let entered = entered_rx.recv_timeout(Duration::from_secs(10));
         assert!(entered.is_ok(), "the held compile did not start");
         go_tx
@@ -1915,6 +1978,97 @@ mod tests {
             ["reply.1", "finish.1", "reply.3", "finish.2"]
         );
         pool.wait_idle();
+    }
+
+    /// Three of the scanout owner's driver jobs are stuck. Its promoted finish and a pre-pass
+    /// must each leave the last thread to the other context. The owner's own library and reply
+    /// can still use it. Only one thread is free, so we can check the order the jobs start in.
+    #[test]
+    fn a_context_s_finishes_and_prepasses_leave_one_thread_free() {
+        use CompileKind::{Finish, Library, Pipeline, Prepass};
+
+        let pool = pool(4);
+        let starts = Starts::default();
+        pool.favour(1);
+        let held = [(Finish, 2), (Prepass, 3), (Finish, 4)]
+            .map(|(kind, id)| hold_compile(&pool, &starts, CompileOf::new(kind, obj(1, id))));
+        let go = occupy(&pool, &starts);
+        for (kind, context, name) in [
+            (Finish, 1, "finish.1"),
+            (Prepass, 1, "prepass.1"),
+            (Pipeline, 1, "reply.1"),
+            (Library, 1, "library.1"),
+            (Finish, 2, "finish.2"),
+            (Prepass, 2, "prepass.2"),
+        ] {
+            compile(&pool, &starts, kind, context, name, Duration::ZERO);
+        }
+        pool.prioritize(&[obj(1, 1)]);
+        drop(go);
+        assert_eq!(
+            &started(&starts, 8)[4..],
+            ["library.1", "reply.1", "finish.2", "prepass.2"]
+        );
+        drop(held);
+        pool.wait_idle();
+        let mut rest = starts.lock()[8..].to_vec();
+        rest.sort();
+        assert_eq!(rest, ["finish.1", "prepass.1"]);
+    }
+
+    /// The scanout owner's reply and finish can run even with a promoted finish of the other
+    /// context already waiting. A pool with two threads can do this with one thread stuck.
+    #[test]
+    fn a_slow_finish_leaves_a_thread_for_the_scanout_owner() {
+        let pool = Arc::new(pool(2));
+        let starts = Starts::default();
+        let held = hold_compile(
+            &pool,
+            &starts,
+            CompileOf::new(CompileKind::Finish, obj(1, 0)),
+        );
+        let go = occupy(&pool, &starts);
+        pool.favour(2);
+        // A query waiting for the pool to empty sleeps apart from the workers. Wake it
+        // once to check it reached its wait. It must go back to sleep with the job held.
+        let other = Arc::clone(&pool);
+        let drain = std::thread::spawn(move || other.wait_idle());
+        assert!(crate::graphics::tests::eventually(|| pool
+            .shared
+            .idle
+            .notify_one()));
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Finish,
+            1,
+            "finish.1",
+            Duration::ZERO,
+        );
+        pool.prioritize(&[obj(1, 1)]);
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Pipeline,
+            2,
+            "reply.2",
+            Duration::ZERO,
+        );
+        drop(go);
+        assert_eq!(&started(&starts, 3)[2..], ["reply.2"]);
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Finish,
+            2,
+            "finish.2",
+            Duration::ZERO,
+        );
+        assert_eq!(&started(&starts, 4)[3..], ["finish.2"]);
+        assert!(!drain.is_finished());
+        drop(held);
+        drain.join().expect("the query waited for every compile");
+        assert_eq!(&starts.lock()[4..], ["finish.1"]);
     }
 
     #[test]
