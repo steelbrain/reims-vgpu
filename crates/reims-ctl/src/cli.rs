@@ -809,6 +809,22 @@ pub struct CreateArgs {
     /// reims-ctl has, else a Mac identity of its own)
     #[arg(long)]
     pub opencore: Option<PathBuf>,
+    /// A QEMU binary of your own for this VM, such as a build tree's qemu-system-x86_64
+    /// (default: the one reims-ctl installed for the profile)
+    #[arg(long)]
+    pub qemu: Option<PathBuf>,
+    /// The accelerator, QEMU's -accel value, in place of the profile's, such as whpx,hyperv=off
+    #[arg(long)]
+    pub accel: Option<String>,
+    /// The guest's CPU, QEMU's -cpu value, in place of reims-ctl's model and flags
+    #[arg(long, allow_hyphen_values = true)]
+    pub cpu: Option<String>,
+    /// reims-vgpu's device's option ROM, in place of the one reims-ctl carries
+    #[arg(long)]
+    pub graphics_rom: Option<PathBuf>,
+    /// Keep the OpenCore image given with --opencore as it is: no start makes it a new one
+    #[arg(long)]
+    pub keep_opencore: bool,
     /// The network card's MAC, such as 52:54:00:12:34:56 (default: a random one)
     #[arg(long)]
     pub mac: Option<String>,
@@ -907,6 +923,25 @@ pub struct SetArgs {
     /// its first start with no installer attached; ahci keeps it on SATA
     #[arg(long)]
     pub disk_controller: Option<String>,
+    /// The QEMU binary the VM runs, such as a build tree's qemu-system-x86_64; empty or none
+    /// for the one reims-ctl installed
+    #[arg(long, allow_hyphen_values = true)]
+    pub qemu: Option<String>,
+    /// The accelerator, QEMU's -accel value, in place of the profile's, such as
+    /// whpx,hyperv=off; empty or none for the profile's
+    #[arg(long, allow_hyphen_values = true)]
+    pub accel: Option<String>,
+    /// The guest's CPU, QEMU's -cpu value, in place of reims-ctl's model and flags; empty or
+    /// none for reims-ctl's
+    #[arg(long, allow_hyphen_values = true)]
+    pub cpu: Option<String>,
+    /// reims-vgpu's device's option ROM, in place of the one reims-ctl carries; empty or none
+    /// for that one
+    #[arg(long, allow_hyphen_values = true)]
+    pub graphics_rom: Option<String>,
+    /// Keep the OpenCore image as it is: no start makes it a new one
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub keep_opencore: Option<bool>,
     /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points, or
     /// the shape it keeps, WIDTH:HEIGHT: one for every display, or one for each display,
     /// comma-separated (2560x1440,16:9); on a headless start (start --headless), each display's
@@ -1319,6 +1354,12 @@ pub fn resolve_gpu(arg: &str) -> Result<vm::Gpu> {
     }
 }
 
+/// A value given to clear a setting: empty, or `none`.
+fn cleared(v: &str) -> Option<String> {
+    let v = v.trim();
+    (!v.is_empty() && !v.eq_ignore_ascii_case("none")).then(|| v.to_string())
+}
+
 fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     let name = a
         .name
@@ -1357,6 +1398,11 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         offline: a.offline,
     });
     s.opencore = abs(&a.opencore);
+    s.qemu = abs(&a.qemu);
+    s.graphics_rom = abs(&a.graphics_rom);
+    s.accel = a.accel.as_deref().and_then(cleared);
+    s.cpu = a.cpu.as_deref().and_then(cleared);
+    s.keep_opencore = a.keep_opencore;
     s.installer = abs(&a.installer);
     s.prev_lang = a.prev_lang.trim().to_string();
     s.ipsw = a.ipsw.as_deref().map(|i| {
@@ -1626,6 +1672,9 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
     add("state", runtime::state_line(vm, runtime::pid(vm), full));
     add("kind", c.profile.describe(host).into());
     add("directory", paths::tilde(&vm.dir));
+    if let Some(p) = &c.qemu {
+        add("qemu", paths::tilde(&vm.path(p)));
+    }
     add("cpus", c.cpus.to_string());
     add("memory", format_mib(c.memory_mib));
     // A disk in the VM's directory by its file name: the directory is the line above.
@@ -1708,7 +1757,18 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
         );
     }
     if let Some(q) = &c.q35 {
-        add("opencore", paths::tilde(&vm.path(&q.opencore)));
+        add(
+            "opencore",
+            format!(
+                "{}{}",
+                paths::tilde(&vm.path(&q.opencore)),
+                if q.keep_opencore {
+                    " (kept as it is)"
+                } else {
+                    ""
+                }
+            ),
+        );
         add(
             "installer",
             match &q.installer {
@@ -1716,7 +1776,19 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
                 None => "none".into(),
             },
         );
-        add("cpu model", q.cpu_model.clone());
+        add(
+            "cpu model",
+            match &q.cpu {
+                Some(cpu) => format!("{cpu} (given whole)"),
+                None => q.cpu_model.clone(),
+            },
+        );
+        if let Some(a) = &q.accel {
+            add("accel", a.clone());
+        }
+        if let Some(r) = &q.graphics_rom {
+            add("graphics rom", paths::tilde(&vm.path(r)));
+        }
     }
     add(
         "audio",
@@ -1904,6 +1976,46 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     if let Some(m) = &a.memory {
         c.memory_mib = parse_size_mib(m)?;
     }
+    if let Some(v) = &a.qemu {
+        c.qemu = match cleared(v) {
+            Some(p) => {
+                let p = paths::absolute(&p);
+                if !p.is_file() {
+                    bail!("the QEMU {} does not exist", p.display());
+                }
+                Some(p)
+            }
+            None => None,
+        };
+    }
+    if a.accel.is_some() || a.cpu.is_some() || a.graphics_rom.is_some() || a.keep_opencore.is_some()
+    {
+        let name = c.name.clone();
+        let Some(q) = c.q35.as_mut() else {
+            bail!("{name}: --accel, --cpu, --graphics-rom and --keep-opencore are for x86-64 VMs");
+        };
+        if let Some(v) = &a.accel {
+            q.accel = cleared(v);
+        }
+        if let Some(v) = &a.cpu {
+            q.cpu = cleared(v);
+        }
+        if let Some(v) = &a.graphics_rom {
+            q.graphics_rom = match cleared(v) {
+                Some(p) => {
+                    let p = paths::absolute(&p);
+                    if !p.is_file() {
+                        bail!("the graphics ROM {} does not exist", p.display());
+                    }
+                    Some(p)
+                }
+                None => None,
+            };
+        }
+        if let Some(b) = a.keep_opencore {
+            q.keep_opencore = b;
+        }
+    }
     if let Some(g) = &a.graphics {
         c.graphics = Some(vm::Graphics::parse(g)?);
     }
@@ -1998,7 +2110,10 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     // its next start makes one without reims-vgpu's kexts on another device, and one with this
     // reims-ctl's on reims-vgpu where it holds other builds; it warns of an image that lacks them
     // on reims-vgpu.
-    if a.graphics.is_some() && opencore::made_for_other_graphics(&vm) {
+    if a.graphics.is_some()
+        && opencore::made_for_other_graphics(&vm)
+        && !vm.config.q35.as_ref().is_some_and(|q| q.keep_opencore)
+    {
         let name = vm.name().to_string();
         let running = runtime::running(&vm);
         if !running {
