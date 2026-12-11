@@ -122,6 +122,15 @@ impl Config {
             .collect()
     }
 
+    /// The entry of Kernel > Add that names `bundle`, enabled or not.
+    fn kext_entry(&self, bundle: &str) -> Option<&plist::Dictionary> {
+        self.kext_entries().find(|e| {
+            e.get("BundlePath")
+                .and_then(plist::Value::as_string)
+                .is_some_and(|b| b.eq_ignore_ascii_case(bundle))
+        })
+    }
+
     /// The kexts OpenCore loads, in its order: the bundle each enabled entry of Kernel > Add
     /// names (its BundlePath, under EFI/OC/Kexts).
     pub fn loaded_kexts(&self) -> Vec<&str> {
@@ -662,6 +671,15 @@ pub fn renew(
     let id = config.identity().with_context(read)?;
     let picker = show_picker.unwrap_or_else(|| config.shows_picker());
     let prev_lang = config.prev_lang().unwrap_or_default();
+    // An image of an older reims-ctl that already loads reims-vgpu's kexts, and the support
+    // kexts, drivers and patches an image of the user's own may hold: keep all of it, replacing
+    // only the guest's kext files. A new image would not carry them over, and macOS would not
+    // boot.
+    if show_picker.is_none_or(|p| p == picker)
+        && let Some(set) = mergeable_set(vm, &config, &old)?
+    {
+        return merge_guest_kexts(vm, &old, &config, set, &id, picker, progress);
+    }
     let image = vm.dir.join("opencore.qcow2");
     let new = vm.dir.join("opencore.new.qcow2");
     let dropped = holds_unused_guest_kexts(vm);
@@ -736,6 +754,146 @@ pub fn renew(
         s.push_str(&n);
     }
     Ok(s)
+}
+
+/// The guest's kexts this reims-ctl carries, where `old`'s image can take them without being
+/// made again: a raw image whose config loads each of the set and names each's executable at the
+/// path the set gives, with every file the set writes already on its EFI system partition. Then
+/// everything else the image holds — the support kexts, drivers and patches of an image of the
+/// user's own or an older reims-ctl — stays as it is. None where the image is qcow2, whose
+/// unallocated clusters no write can take ([`Qcow2::write`]), or lacks one of those.
+fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static [Kext]>> {
+    let Some(q) = vm.config.q35.as_ref() else {
+        return Ok(None);
+    };
+    if vm.config.graphics() != Graphics::ReimsVgpu || q.opencore_format != ImageFormat::Raw {
+        return Ok(None);
+    }
+    let set = prebuilt::set()?;
+    let loaded = config.loaded_kexts();
+    let disk = Disk::open(old, q.opencore_format)?;
+    let fat = Fat32::open(&disk, esp_start(&disk)?)?;
+    for k in set {
+        if !loaded.iter().any(|b| b.eq_ignore_ascii_case(k.bundle)) {
+            return Ok(None);
+        }
+        let Some(entry) = config.kext_entry(k.bundle) else {
+            return Ok(None);
+        };
+        if let Some(exe) = k.executable
+            && let Some(given) = entry
+                .get("ExecutablePath")
+                .and_then(plist::Value::as_string)
+            && given != exe
+        {
+            return Ok(None);
+        }
+        for (path, _) in k.files {
+            if fat
+                .find(&format!("EFI/OC/Kexts/{}/{}", k.bundle, path))?
+                .is_none()
+            {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(set))
+}
+
+/// Replaces the guest's kext files in a copy of `old`, keeping everything else, and makes it the
+/// VM's image: the support kexts, drivers, patches and config.plist an older image holds stay,
+/// so macOS boots as it did. The copy is read back before it replaces the old image, which
+/// stays as it was if any step fails.
+fn merge_guest_kexts(
+    vm: &mut Vm,
+    old: &Path,
+    config: &Config,
+    set: &'static [Kext],
+    id: &Identity,
+    picker: bool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<String> {
+    let name = vm.name().to_string();
+    let image = vm.dir.join("opencore.img");
+    let new = vm.dir.join("opencore.new.img");
+    let _ = std::fs::remove_file(&new);
+    std::fs::copy(old, &new).with_context(|| format!("copy {}", old.display()))?;
+    progress(&format!(
+        "keeping {}, replacing reims-vgpu's macOS drivers in it",
+        paths::tilde(&image)
+    ));
+    let written = (|| -> Result<()> {
+        let disk = Disk::open_rw(&new, ImageFormat::Raw)?;
+        let fat = Fat32::open(&disk, esp_start(&disk)?)?;
+        for k in set {
+            for (path, bytes) in k.files {
+                let at = format!("EFI/OC/Kexts/{}/{}", k.bundle, path);
+                fat.replace(&at, bytes)
+                    .with_context(|| format!("replace {at}"))?;
+            }
+        }
+        disk.sync()?;
+        let new_config =
+            Config::read(&new, ImageFormat::Raw).context("read the kept image back")?;
+        ensure!(
+            new_config.identity()? == *id,
+            "the kept image does not present the same Mac"
+        );
+        ensure!(
+            new_config.shows_picker() == picker,
+            "the kept image does not keep its boot picker"
+        );
+        ensure!(
+            new_config.loaded_kexts() == config.loaded_kexts(),
+            "the kept image does not load the same kexts"
+        );
+        for k in set {
+            for (path, bytes) in k.files {
+                let at = format!("EFI/OC/Kexts/{}/{}", k.bundle, path);
+                ensure!(
+                    read_file(&new, ImageFormat::Raw, &at)?.as_deref() == Some(*bytes),
+                    "{at} was not written as given"
+                );
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&new);
+        return Err(e);
+    }
+    // The image the old path names, where it is another file in the VM's directory, is
+    // replaced: the same rule as a made image's.
+    let replaced = std::fs::canonicalize(&vm.dir)
+        .ok()
+        .and_then(|dir| Some((entry(old)?, dir)))
+        .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join("opencore.img"))
+        .map(|(e, _)| e);
+    std::fs::rename(&new, &image).with_context(|| format!("replace {}", image.display()))?;
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&image);
+    *vm = Vm::load(&vm.dir)?;
+    if let Some(q) = vm.config.q35.as_mut() {
+        q.opencore = "opencore.img".into();
+        q.opencore_format = ImageFormat::Raw;
+    }
+    vm.save()?;
+    if let Some(e) = replaced {
+        let _ = std::fs::remove_file(e);
+    }
+    let bundles: Vec<&str> = set.iter().map(|k| k.bundle).collect();
+    let runs = reims_util::model_runs(&id.model)
+        .map(|r| format!(", which runs {r}"))
+        .unwrap_or_default();
+    Ok(format!(
+        "{name}: kept its OpenCore image, with reims-vgpu's macOS drivers ({}) replaced by this \
+         reims-ctl's; it presents the same {}{runs} (serial {}), its boot selection {}",
+        bundles.join(", "),
+        id.model,
+        id.serial,
+        if picker { "on" } else { "off" }
+    ))
 }
 
 /// The directory entry `p` names, its directory's path resolved (links, '.' and '..'): the file
@@ -830,6 +988,14 @@ impl Disk {
             },
             ImageFormat::Qcow2 => Disk::Qcow2(Qcow2::open(file)?),
         })
+    }
+
+    /// The image's size, as the guest sees it.
+    fn size(&self) -> u64 {
+        match self {
+            Disk::Raw { size, .. } => *size,
+            Disk::Qcow2(q) => q.size,
+        }
     }
 
     pub(crate) fn read(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
@@ -1000,6 +1166,8 @@ struct Fat32<'a> {
     data: u64,
     cluster_size: u64,
     root: u32,
+    /// One past the last cluster number the volume's FAT and data area hold.
+    clusters: u32,
 }
 
 impl<'a> Fat32<'a> {
@@ -1018,31 +1186,48 @@ impl<'a> Fat32<'a> {
             sector >= 512 && per_cluster > 0,
             "a FAT32 volume of no clusters"
         );
+        let data = start + (reserved + u64::from(b[16]) * fat_sectors) * sector;
+        let cluster_size = per_cluster * sector;
+        let size = disk.size();
+        ensure!(size > data, "its FAT32 volume has no data area");
+        // The FAT's entries, and the clusters the data area holds after cluster 2: whichever
+        // ends first bounds the volume.
+        let entries = fat_sectors * sector / 4;
+        let data_clusters = (size - data) / cluster_size + 2;
+        let clusters = entries.min(data_clusters).min(u64::from(u32::MAX - 8)) as u32;
+        ensure!(clusters > 2, "a FAT32 volume of no data clusters");
         Ok(Fat32 {
             disk,
             fat: start + reserved * sector,
-            data: start + (reserved + u64::from(b[16]) * fat_sectors) * sector,
-            cluster_size: per_cluster * sector,
+            data,
+            cluster_size,
             root: le32(&b, 44),
+            clusters,
         })
     }
 
     /// The entry at `path`, `/` between its names, matched without regard to case as FAT
-    /// matches them; None where there is none.
-    fn find(&self, path: &str) -> Result<Option<Entry>> {
+    /// matches them, and where it is: its directory's first cluster and its offset there; None
+    /// where there is none.
+    fn find_slot(&self, path: &str) -> Result<Option<(u32, usize, Entry)>> {
         let mut dir = self.root;
         let mut names = path.split('/').peekable();
         while let Some(name) = names.next() {
             let bytes = self.read_chain(dir, MOST)?;
-            let Some(e) = entries(&bytes).into_iter().find(|e| e.is(name)) else {
+            let Some((at, e)) = entries(&bytes).into_iter().find(|(_, e)| e.is(name)) else {
                 return Ok(None);
             };
             if names.peek().is_none() {
-                return Ok(Some(e));
+                return Ok(Some((dir, at, e)));
             }
             dir = e.cluster;
         }
         Ok(None)
+    }
+
+    /// The entry at `path`; None where there is none.
+    fn find(&self, path: &str) -> Result<Option<Entry>> {
+        Ok(self.find_slot(path)?.map(|(_, _, e)| e))
     }
 
     /// The file at `path` (as [`Fat32::find`] takes it), read whole; None where there is none.
@@ -1089,6 +1274,121 @@ impl<'a> Fat32<'a> {
                 .write(at, &bytes[from as usize..(from + n) as usize])?;
         }
         Ok(())
+    }
+
+    /// Replaces the file at `path` (as [`Fat32::find`] takes it) with `bytes`: its clusters hold
+    /// them, more allocated from the volume's free ones or the old ones freed, and its directory
+    /// entry's size and first cluster follow. Everything else stays as it is.
+    fn replace(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        ensure!(bytes.len() <= u32::MAX as usize, "{path} is too large");
+        let (dir, slot, e) = self
+            .find_slot(path)?
+            .with_context(|| format!("there is no {path}"))?;
+        let need = bytes.len().div_ceil(self.cluster_size as usize);
+        // The file's chain as it is, stopping where a corrupt one loops.
+        let mut chain = Vec::new();
+        let mut c = e.cluster;
+        while (2..0x0fff_fff8).contains(&c) {
+            ensure!(
+                chain.len() < self.clusters as usize,
+                "{path}'s cluster chain loops"
+            );
+            chain.push(c);
+            let mut next = [0u8; 4];
+            self.disk.read(self.fat + u64::from(c) * 4, &mut next)?;
+            c = u32::from_le_bytes(next) & 0x0fff_ffff;
+        }
+        while chain.len() < need {
+            chain.push(self.alloc()?);
+        }
+        // The clusters the file no longer needs are free, and the rest linked.
+        for &c in &chain[need..] {
+            self.disk
+                .write(self.fat + u64::from(c) * 4, &0u32.to_le_bytes())?;
+        }
+        chain.truncate(need);
+        let mut done = 0usize;
+        for (i, &c) in chain.iter().enumerate() {
+            let link = if i + 1 == chain.len() {
+                0x0fff_ffffu32
+            } else {
+                chain[i + 1]
+            };
+            self.disk
+                .write(self.fat + u64::from(c) * 4, &link.to_le_bytes())?;
+            let at = self.data + u64::from(c - 2) * self.cluster_size;
+            let n = (bytes.len() - done).min(self.cluster_size as usize);
+            if n > 0 {
+                self.disk.write(at, &bytes[done..done + n])?;
+            }
+            if (n as u64) < self.cluster_size {
+                let zero = vec![0u8; (self.cluster_size - n as u64) as usize];
+                self.disk.write(at + n as u64, &zero)?;
+            }
+            done += n;
+        }
+        ensure!(done == bytes.len(), "{path} is cut short");
+        // The entry's first cluster and size, in the directory cluster that holds it.
+        let cluster = self.cluster_at(dir, slot as u64 / self.cluster_size)?;
+        let at = self.data
+            + u64::from(cluster - 2) * self.cluster_size
+            + (slot as u64 % self.cluster_size);
+        let mut entry = [0u8; 32];
+        self.disk.read(at, &mut entry)?;
+        let first = chain.first().copied().unwrap_or(0);
+        entry[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
+        entry[26..28].copy_from_slice(&(first as u16).to_le_bytes());
+        entry[28..32].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        self.disk.write(at, &entry)?;
+        Ok(())
+    }
+
+    /// A free cluster, marked as the end of a chain and zeroed; an error where the volume has
+    /// none.
+    fn alloc(&self) -> Result<u32> {
+        const CHUNK: usize = 64 << 10;
+        let mut buf = vec![0u8; CHUNK];
+        let mut c = 2u32;
+        while c < self.clusters {
+            let n = ((self.clusters - c) as usize).min(CHUNK / 4);
+            let bytes = &mut buf[..n * 4];
+            self.disk.read(self.fat + u64::from(c) * 4, bytes)?;
+            for (i, e) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                if u32::from_le_bytes(*e) & 0x0fff_ffff == 0 {
+                    let found = c + i as u32;
+                    self.disk.write(
+                        self.fat + u64::from(found) * 4,
+                        &0x0fff_ffffu32.to_le_bytes(),
+                    )?;
+                    self.disk.write(
+                        self.data + u64::from(found - 2) * self.cluster_size,
+                        &vec![0u8; self.cluster_size as usize],
+                    )?;
+                    return Ok(found);
+                }
+            }
+            c += n as u32;
+        }
+        bail!("its EFI system partition has no free cluster")
+    }
+
+    /// The cluster `index` clusters after `first` in its chain.
+    fn cluster_at(&self, first: u32, index: u64) -> Result<u32> {
+        let mut c = first;
+        for _ in 0..index {
+            ensure!(
+                (2..0x0fff_fff8).contains(&c),
+                "a cluster chain is cut short"
+            );
+            let mut next = [0u8; 4];
+            self.disk.read(self.fat + u64::from(c) * 4, &mut next)?;
+            c = u32::from_le_bytes(next) & 0x0fff_ffff;
+        }
+        ensure!(
+            (2..0x0fff_fff8).contains(&c),
+            "a cluster chain is cut short"
+        );
+        Ok(c)
     }
 
     /// Whether the file at `path` (as [`Fat32::find`] takes it) holds `bytes`, however many: its
@@ -1166,12 +1466,13 @@ impl Entry {
     }
 }
 
-/// A directory's entries, deleted ones and the volume label left out.
-fn entries(bytes: &[u8]) -> Vec<Entry> {
+/// A directory's entries, deleted ones and the volume label left out, with each's offset in the
+/// directory's bytes.
+fn entries(bytes: &[u8]) -> Vec<(usize, Entry)> {
     // The long name's parts, in the order they are stored: its last part first.
     let mut parts: Vec<[u16; 13]> = Vec::new();
     let mut out = Vec::new();
-    for e in bytes.as_chunks::<32>().0 {
+    for (i, e) in bytes.as_chunks::<32>().0.iter().enumerate() {
         let attr = e[11];
         match e[0] {
             0 => break,
@@ -1198,12 +1499,15 @@ fn entries(bytes: &[u8]) -> Vec<Entry> {
                 parts.clear();
                 let base = String::from_utf8_lossy(&e[..8]).trim_end().to_string();
                 let ext = String::from_utf8_lossy(&e[8..11]).trim_end().to_string();
-                out.push(Entry {
-                    long,
-                    short: format!("{base}.{ext}").trim_end_matches('.').to_string(),
-                    cluster: u32::from(le16(e, 20)) << 16 | u32::from(le16(e, 26)),
-                    size: le32(e, 28),
-                });
+                out.push((
+                    i * 32,
+                    Entry {
+                        long,
+                        short: format!("{base}.{ext}").trim_end_matches('.').to_string(),
+                        cluster: u32::from(le16(e, 20)) << 16 | u32::from(le16(e, 26)),
+                        size: le32(e, 28),
+                    },
+                ));
             }
         }
     }
@@ -1291,9 +1595,13 @@ pub(crate) mod tests {
         let e = entries(&dir.concat());
         // The volume label, the deleted entry and what follows the end are not entries.
         assert_eq!(e.len(), 2);
-        assert!(e[0].is("oc") && e[0].long.is_none() && e[0].cluster == 0x1_0005);
-        assert!(e[1].is("config.plist") && e[1].is("CONFIG~1.PLI"));
-        assert_eq!((e[1].cluster, e[1].size), (7, 12345));
+        let (at, oc) = &e[0];
+        let (config_at, config) = &e[1];
+        assert_eq!(*at, 32);
+        assert!(oc.is("oc") && oc.long.is_none() && oc.cluster == 0x1_0005);
+        assert_eq!(*config_at, 96);
+        assert!(config.is("config.plist") && config.is("CONFIG~1.PLI"));
+        assert_eq!((config.cluster, config.size), (7, 12345));
     }
 
     fn config(kexts: &str) -> Config {
@@ -1394,14 +1702,17 @@ pub(crate) mod tests {
             next += s;
         }
         const ESP: usize = 64 * 512;
+        // Free clusters after the allocated ones, where an image's file can grow.
+        const FREE: usize = 8;
+        let total = next + FREE;
         let put = |img: &mut Vec<u8>, at: usize, bytes: &[u8]| {
             img[at..at + bytes.len()].copy_from_slice(bytes)
         };
         // The boot sector, one FAT, then cluster 2.
-        let fat_sectors = (next * 4).div_ceil(512);
+        let fat_sectors = (total * 4).div_ceil(512);
         let data = ESP + (1 + fat_sectors) * 512;
         let cluster = |c: usize| data + (c - 2) * 512;
-        let mut img = vec![0u8; cluster(next)];
+        let mut img = vec![0u8; cluster(total)];
         put(&mut img, 512, b"EFI PART");
         put(&mut img, 512 + 72, &2u64.to_le_bytes());
         put(&mut img, 512 + 80, &1u32.to_le_bytes());
@@ -1762,6 +2073,62 @@ pub(crate) mod tests {
         renew(&mut vm, None, &mut |_| {}).unwrap();
         let given = std::fs::read_to_string(&args).unwrap();
         assert!(!given.contains("--add-kext"), "{given}");
+    }
+
+    /// An image on reims-vgpu that already loads reims-vgpu's kexts, and other kexts and drivers
+    /// of its own, keeps all of them: renewal replaces the guest's files only, allocating the
+    /// room a larger executable needs.
+    #[test]
+    fn renew_keeps_an_images_other_kexts_and_drivers() {
+        let env = crate::testenv::Env::new("renew-merge");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kexts = enabled("A.kext") + &enabled("B.kext");
+        let more: &[(&str, &[u8])] = &[
+            ("EFI/OC/Drivers/apfs_aligned.efi", b"apfs"),
+            (
+                "EFI/OC/Kexts/Lilu.kext/Contents/Info.plist",
+                b"<plist>lilu</plist>",
+            ),
+            ("EFI/OC/Kexts/Lilu.kext/Contents/MacOS/Lilu", b"lilu"),
+        ];
+        // A.kext's executable is empty, so replacing it needs a cluster the image has not
+        // allocated.
+        let image = image_loading(&kexts, b"", more);
+        let mut vm = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        let said = renew(&mut vm, None, &mut |_| {}).unwrap();
+        assert!(said.contains("kept its OpenCore image"), "{said}");
+        let q = vm.config.q35.as_ref().unwrap();
+        assert_eq!(q.opencore, Path::new("opencore.img"));
+        assert_eq!(q.opencore_format, ImageFormat::Raw);
+        assert!(holds_guest_kexts(&vm));
+        let read =
+            |path: &str| read_file(&dir.join("opencore.img"), ImageFormat::Raw, path).unwrap();
+        assert_eq!(
+            read("EFI/OC/Kexts/A.kext/Contents/MacOS/A").as_deref(),
+            Some(carried_a())
+        );
+        assert_eq!(
+            read("EFI/OC/Kexts/A.kext/Contents/Info.plist").as_deref(),
+            Some(&b"<plist>a</plist>"[..])
+        );
+        assert_eq!(
+            read("EFI/OC/Kexts/B.kext/Contents/Info.plist").as_deref(),
+            Some(&b"<plist>b</plist>"[..])
+        );
+        assert_eq!(
+            read("EFI/OC/Kexts/Lilu.kext/Contents/MacOS/Lilu").as_deref(),
+            Some(&b"lilu"[..])
+        );
+        assert_eq!(
+            read("EFI/OC/Drivers/apfs_aligned.efi").as_deref(),
+            Some(&b"apfs"[..])
+        );
+        let old_config = read_file(&dir.join("opencore.img"), ImageFormat::Raw, CONFIG_PLIST)
+            .unwrap()
+            .unwrap();
+        let config = read(CONFIG_PLIST).unwrap();
+        assert_eq!(config, old_config);
     }
 
     /// A VM on VMware SVGA whose image loads a kext of the guest's set, as one made for
