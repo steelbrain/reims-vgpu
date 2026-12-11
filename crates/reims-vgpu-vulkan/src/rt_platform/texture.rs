@@ -306,8 +306,13 @@ pub struct RtTexture {
     /// (`super::copied`); unset for any other.
     copied: OnceLock<Arc<Copied>>,
     /// The buffer it lies over and which bytes of it, and a view's of one: what the recorder
-    /// writes for it ([`crate::recorder`]); unset for any other.
+    /// writes for it ([`crate::recorder`]), what fault diagnostics report (`super::fault`), and
+    /// what copied-page syncs scope to (`super::copied::Used::texture`); unset for any other.
     over: OnceLock<(Weak<RtBuffer>, Range<u64>)>,
+    /// Set where this texture (or its parent, for a view) was created as a two-plane texture over
+    /// a buffer (`RtBuffer::ycbcr_texture`), so copied-page syncs cover the backing buffer's full
+    /// byte span rather than plane 0 alone.
+    two_plane: OnceLock<()>,
     /// The buffer of the platform's own it lies over, a device-placed texture buffer's
     /// ([`make_texture_buffer`]), and a view's of one: held, so it goes with the last of them;
     /// unset for any other.
@@ -484,6 +489,16 @@ impl RtTexture {
         let _ = self.over.set((buffer, bytes));
     }
 
+    /// Notes that it was made as a two-plane texture over a buffer (`RtBuffer::ycbcr_texture`).
+    pub(super) fn set_two_plane(&self) {
+        let _ = self.two_plane.set(());
+    }
+
+    /// Whether it (or its parent, for a view) was made as a two-plane texture over a buffer.
+    pub(super) fn is_two_plane(&self) -> bool {
+        self.two_plane.get().is_some()
+    }
+
     /// The host's read-back (`reims_vgpu`'s `ApiPlatform::read_pixels`): the whole of level 0 and
     /// slice 0 into `dst`, rows `bytes_per_row` apart, through rt's `getBytes:`. Where rt refuses
     /// it (a Private texture among them), `dst` is left as it was, counted under rt's kind.
@@ -630,6 +645,7 @@ impl RtObj<RtTexture> {
             tiled: self.tiled.clone(),
             copied: self.copied.clone(),
             over: self.over.clone(),
+            two_plane: self.two_plane.clone(),
             held: match self.held.get() {
                 Some(buffer) => OnceLock::from(buffer.clone_ref()),
                 None => OnceLock::new(),
@@ -994,6 +1010,7 @@ fn answered(
         tiled: OnceLock::new(),
         copied: OnceLock::new(),
         over: OnceLock::new(),
+        two_plane: OnceLock::new(),
         held: OnceLock::new(),
     })
 }
@@ -1060,6 +1077,7 @@ pub(super) fn drawable(
         tiled: OnceLock::new(),
         copied: OnceLock::new(),
         over: OnceLock::new(),
+        two_plane: OnceLock::new(),
         held: OnceLock::new(),
     });
     super::fault::name_role_texture(&drawable, super::fault::Role::SwapchainImage);

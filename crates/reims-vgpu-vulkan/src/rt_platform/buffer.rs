@@ -167,9 +167,10 @@
 //! each completion of a
 //! command buffer whose uses of it can write it, before its completed handlers run or a waiter
 //! returns, the bytes the GPU changed in the copy are written into the pages where the CPU did not
-//! change them since, a byte both changed keeping the CPU's. A blit syncs only the byte ranges it
-//! reads or writes, rounded out to 4 KiB chunks, up to 16 ranges a copy and command buffer; every
-//! other use syncs the whole of the copy (`super::copied`, "By the bytes a blit reaches"). A
+//! change them since, a byte both changed keeping the CPU's. Blits, buffer bindings and
+//! buffer-backed textures sync only the byte ranges they reach, rounded out to 4 KiB chunks, up to
+//! 64 ranges a copy and command buffer; heaps, textures not over a live buffer, ranges past 64 and
+//! escaped copies sync the whole of the copy (`super::copied`, "By the bytes each use reaches"). A
 //! Managed buffer's `didModifyRange:` over a copy, on a GPU where rt keeps a device copy, copies
 //! the range in as it is named (`super::copied`, "Named to a device copy"). The import's
 //! deallocator runs as the copy goes, after the objects over it and every command buffer that
@@ -2910,7 +2911,11 @@ impl RtObj<RtBuffer> {
         let over = |made: &rt::Buffer, d: &rt::TextureDescriptor, index: Option<u32>| {
             made.new_ycbcr_texture(d, index, planes, conversion)
         };
-        self.texture_made(sel, descriptor, planes[0], texture::STORAGE_BITS, over)
+        let texture = self.texture_made(sel, descriptor, planes[0], texture::STORAGE_BITS, over);
+        if let Some(tex) = &texture {
+            tex.set_two_plane();
+        }
+        texture
     }
 
     /// The texture `over` makes of the buffer's rt buffer, rt's descriptor and its index, lying
@@ -7263,5 +7268,83 @@ mod tests {
                 set.len()
             );
         }
+    }
+
+    /// A buffer pinned over one page of a two-page copy, used through `SynchronizeResource`
+    /// (`Used::buffer`), syncs its own page alone and leaves the sibling page untouched.
+    #[test]
+    fn a_pinned_sub_buffer_syncs_only_its_own_chunks_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+        use crate::core::platform::blit::ResourceRef;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align((2 * page).to_usize(), page.to_usize())
+            .expect("a two-page layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, never freed.
+        unsafe { memory.write_bytes(0x11, (2 * page).to_usize()) };
+        let pages = HostPtr::from_ptr(memory);
+        POINTER_REFUSED.set(true);
+        let known = import_known(
+            &device,
+            "sub-buffer scope test",
+            pages,
+            2 * page,
+            PagesAccess::Writable,
+            || {},
+        );
+        POINTER_REFUSED.set(false);
+        let (block, _, at) = known.expect("an import known to the device");
+        let copy = block.contents.expect("rt's mapping of the copy");
+        let copy = HostPtr::from_ptr(copy.as_ptr());
+        let desc = BufferDesc {
+            length: 256,
+            pin_block: Some(block.id.get()),
+            ..pinned(at + page, 0, None)
+        };
+        let sub = device
+            .new_buffer(desc)
+            .expect("never a raise")
+            .expect("a sub-buffer pinned on page 1");
+        // Write into page 0 (outside `sub`) and page 1 (inside `sub`) on both CPU and copy.
+        // SAFETY: both offsets lie within the two-page allocations; no command buffer is in flight.
+        unsafe {
+            pages.as_ptr::<u8>().write_bytes(0x22, 64);
+            pages
+                .wrapping_add(page)
+                .as_ptr::<u8>()
+                .write_bytes(0x44, 64);
+            copy.wrapping_add(128).as_ptr::<u8>().write_bytes(0x33, 64);
+            copy.wrapping_add(page + 128)
+                .as_ptr::<u8>()
+                .write_bytes(0x55, 64);
+        }
+        blit_and_wait(
+            &queue,
+            vec![BlitCmd::SynchronizeResource {
+                resource: Some(ResourceRef::Buffer(&sub)),
+            }],
+        );
+        assert_eq!(read(copy, 64), [0x11; 64], "page 0 not copied in");
+        assert_eq!(
+            read(pages.wrapping_add(128), 64),
+            [0x11; 64],
+            "page 0 not merged back"
+        );
+        assert_eq!(
+            read(copy.wrapping_add(page), 64),
+            [0x44; 64],
+            "page 1 copied in"
+        );
+        assert_eq!(
+            read(pages.wrapping_add(page + 128), 64),
+            [0x55; 64],
+            "page 1 merged back"
+        );
     }
 }

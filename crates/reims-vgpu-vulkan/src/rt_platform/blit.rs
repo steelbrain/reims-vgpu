@@ -145,7 +145,7 @@ impl RtBlitEncoder {
             }
             | BlitCmd::SynchronizeTexture { texture, .. } => {
                 self.kept.takes().used(texture);
-                self.kept.copies().add(texture.copied(), true);
+                self.kept.copies().texture(texture, true);
                 (None, None)
             }
             BlitCmd::SynchronizeResource {
@@ -443,7 +443,8 @@ fn copy_bytes(
     if buffer.copied().is_some() {
         match buffer_image_ranges(texture.rt().descriptor(), size, lies, option) {
             Some(ranges) => used.buffer_ranges(buffer, !into, ranges),
-            None => used.add(buffer.copied(), !into),
+            None if into => used.buffer_read(buffer),
+            None => used.buffer(buffer),
         }
     }
     Ok(())

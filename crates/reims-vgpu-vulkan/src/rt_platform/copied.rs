@@ -24,23 +24,25 @@
 //!   shader-write or atomic usage bound to a shader's slot and a resource declared for writing
 //!   can; an index, indirect or tessellation factor buffer, a blit's source, another texture
 //!   bound to a shader's slot and a resource declared for reading alone cannot.
-//! - **By the bytes a blit reaches** ([`Used::buffer_ranges`]): a blit's copy between buffers, a
-//!   fill of a buffer, and a copy between a buffer and a texture whose rows and images of the
-//!   texture's format say where its bytes lie (`super::blit`'s `buffer_image_ranges`) each note
-//!   the byte ranges of the copy they read or write, of any buffer over it (the copy's own, a
-//!   heap's in it, one pinned in it), joined where they touch, at most [`MAX_RANGES`] apart a
-//!   copy and command buffer; a sync goes through each range's 4 KiB chunks alone ("Compared a
-//!   chunk at a time"). Every other use reaches every byte, and syncs the whole of the copy: a
-//!   buffer bound to a shader's slot or declared with `useResource:`, whose shader may reach any
-//!   byte through its address; an index, indirect or tessellation factor buffer, whose bytes the
-//!   GPU reads where the arguments say as the work runs; a texture or a heap over the copy, an
-//!   attachment, a visibility result buffer, whose bytes no range names; a synchronize of a
-//!   buffer, which writes all of it; a copy between a buffer and a texture of a combined depth
-//!   and stencil format with no option, which names neither aspect's bytes; a range apart from
-//!   [`MAX_RANGES`] others; and an escaped copy (below). A copy of pages whose GPU writes are
-//!   dropped is written whole, whatever its uses reach, at a commit whose uses can write it, at
-//!   each sync while such a command buffer is in flight and at the first after ("Writes
-//!   dropped"), and one of unchanging pages whole again at each completion ("Unchanging pages").
+//! - **By the bytes each use reaches** ([`Used::buffer_ranges`], [`Used::buffer`],
+//!   [`Used::buffer_read`], [`Used::texture`]): a blit's copy between buffers, a fill of a
+//!   buffer, and a copy between a buffer and a texture whose rows and images of the texture's
+//!   format say where its bytes lie (`super::blit`'s `buffer_image_ranges`) each note the exact
+//!   byte ranges of the copy they read or write. A buffer bound to a shader's slot, used as an
+//!   index, indirect, tessellation factor or visibility result buffer, synchronized, copied in a
+//!   combined depth-and-stencil blit with no option, or declared with `useResource:` notes that
+//!   buffer's own byte span within its copy (`offset..offset + byte_length`), where its rt buffer
+//!   exists. A texture over a live buffer (`RtTexture::over`) notes its texel byte range within
+//!   that buffer's copy (or the backing buffer's full byte span for two-plane textures whose
+//!   `over()` records plane 0 alone, or when `over()` is empty). Ranges are joined where they
+//!   touch, at most [`MAX_RANGES`] apart a copy and command buffer; a sync goes through each
+//!   range's 4 KiB chunks alone ("Compared a chunk at a time"). Every other use reaches every
+//!   byte, and syncs the whole of the copy: a heap over the copy, a texture over a heap or whose
+//!   backing buffer went, a buffer with no rt buffer yet, a range apart from [`MAX_RANGES`]
+//!   others, and an escaped copy (below). A copy of pages whose GPU writes are dropped is written
+//!   whole, whatever its uses reach, at a commit whose uses can write it, at each sync while such
+//!   a command buffer is in flight and at the first after ("Writes dropped"), and one of
+//!   unchanging pages whole again at each completion ("Unchanging pages").
 //! - **Named to a device copy** ([`modified`]): a Managed buffer over a copy, on a GPU with memory
 //!   of its own, has a device copy of rt's, which rt fills from the copy with the ranges
 //!   `didModifyRange:` named, at the next commit of any command buffer, one that uses no object
@@ -563,7 +565,7 @@ pub(super) struct CopyUse {
 /// The most byte ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
 /// from that many takes every byte of the copy, so a sync goes through at most as many runs of
 /// chunks, plus one for the other side's.
-const MAX_RANGES: usize = 16;
+const MAX_RANGES: usize = 64;
 
 /// The bytes of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -725,16 +727,56 @@ impl Used {
         });
     }
 
-    /// The command buffer uses `buffer` where its work can write it (bound to a shader's slot, a
-    /// synchronize): its copy, where it lies over one.
+    /// Records `span` of `copied` (writing where `writes`), or every byte where `span` is `None`.
+    fn add_span(&self, copied: &Arc<Copied>, writes: bool, span: Option<(u64, Range<u64>)>) {
+        match span {
+            Some((offset, range)) => {
+                self.add_ranges(copied, writes, offset, std::iter::once(range));
+            }
+            None => self.add(Some(copied), writes),
+        }
+    }
+
+    /// Notes `buffer`'s own byte span within its copy, writing where `writes` (or the whole copy
+    /// where its rt buffer is not yet made).
+    fn buffer_use(&self, buffer: &RtBuffer, writes: bool) {
+        let Some(copied) = buffer.copied() else {
+            return;
+        };
+        let span = buffer_span(
+            buffer.made_rt().map(rt::Buffer::offset),
+            buffer.byte_length(),
+        );
+        self.add_span(copied, writes, span);
+    }
+
+    /// The command buffer uses `buffer` where its work can write it (bound to a shader's slot,
+    /// visibility result, synchronize): the buffer's own byte span within its copy, where it lies
+    /// over one (or the whole copy if its rt buffer is not yet made).
     pub(super) fn buffer(&self, buffer: &RtBuffer) {
-        self.add(buffer.copied(), true);
+        self.buffer_use(buffer, true);
     }
 
     /// The command buffer's work reads `buffer` alone (as indices, as an indirect or tessellation
-    /// factor buffer): its copy, where it lies over one.
+    /// factor buffer): the buffer's own byte span within its copy, where it lies over one (or the
+    /// whole copy if its rt buffer is not yet made).
     pub(super) fn buffer_read(&self, buffer: &RtBuffer) {
-        self.add(buffer.copied(), false);
+        self.buffer_use(buffer, false);
+    }
+
+    /// The command buffer's work uses `texture`, writing where `writes`: its byte span within its
+    /// backing buffer's copy when known (full buffer span for two-plane textures whose `over()`
+    /// records plane 0 alone, or when `over()` is empty), else the whole copy.
+    pub(super) fn texture(&self, texture: &super::texture::RtTexture, writes: bool) {
+        let Some(copied) = texture.copied() else {
+            return;
+        };
+        let over = texture.over().and_then(|(weak_buf, range)| {
+            let buf = weak_buf.upgrade()?;
+            let rt_buf = buf.made_rt()?;
+            Some((rt_buf.offset(), buf.byte_length(), range))
+        });
+        self.add_span(copied, writes, texture_span(over, texture.is_two_plane()));
     }
 
     /// The command buffer uses `heap`, whose resources its work can write: its copy, where it lies
@@ -743,14 +785,15 @@ impl Used {
         self.add(heap.copied(), true);
     }
 
-    /// The command buffer declares `resource` for `usage` (`useResource:usage:`): its copy, where
-    /// it lies over one, in a use that can write it unless `usage` is reads alone
-    /// (`MTLResourceUsageRead`, `Sample`).
+    /// The command buffer declares `resource` for `usage` (`useResource:usage:`): its byte span
+    /// within its copy, where it lies over one, in a use that can write it unless `usage` is reads
+    /// alone (`MTLResourceUsageRead`, `Sample`).
     pub(super) fn resource(&self, resource: &ResourceRef<'_, RtPlatform>, usage: u64) {
         let reads_alone = usage != 0 && usage & !(USAGE_READ | USAGE_SAMPLE) == 0;
         match resource {
-            ResourceRef::Buffer(buffer) => self.add(buffer.copied(), !reads_alone),
-            ResourceRef::Texture(texture) => self.add(texture.copied(), !reads_alone),
+            ResourceRef::Buffer(buffer) if reads_alone => self.buffer_read(buffer),
+            ResourceRef::Buffer(buffer) => self.buffer(buffer),
+            ResourceRef::Texture(texture) => self.texture(texture, !reads_alone),
             ResourceRef::Icb(_) => {}
         }
     }
@@ -1252,6 +1295,29 @@ impl Copied {
         unsafe { std::ptr::copy_nonoverlapping(self.home.as_ptr(), self.copy.as_ptr(), self.len) };
         self.len.to_u64()
     }
+}
+
+/// The byte span `(offset, range)` of a buffer within its copy, or `None` when its rt buffer is
+/// not yet made (falling back to the whole copy).
+fn buffer_span(offset: Option<u64>, byte_length: u64) -> Option<(u64, Range<u64>)> {
+    offset.map(|offset| (offset, 0..byte_length))
+}
+
+/// The byte span `(offset, range)` of a texture within its copy, given its live backing buffer's
+/// `(buf_offset, buf_len, over_range)` and whether it was made as a two-plane texture (`over`
+/// records plane 0 alone, so two-plane textures and empty ranges span `0..buf_len`), or `None`
+/// when the texture is not over a live buffer (falling back to the whole copy).
+fn texture_span(
+    over: Option<(u64, u64, &Range<u64>)>,
+    two_plane: bool,
+) -> Option<(u64, Range<u64>)> {
+    let (buf_offset, buf_len, range) = over?;
+    let span = if two_plane || range.is_empty() {
+        0..buf_len
+    } else {
+        range.clone()
+    };
+    Some((buf_offset, span))
 }
 
 /// The chunk at `from` read into `into` with a raw copy, as memory others write at any time is
@@ -1898,5 +1964,102 @@ mod tests {
             chunk,
             "the chunk read alone again"
         );
+    }
+
+    /// Buffer and texture span scoping syncs only the resource's own chunks at a non-zero offset,
+    /// leaving sibling chunks in the same copy untouched, while two-plane textures, empty `over()`
+    /// ranges, unbacked buffers (`made_rt() == None`) and heap/unbacked textures keep their
+    /// conservative fallbacks.
+    #[test]
+    fn buffer_and_texture_spans_scope_syncs_and_keep_fallbacks() {
+        let mut pages = chunks(4);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).expect("the pages");
+        let len = 4 * CHUNK;
+        let c = CHUNK.to_u64();
+        // SAFETY: the pages are the test's own, written below only through `home`.
+        unsafe { home.as_ptr().write_bytes(0x11, len) };
+        // SAFETY: the pages live until the test's end, past the copy.
+        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.expect("a copy"));
+
+        // 1. Sub-buffer at non-zero offset (chunk 1) leaves chunks 0, 2, 3 untouched.
+        let used = Used::default();
+        used.add_span(&copied, true, buffer_span(Some(c), 256));
+        let uses = used.take();
+        assert_eq!(
+            uses[0].writes,
+            Ranges::Known(std::iter::once(CHUNK..CHUNK + 256).collect())
+        );
+        // SAFETY: offsets lie within `len`.
+        unsafe {
+            home.as_ptr().write(0x22);
+            home.as_ptr().add(CHUNK).write(0x33);
+            copied.copy.as_ptr().add(8).write(0x44);
+            copied.copy.as_ptr().add(CHUNK + 8).write(0x55);
+        }
+        copy_in(&uses);
+        merge_back(&uses, false);
+        assert_eq!(bytes(copied.copy, 1), [0x11], "chunk 0 not copied in");
+        assert_eq!(
+            bytes(copied.copy, CHUNK + 1)[CHUNK],
+            0x33,
+            "chunk 1 copied in"
+        );
+        assert_eq!(bytes(home, 9)[8], 0x11, "chunk 0 not merged back");
+        assert_eq!(
+            bytes(home, CHUNK + 9)[CHUNK + 8],
+            0x55,
+            "chunk 1 merged back"
+        );
+
+        // 2. Buffer with no rt buffer falls back to the whole copy.
+        let used = Used::default();
+        used.add_span(&copied, false, buffer_span(None, 256));
+        let uses = used.take();
+        assert_eq!(uses[0].reads, Ranges::All);
+        assert!(uses[0].writes.is_empty());
+
+        // 3. Single-plane texture over a sub-buffer syncs only its texel range (chunk 2).
+        let used = Used::default();
+        let tex_range = c..2 * c;
+        used.add_span(
+            &copied,
+            false,
+            texture_span(Some((c, 2 * c, &tex_range)), false),
+        );
+        let uses = used.take();
+        assert_eq!(
+            uses[0].reads,
+            Ranges::Known(std::iter::once(2 * CHUNK..3 * CHUNK).collect())
+        );
+
+        // 4. Two-plane texture covers the entire backing buffer (chunks 1..3), not just plane 0.
+        let used = Used::default();
+        let plane0 = 0..c;
+        used.add_span(&copied, true, texture_span(Some((c, 2 * c, &plane0)), true));
+        let uses = used.take();
+        assert_eq!(
+            uses[0].writes,
+            Ranges::Known(std::iter::once(CHUNK..3 * CHUNK).collect())
+        );
+
+        // 5. Empty `over()` range spans the full backing buffer; missing backing buffer -> `All`.
+        let used = Used::default();
+        let empty = 0..0;
+        used.add_span(
+            &copied,
+            false,
+            texture_span(Some((c, 2 * c, &empty)), false),
+        );
+        let uses = used.take();
+        assert_eq!(
+            uses[0].reads,
+            Ranges::Known(std::iter::once(CHUNK..3 * CHUNK).collect())
+        );
+
+        let used = Used::default();
+        used.add_span(&copied, true, texture_span(None, false));
+        let uses = used.take();
+        assert_eq!(uses[0].reads, Ranges::All);
+        assert_eq!(uses[0].writes, Ranges::All);
     }
 }

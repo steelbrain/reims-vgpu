@@ -1049,7 +1049,7 @@ impl Kept {
             Use::Blitted => false,
             Use::Rendered | Use::BlittedInto => true,
         };
-        self.4.add(texture.copied(), writes);
+        self.4.texture(texture, writes);
     }
 
     /// Fails the command buffer with `Internal` (1), unless it was failed already: a dispatch of
