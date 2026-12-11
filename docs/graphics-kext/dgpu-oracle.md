@@ -3037,11 +3037,29 @@ buffer that failed with every encoder run spans what the same buffer that comple
 the Intel's, which runs every encoder before it fails, spans most of its completed form's. Only
 the watchdog's timeout spans 0 *(class 3)*.
 
+`InvalidResource` was measured on the M3 Max under macOS 27.0.1 alone, in metal2vulkan's
+conformance cases `command-buffer-error-times` and `command-buffer-error-work`, five runs each,
+whose records are `crates/metal2vulkan-conformance/recordings/command-buffer-error-times.json`
+and `command-buffer-error-work.json` in that repository (at 6560f75410). Each case commits one
+buffer with a fill, a blit from a `Memoryless` texture and a fill, each in an encoder of its
+own, then a buffer of one fill on the same queue. The first buffer reports status Error with
+`InvalidResource`, a positive `GPUStartTime` and `GPUEndTime`, the end at or after the start, and
+a span that is not zero; the next buffer completes, with times of the same shape. The records
+keep only that shape, not the times. Which of the failed buffer's other work lands is undefined
+in Metal's documentation. The M3 Max kept the work and the event signals up to the buffer's last
+event signal before the failing encoder and dropped the rest: with no signal in the buffer,
+neither fill landed; with a shared event signalled after the first fill's encoder and after the
+last encoder, the first fill landed and the event read the first signal's value, and the second
+fill and the second signal did not land.
+
 What our stack does: the host's `CB_COMPLETE` carries the GPU times the platform gives a failed
 buffer as it gives them, 0 for each where it gives none: one whose work never ran, or that a
 reset cut (`graphics/completion.rs`, held by `decode/cmdbuf.rs`'s
 `a_failed_buffer_s_record_keeps_the_gpu_times_its_platform_gave`). The bundle answers them as it
-answers a completed buffer's (`rgfxNoteGPUTimes:`).
+answers a completed buffer's (`rgfxNoteGPUTimes:`). Which of a buffer's other work lands once it
+ends with `InvalidResource` is not emulated: the Vulkan platform's runtime records nothing for
+the refused command and runs every other command of the buffer, its event signals included, as
+it runs a buffer that completes (metal2vulkan's `docs/API.md`, its accepted differences).
 
 ## Not measured
 
