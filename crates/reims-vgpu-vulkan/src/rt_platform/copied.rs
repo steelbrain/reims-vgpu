@@ -2113,7 +2113,10 @@ mod tests {
         let used = Used::default();
         used.add_ranges(&copied, true, CHUNK.to_u64(), std::iter::once(0..256));
         let uses = used.take();
-        assert_eq!(uses[0].writes, Ranges::Known(vec![CHUNK..CHUNK + 256]));
+        assert_eq!(
+            uses[0].writes,
+            Ranges::Known(std::iter::once(CHUNK..CHUNK + 256).collect())
+        );
         // The GPU writes a byte inside the buffer and one in the last chunk.
         // SAFETY: inside the copy.
         unsafe {
