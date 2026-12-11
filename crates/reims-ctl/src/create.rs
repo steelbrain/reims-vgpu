@@ -78,6 +78,8 @@ pub enum DiskSource {
 pub struct Spec {
     pub name: String,
     pub dir: Option<PathBuf>,
+    /// The QEMU binary the VM runs, in place of the one reims-ctl installed for its profile.
+    pub qemu: Option<PathBuf>,
     pub profile: Option<Profile>,
     pub cpus: Option<u32>,
     pub memory_mib: Option<u64>,
@@ -102,6 +104,14 @@ pub struct Spec {
     /// The macOS installer's language, as NVRAM's prev-lang:kbd holds it (`en-US:0`); empty
     /// leaves it unset, so the installer asks.
     pub prev_lang: String,
+    /// The accelerator, QEMU's `-accel` value, in place of the profile's.
+    pub accel: Option<String>,
+    /// The guest's CPU, QEMU's `-cpu` value, in place of reims-ctl's.
+    pub cpu: Option<String>,
+    /// reims-vgpu's device's option ROM, in place of the one reims-ctl carries.
+    pub graphics_rom: Option<PathBuf>,
+    /// Keep the OpenCore image given as it is: no start makes it a new one.
+    pub keep_opencore: bool,
     // vmapple
     /// The IPSW an arm64 VM's macOS is restored from: its path, or `latest`, the current macOS,
     /// downloaded from Apple (ipsw.rs).
@@ -113,6 +123,7 @@ impl Spec {
         Spec {
             name: name.into(),
             dir: None,
+            qemu: None,
             profile: None,
             cpus: None,
             memory_mib: None,
@@ -130,6 +141,10 @@ impl Spec {
             opencore: None,
             installer: None,
             prev_lang: String::new(),
+            accel: None,
+            cpu: None,
+            graphics_rom: None,
+            keep_opencore: false,
             ipsw: None,
         }
     }
@@ -204,6 +219,16 @@ pub fn create_with(
     if let Some(m) = &spec.mac {
         check_mac(m)?;
     }
+    for (what, p) in [
+        ("the QEMU", spec.qemu.as_ref()),
+        ("the graphics ROM", spec.graphics_rom.as_ref()),
+    ] {
+        if let Some(p) = p
+            && !p.is_file()
+        {
+            bail!("{what} {} does not exist", p.display());
+        }
+    }
     let graphics = spec.graphics.unwrap_or_default();
     spec.display.check_on(graphics)?;
     if Registry::load()?.find(&spec.name).is_some() {
@@ -218,6 +243,16 @@ pub fn create_with(
         bail!("{}", crate::host::UNSUPPORTED);
     }
     if profile == Profile::VmappleArm64 {
+        if spec.accel.is_some()
+            || spec.cpu.is_some()
+            || spec.graphics_rom.is_some()
+            || spec.keep_opencore
+        {
+            bail!(
+                "--accel, --cpu, --graphics-rom and --keep-opencore are for x86-64 VMs: an arm64 \
+                 VM boots Ambrosia"
+            );
+        }
         return create_vmapple(spec, progress, restorer, cancel);
     }
     if spec.ipsw.is_some() {
@@ -1134,6 +1169,7 @@ fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageF
         memory_mib: spec.memory_mib.unwrap_or_else(default_memory_mib),
         disk,
         disk_format,
+        qemu: spec.qemu.clone(),
         stop_timeout_secs: 90,
         extra_args: vec![],
         graphics: Some(spec.graphics.unwrap_or_default()),
@@ -1461,6 +1497,10 @@ fn make_q35(
         installer,
         cpu_model: default_cpu_model(),
         cpu_flags: default_cpu_flags(),
+        accel: spec.accel.clone(),
+        cpu: spec.cpu.clone(),
+        graphics_rom: spec.graphics_rom.clone(),
+        keep_opencore: spec.keep_opencore,
         disk_controller: Some(DiskController::Nvme),
         disk_port: 3,
     });

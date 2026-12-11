@@ -839,7 +839,7 @@ fn sata_disk(vm: &Vm, q: &Q35, installer: &Path) -> String {
 pub fn warnings(vm: &Vm, host: Host) -> Vec<String> {
     let mut w = Vec::new();
     if vm.config.audio.enabled
-        && let Ok(qemu) = crate::install::qemu_binary(vm.config.profile)
+        && let Ok(qemu) = qemu_for(vm)
     {
         let backend = vm.config.audio.backend.clone().unwrap_or_else(|| {
             crate::install::default_audio_backend(&crate::install::audio_backends(&qemu))
@@ -1029,8 +1029,32 @@ fn rotate(path: &Path) {
     let _ = std::fs::rename(path, nth(1));
 }
 
+/// The QEMU binary a VM runs: the one its settings name, relative to its directory unless
+/// absolute, or the one reims-ctl installed for its profile (or `REIMS_CTL_QEMU` names).
+fn qemu_for(vm: &Vm) -> Result<std::path::PathBuf> {
+    match &vm.config.qemu {
+        Some(p) => {
+            let p = vm.path(p);
+            if !p.is_file() {
+                bail!("the QEMU {} its settings name is missing", p.display());
+            }
+            Ok(p)
+        }
+        None => crate::install::qemu_binary(vm.config.profile),
+    }
+}
+
+/// [`qemu_for`] for printing a command, where the VM's own binary need not be there yet: its
+/// path as given, or where the installed one would be.
+fn qemu_for_or_default(vm: &Vm) -> std::path::PathBuf {
+    match &vm.config.qemu {
+        Some(p) => vm.path(p),
+        None => crate::install::qemu_binary_or_default(vm.config.profile),
+    }
+}
+
 pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
-    let qemu = crate::install::qemu_binary(vm.config.profile)?;
+    let qemu = qemu_for(vm)?;
     let backends = crate::install::audio_backends(&qemu);
     let audio_backend = crate::install::default_audio_backend(&backends);
     if vm.config.audio.enabled
@@ -1225,7 +1249,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
     let _ = trim_aux(vm);
     let vm = &as_started(vm, host, &crate::gpu::probes);
     let ctx = context(vm, host).unwrap_or_else(|_| {
-        let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
+        let qemu = qemu_for_or_default(vm);
         let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
         let cpu_extra_features = cpu_extra_features(vm);
@@ -1405,6 +1429,9 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     // An update's change that waited while the VM ran (crate::migrate).
     crate::migrate::at_start(vm, progress);
     w.extend(move_to_nvme(vm, progress));
+    if vm.config.q35.as_ref().is_some_and(|q| q.keep_opencore) {
+        return w;
+    }
     let name = vm.name().to_string();
     if crate::opencore::holds_unused_guest_kexts(vm) {
         let graphics = vm.config.graphics().name();

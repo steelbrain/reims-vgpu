@@ -403,7 +403,9 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("memory-backend-ram,id=ram,size={mem},share=on"),
         ]);
     }
-    let accel = if c.profile.accel(ctx.host) == "whpx" && ctx.whpx_nested_virt_off {
+    let accel = if let Some(accel) = &q.accel {
+        accel.as_str()
+    } else if c.profile.accel(ctx.host) == "whpx" && ctx.whpx_nested_virt_off {
         "whpx,nested-virt=off"
     } else {
         c.profile.accel(ctx.host)
@@ -466,6 +468,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         cpu.push(',');
         cpu.push_str(flag);
     }
+    let cpu = q.cpu.clone().unwrap_or(cpu);
     push(&["-cpu", &cpu]);
     push(&[
         "-smp",
@@ -619,15 +622,21 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         // Every display the device takes, with the VM's count plugged in at the start, which
         // `reims-ctl displays` changes while it runs; and the windows' first sizes only where they
         // are not the device's own, 1920x1080.
-        Graphics::ReimsVgpu => format!(
-            "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays={DISPLAYS_MAX},\
-             connected={}{}",
-            optp(&ctx.graphics_rom),
-            c.display.qemu_connected(),
-            c.display
-                .qemu_resolution_of(DISPLAYS_MAX)
-                .map_or(String::new(), |r| format!(",resolution={}", opt(&r)))
-        ),
+        Graphics::ReimsVgpu => {
+            let rom = q
+                .graphics_rom
+                .as_ref()
+                .map_or_else(|| ctx.graphics_rom.clone(), |r| vm.path(r));
+            format!(
+                "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays={DISPLAYS_MAX},\
+                 connected={}{}",
+                optp(&rom),
+                c.display.qemu_connected(),
+                c.display
+                    .qemu_resolution_of(DISPLAYS_MAX)
+                    .map_or(String::new(), |r| format!(",resolution={}", opt(&r)))
+            )
+        }
         Graphics::VmwareSvga => "vmware-svga,id=gfx,bus=pcie.0,addr=0x4".into(),
     };
     push(&["-device", &gfx]);
@@ -1039,6 +1048,7 @@ pub(crate) mod tests {
                 memory_mib: 12288,
                 disk: "disk.qcow2".into(),
                 disk_format: ImageFormat::Qcow2,
+                qemu: None,
                 stop_timeout_secs: 90,
                 extra_args: vec![],
                 graphics: None,
@@ -1060,6 +1070,10 @@ pub(crate) mod tests {
                     installer: None,
                     cpu_model: default_cpu_model(),
                     cpu_flags: default_cpu_flags(),
+                    accel: None,
+                    cpu: None,
+                    graphics_rom: None,
+                    keep_opencore: false,
                     disk_controller: Some(DiskController::Ahci),
                     disk_port: 3,
                 }),
