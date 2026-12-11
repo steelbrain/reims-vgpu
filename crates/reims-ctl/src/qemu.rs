@@ -1188,8 +1188,6 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// An arm64 VM on an x86-64 Linux host: vmapple under TCG, a thread for each vCPU, in memfd
-    /// RAM, which the library on Linux needs.
     /// A VM whose settings name a QEMU, accelerator, CPU, option ROM or kept OpenCore image of its
     /// own, as a reims-ctl of 2026-12-11 wrote them ([`crate::vm::RETIRED_PER_VM`]), runs with the
     /// command line of the same VM naming none, on a Linux host and on a Windows one.
@@ -1228,6 +1226,8 @@ pub(crate) mod tests {
         }
     }
 
+    /// An arm64 VM on an x86-64 Linux host: vmapple under TCG, a thread for each vCPU, in memfd
+    /// RAM, which the library on Linux needs.
     #[test]
     fn arm64_on_x86_64_linux_runs_on_tcg() {
         let inv = invocation(&arm64_vm(), &arm64_ctx(linux())).unwrap();
