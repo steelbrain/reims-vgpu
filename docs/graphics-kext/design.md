@@ -6587,10 +6587,17 @@ Where the host's GPU cannot import the pages as they are, the rt platform
 copies an unchanging block's pages into its copy once, as the view is made,
 and never compares them: it writes the whole copy again from the pages only at
 the completion of a command buffer that can write it, which drops the GPU's
-writes (`crates/reims-vgpu-vulkan/src/rt_platform/copied.rs`). A copy of any
-other read-only block has no base either: the whole of its pages is written
-into it at each commit that uses it, with no compare, which drops the GPU's
-writes there.
+writes (`crates/reims-vgpu-vulkan/src/rt_platform/copied.rs`), whatever bytes
+its uses reach. A copy of any other read-only block has no base either, and is
+written from its pages with no compare: whole at a commit whose uses can write
+it, at each commit that uses it while such a command buffer is in flight, and
+at the first one after the last of them completed; at any other commit, only
+the 4 KiB chunks its uses reach (`copied.rs`, "Writes dropped" and "By the
+bytes each use reaches"): the bytes a blit reads, every byte of a buffer read
+as indices, indirect arguments or tessellation factors or declared for reading
+alone, and the bytes a texture over a buffer lies over where nothing writes
+it. Either way the GPU's writes there are dropped: the chunks a command buffer
+reaches hold the pages' bytes.
 
 Memory that is neither takes a read-only block, as before, with why not in
 `PagesBlock`'s third input from bit 8 (`kRgfxPagesWhyShift`), which the kext
