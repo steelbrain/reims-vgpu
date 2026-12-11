@@ -466,9 +466,13 @@ impl RtTexture {
 
     /// Whether a shader can write it, bound to a slot: of shader-write or shader-atomic usage,
     /// which `Unknown` answers too (the module's docs, "Answers"). rt makes a texture of no
-    /// such usage with no storage usage, so no shader writes it (`super::copied`'s docs).
+    /// such usage with no storage usage. A YCbCr texture over both planes has no storage
+    /// element at its index even where it answers ShaderWrite. A pass may still store into
+    /// the planes, through attachments or the store kernel's own elements.
     pub(super) fn shader_writes(&self) -> bool {
         self.usage & (USAGE_SHADER_WRITE | USAGE_SHADER_ATOMIC) != 0
+            && !(self.is_two_plane()
+                && metal2vulkan::metal::format::ycbcr(self.rt().descriptor().pixel_format))
     }
 
     /// Makes it a tiled texture the platform takes itself, taking its bytes as `tiled` says
