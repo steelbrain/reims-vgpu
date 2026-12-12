@@ -3244,7 +3244,9 @@ pub(crate) mod tests {
     /// the bad cluster's mark; the entry of A's executable's directory naming no cluster or one
     /// past the volume; and the boot sector's fields naming no cluster, no FAT or a FAT past the
     /// image. Where A's executable's own chain loops or leaves the volume, its replacement is
-    /// refused, naming that.
+    /// refused, naming that. The directory entry's rows check only that the replacement is
+    /// refused, whatever the error, and the boot sector's rows only that nothing panics, loops or
+    /// writes past the volume, whatever the reads and the replacement answer.
     #[test]
     fn a_corrupt_volume_is_an_error_never_a_panic_a_loop_or_a_write_past_it() {
         let env = crate::testenv::Env::new("merge-corrupt");
