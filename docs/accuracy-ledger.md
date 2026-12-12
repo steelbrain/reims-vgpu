@@ -269,8 +269,14 @@ usage, Metal's unknown usage among it (rt's `TextureOverBuffer` gap); a view in 
 format, of a texture whose image holds no alpha plane, or that shaders read or a pass renders of a
 texture over a surface's two planes (rt's `TextureView` gap of `SecondPlane`); and a texture or
 view that shaders read through a swizzle other than each channel from itself (rt's `TwoPlaneUse`
-gap of `Swizzle`). A fragment function whose SIMD-group operations read, combine or count other
-lanes is made where the device reports `shaderQuadControl`
+gap of `Swizzle`). Among rt's gaps (`rt-refused-gap`), nothing encoded: on a device with the
+attachment feedback loop, a draw whose fragment function reads the alpha of such a texture over
+a surface's two planes as its colour attachment (`[[color(n)]]`, rt's `Draw` gap of
+`FetchedAttachment`), as its alpha plane is never in the feedback layout that read takes (a
+device without the loop refuses the function's state at its make). Since metal2vulkan
+754817b236, such a texture made with `RenderTarget` usage alone has no element through which a
+function reads its alpha plane (read from code). A fragment function whose SIMD-group operations
+read, combine or count other lanes is made where the device reports `shaderQuadControl`
 (`VK_KHR_shader_quad_control`), its quads run whole, helpers included, as Metal runs them, and
 is refused elsewhere (`Translation-SubgroupOperations`): metal2vulkan measured KosmicKrisp on
 the M3 Max and the UHD 630's Windows driver without it, and RADV, ANV, NVIDIA and lavapipe with
