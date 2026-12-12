@@ -39,9 +39,9 @@ pub(crate) const RETIRED: [&str; 10] = [
 /// The settings of a VM's own QEMU, accelerator, CPU, option ROM and OpenCore image that a
 /// reims-ctl of 2026-12-11 wrote: no VM chooses these. Each VM runs the QEMU, accelerator, CPU
 /// and ROM reims-ctl gives it, and a start keeps a raw OpenCore image of the user's own that
-/// loads the guest's kexts, replacing only their files, and leaves an image it makes new in the
-/// VM's directory as [`crate::opencore::OLD_IMAGE`] or [`crate::opencore::OLD_QCOW2`], by its
-/// format ([`crate::opencore::renew_keeping`]). A
+/// loads the guest's kexts, replacing only their files, and keeps an image it makes new: one in
+/// the VM's directory there as [`crate::opencore::OLD_IMAGE`] or [`crate::opencore::OLD_QCOW2`],
+/// by its format, and one elsewhere where it is ([`crate::opencore::renew_keeping`]). A
 /// VM whose settings name any of them is told once, at the first run of a reims-ctl without
 /// them ([`crate::migrate`], migration 7).
 pub(crate) const RETIRED_PER_VM: [&str; 5] = [

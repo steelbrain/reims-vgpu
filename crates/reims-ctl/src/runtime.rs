@@ -1387,9 +1387,9 @@ fn private_dir(d: &Path) -> Result<()> {
 /// them, or an older set of reims-vgpu's own kexts, as one an older reims-ctl made does after an
 /// update (one made before 11-08 lacks Graft), this reims-ctl's
 /// ([`crate::opencore::older_guest_kexts`]): a raw image of the user's own that loads them in
-/// order keeps everything else, and any other is made new, the old one staying in the VM's
-/// directory as [`crate::opencore::OLD_IMAGE`] or [`crate::opencore::OLD_QCOW2`], by its format.
-/// An image that lists none of
+/// order keeps everything else, and any other is made new, the old one kept: one in the VM's
+/// directory there as [`crate::opencore::OLD_IMAGE`] or [`crate::opencore::OLD_QCOW2`], by its
+/// format, and one elsewhere where it is. An image that lists none of
 /// reims-vgpu's kexts is warned of instead (`warnings`): the image may be one the user gave, whose
 /// own kexts, patches and settings a new one would not carry over. Notes go to `progress`, the
 /// new image's with what the kexts left in the guest; warnings are returned, for a start that

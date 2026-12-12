@@ -9,9 +9,10 @@
 //! new machine. reims-ctl keeps no copy of that identity: it is read from the old image's
 //! config.plist. A start's renewal, and a change of graphics's ([`renew_keeping`]), keep a raw
 //! image of the user's own that already loads the guest's kexts, in their order, replacing only
-//! their files on its FAT32 volume, so the kexts, drivers and patches of its own stay; an image
-//! they make new instead, raw or qcow2, stays in the VM's directory as [`OLD_IMAGE`] or
-//! [`OLD_QCOW2`].
+//! their files on its FAT32 volume, so the kexts, drivers and patches of its own stay. An image
+//! they make new instead, raw or qcow2, is kept: one in the VM's directory there as
+//! [`OLD_IMAGE`] or [`OLD_QCOW2`], and one elsewhere where it is; a file at that name that is not
+//! the image kept there stops the renewal ([`KeepsImage`]).
 //!
 //! An image is read as reims-util writes it: qcow2 (or raw), a GPT, and a FAT32 EFI system
 //! partition holding EFI/OC/config.plist.
@@ -781,8 +782,7 @@ fn renewal(
             .into());
         }
     }
-    writable_for_rename(&image);
-    if let Err(e) = std::fs::rename(&new, &image) {
+    if let Err(e) = rename_over(&new, &image) {
         let _ = std::fs::remove_file(&new);
         return Err(e).with_context(|| format!("replace {}", image.display()));
     }
@@ -1035,11 +1035,10 @@ fn keep_old(vm: &mut Vm, a: &OldImage, old: &Path) -> Result<String> {
                     paths::tilde(old)
                 ));
             }
-            writable_for_rename(&a.at);
-            if let Err(e) = std::fs::rename(from, &a.at) {
+            if let Err(e) = rename_over(from, &a.at) {
                 return Ok(format!(
                     "; its old image stays at {}, as it couldn't be moved to {at} ({e})",
-                    paths::tilde(from)
+                    paths::tilde(old)
                 ));
             }
             // A renewal stopped before this save leaves the old image there, unrecorded, which
@@ -1071,10 +1070,7 @@ fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_file(&part);
     let done = std::fs::hard_link(from, &part)
         .or_else(|_| std::fs::copy(from, &part).map(|_| ()))
-        .and_then(|()| {
-            writable_for_rename(to);
-            std::fs::rename(&part, to)
-        });
+        .and_then(|()| rename_over(&part, to));
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }
@@ -1285,8 +1281,7 @@ fn merge_guest_kexts(
                 );
             }
         }
-        writable_for_rename(&image);
-        std::fs::rename(&new, &image).with_context(|| format!("replace {}", image.display()))
+        rename_over(&new, &image).with_context(|| format!("replace {}", image.display()))
     })();
     if let Err(e) = written {
         let _ = std::fs::remove_file(&new);
@@ -1391,14 +1386,25 @@ fn tell_apart(name: &str, old: &Path, at: &Path, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Lets a rename replace the file at `p` where Windows would refuse it: Windows refuses a rename
-/// over a read-only file, as an image given read-only, or kept from one, may be. Elsewhere a
-/// rename needs no write permission on the file it replaces, and a link is left as it is: its
-/// target is not what the rename replaces.
-fn writable_for_rename(p: &Path) {
-    if cfg!(windows) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
-        let _ = crate::os::make_writable(p);
+/// Renames `from` over `to`. Windows refuses a rename over a read-only file, as an image given
+/// read-only, or kept from one, may be: there a read-only file at `to` is made writable first,
+/// and read-only again where the rename fails. The attribute is the file's, so each other name a
+/// hard link gives it is made writable with it. A link at `to` is left as it is: its target is
+/// not what the rename replaces. Elsewhere a rename needs no write permission on the file it
+/// replaces.
+fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    let read_only = std::fs::symlink_metadata(to)
+        .ok()
+        .filter(|m| cfg!(windows) && m.is_file() && m.permissions().readonly())
+        .map(|m| m.permissions());
+    if read_only.is_some() {
+        let _ = crate::os::make_writable(to);
     }
+    let renamed = std::fs::rename(from, to);
+    if let (Err(_), Some(perm)) = (&renamed, read_only) {
+        let _ = std::fs::set_permissions(to, perm);
+    }
+    renamed
 }
 
 /// OpenCore's configuration, on the image's EFI system partition.
@@ -3377,7 +3383,8 @@ pub(crate) mod tests {
     /// A start's renewal whose move of the old image to opencore.old.img fails, as one out of a
     /// directory that keeps its entries does, leaves it where it was, which the line names, and
     /// the VM's settings recording the image kept before, which is still there: the next renewal
-    /// that makes a raw image new replaces that one, its bytes being those recorded.
+    /// that makes a raw image new replaces that one, its bytes being those recorded. The line
+    /// names the old image as the VM's settings name it, '..' and all.
     #[cfg(unix)]
     #[test]
     fn a_failed_move_of_the_old_image_leaves_the_kept_one_recorded() {
@@ -3413,6 +3420,9 @@ pub(crate) mod tests {
             said.contains("its old image stays at") && said.contains("couldn't be moved to"),
             "{said}"
         );
+        // Named as the VM's settings named it.
+        let named = paths::tilde(&dir.join("sub/../sub/opencore.img"));
+        assert!(said.contains(&format!("stays at {named},")), "{said}");
         assert_eq!(std::fs::read(sub.join("opencore.img")).unwrap(), second);
         assert_eq!(std::fs::read(&kept).unwrap(), first);
         assert_eq!(recorded(), first_kept);
