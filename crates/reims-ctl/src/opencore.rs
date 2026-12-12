@@ -1109,9 +1109,10 @@ fn sha256_of(p: &Path) -> Result<String> {
 /// again at every start. So is one whose first enabled entry for a kext of the set loads it
 /// otherwise than reims-util's entry does ([`loads_as_the_set_does`]): with no executable, or
 /// another, OpenCore would load none of its code, and on other Darwin versions not where the set
-/// is meant to load. A file of the set whose chain on the volume a merge could not follow, or
-/// that is a directory, is an error ([`Fat32::file_chain`]), before the image is copied; so is
-/// an image larger than a merge copies ([`MERGE_MOST`]).
+/// is meant to load. So is one larger than a merge copies ([`MERGE_MOST`]), judged before the set's
+/// files are looked for on its volume, so no chain there that a merge could not follow stops its
+/// renewal. A file of the set whose chain on the volume a merge could not follow, or that is a
+/// directory, is an error ([`Fat32::file_chain`]), before the image is copied.
 fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static [Kext]>> {
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(None);
@@ -1122,6 +1123,9 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
     let set = prebuilt::set()?;
     let loaded = config.loaded_kexts();
     let disk = Disk::open(old, q.opencore_format)?;
+    if disk.size() > merge_most() {
+        return Ok(None);
+    }
     let fat = Fat32::open(&disk, esp(&disk)?)?;
     let mut last = None;
     for k in set {
@@ -1145,23 +1149,17 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
             fat.file_chain(&path, &e)?;
         }
     }
-    ensure!(
-        disk.size() <= merge_most(),
-        "{} is of {} MiB, more than a merge copies: 1 GiB, eight times the 128 MiB image \
-         reims-util makes",
-        paths::tilde(old),
-        disk.size() >> 20
-    );
     Ok(Some(set))
 }
 
 /// The largest raw image a merge takes: it copies the whole image before it writes into the copy
 /// ([`merge_guest_kexts`]). 1 GiB, eight times the 128 MiB image reims-util makes, room for an
-/// image of the user's own with kexts and drivers of its own.
+/// image of the user's own with kexts and drivers of its own. A larger one is made new, the old
+/// one kept, as any image a merge can't take is ([`mergeable_set`]).
 const MERGE_MOST: u64 = 1 << 30;
 
 /// [`MERGE_MOST`], or in a test the bound it sets on its thread (`tests::MERGE_MOST_HERE`), so a
-/// test of the refusal needs no image of a gibibyte.
+/// test of the bound needs no image of a gibibyte.
 fn merge_most() -> u64 {
     #[cfg(test)]
     if let Some(most) = tests::MERGE_MOST_HERE.get() {
@@ -4444,37 +4442,63 @@ pub(crate) mod tests {
     }
 
     /// A merge copies the whole image before it writes into the copy, so a raw image larger than
-    /// a merge takes ([`MERGE_MOST`]) is refused before anything is copied, the error naming the
-    /// bound and why, with the image, the settings and the directory as they were; one of the
-    /// bound's size is merged. The bound is set below and at the image's size here, so the test
-    /// makes no image of a gibibyte.
+    /// a merge takes ([`MERGE_MOST`]), which loads the set with every file, is not merged: the
+    /// start's renewal makes it new, by the installed reims-util, as it makes any image a merge
+    /// can't take, warning of nothing, and keeps the old one as opencore.old.img, byte for byte,
+    /// its SHA-256 recorded in the VM's settings. One of the bound's size is merged. The bound is
+    /// set below and at the image's size here, so the test makes no image of a gibibyte.
     #[test]
-    fn a_merge_refuses_an_image_larger_than_it_copies() {
+    fn an_image_larger_than_a_merge_copies_is_made_new_and_the_old_kept() {
         let env = crate::testenv::Env::new("merge-large");
         let dir = env.root.join("vm");
         std::fs::create_dir_all(&dir).unwrap();
         let image = image_loading(&set_entries(), b"another build", &[]);
-        let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
-        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
         let size = image.len() as u64;
-        MERGE_MOST_HERE.set(Some(size - 1));
-        let refused = renew_keeping(&mut v, None, &mut |_| {});
-        MERGE_MOST_HERE.set(None);
-        let e = format!("{:#}", refused.unwrap_err());
+        // What a start of `v` says, and warns of, with the bound at `most`.
+        let started = |v: &mut Vm, most: u64| {
+            let mut said = Vec::new();
+            MERGE_MOST_HERE.set(Some(most));
+            let warned = crate::runtime::prepare(v, &mut |s| said.push(s.to_string()));
+            MERGE_MOST_HERE.set(None);
+            (said.join("\n"), warned.join("\n"))
+        };
+
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        assert_eq!(older_guest_kexts(&v), Some(OlderKexts::Builds));
+        let (said, warned) = started(&mut v, size - 1);
+        assert!(warned.is_empty(), "{warned}");
+        assert!(said.contains("a new OpenCore image"), "{said}");
         assert!(
-            e.contains("more than a merge copies: 1 GiB") && e.contains("128 MiB"),
-            "{e}"
+            std::fs::read_to_string(&args)
+                .unwrap()
+                .contains("--add-kext")
         );
-        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
-        assert!(!dir.join("opencore.new.img").exists());
         assert_eq!(
-            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
-            settings
+            v.config.q35.as_ref().unwrap().opencore,
+            Path::new("opencore.qcow2")
         );
-        MERGE_MOST_HERE.set(Some(size));
-        let said = renew_keeping(&mut v, None, &mut |_| {});
-        MERGE_MOST_HERE.set(None);
-        assert!(said.unwrap().contains("kept its OpenCore image"));
+        assert!(holds_guest_kexts(&v));
+        let kept = dir.join(OLD_IMAGE);
+        assert!(
+            said.contains("its old image is kept as") && said.contains(OLD_IMAGE),
+            "{said}"
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), image);
+        assert!(!dir.join("opencore.img").exists());
+        assert_eq!(
+            Vm::load(&dir).unwrap().config.q35.unwrap().opencore_kept,
+            Some(sha256_of(&kept).unwrap())
+        );
+        std::fs::remove_file(&args).unwrap();
+
+        // One of the bound's size is merged, with no reims-util run.
+        let dir = env.root.join("at-the-bound");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        let (said, warned) = started(&mut v, size);
+        assert!(warned.is_empty(), "{warned}");
+        assert!(said.contains("kept its OpenCore image"), "{said}");
+        assert!(!args.exists());
     }
 
     /// A merge whose copy can't be made, a directory being where it goes, is an error naming that
