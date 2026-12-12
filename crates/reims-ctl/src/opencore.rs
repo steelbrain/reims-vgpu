@@ -4828,7 +4828,8 @@ pub(crate) mod tests {
     /// refused before reims-util runs, and removes nothing. A VM whose settings name its image in
     /// another case than the made image's name, which a file system that matches names without
     /// regard to case (APFS's and NTFS's default) takes for that file, would otherwise lose the
-    /// new image to the removal of the old name.
+    /// new image to the removal of the old name. Two files whose identities can't be read are
+    /// never taken for two others, of which one may go.
     #[test]
     fn a_renewal_that_cant_tell_files_apart_removes_none() {
         let env = crate::testenv::Env::new("renew-no-identity");
@@ -4863,6 +4864,14 @@ pub(crate) mod tests {
             std::fs::read(dir.join("OpenCore.qcow2")).unwrap(),
             qcow2(&image)
         );
+        // Nor is a removal that must never take another file ([`other_files`]): two files whose
+        // identities can't be read are not told apart, so neither is taken for one to remove.
+        let (a, b) = (dir.join("OpenCore.qcow2"), dir.join(crate::vm::CONFIG_FILE));
+        assert!(other_files(&a, &b));
+        NO_IDENTITY.set(true);
+        let told = (other_files(&a, &b), same_file(&a, &a));
+        NO_IDENTITY.set(false);
+        assert_eq!(told, (false, false));
     }
 
     /// A renewal is refused before reims-util runs while another VM runs on the same image,

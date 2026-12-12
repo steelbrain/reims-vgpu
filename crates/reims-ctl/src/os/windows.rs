@@ -200,16 +200,19 @@ pub fn owned_by_me(_m: &std::fs::Metadata) -> bool {
 /// What tells the file at `path` from another put there since: its volume's serial number and
 /// its file index, which a new file has its own of, as std's metadata does not give. Not its
 /// creation time: NTFS gives a file made at a name moments after another left it that file's
-/// creation time (its "tunneling"), as an update's set-aside copy is made. None where the file
-/// cannot be opened to read its attributes.
+/// creation time (its "tunneling"), as an update's set-aside copy is made. A directory's too: it
+/// opens only with FILE_FLAG_BACKUP_SEMANTICS, which a file's open takes as well. None where the
+/// file cannot be opened to read its attributes.
 pub fn file_id(path: &Path, _m: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        GetFileInformationByHandle,
     };
     let f = std::fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
         .ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
