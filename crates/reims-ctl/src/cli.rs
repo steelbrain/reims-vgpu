@@ -155,6 +155,10 @@ pub enum Cmd {
         /// command sets or the shell running it has (repeatable)
         #[arg(long = "env")]
         env: Vec<String>,
+        /// The command of a headless start (start --headless): it opens no window, and
+        /// `reims-ctl view NAME` shows the VM's screen
+        #[arg(long)]
+        headless: bool,
     },
     /// Give a VM an installer image for its next start; a DMG is converted to a raw
     /// image in the VM's directory
@@ -1093,7 +1097,15 @@ pub fn main(cli: Cli) -> Result<i32> {
             output,
             extra_args,
             env,
-        } => command(&name, output.as_deref(), extra_args.as_deref(), &env, host)?,
+            headless,
+        } => command(
+            &name,
+            output.as_deref(),
+            extra_args.as_deref(),
+            &env,
+            headless,
+            host,
+        )?,
         Cmd::Insert { name, path } => {
             let mut vm = Registry::load()?.open(&name)?;
             let path = paths::absolute(&path.to_string_lossy());
@@ -1209,18 +1221,21 @@ pub fn main(cli: Cli) -> Result<i32> {
 
 /// Print a VM's QEMU command (or write it to `output`), with a frontend's `--extra-args` and
 /// `--env` added in memory for that command alone, as its start takes them: nothing about
-/// them is saved, so the VM stays portable.
+/// them is saved, so the VM stays portable. With `headless`, the command of a headless start
+/// (`start --headless`).
 fn command(
     name: &str,
     output: Option<&Path>,
     extra_args: Option<&str>,
     env: &[String],
+    headless: bool,
     host: Host,
 ) -> Result<()> {
     let extras = runtime::StartExtras::parse(extra_args, env)?;
     let mut vm = Registry::load()?.open(name)?;
     extras.apply(&mut vm.config);
-    let script = runtime::invocation_for_print(&vm, host)?.shell_script(&script_comment(&vm));
+    let inv = runtime::invocation_for_print(&vm, host, headless)?;
+    let script = inv.shell_script(&script_comment(&vm, headless));
     match output {
         Some(p) => {
             std::fs::write(p, script)?;
@@ -1232,8 +1247,9 @@ fn command(
     Ok(())
 }
 
-pub fn script_comment(vm: &Vm) -> String {
+pub fn script_comment(vm: &Vm, headless: bool) -> String {
     let screen = match vm.config.graphics() {
+        _ if headless => "Headless: no window opens; reims-ctl view shows its screen".into(),
         vm::Graphics::ReimsVgpu if vm.config.display.count > 1 => format!(
             "Its {} windows, one for each display, open under -display none",
             vm.config.display.count
@@ -3526,6 +3542,51 @@ mod tests {
         }
     }
 
+    /// `command` takes `--headless`, for the command of a headless start.
+    #[test]
+    fn command_takes_headless() {
+        let parsed = Cli::try_parse_from(["reims-ctl", "command", "t", "--headless"]);
+        assert!(parsed.is_ok(), "{:?}", parsed.err());
+    }
+
+    /// `command --headless` prints what `start --headless` runs: QEMU's environment gives the
+    /// device `REIMS_VGPU_WINDOW=0`, over the VM's own value, which keeps it headless, and the
+    /// comment says so. Without it, the command unsets the variable, as a start that opens its
+    /// windows does.
+    #[test]
+    fn command_headless_prints_what_a_headless_start_runs() {
+        let env = Env::new("command-headless");
+        let dir = env.root.join("vms/t");
+        register(
+            "t",
+            &dir,
+            &config("[extra_env]\nREIMS_VGPU_WINDOW = \"1\"\n"),
+        );
+        let out = env.root.join("cmd.sh");
+        let script = |headless| {
+            command("t", Some(&out), None, &[], headless, Host::current()).unwrap();
+            std::fs::read_to_string(&out).unwrap()
+        };
+        let headless = script(true);
+        assert!(
+            headless.contains("\nexport REIMS_VGPU_WINDOW=0\n"),
+            "{headless}"
+        );
+        assert!(!headless.contains("REIMS_VGPU_WINDOW=1"), "{headless}");
+        assert!(
+            headless.contains("\n# Headless: no window opens;"),
+            "{headless}"
+        );
+        std::fs::write(dir.join(vm::CONFIG_FILE), config("")).unwrap();
+        let windowed = script(false);
+        assert!(
+            windowed.contains("\nunset REIMS_VGPU_WINDOW\n"),
+            "{windowed}"
+        );
+        assert!(!windowed.contains("REIMS_VGPU_WINDOW=0"), "{windowed}");
+        assert!(!windowed.contains("Headless"), "{windowed}");
+    }
+
     /// `start --help` names the one-off options, so a frontend can tell the build reads them
     /// before it passes its options per start.
     #[test]
@@ -3564,6 +3625,7 @@ mod tests {
             Some(&out),
             Some("-vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\frontend.sock,server=on,wait=off'"),
             &["WAYLAND_DISPLAY=wayland-1".into()],
+            false,
             Host::current(),
         )
         .unwrap();
@@ -3834,7 +3896,7 @@ mod tests {
                 "one, in a window opening at 1920x1080, whose size the guest follows"
             )
         );
-        assert!(script_comment(&vm).contains("\nIts window opens under -display none;"));
+        assert!(script_comment(&vm, false).contains("\nIts window opens under -display none;"));
         vm.config.display.count = 2;
         vm.config.display.resolution = "2560x1440".into();
         assert_eq!(
@@ -3845,10 +3907,10 @@ mod tests {
             )
         );
         assert!(
-            script_comment(&vm)
+            script_comment(&vm, false)
                 .contains("\nIts 2 windows, one for each display, open under -display none;"),
             "{}",
-            script_comment(&vm)
+            script_comment(&vm, false)
         );
         vm.config.display.resolution = "2560x1440,1920x1080".into();
         let each = line(&vm).1;
@@ -3883,7 +3945,7 @@ mod tests {
                 .iter()
                 .any(|(k, _)| k.starts_with("display"))
         );
-        assert!(!script_comment(&vm).contains("windows"));
+        assert!(!script_comment(&vm, false).contains("windows"));
     }
 
     /// A VM, `name`, of `graphics` (a settings line, or empty), whose variables name no screen

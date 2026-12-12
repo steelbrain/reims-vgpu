@@ -2128,9 +2128,9 @@ impl App {
         if self.offer_restart() {
             return;
         }
-        match runtime::invocation_for_print(&vm, self.host) {
+        match runtime::invocation_for_print(&vm, self.host, false) {
             Ok(inv) => {
-                let script = inv.shell_script(&cli::script_comment(&vm));
+                let script = inv.shell_script(&cli::script_comment(&vm, false));
                 self.overlay = Some(Overlay::Text {
                     title: format!(
                         "{}: the QEMU command  (w write launch.sh · y copy · Esc close)",

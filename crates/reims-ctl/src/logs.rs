@@ -88,7 +88,7 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     if let Ok(t) = std::fs::read(vm.dir.join(crate::vm::CONFIG_FILE)) {
         zip.add(&format!("{prefix}/vm.toml"), &t)?;
     }
-    if let Ok(inv) = runtime::invocation_for_print(vm, host) {
+    if let Ok(inv) = runtime::invocation_for_print(vm, host, false) {
         zip.add(
             &format!("{prefix}/launch.sh"),
             inv.shell_script("the QEMU command reims-ctl runs")

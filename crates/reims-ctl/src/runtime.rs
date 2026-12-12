@@ -1211,7 +1211,8 @@ pub fn trim_aux(vm: &Vm) -> Result<()> {
 }
 
 /// The invocation `start` would run, with QEMU's real path where it is installed, of the VM as
-/// the start runs it ([`as_started`]). Refused, as `start` is, where this reims-ctl was updated
+/// the start runs it ([`as_started`]); with `headless`, as `start --headless` runs it
+/// ([`Ctx::headless`]). Refused, as `start` is, where this reims-ctl was updated
 /// since it started: the command would give the installed QEMU this build's option ROM
 /// ([`crate::update::refuse_replaced`]).
 ///
@@ -1220,7 +1221,7 @@ pub fn trim_aux(vm: &Vm) -> Result<()> {
 /// and an arm64 VM's trimmed auxiliary storage where it has none ([`trim_aux`]). A VM whose
 /// `aux.img` can't be trimmed still has its command, as one whose QEMU isn't installed does; its
 /// start says why.
-pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
+pub fn invocation_for_print(vm: &Vm, host: Host, headless: bool) -> Result<Invocation> {
     crate::update::refuse_replaced()?;
     let _ = trim_aux(vm);
     let vm = &as_started(vm, host, &crate::gpu::probes);
@@ -1259,7 +1260,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
             }),
         }
     });
-    qemu::invocation(vm, &ctx)
+    qemu::invocation(vm, &Ctx { headless, ..ctx })
 }
 
 /// `vm` as its start runs it, with what the start changes first, which only the start saves in
@@ -5413,7 +5414,7 @@ mod tests {
         };
         let trimmed = vm.aux_trimmed();
         assert!(!trimmed.exists());
-        let inv = invocation_for_print(&vm, mac).unwrap();
+        let inv = invocation_for_print(&vm, mac, false).unwrap();
         let pflash = format!(
             "file={},if=pflash,format=raw",
             qemu::opt(&trimmed.to_string_lossy())
@@ -5421,7 +5422,7 @@ mod tests {
         assert!(inv.args.contains(&pflash), "{:?}", inv.args);
         assert_eq!(std::fs::read(&trimmed).unwrap(), &aux[AUX_HEADER..]);
         std::fs::write(&trimmed, b"nvram").unwrap();
-        invocation_for_print(&vm, mac).unwrap();
+        invocation_for_print(&vm, mac, false).unwrap();
         assert_eq!(std::fs::read(&trimmed).unwrap(), b"nvram");
     }
 
@@ -5446,7 +5447,7 @@ mod tests {
             arch: crate::host::Arch::X86_64,
         };
         let disk_devices = |vm: &Vm| -> Vec<String> {
-            let a = invocation_for_print(vm, linux).unwrap().args;
+            let a = invocation_for_print(vm, linux, false).unwrap().args;
             (a.iter())
                 .filter(|x| x.contains("drive=disk") || x.contains("drive=hostdisk"))
                 .cloned()
@@ -5461,7 +5462,7 @@ mod tests {
                 "ide-hd,bus=sata.3,drive=hostdisk2",
             ]
         );
-        let comment = crate::cli::script_comment(&vm);
+        let comment = crate::cli::script_comment(&vm, false);
         assert!(
             comment.contains("reims-ctl start moves the disk from SATA to NVMe"),
             "{comment}"
@@ -5471,7 +5472,7 @@ mod tests {
         let mut started = Vm::load(&vm.dir).unwrap();
         assert_eq!(moved_lines(&mut started).len(), 1);
         assert_eq!(disk_devices(&started), disk_devices(&vm));
-        assert!(!crate::cli::script_comment(&started).contains("NVMe"));
+        assert!(!crate::cli::script_comment(&started, false).contains("NVMe"));
         // With an installer attached, the disk stays on SATA, port 3, and the third disk on 5.
         vm.config.q35.as_mut().unwrap().installer = Some("/isos/BaseSystem.img".into());
         assert_eq!(
@@ -5483,6 +5484,6 @@ mod tests {
                 "ide-hd,bus=sata.5,drive=hostdisk2",
             ]
         );
-        assert!(!crate::cli::script_comment(&vm).contains("NVMe"));
+        assert!(!crate::cli::script_comment(&vm, false).contains("NVMe"));
     }
 }
