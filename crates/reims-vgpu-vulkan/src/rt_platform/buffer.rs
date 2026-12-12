@@ -7699,10 +7699,15 @@ mod tests {
     ///   page 1's copy bytes at +128 are not merged back, and page 0 stays untouched;
     /// - bound to a written compute slot (`add_one`'s `out`), `rt.wrote_block` keeps the write:
     ///   page 1 is compared twice (`compared + 2 * 4096`), the GPU's write merges back to page 1,
-    ///   and page 0 stays untouched.
+    ///   and page 0 stays untouched;
+    /// - synchronized alone (`synchronizeResource:`): rt records nothing for a buffer with no
+    ///   device copy (rt's `BlitCommandEncoder::synchronize_resource`), so no command writes the
+    ///   copy's block and its use reads it alone: page 1 is copied in once (`compared + 4096`),
+    ///   the copy's bytes there are not merged back, and page 0 stays untouched.
     #[test]
     fn a_pinned_sub_buffer_syncs_only_its_own_chunks_on_vulkan() {
         use crate::core::num::ToUsize as _;
+        use crate::core::platform::blit::ResourceRef;
         use crate::core::platform::resource::Library as _;
         use crate::core::platform::types::{MtlSize, NsRange};
 
@@ -7837,11 +7842,180 @@ mod tests {
             [1, 0, 0, 0].repeat(4),
             "page 1 merged back"
         );
+
+        // 3. Synchronized alone: rt records nothing, so its use reads the copy alone; page 1 is
+        //    copied in once, the copy's bytes at +192 are not merged back, page 0 stays untouched.
+        // SAFETY: offsets lie within the two-page allocations; no command buffer is in flight.
+        unsafe {
+            pages
+                .wrapping_add(page + 16)
+                .as_ptr::<u8>()
+                .write_bytes(0x66, 16);
+            copy.wrapping_add(page + 192)
+                .as_ptr::<u8>()
+                .write_bytes(0x77, 64);
+        }
+        let before = counted(compared);
+        blit_and_wait(
+            &queue,
+            vec![BlitCmd::SynchronizeResource {
+                resource: Some(ResourceRef::Buffer(&sub)),
+            }],
+        );
+        assert_eq!(counted(compared), before + 4096, "one chunk copied in once");
+        assert_eq!(
+            read(copy.wrapping_add(page + 16), 16),
+            [0x66; 16],
+            "page 1 copied in"
+        );
+        assert_eq!(
+            read(pages.wrapping_add(page + 192), 64),
+            [0x11; 64],
+            "page 1 not merged back after a synchronize alone"
+        );
+        assert_eq!(read(copy, 64), [0x11; 64], "page 0 still not copied in");
+        assert_eq!(
+            read(pages.wrapping_add(128), 64),
+            [0x11; 64],
+            "page 0 still not merged back"
+        );
         drop(sub);
         drop(device.known_blocks().forget(block.id));
         let ran = || released.load(Ordering::Acquire);
         assert!(waits_for(ran), "the copy's release ran");
         // SAFETY: the copy's release ran: nothing reads or writes the pages since.
         unsafe { std::alloc::dealloc(memory, layout) };
+    }
+
+    /// On the GPU the test holds: a kernel's write of a Managed buffer over a copy of host pages,
+    /// their pointer refused, reaches the pages as Metal's Managed rule has it. Where rt keeps a
+    /// device copy (a GPU with memory of its own) the kernel writes that copy, and rt's
+    /// `wrote_block` names no write of the copy's block (`super::copied`'s docs, "Refined by what
+    /// rt's recorded commands actually write"): a command buffer that only dispatches leaves the
+    /// pages as they were, its use read alone (one page compared, at the commit); a later
+    /// `synchronizeResource:` alone, rt's copy of the device copy into the block, is merged back
+    /// (the page compared twice); and a dispatch with a synchronize after it in one command
+    /// buffer is merged back at its completion. Where rt keeps none, the buffer's bytes are the
+    /// block's, as a Shared buffer's: the dispatch alone is merged back, and the synchronize alone
+    /// records nothing and merges nothing.
+    #[test]
+    fn a_managed_copy_s_kernel_write_reaches_its_pages_at_a_synchronize_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+        use crate::core::platform::blit::ResourceRef;
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
+
+        const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(ADD).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = library.new_function(on, "add_one").expect("never a raise");
+        let function = function.expect("a function");
+        let add = device.new_compute_pipeline_state_for_function(Some(&function));
+        let add = add.expect("a compute state").expect("a compute state");
+        let of = |length| device.new_buffer_of_length(on, length, 0);
+        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let (zeros, twos) = (of(16), of(16));
+        let words = twos.contents().as_ptr::<[u32; 4]>();
+        // SAFETY: the Shared buffer's 16 bytes, mapped while it lives.
+        unsafe { words.write([2; 4]) };
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align(page.to_usize(), page.to_usize());
+        let layout = layout.expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, never freed.
+        unsafe { memory.write_bytes(0x11, page.to_usize()) };
+        let pages = HostPtr::from_ptr(memory);
+        // SAFETY: the memory is never freed.
+        let bytes = unsafe { HostRange::new(pages, page) };
+        POINTER_REFUSED.set(true);
+        let made = device.new_buffer_over_host_memory(on, bytes, MANAGED << 4, None);
+        POINTER_REFUSED.set(false);
+        let managed = made
+            .expect("never a raise")
+            .expect("a Managed buffer over a copy");
+        assert!(managed.copied().is_some(), "over a copy");
+        let apart = managed.gpu_copy_apart();
+        println!("rt keeps a device copy: {apart}");
+        let compared = super::super::copied::BYTES_CODES[0];
+        let threads = || ComputeCmd::DispatchThreads {
+            threads_per_grid: MtlSize::new(4, 1, 1),
+            threads_per_threadgroup: MtlSize::new(4, 1, 1),
+        };
+        let synchronize = || BlitCmd::SynchronizeResource {
+            resource: Some(ResourceRef::Buffer(&managed)),
+        };
+        let back = || read(pages.wrapping_add(128), 16);
+
+        // 1. The dispatch alone: `add_one`'s `out` is the buffer's 16 bytes from 128, `in` zeros.
+        let before = counted(compared);
+        compute_and_wait(
+            &queue,
+            vec![
+                ComputeCmd::SetComputePipelineState { state: Some(&add) },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&managed), Some(&zeros)],
+                    offsets: &[128, 0],
+                    range: NsRange::new(0, 2),
+                },
+                threads(),
+            ],
+        );
+        match apart {
+            true => {
+                assert_eq!(back(), [0x11; 16], "in the device copy alone");
+                assert_eq!(counted(compared), before + page, "compared at the commit");
+            }
+            false => {
+                assert_eq!(back(), [1, 0, 0, 0].repeat(4), "merged back");
+                let twice = before + 2 * page;
+                assert_eq!(counted(compared), twice, "commit and completion");
+            }
+        }
+
+        // 2. The synchronize alone.
+        let before = counted(compared);
+        blit_and_wait(&queue, vec![synchronize()]);
+        assert_eq!(back(), [1, 0, 0, 0].repeat(4), "apart: {apart}");
+        let times = if apart { 2 } else { 1 };
+        assert_eq!(counted(compared), before + times * page, "apart: {apart}");
+
+        // 3. The dispatch, `in` twos, then the synchronize, in one command buffer.
+        let commands = queue.command_buffer(on).expect("never a raise");
+        let commands = commands.expect("a command buffer");
+        let encoder = commands.compute_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a compute encoder");
+        for cmd in [
+            ComputeCmd::SetComputePipelineState { state: Some(&add) },
+            ComputeCmd::SetBuffers {
+                buffers: &[Some(&managed), Some(&twos)],
+                offsets: &[128, 0],
+                range: NsRange::new(0, 2),
+            },
+            threads(),
+            ComputeCmd::EndEncoding,
+        ] {
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+        }
+        let encoder = commands.blit_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a blit encoder");
+        for cmd in [synchronize(), BlitCmd::EndEncoding] {
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+        }
+        assert_eq!(commands.commit(on), Ok(()));
+        assert_eq!(commands.wait_until_completed(on), Ok(()));
+        assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
+        assert_eq!(back(), [3, 0, 0, 0].repeat(4), "merged, apart: {apart}");
     }
 }
