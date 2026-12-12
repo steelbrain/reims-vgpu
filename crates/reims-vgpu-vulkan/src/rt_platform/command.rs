@@ -82,11 +82,15 @@
 //! - **Copies of host pages** (`super::copied`): its encoders note each copy they set or declare
 //!   an object over, as Metal makes resident only those, and its commit adds its process's
 //!   escaped copies, which the caller names before any encoder (`reaches_escaped`) and its parts
-//!   take from it, and declares each escaped one to rt as a use that can write it, in an encoder
-//!   of rt's of its own with no dispatch, since no binding names it (`super::copied`'s docs,
-//!   "Declared to rt"); its commit copies the CPU's writes into those before rt is handed the
-//!   command buffer, and where a use of one can write it its first completed handler merges the
-//!   GPU's writes back into their pages, before core's completion-seen handlers.
+//!   take from it, when its commands may reach unbound memory (`rt::CommandBuffer::reads_unbound`
+//!   or `writes_unbound`), declaring each escaped one to rt (`declare_read_block` when only
+//!   `reads_unbound` holds, or `use_heap` in an encoder of rt's of its own with no dispatch when
+//!   `writes_unbound` holds; `super::copied`'s docs, "Declared to rt"); before copying in,
+//!   `refine_writes` demotes copies whose block `rt.wrote_block` proves no command wrote to
+//!   read-only when `!writes_unbound`. Its commit copies the CPU's writes into those before rt is
+//!   handed the command buffer, and where a use of one can still write it its first completed
+//!   handler merges the GPU's writes back into their pages, before core's completion-seen
+//!   handlers.
 //! - **Handed on** ([`hand_on`]): the completed handlers of a command buffer whose first merges a
 //!   copy back do not run on rt's completion thread, which retires every queue's work and would
 //!   wait for the merge, but on the platform's queue of handlers handed on
@@ -540,8 +544,8 @@ pub struct RtCommandBuffer {
     kept: Kept,
     /// Its error as Metal's, made as it completes ([`Failure`]).
     failure: Arc<Failure>,
-    /// Its process's escaped copies (`super::copied`), which each of its commits syncs, as do
-    /// its parts', where the caller named them (`reaches_escaped`).
+    /// Its process's escaped copies (`super::copied`), which each of its commits (and its parts')
+    /// that may reach unbound memory syncs, where the caller named them (`reaches_escaped`).
     escapes: OnceLock<EscapedCopies>,
     /// Whether its completed handlers, handed on, have run ([`hand_on`]).
     handed: Arc<Handed>,
@@ -1310,16 +1314,17 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         recorded_answer
     }
 
-    /// Hands rt the held handlers (the module's docs), then commits, its process's escaped copies
-    /// declared to rt first, the copies of host pages it used and those escaped ones copied in
-    /// and, those a use of which can write them, merged back first of the completed handlers
-    /// (`super::copied`), which are then handed on ([`hand_on`]), then the bytes of the tiled
-    /// textures it used taken (`super::tiled`). A second commit is Metal's refusal, counted; a
-    /// commit rt refuses is counted, and its handlers never run, as is one whose escaped copies'
-    /// declaration rt refuses. In a process that records, the recorder writes the memory it reaches
-    /// that changed before rt has it ([`crate::recorder::before_commit`]), and takes what its GPU
-    /// work wrote after the merge of the host pages it copied, before core's handlers can tell
-    /// the guest ([`crate::recorder::completion_seen`]).
+    /// Hands rt the held handlers (the module's docs), then commits, declaring its process's
+    /// escaped copies to rt first when its commands may reach unbound memory, refining writes
+    /// against `rt.wrote_block`, copying in the copies of host pages it used and any synced
+    /// escaped ones, and merging back those a use of which can write them first of the completed
+    /// handlers (`super::copied`), which are then handed on ([`hand_on`]), then the bytes of the
+    /// tiled textures it used taken (`super::tiled`). A second commit is Metal's refusal, counted;
+    /// a commit rt refuses is counted, and its handlers never run, as is one whose escaped copies'
+    /// declaration rt refuses. In a process that records, the recorder writes the memory it
+    /// reaches that changed before rt has it ([`crate::recorder::before_commit`]), and takes what
+    /// its GPU work wrote after the merge of the host pages it copied, before core's handlers can
+    /// tell the guest ([`crate::recorder::completion_seen`]).
     fn commit(&self, on: OnFault) -> RaiseResult<()> {
         let recorded_call = crate::recorder::rec_call!("commit", self);
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
@@ -1370,11 +1375,16 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     failure.completed(made.error());
                 }),
             );
+            let (reads_unbound, writes_unbound) =
+                (self.rt.reads_unbound(), self.rt.writes_unbound());
             let escaped = match self.escapes.get() {
-                Some(escapes) => self.kept.copies().escaped(escapes),
-                None => Vec::new(),
+                Some(escapes) if reads_unbound || writes_unbound => {
+                    self.kept.copies().escaped(escapes, writes_unbound)
+                }
+                _ => Vec::new(),
             };
-            let copies = self.kept.copies().take();
+            let mut copies = self.kept.copies().take();
+            super::copied::refine_writes(&mut copies, &self.rt, writes_unbound);
             let merges = super::copied::writes(&copies);
             let flights = Arc::clone(&self.failure.loss.flights);
             if let Some(merge) = super::copied::merging(&copies, flights, self.resets) {
@@ -1407,7 +1417,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     card.clone(),
                     settles,
                 ))?;
-                super::copied::declare(&self.rt, &escaped)?;
+                super::copied::declare(&self.rt, &escaped, writes_unbound)?;
                 super::copied::copy_in(&copies);
                 self.kept.takes().take(&self.device);
                 // Not complete until its first completed handler runs, which a refusal never runs.
@@ -1817,8 +1827,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         crate::recorder::rec_done!(recorded_call, ());
     }
 
-    /// Keeps `escapes`, its process's escaped copies, which each of its commits syncs, and each
-    /// part's cut from it (`super::copied`, the module's docs); the first named alone is kept.
+    /// Keeps `escapes`, its process's escaped copies, which each commit of it or of a part cut
+    /// from it syncs when its commands may reach unbound memory (`super::copied`, the module's
+    /// docs); the first named alone is kept.
     fn reaches_escaped(&self, escapes: &EscapedCopies) {
         let _ = self.escapes.set(escapes.clone());
     }

@@ -64,33 +64,42 @@
 //!   `EscapedCopies`: a buffer's `gpuAddress` read, written by an argument encoder, under a
 //!   texture whose `gpuResourceID` was read, or added to a residency set; a heap from its make)
 //!   may be reached through memory with no use naming it, so each commit of its process's command
-//!   buffers, and of their parts, syncs it as a use that can write it, from the escape until the
-//!   last such object goes. A copy no object of which escaped is reached through no address the
-//!   guest holds.
+//!   buffers whose commands may reach memory outside their bound slots (`rt::CommandBuffer::
+//!   reads_unbound` or `writes_unbound`) syncs it, from the escape until the last such object
+//!   goes: read-only when only `reads_unbound` holds, and as a use that can write it when
+//!   `writes_unbound` holds. A commit that only runs blits or shaders bound strictly to their
+//!   declared slots cannot reach an escaped copy through an unbound address and skips it. A copy
+//!   no object of which escaped is reached through no address the guest holds.
 //! - **Declared to rt at the commits that sync it once it escaped** ([`declare`], from
 //!   `super::command`'s commit, before rt is handed the command buffer): rt flushes and
 //!   invalidates only the Shared memory a command buffer's bindings and declarations name (rt's
 //!   README, "Shared memory's coherence"), and no binding or declaration of the guest's names an
-//!   escaped copy. So the commit declares each escaped copy it syncs as a use that can write it:
-//!   rt's `use_heap` of the copy's block, in a serial compute encoder of rt's with no dispatch,
-//!   which records nothing and moves no heap texture, rt keeping the block, every byte of which
-//!   it counts as reached and written, until the command buffer retires. One declaration a copy a
-//!   commit, on every device, so they grow with the escaped copies a commit syncs.
+//!   escaped copy. So each commit that syncs escaped copies declares each one's block to rt: when
+//!   `writes_unbound` holds, through rt's `use_heap` in a serial compute encoder with no dispatch
+//!   (which records nothing and moves no heap texture, rt keeping the block as reached and
+//!   written until the command buffer retires); when only `reads_unbound` holds, through rt's
+//!   `declare_read_block` directly on the command buffer (flushed before submission on
+//!   non-coherent Shared memory, with no completion flush or invalidate). One declaration a copy a
+//!   commit that reaches unbound memory, on every device.
 //!   - A declaration costs its block, not its copy. A copy's block is its own, the copy's length
 //!     rounded up to 64 KiB (rt's `take_block`; to the device's `bufferImageGranularity` where
-//!     that is larger). Where the device's Shared memory type is not host-coherent, rt flushes
-//!     the kept block whole before the submission and again before the completion, and
-//!     invalidates it whole before the completion: an 8 KiB copy, two 4 KiB pages, costs each
-//!     commit that syncs it two flushes and one invalidate of 64 KiB, each 8 times its bytes
-//!     (measured on an Iris Xe whose cached types rt was made to read as not coherent: two such
-//!     copies, 262144 bytes flushed in 2 calls and 131072 invalidated in 1). Where the type is
-//!     host-coherent, rt makes no call.
+//!     that is larger). Where the device's Shared memory type is not host-coherent, `use_heap`
+//!     flushes the kept block whole before the submission and again before the completion, and
+//!     invalidates it whole before the completion, whereas `declare_read_block` flushes it once
+//!     before submission with no invalidate. Where the type is host-coherent, rt makes no call.
 //!   - A residency set's members are declared only as a commit syncs them. The guest's set never
 //!     reaches the host: a buffer's joining one, or a texture's over it, is noted as its escape
 //!     where it is the first, and the decoder lists the copy under the buffer where it lies over
 //!     one (`Buffer::escaped_copy`) and nothing where it does not. So a member over no copy is
 //!     declared at no commit, and a member's copy at each commit that syncs it, as any escaped
 //!     copy.
+//! - **Refined by what rt's recorded commands actually write** ([`refine_writes`]): a buffer bound
+//!   to a shader's slot (`Used::buffer`) is initially noted as writable because Metal's bind does
+//!   not distinguish read-only from read-write slots. Before `copy_in` and completion scheduling,
+//!   when `!rt.writes_unbound()`, each copy whose block `rt.wrote_block` proves no recorded
+//!   command wrote is demoted to read-only while keeping its recorded write ranges intact for
+//!   `copy_in`, skipping completion `merge_back` scans and `Kind::Drops` whole-copy writeback
+//!   marks without expanding `reads` past [`MAX_RANGES`].
 //! - **Copied in at the commits that use it** ([`copy_in`], from `super::command`'s commit,
 //!   before rt is handed the command buffer, so before the work that reads it): every byte of the
 //!   pages in a chunk the work can read or write that differs from the base is written into the
@@ -569,8 +578,19 @@ pub(super) struct CopyUse {
     /// every byte ("By the bytes each use reaches").
     reads: Ranges,
     /// The bytes its uses can write: the ranges they reach, or every byte for a use that can
-    /// write it and reaches every byte; none where its uses can only read it.
+    /// write it and reaches every byte; none where its uses can only read it. Kept intact for
+    /// `copy_in` even if [`refine_writes`] clears `writes_live`.
     writes: Ranges,
+    /// Whether `writes` may actually be written by the GPU; cleared by [`refine_writes`] when rt
+    /// proves no recorded command wrote the copy's block.
+    writes_live: bool,
+}
+
+impl CopyUse {
+    /// Whether this command buffer's GPU work can still write the copy after [`refine_writes`].
+    fn is_written(&self) -> bool {
+        self.writes_live && !self.writes.is_empty()
+    }
 }
 
 /// The most byte ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
@@ -682,6 +702,7 @@ impl Used {
                     copied: Arc::clone(copied),
                     reads: Ranges::EMPTY,
                     writes: Ranges::EMPTY,
+                    writes_live: true,
                 };
                 note(&mut use_);
                 if !use_.reads.is_empty() || !use_.writes.is_empty() {
@@ -797,16 +818,17 @@ impl Used {
     }
 
     /// The command buffer is of the process whose escaped copies are `escapes`: it uses each
-    /// copy `escapes` holds now, in a use that can write it ("And for every command buffer of its
+    /// copy `escapes` holds now, writing where `writes` ("And for every command buffer of its
     /// process once it escaped"). Those copies, each once, for its commit to declare ([`declare`]).
     pub(super) fn escaped(
         &self,
         escapes: &crate::core::platform::command::EscapedCopies,
+        writes: bool,
     ) -> Vec<Arc<Copied>> {
         let mut escaped = Vec::new();
         for copy in escapes.copies() {
             if let Ok(copied) = copy.downcast::<Copied>() {
-                self.add(Some(&copied), true);
+                self.add(Some(&copied), writes);
                 escaped.push(copied);
             }
         }
@@ -819,15 +841,42 @@ impl Used {
     }
 }
 
-/// Declares to rt each of `escaped`, the escaped copies a commit of `commands` syncs, as a use
-/// that can write it (the module's docs, "Declared to rt"): rt's `use_heap` of each one's block,
-/// in a serial compute encoder of `commands` with no dispatch, then counted
+/// Demotes each copy's `writes` to read-only where `rt` proved this command buffer never writes
+/// the copy's block (the module's docs, "Refined by what rt's recorded commands actually write").
+pub(super) fn refine_writes(copies: &mut [CopyUse], rt: &rt::CommandBuffer, writes_unbound: bool) {
+    refine_writes_with(copies, writes_unbound, |copied| {
+        copied.block().is_none_or(|block| rt.wrote_block(block.id))
+    });
+}
+
+/// [`refine_writes`] parameterised by `writes_unbound` and `written`, for unit testing without a
+/// Vulkan device.
+fn refine_writes_with(
+    copies: &mut [CopyUse],
+    writes_unbound: bool,
+    mut written: impl FnMut(&Copied) -> bool,
+) {
+    if writes_unbound {
+        return;
+    }
+    for u in copies.iter_mut() {
+        if u.is_written() && !written(&u.copied) {
+            u.writes_live = false;
+        }
+    }
+}
+
+/// Declares to rt each of `escaped`, the escaped copies a commit of `commands` syncs (the
+/// module's docs, "Declared to rt"): when `writes` is true, rt's `use_heap` of each one's block in
+/// a serial compute encoder with no dispatch; when false, rt's `declare_read_block` directly on
+/// `commands` (flushed before submission, no completion invalidate). Then counted
 /// ([`DECLARATIONS_CODE`], [`DECLARING_COMMITS_CODE`]). Nothing where none holds a block of rt's.
 /// Err: rt's refusal of the encoder or of a declaration (a command buffer committed, an encoder
 /// open), which refuses the commit as well.
 pub(super) fn declare(
     commands: &rt::CommandBuffer,
     escaped: &[Arc<Copied>],
+    writes: bool,
 ) -> Result<(), rt::Error> {
     let blocks: Vec<rt::BlockId> = (escaped.iter())
         .filter_map(|copied| copied.block().map(|block| block.id))
@@ -835,11 +884,17 @@ pub(super) fn declare(
     if blocks.is_empty() {
         return Ok(());
     }
-    let mut encoder = commands.compute_command_encoder(rt::DispatchType::Serial)?;
-    for &id in &blocks {
-        encoder.use_heap(id)?;
+    if writes {
+        let mut encoder = commands.compute_command_encoder(rt::DispatchType::Serial)?;
+        for &id in &blocks {
+            encoder.use_heap(id)?;
+        }
+        encoder.end_encoding();
+    } else {
+        for &id in &blocks {
+            commands.declare_read_block(id)?;
+        }
     }
-    encoder.end_encoding();
     crate::answer::count_kind_by(DECLARATIONS_CODE, blocks.len().to_u64());
     crate::answer::count_kind(DECLARING_COMMITS_CODE);
     Ok(())
@@ -852,7 +907,7 @@ pub(super) fn declare(
 pub(super) fn writes(copies: &[CopyUse]) -> bool {
     copies
         .iter()
-        .any(|u| !u.writes.is_empty() && u.copied.kind != Kind::Drops)
+        .any(|u| u.is_written() && u.copied.kind != Kind::Drops)
 }
 
 /// Counts a render pass `sel` made whose attachments lie in the blocks `blocks` where one is a
@@ -908,7 +963,7 @@ pub(super) fn copy_in(copies: &[CopyUse]) {
         let chunks = u.reads.chunks(&u.writes, u.copied.len);
         tally.note(
             &u.copied,
-            u.copied.copy_in_use(chunks, !u.writes.is_empty()),
+            u.copied.copy_in_use(chunks, u.is_written()),
             (&clock, at),
         );
     }
@@ -924,7 +979,7 @@ impl InFlightDrops {
     fn new(copies: &[CopyUse]) -> InFlightDrops {
         let tracked: Vec<Arc<Copied>> = copies
             .iter()
-            .filter(|u| !u.writes.is_empty() && u.copied.kind == Kind::Drops)
+            .filter(|u| u.is_written() && u.copied.kind == Kind::Drops)
             .map(|u| {
                 u.copied.writers_in_flight.fetch_add(1, Ordering::AcqRel);
                 u.copied.gpu_dirty.store(true, Ordering::Release);
@@ -1007,7 +1062,7 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
     let began = clock.now_mono();
     let mut tally = Tally::default();
     let mut skipped = 0_u64;
-    for u in copies.iter().filter(|u| !u.writes.is_empty()) {
+    for u in copies.iter().filter(|u| u.is_written()) {
         let at = clock.now_mono();
         let bytes = match u.copied.kind {
             Kind::Merges if reset => {
@@ -2179,5 +2234,86 @@ mod tests {
         want[CHUNK + 16] = 0x44;
         assert_eq!(ends[0], (want.clone(), want), "a use of every byte");
         assert_eq!(ends[1], ends[0], "a buffer's use, the same bytes");
+    }
+
+    /// `refine_writes_with` demotes unwritten copies to read-only without expanding `reads` past
+    /// `MAX_RANGES` (so `copy_in` keeps scoped chunks while completion skips `merge_back`), leaves
+    /// written copies and `writes_unbound` commits untouched, and `Used::escaped` with
+    /// `writes == false` keeps earlier explicit write ranges intact.
+    #[test]
+    fn refine_writes_demotes_unwritten_blocks_and_preserves_reads() {
+        use crate::core::platform::command::EscapedCopies;
+
+        let count = (MAX_RANGES + 2) * 2;
+        let len = count * CHUNK;
+        let mut p1 = chunks(count);
+        let mut p2 = chunks(3);
+        let h1 = NonNull::new(p1.as_mut_ptr().cast::<u8>()).expect("p1");
+        let h2 = NonNull::new(p2.as_mut_ptr().cast::<u8>()).expect("p2");
+        // SAFETY: the pages outlive the copies.
+        let c1 = Arc::new(unsafe { copy_of(h1, len, Kind::Merges) }.expect("c1"));
+        // SAFETY: the pages outlive the copies.
+        let c2 = Arc::new(unsafe { copy_of(h2, 3 * CHUNK, Kind::Merges) }.expect("c2"));
+
+        // 16 disjoint read ranges + 1 disjoint unwritten write range on c1, plus a written range
+        // on c2: demoting c1 clears `is_written()` while keeping its `copy_in` chunks scoped
+        // (17 chunks, never widened to `Ranges::All`).
+        let used = Used::default();
+        for i in 0..MAX_RANGES {
+            let start = (i * 2 * CHUNK).to_u64();
+            used.add_ranges(&c1, false, start, std::iter::once(0..64));
+        }
+        let extra = (MAX_RANGES * 2 * CHUNK).to_u64();
+        used.add_ranges(&c1, true, extra, std::iter::once(0..256));
+        used.add_ranges(&c2, true, 0, std::iter::once(0..128));
+        let mut uses = used.take();
+        refine_writes_with(&mut uses, false, |c| std::ptr::eq(c, Arc::as_ptr(&c2)));
+        assert!(!uses[0].is_written());
+        assert!(uses[1].is_written());
+        assert!(!writes(&uses[..1]));
+        assert!(writes(&uses[1..]));
+        let c1_chunks: usize = uses[0]
+            .reads
+            .chunks(&uses[0].writes, len)
+            .map(|r| r.len())
+            .sum();
+        assert_eq!(
+            c1_chunks,
+            MAX_RANGES + 1,
+            "demotion keeps scoped copy_in chunks without overflowing MAX_RANGES"
+        );
+
+        // When `writes_unbound` holds, nothing is demoted.
+        let used = Used::default();
+        used.add_ranges(&c1, true, CHUNK.to_u64(), std::iter::once(0..256));
+        let mut uses = used.take();
+        refine_writes_with(&mut uses, true, |_| false);
+        assert!(uses[0].is_written());
+        assert!(writes(&uses));
+
+        // `Used::escaped` with `writes == false` marks escaped copies read-only without clearing
+        // an earlier explicit write range on a bound copy.
+        let escapes = EscapedCopies::default();
+        let c1_any: Arc<dyn std::any::Any + Send + Sync> = c1.clone();
+        let c2_any: Arc<dyn std::any::Any + Send + Sync> = c2.clone();
+        escapes.add(&c1_any);
+        escapes.add(&c2_any);
+        let used = Used::default();
+        used.add_ranges(&c1, true, 0, std::iter::once(0..64));
+        assert_eq!(used.escaped(&escapes, false).len(), 2);
+        let uses = used.take();
+        let u1 = uses
+            .iter()
+            .find(|u| Arc::ptr_eq(&u.copied, &c1))
+            .expect("c1");
+        let u2 = uses
+            .iter()
+            .find(|u| Arc::ptr_eq(&u.copied, &c2))
+            .expect("c2");
+        assert_eq!(u1.reads, Ranges::All);
+        assert_eq!(u1.writes, Ranges::Known(std::iter::once(0..64).collect()));
+        assert!(u1.is_written());
+        assert_eq!(u2.reads, Ranges::All);
+        assert!(!u2.is_written());
     }
 }
