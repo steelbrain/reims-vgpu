@@ -987,8 +987,21 @@ const MERGE_MOST: u64 = 1 << 30;
 /// path and its plist at Contents/Info.plist, matched without regard to case, as FAT matches
 /// names; on x86-64 (Arch x86_64 or Any, or none); and on the Darwin versions the set gives it,
 /// MinKernel and MaxKernel as reims-util writes them (empty for no bound, and MinKernel 0.0.0
-/// where the set gives a MaxKernel alone).
+/// where the set gives a MaxKernel alone). Each of these keys is absent or a string: one of
+/// another type, as an integer, is not what reims-util writes, nor what OpenCore reads as a path
+/// or a bound, though it would read here as absent.
 fn loads_as_the_set_does(entry: &plist::Dictionary, k: &Kext) -> bool {
+    const KEYS: [&str; 5] = [
+        "ExecutablePath",
+        "PlistPath",
+        "Arch",
+        "MinKernel",
+        "MaxKernel",
+    ];
+    let other_type = |key: &&str| entry.get(key).is_some_and(|v| v.as_string().is_none());
+    if KEYS.iter().any(other_type) {
+        return false;
+    }
     let text = |key: &str| {
         entry
             .get(key)
@@ -2771,9 +2784,9 @@ pub(crate) mod tests {
     /// An image a merge can't take is made new, by the installed reims-util, as before merges:
     /// one reims-ctl made, which is qcow2, as every image it makes is; a raw one lacking one of the
     /// files the set writes, or whose entry for a kext of the set loads it otherwise than
-    /// reims-util's does (no executable, another executable or plist, another architecture, or
-    /// other Darwin versions); and, on other graphics, one that loads the set with every file,
-    /// which is made without it.
+    /// reims-util's does (no executable, another executable or plist, another architecture, other
+    /// Darwin versions, or a key of another type than a string); and, on other graphics, one that
+    /// loads the set with every file, which is made without it.
     #[test]
     fn an_image_a_merge_cannot_take_is_made_new() {
         let env = crate::testenv::Env::new("merge-not");
@@ -2804,6 +2817,13 @@ pub(crate) mod tests {
             let kexts = a.replace(from, to) + &set_entry("B.kext");
             image_loading(&kexts, b"another build", &[])
         };
+        // B.kext's entry, which names no executable, changed as `from` to `to`.
+        let b_entry = |from: &str, to: &str| {
+            let b = set_entry("B.kext");
+            assert!(b.contains(from), "{from}");
+            let kexts = set_entry("A.kext") + &b.replace(from, to);
+            image_loading(&kexts, b"another build", &[])
+        };
         for (case, image, format) in [
             ("qcow2", qcow2(&whole), ImageFormat::Qcow2),
             ("a file lacking", no_info, ImageFormat::Raw),
@@ -2831,6 +2851,14 @@ pub(crate) mod tests {
             (
                 "a MinKernel above the set's",
                 a_entry(">25.4.0<", ">26.0.0<"),
+                ImageFormat::Raw,
+            ),
+            (
+                "an executable path of another type than a string",
+                b_entry(
+                    "<key>ExecutablePath</key><string></string>",
+                    "<key>ExecutablePath</key><integer>1</integer>",
+                ),
                 ImageFormat::Raw,
             ),
         ] {
