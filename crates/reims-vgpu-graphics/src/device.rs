@@ -2092,7 +2092,8 @@ pub(crate) struct DisplayState {
     pub(crate) vblank: bool,
     /// The panel is off (`SET_DISPLAY_POWER`): the screen shows black.
     pub(crate) asleep: bool,
-    /// Refreshes since the last reset.
+    /// The ticks of its refresh grid since the last reset, as its refreshes counted them
+    /// ([`Shared::refresh_ticks`]): `VBLANK`'s count.
     refreshes: u64,
     /// The modes the guest was last told, in a `DISPLAYS` or a `DISPLAY_CHANGED`'s wake.
     pub(crate) told: Option<Vec<Mode>>,
@@ -6289,32 +6290,61 @@ impl Shared {
     /// ends.
     fn refresh_loop(&self, display: u32, shown: &Display) {
         let mut grid = RefreshGrid::new(now_ns());
-        let part = u64::try_from(REFRESH_SLEEP_PART.as_nanos()).unwrap_or(u64::MAX);
         while !self.ending() {
             if self.wait_unplugged(display, shown) {
                 grid = RefreshGrid::new(now_ns());
                 continue;
             }
             let now = now_ns();
-            let (tick, ticks) = grid.advance(self.refresh_period_ns(shown), now);
-            let mut left = tick.saturating_sub(now);
-            while left > part {
-                std::thread::sleep(REFRESH_SLEEP_PART);
-                shown.woke();
-                if self.ending() {
-                    return;
-                }
-                left = tick.saturating_sub(now_ns());
-            }
-            if left > 0 {
-                std::thread::sleep(Duration::from_nanos(left));
-                shown.woke();
-            }
-            if self.ending() {
+            let period = self.refresh_period_ns(shown);
+            let wait = |tick| self.sleep_to_tick(shown, now, tick);
+            if !self.refresh_on_grid(display, &mut grid, period, now, wait) {
                 break;
             }
-            self.refresh_ticks(display, tick, ticks);
         }
+    }
+
+    /// One step of display `display`'s refresh thread on its grid (`grid`), asked at `now` on the
+    /// monotonic clock at the display's period `period`: the grid's next tick
+    /// ([`RefreshGrid::advance`]), `wait` until it (the thread's sleep, [`Self::sleep_to_tick`],
+    /// which says whether the device goes on), then the display's refresh at that tick, its count
+    /// moved on by every tick of the grid since its last refresh ([`Self::refresh_ticks`]).
+    /// Whether it refreshed.
+    fn refresh_on_grid(
+        &self,
+        display: u32,
+        grid: &mut RefreshGrid,
+        period: u64,
+        now: u64,
+        wait: impl FnOnce(u64) -> bool,
+    ) -> bool {
+        let (tick, ticks) = grid.advance(period, now);
+        if !wait(tick) {
+            return false;
+        }
+        self.refresh_ticks(display, tick, ticks);
+        true
+    }
+
+    /// Sleeps display `shown`'s refresh thread from `now` to `tick` on the monotonic clock, in
+    /// parts of [`REFRESH_SLEEP_PART`] at most, so that it sees the device's end within one:
+    /// whether the device goes on.
+    fn sleep_to_tick(&self, shown: &Display, now: u64, tick: u64) -> bool {
+        let part = u64::try_from(REFRESH_SLEEP_PART.as_nanos()).unwrap_or(u64::MAX);
+        let mut left = tick.saturating_sub(now);
+        while left > part {
+            std::thread::sleep(REFRESH_SLEEP_PART);
+            shown.woke();
+            if self.ending() {
+                return false;
+            }
+            left = tick.saturating_sub(now_ns());
+        }
+        if left > 0 {
+            std::thread::sleep(Duration::from_nanos(left));
+            shown.woke();
+        }
+        !self.ending()
     }
 
     /// Waits, with no timer, while display `id` (`display`) is unplugged and owes nothing a
@@ -6405,12 +6435,12 @@ impl Shared {
     }
 
     /// One refresh of display `id`, at `now` on the monotonic clock, `ticks` ticks of its grid
-    /// after its last refresh ([`RefreshGrid::advance`]). Its count moves on by each tick, as a
-    /// panel's vblank counter does over vblanks whose interrupt was missed, so the guest's period
-    /// (the stamps' gap over the counts' gap, the kext's `RgfxVblankClock`) stays the mode's
-    /// period. Its events go to a guest that sees it ([`Self::displays_seen`]) alone: a guest that
-    /// did not take [`RGFX_FEATURE_MULTI_DISPLAY`] gets none of a display but 0's. A display
-    /// unplugged raises no `VBLANK`, as a panel that is not there has no vblank, whatever
+    /// after its last refresh, at least one ([`RefreshGrid::advance`]). Its count moves on by each
+    /// tick, as a panel's vblank counter does over vblanks whose interrupt was missed, so the
+    /// guest's period (the stamps' gap over the counts' gap, the kext's `RgfxVblankClock`) stays
+    /// the mode's period. Its events go to a guest that sees it ([`Self::displays_seen`]) alone: a
+    /// guest that did not take [`RGFX_FEATURE_MULTI_DISPLAY`] gets none of a display but 0's. A
+    /// display unplugged raises no `VBLANK`, as a panel that is not there has no vblank, whatever
     /// `SET_VBLANK` set.
     pub(crate) fn refresh_ticks(&self, id: u32, now: u64, ticks: u64) {
         if self.quiesced.load(Ordering::Acquire) {
@@ -6429,7 +6459,7 @@ impl Shared {
         let connected = &display.connected;
         let (scanout, vblank, changed) = {
             let mut display = display.state.lock();
-            display.refreshes = display.refreshes.wrapping_add(ticks.max(1));
+            display.refreshes = display.refreshes.wrapping_add(ticks);
             if display.told.as_ref().is_some_and(|told| *told != modes) {
                 display.told = Some(modes);
                 display.changed = true;

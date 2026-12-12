@@ -1276,8 +1276,8 @@ fn unknown_and_short_commands_are_answered() {
 
 /// The refreshes' times keep to their grid, a period apart from the first, as a panel's vblanks
 /// do: a thread that wakes late for a tick still stamps the tick's time, and one held over
-/// periods skips to the grid's last tick not after now, then goes on a period at a time; each
-/// tick the grid moves on by counts, skipped or not, as a panel's vblank counter counts them
+/// periods skips to the grid's last tick not after now, then goes on a period at a time; the grid
+/// counts every tick it moves on by, skipped or not, as a panel's vblank counter counts them
 #[test]
 fn refresh_times_keep_to_their_grid_under_a_late_wake() {
     const PERIOD: u64 = 8_333_333;
@@ -1326,10 +1326,53 @@ fn a_vblank_after_skipped_ticks_counts_each() {
     rig.device.shared.refresh_ticks(0, 4000, 3);
     let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
     assert_eq!((v.count.wrapping_sub(first), v.host_time_ns), (3, 4000));
-    // A count of 0 still moves on by one.
-    rig.device.shared.refresh_ticks(0, 5000, 0);
+}
+
+/// The refresh thread's step (`Shared::refresh_on_grid`) hands its grid's ticks to the refresh:
+/// asked three and a half periods after the grid's last tick, it refreshes once, stamped with the
+/// grid's last tick not after the ask, and that one `VBLANK`'s count moves on by the three ticks
+/// the grid passed; asked before the next tick, it waits to it, and the count moves on by one
+#[test]
+fn a_refresh_three_periods_late_is_one_vblank_counting_three_ticks() {
+    const PERIOD: u64 = 16_666_667;
+    let mut rig = Rig::new();
+    rig.start();
+    rig.send(scanout(16, 4, 128, RGFX_ALLOCATIONS_OFFSET));
+    rig.complete();
+    let s = rig.send(vblank(1));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    rig.told();
+    let shared = Arc::clone(&rig.device.shared);
+    let start = 1_000_000_000;
+    let mut grid = super::RefreshGrid::new(start);
+    let mut waits = Vec::new();
+    let mut wait = |tick: u64| {
+        waits.push(tick);
+        true
+    };
+    let mut refresh = |now| shared.refresh_on_grid(0, &mut grid, PERIOD, now, &mut wait);
+    assert!(refresh(start + 10));
+    let first = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(first.host_time_ns, start + PERIOD);
+    // Three and a half periods after that tick: the ticks at 2, 3 and 4 periods have passed.
+    let late = start + PERIOD + 7 * PERIOD / 2;
+    assert!(refresh(late));
+    let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(
+        (v.count.wrapping_sub(first.count), v.host_time_ns),
+        (3, start + 4 * PERIOD)
+    );
+    assert!(rig.quiet_for(5), "one VBLANK for the three ticks");
+    assert!(refresh(late + 10));
     let w = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
-    assert_eq!(w.count.wrapping_sub(v.count), 1);
+    assert_eq!(
+        (w.count.wrapping_sub(v.count), w.host_time_ns),
+        (1, start + 5 * PERIOD)
+    );
+    assert_eq!(
+        waits,
+        [start + PERIOD, start + 4 * PERIOD, start + 5 * PERIOD]
+    );
 }
 
 /// A refresh shows nothing again before the guest has a scanout, and the scanout at each refresh

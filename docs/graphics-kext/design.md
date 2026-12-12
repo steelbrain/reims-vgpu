@@ -4101,8 +4101,9 @@ the guest moves the scanout or changes its size, so no copy is made on the way
 to the window, and no other page of the region is pinned for it. While vblank is
 enabled, the host sends `VBLANK` at each refresh of the window's screen. A
 `VBLANK` the control completion ring has no room for is dropped, and the next
-carries the count; the host counts each dropped one (`vblank-dropped`), each
-spell of that ring with no room (`control-ring-full`), and each post onto it
+carries the count, which numbers the ticks of the display's grid ("Refresh
+times"); the host counts each dropped one (`vblank-dropped`), each spell of that
+ring with no room (`control-ring-full`), and each post onto it
 that waited for room (`control-ring-post-waited`) in its degradation counts,
 and logs the first of each kind. An answer the host gives off the control
 thread waits for no room on it: a present's at its refresh, a close's or a
@@ -4216,9 +4217,20 @@ is set, for a WindowServer that reads it mid-change
 device no longer shows it.
 
 **Refresh times.** The host stamps each `VBLANK` with its refresh's time on
-the display's grid, a period after the one before, on its monotonic clock. That
-clock runs at the counter's own rate, as the guest's does (an x86-64 guest's
-`mach_absolute_time` counts its TSC, an arm64 guest's counter is the host's):
+the display's grid, a period after the one before, on its monotonic clock, and
+its count numbers the grid's ticks. Where the host's refresh thread is held past
+a tick, its next refresh comes at the grid's last tick before the thread woke,
+with no burst of the ticks it passed, and the count moves on by each of them
+(`Shared::refresh_ticks` in `reims-vgpu-graphics`). The count moves at
+every refresh, `VBLANK` on or off, and the next `VBLANK` carries the count of
+one dropped for want of room. It stands while an unplugged display's refreshes
+wait for its wake, after which the display's grid starts again, and while the
+device is quiesced for a save, which raises no `VBLANK`. Between those, two
+`VBLANK`s at one rate lie as many periods apart as their counts, and the kext
+takes the display's period from the two (`RgfxVblankClock.hpp`). The host's
+monotonic clock runs at the counter's own rate, as the guest's does (an x86-64
+guest's `mach_absolute_time` counts its TSC, an arm64 guest's counter is the
+host's):
 `CLOCK_MONOTONIC_RAW` on Linux and macOS, whose `CLOCK_MONOTONIC` NTP
 disciplines (+45.1 ppm on one Ryzen 7 7840HS host, -30.1 ppm on another,
 +3.9 ppm on the M3 Max, measured 2026-11-15), and the performance counter on
@@ -4544,7 +4556,7 @@ display has its own:
   `DISPLAY_CHANGED` of display i. Without windows every display offers
   1920 × 1080 at 60 Hz first;
 - **`VBLANK`s**, while the guest has them on for it, at each refresh of its
-  window's screen, or at the rate the guest set for it (`SET_DISPLAY_RATE`), stamped on a grid of its own and counted from 0 at a reset;
+  window's screen, or at the rate the guest set for it (`SET_DISPLAY_RATE`), stamped on a grid of its own, their count numbering its ticks from 0 at a reset ("Refresh times");
   one dropped for want of room counts as `vblank-dropped`, as now;
 - **presents and colour**: `PRESENT_SURFACE` and `DISPLAY_COLOR` of display i
   show and colour display i alone, and a present is answered at the refresh of
