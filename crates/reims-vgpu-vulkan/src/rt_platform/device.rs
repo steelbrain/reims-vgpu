@@ -204,6 +204,18 @@
 //! passes ran through stand-ins, and the stand-ins go to it at their highest (below). On a device
 //! whose `LINEAR` tiling renders the plane's format rt makes none, and all six stay 0.
 //!
+//! **Its YCbCr images of floats.** A pass into an `RGB8_444_2P` texture held as its two planes
+//! (rt's `Buffer::new_ycbcr_texture`, made with `RenderTarget` usage or Metal's unknown usage)
+//! renders into an image of floats in the texture's place, an `RGBA32Float` image of rt's, 16
+//! bytes a texel, which rt makes at the first such pass and frees with the texture. As the pass
+//! begins rt draws the planes into the image for each such attachment whose load action is
+//! `Load`, and as it ends draws the image back into the planes for each that stores, where the
+//! pass began its rendering: draws and an image Metal does not make, which renders into the
+//! planes (`Metrics::ycbcr_load_draws`, `ycbcr_store_draws`). The counts line carries both as
+//! amounts, [`YCBCR_LOAD_DRAWS_CODE`] and [`YCBCR_STORE_DRAWS_CODE`], so a boot's line says
+//! whether its passes rendered such a texture, and the images go to it at their highest (below).
+//! Where no pass renders such a texture rt makes none, and all four stay 0.
+//!
 //! **Its partial-threadgroups variant's grids.** A kernel that observes its threadgroup
 //! partition runs its whole grids (`dispatchThreads` of whole threadgroups,
 //! `dispatchThreadgroups`) and its indirect dispatches on its plain module at their own
@@ -449,34 +461,36 @@
 //! last looked, once creation was quiet, and which falls when the reaper replaces a cache past 256
 //! MiB with a fresh one. Two more are the resolve images a device holds (`resolve_images`) and the
 //! bytes of their memory (`resolve_image_bytes`), and two the plane stand-ins it holds
-//! (`plane_stand_ins`, above) and the bytes of theirs (`plane_stand_in_bytes`). Two are the
-//! compiled kernels alive (`kernels`), each the translation of one compute pipeline content with
-//! its shader modules and their `VkPipeline`s, which lives while a state or the device's map of
-//! compiled contents holds it, and that map's entries, compute and render together, at most 1,024
-//! (`kernel_entries`). Three more are those kernels' `VkPipeline`s, each of one workgroup size,
-//! threadgroup memory lengths, imageblock size and tiles, of which a module keeps the 8 it made
-//! first and the 56 dispatched last past them, beside those that work not yet retired held at its
-//! last make (`kernel_variants`), the variants of sampler states bound with LOD clamps of their
-//! own, at most 4,000 (`lod_clamp_variants`), and the runs of level elements textures hold, at most
-//! 4,096 (`level_elements`, above). Four more are the releases' and the unsubmitted command
-//! buffers' (above): `managed_overs_released`, `unfreed_bytes`, `unsubmitted_command_buffers` and
-//! `releases_behind_unsubmitted`. The last two are a device's without the attachment feedback
-//! loop, where every pass renders through a render pass object, and stay 0 on a device with it:
-//! the render pass objects it keeps (`render_passes`) and the framebuffers of its passes in flight
-//! (`framebuffers`). One more is the bytes rt holds in host memory against the guest's limit
-//! (`host_bytes`: the pool's Shared allocations and the Private memory that spilled out of the
-//! Private memory type, [`HOST_BYTES_MOST_CODE`]). A gauge rises and falls, so the counts line
-//! carries the highest each reached at a look, `rt-<gauge>-most` ([`highest_gauges`]), as an
-//! amount risen to it ([`note_gauges`]): the in-run highest, to within the looks. The gauges'
-//! thread looks every 5 s from the process's first device's open on, whether or not its lines are
-//! in the log (`super::gauge_log`); so do the counts' folds ([`fold_metrics`]: a guest device's
-//! reset, after its objects dropped, a host's ask for the counts and the process's exit), and the
-//! let-go of a device once every handle but the platform's is gone, before rt's quiesce and
-//! teardown of it (`RtPlatform::let_go_of_device`), since the teardown sets every gauge to zero and
-//! the counts line of an exit after a let-go, as at a host's quit, comes after it. A value rt held
-//! between two looks is not seen. The trace's `rtcounts` carries the compiled kernels and the
-//! map's entries as they are at each of its events (`super::command`), at most one each 50 ms while
-//! command buffers commit or complete, so a traced run shows them over time.
+//! (`plane_stand_ins`, above) and the bytes of theirs (`plane_stand_in_bytes`), and two the
+//! `RGB8_444_2P` textures' images of floats (`ycbcr_float_images`, above) and their bytes
+//! (`ycbcr_float_image_bytes`). Two are the compiled kernels alive (`kernels`), each the
+//! translation of one compute pipeline content with its shader modules and their `VkPipeline`s,
+//! which lives while a state or the device's map of compiled contents holds it, and that map's
+//! entries, compute and render together, at most 1,024 (`kernel_entries`). Three more are those
+//! kernels' `VkPipeline`s, each of one workgroup size, threadgroup memory lengths, imageblock size
+//! and tiles, of which a module keeps the 8 it made first and the 56 dispatched last past them,
+//! beside those that work not yet retired held at its last make (`kernel_variants`), the variants
+//! of sampler states bound with LOD clamps of their own, at most 4,000 (`lod_clamp_variants`), and
+//! the runs of level elements textures hold, at most 4,096 (`level_elements`, above). Four more are
+//! the releases' and the unsubmitted command buffers' (above): `managed_overs_released`,
+//! `unfreed_bytes`, `unsubmitted_command_buffers` and `releases_behind_unsubmitted`. The last two
+//! are a device's without the attachment feedback loop, where every pass renders through a render
+//! pass object, and stay 0 on a device with it: the render pass objects it keeps (`render_passes`)
+//! and the framebuffers of its passes in flight (`framebuffers`). One more is the bytes rt holds in
+//! host memory against the guest's limit (`host_bytes`: the pool's Shared allocations and the
+//! Private memory that spilled out of the Private memory type, [`HOST_BYTES_MOST_CODE`]). A gauge
+//! rises and falls, so the counts line carries the highest each reached at a look,
+//! `rt-<gauge>-most` ([`highest_gauges`]), as an amount risen to it ([`note_gauges`]): the in-run
+//! highest, to within the looks. The gauges' thread looks every 5 s from the process's first
+//! device's open on, whether or not its lines are in the log (`super::gauge_log`); so do the
+//! counts' folds ([`fold_metrics`]: a guest device's reset, after its objects dropped, a host's ask
+//! for the counts and the process's exit), and the let-go of a device once every handle but the
+//! platform's is gone, before rt's quiesce and teardown of it (`RtPlatform::let_go_of_device`),
+//! since the teardown sets every gauge to zero and the counts line of an exit after a let-go, as at
+//! a host's quit, comes after it. A value rt held between two looks is not seen. The trace's
+//! `rtcounts` carries the compiled kernels and the map's entries as they are at each of its events
+//! (`super::command`), at most one each 50 ms while command buffers commit or complete, so a traced
+//! run shows them over time.
 
 use std::sync::{Arc, OnceLock};
 
@@ -801,6 +815,15 @@ pub const PLANE_COPIES_OUT_CODE: &str = "rt-plane-copies-out";
 /// counts line ([`fold_metrics`]).
 pub const PLANE_COPY_OUT_BYTES_CODE: &str = "rt-plane-copy-out-bytes";
 
+/// The code of the draws of an `RGB8_444_2P` texture's planes into its image of floats as a pass
+/// that loads it begins (`Metrics::ycbcr_load_draws`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const YCBCR_LOAD_DRAWS_CODE: &str = "rt-ycbcr-load-draws";
+
+/// The code of the draws of such an image back into the texture's planes as a pass that stores
+/// it ends (`Metrics::ycbcr_store_draws`), an amount on the counts line ([`fold_metrics`]).
+pub const YCBCR_STORE_DRAWS_CODE: &str = "rt-ycbcr-store-draws";
+
 /// The code of the dispatches of whole threadgroups, direct and indirect, that ran a kernel's
 /// partial-threadgroups variant (`Metrics::partial_variant_whole_grids`), an amount on the counts
 /// line ([`fold_metrics`]).
@@ -947,6 +970,14 @@ pub const PLANE_STAND_INS_MOST_CODE: &str = "rt-plane-stand-ins-most";
 /// (`Gauges::plane_stand_in_bytes`, [`note_gauges`]).
 pub const PLANE_STAND_IN_BYTES_MOST_CODE: &str = "rt-plane-stand-in-bytes-most";
 
+/// The code of the most images of floats of `RGB8_444_2P` textures a device held at a look
+/// (`Gauges::ycbcr_float_images`, [`note_gauges`]).
+pub const YCBCR_FLOAT_IMAGES_MOST_CODE: &str = "rt-ycbcr-float-images-most";
+
+/// The code of the most bytes of those images' memory at a look
+/// (`Gauges::ycbcr_float_image_bytes`, [`note_gauges`]).
+pub const YCBCR_FLOAT_IMAGE_BYTES_MOST_CODE: &str = "rt-ycbcr-float-image-bytes-most";
+
 /// The code of the most compiled kernels alive at a look (`Gauges::kernels`, [`note_gauges`]):
 /// those a state holds and those only the device's map of compiled contents holds.
 pub const KERNELS_MOST_CODE: &str = "rt-kernels-most";
@@ -1000,7 +1031,7 @@ pub const FRAMEBUFFERS_MOST_CODE: &str = "rt-framebuffers-most";
 pub const HOST_BYTES_MOST_CODE: &str = "rt-host-bytes-most";
 
 /// The gauges the counts line carries at their highest ([`highest_gauges`]).
-const HIGHEST_GAUGES: usize = 21;
+const HIGHEST_GAUGES: usize = 23;
 
 /// The highest of each of [`highest_gauges`]'s gauges a look saw, in its order, over the
 /// process's devices.
@@ -1021,10 +1052,11 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// creations made before its seed, the dispatches that ran an emulated-SIMD-group module, the
 /// compiled contents a state's make dropped, the resolves of multisample attachments, the copies
 /// out of resolve images and their bytes, the copies into plane stand-ins and out of them and
-/// their bytes, the whole grids and the ragged grids that ran a partial-threadgroups variant, the
-/// dispatches that wrote a view through its image's extended storage usage, the submissions that
-/// handed Direct3D 11 planes over, the dispatches and draws that pushed a storage texture's level
-/// fields, the heap textures moved out of the undefined
+/// their bytes, the draws into and out of `RGB8_444_2P` textures' images of floats, the whole
+/// grids and the ragged grids that ran a partial-threadgroups variant, the dispatches that wrote a
+/// view through its image's extended storage usage, the submissions that handed Direct3D 11
+/// planes over, the dispatches and draws that pushed a storage texture's level fields, the heap
+/// textures moved out of the undefined
 /// layout, the draws that read an attachment of their own pass through the feedback loop, those
 /// that read one in place on a device without it and the in-pass barriers before such reads, the
 /// copies into attachments' shadows on a device without it, their bytes and those bytes by read
@@ -1040,7 +1072,7 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// Private allocations made again within a second of such a free, the idle allocations freed by
 /// their cause, the submit thread's barriers, and the Managed overs' releases that owed a copy
 /// back and the copies back taken for them.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 79;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 81;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1215,7 +1247,9 @@ pub(super) fn private_peak() -> PrivatePeak {
 /// ([`PRIVATE_TAKE_MOST_CODE`]), the pipeline cache's data ([`PIPELINE_CACHE_MOST_CODE`]), the
 /// resolve images ([`RESOLVE_IMAGES_MOST_CODE`]) and their memory
 /// ([`RESOLVE_IMAGE_BYTES_MOST_CODE`]), the plane stand-ins ([`PLANE_STAND_INS_MOST_CODE`]) and
-/// their memory ([`PLANE_STAND_IN_BYTES_MOST_CODE`]), the compiled kernels alive
+/// their memory ([`PLANE_STAND_IN_BYTES_MOST_CODE`]), the `RGB8_444_2P` textures' images of
+/// floats ([`YCBCR_FLOAT_IMAGES_MOST_CODE`]) and their memory
+/// ([`YCBCR_FLOAT_IMAGE_BYTES_MOST_CODE`]), the compiled kernels alive
 /// ([`KERNELS_MOST_CODE`]) and the entries of the map of compiled contents
 /// ([`KERNEL_ENTRIES_MOST_CODE`]), the kernels' `VkPipeline`s ([`KERNEL_VARIANTS_MOST_CODE`]), the
 /// sampler states' LOD clamp variants ([`LOD_CLAMP_VARIANTS_MOST_CODE`]), the runs of level
@@ -1238,6 +1272,8 @@ fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
         (RESOLVE_IMAGE_BYTES_MOST_CODE, g.resolve_image_bytes),
         (PLANE_STAND_INS_MOST_CODE, g.plane_stand_ins),
         (PLANE_STAND_IN_BYTES_MOST_CODE, g.plane_stand_in_bytes),
+        (YCBCR_FLOAT_IMAGES_MOST_CODE, g.ycbcr_float_images),
+        (YCBCR_FLOAT_IMAGE_BYTES_MOST_CODE, g.ycbcr_float_image_bytes),
         (KERNELS_MOST_CODE, g.kernels),
         (KERNEL_ENTRIES_MOST_CODE, g.kernel_entries),
         (KERNEL_VARIANTS_MOST_CODE, g.kernel_variants),
@@ -1368,21 +1404,22 @@ fn over_copy_kind_line(
 /// the copies out of resolve images ([`RESOLVE_COPIES_CODE`]) and their bytes
 /// ([`RESOLVE_COPY_BYTES_CODE`]), the copies into plane stand-ins ([`PLANE_COPIES_IN_CODE`]) and
 /// their bytes ([`PLANE_COPY_IN_BYTES_CODE`]) and out of them ([`PLANE_COPIES_OUT_CODE`]) and their
-/// bytes ([`PLANE_COPY_OUT_BYTES_CODE`]), the whole grids ([`PARTIAL_VARIANT_WHOLE_GRIDS_CODE`])
-/// and the ragged grids ([`PARTIAL_VARIANT_RAGGED_GRIDS_CODE`]) that ran a partial-threadgroups
-/// variant, the dispatches that wrote a view through its image's extended storage usage
+/// bytes ([`PLANE_COPY_OUT_BYTES_CODE`]), the draws into `RGB8_444_2P` textures' images of floats
+/// ([`YCBCR_LOAD_DRAWS_CODE`]) and out of them ([`YCBCR_STORE_DRAWS_CODE`]), the whole grids
+/// ([`PARTIAL_VARIANT_WHOLE_GRIDS_CODE`]) and the ragged grids
+/// ([`PARTIAL_VARIANT_RAGGED_GRIDS_CODE`]) that ran a partial-threadgroups variant, the dispatches
+/// that wrote a view through its image's extended storage usage
 /// ([`EXTENDED_VIEW_DISPATCHES_CODE`]), the submissions that handed Direct3D 11 planes over
 /// ([`D3D11_PLANE_SUBMISSIONS_CODE`]) and those of them that were parts of a group sent member by
 /// member ([`D3D11_PLANE_PARTS_CODE`]), the dispatches and draws that pushed a storage texture's
 /// level fields ([`LEVEL_FIELD_COMMANDS_CODE`]), the heap textures moved out of the undefined
 /// layout ([`HEAP_MOVES_CODE`]), the draws that read an attachment of their own pass through the
-/// feedback loop ([`ATTACHMENT_LOOP_READS_CODE`]), those that read one in place on a device
-/// without it ([`ATTACHMENT_IN_PLACE_READS_CODE`]) and the in-pass barriers before such reads
+/// feedback loop ([`ATTACHMENT_LOOP_READS_CODE`]), those that read one in place on a device without
+/// it ([`ATTACHMENT_IN_PLACE_READS_CODE`]) and the in-pass barriers before such reads
 /// ([`IN_PASS_BARRIERS_CODE`]), the copies into attachments' shadows on a device without it
-/// ([`ATTACHMENT_READ_COPIES_CODE`]) and their bytes
-/// ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the draws of stencil output by bits
-/// ([`STENCIL_BIT_DRAWS_CODE`]), the executions of indirect command buffers
-/// ([`INDIRECT_EXECUTIONS_CODE`]) and the commands their ranges named
+/// ([`ATTACHMENT_READ_COPIES_CODE`]) and their bytes ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the
+/// draws of stencil output by bits ([`STENCIL_BIT_DRAWS_CODE`]), the executions of indirect command
+/// buffers ([`INDIRECT_EXECUTIONS_CODE`]) and the commands their ranges named
 /// ([`INDIRECT_EXECUTION_COMMANDS_CODE`]), the main pipelines the states' finishes made
 /// ([`FINISHED_PIPELINES_CODE`]) and their nanoseconds ([`FINISHED_PIPELINE_NS_CODE`]), the
 /// first-use waits for an unfinished main pipeline ([`UNFINISHED_WAITS_CODE`]) and their
@@ -1445,6 +1482,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (PLANE_COPY_IN_BYTES_CODE, m.plane_copy_in_bytes),
         (PLANE_COPIES_OUT_CODE, m.plane_copies_out),
         (PLANE_COPY_OUT_BYTES_CODE, m.plane_copy_out_bytes),
+        (YCBCR_LOAD_DRAWS_CODE, m.ycbcr_load_draws),
+        (YCBCR_STORE_DRAWS_CODE, m.ycbcr_store_draws),
         (
             PARTIAL_VARIANT_WHOLE_GRIDS_CODE,
             m.partial_variant_whole_grids,
@@ -3776,30 +3815,30 @@ mod tests {
     /// imported block, and each cause's, by the cause's name; and after them the command buffers
     /// held for room, the cache writes dropped, the cache bytes written, the translations, the
     /// translations loaded, the translator's nanoseconds, the `VkPipeline`s made and the driver's
-    /// nanoseconds making them, the render records read and stale, the render pipelines made with
-    /// a stage past the kernels' bound, the compute dispatches' first-use waits and their
+    /// nanoseconds making them, the render records read and stale, the render pipelines made with a
+    /// stage past the kernels' bound, the compute dispatches' first-use waits and their
     /// nanoseconds, the exported blocks whose address went out, the pipeline caches replaced, the
     /// cache's writes skipped past its bound, the reaper's looks at it skipped and the creations
     /// made before its seed, the dispatches that ran an emulated-SIMD-group module, the compiled
     /// contents a state's make dropped, the resolves of multisample attachments, the copies out of
     /// resolve images and their bytes, the copies into plane stand-ins and out of them and their
-    /// bytes, the whole grids and the ragged grids that ran a
-    /// partial-threadgroups variant, the dispatches that wrote a view through its image's extended
-    /// storage usage, the submissions that handed Direct3D 11 planes over, the dispatches and draws
-    /// that pushed a storage texture's level fields, the heap textures moved out of the undefined
-    /// layout, the draws that read an attachment of their own pass through the feedback loop,
-    /// those that read one in place on a device without it and the in-pass barriers before such
-    /// reads, the copies into attachments' shadows on a device without it and their bytes, the
-    /// draws of stencil output by bits, the executions of indirect command buffers and the
-    /// commands their ranges named, the main pipelines the states' finishes made and their
-    /// nanoseconds, the first-use waits for an unfinished main pipeline and their nanoseconds, the
-    /// over-copies of a kind rt kept none of, the flushes and invalidates of Shared memory, their
-    /// bytes and the calls that failed, the restoring makes, their two waits' nanoseconds, the
-    /// submissions their waits began behind, and those whose restore rode uploads of shared
-    /// memory with their waits' nanoseconds, the allocations made once more after a free of idle
-    /// memory and those of them that the second call made, the idle allocations freed by their
-    /// idle age and the Private allocations made again within a second of such a free, the idle
-    /// allocations freed by their cause, the submit thread's barriers, and the Managed overs'
+    /// bytes, the draws into and out of `RGB8_444_2P` textures' images of floats, the whole grids
+    /// and the ragged grids that ran a partial-threadgroups variant, the dispatches that wrote a
+    /// view through its image's extended storage usage, the submissions that handed Direct3D 11
+    /// planes over, the dispatches and draws that pushed a storage texture's level fields, the heap
+    /// textures moved out of the undefined layout, the draws that read an attachment of their own
+    /// pass through the feedback loop, those that read one in place on a device without it and the
+    /// in-pass barriers before such reads, the copies into attachments' shadows on a device without
+    /// it and their bytes, the draws of stencil output by bits, the executions of indirect command
+    /// buffers and the commands their ranges named, the main pipelines the states' finishes made
+    /// and their nanoseconds, the first-use waits for an unfinished main pipeline and their
+    /// nanoseconds, the over-copies of a kind rt kept none of, the flushes and invalidates of
+    /// Shared memory, their bytes and the calls that failed, the restoring makes, their two waits'
+    /// nanoseconds, the submissions their waits began behind, and those whose restore rode uploads
+    /// of shared memory with their waits' nanoseconds, the allocations made once more after a free
+    /// of idle memory and those of them that the second call made, the idle allocations freed by
+    /// their idle age and the Private allocations made again within a second of such a free, the
+    /// idle allocations freed by their cause, the submit thread's barriers, and the Managed overs'
     /// releases that owed a copy back and the copies back taken for them.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
@@ -3843,6 +3882,8 @@ mod tests {
             PLANE_COPY_IN_BYTES_CODE,
             PLANE_COPIES_OUT_CODE,
             PLANE_COPY_OUT_BYTES_CODE,
+            YCBCR_LOAD_DRAWS_CODE,
+            YCBCR_STORE_DRAWS_CODE,
             PARTIAL_VARIANT_WHOLE_GRIDS_CODE,
             PARTIAL_VARIANT_RAGGED_GRIDS_CODE,
             EXTENDED_VIEW_DISPATCHES_CODE,
@@ -3933,6 +3974,8 @@ mod tests {
         m.plane_copy_in_bytes = 2 * 8_294_400;
         m.plane_copies_out = 1;
         m.plane_copy_out_bytes = 8_294_400;
+        m.ycbcr_load_draws = 1;
+        m.ycbcr_store_draws = 2;
         m.partial_variant_whole_grids = 6;
         m.partial_variant_ragged_grids = 2;
         m.extended_view_dispatches = 1;
@@ -4013,6 +4056,8 @@ mod tests {
         m.plane_copy_in_bytes = 5 * 8_294_400;
         m.plane_copies_out = 3;
         m.plane_copy_out_bytes = 3 * 8_294_400;
+        m.ycbcr_load_draws = 1 + 2;
+        m.ycbcr_store_draws = 2 + 4;
         m.partial_variant_whole_grids = 13;
         m.partial_variant_ragged_grids = 9;
         m.extended_view_dispatches = 4;
@@ -4069,8 +4114,8 @@ mod tests {
             [
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 5, 3, 98_304, 9, 4,
                 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
-                14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17, 3,
-                3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
+                14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17,
+                3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
                 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000,
                 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310, 20, 2, 1, 65, 9, 9
             ]
@@ -4159,11 +4204,12 @@ mod tests {
         assert_eq!(count() - before, 9_100_000);
     }
 
-    /// Twenty-one of rt's gauges go to the counts at their highest ([`note_gauges`]): each
+    /// Twenty-three of rt's gauges go to the counts at their highest ([`note_gauges`]): each
     /// counted by its rise over the highest a look saw, so that one that falls leaves its count as
     /// it was and one that rises past it raises it, the pipeline cache's data falling as its
     /// reaper replaces a full cache with a fresh one, the resolve images as their textures drop,
-    /// the plane stand-ins as their planes drop, the compiled kernels as their states drop while
+    /// the plane stand-ins as their planes drop, the `RGB8_444_2P` textures' images of floats as
+    /// their textures drop, the compiled kernels as their states drop while
     /// the map of compiled contents stays full, their `VkPipeline`s as work retires past the 64 a
     /// module keeps, the LOD clamp variants as their sampler states drop, the runs of level
     /// elements as their textures drop, the released textures over a Managed buffer's device copy
@@ -4173,7 +4219,7 @@ mod tests {
     /// as the contents and passes that held them go and the framebuffers as their passes' command
     /// buffers retire, and the bytes rt holds in host memory as its Shared allocations are freed.
     #[test]
-    fn twenty_one_gauges_count_at_their_highest() {
+    fn twenty_three_gauges_count_at_their_highest() {
         let codes = [
             PREPROCESS_USED_MOST_CODE,
             PREPROCESS_IDLE_MOST_CODE,
@@ -4184,6 +4230,8 @@ mod tests {
             RESOLVE_IMAGE_BYTES_MOST_CODE,
             PLANE_STAND_INS_MOST_CODE,
             PLANE_STAND_IN_BYTES_MOST_CODE,
+            YCBCR_FLOAT_IMAGES_MOST_CODE,
+            YCBCR_FLOAT_IMAGE_BYTES_MOST_CODE,
             KERNELS_MOST_CODE,
             KERNEL_ENTRIES_MOST_CODE,
             KERNEL_VARIANTS_MOST_CODE,
@@ -4212,6 +4260,8 @@ mod tests {
         g.resolve_image_bytes = 8 << 20;
         g.plane_stand_ins = 2;
         g.plane_stand_in_bytes = 16 << 20;
+        g.ycbcr_float_images = 1;
+        g.ycbcr_float_image_bytes = 32 << 20;
         g.kernels = 1_100;
         g.kernel_entries = 1_024;
         g.kernel_variants = 90;
@@ -4234,6 +4284,8 @@ mod tests {
         g.resolve_image_bytes = 4 << 20;
         g.plane_stand_ins = 1;
         g.plane_stand_in_bytes = 8 << 20;
+        g.ycbcr_float_images = 0;
+        g.ycbcr_float_image_bytes = 0;
         g.kernels = 1_030;
         g.kernel_variants = 64;
         g.lod_clamp_variants = 3;
@@ -4250,6 +4302,8 @@ mod tests {
         raise_to(&mut highest, highest_gauges(&g));
         g.resolve_images = 3;
         g.plane_stand_in_bytes = 24 << 20;
+        g.ycbcr_float_images = 2;
+        g.ycbcr_float_image_bytes = 16 << 20;
         g.kernels = 1_150;
         g.lod_clamp_variants = 40;
         g.level_elements = 9;
@@ -4271,6 +4325,8 @@ mod tests {
                 8 << 20,
                 2,
                 24 << 20,
+                2,
+                32 << 20,
                 1_150,
                 1_024,
                 90,
