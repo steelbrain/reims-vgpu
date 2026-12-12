@@ -1880,6 +1880,51 @@ fn refind_gpu(
     vm.save()
 }
 
+/// What a frontend gives one start alone: QEMU arguments and environment that add to the VM's
+/// own in memory and are never saved. [`start`] applies them after its GPU's driver is found,
+/// where [`refind_gpu`] may save the settings; `command` applies them before printing.
+#[derive(Debug, Default)]
+pub struct StartExtras {
+    args: Vec<String>,
+    /// KEY=VALUE sets one for the run; KEY= takes it out
+    env: Vec<(String, Option<String>)>,
+}
+
+impl StartExtras {
+    /// Reads `--extra-args` (one shell-quoted string) and `--env` before `prepare` runs, so a
+    /// typo is refused before the start's side effects.
+    pub fn parse(extra_args: Option<&str>, env: &[String]) -> Result<Self> {
+        let args = match extra_args {
+            Some(x) => shlex::split(x).context("--extra-args: unbalanced quotes")?,
+            None => Vec::new(),
+        };
+        let mut entries = Vec::new();
+        for kv in env {
+            let (k, v) = kv
+                .split_once('=')
+                .with_context(|| format!("--env takes KEY=VALUE, not {kv:?}"))?;
+            crate::vm::check_env_name(k)?;
+            entries.push((k.to_string(), (!v.is_empty()).then(|| v.to_string())));
+        }
+        Ok(Self { args, env: entries })
+    }
+
+    /// Adds the arguments and environment to `c` in memory.
+    pub fn apply(&self, c: &mut crate::vm::VmConfig) {
+        c.extra_args.extend(self.args.iter().cloned());
+        for (k, v) in &self.env {
+            match v {
+                Some(v) => {
+                    c.extra_env.insert(k.clone(), v.clone());
+                }
+                None => {
+                    c.extra_env.remove(k);
+                }
+            }
+        }
+    }
+}
+
 /// Starts the VM, and returns QEMU's pid once QMP answers; headless, with no window, where
 /// `headless` ([`Ctx::headless`]). A start Windows refused the VM's RAM runs once more after a
 /// wait ([`retry_after`]), telling `progress`.
@@ -1887,6 +1932,7 @@ pub fn start(
     vm: &Vm,
     host: Host,
     headless: bool,
+    extras: &StartExtras,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
     // An interface left open across an update would give the VM its own build's kexts and ROM,
@@ -1907,6 +1953,9 @@ pub fn start(
     // Its GPU's driver where the host has it now, saved where it moved.
     let mut found = vm.clone();
     refind_gpu(&mut found, host, &crate::gpu::probes, progress)?;
+    // The frontend's own arguments and environment, for this start alone: after the GPU's
+    // move above is saved, so no save a start makes can carry them into vm.toml.
+    extras.apply(&mut found.config);
     let vm = &found;
     if vm.config.profile == Profile::VmappleArm64 {
         crate::ambrosia::image()?;
@@ -4074,7 +4123,13 @@ mod tests {
         reg.save().unwrap();
         // a runs.
         let mut qemu = test_qemu(&vms[0].pidfile(), 30);
-        let r = start(&vms[1], Host::current(), false, &mut |_| {});
+        let r = start(
+            &vms[1],
+            Host::current(),
+            false,
+            &StartExtras::default(),
+            &mut |_| {},
+        );
         let _ = qemu.kill();
         let _ = qemu.wait();
         let e = format!("{:#}", r.unwrap_err());
@@ -5298,7 +5353,7 @@ mod tests {
             os: Os::Linux,
             arch: crate::host::Arch::X86_64,
         };
-        let e = start(&fresh, linux, true, &mut |_| {}).unwrap_err();
+        let e = start(&fresh, linux, true, &StartExtras::default(), &mut |_| {}).unwrap_err();
         assert!(format!("{e:#}").contains("is missing"), "{e:#}");
         let q = Vm::load(&fresh.dir).unwrap().config.q35.unwrap();
         assert_eq!(q.disk_controller, Some(DiskController::Nvme));

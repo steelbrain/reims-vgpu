@@ -535,7 +535,14 @@ fn a_restore_cut_off_at_any_step_is_refused_until_run_again_which_finishes_it() 
             rename(&now, "other", "x").unwrap_err(),
             delete(&now, "other", &mut |_| {}).unwrap_err(),
             restore(&now, "other", &mut |_| {}, &cancel).unwrap_err(),
-            runtime::start(&now, crate::host::Host::current(), true, &mut |_| {}).unwrap_err(),
+            runtime::start(
+                &now,
+                crate::host::Host::current(),
+                true,
+                &runtime::StartExtras::default(),
+                &mut |_| {},
+            )
+            .unwrap_err(),
         ];
         for e in refusals {
             assert_eq!(format!("{e:#}"), refused, "{at}");
