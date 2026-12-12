@@ -315,10 +315,11 @@ fn report_help() -> String {
          Vulkan drivers and GPUs, below a line that says how it ended: its exit status, that it \
          was stopped after {} s, or that vulkaninfo isn't installed (on Linux and on a Mac, the \
          vulkan-tools package has it); vm.toml, the VM's settings; launch.sh, the QEMU command \
-         reims-ctl runs; state.txt, whether the VM runs and, if it does, whether its GPU wrote \
-         what it counted so far into qemu.log for the report; and logs/, the end of each of its \
-         logs, where qemu.log says which commits of reims-vgpu and metal2vulkan the VM's GPU ran \
-         on.\n\n\
+         reims-ctl start runs from those settings (the last start's own, with any --extra-args \
+         and --env it was given, is at the head of logs/qemu.log); state.txt, whether the VM \
+         runs and, if it does, whether its GPU wrote what it counted so far into qemu.log for \
+         the report; and logs/, the end of each of its logs, where qemu.log says which commits \
+         of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
          For a running VM the report first watches it for {} s, so keep the slow app going \
          meanwhile. qemu.log then ends with a `reims-vgpu: pacing` line about those seconds: \
          how many frames a second the display showed and how far apart, how long the GPU worked \

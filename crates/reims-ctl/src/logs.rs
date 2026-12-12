@@ -56,6 +56,12 @@ const COUNTS_PROPERTY: &str = "x-write-counts";
 /// covers, which it writes at the second.
 pub const PACING_SPAN: Duration = Duration::from_secs(10);
 
+/// launch.sh's comment ([`bundle`]): the command is the one the VM's settings give, to which a
+/// start's one-off `--extra-args` and `--env` add, and the start writes its own into its log.
+const LAUNCH_COMMENT: &str = "the QEMU command reims-ctl start runs from the VM's settings.\n\
+     The last start's own command, with any --extra-args and --env it was given, is at the head \
+     of its QEMU log, logs/qemu.log.";
+
 pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
     let out = crate::paths::downloads_dir().join(format!("reims-ctl-{}-{stamp}.zip", vm.name()));
@@ -91,8 +97,7 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     if let Ok(inv) = runtime::invocation_for_print(vm, host, false) {
         zip.add(
             &format!("{prefix}/launch.sh"),
-            inv.shell_script("the QEMU command reims-ctl runs")
-                .as_bytes(),
+            inv.shell_script(LAUNCH_COMMENT).as_bytes(),
         )?;
     }
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
