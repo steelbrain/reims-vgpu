@@ -932,7 +932,8 @@ fn sha256_of(p: &Path) -> Result<String> {
 /// otherwise than reims-util's entry does ([`loads_as_the_set_does`]): with no executable, or
 /// another, OpenCore would load none of its code, and on other Darwin versions not where the set
 /// is meant to load. A file of the set whose chain on the volume a merge could not follow, or
-/// that is a directory, is an error ([`Fat32::file_chain`]), before the image is copied.
+/// that is a directory, is an error ([`Fat32::file_chain`]), before the image is copied; so is
+/// an image larger than a merge copies ([`MERGE_MOST`]).
 fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static [Kext]>> {
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(None);
@@ -966,8 +967,20 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
             fat.file_chain(&path, &e)?;
         }
     }
+    ensure!(
+        disk.size() <= MERGE_MOST,
+        "{} is of {} MiB, more than a merge copies: 1 GiB, eight times the 128 MiB image \
+         reims-util makes",
+        paths::tilde(old),
+        disk.size() >> 20
+    );
     Ok(Some(set))
 }
+
+/// The largest raw image a merge takes: it copies the whole image before it writes into the copy
+/// ([`merge_guest_kexts`]). 1 GiB, eight times the 128 MiB image reims-util makes, room for an
+/// image of the user's own with kexts and drivers of its own.
+const MERGE_MOST: u64 = 1 << 30;
 
 /// Whether OpenCore loads `k` by `entry`, an enabled entry of Kernel > Add naming its bundle, as
 /// by the entry reims-util writes for it ([`reims_util::kext_args`]): its executable at the set's
@@ -3879,6 +3892,34 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), image);
         let kept = std::fs::symlink_metadata(dir.join("opencore.img"));
         assert!(kept.unwrap().is_file());
+    }
+
+    /// A merge copies the whole image before it writes into the copy, so a raw image larger than
+    /// a merge takes, 1 GiB, is refused before anything is copied, the error naming the bound and
+    /// why: the image, the settings and the directory stay as they were.
+    #[test]
+    fn a_merge_refuses_an_image_larger_than_it_copies() {
+        let env = crate::testenv::Env::new("merge-large");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_loading(&set_entries(), b"another build", &[]);
+        let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        // Past the volume, sparse: the image's bytes as given, then zeros.
+        let p = dir.join("opencore.img");
+        let large = (1u64 << 30) + 512;
+        let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_len(large).unwrap();
+        drop(f);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let e = renew_keeping(&mut v, None, &mut |_| {}).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("1 GiB") && e.contains("128 MiB"), "{e}");
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), large);
+        assert!(!dir.join("opencore.new.img").exists());
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
     }
 
     /// A merge whose copy can't be made, a directory being where it goes, is an error naming that
