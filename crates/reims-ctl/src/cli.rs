@@ -3393,8 +3393,9 @@ mod tests {
         }
     }
 
-    /// A start's --extra-args and --env add to the VM's own settings in memory, for that start
-    /// only: they are never saved to vm.toml, so the VM stays portable between frontends. A
+    /// A start's --extra-args and --env add a frontend's own, such as its VNC display, its QMP
+    /// socket and the display server QEMU opens on, to the VM's own settings in memory, for that
+    /// start only: they are never saved to vm.toml, so the VM stays portable between frontends. A
     /// Windows path is kept as written where it is single-quoted, as a frontend passes it.
     #[test]
     fn launch_extras_add_to_the_vm_s_own_for_one_start() {
@@ -3405,7 +3406,7 @@ mod tests {
             "--extra-args",
             "-vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off'",
             "--env",
-            "REIMS_VGPU_WINDOW=0",
+            "WAYLAND_DISPLAY=wayland-1",
             "--env",
             "DISPLAY=",
         ]);
@@ -3426,8 +3427,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            cfg.extra_env.get("REIMS_VGPU_WINDOW").map(String::as_str),
-            Some("0")
+            cfg.extra_env.get("WAYLAND_DISPLAY").map(String::as_str),
+            Some("wayland-1")
         );
         assert!(!cfg.extra_env.contains_key("DISPLAY"));
     }
@@ -3504,9 +3505,9 @@ mod tests {
             "command",
             "t",
             "--extra-args",
-            "-smp 2",
+            "-vnc 127.0.0.1:15,display=gfx",
             "--env",
-            "A=1",
+            "DISPLAY=:1",
         ])
         .unwrap()
         .command
@@ -3514,8 +3515,8 @@ mod tests {
             Some(Cmd::Command {
                 extra_args, env, ..
             }) => {
-                assert_eq!(extra_args.as_deref(), Some("-smp 2"));
-                assert_eq!(env, ["A=1"]);
+                assert_eq!(extra_args.as_deref(), Some("-vnc 127.0.0.1:15,display=gfx"));
+                assert_eq!(env, ["DISPLAY=:1"]);
             }
             _ => unreachable!(),
         }
@@ -3557,14 +3558,16 @@ mod tests {
         command(
             "t",
             Some(&out),
-            Some("-smp 2 -vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off'"),
-            &["REIMS_VGPU_WINDOW=0".into()],
+            Some("-vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off'"),
+            &["WAYLAND_DISPLAY=wayland-1".into()],
             Host::current(),
         )
         .unwrap();
         let script = std::fs::read_to_string(&out).unwrap();
-        assert!(script.contains("export REIMS_VGPU_WINDOW=0"), "{script}");
-        assert!(script.contains("-smp 2"), "{script}");
+        assert!(
+            script.contains("export WAYLAND_DISPLAY=wayland-1"),
+            "{script}"
+        );
         assert!(script.contains("127.0.0.1:15,display=gfx"), "{script}");
         assert!(script.contains("wsm-in.sock"), "{script}");
         #[cfg(unix)]
@@ -3584,7 +3587,7 @@ mod tests {
             after.extra_env.get("DISPLAY").map(String::as_str),
             Some(":0")
         );
-        assert!(!after.extra_env.contains_key("REIMS_VGPU_WINDOW"));
+        assert!(!after.extra_env.contains_key("WAYLAND_DISPLAY"));
     }
 
     /// `set --displays` takes 1 to 4 on reims-vgpu, and refuses more than one on VMware SVGA,
