@@ -81,7 +81,13 @@
 //!   (a take clears it too), and lets go of those marked [`CACHED_IDLE_FOR`] or longer before,
 //!   on the views' let-go worker ([`AGED`]), as a released block's views go. So a view goes no
 //!   sooner than [`CACHED_IDLE_FOR`] after it went unheld, which is no sooner than its last block's
-//!   release, and two looks later at most.
+//!   release, and two looks later at most, then within the pieces' time: the look hands its
+//!   views over a piece at a time, each taken out of the cache only as it goes, the next once the
+//!   piece before it is gone and the worker's bound has room for it, so the host's age never
+//!   fills the bound a guest's release meets (`views_let_go`, "The age's pieces", which gives the
+//!   worst case: 494 views of 514.5 MiB in about 0.1 to 0.2 s with the guest quiet, and longer
+//!   only while the guest's own let-gos keep that bound within a piece of full). The views not yet
+//!   handed over wait in the cache meanwhile, within its bound, and a block may take one again.
 //!   **Measured** 2026-11-23 on the RTX 3090 host and guest above, the desktop walked (app grid,
 //!   apps, window overview, window drag, browser scroll, autoscroll and video): of the 29 blocks
 //!   that took a pages block's view from the cache, the longest-waiting took one its last block
@@ -178,20 +184,20 @@
 //! 0.65 to 0.77 ms (medians), at most 22.7 ms. A larger view goes at the release, as the cache
 //! could not keep it; so does a view at its context's close, its process gone. Either goes once
 //! the buffers over it have let it go. So the cache keeps pages blocks' views of at most
-//! [`CACHED_BYTES`] in all, the latest [`KEPT_IMPORTS`] of those no block holds with their
-//! import, each for [`CACHED_IDLE_FOR`] and two looks of the age at most after no block holds it
-//! (above, "The cache"'s bounds): their imports keep that much of the guest's RAM pinned for the
-//! GPU, and on a device that lists every live import in every submission (RADV) each costs every
-//! submission while it lives. Where the platform knows a view's import as a block, the cache keeps
-//! it forgotten for now ("Addresses the host gives" below). **Measured** 2026-12-04 on an Iris
-//! Xe (job m3-max-87539, a guest scrolling Safari, four boots of each form and one more each with
-//! the views' debug lines on): with no pages block's view kept, the 41 views of 4 MiB or more a
-//! boot made took 293 ms in all, 280 ms of it mapping their runs (one view of 7,261 one-page runs
-//! mapped in 10.1 ms) and 12.8 ms importing; with the views kept with their imports, 19 such makes
-//! took 105.6 ms and 22 views a boot were taken from the cache, and the pages' p99 frame time came
-//! back from 27.25 to 21.75 ms (scroll) and from 30.0 to 22.5 ms (autoscroll), at the same frame
-//! rate. Frees overlapped 11 and 10 of about 14,800 submissions in the two forms, so on the Iris
-//! what keeping the views saves is their mapping, not the imports' frees.
+//! [`CACHED_BYTES`] in all, the latest [`KEPT_IMPORTS`] of those no block holds with their import,
+//! each for [`CACHED_IDLE_FOR`] and two looks of the age at most after no block holds it, and the
+//! age's pieces' time (above, "The cache"'s bounds): their imports keep that much of the guest's
+//! RAM pinned for the GPU, and on a device that lists every live import in every submission (RADV)
+//! each costs every submission while it lives. Where the platform knows a view's import as a block,
+//! the cache keeps it forgotten for now ("Addresses the host gives" below). **Measured** 2026-12-04
+//! on an Iris Xe (job m3-max-87539, a guest scrolling Safari, four boots of each form and one more
+//! each with the views' debug lines on): with no pages block's view kept, the 41 views of 4 MiB or
+//! more a boot made took 293 ms in all, 280 ms of it mapping their runs (one view of 7,261 one-page
+//! runs mapped in 10.1 ms) and 12.8 ms importing; with the views kept with their imports, 19 such
+//! makes took 105.6 ms and 22 views a boot were taken from the cache, and the pages' p99 frame time
+//! came back from 27.25 to 21.75 ms (scroll) and from 30.0 to 22.5 ms (autoscroll), at the same
+//! frame rate. Frees overlapped 11 and 10 of about 14,800 submissions in the two forms, so on the
+//! Iris what keeping the views saves is their mapping, not the imports' frees.
 //!
 //! Two pages blocks over some of the same guest pages are two views, with two imports, which the
 //! runtime's hazard tracking does not tie together, and no tie between them is built: Metal does
@@ -464,7 +470,7 @@ use crate::trail;
 
 use super::surface_cache::Now;
 use super::tables::BytesKeep;
-use super::views_let_go::ViewsLetGo;
+use super::views_let_go::{AGE_PIECE, AGE_PIECE_BYTES, ViewsLetGo};
 use super::worker::Settle;
 
 /// The guest's least page: every run is whole pages of it, and of the host's ([`SurfaceViews`]'
@@ -2247,12 +2253,16 @@ impl<P: Platform> SurfaceViews<P> {
     /// The age's look at the cache at `now`, in the platform clock's nanoseconds (the module doc,
     /// "The cache", Age): each view no block holds is marked unheld from `now` where it is not
     /// marked, each a block holds has its mark cleared, and those marked [`CACHED_IDLE_FOR`] or
-    /// longer before go, the oldest first, counted and logged; the imports of the views no block
-    /// holds past the latest [`KEPT_IMPORTS`] are dropped ([`Self::imports_past_kept`]), as those
-    /// views' release's last holds went since. Both are handed to the views' let-go worker to let
-    /// go of there ([`AGED`]), waiting for room at its bound and for the releases deferred there
-    /// before it, with no lock held. Whether the cache still keeps a view, for which the next look
-    /// is due.
+    /// longer before go, the oldest first, counted and logged, a piece at a time
+    /// ([`Self::aged_piece`]); with the last piece, the imports of the views no block holds past
+    /// the latest [`KEPT_IMPORTS`] are dropped ([`Self::imports_past_kept`]), as those views'
+    /// release's last holds went since. Each piece is taken out of the cache only as it is handed
+    /// to the views' let-go worker to let go of there ([`AGED`]), with no lock held, and the next
+    /// only once its turn came there ([`ViewsLetGo::age_turn`]): the piece before it gone, with
+    /// the teardowns it handed over, and room at the worker's bound (`views_let_go`, "The age's
+    /// pieces"). So the views not yet handed over wait in the cache, within its bound, where a
+    /// block may take one again, which then no longer ages. Whether the cache still keeps a view,
+    /// for which the next look is due.
     pub(crate) fn age(views: &ViewsLock<P>, now: u64) -> bool {
         let mut v = views.lock();
         for cached in v.cache.marks() {
@@ -2262,35 +2272,64 @@ impl<P: Platform> SurfaceViews<P> {
                 cached.unheld_since = None;
             }
         }
+        let teardown = v.teardown.clone();
+        loop {
+            let (piece, rest) = v.aged_piece(now);
+            // The views no block held at their release, which have been let go of since.
+            let imports = match rest {
+                true => Vec::new(),
+                false => v.imports_past_kept(),
+            };
+            let more = !v.cache.is_empty();
+            drop(v);
+            if !piece.is_empty() || !imports.is_empty() {
+                let views_bytes = (piece.len(), piece.iter().map(|c| c.view.length()).sum());
+                match &teardown {
+                    Some(worker) => worker.drop_later(AGED, 0, views_bytes, (piece, imports)),
+                    None => super::drop_refused(0, (piece, imports)),
+                }
+            }
+            if !rest {
+                return more;
+            }
+            if let Some(worker) = &teardown {
+                worker.age_turn();
+            }
+            v = views.lock();
+        }
+    }
+
+    /// The next piece of the views the age's look at `now` finds past their age, a mark of
+    /// [`CACHED_IDLE_FOR`] or longer before and no block holding them, the oldest first, out of
+    /// the cache, counted and logged: [`AGE_PIECE`] views of [`AGE_PIECE_BYTES`] at most, one view
+    /// at least (`views_let_go`, "The age's pieces"); and whether more are past it.
+    fn aged_piece(&mut self, now: u64) -> (Vec<Cached<P>>, bool) {
         let past = |c: &Cached<P>| {
-            (c.unheld_since).is_some_and(|at| now.saturating_sub(at) >= CACHED_IDLE_FOR)
+            c.idle() && (c.unheld_since).is_some_and(|at| now.saturating_sub(at) >= CACHED_IDLE_FOR)
         };
-        let mut aged = Vec::new();
-        let due: Vec<cache::Turn> = (v.cache.iter())
-            .filter(|(_, c)| past(c))
-            .map(|(turn, _)| turn)
-            .collect();
-        for turn in due {
-            let Some(old) = v.cache.remove(turn) else {
+        let mut turns: Vec<cache::Turn> = Vec::new();
+        let mut bytes: u64 = 0;
+        let mut rest = false;
+        for (turn, c) in (self.cache.iter()).filter(|(_, c)| past(c)) {
+            let length = c.view.length();
+            let full = turns.len() >= AGE_PIECE || bytes.saturating_add(length) > AGE_PIECE_BYTES;
+            if !turns.is_empty() && full {
+                rest = true;
+                break;
+            }
+            bytes = bytes.saturating_add(length);
+            turns.push(turn);
+        }
+        let mut piece = Vec::with_capacity(turns.len());
+        for turn in turns {
+            let Some(old) = self.cache.remove(turn) else {
                 continue;
             };
-            v.counts.aged += 1;
-            v.log_let_go(&old, (LetGo::Age, CACHED_IDLE_FOR / 1_000_000));
-            aged.push(old);
+            self.counts.aged += 1;
+            self.log_let_go(&old, (LetGo::Age, CACHED_IDLE_FOR / 1_000_000));
+            piece.push(old);
         }
-        // The views no block held at their release, which have been let go of since.
-        let imports = v.imports_past_kept();
-        let more = !v.cache.is_empty();
-        let teardown = v.teardown.clone();
-        drop(v);
-        if !aged.is_empty() || !imports.is_empty() {
-            let bytes = aged.iter().map(|c| c.view.length()).sum();
-            match teardown {
-                Some(worker) => worker.drop_later(AGED, 0, bytes, (aged, imports)),
-                None => super::drop_refused(0, (aged, imports)),
-            }
-        }
-        more
+        (piece, rest)
     }
 
     /// The cache's views, the bytes they map, and the mappings of those no block holds, a
@@ -4747,6 +4786,154 @@ pub(super) mod tests {
             [after[2], after[3], after[4]],
             [ns, 4 * page, 3],
             "the longest, its view's bytes and runs"
+        );
+    }
+
+    /// The age lets go of the views past their age a piece at a time, each piece taken out of
+    /// the cache as it is handed over to the views' let-go worker, and the next only once the
+    /// teardowns the one before it handed over there have gone, so what the age puts in flight
+    /// never fills the worker's bound by itself: a guest's release made right after an age of 494
+    /// unheld views, the burst an RTX 3090 showed, is not deferred, and its answer comes while the
+    /// age's teardowns still wait. Meanwhile the views not yet handed over stay in the cache, where
+    /// a block takes one again and it no longer ages, and the cache's bytes and the worker's
+    /// together stay within the cache's bound
+    #[test]
+    fn a_release_right_after_an_age_of_494_views_is_not_deferred_behind_them() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use reims_vgpu_vulkan::core::testkit::{HeldCall, Step};
+
+        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS, MOST_BYTES, MOST_WAITING};
+        use crate::platform::counted;
+
+        /// The views one look of the age let go of on an RTX 3090, 514.5 MiB of them there.
+        const VIEWS: u64 = 494;
+        /// The most views and bytes of one piece of the age's: an eighth of the worker's bound.
+        const PIECE: (usize, u64) = (MOST_WAITING / 8, MOST_BYTES / 8);
+
+        /// What a job or a release's answer holds: told as it goes.
+        struct Told(mpsc::Sender<()>);
+        impl Drop for Told {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
+        let mut r = rig(VIEWS + 16);
+        let page = r.page;
+        let bound = (VIEWS + 1) * page;
+        r.dec
+            .views_of_surfaces()
+            .set_cache_bounds(bound, KEPT_IMPORTS);
+        // A block the guest releases once the age began: its view is in the cache, held.
+        let released = BLOCK + 0x8000;
+        assert_eq!(r.pages(released, &[(VIEWS + 1, 1)], page), RGFX_STATUS_OK);
+        // The views the age lets go of: each the block's in turn, none held once it is released.
+        let mut aged = Vec::new();
+        for i in 0..VIEWS {
+            assert_eq!(r.pages(BLOCK, &[(i, 1)], page), RGFX_STATUS_OK);
+            aged.push(Arc::downgrade(&r.view(BLOCK)));
+        }
+        r.dec
+            .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
+        r.dec.flush_surfaces();
+        assert_eq!(r.dec.views_of_surfaces().len().1, (VIEWS + 1) as usize);
+        let at = 1_000_000_000;
+        assert!(age_at(&r, at), "every view unheld from here");
+        // The imports it dropped past the latest kept go first.
+        r.dec.flush_surfaces();
+
+        // The first teardown's unmap waits, as the teardowns behind it go one at a time.
+        let unmap = HeldCall::new();
+        r.p.script()
+            .push("mach_vm_deallocate", Step::Hold(unmap.clone()));
+        let codes = [DEFERRED_JOBS, DEFERRED_BYTES];
+        let before = codes.map(counted);
+        let reused = r.dec.views_of_surfaces().counts().reused;
+        let shared = Arc::clone(&r.dec.shared);
+        let (looked, look) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("views-age-test".into())
+            .spawn(move || {
+                let more = SurfaceViews::age(&shared.surface_views, at + CACHED_IDLE_FOR);
+                let _ = looked.send(more);
+            })
+            .expect("the age's thread");
+        assert!(
+            unmap.reached(Duration::from_secs(10)),
+            "the age's first teardown began"
+        );
+        // A job behind the age's under its key: every teardown the age's job handed over is in.
+        let (tx, behind) = mpsc::channel();
+        r.dec.views_let_go().drop_later(AGED, 0, Told(tx));
+        (behind.recv_timeout(Duration::from_secs(10))).expect("the age's job was let go of");
+
+        // While the age paces: what it put in flight, and what stays in the cache.
+        let (jobs, bytes) = r.dec.views_let_go_bound().held();
+        let (cached, cached_bytes) = {
+            let views = r.dec.views_of_surfaces();
+            (views.cache.len(), views.cache.kept().bytes)
+        };
+        // At once a guest's release.
+        let (tx, answered) = mpsc::channel();
+        r.dec.block_released_keeping(
+            &r.device,
+            released,
+            0,
+            || (),
+            Box::new(|| ()),
+            no_raise(),
+            Box::new(Told(tx)),
+        );
+        let deferred = r.dec.views_let_go_bound().deferred();
+        let answer = answered.recv_timeout(Duration::from_secs(5));
+        // A block over the newest aged view's runs, which the age has not handed over yet.
+        let newest = VIEWS - 1;
+        assert_eq!(
+            r.pages(BLOCK + 0x10000, &[(newest, 1)], page),
+            RGFX_STATUS_OK
+        );
+        let taken = r.dec.views_of_surfaces().counts().reused - reused;
+
+        unmap.open();
+        let more = look.recv_timeout(Duration::from_secs(30));
+        r.dec.flush_surfaces();
+        let after = codes.map(counted);
+        assert_eq!(
+            (deferred, after[0] - before[0], after[1] - before[1]),
+            (0, 0, 0),
+            "the release is not deferred, at either bound"
+        );
+        assert_eq!(
+            answer,
+            Ok(()),
+            "its answer came while the age's teardowns wait"
+        );
+        assert!(
+            jobs <= PIECE.0 && bytes <= PIECE.1,
+            "one piece's teardowns in flight: {jobs} jobs, {bytes:#x} bytes"
+        );
+        assert_eq!(
+            (cached, cached_bytes + bytes),
+            ((VIEWS + 1) as usize - jobs, bound),
+            "the views not yet handed over stay in the cache, within its bound"
+        );
+        assert_eq!(taken, 1, "a block took one of them again");
+        assert_eq!(
+            more,
+            Ok(true),
+            "the age's look ended, the views held cached"
+        );
+        let views = r.dec.views_of_surfaces();
+        assert_eq!(
+            views.counts().aged,
+            VIEWS - 1,
+            "every view but the one taken"
+        );
+        assert!(
+            (aged.iter().zip(0..)).all(|(view, i)| view.upgrade().is_some() == (i == newest)),
+            "every aged view went but the one taken"
         );
     }
 
