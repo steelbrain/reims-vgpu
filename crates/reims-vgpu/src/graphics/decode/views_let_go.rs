@@ -58,8 +58,9 @@
 //!
 //! **The age's pieces.** The age lets go of the cache's views no block held for
 //! `CACHED_IDLE_FOR` in pieces ([`super::surface_pages::SurfaceViews::age`]), each taken out of
-//! the cache under the views' lock only as it is handed over: at most [`AGE_PIECE`] views (32)
-//! of [`AGE_PIECE_BYTES`] (128 MiB), an eighth of the bound, one view at least. Each piece's job
+//! the cache under the views' lock only as it is handed over: at most an eighth of the bound's
+//! jobs in views and of its bytes ([`AGE_PIECE_SHARE`], [`ViewsLetGo::piece`]), 32 views of 128
+//! MiB at [`MOST_WAITING`] and [`MOST_BYTES`], one view at least. Each piece's job
 //! lets go of its views here, and the teardowns of those whose last hold it was are handed over
 //! as it does, on its thread, which marks them the age's (`AGING`); the piece's job and those
 //! teardowns are the age's load ([`Held`]'s `aging`). Before each piece the age waits, on its
@@ -159,13 +160,22 @@ pub(crate) const MOST_WAITING: usize = 256;
 /// the cache could keep, but for the releases deferred and the kinds that never wait.
 pub(crate) const MOST_BYTES: u64 = super::surface_pages::CACHED_BYTES;
 
-/// The most views of one piece of the age's (the module doc, "The age's pieces"): an eighth of
-/// [`MOST_WAITING`], so a piece's job and its views' teardowns take 33 of its jobs at most.
-pub(crate) const AGE_PIECE: usize = MOST_WAITING / 8;
+/// The share of the bound one piece of the age's takes at most (the module doc, "The age's
+/// pieces"): an eighth of its jobs in views and of its bytes, one view at least, but where one
+/// view maps more ([`piece_of`]). At [`MOST_WAITING`] and [`MOST_BYTES`] a piece is 32 views of 128
+/// MiB at most, and its job and its views' teardowns take 33 jobs.
+pub(crate) const AGE_PIECE_SHARE: usize = 8;
 
-/// The most bytes of one piece of the age's, but where one view maps more (the module doc, "The
-/// age's pieces"): an eighth of [`MOST_BYTES`].
-pub(crate) const AGE_PIECE_BYTES: u64 = MOST_BYTES / 8;
+/// The most views and bytes of one piece of the age's at a bound of `most_jobs` jobs and
+/// `most_bytes`: their [`AGE_PIECE_SHARE`] share, one view and one byte at least.
+pub(crate) const fn piece_of(most_jobs: usize, most_bytes: u64) -> (usize, u64) {
+    let views = most_jobs / AGE_PIECE_SHARE;
+    let bytes = most_bytes / AGE_PIECE_SHARE as u64;
+    (
+        if views == 0 { 1 } else { views },
+        if bytes == 0 { 1 } else { bytes },
+    )
+}
 
 thread_local! {
     /// Whether this thread lets go of a piece of the age's now: a teardown handed over meanwhile
@@ -295,6 +305,8 @@ struct Load {
     answer_held_most_ns: AtomicU64,
     most_jobs: usize,
     most_bytes: u64,
+    /// The most views and bytes of one piece of the age's ([`piece_of`] the bound).
+    piece: (usize, u64),
     /// The platform's clock, which times a release's let-go and the age's wait at the bound.
     now: Now,
     /// The worker the deferred releases are handed over to as room is made: gone with the
@@ -519,15 +531,11 @@ impl<T> Drop for Leaving<T> {
 }
 
 impl ViewsLetGo {
-    /// The views' let-go worker, at most [`MOST_WAITING`] jobs and [`MOST_BYTES`] of views held,
-    /// its releases' let-gos and the age's waits at the bound timed on `now`, the platform's
-    /// clock.
-    pub(crate) fn new(now: Now) -> Self {
-        Self::bounded(MOST_WAITING, MOST_BYTES, now)
-    }
-
-    /// The views' let-go worker, at most `most_jobs` jobs and `most_bytes` of views held.
-    fn bounded(most_jobs: usize, most_bytes: u64, now: Now) -> Self {
+    /// The views' let-go worker, at most `most_jobs` jobs and `most_bytes` of views held, the
+    /// age's pieces an eighth of that ([`piece_of`]), its releases' let-gos and the age's waits at
+    /// the bound timed on `now`, the platform's clock: the decoder's at [`MOST_WAITING`] and
+    /// [`MOST_BYTES`] (`GraphicsDecoder::new`), a test's at a smaller bound.
+    pub(crate) fn bounded(most_jobs: usize, most_bytes: u64, now: Now) -> Self {
         let worker = Arc::new(Worker::new("reims-vgpu.graphics-views-let-go"));
         let load = Arc::new(Load {
             held: Mutex::new(Held::default()),
@@ -536,6 +544,7 @@ impl ViewsLetGo {
             answer_held_most_ns: AtomicU64::new(0),
             most_jobs,
             most_bytes,
+            piece: piece_of(most_jobs, most_bytes),
             now,
             worker: Arc::downgrade(&worker),
         });
@@ -628,17 +637,23 @@ impl ViewsLetGo {
         (self.worker).drop_later(key, id, leaving);
     }
 
-    /// Waits for the turn of the age's next piece, of [`AGE_PIECE`] views of [`AGE_PIECE_BYTES`]
-    /// at most, before the age takes it out of the cache, so the views wait there meanwhile: the
-    /// piece before it gone, and room at the bound for a whole piece (the module doc, "The age's
-    /// pieces"). On the age's thread, holding no lock, as [`Self::drop_later`].
+    /// The most views and bytes of one piece of the age's: an eighth of the bound ([`piece_of`]).
+    pub(crate) fn piece(&self) -> (usize, u64) {
+        self.load.piece
+    }
+
+    /// Waits for the turn of the age's next piece, of [`Self::piece`] at most, before the age
+    /// takes it out of the cache, so the views wait there meanwhile: the piece before it gone,
+    /// and room at the bound for a whole piece (the module doc, "The age's pieces"). On the age's
+    /// thread, holding no lock, as [`Self::drop_later`].
     pub(crate) fn age_turn(&self) {
         debug_assert!(
             !super::worker::in_job(),
             "a wait for the views' let-go worker, from a worker's job"
         );
         let mut held = self.load.held.lock();
-        self.load.wait_turn(&mut held, AGE_PIECE, AGE_PIECE_BYTES);
+        let (views, bytes) = self.load.piece;
+        self.load.wait_turn(&mut held, views, bytes);
     }
 
     /// [`Self::drop_later`] of something that holds no view's bytes of its own, a buffer over a
@@ -818,7 +833,7 @@ mod tests {
         const DEFERRED: u64 = 3;
         const TEARDOWNS: u64 = 2 * MOST_WAITING as u64;
         const CODES: [&str; 3] = [DEFERRED_JOBS, HELD_MOST_KIB, DEFERRED_BYTES];
-        let let_go = ViewsLetGo::new(ticks());
+        let let_go = ViewsLetGo::bounded(MOST_WAITING, MOST_BYTES, ticks());
         let before = CODES.map(counted);
         let_go.worker.hold();
         // The cap's bytes in four releases, then the jobs' bound in releases of no bytes.
@@ -928,7 +943,7 @@ mod tests {
             DEFERRED_JOBS,
             DEFERRED_BYTES,
         ];
-        let let_go = Arc::new(ViewsLetGo::bounded(2 * (AGE_PIECE + 1), u64::MAX, ticks()));
+        let let_go = Arc::new(ViewsLetGo::bounded(MOST_WAITING, u64::MAX, ticks()));
         let before = CODES.map(counted);
         let (open, gate) = mpsc::channel();
         let piece = Piece(Arc::clone(&let_go), Some(gate));
@@ -970,6 +985,21 @@ mod tests {
         assert_eq!(rose, [0, 0, 0, 0], "no bound's wait or deferral counted");
         assert_eq!(load(&let_go), (0, 0, 0, 0), "every job left the load");
         assert_eq!(let_go.load.held.lock().aging, 0, "the age's too");
+    }
+
+    /// A piece of the age's is an eighth of the worker's bound, in views of its jobs and in bytes,
+    /// one view and one byte at least: 32 views of 128 MiB at the decoder's bound
+    #[test]
+    fn the_age_s_piece_is_an_eighth_of_the_bound() {
+        let piece =
+            |most_jobs, most_bytes| ViewsLetGo::bounded(most_jobs, most_bytes, ticks()).piece();
+        assert_eq!(
+            piece(MOST_WAITING, MOST_BYTES),
+            (32, 128 << 20),
+            "the decoder's"
+        );
+        assert_eq!(piece(16, 16 << 14), (2, 2 << 14));
+        assert_eq!(piece(7, 7), (1, 1), "one view and one byte at least");
     }
 
     /// A value that moves its clock on by its nanoseconds as it is let go of: a teardown that

@@ -1854,6 +1854,19 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`super::cb_times`]), and the line of the copies so far where the log names its
     /// ([`super::copy_counts`]).
     pub fn new(platform: Arc<P>, region: Arc<Region>) -> Self {
+        let bound = (views_let_go::MOST_WAITING, views_let_go::MOST_BYTES);
+        Self::with_views_let_go_bound(platform, region, bound)
+    }
+
+    /// [`Self::new`], its views' let-go worker bounded at `most_jobs` jobs and `most_bytes` of
+    /// views held, the cache's age's pieces an eighth of that (`views_let_go`, "The age's
+    /// pieces"): [`Self::new`]'s [`views_let_go::MOST_WAITING`] and
+    /// [`views_let_go::MOST_BYTES`], or a test's smaller bound.
+    pub(crate) fn with_views_let_go_bound(
+        platform: Arc<P>,
+        region: Arc<Region>,
+        (most_jobs, most_bytes): (usize, u64),
+    ) -> Self {
         work::start(&platform);
         super::summary::start(&platform);
         super::trip::start(&platform);
@@ -1866,6 +1879,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             let platform = Arc::clone(&platform);
             Arc::new(move || platform.clock().now_mono())
         };
+        let let_go_views =
+            views_let_go::ViewsLetGo::bounded(most_jobs, most_bytes, Arc::clone(&views_now));
         let lanes = lane::Budget::of_host(platform.threads().handle());
         let helpers = helpers::Helpers::new(Some(platform.threads().handle()));
         let shared = Arc::new(Shared {
@@ -1897,7 +1912,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     Arc::clone(&views_resets),
                     Arc::clone(&views_now),
                 ),
-                Arc::clone(&views_now),
+                views_now,
             ),
             views_resets,
             guest_memory: OnceLock::new(),
@@ -1913,7 +1928,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 VIEWS_WAITING,
             )),
             let_go_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-let-go")),
-            views_let_go: Arc::new(views_let_go::ViewsLetGo::new(views_now)),
+            views_let_go: Arc::new(let_go_views),
             close_worker: worker::Worker::new("reims-vgpu.graphics-closes"),
             video_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-video")),
             surface_caches: Arc::new(Caches::new()),

@@ -470,7 +470,7 @@ use crate::trail;
 
 use super::surface_cache::Now;
 use super::tables::BytesKeep;
-use super::views_let_go::{AGE_PIECE, AGE_PIECE_BYTES, ViewsLetGo};
+use super::views_let_go::ViewsLetGo;
 use super::worker::Settle;
 
 /// The guest's least page: every run is whole pages of it, and of the host's ([`SurfaceViews`]'
@@ -2273,8 +2273,15 @@ impl<P: Platform> SurfaceViews<P> {
             }
         }
         let teardown = v.teardown.clone();
+        let most = match &teardown {
+            Some(worker) => worker.piece(),
+            None => super::views_let_go::piece_of(
+                super::views_let_go::MOST_WAITING,
+                super::views_let_go::MOST_BYTES,
+            ),
+        };
         loop {
-            let (piece, rest) = v.aged_piece(now);
+            let (piece, rest) = v.aged_piece(now, most);
             // The views no block held at their release, which have been let go of since.
             let imports = match rest {
                 true => Vec::new(),
@@ -2301,9 +2308,10 @@ impl<P: Platform> SurfaceViews<P> {
 
     /// The next piece of the views the age's look at `now` finds past their age, a mark of
     /// [`CACHED_IDLE_FOR`] or longer before and no block holding them, the oldest first, out of
-    /// the cache, counted and logged: [`AGE_PIECE`] views of [`AGE_PIECE_BYTES`] at most, one view
-    /// at least (`views_let_go`, "The age's pieces"); and whether more are past it.
-    fn aged_piece(&mut self, now: u64) -> (Vec<Cached<P>>, bool) {
+    /// the cache, counted and logged: `most`'s views and bytes at most, one view at least, the
+    /// piece of the views' let-go worker's bound (`views_let_go`, "The age's pieces"); and
+    /// whether more are past it.
+    fn aged_piece(&mut self, now: u64, most: (usize, u64)) -> (Vec<Cached<P>>, bool) {
         let past = |c: &Cached<P>| {
             c.idle() && (c.unheld_since).is_some_and(|at| now.saturating_sub(at) >= CACHED_IDLE_FOR)
         };
@@ -2312,7 +2320,7 @@ impl<P: Platform> SurfaceViews<P> {
         let mut rest = false;
         for (turn, c) in (self.cache.iter()).filter(|(_, c)| past(c)) {
             let length = c.view.length();
-            let full = turns.len() >= AGE_PIECE || bytes.saturating_add(length) > AGE_PIECE_BYTES;
+            let full = turns.len() >= most.0 || bytes.saturating_add(length) > most.1;
             if !turns.is_empty() && full {
                 rest = true;
                 break;
@@ -4061,6 +4069,7 @@ pub(super) mod tests {
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, GuestRam};
     use zerocopy::IntoBytes;
 
+    use super::super::views_let_go::{MOST_BYTES, MOST_WAITING};
     use super::super::{DecodeError, GraphicsDecoder, no_raise};
     use super::*;
 
@@ -4090,12 +4099,25 @@ pub(super) mod tests {
 
     /// [`rig`], the decoder's guest memory held by `lease`.
     fn rig_leased(pages: u64, lease: Lease) -> Rig {
+        let bound = (MOST_WAITING, MOST_BYTES);
+        rig_with(pages, lease, bound)
+    }
+
+    /// [`rig`], the decoder's views' let-go worker bounded at `bound`'s jobs and bytes.
+    fn rig_bounded(pages: u64, bound: (usize, u64)) -> Rig {
+        rig_with(pages, Arc::new(()), bound)
+    }
+
+    /// [`rig`], the decoder's guest memory held by `lease`, its views' let-go worker bounded at
+    /// `bound`'s jobs and bytes.
+    fn rig_with(pages: u64, lease: Lease, bound: (usize, u64)) -> Rig {
         let p = Arc::new(FakePlatform::new());
         let device = p.device();
         let page = p.vm().page_size();
         let size = BLOCK + 0x10_0000 + RGFX_CURSOR_SPAN;
         let region = Arc::new(Region::new(size as usize).unwrap());
-        let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
+        let mut dec =
+            GraphicsDecoder::<FakePlatform>::with_views_let_go_bound(Arc::clone(&p), region, bound);
         let ram = GuestRam::with_range(RAM, pages * page).unwrap();
         p.fake_vm().adopt(&ram);
         let mut desc = MemoryMapDescriptor::new();
@@ -4792,25 +4814,36 @@ pub(super) mod tests {
     /// The age lets go of the views past their age a piece at a time, each piece taken out of
     /// the cache as it is handed over to the views' let-go worker, and the next only once the
     /// teardowns the one before it handed over there have gone, so what the age puts in flight
-    /// never fills the worker's bound by itself: a guest's release made right after an age of 494
-    /// unheld views, the burst an RTX 3090 showed, is not deferred, and its answer comes while the
+    /// never fills the worker's bound by itself: a guest's release made right after an age of
+    /// more unheld views than the bound takes, as the 494 of an RTX 3090's burst were past its 256
+    /// jobs (`views_let_go`, "The age's pieces"), is not deferred, and its answer comes while the
     /// age's teardowns still wait. Meanwhile the views not yet handed over stay in the cache, where
     /// a block takes one again and it no longer ages, and the cache's bytes and the worker's
-    /// together stay within the cache's bound
+    /// together stay within the cache's bound. At a bound of 16 jobs and pieces of 2 views, so
+    /// that the testkit's VM, whose every call goes over every view mapped, makes the views in
+    /// well under a second
     #[test]
-    fn a_release_right_after_an_age_of_494_views_is_not_deferred_behind_them() {
+    fn a_release_right_after_an_age_past_the_bound_is_not_deferred_behind_it() {
         use std::sync::mpsc;
         use std::time::Duration;
 
         use reims_vgpu_vulkan::core::testkit::{HeldCall, Step};
 
-        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS, MOST_BYTES, MOST_WAITING};
+        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS, piece_of};
         use crate::platform::counted;
 
-        /// The views one look of the age let go of on an RTX 3090, 514.5 MiB of them there.
-        const VIEWS: u64 = 494;
-        /// The most views and bytes of one piece of the age's: an eighth of the worker's bound.
-        const PIECE: (usize, u64) = (MOST_WAITING / 8, MOST_BYTES / 8);
+        /// The views' let-go worker's bound: 16 jobs, and 16 pages of views.
+        const BOUND: (usize, u64) = (16, 16 * MAPPING_PAGE);
+        /// The most views and bytes of one piece of the age's: an eighth of that, 2 views of 2
+        /// pages.
+        const PIECE: (usize, u64) = piece_of(BOUND.0, BOUND.1);
+        /// The views the age lets go of: over twice the jobs the bound takes, as the 494 views of
+        /// the RTX 3090's burst were past its 256.
+        const VIEWS: u64 = 40;
+        /// The cache's views no block holds that keep their import: the latest 4, so the oldest,
+        /// which the age hands over first, keep their mapping alone, as the 494's oldest did past
+        /// the cache's `KEPT_IMPORTS`.
+        const KEPT: u64 = 4;
 
         /// What a job or a release's answer holds: told as it goes.
         struct Told(mpsc::Sender<()>);
@@ -4820,12 +4853,13 @@ pub(super) mod tests {
             }
         }
 
-        let mut r = rig(VIEWS + 16);
+        assert_eq!(PIECE, (2, 2 * MAPPING_PAGE));
+        let mut r = rig_bounded(VIEWS + 16, BOUND);
         let page = r.page;
+        assert_eq!(page, MAPPING_PAGE);
+        assert_eq!(r.dec.views_let_go_bound().piece(), PIECE);
         let bound = (VIEWS + 1) * page;
-        r.dec
-            .views_of_surfaces()
-            .set_cache_bounds(bound, KEPT_IMPORTS);
+        r.dec.views_of_surfaces().set_cache_bounds(bound, KEPT);
         // A block the guest releases once the age began: its view is in the cache, held.
         let released = BLOCK + 0x8000;
         assert_eq!(r.pages(released, &[(VIEWS + 1, 1)], page), RGFX_STATUS_OK);
@@ -5543,7 +5577,7 @@ pub(super) mod tests {
     fn at_the_let_go_bound_a_release_is_deferred_and_later_messages_are_carried_out() {
         use std::sync::mpsc;
 
-        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS, MOST_WAITING};
+        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS};
         use crate::platform::counted;
 
         /// The release's answer's hold: told as it goes.
