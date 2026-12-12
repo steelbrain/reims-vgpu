@@ -7369,11 +7369,17 @@ mod tests {
     }
 
     /// On the GPU the test holds: a copy whose identity escaped (`super::super::copied`'s docs,
-    /// "And for every command buffer of its process once it escaped") is skipped by commits that
-    /// reach no unbound memory (a plain blit), synced read-only on commits with `reads_unbound`
-    /// alone (`sum_args`: CPU bytes copied in, no completion merge-back on merging copies), and
-    /// synced read-write on commits with `writes_unbound` (`render_argwrite`: copied in and merged
-    /// back, or put back).
+    /// "And for every command buffer of its process once it escaped"), as an app's read of its
+    /// buffer's `gpuAddress`, or of the `gpuResourceID` of a texture over it, makes it, is synced
+    /// at the commits of its process's command buffers whose commands may reach memory outside
+    /// their bound slots, though none of their encoders sets or declares it: skipped by a commit
+    /// of a plain blit, which reaches none; synced as a read at a commit whose one kernel may
+    /// only read such memory (`sum_args`, rt's `reads_unbound` alone): the CPU's bytes copied in,
+    /// a copy whose GPU writes reach the pages not merged back, and one whose writes are dropped
+    /// put back by that copy-in; and synced as a write at a commit of a pass that may write such
+    /// memory (`render_argwrite`, rt's `writes_unbound`): copied in, and merged back or put back.
+    /// The test reads the copy and the pages (`OverACopy::synced`): the kernel's and the pass's
+    /// own outputs are Private and unread, their commits there for what rt finds of them.
     #[test]
     fn an_escaped_copy_no_encoder_names_is_synced_at_its_process_s_commits_on_vulkan() {
         use crate::core::platform::command::EscapedCopies;
@@ -7443,13 +7449,27 @@ mod tests {
         }
     }
 
-    /// On the GPU the test holds: each copy whose identity escaped is declared to rt only at
-    /// commits of its process that may reach unbound memory (`super::super::copied`'s docs,
-    /// "Declared to rt"): skipped on a plain blit, declared read-only via `declare_read_block` on
-    /// a `reads_unbound && !writes_unbound` commit (`sum_args`: flushed before submit, no
-    /// completion invalidate), and declared read-write via `use_heap` on a `writes_unbound` commit
-    /// (`render_argwrite`: flushed and invalidated). Another process's commit declares none, and a
-    /// live copy no object of which escaped is never synced or declared.
+    /// On the GPU the test holds: each copy whose identity escaped is declared to rt at each
+    /// commit of its process's command buffers that syncs it, though no encoder binds or declares
+    /// it, and nothing else is (`super::super::copied`'s docs, "Declared to rt"): a copy listed as
+    /// an app's read of its buffer's `gpuAddress` lists it, and a residency set of three members
+    /// lists the copy under the one that lies over a copy, as the decoder lists at each member's
+    /// note, and nothing for the other two, a Shared and a Private buffer of rt's own; a live copy
+    /// no object of which escaped is listed nowhere. A commit of another process declares none,
+    /// and a commit of a plain blit, which reaches no memory outside its bound slots, syncs and
+    /// declares none. A commit whose one kernel may only read such memory (`sum_args`, rt's
+    /// `reads_unbound` alone) declares the two listed copies as reads (rt's
+    /// `declare_read_block`), and one of a pass that may write it (`render_argwrite`, rt's
+    /// `writes_unbound`) as writes (rt's `use_heap`): each counts a declaration for each of the
+    /// two copies it synced, not the set's members, and the commit once. Where rt flushes the
+    /// Shared memory a command buffer binds (a fill of a Shared buffer shows it), it flushes the
+    /// read declarations' blocks before the submission and invalidates none at the completion,
+    /// and flushes the write declarations' before the submission and flushes then invalidates
+    /// them before the completion (rt's README, "Shared memory's coherence"), with no call
+    /// failing; where it does not, its counts stay as they were. rt reads a host-coherent type as
+    /// not coherent only in its own tests (its `m2v_shared_view`, whose suite checks
+    /// `declare_read_block`'s flush), so on a device whose Shared memory is host-coherent the
+    /// flush arms here do not run.
     #[test]
     fn an_escaped_copy_is_declared_to_rt_at_the_commit_that_syncs_it_on_vulkan() {
         use super::super::copied::{DECLARATIONS_CODE, DECLARING_COMMITS_CODE};

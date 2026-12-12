@@ -50,9 +50,10 @@
 //!   heap over the copy, whose resources its work may reach through their addresses; a texture
 //!   over a heap in it, or over a buffer that went; a range apart from [`MAX_RANGES`] others; and
 //!   an escaped copy (below). A copy of pages whose GPU writes are dropped is written whole,
-//!   whatever its uses reach, at a commit whose uses can write it, at each sync while such a
-//!   command buffer is in flight and at the first after ("Writes dropped"), and one of unchanging
-//!   pages whole again at each completion ("Unchanging pages").
+//!   whatever its uses reach, at a commit whose uses can write it as rt finds ("Refined by what
+//!   rt's recorded commands actually write"), at each sync while such a command buffer is in
+//!   flight and at the first after ("Writes dropped"), and one of unchanging pages whole again
+//!   at each completion ("Unchanging pages").
 //! - **Named to a device copy** ([`modified`]): a Managed buffer over a copy, on a GPU with memory
 //!   of its own, has a device copy of rt's, which rt fills from the copy with the ranges
 //!   `didModifyRange:` named, at the next commit of any command buffer, one that uses no object
@@ -67,9 +68,11 @@
 //!   buffers whose commands may reach memory outside their bound slots (`rt::CommandBuffer::
 //!   reads_unbound` or `writes_unbound`) syncs it, from the escape until the last such object
 //!   goes: read-only when only `reads_unbound` holds, and as a use that can write it when
-//!   `writes_unbound` holds. A commit that only runs blits or shaders bound strictly to their
-//!   declared slots cannot reach an escaped copy through an unbound address and skips it. A copy
-//!   no object of which escaped is reached through no address the guest holds.
+//!   `writes_unbound` holds. A commit whose commands reach their bound slots alone (blits, and
+//!   dispatches and draws whose functions reach nothing through an argument buffer, an address,
+//!   a resource ID or an indirect command buffer) cannot reach an escaped copy through an unbound
+//!   address and skips it. A copy no object of which escaped is reached through no address the
+//!   guest holds.
 //! - **Declared to rt at the commits that sync it once it escaped** ([`declare`], from
 //!   `super::command`'s commit, before rt is handed the command buffer): rt flushes and
 //!   invalidates only the Shared memory a command buffer's bindings and declarations name (rt's
@@ -85,8 +88,14 @@
 //!     rounded up to 64 KiB (rt's `take_block`; to the device's `bufferImageGranularity` where
 //!     that is larger). Where the device's Shared memory type is not host-coherent, `use_heap`
 //!     flushes the kept block whole before the submission and again before the completion, and
-//!     invalidates it whole before the completion, whereas `declare_read_block` flushes it once
-//!     before submission with no invalidate. Where the type is host-coherent, rt makes no call.
+//!     invalidates it whole before the completion: an 8 KiB copy, two 4 KiB pages, costs each
+//!     commit that declares it as a write two flushes and one invalidate of 64 KiB, each 8 times
+//!     its bytes (measured with `use_heap` at every declaration, on an Iris Xe whose cached types
+//!     rt was made to read as not coherent: two such copies, 262144 bytes flushed in 2 calls and
+//!     131072 invalidated in 1). `declare_read_block` flushes the block whole once, before the
+//!     submission, and flushes and invalidates none of it at the completion (rt's
+//!     `CommandBuffer::declare_read_block`): one flush of 64 KiB for the 8 KiB copy, read from
+//!     rt's docs, not measured. Where the type is host-coherent, rt makes no call.
 //!   - A residency set's members are declared only as a commit syncs them. The guest's set never
 //!     reaches the host: a buffer's joining one, or a texture's over it, is noted as its escape
 //!     where it is the first, and the decoder lists the copy under the buffer where it lies over
@@ -98,8 +107,11 @@
 //!   not distinguish read-only from read-write slots. Before `copy_in` and completion scheduling,
 //!   when `!rt.writes_unbound()`, each copy whose block `rt.wrote_block` proves no recorded
 //!   command wrote is demoted to read-only while keeping its recorded write ranges intact for
-//!   `copy_in`, skipping completion `merge_back` scans and `Kind::Drops` whole-copy writeback
-//!   marks without expanding `reads` past [`MAX_RANGES`].
+//!   `copy_in`, without expanding `reads` past [`MAX_RANGES`]. A demoted copy whose GPU writes
+//!   reach the pages is not merged back at the completion; one whose GPU writes are dropped is
+//!   written from the pages at the commit as for a use that only reads it, and the commit marks
+//!   it neither as written since its last whole write nor as written by a command buffer in
+//!   flight, the marks that make later commits write it whole ("Writes dropped").
 //! - **Copied in at the commits that use it** ([`copy_in`], from `super::command`'s commit,
 //!   before rt is handed the command buffer, so before the work that reads it): every byte of the
 //!   pages in a chunk the work can read or write that differs from the base is written into the
