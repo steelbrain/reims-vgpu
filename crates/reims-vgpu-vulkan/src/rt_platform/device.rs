@@ -206,12 +206,15 @@
 //!
 //! **Its YCbCr images of floats.** A pass into an `RGB8_444_2P` texture held as its two planes
 //! (rt's `Buffer::new_ycbcr_texture`, made with `RenderTarget` usage or Metal's unknown usage)
-//! renders into an image of floats in the texture's place, an `RGBA32Float` image of rt's, 16
-//! bytes a texel, which rt makes at the first such pass and frees with the texture. As the pass
-//! begins rt draws the planes into the image for each such attachment whose load action is
-//! `Load`, and as it ends draws the image back into the planes for each that stores, where the
-//! pass began its rendering: draws and an image Metal does not make, which renders into the
-//! planes (`Metrics::ycbcr_load_draws`, `ycbcr_store_draws`). The counts line carries both as
+//! renders into an image of floats in the texture's place, an `RGBA16Float` image of rt's, 8
+//! bytes a texel, which rt makes at the first such pass and frees with the texture: it holds the
+//! pass's values as `half`s, as Metal's tile does, each the device's rounding of the `float`
+//! written there. As the pass begins rt draws the planes into the image for each such attachment
+//! whose load action is `Load`, and as it ends draws the image back into the planes for each that
+//! stores, where the pass began its rendering, each channel's `half` converted to its 8-bit code
+//! by the device (rt's `PrecisionNote::DeviceColorConversion`, which the pass carries): draws and
+//! an image Metal does not make, which renders into the planes (`Metrics::ycbcr_load_draws`,
+//! `ycbcr_store_draws`). The counts line carries both as
 //! amounts, [`YCBCR_LOAD_DRAWS_CODE`] and [`YCBCR_STORE_DRAWS_CODE`], so a boot's line says
 //! whether its passes rendered such a texture, and the images go to it at their highest (below).
 //! Where no pass renders such a texture rt makes none, and all four stay 0.
