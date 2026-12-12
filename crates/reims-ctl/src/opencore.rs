@@ -933,7 +933,8 @@ fn look(p: &Path) -> Look {
 /// made or given one is, is linked or copied there before the new image replaces it. One outside
 /// the directory, or a link's target, stays where it is. A file at the kept name whose bytes are
 /// not those recorded is refused, before anything is made: it is one the user put there, or the
-/// kept image changed since, which may be the user's work. So is an image whose file reims-ctl
+/// kept image changed since, which may be the user's work. So is anything there but a regular
+/// file, which is not read: a FIFO's read may never end. So is an image whose file reims-ctl
 /// can't tell from the made image's or the kept one's ([`identity`]). Each refusal is a
 /// [`KeepsImage`].
 fn old_image(
@@ -980,11 +981,18 @@ fn old_image(
     let keep = if same_file(old, &at) {
         Keep::There
     } else {
+        // Read only where it is a regular file: a read of a FIFO or a device may never end.
+        let kept_there = match std::fs::symlink_metadata(&at) {
+            Err(_) => true,
+            Ok(m) => {
+                m.is_file()
+                    && before
+                        .as_deref()
+                        .is_some_and(|k| sha256_of(&at).is_ok_and(|d| d == k))
+            }
+        };
         ensure!(
-            std::fs::symlink_metadata(&at).is_err()
-                || before
-                    .as_deref()
-                    .is_some_and(|k| sha256_of(&at).is_ok_and(|d| d == k)),
+            kept_there,
             KeepsImage(format!(
                 "{name}'s directory holds {}, which is not the image a renewal kept there: move \
                  it, and the next renewal keeps {} there",
@@ -3475,6 +3483,59 @@ pub(crate) mod tests {
             settings
         );
         assert!(!dir.join("opencore.new.qcow2").exists());
+    }
+
+    /// A FIFO at opencore.old.img, or any other file there that is not a regular one, is refused
+    /// by name before anything reads it, as a read of a FIFO no program writes would wait for
+    /// good: no reims-util runs, and the image, the settings and the FIFO stay as they were.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_the_kept_images_name_is_refused_unread() {
+        use std::os::unix::fs::FileTypeExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let env = crate::testenv::Env::new("made-kept-fifo");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("opencore.old.img");
+        let (mut v, args) = older_set_vm(&env, &dir, &raw_of(b"first"));
+        renew_keeping(&mut v, None, &mut |_| {}).unwrap();
+        std::fs::remove_file(&kept).unwrap();
+        let fifo = std::process::Command::new("mkfifo").arg(&kept).status();
+        assert!(fifo.unwrap().success());
+        let second = raw_of(b"second");
+        given_raw(&mut v, Path::new("opencore.img"), &second);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        std::fs::remove_file(&args).unwrap();
+        // A read of the FIFO would never return: the test ends there instead.
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let watch = done.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(30));
+            if !watch.load(Ordering::SeqCst) {
+                eprintln!("the renewal still reads the FIFO after 30 s");
+                std::process::abort();
+            }
+        });
+        let refused = renew_keeping(&mut v, None, &mut |_| {});
+        done.store(true, Ordering::SeqCst);
+        let e = refused.unwrap_err();
+        assert!(
+            e.is::<KeepsImage>()
+                && format!("{e:#}").contains("opencore.old.img, which is not the image a renewal"),
+            "{e:#}"
+        );
+        assert!(!args.exists());
+        assert!(
+            std::fs::symlink_metadata(&kept)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), second);
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
     }
 
     /// A raw image the VM's settings name at opencore.qcow2, where a renewal writes the image it
