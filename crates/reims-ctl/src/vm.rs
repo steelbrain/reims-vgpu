@@ -39,8 +39,9 @@ pub(crate) const RETIRED: [&str; 10] = [
 /// The settings of a VM's own QEMU, accelerator, CPU, option ROM and OpenCore image that a
 /// reims-ctl of 2026-12-11 wrote: no VM chooses these. Each VM runs the QEMU, accelerator, CPU
 /// and ROM reims-ctl gives it, and a start keeps a raw OpenCore image of the user's own that
-/// loads the guest's kexts, replacing only their files, and leaves one it makes new in the VM's
-/// directory as [`crate::opencore::OLD_IMAGE`] ([`crate::opencore::renew_keeping`]). A
+/// loads the guest's kexts, replacing only their files, and leaves an image it makes new in the
+/// VM's directory as [`crate::opencore::OLD_IMAGE`] or [`crate::opencore::OLD_QCOW2`], by its
+/// format ([`crate::opencore::renew_keeping`]). A
 /// VM whose settings name any of them is told once, at the first run of a reims-ctl without
 /// them ([`crate::migrate`], migration 7).
 pub(crate) const RETIRED_PER_VM: [&str; 5] = [
@@ -962,9 +963,11 @@ pub struct Q35 {
     pub opencore: PathBuf,
     #[serde(default)]
     pub opencore_format: ImageFormat,
-    /// The SHA-256, in lowercase hex, of the image a renewal left in the VM's directory as
-    /// [`crate::opencore::OLD_IMAGE`] when it made the VM's raw image new: the one file there the
-    /// next such renewal replaces, while its bytes are these ([`crate::opencore::renew_keeping`]).
+    /// The SHA-256, in lowercase hex, of the image a renewal kept in the VM's directory when it
+    /// made the VM's image new, as [`crate::opencore::OLD_IMAGE`] or
+    /// [`crate::opencore::OLD_QCOW2`] by its format: the one file the next such renewal replaces,
+    /// or removes where it keeps an image of the other format, while its bytes are these
+    /// ([`crate::opencore::renew_keeping`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencore_kept: Option<String>,
     /// OVMF's code and variables (copies in the VM's directory).

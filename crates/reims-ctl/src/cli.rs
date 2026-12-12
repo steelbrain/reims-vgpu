@@ -354,12 +354,12 @@ older reims-ctl made does after an update of reims-ctl; an \
 image with none of them, as one of your own may be, stays as it is, which reims-ctl start warns \
 of: make it again here. A change of graphics with reims-ctl set or the interface's edit form makes it \
 again where the VM is stopped, and a start on VMware SVGA makes one without the drivers where the \
-image holds them. A start's renewal and a change of graphics keep a raw image of your own (create \
---opencore) that loads all of the drivers, in their order, with each of their files, replacing \
-only those files, so its other kexts, drivers and settings stay; a raw image they make new \
-instead stays in the VM's directory as opencore.old.img, in place of the one an earlier renewal \
-left there. This command makes a new image whatever the old one holds, and keeps no old one in \
-the VM's directory. The new image presents the same Mac (its model, \
+image holds them. A start's renewal and a change of graphics keep a raw image of your own that \
+loads all of the drivers, in their order, with each of their files, replacing only those files, \
+so its other kexts, drivers and settings stay; an image they make new instead, raw or qcow2, \
+stays in the VM's directory as opencore.old.img or opencore.old.qcow2, in place of the one an \
+earlier renewal left there. This command makes a new image whatever the old one holds, and \
+keeps no old one in the VM's directory. The new image presents the same Mac (its model, \
 serial number, MLB, UUID and ROM, read from the old image's config.plist), so macOS sees no new \
 machine, and the VM keeps its OVMF variables, which hold its boot entries. Its boot selection, \
 OpenCore's picker, is carried over unless --boot-selection gives it; hidden, OpenCore boots \

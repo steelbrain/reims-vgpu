@@ -498,10 +498,11 @@ fn carry_out(vm: &mut Vm, plan: Plan, n: u32) -> Option<String> {
                 .collect();
             // A start renewed no image of a VM that kept its own: now one may.
             let image = if keys.contains(&"keep_opencore") {
+                let format = vm.config.q35.as_ref().map(|q| q.opencore_format);
                 format!(
-                    "; a start may now make its OpenCore image new, and a raw one it replaces in \
+                    "; a start may now make its OpenCore image new, and the one it replaces in \
                      the VM's directory then stays there as {}",
-                    crate::opencore::OLD_IMAGE
+                    crate::opencore::kept_name(format.unwrap_or_default())
                 )
             } else {
                 String::new()
@@ -1701,7 +1702,7 @@ mod tests {
             "mac27: its settings named qemu, accel, cpu, graphics_rom and keep_opencore, which \
              no VM chooses now: they are dropped, and it starts as every VM does, on the QEMU, \
              accelerator, CPU and option ROM reims-ctl gives it; a start may now make its \
-             OpenCore image new, and a raw one it replaces in the VM's directory then stays there \
+             OpenCore image new, and the one it replaces in the VM's directory then stays there \
              as opencore.old.img"
         );
         let saved = std::fs::read_to_string(&file).unwrap();

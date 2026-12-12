@@ -9,8 +9,9 @@
 //! new machine. reims-ctl keeps no copy of that identity: it is read from the old image's
 //! config.plist. A start's renewal, and a change of graphics's ([`renew_keeping`]), keep a raw
 //! image of the user's own that already loads the guest's kexts, in their order, replacing only
-//! their files on its FAT32 volume, so the kexts, drivers and patches of its own stay; a raw
-//! image they make new instead stays in the VM's directory as [`OLD_IMAGE`].
+//! their files on its FAT32 volume, so the kexts, drivers and patches of its own stay; an image
+//! they make new instead, raw or qcow2, stays in the VM's directory as [`OLD_IMAGE`] or
+//! [`OLD_QCOW2`].
 //!
 //! An image is read as reims-util writes it: qcow2 (or raw), a GPT, and a FAT32 EFI system
 //! partition holding EFI/OC/config.plist.
@@ -668,9 +669,9 @@ pub fn renew(
 /// an image of the user's own that a merge can take ([`mergeable_set`]), where `show_picker`
 /// asks for no other boot selection than its own, keeps everything but the guest's kext files,
 /// which are replaced ([`merge_guest_kexts`]); any other is made new, as [`renew`] makes it,
-/// except that a raw image, one the user gave, is never removed: one in the VM's directory stays
-/// there as its [`OLD_IMAGE`], and one elsewhere where it is ([`old_image`]). The line returned
-/// names where it is.
+/// except that the old image, raw or qcow2, is never removed: one in the VM's directory stays
+/// there under the name for its format, [`OLD_IMAGE`] or [`OLD_QCOW2`], and one elsewhere, or a
+/// link's target, where it is ([`old_image`]). The line returned names where it is.
 pub fn renew_keeping(
     vm: &mut Vm,
     show_picker: Option<bool>,
@@ -719,9 +720,9 @@ fn renewal(
     let new = vm.dir.join("opencore.new.qcow2");
     // A failure removes what is at `new`: never the VM's own image.
     refuse_at(&name, &old, &new)?;
-    // A start's or a change of graphics's renewal never removes a raw image, one the user gave.
-    let aside = if keep && q.opencore_format == ImageFormat::Raw {
-        Some(old_image(vm, &name, &old, &image)?)
+    // A start's or a change of graphics's renewal removes no image: it keeps the old one.
+    let aside = if keep {
+        Some(old_image(vm, &name, &old, &image, q.opencore_format)?)
     } else {
         None
     };
@@ -759,6 +760,19 @@ fn renewal(
         .and_then(|dir| Some((entry(&old)?, dir)))
         .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join("opencore.qcow2"))
         .map(|(e, _)| e);
+    // An old image at the made image's path is kept before the new one replaces it.
+    if let Some(a) = aside.as_ref().filter(|a| matches!(a.keep, Keep::Linked))
+        && let Err(e) = link_or_copy(&old, &a.at)
+    {
+        let _ = std::fs::remove_file(&new);
+        return Err(KeepsImage(format!(
+            "{name}'s OpenCore image, {}, couldn't be kept as {} ({e}), so no new image \
+             replaced it",
+            paths::tilde(&old),
+            paths::tilde(&a.at)
+        ))
+        .into());
+    }
     writable_for_rename(&image);
     if let Err(e) = std::fs::rename(&new, &image) {
         let _ = std::fs::remove_file(&new);
@@ -779,25 +793,7 @@ fn renewal(
     }
     vm.save()?;
     let kept = match &aside {
-        // The old image goes to the VM's OLD_IMAGE after the settings name the new one, so a
-        // renewal stopped at any point leaves a file of the user's where they name it or there.
-        Some(a) => Some(match &a.from {
-            Some(from) => {
-                writable_for_rename(&a.at);
-                match std::fs::rename(from, &a.at) {
-                    Ok(()) => format!("; its old image is kept as {}", paths::tilde(&a.at)),
-                    Err(e) => format!(
-                        "; its old image stays at {}, as it couldn't be moved to {} ({e})",
-                        paths::tilde(from),
-                        paths::tilde(&a.at)
-                    ),
-                }
-            }
-            None if a.digest.is_some() => {
-                format!("; its old image is kept as {}", paths::tilde(&a.at))
-            }
-            None => format!("; its old image stays at {}", paths::tilde(&a.at)),
-        }),
+        Some(a) => Some(keep_old(a)),
         None => {
             // An image the VM was given under another name, in its directory, is replaced too,
             // where that name is not the made image's own, as a name in another case may be.
@@ -835,8 +831,22 @@ fn renewal(
 }
 
 /// The name in a VM's directory under which a start's renewal, or a change of graphics's, keeps a
-/// raw image it makes new ([`renew_keeping`]): one at most, since the next replaces it.
+/// raw image it makes new ([`renew_keeping`]), and [`OLD_QCOW2`] a qcow2 one: a VM keeps one, as
+/// the next such renewal replaces it, and removes the other where it is the one kept
+/// ([`keep_old`]).
 pub const OLD_IMAGE: &str = "opencore.old.img";
+
+/// The name in a VM's directory under which a renewal keeps a qcow2 image it makes new
+/// ([`OLD_IMAGE`]).
+pub const OLD_QCOW2: &str = "opencore.old.qcow2";
+
+/// The name under which [`renew_keeping`] keeps an image of `format` it makes new.
+pub fn kept_name(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Raw => OLD_IMAGE,
+        ImageFormat::Qcow2 => OLD_QCOW2,
+    }
+}
 
 /// A refusal of [`renew_keeping`]'s to make an image new, where it would lose the old one or
 /// could not keep it ([`old_image`]): its text names the file to move. update-opencore, which
@@ -853,67 +863,161 @@ impl std::fmt::Display for KeepsImage {
 
 impl std::error::Error for KeepsImage {}
 
-/// Where [`renew_keeping`] leaves a raw image it makes new ([`old_image`]).
-struct OldImage {
-    /// The old image's entry in the VM's directory, which goes to `at`; None where it stays.
-    from: Option<PathBuf>,
-    /// Where it is once the new image is made.
-    at: PathBuf,
-    /// Its SHA-256, which the VM's settings record where `at` is the VM's [`OLD_IMAGE`].
-    digest: Option<String>,
+/// How [`renew_keeping`] keeps the image it makes new ([`old_image`]).
+enum Keep {
+    /// It stays where it is: outside the VM's directory, or a link's target, which a renewal
+    /// neither moves nor removes.
+    Stays,
+    /// It is the image kept already, which the VM's settings name.
+    There,
+    /// It goes there from its entry in the VM's directory once the new image is in place.
+    Moved(PathBuf),
+    /// It is at the made image's path, which the new image replaces: it is linked or copied there
+    /// before ([`link_or_copy`]).
+    Linked,
 }
 
-/// Where [`renew_keeping`] leaves `old`, `name`'s raw image, when it makes the VM a new one at
-/// `image`: one in the VM's directory goes to its [`OLD_IMAGE`], replacing the image an earlier
-/// renewal kept there, whose SHA-256 the VM's settings record
-/// ([`crate::vm::Q35::opencore_kept`]); one elsewhere stays where it is. A file there whose bytes
-/// are not those is refused, before anything is made: it is one the user put there, or the kept
-/// image changed since, which may be the user's work. So is `old` at `image`, which the new image
-/// would replace. Each refusal is a [`KeepsImage`].
-fn old_image(vm: &Vm, name: &str, old: &Path, image: &Path) -> Result<OldImage> {
-    refuse_at(name, old, image).map_err(|e| KeepsImage(format!("{e:#}")))?;
-    let kept = vm
-        .config
-        .q35
-        .as_ref()
-        .and_then(|q| q.opencore_kept.as_deref());
-    let at = vm.dir.join(OLD_IMAGE);
+/// Where [`renew_keeping`] leaves the image it makes new ([`old_image`]).
+struct OldImage {
+    /// How it gets there.
+    keep: Keep,
+    /// Where it is once the new image is made: the VM's kept image ([`kept_name`]), or where it
+    /// stays.
+    at: PathBuf,
+    /// The kept image's name for the other format, where the image kept before may be.
+    other: PathBuf,
+    /// Its SHA-256, which the VM's settings record once it is kept
+    /// ([`crate::vm::Q35::opencore_kept`]); None where it stays.
+    digest: Option<String>,
+    /// What the settings recorded of the image kept before.
+    before: Option<String>,
+}
+
+/// Where [`renew_keeping`] leaves `old`, `name`'s image of `format`, when it makes the VM a new
+/// one at `image`: one in the VM's directory is kept there under the name for its format
+/// ([`kept_name`]), replacing the image an earlier renewal kept there, whose SHA-256 the VM's
+/// settings record ([`crate::vm::Q35::opencore_kept`]); one at `image`, as the qcow2 image of a VM
+/// made or given one is, is linked or copied there before the new image replaces it. One outside
+/// the directory, or a link's target, stays where it is. A file at the kept name whose bytes are
+/// not those recorded is refused, before anything is made: it is one the user put there, or the
+/// kept image changed since, which may be the user's work. So is an image whose file reims-ctl
+/// can't tell from the made image's or the kept one's ([`identity`]). Each refusal is a
+/// [`KeepsImage`].
+fn old_image(
+    vm: &Vm,
+    name: &str,
+    old: &Path,
+    image: &Path,
+    format: ImageFormat,
+) -> Result<OldImage> {
+    let refused = |e: anyhow::Error| anyhow::Error::new(KeepsImage(format!("{e:#}")));
+    let before = vm.config.q35.as_ref().and_then(|q| q.opencore_kept.clone());
+    let at = vm.dir.join(kept_name(format));
+    let other = vm.dir.join(match format {
+        ImageFormat::Raw => OLD_QCOW2,
+        ImageFormat::Qcow2 => OLD_IMAGE,
+    });
     // Compared as a made image's old one is ([`renewal`]): links, '.' and '..' resolved.
-    let Some(from) = std::fs::canonicalize(&vm.dir)
+    let from = std::fs::canonicalize(&vm.dir)
         .ok()
         .and_then(|dir| Some((entry(old)?, dir)))
         .filter(|(e, dir)| e.starts_with(dir))
-        .map(|(e, _)| e)
-    else {
+        .map(|(e, _)| e);
+    let link = std::fs::symlink_metadata(old).is_ok_and(|m| m.is_symlink());
+    let Some(from) = from.filter(|_| !link) else {
+        // A link's target, named as the link names it.
+        let at = match std::fs::read_link(old) {
+            Ok(target) if link => old.parent().unwrap_or(Path::new("")).join(target),
+            _ => old.to_path_buf(),
+        };
         return Ok(OldImage {
-            from: None,
-            at: old.to_path_buf(),
+            keep: Keep::Stays,
+            at,
+            other,
             digest: None,
+            before,
         });
     };
-    let digest = Some(sha256_of(old).map_err(|e| KeepsImage(format!("{e:#}")))?);
-    if same_file(old, &at) {
-        return Ok(OldImage {
-            from: None,
-            at,
-            digest,
-        });
-    }
-    ensure!(
-        std::fs::symlink_metadata(&at).is_err()
-            || kept.is_some_and(|k| sha256_of(&at).is_ok_and(|d| d == k)),
-        KeepsImage(format!(
-            "{name}'s directory holds {}, which is not the image a renewal kept there: move it, \
-             and the next renewal keeps {} there",
-            paths::tilde(&at),
-            paths::tilde(old)
-        ))
-    );
+    tell_apart(name, old, image, "where a renewal writes its new image").map_err(refused)?;
+    tell_apart(name, old, &at, "where a renewal keeps the old one").map_err(refused)?;
+    let digest = Some(sha256_of(old).map_err(refused)?);
+    let keep = if same_file(old, &at) {
+        Keep::There
+    } else {
+        ensure!(
+            std::fs::symlink_metadata(&at).is_err()
+                || before
+                    .as_deref()
+                    .is_some_and(|k| sha256_of(&at).is_ok_and(|d| d == k)),
+            KeepsImage(format!(
+                "{name}'s directory holds {}, which is not the image a renewal kept there: move \
+                 it, and the next renewal keeps {} there",
+                paths::tilde(&at),
+                paths::tilde(old)
+            ))
+        );
+        if same_file(old, image) {
+            Keep::Linked
+        } else {
+            Keep::Moved(from)
+        }
+    };
     Ok(OldImage {
-        from: Some(from),
+        keep,
         at,
+        other,
         digest,
+        before,
     })
+}
+
+/// Puts the image [`renew_keeping`] made new where [`old_image`] said, once the new image is in
+/// place and the VM's settings name it, and removes the image kept before under the other
+/// format's name, where it holds the bytes the settings recorded of it: a VM keeps one. Returns
+/// what the renewal's line says of it.
+fn keep_old(a: &OldImage) -> String {
+    let at = paths::tilde(&a.at);
+    match &a.keep {
+        Keep::Stays => return format!("; its old image stays at {at}"),
+        Keep::Moved(from) => {
+            writable_for_rename(&a.at);
+            if let Err(e) = std::fs::rename(from, &a.at) {
+                return format!(
+                    "; its old image stays at {}, as it couldn't be moved to {at} ({e})",
+                    paths::tilde(from)
+                );
+            }
+        }
+        Keep::There | Keep::Linked => {}
+    }
+    if let Some(before) = &a.before
+        && std::fs::symlink_metadata(&a.other).is_ok_and(|m| m.is_file())
+        && other_files(&a.other, &a.at)
+        && sha256_of(&a.other).is_ok_and(|d| d == *before)
+    {
+        let _ = std::fs::remove_file(&a.other);
+    }
+    format!("; its old image is kept as {at}")
+}
+
+/// Puts the file at `from` at `to` as well, through `to`'s `.part` file renamed over it, so `to`
+/// holds the file it held or the whole of `from`'s at any point: a hard link where the file system
+/// makes one, as it takes no room, or else a copy, as on FAT's.
+fn link_or_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let _ = std::fs::remove_file(&part);
+    let done = std::fs::hard_link(from, &part)
+        .or_else(|_| std::fs::copy(from, &part).map(|_| ()))
+        .and_then(|()| {
+            writable_for_rename(to);
+            std::fs::rename(&part, to)
+        });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
 }
 
 /// The SHA-256 of the file at `p`, in lowercase hex.
@@ -940,9 +1044,9 @@ fn sha256_of(p: &Path) -> Result<String> {
 /// system partition. Then everything else the image holds — the support kexts, drivers and
 /// patches of an image of the user's own — stays as it is. None where the image is qcow2, whose
 /// unallocated clusters no write can take ([`Qcow2::write`]), or lacks one of those: it is made
-/// again. Every image reims-ctl has made is qcow2 (reims-util's, [`renew`]'s and create's), and
-/// a VM's raw image is one the user gave (create --opencore) or one a merge kept, so an image of
-/// reims-ctl's own is made new, as before merges.
+/// again, the old one kept ([`old_image`]). Every image reims-ctl makes is qcow2 (reims-util's
+/// and [`renew`]'s), so an image of reims-ctl's own is made new, as before merges, and so is a
+/// qcow2 image the user gave: create --opencore copies an image in its own format.
 /// An image that loads the set out of its order, which holds it as an older image does
 /// ([`guest_kexts`]), is made again: a merge keeps its config, which would leave it so, merged
 /// again at every start. So is one whose first enabled entry for a kext of the set loads it
@@ -1198,23 +1302,30 @@ fn other_files(a: &Path, b: &Path) -> bool {
 
 /// Refuses a renewal of `name`'s image at `old` where `old` may be `at`, the file the renewal
 /// writes and removes on a failure: where it is, and where `old`'s identity can't be read, or
-/// `at`'s while it names a file ([`identity`]).
+/// `at`'s while it names a file ([`tell_apart`]).
 fn refuse_at(name: &str, old: &Path, at: &Path) -> Result<()> {
+    tell_apart(name, old, at, "where a renewal writes its new image")?;
+    ensure!(
+        std::fs::symlink_metadata(at).is_err() || !same_file(old, at),
+        "{name}'s OpenCore image is {}, where a renewal writes its new image: move it, and name \
+         it where it is in the VM's settings",
+        paths::tilde(at)
+    );
+    Ok(())
+}
+
+/// Refuses where `old`'s identity can't be read, or `at`'s while it names a file ([`identity`]):
+/// which file each is can't be told then. `what` says what `at` is.
+fn tell_apart(name: &str, old: &Path, at: &Path, what: &str) -> Result<()> {
     let ids = (identity(old), identity(at));
     let there = std::fs::symlink_metadata(at).is_ok();
     ensure!(
         ids.0.is_some() && (!there || ids.1.is_some()),
-        "reims-ctl can't tell {name}'s OpenCore image, {}, from {}, where a renewal writes its \
-         new image: it can't read which file {} is",
+        "reims-ctl can't tell {name}'s OpenCore image, {}, from {}, {what}: it can't read which \
+         file {} is",
         paths::tilde(old),
         paths::tilde(at),
         paths::tilde(if ids.0.is_none() { old } else { at })
-    );
-    ensure!(
-        !there || ids.0 != ids.1,
-        "{name}'s OpenCore image is {}, where a renewal writes its new image: move it, and name \
-         it where it is in the VM's settings",
-        paths::tilde(at)
     );
     Ok(())
 }
@@ -2812,11 +2923,12 @@ pub(crate) mod tests {
     }
 
     /// An image a merge can't take is made new, by the installed reims-util, as before merges:
-    /// one reims-ctl made, which is qcow2, as every image it makes is; a raw one lacking one of the
-    /// files the set writes, or whose entry for a kext of the set loads it otherwise than
-    /// reims-util's does (no executable, another executable or plist, another architecture, other
-    /// Darwin versions, or a key of another type than a string); and, on other graphics, one that
-    /// loads the set with every file, which is made without it.
+    /// a qcow2 one, as every image reims-ctl makes is and one the user gave may be; a raw one
+    /// lacking one of the files the set writes, or whose entry for a kext of the set loads it
+    /// otherwise than reims-util's does (no executable, another executable or plist, another
+    /// architecture, other Darwin versions, or a key of another type than a string); and, on other
+    /// graphics, one that loads the set with every file, which is made without it. The old image
+    /// stays in the VM's directory, as opencore.old.img or opencore.old.qcow2 by its format.
     #[test]
     fn an_image_a_merge_cannot_take_is_made_new() {
         let env = crate::testenv::Env::new("merge-not");
@@ -2904,16 +3016,14 @@ pub(crate) mod tests {
             );
             assert!(holds_guest_kexts(&v), "{case}");
             std::fs::remove_file(&args).unwrap();
-            // A raw image, one the user gave, stays as the VM's old image; reims-ctl's own qcow2
-            // is replaced.
-            let old = dir.join("opencore.old.img");
+            // The old image stays as the VM's kept one, under the name for its format.
+            let old = dir.join(kept_name(format));
+            assert!(said.contains("its old image is kept as"), "{case}: {said}");
+            assert_eq!(std::fs::read(&old).unwrap(), image, "{case}");
+            std::fs::remove_file(&old).unwrap();
             if format == ImageFormat::Raw {
-                assert!(said.contains("its old image is kept as"), "{case}: {said}");
-                assert_eq!(std::fs::read(&old).unwrap(), image, "{case}");
                 assert!(!dir.join("opencore.img").exists(), "{case}");
-                std::fs::remove_file(&old).unwrap();
             } else {
-                assert!(!old.exists(), "{case}");
                 // The empty raw image older_set_vm gave the VM before its qcow2 one, which its
                 // settings no longer name.
                 std::fs::remove_file(dir.join("opencore.img")).unwrap();
@@ -3097,13 +3207,101 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&kept).unwrap(), b"the user's");
     }
 
-    /// A raw image the VM's settings name at opencore.qcow2, where a renewal writes the image it
-    /// makes, is refused by a start's renewal that would make it new, before reims-util runs, and
-    /// stays as it was: the new image would replace it. reims-ctl writes no such settings: create
-    /// copies a raw image it is given to opencore.img, a made image is qcow2, and settings that
-    /// name no format read as qcow2. Only settings edited by hand name one.
+    /// A start's renewal that makes a qcow2 image new keeps it, as it keeps a raw one: one given
+    /// to create --opencore, which copies a qcow2 image to opencore.qcow2, where the new image is
+    /// made, that loads a kext of the user's own and an older set, stays in the VM's directory as
+    /// opencore.old.qcow2, which the start's line names and the VM's settings record. It takes
+    /// the place of the raw image an earlier renewal kept as opencore.old.img, a VM keeping one:
+    /// that file goes where its bytes are those recorded, and a file of the user's there stays. A
+    /// link at opencore.qcow2 is replaced, and its target stays as it was, which the line names.
     #[test]
-    fn a_raw_image_at_the_made_images_path_is_refused() {
+    fn a_qcow2_image_a_start_makes_new_is_kept() {
+        let env = crate::testenv::Env::new("made-kept-qcow2");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (kept_raw, kept) = (dir.join("opencore.old.img"), dir.join("opencore.old.qcow2"));
+        // What a start of `v` says, and warns of.
+        let started = |v: &mut Vm| {
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(v, &mut |s| said.push(s.to_string()));
+            (said.join("\n"), warned.join("\n"))
+        };
+        // The SHA-256 the VM's settings record of the image kept.
+        let recorded = || Vm::load(&dir).unwrap().config.q35.unwrap().opencore_kept;
+        // A qcow2 image of the user's own, loading a kext of its own and B.kext of the set alone.
+        let own = |build: &[u8]| {
+            qcow2(&image_loading(
+                &(enabled("Own.kext") + &enabled("B.kext")),
+                build,
+                &[],
+            ))
+        };
+
+        // An earlier renewal kept the VM's raw image.
+        let raw = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let (mut v, _) = older_set_vm(&env, &dir, &raw);
+        let (said, warned) = started(&mut v);
+        assert!(
+            warned.is_empty() && said.contains("opencore.old.img"),
+            "{said} {warned}"
+        );
+        assert_eq!(std::fs::read(&kept_raw).unwrap(), raw);
+
+        // Given a qcow2 image, at opencore.qcow2, the next start that makes it new keeps it.
+        let given = own(b"first build");
+        std::fs::write(dir.join("opencore.qcow2"), &given).unwrap();
+        let (said, warned) = started(&mut v);
+        assert!(warned.is_empty(), "{warned}");
+        assert!(
+            said.contains("its old image is kept as") && said.contains("opencore.old.qcow2"),
+            "{said}"
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), given);
+        assert_eq!(recorded(), Some(sha256_of(&kept).unwrap()));
+        assert!(!kept_raw.exists());
+        assert!(holds_guest_kexts(&v));
+
+        // A file of the user's at opencore.old.img stays; the qcow2 image kept is replaced.
+        std::fs::write(&kept_raw, b"the user's").unwrap();
+        let again = own(b"second build");
+        std::fs::write(dir.join("opencore.qcow2"), &again).unwrap();
+        let (said, warned) = started(&mut v);
+        assert!(
+            warned.is_empty() && said.contains("its old image is kept as"),
+            "{said} {warned}"
+        );
+        assert_eq!(std::fs::read(&kept).unwrap(), again);
+        assert_eq!(std::fs::read(&kept_raw).unwrap(), b"the user's");
+
+        // A link at opencore.qcow2 is replaced; its target, outside, stays as it was.
+        #[cfg(unix)]
+        {
+            let outside = env.root.join("outside.qcow2");
+            let third = own(b"third build");
+            std::fs::write(&outside, &third).unwrap();
+            std::fs::remove_file(dir.join("opencore.qcow2")).unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("opencore.qcow2")).unwrap();
+            let (said, warned) = started(&mut v);
+            assert!(warned.is_empty(), "{warned}");
+            assert!(
+                said.contains("its old image stays at") && said.contains("outside.qcow2"),
+                "{said}"
+            );
+            assert_eq!(std::fs::read(&outside).unwrap(), third);
+            let made = std::fs::symlink_metadata(dir.join("opencore.qcow2")).unwrap();
+            assert!(made.is_file());
+            assert_eq!(std::fs::read(&kept).unwrap(), again);
+        }
+    }
+
+    /// A raw image the VM's settings name at opencore.qcow2, where a renewal writes the image it
+    /// makes, is kept by a start's renewal that makes it new, as one elsewhere in the VM's
+    /// directory is, as opencore.old.img: before the new image replaces it. reims-ctl writes no
+    /// such settings: create copies a raw image it is given to opencore.img, a made image is
+    /// qcow2, and settings that name no format read as qcow2. Only settings edited by hand name
+    /// one.
+    #[test]
+    fn a_raw_image_at_the_made_images_path_is_kept() {
         let env = crate::testenv::Env::new("made-at-qcow2");
         let dir = env.root.join("vm");
         std::fs::create_dir_all(&dir).unwrap();
@@ -3114,19 +3312,17 @@ pub(crate) mod tests {
         q.opencore = "opencore.qcow2".into();
         assert_eq!(q.opencore_format, ImageFormat::Raw);
         v.save().unwrap();
-        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
-        let e = renew_keeping(&mut v, None, &mut |_| {}).unwrap_err();
+        let said = renew_keeping(&mut v, None, &mut |_| {}).unwrap();
         assert!(
-            format!("{e:#}").contains("where a renewal writes its new image"),
-            "{e:#}"
+            said.contains("its old image is kept as") && said.contains("opencore.old.img"),
+            "{said}"
         );
-        assert!(!args.exists());
-        assert_eq!(std::fs::read(dir.join("opencore.qcow2")).unwrap(), image);
-        assert_eq!(
-            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
-            settings
-        );
-        assert!(!dir.join("opencore.old.img").exists());
+        assert!(args.exists());
+        assert_eq!(std::fs::read(dir.join("opencore.old.img")).unwrap(), image);
+        let q = v.config.q35.clone().unwrap();
+        assert_eq!(q.opencore, Path::new("opencore.qcow2"));
+        assert_eq!(q.opencore_format, ImageFormat::Qcow2);
+        assert!(holds_guest_kexts(&v));
     }
 
     /// The start after a start's renewal renews nothing, and runs no reims-util, whether the
