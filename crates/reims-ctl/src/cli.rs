@@ -76,6 +76,15 @@ pub enum Cmd {
         /// follow. Nothing is saved: the next start without it opens the windows again.
         #[arg(long)]
         headless: bool,
+        /// More QEMU arguments for this start only, as one shell-quoted string; they add to
+        /// the VM's own and are not saved. Quote an argument with spaces or a Windows path
+        /// in '...'
+        #[arg(long, allow_hyphen_values = true)]
+        extra_args: Option<String>,
+        /// KEY=VALUE for QEMU's environment, for this start only; KEY letters, digits and _,
+        /// not starting with a digit; KEY= takes it out (repeatable)
+        #[arg(long = "env")]
+        env: Vec<String>,
     },
     /// Shut a VM down; if the guest has not shut down when the timeout ends, power it off
     #[command(after_help = STOP_HELP)]
@@ -131,6 +140,15 @@ pub enum Cmd {
         /// Write it to this file (executable) instead
         #[arg(long, short)]
         output: Option<PathBuf>,
+        /// More QEMU arguments for this command only, as one shell-quoted string; they add to
+        /// the VM's own and are not saved. Quote an argument with spaces or a Windows path
+        /// in '...'
+        #[arg(long, allow_hyphen_values = true)]
+        extra_args: Option<String>,
+        /// KEY=VALUE for QEMU's environment, for this command only; KEY letters, digits and _,
+        /// not starting with a digit; KEY= takes it out (repeatable)
+        #[arg(long = "env")]
+        env: Vec<String>,
     },
     /// Give a VM an installer image for its next start; a DMG is converted to a raw
     /// image in the VM's directory
@@ -1005,7 +1023,13 @@ pub fn main(cli: Cli) -> Result<i32> {
             keep_files,
             yes,
         } => delete(&name, keep_files, yes)?,
-        Cmd::Start { name, headless } => {
+        Cmd::Start {
+            name,
+            headless,
+            extra_args,
+            env,
+        } => {
+            let extras = runtime::StartExtras::parse(extra_args.as_deref(), &env)?;
             let mut vm = Registry::load()?.open(&name)?;
             let first = runtime::prepare(&mut vm, &mut |p| println!("{name}: {p}"));
             for w in first
@@ -1015,7 +1039,9 @@ pub fn main(cli: Cli) -> Result<i32> {
             {
                 eprintln!("warning: {w}");
             }
-            let started = runtime::start(&vm, host, headless, &mut |p| println!("{name}: {p}"))?;
+            let started = runtime::start(&vm, host, headless, &extras, &mut |p| {
+                println!("{name}: {p}")
+            })?;
             if let Some(n) = &started.note {
                 eprintln!("warning: {n}");
             }
@@ -1055,19 +1081,12 @@ pub fn main(cli: Cli) -> Result<i32> {
                 println!("{m}");
             }
         }
-        Cmd::Command { name, output } => {
-            let vm = Registry::load()?.open(&name)?;
-            let script =
-                runtime::invocation_for_print(&vm, host)?.shell_script(&script_comment(&vm));
-            match output {
-                Some(p) => {
-                    std::fs::write(&p, script)?;
-                    crate::os::set_mode(&p, 0o755)?;
-                    println!("wrote {}", p.display());
-                }
-                None => print!("{script}"),
-            }
-        }
+        Cmd::Command {
+            name,
+            output,
+            extra_args,
+            env,
+        } => command(&name, output.as_deref(), extra_args.as_deref(), &env, host)?,
         Cmd::Insert { name, path } => {
             let mut vm = Registry::load()?.open(&name)?;
             let path = paths::absolute(&path.to_string_lossy());
@@ -1179,6 +1198,31 @@ pub fn main(cli: Cli) -> Result<i32> {
     }
     let _ = bool_arg;
     Ok(0)
+}
+
+/// Print a VM's QEMU command (or write it to `output`), with a frontend's `--extra-args` and
+/// `--env` added in memory for that command alone, as its start takes them: nothing about
+/// them is saved, so the VM stays portable.
+fn command(
+    name: &str,
+    output: Option<&Path>,
+    extra_args: Option<&str>,
+    env: &[String],
+    host: Host,
+) -> Result<()> {
+    let extras = runtime::StartExtras::parse(extra_args, env)?;
+    let mut vm = Registry::load()?.open(name)?;
+    extras.apply(&mut vm.config);
+    let script = runtime::invocation_for_print(&vm, host)?.shell_script(&script_comment(&vm));
+    match output {
+        Some(p) => {
+            std::fs::write(p, script)?;
+            crate::os::set_mode(p, 0o755)?;
+            println!("wrote {}", p.display());
+        }
+        None => print!("{script}"),
+    }
+    Ok(())
 }
 
 pub fn script_comment(vm: &Vm) -> String {
@@ -1427,7 +1471,13 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         for w in runtime::prepare(&mut vm, &mut |p| println!("{name}: {p}")) {
             eprintln!("warning: {w}");
         }
-        let started = runtime::start(&vm, host, false, &mut |p| println!("{name}: {p}"))?;
+        let started = runtime::start(
+            &vm,
+            host,
+            false,
+            &runtime::StartExtras::default(),
+            &mut |p| println!("{name}: {p}"),
+        )?;
         if let Some(n) = &started.note {
             eprintln!("warning: {n}");
         }
@@ -3253,7 +3303,7 @@ mod tests {
     #[test]
     fn start_takes_headless_for_that_start() {
         let headless = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
-            Some(Cmd::Start { name, headless }) => (name, headless),
+            Some(Cmd::Start { name, headless, .. }) => (name, headless),
             _ => unreachable!(),
         };
         assert_eq!(
@@ -3329,6 +3379,170 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
         }
+    }
+
+    fn start_extras(argv: &[&str]) -> (Option<String>, Vec<String>) {
+        match Cli::try_parse_from(argv).unwrap().command {
+            Some(Cmd::Start {
+                extra_args, env, ..
+            }) => (extra_args, env),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A start's --extra-args and --env add to the VM's own settings in memory, for that start
+    /// only: they are never saved to vm.toml, so the VM stays portable between frontends. A
+    /// Windows path is kept as written where it is single-quoted, as a frontend passes it.
+    #[test]
+    fn launch_extras_add_to_the_vm_s_own_for_one_start() {
+        let (extra_args, env) = start_extras(&[
+            "reims-ctl",
+            "start",
+            "t",
+            "--extra-args",
+            "-vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off'",
+            "--env",
+            "REIMS_VGPU_WINDOW=0",
+            "--env",
+            "DISPLAY=",
+        ]);
+        let extras = runtime::StartExtras::parse(extra_args.as_deref(), &env).unwrap();
+        let mut cfg: vm::VmConfig = toml::from_str(&config("")).unwrap();
+        cfg.extra_args = vec!["-smbios".into(), "type=17".into()];
+        cfg.extra_env = [("DISPLAY".to_string(), ":0".to_string())].into();
+        extras.apply(&mut cfg);
+        assert_eq!(
+            cfg.extra_args,
+            [
+                "-smbios",
+                "type=17",
+                "-vnc",
+                "127.0.0.1:15,display=gfx",
+                "-qmp",
+                "unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off",
+            ]
+        );
+        assert_eq!(
+            cfg.extra_env.get("REIMS_VGPU_WINDOW").map(String::as_str),
+            Some("0")
+        );
+        assert!(!cfg.extra_env.contains_key("DISPLAY"));
+    }
+
+    /// A start with no launch extras leaves the settings as vm.toml gave them.
+    #[test]
+    fn launch_extras_absent_change_nothing() {
+        let (extra_args, env) = start_extras(&["reims-ctl", "start", "t"]);
+        assert!(extra_args.is_none());
+        assert!(env.is_empty());
+        let extras = runtime::StartExtras::parse(extra_args.as_deref(), &env).unwrap();
+        let mut cfg: vm::VmConfig = toml::from_str(&config("")).unwrap();
+        cfg.extra_args = vec!["-smbios".into()];
+        extras.apply(&mut cfg);
+        assert_eq!(cfg.extra_args, ["-smbios"]);
+        assert!(cfg.extra_env.is_empty());
+    }
+
+    /// Unbalanced quoting, an environment entry without KEY=VALUE, and one whose name QEMU
+    /// could not take are refused before `prepare` runs.
+    #[test]
+    fn launch_extras_refuse_bad_values() {
+        assert!(runtime::StartExtras::parse(Some("\"unbalanced"), &[]).is_err());
+        let e = runtime::StartExtras::parse(None, &["NO_EQUALS".into()]).unwrap_err();
+        assert!(format!("{e:#}").contains("--env takes KEY=VALUE"));
+        let e = runtime::StartExtras::parse(None, &["1BAD=1".into()]).unwrap_err();
+        assert!(format!("{e:#}").contains("environment variable's name"));
+    }
+
+    /// `command` takes the same flags, for the printed command alone.
+    #[test]
+    fn command_takes_launch_extras() {
+        match Cli::try_parse_from([
+            "reims-ctl",
+            "command",
+            "t",
+            "--extra-args",
+            "-smp 2",
+            "--env",
+            "A=1",
+        ])
+        .unwrap()
+        .command
+        {
+            Some(Cmd::Command {
+                extra_args, env, ..
+            }) => {
+                assert_eq!(extra_args.as_deref(), Some("-smp 2"));
+                assert_eq!(env, ["A=1"]);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// `start --help` names the one-off options, so a frontend can tell the build reads them
+    /// before it passes its options per start (WSM's probe asks for them).
+    #[test]
+    fn start_help_names_launch_extras() {
+        let e = Cli::try_parse_from(["reims-ctl", "start", "--help"])
+            .err()
+            .expect("--help is an error of clap's");
+        assert_eq!(e.kind(), clap::error::ErrorKind::DisplayHelp);
+        let help = e.to_string();
+        assert!(
+            help.contains("--extra-args") && help.contains("--env"),
+            "{help}"
+        );
+    }
+
+    /// `command --extra-args/--env` adds a frontend's options to the printed script alone:
+    /// the VM's vm.toml keeps its own arguments and environment, so another frontend never
+    /// inherits the frontend's.
+    #[test]
+    fn command_with_launch_extras_saves_nothing() {
+        let env = Env::new("command-extras");
+        let dir = env.root.join("vms/t");
+        register(
+            "t",
+            &dir,
+            "name = \"t\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 4096\n\
+             disk = \"disk.qcow2\"\nextra_args = [\"-smbios\", \"type=17\"]\n\n\
+             [extra_env]\nDISPLAY = \":0\"\n\n\
+             [q35]\nopencore = \"opencore.qcow2\"\nfirmware_code = \"OVMF_CODE.fd\"\n\
+             firmware_vars = \"OVMF_VARS.fd\"\n",
+        );
+        let before = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
+        let out = env.root.join("cmd.sh");
+        command(
+            "t",
+            Some(&out),
+            Some("-smp 2 -vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off'"),
+            &["REIMS_VGPU_WINDOW=0".into()],
+            Host::current(),
+        )
+        .unwrap();
+        let script = std::fs::read_to_string(&out).unwrap();
+        assert!(script.contains("export REIMS_VGPU_WINDOW=0"), "{script}");
+        assert!(script.contains("-smp 2"), "{script}");
+        assert!(script.contains("127.0.0.1:15,display=gfx"), "{script}");
+        assert!(script.contains("wsm-in.sock"), "{script}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "{mode:o}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap(),
+            before,
+            "vm.toml written"
+        );
+        let after = Vm::load(&dir).unwrap().config;
+        assert_eq!(after.extra_args, ["-smbios", "type=17"]);
+        assert_eq!(
+            after.extra_env.get("DISPLAY").map(String::as_str),
+            Some(":0")
+        );
+        assert!(!after.extra_env.contains_key("REIMS_VGPU_WINDOW"));
     }
 
     /// `set --displays` takes 1 to 4 on reims-vgpu, and refuses more than one on VMware SVGA,

@@ -1587,11 +1587,12 @@ impl App {
             let warned = runtime::prepare(&mut vm, &mut |s| said.push(s.to_string()));
             // A start that fails still tells what was done to the VM first, as the move of its
             // disk to NVMe, which stays.
-            let started = match runtime::start(&vm, host, false, p) {
-                Ok(started) => started,
-                Err(e) if said.is_empty() => return Err(e),
-                Err(e) => bail!("{e:#}; before that, {}", said.join("; ")),
-            };
+            let started =
+                match runtime::start(&vm, host, false, &runtime::StartExtras::default(), p) {
+                    Ok(started) => started,
+                    Err(e) if said.is_empty() => return Err(e),
+                    Err(e) => bail!("{e:#}; before that, {}", said.join("; ")),
+                };
             let mut s = started_line(vm.name(), started.pid, &started.window);
             for n in said.iter().chain(&warned).chain(&started.note) {
                 s.push_str("; ");
