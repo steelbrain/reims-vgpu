@@ -3058,6 +3058,38 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&kept).unwrap(), b"the user's");
     }
 
+    /// A raw image the VM's settings name at opencore.qcow2, where a renewal writes the image it
+    /// makes, is refused by a start's renewal that would make it new, before reims-util runs, and
+    /// stays as it was: the new image would replace it. reims-ctl writes no such settings: create
+    /// copies a raw image it is given to opencore.img, a made image is qcow2, and settings that
+    /// name no format read as qcow2. Only settings edited by hand name one.
+    #[test]
+    fn a_raw_image_at_the_made_images_path_is_refused() {
+        let env = crate::testenv::Env::new("made-at-qcow2");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        std::fs::rename(dir.join("opencore.img"), dir.join("opencore.qcow2")).unwrap();
+        let q = v.config.q35.as_mut().unwrap();
+        q.opencore = "opencore.qcow2".into();
+        assert_eq!(q.opencore_format, ImageFormat::Raw);
+        v.save().unwrap();
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let e = renew_keeping(&mut v, None, &mut |_| {}).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("where a renewal writes its new image"),
+            "{e:#}"
+        );
+        assert!(!args.exists());
+        assert_eq!(std::fs::read(dir.join("opencore.qcow2")).unwrap(), image);
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
+        assert!(!dir.join("opencore.old.img").exists());
+    }
+
     /// The start after a start's renewal renews nothing, and runs no reims-util, whether the
     /// renewal kept the image or made it new: for an image of the user's own that loads the set as
     /// reims-util's does, or its executable path in another case; one with a disabled entry of a
