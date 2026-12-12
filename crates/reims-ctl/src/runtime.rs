@@ -1392,7 +1392,9 @@ fn private_dir(d: &Path) -> Result<()> {
 /// reims-vgpu's kexts is warned of instead (`warnings`): the image may be one the user gave, whose
 /// own kexts, patches and settings a new one would not carry over. Notes go to `progress`, the
 /// new image's with what the kexts left in the guest; warnings are returned, for a start that
-/// still runs.
+/// still runs. A renewal refused where it would lose the old image
+/// ([`crate::opencore::KeepsImage`]) is warned of with what to move, and no word of
+/// update-opencore, which makes the image new keeping no old one.
 pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     let mut w = Vec::new();
     // A reims-ctl updated since it started would make the image again with its own build's
@@ -1417,6 +1419,11 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         ));
         match crate::opencore::renew_keeping(vm, None, progress) {
             Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
+            Err(e) if e.is::<crate::opencore::KeepsImage>() => w.push(format!(
+                "{name}'s OpenCore image loads reims-vgpu's macOS drivers, which {graphics} has \
+                 no use for, and a new one without them isn't made: {e:#}; its next start then \
+                 makes it"
+            )),
             Err(e) => {
                 let first = crate::reims_util::before_update_opencore(
                     crate::reims_util::stale_note().as_deref(),
@@ -1444,6 +1451,10 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         ));
         match crate::opencore::renew_keeping(vm, None, progress) {
             Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
+            Err(e) if e.is::<crate::opencore::KeepsImage>() => w.push(format!(
+                "{name}'s OpenCore image holds {holds}, and this reims-ctl's don't replace them: \
+                 {e:#}; its next start then makes it a new image with them"
+            )),
             Err(e) => {
                 let first = crate::reims_util::before_update_opencore(
                     crate::reims_util::stale_note().as_deref(),

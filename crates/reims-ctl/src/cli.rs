@@ -2009,6 +2009,13 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         if !running {
             match opencore::renew_keeping(&mut vm, None, &mut |p| println!("{name}: {p}")) {
                 Ok(s) => println!("{s}"),
+                // Where it would lose the old image: update-opencore would make it new keeping
+                // no old one.
+                Err(e) if e.is::<opencore::KeepsImage>() => eprintln!(
+                    "warning: {name}: its OpenCore image is made for other graphics, and a new one \
+                     isn't made: {e:#}; reims-ctl set {name} --graphics {} then makes it",
+                    a.graphics.as_deref().unwrap_or_default()
+                ),
                 Err(e) => {
                     let first =
                         reims_util::before_update_opencore(reims_util::stale_note().as_deref());

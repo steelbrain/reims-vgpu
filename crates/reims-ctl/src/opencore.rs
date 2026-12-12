@@ -838,6 +838,21 @@ fn renewal(
 /// raw image it makes new ([`renew_keeping`]): one at most, since the next replaces it.
 pub const OLD_IMAGE: &str = "opencore.old.img";
 
+/// A refusal of [`renew_keeping`]'s to make an image new, where it would lose the old one or
+/// could not keep it ([`old_image`]): its text names the file to move. update-opencore, which
+/// makes an image new keeping no old one, is no way past it, and a start's warning of it names no
+/// such command ([`crate::runtime::prepare`]).
+#[derive(Debug)]
+pub struct KeepsImage(String);
+
+impl std::fmt::Display for KeepsImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for KeepsImage {}
+
 /// Where [`renew_keeping`] leaves a raw image it makes new ([`old_image`]).
 struct OldImage {
     /// The old image's entry in the VM's directory, which goes to `at`; None where it stays.
@@ -854,9 +869,9 @@ struct OldImage {
 /// ([`crate::vm::Q35::opencore_kept`]); one elsewhere stays where it is. A file there whose bytes
 /// are not those is refused, before anything is made: it is one the user put there, or the kept
 /// image changed since, which may be the user's work. So is `old` at `image`, which the new image
-/// would replace.
+/// would replace. Each refusal is a [`KeepsImage`].
 fn old_image(vm: &Vm, name: &str, old: &Path, image: &Path) -> Result<OldImage> {
-    refuse_at(name, old, image)?;
+    refuse_at(name, old, image).map_err(|e| KeepsImage(format!("{e:#}")))?;
     let kept = vm
         .config
         .q35
@@ -876,7 +891,7 @@ fn old_image(vm: &Vm, name: &str, old: &Path, image: &Path) -> Result<OldImage> 
             digest: None,
         });
     };
-    let digest = Some(sha256_of(old)?);
+    let digest = Some(sha256_of(old).map_err(|e| KeepsImage(format!("{e:#}")))?);
     if same_file(old, &at) {
         return Ok(OldImage {
             from: None,
@@ -887,10 +902,12 @@ fn old_image(vm: &Vm, name: &str, old: &Path, image: &Path) -> Result<OldImage> 
     ensure!(
         std::fs::symlink_metadata(&at).is_err()
             || kept.is_some_and(|k| sha256_of(&at).is_ok_and(|d| d == k)),
-        "{name}'s directory holds {}, which is not the image a renewal kept there: move it, and \
-         the next renewal keeps {} there",
-        paths::tilde(&at),
-        paths::tilde(old)
+        KeepsImage(format!(
+            "{name}'s directory holds {}, which is not the image a renewal kept there: move it, \
+             and the next renewal keeps {} there",
+            paths::tilde(&at),
+            paths::tilde(old)
+        ))
     );
     Ok(OldImage {
         from: Some(from),
@@ -2987,8 +3004,9 @@ pub(crate) mod tests {
     /// the VM's directory as opencore.old.img, which the start's line names. The next such
     /// renewal replaces that file, so a VM keeps one; a file there that is not the image kept, or
     /// that changed since, is refused before reims-util runs, with the image, the settings and
-    /// that file as they were. An image outside the VM's directory stays where it is, which the
-    /// line names.
+    /// that file as they were, and the start's warning says to move it, naming no command that
+    /// would make the image new keeping none. An image outside the VM's directory stays where it
+    /// is, which the line names.
     #[test]
     fn a_raw_image_a_start_makes_new_stays_in_the_vms_directory() {
         let env = crate::testenv::Env::new("made-kept");
@@ -3048,6 +3066,14 @@ pub(crate) mod tests {
         assert!(
             warned.contains("opencore.old.img, which is not the image a renewal kept there"),
             "{said} {warned}"
+        );
+        // The warning names no command that makes the image new keeping no old one, as
+        // update-opencore does: it says what to move, and what the next start then does.
+        assert!(
+            !warned.contains("update-opencore")
+                && warned.contains("move it")
+                && warned.contains("its next start then makes it"),
+            "{warned}"
         );
         assert!(!args.exists());
         assert_eq!(std::fs::read(&kept).unwrap(), b"the user's");
