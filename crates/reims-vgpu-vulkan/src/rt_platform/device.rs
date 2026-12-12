@@ -2048,8 +2048,11 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
 /// <value>, …; profile: max_compute_shared_memory_size <bytes>, push_window <bytes>, subgroups
 /// <its Debug>; unified_memory <bool>`. A diagnostic: the guest sees nothing of it.
 struct RtForms<'a> {
-    /// rt's floor answers (`PhysicalDevice::check`), each by its field's name.
-    floor: [(&'static str, bool); 10],
+    /// rt's floor answers (`PhysicalDevice::check`), each by its field's name: among them
+    /// `feedback_loop`, the attachment feedback loop, and `tile_image_color_read`, coherent
+    /// tile-image colour reads, under which a fragment function's read of its own colour
+    /// attachment reads its tile image in place (rt's `UndefinedFetchInHelpers` note).
+    floor: [(&'static str, bool); 11],
     /// The translator's profile's `limits().max_compute_shared_memory_size`.
     max_compute_shared_memory_size: u32,
     /// The profile's `push_window()`.
@@ -2080,7 +2083,8 @@ impl<'a> RtForms<'a> {
                 subgroup_uniform_control_flow,
                 texel_offset_operand,
                 attachment_reads,
-                feedback_loop
+                feedback_loop,
+                tile_image_color_read
             ),
             max_compute_shared_memory_size: profile.limits().max_compute_shared_memory_size,
             push_window: profile.push_window(),
@@ -3695,6 +3699,7 @@ mod tests {
                 ("texel_offset_operand", false),
                 ("attachment_reads", true),
                 ("feedback_loop", false),
+                ("tile_image_color_read", false),
             ],
             max_compute_shared_memory_size: 65536,
             push_window: 256,
@@ -3706,9 +3711,9 @@ mod tests {
             "rt capabilities: float16 true, storage_read_without_format false, \
              buffer_int64_atomics true, shared_int64_atomics false, float64 true, \
              maximal_reconvergence false, subgroup_uniform_control_flow true, \
-             texel_offset_operand false, attachment_reads true, feedback_loop false; profile: \
-             max_compute_shared_memory_size 65536, push_window 256, subgroups [32, 64]; \
-             unified_memory false"
+             texel_offset_operand false, attachment_reads true, feedback_loop false, \
+             tile_image_color_read false; profile: max_compute_shared_memory_size 65536, \
+             push_window 256, subgroups [32, 64]; unified_memory false"
         );
     }
 
