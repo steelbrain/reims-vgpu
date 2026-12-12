@@ -83,7 +83,9 @@ pub enum Cmd {
         #[arg(long, allow_hyphen_values = true)]
         extra_args: Option<String>,
         /// KEY=VALUE for QEMU's environment, for this start only; KEY letters, digits and _,
-        /// not starting with a digit; KEY= takes it out (repeatable)
+        /// not starting with a digit; KEY= drops the VM's own KEY for this start, as `set --env
+        /// KEY=` drops it from its settings, and unsets nothing: QEMU still gets a KEY reims-ctl
+        /// sets or inherits (repeatable)
         #[arg(long = "env")]
         env: Vec<String>,
     },
@@ -148,7 +150,9 @@ pub enum Cmd {
         #[arg(long, allow_hyphen_values = true)]
         extra_args: Option<String>,
         /// KEY=VALUE for QEMU's environment, for this command only; KEY letters, digits and _,
-        /// not starting with a digit; KEY= takes it out (repeatable)
+        /// not starting with a digit; KEY= drops the VM's own KEY from this command, as `set
+        /// --env KEY=` drops it from its settings, and unsets nothing: QEMU still gets a KEY the
+        /// command sets or the shell running it has (repeatable)
         #[arg(long = "env")]
         env: Vec<String>,
     },

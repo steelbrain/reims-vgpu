@@ -1886,7 +1886,8 @@ fn refind_gpu(
 #[derive(Debug, Default)]
 pub struct StartExtras {
     args: Vec<String>,
-    /// KEY=VALUE sets one for the run; KEY= takes it out
+    /// KEY=VALUE sets one for the run; KEY= drops the VM's own KEY for the run and unsets
+    /// nothing: QEMU still gets a KEY reims-ctl sets or inherits
     env: Vec<(String, Option<String>)>,
 }
 
