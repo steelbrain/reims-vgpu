@@ -968,7 +968,7 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
         }
     }
     ensure!(
-        disk.size() <= MERGE_MOST,
+        disk.size() <= merge_most(),
         "{} is of {} MiB, more than a merge copies: 1 GiB, eight times the 128 MiB image \
          reims-util makes",
         paths::tilde(old),
@@ -981,6 +981,16 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
 /// ([`merge_guest_kexts`]). 1 GiB, eight times the 128 MiB image reims-util makes, room for an
 /// image of the user's own with kexts and drivers of its own.
 const MERGE_MOST: u64 = 1 << 30;
+
+/// [`MERGE_MOST`], or in a test the bound it sets on its thread (`tests::MERGE_MOST_HERE`), so a
+/// test of the refusal needs no image of a gibibyte.
+fn merge_most() -> u64 {
+    #[cfg(test)]
+    if let Some(most) = tests::MERGE_MOST_HERE.get() {
+        return most;
+    }
+    MERGE_MOST
+}
 
 /// Whether OpenCore loads `k` by `entry`, an enabled entry of Kernel > Add naming its bundle, as
 /// by the entry reims-util writes for it ([`reims_util::kext_args`]): its executable at the set's
@@ -2060,6 +2070,9 @@ pub(crate) mod tests {
         /// Whether [`identity`] reads no file's identity on this thread, as Windows may not give
         /// one.
         pub(crate) static NO_IDENTITY: Cell<bool> = const { Cell::new(false) };
+        /// The largest image a merge takes on this thread ([`merge_most`]), where a test sets
+        /// one.
+        pub(crate) static MERGE_MOST_HERE: Cell<Option<u64>> = const { Cell::new(None) };
     }
 
     /// A directory entry of `name`, an 8.3 name, with no long name before it.
@@ -3955,8 +3968,10 @@ pub(crate) mod tests {
     }
 
     /// A merge copies the whole image before it writes into the copy, so a raw image larger than
-    /// a merge takes, 1 GiB, is refused before anything is copied, the error naming the bound and
-    /// why: the image, the settings and the directory stay as they were.
+    /// a merge takes ([`MERGE_MOST`]) is refused before anything is copied, the error naming the
+    /// bound and why, with the image, the settings and the directory as they were; one of the
+    /// bound's size is merged. The bound is set below and at the image's size here, so the test
+    /// makes no image of a gibibyte.
     #[test]
     fn a_merge_refuses_an_image_larger_than_it_copies() {
         let env = crate::testenv::Env::new("merge-large");
@@ -3964,22 +3979,26 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let image = image_loading(&set_entries(), b"another build", &[]);
         let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
-        // Past the volume, sparse: the image's bytes as given, then zeros.
-        let p = dir.join("opencore.img");
-        let large = (1u64 << 30) + 512;
-        let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
-        f.set_len(large).unwrap();
-        drop(f);
         let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
-        let e = renew_keeping(&mut v, None, &mut |_| {}).unwrap_err();
-        let e = format!("{e:#}");
-        assert!(e.contains("1 GiB") && e.contains("128 MiB"), "{e}");
-        assert_eq!(std::fs::metadata(&p).unwrap().len(), large);
+        let size = image.len() as u64;
+        MERGE_MOST_HERE.set(Some(size - 1));
+        let refused = renew_keeping(&mut v, None, &mut |_| {});
+        MERGE_MOST_HERE.set(None);
+        let e = format!("{:#}", refused.unwrap_err());
+        assert!(
+            e.contains("more than a merge copies: 1 GiB") && e.contains("128 MiB"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
         assert!(!dir.join("opencore.new.img").exists());
         assert_eq!(
             std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
             settings
         );
+        MERGE_MOST_HERE.set(Some(size));
+        let said = renew_keeping(&mut v, None, &mut |_| {});
+        MERGE_MOST_HERE.set(None);
+        assert!(said.unwrap().contains("kept its OpenCore image"));
     }
 
     /// A merge whose copy can't be made, a directory being where it goes, is an error naming that
