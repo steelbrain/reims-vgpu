@@ -6852,13 +6852,23 @@ An escaped buffer over pages the process maps read-only lies over a copy of
 its pages on Linux and Windows, and the GPU may then read the copy through
 memory, with no binding naming it, after the CPU changed the pages. Metal
 requires such a reach to be made resident by the encoder (`useResource:usage:`),
-which names the buffer as a use, and the Vulkan platform's runtime brings every
-copy a command buffer's uses name up to date at its commit, and every copy where
-its work may reach memory no use names. So the host adds nothing to the commit:
-it keeps each process's count of its live escaped copies and counts each command
-buffer begun of a process that holds one (`escaped-copy-commits`). A test holds
-the runtime's copy in: a kernel that reads such a copy only through its address,
-made resident, reads the CPU's new bytes.
+which names the buffer as a use, and the Vulkan platform brings every copy a
+command buffer's uses name up to date at its commit. It also brings up to date
+each of the process's escaped copies at each commit whose commands may reach
+memory no binding names (metal2vulkan-runtime's `reads_unbound` and
+`writes_unbound`): as a read where they may only read such memory, as a write,
+its GPU writes merged back or dropped, where they may write it, and declared to
+the runtime either way, so it flushes the copy's block where the device's
+Shared memory is not host-coherent. A commit whose commands reach their
+bound slots alone syncs none of them (the Vulkan crate's
+`rt_platform/copied.rs`, "And for every command buffer of its process once it
+escaped" and "Declared to rt"). The host keeps each process's count of its
+live escaped copies and counts each command buffer begun of a process that
+holds one (`escaped-copy-commits`). The Vulkan crate's tests hold the gate
+(`an_escaped_copy_no_encoder_names_is_synced_at_its_process_s_commits_on_vulkan`
+and `an_escaped_copy_is_declared_to_rt_at_the_commit_that_syncs_it_on_vulkan`):
+a plain blit syncs none, a kernel that may only read through an address syncs
+them as reads, and a pass that may write through one syncs them both ways.
 
 **Each pages block's view is one import.** The host imports each pages block's
 view once, as a buffer over the whole view that the block's `BUFFER_OVER_PAGES`
