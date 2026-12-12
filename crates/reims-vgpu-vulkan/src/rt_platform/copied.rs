@@ -326,7 +326,8 @@ pub const STORE_OUTS_CODE: &str = "rt-copied-store-outs";
 pub const SYNC_NS_CODE: &str = "rt-copied-sync-cpu-ns";
 
 /// The code whose count is the escaped copies the commits declared to rt ([`declare`]): one a
-/// copy a commit that syncs it.
+/// copy a commit that syncs it, declared as a read (rt's `declare_read_block`) or as a write
+/// (rt's `use_heap`), the two counted together.
 pub const DECLARATIONS_CODE: &str = "rt-copied-escaped-declarations";
 
 /// The code whose count is the commits that declared an escaped copy to rt ([`declare`]), which
