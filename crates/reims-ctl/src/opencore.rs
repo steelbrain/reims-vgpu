@@ -759,6 +759,7 @@ fn renewal(
         .and_then(|dir| Some((entry(&old)?, dir)))
         .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join("opencore.qcow2"))
         .map(|(e, _)| e);
+    writable_for_rename(&image);
     if let Err(e) = std::fs::rename(&new, &image) {
         let _ = std::fs::remove_file(&new);
         return Err(e).with_context(|| format!("replace {}", image.display()));
@@ -782,10 +783,7 @@ fn renewal(
         // renewal stopped at any point leaves a file of the user's where they name it or there.
         Some(a) => Some(match &a.from {
             Some(from) => {
-                // Windows refuses a rename over a read-only file, as the image kept before may be.
-                if cfg!(windows) && std::fs::symlink_metadata(&a.at).is_ok_and(|m| m.is_file()) {
-                    let _ = crate::os::make_writable(&a.at);
-                }
+                writable_for_rename(&a.at);
                 match std::fs::rename(from, &a.at) {
                     Ok(()) => format!("; its old image is kept as {}", paths::tilde(&a.at)),
                     Err(e) => format!(
@@ -1031,7 +1029,8 @@ fn merge_guest_kexts(
     ));
     let written = (|| -> Result<()> {
         let _ = std::fs::remove_file(&new);
-        std::fs::copy(old, &new).with_context(|| format!("copy {}", old.display()))?;
+        std::fs::copy(old, &new)
+            .with_context(|| format!("copy {} to {}", old.display(), new.display()))?;
         // A copy of a read-only image is read-only too.
         crate::os::make_writable(&new)
             .with_context(|| format!("make {} writable", new.display()))?;
@@ -1068,8 +1067,7 @@ fn merge_guest_kexts(
                 );
             }
         }
-        // Windows refuses a rename over a read-only file, which the old image may be.
-        let _ = crate::os::make_writable(&image);
+        writable_for_rename(&image);
         std::fs::rename(&new, &image).with_context(|| format!("replace {}", image.display()))
     })();
     if let Err(e) = written {
@@ -1166,6 +1164,16 @@ fn refuse_at(name: &str, old: &Path, at: &Path) -> Result<()> {
         paths::tilde(at)
     );
     Ok(())
+}
+
+/// Lets a rename replace the file at `p` where Windows would refuse it: Windows refuses a rename
+/// over a read-only file, as an image given read-only, or kept from one, may be. Elsewhere a
+/// rename needs no write permission on the file it replaces, and a link is left as it is: its
+/// target is not what the rename replaces.
+fn writable_for_rename(p: &Path) {
+    if cfg!(windows) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
+        let _ = crate::os::make_writable(p);
+    }
 }
 
 /// OpenCore's configuration, on the image's EFI system partition.
@@ -3778,6 +3786,53 @@ pub(crate) mod tests {
         std::fs::create_dir_all(dir.join("opencore.img").join("held")).unwrap();
         refused(case, &dir, &mut v, not_its_own);
         assert!(dir.join("opencore.img").join("held").is_dir());
+    }
+
+    /// A merge over a link at the VM's image path, to a read-only image outside the VM's
+    /// directory, replaces the link and leaves its target as it was: no write to it, nor a change
+    /// of its permissions, as making it writable for the rename would be.
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_leaves_a_links_read_only_target_as_it_was() {
+        let env = crate::testenv::Env::new("merge-link-target");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_loading(&set_entries(), b"another build", &[]);
+        let target = env.root.join("read-only.img");
+        std::fs::write(&target, &image).unwrap();
+        let mut perm = std::fs::metadata(&target).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&target, perm).unwrap();
+        let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        std::fs::remove_file(dir.join("opencore.img")).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("opencore.img")).unwrap();
+        let said = renew_keeping(&mut v, None, &mut |_| {}).unwrap();
+        assert!(said.contains("kept its OpenCore image"), "{said}");
+        let perm = std::fs::metadata(&target).unwrap().permissions();
+        assert!(perm.readonly());
+        assert_eq!(std::fs::read(&target).unwrap(), image);
+        let kept = std::fs::symlink_metadata(dir.join("opencore.img"));
+        assert!(kept.unwrap().is_file());
+    }
+
+    /// A merge whose copy can't be made, a directory being where it goes, is an error naming that
+    /// path, with the image, the settings and the directory as they were.
+    #[test]
+    fn a_merge_names_the_copy_it_could_not_make() {
+        let env = crate::testenv::Env::new("merge-copy-dir");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(dir.join("opencore.new.img")).unwrap();
+        let image = image_loading(&set_entries(), b"another build", &[]);
+        let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let e = renew_keeping(&mut v, None, &mut |_| {}).unwrap_err();
+        assert!(format!("{e:#}").contains("opencore.new.img"), "{e:#}");
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
+        assert!(dir.join("opencore.new.img").is_dir());
     }
 
     /// A VM on VMware SVGA whose image loads a kext of the guest's set, as one made for
