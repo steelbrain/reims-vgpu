@@ -8018,4 +8018,190 @@ mod tests {
         assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(back(), [3, 0, 0, 0].repeat(4), "merged, apart: {apart}");
     }
+
+    /// On the GPU the test holds: a copy rebound inside one command buffer, under one compute
+    /// state, from `add_one`'s read slot to its written one is merged back at the completion. rt
+    /// finds a kernel's written slots, and marks the Shared blocks bound there as written, once
+    /// for its facts, which a binding resets (rt's compute encoder, "once for the facts"): the
+    /// first dispatch writes only a Private buffer, so its facts name no Shared write, and the
+    /// second, the same state's, writes the copy, which `wrote_block` must name for the copy's
+    /// use to stay written (`super::super::copied`'s docs, "Refined by what rt's recorded
+    /// commands actually write").
+    #[test]
+    fn a_copy_rebound_from_a_read_slot_to_a_written_one_is_merged_back_on_vulkan() {
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::{MtlSize, NsRange};
+
+        const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(ADD).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = library.new_function(on, "add_one").expect("never a raise");
+        let function = function.expect("a function");
+        let add = device.new_compute_pipeline_state_for_function(Some(&function));
+        let add = add.expect("a compute state").expect("a compute state");
+        let of = |options| device.new_buffer_of_length(on, 16, options);
+        let of = |options| of(options).expect("never a raise").expect("a buffer");
+        // `MTLResourceStorageModePrivate`: the first dispatch writes no Shared memory.
+        let (private, zeros) = (of(0x20), of(0));
+        let c = over_a_copy(&device, false);
+        assert!(!c.drops, "a copy whose GPU writes reach the pages");
+        let threads = || ComputeCmd::DispatchThreads {
+            threads_per_grid: MtlSize::new(4, 1, 1),
+            threads_per_threadgroup: MtlSize::new(4, 1, 1),
+        };
+        compute_and_wait(
+            &queue,
+            vec![
+                ComputeCmd::SetComputePipelineState { state: Some(&add) },
+                // `out` the Private buffer, `in` the copy: read alone.
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&private), Some(&c.buffer)],
+                    offsets: &[0, 0],
+                    range: NsRange::new(0, 2),
+                },
+                threads(),
+                // `out` the copy's 16 bytes from 128, `in` zeros, slot by slot.
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&c.buffer)],
+                    offsets: &[128],
+                    range: NsRange::new(0, 1),
+                },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&zeros)],
+                    offsets: &[0],
+                    range: NsRange::new(1, 1),
+                },
+                threads(),
+            ],
+        );
+        let back = read(c.pages.wrapping_add(128), 16);
+        assert_eq!(back, [1, 0, 0, 0].repeat(4), "the second write merged back");
+        assert_eq!(read(c.pages, 16), [0x11; 16], "not written");
+    }
+
+    /// A texture of 64 by 2 RGBA8Unorm texels over the whole of `c`'s buffer, of `usage`, its
+    /// rows at rt's linear alignment apart, and that pitch.
+    fn rgba_over(
+        platform: &RtPlatform,
+        device: &RtObj<RtDevice>,
+        c: &OverACopy,
+        usage: u64,
+    ) -> (RtObj<RtTexture>, u64) {
+        let align = device
+            .rt()
+            .minimum_linear_texture_alignment(rt::PixelFormat::RGBA8Unorm);
+        let pitch = (4 * 64_u64).next_multiple_of(align.expect("RGBA8Unorm's alignment"));
+        assert!(
+            2 * pitch <= 2 * device.facts().page_size,
+            "two rows in the pages"
+        );
+        let descriptor = platform.texture_descriptor(&TextureDesc {
+            pixel_format: 70,
+            width: 64,
+            height: 2,
+            usage,
+            ..TextureDesc::default()
+        });
+        let on = OnFault::Return;
+        let texture = c.buffer.new_texture(on, &descriptor, 0, pitch);
+        let texture = texture
+            .expect("never a raise")
+            .expect("a texture over the buffer");
+        (texture, pitch)
+    }
+
+    /// On the GPU the test holds: a kernel's write of a texture over a buffer over a copy whose
+    /// GPU writes reach the pages is merged back at its completion: rt's `wrote_block` names the
+    /// write of a texture over a Shared buffer as one of the buffer's block (rt's
+    /// `TextureObject::shared_block`), so the copy's use stays written (`super::copied`'s docs,
+    /// "Refined by what rt's recorded commands actually write").
+    #[test]
+    fn a_kernel_s_texture_write_over_a_merging_copy_is_merged_back_on_vulkan() {
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::MtlSize;
+
+        const TEXWRITE: &[u8] =
+            include_bytes!("../../../../tests/shaders/compute_texwrite.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(TEXWRITE).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = library.new_function(on, "tex_write");
+        let function = function.expect("never a raise").expect("a function");
+        let write = device.new_compute_pipeline_state_for_function(Some(&function));
+        let write = write.expect("a compute state").expect("a compute state");
+        let c = over_a_copy(&device, false);
+        assert!(!c.drops, "a copy whose GPU writes reach the pages");
+        let (texture, pitch) = rgba_over(&platform, &device, &c, 0x2);
+        compute_and_wait(
+            &queue,
+            vec![
+                ComputeCmd::SetComputePipelineState {
+                    state: Some(&write),
+                },
+                ComputeCmd::SetTexture {
+                    texture: Some(&texture),
+                    index: 0,
+                },
+                ComputeCmd::DispatchThreads {
+                    threads_per_grid: MtlSize::new(64, 2, 1),
+                    threads_per_threadgroup: MtlSize::new(64, 1, 1),
+                },
+            ],
+        );
+        for y in 0..2_u8 {
+            let row: Vec<u8> = (0..64).flat_map(|x| [x, y, 0x80, 0xff]).collect();
+            let at = c.pages.wrapping_add(u64::from(y) * pitch);
+            assert_eq!(read(at, 256), row, "row {y} merged back");
+        }
+    }
+
+    /// On the GPU the test holds: a render pass's clear and store into a texture over a buffer
+    /// over a copy whose GPU writes reach the pages is merged back at its completion: rt's
+    /// `wrote_block` names a pass's attachment over a Shared buffer as a write of the buffer's
+    /// block, as it does a kernel's texture write
+    /// (`a_kernel_s_texture_write_over_a_merging_copy_is_merged_back_on_vulkan`).
+    #[test]
+    fn a_pass_s_store_into_a_texture_over_a_merging_copy_is_merged_back_on_vulkan() {
+        use crate::core::platform::descriptor::RenderPassDescriptor as _;
+        use crate::core::platform::types::ClearColor;
+        use crate::core::platform::values::ColorAttachmentSet;
+        use crate::rt_platform::PassFields;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let c = over_a_copy(&device, false);
+        assert!(!c.drops, "a copy whose GPU writes reach the pages");
+        let (texture, pitch) = rgba_over(&platform, &device, &c, 0x4);
+        let pass = RtObj::new(PassFields::default());
+        let set = ColorAttachmentSet {
+            texture: Some(Some(&texture)),
+            load_action: Some(2),
+            store_action: Some(1),
+            clear_color: Some(ClearColor {
+                red: 1.0,
+                alpha: 1.0,
+                ..ClearColor::default()
+            }),
+            ..ColorAttachmentSet::default()
+        };
+        assert_eq!(pass.set_color_attachment(on, 0, &set), Ok(()));
+        render_and_wait_of(&queue, None, &pass, vec![]);
+        for y in 0..2 {
+            let at = c.pages.wrapping_add(y * pitch);
+            assert_eq!(
+                read(at, 256),
+                [0xff, 0, 0, 0xff].repeat(64),
+                "row {y} merged back"
+            );
+        }
+    }
 }
