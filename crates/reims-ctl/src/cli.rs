@@ -3408,7 +3408,7 @@ mod tests {
             "start",
             "t",
             "--extra-args",
-            "-vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off'",
+            "-vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\frontend.sock,server=on,wait=off'",
             "--env",
             "WAYLAND_DISPLAY=wayland-1",
             "--env",
@@ -3427,7 +3427,7 @@ mod tests {
                 "-vnc",
                 "127.0.0.1:15,display=gfx",
                 "-qmp",
-                "unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off",
+                "unix:D:\\vms\\t\\frontend.sock,server=on,wait=off",
             ]
         );
         assert_eq!(
@@ -3527,7 +3527,7 @@ mod tests {
     }
 
     /// `start --help` names the one-off options, so a frontend can tell the build reads them
-    /// before it passes its options per start (WSM's probe asks for them).
+    /// before it passes its options per start.
     #[test]
     fn start_help_names_launch_extras() {
         let e = Cli::try_parse_from(["reims-ctl", "start", "--help"])
@@ -3562,7 +3562,7 @@ mod tests {
         command(
             "t",
             Some(&out),
-            Some("-vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\wsm-in.sock,server=on,wait=off'"),
+            Some("-vnc 127.0.0.1:15,display=gfx -qmp 'unix:D:\\vms\\t\\frontend.sock,server=on,wait=off'"),
             &["WAYLAND_DISPLAY=wayland-1".into()],
             Host::current(),
         )
@@ -3573,7 +3573,7 @@ mod tests {
             "{script}"
         );
         assert!(script.contains("127.0.0.1:15,display=gfx"), "{script}");
-        assert!(script.contains("wsm-in.sock"), "{script}");
+        assert!(script.contains("frontend.sock"), "{script}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
