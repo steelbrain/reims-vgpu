@@ -77,8 +77,9 @@ pub enum Cmd {
         #[arg(long)]
         headless: bool,
         /// More QEMU arguments for this start only, as one shell-quoted string; they add to
-        /// the VM's own and are not saved. Quote an argument with spaces or a Windows path
-        /// in '...'
+        /// the VM's own and are not saved. Quote an argument with spaces in '...' or "...", and
+        /// one with a backslash, as a Windows path has, in '...': a backslash anywhere else is
+        /// refused
         #[arg(long, allow_hyphen_values = true)]
         extra_args: Option<String>,
         /// KEY=VALUE for QEMU's environment, for this start only; KEY letters, digits and _,
@@ -141,8 +142,9 @@ pub enum Cmd {
         #[arg(long, short)]
         output: Option<PathBuf>,
         /// More QEMU arguments for this command only, as one shell-quoted string; they add to
-        /// the VM's own and are not saved. Quote an argument with spaces or a Windows path
-        /// in '...'
+        /// the VM's own and are not saved. Quote an argument with spaces in '...' or "...", and
+        /// one with a backslash, as a Windows path has, in '...': a backslash anywhere else is
+        /// refused
         #[arg(long, allow_hyphen_values = true)]
         extra_args: Option<String>,
         /// KEY=VALUE for QEMU's environment, for this command only; KEY letters, digits and _,
@@ -989,7 +991,8 @@ pub struct SetArgs {
     /// limit: stop waits until the guest shuts down, and only stop --force powers it off
     #[arg(long)]
     pub stop_timeout: Option<u64>,
-    /// More QEMU arguments, as one shell-quoted string; empty for none
+    /// More QEMU arguments, as one shell-quoted string; empty for none. Quote an argument with a
+    /// backslash, as a Windows path has, in '...': a backslash anywhere else is refused
     #[arg(long, allow_hyphen_values = true)]
     pub extra_args: Option<String>,
     /// KEY=VALUE for QEMU's environment, KEY letters, digits and _, not starting with a digit;
@@ -2026,7 +2029,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         c.stop_timeout_secs = t;
     }
     if let Some(x) = &a.extra_args {
-        c.extra_args = shlex::split(x).context("--extra-args: unbalanced quotes")?;
+        c.extra_args = vm::split_args(x, "--extra-args")?;
     }
     for kv in &a.env {
         let (k, v) = kv
@@ -3454,6 +3457,45 @@ mod tests {
         assert!(format!("{e:#}").contains("environment variable's name"));
     }
 
+    /// A backslash outside single quotes is refused, naming its word: the shell's quoting would
+    /// drop it, or take it with the next character between double quotes, and a Windows path
+    /// would reach QEMU without its backslashes. A Windows path between single quotes and an
+    /// argument with a space between double quotes pass as written.
+    #[test]
+    fn launch_extras_refuse_a_backslash_outside_single_quotes() {
+        for (given, word) in [
+            (
+                r"-qmp unix:D:\vms\t\fe.sock,server=on",
+                r"unix:D:\vms\t\fe.sock,server=on",
+            ),
+            (
+                r#"-drive "file=\\srv\share\a.qcow2""#,
+                r#""file=\\srv\share\a.qcow2""#,
+            ),
+            (r"-name a\ b", r"a\ b"),
+        ] {
+            let e = runtime::StartExtras::parse(Some(given), &[]).unwrap_err();
+            let e = format!("{e:#}");
+            assert!(
+                e.contains("backslash outside single quotes"),
+                "{given}: {e}"
+            );
+            assert!(e.contains("between double quotes too"), "{given}: {e}");
+            assert!(e.contains(word), "{given}: {e}");
+        }
+        let extras = runtime::StartExtras::parse(
+            Some(r#"-qmp 'unix:D:\vms\t\fe.sock,server=on' -name "a b""#),
+            &[],
+        )
+        .unwrap();
+        let mut cfg: vm::VmConfig = toml::from_str(&config("")).unwrap();
+        extras.apply(&mut cfg);
+        assert_eq!(
+            cfg.extra_args,
+            ["-qmp", r"unix:D:\vms\t\fe.sock,server=on", "-name", "a b"]
+        );
+    }
+
     /// `command` takes the same flags, for the printed command alone.
     #[test]
     fn command_takes_launch_extras() {
@@ -3657,6 +3699,34 @@ mod tests {
         assert_eq!(rate(), None);
         let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
         assert!(!file.contains("refresh"), "{file}");
+    }
+
+    /// `set --extra-args` refuses a backslash outside single quotes, saving nothing, as the
+    /// shell's quoting would drop it from a Windows path, and saves a Windows path between single
+    /// quotes as written.
+    #[test]
+    fn set_extra_args_refuses_a_backslash_outside_single_quotes() {
+        let env = Env::new("set-extra-args");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let host = Host::current();
+        let set_args_to = |a: &str| {
+            set(
+                set_args(&["reims-ctl", "set", "t", "--extra-args", a]),
+                host,
+            )
+        };
+        let e = set_args_to(r"-qmp unix:D:\vms\t\fe.sock").unwrap_err();
+        assert!(
+            format!("{e:#}").contains("backslash outside single quotes"),
+            "{e:#}"
+        );
+        assert!(Vm::load(&dir).unwrap().config.extra_args.is_empty());
+        set_args_to(r"-qmp 'unix:D:\vms\t\fe.sock'").unwrap();
+        assert_eq!(
+            Vm::load(&dir).unwrap().config.extra_args,
+            ["-qmp", r"unix:D:\vms\t\fe.sock"]
+        );
     }
 
     /// `set --forward` replaces a VM's forwards with the ones given, which its summary's network

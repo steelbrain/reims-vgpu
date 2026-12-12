@@ -1895,7 +1895,7 @@ impl StartExtras {
     /// typo is refused before the start's side effects.
     pub fn parse(extra_args: Option<&str>, env: &[String]) -> Result<Self> {
         let args = match extra_args {
-            Some(x) => shlex::split(x).context("--extra-args: unbalanced quotes")?,
+            Some(x) => crate::vm::split_args(x, "--extra-args")?,
             None => Vec::new(),
         };
         let mut entries = Vec::new();

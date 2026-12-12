@@ -2529,13 +2529,13 @@ impl App {
         let extra = c
             .extra_args
             .iter()
-            .map(|a| crate::qemu::quote(a))
+            .map(|a| crate::vm::quote_word(a))
             .collect::<Vec<_>>()
             .join(" ");
         let env = c
             .extra_env
             .iter()
-            .map(|(k, v)| format!("{k}={}", crate::qemu::quote(v)))
+            .map(|(k, v)| format!("{k}={}", crate::vm::quote_word(v)))
             .collect::<Vec<_>>()
             .join(" ");
         fields.extend([
@@ -2543,7 +2543,8 @@ impl App {
                 "extra_args",
                 "Extra QEMU args",
                 &extra,
-                "More arguments for QEMU, shell-quoted.",
+                "More arguments for QEMU, shell-quoted; one with a backslash, as a Windows path \
+                 has, in '...'.",
             )
             .placeholder("none"),
             Field::text(
@@ -2551,7 +2552,7 @@ impl App {
                 "Extra environment",
                 &env,
                 "KEY=VALUE pairs for QEMU's environment, shell-quoted; a KEY is letters, digits \
-                 and _, not starting with a digit.",
+                 and _, not starting with a digit; a VALUE with a backslash in '...'.",
             )
             .placeholder("none"),
         ]);
@@ -3439,10 +3440,9 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
         .text("stop_timeout")
         .parse()
         .context("shutdown timeout: seconds")?;
-    c.extra_args =
-        shlex::split(&f.text("extra_args")).context("extra QEMU args: unbalanced quotes")?;
+    c.extra_args = crate::vm::split_args(&f.text("extra_args"), "extra QEMU args")?;
     c.extra_env.clear();
-    for kv in shlex::split(&f.text("extra_env")).context("extra environment: unbalanced quotes")? {
+    for kv in crate::vm::split_args(&f.text("extra_env"), "extra environment")? {
         let (k, v) = kv
             .split_once('=')
             .with_context(|| format!("extra environment takes KEY=VALUE, not {kv:?}"))?;
@@ -5123,6 +5123,52 @@ mod tests {
         let mut vm = Registry::load().unwrap().open("t").unwrap();
         opencore::renew(&mut vm, None, &mut |_| {}).unwrap();
         assert!(draw_lacks(&mut terminal, &mut app).0);
+    }
+
+    /// The edit form's extra QEMU args and extra environment refuse a backslash typed outside
+    /// single quotes, which the shell's quoting would drop from a Windows path.
+    #[test]
+    fn the_edit_form_refuses_a_backslash_outside_single_quotes() {
+        for (key, typed) in [
+            ("extra_args", r"-qmp unix:D:\vms\fe.sock"),
+            ("extra_env", r"VK_DRIVER_FILES=C:\icd\a.json"),
+        ] {
+            let mut app = test_app(vec![vm_row("t")]);
+            app.open_edit();
+            for _ in 0..form(&app).fields.len() {
+                if form(&app).focused_key() == key {
+                    break;
+                }
+                press(&mut app, [KeyCode::Down]);
+            }
+            press(&mut app, typed.chars().map(KeyCode::Char));
+            assert_eq!(form(&app).text(key), typed);
+            let mut vm = vm_row("t").vm.unwrap();
+            let e = apply_edit(&mut vm, form(&app), None).unwrap_err();
+            assert!(
+                format!("{e:#}").contains("backslash outside single quotes"),
+                "{key}: {e:#}"
+            );
+        }
+    }
+
+    /// The edit form shows a VM's saved QEMU args and environment so that saving it unchanged
+    /// keeps them: a word with a backslash, or with quotes of both kinds, shows between single
+    /// quotes, which the form reads back as written.
+    #[test]
+    fn the_edit_form_keeps_saved_words_with_backslashes() {
+        let args = [r"unix:D:\vms\fe.sock", r#"it's "x""#, "a b", r"\\srv\share"];
+        let mut row = vm_row("t");
+        let c = &mut row.vm.as_mut().unwrap().config;
+        c.extra_args = args.map(String::from).to_vec();
+        c.extra_env = [("VK_DRIVER_FILES".to_string(), r"C:\icd\a.json".to_string())].into();
+        let mut app = test_app(vec![row]);
+        app.open_edit();
+        let mut vm = vm_row("t").vm.unwrap();
+        apply_edit(&mut vm, form(&app), None).unwrap();
+        assert_eq!(vm.config.extra_args, args);
+        let driver = vm.config.extra_env.get("VK_DRIVER_FILES");
+        assert_eq!(driver.map(String::as_str), Some(r"C:\icd\a.json"));
     }
 
     /// A VM's edit form offers its disk's controller as its next start has it, and saves the one
