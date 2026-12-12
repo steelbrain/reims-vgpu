@@ -374,8 +374,10 @@ repeats the ones code cites.
     all taken, else its 1 GiB; `views-let-go-answer-held-most-ns`, the most
     nanoseconds a release's answer waited for its let-go there, from its
     hand-over on ring 0; `views-let-go-bound-waits-jobs` and
-    `views-let-go-bound-waits-bytes`, the age's looks that waited for room
-    at its bound, by the bound they met: no degradation,
+    `views-let-go-bound-waits-bytes`, the age's pieces of views, or their
+    turns, that waited for room at its bound, by the bound they met (a
+    piece, its job and a teardown a view, beside what is held; its wait for
+    the piece before it to go is not counted): no degradation,
     `graphics/decode/views_let_go.rs`, "The bound"; `views-let-go-teardowns`,
     the views' mappings torn down there, the unmap of every run each maps,
     `views-let-go-teardown-ns`, their nanoseconds in all, and

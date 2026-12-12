@@ -3483,13 +3483,21 @@ longest a release's answer waited for its let-go
 views included (`views-let-go-held-most-kib`). The guest bounds them: the kext
 keeps at most 256 releases unanswered, so a guest that releases without limit
 while the worker is stalled has its answers held. The age's look, on its own
-thread, waits for room and for the deferred releases instead
-(`views-let-go-bound-waits-jobs`, `views-let-go-bound-waits-bytes`). Nothing
-on ring 0's thread waits for the worker. A mapping's teardown never waits
+thread, hands the cache's views it lets go of over in pieces instead, at most
+32 views and 128 MiB each, an eighth of the bound, each taken out of the cache
+only as it goes: before each piece it waits until the piece before it and the
+teardowns that piece handed over are gone, and until the piece and a teardown
+a view fit within the bound beside what is held, with no release deferred
+(`views-let-go-bound-waits-jobs`, `views-let-go-bound-waits-bytes` count the
+waits at the bound). So the host's age puts one piece in flight at most and
+never fills the bound a guest's release meets by itself; the views not yet
+handed over wait in the cache. Nothing on ring 0's thread waits for the
+worker. A mapping's teardown never waits
 there, as it is handed over where a view's last hold goes, inside a release of
 the platform's or on the worker's own threads: one a view, of at most the
 kext's 16,384 blocks and the cache's views within its bound (1 GiB of guest
-pages), and on Linux within the views' mappings budget. Nor does a destroy's buffer, which holds no view's bytes of
+pages), the age's a piece at a time, and on Linux within the views' mappings
+budget. Nor does a destroy's buffer, which holds no view's bytes of
 its own. The one order this moves: a `SURFACE_PAGES` of another block no
 longer waits behind a release's let-go, nor for ring 0 to hand a release over,
 so a new view may be mapped beside an old view of the same pages waiting to

@@ -206,12 +206,15 @@ pub(crate) const DEFERRED_BYTES: &str = "views-let-go-deferred-bytes";
 /// from its hand-over on ring 0 to the end of its let-go, deferred or not (no degradation).
 pub(crate) const ANSWER_HELD_MOST_NS: &str = "views-let-go-answer-held-most-ns";
 
-/// The code of the age's look that waited for room at the bound of [`MOST_WAITING`] jobs, every
-/// one taken as it came (no degradation).
+/// The code of the age's piece, or its turn, that waited for room at the bound of
+/// [`MOST_WAITING`] jobs: the piece, its job and a teardown a view, would pass it beside the jobs
+/// held as it came (no degradation; the module doc, "The age's pieces"). Its wait for the piece
+/// before it to go, its own pace, is not counted.
 pub(crate) const BOUND_WAITS_JOBS: &str = "views-let-go-bound-waits-jobs";
 
-/// The code of the age's look that waited for room at the bound of [`MOST_BYTES`], or for the
-/// releases deferred before it, the jobs' bound not met as it came (no degradation).
+/// The code of the age's piece, or its turn, that waited for room at the bound of
+/// [`MOST_BYTES`], or for the releases deferred before it, the jobs' bound not met as it came (no
+/// degradation).
 pub(crate) const BOUND_WAITS_BYTES: &str = "views-let-go-bound-waits-bytes";
 
 /// The code of the views' mappings torn down here (the module doc, "Teardowns timed"; no
