@@ -8074,9 +8074,9 @@ impl<P: Platform> SurfaceCaches<P> {
     /// [`Self::lacking`] of each staged copy of `wants`, by block and way, by block: the copies of
     /// one block taken together, as each takes what the one before it left of the pieces reserved
     /// for it ([`Self::left_over`]). None for a block whose copies would make none. Each piece is
-    /// served as the copy serves it ([`Spares::pieces_from`]): by the shortest piece reserved for
-    /// the block that holds it, else by an idle kept piece, which is taken into the block's
-    /// reserve ([`Self::reserved`]) now, counted as taken as a copy counts it ([`piece_taken`]).
+    /// served by the shortest piece reserved for the block that holds it ([`Spares::pieces_from`]).
+    /// Of the rest the longest that fit take the idle kept pieces into their blocks' reserves
+    /// ([`Self::reserved`]) now, counted as taken as a copy counts them ([`piece_taken`]).
     /// So the kept pieces counted for a copy are its own while the lock is let go of to make what
     /// they lack: no other copy takes them meanwhile, and no other block's reservation counts
     /// them.
@@ -8091,40 +8091,69 @@ impl<P: Platform> SurfaceCaches<P> {
                 None => by_block.push((block, lens, first)),
             }
         }
-        let mut lacking = Vec::new();
-        for (block, lens, first) in by_block {
-            let mut reserved: Vec<u64> = (self.reserved.get(&block).into_iter().flatten())
+        self.reserve_pieces(by_block)
+    }
+
+    /// Take the idle pieces for the longest lengths the blocks' reserves lack: each kept piece
+    /// is whole, but a scratch piece is made only as long as the copy needs. Leave the lengths
+    /// to make in their copies' order.
+    fn reserve_pieces(
+        &mut self,
+        mut by_block: Vec<(u64, Vec<u64>, bool)>,
+    ) -> Vec<(u64, Vec<u64>, bool)> {
+        let mut fits = 0;
+        for (block, lens, _) in &mut by_block {
+            let mut reserved: Vec<u64> = (self.reserved.get(block).into_iter().flatten())
                 .map(|b| b.length())
                 .collect();
-            let (mut taken, mut short) = (Vec::new(), Vec::new());
-            for length in lens {
+            lens.retain(|&length| {
                 let at = (reserved.iter().enumerate())
                     .filter(|&(_, &l)| l >= length)
                     .min_by_key(|&(_, &l)| l)
                     .map(|(at, _)| at);
                 if let Some(at) = at {
                     reserved.swap_remove(at);
-                    continue;
+                    return false;
                 }
-                let at = self.staged.as_ref().map(|now| now());
-                match self.spares.take(length) {
-                    Some(piece) => {
-                        if let (Some(now), Some(at)) = (&self.staged, at) {
-                            piece_taken(true, now().saturating_duration_since(at));
-                        }
-                        taken.push(piece);
-                    }
-                    None => short.push(length),
-                }
+                fits += usize::from(length <= self.spares.piece);
+                true
+            });
+        }
+        // Take at most the two kept pieces. Only look for a longest fit where they fall short.
+        let mut idle = [const { None }; (SPARE_BYTES / PIECE) as usize];
+        let mut taken = 0;
+        for slot in idle.iter_mut().take(fits) {
+            let at = self.staged.as_ref().map(|now| now());
+            let Some(piece) = self.spares.take(self.spares.piece) else {
+                break;
+            };
+            if let (Some(now), Some(at)) = (&self.staged, at) {
+                piece_taken(true, now().saturating_duration_since(at));
             }
-            if !taken.is_empty() {
-                self.reserved.entry(block).or_default().extend(taken);
-            }
-            if !short.is_empty() {
-                lacking.push((block, short, first));
+            *slot = Some(piece);
+            taken += 1;
+        }
+        for piece in idle.into_iter().flatten() {
+            let mut lengths = by_block
+                .iter()
+                .enumerate()
+                .flat_map(|(i, (_, lens, _))| {
+                    lens.iter().enumerate().map(move |(j, &len)| (i, j, len))
+                })
+                .filter(|&(_, _, len)| len <= self.spares.piece);
+            let picked = if taken == fits {
+                lengths.next()
+            } else {
+                lengths.rev().max_by_key(|&(_, _, len)| len)
+            };
+            if let Some((i, j, _)) = picked {
+                let (block, lens, _) = &mut by_block[i];
+                lens.remove(j);
+                self.reserved.entry(*block).or_default().push(piece);
             }
         }
-        lacking
+        by_block.retain(|(_, lens, _)| !lens.is_empty());
+        by_block
     }
 
     /// The staged copies the finish of a command buffer whose counts are `counts` may make: those
@@ -24066,6 +24095,88 @@ pub(super) mod tests {
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst));
         give_back(vec![aside]);
+    }
+
+    /// A begin whose fills together need more pieces than are idle keeps the whole ones for
+    /// the longest fills, even where the shorter ones come first in block order.
+    #[test]
+    fn a_reservation_takes_the_idle_pieces_for_the_longest_fills() {
+        let mut r = rig(260);
+        r.dec.set_staged_surface_copies();
+        let page = r.page;
+        let piece = 8 * PIECE_GRANULE;
+        let pages = piece / page;
+        r.dec.surface_caches.set_staging_piece(piece);
+        queues(&mut r);
+        let spares = Arc::clone(&r.dec.caches().spares);
+        give_back(
+            spares
+                .pieces(&r.device, &[piece, piece], true, None)
+                .unwrap()
+                .unwrap(),
+        );
+        let mut uses = Vec::new();
+        for (block, start, pages) in [
+            (BLOCK, 1, 1),
+            (BLOCK + 0x10000, 2, 1),
+            (BLOCK + 0x20000, 3, pages),
+            (BLOCK + 0x30000, 3 + pages, pages),
+        ] {
+            assert_eq!(
+                r.pages_cached(block, &[(start, pages)], pages * page, true),
+                RGFX_STATUS_OK
+            );
+            uses.push((block, 0, true));
+        }
+        let locked = counted(PIECE_MAKES_LOCKED);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x100, &uses);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(
+            scratch_made(&calls),
+            vec![PIECE_GRANULE, PIECE_GRANULE],
+            "only the two short fills"
+        );
+        assert_eq!(
+            counted(PIECE_MAKES_LOCKED),
+            locked,
+            "none made under the lock"
+        );
+        complete_staged(&r);
+        assert_eq!(spares.held(), (vec![piece, piece], 2));
+    }
+
+    /// A length too long for a kept piece competes for none. Of a block's own pieces the
+    /// shorter that serves a length goes first, leaving the longer for a later length.
+    #[test]
+    fn a_reservation_uses_the_shortest_reserved_piece_before_an_idle_one() {
+        let r = rig(8);
+        r.dec.set_staged_surface_copies();
+        let page = r.page;
+        let piece = 4 * page;
+        r.dec.surface_caches.set_staging_piece(piece);
+        let spares = Arc::clone(&r.dec.caches().spares);
+        let mut pieces = spares
+            .pieces(&r.device, &[piece, piece, page], true, None)
+            .unwrap()
+            .unwrap();
+        give_back(vec![pieces.remove(0)]);
+        let mut state = r.dec.caches();
+        state.reserved.insert(BLOCK, pieces);
+        let lacking = state.reserve_pieces(vec![
+            (BLOCK, vec![page, piece], true),
+            (BLOCK + 1, vec![piece + page, page], false),
+            (BLOCK + 2, vec![piece], true),
+            (BLOCK + 3, vec![2 * page], true),
+        ]);
+        assert_eq!(
+            lacking,
+            vec![
+                (BLOCK + 1, vec![piece + page, page], false),
+                (BLOCK + 3, vec![2 * page], true)
+            ]
+        );
+        assert_eq!(state.reserved[&(BLOCK + 2)].len(), 1);
     }
 
     /// Where the caches' copies are staged, a download of a cache laid out at the GPU's pitch
