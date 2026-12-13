@@ -168,11 +168,12 @@
 //! command buffer whose uses of it can write it, before its completed handlers run or a waiter
 //! returns, the bytes the GPU changed in the copy are written into the pages where the CPU did not
 //! change them since, a byte both changed keeping the CPU's. A command buffer syncs the bytes its
-//! uses reach alone, rounded out to 4 KiB chunks, up to 16 ranges a copy: a blit's, a buffer's
-//! and a texture's over a buffer; a heap, a texture over a heap or over a buffer that went, a
-//! range past 16 and an escaped copy sync the whole of the copy (`super::copied`, "By the bytes
-//! each use reaches"). A Managed buffer's `didModifyRange:` over a copy, on a GPU where rt keeps a
-//! device copy, copies the range in as it is named (`super::copied`, "Named to a device copy").
+//! uses reach alone, rounded out to 4 KiB chunks, up to 16 runs each for reads and writes:
+//! a blit's, a buffer's and a texture's over a buffer. A heap, a texture over a heap or over
+//! a buffer that went, a run past 16 and an escaped copy sync the whole copy (`super::copied`,
+//! "By the bytes each use reaches"). A Managed buffer's `didModifyRange:` over a copy, on a GPU
+//! where rt keeps a device copy, copies the range in as it is named (`super::copied`, "Named to a
+//! device copy").
 //! The import's
 //! deallocator runs as the copy goes, after the objects over it and every command buffer that
 //! used it are gone (`super::copied`, "Released"); rt frees the block once no buffer over it and

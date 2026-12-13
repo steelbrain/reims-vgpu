@@ -57,9 +57,9 @@
 //!   `MTLComputeCommandEncoder.h`), `useHeap:` for a heap's resources and a residency set for
 //!   its members; a shader reaches another resource's bytes only through that resource's
 //!   address, which makes the copy escaped (below), and no header names a byte past a buffer's
-//!   length as the buffer's. Ranges are joined where they touch, at most [`MAX_RANGES`] apart a
-//!   copy and command buffer; a sync goes through each range's 4 KiB chunks alone ("Compared a
-//!   chunk at a time"). Every other use reaches every byte, and syncs the whole of the copy: a
+//!   length as the buffer's. Ranges join where their 4 KiB chunks overlap or touch, keeping up
+//!   to [`MAX_RANGES`] runs each for reads and writes. A sync visits those chunks alone
+//!   ("Compared a chunk at a time"). Every other use syncs the whole of the copy: a
 //!   heap over the copy, whose resources its work may reach through their addresses; a texture
 //!   over a heap in it, or over a buffer that went; a range apart from [`MAX_RANGES`] others; and
 //!   an escaped copy (below). A copy of pages whose GPU writes are dropped is written whole,
@@ -720,16 +720,15 @@ impl CopyUse {
     }
 }
 
-/// The most byte ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
-/// from that many takes every byte of the copy, so a sync goes through at most as many runs of
-/// chunks, plus one for the other side's.
+/// The most disjoint runs of chunks a command buffer keeps for each of a copy's reads
+/// and writes ([`Ranges`]). One more on either side takes the whole copy on that side.
 const MAX_RANGES: usize = 16;
 
 /// The bytes of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ranges {
-    /// These ranges of the copy's bytes, by start, no two overlapping or touching, at most
-    /// [`MAX_RANGES`] of them; none where no use reaches it so.
+    /// Byte spans in the copy, by start, separated by at least one untouched chunk.
+    /// A span may include padding within its chunks.
     Known(Vec<Range<usize>>),
     /// Every byte of the copy: a use that names no range (the module's docs, "Synced for the
     /// command buffers that use it"), or a range apart from [`MAX_RANGES`] others.
@@ -745,12 +744,15 @@ impl Ranges {
         matches!(self, Self::Known(ranges) if ranges.is_empty())
     }
 
-    /// Adds `bytes`, joined with each range it overlaps or touches; every byte, where it lies
-    /// apart from [`MAX_RANGES`] ranges already.
+    /// Adds a nonempty range. Syncs visit whole chunks, so two ranges cost one slot
+    /// unless a whole untouched chunk lies between them. Keep the byte offsets for
+    /// the ranges a refused commit gives back to a Managed buffer ([`Taken::give_back`]).
     fn add(&mut self, bytes: Range<usize>) {
         let Self::Known(ranges) = self else { return };
-        let first = ranges.partition_point(|range| range.end < bytes.start);
-        let count = ranges[first..].partition_point(|range| range.start <= bytes.end);
+        let start = bytes.start / CHUNK;
+        let past = bytes.end.div_ceil(CHUNK);
+        let first = ranges.partition_point(|range| range.end.div_ceil(CHUNK) < start);
+        let count = ranges[first..].partition_point(|range| range.start / CHUNK <= past);
         if count == 0 {
             if ranges.len() == MAX_RANGES {
                 *self = Self::All;
@@ -2016,11 +2018,90 @@ mod tests {
         unsafe { Copied::new(home, len, kind, (copy, cap, None)) }
     }
 
+    /// 96 rows of 15 RGBA8 texels at a pitch of 64 take two chunks. The table
+    /// would overflow counting the rows by their bytes, syncing all 64 chunks.
+    #[test]
+    fn padded_rows_sync_only_their_chunks() -> Result<(), &'static str> {
+        let len = 64 * CHUNK;
+        let mut pages = chunks(len / CHUNK);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+        // SAFETY: the pages outlive the copy.
+        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.ok_or("copy")?);
+        let used = Used::default();
+        let rows = || (0..96_u64).map(|row| row * 64..row * 64 + 60);
+        let at = (2 * CHUNK + 32).to_u64();
+        used.add_ranges(&copied, true, at, rows());
+        let uses = used.take();
+        let sync = |u: &CopyUse| {
+            let scanned = copied
+                .copy_in_use(u.reads.chunks(&u.writes, len), Some(&u.writes))
+                .1;
+            let back = copied.merge_back(u.writes.chunks(&Ranges::EMPTY, len)).1;
+            (scanned / CHUNK.to_u64(), back / CHUNK.to_u64())
+        };
+        assert_eq!(sync(&uses[0]), (2, 2));
+
+        // A write straddling a boundary leaves a read-only chunk and an untouched
+        // one between it and the rows. Record the writes in reverse order too.
+        let end = (7 * CHUNK).to_u64();
+        used.add_ranges(&copied, true, 0, std::iter::once(end - 1..end + 1));
+        used.add_ranges(&copied, true, at, rows().rev());
+        used.add_ranges(&copied, false, (4 * CHUNK).to_u64(), std::iter::once(0..1));
+        let uses = used.take();
+        assert_eq!(sync(&uses[0]), (5, 4));
+        assert_eq!(
+            uses[0]
+                .writes
+                .chunks(&Ranges::EMPTY, len)
+                .collect::<Vec<_>>(),
+            [2..4, 6..8]
+        );
+        Ok(())
+    }
+
+    /// A refused commit puts a Managed buffer's ranges back alongside a newer
+    /// name. Keep both at the buffer's offset, with no second rounding.
+    #[test]
+    fn pending_chunks_survive_a_refused_commit() -> Result<(), &'static str> {
+        let mut pages = chunks(8);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+        // SAFETY: the pages outlive the copy.
+        let copied = Arc::new(unsafe { copy_of(home, 8 * CHUNK, Kind::Merges) }.ok_or("copy")?);
+        let pending = Arc::new(Pending::new(
+            &copied,
+            (2 * CHUNK + 32).to_u64(),
+            (5 * CHUNK).to_u64(),
+        ));
+        for i in 0..=MAX_RANGES.to_u64() {
+            pending.name(2 * i..2 * i + 1);
+        }
+        let used = Used::default();
+        used.note_named(&copied, &pending);
+        let mut uses = used.take();
+        let taken = take_named(&mut uses);
+        let at = (3 * CHUNK - 32).to_u64();
+        pending.name(at - 1..at + 1);
+        taken.give_back();
+        used.note_named(&copied, &pending);
+        let mut retry = used.take();
+        drop(take_named(&mut retry));
+        assert_eq!(
+            retry[0]
+                .reads
+                .chunks(&Ranges::EMPTY, 8 * CHUNK)
+                .collect::<Vec<_>>(),
+            [2..3, 4..6]
+        );
+        assert!(pending.take().is_empty());
+        Ok(())
+    }
+
     #[test]
     fn blit_ranges_coalesce_clamp_and_fall_back_independently() -> Result<(), &'static str> {
-        let mut pages = chunks(3);
+        let count = 2 * MAX_RANGES + 1;
+        let mut pages = chunks(count);
         let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
-        let len = 3 * CHUNK;
+        let len = count * CHUNK;
         // SAFETY: the pages outlive the copy.
         let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.ok_or("copy")?);
         let used = Used::default();
@@ -2041,13 +2122,17 @@ mod tests {
                 .reads
                 .chunks(&uses[0].writes, len)
                 .collect::<Vec<_>>(),
-            [0..1, 2..3],
+            [0..1, count - 1..count],
         );
+        // With one whole untouched chunk between writes, the last one exceeds the limit.
         used.add_ranges(
             &copied,
             true,
             0,
-            (0..=MAX_RANGES.to_u64()).map(|n| 2 * n..2 * n + 1),
+            (0..=MAX_RANGES.to_u64()).map(|n| {
+                let at = 2 * n * CHUNK.to_u64();
+                at..at + 1
+            }),
         );
         used.add_ranges(&copied, false, 0, std::iter::once(2..3));
         let uses = used.take();
