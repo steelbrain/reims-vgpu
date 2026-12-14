@@ -2080,10 +2080,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let shown = self.presented.shown().filter(|_| !self.shown.asleep());
         let exported = (shown.as_ref())
             .and_then(|(surface, _, _)| P::exported_plane(surface).map(|e| (surface, e)));
-        let file = || {
-            (shown.as_ref())
-                .and_then(|(surface, _, _)| P::exported_file(surface))
-        };
+        let file = || (shown.as_ref()).and_then(|(surface, _, _)| P::exported_file(surface));
         let candidate = match (&exported, &shown) {
             (Some((_, (key, layout))), Some((_, _, hold))) => Some(Candidate {
                 key: *key,
@@ -3921,8 +3918,14 @@ mod tests {
             "no buffer of the window's size under the plane yet"
         );
         assert!(stand_in.requests().is_empty());
-        assert_eq!(draw.on_plane(&mut route, &plane_frame(&here, false, false)), Took::Plane);
-        assert!(platform.world().committed().is_empty(), "nothing of the window's own");
+        assert_eq!(
+            draw.on_plane(&mut route, &plane_frame(&here, false, false)),
+            Took::Plane
+        );
+        assert!(
+            platform.world().committed().is_empty(),
+            "nothing of the window's own"
+        );
         assert!(
             matches!(
                 stand_in.requests()[..],

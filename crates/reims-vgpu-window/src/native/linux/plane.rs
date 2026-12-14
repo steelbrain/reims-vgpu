@@ -245,7 +245,8 @@ static PARAMS_METHODS: Table<[Message; 3]> = Table([
 fn params_interface(client: &Client) -> &'static Interface {
     static PARAMS: OnceLock<&'static Table<Interface>> = OnceLock::new();
     let made = PARAMS.get_or_init(|| {
-        let types: &'static Table<[*const Interface; 1]> = Box::leak(Box::new(Table([client.buffer])));
+        let types: &'static Table<[*const Interface; 1]> =
+            Box::leak(Box::new(Table([client.buffer])));
         let events: &'static Table<[Message; 2]> = Box::leak(Box::new(Table([
             Message {
                 name: c"created".as_ptr(),
@@ -290,8 +291,7 @@ unsafe extern "C" fn global(
 ) {
     // SAFETY: `data` is the plane's `Globals`, which outlives its queue's dispatches; `interface`
     // is the event's string.
-    let (globals, interface) =
-        unsafe { (&mut *data.cast::<Globals>(), CStr::from_ptr(interface)) };
+    let (globals, interface) = unsafe { (&mut *data.cast::<Globals>(), CStr::from_ptr(interface)) };
     let slot = match interface.to_bytes() {
         b"wl_compositor" => &mut globals.compositor,
         b"wl_subcompositor" => &mut globals.subcompositor,
@@ -431,11 +431,12 @@ fn read_table(file: &File, size: usize) -> Option<Vec<(Fourcc, u64)>> {
 
 /// The entries of a format table's bytes (`read_table`).
 fn parse_table(bytes: &[u8]) -> Vec<(Fourcc, u64)> {
-    bytes
-        .chunks_exact(16)
+    let (entries, _) = bytes.as_chunks::<16>();
+    (entries.iter())
         .map(|e| {
             let format = u32::from_ne_bytes([e[0], e[1], e[2], e[3]]);
-            let modifier = u64::from_ne_bytes([e[8], e[9], e[10], e[11], e[12], e[13], e[14], e[15]]);
+            let modifier =
+                u64::from_ne_bytes([e[8], e[9], e[10], e[11], e[12], e[13], e[14], e[15]]);
             (format, modifier)
         })
         .collect()
@@ -472,7 +473,11 @@ unsafe extern "C" fn tranche_target_device(
 }
 
 /// A tranche's formats: 16-bit indices into the format table.
-unsafe extern "C" fn tranche_formats(data: *mut c_void, _feedback: *mut c_void, indices: *mut Array) {
+unsafe extern "C" fn tranche_formats(
+    data: *mut c_void,
+    _feedback: *mut c_void,
+    indices: *mut Array,
+) {
     // SAFETY: as `events`' and `bytes`'.
     let (events, bytes) = unsafe { (events(data), bytes(indices)) };
     let listed = tranche_entries(&events.table, bytes);
@@ -481,9 +486,9 @@ unsafe extern "C" fn tranche_formats(data: *mut c_void, _feedback: *mut c_void, 
 
 /// The table's entries a tranche's indices name, an index past the table naming none.
 fn tranche_entries(table: &[(Fourcc, u64)], indices: &[u8]) -> Vec<(Fourcc, u64)> {
-    indices
-        .chunks_exact(2)
-        .filter_map(|i| table.get(usize::from(u16::from_ne_bytes([i[0], i[1]]))).copied())
+    let (indices, _) = indices.as_chunks::<2>();
+    (indices.iter())
+        .filter_map(|&i| table.get(usize::from(u16::from_ne_bytes(i))).copied())
         .collect()
 }
 
@@ -646,16 +651,7 @@ impl Made {
         args: &mut [Argument],
     ) -> *mut c_void {
         // SAFETY: the caller's.
-        unsafe {
-            (self.client.marshal)(
-                proxy,
-                opcode,
-                interface,
-                version,
-                0,
-                args.as_mut_ptr(),
-            )
-        }
+        unsafe { (self.client.marshal)(proxy, opcode, interface, version, 0, args.as_mut_ptr()) }
     }
 
     /// `proxy`'s destructor request `opcode`.
@@ -858,12 +854,16 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
             return Err("no registry".into());
         }
         let globals = (&raw mut *made.globals).cast::<c_void>();
-        (client.add_listener)(made.registry, (&raw const REGISTRY_LISTENER).cast(), globals);
+        (client.add_listener)(
+            made.registry,
+            (&raw const REGISTRY_LISTENER).cast(),
+            globals,
+        );
         if !made.round_trip(display) {
             return Err("the connection failed".into());
         }
         let g = &*made.globals;
-        let wanted: [(&str, Option<(u32, u32)>, u32); 5] = [
+        let wanted = [
             ("wl_compositor", g.compositor, 1),
             ("wl_subcompositor", g.subcompositor, 1),
             ("wp_viewporter", g.viewporter, 1),
@@ -889,21 +889,43 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
                     o: std::ptr::null_mut(),
                 },
             ];
-            ((client.marshal)(made.registry, BIND, interface, version, 0, args.as_mut_ptr()), version)
+            (
+                (client.marshal)(
+                    made.registry,
+                    BIND,
+                    interface,
+                    version,
+                    0,
+                    args.as_mut_ptr(),
+                ),
+                version,
+            )
         };
-        let (compositor, compositor_version) =
-            bind(g.compositor.unwrap_or_default(), client.compositor, COMPOSITOR_VERSION);
+        let (compositor, compositor_version) = bind(
+            g.compositor.unwrap_or_default(),
+            client.compositor,
+            COMPOSITOR_VERSION,
+        );
         let (subcompositor, _) = bind(g.subcompositor.unwrap_or_default(), client.subcompositor, 1);
         let (viewporter, _) = bind(g.viewporter.unwrap_or_default(), &raw const VIEWPORTER.0, 1);
-        let (dmabuf, _) = bind(g.dmabuf.unwrap_or_default(), &raw const DMABUF.0, FEEDBACK_VERSION);
-        let (syncobj, _) = bind(g.syncobj.unwrap_or_default(), &raw const SYNCOBJ_MANAGER.0, 1);
+        let (dmabuf, _) = bind(
+            g.dmabuf.unwrap_or_default(),
+            &raw const DMABUF.0,
+            FEEDBACK_VERSION,
+        );
+        let (syncobj, _) = bind(
+            g.syncobj.unwrap_or_default(),
+            &raw const SYNCOBJ_MANAGER.0,
+            1,
+        );
         made.compositor = compositor;
         made.compositor_version = compositor_version;
         made.subcompositor = subcompositor;
         made.viewporter = viewporter;
         made.dmabuf = dmabuf;
         made.syncobj = syncobj;
-        if [compositor, subcompositor, viewporter, dmabuf, syncobj].contains(&std::ptr::null_mut()) {
+        if [compositor, subcompositor, viewporter, dmabuf, syncobj].contains(&std::ptr::null_mut())
+        {
             return Err("a global's binding failed".into());
         }
         // The plane's surface, under SDL's, taking no input (the module doc).
@@ -929,7 +951,13 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
             Argument { o: made.surface },
             Argument { o: parent },
         ];
-        made.subsurface = made.call(subcompositor, GET_SUBSURFACE, client.subsurface, 1, &mut args);
+        made.subsurface = made.call(
+            subcompositor,
+            GET_SUBSURFACE,
+            client.subsurface,
+            1,
+            &mut args,
+        );
         if made.subsurface.is_null() {
             return Err("no subsurface".into());
         }
@@ -940,7 +968,13 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
             },
             Argument { o: made.surface },
         ];
-        made.viewport = made.call(viewporter, GET_VIEWPORT, &raw const VIEWPORT.0, 1, &mut args);
+        made.viewport = made.call(
+            viewporter,
+            GET_VIEWPORT,
+            &raw const VIEWPORT.0,
+            1,
+            &mut args,
+        );
         let mut args = [
             Argument {
                 o: std::ptr::null_mut(),
@@ -1015,7 +1049,11 @@ impl DirectPlane for WaylandPlane {
             }
             made.acquire = Some((node, timeline, proxy, 0));
         }
-        let node = made.acquire.as_ref().map(|a| Arc::clone(&a.0)).ok_or("no node")?;
+        let node = made
+            .acquire
+            .as_ref()
+            .map(|a| Arc::clone(&a.0))
+            .ok_or("no node")?;
         let release = Timeline::new(&node).ok_or("the kernel refused a syncobj")?;
         let client = made.client;
         // SAFETY: the plane's live dmabuf global; the params proxy is destroyed below, and its
@@ -1050,7 +1088,13 @@ impl DirectPlane for WaylandPlane {
                     u: (layout.modifier & 0xffff_ffff) as u32,
                 },
             ];
-            made.call(params, PARAMS_ADD, std::ptr::null(), FEEDBACK_VERSION, &mut add);
+            made.call(
+                params,
+                PARAMS_ADD,
+                std::ptr::null(),
+                FEEDBACK_VERSION,
+                &mut add,
+            );
             let mut create = [
                 Argument {
                     i: i32::try_from(layout.width).unwrap_or(i32::MAX),
@@ -1061,9 +1105,16 @@ impl DirectPlane for WaylandPlane {
                 Argument { u: layout.format },
                 Argument { u: 0 },
             ];
-            made.call(params, PARAMS_CREATE, std::ptr::null(), FEEDBACK_VERSION, &mut create);
+            made.call(
+                params,
+                PARAMS_CREATE,
+                std::ptr::null(),
+                FEEDBACK_VERSION,
+                &mut create,
+            );
             for _ in 0..ROUND_TRIPS {
-                if made.events.created.is_some() || made.events.failed || !made.round_trip(display) {
+                if made.events.created.is_some() || made.events.failed || !made.round_trip(display)
+                {
                     break;
                 }
             }
@@ -1105,7 +1156,13 @@ impl DirectPlane for WaylandPlane {
             ];
             // SAFETY: the plane's live viewport and surface; a region of its own queue.
             unsafe {
-                made.call(made.viewport, SET_DESTINATION, std::ptr::null(), 1, &mut args);
+                made.call(
+                    made.viewport,
+                    SET_DESTINATION,
+                    std::ptr::null(),
+                    1,
+                    &mut args,
+                );
                 let opaque = made.region(Some(size));
                 made.set_region(SET_OPAQUE_REGION, opaque);
             }
@@ -1290,7 +1347,10 @@ mod tests {
     #[test]
     fn a_tranche_lists_the_table_s_entries_its_indices_name() {
         let mut bytes = Vec::new();
-        for (format, modifier) in [(0x3432_5258_u32, 0_u64), (0x4834_4258, 0x0300_0000_0060_6010)] {
+        for (format, modifier) in [
+            (0x3432_5258_u32, 0_u64),
+            (0x4834_4258, 0x0300_0000_0060_6010),
+        ] {
             bytes.extend_from_slice(&format.to_ne_bytes());
             bytes.extend_from_slice(&[0xee; 4]);
             bytes.extend_from_slice(&modifier.to_ne_bytes());

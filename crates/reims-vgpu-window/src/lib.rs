@@ -31,7 +31,7 @@
 //!   `native` side: on Linux one the library draws in the window (`native/sdl_thread/question`);
 //! - the host's screens ([`screens`]), as the OS lists them;
 //! - on Linux, a plane the compositor shows a presented surface's own buffer on over the window,
-//!   with no draw of the window's own ([`direct`]), the sink deciding at each frame;
+//!   with no draw of the window's own (`direct`), the sink deciding at each frame;
 //! - reims-vgpu's icon, which the Dock or the task bar shows for the windows (`icon`);
 //! - what the host is told on stderr of whether a window shows (`told`);
 //! - the window itself: [`handle`] (the [`Window`] the display holds), and its OS side

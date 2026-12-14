@@ -300,8 +300,12 @@ impl DirectRoute {
             self.detach(frame.now);
             return Took::Today(None);
         };
-        let shown = (self.decide(&candidate, frame.blocked, frame.here))
-            .and_then(|id| self.plane.show(id, frame.size).map(|point| (id, point)).ok_or(Reason::ImportRefused));
+        let shown = (self.decide(&candidate, frame.blocked, frame.here)).and_then(|id| {
+            self.plane
+                .show(id, frame.size)
+                .map(|point| (id, point))
+                .ok_or(Reason::ImportRefused)
+        });
         match shown {
             Ok((id, point)) => {
                 if let Some(mut before) = self.shown.take() {
@@ -413,11 +417,8 @@ impl DirectRoute {
     /// waits on.
     fn let_go_of_old_imports(&mut self) {
         while self.imports.len() > IMPORTS_KEPT {
-            let busy = |id: BufferId| {
-                (self.shown.iter().chain(&self.replaced)).any(|s| s.id == id)
-            };
-            let Some(i) = (self.imports.iter())
-                .position(|(_, id)| id.is_none_or(|id| !busy(id)))
+            let busy = |id: BufferId| (self.shown.iter().chain(&self.replaced)).any(|s| s.id == id);
+            let Some(i) = (self.imports.iter()).position(|(_, id)| id.is_none_or(|id| !busy(id)))
             else {
                 return;
             };
@@ -570,8 +571,10 @@ mod tests {
         refreshes: u64,
         at: impl Fn(u64, &StandIn),
     ) -> Run {
-        let before: Vec<(String, u64)> =
-            codes().iter().map(|c| (c.to_string(), count_of(c))).collect();
+        let before: Vec<(String, u64)> = codes()
+            .iter()
+            .map(|c| (c.to_string(), count_of(c)))
+            .collect();
         let mut route = DirectRoute::new(stand_in.plane());
         let answers = PresentAnswers::<Recorded>::default();
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -683,7 +686,10 @@ mod tests {
 
     /// Every present was answered at the refresh after its show.
     fn on_time(run: &Run) {
-        assert!(run.answered.len() >= run.took.len() - 1, "a present unanswered");
+        assert!(
+            run.answered.len() >= run.took.len() - 1,
+            "a present unanswered"
+        );
         for &(shown, at) in &run.answered {
             assert_eq!(at, shown + 1, "an answer a refresh late");
         }
@@ -800,10 +806,7 @@ mod tests {
             run.took
         );
         assert!(run.requests.is_empty(), "{:?}", run.requests);
-        assert_eq!(
-            counted(&run, Reason::Scanout.code()),
-            run.took.len() as u64
-        );
+        assert_eq!(counted(&run, Reason::Scanout.code()), run.took.len() as u64);
     }
 
     /// A compositor that refuses the import (`failed`): each surface's import is asked once, and
@@ -840,7 +843,11 @@ mod tests {
         let stand_in = StandIn::new(feedback(false));
         let run = guest(&stand_in, Releases::After(R / 50), 8, |_, _| {});
         on_time(&run);
-        assert!((run.took.iter()).all(|t| *t == Took::Plane), "{:?}", run.took);
+        assert!(
+            (run.took.iter()).all(|t| *t == Took::Plane),
+            "{:?}",
+            run.took
+        );
         let imports = (run.requests.iter())
             .filter(|(_, r)| matches!(r, Request::Import(..)))
             .count();

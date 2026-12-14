@@ -1283,7 +1283,10 @@ impl<A: Answer> PresentAnswers<A> {
     /// window's screen, whose rate the guest's mode runs at.
     #[cfg_attr(
         not(target_os = "linux"),
-        expect(dead_code, reason = "only Linux's window has a plane (`super::direct`)")
+        expect(
+            dead_code,
+            reason = "only Linux's window has a plane (`super::direct`)"
+        )
     )]
     pub(crate) fn refresh_period(&self) -> Option<Duration> {
         self.state.lock().refresh_period

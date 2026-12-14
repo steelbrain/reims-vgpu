@@ -226,7 +226,8 @@ pub(super) type Marshal = unsafe extern "C" fn(
     *mut Argument,
 ) -> *mut c_void;
 /// `wl_proxy_add_listener`.
-pub(super) type AddListener = unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> c_int;
+pub(super) type AddListener =
+    unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> c_int;
 /// `wl_display_roundtrip_queue` and `wl_display_dispatch_queue_pending`.
 pub(super) type RoundtripQueue = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
 /// `wl_display_flush`.

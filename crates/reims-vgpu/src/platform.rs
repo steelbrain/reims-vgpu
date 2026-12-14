@@ -518,7 +518,9 @@ mod fake {
             texture: &<Self as Platform>::Texture,
         ) -> Option<(u64, reims_vgpu_window::direct::PlaneLayout)> {
             let id = reims_vgpu_vulkan::core::platform::Handle::id(texture);
-            (EXPORTED.lock().iter()).find(|(t, _)| *t == id).map(|(_, e)| *e)
+            (EXPORTED.lock().iter())
+                .find(|(t, _)| *t == id)
+                .map(|(_, e)| *e)
         }
 
         /// `/dev/null`, for a texture a test gave a plane.
@@ -547,9 +549,10 @@ mod fake {
         key: u64,
         layout: reims_vgpu_window::direct::PlaneLayout,
     ) {
-        EXPORTED
-            .lock()
-            .push((reims_vgpu_vulkan::core::platform::Handle::id(texture), (key, layout)));
+        EXPORTED.lock().push((
+            reims_vgpu_vulkan::core::platform::Handle::id(texture),
+            (key, layout),
+        ));
     }
 }
 #[cfg(all(test, target_os = "linux"))]
