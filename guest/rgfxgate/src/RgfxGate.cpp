@@ -4,6 +4,24 @@
 #include "RgfxGate.hpp"
 #include "rgfx_gpu_stat.h"
 
+namespace rgfxgate {
+void publishedClientState(char *out, size_t size)
+{
+    if (size == 0)
+        return;
+    out[0] = '\0';
+    char key[160];
+    snprintf(key, sizeof(key), "GraftClient.%s", kClientID);
+    if (IORegistryEntry *root = IORegistryEntry::getRegistryRoot()) {
+        if (OSObject *held = root->copyProperty(key)) {
+            if (OSString *s = OSDynamicCast(OSString, held))
+                strlcpy(out, s->getCStringNoCopy(), size);
+            held->release();
+        }
+    }
+}
+} // namespace rgfxgate
+
 namespace {
 // The platform function ReimsGraphics calls on this service (callPlatformFunction) to charge
 // GPU time to the calling thread, as Intel's and AMD's GPU drivers charge it: param1 is the
@@ -32,16 +50,8 @@ void lookUpGpuStat()
     constexpr int kGpuStatFirstDarwin = 25;
     if (version_major < kGpuStatFirstDarwin)
         return;
-    char key[160];
-    snprintf(key, sizeof(key), "GraftClient.%s", rgfxgate::kClientID);
     char published[sizeof(rgfx_client_state::reason) + sizeof(rgfx_client_state::state)] = {};
-    if (IORegistryEntry *root = IORegistryEntry::getRegistryRoot()) {
-        if (OSObject *held = root->copyProperty(key)) {
-            if (OSString *s = OSDynamicCast(OSString, held))
-                strlcpy(published, s->getCStringNoCopy(), sizeof(published));
-            held->release();
-        }
-    }
+    rgfxgate::publishedClientState(published, sizeof(published));
     const uint64_t address = rgfx_look_up_keeping_state(
         published[0] ? published : nullptr, "_ml_gpu_stat_update",
         [](const char *symbol, uint64_t *found) {
@@ -94,6 +104,23 @@ public:
         return IOService::callPlatformFunction(functionName, waitForFunction, param1, param2,
                                                param3, param4);
     }
+
+#if !defined(__arm64e__)
+    // The properties with the free-page order route's state and counters added
+    // (RgfxGateFreeOrder.cpp), made as the registry is read: a copy of the service's properties
+    // is serialized with RgfxFreeOrder in it, so nothing is set on the service while its own
+    // table is being serialized.
+    bool serializeProperties(OSSerialize *s) const override
+    {
+        OSDictionary *copy = dictionaryWithProperties();
+        if (!copy)
+            return IOService::serializeProperties(s);
+        rgfxgate::addFreeOrder(copy);
+        const bool ok = copy->serialize(s);
+        copy->release();
+        return ok;
+    }
+#endif
 };
 OSDefineMetaClassAndStructors(RgfxGate, IOService)
 
@@ -104,6 +131,8 @@ void graft_client_initialize() {
         return;
 #if !defined(__arm64e__)
     rgfxgate::installXstate();
+    // Its own request, keeping the client's published state (RgfxGateFreeOrder.cpp).
+    rgfxgate::installFreeOrder();
 #endif
     // After the hooks, whose routing publishes the client's state, which a look-up that misses
     // puts back (lookUpGpuStat), and before the installer, which publishes it on arm64e.

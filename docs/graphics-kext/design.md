@@ -8438,6 +8438,46 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
     release's kernel before shipping it, and confirm `_csfg_get_cdhash` and
     `_csblob_get_cdhash` still resolve (a miss on either now logs loudly and
     leaves the gate inert rather than bricking silently).
+  - *Free-page order (x86-64).* An x86-64 kernel keeps its free pages on
+    queues a clump at a time (4 pages unless the `clump_size` boot-arg says
+    otherwise), each clump's pages in ascending order. macOS 15 and 26 refill
+    a CPU's list of free pages through `vm_page_free_queue_grab`, which
+    pushes each page it takes onto the head of the list it returns, so a
+    CPU's pages come out each clump backwards and a range faulted from its
+    first page up lands a page a run of guest RAM (**measured** on the 15.8.2
+    and 26.7.2 kernels' code, and on 26.7.2's views: an app's no-copy buffers
+    0.91 runs a page, walk m3-max-99017). macOS 11 to 14 have no such
+    function and build the list head to tail, so their pages come out
+    ascending (**measured** on the 11.7.11, 12.7.6, 13.7.8 and 14.8.9
+    kernels' `vm_page_grab_options`). Where the kernel has
+    `_vm_page_free_queue_grab` and `_vm_page_get_next`, RgfxGate routes the
+    first, in a request of its own that leaves the client's published state
+    as it was, and reverses each list it returns, so the pages come out in
+    the order it took them (`RgfxGateFreeOrder.cpp`, `rgfx_free_order.h`).
+    The route runs under the free-page lock with preemption off and only
+    moves pointers. Before its first reversal it checks once that word 0 is
+    the link (against `vm_page_get_next`) and that the first list of two or
+    more pages ends after the count the function returned, following a link
+    only where it is 0 or an 8-byte-aligned kernel-half address (a vm_page's
+    word 0 is a union with two packed 32-bit links); where either fails,
+    every list passes through for the rest of the boot. Such a
+    release's views would come out descending, as the kext no longer faults
+    a range from its last page down, so a boot of a new release checks that
+    RgfxGate's `RgfxFreeOrder` reads `link` `checked` (`ioreg -l -w0 -c
+    RgfxGate`, with `calls`, `reversed` and `pages`). Nothing reads a setting
+    or a boot-arg. Known gap: Graft routes vm_page_free_queue_grab by
+    replacing its first whole instructions, at least 14 bytes (17 on
+    26.7.2), with a 14-byte absolute jump padded with NOPs; the original
+    instructions move to a trampoline. It writes them inside
+    mp_rendezvous_no_intrs: every CPU is held in the rendezvous with
+    interrupts off while one CPU writes, and all of them serialize instruction
+    fetch before resuming. Graft cannot rule out a CPU that was interrupted
+    part-way through those first instructions and held in the rendezvous: on
+    resuming, it would execute from the middle of the new bytes. This function
+    runs with preemption disabled but interrupts on, so only an interrupt can
+    stop a CPU there. Graft installs before BSD starts; the gap is not closed,
+    and no boot has shown it. No branch inside the function lands in those
+    bytes on 26.7.2 (graft-c1, from the KC).
 - **Bundle updates.** The marker beside the executable (below, "Registration
   waits for the bundle") carries the kext's wire version, and the bundle is the
   kext's own payload, so a newer kext whose executable or wire version differs
