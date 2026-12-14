@@ -56,7 +56,8 @@
 //! ([`over_copy_kind_line`]): a kind two devices copied is logged once, at the first fold that
 //! read it. A copy of a kind rt did not keep, the 256 being full, is counted as an amount,
 //! [`OVER_COPIES_UNKEPT_KIND_CODE`] (rt's `Metrics::over_copies_unkept_kind`): where it is not
-//! 0, some kinds were not logged.
+//! 0, some kinds were not logged, and each cause's count of them says which causes those copies
+//! had ([`unkept_kind_counts`]).
 //!
 //! **Its command buffers held for room.** rt keeps on its `VkQueue` only what the queue has room
 //! for, and holds a command buffer scheduled behind a group it could not join until there is room
@@ -559,7 +560,8 @@ pub const OVER_COPY_BYTES_IMPORTED_CODE: &str = "rt-over-copy-bytes-imported";
 
 /// The code of the over-copies of a kind rt kept none of, its 256 kinds being full
 /// (`Metrics::over_copies_unkept_kind`), an amount on the counts line ([`fold_metrics`]): the
-/// copies whose kind [`note_over_copy_kinds`] cannot log.
+/// copies whose kind [`note_over_copy_kinds`] cannot log. Each cause's of them is an amount too,
+/// `rt-over-copies-unkept-kind-` and the cause ([`unkept_kind_counts`]).
 pub const OVER_COPIES_UNKEPT_KIND_CODE: &str = "rt-over-copies-unkept-kind";
 
 /// The code of the command buffers rt held for room on its `VkQueue` (`Metrics::held_for_room`),
@@ -1051,7 +1053,12 @@ static GAUGES_HIGHEST: crate::core::sync::Mutex<[u64; HIGHEST_GAUGES]> =
 /// the over-copies and their bytes, those over an imported block, and the 14 causes' pairs.
 pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 
-/// The metrics the counts line carries ([`folded_counts`]): the over-copy metrics, then the
+/// The over-copies of a kind rt kept none of that the counts line carries by their cause
+/// ([`unkept_kind_counts`]): the 14 causes' each.
+const UNKEPT_KIND_METRICS: usize = 14;
+
+/// The metrics the counts line carries ([`folded_counts`]): the over-copy metrics and the
+/// over-copies of a kind rt kept none of by their cause ([`unkept_kind_counts`]), then the
 /// command buffers held for room, the cache writes dropped, the cache bytes written, the
 /// translations, the translations loaded, the translator's nanoseconds, the `VkPipeline`s made
 /// and the driver's nanoseconds making them, the render records read and stale, the render
@@ -1081,7 +1088,7 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// Private allocations made again within a second of such a free, the idle allocations freed by
 /// their cause, the submit thread's barriers, and the Managed overs' releases that owed a copy
 /// back and the copies back taken for them.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 81;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 81;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1394,7 +1401,8 @@ fn over_copy_kind_line(
 }
 
 /// The metrics of `m` the counts line carries, each with its code: the over-copy metrics
-/// ([`over_copy_counts`]), then the command buffers held for room ([`HELD_FOR_ROOM_CODE`]), the
+/// ([`over_copy_counts`]) and the over-copies of a kind rt kept none of by their cause
+/// ([`unkept_kind_counts`]), then the command buffers held for room ([`HELD_FOR_ROOM_CODE`]), the
 /// cache writes dropped ([`CACHE_WRITES_DROPPED_CODE`]), the cache bytes written
 /// ([`CACHE_BYTES_WRITTEN_CODE`]), the translations ([`TRANSLATIONS_CODE`]), the translations
 /// loaded ([`TRANSLATIONS_LOADED_CODE`]), the translator's nanoseconds ([`TRANSLATION_NS_CODE`]),
@@ -1451,6 +1459,7 @@ fn over_copy_kind_line(
 /// copies back taken for them ([`MANAGED_OVER_RELEASE_COPIES_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
+    let unkept = unkept_kind_counts(m);
     let more = [
         (HELD_FOR_ROOM_CODE, m.held_for_room),
         (CACHE_WRITES_DROPPED_CODE, m.cache_writes_dropped),
@@ -1593,8 +1602,38 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
-        Some(at) => more[at],
+        Some(at) => match at.checked_sub(UNKEPT_KIND_METRICS) {
+            None => unkept[at],
+            Some(at) => more[at],
+        },
     })
+}
+
+/// The over-copies of a kind rt kept none of ([`OVER_COPIES_UNKEPT_KIND_CODE`]) by their cause,
+/// each with its code: `rt-over-copies-unkept-kind-` and the cause as [`over_copy_counts`] names
+/// it, the count rt's field of it.
+fn unkept_kind_counts(m: &rt::Metrics) -> [(&'static str, u64); UNKEPT_KIND_METRICS] {
+    macro_rules! by_cause {
+        ($($cause:literal $unkept:ident),* $(,)?) => {
+            [$((concat!("rt-over-copies-unkept-kind-", $cause), m.$unkept),)*]
+        };
+    }
+    by_cause!(
+        "host-memory" over_copies_unkept_kind_host_memory,
+        "host-memory-restore" over_copies_unkept_kind_host_memory_restore,
+        "dma-buf" over_copies_unkept_kind_dma_buf,
+        "dma-bufs" over_copies_unkept_kind_dma_bufs,
+        "dedicated" over_copies_unkept_kind_dedicated,
+        "surface" over_copies_unkept_kind_surface,
+        "spilled" over_copies_unkept_kind_spilled,
+        "linear" over_copies_unkept_kind_linear,
+        "linear-features" over_copies_unkept_kind_linear_features,
+        "pitch" over_copies_unkept_kind_pitch,
+        "render-reach" over_copies_unkept_kind_render_reach,
+        "alignment" over_copies_unkept_kind_alignment,
+        "image-memory" over_copies_unkept_kind_image_memory,
+        "view-storage" over_copies_unkept_kind_view_storage,
+    )
 }
 
 /// The over-copy metrics of `m`, each with its code (the module's docs): the over-copies and
@@ -3874,7 +3913,8 @@ mod tests {
 
     /// Each fold counts what each over-copy metric rose by since the last, under its code, so the
     /// counts line carries the metrics' totals: the over-copies and their bytes, those over an
-    /// imported block, and each cause's, by the cause's name; and after them the command buffers
+    /// imported block, and each cause's, by the cause's name, and the over-copies of a kind rt kept
+    /// none of by their cause; and after them the command buffers
     /// held for room, the cache writes dropped, the cache bytes written, the translations, the
     /// translations loaded, the translator's nanoseconds, the `VkPipeline`s made and the driver's
     /// nanoseconds making them, the render records read and stale, the render pipelines made with a
@@ -3971,6 +4011,9 @@ mod tests {
             UNFINISHED_WAITS_CODE,
             UNFINISHED_WAIT_NS_CODE,
             OVER_COPIES_UNKEPT_KIND_CODE,
+            "rt-over-copies-unkept-kind-host-memory",
+            "rt-over-copies-unkept-kind-pitch",
+            "rt-over-copies-unkept-kind-view-storage",
             SHARED_FLUSHES_CODE,
             SHARED_FLUSHED_BYTES_CODE,
             SHARED_INVALIDATES_CODE,
@@ -4063,6 +4106,7 @@ mod tests {
         m.first_use_unfinished_waits = 1;
         m.first_use_unfinished_wait_nanos = 400_000;
         m.over_copies_unkept_kind = 1;
+        m.over_copies_unkept_kind_host_memory = 1;
         m.shared_flushes = 10;
         m.shared_flushed_bytes = 40_960;
         m.shared_invalidates = 4;
@@ -4145,6 +4189,8 @@ mod tests {
         m.first_use_unfinished_waits = 3;
         m.first_use_unfinished_wait_nanos = 400_000 + 900_000;
         m.over_copies_unkept_kind = 4;
+        m.over_copies_unkept_kind_pitch = 1;
+        m.over_copies_unkept_kind_view_storage = 2;
         m.shared_flushes = 10 + 15;
         m.shared_flushed_bytes = 40_960 + 61_440;
         m.shared_invalidates = 4 + 6;
@@ -4178,8 +4224,9 @@ mod tests {
                 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
                 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17,
                 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
-                18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000,
-                7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310, 20, 2, 1, 65, 9, 9
+                18_750_000, 3, 1_300_000, 4, 1, 1, 2, 25, 102_400, 10, 20_480, 1, 5, 1_500_000,
+                10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310, 20, 2, 1,
+                65, 9, 9
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
@@ -4189,6 +4236,17 @@ mod tests {
             named.iter().all(|code| code.starts_with("rt-over-cop")),
             "{named:?}"
         );
+        let unkept = unkept_kind_counts(&m).map(|(code, _)| code);
+        let unique: std::collections::BTreeSet<&str> = unkept.iter().copied().collect();
+        assert_eq!(unique.len(), UNKEPT_KIND_METRICS, "{unkept:?}");
+        for code in unkept {
+            let cause = code.strip_prefix("rt-over-copies-unkept-kind-");
+            let over = cause.map(|cause| format!("rt-over-copies-{cause}"));
+            assert!(
+                over.is_some_and(|over| named.contains(&over.as_str())),
+                "{code} names no cause of the over-copies"
+            );
+        }
     }
 
     /// The longest first-use wait goes to the counts at its longest over the process's devices
