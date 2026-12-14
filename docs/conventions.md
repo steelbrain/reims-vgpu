@@ -15,7 +15,8 @@ repeats the ones code cites.
     They are diagnostics: no host or guest reads them.
 - **Modules** are named by responsibility (`graphics/decode/cmdbuf.rs`,
   `memory/mapping.rs`, `display/pipeline.rs`), never after `-init` or an
-  Objective-C class. One module style: `foo.rs` beside `foo/` (D44).
+  Objective-C class. One module style: `foo.rs` beside `foo/`
+  ([architecture.md](architecture.md), D44).
 - **Code for one OS** goes in files of its own (the window crate's
   `native/macos/`, `native/linux/` and `native/windows.rs`, the Vulkan
   crate's `os/macos.rs`, `os/linux.rs` and `os/windows.rs`, the graphics
@@ -118,19 +119,21 @@ repeats the ones code cites.
   value. There are no `pub mod x { pub const … }` integer-enum modules.
 - **Refcounts**: a type whose drop has an observable effect (a Metal object,
   a host block, a device or display handle) never implements `Clone`. Another reference is taken with `.clone_ref()`, everywhere, API
-  types included (D6). A derive that would copy one does not compile.
+  types included ([architecture.md](architecture.md), D6). A derive that
+  would copy one does not compile.
 - **Order-bearing types** have an explicit `Drop` that takes their parts in
   the order the API shows (architecture 15.3). Field declaration order is
   never relied on.
 - **Never guess a name** for guest records, the wire and copies of Metal
   structs. A field whose meaning nothing states is `field_xx` (its byte
   offset in lowercase hex), and a name that is ours carries
-  `// name is ours: <evidence>`.
+  `// name is ours: <evidence>`. A wrong name is worse than an unknown one:
+  it attaches the wrong meaning to the right bytes, and nothing flags it.
 - **An odd behaviour** the guest or host can see carries a doc comment at
   the code that says what it is, and a test named for the behaviour
   (`denormal_depths_store_and_compare_as_metals`). It is kept as it is:
-  changing it is a deliberate change of behaviour, in a commit of its own
-  that changes its test.
+  changing it is a deliberate change of behaviour ([AGENTS.md](../AGENTS.md),
+  "Behaviour changes are deliberate").
 - **Comments** say why, in terms of what the guest or host observes ("the
   stamp is in guest memory before its interrupt"), and may name a test.
 - **Each degradation is logged once per boot, then counted.** A
@@ -252,5 +255,3 @@ repeats the ones code cites.
 - **The option ROM's C** (`firmware/`) follows EDK2's style and the UEFI
   specification's names instead (architecture 11.4). Its registers carry
   the wire header's names (`RGFX_REG_DOORBELL`).
-- Branches are prefixed `steelbrain/`. Commits follow AGENTS.md (emoji
-  prefix, imperative, 72-column subject, body wrapped at 80 explaining why).

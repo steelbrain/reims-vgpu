@@ -53,6 +53,8 @@ docs/
   qemu.md                   QEMU on the library: its build, VM boots and
                             what they measured
   lessons.md                traps that tests, reviews and boots found
+  orchestration.md          how several agents' work lands: the merge
+                            pipeline and the shared machines' queues
   accuracy-ledger.md        where the Vulkan platform's answers can
                             differ from Metal's, and what it has not
                             built or rt refuses
@@ -345,7 +347,7 @@ Run from the repository root. `cargo xtask` is an alias for `cargo run --package
 ```sh
 cargo build --workspace
 cargo nextest run --workspace
-cargo xtask check          # the lints, rustfmt, clippy and every test; run it once before a merge
+cargo xtask check          # the lints, rustfmt, clippy and every test (AGENTS.md says when)
 make check-ctl             # reims-ctl's and reims-restore's checks, in their own workspaces
 cargo xtask dist           # target/dist-vulkan: the library, its header and reims-vgpu.pc,
                            # for a host that links it through pkg-config
@@ -364,7 +366,8 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 `cargo xtask check` tests with every feature but `reims-vgpu-c/vulkan`, which puts the C API on the
 Vulkan platform, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
 and, where Rosetta is installed, runs core's tests (the Vulkan crate's unit tests below `core::`)
-as `x86_64-apple-darwin`. On the Mac and on Linux it clippy-checks the Windows target,
+as `x86_64-apple-darwin`, for the x86-64 guest's 4 KiB pages and instructions; it skips them,
+saying so, where Rosetta is not. On the Mac and on Linux it clippy-checks the Windows target,
 `x86_64-pc-windows-gnullvm`, too. Its cargo steps run in the environment it was started in,
 incremental as cargo's dev and test profiles are, so a check run again after a fix rebuilds what
 the fix changed.

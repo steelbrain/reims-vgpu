@@ -1,8 +1,9 @@
 # Accuracy ledger
 
 A ledger, not a journal: rows are edited in place. It lists where the Vulkan platform's answers
-can differ from Metal's. The platform (`RtPlatform`, over metal2vulkan-runtime) has no switches: no
-fast or exact form to choose, and no policy by device. What differs is of six kinds:
+can differ from Metal's. The platform (`RtPlatform`, over metal2vulkan-runtime) has no switch for
+its answers: no fast or exact form to choose, and no policy by device; `REIMS_VGPU_STRICT`, below,
+changes only where the process ends. What differs is of six kinds:
 - **the device's own answers**: values the host's GPU computes (its maths, sampling, conversions,
   blends and resolves), which the contract makes the device's own (AGENTS.md, "The contract"),
   each with its bound where one was measured;
