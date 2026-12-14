@@ -90,6 +90,21 @@ int rgfxQueueTimings(int rounds);
 RGFX_RESOURCE_SPI
 @end
 
+// An object of the app's own that an encoder names as a state (none of ours), which a command
+// buffer keeps with what it encodes: it counts the class questions it is asked
+// (isKindOfClass:, which RgfxIsResource sends a class it has not found to be ours).
+static std::atomic<int> gQueueTestForeignKindAsks{0};
+@interface QueueTestForeignState : NSObject
+@end
+
+@implementation QueueTestForeignState
+- (BOOL)isKindOfClass:(Class)cls
+{
+	gQueueTestForeignKindAsks.fetch_add(1);
+	return [super isKindOfClass:cls];
+}
+@end
+
 // A device for that queue alone: it answers newCommandQueue with the queue it is given.
 @interface QueueTestCopyDevice : NSObject
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
@@ -1334,6 +1349,47 @@ void test_resources_wait_for_their_buffers_in_flight()
 		[second waitUntilCompleted];
 		CHECK(first.status == MTLCommandBufferStatusCompleted &&
 		      second.status == MTLCommandBufferStatusCompleted);
+	}
+}
+
+// A command buffer counts the resources it keeps in and out of flight by what their naming found
+// (RgfxKept): its submission and its landing ask no kept object its class, an object of the app's
+// own among them included, while its resources still read in flight from its submission to its
+// completion's take, as the test above has them.
+void test_a_buffer_counts_its_resources_in_flight_asking_no_class()
+{
+	@autoreleasepool {
+		Queue q(true);
+		Driven driven({&q});
+		auto spiHandle = [](uint64_t objId) {
+			return [[QueueTestSpiHandle alloc] initWithObjId:objId device:nil serializer:nullptr];
+		};
+		auto pass = [](id<MTLCommandBuffer> cb, id<MTLTexture> target) {
+			MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+			rp.colorAttachments[0].texture = target;
+			return [cb renderCommandEncoderWithDescriptor:rp];
+		};
+		QueueTestSpiHandle *first = spiHandle(61), *second = spiHandle(62);
+		QueueTestForeignState *foreign = [QueueTestForeignState new];
+		id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+		id<MTLRenderCommandEncoder> enc = pass(cb, (id<MTLTexture>)first);
+		[enc setDepthStencilState:(id<MTLDepthStencilState>)foreign];
+		[enc endEncoding];
+		[pass(cb, (id<MTLTexture>)second) endEncoding];
+		// Its naming asked: it is kept as none of ours.
+		const int asked = gQueueTestForeignKindAsks.load();
+		CHECK(asked >= 1);
+		[cb commit];
+		CHECK([first isComplete] && [second isComplete]);
+		const uint64_t seqno = nextSeqno(q);
+		hostScheduled(q, *driven.kext, seqno, cb);
+		[cb waitUntilScheduled];
+		CHECK(![first isComplete] && ![second isComplete]);
+		hostComplete(q, *driven.kext, seqno, cb);
+		[cb waitUntilCompleted];
+		CHECK(cb.status == MTLCommandBufferStatusCompleted);
+		CHECK([first isComplete] && [second isComplete]);
+		CHECK(gQueueTestForeignKindAsks.load() == asked);
 	}
 }
 
@@ -3300,6 +3356,7 @@ void rgfxQueueTests(const char *self)
 	test_threads_commit_in_enqueue_order();
 	test_submitted_waits_for_the_buffers_before();
 	test_resources_wait_for_their_buffers_in_flight();
+	test_a_buffer_counts_its_resources_in_flight_asking_no_class();
 	test_buffers_keep_what_they_name_until_completed();
 	test_enqueue_and_commit_are_once();
 	test_an_event_call_with_an_encoder_open_ends_the_process();

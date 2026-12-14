@@ -191,7 +191,11 @@ void rgfxNoteShadowUse(RgfxEncoder *enc, __unsafe_unretained id obj, bool writes
 struct RgfxKept {
 	os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 	std::vector<id> objects;
-	// The objects counted in flight at begin, the first of `objects`; whether begin and land ran.
+	// The resources among `objects`, in the order kept, as their naming found them (rgfxKeep):
+	// begin and land count them with no class lookup. `objects` holds them.
+	std::vector<__unsafe_unretained RgfxResource *> resources;
+	// The resources counted in flight at begin, the first of `resources`; whether begin and land
+	// ran.
 	size_t inFlight = 0;
 	bool begun = false;
 	bool landed = false;
@@ -202,11 +206,9 @@ struct RgfxKept {
 	{
 		os_unfair_lock_lock(&lock);
 		if (!begun && !landed) {
-			for (__unsafe_unretained id object : objects) {
-				if (RgfxIsResource(object))
-					RgfxInFlightBegin((RgfxResource *)object);
-			}
-			inFlight = objects.size();
+			for (__unsafe_unretained RgfxResource *r : resources)
+				RgfxInFlightBegin(r);
+			inFlight = resources.size();
 			begun = true;
 		}
 		os_unfair_lock_unlock(&lock);
@@ -218,10 +220,8 @@ struct RgfxKept {
 	{
 		os_unfair_lock_lock(&lock);
 		if (begun && !landed) {
-			for (size_t i = 0; i < inFlight; i++) {
-				if (RgfxIsResource(objects[i]))
-					RgfxInFlightEnd((RgfxResource *)objects[i]);
-			}
+			for (size_t i = 0; i < inFlight; i++)
+				RgfxInFlightEnd(resources[i]);
 		}
 		landed = true;
 		os_unfair_lock_unlock(&lock);
@@ -234,17 +234,20 @@ struct RgfxKept {
 		std::vector<id> gone;
 		os_unfair_lock_lock(&lock);
 		gone.swap(objects);
+		resources.clear();
 		os_unfair_lock_unlock(&lock);
 	}
 };
 
 /// The keeper of a command buffer with retained references (RgfxEncoder::setKeeper): `context`
-/// is the buffer's RgfxKept.
-void rgfxKeep(void *context, const void *object)
+/// is the buffer's RgfxKept; `resource` says whether `object` is an RgfxResource.
+void rgfxKeep(void *context, const void *object, bool resource)
 {
 	RgfxKept *kept = static_cast<RgfxKept *>(context);
 	os_unfair_lock_lock(&kept->lock);
 	kept->objects.push_back((__bridge id)object);
+	if (resource)
+		kept->resources.push_back((__bridge RgfxResource *)object);
 	os_unfair_lock_unlock(&kept->lock);
 }
 
@@ -282,7 +285,7 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
 		return id; // kept, and over no copy (RgfxEncoder::namedNote)
 	if (!RgfxIsResource(obj)) {
 		if (enc != nullptr && obj != nil)
-			enc->keep((__bridge const void *)obj);
+			enc->keep((__bridge const void *)obj, false);
 		return 0;
 	}
 	__unsafe_unretained RgfxResource *r = (RgfxResource *)obj;
@@ -301,7 +304,7 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
 		const uint64_t stamp = enc->keepStamp();
 		if (__atomic_load_n(&r->_rgfxKeptBy, __ATOMIC_RELAXED) != stamp) {
 			__atomic_store_n(&r->_rgfxKeptBy, stamp, __ATOMIC_RELAXED);
-			enc->keep((__bridge const void *)obj);
+			enc->keep((__bridge const void *)obj, true);
 		}
 		// With no copy of app memory alive, this one has none, and never will: a resource's
 		// copy is made with it.
