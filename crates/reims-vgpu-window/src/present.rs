@@ -448,8 +448,10 @@ mod tests {
 
     /// A presenter whose device is lost, and whose look waits on something of its own (a window's
     /// direct route waiting on the compositor's release of a surface it showed).
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     struct LostLooking;
 
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     impl Presenter for LostLooking {
         fn draw(
             &mut self,

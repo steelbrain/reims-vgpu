@@ -1393,7 +1393,11 @@ fn a_refresh_tells_the_host_its_grid_s_period() {
     let shared = Arc::clone(&rig.device.shared);
     let start = 1_000_000_000;
     let mut grid = super::RefreshGrid::new(start);
-    for now in [start + 10, start + PERIOD + 7 * PERIOD / 2, start + 5 * PERIOD - 10] {
+    for now in [
+        start + 10,
+        start + PERIOD + 7 * PERIOD / 2,
+        start + 5 * PERIOD - 10,
+    ] {
         assert!(shared.refresh_on_grid(0, &mut grid, PERIOD, now, |_| true));
     }
     assert_eq!(*told.lock(), [(0, PERIOD); 3]);

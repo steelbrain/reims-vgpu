@@ -1345,8 +1345,8 @@ impl<A: Answer> PresentAnswers<A> {
     /// guest completes its transactions oldest first, and an answer frees the surfaces of the
     /// presents before it for the guest to draw into, never its own: none is given while a write
     /// of one of those surfaces could still run before a window draw that reads it. `period` is
-    /// the device's grid's (`reims_vgpu_graphics`'s `Host::refreshed`): a refresh's length
-    /// ([`Self::refresh_period`]).
+    /// the device's grid's (`reims_vgpu_graphics`'s `Host::refreshed`): a refresh's length, on
+    /// Linux (`refresh_period`).
     pub(crate) fn refreshed(&self, period: Duration) {
         #[cfg(not(target_os = "linux"))]
         let _ = period;
@@ -1451,7 +1451,11 @@ mod tests {
         assert_eq!(answers.refresh_period(), None);
         clock.store(1_000_000_000, Ordering::SeqCst);
         answers.refreshed(PERIOD);
-        assert_eq!(answers.refresh_period(), Some(PERIOD), "known from the first");
+        assert_eq!(
+            answers.refresh_period(),
+            Some(PERIOD),
+            "known from the first"
+        );
         clock.store(1_000_001_000, Ordering::SeqCst);
         answers.refreshed(PERIOD);
         assert_eq!(answers.refresh_period(), Some(PERIOD), "not the gap");

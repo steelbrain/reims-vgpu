@@ -553,7 +553,10 @@ fn clock_now(clock: u32) -> Option<u64> {
     if unsafe { libc::clock_gettime(id, &mut now) } != 0 {
         return None;
     }
-    let (seconds, nanos) = (u64::try_from(now.tv_sec).ok()?, u64::try_from(now.tv_nsec).ok()?);
+    let (seconds, nanos) = (
+        u64::try_from(now.tv_sec).ok()?,
+        u64::try_from(now.tv_nsec).ok()?,
+    );
     Some(seconds.saturating_mul(1_000_000_000).saturating_add(nanos))
 }
 
@@ -2456,7 +2459,8 @@ mod tests {
                 }
                 let message: Vec<u8> = self.read.drain(..size).collect();
                 let args: Vec<u32> = (2..size / 4).map(|i| word(&message, i)).collect();
-                let name = (self.names.get(&object).cloned()).unwrap_or_else(|| format!("#{object}"));
+                let name =
+                    (self.names.get(&object).cloned()).unwrap_or_else(|| format!("#{object}"));
                 let made = match (name.as_str(), opcode) {
                     ("display", GET_REGISTRY) => Some((args[0], "registry".to_owned())),
                     ("display", SYNC) => Some((args[0], "sync".to_owned())),
@@ -2642,16 +2646,24 @@ mod tests {
         assert_eq!(published.main_device, (226, 128));
         assert_eq!(published.serial, 1);
         assert_eq!(published.tranches.len(), 1);
-        assert!(published.tranches[0].formats.is_empty(), "no table, no entry");
+        assert!(
+            published.tranches[0].formats.is_empty(),
+            "no table, no entry"
+        );
         let file = memfd(&[0; 8192]);
         let layout = PlaneLayout::single(XRGB8888, 0, (64, 32), (0, 256));
         let refused = plane.import(file.as_fd(), &layout);
         assert!(
-            refused.as_ref().is_err_and(|why| why.contains("lists no format")),
+            refused
+                .as_ref()
+                .is_err_and(|why| why.contains("lists no format")),
             "{refused:?}"
         );
         let asked = far.requests();
-        assert!(asked.is_empty(), "nothing asked of the compositor: {asked:?}");
+        assert!(
+            asked.is_empty(),
+            "nothing asked of the compositor: {asked:?}"
+        );
     }
 
     /// The plane's unmap destroys its subsurface first, which takes its surface off the screen
@@ -2722,7 +2734,10 @@ mod tests {
         assert_eq!(made.events().clock, Some(1));
         drop(plane);
         let ended = far.requests();
-        assert!(ended.contains(&("wp_presentation".to_owned(), DESTROY)), "{ended:?}");
+        assert!(
+            ended.contains(&("wp_presentation".to_owned(), DESTROY)),
+            "{ended:?}"
+        );
     }
 
     /// A presented commit counts its time from its commit on the presentation clock; a
@@ -2796,12 +2811,20 @@ mod tests {
         assert_eq!(serial(&events), Some(1));
         events.remapped = true;
         feed(&mut events, &[0]);
-        assert_eq!(serial(&events), Some(1), "the remade surface's first, the same");
+        assert_eq!(
+            serial(&events),
+            Some(1),
+            "the remade surface's first, the same"
+        );
         feed(&mut events, &[0]);
         assert_eq!(serial(&events), Some(2), "sent again: a change");
         events.remapped = true;
         feed(&mut events, &[0, 1]);
-        assert_eq!(serial(&events), Some(3), "the remade surface's first, a change");
+        assert_eq!(
+            serial(&events),
+            Some(3),
+            "the remade surface's first, a change"
+        );
     }
 
     /// An import whose memory plane ends past 32 bits is refused, whatever the dma-buf's size:
@@ -2813,11 +2836,17 @@ mod tests {
         use crate::direct::XRGB8888;
         let big = 8 << 30;
         let tall = PlaneLayout::single(XRGB8888, 0, (16_384, 70_000), (0, 65_536));
-        assert!(import_refusal(&tall, big, true).is_some(), "the first plane's rows");
+        assert!(
+            import_refusal(&tall, big, true).is_some(),
+            "the first plane's rows"
+        );
         let mut far = PlaneLayout::single(XRGB8888, 0, (64, 32), (0, 256));
         far.planes = 2;
         far.parts[1] = (u32::MAX - 10, 100);
-        assert!(import_refusal(&far, big, true).is_some(), "another plane's first row");
+        assert!(
+            import_refusal(&far, big, true).is_some(),
+            "another plane's first row"
+        );
         let mut near = far;
         near.parts[1] = (u32::MAX - 100, 100);
         assert_eq!(import_refusal(&near, big, true), None, "up to 32 bits");

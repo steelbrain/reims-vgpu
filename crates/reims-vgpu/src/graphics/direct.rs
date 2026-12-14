@@ -1477,7 +1477,10 @@ mod tests {
             let period = window_times::take();
             runs.push((took, looked, stand_in.requests(), period.plane_presented));
         }
-        let [(took, looked, requests, none), (took_p, looked_p, requests_p, presented)] = &runs[..]
+        let [
+            (took, looked, requests, none),
+            (took_p, looked_p, requests_p, presented),
+        ] = &runs[..]
         else {
             unreachable!()
         };
@@ -1536,8 +1539,14 @@ mod tests {
         let took = a_frame(&mut route, 3 * R, 3, &later, Some(Reason::Cursor));
         assert_eq!(took, Took::Today(Some(Reason::Cursor)));
         let requests = stand_in.requests();
-        assert!(requests.contains(&Request::Forget(a)), "blocked: {requests:?}");
-        assert!(!requests.contains(&Request::Forget(b)), "still shown: {requests:?}");
+        assert!(
+            requests.contains(&Request::Forget(a)),
+            "blocked: {requests:?}"
+        );
+        assert!(
+            !requests.contains(&Request::Forget(b)),
+            "still shown: {requests:?}"
+        );
         for (id, point) in stand_in.held() {
             stand_in.release(id, point);
         }
