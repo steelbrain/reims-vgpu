@@ -56,6 +56,8 @@ docs/
   accuracy-ledger.md        where the Vulkan platform's answers can
                             differ from Metal's, and what it has not
                             built or rt refuses
+  degradation-codes.md      every degradation code the library counts,
+                            which cargo xtask codes writes
   graphics-kext/            the reims-graphics device: its design, the dGPU
                             oracle and the benchmark
   video/                    the device's host video: what it answers, its
