@@ -569,17 +569,22 @@ fn take_steps(shell: &mut Shell, size: (i32, i32), shape: Shape) -> bool {
     true
 }
 
-/// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`): for a
-/// borderless window, the screen the compositor shows it full screen on, with its DRM connector's
-/// rates on Linux (`with_connector_rates`, Linux only). `None` where SDL names none or gives it no
-/// current mode.
-pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
+/// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`). `None`
+/// where SDL names none or gives it no current mode.
+pub(crate) fn screen_of(shell: &Shell) -> Option<screens::HostScreen> {
     // SAFETY: the window is SDL's, on this thread.
     let display = unsafe { SDL_GetDisplayForWindow(shell.sdl) };
     if display.0 == 0 {
         return None;
     }
-    let screen = super::ui::host_screen(display)?;
+    super::ui::host_screen(display)
+}
+
+/// The host screen a borderless `shell`'s window fills: the one it is on ([`screen_of`]), where
+/// the compositor shows it full screen, with its DRM connector's rates on Linux
+/// (`with_connector_rates`, Linux only).
+pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
+    let screen = screen_of(shell)?;
     #[cfg(target_os = "linux")]
     let screen = with_connector_rates(screen);
     Some(screen)

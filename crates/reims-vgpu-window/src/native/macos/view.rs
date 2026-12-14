@@ -575,6 +575,11 @@ impl DisplayView {
         self.ivars().window.fills(screen);
     }
 
+    /// Tells the window the host screen it is on now, where it is titled ([`Window::is_on`]).
+    pub(crate) fn is_on(&self, screen: Option<crate::screens::HostScreen>) {
+        self.ivars().window.is_on(screen);
+    }
+
     /// The window is closing, or about to: every key held goes up, and a game's lock lets the
     /// pointer go.
     pub(crate) fn window_closing(&self) {

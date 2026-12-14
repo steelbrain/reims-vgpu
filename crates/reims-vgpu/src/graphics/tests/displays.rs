@@ -724,6 +724,62 @@ fn a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills() {
     assert_eq!(listed_rates(&device, &mut guest), [60_000]);
 }
 
+/// A titled window's display offers each of its sizes at the rate of the screen the window is on
+/// alone, as the window system last told it ([`reims_vgpu_window::Window::is_on`]); before it
+/// tells, the screen it opened on, 60 Hz in the tests. Dragged back and forth between a 120 Hz
+/// screen and a 60 Hz one, the display tells the guest of each tell of a screen of another rate
+/// with one `DISPLAY_CHANGED`, and of a tell of the screen it is on, or of another at its rate,
+/// with none
+#[test]
+fn a_titled_window_s_display_offers_the_rate_of_the_screen_it_is_on() {
+    let (device, _platform) = windowed();
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_DISPLAY_RATE,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    assert_eq!(listed_rates(&device, &mut guest), [60_000]);
+    let window = device.window_of(0).unwrap();
+    let screen = |id, refresh_hz, rates_hz| reims_vgpu_window::HostScreen {
+        id,
+        pixels: (3840, 2160),
+        scale: 2.0,
+        refresh_hz,
+        rates_hz,
+    };
+    // A 120 Hz panel that lists 60 Hz too, a 60 Hz screen, and another 60 Hz screen.
+    let fast = screen(1, 120.0, vec![120.0, 60.0]);
+    let slow = screen(2, 60.0, vec![60.0]);
+    let other = screen(3, 60.0, vec![60.0, 50.0]);
+    for (told, rate, changes) in [
+        (&fast, 120_000_u32, true),
+        (&fast, 120_000, false),
+        (&slow, 60_000, true),
+        (&other, 60_000, false),
+        (&fast, 120_000, true),
+        (&slow, 60_000, true),
+    ] {
+        window.is_on(Some(told.clone()));
+        if changes {
+            let changed = next_event(&mut guest, RGFX_EVT_DISPLAY_CHANGED);
+            let changed = RgfxDisplayChanged::read_from_bytes(&changed).unwrap();
+            assert_eq!(changed.display, 0, "on screen {}", told.id);
+        }
+        assert!(
+            guest.quiet_for(100),
+            "one DISPLAY_CHANGED at most, on screen {}",
+            told.id
+        );
+        assert_eq!(
+            listed_rates(&device, &mut guest),
+            [rate],
+            "on screen {}",
+            told.id
+        );
+    }
+}
+
 /// The screen the device is given for a display, its window's or the headless one behind the
 /// host's cursor ([`SharedScreen`]), passes on its mode, its rates and the refresh rate set for
 /// it ([`Screen::fixed_rate`]), which the device's list of modes is made from

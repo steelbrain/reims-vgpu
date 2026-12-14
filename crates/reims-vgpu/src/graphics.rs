@@ -17,10 +17,12 @@
 //! unscaled, beside up to 15 columns and a row of black), then the smaller modes of its ratio and,
 //! on a screen above 1x, one larger one (`reims-vgpu-graphics`' `display::offered_modes`), which
 //! the window shows scaled to fill it,
-//! keeping its size (`sink`, "Sizes"), every one at the refresh rate of the host screen it opened
-//! on; when that size changes (the person resized the window) the device tells the guest
-//! (`DISPLAY_CHANGED`). The guest's scanout shows in the window at once and then again at each of
-//! the display's refreshes, at the screen's rate, while no presented surface shows in its place;
+//! keeping its size (`sink`, "Sizes"), every one at the refresh rate of the host screen it is on
+//! (the one it opens on, until the window system says it is on another); when that size or rate
+//! changes (the person resized the window, or moved it to a screen of another rate) the device
+//! tells the guest (`DISPLAY_CHANGED`). The guest's scanout shows in the window at once and then
+//! again at each of the display's refreshes, at the screen's rate, while no presented surface
+//! shows in its place;
 //! the window draws it at the screen's pace. While a surface shows, a refresh draws nothing: the
 //! guest's presents draw it ([`Presented`]). The guest's cursor image is the host's cursor over
 //! the image, shown while the guest shows its cursor, at the host's pointer, which moves the
@@ -6677,9 +6679,9 @@ pub(crate) struct WindowScreen {
     shown: Arc<Shown>,
     /// Whether it shows a presented surface in place of the scanout ([`Presented`]).
     shows_surface: Box<dyn Fn() -> bool + Send + Sync>,
-    /// The refresh rate of the host screen it opened on, in thousandths of a hertz: a titled
-    /// window's rate. A borderless window's is that of the screen it fills
-    /// (`Window::filled_screen`), once its OS's side has found it.
+    /// The refresh rate of the host screen it opens on, in thousandths of a hertz: the window's
+    /// rate until its OS's side finds the screen it is on (`Window::screen`), titled or
+    /// borderless, whose rate it is from then on.
     refresh_mhz: u32,
     /// The guest's cursor, as last told.
     cursor: Mutex<CursorState>,
@@ -7256,9 +7258,11 @@ impl Screen for WindowScreen {
     /// rounded down to a multiple of 16 and its height to even ([`geometry::offered_mode`]), or
     /// for a window that keeps a shape the largest whole steps of it inside that size
     /// ([`geometry::offered_mode_shaped`]: the whole window where the window is whole steps), at
-    /// its host screen's rate (for a borderless window, the screen it fills now), with the
-    /// backing scale it was last drawn at (none before its first draw): the display's first
-    /// mode, which its smaller modes follow.
+    /// the rate of the host screen it is on now, titled or borderless (`Window::screen`, as its
+    /// OS's side last found it; before that, the screen it opens on), with the backing scale it
+    /// was last drawn at (none before its first draw): the display's first mode, which its
+    /// smaller modes follow. A window moved to a screen of another rate changes the mode once,
+    /// which the device tells the guest (`DISPLAY_CHANGED`).
     fn mode(&self) -> Mode {
         let drawn = *self.shown.drawable.lock();
         let pixels = drawn.map_or_else(
@@ -7273,18 +7277,18 @@ impl Screen for WindowScreen {
             None => geometry::offered_mode(pixels),
         };
         let clamp = |v: u64| u32::try_from(v.max(1)).unwrap_or(u32::MAX);
-        let filled = self.window.filled_screen();
+        let on = self.window.screen();
         Mode {
             width: clamp(width),
             height: clamp(height),
-            refresh_mhz: filled.map_or(self.refresh_mhz, |s| hz_to_mhz(s.refresh_hz)),
+            refresh_mhz: on.map_or(self.refresh_mhz, |s| hz_to_mhz(s.refresh_hz)),
             scale_120ths: drawn.map_or(0, |d| scale_in_120ths(d.scale)),
         }
     }
 
     /// For a borderless window, the rates the screen it fills lists at its size
     /// (`HostScreen::rates_hz`), which the display offers below the screen's own; none for a
-    /// titled window, whose display offers its screen's rate alone.
+    /// titled window, whose display offers the rate of the screen it is on alone.
     fn rates(&self) -> Vec<u32> {
         self.window.filled_screen().map_or_else(Vec::new, |s| {
             s.rates_hz.iter().map(|&hz| hz_to_mhz(hz)).collect()

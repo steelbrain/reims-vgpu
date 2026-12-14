@@ -352,15 +352,29 @@ Unset or unparsable values give the defaults below.
 
 ## Matching the host's screen
 
-- The guest's mode runs at the refresh rate of the screen the window opens
-  on, the one the screen is set to (its current mode's): a ProMotion screen
+- The guest's mode runs at the refresh rate of the screen the window is on,
+  the one the screen is set to (its current mode's): a ProMotion screen
   set to 60 Hz gives the guest 60, not the 120 it offers; where the current
   mode gives no rate, the highest of the screen's modes of its size, else
   60 Hz. With no host screen (as for a VM started from an ssh shell, with no
   window system to reach), 60 Hz. A titled window offers that rate alone.
+  The screen is the one the window system says the window is on: the one it
+  opens on, then another each time the window system says the window moved
+  to another screen, or the screens change, and at no other time. So moving
+  a titled window to a screen of another rate reconfigures the guest's
+  display once, as moving a borderless one does: the guest is told its modes
+  changed, and runs at the new screen's rate from then on. A move to a screen
+  of the same rate changes nothing for the guest. A titled window the window
+  system shows on another screen than the one it opens for, and that is
+  never moved, can keep the rate of the screen it opens for: the rate follows
+  only what the window system says, and it may say nothing of a screen it
+  chose itself (on Wayland, where the compositor places windows).
   `test: screens::a_screen_runs_at_its_current_mode_s_rate`,
+  `test: handle::a_window_is_on_the_screen_its_os_last_told`,
   `test: reims-vgpu::graphics::tests::displays::a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills`,
-  `manual` (a VM boot from an ssh shell)
+  `test: reims-vgpu::graphics::tests::displays::a_titled_window_s_display_offers_the_rate_of_the_screen_it_is_on`,
+  `manual` (a VM boot from an ssh shell; a titled window dragged between two
+  screens of different rates)
 - Where a refresh rate is set (`REIMS_VGPU_WINDOW_REFRESH_RATE`, a VM's
   `reims-ctl set --refresh-rate`), every display offers the guest each of its
   sizes at that one rate and no other, titled or borderless, and its

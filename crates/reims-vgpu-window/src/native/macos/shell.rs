@@ -3,7 +3,11 @@
 //!
 //! **The screen.** A window opens on the `NSScreen` whose `deviceDescription["NSScreenNumber"]`
 //! is the CoreGraphics display [`screens::screen_for_port`] picks for the display's port, else on
-//! `NSScreen.mainScreen`.
+//! `NSScreen.mainScreen`. A borderless window tells its display the screen it fills at its
+//! opening and when the screens change. A titled one's display offers the rate of the screen it
+//! opens on until AppKit says the window is on another (`windowDidChangeScreen:`) or the screens
+//! change, when the window tells it the screen AppKit has it on (`NSWindow.screen`), whose rate
+//! the display offers from then on.
 //!
 //! **Windowed** (the default): titled, closable, miniaturizable and resizable, and able to go
 //! full screen. Its content is the guest's mode, else the
@@ -262,10 +266,20 @@ define_class!(
             ivars.view.relayout();
         }
 
+        /// The window is on another screen, as AppKit says: a titled window tells the display
+        /// the screen it is on now, whose rate its guest is offered ([`DisplayView::is_on`]),
+        /// and it lays out again. A borderless one keeps the screen it fills until the screens
+        /// change ([`screens_changed`]).
         #[unsafe(method(windowDidChangeScreen:))]
         fn window_did_change_screen(&self, _notification: &NSNotification) {
             let _env = BlockEnv::foreign();
-            self.ivars().view.relayout();
+            let ivars = self.ivars();
+            if !ivars.borderless
+                && let Some(window) = msg::get("window", || ivars.view.window())
+            {
+                ivars.view.is_on(screen_of(&window));
+            }
+            ivars.view.relayout();
         }
 
         #[unsafe(method(windowDidResize:))]
@@ -421,6 +435,11 @@ pub(crate) fn screen_with_id(id: u32, mtm: MainThreadMarker) -> Option<Retained<
 /// The host screen `screen` is, as CoreGraphics lists it (`crate::screens`).
 fn host_screen(screen: Option<&NSScreen>) -> Option<crate::screens::HostScreen> {
     screen.and_then(display_id).and_then(super::screens::screen)
+}
+
+/// The host screen `window` is on, as AppKit places it (`NSWindow.screen`).
+fn screen_of(window: &NSWindow) -> Option<crate::screens::HostScreen> {
+    host_screen(msg::get("screen", || window.screen()).as_deref())
 }
 
 /// `NSScreen.mainScreen`.
@@ -1148,7 +1167,8 @@ pub(crate) fn pointer_dropped(id: u64, at: (u16, u16), mode: (u16, u16), mtm: Ma
 }
 
 /// The screens changed: each borderless window fills its screen again, or the main screen while
-/// its own is gone, and every view lays out again.
+/// its own is gone, each titled one tells the display the screen it is on now, and every view
+/// lays out again.
 pub(crate) fn screens_changed(mtm: MainThreadMarker) {
     let shells: Vec<_> = OPEN
         .get(mtm)
@@ -1165,6 +1185,8 @@ pub(crate) fn screens_changed(mtm: MainThreadMarker) {
                 fill(&window, screen);
             }
             view.fills(host_screen(screen.as_deref()));
+        } else {
+            view.is_on(screen_of(&window));
         }
         view.relayout();
     }

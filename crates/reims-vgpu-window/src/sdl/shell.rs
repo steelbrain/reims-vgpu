@@ -8,7 +8,10 @@
 //! mode, else the first mode the display offers, else [`DEFAULT_MODE`], at one guest pixel per
 //! host point, shrunk to fit the screen ([`crate::geometry::initial_content_size`]), on whole
 //! pixels at the screen's scale, and never below [`MIN_CONTENT`]. Borderless
-//! (`REIMS_VGPU_WINDOW_BORDERLESS=1`), it fills its screen.
+//! (`REIMS_VGPU_WINDOW_BORDERLESS=1`), it fills its screen. Each
+//! `SDL_EVENT_WINDOW_DISPLAY_CHANGED`, and each change of the screens, tells the window the
+//! screen SDL has it on, titled or borderless (a borderless one at its opening too), and its
+//! display offers that screen's rate (`tell_screen`).
 //!
 //! **Following the guest's mode.** Until the person resizes it (an edge, tiling, maximizing or
 //! zooming, full screen), a windowed window follows the guest's mode: each mode change resizes its
@@ -207,7 +210,9 @@ pub(crate) fn open(window: &Arc<Window>) {
     with_shell(window.id(), |shell| {
         shell.relayout();
         shell.held_changed();
-        shell.tell_filled();
+        if borderless {
+            shell.tell_screen();
+        }
     });
     log::info!(
         target: "reims_vgpu_window",
@@ -313,7 +318,7 @@ pub(crate) fn screens_changed() {
                 os::screens_changed(shell);
             }
             shell.relayout();
-            shell.tell_filled();
+            shell.tell_screen();
         });
     }
 }
@@ -410,7 +415,7 @@ impl Shell {
             {
                 self.relayout();
                 if k == SDL_EVENT_WINDOW_DISPLAY_CHANGED.0 {
-                    self.tell_filled();
+                    self.tell_screen();
                 }
                 false
             }
@@ -507,13 +512,23 @@ impl Shell {
         unsafe { SDL_SetWindowTitle(self.sdl, title.as_ptr()) };
     }
 
-    /// Tells a borderless window the host screen it fills now ([`Window::filled_screen`]), as its
-    /// OS places it ([`os::filled_screen`]): at its opening, when it moves to another screen
-    /// (`SDL_EVENT_WINDOW_DISPLAY_CHANGED`) and when the screens change. A titled window is told
-    /// nothing, and its display offers the rate of the screen it opened on alone.
-    fn tell_filled(&self) {
-        if crate::env::settings().borderless && !self.closed {
+    /// Tells the window the host screen it is on now, as its OS places it, where SDL says it moved
+    /// to another screen (`SDL_EVENT_WINDOW_DISPLAY_CHANGED`) and where the screens change, and
+    /// a borderless window at its opening too; at no other time. A borderless window is told the
+    /// screen it fills ([`Window::fills`], [`os::filled_screen`]), whose rates its display
+    /// offers; a titled one the screen it is on ([`Window::is_on`], [`os::screen_of`]), whose
+    /// rate alone its display offers. Until SDL first says the window moved, a titled window's
+    /// display offers the rate of the screen it opens on ([`crate::screens::screen_for_port`]).
+    /// On Wayland, SDL's answer is the output the compositor last said the window's surface
+    /// entered (SDL 3.4.18's `Wayland_GetDisplayForWindow`, read from its code).
+    fn tell_screen(&self) {
+        if self.closed {
+            return;
+        }
+        if crate::env::settings().borderless {
             self.window.fills(os::filled_screen(self));
+        } else {
+            self.window.is_on(os::screen_of(self));
         }
     }
 
