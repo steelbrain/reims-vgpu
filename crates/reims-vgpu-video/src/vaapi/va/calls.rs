@@ -540,6 +540,10 @@ mod tests {
             StdRuntime.wait_until(cv, rings, deadline)
         }
 
+        fn sleep_until(&self, deadline: MonoTime) {
+            StdRuntime.sleep_until(deadline);
+        }
+
         fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
             self.0.lock().push(site);
             Some(ExitStep::default())

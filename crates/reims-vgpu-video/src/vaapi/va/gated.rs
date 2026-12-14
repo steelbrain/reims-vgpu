@@ -66,6 +66,10 @@ impl Runtime for GatedRuntime {
         StdRuntime.wait_until(cv, rings, deadline)
     }
 
+    fn sleep_until(&self, deadline: MonoTime) {
+        StdRuntime.sleep_until(deadline);
+    }
+
     fn exit_step_at(&self, _site: &'static Location<'static>) -> Option<ExitStep> {
         // Counted before the gate is read, as the host's gate counts: either the hook sees this
         // step, or this step sees the gate closed.

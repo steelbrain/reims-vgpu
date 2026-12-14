@@ -362,6 +362,10 @@ impl Runtime for Naming {
         self.platform.wait_until(cv, rings, deadline)
     }
 
+    fn sleep_until(&self, deadline: MonoTime) {
+        self.platform.sleep_until(deadline);
+    }
+
     fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
         self.platform.exit_step_at(site)
     }

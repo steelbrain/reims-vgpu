@@ -97,15 +97,16 @@ pub const UNHELD_MOST: usize = 2;
 /// or `deadline` has passed on `runtime`'s clock: `None` past it. `check`
 /// is asked once more at the deadline, so work done by then is taken
 /// however late the poll wakes. The pauses are [`QUICK_POLL`] for the
-/// first [`QUICK_POLLS_FOR`], then [`SLOW_POLL`]: each a timed wait on the
-/// runtime's clock, a sleep on the host's.
+/// first [`QUICK_POLLS_FOR`], then [`SLOW_POLL`]: each a sleep on the
+/// runtime's clock ([`Runtime::sleep_until`]), the host clock's own, not a
+/// timed wait, whose timeout `parking_lot` rounds up to whole milliseconds
+/// on Windows.
 pub fn poll_until<T>(
     runtime: &dyn Runtime,
     deadline: MonoTime,
     mut check: impl FnMut() -> Option<T>,
 ) -> Option<T> {
     let started = runtime.now();
-    let pauses = Bell::new();
     loop {
         if let Some(done) = check() {
             return Some(done);
@@ -115,12 +116,7 @@ pub fn poll_until<T>(
             return None;
         }
         let pause = pause_after(now.saturating_duration_since(started));
-        // No one rings it: the wait ends at its deadline.
-        pauses.wait_until(
-            runtime,
-            now.saturating_add(pause).min(deadline),
-            || None::<()>,
-        );
+        runtime.sleep_until(now.saturating_add(pause).min(deadline));
     }
 }
 
