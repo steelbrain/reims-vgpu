@@ -1,6 +1,6 @@
 //! Which window system a window opens through on Linux ([`choose`]): SDL's own pick where the GPU
 //! it presents from presents to the Wayland compositor, X11 where it presents to the X server
-//! alone, and none where it presents to neither.
+//! alone, and none where it presents to neither, or the session has neither.
 //!
 //! A host's session can have two window systems: a Wayland compositor and an X server, which
 //! under a Wayland compositor is its XWayland. A GPU's Vulkan driver need not present to both: a
@@ -26,7 +26,19 @@
 //! | does not, or no compositor | presents | X11 |
 //! | does not | does not, or no X server | none: no window opens ([`Choice::Neither`]) |
 //! | no compositor | does not | none |
-//! | no compositor | no X server | SDL's own pick ([`Choice::Sdls`]), which finds none and opens no window (logged) |
+//! | no compositor | no X server | none: no window opens ([`Choice::NoWindowSystem`]) |
+//!
+//! With neither a Wayland compositor nor an X server, SDL's own pick is a driver of no window
+//! system: SDL 3.4.18 built where pkg-config finds `libdrm`, `gbm` and EGL has its KMS/DRM driver,
+//! `kmsdrm` (its `cmake/sdlchecks.cmake`), which opens a window there. That window stays empty, as the runtime's Vulkan
+//! instance has no `VK_KHR_display` to make its surface with, and while it is open SDL looks for
+//! events every millisecond: `SDL_WaitEventTimeout` waits in the driver only where the driver has
+//! a `WaitEventTimeout` (in 3.4.18, Wayland's, X11's, Cocoa's and Windows'; not `kmsdrm`'s) and a
+//! window is open, and otherwise pumps the events and sleeps 1 ms in turn
+//! (`src/events/SDL_events.c`, `SDL_WaitEventTimeoutNS` and `EVENT_POLL_INTERVAL_NS`). Measured on
+//! a host with no session, under `-display none` and no `REIMS_VGPU_WINDOW`: SDL took `kmsdrm`, the
+//! window stayed empty, and the UI thread woke about 990 times a second for the VM's life
+//! (potluck job m3-max-99750). So no window opens there, and SDL's video does not start.
 //!
 //! Where the GPU presents to the compositor, nothing is named and SDL picks as it does on its own:
 //! Wayland, or XWayland where the compositor has no fifo-v1 (`native/sdl_thread/sdl.rs`'s module
@@ -60,6 +72,9 @@ pub enum Choice {
     X11,
     /// None: the GPU presents to no window system the session has, and no window opens.
     Neither,
+    /// None: the session has neither a Wayland compositor nor an X server, and no window opens
+    /// (the module doc).
+    NoWindowSystem,
 }
 
 impl Choice {
@@ -68,13 +83,13 @@ impl Choice {
     pub fn driver(self) -> Option<&'static CStr> {
         match self {
             Choice::X11 => Some(c"x11"),
-            Choice::Sdls | Choice::Neither => None,
+            Choice::Sdls | Choice::Neither | Choice::NoWindowSystem => None,
         }
     }
 }
 
 /// The window system the windows open through, from the GPU's `answers` (the module doc's table);
-/// SDL's own pick where there are none.
+/// SDL's own pick where there are none, as the GPU could not be asked.
 pub fn choose(answers: Option<Answers>) -> Choice {
     let Some(Answers { wayland, x11 }) = answers else {
         return Choice::Sdls;
@@ -82,7 +97,7 @@ pub fn choose(answers: Option<Answers>) -> Choice {
     match (wayland, x11) {
         (Some(true), _) => Choice::Sdls,
         (_, Some(true)) => Choice::X11,
-        (None, None) => Choice::Sdls,
+        (None, None) => Choice::NoWindowSystem,
         _ => Choice::Neither,
     }
 }
@@ -105,8 +120,9 @@ mod tests {
     /// The window opens through a window system its GPU presents to: SDL's own pick where it
     /// presents to the compositor (a route that shows a window today is not moved), X11 named
     /// where it presents to the X server alone, none where it presents to neither. Each of the
-    /// four answer pairs, then the session's window systems missing; the X server is asked only
-    /// where the GPU does not present to the compositor
+    /// four answer pairs, then the session's window systems missing (where it has neither,
+    /// `a_session_with_no_window_system_opens_no_window`); the X server is asked only where the
+    /// GPU does not present to the compositor
     #[test]
     fn the_window_opens_through_a_window_system_its_gpu_presents_to() {
         let (yes, no) = (Some(true), Some(false));
@@ -119,11 +135,6 @@ mod tests {
         assert_eq!(choose(answers(no, None)), Choice::Neither, "no X server");
         assert_eq!(choose(answers(None, yes)), Choice::X11, "no compositor");
         assert_eq!(choose(answers(None, no)), Choice::Neither, "no compositor");
-        assert_eq!(
-            choose(answers(None, None)),
-            Choice::Sdls,
-            "neither: SDL finds none and opens no window"
-        );
         assert_eq!(choose(None), Choice::Sdls, "no GPU to ask");
 
         assert!(!asks_x11(yes), "the compositor is presented to");
@@ -132,6 +143,15 @@ mod tests {
         assert_eq!(Choice::X11.driver(), Some(c"x11"));
         assert_eq!(Choice::Sdls.driver(), None);
         assert_eq!(Choice::Neither.driver(), None);
+    }
+
+    /// A session with neither a Wayland compositor nor an X server opens no window, and names
+    /// SDL no driver: SDL's own pick there, its KMS/DRM driver, opened a window that stayed empty
+    /// and had the UI thread look for events every millisecond (the module doc)
+    #[test]
+    fn a_session_with_no_window_system_opens_no_window() {
+        assert_eq!(choose(answers(None, None)), Choice::NoWindowSystem);
+        assert_eq!(Choice::NoWindowSystem.driver(), None);
     }
 
     /// A user's report: a laptop's NVIDIA GPU beside the Intel GPU KWin composites on, whose

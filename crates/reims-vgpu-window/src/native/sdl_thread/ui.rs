@@ -33,12 +33,14 @@
 //! **The window system** the windows open through on Linux is chosen as SDL's video starts, by the
 //! GPU of the sink of the window whose opening starts the UI thread (`crate::winsys`,
 //! `super::super::window_system`): one it presents to, Wayland first, named to SDL as its video
-//! driver. Where it presents to none of the session's, SDL's video is not started, so no window
-//! opens to stay empty, and the host is told so on stderr (`crate::told`).
+//! driver. Where it presents to none of the session's, or the session has neither a Wayland
+//! compositor nor an X server, SDL's video is not started, so no window opens to stay empty (SDL's
+//! own pick there, its KMS/DRM driver, opens one that does, and has the thread look for events
+//! every millisecond: `crate::winsys`), and the host is told so on stderr (`crate::told`).
 //!
 //! Where SDL's video does not start (no Wayland compositor and no X server to reach on Linux, or
 //! none the GPU presents to), the reason is logged once, no window opens, the work posted is
-//! dropped, and the host's screens are none.
+//! dropped, the host's screens are none, and the UI thread ends.
 //!
 //! **The process's exit.** SDL's video's start and each job posted are steps of the exit gate
 //! ([`reims_vgpu_vulkan::exit_gate`]), each job's begun where it was posted, since each may call a
@@ -245,17 +247,31 @@ fn set_hints() {
 const PRESENTS_TO_NEITHER: &str = "this GPU cannot show a window on this desktop: it presents to \
                                    neither its Wayland compositor nor its X server";
 
+/// What the host is told where the session has no window system to show a window on.
+const NO_WINDOW_SYSTEM: &str = "there is no desktop here to show a window on: neither a Wayland \
+                                compositor nor an X server";
+
 /// Starts SDL's video, through the window system `sink`'s GPU presents to (the module doc):
 /// whether it started.
 fn start_video(sink: Option<&dyn FrameSink>) -> bool {
     set_hints();
-    let choice = super::super::window_system(sink);
-    if choice == Choice::Neither {
+    start_video_through(super::super::window_system(sink))
+}
+
+/// Starts SDL's video through `choice`, SDL's settings set, or does not start it where the
+/// choice opens no window, logged and told (the module doc): whether it started.
+fn start_video_through(choice: Choice) -> bool {
+    let none = match choice {
+        Choice::Neither => Some(PRESENTS_TO_NEITHER),
+        Choice::NoWindowSystem => Some(NO_WINDOW_SYSTEM),
+        Choice::Sdls | Choice::X11 => None,
+    };
+    if let Some(why) = none {
         log::warn!(
             target: "reims_vgpu_window",
-            "SDL's video does not start: {PRESENTS_TO_NEITHER}, so no window opens"
+            "SDL's video does not start: {why}, so no window opens"
         );
-        told::none(PRESENTS_TO_NEITHER);
+        told::none(why);
         return false;
     }
     if let Some(driver) = choice.driver() {
@@ -548,6 +564,18 @@ fn mode_pixels(points: i32, density: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the session has neither a Wayland compositor nor an X server, SDL's video does not
+    /// start: SDL's own pick there, its KMS/DRM driver, opened a window that stayed empty, read
+    /// the host's input devices, and had the UI thread look for events every millisecond
+    /// (`crate::winsys`'s module doc)
+    #[test]
+    fn sdl_s_video_does_not_start_where_the_session_has_no_window_system() {
+        assert!(!start_video_through(Choice::NoWindowSystem));
+        // SAFETY: asks SDL's state alone, from any thread.
+        let started = unsafe { SDL_WasInit(SDL_INIT_VIDEO) };
+        assert_eq!(started.0, 0, "SDL's video not started");
+    }
 
     /// The hook reads an X focus event's fields where Xlib lays them out on a 64-bit host
     #[cfg(target_os = "linux")]

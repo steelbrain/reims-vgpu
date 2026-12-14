@@ -763,7 +763,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   run on that thread, one at a time. SDL installs no signal handlers, so
   Ctrl+C in QEMU's terminal ends QEMU as before. Without a Wayland
   compositor or an X server, no window opens, the guest runs headless, and
-  the reason is logged once. `manual`
+  the reason is logged once.
+  `test: winsys::a_session_with_no_window_system_opens_no_window`,
+  `test: native::sdl_thread::ui::sdl_s_video_does_not_start_where_the_session_has_no_window_system`,
+  `manual`
 - The window system: once, before the first window opens, its GPU is asked
   whether it presents to a window of the session's Wayland compositor, and
   where it does not, to one of its X server: a window made for the question

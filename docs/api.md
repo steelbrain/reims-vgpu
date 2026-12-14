@@ -307,7 +307,10 @@ compositor, and the X server where it does not present to the compositor; each a
 the first window opens, of a window made for the question and never shown, as the swapchain asks
 of a window's surface), no window opens, and the process writes
 `reims-vgpu: no window: this GPU cannot show a window on this desktop: ...` once
-(`reims-vgpu-window`'s `winsys`). Where the GPU does not present to the compositor's window,
+(`reims-vgpu-window`'s `winsys`). Where the session has neither a Wayland compositor nor an X
+server, no window opens either, and the process writes
+`reims-vgpu: no window: there is no desktop here to show a window on: ...` once: SDL's own pick
+there, its KMS/DRM driver, would open a window that stays empty. Where the GPU does not present to the compositor's window,
 each no-window line ends with `; the desktop is drawn on DRM node <major>:<minor>`, the GPU the
 compositor composites on as its dma-buf feedback names it, which can show a window there.
 Where the GPU presents to the compositor, SDL picks the window system as it does on its own

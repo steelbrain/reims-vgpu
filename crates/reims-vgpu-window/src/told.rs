@@ -9,7 +9,7 @@
 //!   watch): the window system has not shown it yet, which it does once a screen is on, or, with
 //!   a screen on, may not do for this GPU's window ([`NOT_OPENED`]);
 //! - [`NONE`], once a process, where no window opens at all because the GPU presents to no
-//!   window system of the host's session (`crate::winsys`).
+//!   window system of the host's session, or the session has none (`crate::winsys`).
 //!
 //! A line ends with the reason, in words for the person at the host, and, where the window system
 //! named the GPU the host's desktop is drawn on ([`desktop_is_on`]: on Linux under Wayland, the
