@@ -104,6 +104,14 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
         // call is logged and its script answered.
         let outside = outside(&cmd);
         let encoded = match cmd {
+            BlitCmd::BarrierAfterQueueStages {
+                after_queue_stages,
+                before_stages,
+            } => self.blit_act(
+                Policy::Caught,
+                sel,
+                vec![Arg::U64(after_queue_stages), Arg::U64(before_stages)],
+            ),
             BlitCmd::CopyBufferToTexture {
                 source_buffer,
                 source_offset,

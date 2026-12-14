@@ -1614,9 +1614,11 @@ pub unsafe extern "C" fn rvg_graphics_snapshot_free(data: *mut u8, len: usize) {
 /// Private blocks, each block taken again at its GPU address and given its bytes. It calls
 /// `pool_add` on the calling thread for each pool piece, at its guest address, and waits for
 /// the GPU's work. A load that succeeds leaves the device running. Bytes that are not a
-/// snapshot are refused with the device as it was, and any later refusal leaves it stopped.
+/// snapshot, and a snapshot whose guest took a device feature this device does not offer,
+/// are refused with the device as it was, and any later refusal leaves it stopped.
 /// Refusals: RVG_ERR_INVALID_ARGUMENT for NULL `data` with a length, bytes that are not a
-/// snapshot or not one of this device's form, and a pool piece with no capture of its block;
+/// snapshot or not one of this device's form, a snapshot whose guest took a device feature
+/// this device does not offer, and a pool piece with no capture of its block;
 /// RVG_ERR_HOST_RESOURCES where the device has no pool and the snapshot has pieces, or a block,
 /// object or shown surface cannot be made again.
 ///

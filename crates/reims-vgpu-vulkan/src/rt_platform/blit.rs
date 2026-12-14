@@ -645,6 +645,9 @@ fn encode(
     let sel = cmd.selector();
     match cmd {
         BlitCmd::EndEncoding => {}
+        // Nothing to record: rt runs the encoder's commands after the queue's work encoded
+        // before them, all stages after all stages (render.rs's arm says how).
+        BlitCmd::BarrierAfterQueueStages { .. } => {}
         BlitCmd::CopyBufferToTexture {
             source_buffer,
             source_offset,

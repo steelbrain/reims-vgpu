@@ -48,6 +48,12 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         );
         let sel = cmd.selector();
         let encoded = match cmd {
+            RenderCmd::BarrierAfterQueueStages { after_queue_stages, before_stages } => {
+        self.render_act(Policy::Caught,
+            sel,
+            vec![Arg::U64(after_queue_stages), Arg::U64(before_stages)],
+        )
+    }
             RenderCmd::DispatchThreadsPerTile { threads_per_tile } => {
         self.render_act(Policy::Caught, sel, vec![Arg::val(&threads_per_tile)])
     }

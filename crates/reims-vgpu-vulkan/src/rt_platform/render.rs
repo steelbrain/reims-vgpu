@@ -352,6 +352,16 @@ impl RtRenderEncoder {
             return Err(Stop::Metal("a command after endEncoding"));
         };
         match cmd {
+            // Nothing to record, on any encoder: rt runs each encoder's commands after the queue's
+            // work encoded before it, all stages after all stages, so a later command never
+            // waits for less than Metal's barrier asks. A pass's first barrier runs it after
+            // every earlier command; each blit command that reads or writes memory begins with a
+            // global barrier after every earlier command; a compute encoder that wrote owes one
+            // at its end, which the next command records; and each Vulkan command buffer ends
+            // with one, every queue's going to the device's one `VkQueue`
+            // (metal2vulkan-runtime's encoder docs). One pass holds a parallel pass's
+            // sub-encoders, so their barriers come after its first.
+            RenderCmd::BarrierAfterQueueStages { .. } => {}
             RenderCmd::DrawPrimitives {
                 primitive_type,
                 vertex_start,

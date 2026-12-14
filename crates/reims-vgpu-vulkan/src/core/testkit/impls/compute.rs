@@ -157,6 +157,14 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
         );
         let sel = cmd.selector();
         let encoded = match cmd {
+            ComputeCmd::BarrierAfterQueueStages {
+                after_queue_stages,
+                before_stages,
+            } => self.compute_act(
+                Policy::Caught,
+                sel,
+                vec![Arg::U64(after_queue_stages), Arg::U64(before_stages)],
+            ),
             ComputeCmd::DispatchThreadgroups {
                 threadgroups_per_grid,
                 threads_per_threadgroup,

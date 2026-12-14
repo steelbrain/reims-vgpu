@@ -868,6 +868,54 @@ fn driver_features_take_what_is_written_offered_and_known() {
     assert_eq!(guest.start_taking(Some(wanted)), wanted);
 }
 
+/// A snapshot holds the driver features its guest took, and a device whose host offers what the
+/// saving host did loads it, whatever was taken: the offer holds everything a save of a device
+/// made so can hold. A device whose host does not offer a bit the guest took (`QUEUE_BARRIER` of
+/// the low word, `QUEUE_COUNT` of the extended one, as a host built before each) names it and
+/// refuses the snapshot, as it was: its features untaken and the device not quiesced.
+#[test]
+fn a_snapshot_loads_only_where_the_device_offers_every_feature_its_guest_took() {
+    let barrier = u64::from(RGFX_FEATURE_QUEUE_BARRIER);
+    let count = RGFX_FEATURE_EXT_QUEUE_COUNT;
+    let offered = EVERY_FEATURE | RGFX_FEATURE_UNCHANGING_PAGES;
+    for (wanted, wanted_ext) in [(0, 0), (barrier, 0), (u64::MAX, 0), (u64::MAX, u32::MAX)] {
+        let mut saver = FakeGuest::offered_ext(offered, count);
+        let (taken, taken_ext) = saver.start_taking_ext(Some(wanted), wanted_ext);
+        saver.rig.device.quiesce().unwrap();
+        let snap = saver.rig.device.export_snapshot();
+        let what = format!("taken {taken:#x}, extended {taken_ext:#x}");
+        assert_eq!(
+            (snap.driver_features, snap.driver_features_ext),
+            (taken, taken_ext),
+            "{what}"
+        );
+
+        let mut same = FakeGuest::offered_ext(offered, count);
+        assert_eq!(same.rig.device.snapshot_unoffered(&snap), None, "{what}");
+        assert_eq!(same.rig.device.import_snapshot(&snap), Ok(()), "{what}");
+        assert_eq!(same.driver_features(), taken, "{what}");
+        assert_eq!(same.read(RGFX_REG_DRIVER_FEATURES_EXT), taken_ext, "{what}");
+
+        let older_hosts = [
+            (offered & !barrier, count, (taken & barrier, 0)),
+            (offered, 0, (0, taken_ext & count)),
+        ];
+        for (offered, offered_ext, unoffered) in older_hosts {
+            let mut older = FakeGuest::offered_ext(offered, offered_ext);
+            if unoffered == (0, 0) {
+                assert_eq!(older.rig.device.import_snapshot(&snap), Ok(()), "{what}");
+                continue;
+            }
+            let device = &older.rig.device;
+            assert_eq!(device.snapshot_unoffered(&snap), Some(unoffered), "{what}");
+            assert!(device.import_snapshot(&snap).is_err(), "{what}");
+            assert!(!device.is_quiesced(), "{what}");
+            assert_eq!(older.driver_features(), 0, "{what}");
+            assert_eq!(older.read(RGFX_REG_DRIVER_FEATURES_EXT), 0, "{what}");
+        }
+    }
+}
+
 /// Once the driver is ready, `DRIVER_FEATURES` writes are ignored until a reset, which clears it:
 /// the guest's `STATUS` 0 and the host's own.
 #[test]

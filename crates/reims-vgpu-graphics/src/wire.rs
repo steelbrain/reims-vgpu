@@ -140,8 +140,9 @@ pub const RGFX_FEATURE_QUIET_SCHEDULED: u32 = 1 << 3;
 /// completion ring and on a queue's created with [`RGFX_QUEUE_CONSUMED_DOORBELL`]. No host offers
 /// it yet.
 pub const RGFX_FEATURE_CONSUMED_DOORBELL: u32 = 1 << 4;
-/// `FEATURES_LO` bit 5, `QUEUE_BARRIER`: the host decodes
-/// [`RGFX_OP_QUEUE_BARRIER`](crate::ops::RGFX_OP_QUEUE_BARRIER). No host offers it yet.
+/// `FEATURES_LO` bit 5, `QUEUE_BARRIER`, which the guest takes through
+/// [`RGFX_REG_DRIVER_FEATURES_LO`]: the host decodes
+/// [`RGFX_OP_QUEUE_BARRIER`](crate::ops::RGFX_OP_QUEUE_BARRIER). Every host offers it.
 pub const RGFX_FEATURE_QUEUE_BARRIER: u32 = 1 << 5;
 /// `FEATURES_LO` bit 6, `CB_PARTS`: a queue's ring carries [`RGFX_CMD_COMMAND_BUFFER_PART`], and
 /// the host decodes [`RGFX_OP_RENDER_RESET_STATE`](crate::ops::render::RGFX_OP_RENDER_RESET_STATE).

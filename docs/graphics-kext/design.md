@@ -2619,7 +2619,14 @@ only where no negotiation can carry it.
   among them, and a sandbox that refuses the call, leave the process with no
   Metal device, logged: the bundle works by no guess at the words.
 - Bits 3-8 are named (`QUIET_SCHEDULED`, `CONSUMED_DOORBELL`, `QUEUE_BARRIER`,
-  `CB_PARTS`, `PAGES_BUFFERS`, `QUEUE_VECTORS`; `wire.rs`). Of them the host
+  `CB_PARTS`, `PAGES_BUFFERS`, `QUEUE_VECTORS`; `wire.rs`). Of them every host
+  offers bit 5, `QUEUE_BARRIER`: it carries out `RGFX_OP_QUEUE_BARRIER`, the
+  guest's `barrierAfterQueueStages:beforeStages:`, on the open render, compute
+  or blit encoder at the op's place, a parallel pass's own and its
+  sub-encoders' on its one render encoder. The op with none of the three open
+  faults the buffer, and in a pass skipped whole it is dropped with the pass.
+  A snapshot whose guest took a feature the loading device does not offer, as
+  one built before it, is refused at the load, the device as it was. The host
   offers bit 7, `PAGES_BUFFERS`, where it offers `SURFACE_PAGES`, and the kext
   takes it: a process's no-copy buffers lie over its own pages, wired by the
   kext in a pages block (selector 4, "The accelerator's user client";

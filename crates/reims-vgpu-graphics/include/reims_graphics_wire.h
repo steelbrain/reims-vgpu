@@ -195,8 +195,8 @@
 // Op `QUEUE_BARRIER` ([`RgfxOpQueueBarrier`]), where the host offers
 // [`RGFX_FEATURE_QUEUE_BARRIER`](crate::wire::RGFX_FEATURE_QUEUE_BARRIER):
 // `barrierAfterQueueStages:beforeStages:` on the open render, compute or blit encoder, at the
-// point the op stands. No host offers the feature yet, and a host without it faults the buffer at
-// the op, as at any tag it does not know.
+// point the op stands, a parallel pass's on its one render encoder. With none of the three open,
+// it faults the buffer, and so does a host without the feature, as at any tag it does not know.
 #define RGFX_OP_QUEUE_BARRIER 10
 
 // Op `SCHEDULED_WANTED` (no body), where the guest took
@@ -1203,8 +1203,9 @@
 // it yet.
 #define RGFX_FEATURE_CONSUMED_DOORBELL (1 << 4)
 
-// `FEATURES_LO` bit 5, `QUEUE_BARRIER`: the host decodes
-// [`RGFX_OP_QUEUE_BARRIER`](crate::ops::RGFX_OP_QUEUE_BARRIER). No host offers it yet.
+// `FEATURES_LO` bit 5, `QUEUE_BARRIER`, which the guest takes through
+// [`RGFX_REG_DRIVER_FEATURES_LO`]: the host decodes
+// [`RGFX_OP_QUEUE_BARRIER`](crate::ops::RGFX_OP_QUEUE_BARRIER). Every host offers it.
 #define RGFX_FEATURE_QUEUE_BARRIER (1 << 5)
 
 // `FEATURES_LO` bit 6, `CB_PARTS`: a queue's ring carries [`RGFX_CMD_COMMAND_BUFFER_PART`], and

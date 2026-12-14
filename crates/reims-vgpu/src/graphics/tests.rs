@@ -11081,6 +11081,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
         | RGFX_FEATURE_SUBMIT_ROOM
         | RGFX_FEATURE_ICB_SLOTS
         | RGFX_FEATURE_COMMIT_ORDER
+        | RGFX_FEATURE_QUEUE_BARRIER
         | RGFX_FEATURE_HOST_TIME
         | RGFX_FEATURE_MANAGED_TEXTURE_SLABS
         | RGFX_FEATURE_MANAGED_BUFFER_SLABS
@@ -11098,6 +11099,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
             | RGFX_FEATURE_SUBMIT_ROOM
             | RGFX_FEATURE_ICB_SLOTS
             | RGFX_FEATURE_COMMIT_ORDER
+            | RGFX_FEATURE_QUEUE_BARRIER
             | RGFX_FEATURE_HOST_TIME
             | RGFX_FEATURE_MANAGED_TEXTURE_SLABS
             | RGFX_FEATURE_MANAGED_BUFFER_SLABS
@@ -11216,6 +11218,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
             | RGFX_FEATURE_SUBMIT_ROOM
             | RGFX_FEATURE_ICB_SLOTS
             | RGFX_FEATURE_COMMIT_ORDER
+            | RGFX_FEATURE_QUEUE_BARRIER
             | RGFX_FEATURE_HOST_TIME
             | RGFX_FEATURE_MANAGED_TEXTURE_SLABS
             | RGFX_FEATURE_MANAGED_BUFFER_SLABS
@@ -17212,6 +17215,107 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
         .collect();
     assert_eq!(refused.len(), 1, "{lines:?}");
     assert!(refused[0].contains("1 GPU object"), "{lines:?}");
+}
+
+/// Every host offers `QUEUE_BARRIER` in `FEATURES_LO`, and the guest's driver takes it or not: a
+/// `DRIVER_FEATURES_LO` write of the offer reads back with it, and one of the offer without it, as
+/// a kext built before the feature writes, reads back without it.
+#[test]
+fn queue_barrier_is_offered_and_taken_only_where_written() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let device = headless(&raised);
+    let offered = device.mmio_read(RGFX_REG_FEATURES_LO.into());
+    assert_ne!(offered & RGFX_FEATURE_QUEUE_BARRIER, 0);
+    for wanted in [offered, offered & !RGFX_FEATURE_QUEUE_BARRIER] {
+        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+        device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), wanted);
+        let taken = device.mmio_read(RGFX_REG_DRIVER_FEATURES_LO.into());
+        assert_eq!(
+            taken & RGFX_FEATURE_QUEUE_BARRIER,
+            wanted & RGFX_FEATURE_QUEUE_BARRIER,
+            "{wanted:#x} written"
+        );
+    }
+}
+
+/// A snapshot's load takes the driver features the saving device's guest took: a device made as
+/// it was loads a snapshot whose guest took nothing, and one whose guest took every feature
+/// offered (`QUEUE_BARRIER` among them), and reads back what was taken. A snapshot whose guest
+/// took a feature the device does not offer (`MULTI_DISPLAY`, which a device of one display does
+/// not) is refused as not this device's, with one error line naming the bit and the device as it
+/// was: nothing taken, nothing quiesced.
+#[test]
+fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not_offer() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let raised = Arc::new(AtomicU32::new(0));
+    let taken = |device: &GraphicsDevice<FakePlatform>| {
+        let lo = device.mmio_read(RGFX_REG_DRIVER_FEATURES_LO.into());
+        let hi = device.mmio_read(RGFX_REG_DRIVER_FEATURES_HI.into());
+        let ext = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
+        (u64::from(lo) | (u64::from(hi) << 32), ext)
+    };
+    let saved = |take_all: bool| {
+        let saver = headless(&raised);
+        saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+        if take_all {
+            for (offer, take) in [
+                (RGFX_REG_FEATURES_LO, RGFX_REG_DRIVER_FEATURES_LO),
+                (RGFX_REG_FEATURES_HI, RGFX_REG_DRIVER_FEATURES_HI),
+                (RGFX_REG_FEATURES_EXT, RGFX_REG_DRIVER_FEATURES_EXT),
+            ] {
+                saver.mmio_write(take.into(), saver.mmio_read(offer.into()));
+            }
+        }
+        saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+        (saver.snapshot_save().unwrap(), taken(&saver))
+    };
+
+    let (none, none_taken) = saved(false);
+    assert_eq!(none_taken, (0, 0));
+    let loader = headless(&raised);
+    assert_eq!(loader.snapshot_load(&none), Ok(()));
+    assert_eq!(taken(&loader), (0, 0));
+
+    let (all, all_taken) = saved(true);
+    let loader = headless(&raised);
+    assert_eq!(loader.snapshot_load(&all), Ok(()));
+    assert_eq!(taken(&loader), all_taken);
+
+    let mut snap = snapshot::VgpuSnapshot::decode(&all).unwrap();
+    let mut dev_slice: &[u8] = &snap.device_snapshot;
+    let mut dev_snap =
+        reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice).unwrap();
+    dev_snap.driver_features |= RGFX_FEATURE_MULTI_DISPLAY;
+    snap.device_snapshot.clear();
+    dev_snap.encode(&mut snap.device_snapshot);
+    let loader = headless(&raised);
+    let offered_hi = loader.mmio_read(RGFX_REG_FEATURES_HI.into());
+    assert_eq!(
+        (u64::from(offered_hi) << 32) & RGFX_FEATURE_MULTI_DISPLAY,
+        0
+    );
+    let refused = loader.snapshot_load(&snap.encode());
+    logging::clear_hook();
+    assert_eq!(refused, Err(Error::InvalidArgument));
+    assert!(!loader.device.is_quiesced());
+    assert_eq!(taken(&loader), (0, 0));
+    let lines = lines.lock().clone();
+    let refusals: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains("snapshot load refused"))
+        .collect();
+    assert_eq!(refusals.len(), 1, "{lines:?}");
+    assert!(
+        refusals[0].contains(&format!("{RGFX_FEATURE_MULTI_DISPLAY:#x}")),
+        "{lines:?}"
+    );
+    assert_ne!(all_taken.0 & u64::from(RGFX_FEATURE_QUEUE_BARRIER), 0);
 }
 
 /// A snapshot's check gives the save's refusal of a device whose guest holds a GPU object, with

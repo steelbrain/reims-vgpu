@@ -2503,6 +2503,21 @@ impl Device {
         })
     }
 
+    /// The driver feature bits a snapshot ([`Self::export_snapshot`]) holds taken that this device
+    /// does not offer a driver that took them: the `DRIVER_FEATURES` bits outside those it offers
+    /// ([`KNOWN_FEATURES`], [`Host::features`]), and the `DRIVER_FEATURES_EXT` bits outside those
+    /// it offers to take ([`TAKEN_EXT_FEATURES`]). The guest's driver uses what it took, and this
+    /// device would not carry it out, so [`Self::import_snapshot`] refuses such a snapshot.
+    /// `None` where it offers them all, as it does for every snapshot a device made as it was
+    /// wrote.
+    pub fn snapshot_unoffered(&self, snap: &crate::snapshot::DeviceSnapshot) -> Option<(u64, u32)> {
+        let shared = &self.shared;
+        let taken = snap.driver_features;
+        let lo_hi = taken & !(KNOWN_FEATURES & shared.offered_to(taken));
+        let ext = snap.driver_features_ext & !(shared.features_ext() & TAKEN_EXT_FEATURES);
+        (lo_hi != 0 || ext != 0).then_some((lo_hi, ext))
+    }
+
     /// How many command queues have a per-queue ring and service thread: the tests check a
     /// `QUEUE_CREATE` with valid ring parameters made one.
     pub fn queue_count(&self) -> usize {
@@ -2746,11 +2761,16 @@ impl Device {
         self.shared.export_snapshot()
     }
 
-    /// Restores device state on a freshly created device (after QEMU restored BAR2).
+    /// Restores device state on a freshly created device (after QEMU restored BAR2). Refused, with
+    /// the device as it was, where the snapshot holds a driver feature taken that this device does
+    /// not offer ([`Self::snapshot_unoffered`]).
     pub fn import_snapshot(
         &self,
         snap: &crate::snapshot::DeviceSnapshot,
     ) -> Result<(), &'static str> {
+        if self.snapshot_unoffered(snap).is_some() {
+            return Err("snapshot's driver took a feature this device does not offer");
+        }
         self.shared.import_snapshot(snap)
     }
 }

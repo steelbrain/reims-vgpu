@@ -607,6 +607,7 @@ pub(super) fn compute_refusal(
             nil.then_some(Refusal::Nil)
         }),
         ComputeCmd::EndEncoding
+        | ComputeCmd::BarrierAfterQueueStages { .. }
         | ComputeCmd::CompressedTextureReinterpretationFlush
         | ComputeCmd::MemoryBarrierWithResources { .. }
         | ComputeCmd::MemoryBarrierWithScope { .. }

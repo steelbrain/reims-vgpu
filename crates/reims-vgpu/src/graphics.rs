@@ -95,15 +95,16 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_MESH_PIPELINES, RGFX_FEATURE_OPENCL_MODE, RGFX_FEATURE_PAGES_16K,
     RGFX_FEATURE_PAGES_BUFFERS, RGFX_FEATURE_PIPELINE_ANSWERS, RGFX_FEATURE_PIPELINE_KEYS,
     RGFX_FEATURE_POINTER_MOTION, RGFX_FEATURE_POOL, RGFX_FEATURE_POOL_ADDRESSES,
-    RGFX_FEATURE_PRIVATE_BLOCKS, RGFX_FEATURE_PRIVATE_RENDER_STATE, RGFX_FEATURE_RATE_MAPS,
-    RGFX_FEATURE_READ_ONLY_PAGES, RGFX_FEATURE_SCHEDULED_ASK, RGFX_FEATURE_SHARED_EVENT_NAMES,
-    RGFX_FEATURE_SMALL_ID_CHUNKS, RGFX_FEATURE_SUBMIT_ROOM, RGFX_FEATURE_SURFACE_CACHE,
-    RGFX_FEATURE_SURFACE_CACHE_EVERY, RGFX_FEATURE_SURFACE_CACHE_REFUSED,
-    RGFX_FEATURE_SURFACE_DEFERRED, RGFX_FEATURE_SURFACE_DEFERRED_ASK,
-    RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER, RGFX_FEATURE_SURFACE_PAGES,
-    RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
-    RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
-    RGFX_FEATURE_VT_MESSAGES, RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_CHUNKS, RGFX_SCANOUTS_SPAN,
+    RGFX_FEATURE_PRIVATE_BLOCKS, RGFX_FEATURE_PRIVATE_RENDER_STATE, RGFX_FEATURE_QUEUE_BARRIER,
+    RGFX_FEATURE_RATE_MAPS, RGFX_FEATURE_READ_ONLY_PAGES, RGFX_FEATURE_SCHEDULED_ASK,
+    RGFX_FEATURE_SHARED_EVENT_NAMES, RGFX_FEATURE_SMALL_ID_CHUNKS, RGFX_FEATURE_SUBMIT_ROOM,
+    RGFX_FEATURE_SURFACE_CACHE, RGFX_FEATURE_SURFACE_CACHE_EVERY,
+    RGFX_FEATURE_SURFACE_CACHE_REFUSED, RGFX_FEATURE_SURFACE_DEFERRED,
+    RGFX_FEATURE_SURFACE_DEFERRED_ASK, RGFX_FEATURE_SURFACE_DEFERRED_CARRY,
+    RGFX_FEATURE_SURFACE_ORDER, RGFX_FEATURE_SURFACE_PAGES, RGFX_FEATURE_SURFACE_REFILL,
+    RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA, RGFX_FEATURE_UNCHANGING_PAGES,
+    RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN, RGFX_FEATURE_VT_MESSAGES,
+    RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_CHUNKS, RGFX_SCANOUTS_SPAN,
     RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
     RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET, RGFX_VIDEO_CAPS_OUTPUT_CACHED,
     RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
@@ -972,7 +973,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // host carries the display pipe's colour out (`DISPLAY_COLOR`), its window drawing
             // through it, names the shared events one process hands another
             // (`SHARED_EVENT_NAMES`), and tells the guest its window's screen's scale
-            // (`DISPLAY_SCALE`). A host whose GPU answers Metal3 makes mesh render pipelines
+            // (`DISPLAY_SCALE`). Every host carries out `barrierAfterQueueStages:beforeStages:`
+            // where the guest writes it, on the encoder it stands in (`QUEUE_BARRIER`), so a
+            // queue need not order its encoders with fences of its own. A host whose GPU answers
+            // Metal3 makes mesh render pipelines
             // and draws them (`MESH_PIPELINES`). A host whose device makes compute pipelines of
             // OpenCL mode links an OpenCL kernel's function the bundle names so (`OPENCL_MODE`). A
             // host whose device takes the private render state Apple's OpenGL renderer sets makes
@@ -1020,6 +1024,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let features = u64::from(RGFX_FEATURE_CB_SUBMITTED)
                 | u64::from(RGFX_FEATURE_SURFACE_ORDER)
                 | u64::from(RGFX_FEATURE_COMMIT_ORDER)
+                | u64::from(RGFX_FEATURE_QUEUE_BARRIER)
                 | u64::from(RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS)
                 | u64::from(RGFX_FEATURE_UNSHARED_QUEUES)
                 | u64::from(RGFX_FEATURE_SUBMIT_ROOM)
@@ -2152,9 +2157,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Loads a snapshot [`Self::snapshot_save`] wrote into a device made for it in a new host
     /// process: the device's state, the pool's pieces and the Private blocks, each block taken
     /// again at its GPU address and given its bytes, and the records an older snapshot carries
-    /// (the `snapshot` module's doc). Bytes that are not a snapshot, and a quiesce refused
-    /// ([`Self::quiesce`]), are refused with the device as it was; any later refusal leaves it
-    /// quiesced, and a load that succeeds leaves it running.
+    /// (the `snapshot` module's doc). Bytes that are not a snapshot, a snapshot whose guest's
+    /// driver took a feature this device does not offer
+    /// ([`reims_vgpu_graphics::Device::snapshot_unoffered`], with one error line naming the
+    /// bits), and a quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
+    /// any later refusal leaves it quiesced, and a load that succeeds leaves it running.
     pub fn snapshot_load(&self, data: &[u8]) -> Result<(), Error> {
         entry::run(|_| {
             let snap = snapshot::VgpuSnapshot::decode(data).ok_or(Error::InvalidArgument)?;
@@ -2162,6 +2169,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let dev_snap = reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice)
                 .ok_or(Error::InvalidArgument)?;
             if !dev_slice.is_empty() {
+                return Err(Error::InvalidArgument);
+            }
+            if let Some((lo_hi, ext)) = self.device.snapshot_unoffered(&dev_snap) {
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot load refused: its guest's driver took feature bits {lo_hi:#x} and \
+                     extended feature bits {ext:#x}, which this device does not offer"
+                );
                 return Err(Error::InvalidArgument);
             }
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;

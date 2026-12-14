@@ -125,15 +125,16 @@ use reims_vgpu_graphics::ops::{
     RGFX_OP_COMMIT_ORDER, RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_COMPUTE,
     RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_BEGIN_VIDEO, RGFX_OP_ENCODER_END,
     RGFX_OP_GROUP_BLIT, RGFX_OP_GROUP_COMPUTE, RGFX_OP_GROUP_FRAMING, RGFX_OP_GROUP_RENDER,
-    RGFX_OP_GROUP_VIDEO, RGFX_OP_GUEST_TIMES, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED,
-    RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT,
-    RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_RATE_MAP,
+    RGFX_OP_GROUP_VIDEO, RGFX_OP_GUEST_TIMES, RGFX_OP_QUEUE_BARRIER, RGFX_OP_SIGNAL_EVENT,
+    RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN,
+    RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_RATE_MAP,
     RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE, RGFX_PASS_FLAG_SAMPLE_POSITIONS,
     RGFX_PASS_FLAG_VISIBILITY_RESULT, RGFX_PASS_MAX_SAMPLE_POSITIONS,
     RGFX_RENDER_PASS_COLOR_OFFSET, RgfxCommandBuffer, RgfxComputePassDesc, RgfxOpEvent,
-    RgfxOpHeader, RgfxOpSurfaceUse, RgfxOpVideoPass, RgfxRenderPassColorAttachment,
-    RgfxRenderPassDesc, RgfxRenderPassRateMap, RgfxRenderPassSamplePositions,
-    RgfxRenderPassVisibility, RgfxSurfaceOrderWait, RgfxUploadWritten, op_group,
+    RgfxOpHeader, RgfxOpQueueBarrier, RgfxOpSurfaceUse, RgfxOpVideoPass,
+    RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassRateMap,
+    RgfxRenderPassSamplePositions, RgfxRenderPassVisibility, RgfxSurfaceOrderWait,
+    RgfxUploadWritten, op_group,
 };
 use reims_vgpu_graphics::trip;
 use reims_vgpu_graphics::wire::{
@@ -4558,6 +4559,45 @@ impl<P: Platform> GraphicsDecoder<P> {
                     None => return Err(op_fault("ENCODER_END with no open encoder")),
                 }
             }
+            // `barrierAfterQueueStages:beforeStages:` on the open render, compute or blit encoder,
+            // at the op's place (`RGFX_FEATURE_QUEUE_BARRIER`): a parallel pass's own and its
+            // sub-encoders' stand in its one render encoder. Dropped in an encoder skipped whole
+            // ([`refused`], [`unmade`]); with none of the three open, it faults the buffer.
+            RGFX_OP_QUEUE_BARRIER => {
+                let op = RgfxOpQueueBarrier::read_from_prefix(body)
+                    .map(|(op, _)| op)
+                    .map_err(|_| op_fault("QUEUE_BARRIER: body too short"))?;
+                let (after_queue_stages, before_stages) = (op.after_stages, op.before_stages);
+                match encoder.as_ref() {
+                    Some(OpenEncoder::Render(enc, _)) => {
+                        let cmd = RenderCmd::BarrierAfterQueueStages {
+                            after_queue_stages,
+                            before_stages,
+                        };
+                        enc.encode(ON, cmd)?.go_on();
+                    }
+                    Some(OpenEncoder::Compute(enc, _)) => {
+                        let cmd = ComputeCmd::BarrierAfterQueueStages {
+                            after_queue_stages,
+                            before_stages,
+                        };
+                        enc.encode(ON, cmd)?.go_on();
+                    }
+                    Some(OpenEncoder::Blit(enc)) => {
+                        let cmd = BlitCmd::BarrierAfterQueueStages {
+                            after_queue_stages,
+                            before_stages,
+                        };
+                        enc.encode(ON, cmd)?.go_on();
+                    }
+                    Some(OpenEncoder::Skipped(_)) => {}
+                    Some(OpenEncoder::Video(_)) | None => {
+                        return Err(op_fault(
+                            "QUEUE_BARRIER with no render, compute or blit encoder open",
+                        ));
+                    }
+                }
+            }
             RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT => {
                 let signal = tag == RGFX_OP_SIGNAL_EVENT;
                 let name = if signal { "SIGNAL_EVENT" } else { "WAIT_EVENT" };
@@ -4962,17 +5002,18 @@ const DEALT_BEHIND_WORK: usize = 2;
 /// follows ([`encoder_follows`]), that ends `chunk_bytes` of ops after the last cut or more (a
 /// `most`th of the stream, where that is more), into `most` chunks at most; where it holds
 /// [`DEAL_MIN_ENCODERS`] encoders and `min_bytes` of ops at least, every one of them a render or
-/// blit encoder or an op the walk reads before it starts (`SURFACE_USE`, `SUBMITTED`,
-/// `SURFACE_ORDER`, `COMMIT_ORDER`, `GUEST_TIMES`), and none of them a pass of a rasterization
-/// rate map, an indirect command buffer's execution, reset, copy or optimization, or a residency
-/// of resources (`useResource:`, which may name an indirect command buffer): what each of those
-/// does keeps the platform's progress of the command buffer, or commands read at its commit,
-/// which keep it whole (the Vulkan platform's `CommandBufferObject::splits`). So no event's
-/// signal or wait, compute or video encoder, rate map or indirect command buffer lies in any
-/// chunk, every chunk holds an encoder, and the platform cuts the buffer at each chunk's end, or
-/// keeps it whole only where it fails from an encoder in it on ([`PartCut`]). `None` otherwise,
-/// and for a stream that does not parse, which the walk then faults at. Reads each op's header,
-/// and a render pass's flags; a stream shorter than `min_bytes` is not read.
+/// blit encoder, its `QUEUE_BARRIER`s among its ops, or an op the walk reads before it starts
+/// (`SURFACE_USE`, `SUBMITTED`, `SURFACE_ORDER`, `COMMIT_ORDER`, `GUEST_TIMES`), and none of them a
+/// pass of a rasterization rate map, an indirect command buffer's execution, reset, copy or
+/// optimization, or a residency of resources (`useResource:`, which may name an indirect command
+/// buffer): what each of those does keeps the platform's progress of the command buffer, or
+/// commands read at its commit, which keep it whole (the Vulkan platform's
+/// `CommandBufferObject::splits`). So no event's signal or wait, compute or video encoder, rate map
+/// or indirect command buffer lies in any chunk, every chunk holds an encoder, and the platform
+/// cuts the buffer at each chunk's end, or keeps it whole only where it fails from an encoder in it
+/// on ([`PartCut`]). `None` otherwise, and for a stream that does not parse, which the walk then
+/// faults at. Reads each op's header, and a render pass's flags; a stream shorter than `min_bytes`
+/// is not read.
 fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option<Vec<usize>> {
     if ops.len() < min_bytes || most < 2 {
         return None;
@@ -5009,7 +5050,8 @@ fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option
             | RGFX_OP_SURFACE_ORDER
             | RGFX_OP_COMMIT_ORDER
             | RGFX_OP_GUEST_TIMES
-            | RGFX_OP_UPLOADS_WRITTEN => {}
+            | RGFX_OP_UPLOADS_WRITTEN
+            | RGFX_OP_QUEUE_BARRIER => {}
             RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER
             | RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT
             | RGFX_OP_RENDER_USE_RESOURCES
@@ -8994,6 +9036,149 @@ mod tests {
         assert_eq!(answered, [(160, RGFX_CB_OK)], "completed as it would have");
     }
 
+    /// A `QUEUE_BARRIER` op whose stages are `after_stages` and `before_stages`.
+    fn queue_barrier_op(after_stages: u64, before_stages: u64) -> Vec<u8> {
+        let body = RgfxOpQueueBarrier {
+            after_stages,
+            before_stages,
+        };
+        op(RGFX_OP_QUEUE_BARRIER, body.as_bytes())
+    }
+
+    /// A `QUEUE_BARRIER` reaches the open encoder as `barrierAfterQueueStages:beforeStages:`, its
+    /// stages as the guest wrote them, at its place among the encoder's commands. In a parallel
+    /// pass's stream, the pass's own after its begin and a sub-encoder's in its segment, between
+    /// draws, both on its one render encoder, its draws sent together or an op at a time; in a
+    /// compute encoder before its dispatch, and in a blit encoder before its fill.
+    #[test]
+    fn a_queue_barrier_reaches_its_encoder_at_its_place() {
+        use reims_vgpu_graphics::ops::blit::{RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer};
+        use reims_vgpu_graphics::ops::compute::{
+            RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RgfxComputeOpDispatchThreadgroups,
+        };
+        const BARRIER: &str = "barrierAfterQueueStages:beforeStages:";
+        const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
+        const DISPATCH: &str = "dispatchThreadgroups:threadsPerThreadgroup:";
+        const FILL: &str = "fillBuffer:range:value:";
+        const END: &str = "endEncoding";
+        let parallel = pass_of(
+            &[
+                queue_barrier_op(1, 2),
+                draw_ops(2, 0, 0),
+                queue_barrier_op(4, 8),
+                draw_ops(2, 16, 3),
+            ]
+            .concat(),
+        );
+        let dispatch = RgfxComputeOpDispatchThreadgroups {
+            threadgroups_width: 1,
+            threadgroups_height: 1,
+            threadgroups_depth: 1,
+            threads_width: 1,
+            threads_height: 1,
+            threads_depth: 1,
+        };
+        let compute = [
+            op(
+                RGFX_OP_ENCODER_BEGIN_COMPUTE,
+                RgfxComputePassDesc::default().as_bytes(),
+            ),
+            queue_barrier_op(2, 1),
+            op(RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, dispatch.as_bytes()),
+            op(RGFX_OP_ENCODER_END, &[]),
+        ]
+        .concat();
+        let fill = RgfxBlitOpFillBuffer {
+            buffer_obj_id: 2,
+            range_location: 0,
+            range_length: 256,
+            value: 7,
+            ..RgfxBlitOpFillBuffer::default()
+        };
+        let blit = [
+            op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+            queue_barrier_op(4, 4),
+            op(RGFX_OP_BLIT_FILL_BUFFER, fill.as_bytes()),
+            op(RGFX_OP_ENCODER_END, &[]),
+        ]
+        .concat();
+        let stages = |after: u64, before: u64| (BARRIER, vec![Arg::U64(after), Arg::U64(before)]);
+        let cases = [
+            (
+                "a parallel pass",
+                parallel,
+                vec![stages(1, 2), (DRAW, vec![]), stages(4, 8), (DRAW, vec![])],
+            ),
+            (
+                "a compute encoder",
+                compute,
+                vec![stages(2, 1), (DISPATCH, vec![])],
+            ),
+            ("a blit encoder", blit, vec![stages(4, 4), (FILL, vec![])]),
+        ];
+        for (case, ops, want) in cases {
+            for gathers in [true, false] {
+                let (answer, calls) = walked(&ops, gathers, &|_| {});
+                assert_eq!(answer, "Ok(Ok(()))", "{case}, gathers {gathers}");
+                // The barriers with their stages, and the commands around them by name.
+                let seen: Vec<(&str, Vec<Arg>)> = (calls.into_iter())
+                    .filter(|(sel, _)| [BARRIER, DRAW, DISPATCH, FILL, END].contains(sel))
+                    .map(|(sel, args)| (sel, if sel == BARRIER { args } else { vec![] }))
+                    .collect();
+                let mut want = want.clone();
+                want.push((END, vec![]));
+                assert_eq!(seen, want, "{case}, gathers {gathers}");
+            }
+        }
+    }
+
+    /// A `QUEUE_BARRIER` in a pass skipped whole (one the platform makes no encoder of, as one
+    /// naming an object whose create the host refused) is dropped with the pass's other ops, and
+    /// the buffer completes; one with no render, compute or blit encoder open, between encoders,
+    /// and one whose body is short of its two stages, fault the walk.
+    #[test]
+    fn a_queue_barrier_outside_an_encoder_faults_and_in_a_skipped_one_is_dropped() {
+        use reims_vgpu_vulkan::core::platform::types::NsErrorText;
+        const BARRIER: &str = "barrierAfterQueueStages:beforeStages:";
+        let skipped = pass_of(&[queue_barrier_op(1, 2), draw_ops(2, 0, 0)].concat());
+        let gap = NsErrorText {
+            domain: "metal2vulkan-runtime".to_owned(),
+            code: 1,
+            description: "a pass the runtime renders none of".to_owned(),
+        };
+        let (answer, calls) = walked(&skipped, true, &|p| {
+            p.script().push(
+                "renderCommandEncoderWithDescriptor:",
+                Step::Gap(gap.clone()),
+            );
+        });
+        assert_eq!(answer, "Ok(Ok(()))");
+        assert!(!calls.iter().any(|(sel, _)| *sel == BARRIER), "{calls:?}");
+
+        let between = [render_ops(), queue_barrier_op(1, 2), render_ops()].concat();
+        let mut short = render_ops();
+        let end = op(RGFX_OP_ENCODER_END, &[]);
+        short.truncate(short.len() - end.len());
+        short.extend(op(RGFX_OP_QUEUE_BARRIER, &[0; 8]));
+        short.extend(end);
+        let cases = [
+            (
+                between,
+                "QUEUE_BARRIER with no render, compute or blit encoder open",
+            ),
+            (short, "QUEUE_BARRIER: body too short"),
+        ];
+        for (n, (ops, why)) in cases.into_iter().enumerate() {
+            let (p, mut dec) = setup();
+            let device = p.device();
+            let message = command_buffer_message(170 + n as u64, 80 + n as u64, &ops);
+            let fault = refusing(|| dec.decode(&device, &message)).unwrap_err();
+            let detail = fault.detail().unwrap_or_default().to_owned();
+            assert!(detail.contains(why), "{why}: {detail}");
+            p.world().complete_all(CompleteOn::Caller);
+        }
+    }
+
     /// A command buffer's completion record carries the GPU times the platform answers as its
     /// completed handler runs, in nanoseconds of the host's clock, which the guest bundle reports
     /// as `GPUStartTime` and `GPUEndTime`; a failed buffer the platform gives none of carries 0.
@@ -10379,6 +10564,105 @@ mod tests {
         let (early, bytes) = a_later_commit_on_another_queue::<reims_vgpu_vulkan::RtPlatform>();
         assert!(!early, "answered as submitted while its queue was held");
         assert!(bytes.iter().all(|&b| b == 0x5a));
+    }
+
+    /// On rt, through the decoder: a command buffer fills a buffer in one blit encoder and, in the
+    /// next, after a `QUEUE_BARRIER` of the blit stage (`MTLStageBlit`, 1 << 28) on both sides,
+    /// copies it into another, which then holds the fill's bytes. rt orders every encoder anyway,
+    /// so on rt this test holds that the op decodes in place and the read sees the write, not
+    /// that the op is what ordered it.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: real-time waits for the GPU's work
+    fn on_vulkan_a_queue_barrier_orders_a_read_after_an_earlier_encoder_s_write() {
+        use std::time::{Duration, Instant};
+
+        use reims_vgpu_graphics::ops::blit::{
+            RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER, RGFX_OP_BLIT_FILL_BUFFER,
+            RgfxBlitOpCopyBufferToBuffer, RgfxBlitOpFillBuffer,
+        };
+        use reims_vgpu_vulkan::RtPlatform;
+        use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+
+        use crate::platform::ApiPlatform as _;
+
+        const LEN: u64 = 1 << 20;
+        const BLIT: u64 = 1 << 28;
+        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let platform = RtPlatform::process();
+        let device = platform.metal_device(None).unwrap();
+        let mut dec = GraphicsDecoder::<RtPlatform>::new(
+            Arc::clone(&platform),
+            Arc::new(crate::platform::test_region(&*platform, 0x10000)),
+        );
+        let completed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&completed);
+        dec.set_completion_sink(Arc::new(move |m| sink.lock().push((m.cb_obj_id, m.status))));
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_QUEUE_CREATE,
+                size: size_of::<RgfxQueueCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 1,
+            ..RgfxQueueCreate::default()
+        };
+        assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
+        for obj_id in [10, 11] {
+            let buffer = RgfxBufferCreate {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_CMD_BUFFER_CREATE,
+                    size: size_of::<RgfxBufferCreate>() as u32,
+                    seqno: 0,
+                },
+                obj_id,
+                length: LEN,
+                ..RgfxBufferCreate::default()
+            };
+            assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
+        }
+        let fill = RgfxBlitOpFillBuffer {
+            buffer_obj_id: 10,
+            range_location: 0,
+            range_length: LEN,
+            value: 0x5a,
+            ..RgfxBlitOpFillBuffer::default()
+        };
+        let copy = RgfxBlitOpCopyBufferToBuffer {
+            source_buffer_obj_id: 10,
+            destination_buffer_obj_id: 11,
+            source_offset: 0,
+            destination_offset: 0,
+            size: LEN,
+        };
+        let ops = [
+            op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+            op(RGFX_OP_BLIT_FILL_BUFFER, fill.as_bytes()),
+            op(RGFX_OP_ENCODER_END, &[]),
+            op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+            queue_barrier_op(BLIT, BLIT),
+            op(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER, copy.as_bytes()),
+            op(RGFX_OP_ENCODER_END, &[]),
+        ]
+        .concat();
+        let message = command_buffer_on(1, 20, &ops);
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        let start = Instant::now();
+        while completed.lock().is_empty() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the buffer never completed"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*completed.lock(), [(20, RGFX_CB_OK)]);
+        let Some(ObjHandle::Buffer(out)) = dec.object(11) else {
+            panic!("no buffer 11");
+        };
+        // SAFETY: a Shared buffer of `LEN` bytes, read after the command buffer that wrote it
+        // completed.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(out.contents().as_ptr::<u8>(), LEN as usize) };
+        assert!(bytes.iter().all(|&b| b == 0x5a), "the copy read the fill");
     }
 
     /// A guest's queue whose create carries a count of 100 holds 100 command buffers begun and
@@ -15220,9 +15504,10 @@ mod tests {
 
     /// Where an op stream is cut into chunks dealt to two threads: at the end of each encoder that
     /// ends the least bytes of a chunk after the last cut, into the most chunks at most, where it
-    /// holds 8 render or blit encoders and the least bytes at least; never where it holds an
-    /// event's signal or wait, a compute or video encoder, a rasterization rate map's pass, an
-    /// indirect command buffer's command or a residency of resources.
+    /// holds 8 render or blit encoders and the least bytes at least, a queue barrier in them or
+    /// not; never where it holds an event's signal or wait, a compute or video encoder, a
+    /// rasterization rate map's pass, an indirect command buffer's command or a residency of
+    /// resources.
     #[test]
     fn deal_cuts_only_streams_of_render_and_blit_encoders() {
         let pass = render_ops().len();
@@ -15253,6 +15538,20 @@ mod tests {
             "under the least bytes"
         );
         assert_eq!(deal(&passes(7), 0, 0, 64), None, "7 encoders");
+        // Each pass with a `QUEUE_BARRIER` after its begin, as the guest writes one at its call.
+        let begin = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin_render_body()).len();
+        let barriered = [
+            &render_ops()[..begin],
+            &queue_barrier_op(1, 2)[..],
+            &render_ops()[begin..],
+        ]
+        .concat();
+        let eight_barriered = (0..8).map(|_| barriered.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            deal(&eight_barriered.concat(), 0, 0, 64),
+            Some((1..8).map(|n| n * barriered.len()).collect()),
+            "passes with a queue barrier"
+        );
         let blits = (0..8).map(|_| blit_ops()).collect::<Vec<_>>().concat();
         assert_eq!(
             deal(&blits, 0, 4 * blit_ops().len(), 64),

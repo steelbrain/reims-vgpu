@@ -111,8 +111,8 @@ pub const RGFX_OP_ENCODER_BEGIN_VIDEO: u16 = 0x0009;
 /// Op `QUEUE_BARRIER` ([`RgfxOpQueueBarrier`]), where the host offers
 /// [`RGFX_FEATURE_QUEUE_BARRIER`](crate::wire::RGFX_FEATURE_QUEUE_BARRIER):
 /// `barrierAfterQueueStages:beforeStages:` on the open render, compute or blit encoder, at the
-/// point the op stands. No host offers the feature yet, and a host without it faults the buffer at
-/// the op, as at any tag it does not know.
+/// point the op stands, a parallel pass's on its one render encoder. With none of the three open,
+/// it faults the buffer, and so does a host without the feature, as at any tag it does not know.
 pub const RGFX_OP_QUEUE_BARRIER: u16 = 0x000a;
 /// Op `SCHEDULED_WANTED` (no body), where the guest took
 /// [`RGFX_FEATURE_QUIET_SCHEDULED`](crate::wire::RGFX_FEATURE_QUIET_SCHEDULED): on a quiet queue,
