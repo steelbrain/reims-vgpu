@@ -16,6 +16,7 @@
 #include "RgfxPipeColor.hpp"
 #include "RgfxPointerDevice.hpp"
 #include "RgfxRegionMapping.hpp"
+#include "RgfxRingPosts.hpp"
 #include "RgfxStopRequest.hpp"
 #include "RgfxSurfaceHold.hpp"
 #include "RgfxVectorCounts.hpp"
@@ -100,6 +101,13 @@ constexpr UInt32 kAnswerTimeoutMs = 5000;
 // How often the control ring's room line is logged at most, while posts sleep for room: a summary,
 // at most once a minute (docs/conventions.md).
 constexpr UInt32 kRoomLogMs = 60000;
+// How often ring 0's count line is logged at most (noteRingPosts): a summary, at most once a minute
+// (docs/conventions.md).
+constexpr UInt32 kRingPostsLogMs = 60000;
+
+// Ring 0's posts and doorbells by kind (RgfxRingPosts.hpp), the device's: a head posts on display
+// 0's ring.
+RgfxRingPosts gRingPosts = {};
 
 // Answers carry the device's status; a payload the driver cannot read is
 // answered with this one.
@@ -300,6 +308,7 @@ bool ReimsGraphics::writeLocked(UInt32 type, const void *message, UInt32 size, U
 	rgfxControlWrite(words, offset + kHeaderBytes, static_cast<const UInt8 *>(message) + kHeaderBytes,
 	                 size - kHeaderBytes);
 	produced += size;
+	rgfxRingPostNote(gRingPosts, rgfxRingKind(type, message, size));
 	if (seqno)
 		*seqno = s;
 	return true;
@@ -310,7 +319,9 @@ bool ReimsGraphics::writeLocked(UInt32 type, const void *message, UInt32 size, U
 bool ReimsGraphics::publishLocked()
 {
 	ControlWords words = {rings, controlData};
-	return rgfxControlPublishWantsBell(words, produced);
+	const bool bell = rgfxControlPublishWantsBell(words, produced);
+	rgfxRingPublishNote(gRingPosts, bell);
+	return bell;
 }
 
 // Ring 0's doorbell, out of submitLock: its write exits to the host, which no other CPU's post
@@ -933,6 +944,22 @@ void ReimsGraphics::service()
 	    rgfxVectorRead(gRgfxVectorCounts.loopWakes) + rgfxVectorRead(gRgfxVectorCounts.lockWakes) ==
 	        wakes)
 		rgfxVectorCount(gRgfxVectorCounts.emptyPasses);
+	noteRingPosts();
+}
+
+// Ring 0's count line (RgfxRingPosts.hpp), on the work loop: at a pass a post came before, at most
+// once a minute. The kinds are the wire's message types, SET_VBLANK's split into its starts and
+// stops.
+void ReimsGraphics::noteRingPosts()
+{
+	uint64_t nowNs = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+	if (!rgfxRingPostsDue(gRingPosts, nowNs, static_cast<uint64_t>(kRingPostsLogMs) * 1000000ull))
+		return;
+	char line[640];
+	rgfxRingPostsLine(gRingPosts, line, sizeof(line));
+	IOLog("ReimsGraphics: ring 0 at %llu.%03llu s: %s\n", nowNs / 1000000000ull,
+	      (nowNs / 1000000ull) % 1000, line);
 }
 
 UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)

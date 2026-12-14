@@ -558,6 +558,8 @@ private:
 	                 UInt64 *waiterSeqno);
 	bool publishLocked();
 	void ringControl();
+	// Logs ring 0's count line where it is due (RgfxRingPosts.hpp): the work loop's.
+	void noteRingPosts();
 	IOReturn command(UInt32 type, const void *message, UInt32 size);
 	void kickWorkLoop();
 

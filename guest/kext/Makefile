@@ -176,7 +176,7 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/lifecycle_answers_test $(BUILD)/tests/lifecycle_answers_arm64_test \
 	$(BUILD)/tests/wire_sizes_test $(BUILD)/tests/start_order_test $(BUILD)/tests/surface_hold_test \
 	$(BUILD)/tests/surface_hold_arm64_test $(BUILD)/tests/gpu_time_test $(BUILD)/tests/stop_request_test \
-	$(BUILD)/tests/pass_wanted_test
+	$(BUILD)/tests/pass_wanted_test $(BUILD)/tests/ring_posts_test
 
 $(BUILD)/tests/%: tests/%.cpp $(HEADERS) ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
