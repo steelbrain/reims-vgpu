@@ -220,6 +220,7 @@ use std::sync::{Arc, Weak};
 
 use metal2vulkan_runtime as rt;
 
+use crate::answer::Counter;
 use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::platform::blit::ResourceRef;
 use crate::core::platform::device::NoCopyDeallocator;
@@ -370,6 +371,22 @@ pub const DECLARATIONS_CODE: &str = "rt-copied-escaped-declarations";
 /// [`DECLARATIONS_CODE`]'s count is a sum over.
 pub const DECLARING_COMMITS_CODE: &str = "rt-copied-escaped-declaring-commits";
 
+/// The counters of the codes the commits and the completions count at each sync, with no lock
+/// (`crate::answer::Counter`): [`COMMITS_CODES`], [`BYTES_CODES`], [`NS_CODES`],
+/// [`WHY_COMMITS_CODES`], [`WHY_BYTES_CODES`], [`IN_BYTES_CODE`], [`BACK_BYTES_CODE`],
+/// [`SYNC_NS_CODE`], [`MERGE_NS_CODE`], [`DECLARATIONS_CODE`] and [`DECLARING_COMMITS_CODE`].
+static COMMITS: [Counter; KINDS] = Counter::each(COMMITS_CODES);
+static BYTES: [Counter; KINDS] = Counter::each(BYTES_CODES);
+static NS: [Counter; KINDS] = Counter::each(NS_CODES);
+static WHY_COMMITS: [Counter; WHYS] = Counter::each(WHY_COMMITS_CODES);
+static WHY_BYTES: [Counter; WHYS] = Counter::each(WHY_BYTES_CODES);
+static IN_BYTES: Counter = Counter::new(IN_BYTES_CODE);
+static BACK_BYTES: Counter = Counter::new(BACK_BYTES_CODE);
+static SYNC_NS: Counter = Counter::new(SYNC_NS_CODE);
+static MERGE_NS: Counter = Counter::new(MERGE_NS_CODE);
+static DECLARATIONS: Counter = Counter::new(DECLARATIONS_CODE);
+static DECLARING_COMMITS: Counter = Counter::new(DECLARING_COMMITS_CODE);
+
 /// The bytes a sync compares at a time.
 const CHUNK: usize = 4096;
 
@@ -516,17 +533,17 @@ impl Tally {
                 continue;
             }
             if commit {
-                crate::answer::count_kind(COMMITS_CODES[k]);
+                COMMITS[k].count();
             }
             if bytes > 0 {
-                crate::answer::count_kind_by(BYTES_CODES[k], bytes);
+                BYTES[k].count_by(bytes);
             }
-            crate::answer::count_kind_by(NS_CODES[k], ns);
+            NS[k].count_by(ns);
         }
         for (why, &(used, bytes)) in self.whys.iter().enumerate() {
             if used {
-                crate::answer::count_kind(WHY_COMMITS_CODES[why]);
-                crate::answer::count_kind_by(WHY_BYTES_CODES[why], bytes);
+                WHY_COMMITS[why].count();
+                WHY_BYTES[why].count_by(bytes);
             }
         }
     }
@@ -973,8 +990,8 @@ pub(super) fn declare(
             commands.declare_read_block(id)?;
         }
     }
-    crate::answer::count_kind_by(DECLARATIONS_CODE, blocks.len().to_u64());
-    crate::answer::count_kind(DECLARING_COMMITS_CODE);
+    DECLARATIONS.count_by(blocks.len().to_u64());
+    DECLARING_COMMITS.count();
     Ok(())
 }
 
@@ -1028,11 +1045,10 @@ fn sync_in(copies: &[CopyUse], commit: bool) {
         .all(|u| matches!(u.copied.kind, Kind::Unchanging { .. }))
     {
         if commit {
-            crate::answer::count_kind(
-                COMMITS_CODES[kind_at(Kind::Unchanging {
-                    copy_on_write: false,
-                })],
-            );
+            let at = kind_at(Kind::Unchanging {
+                copy_on_write: false,
+            });
+            COMMITS[at].count();
         }
         return;
     }
@@ -1053,7 +1069,7 @@ fn sync_in(copies: &[CopyUse], commit: bool) {
         tally.note(&u.copied, copied_in, (&clock, at));
     }
     tally.count(commit);
-    synced(IN_BYTES_CODE, tally.written, &clock, began);
+    synced(&IN_BYTES, tally.written, &clock, began);
 }
 
 /// Before rt writes `texture`'s bytes on the CPU outside any command buffer (`replaceRegion:`),
@@ -1136,7 +1152,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
     let copied_in = copied.copy_in(named.chunks(&Ranges::EMPTY, copied.len));
     tally.note(copied, copied_in, (&clock, began));
     tally.count(false);
-    synced(IN_BYTES_CODE, tally.written, &clock, began);
+    synced(&IN_BYTES, tally.written, &clock, began);
 }
 
 /// The completed handler, to run first of a command buffer's, that writes back into the pages
@@ -1192,9 +1208,9 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
     tally.count(false);
     let (merged, _, ns) = tally.kinds[kind_at(Kind::Merges)];
     if merged {
-        crate::answer::count_kind_by(MERGE_NS_CODE, ns);
+        MERGE_NS.count_by(ns);
     }
-    synced(BACK_BYTES_CODE, tally.written, &clock, began);
+    synced(&BACK_BYTES, tally.written, &clock, began);
     if skipped > 0 {
         crate::answer::count_kind_by(SKIPPED_AT_RESET_CODE, skipped);
         if !SKIPPED_AT_RESET_SAID.swap(true, Ordering::Relaxed) {
@@ -1211,11 +1227,11 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
 /// Whether the process logged its first copy left unmerged after a reset ([`merge_back`]).
 static SKIPPED_AT_RESET_SAID: AtomicBool = AtomicBool::new(false);
 
-/// Counts a sync's `written` bytes as `code`, and its time since `began` on `clock`.
-fn synced(code: &'static str, written: u64, clock: &crate::os::OsClock, began: MonoTime) {
-    crate::answer::count_kind_by(code, written);
+/// Counts a sync's `written` bytes by `counter`, and its time since `began` on `clock`.
+fn synced(counter: &'static Counter, written: u64, clock: &crate::os::OsClock, began: MonoTime) {
+    counter.count_by(written);
     let took = clock.now_mono().saturating_duration_since(began).as_nanos();
-    crate::answer::count_kind_by(SYNC_NS_CODE, u64::try_from(took).unwrap_or(u64::MAX));
+    SYNC_NS.count_by(u64::try_from(took).unwrap_or(u64::MAX));
 }
 
 /// A copy's base (the module's docs, "The base"), in a module of its own, whose words, which hold

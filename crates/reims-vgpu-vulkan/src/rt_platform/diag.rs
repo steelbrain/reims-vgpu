@@ -1016,8 +1016,8 @@ impl Uses {
                 }
             }
         }
-        crate::answer::count_kind_by(SURFACE_PLANE_COPIES_CODE, plane_copies);
-        crate::answer::count_kind_by(SURFACE_PLANE_COPY_BYTES_CODE, plane_bytes);
+        SURFACE_PLANE_COPIES.count_by(plane_copies);
+        SURFACE_PLANE_COPY_BYTES.count_by(plane_bytes);
     }
 }
 
@@ -1029,6 +1029,13 @@ pub const SURFACE_PLANE_COPIES_CODE: &str = "rt-surface-plane-copies";
 /// The code of those uses' bytes: the texture's rows in the buffer, its rows apart times its
 /// height, as far as the buffer goes.
 pub const SURFACE_PLANE_COPY_BYTES_CODE: &str = "rt-surface-plane-copy-bytes";
+
+/// The counters of [`SURFACE_PLANE_COPIES_CODE`] and [`SURFACE_PLANE_COPY_BYTES_CODE`], counted at
+/// each commit with no lock (`crate::answer::Counter`).
+static SURFACE_PLANE_COPIES: crate::answer::Counter =
+    crate::answer::Counter::new(SURFACE_PLANE_COPIES_CODE);
+static SURFACE_PLANE_COPY_BYTES: crate::answer::Counter =
+    crate::answer::Counter::new(SURFACE_PLANE_COPY_BYTES_CODE);
 
 // ----- Gaps.
 

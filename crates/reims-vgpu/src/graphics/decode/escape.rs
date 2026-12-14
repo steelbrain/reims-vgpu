@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::RgfxBufferEscaped;
-use reims_vgpu_vulkan::answer::count_kind;
+use reims_vgpu_vulkan::answer::{Counter, count_kind};
 use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{EscapedCopies, EscapedCopy};
@@ -87,6 +87,10 @@ pub(crate) const NO_COPY_BUFFERS: &str = "no-copy-buffers";
 /// The kind each command buffer begun of a process that holds an escaped buffer over a copy of
 /// its pages is counted as ([`GraphicsDecoder::escaped_copy_commit`]).
 pub(crate) const ESCAPED_COPY_COMMITS: &str = "escaped-copy-commits";
+
+/// The counter of [`ESCAPED_COPY_COMMITS`], counted at each command buffer begun with no lock
+/// (`reims_vgpu_vulkan::answer::Counter`).
+static ESCAPED_COPY_COMMITS_COUNTER: Counter = Counter::new(ESCAPED_COPY_COMMITS);
 
 /// Whether this process logged a command buffer of [`ESCAPED_COPY_COMMITS`]: the first is
 /// logged, the rest counted.
@@ -288,7 +292,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(held @ 1..) = held else {
             return;
         };
-        count_kind(ESCAPED_COPY_COMMITS);
+        ESCAPED_COPY_COMMITS_COUNTER.count();
         if !COMMIT_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
                 target: "reims_vgpu::graphics",

@@ -119,7 +119,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
-use reims_vgpu_vulkan::answer::count_kind_by;
+use reims_vgpu_vulkan::answer::{Counter, count_kind_by};
 use reims_vgpu_vulkan::core::trace;
 
 use super::{
@@ -302,6 +302,13 @@ static ZERO_HOLD_MAX_NS: AtomicU64 = AtomicU64::new(0);
 /// [`ZERO_HOLD_PART_MAX_NS_CODES`]' counts rise to.
 static ZERO_HOLD_PART_MAX_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// The counters of the codes the zeroer counts at each chunk it writes, with no lock
+/// (`reims_vgpu_vulkan::answer::Counter`): [`ZEROED_AHEAD_BYTES_CODE`], [`ZERO_WRITES_CODE`] and
+/// [`ZERO_WRITE_NS_CODE`].
+static ZEROED_AHEAD_BYTES: Counter = Counter::new(ZEROED_AHEAD_BYTES_CODE);
+static ZERO_WRITES: Counter = Counter::new(ZERO_WRITES_CODE);
+static ZERO_WRITE_NS: Counter = Counter::new(ZERO_WRITE_NS_CODE);
+
 /// The longest write of one chunk's zeros by the zeroer so far, in nanoseconds, which
 /// [`ZERO_WRITE_MAX_NS_CODE`]'s count rises to.
 static ZERO_WRITE_MAX_NS: AtomicU64 = AtomicU64::new(0);
@@ -376,8 +383,8 @@ fn claim_waited(waited: Duration) {
 /// its longest ([`ZERO_WRITES_CODE`], [`ZERO_WRITE_NS_CODE`], [`ZERO_WRITE_MAX_NS_CODE`]).
 fn zero_written(written: Duration) {
     let ns = u64::try_from(written.as_nanos()).unwrap_or(u64::MAX);
-    count_kind_by(ZERO_WRITES_CODE, 1);
-    count_kind_by(ZERO_WRITE_NS_CODE, ns);
+    ZERO_WRITES.count();
+    ZERO_WRITE_NS.count_by(ns);
     let was = ZERO_WRITE_MAX_NS.fetch_max(ns, Ordering::Relaxed);
     if ns > was {
         count_kind_by(ZERO_WRITE_MAX_NS_CODE, ns.saturating_sub(was));
@@ -1403,7 +1410,7 @@ impl Shared {
                 if wake {
                     self.wake();
                 }
-                count_kind_by(ZEROED_AHEAD_BYTES_CODE, len);
+                ZEROED_AHEAD_BYTES.count_by(len);
                 zero_written(written);
                 zero_held(parts);
             });
