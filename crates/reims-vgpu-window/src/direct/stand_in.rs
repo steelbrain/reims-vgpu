@@ -14,8 +14,8 @@ use super::{BufferId, DirectPlane, Feedback, PlaneLayout};
 /// A request the plane made of the stand-in, in the order made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// A buffer's import asked, by the number it got, or refused before it was asked (`None`).
-    Import(Option<BufferId>, PlaneLayout),
+    /// A buffer's import asked, by the number it got.
+    Import(BufferId, PlaneLayout),
     /// A buffer's import answered `failed`, the buffer let go of.
     Failed(BufferId),
     /// A buffer shown at a size, with its release point.
@@ -148,7 +148,7 @@ impl DirectPlane for Plane {
         state.calls += 1;
         let id = BufferId::try_from(state.timelines.len()).unwrap_or(BufferId::MAX);
         state.timelines.push((0, 0));
-        state.requests.push(Request::Import(Some(id), *layout));
+        state.requests.push(Request::Import(id, *layout));
         Ok(id)
     }
 
@@ -263,8 +263,8 @@ mod tests {
         assert_eq!(
             stand_in.requests(),
             [
-                Request::Import(Some(a), LAYOUT),
-                Request::Import(Some(b), LAYOUT),
+                Request::Import(a, LAYOUT),
+                Request::Import(b, LAYOUT),
                 Request::Show {
                     id: a,
                     size: (8, 4),

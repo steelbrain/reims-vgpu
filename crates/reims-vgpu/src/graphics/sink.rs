@@ -3950,7 +3950,7 @@ mod tests {
         assert!(
             matches!(
                 stand_in.requests()[..],
-                [Request::Import(Some(_), _), Request::Show { .. }]
+                [Request::Import(_, _), Request::Show { .. }]
             ),
             "{:?}",
             stand_in.requests()

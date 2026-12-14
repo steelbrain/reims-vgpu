@@ -955,9 +955,9 @@ mod tests {
             matches!(
                 kinds[..],
                 [
-                    Request::Import(Some(_), _),
+                    Request::Import(_, _),
                     Request::Show { .. },
-                    Request::Import(Some(_), _),
+                    Request::Import(_, _),
                     Request::Show { .. },
                     Request::Detach,
                 ]
@@ -1059,9 +1059,9 @@ mod tests {
             matches!(
                 kinds[..],
                 [
-                    Request::Import(Some(a), _),
+                    Request::Import(a, _),
                     Request::Failed(fa),
-                    Request::Import(Some(b), _),
+                    Request::Import(b, _),
                     Request::Failed(fb),
                 ] if a == fa && b == fb
             ),
@@ -1250,7 +1250,7 @@ mod tests {
         let requests = stand_in.requests();
         let imported: Vec<BufferId> = (requests.iter())
             .filter_map(|r| match r {
-                Request::Import(Some(id), _) => Some(*id),
+                Request::Import(id, _) => Some(*id),
                 _ => None,
             })
             .collect();
