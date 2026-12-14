@@ -435,7 +435,12 @@ Unset or unparsable values give the defaults below.
   docs/graphics-kext/design.md, "Multiple displays"), and holds the
   pointer's positions over the new display until the guest's cursor is
   there, for at most a second, so none lands on the display the cursor left; a
-  button going down or up is sent at once. The cursor is on the display that
+  button going down or up is sent at once. While an x86-64 guest records or
+  shares its screen, macOS hides its cursor on every display and shows it on
+  none, so once the guest is told of a crossing, the cursor is taken to be
+  on that display: the pointer reaches every display, the one the cursor
+  last showed on too, and its positions go on after the crossing's first.
+  The cursor is on the display that
   shows its hot spot: the part of its image another display shows over a
   shared edge (an arm64 guest's WindowServer gives each display its part)
   does not count. A drag goes on past an edge where the guest placed another
@@ -444,6 +449,8 @@ Unset or unparsable values give the defaults below.
   `test: reims-vgpu-graphics::device::tests::displays::the_pointer_over_another_display_tells_the_guest_once`,
   `test: reims-vgpu-graphics::device::tests::displays::a_crossing_holds_the_pointer_until_the_guest_s_cursor_is_there`,
   `test: reims-vgpu-graphics::device::tests::displays::the_image_over_the_edge_leaves_the_cursor_on_the_display_of_its_hot_spot`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_recording_s_hidden_cursor_crosses_to_every_display`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_recording_s_owed_crossing_is_carried_out_once_posted`,
   `manual` (a VM with two displays)
 - With several reims-graphics displays, a drag (a button held) moving toward
   an edge of the image where the guest placed another display (System
@@ -1018,6 +1025,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu::graphics::tests::displays::a_window_s_pointer_tells_the_guest_its_display_and_waits_for_its_cursor`,
   `test: reims-vgpu-graphics::device::tests::displays::a_crossing_holds_the_pointer_until_the_guest_s_cursor_is_there`,
   `test: reims-vgpu-graphics::device::tests::displays::the_image_over_the_edge_leaves_the_cursor_on_the_display_of_its_hot_spot`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_recording_s_hidden_cursor_crosses_to_every_display`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_recording_s_owed_crossing_is_carried_out_once_posted`,
   `manual` (a VM with two displays)
 - With several reims-graphics displays, a drag (a button held) moving toward
   an edge of the image where the guest placed another display (System
