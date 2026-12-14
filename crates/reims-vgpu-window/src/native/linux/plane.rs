@@ -35,7 +35,10 @@
 //! **Its end.** The plane goes with the presenter that holds it, on the render thread, before
 //! SDL's window goes (`super::super::sdl_thread::render`): it is unmapped first, its subsurface
 //! before anything the compositor shows, then every other proxy of it is destroyed, then its
-//! queue.
+//! queue, and what it asked is sent at once. An import still asked, its answer not yet come, is
+//! handed to the connection's default queue, which SDL's thread dispatches, with its answer marked
+//! orphaned: the buffer the compositor's `created` makes is destroyed as it comes, so none is left
+//! in the compositor for the connection's life, and the import's params go with the answer.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
@@ -432,6 +435,9 @@ struct Answer {
     created: Option<*mut c_void>,
     /// Its `failed` came.
     failed: bool,
+    /// Its plane ended before it came ([`Made::orphan`]): the answer's listener destroys what it
+    /// made, and the params and the answer with it.
+    orphaned: bool,
 }
 
 /// `zwp_linux_dmabuf_feedback_v1_listener`.
@@ -739,17 +745,65 @@ static FEEDBACK_LISTENER: FeedbackListener = FeedbackListener {
     tranche_flags,
 };
 
-/// An import's buffer is made.
-unsafe extern "C" fn created(data: *mut c_void, _params: *mut c_void, buffer: *mut c_void) {
+/// An import's buffer is made; destroyed at once, with the import's params and answer, where its
+/// plane ended before the answer came.
+unsafe extern "C" fn created(data: *mut c_void, params: *mut c_void, buffer: *mut c_void) {
+    let answer = data.cast::<Answer>();
     // SAFETY: `data` is the import's `Answer`, which outlives its params, and no other reference
     // to it is live during the event.
-    unsafe { (*data.cast::<Answer>()).created = Some(buffer) };
+    if unsafe { (*answer).orphaned } {
+        // SAFETY: an import its plane left unanswered at its end: what the answer made, the
+        // params and the answer are this event's alone.
+        unsafe { orphan_answered(answer, params, buffer) };
+        return;
+    }
+    // SAFETY: as above.
+    unsafe { (*answer).created = Some(buffer) };
 }
 
-/// An import is refused.
-unsafe extern "C" fn failed(data: *mut c_void, _params: *mut c_void) {
+/// An import is refused; its params and answer go at once where its plane ended before the
+/// answer came.
+unsafe extern "C" fn failed(data: *mut c_void, params: *mut c_void) {
+    let answer = data.cast::<Answer>();
     // SAFETY: as `created`'s.
-    unsafe { (*data.cast::<Answer>()).failed = true };
+    if unsafe { (*answer).orphaned } {
+        // SAFETY: as `created`'s.
+        unsafe { orphan_answered(answer, params, std::ptr::null_mut()) };
+        return;
+    }
+    // SAFETY: as `created`'s.
+    unsafe { (*answer).failed = true };
+}
+
+/// Destroys what the answer to an import orphaned at its plane's end made, `buffer` where it made
+/// one, then the import's `params`, and frees its `answer`.
+///
+/// # Safety
+///
+/// `answer` is the orphaned import's, from `Box::into_raw`, and `params` and `buffer` its proxies,
+/// none used again.
+unsafe fn orphan_answered(answer: *mut Answer, params: *mut c_void, buffer: *mut c_void) {
+    if let Some(client) = calls() {
+        for proxy in [buffer, params] {
+            if proxy.is_null() {
+                continue;
+            }
+            // SAFETY: the caller's; `destroy` of `wl_buffer` and of the params is opcode 0.
+            unsafe {
+                let version = (client.proxy_version)(proxy);
+                (client.marshal)(
+                    proxy,
+                    DESTROY,
+                    std::ptr::null(),
+                    version,
+                    MARSHAL_DESTROY,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+    }
+    // SAFETY: the caller's.
+    drop(unsafe { Box::from_raw(answer) });
 }
 
 static PARAMS_LISTENER: ParamsListener = ParamsListener { created, failed };
@@ -1021,6 +1075,34 @@ impl Made {
                 Import::Made(proxy) => self.destroy(proxy, DESTROY),
                 Import::Failed => {}
             }
+            self.destroy(buffer.timeline, DESTROY);
+        }
+    }
+
+    /// Lets go of the buffer in `slot` at the plane's end: as [`Made::let_go`], but an import still
+    /// asked is handed to the connection's default queue, its answer marked orphaned, so its
+    /// listener destroys what the compositor's answer makes (the module doc, "Its end").
+    fn orphan(&mut self, slot: usize) {
+        let asked = match self.buffers.get(slot) {
+            Some(Some(Buffer {
+                import: Import::Asked(params, answer),
+                ..
+            })) => Some((*params, *answer)),
+            _ => None,
+        };
+        let Some((params, answer)) = asked else {
+            self.let_go(slot);
+            return;
+        };
+        let Some(buffer) = self.buffers.get_mut(slot).and_then(Option::take) else {
+            return;
+        };
+        // SAFETY: the import's answer, written only inside dispatches, none of which runs now;
+        // its params, moved to the default queue before the plane's goes; its timeline, used no
+        // more.
+        unsafe {
+            (*answer).orphaned = true;
+            (self.client.set_queue)(params, std::ptr::null_mut());
             self.destroy(buffer.timeline, DESTROY);
         }
     }
@@ -1720,6 +1802,20 @@ impl DirectPlane for WaylandPlane {
     }
 }
 
+impl Drop for WaylandPlane {
+    fn drop(&mut self) {
+        // What the plane's end asks is sent at once (the module doc, "Its end"), after the
+        // answers already read are taken, so only those not yet come are orphaned.
+        if let Some(Ok(mut made)) = self.made.take() {
+            made.dispatch(self.display);
+            let client = made.client;
+            drop(made);
+            // SAFETY: SDL's live display (`new`).
+            unsafe { (client.flush)(self.display) };
+        }
+    }
+}
+
 impl Drop for Made {
     fn drop(&mut self) {
         // Unmapped first: the plane's surface leaves the screen before anything it shows goes.
@@ -1727,7 +1823,7 @@ impl Drop for Made {
         // SAFETY: every proxy is the plane's own, destroyed once, the queue last.
         unsafe {
             for slot in 0..self.buffers.len() {
-                self.let_go(slot);
+                self.orphan(slot);
             }
             if !self.sync.is_null() {
                 (self.client.proxy_destroy)(self.sync);
@@ -2286,6 +2382,32 @@ mod tests {
                 named("syncobj_surface"),
                 named("feedback"),
                 named("surface"),
+            ]
+        );
+    }
+
+    /// The plane's end is sent to the compositor at once: its unmap first, its subsurface before
+    /// anything the compositor shows, then the globals it bound that have a destructor, none left
+    /// in the client's buffer for SDL's next send
+    #[test]
+    fn a_dropped_plane_s_unmap_reaches_the_far_end() {
+        let mut far = FarEnd::new();
+        let plane = made_plane(&mut far);
+        far.requests();
+        drop(plane);
+        let named = |n: &str| (n.to_owned(), DESTROY);
+        assert_eq!(
+            far.requests(),
+            [
+                named("subsurface"),
+                named("viewport"),
+                named("syncobj_surface"),
+                named("feedback"),
+                named("surface"),
+                named("wp_linux_drm_syncobj_manager_v1"),
+                named("zwp_linux_dmabuf_v1"),
+                named("wp_viewporter"),
+                named("wl_subcompositor"),
             ]
         );
     }
