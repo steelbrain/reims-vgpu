@@ -475,7 +475,7 @@ impl Host for AnswersAtRefresh {
     ) {
         self.held.lock().push((display, answer));
     }
-    fn refreshed(&self, display: u32) {
+    fn refreshed(&self, display: u32, _period_ns: u64) {
         self.refreshes.lock()[display as usize] += 1;
         let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *self.held.lock())
             .into_iter()

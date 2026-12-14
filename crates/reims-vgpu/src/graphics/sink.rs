@@ -2064,7 +2064,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// ([`DrawnPresents::shown_on_plane`]), and the window's own pass is not to run. The surface
     /// is a candidate only where the platform made it on exported memory
     /// ([`ApiPlatform::exported_plane`]), the display's panel is on, and the device's display
-    /// has refreshed twice, so a refresh's length is known.
+    /// has refreshed, so a refresh's length, its grid's period, is known.
     pub(crate) fn on_plane(
         &self,
         route: &mut super::direct::DirectRoute,
@@ -3910,8 +3910,8 @@ mod tests {
         let _life = fake_exported_plane(&surface, 1, layout);
         let _hold = show_held(&presented, &surface, true);
         // Two refreshes: a refresh's length is known.
-        presented.answers.refreshed();
-        presented.answers.refreshed();
+        presented.answers.refreshed(std::time::Duration::from_nanos(16_666_667));
+        presented.answers.refreshed(std::time::Duration::from_nanos(16_666_667));
         let gpu = (226, 128);
         let stand_in = StandIn::new(Feedback {
             main_device: gpu,
@@ -3990,8 +3990,8 @@ mod tests {
         let (_platform, draw, presented, _drawable) = rig();
         let surface = texture(&draw, BGRA8_UNORM);
         let _hold = show_held(&presented, &surface, true);
-        presented.answers.refreshed();
-        presented.answers.refreshed();
+        presented.answers.refreshed(std::time::Duration::from_nanos(16_666_667));
+        presented.answers.refreshed(std::time::Duration::from_nanos(16_666_667));
         let gpu = (226, 128);
         let stand_in = StandIn::new(Feedback {
             main_device: gpu,
@@ -4053,8 +4053,8 @@ mod tests {
         *shown.scanout.lock() = Some(SCANOUT);
         let presented = Arc::new(Presented::<FakePlatform>::new(Box::new(clock)));
         let draw = ScanoutDraw::new(Arc::clone(&platform), &region, &shown, &presented).unwrap();
-        presented.answers.refreshed();
-        presented.answers.refreshed();
+        presented.answers.refreshed(std::time::Duration::from_nanos(16_666_667));
+        presented.answers.refreshed(std::time::Duration::from_nanos(16_666_667));
         let gpu = (226, 128);
         let stand_in = StandIn::new(Feedback {
             main_device: gpu,
@@ -4093,8 +4093,8 @@ mod tests {
             PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 256)),
         );
         let _hold = show_held(&presented, &surface, true);
-        presented.answers.refreshed();
-        presented.answers.refreshed();
+        presented.answers.refreshed(std::time::Duration::from_nanos(16_666_667));
+        presented.answers.refreshed(std::time::Duration::from_nanos(16_666_667));
         let gpu = (226, 128);
         let stand_in = StandIn::new(Feedback {
             main_device: gpu,

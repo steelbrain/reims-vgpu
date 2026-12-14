@@ -873,7 +873,7 @@ mod tests {
         };
         for r in 1..=refreshes {
             *refresh.lock() = r;
-            answers.refreshed();
+            answers.refreshed(std::time::Duration::from_nanos(R));
             at(r, stand_in);
             for step in 0..10 {
                 let now = r * R + step * R / 10;

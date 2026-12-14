@@ -935,9 +935,13 @@ pub trait Host: Send + Sync + 'static {
     /// has them on): the vblank at which the presents the window has shown on it since the last
     /// one are first on the display, which the host answers here ([`Host::present_surface`]). A
     /// display has one after each present, and at each tick of its grid while an answer is owed;
-    /// with nothing to refresh, none (the module doc). The default does nothing.
-    fn refreshed(&self, display: u32) {
-        let _ = display;
+    /// with nothing to refresh, none (the module doc). `period_ns` is the display's period, its
+    /// grid's, in nanoseconds: the one its refresh thread stepped to this refresh by
+    /// (`Shared::refresh_period_ns` as the thread read it), not the time since the refresh
+    /// before, which a thread woken late for one tick and on time for the next makes short. The
+    /// default does nothing.
+    fn refreshed(&self, display: u32, period_ns: u64) {
+        let _ = (display, period_ns);
     }
 
     /// Whether the guest may have written any of the `span.1` bytes at region offset `span.0`
@@ -6684,7 +6688,7 @@ impl Shared {
         if !wait(tick) {
             return false;
         }
-        self.refresh_ticks(display, tick, ticks);
+        self.refresh_ticks(display, tick, ticks, period);
         true
     }
 
@@ -6882,10 +6886,12 @@ impl Shared {
         );
     }
 
-    /// One refresh of display `id`, one tick of its grid after its last ([`Self::refresh_ticks`]).
+    /// One refresh of display `id`, one tick of its grid after its last ([`Self::refresh_ticks`]),
+    /// at the display's period.
     #[cfg(test)]
     pub(crate) fn refresh(&self, id: u32, now: u64) {
-        self.refresh_ticks(id, now, 1);
+        let period = (self.displays.get(id as usize)).map_or(0, |d| self.refresh_period_ns(d));
+        self.refresh_ticks(id, now, 1, period);
     }
 
     /// One refresh of display `id`, at `now` on the monotonic clock, `ticks` ticks of its grid
@@ -6895,8 +6901,9 @@ impl Shared {
     /// the mode's period. Its events go to a guest that sees it ([`Self::displays_seen`]) alone: a
     /// guest that did not take [`RGFX_FEATURE_MULTI_DISPLAY`] gets none of a display but 0's. A
     /// display unplugged raises no `VBLANK`, as a panel that is not there has no vblank, whatever
-    /// `SET_VBLANK` set.
-    pub(crate) fn refresh_ticks(&self, id: u32, now: u64, ticks: u64) {
+    /// `SET_VBLANK` set. The host is told of it with the grid's `period`, in nanoseconds
+    /// ([`Host::refreshed`]).
+    pub(crate) fn refresh_ticks(&self, id: u32, now: u64, ticks: u64, period: u64) {
         if self.quiesced.load(Ordering::Acquire) {
             return;
         }
@@ -6972,7 +6979,7 @@ impl Shared {
         // A POINTER_OVER the window's thread could not post, and the motion.
         self.post_pointer(epoch, true);
         self.post_motion(epoch, true);
-        self.host.refreshed(id);
+        self.host.refreshed(id, period);
     }
 }
 

@@ -170,7 +170,7 @@ impl Host for TestHost {
         assert_eq!(vector, 0);
         self.interrupts.fetch_add(1, Ordering::SeqCst);
     }
-    fn refreshed(&self, display: u32) {
+    fn refreshed(&self, display: u32, _period_ns: u64) {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
         self.by_display.lock().push((display, None));
     }
@@ -1365,13 +1365,38 @@ fn a_vblank_after_skipped_ticks_counts_each() {
     let s = rig.send(vblank(1));
     assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
     rig.told();
-    rig.device.shared.refresh_ticks(0, 1000, 1);
+    rig.device.shared.refresh_ticks(0, 1000, 1, 16_666_667);
     let first = RgfxVblank::read_from_bytes(&rig.event().unwrap())
         .unwrap()
         .count;
-    rig.device.shared.refresh_ticks(0, 4000, 3);
+    rig.device.shared.refresh_ticks(0, 4000, 3, 16_666_667);
     let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
     assert_eq!((v.count.wrapping_sub(first), v.host_time_ns), (3, 4000));
+}
+
+/// The host is told the grid's period at each refresh, the one the refresh thread stepped by,
+/// not the time since the refresh before: a refresh three and a half periods late, and one just
+/// after it, each tell the period
+#[test]
+fn a_refresh_tells_the_host_its_grid_s_period() {
+    const PERIOD: u64 = 16_666_667;
+    /// A host that records each refresh's display and period.
+    struct Periods(Arc<Mutex<Vec<(u32, u64)>>>);
+    impl Host for Periods {
+        fn raise_interrupt(&self, _vector: u32) {}
+        fn refreshed(&self, display: u32, period_ns: u64) {
+            self.0.lock().push((display, period_ns));
+        }
+    }
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let rig = Rig::with_host(Box::new(Periods(Arc::clone(&told))));
+    let shared = Arc::clone(&rig.device.shared);
+    let start = 1_000_000_000;
+    let mut grid = super::RefreshGrid::new(start);
+    for now in [start + 10, start + PERIOD + 7 * PERIOD / 2, start + 5 * PERIOD - 10] {
+        assert!(shared.refresh_on_grid(0, &mut grid, PERIOD, now, |_| true));
+    }
+    assert_eq!(*told.lock(), [(0, PERIOD); 3]);
 }
 
 /// The refresh thread's step (`Shared::refresh_on_grid`) hands its grid's ticks to the refresh:

@@ -3058,10 +3058,11 @@ impl<P: Platform> Presented<P> {
         })
     }
 
-    /// A refresh of the device's display, on its refresh thread: the presents it now shows are
-    /// answered, then the textures it showed before them are let go of (`retired`).
-    fn refreshed(&self) {
-        self.answers.refreshed();
+    /// A refresh of the device's display, on its refresh thread, its grid's period `period`: the
+    /// presents it now shows are answered, then the textures it showed before them are let go of
+    /// (`retired`).
+    fn refreshed(&self, period: std::time::Duration) {
+        self.answers.refreshed(period);
         self.let_go_of_retired("a refresh");
     }
 
@@ -6058,9 +6059,9 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         self.control.decoder().surface_textures(iosurface_id)
     }
 
-    fn refreshed(&self, display: u32) {
+    fn refreshed(&self, display: u32, period_ns: u64) {
         if let Some(presented) = self.control.presented.get(display as usize) {
-            stepped(|| presented.refreshed());
+            stepped(|| presented.refreshed(std::time::Duration::from_nanos(period_ns)));
         }
     }
 
