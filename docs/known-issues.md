@@ -38,9 +38,10 @@ On an Intel Mac guest, About This Mac names your host's processor the way Apple 
 processors of Intel Macs: its family, with the number of cores in front, such as "Quad-Core Intel
 Core i7". It counts your VM's CPUs rounded up to a power of two, so a VM with 3 CPUs shows
 "Quad-Core", one with 5, 6 or 7 shows "8-Core", and one with 10 or 12 shows "16-Core". System
-Information's "Total Number of Cores" still shows how many CPUs the VM has. macOS only has names
-for the core counts Apple's Macs had, so where none of them had that many cores in your
-processor's family, About This Mac says "Unknown" instead. It shows a name for:
+Information's "Total Number of Cores" and `sysctl hw.ncpu` in the guest still show how many CPUs
+the VM has. macOS only has names for the core counts Apple's Macs had, so where none of them had
+that many cores in your processor's family, About This Mac says "Unknown" instead. It shows a name
+for:
 
 - Core i3 with 2 to 4 CPUs;
 - Core i5 and Core i7 with 2 to 8 CPUs;

@@ -3018,6 +3018,12 @@ as given.
   half its logical CPUs, at least 2 and at most 8. Windows and Mac hosts
   take this rule.
 
+On the Core Ultra 9 275HX below, a VM `reims-ctl create` made with no
+count has `cpus = 16` in its `vm.toml`, and QEMU runs it with `-smp
+16,sockets=1,cores=16,threads=1` (measured 2026-12-14, m3-max-100966). Its
+About This Mac names the processor "16-Core Intel Xeon W" ("x86-64 macOS
+guests: About This Mac").
+
 Measured 2026-12-14 on a Core Ultra 9 275HX (8 performance and 16
 efficiency cores, no SMT) under an RTX 5080 Laptop GPU, macOS 26.7.2, cold
 boots at 8, 12 and 16 vCPUs, two at each, in the order 8, 12, 16, 16, 12,
@@ -3178,6 +3184,19 @@ before it read QEMU's, and the `-cpu` argument differed from before only in
 its `model-id=`. Settings' About showed "3 GHz 8-Core Intel Core i9" and
 "3.8 GHz 8-Core Intel Core i7", the speed each host's guest showed before.
 No boot logged a `reims-vgpu: fatal` line.
+
+**Measured** 2026-12-14 on a Core Ultra 9 275HX host under its RTX 5080
+Laptop GPU, with a macOS 26.7.2 guest (iMac20,1) and `reims-ctl` at
+1764fbdbf2, from `system_profiler SPHardwareDataType` and `sysctl`
+(m3-max-100966): a VM `reims-ctl create` made with no `--cpus`, then the
+same VM set to 10. At 16 vCPUs the start said "its OpenCore image now
+names the processor Intel Xeon W in About This Mac, the one family Apple
+names at 16 vCPUs", and the guest showed "16-Core Intel Xeon W", Total
+Number of Cores 16, `machdep.cpu.core_count` 16 and `hw.ncpu` 16. At 10 it
+showed "16-Core Intel Xeon W", Total Number of Cores 10,
+`machdep.cpu.core_count` and `machdep.cpu.thread_count` 16, and `hw.ncpu`,
+`hw.physicalcpu` and `hw.logicalcpu` 10. `machdep.cpu.brand_string` read
+the host's own name, and no boot logged a `reims-vgpu: fatal` line.
 
 ### x86-64 macOS guests: the SMC
 
