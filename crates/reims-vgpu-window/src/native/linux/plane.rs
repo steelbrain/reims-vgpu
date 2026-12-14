@@ -3,7 +3,7 @@
 //! point at each show (linux-drm-syncobj-v1), scaled to the window by a viewport (viewporter).
 //!
 //! It is made on the window's render thread, the first time the sink asks it to be ready
-//! ([`WaylandPlane::ready`]), on an event queue of its own on SDL's display, as the feedback's
+//! ([`DirectPlane::ready`]), on an event queue of its own on SDL's display, as the feedback's
 //! read is (`super::feedback`): libwayland-client's calls looked up by name, the core protocol's
 //! interfaces the library's own, and the other protocols' tables written here; no protocol
 //! binding is linked. Its events are taken without waiting at each ask

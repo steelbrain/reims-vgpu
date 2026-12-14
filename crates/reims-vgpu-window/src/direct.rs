@@ -5,7 +5,7 @@
 //! each frame whether it takes the plane or the window's own draw (its `graphics/direct.rs`); this
 //! module is the seam between the two ([`DirectPlane`]), which the window's target makes
 //! ([`crate::VulkanTarget::direct_plane`]), and, for the tests, a compositor that stands in for the
-//! host's ([`stand_in`]).
+//! host's (`stand_in`, with the `testkit` feature).
 //!
 //! **What the compositor decides.** Every answer the plane gives is the compositor's, from the
 //! protocol's own events about the plane's surface: the globals it lists, the plane surface's
