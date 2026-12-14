@@ -123,12 +123,16 @@
 //!   `take_lock_waits`, `take_makes`, `take_maps`, `maker_makes`, `zero_writes`,
 //!   `long_take_zero_writes`): for each, its calls, those over 5 ms, its longest call with that
 //!   call's bytes and whether it made an allocation of its own, then the calls' milliseconds in
-//!   all and those over 1 ms and over 20 ms; then the command queues' doorbell routes, as each
-//!   queue's service thread has the host's answer (`reims_vgpu_graphics`' `Host::queue_routed`,
-//!   [`queue_routed`]): the queues whose route the host took, those whose route it did not
-//!   (refused, past the device's bound, or a page the host routes no doorbell on), and the plain
-//!   doorbells the device's write took before each queue's answer, in all and the most of one
-//!   queue's, each an exit of the guest's vCPU to the host that a route takes in the kernel.
+//!   all and those over 1 ms and over 20 ms; then rt's `maker_allocation_nanos`, the milliseconds
+//!   of the allocations made ahead of need (the block-maker thread's, and each class's first in
+//!   the device's making), and `maker_yield_nanos`, those the block maker's memory calls waited
+//!   before they started for a `vkQueueSubmit2` call the previous one met; then the command
+//!   queues' doorbell routes, as each queue's service thread has the host's answer
+//!   (`reims_vgpu_graphics`' `Host::queue_routed`, [`queue_routed`]): the queues whose route the
+//!   host took, those whose route it did not (refused, past the device's bound, or a page the
+//!   host routes no doorbell on), and the plain doorbells the device's write took before each
+//!   queue's answer, in all and the most of one queue's, each an exit of the guest's vCPU to the
+//!   host that a route takes in the kernel.
 //! - **rt's pipeline makes.** rt's `VkPipeline`s created, and the main pipelines its states'
 //!   finishes made (rt's `finish_pipeline`, `super::pipeline`), with their milliseconds; its
 //!   first-use waits (encoding calls that waited while the pipeline they needed was made), with
@@ -1786,9 +1790,12 @@ fn timed_parts_line(m: &rt::Metrics, q: &QueueRoutes) -> String {
         })
         .collect();
     format!(
-        "reims-vgpu: rt-diag timed take parts: {}, queue-routes {} routed {} unrouted, doorbells \
-         before a route {} in all, most {} of one queue",
+        "reims-vgpu: rt-diag timed take parts: {}, maker allocations {:.3} ms, maker yields {:.3} \
+         ms, queue-routes {} routed {} unrouted, doorbells before a route {} in all, most {} of \
+         one queue",
         all.join(", "),
+        m.maker_allocation_nanos as f64 / 1e6,
+        m.maker_yield_nanos as f64 / 1e6,
         q.routed,
         q.unrouted,
         q.bells_before,
@@ -3675,7 +3682,8 @@ mod tests {
 
     /// rt's timed take parts' line names each part with its longest call's bytes, and `made`
     /// where that call made an allocation of its own, then its calls' total and those over 1 ms
-    /// and over 20 ms, then the queues' routes and the doorbells before them.
+    /// and over 20 ms, then the block maker's allocations and yields in milliseconds, then the
+    /// queues' routes and the doorbells before them.
     #[test]
     fn the_timed_take_parts_line_names_each_longest_call() {
         let mut m = rt::Metrics::default();
@@ -3690,6 +3698,8 @@ mod tests {
         m.zero_writes.total_nanos = 2_000;
         m.zero_writes.longest_nanos = 1_000;
         m.zero_writes.longest_bytes = 4096;
+        m.maker_allocation_nanos = 31_250_000;
+        m.maker_yield_nanos = 1_500_000;
         let q = QueueRoutes {
             routed: 5,
             unrouted: 1,
@@ -3707,8 +3717,9 @@ mod tests {
              of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, zero-writes 2 calls 0 over 5 ms \
              longest 0.001 ms of 4096 bytes total 0.002 ms 0 over 1 ms 0 over 20 ms, \
              long-take-zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms \
-             0 over 1 ms 0 over 20 ms, queue-routes 5 routed 1 unrouted, doorbells before a route \
-             14 in all, most 9 of one queue"
+             0 over 1 ms 0 over 20 ms, maker allocations 31.250 ms, maker yields 1.500 ms, \
+             queue-routes 5 routed 1 unrouted, doorbells before a route 14 in all, most 9 of one \
+             queue"
         );
     }
 
