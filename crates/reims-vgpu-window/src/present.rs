@@ -14,9 +14,12 @@
 //!
 //! **A lost device.** Where the GPU's driver reports the runtime's device lost, which nothing makes
 //! again, the presenter can draw no more ([`Drawn::Lost`]): the render thread keeps it to the
-//! window's end, unasked, so the window keeps the frame it shows, its swapchain made no Vulkan call
-//! on the lost device since, and no presenter is made again: one would make a new surface and
-//! swapchain on the lost device.
+//! window's end, asked to draw no more, so the window keeps the frame it shows, its swapchain made
+//! no Vulkan call on the lost device since, and no presenter is made again: one would make a new
+//! surface and swapchain on the lost device. It is still looked at ([`Presenter::look`]) while its
+//! look waits on something of its own, which needs no draw: a window's direct route that waits on
+//! the compositor's release of a surface it showed lets go of that surface's hold, which the
+//! guest's release of its block waits for, before the window's end.
 //!
 //! **What the host is told**, once a window, on stderr (`crate::told`): that the window shows, at
 //! its first frame presented, or that it stays empty, where it draws no more before one (the sink
@@ -237,13 +240,19 @@ impl Presenting {
         self.ended
     }
 
-    /// The presenter's look ([`Presenter::look`]); nothing without a presenter, or once the
-    /// window draws no more.
+    /// The presenter's look ([`Presenter::look`]); nothing without a presenter. A presenter kept
+    /// after its device was lost is still looked at, so what its look waits on goes before the
+    /// window's end (the module doc, "A lost device"), and a frame it asks is not asked, as it
+    /// can draw no more.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub(crate) fn look(&mut self) -> Look {
-        match self.presenter.as_mut() {
-            Some(presenter) if !self.ended => presenter.look(),
-            _ => Look::default(),
+        let Some(presenter) = self.presenter.as_mut() else {
+            return Look::default();
+        };
+        let look = presenter.look();
+        Look {
+            redraw: look.redraw && !self.ended,
+            ..look
         }
     }
 
@@ -435,6 +444,50 @@ mod tests {
         );
         drop(p);
         assert!(dropped.load(Ordering::SeqCst), "let go at the window's end");
+    }
+
+    /// A presenter whose device is lost, and whose look waits on something of its own (a window's
+    /// direct route waiting on the compositor's release of a surface it showed).
+    struct LostLooking;
+
+    impl Presenter for LostLooking {
+        fn draw(
+            &mut self,
+            _drawable: (u64, u64),
+            _scale: f64,
+            _region: PixelRect,
+            _cursor: Option<&DrawnCursor>,
+            _overlay: Option<&DrawnOverlay>,
+        ) -> Drawn {
+            Drawn::Lost
+        }
+
+        fn look(&mut self) -> Look {
+            Look {
+                wake_in: Some(std::time::Duration::from_millis(5)),
+                redraw: true,
+            }
+        }
+    }
+
+    /// A lost device's presenter, kept to the window's end, is still looked at while its look
+    /// waits on something of its own, so what it holds goes before the window's end (a window's
+    /// direct route lets go of a replaced surface's hold); a frame it asks is not asked of the
+    /// render thread, as the presenter can draw no more
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn a_lost_device_s_presenter_still_looks_until_its_holds_go() {
+        let mut p = Presenting::default();
+        p.make(|| Some(Box::new(LostLooking)), || None);
+        assert!(!p.draw((4, 4), 1.0, REGION, None, None));
+        assert!(p.ended, "the device is lost");
+        assert_eq!(
+            p.look(),
+            Look {
+                wake_in: Some(std::time::Duration::from_millis(5)),
+                redraw: false,
+            }
+        );
     }
 
     /// The host is told once whether the window shows: at its first frame presented, not before
