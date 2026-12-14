@@ -47,6 +47,18 @@
 //! effect, the host signals it itself, counted (`window-direct-release-forced`), and the window
 //! takes today's path for the rest of the boot: no third buffer is made, and nothing is copied.
 //!
+//! **Events.** The compositor's events for the plane wait in the plane's own queue until they are
+//! taken, each feedback it sends again (a format table's file among them) as well as its
+//! answers: once the route has asked the plane for its readiness, it takes them at each frame
+//! and each look it makes, before anything else and whatever the frame takes
+//! ([`DirectPlane::take_events`]), so none piles up while frames take today's path for the rest
+//! of the boot or are ruled out by their own state. A route never asked makes no call of the
+//! plane at all, as with every surface not exported, and its queue holds nothing. A window that
+//! holds
+//! nothing on the plane draws no frame and makes no look while the guest presents nothing: what
+//! the compositor sends meanwhile is taken at its next frame. The host's summary gives the most
+//! events, and the most format tables, one take took.
+//!
 //! **When the route looks.** The route reads the compositor's releases when it is asked
 //! ([`DirectRoute::tick`]): at each frame the window draws, and, while it waits on a release, at
 //! the deadline it gives the window's render thread, with no frame drawn
@@ -260,6 +272,8 @@ impl Import {
 pub(crate) struct DirectRoute {
     /// The window's plane.
     plane: Box<dyn DirectPlane>,
+    /// The plane was asked for its readiness: its queue may hold events from then on.
+    asked: bool,
     /// Whether the plane is ready, once asked; why not where it is not.
     ready: Option<Result<(), String>>,
     /// The surfaces imported, oldest first, by key and life token, and where each import stands.
@@ -286,6 +300,7 @@ impl DirectRoute {
     pub(crate) fn new(plane: Box<dyn DirectPlane>) -> DirectRoute {
         DirectRoute {
             plane,
+            asked: false,
             ready: None,
             imports: Vec::new(),
             shown: None,
@@ -363,12 +378,14 @@ impl DirectRoute {
     }
 
     /// Looks at the route with no frame drawn, at `now`, a refresh `refresh` nanoseconds (the
-    /// module doc, "When the route looks"): reads the compositor's releases and acts on a late
-    /// one, as each frame does ([`DirectRoute::tick`]). Answers how long until the route must look
-    /// again, where it waits on a release, and whether the window must draw a frame of its own:
-    /// where this look took the plane's buffer off, which the window's own present applies.
+    /// module doc, "When the route looks"): takes the compositor's events, reads its releases and
+    /// acts on a late one, as each frame does ([`DirectRoute::tick`]). Answers how long until the
+    /// route must look again, where it waits on a release, and whether the window must draw a
+    /// frame of its own: where this look took the plane's buffer off, which the window's own
+    /// present applies.
     pub(crate) fn look(&mut self, now: u64, refresh: u64) -> (Option<u64>, bool) {
         let detached = self.detached_at;
+        self.take_events();
         self.tick(now, refresh);
         let redraw = self.detached_at != detached;
         let next = self.next_look(refresh).map(|at| at.saturating_sub(now));
@@ -459,8 +476,20 @@ impl DirectRoute {
         self.off = Off::Forced;
     }
 
+    /// Takes the compositor's events, whatever the frame or look takes, once the plane was asked
+    /// for: its queue holds each until it is taken, so none piles up while frames skip the plane
+    /// (the module doc, "Events"); the most one take took goes to the host's summary.
+    fn take_events(&mut self) {
+        if !self.asked {
+            return;
+        }
+        let taken = self.plane.take_events();
+        window_times::direct_taken(taken.events, taken.tables);
+    }
+
     /// Decides `frame`, and shows it on the plane where it takes it (the module doc).
     pub(crate) fn frame(&mut self, frame: Frame<'_>) -> Took {
+        self.take_events();
         self.tick(frame.now, frame.refresh);
         let Some(candidate) = frame.candidate else {
             // Nothing the plane could show: the window's own pass shows the frame.
@@ -530,6 +559,7 @@ impl DirectRoute {
             return Err(reason);
         }
         if self.ready.is_none() {
+            self.asked = true;
             let Poll::Ready(ready) = self.plane.ready() else {
                 return Err(Reason::Pending);
             };
@@ -1311,6 +1341,92 @@ mod tests {
             assert_eq!(took, Took::Plane);
         }
         (route, first, lives)
+    }
+
+    /// A route forced off the plane for the rest of the boot (`shown_twice`, then the looks to
+    /// FORCE): the route, the stand-in and the surfaces' lives.
+    fn forced() -> (DirectRoute, StandIn, [Arc<()>; 2]) {
+        let stand_in = StandIn::new(feedback(false));
+        let (mut route, _first, lives) = shown_twice(&stand_in);
+        let (wake, _) = route.look(2 * R, R);
+        let at = 2 * R + wake.expect("a look at LATE");
+        route.look(at, R);
+        route.presented(at);
+        let (wake, _) = route.look(at, R);
+        route.look(at + wake.expect("a look at FORCE"), R);
+        assert_eq!(route.off, Off::Forced);
+        (route, stand_in, lives)
+    }
+
+    /// A frame of surface `key`, of `life`, at `now`, ruled out by `blocked` where given.
+    fn a_frame(
+        route: &mut DirectRoute,
+        now: u64,
+        key: u64,
+        life: &Arc<()>,
+        blocked: Option<Reason>,
+    ) -> Took {
+        let here = |node: (u32, u32)| Some(node == GPU);
+        let file = || std::fs::File::open("/dev/null").ok().map(OwnedFd::from);
+        route.frame(Frame {
+            now,
+            refresh: R,
+            candidate: Some(Candidate {
+                key,
+                life: Arc::downgrade(life),
+                layout: LAYOUT,
+                file: &file,
+                hold: a_hold(),
+            }),
+            blocked,
+            here: &here,
+            size: SIZE,
+        })
+    }
+
+    /// The compositor's events never wait in the plane's queue while frames skip the plane: each
+    /// frame takes them, a frame forced off the plane for the rest of the boot and one its own
+    /// state rules out alike, and so does each look the route makes; the most one take took, and
+    /// the most format tables, go to the summary
+    #[test]
+    fn frames_that_skip_the_plane_still_take_the_compositor_s_events() {
+        window_times::count();
+        let (mut route, stand_in, lives) = forced();
+        let _ = window_times::take();
+        for _ in 0..3 {
+            stand_in.send_feedback(feedback(false));
+        }
+        a_frame(&mut route, 9 * R, 1, &lives[0], None);
+        let period = window_times::take();
+        assert_eq!(
+            (period.plane_events_most, period.plane_tables_most),
+            (3, 3),
+            "{period:?}"
+        );
+        for n in 0..3 {
+            stand_in.send_feedback(feedback(false));
+            let took = a_frame(&mut route, (10 + n) * R, 1, &lives[0], None);
+            assert_eq!(took, Took::Today(Some(Reason::LateRelease)));
+            assert_eq!(stand_in.state().untaken, 0, "forced, frame {n}");
+        }
+
+        let stand_in = StandIn::new(feedback(false));
+        let (mut route, _first, lives) = shown_twice(&stand_in);
+        for (id, point) in stand_in.held() {
+            stand_in.release(id, point);
+        }
+        for n in 0..3 {
+            stand_in.send_feedback(feedback(false));
+            let took = a_frame(&mut route, (3 + n) * R, 1, &lives[0], Some(Reason::Cursor));
+            assert_eq!(took, Took::Today(Some(Reason::Cursor)));
+            assert_eq!(stand_in.state().untaken, 0, "blocked, frame {n}");
+        }
+
+        let stand_in = StandIn::new(feedback(false));
+        let (mut route, _first, _lives) = shown_twice(&stand_in);
+        stand_in.send_feedback(feedback(false));
+        assert!(route.look(2 * R, R).0.is_some(), "the route waits");
+        assert_eq!(stand_in.state().untaken, 0, "a look");
     }
 
     /// Draws that stop while the compositor still reads a replaced surface: the route's looks

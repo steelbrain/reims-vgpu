@@ -9,7 +9,7 @@ use std::task::Poll;
 
 use reims_vgpu_vulkan::core::sync::{Mutex, MutexGuard};
 
-use super::{BufferId, DirectPlane, Feedback, PlaneLayout};
+use super::{BufferId, DirectPlane, Feedback, PlaneLayout, Taken};
 
 /// A request the plane made of the stand-in, in the order made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +51,10 @@ pub struct State {
     pub globals_unsent: bool,
     /// The feedback it has sent for the plane's surface.
     pub feedback: Option<Feedback>,
+    /// The events it sent that the plane has not taken, until the plane takes its events
+    /// (`take_events`, or a call that takes them, `feedback` and `imported`): one a feedback sent
+    /// anew, its format table's, each a file.
+    pub untaken: u64,
     /// It refuses every import (`failed`).
     pub refuses_imports: bool,
     /// It has not yet answered the imports asked: `imported` answers `Pending`.
@@ -94,6 +98,7 @@ impl StandIn {
         let mut state = self.state();
         feedback.serial = state.feedback.as_ref().map_or(1, |f| f.serial + 1);
         state.feedback = Some(feedback);
+        state.untaken += 1;
     }
 
     /// The compositor signals `id`'s release `point`.
@@ -138,9 +143,19 @@ impl DirectPlane for Plane {
     }
 
     fn feedback(&mut self) -> Option<&Feedback> {
-        self.stand_in.state().calls += 1;
+        self.take_events();
         self.feedback.clone_from(&self.stand_in.state().feedback);
         self.feedback.as_ref()
+    }
+
+    fn take_events(&mut self) -> Taken {
+        let mut state = self.stand_in.state();
+        state.calls += 1;
+        let n = std::mem::take(&mut state.untaken);
+        Taken {
+            events: n,
+            tables: n,
+        }
     }
 
     fn import(&mut self, _fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String> {
@@ -153,8 +168,8 @@ impl DirectPlane for Plane {
     }
 
     fn imported(&mut self, id: BufferId) -> Poll<Result<(), String>> {
+        self.take_events();
         let mut state = self.stand_in.state();
-        state.calls += 1;
         if state.imports_unanswered {
             Poll::Pending
         } else if state.refuses_imports {

@@ -417,6 +417,9 @@ struct Events {
     tranche: Tranche,
     /// The feedback as of its last `done`.
     feedback: Option<Feedback>,
+    /// The format tables read since the last take of the plane's events
+    /// ([`DirectPlane::take_events`]).
+    tables: u64,
 }
 
 /// The compositor's answer to an import, which its params' listener writes.
@@ -504,6 +507,7 @@ unsafe extern "C" fn format_table(data: *mut c_void, _feedback: *mut c_void, fd:
     // SAFETY: as `events'`; the event hands the file over.
     let (events, file) = unsafe { (events(data), File::from_raw_fd(fd)) };
     events.table = read_table(&file, size as usize).unwrap_or_default();
+    events.tables += 1;
 }
 
 /// The most entries of a format table read: a tranche names entries by 16-bit indices, so no
@@ -912,10 +916,11 @@ impl Made {
     }
 
     /// Takes the compositor's events read so far, waiting for none, and the imports' answers
-    /// among them: whether the connection still answers.
-    fn dispatch(&mut self, display: *mut c_void) -> bool {
+    /// among them: how many it took, `None` where the connection no longer answers.
+    fn dispatch(&mut self, display: *mut c_void) -> Option<u64> {
         // SAFETY: SDL's live display and the plane's queue.
-        let alive = unsafe { (self.client.dispatch_queue_pending)(display, self.queue) >= 0 };
+        let taken = unsafe { (self.client.dispatch_queue_pending)(display, self.queue) };
+        let taken = u64::try_from(taken).ok();
         for slot in 0..self.buffers.len() {
             let Some(Buffer {
                 import: Import::Asked(params, answer),
@@ -943,7 +948,7 @@ impl Made {
                 self.let_go(slot);
             }
         }
-        alive
+        taken
     }
 
     /// Takes the plane's surface off the screen at once: its subsurface first, which unmaps it
@@ -1395,7 +1400,7 @@ impl DirectPlane for WaylandPlane {
             Err(why) => return Poll::Ready(Err(why.clone())),
             Ok(made) if made.made => return Poll::Ready(Ok(())),
             Ok(made) => {
-                let alive = made.dispatch(display);
+                let alive = made.dispatch(display).is_some();
                 // SAFETY: the plane's own allocation, which no listener writes while it is read.
                 let listed = unsafe { (*made.globals).listed };
                 if !alive {
@@ -1423,6 +1428,19 @@ impl DirectPlane for WaylandPlane {
         }
         made.dispatch(display);
         made.events().feedback.as_ref()
+    }
+
+    fn take_events(&mut self) -> crate::direct::Taken {
+        let display = self.display;
+        // Asked for, made or not: before its making the plane's queue holds the registry's.
+        let Some(Ok(made)) = self.made.as_mut() else {
+            return crate::direct::Taken::default();
+        };
+        let events = made.dispatch(display).unwrap_or(0);
+        crate::direct::Taken {
+            events,
+            tables: std::mem::take(&mut made.events().tables),
+        }
     }
 
     fn imported(&mut self, id: BufferId) -> Poll<Result<(), String>> {

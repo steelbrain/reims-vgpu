@@ -24,7 +24,9 @@
 //! - **The window's plane**, on Linux under Wayland (reims-vgpu's `graphics::direct`): the frames
 //!   shown on it, the frames it could have shown that the window drew itself, the releases that
 //!   came late, and each release's time after the show or detach that replaced it, as the route
-//!   first saw it. Written only where any was counted.
+//!   first saw it; and the most events, and the most format tables among them, that one take of
+//!   the compositor's events took (the plane's queue holds what is not yet taken). Written only
+//!   where any was counted.
 //!
 //! The CPU times are on the trace's clock ([`crate::core::trace::now`]). The trace
 //! (`REIMS_VGPU_TRACE`) times the same spans one by one where it is on: `winacquire` each take's
@@ -80,6 +82,10 @@ struct Kinds {
     plane_late: Counter,
     /// The releases, each its time after its replacement.
     plane_releases: Counter,
+    /// The most events one take of the compositor's events took.
+    plane_events_most: AtomicU64,
+    /// The most format tables one take took.
+    plane_tables_most: AtomicU64,
 }
 
 impl Kinds {
@@ -95,6 +101,8 @@ impl Kinds {
             plane_today: Counter::new(),
             plane_late: Counter::new(),
             plane_releases: Counter::new(),
+            plane_events_most: AtomicU64::new(0),
+            plane_tables_most: AtomicU64::new(0),
         }
     }
 
@@ -110,6 +118,8 @@ impl Kinds {
             plane_today: self.plane_today.take(),
             plane_late: self.plane_late.take(),
             plane_releases: self.plane_releases.take(),
+            plane_events_most: self.plane_events_most.swap(0, Ordering::Relaxed),
+            plane_tables_most: self.plane_tables_most.swap(0, Ordering::Relaxed),
         }
     }
 }
@@ -146,6 +156,10 @@ pub struct Period {
     pub plane_late: Spans,
     /// The plane's releases, each its time after the show or detach that replaced it.
     pub plane_releases: Spans,
+    /// The most events one take of the compositor's events took.
+    pub plane_events_most: u64,
+    /// The most format tables one take took.
+    pub plane_tables_most: u64,
 }
 
 /// One kind's count, nanoseconds in all and longest, since the take before.
@@ -248,6 +262,15 @@ pub fn direct_released(nanos: u64) {
     counted(|kinds| kinds.plane_releases.add(nanos));
 }
 
+/// A take of the compositor's events for the window's plane took `events`, `tables` format
+/// tables among them: the most of each counted where counting is on.
+pub fn direct_taken(events: u64, tables: u64) {
+    counted(|kinds| {
+        kinds.plane_events_most.fetch_max(events, Ordering::Relaxed);
+        kinds.plane_tables_most.fetch_max(tables, Ordering::Relaxed);
+    });
+}
+
 /// A window frame's command buffer completed with `gpu_times_ns`, its GPU start and end
 /// ([`CompletedInfo::gpu_times_ns`]): counted where it has them and counting is on.
 ///
@@ -273,8 +296,8 @@ pub fn take_trip() -> Period {
 /// The summary's part of `period`: `window: ...`, each kind by name with its count, its time in
 /// all and the longest, the lock waits without their count, which is the presents'; the creates
 /// after the parts written before they were counted; and last, where the window's plane counted
-/// any, its frames, the window's own frames it could have shown, its late releases, and its
-/// releases' times.
+/// any, its frames, the window's own frames it could have shown, its late releases, its
+/// releases' times, and the most events and format tables one take of the compositor's took.
 pub fn line(period: &Period) -> String {
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     let spans = |name: &str, s: &Spans| {
@@ -301,13 +324,16 @@ pub fn line(period: &Period) -> String {
         &period.plane_late,
         &period.plane_releases,
     ];
-    if plane.iter().any(|s| s.count > 0) {
+    if plane.iter().any(|s| s.count > 0) || period.plane_events_most > 0 {
         line.push_str(&format!(
-            "; plane: frames {}, the window's own {}, late releases {}, {}",
+            "; plane: frames {}, the window's own {}, late releases {}, {}, the most events taken \
+             at once {}, format tables {}",
             period.plane_shown.count,
             period.plane_today.count,
             period.plane_late.count,
             spans("releases", &period.plane_releases),
+            period.plane_events_most,
+            period.plane_tables_most,
         ));
     }
     line
@@ -421,10 +447,13 @@ mod tests {
         planed.plane_today = spans(8, 0, 0);
         planed.plane_late = spans(1, 0, 0);
         planed.plane_releases = spans(229, 4_580, 2_900);
+        planed.plane_events_most = 14;
+        planed.plane_tables_most = 2;
         assert!(
             line(&planed).ends_with(
                 "vkCreateSwapchainKHR 2 in 1.5 ms, the longest 0.9 ms; plane: frames 230, the \
-                 window's own 8, late releases 1, releases 229 in 4.6 ms, the longest 2.9 ms"
+                 window's own 8, late releases 1, releases 229 in 4.6 ms, the longest 2.9 ms, the \
+                 most events taken at once 14, format tables 2"
             ),
             "{}",
             line(&planed)

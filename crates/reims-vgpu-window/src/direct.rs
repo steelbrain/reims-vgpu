@@ -123,6 +123,15 @@ impl Feedback {
 /// A buffer the plane imported, by its number.
 pub type BufferId = u32;
 
+/// What a take of the compositor's events took ([`DirectPlane::take_events`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// The events.
+    pub events: u64,
+    /// The format tables among them, each a file the plane read and closed.
+    pub tables: u64,
+}
+
 /// A plane the compositor shows a buffer on over the window (the module doc). Each call is made
 /// on the window's render thread, and none waits for the compositor: an answer the compositor has
 /// not sent yet is `Poll::Pending`, asked again at a later frame, and one it never sends leaves
@@ -137,6 +146,12 @@ pub trait DirectPlane: Send {
     /// Takes the compositor's events read so far, waiting for none, and answers its latest
     /// feedback for the plane's surface; `None` before its first. Once ready only.
     fn feedback(&mut self) -> Option<&Feedback>;
+
+    /// Takes the compositor's events read so far, waiting for none, and answers how many it took
+    /// and how many format tables' files among them: the plane's own queue holds each event the
+    /// compositor sends until it is taken, so the route takes them at every frame and look,
+    /// whatever the frame takes. None before the plane is asked for.
+    fn take_events(&mut self) -> Taken;
 
     /// Asks the compositor to import the dma-buf `fd` of `layout` as a buffer the plane can show,
     /// waiting for nothing: the buffer's number, whose answer [`DirectPlane::imported`] takes; why
