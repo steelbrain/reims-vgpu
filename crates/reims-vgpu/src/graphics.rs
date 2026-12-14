@@ -98,9 +98,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_PAGES_BUFFERS, RGFX_FEATURE_PIPELINE_ANSWERS, RGFX_FEATURE_PIPELINE_KEYS,
     RGFX_FEATURE_POINTER_MOTION, RGFX_FEATURE_POOL, RGFX_FEATURE_POOL_ADDRESSES,
     RGFX_FEATURE_PRIVATE_BLOCKS, RGFX_FEATURE_PRIVATE_RENDER_STATE, RGFX_FEATURE_QUEUE_BARRIER,
-    RGFX_FEATURE_RATE_MAPS, RGFX_FEATURE_READ_ONLY_PAGES, RGFX_FEATURE_SCHEDULED_ASK,
-    RGFX_FEATURE_SHARED_EVENT_NAMES, RGFX_FEATURE_SMALL_ID_CHUNKS, RGFX_FEATURE_SUBMIT_ROOM,
-    RGFX_FEATURE_SURFACE_CACHE, RGFX_FEATURE_SURFACE_CACHE_EVERY,
+    RGFX_FEATURE_QUIET_SCHEDULED, RGFX_FEATURE_RATE_MAPS, RGFX_FEATURE_READ_ONLY_PAGES,
+    RGFX_FEATURE_SCHEDULED_ASK, RGFX_FEATURE_SHARED_EVENT_NAMES, RGFX_FEATURE_SMALL_ID_CHUNKS,
+    RGFX_FEATURE_SUBMIT_ROOM, RGFX_FEATURE_SURFACE_CACHE, RGFX_FEATURE_SURFACE_CACHE_EVERY,
     RGFX_FEATURE_SURFACE_CACHE_REFUSED, RGFX_FEATURE_SURFACE_DEFERRED,
     RGFX_FEATURE_SURFACE_DEFERRED_ASK, RGFX_FEATURE_SURFACE_DEFERRED_CARRY,
     RGFX_FEATURE_SURFACE_ORDER, RGFX_FEATURE_SURFACE_PAGES, RGFX_FEATURE_SURFACE_REFILL,
@@ -167,7 +167,7 @@ use crate::graphics::decode::{
     AheadSinks, Begun, CompiledPipeline, CompletionSink, DecodeError, Decoders, DrainAnswer,
     FinishedSink, GraphicsDecoder, LibraryJob, LibraryStart, MadeLibrary, PipelineJob, PipelineKey,
     PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks, SubmittedSink, SurfacePresent,
-    Then, compile_refusing, complete, make_library, refused_reply, refusing,
+    Then, WantedSink, compile_refusing, complete, make_library, refused_reply, refusing,
 };
 use crate::graphics::device_info::device_info;
 use crate::graphics::fault_walk::HostObject;
@@ -1026,6 +1026,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     0
                 };
             let features = u64::from(RGFX_FEATURE_CB_SUBMITTED)
+                | u64::from(RGFX_FEATURE_QUIET_SCHEDULED)
                 | u64::from(RGFX_FEATURE_SURFACE_ORDER)
                 | u64::from(RGFX_FEATURE_COMMIT_ORDER)
                 | u64::from(RGFX_FEATURE_QUEUE_BARRIER)
@@ -4435,6 +4436,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let scheduled: ScheduledSink = Arc::new(move |record: RgfxCbScheduled| {
             post_from_handler(&scheduled_poster, record.as_bytes());
         });
+        let wanted_poster = poster.clone();
+        let wanted: WantedSink = Arc::new(move |seqno| wanted_poster.want_scheduled(seqno));
         let submitted_poster = poster.clone();
         let submitted: SubmittedSink = Arc::new(move |record: RgfxCbSubmitted| {
             post_from_handler(&submitted_poster, record.as_bytes());
@@ -4472,6 +4475,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             completion: Some(completion),
             signal: Some(signal),
             scheduled: Some(scheduled),
+            wanted: Some(wanted),
             submitted: Some(submitted),
             reflection: Some(reflection),
             ahead,
@@ -4847,7 +4851,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         if poster.stale() {
             return false;
         }
-        (self.decoders).answer_at_doorbell(context, message, |record| poster.try_post(record))
+        (self.decoders).answer_at_doorbell(
+            context,
+            message,
+            |record| poster.try_post(record),
+            |seqno| poster.want_scheduled(seqno),
+        )
     }
 
     /// [`Host::scheduled_ask`]: a thread of the process of the queue `poster` posts onto waits for
@@ -4862,6 +4871,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         ) else {
             return;
         };
+        // On a quiet queue the buffer's `CB_SCHEDULED` raises once posted, or its ring's vector
+        // is raised now where the record is posted already (`CompletionPoster::want_scheduled`).
+        poster.want_scheduled(ask.cb_seqno);
         entry::run(|_| {
             let _carried = self.reset_gate.read();
             if poster.stale() {

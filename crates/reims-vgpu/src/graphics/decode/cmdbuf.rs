@@ -125,14 +125,14 @@ use reims_vgpu_graphics::ops::{
     RGFX_OP_COMMIT_ORDER, RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_COMPUTE,
     RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_BEGIN_VIDEO, RGFX_OP_ENCODER_END,
     RGFX_OP_GROUP_BLIT, RGFX_OP_GROUP_COMPUTE, RGFX_OP_GROUP_FRAMING, RGFX_OP_GROUP_RENDER,
-    RGFX_OP_GROUP_VIDEO, RGFX_OP_GUEST_TIMES, RGFX_OP_QUEUE_BARRIER, RGFX_OP_SIGNAL_EVENT,
-    RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN,
-    RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_RATE_MAP,
-    RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE, RGFX_PASS_FLAG_SAMPLE_POSITIONS,
-    RGFX_PASS_FLAG_VISIBILITY_RESULT, RGFX_PASS_MAX_SAMPLE_POSITIONS,
-    RGFX_RENDER_PASS_COLOR_OFFSET, RgfxCommandBuffer, RgfxComputePassDesc, RgfxOpEvent,
-    RgfxOpHeader, RgfxOpQueueBarrier, RgfxOpSurfaceUse, RgfxOpVideoPass,
-    RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassRateMap,
+    RGFX_OP_GROUP_VIDEO, RGFX_OP_GUEST_TIMES, RGFX_OP_QUEUE_BARRIER, RGFX_OP_SCHEDULED_WANTED,
+    RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE,
+    RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
+    RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE,
+    RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
+    RGFX_PASS_MAX_SAMPLE_POSITIONS, RGFX_RENDER_PASS_COLOR_OFFSET, RgfxCommandBuffer,
+    RgfxComputePassDesc, RgfxOpEvent, RgfxOpHeader, RgfxOpQueueBarrier, RgfxOpSurfaceUse,
+    RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassRateMap,
     RgfxRenderPassSamplePositions, RgfxRenderPassVisibility, RgfxSurfaceOrderWait,
     RgfxUploadWritten, op_group,
 };
@@ -1276,6 +1276,9 @@ struct Take {
     signals: bool,
     /// The stream holds a `SUBMITTED`.
     asks: bool,
+    /// The stream holds a `SCHEDULED_WANTED`: its `CB_SCHEDULED` raises on a quiet queue's ring
+    /// (`CompletionPoster::want_scheduled`).
+    wanted: bool,
     /// The buffers of other queues its first `SURFACE_ORDER` names, where it holds one.
     order: Option<Vec<RgfxSurfaceOrderWait>>,
     /// The buffers of its process's other queues its first `COMMIT_ORDER` names, which it is
@@ -1336,6 +1339,7 @@ fn take(mut ops: &[u8]) -> Take {
             RGFX_OP_WAIT_EVENT => out.waits = true,
             RGFX_OP_SIGNAL_EVENT => out.signals = true,
             RGFX_OP_SUBMITTED => out.asks = true,
+            RGFX_OP_SCHEDULED_WANTED => out.wanted = true,
             RGFX_OP_SURFACE_ORDER if out.order.is_none() => {
                 let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
                 let (waits, _) = body.as_chunks::<{ size_of::<RgfxSurfaceOrderWait>() }>();
@@ -1415,6 +1419,8 @@ pub(super) fn op_bodies(mut ops: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
 struct Glance<'o> {
     ops: &'o [u8],
     asks: bool,
+    /// [`Take::wanted`].
+    wanted: bool,
     waits: bool,
     order: Option<&'o [u8]>,
     commit: Option<&'o [u8]>,
@@ -1426,6 +1432,7 @@ impl<'o> Glance<'o> {
         let mut glance = Glance {
             ops,
             asks: false,
+            wanted: false,
             waits: false,
             order: None,
             commit: None,
@@ -1434,6 +1441,7 @@ impl<'o> Glance<'o> {
             match tag {
                 RGFX_OP_WAIT_EVENT => glance.waits = true,
                 RGFX_OP_SUBMITTED => glance.asks = true,
+                RGFX_OP_SCHEDULED_WANTED => glance.wanted = true,
                 RGFX_OP_SURFACE_ORDER if glance.order.is_none() => glance.order = Some(body),
                 RGFX_OP_COMMIT_ORDER if glance.commit.is_none() => glance.commit = Some(body),
                 _ => {}
@@ -1504,6 +1512,17 @@ impl<P: Platform> Decoders<P> {
             && shared.surface_caches.try_downloaded(block)
     }
 
+    /// Tests: [`Self::answer_at_doorbell`], telling no one of a `SCHEDULED_WANTED`.
+    #[cfg(test)]
+    pub(crate) fn answer_at_doorbell_unwanted(
+        &self,
+        context: u32,
+        message: &[u8],
+        post: impl FnMut(&[u8]) -> bool,
+    ) -> bool {
+        self.answer_at_doorbell(context, message, post, |_| {})
+    }
+
     /// Answers the `COMMAND_BUFFER` `message`, of `context`'s, at the head of its queue's ring,
     /// `CB_SUBMITTED` on a doorbell's thread, before its queue's service thread takes it (the
     /// module doc), where it gets that at its take ([`Begun::submitted_at_take`]) with nothing
@@ -1525,11 +1544,15 @@ impl<P: Platform> Decoders<P> {
     /// was posted and no buffer begun before it on its queue owes its `CB_SCHEDULED`
     /// ([`Line::owes`]), its `CB_SCHEDULED`, as its take would post it
     /// ([`Begun::post_at_take`]). False, with nothing taken, where it is not answered.
+    ///
+    /// `want` is told the buffer's submission seqno before its records are posted where it holds
+    /// `SCHEDULED_WANTED` ([`Take::wanted`], [`super::WantedSink`]).
     pub(crate) fn answer_at_doorbell(
         &self,
         context: u32,
         message: &[u8],
         mut post: impl FnMut(&[u8]) -> bool,
+        mut want: impl FnMut(u64),
     ) -> bool {
         let shared = &*self.0;
         let Some(m) = read::<RgfxCommandBuffer>(message) else {
@@ -1610,6 +1633,9 @@ impl<P: Platform> Decoders<P> {
             // Its place among the tickets is taken: a buffer that names it may take its own
             // ([`super::commit_order`]).
             counts.order.commit.begin(m.header.seqno);
+            if glance.wanted {
+                want(m.header.seqno);
+            }
             let posted = post(record.as_bytes());
             // Every buffer of the queue taken before it is begun, and counted among the owed
             // ([`Line::owes`]) where its record is still to come.
@@ -2156,6 +2182,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Whether its queue's prepared mark waits for its commit ([`Self::note_prepared`]).
         self.walks_video
             .set(parsed.as_ref().is_some_and(|(_, _, take)| take.video));
+        // One that wants its `CB_SCHEDULED` raised tells its queue's ring before the record can
+        // be posted ([`Take::wanted`]); told again after an answer on a doorbell's thread told
+        // it, which raises nothing more.
+        if let Some((m, _, take)) = &parsed
+            && take.wanted
+            && let Some(wanted) = &self.sinks.wanted
+        {
+            wanted(m.header.seqno);
+        }
         // Past a recovery of the device, its process's two-copy `Managed` textures have their GPU
         // copies filled again first, before anything of the buffer reaches the platform
         // ([`GraphicsDecoder::refill_managed`]).
@@ -4639,6 +4674,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             // wrote at its begin; the guest's times are the device's, read as it took the buffer.
             RGFX_OP_SURFACE_USE
             | RGFX_OP_SUBMITTED
+            | RGFX_OP_SCHEDULED_WANTED
             | RGFX_OP_SURFACE_ORDER
             | RGFX_OP_COMMIT_ORDER
             | RGFX_OP_GUEST_TIMES
@@ -5047,6 +5083,7 @@ fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option
             }
             RGFX_OP_SURFACE_USE
             | RGFX_OP_SUBMITTED
+            | RGFX_OP_SCHEDULED_WANTED
             | RGFX_OP_SURFACE_ORDER
             | RGFX_OP_COMMIT_ORDER
             | RGFX_OP_GUEST_TIMES
@@ -9882,12 +9919,13 @@ mod tests {
         posts: bool,
     ) -> bool {
         let posted = Arc::clone(posted);
-        dec.decoders().answer_at_doorbell(0, message, move |bytes| {
-            if posts {
-                (posted.lock()).push(record_of(bytes));
-            }
-            posts
-        })
+        dec.decoders()
+            .answer_at_doorbell_unwanted(0, message, move |bytes| {
+                if posts {
+                    (posted.lock()).push(record_of(bytes));
+                }
+                posts
+            })
     }
 
     /// The type, buffer and seqno of the `CB_SUBMITTED` or `CB_SCHEDULED` record `bytes`, as an
@@ -9966,7 +10004,7 @@ mod tests {
         assert!(answered(&dec, &asking(173, 103)));
         let other = dec
             .decoders()
-            .answer_at_doorbell(9, &asking(174, 104), |_| true);
+            .answer_at_doorbell_unwanted(9, &asking(174, 104), |_| true);
         assert!(!other, "another context's queue");
         for cb in 0..TAKE_IN_FLIGHT_MAX as u64 {
             let message = command_buffer_message(200 + cb, 200 + cb, &render_ops());

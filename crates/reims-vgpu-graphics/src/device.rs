@@ -457,11 +457,18 @@ const KNOWN_FEATURES: u64 = (RGFX_FEATURE_SURFACE_PAGES
     | RGFX_FEATURE_MANAGED_AT_COPY;
 
 /// The `RGFX_QUEUE_*` flags the host carries out, each with the feature of bits 0 to 63 the guest's
-/// driver must take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_UNSHARED`]; with
-/// [`QUEUE_FLAGS_EXT`], every flag the host carries out, so a create that asks for any other flag
-/// is refused. The host hands a queue's flags to [`Host::stage3_message`] in its `QUEUE_CREATE`'s
-/// tail.
-const QUEUE_FLAGS: &[(u32, u64)] = &[(RGFX_QUEUE_UNSHARED, RGFX_FEATURE_UNSHARED_QUEUES as u64)];
+/// driver must take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_QUIET_SCHEDULED`] (the
+/// device's own: the queue's completion ring posts its `CB_SCHEDULED`s quiet, `ring`'s module
+/// doc) and [`RGFX_QUEUE_UNSHARED`]; with [`QUEUE_FLAGS_EXT`], every flag the host carries out, so
+/// a create that asks for any other flag is refused. The host hands a queue's flags to
+/// [`Host::stage3_message`] in its `QUEUE_CREATE`'s tail.
+const QUEUE_FLAGS: &[(u32, u64)] = &[
+    (
+        RGFX_QUEUE_QUIET_SCHEDULED,
+        RGFX_FEATURE_QUIET_SCHEDULED as u64,
+    ),
+    (RGFX_QUEUE_UNSHARED, RGFX_FEATURE_UNSHARED_QUEUES as u64),
+];
 
 /// [`QUEUE_FLAGS`]' flags whose feature is of bits 64 to 95 (`DRIVER_FEATURES_EXT`):
 /// [`RGFX_QUEUE_COUNT`], with the queue's `maxCommandBufferCount` in the tail.
@@ -3265,6 +3272,24 @@ impl CompletionPoster {
         }
     }
 
+    /// The guest wants the `CB_SCHEDULED` of the queue's command buffer at submission `seqno` to
+    /// raise the ring's vector ([`RGFX_FEATURE_QUIET_SCHEDULED`]): the buffer holds
+    /// `SCHEDULED_WANTED`, or a thread of its process asked to wait for it (`SCHEDULED_ASK`). On
+    /// a queue created with [`RGFX_QUEUE_QUIET_SCHEDULED`] the record raises once posted, or,
+    /// posted already, the vector is raised here where the guest armed the ring and has not
+    /// taken every record (`ring`'s module doc); told before the record can be posted, nothing
+    /// is raised here. Nothing on any other ring, or where the device has ended, the queue is gone
+    /// or a reset came since the work began. Takes the ring's lock, held elsewhere only across a
+    /// write into it.
+    pub fn want_scheduled(&self, seqno: u64) {
+        let (Some(shared), Some((queue, _))) = (self.shared.upgrade(), &self.queue) else {
+            return;
+        };
+        if let Some(queue) = queue.upgrade() {
+            shared.want_scheduled(&queue, seqno, self.epoch);
+        }
+    }
+
     /// [`Self::post`], from a thread that may neither post onto the ring nor raise its vector: a
     /// thread of the host's, or one of the library's the host's raise callback is not named for
     /// (the window's render thread, a commit's inside a call of the host's into the library),
@@ -3650,6 +3675,12 @@ impl Shared {
             consumer.set_count(qs.submit_count);
             let mut producer = Producer::new(complete_at);
             producer.set_count(qs.complete_count);
+            // Restored with nothing wanted and nothing posted: a want of a record posted before
+            // the snapshot raises nothing, and the thread that waits for it is woken by its
+            // buffer's `CB_COMPLETE`, which raises.
+            if qs.flags & RGFX_QUEUE_QUIET_SCHEDULED != 0 {
+                producer.set_quiet();
+            }
             let queue = Arc::new(QueueShared {
                 obj_id: q.obj_id,
                 context: (q.obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32,
@@ -5645,7 +5676,10 @@ impl Shared {
         // it. The service thread takes what is published before it first sleeps, and sets
         // `consumer_idle` itself when it does.
         let consumer = Consumer::new(submit_at);
-        let producer = Producer::new(complete_at);
+        let mut producer = Producer::new(complete_at);
+        if flags & RGFX_QUEUE_QUIET_SCHEDULED != 0 {
+            producer.set_quiet();
+        }
         let queue = Arc::new(QueueShared {
             obj_id: q.obj_id,
             context: (q.obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32,
@@ -6520,6 +6554,23 @@ impl Shared {
         }
         trip::set_posted(written, end);
         Post::Done
+    }
+
+    /// [`CompletionPoster::want_scheduled`] on `queue`, for work begun at reset count `epoch`.
+    fn want_scheduled(&self, queue: &QueueShared, seqno: u64, epoch: u64) {
+        if queue.flags & RGFX_QUEUE_QUIET_SCHEDULED == 0 {
+            return;
+        }
+        let raise = {
+            let mut completion = queue.complete.lock();
+            if self.epoch.load(Ordering::Acquire) != epoch || !self.started() || queue.ended() {
+                return;
+            }
+            completion.want(&self.region, seqno)
+        };
+        if raise {
+            self.raise_queue(queue);
+        }
     }
 
     /// Raises `queue`'s vector, timed for the host's trace where it times posts on this thread

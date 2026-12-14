@@ -53,6 +53,10 @@ impl Host for PostingHost {
     fn times_posts_here(&self) -> bool {
         std::thread::current().name() == Some("platform-handler")
     }
+    /// `QUIET_SCHEDULED`, which no test's driver takes but [`a_quiet_queue_s_scheduled_record_raises_only_where_wanted`]'s.
+    fn features(&self) -> u64 {
+        u64::from(RGFX_FEATURE_QUIET_SCHEDULED)
+    }
 }
 
 impl PostingHost {
@@ -78,6 +82,20 @@ fn queue_rig(host: &PostingHost) -> Rig {
     let seqno = send_queue_create(&mut rig, QUEUE);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
     rig
+}
+
+/// The `CB_SCHEDULED` of the command buffer at submission `seqno`.
+fn scheduled(seqno: u64) -> Vec<u8> {
+    RgfxCbScheduled {
+        header: RgfxMsgHeader {
+            r#type: RGFX_EVT_CB_SCHEDULED,
+            size: size_of::<RgfxCbScheduled>() as u32,
+            seqno,
+        },
+        cb_obj_id: 0x100 + seqno,
+    }
+    .as_bytes()
+    .to_vec()
 }
 
 /// The `CB_COMPLETE` of command buffer `cb_obj_id`, 48 bytes: the tests' 64 KiB ring holds 1365.
@@ -130,6 +148,69 @@ fn take_all(rig: &Rig, consumed: u64) -> (Vec<u64>, u64) {
         .atomic_u64(QUEUE_COMPLETE + 0x40)
         .store(end, Ordering::SeqCst);
     (taken, end)
+}
+
+/// On a queue created with `RGFX_QUEUE_QUIET_SCHEDULED`, its driver having taken
+/// `QUIET_SCHEDULED`, a `CB_SCHEDULED` no one wants is posted with no raise and leaves the guest's
+/// arm as it is; one whose buffer is wanted before its post raises
+/// ([`CompletionPoster::want_scheduled`]); a want of a record posted quiet raises then, posting
+/// nothing; and the queue's `CB_COMPLETE` raises as on any queue
+#[test]
+fn a_quiet_queue_s_scheduled_record_raises_only_where_wanted() {
+    let host = PostingHost::default();
+    let mut rig = Rig::with_host(Box::new(host.clone()));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_LO.into(),
+        RGFX_FEATURE_QUIET_SCHEDULED,
+    );
+    rig.start();
+    let context = (QUEUE >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32;
+    let span = u64::from(RGFX_RING_HEADER_SIZE + QUEUE_RING_DATA);
+    for ring in [super::QUEUE_SUBMIT, QUEUE_COMPLETE] {
+        rig.send(super::block_message(
+            RGFX_CMD_BLOCK_GRANT,
+            context,
+            ring,
+            span,
+        ));
+    }
+    let mut create = super::queue_create(QUEUE);
+    create.extend_from_slice(
+        RgfxQueueCreateFlags {
+            flags: RGFX_QUEUE_QUIET_SCHEDULED,
+            max_command_buffer_count: 0,
+        }
+        .as_bytes(),
+    );
+    let seqno = rig.send(create);
+    assert_eq!(
+        rig.complete(),
+        (seqno, RGFX_STATUS_OK),
+        "the quiet queue is made"
+    );
+    let poster = host.poster();
+    let armed = rig.region().atomic_u32(QUEUE_COMPLETE + 0xc0);
+    let raised = || host.raised_on.lock().len();
+    let arm = || armed.store(1, Ordering::SeqCst);
+
+    arm();
+    poster.post(&scheduled(1));
+    assert_eq!(produced(&rig), size_of::<RgfxCbScheduled>() as u64);
+    assert_eq!(raised(), 0, "no one wants it");
+    assert_eq!(armed.load(Ordering::SeqCst), 1, "the arm stands");
+    poster.want_scheduled(1);
+    assert_eq!(raised(), 1, "wanted once posted");
+    assert_eq!(armed.load(Ordering::SeqCst), 0);
+
+    arm();
+    poster.want_scheduled(2);
+    assert_eq!(raised(), 1, "wanted before its post: nothing raised yet");
+    poster.post(&scheduled(2));
+    assert_eq!(raised(), 2, "wanted before its post");
+
+    arm();
+    poster.post(&record(3));
+    assert_eq!(raised(), 3, "a completion raises");
 }
 
 /// A command queue's completion ring's full spell is told to the host once, at its first post

@@ -935,8 +935,9 @@ fn driver_features_are_fixed_while_ready_and_cleared_by_a_reset() {
 
 /// A `QUEUE_CREATE` whose tail asks for a flag the host does not carry out for the features the
 /// driver took is refused, making no rings, whether or not the driver took the flag's feature:
-/// the host carries out none of these flags yet. A tail of no flag makes the queue, as a create
-/// without one.
+/// the host carries out no `CONSUMED_DOORBELL`, and `RGFX_QUEUE_QUIET_SCHEDULED` only where the
+/// driver took `QUIET_SCHEDULED`, which then makes the queue. A tail of no flag makes the queue,
+/// as a create without one.
 #[test]
 fn a_queue_flag_the_host_does_not_carry_out_refuses_the_create() {
     const CONTEXT: u32 = 7;
@@ -948,7 +949,6 @@ fn a_queue_flag_the_host_does_not_carry_out_refuses_the_create() {
         guest.arm_control();
         guest.grant_queue_rings(CONTEXT);
         for flags in [
-            RGFX_QUEUE_QUIET_SCHEDULED,
             RGFX_QUEUE_CONSUMED_DOORBELL,
             RGFX_QUEUE_QUIET_SCHEDULED | RGFX_QUEUE_CONSUMED_DOORBELL,
             1 << 5,
@@ -960,6 +960,16 @@ fn a_queue_flag_the_host_does_not_carry_out_refuses_the_create() {
             );
             assert_eq!(guest.rig.device.queue_count(), 0);
         }
+        let quiet = if wanted.is_some() {
+            RGFX_STATUS_OK
+        } else {
+            RGFX_STATUS_INVALID_ARGUMENT
+        };
+        assert_eq!(
+            guest.create_queue_flagged(QUEUE, RGFX_QUEUE_QUIET_SCHEDULED),
+            quiet,
+            "a quiet queue with {wanted:?} taken"
+        );
         assert_eq!(guest.create_queue_flagged(QUEUE, 0), RGFX_STATUS_OK);
         assert_eq!(guest.rig.device.queue_count(), 1);
     }

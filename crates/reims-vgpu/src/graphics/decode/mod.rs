@@ -313,6 +313,11 @@ pub(crate) type SignalSink = Arc<dyn Fn(RgfxEventSignalled, Then) + Send + Sync>
 /// command buffer gets no scheduled handler.
 pub(crate) type ScheduledSink = Arc<dyn Fn(RgfxCbScheduled) + Send + Sync>;
 
+/// A sink the decoder calls with the submission seqno of each command buffer that holds
+/// `SCHEDULED_WANTED`, before the buffer's `CB_SCHEDULED` can be posted: on a quiet queue's ring
+/// the record then raises the ring's vector (`CompletionPoster::want_scheduled`).
+pub(crate) type WantedSink = Arc<dyn Fn(u64) + Send + Sync>;
+
 /// A sink the decoder calls with the `CB_SUBMITTED` record of each command buffer that asks for it
 /// (`RGFX_OP_SUBMITTED`) once the buffer is submitted, ahead of its scheduled and completion
 /// records. The ring loop sets one that writes it to the queue's completion ring; until it is set,
@@ -384,6 +389,7 @@ pub(crate) struct Sinks {
     pub(crate) completion: Option<CompletionSink>,
     pub(crate) signal: Option<SignalSink>,
     pub(crate) scheduled: Option<ScheduledSink>,
+    pub(crate) wanted: Option<WantedSink>,
     pub(crate) submitted: Option<SubmittedSink>,
     pub(crate) reflection: Option<ReflectionSink>,
     /// Where a command buffer's completion may be posted at its decode ([`AheadSinks`]).

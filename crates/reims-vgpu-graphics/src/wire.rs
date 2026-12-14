@@ -131,8 +131,11 @@ pub const RGFX_FEATURE_CB_SUBMITTED: u32 = 1 << 2;
 /// `FEATURES_LO` bit 3, `QUIET_SCHEDULED`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`]: on a queue created with [`RGFX_QUEUE_QUIET_SCHEDULED`], a
 /// `CB_SCHEDULED` raises the ring's vector only where its buffer holds
-/// [`RGFX_OP_SCHEDULED_WANTED`](crate::ops::RGFX_OP_SCHEDULED_WANTED) or the ring's `raise_all` is
-/// nonzero. No host offers it yet.
+/// [`RGFX_OP_SCHEDULED_WANTED`](crate::ops::RGFX_OP_SCHEDULED_WANTED), a
+/// [`RGFX_CMD_SCHEDULED_ASK`] names its buffer, or the ring's `raise_all` is nonzero; an ask that
+/// comes once the record is posted raises the vector then, where the guest armed the ring and has
+/// not taken every record, and posts nothing more. Any other `CB_SCHEDULED` of the queue leaves
+/// the ring's `armed` as it was.
 pub const RGFX_FEATURE_QUIET_SCHEDULED: u32 = 1 << 3;
 /// `FEATURES_LO` bit 4, `CONSUMED_DOORBELL`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_LO`]: a host that finds a completion ring full sets the ring's

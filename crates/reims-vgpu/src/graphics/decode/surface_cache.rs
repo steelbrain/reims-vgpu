@@ -17457,7 +17457,7 @@ pub(super) mod tests {
     fn a_buffer_using_a_cache_is_answered_at_its_doorbell_where_it_waits_for_no_copy() {
         let mut r = cached();
         let answered = |r: &Rig, message: &[u8]| {
-            let yes = (r.dec.decoders()).answer_at_doorbell(0, message, |_| true);
+            let yes = (r.dec.decoders()).answer_at_doorbell_unwanted(0, message, |_| true);
             // What the answer took, let go of, as a begin would take it.
             let took = r
                 .dec

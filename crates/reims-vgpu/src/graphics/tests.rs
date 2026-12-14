@@ -11075,6 +11075,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     let sixteen = page == 16384;
     let want = if sixteen { 0 } else { in_place };
     let base = RGFX_FEATURE_CB_SUBMITTED
+        | RGFX_FEATURE_QUIET_SCHEDULED
         | RGFX_FEATURE_SURFACE_ORDER
         | RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS
         | RGFX_FEATURE_UNSHARED_QUEUES
@@ -11093,6 +11094,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     assert_eq!(
         device.mmio_read(RGFX_REG_FEATURES_LO.into()),
         want | RGFX_FEATURE_CB_SUBMITTED
+            | RGFX_FEATURE_QUIET_SCHEDULED
             | RGFX_FEATURE_SURFACE_ORDER
             | RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS
             | RGFX_FEATURE_UNSHARED_QUEUES
@@ -11212,6 +11214,7 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     assert_eq!(
         device.mmio_read(RGFX_REG_FEATURES_LO.into()),
         RGFX_FEATURE_CB_SUBMITTED
+            | RGFX_FEATURE_QUIET_SCHEDULED
             | RGFX_FEATURE_SURFACE_ORDER
             | RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS
             | RGFX_FEATURE_UNSHARED_QUEUES

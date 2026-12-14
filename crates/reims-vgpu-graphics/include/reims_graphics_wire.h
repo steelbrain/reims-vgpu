@@ -202,7 +202,7 @@
 // Op `SCHEDULED_WANTED` (no body), where the guest took
 // [`RGFX_FEATURE_QUIET_SCHEDULED`](crate::wire::RGFX_FEATURE_QUIET_SCHEDULED): on a quiet queue,
 // the command buffer's `CB_SCHEDULED` raises the ring's vector. Anywhere in the stream, once, as
-// [`RGFX_OP_SUBMITTED`]. No host offers the feature yet.
+// [`RGFX_OP_SUBMITTED`].
 #define RGFX_OP_SCHEDULED_WANTED 11
 
 // Op `SURFACE_ORDER` (as many [`RgfxSurfaceOrderWait`]s as its `len` holds, none among them),
@@ -1192,8 +1192,11 @@
 // `FEATURES_LO` bit 3, `QUIET_SCHEDULED`, which the guest takes through
 // [`RGFX_REG_DRIVER_FEATURES_LO`]: on a queue created with [`RGFX_QUEUE_QUIET_SCHEDULED`], a
 // `CB_SCHEDULED` raises the ring's vector only where its buffer holds
-// [`RGFX_OP_SCHEDULED_WANTED`](crate::ops::RGFX_OP_SCHEDULED_WANTED) or the ring's `raise_all` is
-// nonzero. No host offers it yet.
+// [`RGFX_OP_SCHEDULED_WANTED`](crate::ops::RGFX_OP_SCHEDULED_WANTED), a
+// [`RGFX_CMD_SCHEDULED_ASK`] names its buffer, or the ring's `raise_all` is nonzero; an ask that
+// comes once the record is posted raises the vector then, where the guest armed the ring and has
+// not taken every record, and posts nothing more. Any other `CB_SCHEDULED` of the queue leaves
+// the ring's `armed` as it was.
 #define RGFX_FEATURE_QUIET_SCHEDULED (1 << 3)
 
 // `FEATURES_LO` bit 4, `CONSUMED_DOORBELL`, which the guest takes through

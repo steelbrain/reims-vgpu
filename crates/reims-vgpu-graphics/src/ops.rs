@@ -117,7 +117,7 @@ pub const RGFX_OP_QUEUE_BARRIER: u16 = 0x000a;
 /// Op `SCHEDULED_WANTED` (no body), where the guest took
 /// [`RGFX_FEATURE_QUIET_SCHEDULED`](crate::wire::RGFX_FEATURE_QUIET_SCHEDULED): on a quiet queue,
 /// the command buffer's `CB_SCHEDULED` raises the ring's vector. Anywhere in the stream, once, as
-/// [`RGFX_OP_SUBMITTED`]. No host offers the feature yet.
+/// [`RGFX_OP_SUBMITTED`].
 pub const RGFX_OP_SCHEDULED_WANTED: u16 = 0x000b;
 /// Op `SURFACE_ORDER` (as many [`RgfxSurfaceOrderWait`]s as its `len` holds, none among them),
 /// where the guest took [`RGFX_FEATURE_SURFACE_ORDER`](crate::wire::RGFX_FEATURE_SURFACE_ORDER):

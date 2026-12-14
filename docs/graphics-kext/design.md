@@ -2636,9 +2636,17 @@ only where no negotiation can carry it.
   7, `PAGES_BUFFERS`, where it offers `SURFACE_PAGES`, and the kext
   takes it: a process's no-copy buffers lie over its own pages, wired by the
   kext in a pages block (selector 4, "The accelerator's user client";
-  `BUFFER_OVER_PAGES`). No host offers the others yet, the kext takes none of
-  them, and the host carries out none of their queue flags: each lands with
-  its feature, which says what it changes.
+  `BUFFER_OVER_PAGES`). Every host offers bit 3, `QUIET_SCHEDULED`, and
+  carries out its queue flag, `RGFX_QUEUE_QUIET_SCHEDULED`, where the driver
+  took it: on such a queue a `CB_SCHEDULED` raises the queue's vector only
+  where its buffer holds `RGFX_OP_SCHEDULED_WANTED`, a `SCHEDULED_ASK` names
+  the buffer (one that comes once the record is posted raises the vector then,
+  posting nothing), or the ring's `raise_all` is nonzero; any other is posted
+  with `armed` left as it was, so the next record that raises wakes the
+  process for both (`ring.rs`'s module doc). No kext takes it yet. No host
+  offers the others yet, the kext takes none of them, and the host carries out
+  none of their queue flags: each lands with its feature, which says what it
+  changes.
 - Bit 9 is `IMPORT_ADDRESSES_LATER`: a pages block's `SURFACE_PAGES` is
   answered before the host gives the block's view its address, and the host
   places the buffers over the block ("Import addresses", below). A host offers

@@ -3965,7 +3965,7 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                 let offered_at = &scheduled_offered;
                 let yes = dec
                     .decoders()
-                    .answer_at_doorbell(CONTEXT, &m, move |bytes| {
+                    .answer_at_doorbell_unwanted(CONTEXT, &m, move |bytes| {
                         let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
                         let scheduled = m.header.r#type == RGFX_EVT_CB_SCHEDULED;
                         offered_at.set(offered_at.get() || scheduled);
@@ -4157,22 +4157,22 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                     let refused_at = &refusal;
                     let scheduled_offered = std::cell::Cell::new(false);
                     let offered_at = &scheduled_offered;
-                    let yes = dec
-                        .decoders()
-                        .answer_at_doorbell(CONTEXT, &m, move |bytes| {
-                            // A CB_SUBMITTED or a CB_SCHEDULED, which share a layout.
-                            let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
-                            let (r#type, cb_obj_id) = (m.header.r#type, m.cb_obj_id);
-                            let scheduled = r#type == RGFX_EVT_CB_SCHEDULED;
-                            offered_at.set(offered_at.get() || scheduled);
-                            if !takes[usize::from(scheduled)] {
-                                refused_at.set(Some(usize::from(scheduled)));
-                                return false;
-                            }
-                            let kind = if scheduled { "scheduled" } else { "submitted" };
-                            posted.lock().push((kind, cb_obj_id));
-                            true
-                        });
+                    let yes =
+                        dec.decoders()
+                            .answer_at_doorbell_unwanted(CONTEXT, &m, move |bytes| {
+                                // A CB_SUBMITTED or a CB_SCHEDULED, which share a layout.
+                                let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
+                                let (r#type, cb_obj_id) = (m.header.r#type, m.cb_obj_id);
+                                let scheduled = r#type == RGFX_EVT_CB_SCHEDULED;
+                                offered_at.set(offered_at.get() || scheduled);
+                                if !takes[usize::from(scheduled)] {
+                                    refused_at.set(Some(usize::from(scheduled)));
+                                    return false;
+                                }
+                                let kind = if scheduled { "scheduled" } else { "submitted" };
+                                posted.lock().push((kind, cb_obj_id));
+                                true
+                            });
                     answered += u64::from(yes);
                     if let (true, Some(record)) = (yes, refusal.get()) {
                         refused[record] += 1;
