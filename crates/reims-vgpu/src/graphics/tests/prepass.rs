@@ -810,16 +810,16 @@ fn a_long_buffer_s_pre_pass_holds_up_no_take_of_its_queue() {
     let world = platform.world();
     // The first key asked waits until the test lets it go.
     let (entered, entered_rx) = std::sync::mpsc::channel();
-    let entered = std::sync::Mutex::new(Some(entered));
-    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let entered = parking_lot::Mutex::new(Some(entered));
+    let release = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
     let held = Arc::clone(&release);
     world.key_dispatches(move |_| {
-        if let Some(entered) = entered.lock().unwrap().take() {
+        if let Some(entered) = entered.lock().take() {
             let _ = entered.send(());
             let (gone, wake) = &*held;
-            let mut gone = gone.lock().unwrap();
+            let mut gone = gone.lock();
             while !*gone {
-                gone = wake.wait(gone).unwrap();
+                wake.wait(&mut gone);
             }
         }
         Some(1)
@@ -827,7 +827,7 @@ fn a_long_buffer_s_pre_pass_holds_up_no_take_of_its_queue() {
     world.variants_made([1]);
     let open = || {
         let (gone, wake) = &*release;
-        *gone.lock().unwrap() = true;
+        *gone.lock() = true;
         wake.notify_all();
     };
     // One shape, dispatched past the bytes the service thread walks alone.

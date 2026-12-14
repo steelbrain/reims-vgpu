@@ -4638,9 +4638,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// [`INLINE_WALK_MAX`] bytes at most, or one alone. Any other goes to its lane whatever its
     /// pre-pass finds.
     fn walks_here_if_made(&self, begun: &Begun<P>, message: &[u8], alone: bool) -> bool {
-        begun.ordered()
-            || message.len() <= self.inline_walk_max.load(Ordering::Relaxed)
-            || alone
+        begun.ordered() || message.len() <= self.inline_walk_max.load(Ordering::Relaxed) || alone
     }
 
     /// The pre-pass of the `COMMAND_BUFFER` `message` `decoder` began
