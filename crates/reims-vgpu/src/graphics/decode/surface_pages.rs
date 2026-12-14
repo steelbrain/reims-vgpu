@@ -3323,11 +3323,13 @@ pub(crate) const READ_ONLY_OPTION: u32 = 1 << 24;
 /// (`reims_vgpu_vulkan::answer::degradation_counts`, docs/conventions.md; the module doc,
 /// "Read-only pages blocks"). It is counted on every host: on Linux and Windows the platform
 /// makes each such buffer over a copy of its pages, and on macOS it imports them in place,
-/// where the buffer is no degradation.
+/// where the buffer is no degradation. Why a copy: reims-vgpu-vulkan's `rt_platform/buffer.rs`,
+/// "Read-only memory".
 pub(crate) const READ_ONLY_PAGES_BUFFERS: &str = "read-only-pages-buffers";
 
 /// The kind the bytes of the buffers counted as [`READ_ONLY_PAGES_BUFFERS`] are counted as, in
-/// KiB: their sum's, rounded up.
+/// KiB: their sum's, rounded up. Why a copy: reims-vgpu-vulkan's `rt_platform/buffer.rs`,
+/// "Read-only memory".
 pub(crate) const READ_ONLY_PAGES_KIB: &str = "read-only-pages-kib";
 
 /// The bytes of the buffers this process counted as [`READ_ONLY_PAGES_BUFFERS`], whose KiB

@@ -114,7 +114,8 @@ use super::{
 
 /// The degradation code of a `MANAGED_BUFFER_CREATE` at its CPU copy's address, where the guest
 /// took `MANAGED_AT_COPY`, that the platform made at another (the module doc, "At the copy's
-/// address"): kept there, as the create makes it without the bit, and counted per create.
+/// address"): kept there, as the create makes it without the bit, and counted per create. The
+/// protocol's side: docs/graphics-kext/design.md, "Managed buffers at their copies".
 pub(crate) const MANAGED_AT_COPY_UNKEPT: &str = "managed-at-copy-unkept";
 
 /// Whether a create counted as [`MANAGED_AT_COPY_UNKEPT`] was logged: its line is logged the

@@ -79,7 +79,8 @@ pub(super) const VT_DECODE_FAILED: &str = "vt-decode-failed";
 /// Counted at each VideoToolbox picture that predicts from a reference picture its session's
 /// decoder does not hold (a session that starts at a picture that is no random access point), the
 /// guest answered `kVTVideoDecoderReferenceMissingErr` with the frame dropped and no buffer: no
-/// failed decode, and not counted as one ([`reference_missing`]). Logged once a boot.
+/// failed decode, and not counted as one ([`reference_missing`]). Logged once a boot. What the
+/// guest sees: docs/video/devices.md, "A picture whose reference is missing".
 pub(super) const VT_DECODE_REFERENCE_MISSING: &str = "vt-decode-reference-missing";
 
 /// Counted at each VideoToolbox encode that failed, as [`VT_DECODE_FAILED`] is
@@ -95,12 +96,13 @@ pub(super) const VT_ENCODER_OPEN_FAILED: &str = "vt-encoder-open-failed";
 /// lent: on a Mac host from VideoToolbox's IOSurface (`videotoolbox`'s module doc), on VA-API from
 /// a scratch the driver's video processing wrote, where the driver declined to write the surface
 /// in place (`vaapi`'s `VaGuestDecoder`). Counted per picture: one GPU pass a picture that a Mac,
-/// whose decoder writes the guest's surface, does not make.
+/// whose decoder writes the guest's surface, does not make. The Mac host's copy:
+/// docs/video/bugs.md, D29.
 pub(crate) const GPU_COPIED: &str = "video-vt-pictures-gpu-copied";
 
 /// The counts' code of the KiB of the planes' rows the GPU copied into a surface the guest lent
 /// ([`GPU_COPIED`]), counted per picture. No Windows arm copies so. One GPU pass a picture that a
-/// Mac does not make.
+/// Mac does not make. The Mac host's copy: docs/video/bugs.md, D29.
 #[cfg(unix)]
 pub(crate) const GPU_COPIED_KIB: &str = "video-vt-gpu-copied-kib";
 

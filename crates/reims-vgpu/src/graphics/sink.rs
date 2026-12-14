@@ -220,7 +220,8 @@ mod cursor;
 
 /// The code of a draw of a presented surface that sampled nothing, the platform having refused
 /// the display's view of the surface's texture (the module doc, "The display's view"), counted
-/// per draw.
+/// per draw. It also counts a draw of the scanout whose texture over the scanout's pixels the
+/// platform refused (the module doc, "Sizes").
 pub(crate) const VIEW_REFUSED_CODE: &str = "display-view-refused";
 /// The code of a colour's table whose draw the platform refused at encode, kept for its colour,
 /// read and drawable format, whose draws take the colour's pass (the module doc, "The colour as
