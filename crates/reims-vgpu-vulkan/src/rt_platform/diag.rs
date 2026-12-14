@@ -54,13 +54,13 @@
 //!   1 to 9, 10 to 99 and 100 or more.
 //! - **Memory allocations by site.** rt's `vkAllocateMemory` calls inside the platform's calls
 //!   into it (any thread but rt's own block maker), by the site in rt that made them (rt's
-//!   `SiteAllocations`, eight sites): for each, the calls, the bytes they asked for and the
+//!   `SiteAllocations`, seven sites): for each, the calls, the bytes they asked for and the
 //!   longest call since the device was made; the site of the longest call comes first.
 //! - **Consumer allocations and block-maker waits.** rt's `vkAllocateMemory` calls on the
 //!   platform's threads, inside its calls into rt (rt's `consumer_allocations`): their count,
 //!   their milliseconds in all and the longest call since the device was made; and the calls that
 //!   waited for rt's block-maker thread to make one of the fixed-size internals it makes ahead
-//!   (the zero source, a parameter ring block or the staging region; rt's `maker_waits`), with
+//!   (the zero source, a parameter ring block or a staging region; rt's `maker_waits`), with
 //!   the longest wait since the device was made ([`allocations_line`]).
 //! - **Memory.** The textures rt cleared at their make and the bytes it cleared (rt's
 //!   `texture_clears`, `texture_clear_bytes`), and the Private memory it holds now, allocated and
@@ -2693,7 +2693,6 @@ pub fn write() {
             ("texture-block", m.texture_block_allocations),
             ("ring-block", m.ring_block_allocations),
             ("staging-region", m.staging_region_allocations),
-            ("staging-buffer", m.staging_buffer_allocations),
             ("zero-source", m.zero_source_allocations),
             ("shared-take", m.shared_take_allocations),
             ("private-take", m.private_take_allocations),

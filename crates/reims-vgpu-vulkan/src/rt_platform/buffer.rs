@@ -202,8 +202,8 @@
 //! texture over a buffer of (below). A Private buffer of bytes, which a copy on the GPU
 //! fills, is unbuilt ([`Unbuilt::Buffer`]), and so is a texture over a surface's plane of a format
 //! that reads beside the plane ([`Unbuilt::IosurfaceTexture`]), but for a texture over plane 0 of
-//! a two-plane surface of the four YCbCr formats rt holds as their planes, which rt makes over
-//! both planes ([`ycbcr_conversion`], which says where they stay unbuilt).
+//! a two-plane surface of four of the five YCbCr formats rt holds as their planes, which rt makes
+//! over both planes ([`ycbcr_conversion`], which says where they stay unbuilt).
 //!
 //! **Tiled textures** (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): of a 2D texture of
 //! more than one level, a copy of the bytes, taken at its first use (`super::tiled`); of any other,
@@ -1135,7 +1135,7 @@ pub(super) fn pool_allocation_made_here() {
 /// ([`take`]) made is the rise across it, as rt makes an allocation in a take that no free range
 /// fits on the take's own thread and tells the device's `BlockMappings` of it there. Allocations
 /// of other threads beside the take, and rt's own outside the pool (a texture's image of its own,
-/// a copy's staging buffer), are not in it.
+/// a staging region), are not in it.
 fn pool_allocations_here() -> u64 {
     POOL_ALLOCATIONS_HERE.with(Cell::get)
 }
@@ -3401,12 +3401,13 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 }
 
 /// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
-/// (rt's `Buffer::new_ycbcr_texture`), for the four formats rt holds as their planes
+/// (rt's `Buffer::new_ycbcr_texture`), for four of the five formats rt holds as their planes
 /// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
 /// whose texels are their codes, and `YCBCR8_444_2P` (503) and `YCBCR10_420_2P` (505), whose
 /// texels are their codes converted by the range and matrix; and for `RGB10A8_2P_XR10` (550),
-/// whose texture reads neither. `None` for any other format, and for 503 or 505 over a surface
-/// whose OSType names no range here or whose matrix has no value here, which stays unbuilt.
+/// whose texture reads neither. `None` for any other format, `YCBCR8_420_2P` (500), the fifth,
+/// among them, and for 503 or 505 over a surface whose OSType names no range here or whose matrix
+/// has no value here, each of which stays unbuilt.
 ///
 /// `RGB10A8_2P_XR10` (550), a format with a second plane of its own
 /// (`metal2vulkan::metal::format::second_plane`), is rt's texture over both planes over a surface
@@ -4600,8 +4601,9 @@ mod tests {
     /// test holds: each reads its plane's texels at the plane's offset and rows, the CPU's writes
     /// after it was made among them. Of the surface's facts, Metal's answers: a plane past 0 of a
     /// surface without planes is Metal's refusal, counted, and a plane past the last nil; a
-    /// two-plane YCbCr format rt does not hold as its planes over plane 0 (`YCBCR8_420_2P`), and
-    /// one it does (`YCBCR10_420_2P`, `ycbcr_conversion`) over plane 1, are unbuilt, counted; over
+    /// two-plane YCbCr format the platform makes no texture of over its planes over plane 0
+    /// (`YCBCR8_420_2P`, which `ycbcr_conversion` leaves out), and one it makes
+    /// (`YCBCR10_420_2P`) over plane 1, are unbuilt, counted; over
     /// plane 0 of an `'x420'` surface with no matrix and of one of BT.709 that one is rt's texture
     /// over both planes, answering its descriptor, or on a device whose limits hold no
     /// second-plane array rt's gap, counted, and the test says so; without facts the texture is

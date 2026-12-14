@@ -399,7 +399,7 @@
 //!
 //! **Its idle frees and the Private memory made again.** rt frees an allocation of its pool once
 //! it has been idle, holding no block anyone holds, for 250 ms and for 1,024 of the device's
-//! events (its takes of blocks, its copies' spans of the staging region and its command buffers
+//! events (its takes of blocks, its copies' spans of the staging regions and its command buffers
 //! committed), or once the device has been quiet, nothing in flight and no event for a second,
 //! on its block-maker thread; a spilled allocation that emptied at once; and, whatever its age,
 //! in an allocation's own pass after its first call ran short of memory (above). It counts those
