@@ -29,10 +29,11 @@
 //   writes a queue's completed seqno before it raises the vector for its completion, and the
 //   filter reads the count after the interrupt. Either the lock sees the completion, or the filter
 //   sees the lock;
-// - the retry: the pass sets `retry`, then reads the passes against the mark it took as it began;
-//   the filter counts the interrupt, then reads `retry`. Either the pass sees an interrupt counted
-//   since it began, and has the work loop make one more pass, or the filter sees `retry`. An
-//   interrupt counted before the pass began is followed by this pass.
+// - the retry: the pass sets `retry`, then reads the passes against the mark it took after its own
+//   count, before any post of its own; the filter counts the interrupt, then reads `retry`. Either
+//   the pass sees an interrupt counted since its mark, and has the work loop make one more pass, or
+//   the filter sees `retry`. An interrupt counted before the mark came before the post, which
+//   found the ring as the host had left it by then.
 //
 // Our own code.
 #ifndef RGFX_PASS_WANTED_HPP_
@@ -63,8 +64,8 @@ inline void rgfxPassTook(RgfxPassWords &w, uint64_t consumed)
 	__atomic_store_n(&w.passConsumed, consumed, __ATOMIC_SEQ_CST);
 }
 
-// The pass's mark, as it begins, before its take and its own count of the room's passes
-// (rgfxRingRoomPass): `retry` cleared, then the passes so far.
+// The pass's mark, after its own count of the room's passes (rgfxRingRoomPass) and before any post of
+// its own: `retry` cleared, then the passes so far.
 inline uint64_t rgfxPassMark(RgfxPassWords &w, const RgfxRingRoom &room)
 {
 	__atomic_store_n(&w.retry, 0, __ATOMIC_SEQ_CST);
@@ -72,12 +73,11 @@ inline uint64_t rgfxPassMark(RgfxPassWords &w, const RgfxRingRoom &room)
 }
 
 // A post of the pass found no room: `retry` set, then whether an interrupt's filter counted itself
-// since `mark` besides the pass's own count (it may have read `retry` clear), so the work loop
-// makes one more pass.
+// since `mark` (it may have read `retry` clear), so the work loop makes one more pass.
 inline bool rgfxPassRetry(RgfxPassWords &w, const RgfxRingRoom &room, uint64_t mark)
 {
 	__atomic_store_n(&w.retry, 1, __ATOMIC_SEQ_CST);
-	return __atomic_load_n(&room.passes, __ATOMIC_SEQ_CST) != mark + 1;
+	return __atomic_load_n(&room.passes, __ATOMIC_SEQ_CST) != mark;
 }
 
 // A lock counts itself waiting, before its look at the completions; and no longer.

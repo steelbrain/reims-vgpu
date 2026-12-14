@@ -876,8 +876,6 @@ void ReimsGraphics::service()
 {
 	if (!ready)
 		return;
-	// The pass's mark, for a post of its own that finds no room (RgfxPassWanted.hpp).
-	const UInt64 mark = rgfxPassMark(passWords, room);
 	// The records since the last pass's take, a waiter's take's among them (takeAction): the
 	// pass follows them up.
 	const UInt64 followed = __atomic_load_n(&passWords.passConsumed, __ATOMIC_RELAXED);
@@ -891,6 +889,8 @@ void ReimsGraphics::service()
 		IOLockUnlock(stateLock);
 		did = true;
 	}
+	// The pass's mark, before any post of its own that may find no room (RgfxPassWanted.hpp).
+	const UInt64 mark = rgfxPassMark(passWords, room);
 	const UInt64 wakes = rgfxVectorRead(gRgfxVectorCounts.loopWakes) +
 	                     rgfxVectorRead(gRgfxVectorCounts.lockWakes);
 
@@ -923,8 +923,8 @@ void ReimsGraphics::service()
 			served |= kServiceNoRoom;
 	}
 	// A post that found no room is tried again at the next pass: the next interrupt's filter
-	// finds `retry` set, or, where one came during this pass and may have read it clear, the work
-	// loop makes one more pass at once (RgfxPassWanted.hpp).
+	// finds `retry` set, or, where one was counted since the mark and may have read it clear, the
+	// work loop makes one more pass at once (RgfxPassWanted.hpp).
 	if ((served & kServiceNoRoom) && rgfxPassRetry(passWords, room, mark)) {
 		rgfxVectorCount(gRgfxVectorCounts.retryKicks);
 		kickWorkLoop();

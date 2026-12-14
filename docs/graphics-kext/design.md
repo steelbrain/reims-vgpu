@@ -7533,8 +7533,8 @@ So a queue's completion with nothing else owed wakes no thread but its
 process's. Each waiter counts itself before it looks at what it waits for, and
 the filter counts the interrupt before it reads them, so either the waiter
 sees what came or the filter sees the waiter. A pass's own post that finds no
-room has the work loop pass again where an interrupt came during the pass, and
-the work loop's kick (a vblank or connect registration, the panel, a pipe's
+room has the work loop pass again where an interrupt was counted since the
+pass's mark, which it takes before its posts, and the work loop's kick (a vblank or connect registration, the panel, a pipe's
 vblank or removal, a waiter's take of others' records) runs the pass whatever
 the filter answers. A pass that runs scans the rings again, waking a
 process only for a `producer` the filter's scan has not looked at

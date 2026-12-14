@@ -1,7 +1,8 @@
 // The native test of RgfxPassWanted.hpp: why an interrupt of the device's vector wants the
 // framebuffer's work-loop pass. Each reason reads as its bit; the filter's look counts the
-// interrupt in the room's passes before it reads the posts waiting; the pass's mark, as it begins,
-// clears `retry`, and a retry after an interrupt counted since the mark asks for one more pass.
+// interrupt in the room's passes before it reads the posts waiting; the pass's mark, after its own
+// count and before its posts, clears `retry`, and a retry after an interrupt counted since the mark
+// asks for one more pass.
 //
 // The waiter's take (rgfxTakeKicks): every interleaving of the host's posts on the control
 // completion ring (its publish, then its look at `armed`, as crates/reims-vgpu-graphics's ring.rs
@@ -75,22 +76,21 @@ void testLookCountsPasses()
 	rgfxRingRoomDone(room);
 }
 
-// The pass's retry: where no interrupt was counted since its mark but its own count, nothing
-// more; where one was, one more pass.
+// The pass's retry: where no interrupt was counted since its mark, nothing more; where one was,
+// one more pass.
 void testPassRetryWord()
 {
 	RgfxRingRoom room = {};
 	RgfxPassWords w = {};
-	uint64_t mark = rgfxPassMark(w, room);
 	rgfxRingRoomPass(room);
-	check(!rgfxPassRetry(w, room, mark),
-	      "no interrupt since the pass began: the retry waits for one");
+	uint64_t mark = rgfxPassMark(w, room);
+	check(!rgfxPassRetry(w, room, mark), "no interrupt since the mark: the retry waits for one");
+	rgfxRingRoomPass(room);
 	mark = rgfxPassMark(w, room);
 	check(w.retry == 0, "the mark clears the retry");
-	rgfxRingRoomPass(room);
 	look(room, w, 0, 0);
 	check(rgfxPassRetry(w, room, mark),
-	      "an interrupt counted during the pass: one more pass for the retry");
+	      "an interrupt counted since the mark: one more pass for the retry");
 }
 
 // The control completion ring, a waiter's take of it and the work loop's, as the kext keeps them.
@@ -251,16 +251,17 @@ void testOwnAnswer()
 //   waiting;
 // - the locks: the lock counts itself waiting (rgfxPassWaitBegin), then reads the completion; the
 //   host writes the completion before it raises the vector, and the filter reads the count after;
-// - the retry: the pass sets `retry`, then reads the passes against its mark (rgfxPassRetry); the
-//   filter counts the interrupt, then reads `retry`.
+// - the retry: the pass sets `retry`, then reads the passes against the mark it took after its own
+//   count and before its post (rgfxPassRetry); the filter counts the interrupt, then reads `retry`.
 // At every end nothing can run, and no waiter sleeps through what it waits for: a post asleep with
 // the room free (where the host posts SUBMIT_ROOM, or an interrupt came after the room freed), a
 // lock asleep with its completion written, a record a waiter took with no pass after it, a post of
-// the pass's left undone with an interrupt after the pass that found no room.
+// the pass's that found no room left undone with an interrupt counted after it found none.
 struct PassModel {
 	// What runs: the waiters, the host's queue completion, SUBMIT_ROOM, and the rule (the filter
 	// answers rgfxFilterAnswer; else true at every interrupt, as before it). The controls each
-	// leave one store of a Dekker pair out, and must lose a wake.
+	// leave one store of a Dekker pair out, or take the pass's mark after its post, and must lose
+	// a wake.
 	bool post = false;
 	bool lock = false;
 	bool record = false;
@@ -271,6 +272,7 @@ struct PassModel {
 	bool countLocks = true;
 	bool countInterrupts = true;
 	bool kickRetry = true;
+	bool markLate = false;
 
 	// The kext's words.
 	RgfxRingRoom room = {};
@@ -299,13 +301,12 @@ struct PassModel {
 	// The waiter's take, and the records it took that no pass has followed since.
 	bool waiterTook = false;
 	int unfollowed = 0;
-	// The pass: its step (0 idle), mark, failure, the interrupts counted as it began and as the
-	// last pass that found no room began; its own post, due.
+	// The pass: its step (0 idle), mark, failure, the interrupts counted as the last post of its
+	// own found no room; that post, due.
 	int passAt = 0;
 	uint64_t mark = 0;
 	bool failed = false;
-	int passFrom = 0;
-	int failFrom = -1;
+	int failAt = -1;
 	bool postDue = false;
 	// The post waiting for room (kPost*), its mark; the lock (kLock*), the wakes it read.
 	int r = 0;
@@ -325,8 +326,7 @@ struct PassModel {
 		                      static_cast<uint64_t>(hostQueue), roomFree, producerWaiting,
 		                      completed, static_cast<uint64_t>(deliveredAtFree + 1), waiterTook,
 		                      static_cast<uint64_t>(unfollowed), static_cast<uint64_t>(passAt), mark,
-		                      failed, static_cast<uint64_t>(passFrom),
-		                      static_cast<uint64_t>(failFrom + 1), postDue,
+		                      failed, static_cast<uint64_t>(failAt + 1), postDue,
 		                      static_cast<uint64_t>(r), rMark, static_cast<uint64_t>(l), lWoken};
 		std::string k;
 		for (uint64_t x : v)
@@ -369,7 +369,7 @@ struct PassModel {
 		case 9: return raised && !counted;
 		case 10: return counted;
 		case 11: return owed && passAt == 0;
-		case 12: return passAt >= 1 && passAt <= 4;
+		case 12: return passAt >= 1 && passAt <= 5;
 		case 13: return post && r == 0;
 		case 14: return post && r == 1;
 		case 15: return post && r == 2;
@@ -449,10 +449,8 @@ struct PassModel {
 				owed = true;
 			break;
 		}
-		case 11: // the pass begins: its mark, then its take
+		case 11: // the pass begins: its take
 			owed = false;
-			passFrom = delivered;
-			mark = rgfxPassMark(words, room);
 			take();
 			unfollowed = 0;
 			rgfxPassTook(words, consumed);
@@ -509,9 +507,11 @@ struct PassModel {
 	void passStep()
 	{
 		switch (passAt) {
-		case 1: // the room's pass: wakes the post asleep, under the lock
+		case 1: // the room's pass: wakes the post asleep, under the lock; then the pass's mark
 			if (rgfxRingRoomPass(room) && r == kPostSleeps)
 				r = 7;
+			if (!markLate)
+				mark = rgfxPassMark(words, room);
 			passAt = 2;
 			break;
 		case 2: // the locks' wake (rgfxSurfaceLocksWake), under their lock
@@ -524,17 +524,23 @@ struct PassModel {
 			break;
 		case 3: // the pass's own post
 			if (postDue) {
-				if (roomFree)
+				if (roomFree) {
 					postDue = false;
-				else
+				} else {
 					failed = true;
+					failAt = delivered;
+				}
 			}
 			passAt = 4;
 			break;
-		case 4:
+		case 4: // the control's mark, after the post
+			if (markLate)
+				mark = rgfxPassMark(words, room);
+			passAt = 5;
+			break;
+		case 5:
 			if (failed) {
 				failed = false;
-				failFrom = passFrom;
 				if (rgfxPassRetry(words, room, mark) && kickRetry)
 					owed = true;
 			}
@@ -553,8 +559,9 @@ struct PassModel {
 			return "a post sleeps for room with the room free";
 		if (lock && l == kLockSleeps && completed)
 			return "a lock sleeps with its completion written";
-		if (postDue && failFrom >= 0 && delivered > failFrom)
-			return "a post of the pass is left undone with an interrupt after it";
+		if (postDue && failAt >= 0 && delivered > failAt)
+			return "a post of the pass is left undone with an interrupt counted after it found no "
+			       "room";
 		return nullptr;
 	}
 };
@@ -654,8 +661,10 @@ void testWaitersGetTheirPass()
 	      "a record a waiter took after its vector was raised still wants the pass");
 }
 
-// The pass's own post that found no room: the next interrupt runs the pass, and an interrupt
-// looked at during the pass has the work loop pass again at once.
+// The pass's own post that found no room: the next interrupt runs the pass, an interrupt counted
+// since the pass's mark has the work loop pass again at once, and one counted before the mark came
+// before the post and asks for nothing more. Taken after the post, the mark loses an interrupt
+// counted between them.
 void testRetry()
 {
 	PassModel m;
@@ -663,13 +672,11 @@ void testRetry()
 	m.postDue = true;
 	m.owed = true;
 	m.step(11);
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < 5; i++)
 		m.step(12);
-	check(!m.owed && m.postDue, "with no interrupt during it, the pass's retry waits for one");
-	m.step(6);
-	m.step(7);
-	m.step(9);
-	m.step(10);
+	check(!m.owed && m.postDue, "with no interrupt since its mark, the pass's retry waits for one");
+	for (int i : {6, 7, 9, 10})
+		m.step(i);
 	check(m.owed, "the next interrupt runs the pass for the retry");
 	PassModel d;
 	d.retry = true;
@@ -677,15 +684,38 @@ void testRetry()
 	d.owed = true;
 	d.step(11);
 	d.step(12);
-	d.step(6);
-	d.step(7);
-	d.step(9);
-	d.step(10);
+	for (int i : {6, 7, 9, 10})
+		d.step(i);
 	check(!d.owed, "an interrupt looked at before the pass's failure finds no retry");
-	d.step(12);
-	d.step(12);
-	d.step(12);
-	check(d.owed, "the pass that found no room after an interrupt's look passes again at once");
+	for (int i = 0; i < 4; i++)
+		d.step(12);
+	check(d.owed, "the pass that found no room after an interrupt counted since its mark passes "
+	              "again at once");
+	PassModel e;
+	e.retry = true;
+	e.postDue = true;
+	e.owed = true;
+	e.step(11);
+	for (int i : {6, 7, 9, 10})
+		e.step(i);
+	for (int i = 0; i < 5; i++)
+		e.step(12);
+	check(!e.owed && e.postDue && e.lost() == nullptr,
+	      "an interrupt counted before the pass's mark came before its post: nothing more");
+	PassModel late;
+	late.retry = true;
+	late.postDue = true;
+	late.owed = true;
+	late.markLate = true;
+	late.step(11);
+	for (int i = 0; i < 3; i++)
+		late.step(12);
+	for (int i : {6, 7, 9, 10})
+		late.step(i);
+	for (int i = 0; i < 2; i++)
+		late.step(12);
+	check(!late.owed && late.lost() != nullptr,
+	      "a mark taken after the post loses the interrupt counted between them");
 }
 } // namespace
 
@@ -753,8 +783,15 @@ int main()
 	noRetryKick.postDue = true;
 	noRetryKick.owed = true;
 	noRetryKick.kickRetry = false;
-	checkControl(noRetryKick, "a pass that does not pass again after an interrupt during it "
+	checkControl(noRetryKick, "a pass that does not pass again after an interrupt since its mark "
 	                          "leaves its post undone");
+	PassModel markLate;
+	markLate.retry = true;
+	markLate.postDue = true;
+	markLate.owed = true;
+	markLate.markLate = true;
+	checkControl(markLate, "a pass whose mark comes after its post leaves the post undone after an "
+	                       "interrupt between them");
 	std::printf("pass_wanted_test: %d checks passed (%ld + %ld interleavings; %ld ends of the "
 	            "filter's rule, %ld of the controls)\n",
 	            checks, ruled, controlRuns - ruled, pass, passRuns - pass);
