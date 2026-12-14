@@ -61,17 +61,24 @@ jobs:
       - name: Install packages
         run: |
           set -euo pipefail
+          . .github/retry.sh
           read -ra packages <<< "$LIBRARY_APT"
           # apt-get update reads Ubuntu's own source file alone: this step installs only from
           # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
           # failure of Ubuntu's archive still fails the step.
           ubuntu=/etc/apt/sources.list.d/ubuntu.sources
           test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
-          sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
-            -o APT::Get::List-Cleanup=0
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          # A try is the update and the install, so a failed try reads the archive's lists again.
+          apt_install() {
+            sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+              -o APT::Get::List-Cleanup=0 &&
+              sudo apt-get install -y --no-install-recommends "$@"
+          }
+          retry apt_install "${packages[@]}"
       - name: Install Rust
-        run: rustup toolchain install
+        run: &install-rust |
+          . .github/retry.sh
+          retry rustup toolchain install
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
@@ -79,7 +86,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
       - name: Install cbindgen
-        run: cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
+        run: &install-cbindgen |
+          . .github/retry.sh
+          retry cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
       # The lab's check: the lints, the records of the prebuilt ROM and kext sets, rustfmt, clippy
       # (Linux and x86_64-pc-windows-gnullvm), the hooks, the tests and the doc-tests. No core
       # dumps: the death tests crash on purpose (AGENTS.md, "The video crates' checks").
@@ -108,16 +117,21 @@ jobs:
       - name: Install packages
         run: |
           set -euo pipefail
+          . .github/retry.sh
           # apt-get update reads Ubuntu's own source file alone: this step installs only from
           # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
           # failure of Ubuntu's archive still fails the step.
           ubuntu=/etc/apt/sources.list.d/ubuntu.sources
           test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
-          sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
-            -o APT::Get::List-Cleanup=0
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 clang
+          # A try is the update and the install, so a failed try reads the archive's lists again.
+          apt_install() {
+            sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+              -o APT::Get::List-Cleanup=0 &&
+              sudo apt-get install -y --no-install-recommends "$@"
+          }
+          retry apt_install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 clang
       - name: Install Rust
-        run: rustup toolchain install
+        run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
@@ -143,7 +157,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install
+        run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
@@ -177,15 +191,20 @@ jobs:
       - name: Install packages
         run: |
           set -euo pipefail
+          . .github/retry.sh
           read -ra packages <<< "$LIBRARY_APT"
           # apt-get update reads Ubuntu's own source file alone: this step installs only from
           # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
           # failure of Ubuntu's archive still fails the step.
           ubuntu=/etc/apt/sources.list.d/ubuntu.sources
           test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
-          sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
-            -o APT::Get::List-Cleanup=0
-          sudo apt-get install -y --no-install-recommends "${packages[@]}" \
+          # A try is the update and the install, so a failed try reads the archive's lists again.
+          apt_install() {
+            sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+              -o APT::Get::List-Cleanup=0 &&
+              sudo apt-get install -y --no-install-recommends "$@"
+          }
+          retry apt_install "${packages[@]}" \
             build-essential pkg-config python3 python3-venv ninja-build flex bison bzip2 binutils \
             libglib2.0-dev libpixman-1-dev libslirp-dev zlib1g-dev libfdt-dev libpipewire-0.3-dev \
             libpulse-dev libasound2-dev libusb-1.0-0-dev libspice-server-dev libgnutls28-dev \
@@ -214,7 +233,7 @@ jobs:
       # that configure makes no fetch: meson setup's resolver takes a subproject directory that
       # holds its meson.build as it is, before any download (mesonbuild/wrap/wrap.py,
       # Resolver._resolve). On a cache hit the three are there and meson fetches nothing. On a miss
-      # the download runs up to five times, 30 s apart, each try given 300 s (run 49376420970: the
+      # the download is retried (.github/retry.sh), each try given 300 s (run 49376420970: the
       # runner could not connect to github.com for 135 s, and configure's own fetch failed the job).
       - name: Download QEMU's subprojects
         env:
@@ -222,26 +241,21 @@ jobs:
           CACHE_HIT: ${{ steps.subprojects.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          . .github/retry.sh
           read -rd '' -a dirs <<< "$SUBPROJECTS" || true
           if [ "$CACHE_HIT" = true ]; then echo "cache hit"; else echo "cache miss"; fi
           wheels=(vendor/qemu/python/wheels/meson-*.whl)
           [ "${#wheels[@]}" = 1 ] && [ -f "${wheels[0]}" ] || { echo "::error::not one meson wheel: ${wheels[*]}"; exit 1; }
-          try=1
-          while :; do
+          download_subprojects() {
             # meson writes a subproject's wrap hash last, once its fetch and patch are done. A
             # directory without it is what a failed try left, which meson would take as downloaded.
             for dir in "${dirs[@]}"; do
               [ -f "$dir/.meson-subproject-wrap-hash.txt" ] || rm -rf "$dir"
             done
-            if PYTHONPATH="${wheels[0]}" timeout 300 python3 -m mesonbuild.mesonmain subprojects download \
-                --sourcedir vendor/qemu "${dirs[@]##*/}"; then
-              break
-            fi
-            [ "$try" -lt 5 ] || { echo "::error::meson subprojects download failed on all 5 tries"; exit 1; }
-            echo "meson subprojects download failed on try $try of 5; trying again in 30 s"
-            try=$((try + 1))
-            sleep 30
-          done
+            PYTHONPATH="${wheels[0]}" timeout 300 python3 -m mesonbuild.mesonmain subprojects download \
+              --sourcedir vendor/qemu "${dirs[@]##*/}"
+          }
+          retry download_subprojects
           # What meson setup's resolver checks before it would fetch.
           for dir in "${dirs[@]}"; do
             [ -f "$dir/meson.build" ] || { echo "::error::$dir has no meson.build"; exit 1; }
@@ -255,7 +269,7 @@ jobs:
           path: *qemu-subprojects
           key: ${{ steps.gitlink.outputs.key }}
       - name: Install Rust
-        run: rustup toolchain install
+        run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
@@ -305,17 +319,22 @@ jobs:
       - name: Install packages
         run: |
           set -euo pipefail
+          . .github/retry.sh
           read -ra packages <<< "$LIBRARY_APT"
           # apt-get update reads Ubuntu's own source file alone: this step installs only from
           # Ubuntu's archive, so another source the runner image lists cannot fail it, and a
           # failure of Ubuntu's archive still fails the step.
           ubuntu=/etc/apt/sources.list.d/ubuntu.sources
           test -f "$ubuntu" || { echo "$ubuntu: not on this image" >&2; exit 1; }
-          sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
-            -o APT::Get::List-Cleanup=0
-          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          # A try is the update and the install, so a failed try reads the archive's lists again.
+          apt_install() {
+            sudo apt-get update -o Dir::Etc::SourceList="$ubuntu" -o Dir::Etc::SourceParts=- \
+              -o APT::Get::List-Cleanup=0 &&
+              sudo apt-get install -y --no-install-recommends "$@"
+          }
+          retry apt_install "${packages[@]}"
       - name: Install Rust
-        run: rustup toolchain install
+        run: *install-rust
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
@@ -414,12 +433,12 @@ jobs:
       - name: Xcode's Metal compiler
         run: xcrun -sdk macosx metal --version
       - name: Install Rust
-        run: rustup toolchain install
+        run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
       - name: Install cbindgen
-        run: cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
+        run: *install-cbindgen
       # The lab's check on a Mac but its tests: also clippy for Linux.
       - name: cargo xtask check --lints
         run: cargo xtask check --lints
@@ -441,7 +460,7 @@ jobs:
           sysctl kern.num_taskthreads kern.maxprocperuid hw.ncpu hw.memsize
           ulimit -u
       - name: Install Rust
-        run: rustup toolchain install
+        run: *install-rust
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
@@ -465,9 +484,11 @@ jobs:
       # MinGW's gcc and ar, for the C ring's build script compiles in clippy for
       # x86_64-pc-windows-gnullvm.
       - name: Install mingw-w64
-        run: brew install mingw-w64
+        run: |
+          . .github/retry.sh
+          retry brew install mingw-w64
       - name: Install Rust
-        run: rustup toolchain install
+        run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
@@ -489,7 +510,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install
+        run: *install-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
@@ -543,10 +564,11 @@ jobs:
             make diffutils mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld
             mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
       - name: Install Rust
-        run: |
+        run: &install-rust-windows |
+          . .github/retry.sh
           channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
           echo "RUSTUP_TOOLCHAIN=$channel-x86_64-pc-windows-gnullvm" >> "$GITHUB_ENV"
-          rustup toolchain install --profile minimal --component clippy,rustfmt "$channel-x86_64-pc-windows-gnullvm"
+          retry rustup toolchain install --profile minimal --component clippy,rustfmt "$channel-x86_64-pc-windows-gnullvm"
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
@@ -594,10 +616,7 @@ jobs:
           install: >-
             make diffutils mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld
       - name: Install Rust
-        run: |
-          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
-          echo "RUSTUP_TOOLCHAIN=$channel-x86_64-pc-windows-gnullvm" >> "$GITHUB_ENV"
-          rustup toolchain install --profile minimal --component clippy,rustfmt "$channel-x86_64-pc-windows-gnullvm"
+        run: *install-rust-windows
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
