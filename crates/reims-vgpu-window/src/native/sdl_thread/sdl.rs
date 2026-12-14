@@ -49,7 +49,9 @@
 //! reach the guest in full, and KWin asks for no permission; without it KWin takes Super+V, Q, W,
 //! A and Tab, a bare Super, Alt+Tab and Alt+F4, and the guest gets the modifier alone. On Windows
 //! the grab is a low-level keyboard hook on this thread, which takes the system's shortcuts while
-//! the window has the keyboard (`super::super::windows`).
+//! the window has the keyboard (`super::super::windows`). Each gain and loss of the keyboard, and
+//! each ask for the grab and its letting go, is logged at info with the window's id and the time,
+//! the release chord's letting go with the chord's keys (`crate::grab::keyboard_line`).
 //!
 //! **The keyboard taken past the window's focus.** On X11 another client's grab of the keyboard
 //! reaches the window as `FocusOut` in `NotifyGrab` mode, which SDL 3.4.18 passes over as a global
@@ -72,6 +74,7 @@ use super::render::Target;
 use crate::beyond::Hold;
 use crate::close::{self, Answer};
 use crate::geometry::{Insets, Lead, Shape};
+use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
 use crate::screens;
 use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
@@ -918,18 +921,24 @@ fn warp_moves_the_pointer(driver: &str, wayland_session: bool) -> bool {
 }
 
 /// Asks SDL for the keyboard grab (`wanted`), or lets it go (the module doc), logging what that
-/// left.
-pub(crate) fn grab_keyboard(shell: &Shell, wanted: bool) {
+/// left, and where the release chord let it go, the chord's keys (`crate::grab::keyboard_line`).
+pub(crate) fn grab_keyboard(shell: &mut Shell, wanted: bool) {
     // SAFETY: the window is SDL's, on this thread.
     let asked = unsafe { SDL_SetWindowKeyboardGrab(shell.sdl, wanted) };
     let refused = (!asked).then(crate::sdl::sdl_error);
     // SAFETY: as above.
     let held = unsafe { SDL_GetWindowKeyboardGrab(shell.sdl) };
+    let outcome = grab_outcome(wanted, held, refused.as_deref());
+    let chord = shell.input.0.take_chord();
+    let change = KeyboardChange::Grab {
+        outcome: &outcome,
+        chord: &chord,
+    };
+    let (id, title) = (shell.window.id(), shell.window.title());
     log::info!(
         target: "reims_vgpu_window",
-        "window {:?}: {}",
-        shell.window.title(),
-        grab_outcome(wanted, held, refused.as_deref())
+        "{}",
+        grab::keyboard_line(id, title, crate::native::now(), change)
     );
 }
 

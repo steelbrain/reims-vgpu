@@ -186,6 +186,9 @@ pub(crate) struct Input {
     keys: KeyState,
     /// Whether the window holds the keyboard grab.
     grab: Grab,
+    /// The keys held as the release chord last let the keyboard grab go, in the order they went
+    /// down, until the window's line of the grab's letting go takes them ([`Self::take_chord`]).
+    chord: Vec<u16>,
     /// The `BUTTON_*` bits of the buttons the guest was told are down.
     buttons: u32,
     /// The pointer event last sent.
@@ -573,9 +576,21 @@ impl Input {
             .grab
             .release_chord(self.keys.held_modifiers(), HOST_OS, self.game.is_on())
         {
-            return self.release();
+            let held = self.keys.held().to_vec();
+            let reaction = self.release();
+            if reaction.held_changed {
+                self.chord = held;
+            }
+            return reaction;
         }
         Reaction::default()
+    }
+
+    /// The keys held as the release chord last let the keyboard grab go, in the order they went
+    /// down, taken: none where no chord has let it go since they were last taken (a chord that
+    /// ends a game's lock alone keeps none), for the window's line (`crate::grab::keyboard_line`).
+    pub(crate) fn take_chord(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.chord)
     }
 
     /// The window gained the keyboard: it holds the keyboard grab again after a release
@@ -939,6 +954,25 @@ mod tests {
             input.title_suffix(),
             grab::held_suffix(HOST_OS, true, false)
         );
+    }
+
+    /// The release chord that lets the keyboard grab go keeps the keys held then, in the order
+    /// they went down, which the window's line of the letting go takes once; the chord again,
+    /// with the grab already let go, keeps none
+    #[test]
+    fn the_release_chord_records_its_keys_once() {
+        let mut input = focused();
+        assert_eq!(input.take_chord(), Vec::<u16>::new());
+        input.key(0x04, true, false);
+        input.key(0xE2, true, false);
+        input.key(0xE0, true, false);
+        assert!(input.key(0xE3, true, false).held_changed);
+        assert_eq!(input.take_chord(), vec![0x04, 0xE2, 0xE0, 0xE3]);
+        assert_eq!(input.take_chord(), Vec::<u16>::new());
+        input.key(0xE3, true, false);
+        input.key(0xE0, true, false);
+        assert!(!input.key(0xE2, true, false).held_changed);
+        assert_eq!(input.take_chord(), Vec::<u16>::new());
     }
 
     /// Nothing holds the pointer: it is sent over the image alone, and outside it only in a drag,

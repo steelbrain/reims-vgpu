@@ -39,7 +39,9 @@
 //! (`crate::grab`), and the window asks for it again then ([`Shell::held_changed`]). The title
 //! names the release chord while the grab holds the window's keyboard or a game's lock holds the
 //! pointer. Nothing holds the host's pointer but a game's lock and a drag gone on onto another
-//! display, so the window stays resizable and one click on another window leaves.
+//! display, so the window stays resizable and one click on another window leaves. Each gain and
+//! loss of the keyboard is logged at info, with whether SDL then holds the grab
+//! ([`Shell::log_focus`], `crate::grab::keyboard_line`).
 //!
 //! **The end.** At the display's end the window lets its input go, and the keyboard's grab with it
 //! ([`ended`]), and hides; SDL's window is
@@ -56,6 +58,7 @@ use super::os::{self, Input};
 use super::{c_string, sdl_error};
 use crate::close::{self, Answer, Step};
 use crate::geometry::{self, Layout, Shape};
+use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
 
 /// The guest's mode a window is sized for before the guest sets one or the display offers one.
@@ -367,8 +370,10 @@ pub(crate) fn event(event: &SDL_Event) {
 }
 
 impl Shell {
-    /// Handles `event`, of type `kind`, for this window.
+    /// Handles `event`, of type `kind`, for this window; a gain or loss of the keyboard is logged
+    /// once the grab and the title have followed it ([`Shell::log_focus`]).
     fn event(&mut self, kind: u32, event: &SDL_Event) {
+        let focus = focus_of(kind);
         let held_changed = match kind {
             k if k == SDL_EVENT_WINDOW_RESIZED.0 => {
                 // SAFETY: a window event.
@@ -435,6 +440,25 @@ impl Shell {
         if held_changed {
             self.held_changed();
         }
+        if let Some(gained) = focus {
+            self.log_focus(gained);
+        }
+    }
+
+    /// Logs at info that the window gained the keyboard (`gained`) or lost it, with whether SDL
+    /// holds its keyboard grab then (`crate::grab::keyboard_line`): SDL takes the grab of a
+    /// window that asks for it as the window gains the keyboard, and lets it go as it loses it,
+    /// before it hands the event over (read from SDL 3.4.18's code, `SDL_SendWindowEvent`).
+    fn log_focus(&self, gained: bool) {
+        // SAFETY: the window is SDL's, on this thread.
+        let grabbed = unsafe { SDL_GetWindowKeyboardGrab(self.sdl) };
+        let change = KeyboardChange::Focus { gained, grabbed };
+        let (id, title) = (self.window.id(), self.window.title());
+        log::info!(
+            target: "reims_vgpu_window",
+            "{}",
+            grab::keyboard_line(id, title, crate::native::now(), change)
+        );
     }
 
     /// The person closed the window: the input lets go ([`os::Input::close_requested`]), and the
@@ -597,6 +621,16 @@ pub(crate) fn refused(what: &str, title: &str) {
         "window {title:?}: {what}: {}",
         sdl_error()
     );
+}
+
+/// Whether an event of type `kind` gave the window the keyboard (`true`) or took it away; `None`
+/// for any other.
+fn focus_of(kind: u32) -> Option<bool> {
+    match kind {
+        k if k == SDL_EVENT_WINDOW_FOCUS_GAINED.0 => Some(true),
+        k if k == SDL_EVENT_WINDOW_FOCUS_LOST.0 => Some(false),
+        _ => None,
+    }
 }
 
 /// Whether a window event of type `kind` shows the window to the person, or hides it: shown,
