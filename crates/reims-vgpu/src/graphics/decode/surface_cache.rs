@@ -6050,19 +6050,16 @@ impl<P: Platform> SurfaceCaches<P> {
         }
     }
 
-    /// A new shape was not made in place over the pages, for `why` (the module doc of [`shapes`],
-    /// "In place"): counted by why ([`shapes::IN_PLACE_REFUSED`]), the first of each why logged.
-    fn refuse_in_place(&mut self, block: u64, why: &str) {
+    /// A new shape of the block at `block`'s cache, its image of `desc`, was not made in place
+    /// over the pages, for `why` (the module doc of [`shapes`], "In place"): counted by why
+    /// ([`shapes::IN_PLACE_REFUSED`]), the first of each kind, its why and the image's format, size
+    /// and usage, logged ([`note_refused_in_place`]).
+    fn refuse_in_place(&mut self, block: u64, desc: &TextureDesc, why: &'static str) {
         self.counts.shapes.in_place_refused += 1;
-        let (code, first) = in_place_refused_code(why);
+        let (code, _) = in_place_refused_code(why);
         reims_vgpu_vulkan::answer::count_kind(code);
-        if first {
-            log::info!(
-                target: "reims_vgpu::graphics", kind:% = code;
-                "the IOSurface block at {block:#x}: a shape not made in place over its pages \
-                 ({why}); it takes the platform's own image ({code}; the rest are counted)"
-            );
-        }
+        let kind = (desc.pixel_format, desc.width, desc.height, desc.usage);
+        note_refused_in_place(block, code, why, kind);
     }
 
     /// The why the platform refused an image of `desc` in place for over a buffer of the kind of
@@ -9066,21 +9063,22 @@ fn why_code(prefix: &'static str, why: &str) -> (&'static str, bool) {
     (code, true)
 }
 
-/// Logs at info, where it is the first of its kind for the process ([`first_move_kind`]), a move
-/// in place of a shape of the IOSurface block at `block` refused for `why` and counted under
+/// Logs at info, where it is the first of its kind for the process ([`first_refused_kind`]), a
+/// move in place of a shape of the IOSurface block at `block` refused for `why` and counted under
 /// `code`, of an image of `kind` (its pixel format, width, height and usage): one line a kind, of
-/// the first [`MOVE_KINDS_LOGGED`] kinds. The line names no `kind` for the library's logger,
+/// the first [`REFUSED_KINDS_LOGGED`] kinds. The line names no `kind` for the library's logger,
 /// which writes an info line that names one once per call site and class of that text, the text
 /// up to its first digit (`reims_vgpu_vulkan::core::logging`'s `class`): the code alone, so it
 /// would write the first kind of each why and drop the others at debug, each still spending one
-/// of the kinds [`first_move_kind`] keeps.
+/// of the kinds [`first_refused_kind`] keeps.
 fn note_refused_move(
     block: u64,
     code: &'static str,
     why: &'static str,
     kind: (u64, u64, u64, u64),
 ) {
-    if !first_move_kind(why, kind) {
+    static KINDS: Mutex<Vec<RefusedKind>> = Mutex::new(Vec::new());
+    if !first_refused_kind(&KINDS, why, kind) {
         return;
     }
     let (format, width, height, usage) = kind;
@@ -9089,27 +9087,58 @@ fn note_refused_move(
         "the IOSurface block at {block:#x}: a shape of pixel format {format}, {width} by \
          {height}, of usage {usage:#x} in all its textures, made before it could lie in place \
          over its pages, was not moved there ({why}); it keeps the platform's own image ({code}; \
-         each of the first {MOVE_KINDS_LOGGED} such kinds logged once, every move counted)"
+         each of the first {REFUSED_KINDS_LOGGED} such kinds logged once, every move counted)"
     );
 }
 
-/// Whether a move in place refused for `why`, of an image of `kind` (its pixel format, width,
-/// height and usage), is the first of its kind for the process: each kind is logged once, of
-/// the first [`MOVE_KINDS_LOGGED`] kinds (docs/conventions.md, [`note_refused_move`]).
-fn first_move_kind(why: &'static str, kind: (u64, u64, u64, u64)) -> bool {
-    /// A refused move's why, and its image's pixel format, width, height and usage.
-    type MoveKind = (&'static str, (u64, u64, u64, u64));
-    static KINDS: Mutex<Vec<MoveKind>> = Mutex::new(Vec::new());
-    let mut kinds = KINDS.lock();
-    if kinds.len() >= MOVE_KINDS_LOGGED || kinds.contains(&(why, kind)) {
+/// Logs at info, where it is the first of its kind for the process ([`first_refused_kind`]), a
+/// new shape of the IOSurface block at `block` not made in place over its pages for `why` and
+/// counted under `code`, of an image of `kind` (its pixel format, width, height and usage): one
+/// line a kind, of the first [`REFUSED_KINDS_LOGGED`] kinds, the kinds apart from the refused
+/// moves'. The line names no `kind` for the library's logger, as [`note_refused_move`]'s does not.
+fn note_refused_in_place(
+    block: u64,
+    code: &'static str,
+    why: &'static str,
+    kind: (u64, u64, u64, u64),
+) {
+    static KINDS: Mutex<Vec<RefusedKind>> = Mutex::new(Vec::new());
+    if !first_refused_kind(&KINDS, why, kind) {
+        return;
+    }
+    let (format, width, height, usage) = kind;
+    log::info!(
+        target: "reims_vgpu::graphics",
+        "the IOSurface block at {block:#x}: a shape of pixel format {format}, {width} by \
+         {height}, of usage {usage:#x}, was not made in place over its pages ({why}); it takes \
+         the platform's own image ({code}; each of the first {REFUSED_KINDS_LOGGED} such kinds \
+         logged once, every refusal counted)"
+    );
+}
+
+/// A refusal's why, and its image's pixel format, width, height and usage.
+type RefusedKind = (&'static str, (u64, u64, u64, u64));
+
+/// Whether a refusal for `why`, of an image of `kind` (its pixel format, width, height and
+/// usage), is the first of its kind in `kinds` for the process: each kind is logged once, of the
+/// first [`REFUSED_KINDS_LOGGED`] kinds (docs/conventions.md, [`note_refused_move`],
+/// [`note_refused_in_place`]).
+fn first_refused_kind(
+    kinds: &Mutex<Vec<RefusedKind>>,
+    why: &'static str,
+    kind: (u64, u64, u64, u64),
+) -> bool {
+    let mut kinds = kinds.lock();
+    if kinds.len() >= REFUSED_KINDS_LOGGED || kinds.contains(&(why, kind)) {
         return false;
     }
     kinds.push((why, kind));
     true
 }
 
-/// The kinds of refused move in place whose first is logged ([`first_move_kind`]).
-const MOVE_KINDS_LOGGED: usize = 64;
+/// The kinds of each refusal, of a make in place and of a move there, whose first is logged
+/// ([`first_refused_kind`]).
+const REFUSED_KINDS_LOGGED: usize = 64;
 
 /// Lets go of `gone`, shapes' images of the block at `block` that went, with no lock held, a
 /// refusal logged.
@@ -10443,13 +10472,13 @@ impl<P: Platform> Caches<P> {
         let (source, pages) = {
             let mut st = self.lock();
             if let Some(why) = st.not_in_place(block, &key, ask.generation) {
-                st.refuse_in_place(block, why);
+                st.refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
             let cache = st.by_block.get(&block)?;
             let (source, pages) = (cache.in_place.source()?, cache.in_place.unmade.clone());
             if let Some(why) = st.known_refusal(&narrowed) {
-                st.refuse_in_place(block, why);
+                st.refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
             (source, pages)
@@ -10459,7 +10488,7 @@ impl<P: Platform> Caches<P> {
         {
             Ok(made) => made,
             Err(why) => {
-                self.lock().refuse_in_place(block, why);
+                self.lock().refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
         };
@@ -10491,7 +10520,7 @@ impl<P: Platform> Caches<P> {
             Some(None) => {}
         }
         if let Some(why) = st.not_in_place(block, &key, ask.generation) {
-            st.refuse_in_place(block, why);
+            st.refuse_in_place(block, &narrowed, why);
             st.let_go.push(import);
             drop(st);
             let_go_of_shapes(block, vec![image]);
@@ -25107,7 +25136,7 @@ pub(super) mod tests {
     /// A refused move in place logs one line a kind, its why with its image's pixel format, size
     /// and usage, through the library's logger, which writes each: two kinds of one why are two
     /// lines, the same kind again (another block's) none, and past the first
-    /// [`MOVE_KINDS_LOGGED`] kinds nothing more (docs/conventions.md); every move is counted
+    /// [`REFUSED_KINDS_LOGGED`] kinds nothing more (docs/conventions.md); every move is counted
     /// apart ([`SurfaceCaches::refuse_move`])
     #[test]
     fn a_refused_move_in_place_logs_each_kind_of_its_why_once() {
@@ -25125,7 +25154,7 @@ pub(super) mod tests {
         note_refused_move(0x2000, code, "dma-buf", (115, 48, 48, 0x5));
         let retarget = "rt-shape-moved-in-place-refused-retarget";
         note_refused_move(0x3000, retarget, "retarget", (53, 512, 512, 0x3));
-        for n in 0..MOVE_KINDS_LOGGED as u64 {
+        for n in 0..REFUSED_KINDS_LOGGED as u64 {
             note_refused_move(0x4000, code, "dma-buf", (80, 64 + n, 8, 0x1));
         }
         logging::clear_hook();
@@ -25133,7 +25162,7 @@ pub(super) mod tests {
             .filter(|line| line.contains("was not moved there"))
             .cloned()
             .collect();
-        assert_eq!(refused.len(), MOVE_KINDS_LOGGED, "{refused:?}");
+        assert_eq!(refused.len(), REFUSED_KINDS_LOGGED, "{refused:?}");
         let kinds = [
             "pixel format 115, 48 by 48, of usage 0x5",
             "pixel format 115, 35 by 35, of usage 0x5",
@@ -25146,11 +25175,53 @@ pub(super) mod tests {
         assert!(refused[2].contains("(retarget)") && refused[2].contains(retarget));
         let last = format!(
             "pixel format 80, {} by 8,",
-            64 + MOVE_KINDS_LOGGED as u64 - 4
+            64 + REFUSED_KINDS_LOGGED as u64 - 4
         );
         assert!(
-            refused[MOVE_KINDS_LOGGED - 1].contains(&last),
+            refused[REFUSED_KINDS_LOGGED - 1].contains(&last),
             "{refused:?}"
         );
+    }
+
+    /// A shape not made in place logs one line a kind, its why with its image's pixel format,
+    /// size and usage, as a refused move does: two kinds of one why are two lines, the same kind
+    /// again (another block's) none, and a move refused of a kind already logged in place is
+    /// still logged, the kinds of each kept apart ([`SurfaceCaches::refuse_in_place`])
+    #[test]
+    fn a_shape_not_made_in_place_logs_each_kind_of_its_why_once() {
+        use reims_vgpu_vulkan::core::logging;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Info,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let (code, _) = in_place_refused_code("host-memory");
+        note_refused_in_place(0x1000, code, "host-memory", (70, 18, 18, 0x7));
+        note_refused_in_place(0x1000, code, "host-memory", (70, 36, 18, 0x7));
+        note_refused_in_place(0x2000, code, "host-memory", (70, 18, 18, 0x7));
+        let (dma_buf, _) = in_place_refused_code("dma-buf");
+        note_refused_in_place(0x3000, dma_buf, "dma-buf", (115, 48, 48, 0x5));
+        let moved = "rt-shape-moved-in-place-refused-host-memory";
+        note_refused_move(0x1000, moved, "host-memory", (70, 18, 18, 0x7));
+        logging::clear_hook();
+        let lines = lines.lock();
+        let refused: Vec<&String> = (lines.iter())
+            .filter(|line| line.contains("was not made in place over its pages"))
+            .collect();
+        let kinds = [
+            "pixel format 70, 18 by 18, of usage 0x7",
+            "pixel format 70, 36 by 18, of usage 0x7",
+            "pixel format 115, 48 by 48, of usage 0x5",
+        ];
+        assert_eq!(refused.len(), kinds.len(), "{refused:?}");
+        for (line, kind) in refused.iter().zip(kinds) {
+            assert!(line.contains(kind), "{line} is not of {kind}");
+        }
+        assert!(refused[0].contains("(host-memory)") && refused[0].contains(code));
+        assert!(refused[2].contains("(dma-buf)") && refused[2].contains(dma_buf));
+        let moves = (lines.iter()).filter(|line| line.contains("was not moved there"));
+        assert_eq!(moves.count(), 1, "{lines:?}");
     }
 }
