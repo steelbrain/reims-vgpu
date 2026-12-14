@@ -246,12 +246,15 @@ pub type GraphicsRaiseFn = Arc<dyn Fn(u32) + Send + Sync>;
 /// where the host gives this function, on Linux, and routes only where the guest's driver took
 /// it, at most `reims_vgpu_graphics::device::MAX_DOORBELL_ROUTES` at once, and drops none at its
 /// end: those it holds then are the host's to drop. Called with no lock held that a function of
-/// the device's waits for: on one of ring 0's threads (`reims-vgpu.graphics-ring0-<i>`) or the
-/// control thread (`reims-vgpu.graphics-control`) as a queue is made, destroyed or its process
-/// closed, where
-/// it may wait for a lock the host holds while it calls the device (QEMU's BQL); and with
-/// `None` also on the host's own inside a `STATUS` 0 write or [`GraphicsDevice::reset`], where
-/// it must not wait for a lock the host holds around that call.
+/// the device's waits for: with `Some`, on the queue's own thread
+/// (`reims-vgpu.graphics-queue-<id>`) once the host has the queue's create, before or after the
+/// guest has its answer; with `None`, on one of ring 0's threads (`reims-vgpu.graphics-ring0-<i>`)
+/// or the control thread (`reims-vgpu.graphics-control`) as a queue is made, destroyed or its
+/// process closed, or on the queue's own thread for the route it asked for where the queue ended
+/// meanwhile (or its page was bound to another context); on each it may wait for a lock the host
+/// holds while it calls the device (QEMU's BQL). With `None` also on the host's own inside a
+/// `STATUS` 0 write or [`GraphicsDevice::reset`], where it must not wait for a lock the host holds
+/// around that call.
 pub type GraphicsRouteDoorbellFn = Arc<dyn Fn(u64, u32, Option<RawDoorbell>) -> bool + Send + Sync>;
 
 /// `(route, page, ring_id, bell)`: [`GraphicsRouteDoorbellFn`], for a write of `ring_id` at the

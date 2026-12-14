@@ -8418,11 +8418,23 @@ commit. Each outcome the new design allows is one of those two:
   queue's route goes at its destroy, its context's close and the device's
   reset (`a_reset_drops_the_queues_routes`), and QEMU drops every route at its
   teardown. QEMU adds and drops a route under the BQL before the callback
-  returns, so the device calls it holding no lock of its own: on the lane's
-  thread after the queues' table is let go, and in a reset after its rings
-  and table are; and no device function a host calls under the BQL waits
-  for a lane
-  (`the_host_s_lock_held_around_its_calls_while_a_route_waits_for_it_holds_up_nothing`). A route changes no order: the ring's records, its completions and
+  returns, so the device calls it holding no lock of its own but the queue's
+  `routing`, which no function a host calls takes: the route on the queue's
+  own thread once it has handed the host the queue's create, so neither the
+  create's answer nor its lane waits for the BQL
+  (`a_queue_s_create_is_answered_while_its_route_waits_for_the_host_s_lock`);
+  a drop on the lane's thread after the queues' table is let go, holding the
+  queue's `routing`, so it comes after a route under way and before the
+  answer (`a_queue_destroyed_while_its_route_waits_loses_the_route_before_the_answer`),
+  and in a reset after its rings and table are. A route that lands after a
+  reset ended its queue is dropped on the queue's thread, which then wakes
+  the queue the guest made again over the ring, so a doorbell the late route
+  took is not lost
+  (`a_route_that_lands_after_a_reset_loses_no_doorbell_of_the_ring_s_new_queue`).
+  No device function a host calls under the BQL waits for a route but a
+  quiesce, through a lane's drop, within its 5 s bound
+  (`the_host_s_lock_held_around_its_calls_while_a_route_waits_for_it_holds_up_nothing`).
+  A route changes no order: the ring's records, its completions and
   interrupts are the thread's, as for a doorbell the host takes in the write.
   Where the guest took `DOORBELL_PAGES`, a queue of a context with a doorbell
   page is routed at the page's doorbell in BAR4 instead, and the page's

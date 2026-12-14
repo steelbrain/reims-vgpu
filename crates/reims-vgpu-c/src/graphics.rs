@@ -183,15 +183,21 @@ pub type RvgGraphicsRaiseFn = Option<unsafe extern "C-unwind" fn(ctx: *mut c_voi
 /// route; at most RVG_GRAPHICS_DOORBELL_ROUTES at once; and it drops none at its end: the host
 /// drops those it holds as it releases the device.
 ///
-/// Thread: one of ring 0's threads (`reims-vgpu.graphics-ring0-<i>`) or the control thread
-/// (`reims-vgpu.graphics-control`) as a queue is made, destroyed or its process closed, where it
-/// may wait for a lock the host holds while it calls the device (QEMU's BQL): no function of this
-/// header the host calls under that lock waits for a thread inside it, but the release of the
-/// process's last device, at most 5 s; with `bell` -1 also the host's own inside rvg_graphics_device_mmio_write_taking
-/// (a write of 0 to STATUS) or rvg_graphics_device_reset, where it must not wait for a lock the
-/// host holds around that call. The library holds no lock around it that a function of this
-/// header waits for, and it may call nothing of the library's. Without it every doorbell write
-/// comes through rvg_graphics_device_mmio_write_taking.
+/// Thread: to route a queue, the queue's own thread (`reims-vgpu.graphics-queue-<id>`), once the
+/// host has the queue's create, before or after the guest has the create's answer; to drop a
+/// route, one of ring 0's threads (`reims-vgpu.graphics-ring0-<i>`) or the control thread
+/// (`reims-vgpu.graphics-control`) as a queue is made, destroyed or its process closed, or the
+/// queue's own thread, for the route it asked for where the queue ended meanwhile, which it
+/// drops once the host has taken it, after the reset that ended the queue has returned. On each
+/// it may wait for a lock the host holds while it calls the device (QEMU's BQL): no function of
+/// this header the host calls under that lock waits for a thread inside it, but the release of
+/// the process's last device, rvg_graphics_device_quiesce and rvg_graphics_device_snapshot_save,
+/// each at most 5 s, the quiesce and the save then refused. With `bell` -1 also the host's own
+/// inside rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS) or
+/// rvg_graphics_device_reset, where it must not wait for a lock the host holds around that call.
+/// The library holds no lock around it that a function of this header waits for, and it may call
+/// nothing of the library's. Without it every doorbell write comes through
+/// rvg_graphics_device_mmio_write_taking.
 pub type RvgGraphicsRouteDoorbellFn = Option<
     unsafe extern "C-unwind" fn(ctx: *mut c_void, route: u64, ring_id: u32, bell: i32) -> bool,
 >;
@@ -207,11 +213,13 @@ pub type RvgGraphicsRouteDoorbellFn = Option<
 /// (RvgGraphicsDeviceConfig's `doorbell_pages`), and routes a queue on its page only where the
 /// host gives this function; it counts these routes among RVG_GRAPHICS_DOORBELL_ROUTES.
 ///
-/// Thread: as route_doorbell's, with `bell` -1 also inside rvg_graphics_device_mmio_write_taking
-/// (a write of 0 to STATUS) or rvg_graphics_device_reset; never inside
-/// rvg_graphics_device_doorbell_write. The library holds no lock around it that a function of
-/// this header waits for, and it may call nothing of the library's. Without it the writes of a
-/// queue whose process has a page all come through rvg_graphics_device_doorbell_write.
+/// Thread: as route_doorbell's, the queue's own thread also dropping the route it asked for where
+/// the page was bound to another context meanwhile; with `bell` -1 also inside
+/// rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS) or rvg_graphics_device_reset;
+/// never inside rvg_graphics_device_doorbell_write. The library holds no lock around it that a
+/// function of this header waits for, and it may call nothing of the library's. Without it the
+/// writes of a queue whose process has a page all come through
+/// rvg_graphics_device_doorbell_write.
 pub type RvgGraphicsRouteDoorbellPageFn = Option<
     unsafe extern "C-unwind" fn(
         ctx: *mut c_void,

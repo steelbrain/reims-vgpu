@@ -166,14 +166,24 @@
 //! `DOORBELL`: the host wakes no ring at a page but its context's. A reset unbinds every page.
 //!
 //! The host's route functions may wait for the host's own lock (QEMU's BQL), so the device calls
-//! them holding no lock of its own, and no function a host calls under that lock waits for a
-//! thread inside one. The calls, and what their thread holds:
-//! - a `QUEUE_CREATE` routes the new queue, and drops the route of a queue it remakes or of one
-//!   whose service thread could not start; an `OBJECT_DESTROY` of a queue and a `CONTEXT_CLOSE`
-//!   drop their queues' routes. Each runs on the context's lane, on one of ring 0's threads or
-//!   the control thread ([`lanes`]), which holds no lock of the device's as it carries out a
-//!   lane's job, and the call comes after the queues' table and the ended queues' rings are let
-//!   go;
+//! them holding no lock of its own but a queue's `routing` (below), and no function a host calls
+//! under that lock waits for a thread inside one. The calls, and what their thread holds:
+//! - a queue's service thread routes its queue once it has handed the host the queue's create,
+//!   holding the queue's `routing` alone, so neither the `QUEUE_CREATE`'s answer nor its lane
+//!   waits for the host's lock: until the host takes the route, the queue's doorbells come
+//!   through the device's write. A route that lands after its queue ended, or after its page was
+//!   bound to another context, is dropped on that thread, and the queue serving the ring then is
+//!   woken: a doorbell the late route took meanwhile is not lost;
+//! - a `QUEUE_CREATE` drops the route of a queue it remakes or of one whose service thread could
+//!   not start; an `OBJECT_DESTROY` of a queue and a `CONTEXT_CLOSE` drop their queues' routes.
+//!   Each runs on the context's lane, on one of ring 0's threads or the control thread
+//!   ([`lanes`]), which holds no lock of the device's as it carries out a lane's job, and the
+//!   call comes after the queues' table and the ended queues' rings are let go. It takes the
+//!   queue's `routing` first, so the drop comes after a route the queue's thread has under way,
+//!   and before the lane answers: a queue made again over the ring gets every write of its own.
+//!   Waiting there, the lane waits for the host's lock through that one route, as it would
+//!   calling the host itself, and another lane's job waits for it only where that job waits for
+//!   the lane's earlier jobs ([`lanes`]);
 //! - a reset (`STATUS` 0 through [`Device::mmio_write`] or [`Device::mmio_write_taking`], or
 //!   [`Device::reset`]) drops every ended queue's route on the host's thread that resets, after
 //!   the reset let go of ring 0, the display, the completion ring, the queues' table and each
@@ -183,13 +193,25 @@
 //!   [`Device::mmio_write`] or [`Device::mmio_write_taking`]) drops the routes on the page of its
 //!   old context's queues on the host's thread that writes it, after the queues' table is let go.
 //!
+//! The lock order: a queue's `routing` is taken only by its service thread, around its route,
+//! and by a lane, around a drop; never by a thread that may hold the host's lock (the reset's and
+//! the bind's drops take none, and leave a late route to its own thread's drop, above). Holding
+//! it, a thread takes nothing but what the route or the drop takes: the host's lock inside the
+//! host's call, and the queues' table, to wake the ring's queue after a late drop. Debug builds
+//! assert it ([`Routing`]): no thread inside a host's call into the device takes a `routing`,
+//! none holding one takes another or calls into the device as the host, and a route is asked
+//! for holding its queue's `routing`, or inside a host's call (a snapshot's load, which routes the
+//! queues it makes again).
+//!
 //! The device's functions a host calls under its lock wait at most for ring 0's message the
 //! control thread holds (a display message, which waits for no thread of the device's), for a
 //! take of a queue's ring or a post onto one under way, and, in a reset, for the queues' table and
 //! for the host's settle ([`Host::reset_settles`]), which waits for no thread of the device's:
 //! none of these is held across a route call, and none waits for a lane. The release of the
 //! process's last device waits for the device's threads, a route call among them, at most 5 s
-//! (docs/api.md, "The process's exit"). Tested by
+//! (docs/api.md, "The process's exit"), and a quiesce ([`Device::quiesce`]) for the lanes' jobs,
+//! a lane's drop waiting for its queue's route among them, at most 5 s, refused past that. Tested
+//! by
 //! `the_host_s_lock_held_around_its_calls_while_a_route_waits_for_it_holds_up_nothing`.
 //!
 //! A `DOORBELL` write of ring 0 through [`Device::mmio_write_taking`] answers ring 0's next
@@ -839,11 +861,12 @@ pub trait Host: Send + Sync + 'static {
     /// The host takes a copy of `bell` and may take the route after the call: until then, and
     /// where it refuses it, the writes reach the device's write. Whether it took the route, so
     /// the device counts it among its [`MAX_DOORBELL_ROUTES`]; false where it refuses it. Asked
-    /// only where
-    /// the guest's driver took [`RGFX_FEATURE_DOORBELL_ASKS`], on the context's lane (one of
-    /// ring 0's threads, or the control thread) as the queue is made, after its service thread
-    /// started and before the create is answered, with no lock of the device's held: it may wait
-    /// for a lock the host holds while it calls the device (the module doc, "Routed doorbells").
+    /// only where the guest's driver took [`RGFX_FEATURE_DOORBELL_ASKS`], on the queue's service
+    /// thread once it has handed the host the queue's create ([`Host::stage3_message`]), before
+    /// or after the create is answered, holding no lock of the device's but the queue's
+    /// `routing`, which no function a host calls takes: it may wait for a lock the host holds
+    /// while it calls the device (the module doc, "Routed doorbells"). A snapshot's load
+    /// ([`Device::import_snapshot`]) asks it on the host's thread for the queues it makes again.
     /// The default takes none.
     fn route_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32, bell: RawDoorbell) -> bool {
         let _ = (route, at, ring_id, bell);
@@ -860,14 +883,16 @@ pub trait Host: Send + Sync + 'static {
     /// Drops the route [`Host::route_doorbell`] took as `route`, of ring `ring_id` at `at`, once
     /// its queue has ended, or, at a doorbell page, once the page is bound to another context:
     /// once this returns no write reaches the file, as the ring may be a later queue's, and the
-    /// host closes its copy. On the thread that ends the queue, with no lock of the device's held:
-    /// the context's lane (an `OBJECT_DESTROY` of the queue, its context's `CONTEXT_CLOSE`, or a
-    /// `QUEUE_CREATE` that remakes it), where it may wait for a lock the host holds while it calls
-    /// the device, or the host's own inside [`Device::mmio_write`], [`Device::mmio_write_taking`]
-    /// (a `STATUS` 0 write, or a `DOORBELL_PAGE_BIND` write that binds a page to another context)
-    /// or [`Device::reset`], where it must not wait for a lock the host holds around that call.
-    /// The routes the device holds at its end
-    /// are the host's to drop: no call drops them. The default does nothing.
+    /// host closes its copy. On the thread that ends the queue: the context's lane (an
+    /// `OBJECT_DESTROY` of the queue, its context's `CONTEXT_CLOSE`, or a `QUEUE_CREATE` that
+    /// remakes it), holding no lock of the device's but the queue's `routing`, where it may wait
+    /// for a lock the host holds while it calls the device, or the host's own inside
+    /// [`Device::mmio_write`], [`Device::mmio_write_taking`] (a `STATUS` 0 write, or a
+    /// `DOORBELL_PAGE_BIND` write that binds a page to another context) or [`Device::reset`], with
+    /// no lock of the device's held, where it must not wait for a lock the host holds around that
+    /// call; or the queue's service thread, holding its `routing`, for a route that landed after
+    /// the queue ended or its page was bound to another context. The routes the device holds at
+    /// its end are the host's to drop: no call drops them. The default does nothing.
     fn unroute_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32) {
         let _ = (route, at, ring_id);
     }
@@ -1915,6 +1940,13 @@ pub(crate) struct QueueShared {
     /// Where that route is: `u32::MAX` for `DOORBELL`, else the doorbell page's index. Stored
     /// before `route`, whose SeqCst store and swap order it for the queue's ender.
     route_page: AtomicU32,
+    /// Held by its service thread while it routes the queue's doorbell ([`Shared::route`]), which
+    /// may wait for the host's lock: a lane that ends the queue takes it before it drops the
+    /// route ([`Shared::unroute_routed`]), so the drop comes after a route under way, and before
+    /// the lane answers.
+    routing: Mutex<()>,
+    /// Set once its route was asked for and answered, taken or not ([`Shared::queue_service`]).
+    route_asked: AtomicBool,
     /// Set when the queue is destroyed, or at a reset or the device's end.
     ending: AtomicBool,
     /// Whether its context's `CONTEXT_CLOSE` was carried out ([`Shared::close_context`]) before
@@ -2030,10 +2062,15 @@ impl QueueShared {
         self.ending.load(Ordering::Acquire)
     }
 
+    /// Takes its `routing`, in the lock order the module doc states ([`Routing`]).
+    fn take_routing(&self) -> Routing<'_> {
+        Routing::take(&self.routing)
+    }
+
     /// Ends the queue's service: its thread stops at its next wake, and a post waiting for room
     /// on its completion ring stops waiting.
     fn end(&self) {
-        // SeqCst, as the route's store and swap are ([`Shared::route`]): either the queue's maker
+        // SeqCst, as the route's store and swap are ([`Shared::route`]): either the queue's router
         // sees the end after it stored its route, or the ender sees the route.
         self.ending.store(true, Ordering::SeqCst);
         self.wake.wake();
@@ -2754,6 +2791,7 @@ impl Device {
     /// ring, and for the host's settle of the GPU work committed before it
     /// ([`Host::reset_settles`]); no write waits for the host's decoder.
     pub fn mmio_write(&self, offset: u64, value: u32) {
+        let _call = HostCall::enter();
         self.shared.other_access();
         match u32::try_from(offset).unwrap_or(u32::MAX) {
             RGFX_REG_STATUS if value == RGFX_STATUS_RESET => self.reset(),
@@ -2798,6 +2836,7 @@ impl Device {
     /// queues' table where it is held, as `mmio_write` does, and for nothing else, and the offer
     /// allocates nothing.
     pub fn mmio_write_taking(&self, offset: u64, value: u32) {
+        let _call = HostCall::enter();
         match u32::try_from(offset).unwrap_or(u32::MAX) {
             RGFX_REG_DOORBELL => {
                 self.shared.other_access();
@@ -2817,6 +2856,7 @@ impl Device {
     /// but its own context's through its page. A ring of no queue is ignored, as at `DOORBELL`.
     /// It waits for the queues' table where it is held, and for nothing else.
     pub fn doorbell_write(&self, offset: u64, value: u32) {
+        let _call = HostCall::enter();
         self.shared.page_doorbell(offset, value);
     }
 
@@ -2853,6 +2893,7 @@ impl Device {
 
     /// The host's reset of the device, as `STATUS` 0 (the module doc).
     pub fn reset(&self) {
+        let _call = HostCall::enter();
         self.shared.reset();
     }
 
@@ -2862,6 +2903,7 @@ impl Device {
     /// way, ring 0's take and the lanes' jobs, is waited for, within 5 s: refused past that
     /// ([`QuiesceRefused`]), the device's quiesce left as the call found it.
     pub fn quiesce(&self) -> Result<(), QuiesceRefused> {
+        let _call = HostCall::enter();
         let was_quiesced = self.is_quiesced();
         let quiesced = self.shared.quiesce();
         if quiesced.is_err() && !was_quiesced {
@@ -2879,6 +2921,7 @@ impl Device {
 
     /// Resumes VBLANK ticks and ring consumption after quiesce.
     pub fn unquiesce(&self) {
+        let _call = HostCall::enter();
         self.shared.unquiesce();
     }
 
@@ -2890,6 +2933,7 @@ impl Device {
 
     /// Exports the quiescent device's BAR0/ring/display/queue/region state.
     pub fn export_snapshot(&self) -> crate::snapshot::DeviceSnapshot {
+        let _call = HostCall::enter();
         self.shared.export_snapshot()
     }
 
@@ -2900,6 +2944,7 @@ impl Device {
         &self,
         snap: &crate::snapshot::DeviceSnapshot,
     ) -> Result<(), &'static str> {
+        let _call = HostCall::enter();
         if self.snapshot_unoffered(snap).is_some() {
             return Err("snapshot's driver took a feature this device does not offer");
         }
@@ -3354,6 +3399,85 @@ thread_local! {
     static RAISE_ELSEWHERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// How many of the device's raises ([`Host::raise_interrupt`]) this thread is inside.
     static RAISING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many of the host's calls into the device ([`HostCall`]) this thread is inside, counted
+    /// in debug builds.
+    static IN_HOST_CALL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Whether this thread holds a queue's `routing` ([`Routing`]), marked in debug builds.
+    static HOLDS_ROUTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A host's call into the device ([`Device::mmio_write`], [`Device::reset`] and the other
+/// functions a host calls under its lock), which may run with the host's own lock held (QEMU's
+/// BQL): its thread is counted inside it, in debug builds, until it returns or unwinds, for the
+/// lock order's assertions (the module doc, "Routed doorbells"; [`Routing`]).
+struct HostCall;
+
+impl HostCall {
+    /// Enters the call on this thread. A thread that holds a queue's `routing` is inside the
+    /// host's route function, which calls nothing of the device's.
+    fn enter() -> Self {
+        if cfg!(debug_assertions) {
+            debug_assert!(
+                !Routing::held(),
+                "the host called into the device on a thread holding a queue's routing"
+            );
+            IN_HOST_CALL.with(|depth| depth.set(depth.get().saturating_add(1)));
+        }
+        Self
+    }
+
+    /// Whether this thread is inside a host's call into the device; false in release builds,
+    /// which count none.
+    fn inside() -> bool {
+        cfg!(debug_assertions) && IN_HOST_CALL.with(|depth| depth.get() != 0)
+    }
+}
+
+impl Drop for HostCall {
+    fn drop(&mut self) {
+        if cfg!(debug_assertions) {
+            IN_HOST_CALL.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+}
+
+/// A queue's `routing` held ([`QueueShared::take_routing`]), in the lock order the module doc
+/// states ("Routed doorbells"), which debug builds assert: a thread inside a host's call into the
+/// device ([`HostCall`]), which may hold the host's lock that a route waits for, takes none, and a
+/// thread takes one at a time. The thread is marked as holding it until the guard goes.
+struct Routing<'a> {
+    _held: MutexGuard<'a, ()>,
+}
+
+impl<'a> Routing<'a> {
+    fn take(routing: &'a Mutex<()>) -> Self {
+        if cfg!(debug_assertions) {
+            debug_assert!(
+                !HostCall::inside(),
+                "a queue's routing taken inside a host's call into the device, which may hold the \
+                 host's lock a route waits for"
+            );
+            debug_assert!(!Self::held(), "a queue's routing taken holding another's");
+        }
+        let held = routing.lock();
+        if cfg!(debug_assertions) {
+            HOLDS_ROUTING.with(|holds| holds.set(true));
+        }
+        Self { _held: held }
+    }
+
+    /// Whether this thread holds a queue's `routing`; false in release builds, which mark none.
+    fn held() -> bool {
+        cfg!(debug_assertions) && HOLDS_ROUTING.with(std::cell::Cell::get)
+    }
+}
+
+impl Drop for Routing<'_> {
+    fn drop(&mut self) {
+        if cfg!(debug_assertions) {
+            HOLDS_ROUTING.with(|holds| holds.set(false));
+        }
+    }
 }
 
 /// Raises `vector` through `host` ([`Host::raise_interrupt`]), this thread counted inside the
@@ -3749,6 +3873,8 @@ impl Shared {
                 bell,
                 route: AtomicU64::new(0),
                 route_page: AtomicU32::new(u32::MAX),
+                routing: Mutex::new(()),
+                route_asked: AtomicBool::new(true),
                 ending: AtomicBool::new(false),
                 context_closed: Mutex::new(false),
                 trip: trip::Queue::default(),
@@ -5123,7 +5249,7 @@ impl Shared {
         // their blocks out again once the close is answered.
         for queue in &ended {
             queue.fence();
-            self.unroute(queue);
+            self.unroute_routed(queue);
         }
         // Their threads waiting for ring 0 look again, and go.
         if !ended.is_empty() {
@@ -5749,6 +5875,8 @@ impl Shared {
             bell,
             route: AtomicU64::new(0),
             route_page: AtomicU32::new(u32::MAX),
+            routing: Mutex::new(()),
+            route_asked: AtomicBool::new(false),
             ending: AtomicBool::new(false),
             context_closed: Mutex::new(false),
             trip: trip::Queue::default(),
@@ -5777,7 +5905,7 @@ impl Shared {
         };
         for old in &ended {
             old.fence();
-            self.unroute(old);
+            self.unroute_routed(old);
         }
         if !ended.is_empty() {
             self.gate.every();
@@ -5802,8 +5930,8 @@ impl Shared {
             );
             return RGFX_STATUS_INVALID_ARGUMENT;
         }
-        self.route(&queue);
-        // Before the answer: a buffer of another queue may name this one's from then on.
+        // Before the answer: a buffer of another queue may name this one's from then on. Its
+        // doorbell's route is its service thread's to take ([`Self::queue_service`]).
         self.host.queue_made(&self.queue_poster(&queue));
         RGFX_STATUS_OK
     }
@@ -5814,9 +5942,19 @@ impl Shared {
     /// had it, and the first of each is logged, the rest counted. A queue ended meanwhile drops
     /// the route it took at once.
     fn route(&self, queue: &QueueShared) {
+        debug_assert!(
+            Routing::held() || HostCall::inside(),
+            "queue {:#x}'s route asked for holding no routing, outside a host's call",
+            queue.obj_id
+        );
         let Some(bell) = &queue.bell else {
             return;
         };
+        // A queue that ended before its route was asked for takes none: its ender, holding
+        // [`QueueShared::routing`] after the end, found none to drop.
+        if queue.ended() {
+            return;
+        }
         // The guest writes a ring's id as 32 bits: a ring past them is never rung.
         let Ok(ring_id) = u32::try_from(queue.ring_id) else {
             return;
@@ -5874,6 +6012,21 @@ impl Shared {
         };
         if moved || queue.ending.load(Ordering::SeqCst) {
             self.unroute(queue);
+            // The route landed after the queue's end (a reset's, whose thread may hold the host's
+            // lock and so takes no [`QueueShared::routing`]) or its page's bind to another
+            // context: a doorbell of its ring written before the drop reached this queue's bell,
+            // which no thread serves now. The queue serving the ring now (one the guest made again
+            // over it after the reset) looks at its ring, and takes what that doorbell rang for.
+            self.wake_ring(queue.ring_id);
+        }
+    }
+
+    /// Wakes the queue serving ring `ring_id` now, where one does: it takes what the guest
+    /// published on its ring.
+    fn wake_ring(&self, ring_id: u64) {
+        let queue = self.queues.lock().by_ring.get(&ring_id).cloned();
+        if let Some(queue) = queue {
+            queue.wake.wake();
         }
     }
 
@@ -5892,6 +6045,15 @@ impl Shared {
         }
     }
 
+    /// [`Self::unroute`] on a lane, once its service thread's route of `queue` under way is
+    /// taken or refused ([`QueueShared::routing`]): the route goes before the lane answers, so a
+    /// queue the guest makes again over the same ring gets every write of its own. It may wait
+    /// for the host's lock, as the route does; a lane holds no lock of the device's here.
+    fn unroute_routed(&self, queue: &QueueShared) {
+        let _routed = queue.take_routing();
+        self.unroute(queue);
+    }
+
     /// Ends and forgets the queue `obj_id`'s per-queue service, where it has one (an
     /// `OBJECT_DESTROY` of it); false where `obj_id` is no queue's.
     pub(crate) fn destroy_queue(&self, obj_id: u64) -> bool {
@@ -5905,7 +6067,7 @@ impl Shared {
         };
         // Its rings are no longer a live queue's (`rings_in`): nothing touches them past this.
         queue.fence();
-        self.unroute(&queue);
+        self.unroute_routed(&queue);
         // Its thread, where it waits for ring 0, looks again and goes.
         self.gate.every();
         true
@@ -5994,6 +6156,14 @@ impl Shared {
         let poster = self.queue_poster(queue);
         // The host makes the queue's handle first, so a command buffer on it can name it.
         self.host.stage3_message(&poster, &queue.create_message());
+        // Then its doorbell's route, which may wait for the host's lock (QEMU's BQL): here, so the
+        // create's answer and its lane wait for none of it. Until the host takes the route, the
+        // guest's doorbells come through the device's write.
+        {
+            let _routing = queue.take_routing();
+            self.route(queue);
+            queue.route_asked.store(true, Ordering::Release);
+        }
         self.queue_loop(queue, &poster);
         // Nothing is posted onto its ring any more: what follows the records handed over is run.
         self.close_handed(queue);
