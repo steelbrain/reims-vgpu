@@ -181,7 +181,9 @@
 //! into a copy whose writes are dropped ([`STORE_OUTS_CODE`]), and the nanoseconds the syncs took
 //! ([`SYNC_NS_CODE`]); by kind ([`COMMITS_CODES`], [`BYTES_CODES`], [`NS_CODES`]), the commits that
 //! use a copy, the bytes the syncs went through (the writable copies' compared, the read-only
-//! ones' written, the unchanging ones' written again), and their nanoseconds; the commits and
+//! ones' written, the unchanging ones' written again), and their nanoseconds, of which the
+//! writable copies' completions' part ([`MERGE_NS_CODE`]); the most KiB the live copies' blocks
+//! and their bases held at once ([`LIVE_MOST_KIB_CODE`], [`BASE_MOST_KIB_CODE`]); the commits and
 //! bytes of the read-only copies by the guest's why ([`WHY_COMMITS_CODES`],
 //! [`WHY_BYTES_CODES`], `crate::core::platform::values::pages_why`); and as each copy of pages
 //! whose writes are dropped is made, its KiB, by whether the pages are unchanging and how their
@@ -329,6 +331,16 @@ pub const SYNC_NS_CODE: &str = "rt-copied-sync-cpu-ns";
 /// memory the copies hold ([`import`]; no degradation): raised as the live copies pass it.
 pub const LIVE_MOST_KIB_CODE: &str = "rt-copied-live-most-kib";
 
+/// The code whose count is the most KiB of the live copies' bases at once, the host memory the
+/// bases hold beside the copies' blocks ([`import`]; no degradation): raised as the live bases
+/// pass it.
+pub const BASE_MOST_KIB_CODE: &str = "rt-copied-base-most-kib";
+
+/// The code whose count is the nanoseconds the completions' syncs of copies of pages whose GPU
+/// writes reach them took ([`merge_back`]; no degradation): of [`NS_CODES`]' first count, the part
+/// on the thread that runs the command buffers' completed handlers, the rest the commits'.
+pub const MERGE_NS_CODE: &str = "rt-copied-writable-merge-ns";
+
 /// The code whose count is the escaped copies the commits declared to rt ([`declare`]): one a
 /// copy a commit that syncs it, declared as a read (rt's `declare_read_block`) or as a write
 /// (rt's `use_heap`), the two counted together.
@@ -360,17 +372,27 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// [`LIVE_MOST_KIB_CODE`]'s count rises to.
 static LIVE_BYTES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
+/// The bytes of the live copies' bases, and the most KiB they came to, which
+/// [`BASE_MOST_KIB_CODE`]'s count rises to.
+static BASE_BYTES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
 /// A copy of a block of `bytes` came live ([`import`]): [`LIVE_MOST_KIB_CODE`]'s count raised to
 /// the live copies' KiB where they pass it.
 fn live_bytes_rose(bytes: u64) {
-    let [live, most] = &LIVE_BYTES;
+    gauge_rose(&LIVE_BYTES, LIVE_MOST_KIB_CODE, bytes);
+}
+
+/// `bytes` more of what `gauge` holds, its bytes live and the most KiB they came to, came live:
+/// `code`'s count raised to the live KiB where they pass the most.
+fn gauge_rose(gauge: &[AtomicU64; 2], code: &'static str, bytes: u64) {
+    let [live, most] = gauge;
     let now = live
         .fetch_add(bytes, Ordering::AcqRel)
         .saturating_add(bytes);
     let kib = now.div_ceil(1024);
     let was = most.fetch_max(kib, Ordering::AcqRel);
     if kib > was {
-        crate::answer::count_kind_by(LIVE_MOST_KIB_CODE, kib - was);
+        crate::answer::count_kind_by(code, kib - was);
     }
 }
 
@@ -557,6 +579,7 @@ pub(super) unsafe fn import(
         crate::answer::count_kind_by(code, len.div_ceil(1024));
     }
     *copied.release.lock() = Some(release);
+    let base = copied.base_bytes();
     let copied = Arc::new(copied);
     let entry = Entry {
         copy: Arc::downgrade(&copied),
@@ -566,6 +589,9 @@ pub(super) unsafe fn import(
     drop(replaced);
     LIVE.fetch_add(1, Ordering::Release);
     live_bytes_rose(taken.len);
+    if base > 0 {
+        gauge_rose(&BASE_BYTES, BASE_MOST_KIB_CODE, base);
+    }
     Ok(taken)
 }
 
@@ -1114,6 +1140,10 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
         tally.note(&u.copied, bytes, (&clock, at));
     }
     tally.count(false);
+    let (merged, _, ns) = tally.kinds[kind_at(Kind::Merges)];
+    if merged {
+        crate::answer::count_kind_by(MERGE_NS_CODE, ns);
+    }
     synced(BACK_BYTES_CODE, tally.written, &clock, began);
     if skipped > 0 {
         crate::answer::count_kind_by(SKIPPED_AT_RESET_CODE, skipped);
@@ -1187,6 +1217,7 @@ impl Drop for Copied {
             if gone.is_some() {
                 LIVE.fetch_sub(1, Ordering::Release);
                 LIVE_BYTES[0].fetch_sub(block.len, Ordering::AcqRel);
+                BASE_BYTES[0].fetch_sub(8 * self.base.get_mut().len().to_u64(), Ordering::AcqRel);
             }
         }
         let release = self.release.lock().take();
@@ -1200,6 +1231,11 @@ impl Copied {
     /// The block of rt's that holds the copy; `None` in the tests, whose memory is their own.
     pub(super) fn block(&self) -> Option<&rt::Block> {
         self.block.as_ref()
+    }
+
+    /// The bytes its base holds ([`BASE_MOST_KIB_CODE`]).
+    fn base_bytes(&self) -> u64 {
+        8 * self.base.lock().len().to_u64()
     }
 
     /// A copy of the `len` bytes at `home` in the memory `block` holds where given, whose first
@@ -1713,6 +1749,55 @@ mod tests {
         assert_eq!(bytes(home, 8), [0x44; 8], "no merge with no reset since");
         assert_eq!(counted(SKIPPED_AT_RESET_CODE), skipped + 1);
         Ok(())
+    }
+
+    /// Of a writable copy's sync nanoseconds, the completion's are counted apart too, and the
+    /// commit's are not ([`MERGE_NS_CODE`]).
+    #[test]
+    fn a_completion_counts_its_merge_s_nanoseconds_apart() -> Result<(), &'static str> {
+        let mut pages = chunks(4);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+        let len = 4 * CHUNK;
+        // SAFETY: the pages outlive the copy.
+        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.ok_or("copy")?);
+        let used = Used::default();
+        used.add(Some(&copied), true);
+        let uses = used.take();
+        let merge = counted(MERGE_NS_CODE);
+        copy_in(&uses);
+        assert_eq!(
+            counted(MERGE_NS_CODE),
+            merge,
+            "a commit's sync counted as a merge"
+        );
+        // SAFETY: inside the copy.
+        unsafe { copied.copy.as_ptr().write_bytes(0x44, len) };
+        let all = counted(NS_CODES[0]);
+        merge_back(&uses, false);
+        assert_eq!(bytes(home, len), vec![0x44; len]);
+        assert_eq!(
+            counted(MERGE_NS_CODE) - merge,
+            counted(NS_CODES[0]) - all,
+            "the completion's nanoseconds, all of them"
+        );
+        Ok(())
+    }
+
+    /// A gauge counts the most its live bytes came to in KiB, rounded up, and does not fall as
+    /// they do ([`gauge_rose`]).
+    #[test]
+    fn a_gauge_counts_the_most_kib_live_at_once() {
+        const CODE: &str = "test-copied-gauge-most-kib";
+        let gauge = [AtomicU64::new(0), AtomicU64::new(0)];
+        gauge_rose(&gauge, CODE, 1);
+        assert_eq!(counted(CODE), 1);
+        gauge_rose(&gauge, CODE, 2047);
+        assert_eq!(counted(CODE), 2);
+        gauge[0].fetch_sub(2048, Ordering::AcqRel);
+        gauge_rose(&gauge, CODE, 1024);
+        assert_eq!(counted(CODE), 2, "below the most");
+        gauge_rose(&gauge, CODE, 2048);
+        assert_eq!(counted(CODE), 3);
     }
 
     /// A copy whose writes are dropped keeps no base and never writes its pages: a commit whose
