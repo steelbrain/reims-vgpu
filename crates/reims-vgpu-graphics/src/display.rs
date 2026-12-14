@@ -55,6 +55,7 @@
 
 pub(crate) mod cursor_color;
 
+use crate::device::ScreenWake;
 use crate::wire::{
     RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_BYTES_PER_PIXEL, RGFX_SCANOUT_ROOM_ALIGN,
     RGFX_SCANOUT_SPAN, RGFX_SCANOUT_STRIDE_ALIGN, RGFX_SCANOUTS_OFFSET, RGFX_SCANOUTS_ROOM,
@@ -525,6 +526,17 @@ pub trait Screen: Send + Sync + 'static {
     /// resizes freely.
     fn shape_step(&self) -> Option<(u32, u32)> {
         None
+    }
+
+    /// The device's handle to wake the display's refresh thread ([`ScreenWake`]), given once,
+    /// as the device is made, before the thread asks anything. A screen whose answers to
+    /// [`Screen::mode`], [`Screen::rates`], [`Screen::fixed_rate`], [`Screen::shape_step`] or
+    /// [`Screen::shows_scanout`] change on their own, not at a call of the device's (a window
+    /// resized or moved to another host screen), wakes it at each such change: a display with
+    /// nothing to refresh waits for no timer, and is told the change within a refresh of its
+    /// wake. The default drops it, for a screen whose answers change only at the device's calls.
+    fn watch(&self, wake: ScreenWake) {
+        drop(wake);
     }
 
     /// The guest set the pixels the display shows, or blanked it (`None`). The screen shows

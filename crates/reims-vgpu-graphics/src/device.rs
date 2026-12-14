@@ -49,6 +49,13 @@
 //! thread refreshes it only while a refresh owes something (a `DISPLAY_CHANGED` the guest is to
 //! be told, a present's answer the host gives there): otherwise it waits with no timer until a
 //! plug, a present of the display, or the device's end wakes it (`Shared::wait_unplugged`).
+//! A display plugged in with nothing a refresh would give (`VBLANK` off, no change to tell, no
+//! present since its last refresh or answer the host holds, no scanout its screen shows, nothing
+//! a refresh retries) waits with no timer too, as an idle desktop's display does between the
+//! guest's short spans of `VBLANK`: its grid's ticks pass meanwhile, counted at its next refresh,
+//! which lands on the grid's first tick after the wake (`Shared::wait_idle`). What ends that
+//! wait wakes it: the guest's display commands, a present, its screen ([`ScreenWake`]), a plug,
+//! the driver's features and start, and the host's pointer and stop request.
 //!
 //! **Per-queue rings.** A `QUEUE_CREATE` on ring 0, where its ring parameters are valid (each
 //! ring whole in one block its process holds, among them), makes the
@@ -207,7 +214,7 @@
 //! **The end.** The last [`Device`] handle's drop ends its threads without waiting for them: each
 //! sees the end at its next wake (the control thread and the lanes' at once, or once the message
 //! a lane carries out returns, the refresh thread within a refresh, or within
-//! [`REFRESH_SLEEP_PART`] where a refresh is longer, or at once where it waits unplugged), and
+//! [`REFRESH_SLEEP_PART`] where a refresh is longer, or at once where it waits with no timer), and
 //! the last of them to let go drops its
 //! reference to the region and the host's callbacks.
 //!
@@ -919,8 +926,9 @@ pub trait Host: Send + Sync + 'static {
 
     /// A refresh of display `display`, on its refresh thread, after its `VBLANK` (while the guest
     /// has them on): the vblank at which the presents the window has shown on it since the last
-    /// one are first on the display, which the host answers here ([`Host::present_surface`]). The
-    /// default does nothing.
+    /// one are first on the display, which the host answers here ([`Host::present_surface`]). A
+    /// display has one after each present, and at each tick of its grid while an answer is owed;
+    /// with nothing to refresh, none (the module doc). The default does nothing.
     fn refreshed(&self, display: u32) {
         let _ = display;
     }
@@ -1662,6 +1670,42 @@ impl Pointer {
     }
 }
 
+/// A handle a display's screen wakes the display's refresh thread through, from any thread
+/// ([`Screen::watch`]), where what the screen answers the device changed on its own: the thread
+/// looks again at once, as it does at each refresh, so the guest is told of the change within a
+/// refresh period, though the thread waits with no timer while it has nothing to refresh
+/// ([`Shared::wait_idle`]). It holds the device weakly, so it keeps it alive no longer.
+#[derive(Clone)]
+pub struct ScreenWake {
+    /// The device's shared state, weakly.
+    shared: Weak<Shared>,
+    /// The display.
+    display: u32,
+}
+
+impl std::fmt::Debug for ScreenWake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenWake")
+            .field("display", &self.display)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScreenWake {
+    /// What the screen answers the device ([`Screen::mode`], [`Screen::rates`],
+    /// [`Screen::fixed_rate`], [`Screen::shape_step`], [`Screen::shows_scanout`]) may have
+    /// changed: the display's refresh thread looks again. Waits only for the display's lock,
+    /// which is held for no call of the host's or the screen's; does nothing once the device has
+    /// ended.
+    pub fn wake(&self) {
+        if let Some(shared) = self.shared.upgrade()
+            && let Some(display) = shared.displays.get(self.display as usize)
+        {
+            display.wake_idle();
+        }
+    }
+}
+
 /// A handle that tells the guest where the host's pointer is, from any thread ([`Self::pointer_at`]):
 /// a display's window holds one. It holds the device weakly, so it keeps it alive no longer.
 #[derive(Clone)]
@@ -2078,10 +2122,15 @@ pub(crate) struct Display {
     /// Its presents whose answers the host still holds ([`OwedPresent`]): the host gives them at
     /// its refreshes, so its refresh thread refreshes it unplugged while any is owed.
     owed: Arc<AtomicU32>,
-    /// Wakes its refresh thread from its wait while unplugged ([`Shared::wait_unplugged`]):
-    /// notified under `state`'s lock, or after taking and dropping it, once what ends the wait
-    /// is stored.
+    /// Wakes its refresh thread from its waits with no timer ([`Shared::wait_unplugged`],
+    /// [`Shared::wait_idle`]): notified under `state`'s lock, or after taking and dropping it,
+    /// once what ends the wait is stored.
     woken: Condvar,
+    /// Moved on at each wake of its refresh thread ([`Self::wake_refresh`]), before the wake's
+    /// notify: a wake for what `state` does not hold (its screen's modes, a pointer's event the
+    /// window's thread could not post), between the thread's look at it and its wait, ends the
+    /// wait ([`Shared::wait_idle`]).
+    nudges: AtomicU64,
     /// Its watch of the scanout's pages with the host ([`Host::scanout_written`]), which its
     /// refreshes keep; locked for no call of the host's.
     watch: Mutex<ScanoutWatch>,
@@ -2091,6 +2140,11 @@ pub(crate) struct Display {
     /// Its refresh thread waits unplugged ([`Shared::wait_unplugged`]).
     #[cfg(test)]
     pub(crate) waiting: AtomicBool,
+    /// While its refresh thread waits plugged in, with nothing a refresh would give
+    /// ([`Shared::wait_idle`]), one past the count of [`Self::nudges`] it looked at last, so a
+    /// test sees it wait after a given wake; 0 while it does not.
+    #[cfg(test)]
+    pub(crate) idle: AtomicU64,
 }
 
 impl Display {
@@ -2100,9 +2154,28 @@ impl Display {
         self.wakes.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Wakes its refresh thread where it waits unplugged, to look again at what it owes.
-    fn wake_refresh(&self) {
+    /// Wakes its refresh thread where it waits with no timer, to look again at what a refresh
+    /// would give.
+    pub(crate) fn wake_refresh(&self) {
+        self.nudges.fetch_add(1, Ordering::AcqRel);
         drop(self.state.lock());
+        self.woken.notify_all();
+    }
+
+    /// Wakes its refresh thread where it waits plugged in with nothing to refresh
+    /// ([`Shared::wait_idle`]), to look again; a display unplugged waits for none of what this
+    /// wakes it for ([`Shared::wait_unplugged`]), and is not woken.
+    pub(crate) fn wake_idle(&self) {
+        if self.connected.load(Ordering::Acquire) {
+            self.wake_refresh();
+        }
+    }
+
+    /// A present of it was made: its refresh thread refreshes it after the present
+    /// ([`DisplayState::presented`]), woken where it waits with no timer.
+    fn presented(&self) {
+        self.nudges.fetch_add(1, Ordering::AcqRel);
+        self.state.lock().presented = true;
         self.woken.notify_all();
     }
 }
@@ -2183,6 +2256,10 @@ pub(crate) struct DisplayState {
     pub(crate) rate_mhz: Option<u32>,
     /// A `DISPLAY_CHANGED` is owed.
     changed: bool,
+    /// A present of it was made since its last refresh ([`Shared::present_answer`]): the host
+    /// lets go at a refresh of what the display showed before ([`Host::refreshed`]), so the
+    /// display has a refresh after each present, though the host may owe no answer by then.
+    presented: bool,
     /// The cursor's image as the guest's last `SET_CURSOR` set it, straight RGBA, before its
     /// colour chain: what a new chain converts again.
     pub(crate) cursor_image: Option<CursorImage>,
@@ -2279,11 +2356,14 @@ impl Device {
                 connected: AtomicBool::new(mask & (1 << i) != 0),
                 owed: Arc::default(),
                 woken: Condvar::new(),
+                nudges: AtomicU64::new(0),
                 watch: Mutex::new(ScanoutWatch::default()),
                 #[cfg(test)]
                 wakes: AtomicU64::new(0),
                 #[cfg(test)]
                 waiting: AtomicBool::new(false),
+                #[cfg(test)]
+                idle: AtomicU64::new(0),
             })
             .collect();
         let mut consumer = Consumer::new(SUBMIT);
@@ -2349,6 +2429,12 @@ impl Device {
         });
         // A queue's service thread and completion poster reach the shared state weakly.
         let _ = shared.weak_self.set(Arc::downgrade(&shared));
+        for (display, shown) in (0_u32..).zip(shared.displays.iter()) {
+            shown.screen.watch(ScreenWake {
+                shared: Arc::downgrade(&shared),
+                display,
+            });
+        }
         let control = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("reims-vgpu.graphics-control".to_owned())
@@ -2406,6 +2492,10 @@ impl Device {
             return false;
         }
         shared.stop_asked.store(epoch + 1, Ordering::Release);
+        // Display 0's refresh sends it: its thread may wait with no timer.
+        if let Some(display) = shared.displays.first() {
+            display.wake_refresh();
+        }
         log::info!(
             target: "reims_vgpu_graphics",
             "the host asked the guest to shut down (STOP_REQUEST)"
@@ -2577,11 +2667,17 @@ impl Device {
         let at = u32::try_from(offset).unwrap_or(u32::MAX);
         match at {
             RGFX_REG_MAGIC => {}
-            RGFX_REG_VERSION => self.shared.version_watch.version_read(
-                self.shared.started(),
-                self.shared.epoch.load(Ordering::Acquire),
-                now_ns(),
-            ),
+            RGFX_REG_VERSION => {
+                let watched = self.shared.version_watch.version_read(
+                    self.shared.started(),
+                    self.shared.epoch.load(Ordering::Acquire),
+                    now_ns(),
+                );
+                // Display 0's refreshes watch it: its thread may wait with no timer.
+                if watched && let Some(display) = self.shared.displays.first() {
+                    display.wake_refresh();
+                }
+            }
             _ => self.shared.other_access(),
         }
         match at {
@@ -2645,6 +2741,7 @@ impl Device {
                     .status
                     .store(RGFX_STATUS_DRIVER_READY, Ordering::Release);
                 self.shared.wake.wake();
+                self.shared.wake_refreshes();
                 for queue in self.shared.queues.lock().by_obj.values() {
                     queue.wake.wake();
                 }
@@ -3403,6 +3500,7 @@ impl Shared {
     fn unquiesce(&self) {
         self.quiesced.store(false, Ordering::Release);
         self.wake.wake();
+        self.wake_refreshes();
         let active_queues: Vec<Arc<QueueShared>> =
             { self.queues.lock().by_obj.values().cloned().collect() };
         for q in &active_queues {
@@ -3642,6 +3740,9 @@ impl Shared {
                 let woken = state.asleep;
                 **state = DisplayState {
                     scanout: state.scanout,
+                    // The refresh after a present before the reset still lets go of what the
+                    // display showed before it.
+                    presented: state.presented,
                     ..DisplayState::default()
                 };
                 woken
@@ -4111,6 +4212,7 @@ impl Shared {
             }
         }
         self.post_motion(epoch, false);
+        self.wake_for_pointer();
         true
     }
 
@@ -4159,6 +4261,7 @@ impl Shared {
             *owed_right = owed_right.saturating_add(right);
         }
         self.post_motion(epoch, false);
+        self.wake_for_pointer();
         true
     }
 
@@ -4274,7 +4377,28 @@ impl Shared {
             buttons_changed
         };
         self.post_pointer(epoch, false);
+        self.wake_for_pointer();
         goes_on
+    }
+
+    /// Whether a pointer's event of the current reset count is owed: a `POINTER_OVER`,
+    /// `POINTER_MOTION` or `SCROLL` the window's thread could not post, which a refresh posts.
+    fn pointer_owed(&self) -> bool {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let mut pointer = self.pointer.lock();
+        let pointer = pointer.at(epoch);
+        pointer.owed.is_some() || !pointer.motion.is_empty() || pointer.scroll.is_some()
+    }
+
+    /// After a post of the window's thread: where it left a pointer's event owed, display 0's
+    /// refresh thread is woken where it waits with no timer ([`Self::wait_idle`]), to post it at
+    /// its next refresh.
+    fn wake_for_pointer(&self) {
+        if self.pointer_owed()
+            && let Some(display) = self.displays.first()
+        {
+            display.wake_refresh();
+        }
     }
 
     /// Posts the `POINTER_OVER` owed at reset count `epoch`, where one is ([`Pointer::owed`]),
@@ -4419,7 +4543,7 @@ impl Shared {
         {
             self.host.pool_taken();
         }
-        self.wake_owed_changes();
+        self.wake_refreshes();
     }
 
     /// `DRIVER_FEATURES_EXT` written `value`: the bits of it the host offers in `FEATURES_EXT`
@@ -4441,19 +4565,20 @@ impl Shared {
             self.tail_used.store(true, Ordering::Release);
         }
         self.driver_features_ext.store(taken, Ordering::Release);
-        self.wake_owed_changes();
+        self.wake_refreshes();
     }
 
-    /// After a take that may show the guest more displays ([`Self::displays_seen`]): the refresh
-    /// thread of each display with a `DISPLAY_CHANGED` owed is woken where it waits unplugged
-    /// ([`Self::wait_unplugged`]), to tell it to the guest that now sees the display.
-    fn wake_owed_changes(&self) {
-        if !self.connect {
-            return;
-        }
+    /// After a take of the driver's features, which may show the guest more displays
+    /// ([`Self::displays_seen`]) and change the modes they offer, the driver's start, or the end
+    /// of a quiesce: each display's refresh thread is woken where it waits with no timer, to look
+    /// again at what a refresh owes, plugged in ([`Self::wait_idle`]), or unplugged with a
+    /// `DISPLAY_CHANGED` owed to tell the guest that now sees the display
+    /// ([`Self::wait_unplugged`]).
+    fn wake_refreshes(&self) {
         for display in &*self.displays {
-            let changed = display.state.lock().changed;
-            if changed {
+            if display.connected.load(Ordering::Acquire) {
+                display.wake_refresh();
+            } else if self.connect && display.state.lock().changed {
                 display.woken.notify_all();
             }
         }
@@ -5727,14 +5852,15 @@ impl Shared {
 
     /// The answer `PRESENT_SURFACE` `seqno` of display `display`, taken at reset count `epoch`,
     /// owes ([`Self::complete_answer`]): counted in the display's presents owed until it is
-    /// given or dropped, and its refresh thread woken where it waits unplugged, as the host
-    /// gives it at a refresh of the display ([`Host::refreshed`]).
+    /// given or dropped, and its refresh thread woken where it waits with no timer, as the host
+    /// gives it at a refresh of the display ([`Host::refreshed`]), which the display has after
+    /// the present however soon the host gives it ([`Display::presented`]).
     pub(crate) fn present_answer(&self, display: u32, seqno: u64, epoch: u64) -> CompleteAnswer {
         let mut answer = self.complete_answer(seqno, epoch, RGFX_CMD_PRESENT_SURFACE);
         if let Some(shown) = self.displays.get(display as usize) {
             shown.owed.fetch_add(1, Ordering::AcqRel);
             answer._owed = Some(OwedPresent(Arc::clone(&shown.owed)));
-            shown.wake_refresh();
+            shown.presented();
         }
         answer
     }
@@ -6426,13 +6552,23 @@ impl Shared {
     /// ends.
     fn refresh_loop(&self, display: u32, shown: &Display) {
         let mut grid = RefreshGrid::new(now_ns());
+        // The period read before a wait with no timer, which the ticks passed in it and the first
+        // refresh after it keep, as a refresh the thread sleeps to keeps the period read before
+        // its sleep: a rate set meanwhile applies from the refresh after.
+        let mut held = None;
         while !self.ending() {
             if self.wait_unplugged(display, shown) {
                 grid = RefreshGrid::new(now_ns());
+                held = None;
+                continue;
+            }
+            let period = held.take().unwrap_or_else(|| self.refresh_period_ns(shown));
+            if self.wait_idle(display, shown) {
+                grid.pass(period, now_ns());
+                held = Some(period);
                 continue;
             }
             let now = now_ns();
-            let period = self.refresh_period_ns(shown);
             let wait = |tick| self.sleep_to_tick(shown, now, tick);
             if !self.refresh_on_grid(display, &mut grid, period, now, wait) {
                 break;
@@ -6510,6 +6646,83 @@ impl Shared {
         #[cfg(test)]
         display.waiting.store(false, Ordering::SeqCst);
         waited
+    }
+
+    /// Waits, with no timer, while display `id` (`display`), plugged in, has nothing a refresh
+    /// would give: no `VBLANK` to send, no `DISPLAY_CHANGED` owed or due, no present since its
+    /// last refresh, no scanout a refresh would show, and nothing else a refresh sends or tells
+    /// ([`Self::idle_now`], [`Self::idle_state`], [`Self::idle_screen`]). The ticks of its grid
+    /// pass meanwhile ([`RefreshGrid::pass`]), counted in the next refresh's, so its `VBLANK`s
+    /// keep the grid's phase and count. Its thread wakes ([`Display::wake_refresh`]) for a
+    /// `SET_VBLANK`, `SET_SCANOUT`, `SET_DISPLAY_POWER` or `SET_DISPLAY_RATE` of the display, a
+    /// present of it ([`Self::present_answer`]), a change of what its screen answers
+    /// ([`ScreenWake`]), a plug or an unplug, a take of the driver's features, the driver's
+    /// start, the device's quiesce's end, and on display 0 the host's ask that the guest shut
+    /// down, a read of `VERSION` the device watches, and a pointer's event the window's thread
+    /// could not post; and for the device's end. Whether it waited.
+    fn wait_idle(&self, id: u32, display: &Display) -> bool {
+        let mut waited = false;
+        loop {
+            let nudged = display.nudges.load(Ordering::Acquire);
+            if self.ending()
+                || !self.idle_now(id, display)
+                || !self.idle_state(id, display, &display.state.lock())
+            {
+                break;
+            }
+            // Asked with no lock held, as a refresh asks them.
+            let modes = self.offered_modes(display);
+            let shows = display.screen.shows_scanout();
+            let mut state = display.state.lock();
+            if display.nudges.load(Ordering::Acquire) != nudged {
+                continue;
+            }
+            if !self.idle_state(id, display, &state) || !Self::idle_screen(&state, &modes, shows) {
+                break;
+            }
+            #[cfg(test)]
+            display.idle.store(nudged + 1, Ordering::SeqCst);
+            display.woken.wait(&mut state);
+            display.woke();
+            waited = true;
+        }
+        #[cfg(test)]
+        display.idle.store(0, Ordering::SeqCst);
+        waited
+    }
+
+    /// What of display `id`'s (`display`'s) wait ([`Self::wait_idle`]) its state does not hold:
+    /// the host holds no answer of a present of it ([`Display::owed`]), no watch of its scanout
+    /// runs, which a refresh keeps or ends, and on display 0, whose refreshes send them, no
+    /// `STOP_REQUEST` waits to go ([`Self::post_stop`]), no read of `VERSION` is watched
+    /// ([`Self::watch_version_leave`]), and no pointer's event the window's thread could not post
+    /// is owed ([`Self::pointer_owed`]).
+    fn idle_now(&self, id: u32, display: &Display) -> bool {
+        display.owed.load(Ordering::Acquire) == 0
+            && display.watch.lock().since_ns.is_none()
+            && (id != 0
+                || (self.stop_asked.load(Ordering::Acquire) == 0
+                    && !self.version_watch.watching()
+                    && !self.pointer_owed()))
+    }
+
+    /// What of display `id`'s (`display`'s) wait ([`Self::wait_idle`]) `state`, its state, holds:
+    /// it is plugged in, sends no `VBLANK` (off, or a display the guest does not see), owes no
+    /// `DISPLAY_CHANGED` the guest sees, and had no present since its last refresh.
+    fn idle_state(&self, id: u32, display: &Display, state: &DisplayState) -> bool {
+        let seen = id < self.displays_seen();
+        display.connected.load(Ordering::Acquire)
+            && !(state.vblank && seen)
+            && !(state.changed && seen)
+            && !state.presented
+    }
+
+    /// What of a display's wait ([`Self::wait_idle`]) its screen answers, `state` its state:
+    /// `modes`, those it offers now, are those the guest was last told, or it was told none, so
+    /// no `DISPLAY_CHANGED` is due; and it has no scanout a refresh would show (none, or a screen
+    /// that shows none, `shows`).
+    fn idle_screen(state: &DisplayState, modes: &[Mode], shows: bool) -> bool {
+        state.told.as_deref().is_none_or(|told| told == modes) && (state.scanout.is_none() || !shows)
     }
 
     /// Whether display `id`'s (`display`'s) refresh at `now` shows its scanout again
@@ -6609,6 +6822,7 @@ impl Shared {
         let connected = &display.connected;
         let (scanout, vblank, changed) = {
             let mut display = display.state.lock();
+            display.presented = false;
             display.refreshes = display.refreshes.wrapping_add(ticks);
             if display.told.as_ref().is_some_and(|told| *told != modes) {
                 display.told = Some(modes);
@@ -6704,21 +6918,39 @@ impl Shared {
 pub(crate) struct RefreshGrid {
     /// The last tick's time.
     last: u64,
+    /// The ticks up to `last` that passed with no refresh ([`Self::pass`]).
+    passed: u64,
 }
 
 impl RefreshGrid {
     /// A grid whose ticks follow `start`.
     pub(crate) fn new(start: u64) -> Self {
-        Self { last: start }
+        Self {
+            last: start,
+            passed: 0,
+        }
+    }
+
+    /// The grid's ticks up to `now`, at `period`, pass with no refresh, its thread having
+    /// waited with no timer ([`Shared::wait_idle`]): its next tick is its first after `now`, in
+    /// the grid's phase, and the next [`Self::advance`] counts them in its ticks.
+    pub(crate) fn pass(&mut self, period: u64, now: u64) {
+        if period == 0 || now <= self.last {
+            return;
+        }
+        let ticks = (now - self.last) / period;
+        self.last += ticks * period;
+        self.passed += ticks;
     }
 
     /// The next tick's time, `period` after the last, or the grid's last tick not after `now`
-    /// where that one is past; and how many ticks of the grid that is past the last one: 1, or
-    /// more where the thread was held over a period and the grid skipped ticks. A panel's vblank
-    /// counter counts each of those, refreshed or not.
+    /// where that one is past; and how many ticks of the grid that is past the last one
+    /// refreshed: 1, or more where the thread was held over a period and the grid skipped ticks,
+    /// or ticks passed with no refresh ([`Self::pass`]). A panel's vblank counter counts each of
+    /// those, refreshed or not.
     pub(crate) fn advance(&mut self, period: u64, now: u64) -> (u64, u64) {
         let mut tick = self.last.saturating_add(period);
-        let mut ticks = 1;
+        let mut ticks = 1 + std::mem::take(&mut self.passed);
         if tick <= now && period > 0 {
             let skipped = (now - tick) / period;
             tick += skipped * period;

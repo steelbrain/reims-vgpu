@@ -123,7 +123,7 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
     PresentAnswer, PrivateAnswer, QueueClaim, RawDoorbell, RingDegradation, Scanout, ScanoutRoom,
-    Screen, VtAnswer, VtLink, VtMessage, VtSurface,
+    Screen, ScreenWake, VtAnswer, VtLink, VtMessage, VtSurface,
 };
 use reims_vgpu_video::paravirt;
 use reims_vgpu_vulkan::core::host::HostQueue;
@@ -6639,12 +6639,28 @@ pub(crate) struct Shown {
     /// (no scanout, no presented surface; `sink`'s module doc, "A display the guest does not
     /// drive"). Display 0's draws nothing then, as before: the option ROM drives it at once.
     pub(crate) black_undriven: bool,
+    /// The device's wake of the display's refresh thread, once a window's screen holds it
+    /// ([`WindowScreen`]'s `watch`): a draw into a drawable of another size or scale changes the
+    /// display's mode ([`Self::drawn`]).
+    pub(crate) wake: OnceLock<ScreenWake>,
 }
 
 impl Shown {
     /// Whether the display's panel is off.
     pub(crate) fn asleep(&self) -> bool {
         self.asleep.load(Ordering::Acquire)
+    }
+
+    /// The window's render thread draws into `drawable`: where its size or scale is not the
+    /// last's, the display's mode changes ([`WindowScreen`]'s `mode`), so its refresh thread
+    /// looks again ([`ScreenWake`]).
+    pub(crate) fn drawn(&self, drawable: Drawable) {
+        let before = self.drawable.lock().replace(drawable);
+        if before != Some(drawable)
+            && let Some(wake) = self.wake.get()
+        {
+            wake.wake();
+        }
     }
 }
 
@@ -6942,6 +6958,10 @@ impl Screen for SharedScreen {
         self.screen.mode()
     }
 
+    fn watch(&self, wake: ScreenWake) {
+        self.screen.watch(wake);
+    }
+
     fn rates(&self) -> Vec<u32> {
         self.screen.rates()
     }
@@ -6992,6 +7012,9 @@ impl Screen for SharedScreen {
 /// tells the display between the two is lost.
 struct ScreenSlot {
     state: Mutex<SlotState>,
+    /// The device's wake of the display's refresh thread ([`Screen::watch`]), which each screen
+    /// it holds is given, and which a swap wakes: the new screen offers other modes.
+    wake: OnceLock<ScreenWake>,
 }
 
 /// [`ScreenSlot`]'s state.
@@ -7016,6 +7039,7 @@ impl ScreenSlot {
                 moved: None,
                 on: None,
             }),
+            wake: OnceLock::new(),
         }
     }
 
@@ -7039,13 +7063,28 @@ impl ScreenSlot {
         if let Some(on) = state.on {
             screen.power(on);
         }
-        std::mem::replace(&mut state.screen, screen)
+        if let Some(wake) = self.wake.get() {
+            screen.watch(wake.clone());
+        }
+        let before = std::mem::replace(&mut state.screen, screen);
+        drop(state);
+        if let Some(wake) = self.wake.get() {
+            wake.wake();
+        }
+        before
     }
 }
 
 impl Screen for ScreenSlot {
     fn mode(&self) -> Mode {
         self.state.lock().screen.mode()
+    }
+
+    fn watch(&self, wake: ScreenWake) {
+        let state = self.state.lock();
+        if self.wake.set(wake.clone()).is_ok() {
+            state.screen.watch(wake);
+        }
     }
 
     fn rates(&self) -> Vec<u32> {
@@ -7299,6 +7338,14 @@ impl Screen for WindowScreen {
     /// borderless: the display offers every size at it alone, at most the screen's rate.
     fn fixed_rate(&self) -> Option<u32> {
         reims_vgpu_window::env::settings().refresh_mhz
+    }
+
+    /// Its mode changes with the drawable the window last drew into ([`Shown::drawn`]) and with
+    /// the host screen the window is on (`Window::watch_screen`): each wakes the display's
+    /// refresh thread.
+    fn watch(&self, wake: ScreenWake) {
+        let _ = self.shown.wake.set(wake.clone());
+        self.window.watch_screen(Arc::new(move || wake.wake()));
     }
 
     /// The step of the shape the window keeps, where it keeps one (`WindowConfig::shape`): the

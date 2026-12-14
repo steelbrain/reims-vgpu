@@ -14,6 +14,7 @@ use crate::display::CursorImage;
 mod connect;
 mod cursor_color;
 mod displays;
+mod idle;
 mod motion;
 mod posting;
 mod redraws;
@@ -275,6 +276,25 @@ impl Rig {
     /// gives them one (`Device::with_connected_screens`), display `i` plugged in at the start
     /// where its bit `i` is set.
     fn of_displays_connected(count: usize, connected: Option<u32>) -> Rig {
+        Rig::of_mode(count, connected, MODE)
+    }
+
+    /// A rig of one display whose screen's mode is [`MODE`] at `refresh_mhz` from the device's
+    /// make: its refresh thread runs at that rate, not [`NEVER_MHZ`], beside the test's own
+    /// refreshes.
+    fn at_rate(refresh_mhz: u32) -> Rig {
+        Rig::of_mode(
+            1,
+            None,
+            Mode {
+                refresh_mhz,
+                ..MODE
+            },
+        )
+    }
+
+    /// [`Self::of_displays_connected`], each screen's mode `mode`.
+    fn of_mode(count: usize, connected: Option<u32>, mode: Mode) -> Rig {
         let interrupts = Arc::new(AtomicU32::new(0));
         let presented = Arc::new(Mutex::new(Vec::new()));
         let refreshes = Arc::new(AtomicU32::new(0));
@@ -291,7 +311,7 @@ impl Rig {
             by_display: Arc::clone(&by_display),
             scanout_log: Arc::clone(&scanout_log),
         };
-        let mut rig = Rig::made(Box::new(host), Lanes::default(), count, connected);
+        let mut rig = Rig::made_of(Box::new(host), Lanes::default(), count, connected, mode);
         rig.interrupts = interrupts;
         rig.presented = presented;
         rig.refreshes = refreshes;
@@ -322,8 +342,19 @@ impl Rig {
     /// [`Self::with_displays`], with a connected state where `connected` gives one: the region
     /// then has the scanouts' tail.
     fn made(host: Box<dyn Host>, lanes: Lanes, count: usize, connected: Option<u32>) -> Rig {
+        Rig::made_of(host, lanes, count, connected, MODE)
+    }
+
+    /// [`Self::made`], each screen's mode `mode`.
+    fn made_of(
+        host: Box<dyn Host>,
+        lanes: Lanes,
+        count: usize,
+        connected: Option<u32>,
+        mode: Mode,
+    ) -> Rig {
         let mut screens: Vec<ScreenRecord> = (0..count)
-            .map(|_| (Arc::new(Mutex::new(MODE)), Arc::new(Mutex::new(Vec::new()))))
+            .map(|_| (Arc::new(Mutex::new(mode)), Arc::new(Mutex::new(Vec::new()))))
             .collect();
         let paced: Vec<Arc<AtomicBool>> = (0..count).map(|_| Arc::default()).collect();
         let interrupts = Arc::new(AtomicU32::new(0));

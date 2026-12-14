@@ -915,7 +915,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// point: the window's size, which the display offers the guest, and its screen's scale,
     /// which it tells the guest.
     pub(crate) fn drawn(&self, size: (u64, u64), scale: f64) {
-        *self.shown.drawable.lock() = Some(Drawable {
+        self.shown.drawn(Drawable {
             pixels: size,
             scale,
         });

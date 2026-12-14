@@ -257,6 +257,8 @@ pub struct Window {
     /// The host screen the window is on, titled or borderless, as the OS's side last found it
     /// ([`Window::screen`]); `None` before it has found one.
     on: Mutex<Option<HostScreen>>,
+    /// Called at each tell of the window's screen ([`Window::watch_screen`]).
+    screen_told: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// What draws the display's frames, once the display exists.
     sink: Mutex<Option<Arc<dyn FrameSink>>>,
     /// Set at the window's end.
@@ -313,6 +315,7 @@ impl Window {
             offered: Mutex::new(None),
             filled: Mutex::new(None),
             on: Mutex::new(None),
+            screen_told: Mutex::new(None),
             sink: Mutex::new(None),
             closed: AtomicBool::new(false),
             attached: AtomicBool::new(false),
@@ -589,6 +592,19 @@ impl Window {
             self.surface.set_refresh(pace::refresh_of(s.refresh_hz));
         }
         *on = screen;
+        drop(on);
+        let told = self.screen_told.lock().clone();
+        if let Some(told) = told {
+            told();
+        }
+    }
+
+    /// Has `told` called at each tell of the window's screen by the OS's side
+    /// ([`Window::is_on`], [`Window::fills`]), once the screen is stored: what the display offers
+    /// its guest follows that screen ([`Window::screen`], [`Window::filled_screen`]), so the
+    /// display looks again. In place of one given before.
+    pub fn watch_screen(&self, told: Arc<dyn Fn() + Send + Sync>) {
+        *self.screen_told.lock() = Some(told);
     }
 
     /// The display was told the window's screen runs at `mhz` thousandths of a hertz (the screen
