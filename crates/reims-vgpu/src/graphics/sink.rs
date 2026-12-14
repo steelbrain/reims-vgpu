@@ -3941,6 +3941,58 @@ mod tests {
         assert_eq!(stand_in.requests().last(), Some(&Request::Detach));
     }
 
+    /// On Linux, a frame whose presented surface the platform did not make on exported memory,
+    /// as every surface on the Vulkan platform today: the route makes no call of the plane at all,
+    /// not even its readiness or feedback, the frame takes today's path with no reason, and no
+    /// count of the route's moves
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_frame_of_a_surface_not_exported_makes_no_plane_call_and_counts_nothing() {
+        use reims_vgpu_window::direct::stand_in::StandIn;
+        use reims_vgpu_window::direct::{Feedback, Tranche, XRGB8888};
+
+        use super::super::direct::{DirectRoute, Took};
+
+        let counts = || {
+            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+                .filter(|(code, _)| code.starts_with("window-direct"))
+                .collect::<Vec<_>>()
+        };
+        let (_platform, draw, presented, _drawable) = rig();
+        let surface = texture(&draw, BGRA8_UNORM);
+        let _hold = show_held(&presented, &surface, true);
+        presented.answers.refreshed();
+        presented.answers.refreshed();
+        let gpu = (226, 128);
+        let stand_in = StandIn::new(Feedback {
+            main_device: gpu,
+            tranches: vec![Tranche {
+                device: gpu,
+                formats: vec![(XRGB8888, 7)],
+                scanout: false,
+            }],
+            serial: 1,
+        });
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = move |node: (u32, u32)| Some(node == gpu);
+        let before = counts();
+        for _ in 0..3 {
+            let frame = PlaneFrame {
+                drawable: (64, 32),
+                scale: 1.0,
+                region: WHOLE,
+                cursor: false,
+                overlay: false,
+                own_pass: false,
+                here: &here,
+            };
+            assert_eq!(draw.on_plane(&mut route, &frame), Took::Today(None));
+        }
+        assert_eq!(stand_in.state().calls, 0, "no call of the plane");
+        assert!(stand_in.requests().is_empty());
+        assert_eq!(counts(), before, "nothing counted");
+    }
+
     /// The calls since `mark` whose selector starts with `prefix`.
     fn starting(platform: &FakePlatform, mark: u64, prefix: &str) -> usize {
         (platform.call_log().sels_since(mark).iter())

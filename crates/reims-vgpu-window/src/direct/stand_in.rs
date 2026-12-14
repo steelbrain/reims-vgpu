@@ -48,6 +48,9 @@ pub struct State {
     pub refuses_imports: bool,
     /// The requests made of it, in order.
     pub requests: Vec<Request>,
+    /// How many calls the plane made of it, of every kind: its readiness, feedback and releases
+    /// asked as well as its requests.
+    pub calls: u64,
     /// Each buffer's release timeline: its last point signalled, and its last point handed out.
     timelines: Vec<(u64, u64)>,
 }
@@ -117,16 +120,19 @@ struct Plane {
 
 impl DirectPlane for Plane {
     fn ready(&mut self) -> Result<(), String> {
+        self.stand_in.state().calls += 1;
         self.stand_in.state().missing.clone().map_or(Ok(()), Err)
     }
 
     fn feedback(&mut self) -> Option<&Feedback> {
+        self.stand_in.state().calls += 1;
         self.feedback.clone_from(&self.stand_in.state().feedback);
         self.feedback.as_ref()
     }
 
     fn import(&mut self, _fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String> {
         let mut state = self.stand_in.state();
+        state.calls += 1;
         if state.refuses_imports {
             state.requests.push(Request::Import(None, *layout));
             return Err("the stand-in refuses every import".into());
@@ -139,6 +145,7 @@ impl DirectPlane for Plane {
 
     fn show(&mut self, id: BufferId, size: (u32, u32)) -> Option<u64> {
         let mut state = self.stand_in.state();
+        state.calls += 1;
         let timeline = state.timelines.get_mut(id as usize)?;
         timeline.1 += 1;
         let point = timeline.1;
@@ -147,6 +154,7 @@ impl DirectPlane for Plane {
     }
 
     fn released(&mut self, id: BufferId, point: u64) -> bool {
+        self.stand_in.state().calls += 1;
         let state = self.stand_in.state();
         state
             .timelines
@@ -156,6 +164,7 @@ impl DirectPlane for Plane {
 
     fn force_release(&mut self, id: BufferId, point: u64) {
         let mut state = self.stand_in.state();
+        state.calls += 1;
         if let Some(timeline) = state.timelines.get_mut(id as usize) {
             timeline.0 = timeline.0.max(point);
         }
@@ -163,11 +172,15 @@ impl DirectPlane for Plane {
     }
 
     fn detach(&mut self) {
-        self.stand_in.state().requests.push(Request::Detach);
+        let mut state = self.stand_in.state();
+        state.calls += 1;
+        state.requests.push(Request::Detach);
     }
 
     fn forget(&mut self, id: BufferId) {
-        self.stand_in.state().requests.push(Request::Forget(id));
+        let mut state = self.stand_in.state();
+        state.calls += 1;
+        state.requests.push(Request::Forget(id));
     }
 }
 

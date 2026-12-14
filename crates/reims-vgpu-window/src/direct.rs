@@ -33,10 +33,6 @@ pub type Fourcc = u32;
 /// Metal's `BGRA8Unorm` with its alpha not shown.
 pub const XRGB8888: Fourcc = u32::from_le_bytes(*b"XR24");
 
-/// `DRM_FORMAT_MOD_INVALID`: a tranche's entry that names a format with the modifier implied by
-/// other means, which no buffer the plane imports has.
-pub const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-
 /// The one plane of a dma-buf the plane imports: its format and modifier, its size in pixels, and
 /// where its pixels start in the dma-buf and how far apart its rows are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

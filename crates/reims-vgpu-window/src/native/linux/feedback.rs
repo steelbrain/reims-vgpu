@@ -131,14 +131,14 @@ static FEEDBACK_TYPES: Table<[*const Interface; 2]> =
     Table([&raw const FEEDBACK.0, std::ptr::null()]);
 
 /// `zwp_linux_dmabuf_feedback_v1`'s one request.
-pub(super) static FEEDBACK_METHODS: Table<[Message; 1]> = Table([Message {
+static FEEDBACK_METHODS: Table<[Message; 1]> = Table([Message {
     name: c"destroy".as_ptr(),
     signature: c"".as_ptr(),
     types: NO_TYPES.0.as_ptr(),
 }]);
 
 /// `zwp_linux_dmabuf_feedback_v1`'s events, in their order.
-pub(super) static FEEDBACK_EVENTS: Table<[Message; 7]> = Table([
+static FEEDBACK_EVENTS: Table<[Message; 7]> = Table([
     Message {
         name: c"done".as_ptr(),
         signature: c"".as_ptr(),
