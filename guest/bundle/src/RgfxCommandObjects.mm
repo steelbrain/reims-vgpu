@@ -3402,8 +3402,9 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // record stays for the completion thread, whose take of it in ring order finds the buffer
 // submitted, as for a record found at the post (rgfxPost). So the wait returns at its own
 // record, not behind the completion thread's run and the records it takes first. It sleeps
-// only beside the thread asleep at the count it knows, every ring armed and drained: any record
-// from there wakes both, and none goes to the thread unseen; and only for a buffer on its ring,
+// only beside the thread asleep at the count it knows, every ring armed and drained, as read
+// before its look (rgfxWaitSubmitted): any record from there wakes both, and none goes to the
+// thread unseen; and only for a buffer on its ring,
 // whose fate comes as records or the kext's close. While the reader is driven nothing else takes
 // its records: every other pump of a ring is of an undriven reader (rgfxWaitFor, finish,
 // rgfxTakeSlot, the waits for room, a shared event's wait), and a reader leaves driven only at
@@ -3422,31 +3423,40 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	const RgfxReplyReader::KextWait kext = _reader->kextWait();
 	if (kext.wait == nullptr || kext.asleepAt == nullptr)
 		return;
-	uint64_t seen = kext.asleepAt->load(std::memory_order_acquire);
-	uint64_t wakes = 0;
-	bool found = false;
-	while (!_submittedReached.load(std::memory_order_acquire) && _reader->driven()) {
-		const RgfxReplyReader::SubmittedLook look = _reader->lookSubmitted(_seqno);
-		if (look == RgfxReplyReader::kSubmittedOnRing) {
-			[self rgfxReachSubmitted];
-			found = true;
-			break;
-		}
-		if (look == RgfxReplyReader::kSubmittedTaken)
-			break;
-		// Beside the thread asleep at `seen` alone: awake, or asleep at a count this one has not
-		// seen, it may take the record with no vector raised for it.
-		if (seen == RgfxCompletionThread::kAwake ||
-		    kext.asleepAt->load(std::memory_order_acquire) != seen)
-			break;
-		uint64_t now = seen;
-		const RgfxCompletionThread::WaitResult r = kext.wait(kext.context, seen, &now);
-		wakes++;
-		if (r == RgfxCompletionThread::kStop)
-			break;
-		if (r == RgfxCompletionThread::kWoke)
-			seen = now;
-	}
+	// The loop reads where the thread sleeps before each look, never after it
+	// (rgfxWaitSubmitted): read after, it can sleep with the buffer submitted already.
+	RgfxReplyReader *const reader = _reader;
+	const std::atomic<bool> &reached = _submittedReached;
+	const uint64_t seqno = _seqno;
+	const RgfxSubmittedWaitEnd end = rgfxWaitSubmitted(
+	    *kext.asleepAt, RgfxCompletionThread::kAwake,
+	    [&] { return reached.load(std::memory_order_acquire) || !reader->driven(); },
+	    [&] {
+		    switch (reader->lookSubmitted(seqno)) {
+		    case RgfxReplyReader::kSubmittedOnRing:
+			    return RgfxSubmittedSeen::kOnRing;
+		    case RgfxReplyReader::kSubmittedTaken:
+			    return RgfxSubmittedSeen::kTaken;
+		    case RgfxReplyReader::kSubmittedToCome:
+			    break;
+		    }
+		    return RgfxSubmittedSeen::kToCome;
+	    },
+	    [&](uint64_t last, uint64_t *now) {
+		    switch (kext.wait(kext.context, last, now)) {
+		    case RgfxCompletionThread::kWoke:
+			    return RgfxSubmittedWoke::kWoke;
+		    case RgfxCompletionThread::kRetry:
+			    return RgfxSubmittedWoke::kRetry;
+		    case RgfxCompletionThread::kStop:
+			    break;
+		    }
+		    return RgfxSubmittedWoke::kStop;
+	    });
+	if (end.found)
+		[self rgfxReachSubmitted];
+	const uint64_t wakes = end.wakes;
+	const bool found = end.found;
 	RgfxSubmittedWaitCounts c;
 	if (g_submittedWaits.note(wakes, found, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), &c)) {
 		struct timespec at = {};

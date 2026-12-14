@@ -15114,6 +15114,92 @@ void test_submitted_waits_count_and_say_so_once_a_minute()
 	CHECK(last.waits == 8001 && last.wakes == 8000 && last.found == 4000);
 }
 
+// A submitted wait reads where the completion thread sleeps before its look for the record, never
+// after it (rgfxWaitSubmitted), so it never sleeps in the kext with its buffer submitted. The
+// order such a sleep needs: the wait and the thread woken together at count M by another record,
+// the thread on its pass; the wait's look finds its record still to come; the host publishes the
+// record with the ring not yet armed, so no vector and the count stays M; the thread takes it,
+// the buffer submitted, then arms and sleeps at M. A wait that read the thread's count after its
+// look would read M, its own, and sleep until another record's vector, or for good. Here the
+// look's return plays that pass, and a sleep at M ends the test's wait (kStop) rather than
+// hanging it. Then the sleep the wait is for still comes: the thread asleep at M before the look,
+// the record not yet published, the wait sleeps at M and the record's vector wakes it to find the
+// record on the ring.
+void test_a_submitted_wait_reads_the_threads_count_before_its_look()
+{
+	constexpr uint64_t kAwake = UINT64_MAX;
+	constexpr uint64_t kC = 7;
+	constexpr uint64_t kM = 8;
+	constexpr uint64_t kNext = 9;
+	{
+		std::atomic<uint64_t> asleepAt{kC};
+		bool submitted = false; // the thread took the record: the buffer's handler ran
+		bool sleptSubmitted = false;
+		int looks = 0;
+		std::vector<uint64_t> waitsAt;
+		const RgfxSubmittedWaitEnd end = rgfxWaitSubmitted(
+		    asleepAt, kAwake, [&] { return submitted; },
+		    [&] {
+			    if (++looks == 2) {
+				    // Still to come as the look reads the ring; then, before the wait's next
+				    // step, the thread's pass takes the record and the thread sleeps at M.
+				    submitted = true;
+				    asleepAt.store(kM);
+			    }
+			    return RgfxSubmittedSeen::kToCome;
+		    },
+		    [&](uint64_t last, uint64_t *now) {
+			    waitsAt.push_back(last);
+			    if (last == kC) {
+				    // Another record's vector: the count moves to M, and the thread wakes too.
+				    asleepAt.store(kAwake);
+				    *now = kM;
+				    return RgfxSubmittedWoke::kWoke;
+			    }
+			    // Asleep at M: no vector comes for a record the thread took already.
+			    sleptSubmitted = submitted;
+			    return RgfxSubmittedWoke::kStop;
+		    });
+		CHECK(!sleptSubmitted);
+		CHECK(waitsAt.size() == 1 && waitsAt[0] == kC);
+		CHECK(looks == 2);
+		CHECK(end.wakes == 1 && !end.found);
+	}
+	{
+		std::atomic<uint64_t> asleepAt{kC};
+		bool published = false;
+		int looks = 0;
+		std::vector<uint64_t> waitsAt;
+		const RgfxSubmittedWaitEnd end = rgfxWaitSubmitted(
+		    asleepAt, kAwake, [] { return false; },
+		    [&] {
+			    looks++;
+			    return published ? RgfxSubmittedSeen::kOnRing : RgfxSubmittedSeen::kToCome;
+		    },
+		    [&](uint64_t last, uint64_t *now) {
+			    waitsAt.push_back(last);
+			    if (last == kC) {
+				    // Another record's vector; the thread's pass ends asleep at M before the
+				    // wait looks again.
+				    *now = kM;
+				    asleepAt.store(kM);
+				    return RgfxSubmittedWoke::kWoke;
+			    }
+			    if (last == kM) {
+				    // The record, published while the thread sleeps armed at M: its vector.
+				    published = true;
+				    *now = kNext;
+				    asleepAt.store(kAwake);
+				    return RgfxSubmittedWoke::kWoke;
+			    }
+			    return RgfxSubmittedWoke::kStop;
+		    });
+		CHECK(waitsAt.size() == 2 && waitsAt[0] == kC && waitsAt[1] == kM);
+		CHECK(looks == 3);
+		CHECK(end.wakes == 2 && end.found);
+	}
+}
+
 // The reader's look for a buffer's submission reads the records not yet taken, takes none, and
 // reads a CB_SCHEDULED or CB_COMPLETE as one: only its own seqno's, past the pads, and none of a
 // closed ring.
@@ -25197,6 +25283,7 @@ int main(int argc, char **argv)
 		test_a_submitted_wait_in_the_kext_ends_at_the_device_stop();
 		test_a_submitted_wait_pumps_once_its_thread_ends();
 		test_submitted_waits_count_and_say_so_once_a_minute();
+		test_a_submitted_wait_reads_the_threads_count_before_its_look();
 		test_wait_until_scheduled_pumps();
 		test_completion_thread_stops();
 		test_uncompleted_buffer_releases();
