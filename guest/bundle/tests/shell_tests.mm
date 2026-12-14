@@ -106,6 +106,7 @@
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
+#include "RgfxSubmittedWaits.hpp"
 #include "reims_graphics_wire.h"
 #include "rgfx_argument_reply.hpp"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing, expectMessage
@@ -12803,6 +12804,41 @@ struct FakeKext {
 	uint64_t count = 0;
 	bool closed = false;
 	int waits = 0;
+	// While set, the completion thread's wait returns at no wake, only at the close: the thread
+	// stands for one busy elsewhere, taking no record, while other threads' waits go on.
+	bool holdThread = false;
+	// A signal for the completion thread alone (breakThread): its wait returns kRetry, the count
+	// unmoved and no other waiter woken, once the test lets it go (letBrokenGo).
+	bool breakAsked = false;
+	bool broken = false;
+	bool brokenGo = false;
+
+	void breakThread()
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		breakAsked = true;
+		changed.notify_all();
+	}
+
+	bool isBroken()
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		return broken;
+	}
+
+	void letBrokenGo()
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		brokenGo = true;
+		changed.notify_all();
+	}
+
+	void hold(bool held)
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		holdThread = held;
+		changed.notify_all();
+	}
 
 	void wake()
 	{
@@ -12824,12 +12860,32 @@ struct FakeKext {
 		return waits;
 	}
 
+	uint64_t current()
+	{
+		std::lock_guard<std::mutex> hold(lock);
+		return count;
+	}
+
 	static RgfxCompletionThread::WaitResult wait(void *context, uint64_t last, uint64_t *now)
 	{
 		FakeKext *k = static_cast<FakeKext *>(context);
 		std::unique_lock<std::mutex> hold(k->lock);
 		k->waits++;
-		k->changed.wait(hold, [&] { return k->count != last || k->closed; });
+		const bool thread = RgfxCompletionThread::onCurrentThread();
+		k->changed.wait(hold, [&] {
+			return (k->count != last && !(thread && k->holdThread)) || k->closed ||
+			       (thread && k->breakAsked);
+		});
+		if (thread && k->breakAsked && !k->closed) {
+			k->breakAsked = false;
+			k->broken = true;
+			k->changed.notify_all();
+			k->changed.wait(hold, [&] { return k->brokenGo || k->closed; });
+			k->brokenGo = false;
+			k->broken = false;
+			*now = k->count;
+			return RgfxCompletionThread::kRetry;
+		}
 		*now = k->count;
 		return k->closed ? RgfxCompletionThread::kStop : RgfxCompletionThread::kWoke;
 	}
@@ -14359,14 +14415,20 @@ void test_submitted_before_scheduled()
 	    hostAnswers(&f.submit, &f.completion, kext, cbObjId, RGFX_EVT_CB_SUBMITTED, &taken, &asked);
 	auto start = std::chrono::steady_clock::now();
 	CHECK([(id<MTLCommandBufferSPI>)cb commitAndWaitUntilSubmitted]);
-	CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(25));
+	// Returned at the CB_SUBMITTED the host posts 30 ms after its take: not before it, and within
+	// 500 ms of it (no CB_SCHEDULED comes before the checks below).
+	const auto took = std::chrono::steady_clock::now() - start;
+	CHECK(took >= std::chrono::milliseconds(25) && took < std::chrono::milliseconds(530));
+	CHECK(cb.status == MTLCommandBufferStatusCommitted);
 	host.join();
 	uint64_t seqno = taken.load();
 	CHECK(seqno != 0);
 	CHECK(asked.load() == 1);
 	CHECK(cb.status == MTLCommandBufferStatusCommitted);
 	CHECK(scheduledRuns.load() == 0);
-	CHECK(![f.queue sharedReplyReader]->awaitingSubmitted(seqno));
+	// Taken by the completion thread, after the call returned where the waiting thread found the
+	// record on the ring first (rgfxWaitSubmittedInKext).
+	CHECK(eventually([&] { return ![f.queue sharedReplyReader]->awaitingSubmitted(seqno); }));
 	CHECK([f.queue sharedReplyReader]->awaitingScheduled(seqno));
 	RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
 	hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
@@ -14605,8 +14667,9 @@ void test_submitted_at_the_doorbell_wakes_no_thread()
 	[cb waitUntilCompleted];
 	CHECK(cb.status == MTLCommandBufferStatusCompleted);
 
-	// Not answered at its doorbell: the call returns at the CB_SUBMITTED the completion thread
-	// takes.
+	// Not answered at its doorbell: the call returns at the CB_SUBMITTED, which the waiting
+	// thread finds on the ring or the completion thread takes first; the thread takes it either
+	// way.
 	door->submit = nullptr;
 	id<MTLCommandBuffer> second = [f.queue commandBuffer];
 	uint64_t secondId = ((RgfxResource *)second).rgfxObjId;
@@ -14616,16 +14679,439 @@ void test_submitted_at_the_doorbell_wakes_no_thread()
 	                               &taken, &asked);
 	const auto start = std::chrono::steady_clock::now();
 	CHECK([(id<MTLCommandBufferSPI>)second commitAndWaitUntilSubmitted]);
-	CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(25));
+	// Returned at the CB_SUBMITTED the host posts 30 ms after its take: not before it, and within
+	// 500 ms of it, still Committed (no other record comes before the checks below).
+	const auto took = std::chrono::steady_clock::now() - start;
+	CHECK(took >= std::chrono::milliseconds(25) && took < std::chrono::milliseconds(530));
+	CHECK(second.status == MTLCommandBufferStatusCommitted);
 	host.join();
 	CHECK(asked.load() == 1);
-	CHECK(!reader->awaitingSubmitted(taken.load()));
+	CHECK(eventually([&] { return !reader->awaitingSubmitted(taken.load()); }));
 	RgfxCbComplete d2 = cbComplete(taken.load(), secondId);
 	hostPost(f.completion, *kext, &d2, sizeof(d2));
 	[second waitUntilCompleted];
 	kext->close();
 	CHECK(eventually([&] { return !thread.running(); }));
 	}
+}
+
+// commitAndWaitUntilSubmitted returns at its buffer's CB_SUBMITTED before the completion thread,
+// woken for it, runs: the waiting thread sleeps in the kext's wait beside the thread asleep there,
+// is woken with it by the vector the host raises for the record, finds the record on the ring and
+// returns, the buffer submitted and still Committed. The record stays on the ring for the thread,
+// which, let go, takes it and finds the buffer submitted; the buffer then schedules and completes
+// as before. Before, the wait went on until the thread's take of the record (about 249 us after
+// the host's answer at the mean, a GL benchmark's waits on an RTX 3090 host: inferred from the GL
+// thread's sampled wait less the host's post-to-answer).
+void test_a_submitted_wait_returns_before_the_completion_thread_runs()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread.add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	kext->hold(true); // asleep in the kext, the thread is not let run from here
+
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	std::atomic<uint64_t> taken{0};
+	std::atomic<int> asked{-1};
+	std::thread host = hostAnswers(&f.submit, &f.completion, kext, cbObjId, RGFX_EVT_CB_SUBMITTED,
+	                               &taken, &asked);
+	std::atomic<bool> returned{false};
+	std::atomic<bool> answer{false};
+	id<MTLCommandBuffer> waited = cb;
+	std::thread waiter([&returned, &answer, waited] {
+		answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+		returned.store(true);
+	});
+	bool inTime = false;
+	for (int i = 0; i < 1000 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	const bool statusAtReturn = cb.status == MTLCommandBufferStatusCommitted;
+	const bool recordLeft = taken.load() != 0 && reader->awaitingSubmitted(taken.load());
+	// Let go before any check, so a wait that did not return ends and the test does too.
+	kext->hold(false);
+	waiter.join();
+	host.join();
+	CHECK(inTime); // returned while the thread was held
+	CHECK(answer.load());
+	CHECK(asked.load() == 1);
+	CHECK(statusAtReturn);
+	CHECK(recordLeft); // found on the ring, not taken: the thread takes it in ring order
+	CHECK(eventually([&] { return !reader->awaitingSubmitted(taken.load()); }));
+	RgfxCbScheduled scheduled = cbScheduled(taken.load(), cbObjId);
+	hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
+	[cb waitUntilScheduled];
+	CHECK(cb.status == MTLCommandBufferStatusScheduled);
+	RgfxCbComplete done = cbComplete(taken.load(), cbObjId);
+	hostPost(f.completion, *kext, &done, sizeof(done));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
+// A submitted wait sleeps in the kext only beside the completion thread asleep there at the count
+// it knows (RgfxReplyReader::KextWait). With the thread awake, the ring is not armed, so the
+// buffer's record raises no vector and the thread takes it: the wait makes no kext wait and
+// returns at that take. A wait that slept beside the thread and woke with it, the thread awake
+// now, goes back to the thread's take too, sleeping no more. The test plays the thread: it marks
+// the reader driven, gives it the kext's wait and the thread's asleep count, and takes the ring.
+void test_a_submitted_wait_beside_an_awake_thread_waits_for_its_take()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext kext;
+	auto asleepAt = std::make_shared<std::atomic<uint64_t>>(RgfxCompletionThread::kAwake);
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	reader->setKextWait(RgfxReplyReader::KextWait{&FakeKext::wait, &kext, asleepAt});
+	reader->setDriven(true);
+	std::vector<id<MTLCommandBuffer>> buffers;
+	std::vector<uint64_t> seqnos;
+	for (int round = 0; round < 2; round++) {
+		// Round 0: the thread awake throughout. Round 1: asleep at the kext's count as the wait
+		// starts, then woken for another record and awake.
+		const bool asleepFirst = round == 1;
+		asleepAt->store(asleepFirst ? kext.current() : RgfxCompletionThread::kAwake);
+		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+		const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+		const int waitsBefore = kext.waitCount();
+		std::atomic<bool> returned{false};
+		std::atomic<bool> answer{false};
+		id<MTLCommandBuffer> waited = cb;
+		std::thread waiter([&returned, &answer, waited] {
+			answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+			returned.store(true);
+		});
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		for (int i = 0; i < 5000 && !f.submit.next(&h, &bytes); i++)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		CHECK(h.type == RGFX_CMD_COMMAND_BUFFER && submittedOps(bytes) == 1);
+		if (asleepFirst) {
+			CHECK(eventually([&] { return kext.waitCount() == waitsBefore + 1; }));
+			asleepAt->store(RgfxCompletionThread::kAwake);
+			kext.wake();
+		}
+		// Posted with the ring not armed: no vector, so no wake.
+		RgfxCbSubmitted submitted = cbSubmitted(h.seqno, cbObjId);
+		CHECK(f.completion.postFromHost(&submitted, sizeof(submitted)));
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		reader->pump(); // the thread's take
+		bool inTime = false;
+		for (int i = 0; i < 1000 && !inTime; i++) {
+			inTime = returned.load();
+			if (!inTime)
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		const int waits = kext.waitCount() - waitsBefore;
+		if (!inTime)
+			kext.close(); // a wait asleep in the kext ends, and the test does too
+		waiter.join();
+		CHECK(inTime);
+		CHECK(answer.load());
+		CHECK(waits == (asleepFirst ? 1 : 0));
+		CHECK(cb.status == MTLCommandBufferStatusCommitted);
+		CHECK(!reader->awaitingSubmitted(h.seqno));
+		buffers.push_back(cb);
+		seqnos.push_back(h.seqno);
+	}
+	// Undriven again: the waits below take the ring themselves.
+	reader->setDriven(false);
+	for (size_t i = 0; i < buffers.size(); i++) {
+		const uint64_t cbObjId = ((RgfxResource *)buffers[i]).rgfxObjId;
+		RgfxCbScheduled scheduled = cbScheduled(seqnos[i], cbObjId);
+		CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+		RgfxCbComplete done = cbComplete(seqnos[i], cbObjId);
+		CHECK(f.completion.postFromHost(&done, sizeof(done)));
+	}
+	for (id<MTLCommandBuffer> cb : buffers) {
+		[cb waitUntilCompleted];
+		CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	}
+	}
+}
+
+// The kext's vector filter wakes a ring's client only where the ring still holds records it has not
+// taken (RgfxAccelerator::queueFilter): a record the client's awake thread took first raises no
+// wake. The order: the completion thread asleep at a count, a submitted wait asleep beside it,
+// then a signal that breaks the thread's wait alone (kRetry, the count unmoved), and the buffer's
+// CB_SUBMITTED posted while the thread is out of its wait, the filter's look after the thread
+// has gone on. The thread waits again at the same count with no pass, so the record is still on
+// the ring at the filter's look, which wakes both, and the waiting thread returns at it, well
+// before the group's 1 s look. (A thread that took the record in a pass after the signal left
+// the waiter asleep in the kext with no wake to come.)
+void test_a_submitted_wait_returns_when_a_signal_wakes_the_thread_alone()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread.add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	const int waitsBefore = kext->waitCount();
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	std::atomic<bool> returned{false};
+	std::atomic<bool> answer{false};
+	id<MTLCommandBuffer> waited = cb;
+	std::thread waiter([&returned, &answer, waited] {
+		answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+		returned.store(true);
+	});
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	for (int i = 0; i < 5000 && !f.submit.next(&h, &bytes); i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	CHECK(h.type == RGFX_CMD_COMMAND_BUFFER && submittedOps(bytes) == 1);
+	CHECK(eventually([&] { return kext->waitCount() == waitsBefore + 1; })); // asleep beside it
+	kext->breakThread();
+	CHECK(eventually([&] { return kext->isBroken(); })); // out of its wait, the count unmoved
+	// The host's post: published, `armed` read and cleared; the vector is raised, and the
+	// filter's look comes after the thread has gone on.
+	RgfxCbSubmitted submitted = cbSubmitted(h.seqno, cbObjId);
+	CHECK(f.completion.postFromHost(&submitted, sizeof(submitted)));
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	uint32_t *armed = reinterpret_cast<uint32_t *>(f.completion.mem.data() +
+	                                               __builtin_offsetof(RgfxRingHeader, armed));
+	const bool raised = __atomic_exchange_n(armed, 0u, __ATOMIC_SEQ_CST) == 1;
+	CHECK(raised);
+	kext->letBrokenGo();
+	std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	const auto look = [&](size_t field) {
+		return __atomic_load_n(reinterpret_cast<uint64_t *>(f.completion.mem.data() + field),
+		                       __ATOMIC_SEQ_CST);
+	};
+	if (look(__builtin_offsetof(RgfxRingHeader, producer)) !=
+	    look(__builtin_offsetof(RgfxRingHeader, consumer)))
+		kext->wake(); // the filter: the record is still there
+	bool inTime = false;
+	for (int i = 0; i < 200 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!inTime)
+		kext->wake(); // a wait asleep in the kext ends, and the test does too
+	waiter.join();
+	CHECK(inTime); // well under the group's 1 s look
+	CHECK(answer.load());
+	CHECK(cb.status == MTLCommandBufferStatusCommitted);
+	CHECK(eventually([&] { return !reader->awaitingSubmitted(h.seqno); }));
+	RgfxCbScheduled scheduled = cbScheduled(h.seqno, cbObjId);
+	hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
+	RgfxCbComplete done = cbComplete(h.seqno, cbObjId);
+	hostPost(f.completion, *kext, &done, sizeof(done));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
+// A submitted wait for a buffer not yet on its ring, its post waiting for a buffer enqueued before
+// it, waits on its group, not in the kext: that post goes on the thread that commits the earlier
+// buffer, and where it fails (here no region and a ring too small for the buffer: out of memory)
+// the buffer is submitted and fails there with no record on its ring and no wake in the kext.
+// The wait returns at once (its answer is the status its failure's delivery may not have set
+// yet), no thread but the completion thread waited in the kext, and the buffer fails.
+void test_a_submitted_wait_for_a_buffer_not_yet_on_its_ring_waits_on_its_group()
+{
+	@autoreleasepool {
+	QueueFixture f(0x1000);
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread.add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	const int waitsBefore = kext->waitCount();
+	id<MTLCommandBuffer> first = [f.queue commandBuffer];
+	id<MTLCommandBuffer> large = [f.queue commandBuffer];
+	id<MTLBlitCommandEncoder> blit = [large blitCommandEncoder];
+	for (int i = 0; i < 200; i++)
+		[blit fillBuffer:handle(40) range:NSMakeRange(4 * i, 4) value:1];
+	[blit endEncoding];
+	[first enqueue];
+	std::atomic<bool> returned{false};
+	id<MTLCommandBuffer> waited = large;
+	std::thread waiter([&returned, waited] {
+		[(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted];
+		returned.store(true);
+	});
+	// Behind `first`, which is not committed: not on its ring, and the wait goes on.
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	CHECK(!returned.load());
+	[first commit]; // posts `first`, then `large`, which fails unposted on this thread
+	bool inTime = false;
+	for (int i = 0; i < 500 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!inTime)
+		kext->wake(); // a wait asleep in the kext ends, and the test does too
+	waiter.join();
+	CHECK(inTime);
+	CHECK(kext->waitCount() == waitsBefore); // the completion thread's wait alone
+	[large waitUntilCompleted];
+	CHECK(large.status == MTLCommandBufferStatusError);
+	CHECK(large.error.code == MTLCommandBufferErrorOutOfMemory);
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	CHECK(f.submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+	CHECK(!f.submit.next(&h, &bytes) || h.type != RGFX_CMD_COMMAND_BUFFER);
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
+// A submitted wait asleep in the kext beside the completion thread at the device's stop: the
+// kext's close of the process's completions wakes every waiter at the count, the thread stops the
+// reader, which fails the buffers it awaits, and the wait returns at once, the buffer failed.
+void test_a_submitted_wait_in_the_kext_ends_at_the_device_stop()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread.add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	const int waitsBefore = kext->waitCount();
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	std::atomic<bool> returned{false};
+	id<MTLCommandBuffer> waited = cb;
+	std::thread waiter([&returned, waited] {
+		[(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted];
+		returned.store(true);
+	});
+	CHECK(eventually([&] { return kext->waitCount() == waitsBefore + 1; })); // asleep beside it
+	kext->close();
+	bool inTime = false;
+	for (int i = 0; i < 500 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	waiter.join();
+	CHECK(inTime);
+	CHECK(eventually([&] { return !thread.running(); }));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusError);
+	}
+}
+
+// A submitted wait asleep in the kext beside the completion thread as the thread is destroyed
+// wakes with it at the buffer's record, finds the reader undriven, and takes the ring itself, as a
+// wait of an undriven reader does: it returns at its record, with no look a second later.
+void test_a_submitted_wait_pumps_once_its_thread_ends()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
+	auto thread = std::make_unique<RgfxCompletionThread>(&FakeKext::wait, kext);
+	CHECK(thread->start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread->add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	const int waitsBefore = kext->waitCount();
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	std::atomic<bool> returned{false};
+	std::atomic<bool> answer{false};
+	id<MTLCommandBuffer> waited = cb;
+	std::thread waiter([&returned, &answer, waited] {
+		answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+		returned.store(true);
+	});
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	for (int i = 0; i < 5000 && !f.submit.next(&h, &bytes); i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	CHECK(h.type == RGFX_CMD_COMMAND_BUFFER && submittedOps(bytes) == 1);
+	// Asleep in the kext beside the thread.
+	CHECK(eventually([&] { return kext->waitCount() == waitsBefore + 1; }));
+	thread.reset(); // the reader undriven; the thread ends at its next wake
+	CHECK(!reader->driven());
+	RgfxCbSubmitted submitted = cbSubmitted(h.seqno, cbObjId);
+	hostPost(f.completion, *kext, &submitted, sizeof(submitted));
+	bool inTime = false;
+	for (int i = 0; i < 500 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!inTime)
+		kext->close(); // a wait asleep in the kext ends, and the test does too
+	waiter.join();
+	CHECK(inTime);
+	CHECK(answer.load());
+	CHECK(cb.status == MTLCommandBufferStatusCommitted);
+	CHECK(!reader->awaitingSubmitted(h.seqno)); // taken by the waiting thread's own pump
+	RgfxCbScheduled scheduled = cbScheduled(h.seqno, cbObjId);
+	CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+	RgfxCbComplete done = cbComplete(h.seqno, cbObjId);
+	CHECK(f.completion.postFromHost(&done, sizeof(done)));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	kext->close();
+	}
+}
+
+// The process's counts of its submitted waits (RgfxSubmittedWaits): every wait counted, its wakes
+// and whether it found its record summed, and a line due at the first wait, then once a minute
+// (kLogNs) has passed since the last, to one caller.
+void test_submitted_waits_count_and_say_so_once_a_minute()
+{
+	RgfxSubmittedWaits waits;
+	RgfxSubmittedWaitCounts c;
+	const uint64_t t0 = 5ull * 1000 * 1000 * 1000;
+	CHECK(waits.note(2, true, t0, &c));
+	CHECK(c.waits == 1 && c.wakes == 2 && c.found == 1);
+	c = RgfxSubmittedWaitCounts();
+	CHECK(!waits.note(1, false, t0 + 1, &c));
+	CHECK(c.waits == 0); // untouched where no line is due
+	CHECK(!waits.note(0, true, t0 + RgfxSubmittedWaits::kLogNs - 1, &c));
+	CHECK(waits.note(3, false, t0 + RgfxSubmittedWaits::kLogNs, &c));
+	CHECK(c.waits == 4 && c.wakes == 6 && c.found == 2);
+	CHECK(!waits.note(0, false, t0 + RgfxSubmittedWaits::kLogNs + 1, &c));
+	// From many threads at once: every wait counted, and one line among them.
+	RgfxSubmittedWaits shared;
+	std::atomic<int> lines{0};
+	std::vector<std::thread> threads;
+	for (int t = 0; t < 8; t++) {
+		threads.emplace_back([&shared, &lines] {
+			for (int i = 0; i < 1000; i++) {
+				RgfxSubmittedWaitCounts out;
+				if (shared.note(1, (i & 1) == 0, t0, &out))
+					lines.fetch_add(1);
+			}
+		});
+	}
+	for (std::thread &t : threads)
+		t.join();
+	CHECK(lines.load() == 1);
+	RgfxSubmittedWaitCounts last;
+	CHECK(shared.note(0, false, t0 + RgfxSubmittedWaits::kLogNs, &last));
+	CHECK(last.waits == 8001 && last.wakes == 8000 && last.found == 4000);
 }
 
 // The reader's look for a buffer's submission reads the records not yet taken, takes none, and
@@ -24704,6 +25190,13 @@ int main(int argc, char **argv)
 		test_submitted_before_scheduled();
 		test_waiting_asks_for_its_scheduling();
 		test_submitted_at_the_doorbell_wakes_no_thread();
+		test_a_submitted_wait_returns_before_the_completion_thread_runs();
+		test_a_submitted_wait_beside_an_awake_thread_waits_for_its_take();
+		test_a_submitted_wait_returns_when_a_signal_wakes_the_thread_alone();
+		test_a_submitted_wait_for_a_buffer_not_yet_on_its_ring_waits_on_its_group();
+		test_a_submitted_wait_in_the_kext_ends_at_the_device_stop();
+		test_a_submitted_wait_pumps_once_its_thread_ends();
+		test_submitted_waits_count_and_say_so_once_a_minute();
 		test_wait_until_scheduled_pumps();
 		test_completion_thread_stops();
 		test_uncompleted_buffer_releases();

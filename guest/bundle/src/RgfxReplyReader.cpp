@@ -236,6 +236,19 @@ bool RgfxReplyReader::holds(uint64_t seqno, bool submitted)
 	if (m_header == nullptr)
 		return false;
 	std::lock_guard<std::mutex> guard(m_lock);
+	return holdsLocked(seqno, submitted);
+}
+
+RgfxReplyReader::SubmittedLook RgfxReplyReader::lookSubmitted(uint64_t seqno)
+{
+	std::lock_guard<std::mutex> guard(m_lock);
+	if (m_submitted.find(seqno) == m_submitted.end())
+		return kSubmittedTaken;
+	return m_header != nullptr && holdsLocked(seqno, true) ? kSubmittedOnRing : kSubmittedToCome;
+}
+
+bool RgfxReplyReader::holdsLocked(uint64_t seqno, bool submitted)
+{
 	if (m_closed)
 		return false;
 	// The records from the consumer count to `producer` are the guest's until it takes them,

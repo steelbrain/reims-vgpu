@@ -76,6 +76,7 @@
 #include <mach/mach_time.h>
 #include <mutex>
 #include <os/lock.h>
+#include <time.h>
 #include <vector>
 
 // The GPU time of the process's command buffers completed and not yet handed to the kext, in
@@ -93,10 +94,15 @@ std::atomic<uint64_t> gRgfxGpuNsPending{0};
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
+#include "RgfxSubmittedWaits.hpp"
 #include "reims_graphics_wire.h"
 #include "RgfxLog.hpp"
 
 namespace {
+
+// The process's counts of the command buffers' waits for their submission in the kext
+// (RgfxCmdBuffer's rgfxWaitSubmittedInKext, RgfxSubmittedWaits.hpp).
+RgfxSubmittedWaits g_submittedWaits;
 
 // The guest's host time in seconds, the clock CACurrentMediaTime reads (mach_absolute_time).
 CFTimeInterval rgfxHostTime()
@@ -1764,6 +1770,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (void)rgfxAskScheduled;
 - (void)rgfxPostScheduledAsk;
 - (void)rgfxWaitFor:(dispatch_group_t)group reached:(const std::atomic<bool> *)reached;
+- (void)rgfxWaitSubmittedInKext;
 - (void)rgfxFailUnposted:(NSInteger)code;
 - (void)rgfxLetRegionWorkGo;
 - (void)rgfxTakeStopped;
@@ -1954,6 +1961,10 @@ enum RgfxStage : unsigned {
 	std::atomic<bool> _scheduledRan;
 	std::atomic<bool> _submittedLeft;
 	std::atomic<bool> _scheduledLeft;
+	// Its message is on its queue's ring (rgfxPost, set with `_seqno` written): from here its
+	// fate comes only as records on its completion ring or the kext's close of the process's
+	// completions, so a wait for its submission may sleep in the kext (rgfxWaitSubmittedInKext).
+	std::atomic<bool> _onRing;
 	// The queue's slot this buffer holds (rgfxHoldSlot:), and whether it still does.
 	dispatch_semaphore_t _slots;
 	std::atomic<bool> _slotHeld;
@@ -2659,8 +2670,10 @@ enum RgfxStage : unsigned {
 			_reader->forget(expectedAt);
 	}
 	// On its ring: the posts of other queues from here name it (RgfxCommitOrder::posted).
-	if (posted)
+	if (posted) {
 		[queue rgfxNotePosted:_seqno];
+		_onRing.store(true, std::memory_order_release);
+	}
 	if (posted) {
 		{
 			std::lock_guard<std::mutex> g(_namedLock);
@@ -3359,6 +3372,10 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	if (_reader == nullptr || group == nil) {
 		return;
 	}
+	// The buffer's submission, which the host answers with a record of its own: looked for here
+	// first, from the kext's wait (rgfxWaitSubmittedInKext).
+	if (reached == &_submittedReached && _asksSubmitted)
+		[self rgfxWaitSubmittedInKext];
 	auto done = [self, reached] { return reached != nullptr ? reached->load() : [self rgfxFinished]; };
 	while (!done()) {
 		if (_reader->driven()) {
@@ -3372,6 +3389,72 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	}
 	// There, perhaps on the completion queue that is still running the handlers.
 	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+}
+
+// The wait for the buffer's submission, where the completion thread drives its ring, from the
+// kext's wait as the thread's own (RgfxReplyReader::KextWait): asleep there beside the thread,
+// both are woken by the vector the host raises for the buffer's record, and this one looks for
+// the record on the ring (RgfxReplyReader::lookSubmitted). Found there, the buffer is submitted
+// from here (rgfxReachSubmitted, whose work runs once whichever thread comes first), and the
+// record stays for the completion thread, whose take of it in ring order finds the buffer
+// submitted, as for a record found at the post (rgfxPost). So the wait returns at its own
+// record, not behind the completion thread's run and the records it takes first. It sleeps
+// only beside the thread asleep at the count it knows, every ring armed and drained: any record
+// from there wakes both, and none goes to the thread unseen; and only for a buffer on its ring,
+// whose fate comes as records or the kext's close. While the reader is driven nothing else takes
+// its records: every other pump of a ring is of an undriven reader (rgfxWaitFor, finish,
+// rgfxTakeSlot, the waits for room, a shared event's wait), and a reader leaves driven only at
+// its thread's end, after the kext's close (which wakes every waiter at the count) or where the
+// thread never ran. Otherwise, and where the record was taken already (its handler has run or
+// runs on the thread that took it), where no thread drives the reader, and where the kext's wait
+// ends for good (the device's stop: the completion thread stops the reader), it returns to the
+// group's wait, as before.
+- (void)rgfxWaitSubmittedInKext
+{
+	// Not yet on its ring (its post waits for a buffer enqueued before it, and goes on the thread
+	// that commits that one, rgfxPostReady): that post may fail it with no record and no wake
+	// (rgfxFailUnposted), so the wait is the group's.
+	if (!_onRing.load(std::memory_order_acquire) || !_reader->driven())
+		return;
+	const RgfxReplyReader::KextWait kext = _reader->kextWait();
+	if (kext.wait == nullptr || kext.asleepAt == nullptr)
+		return;
+	uint64_t seen = kext.asleepAt->load(std::memory_order_acquire);
+	uint64_t wakes = 0;
+	bool found = false;
+	while (!_submittedReached.load(std::memory_order_acquire) && _reader->driven()) {
+		const RgfxReplyReader::SubmittedLook look = _reader->lookSubmitted(_seqno);
+		if (look == RgfxReplyReader::kSubmittedOnRing) {
+			[self rgfxReachSubmitted];
+			found = true;
+			break;
+		}
+		if (look == RgfxReplyReader::kSubmittedTaken)
+			break;
+		// Beside the thread asleep at `seen` alone: awake, or asleep at a count this one has not
+		// seen, it may take the record with no vector raised for it.
+		if (seen == RgfxCompletionThread::kAwake ||
+		    kext.asleepAt->load(std::memory_order_acquire) != seen)
+			break;
+		uint64_t now = seen;
+		const RgfxCompletionThread::WaitResult r = kext.wait(kext.context, seen, &now);
+		wakes++;
+		if (r == RgfxCompletionThread::kStop)
+			break;
+		if (r == RgfxCompletionThread::kWoke)
+			seen = now;
+	}
+	RgfxSubmittedWaitCounts c;
+	if (g_submittedWaits.note(wakes, found, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), &c)) {
+		struct timespec at = {};
+		clock_gettime(CLOCK_REALTIME, &at);
+		rgfxLogLine(@"RGFX submitted waits at %lld.%03ld s: %llu waits, %llu wakes in the kext (%.2f "
+		            @"a wait), %llu found their record themselves",
+		            static_cast<long long>(at.tv_sec), at.tv_nsec / 1000000,
+		            (unsigned long long)c.waits, (unsigned long long)c.wakes,
+		            c.waits != 0 ? static_cast<double>(c.wakes) / static_cast<double>(c.waits) : 0.0,
+		            (unsigned long long)c.found);
+	}
 }
 
 // The event of a command buffer's event op, which the buffer keeps while it runs: its id, or 0

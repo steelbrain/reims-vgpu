@@ -473,6 +473,22 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
 	return RgfxCompletionThread::kStop;
 }
 
+// A waiting thread's wait in the kext (RgfxReplyReader::setKextWait), for a command buffer's
+// submission: as the completion thread's, but it hands over no GPU time, which the completion
+// thread's wait charges to the thread that makes it, and does none of the stop's work, which the
+// completion thread does as its own wait ends the same way.
+RgfxCompletionThread::WaitResult rgfxKextWaitCompletionsAsWaiter(void *context, uint64_t last,
+                                                                 uint64_t *now)
+{
+	io_connect_t conn = rgfxKextConn(context);
+	uint32_t outCount = 1;
+	kern_return_t kr =
+	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodWaitCompletions, &last, 1, now, &outCount);
+	if (kr == KERN_SUCCESS)
+		return RgfxCompletionThread::kWoke;
+	return kr == kIOReturnAborted ? RgfxCompletionThread::kRetry : RgfxCompletionThread::kStop;
+}
+
 void rgfxKextRelease(void *context, uint64_t offset)
 {
 	io_connect_t conn = rgfxKextConn(context);
@@ -1457,7 +1473,8 @@ RGFX_LOG_UNRECOGNIZED
 	// The queues' completions, taken as the kext wakes the thread for them; the GPU time goes with
 	// each wait where the kext takes it (kRgfxKextFeatureGpuTime).
 	_link.gpuTime = (_caps.kextFeatures() & kRgfxKextFeatureGpuTime) != 0;
-	_completions = std::make_unique<RgfxCompletionThread>(&rgfxKextWaitCompletions, connContext);
+	_completions = std::make_unique<RgfxCompletionThread>(&rgfxKextWaitCompletions, connContext,
+	                                                      &rgfxKextWaitCompletionsAsWaiter);
 	if (!_completions->start()) {
 		os_log_error(rgfxLog(), "RGFX: no completion thread; waiters take the rings");
 		RgfxResourceWaitsStop();

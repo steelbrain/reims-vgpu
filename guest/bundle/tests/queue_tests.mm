@@ -399,6 +399,16 @@ void hostScheduled(Queue &q, FakeKext &kext, uint64_t seqno, id<MTLCommandBuffer
 	hostPost(q.completion, kext, &scheduled, sizeof(scheduled));
 }
 
+void hostSubmitted(Queue &q, FakeKext &kext, uint64_t seqno, id<MTLCommandBuffer> cb)
+{
+	RgfxCbSubmitted submitted = {};
+	submitted.header.type = RGFX_EVT_CB_SUBMITTED;
+	submitted.header.size = sizeof(submitted);
+	submitted.header.seqno = seqno;
+	submitted.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+	hostPost(q.completion, kext, &submitted, sizeof(submitted));
+}
+
 // A completion thread driving `queues`' readers, over a kext of its own; stopped at the end.
 struct Driven {
 	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
@@ -1390,6 +1400,64 @@ void test_a_buffer_counts_its_resources_in_flight_asking_no_class()
 		CHECK(cb.status == MTLCommandBufferStatusCompleted);
 		CHECK([first isComplete] && [second isComplete]);
 		CHECK(gQueueTestForeignKindAsks.load() == asked);
+	}
+}
+
+// A buffer's submission runs once (rgfxReachSubmitted: its resources counted in flight once, its
+// group left once), whichever thread gets there first: the thread in commitAndWaitUntilSubmitted,
+// which the vector for the buffer's CB_SUBMITTED wakes beside the completion thread and which
+// finds the record on the ring, or the completion thread, which takes it. Over many buffers, each
+// with the two racing for its record: each wait returns YES with the buffer Committed, its
+// scheduled handler runs once, then its completed handler once, and its resources are out of
+// flight once it completes.
+void test_reach_submitted_runs_once_from_both_threads()
+{
+	@autoreleasepool {
+		Queue q(true);
+		q.queue.asksSubmitted = YES;
+		Driven driven({&q});
+		auto pass = [](id<MTLCommandBuffer> cb, id<MTLTexture> target) {
+			MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+			rp.colorAttachments[0].texture = target;
+			return [cb renderCommandEncoderWithDescriptor:rp];
+		};
+		for (uint64_t i = 0; i < 200; i++) {
+			@autoreleasepool {
+				QueueTestSpiHandle *drawn =
+				    [[QueueTestSpiHandle alloc] initWithObjId:1000 + i device:nil serializer:nullptr];
+				id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+				[pass(cb, (id<MTLTexture>)drawn) endEncoding];
+				auto stage = std::make_shared<std::atomic<int>>(0);
+				auto wrong = std::make_shared<std::atomic<int>>(0);
+				[cb addScheduledHandler:^(id<MTLCommandBuffer>) {
+					if (stage->exchange(1) != 0)
+						wrong->fetch_add(1);
+				}];
+				[cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+					if (stage->exchange(2) != 1)
+						wrong->fetch_add(1);
+				}];
+				std::atomic<bool> answer{false};
+				std::atomic<int> atReturn{-1};
+				id<MTLCommandBuffer> waited = cb;
+				std::thread waiter([&answer, &atReturn, waited] {
+					answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+					atReturn.store(static_cast<int>(waited.status));
+				});
+				const uint64_t seqno = nextSeqno(q);
+				hostSubmitted(q, *driven.kext, seqno, cb);
+				waiter.join();
+				CHECK(answer.load());
+				CHECK(atReturn.load() == static_cast<int>(MTLCommandBufferStatusCommitted));
+				CHECK(stage->load() == 0);
+				hostScheduled(q, *driven.kext, seqno, cb);
+				hostComplete(q, *driven.kext, seqno, cb);
+				[cb waitUntilCompleted];
+				CHECK(cb.status == MTLCommandBufferStatusCompleted);
+				CHECK(stage->load() == 2 && wrong->load() == 0);
+				CHECK([drawn isComplete] && [drawn isWriteComplete]);
+			}
+		}
 	}
 }
 
@@ -3357,6 +3425,7 @@ void rgfxQueueTests(const char *self)
 	test_submitted_waits_for_the_buffers_before();
 	test_resources_wait_for_their_buffers_in_flight();
 	test_a_buffer_counts_its_resources_in_flight_asking_no_class();
+	test_reach_submitted_runs_once_from_both_threads();
 	test_buffers_keep_what_they_name_until_completed();
 	test_enqueue_and_commit_are_once();
 	test_an_event_call_with_an_encoder_open_ends_the_process();
