@@ -71,6 +71,22 @@ NVIDIA parser is used: the codec module parses every stream, as for VA-API.
   GPU's primary context pushed, so a guest's copy on one thread and its
   decodes on another do not race. Each push is popped by a guard on the
   thread that pushed it, which cannot leave that thread (`cuda::Current`).
+  A copy out holds the mutex for each of its calls alone (the decode's
+  status, the reconfiguration and map, the unmap), and for its copies only
+  where they go into pageable memory on the call thread; while the GPU runs
+  its copies the next picture's `cuvidDecodePicture` goes to NVDEC. The
+  decoder has one output surface (`ulNumOutputSurfaces` 1), which a copy
+  holds from its reconfiguration and map to its unmap, so no two of its
+  pictures are mapped at once and it is reconfigured only while none is;
+  and the picture being copied keeps its decode surface until its unmap,
+  so no later decode is given it. The rule the code follows: a decode may
+  go to NVDEC while another picture of the decoder is mapped, with no more
+  pictures mapped at once than `ulNumOutputSurfaces` and no mapped
+  picture's surface given to a later decode before its unmap (NVIDIA's
+  NVDEC Video Decoder API Programming Guide, version 13.0, sections 4.2.2,
+  4.2.4 and 4.4). ffnvcodec 13.1.15.0's headers say only that
+  `ulNumOutputSurfaces` is the "Maximum number of output surfaces
+  simultaneously mapped".
 - **Handles.** Each is released once, on every path, a panic's unwinding
   included: a mapped picture is unmapped by a guard (`MappedFrame`,
   `nvdec/decoder.rs`), and an NVENC buffer's lock undone by one (`Locked`,
@@ -216,9 +232,9 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   has `AnnexBDecoder::SPARE_PICTURES` (2) beyond its references and the
   picture being decoded, and the session holds no more pictures unlanded than
   that. Pictures land on the session's landing thread, in decode order, while
-  the next is decoded: a copy out holds the decoder's handle only for its map,
-  copies and unmap, and each ask after its decode's status, so NVDEC decodes
-  the next picture meanwhile (`nvdec::decoder`).
+  the next is decoded: a copy out holds the decoder's handle only for each of
+  its calls ("The binding", Threads), so NVDEC decodes the next picture
+  meanwhile, while its copies run too (`nvdec::decoder`).
 
 ## The decoders
 
@@ -499,6 +515,11 @@ unmapped, freed or destroyed until it has.
   - `access_units_decode_in_place_and_land_by_the_gpu_as_they_read_back`
     (`src/nvidia/annex_b/tests.rs`): whole access units decoded in place, each
     picture written by the GPU equal to its read back;
+  - `a_decode_reaches_nvdec_while_the_picture_before_it_is_copied` and
+    `a_decoder_maps_one_picture_at_a_time` (`src/nvidia/annex_b/tests.rs`): a
+    picture's decode returns while the picture before it is mapped and its
+    copies run, into another surface, and no more than one picture of a
+    decoder is mapped at once ("The binding", Threads);
   - `libvpx_streams_decode_to_libvpx_frames` and
     `a_stream_that_starts_after_its_key_frame_decodes_from_the_key_frame`
     (`src/nvidia/annex_b/vp9_tests.rs`): the codec module's two libvpx

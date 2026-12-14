@@ -827,3 +827,132 @@ fn a_kept_decoder_short_of_surfaces_is_given_more_and_decodes_as_one_made() {
         drop((taken_kept, one_made));
     }
 }
+
+/// A picture's copy holds the decoder's handle for each call alone, not while the GPU runs the
+/// copies: the next picture's decode reaches NVDEC while the picture before it is mapped and its
+/// copies run (NVIDIA's NVDEC programming guide 13.0, sections 4.2.4 and 4.4;
+/// `docs/video/nvidia.md`), into another surface than the mapped picture's, which no later decode
+/// takes before its unmap. The first picture's copy waits, once its copies are queued, up to 2 s
+/// for the second's decode to return; a decode that waited for the copy's end shows as that wait
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_decode_reaches_nvdec_while_the_picture_before_it_is_copied() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use crate::nvidia::nvdec::decoder::tests::{COPIES_QUEUED, MAPPED};
+
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    let params = EncodeParams {
+        width: 1920,
+        height: 1080,
+        b_frames: 0,
+        coding_order: false,
+        ..params(EncodeProfile::H264High)
+    };
+    let (sets, units) = encoded(&gpu, &params, 2);
+    let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::H264, &runtime);
+    decoder.parameter_sets(&sets).expect("the parameter sets");
+    let first = (decoder.decode(&units[0]))
+        .expect("the first picture decodes")
+        .expect("a picture");
+    let first_index = first.picture.index();
+    let (queued, copying) = mpsc::channel();
+    let (decoded, decode_returned) = mpsc::channel::<()>();
+    let (waited, copy_waited) = mpsc::channel();
+    *COPIES_QUEUED.lock() = Some(Box::new(move || {
+        queued.send(()).expect("the test waits for the copies");
+        let returned = decode_returned.recv_timeout(Duration::from_secs(2)).is_ok();
+        waited.send(returned).expect("the test asks");
+    }));
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            first
+                .read_back((1920, 1080))
+                .map(|read| read.planes()[0].rows)
+        });
+        (copying.recv_timeout(Duration::from_secs(5))).expect("the first picture's copies queued");
+        let second = (decoder.decode(&units[1]))
+            .expect("the second picture decodes")
+            .expect("a picture");
+        // The copy may have given up waiting already, at base: a send nobody takes then.
+        let _ = decoded.send(());
+        assert!(
+            copy_waited.recv().expect("the copy's wait"),
+            "the second picture's decode returned while the first was mapped and copied"
+        );
+        assert_ne!(
+            second.picture.index(),
+            first_index,
+            "the mapped picture's surface is no later decode's"
+        );
+        assert_eq!(
+            reader.join().expect("the read back").ok(),
+            Some(1080),
+            "the first picture read back whole"
+        );
+        let second = second
+            .read_back((1920, 1080))
+            .map(|read| read.planes()[0].rows);
+        assert_eq!(
+            second.ok(),
+            Some(1080),
+            "the second picture read back whole"
+        );
+    });
+    assert_eq!(MAPPED.lock().1, 1, "one frame mapped at a time");
+}
+
+/// No more of a decoder's pictures are mapped at once than it has output surfaces
+/// (`ulNumOutputSurfaces`, 1): two pictures read back on two threads, the first's copy held
+/// 200 ms once its copies are queued, map one after the other, and both read back whole
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_decoder_maps_one_picture_at_a_time() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use crate::nvidia::nvdec::decoder::tests::{COPIES_QUEUED, MAPPED};
+
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    let params = EncodeParams {
+        width: 1920,
+        height: 1080,
+        b_frames: 0,
+        coding_order: false,
+        ..params(EncodeProfile::H264High)
+    };
+    let (sets, units) = encoded(&gpu, &params, 2);
+    let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::H264, &runtime);
+    decoder.parameter_sets(&sets).expect("the parameter sets");
+    let pictures: Vec<AnnexBPicture> = (units.iter())
+        .map(|unit| decoder.decode(unit).expect("a decode").expect("a picture"))
+        .collect();
+    let (queued, copying) = mpsc::channel();
+    let (_never, held) = mpsc::channel::<()>();
+    *COPIES_QUEUED.lock() = Some(Box::new(move || {
+        queued.send(()).expect("the test waits for the copies");
+        let _ = held.recv_timeout(Duration::from_millis(200));
+    }));
+    let [first, second] = <[AnnexBPicture; 2]>::try_from(pictures)
+        .ok()
+        .expect("two pictures");
+    let rows = std::thread::scope(|scope| {
+        let one = scope.spawn(move || {
+            first
+                .read_back((1920, 1080))
+                .map(|read| read.planes()[0].rows)
+        });
+        (copying.recv_timeout(Duration::from_secs(5))).expect("the first picture's copies queued");
+        let two = scope.spawn(move || {
+            second
+                .read_back((1920, 1080))
+                .map(|read| read.planes()[0].rows)
+        });
+        [one, two].map(|reader| reader.join().expect("a read back").ok())
+    });
+    assert_eq!(rows, [Some(1080), Some(1080)], "both read back whole");
+    assert_eq!(MAPPED.lock().1, 1, "one frame mapped at a time");
+}
