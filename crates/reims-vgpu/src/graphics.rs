@@ -4575,11 +4575,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// A buffer that computes has its dispatches read here ([`Self::hand_prepass`]) only where
     /// what the read finds may have it walked here ([`Self::walks_here_if_made`]); any other has
     /// them read as its job starts on its lane ([`Walk::read_on_lane`]), so the queue's next take
-    /// waits for none of the read. Read here, a GL benchmark's buffers of 1,623 dispatches at the
-    /// median, each 376 KiB, held the thread from their begin to the take of the buffer after them
-    /// for 529 us at the median (p90 838), about 0.3 us a dispatch, while the guest waited in
-    /// `commitAndWaitUntilSubmitted` for that next buffer's `CB_SUBMITTED` (13,354 such buffers
-    /// over the benchmark's run on an RTX 3090 host; the library's trace; measured).
+    /// waits for none of the read. Read here, a GL benchmark's long buffers held the thread from
+    /// their begin to the take of the buffer after them for 529 us at the median (p90 838), about
+    /// 0.3 us a dispatch, while the guest waited in `commitAndWaitUntilSubmitted` for that next
+    /// buffer's `CB_SUBMITTED` (on an RTX 3090 host; the library's trace; measured).
     fn begin_command_buffer(
         self: &Arc<Self>,
         poster: &CompletionPoster,
