@@ -311,10 +311,11 @@ typedef void (*RvgCursorMoveFn)(void *ctx);
 // the process's last device, rvg_graphics_device_quiesce and rvg_graphics_device_snapshot_save,
 // each at most 5 s, the quiesce and the save then refused. With `bell` -1 also the host's own
 // inside rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS) or
-// rvg_graphics_device_reset, where it must not wait for a lock the host holds around that call.
-// The library holds no lock around it that a function of this header waits for, and it may call
-// nothing of the library's. Without it every doorbell write comes through
-// rvg_graphics_device_mmio_write_taking.
+// rvg_graphics_device_reset, where it must not wait for a lock the host holds around that call;
+// and, to route the queues it makes again, the host's own inside
+// rvg_graphics_device_snapshot_load. The library holds no lock around it that a function of
+// this header waits for, and it may call nothing of the library's. Without it every doorbell
+// write comes through rvg_graphics_device_mmio_write_taking.
 typedef bool (*RvgGraphicsRouteDoorbellFn)(void *ctx, uint64_t route, uint32_t ring_id, int32_t bell);
 
 // `route_doorbell_page(ctx, route, page, ring_id, bell)`: as route_doorbell, for a write of
@@ -330,8 +331,9 @@ typedef bool (*RvgGraphicsRouteDoorbellFn)(void *ctx, uint64_t route, uint32_t r
 //
 // Thread: as route_doorbell's, the queue's own thread also dropping the route it asked for where
 // the page was bound to another context meanwhile; with `bell` -1 also inside
-// rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS) or rvg_graphics_device_reset;
-// never inside rvg_graphics_device_doorbell_write. The library holds no lock around it that a
+// rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS, or a DOORBELL_PAGE_BIND write
+// that binds the page to another context) or rvg_graphics_device_reset; never inside
+// rvg_graphics_device_doorbell_write. The library holds no lock around it that a
 // function of this header waits for, and it may call nothing of the library's. Without it the
 // writes of a queue whose process has a page all come through
 // rvg_graphics_device_doorbell_write.
@@ -1242,10 +1244,12 @@ void rvg_graphics_snapshot_free(uint8_t *data, size_t len);
 // Loads a snapshot [`rvg_graphics_device_snapshot_save`] wrote into a device made for it in a
 // new process, before the guest runs: the device's state, the Shared pool's pieces and the
 // Private blocks, each block taken again at its GPU address and given its bytes. It calls
-// `pool_add` on the calling thread for each pool piece, at its guest address, and waits for
-// the GPU's work. A load that succeeds leaves the device running. Bytes that are not a
-// snapshot, and a snapshot whose guest took a device feature this device does not offer,
-// are refused with the device as it was, and any later refusal leaves it stopped.
+// `pool_add` on the calling thread for each pool piece, at its guest address, and
+// `route_doorbell` or `route_doorbell_page` there for each command queue it makes again where
+// the guest took DOORBELL_ASKS, and waits for the GPU's work. A load that succeeds leaves the
+// device running. Bytes that are not a snapshot, and a snapshot whose guest took a device
+// feature this device does not offer, are refused with the device as it was, and any later
+// refusal leaves it stopped.
 // Refusals: RVG_ERR_INVALID_ARGUMENT for NULL `data` with a length, bytes that are not a
 // snapshot or not one of this device's form, a snapshot whose guest took a device feature
 // this device does not offer, and a pool piece with no capture of its block;
