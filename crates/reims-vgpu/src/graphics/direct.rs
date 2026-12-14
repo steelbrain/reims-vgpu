@@ -16,6 +16,10 @@
 //! - where the frame itself rules the plane out: it is not the drawable's size, its colour is not
 //!   the identity, the window draws the guest's cursor or an overlay over it, a write of its
 //!   surface may go around the platform's queue, or its format is not `BGRA8Unorm` ([`Reason`]);
+//! - where an answer of the compositor's the plane waits on has not come: its globals, the plane's
+//!   feedback, or the surface's import (`window-direct-path-pending`). No frame waits for the
+//!   compositor: each asks again, and an answer that never comes keeps every frame on today's
+//!   path, which shows only as that count, counted each frame and logged once;
 //! - where the compositor lists no global the plane needs, composites on another GPU than the
 //!   runtime's, lists the surface's format and modifier in no tranche, or lists it in a tranche
 //!   it may scan out of (the release timing of a scanout is not measured), or refuses the import.
@@ -48,6 +52,7 @@
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
+use std::task::Poll;
 
 use reims_vgpu_vulkan::rt_platform::window_times;
 use reims_vgpu_window::direct::{BufferId, DirectPlane, PlaneLayout};
@@ -86,8 +91,11 @@ pub(crate) enum Reason {
     NoGlobals,
     /// The compositor composites on another GPU than the runtime's.
     OtherDevice,
-    /// No tranche lists the surface's format with its modifier, or no feedback came.
+    /// No tranche lists the surface's format with its modifier.
     NoFormat,
+    /// An answer of the compositor's the plane waits on has not come: its globals, the plane's
+    /// feedback, or the surface's import.
+    Pending,
     /// The compositor refused the surface's import.
     ImportRefused,
     /// A tranche the compositor may scan out of lists the surface's format and modifier.
@@ -117,6 +125,7 @@ impl Reason {
             Reason::NoGlobals => "window-direct-path-no-globals",
             Reason::OtherDevice => "window-direct-path-other-device",
             Reason::NoFormat => "window-direct-path-no-format",
+            Reason::Pending => "window-direct-path-pending",
             Reason::ImportRefused => "window-direct-path-import-refused",
             Reason::Scanout => "window-direct-path-scanout",
             Reason::LateRelease => "window-direct-path-late-release",
@@ -200,15 +209,35 @@ enum Off {
     Forced,
 }
 
+/// Where a surface's import stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Import {
+    /// Asked of the compositor, not yet answered: its buffer.
+    Asked(BufferId),
+    /// Made: its buffer.
+    Made(BufferId),
+    /// Refused, by the compositor or before it was asked.
+    Refused,
+}
+
+impl Import {
+    /// Its buffer, where it has one.
+    fn id(self) -> Option<BufferId> {
+        match self {
+            Import::Asked(id) | Import::Made(id) => Some(id),
+            Import::Refused => None,
+        }
+    }
+}
+
 /// A window's direct route (the module doc).
 pub(crate) struct DirectRoute {
     /// The window's plane.
     plane: Box<dyn DirectPlane>,
     /// Whether the plane is ready, once asked; why not where it is not.
     ready: Option<Result<(), String>>,
-    /// The surfaces imported, by key, oldest first: the buffer, or `None` where the compositor
-    /// refused it.
-    imports: Vec<(u64, Option<BufferId>)>,
+    /// The surfaces imported, by key, oldest first, and where each import stands.
+    imports: Vec<(u64, Import)>,
     /// The buffer the plane shows.
     shown: Option<Showing>,
     /// The buffers a show or a detach replaced, until the compositor releases them.
@@ -383,7 +412,9 @@ impl DirectRoute {
             return Err(reason);
         }
         if self.ready.is_none() {
-            let ready = self.plane.ready();
+            let Poll::Ready(ready) = self.plane.ready() else {
+                return Err(Reason::Pending);
+            };
             if let Err(why) = &ready {
                 log::info!(
                     target: "reims_vgpu::graphics", kind:% = "window-direct-unready";
@@ -398,7 +429,7 @@ impl DirectRoute {
         let layout = candidate.layout;
         let (serial, device, listed, scanout) = {
             let Some(feedback) = self.plane.feedback() else {
-                return Err(Reason::NoFormat);
+                return Err(Reason::Pending);
             };
             let listing: Vec<bool> = (feedback.listing(layout.format, layout.modifier))
                 .map(|t| t.scanout)
@@ -420,38 +451,65 @@ impl DirectRoute {
         if scanout {
             return Err(Reason::Scanout);
         }
-        if let Some(&(_, imported)) = self.imports.iter().find(|(k, _)| *k == candidate.key) {
-            return imported.ok_or(Reason::ImportRefused);
+        let key = candidate.key;
+        if !self.imports.iter().any(|(k, _)| *k == key) {
+            let asked = match (candidate.file)() {
+                Some(file) => self.plane.import(std::os::fd::AsFd::as_fd(&file), &layout),
+                None => Err("no file of the surface's memory".to_owned()),
+            };
+            let import = asked.map_or_else(
+                |why| {
+                    self.import_refused(&why);
+                    Import::Refused
+                },
+                Import::Asked,
+            );
+            self.imports.push((key, import));
+            self.let_go_of_old_imports();
         }
-        let imported = match (candidate.file)() {
-            Some(file) => self.plane.import(std::os::fd::AsFd::as_fd(&file), &layout),
-            None => Err("no file of the surface's memory".to_owned()),
+        let Some(at) = self.imports.iter().position(|(k, _)| *k == key) else {
+            return Err(Reason::ImportRefused);
         };
-        if let Err(why) = &imported
-            && self.first("window-direct-import")
-        {
+        match self.imports[at].1 {
+            Import::Made(id) => Ok(id),
+            Import::Refused => Err(Reason::ImportRefused),
+            Import::Asked(id) => match self.plane.imported(id) {
+                Poll::Pending => Err(Reason::Pending),
+                Poll::Ready(Ok(())) => {
+                    self.imports[at].1 = Import::Made(id);
+                    Ok(id)
+                }
+                Poll::Ready(Err(why)) => {
+                    self.import_refused(&why);
+                    self.imports[at].1 = Import::Refused;
+                    Err(Reason::ImportRefused)
+                }
+            },
+        }
+    }
+
+    /// Logs an import the compositor refused, or the plane did not ask, once a route.
+    fn import_refused(&mut self, why: &str) {
+        if self.first("window-direct-import") {
             log::info!(
                 target: "reims_vgpu::graphics", kind:% = "window-direct-import";
                 "the compositor did not import a surface for the window's plane: {why}"
             );
         }
-        let imported = imported.ok();
-        self.imports.push((candidate.key, imported));
-        self.let_go_of_old_imports();
-        imported.ok_or(Reason::ImportRefused)
     }
 
     /// Lets go of the oldest imports past [`IMPORTS_KEPT`] that the plane neither shows nor
-    /// waits on.
+    /// waits on, the newest never.
     fn let_go_of_old_imports(&mut self) {
         while self.imports.len() > IMPORTS_KEPT {
             let busy = |id: BufferId| (self.shown.iter().chain(&self.replaced)).any(|s| s.id == id);
-            let Some(i) = (self.imports.iter()).position(|(_, id)| id.is_none_or(|id| !busy(id)))
+            let older = &self.imports[..self.imports.len() - 1];
+            let Some(i) = (older.iter()).position(|(_, i)| i.id().is_none_or(|id| !busy(id)))
             else {
                 return;
             };
-            let (_, id) = self.imports.remove(i);
-            if let Some(id) = id {
+            let (_, import) = self.imports.remove(i);
+            if let Some(id) = import.id() {
                 self.plane.forget(id);
             }
         }
@@ -566,6 +624,7 @@ mod tests {
             Reason::NoGlobals,
             Reason::OtherDevice,
             Reason::NoFormat,
+            Reason::Pending,
             Reason::ImportRefused,
             Reason::Scanout,
             Reason::LateRelease,
@@ -832,7 +891,8 @@ mod tests {
     }
 
     /// A compositor that refuses the import (`failed`): each surface's import is asked once, and
-    /// each frame takes today's path, counted; every present is answered on time
+    /// answered once, and each frame takes today's path, counted; every present is answered on
+    /// time
     #[test]
     fn an_import_the_compositor_fails_takes_todays_path() {
         let stand_in = StandIn::new(feedback(false));
@@ -848,7 +908,12 @@ mod tests {
         assert!(
             matches!(
                 kinds[..],
-                [Request::Import(None, _), Request::Import(None, _)]
+                [
+                    Request::Import(Some(a), _),
+                    Request::Failed(fa),
+                    Request::Import(Some(b), _),
+                    Request::Failed(fb),
+                ] if a == fa && b == fb
             ),
             "{kinds:?}"
         );
@@ -908,5 +973,95 @@ mod tests {
         let count = |text: &str| (all.iter()).filter(|(_, _, m)| m.contains(text)).count();
         assert_eq!(count("did not import"), 1, "{all:?}");
         assert_eq!(count(Reason::ImportRefused.code()), 1, "{all:?}");
+    }
+
+    /// A compositor that has not yet sent its globals: each frame takes today's path, counted
+    /// pending and logged once, the plane asked again at each frame and waited on at none, and
+    /// nothing else asked of it; once they come, the frames take the plane. Every present is
+    /// answered on time
+    #[test]
+    fn frames_take_today_s_path_counted_pending_until_the_compositor_s_globals_come() {
+        let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
+        let stand_in = StandIn::new(feedback(false));
+        stand_in.state().globals_unsent = true;
+        let run = guest(&stand_in, Releases::After(R / 50), 8, |r, s| {
+            if r == 5 {
+                s.state().globals_unsent = false;
+            }
+        });
+        on_time(&run);
+        let pending = Took::Today(Some(Reason::Pending));
+        let before = run.took.iter().take_while(|t| **t == pending).count();
+        assert!(before >= 3, "{:?}", run.took);
+        assert!(
+            (run.took[before..].iter()).all(|t| *t == Took::Plane),
+            "{:?}",
+            run.took
+        );
+        assert_eq!(counted(&run, Reason::Pending.code()), before as u64);
+        let all = logs.take();
+        let lines = (all.iter())
+            .filter(|(_, _, m)| m.contains(Reason::Pending.code()))
+            .count();
+        assert_eq!(lines, 1, "{all:?}");
+        assert!(
+            !run.requests[..].iter().any(|(at, _)| *at < 5 * R),
+            "{:?}",
+            run.requests
+        );
+    }
+
+    /// An answer that never comes, the globals', the feedback's or an import's, keeps every frame
+    /// on today's path, counted pending at each, and asks nothing more of the compositor than the
+    /// one import a surface; every present is answered on time
+    #[test]
+    fn an_answer_that_never_comes_keeps_every_frame_on_today_s_path_counted_pending() {
+        let pending = Took::Today(Some(Reason::Pending));
+        let unsent = StandIn::new(feedback(false));
+        unsent.state().globals_unsent = true;
+        let no_feedback = StandIn::default();
+        let unanswered = StandIn::new(feedback(false));
+        unanswered.state().imports_unanswered = true;
+        for (stand_in, imports) in [(unsent, 0), (no_feedback, 0), (unanswered, 2)] {
+            let run = guest(&stand_in, Releases::After(R / 50), 8, |_, _| {});
+            on_time(&run);
+            assert!(run.took.iter().all(|t| *t == pending), "{:?}", run.took);
+            assert_eq!(
+                counted(&run, Reason::Pending.code()),
+                run.took.len() as u64
+            );
+            let asked = (run.requests.iter())
+                .filter(|(_, r)| matches!(r, Request::Import(..)))
+                .count();
+            assert_eq!(asked, imports, "{:?}", run.requests);
+            assert_eq!(asked, run.requests.len(), "{:?}", run.requests);
+        }
+    }
+
+    /// An import the compositor answers at a later frame: the frames before its answer take
+    /// today's path, counted pending, the import asked once a surface; the frames after take the
+    /// plane
+    #[test]
+    fn an_import_answered_at_a_later_frame_takes_the_plane_from_its_answer() {
+        let stand_in = StandIn::new(feedback(false));
+        stand_in.state().imports_unanswered = true;
+        let run = guest(&stand_in, Releases::After(R / 50), 8, |r, s| {
+            if r == 4 {
+                s.state().imports_unanswered = false;
+            }
+        });
+        on_time(&run);
+        let pending = Took::Today(Some(Reason::Pending));
+        let before = run.took.iter().take_while(|t| **t == pending).count();
+        assert!(before >= 2, "{:?}", run.took);
+        assert!(
+            (run.took[before..].iter()).all(|t| *t == Took::Plane),
+            "{:?}",
+            run.took
+        );
+        let imports = (run.requests.iter())
+            .filter(|(_, r)| matches!(r, Request::Import(..)))
+            .count();
+        assert_eq!(imports, 2, "{:?}", run.requests);
     }
 }

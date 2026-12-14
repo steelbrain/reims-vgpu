@@ -2,14 +2,21 @@
 //! over it, that a presented surface's own dma-buf is attached to, with an acquire and a release
 //! point at each show (linux-drm-syncobj-v1), scaled to the window by a viewport (viewporter).
 //!
-//! It is made on the window's render thread, the first time the sink asks it to be ready
+//! It is made on the window's render thread, from the first time the sink asks it to be ready
 //! ([`DirectPlane::ready`]), on an event queue of its own on SDL's display, as the feedback's
-//! read is (`super::feedback`): libwayland-client's calls looked up by name, the core protocol's
-//! interfaces the library's own, and the other protocols' tables written here; no protocol
-//! binding is linked. Its events are taken without waiting at each ask
-//! (`wl_display_dispatch_queue_pending`: SDL's thread reads the connection and queues them), and
-//! by round trips of its queue only where an answer is waited for: at its making, and at each
-//! import, a buffer's `created` or `failed` ([`ROUND_TRIPS`] at most each).
+//! read is (`super::feedback`): libwayland-client's calls looked up by name ([`Calls`]), the core
+//! protocol's interfaces the library's own, and the other protocols' tables written here; no
+//! protocol binding is linked.
+//!
+//! **It waits for nothing.** Its events are taken at each ask without waiting
+//! (`wl_display_dispatch_queue_pending`): SDL's thread reads the connection, which queues each
+//! event on its proxy's queue, the plane's among them (SDL 3.4's `Wayland_PumpEvents` and
+//! `Wayland_WaitEventTimeout` read it). The first `ready` asks for the registry's globals and a
+//! `sync` after them, and answers pending; the first `ready` after the sync's `done` binds the
+//! globals and makes the plane's surface. An `import` asks for its buffer and answers at once;
+//! the first `imported` after the compositor's `created` or `failed` answers it. An answer that
+//! never comes leaves the plane pending, and the window draws its own frames meanwhile, counted
+//! (`reims-vgpu`'s `window-direct-path-pending`).
 //!
 //! **What it binds.** `wl_compositor` (up to version 4, for `damage_buffer`),
 //! `wl_subcompositor`, `wp_viewporter`, `zwp_linux_dmabuf_v1` from version 4 (a surface's
@@ -24,15 +31,16 @@
 //! SDL's window goes (`super::super::sdl_thread::render`): every proxy of it is destroyed, the
 //! plane's surface first among those the compositor shows, then its queue.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::sync::{Arc, OnceLock};
+use std::task::Poll;
 
 use super::feedback::{
     Argument, Array, BIND, Client, DESTROY, DMABUF, FEEDBACK, FEEDBACK_VERSION, GET_REGISTRY,
-    GET_SURFACE_FEEDBACK, Interface, MARSHAL_DESTROY, Message, NO_TYPES, ROUND_TRIPS,
-    RegistryListener, Table, client, global_remove, major_minor,
+    GET_SURFACE_FEEDBACK, Interface, MARSHAL_DESTROY, Message, NO_TYPES, RegistryListener, Table,
+    client, global_remove, library, major_minor,
 };
 use sdl3_sys::everything::{
     SDL_GetPointerProperty, SDL_GetWindowProperties, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
@@ -41,6 +49,74 @@ use sdl3_sys::everything::{
 
 use super::syncobj::{Timeline, render_node_of};
 use crate::direct::{BufferId, DirectPlane, Feedback, Fourcc, MAX_PLANES, PlaneLayout, Tranche};
+
+/// The calls of libwayland-client the plane makes beyond the feedback's read's ([`Client`], which
+/// it reaches through these), and the core protocol's interfaces it makes objects of, the
+/// library's own.
+struct Calls {
+    client: &'static Client,
+    dispatch_queue_pending: DispatchQueuePending,
+    flush: Flush,
+    compositor: *const Interface,
+    subcompositor: *const Interface,
+    subsurface: *const Interface,
+    surface: *const Interface,
+    region: *const Interface,
+    buffer: *const Interface,
+    callback: *const Interface,
+}
+
+/// `wl_display_dispatch_queue_pending`.
+type DispatchQueuePending = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+/// `wl_display_flush`.
+type Flush = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+// SAFETY: function pointers and the library's own interfaces, never written.
+unsafe impl Send for Calls {}
+// SAFETY: as above.
+unsafe impl Sync for Calls {}
+
+impl std::ops::Deref for Calls {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        self.client
+    }
+}
+
+/// The plane's calls, looked up once: `None` where the library or any call is missing.
+fn calls() -> Option<&'static Calls> {
+    static CALLS: OnceLock<Option<Calls>> = OnceLock::new();
+    CALLS
+        .get_or_init(|| {
+            let client = client()?;
+            let lib = library()?;
+            let sym = |name: &CStr| lib.symbol(name);
+            // SAFETY: each symbol is libwayland-client's call or interface of that name, of the C
+            // type it is read as here (wayland-client-core.h, wayland-client-protocol.h).
+            unsafe {
+                Some(Calls {
+                    client,
+                    dispatch_queue_pending: std::mem::transmute::<
+                        *mut c_void,
+                        DispatchQueuePending,
+                    >(sym(c"wl_display_dispatch_queue_pending")?),
+                    flush: std::mem::transmute::<*mut c_void, Flush>(sym(c"wl_display_flush")?),
+                    compositor: sym(c"wl_compositor_interface")?.cast(),
+                    subcompositor: sym(c"wl_subcompositor_interface")?.cast(),
+                    subsurface: sym(c"wl_subsurface_interface")?.cast(),
+                    surface: sym(c"wl_surface_interface")?.cast(),
+                    region: sym(c"wl_region_interface")?.cast(),
+                    buffer: sym(c"wl_buffer_interface")?.cast(),
+                    callback: sym(c"wl_callback_interface")?.cast(),
+                })
+            }
+        })
+        .as_ref()
+}
+
+/// `wl_display.sync`'s opcode.
+const SYNC: u32 = 0;
 
 /// The highest version of `wl_compositor` bound: 4 gives the surface's `damage_buffer`.
 const COMPOSITOR_VERSION: u32 = 4;
@@ -242,7 +318,7 @@ static PARAMS_METHODS: Table<[Message; 3]> = Table([
 
 /// `zwp_linux_buffer_params_v1`, whose `created` event makes a `wl_buffer`: its table names the
 /// library's own `wl_buffer_interface`, so it is made once, at the first plane, and kept.
-fn params_interface(client: &Client) -> &'static Interface {
+fn params_interface(client: &Calls) -> &'static Interface {
     static PARAMS: OnceLock<&'static Table<Interface>> = OnceLock::new();
     let made = PARAMS.get_or_init(|| {
         let types: &'static Table<[*const Interface; 1]> =
@@ -279,7 +355,23 @@ struct Globals {
     viewporter: Option<(u32, u32)>,
     dmabuf: Option<(u32, u32)>,
     syncobj: Option<(u32, u32)>,
+    /// The `sync` asked after the registry is done: every global the registry had is listed.
+    listed: bool,
 }
+
+/// `wl_callback_listener`.
+#[repr(C)]
+struct CallbackListener {
+    done: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
+}
+
+/// The `sync` asked after the registry is done.
+unsafe extern "C" fn listed(data: *mut c_void, _callback: *mut c_void, _serial: u32) {
+    // SAFETY: `data` is the plane's `Globals`, which outlives its queue's dispatches.
+    unsafe { (*data.cast::<Globals>()).listed = true };
+}
+
+static CALLBACK_LISTENER: CallbackListener = CallbackListener { done: listed };
 
 /// A global listed.
 unsafe extern "C" fn global(
@@ -308,7 +400,7 @@ static REGISTRY_LISTENER: RegistryListener = RegistryListener {
     global_remove,
 };
 
-/// What the plane's feedback and imports' listeners gather.
+/// What the plane's feedback's listener gathers.
 #[derive(Default)]
 struct Events {
     /// The feedback's format table: each entry's format and modifier.
@@ -319,9 +411,14 @@ struct Events {
     tranche: Tranche,
     /// The feedback as of its last `done`.
     feedback: Option<Feedback>,
-    /// The buffer an import's `created` made.
+}
+
+/// The compositor's answer to an import, which its params' listener writes.
+#[derive(Default)]
+struct Answer {
+    /// The buffer its `created` made.
     created: Option<*mut c_void>,
-    /// An import's `failed` came.
+    /// Its `failed` came.
     failed: bool,
 }
 
@@ -609,14 +706,15 @@ static FEEDBACK_LISTENER: FeedbackListener = FeedbackListener {
 
 /// An import's buffer is made.
 unsafe extern "C" fn created(data: *mut c_void, _params: *mut c_void, buffer: *mut c_void) {
-    // SAFETY: as `events`'.
-    unsafe { events(data) }.created = Some(buffer);
+    // SAFETY: `data` is the import's `Answer`, which outlives its params, and no other reference
+    // to it is live during the event.
+    unsafe { (*data.cast::<Answer>()).created = Some(buffer) };
 }
 
 /// An import is refused.
 unsafe extern "C" fn failed(data: *mut c_void, _params: *mut c_void) {
-    // SAFETY: as `events`'.
-    unsafe { events(data) }.failed = true;
+    // SAFETY: as `created`'s.
+    unsafe { (*data.cast::<Answer>()).failed = true };
 }
 
 static PARAMS_LISTENER: ParamsListener = ParamsListener { created, failed };
@@ -627,7 +725,7 @@ pub(crate) struct WaylandPlane {
     display: *mut c_void,
     /// SDL's window's surface, the plane's parent.
     parent: *mut c_void,
-    /// The plane, once made; why not, where its making failed.
+    /// The plane, once asked for; why not, where its making failed.
     made: Option<Result<Made, String>>,
 }
 
@@ -636,10 +734,25 @@ pub(crate) struct WaylandPlane {
 // from any thread.
 unsafe impl Send for WaylandPlane {}
 
+/// Where a buffer's import stands.
+#[derive(Clone, Copy)]
+enum Import {
+    /// Asked: its params, and the answer their listener writes, an allocation of the plane's own,
+    /// freed with the params, reached only through this pointer.
+    Asked(*mut c_void, *mut Answer),
+    /// Made (`created`): its `wl_buffer`.
+    Made(*mut c_void),
+    /// Refused (`failed`).
+    Failed,
+}
+
 /// A buffer the plane imported.
 struct Buffer {
-    /// Its `wl_buffer`.
-    proxy: *mut c_void,
+    /// Where its import stands.
+    import: Import,
+    /// Let go of before its import was answered: it goes once the answer comes, as a buffer the
+    /// compositor makes after its params went would be one the plane never learns of.
+    forgotten: bool,
     /// Its release timeline.
     release: Timeline,
     /// The timeline's `wp_linux_drm_syncobj_timeline_v1`.
@@ -648,12 +761,16 @@ struct Buffer {
     point: u64,
 }
 
-/// The plane, made.
+/// The plane, asked for and, once its globals came, made.
 struct Made {
-    client: &'static Client,
+    client: &'static Calls,
     queue: *mut c_void,
     wrapper: *mut c_void,
     registry: *mut c_void,
+    /// The `sync` asked after the registry, until its `done` is taken.
+    sync: *mut c_void,
+    /// Its globals are bound and its surface made.
+    made: bool,
     /// What the registry's listener gathers: an allocation of the plane's own, freed at its drop,
     /// reached only through this pointer, the listener's `data`.
     globals: *mut Globals,
@@ -685,7 +802,7 @@ struct Made {
 }
 
 impl WaylandPlane {
-    /// A plane over `parent`, a `wl_surface` of `display`, made at its first `ready`.
+    /// A plane over `parent`, a `wl_surface` of `display`, asked for at its first `ready`.
     ///
     /// # Safety
     ///
@@ -700,12 +817,14 @@ impl WaylandPlane {
 
     /// The plane, made.
     fn made(&mut self) -> Option<&mut Made> {
-        self.made.as_mut().and_then(|m| m.as_mut().ok())
+        (self.made.as_mut())
+            .and_then(|m| m.as_mut().ok())
+            .filter(|m| m.made)
     }
 }
 
-/// A plane over SDL's `window`'s Wayland surface, made at its first ready; `None` where the window
-/// is not on Wayland.
+/// A plane over SDL's `window`'s Wayland surface, asked for at its first ready; `None` where the
+/// window is not on Wayland.
 ///
 /// # Safety
 ///
@@ -735,8 +854,8 @@ pub(crate) unsafe fn plane_of(window: *mut SDL_Window) -> Option<Box<dyn DirectP
 }
 
 impl Made {
-    /// The plane's events: its listeners write them only inside the plane's own dispatches and
-    /// round trips, none of which runs while the reference lives.
+    /// The plane's events: its listeners write them only inside the plane's own dispatches, none
+    /// of which runs while the reference lives.
     fn events(&mut self) -> &mut Events {
         // SAFETY: the plane's own allocation, live until its drop, and no listener runs while the
         // reference lives (above).
@@ -784,10 +903,58 @@ impl Made {
         }
     }
 
-    /// A round trip of the plane's queue: whether the connection still answers.
-    fn round_trip(&self, display: *mut c_void) -> bool {
+    /// Takes the compositor's events read so far, waiting for none, and the imports' answers
+    /// among them: whether the connection still answers.
+    fn dispatch(&mut self, display: *mut c_void) -> bool {
         // SAFETY: SDL's live display and the plane's queue.
-        unsafe { (self.client.roundtrip_queue)(display, self.queue) >= 0 }
+        let alive = unsafe { (self.client.dispatch_queue_pending)(display, self.queue) >= 0 };
+        for slot in 0..self.buffers.len() {
+            let Some(Buffer {
+                import: Import::Asked(params, answer),
+                forgotten,
+                ..
+            }) = self.buffers[slot]
+            else {
+                continue;
+            };
+            // SAFETY: the import's answer, live while its params are, written only by their
+            // listener inside the plane's dispatches.
+            let (created, failed) = unsafe { ((*answer).created, (*answer).failed) };
+            if created.is_none() && !failed {
+                continue;
+            }
+            // SAFETY: the import's params, answered, used no more, and their answer with them.
+            unsafe {
+                self.destroy(params, DESTROY);
+                drop(Box::from_raw(answer));
+            }
+            if let Some(buffer) = self.buffers[slot].as_mut() {
+                buffer.import = created.map_or(Import::Failed, Import::Made);
+            }
+            if forgotten {
+                self.let_go(slot);
+            }
+        }
+        alive
+    }
+
+    /// Lets go of the buffer in `slot`: each of its proxies is destroyed, and its slot freed.
+    fn let_go(&mut self, slot: usize) {
+        let Some(buffer) = self.buffers.get_mut(slot).and_then(Option::take) else {
+            return;
+        };
+        // SAFETY: the buffer's own proxies, used no more, and its params' answer with them.
+        unsafe {
+            match buffer.import {
+                Import::Asked(params, answer) => {
+                    self.destroy(params, DESTROY);
+                    drop(Box::from_raw(answer));
+                }
+                Import::Made(proxy) => self.destroy(proxy, DESTROY),
+                Import::Failed => {}
+            }
+            self.destroy(buffer.timeline, DESTROY);
+        }
     }
 
     /// Sends what was asked.
@@ -902,13 +1069,14 @@ impl Made {
     }
 }
 
-/// The plane made over `parent` on `display`: why not, where a global is missing or a step fails.
+/// The plane asked for on `display`: its queue, the registry and a `sync` after it, sent, the
+/// plane made at the first [`finish`] after the sync's `done`; why not, where a step fails.
 ///
 /// # Safety
 ///
-/// `display` and `parent` are SDL's, live.
-unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String> {
-    let client = client().ok_or("libwayland-client lacks a call the plane makes")?;
+/// `display` is SDL's, live.
+unsafe fn ask(display: *mut c_void) -> Result<Made, String> {
+    let client = calls().ok_or("libwayland-client lacks a call the plane makes")?;
     // SAFETY: SDL's live display; every proxy below is of the plane's queue and is destroyed by
     // `Made`'s drop.
     unsafe {
@@ -927,6 +1095,8 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
             queue,
             wrapper,
             registry: std::ptr::null_mut(),
+            sync: std::ptr::null_mut(),
+            made: false,
             globals: Box::into_raw(Box::default()),
             compositor: std::ptr::null_mut(),
             compositor_version: 1,
@@ -966,9 +1136,45 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
             (&raw const REGISTRY_LISTENER).cast(),
             globals,
         );
-        if !made.round_trip(display) {
-            return Err("the connection failed".into());
+        let mut args = [Argument {
+            o: std::ptr::null_mut(),
+        }];
+        made.sync = (client.marshal)(
+            wrapper,
+            SYNC,
+            client.callback,
+            (client.proxy_version)(wrapper),
+            0,
+            args.as_mut_ptr(),
+        );
+        if made.sync.is_null() {
+            return Err("no sync".into());
         }
+        (client.add_listener)(made.sync, (&raw const CALLBACK_LISTENER).cast(), globals);
+        made.flush(display);
+        Ok(made)
+    }
+}
+
+/// Makes the plane `made` over `parent` once its globals came: binds them, and makes its
+/// surface, subsurface, viewport, syncobj surface and feedback, sent. Why not, where a global is
+/// missing or a step fails.
+///
+/// # Safety
+///
+/// `display` and `parent` are SDL's, live, and the sync's `done` came.
+unsafe fn finish(
+    made: &mut Made,
+    display: *mut c_void,
+    parent: *mut c_void,
+) -> Result<(), String> {
+    let client = made.client;
+    // SAFETY: the sync's own proxy, answered and used no more; the plane's own allocation of its
+    // globals, which no listener writes while it is read; every proxy below is of the plane's
+    // queue and is destroyed by `Made`'s drop.
+    unsafe {
+        (client.proxy_destroy)(made.sync);
+        made.sync = std::ptr::null_mut();
         let g = &*made.globals;
         let wanted = [
             ("wl_compositor", g.compositor, 1),
@@ -1113,31 +1319,66 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
         }
         let events = made.events.cast::<c_void>();
         (client.add_listener)(made.feedback, (&raw const FEEDBACK_LISTENER).cast(), events);
-        for _ in 0..ROUND_TRIPS {
-            if made.events().feedback.is_some() || !made.round_trip(display) {
-                break;
-            }
-        }
-        Ok(made)
+        made.flush(display);
+        made.made = true;
+        Ok(())
     }
 }
 
 impl DirectPlane for WaylandPlane {
-    fn ready(&mut self) -> Result<(), String> {
+    fn ready(&mut self) -> Poll<Result<(), String>> {
         let (display, parent) = (self.display, self.parent);
-        // SAFETY: SDL's live display and window surface (`new`).
-        let made = self
-            .made
-            .get_or_insert_with(|| unsafe { make(display, parent) });
-        made.as_ref().map(|_| ()).map_err(Clone::clone)
+        // SAFETY: SDL's live display (`new`).
+        let asked = self.made.get_or_insert_with(|| unsafe { ask(display) });
+        let answer = match &mut *asked {
+            Err(why) => return Poll::Ready(Err(why.clone())),
+            Ok(made) if made.made => return Poll::Ready(Ok(())),
+            Ok(made) => {
+                let alive = made.dispatch(display);
+                // SAFETY: the plane's own allocation, which no listener writes while it is read.
+                let listed = unsafe { (*made.globals).listed };
+                if !alive {
+                    Err("the connection failed".to_owned())
+                } else if !listed {
+                    return Poll::Pending;
+                } else {
+                    // SAFETY: SDL's live display and window surface (`new`); the sync is done.
+                    unsafe { finish(made, display, parent) }
+                }
+            }
+        };
+        if let Err(why) = &answer {
+            *asked = Err(why.clone());
+        }
+        Poll::Ready(answer)
     }
 
     fn feedback(&mut self) -> Option<&Feedback> {
         let display = self.display;
         let made = self.made()?;
-        // SAFETY: SDL's live display and the plane's queue.
-        unsafe { (made.client.dispatch_queue_pending)(display, made.queue) };
+        made.dispatch(display);
         made.events().feedback.as_ref()
+    }
+
+    fn imported(&mut self, id: BufferId) -> Poll<Result<(), String>> {
+        let display = self.display;
+        let Some(made) = self.made() else {
+            return Poll::Ready(Err("the plane is not made".into()));
+        };
+        made.dispatch(display);
+        let import = (made.buffers.get(id as usize))
+            .and_then(Option::as_ref)
+            .map(|b| b.import);
+        match import {
+            None => Poll::Ready(Err(format!("no buffer {id}"))),
+            Some(Import::Asked(..)) => Poll::Pending,
+            Some(Import::Made(_)) => Poll::Ready(Ok(())),
+            Some(Import::Failed) => {
+                made.let_go(id as usize);
+                made.flush(display);
+                Poll::Ready(Err("the compositor refused the import (failed)".into()))
+            }
+        }
     }
 
     fn import(&mut self, fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String> {
@@ -1167,10 +1408,14 @@ impl DirectPlane for WaylandPlane {
             .map(|a| Arc::clone(&a.0))
             .ok_or("no node")?;
         let release = Timeline::new(&node).ok_or("the kernel refused a syncobj")?;
+        let timeline = made.import_timeline(&release);
+        if timeline.is_null() {
+            return Err("the release timeline was not imported".into());
+        }
         let client = made.client;
-        // SAFETY: the plane's live dmabuf global; the params proxy is destroyed below, and its
-        // listener's data, the plane's events, outlives it.
-        let buffer = unsafe {
+        // SAFETY: the plane's live dmabuf global; the params proxy and its listener's data, the
+        // import's answer, go together once it is answered, or with the buffer's slot.
+        let (params, answer) = unsafe {
             let mut args = [Argument {
                 o: std::ptr::null_mut(),
             }];
@@ -1182,12 +1427,11 @@ impl DirectPlane for WaylandPlane {
                 &mut args,
             );
             if params.is_null() {
+                made.destroy(timeline, DESTROY);
                 return Err("no buffer params".into());
             }
-            made.events().created = None;
-            made.events().failed = false;
-            let events = made.events.cast::<c_void>();
-            (client.add_listener)(params, (&raw const PARAMS_LISTENER).cast(), events);
+            let answer = Box::into_raw(Box::<Answer>::default());
+            (client.add_listener)(params, (&raw const PARAMS_LISTENER).cast(), answer.cast());
             // One `add` a memory plane, each with the dma-buf's file, which libwayland
             // duplicates as it sends it.
             for (index, &(offset, stride)) in (0_u32..).zip(layout.parts()) {
@@ -1228,32 +1472,13 @@ impl DirectPlane for WaylandPlane {
                 FEEDBACK_VERSION,
                 &mut create,
             );
-            for _ in 0..ROUND_TRIPS {
-                if made.events().created.is_some()
-                    || made.events().failed
-                    || !made.round_trip(display)
-                {
-                    break;
-                }
-            }
-            made.destroy(params, DESTROY);
-            let events = made.events();
-            match (events.created.take(), events.failed) {
-                (Some(buffer), _) => buffer,
-                (None, true) => return Err("the compositor refused the import (failed)".into()),
-                (None, false) => return Err("the compositor did not answer the import".into()),
-            }
+            (params, answer)
         };
-        let timeline = made.import_timeline(&release);
-        if timeline.is_null() {
-            // SAFETY: the buffer just made, never shown.
-            unsafe { made.destroy(buffer, DESTROY) };
-            return Err("the release timeline was not imported".into());
-        }
         let slot = take_slot(
             &mut made.buffers,
             Buffer {
-                proxy: buffer,
+                import: Import::Asked(params, answer),
+                forgotten: false,
                 release,
                 timeline,
                 point: 0,
@@ -1269,6 +1494,9 @@ impl DirectPlane for WaylandPlane {
         let display = self.display;
         let (width, height) = destination(size)?;
         let made = self.made()?;
+        let Import::Made(proxy) = made.buffers.get(id as usize)?.as_ref()?.import else {
+            return None;
+        };
         if made.size != Some(size) {
             let mut args = [Argument { i: width }, Argument { i: height }];
             // SAFETY: the plane's live viewport and surface; a region of its own queue.
@@ -1297,7 +1525,7 @@ impl DirectPlane for WaylandPlane {
         };
         let buffer = made.buffers.get_mut(id as usize)?.as_mut()?;
         buffer.point += 1;
-        let (proxy, timeline, point) = (buffer.proxy, buffer.timeline, buffer.point);
+        let (timeline, point) = (buffer.timeline, buffer.point);
         // SAFETY: the plane's live surface and a buffer of its queue.
         unsafe {
             let version = (made.client.proxy_version)(made.surface);
@@ -1365,13 +1593,13 @@ impl DirectPlane for WaylandPlane {
     fn forget(&mut self, id: BufferId) {
         let display = self.display;
         let Some(made) = self.made() else { return };
-        let Some(buffer) = made.buffers.get_mut(id as usize).and_then(Option::take) else {
+        let Some(buffer) = made.buffers.get_mut(id as usize).and_then(Option::as_mut) else {
             return;
         };
-        // SAFETY: the buffer's own proxies, used no more.
-        unsafe {
-            made.destroy(buffer.proxy, DESTROY);
-            made.destroy(buffer.timeline, DESTROY);
+        if matches!(buffer.import, Import::Asked(..)) {
+            buffer.forgotten = true;
+        } else {
+            made.let_go(id as usize);
         }
         made.flush(display);
     }
@@ -1382,9 +1610,11 @@ impl Drop for Made {
         // SAFETY: every proxy is the plane's own, destroyed once, the plane's surface before the
         // objects it names, the queue last.
         unsafe {
-            for buffer in std::mem::take(&mut self.buffers).into_iter().flatten() {
-                self.destroy(buffer.proxy, DESTROY);
-                self.destroy(buffer.timeline, DESTROY);
+            for slot in 0..self.buffers.len() {
+                self.let_go(slot);
+            }
+            if !self.sync.is_null() {
+                (self.client.proxy_destroy)(self.sync);
             }
             self.destroy(self.feedback, DESTROY);
             self.destroy(self.syncobj_surface, DESTROY);

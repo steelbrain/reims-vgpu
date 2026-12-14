@@ -5,6 +5,7 @@
 
 use std::os::fd::BorrowedFd;
 use std::sync::Arc;
+use std::task::Poll;
 
 use reims_vgpu_vulkan::core::sync::{Mutex, MutexGuard};
 
@@ -13,8 +14,10 @@ use super::{BufferId, DirectPlane, Feedback, PlaneLayout};
 /// A request the plane made of the stand-in, in the order made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// A buffer imported, by the number it got, or refused (`None`).
+    /// A buffer's import asked, by the number it got, or refused before it was asked (`None`).
     Import(Option<BufferId>, PlaneLayout),
+    /// A buffer's import answered `failed`, the buffer let go of.
+    Failed(BufferId),
     /// A buffer shown at a size, with its release point.
     Show {
         /// The buffer.
@@ -42,10 +45,14 @@ pub enum Request {
 pub struct State {
     /// What it does not list, where it lacks a global: `ready`'s answer.
     pub missing: Option<String>,
+    /// It has not yet sent its globals: `ready` answers `Pending`.
+    pub globals_unsent: bool,
     /// The feedback it has sent for the plane's surface.
     pub feedback: Option<Feedback>,
     /// It refuses every import (`failed`).
     pub refuses_imports: bool,
+    /// It has not yet answered the imports asked: `imported` answers `Pending`.
+    pub imports_unanswered: bool,
     /// The requests made of it, in order.
     pub requests: Vec<Request>,
     /// How many calls the plane made of it, of every kind: its readiness, feedback and releases
@@ -119,9 +126,13 @@ struct Plane {
 }
 
 impl DirectPlane for Plane {
-    fn ready(&mut self) -> Result<(), String> {
-        self.stand_in.state().calls += 1;
-        self.stand_in.state().missing.clone().map_or(Ok(()), Err)
+    fn ready(&mut self) -> Poll<Result<(), String>> {
+        let mut state = self.stand_in.state();
+        state.calls += 1;
+        if state.globals_unsent {
+            return Poll::Pending;
+        }
+        Poll::Ready(state.missing.clone().map_or(Ok(()), Err))
     }
 
     fn feedback(&mut self) -> Option<&Feedback> {
@@ -133,14 +144,23 @@ impl DirectPlane for Plane {
     fn import(&mut self, _fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String> {
         let mut state = self.stand_in.state();
         state.calls += 1;
-        if state.refuses_imports {
-            state.requests.push(Request::Import(None, *layout));
-            return Err("the stand-in refuses every import".into());
-        }
         let id = BufferId::try_from(state.timelines.len()).unwrap_or(BufferId::MAX);
         state.timelines.push((0, 0));
         state.requests.push(Request::Import(Some(id), *layout));
         Ok(id)
+    }
+
+    fn imported(&mut self, id: BufferId) -> Poll<Result<(), String>> {
+        let mut state = self.stand_in.state();
+        state.calls += 1;
+        if state.imports_unanswered {
+            Poll::Pending
+        } else if state.refuses_imports {
+            state.requests.push(Request::Failed(id));
+            Poll::Ready(Err("the stand-in refuses every import".into()))
+        } else {
+            Poll::Ready(Ok(()))
+        }
     }
 
     fn show(&mut self, id: BufferId, size: (u32, u32)) -> Option<u64> {
@@ -197,8 +217,9 @@ mod tests {
         std::fs::File::open("/dev/null").expect("/dev/null")
     }
 
-    /// The stand-in answers as scripted, hands out a release point a show, takes a release only
-    /// from the test or the host's force, and records every request in order
+    /// The stand-in answers as scripted, its globals and imports at once or not yet, hands out a
+    /// release point a show, takes a release only from the test or the host's force, and records
+    /// every request in order
     #[test]
     fn the_stand_in_answers_as_scripted_and_records_each_request() {
         use std::os::fd::AsFd as _;
@@ -213,11 +234,12 @@ mod tests {
         };
         let stand_in = StandIn::new(feedback.clone());
         let mut plane = stand_in.plane();
-        assert_eq!(plane.ready(), Ok(()));
+        assert_eq!(plane.ready(), Poll::Ready(Ok(())));
         assert_eq!(plane.feedback(), Some(&feedback));
         let file = file();
-        let a = plane.import(file.as_fd(), &LAYOUT).expect("created");
-        let b = plane.import(file.as_fd(), &LAYOUT).expect("created");
+        let a = plane.import(file.as_fd(), &LAYOUT).expect("asked");
+        let b = plane.import(file.as_fd(), &LAYOUT).expect("asked");
+        assert_eq!(plane.imported(a), Poll::Ready(Ok(())));
         assert_eq!(plane.show(a, (8, 4)), Some(1));
         assert_eq!(plane.show(b, (8, 4)), Some(1));
         assert_eq!(plane.show(a, (8, 4)), Some(2));
@@ -257,8 +279,15 @@ mod tests {
         stand_in.send_feedback(Feedback::default());
         assert_eq!(plane.feedback().map(|f| f.serial), Some(2), "a change");
         stand_in.state().missing = Some("wp_viewporter".into());
-        assert!(plane.ready().is_err());
+        assert!(matches!(plane.ready(), Poll::Ready(Err(_))));
+        stand_in.state().globals_unsent = true;
+        assert_eq!(plane.ready(), Poll::Pending);
+        stand_in.state().imports_unanswered = true;
+        let c = plane.import(file.as_fd(), &LAYOUT).expect("asked");
+        assert_eq!(plane.imported(c), Poll::Pending);
+        stand_in.state().imports_unanswered = false;
         stand_in.state().refuses_imports = true;
-        assert!(plane.import(file.as_fd(), &LAYOUT).is_err());
+        assert!(matches!(plane.imported(c), Poll::Ready(Err(_))));
+        assert_eq!(stand_in.requests().last(), Some(&Request::Failed(c)));
     }
 }

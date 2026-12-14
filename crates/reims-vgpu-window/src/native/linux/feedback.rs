@@ -186,8 +186,8 @@ pub(super) static FEEDBACK: Table<Interface> = Table(Interface {
     events: FEEDBACK_EVENTS.0.as_ptr(),
 });
 
-/// The calls of libwayland-client this module and the window's plane (`super::plane`) make, and
-/// the core protocol's interfaces, the library's own.
+/// The calls of libwayland-client this module makes, and `wl_registry`'s interface, the
+/// library's own; the window's plane (`super::plane`) looks up the rest of what it makes itself.
 pub(super) struct Client {
     pub(super) create_queue: ProxyToProxy,
     pub(super) queue_destroy: OfProxy,
@@ -197,17 +197,9 @@ pub(super) struct Client {
     pub(super) marshal: Marshal,
     pub(super) add_listener: AddListener,
     pub(super) roundtrip_queue: RoundtripQueue,
-    pub(super) dispatch_queue_pending: RoundtripQueue,
-    pub(super) flush: Flush,
     pub(super) proxy_destroy: OfProxy,
     pub(super) proxy_version: ProxyVersion,
     pub(super) registry: *const Interface,
-    pub(super) compositor: *const Interface,
-    pub(super) subcompositor: *const Interface,
-    pub(super) subsurface: *const Interface,
-    pub(super) surface: *const Interface,
-    pub(super) region: *const Interface,
-    pub(super) buffer: *const Interface,
 }
 
 /// `wl_display_create_queue` and `wl_proxy_create_wrapper`.
@@ -228,10 +220,8 @@ pub(super) type Marshal = unsafe extern "C" fn(
 /// `wl_proxy_add_listener`.
 pub(super) type AddListener =
     unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> c_int;
-/// `wl_display_roundtrip_queue` and `wl_display_dispatch_queue_pending`.
+/// `wl_display_roundtrip_queue`.
 pub(super) type RoundtripQueue = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
-/// `wl_display_flush`.
-pub(super) type Flush = unsafe extern "C" fn(*mut c_void) -> c_int;
 /// `wl_proxy_get_version`.
 pub(super) type ProxyVersion = unsafe extern "C" fn(*mut c_void) -> u32;
 
@@ -251,27 +241,39 @@ pub(super) const DESTROY: u32 = 0;
 /// `WL_MARSHAL_FLAG_DESTROY`.
 pub(super) const MARSHAL_DESTROY: u32 = 1;
 
+/// libwayland-client, the library SDL opened for Wayland, opened again by its name, which answers
+/// the same library: `None` where it is not loaded and cannot be. It stays loaded for the process,
+/// as SDL's own opening keeps it.
+pub(super) fn library() -> Option<Library> {
+    // SAFETY: a library name; the handle is never closed.
+    let lib = unsafe {
+        libc::dlopen(
+            c"libwayland-client.so.0".as_ptr(),
+            libc::RTLD_NOW | libc::RTLD_LOCAL,
+        )
+    };
+    (!lib.is_null()).then_some(Library(lib))
+}
+
+/// An open handle of libwayland-client ([`library`]).
+pub(super) struct Library(*mut c_void);
+
+impl Library {
+    /// The library's symbol `name`; `None` where it has none.
+    pub(super) fn symbol(&self, name: &CStr) -> Option<*mut c_void> {
+        // SAFETY: a live handle and a symbol name.
+        let p = unsafe { libc::dlsym(self.0, name.as_ptr()) };
+        (!p.is_null()).then_some(p)
+    }
+}
+
 /// libwayland-client's calls, looked up once: `None` where the library or any call is missing.
 pub(super) fn client() -> Option<&'static Client> {
     static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            // SAFETY: the library SDL opened for Wayland, opened again by its name; it stays
-            // loaded for the process, as SDL's own opening keeps it.
-            let lib = unsafe {
-                libc::dlopen(
-                    c"libwayland-client.so.0".as_ptr(),
-                    libc::RTLD_NOW | libc::RTLD_LOCAL,
-                )
-            };
-            if lib.is_null() {
-                return None;
-            }
-            let sym = |name: &CStr| {
-                // SAFETY: a live handle and a symbol name.
-                let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
-                (!p.is_null()).then_some(p)
-            };
+            let lib = library()?;
+            let sym = |name: &CStr| lib.symbol(name);
             // SAFETY: each symbol is libwayland-client's call of that name, of the C type it is
             // read as here (wayland-client-core.h).
             unsafe {
@@ -300,10 +302,6 @@ pub(super) fn client() -> Option<&'static Client> {
                     roundtrip_queue: std::mem::transmute::<*mut c_void, RoundtripQueue>(sym(
                         c"wl_display_roundtrip_queue",
                     )?),
-                    dispatch_queue_pending: std::mem::transmute::<*mut c_void, RoundtripQueue>(
-                        sym(c"wl_display_dispatch_queue_pending")?,
-                    ),
-                    flush: std::mem::transmute::<*mut c_void, Flush>(sym(c"wl_display_flush")?),
                     proxy_destroy: std::mem::transmute::<*mut c_void, OfProxy>(sym(
                         c"wl_proxy_destroy",
                     )?),
@@ -311,12 +309,6 @@ pub(super) fn client() -> Option<&'static Client> {
                         c"wl_proxy_get_version",
                     )?),
                     registry: sym(c"wl_registry_interface")?.cast(),
-                    compositor: sym(c"wl_compositor_interface")?.cast(),
-                    subcompositor: sym(c"wl_subcompositor_interface")?.cast(),
-                    subsurface: sym(c"wl_subsurface_interface")?.cast(),
-                    surface: sym(c"wl_surface_interface")?.cast(),
-                    region: sym(c"wl_region_interface")?.cast(),
-                    buffer: sym(c"wl_buffer_interface")?.cast(),
                 })
             }
         })

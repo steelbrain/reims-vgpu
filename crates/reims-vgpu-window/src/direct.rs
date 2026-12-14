@@ -25,6 +25,7 @@
 pub mod stand_in;
 
 use std::os::fd::BorrowedFd;
+use std::task::Poll;
 
 /// A DRM format code (`drm_fourcc.h`).
 pub type Fourcc = u32;
@@ -121,24 +122,31 @@ impl Feedback {
 pub type BufferId = u32;
 
 /// A plane the compositor shows a buffer on over the window (the module doc). Each call is made
-/// on the window's render thread, and waits for the compositor only where it says so.
+/// on the window's render thread, and none waits for the compositor: an answer the compositor has
+/// not sent yet is `Poll::Pending`, asked again at a later frame, and one it never sends leaves
+/// the plane pending.
 pub trait DirectPlane: Send {
-    /// Readies the plane at the first ask: the compositor's globals bound and the plane's surface
-    /// made, waiting for a round trip of the compositor's. `Err` names what the compositor does not
-    /// list (a global, or one of too old a version), or the step that failed; asked again, it
-    /// answers the same.
-    fn ready(&mut self) -> Result<(), String>;
+    /// Readies the plane, waiting for nothing: the first ask asks the compositor for its globals;
+    /// an ask once they came binds them and makes the plane's surface. `Pending` until they come;
+    /// then `Err` names what the compositor does not list (a global, or one of too old a version),
+    /// or the step that failed; asked again, it answers the same.
+    fn ready(&mut self) -> Poll<Result<(), String>>;
 
     /// Takes the compositor's events read so far, waiting for none, and answers its latest
     /// feedback for the plane's surface; `None` before its first. Once ready only.
     fn feedback(&mut self) -> Option<&Feedback>;
 
-    /// Imports the dma-buf `fd` of `layout` as a buffer the plane can show, waiting for the
-    /// compositor's answer: its number where the compositor made it (`created`), why not where it
-    /// did not (`failed`, or no answer), or where the import would be a protocol error, which
-    /// would end the connection the window shares, and is not asked (a format and modifier the
-    /// feedback does not list, a size under 1, a memory plane out of the dma-buf).
+    /// Asks the compositor to import the dma-buf `fd` of `layout` as a buffer the plane can show,
+    /// waiting for nothing: the buffer's number, whose answer [`DirectPlane::imported`] takes; why
+    /// not where a step failed, or where the import would be a protocol error, which would end the
+    /// connection the window shares, and nothing is asked (a format and modifier the feedback does
+    /// not list, a size under 1, a memory plane out of the dma-buf).
     fn import(&mut self, fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String>;
+
+    /// The compositor's answer to buffer `id`'s import, taking its events read so far and waiting
+    /// for none: `Pending` until it comes, `Ok` where the compositor made the buffer (`created`),
+    /// and `Err` where it did not (`failed`), the buffer let go of with it.
+    fn imported(&mut self, id: BufferId) -> Poll<Result<(), String>>;
 
     /// Shows buffer `id` over the window, scaled to `size` (the window's size in its surface's
     /// own units, a point each), its acquire point signalled now: the point of its release
@@ -157,6 +165,6 @@ pub trait DirectPlane: Send {
     /// module doc); nothing where none is shown.
     fn detach(&mut self);
 
-    /// Lets go of buffer `id`: the compositor is told it goes.
+    /// Lets go of buffer `id`: the compositor is told it goes, once it answered its import.
     fn forget(&mut self, id: BufferId);
 }
