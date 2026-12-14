@@ -265,7 +265,9 @@ fn on_vulkan_the_let_go_waits_for_a_callback_blocked_on_the_releasers_lock_only_
 /// Every graphics device on the process's platform holds the rewrite of the degradation counts
 /// ([`CountsRewrite`]), the plain constructor's as the C API's ([`GraphicsDevice::with_platform`]):
 /// one thread while either of two lives, the second sharing the first's, and none once both
-/// dropped, the last drop waiting for its end; a device on a test's platform holds none
+/// dropped, the last drop waiting for its end; a device on a test's platform holds none. It
+/// counts the process's threads, so it holds only where no other test runs in its process:
+/// under nextest, which runs each test in a process of its own, not under `cargo test`
 #[test]
 fn on_vulkan_devices_on_the_process_s_platform_share_one_counts_rewrite_ended_by_the_last_drop() {
     let config = || GraphicsConfig {

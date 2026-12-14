@@ -20,7 +20,9 @@ unsafe extern "C-unwind" fn destroy(_ctx: *mut c_void) {}
 unsafe extern "C-unwind" fn raise(_ctx: *mut c_void, _vector: u32) {}
 
 /// The C API's create of a headless device starts one thread of the counts' rewrite, and the
-/// device's release ends it
+/// device's release ends it. It counts the process's threads, so it holds only where no other
+/// test runs in its process: under nextest, which runs each test in a process of its own, and
+/// under `cargo test` while it is its binary's one test
 #[test]
 fn the_c_api_s_create_starts_the_counts_rewrite_and_the_release_ends_it() {
     let callbacks = RvgGraphicsCallbacks {
