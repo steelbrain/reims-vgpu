@@ -699,7 +699,9 @@ pub(crate) struct PresentAnswers<A> {
 struct AnswersState<A> {
     /// The device's refreshes so far.
     refreshes: u64,
-    /// The time between the device's last two refreshes, once there were two.
+    /// The time between the device's last two refreshes, once there were two: the window's
+    /// direct route's refresh (`super::direct`), Linux's alone.
+    #[cfg(target_os = "linux")]
     refresh_period: Option<Duration>,
     /// When the host was told of the last of them.
     last_refresh: Option<MonoTime>,
@@ -1205,6 +1207,7 @@ impl<A> PresentAnswers<A> {
             state: Mutex::new(AnswersState {
                 refreshes: 0,
                 last_refresh: None,
+                #[cfg(target_os = "linux")]
                 refresh_period: None,
                 next: 0,
                 owed: VecDeque::new(),
@@ -1281,13 +1284,7 @@ impl<A: Answer> PresentAnswers<A> {
 
     /// The time between the device's last two refreshes, once there were two: a refresh of the
     /// window's screen, whose rate the guest's mode runs at.
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(
-            dead_code,
-            reason = "only Linux's window has a plane (`super::direct`)"
-        )
-    )]
+    #[cfg(target_os = "linux")]
     pub(crate) fn refresh_period(&self) -> Option<Duration> {
         self.state.lock().refresh_period
     }
@@ -1356,6 +1353,7 @@ impl<A: Answer> PresentAnswers<A> {
         let answers: Vec<A> = {
             let mut state = self.state.lock();
             state.refreshes += 1;
+            #[cfg(target_os = "linux")]
             if let Some(last) = state.last_refresh {
                 state.refresh_period = Some(at.saturating_duration_since(last));
             }

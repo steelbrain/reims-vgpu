@@ -559,7 +559,9 @@ struct Made {
     queue: *mut c_void,
     wrapper: *mut c_void,
     registry: *mut c_void,
-    globals: Box<Globals>,
+    /// What the registry's listener gathers: an allocation of the plane's own, freed at its drop,
+    /// reached only through this pointer, the listener's `data`.
+    globals: *mut Globals,
     compositor: *mut c_void,
     compositor_version: u32,
     subcompositor: *mut c_void,
@@ -572,7 +574,9 @@ struct Made {
     viewport: *mut c_void,
     syncobj_surface: *mut c_void,
     feedback: *mut c_void,
-    events: Box<Events>,
+    /// What the feedback's and imports' listeners gather: an allocation of the plane's own, freed
+    /// at its drop, reached only through this pointer, the listeners' `data` ([`Made::events`]).
+    events: *mut Events,
     /// The render node its timelines are on, and the acquire timeline with its proxy and last
     /// point, made at the first import.
     acquire: Option<(Arc<File>, Timeline, *mut c_void, u64)>,
@@ -636,6 +640,14 @@ pub(crate) unsafe fn plane_of(window: *mut SDL_Window) -> Option<Box<dyn DirectP
 }
 
 impl Made {
+    /// The plane's events: its listeners write them only inside the plane's own dispatches and
+    /// round trips, none of which runs while the reference lives.
+    fn events(&mut self) -> &mut Events {
+        // SAFETY: the plane's own allocation, live until its drop, and no listener runs while the
+        // reference lives (above).
+        unsafe { &mut *self.events }
+    }
+
     /// `marshal` of `proxy`'s request `opcode` with `args`, making a proxy of `interface` of
     /// `version` where it names one.
     ///
@@ -820,7 +832,7 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
             queue,
             wrapper,
             registry: std::ptr::null_mut(),
-            globals: Box::default(),
+            globals: Box::into_raw(Box::default()),
             compositor: std::ptr::null_mut(),
             compositor_version: 1,
             subcompositor: std::ptr::null_mut(),
@@ -832,7 +844,7 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
             viewport: std::ptr::null_mut(),
             syncobj_surface: std::ptr::null_mut(),
             feedback: std::ptr::null_mut(),
-            events: Box::default(),
+            events: Box::into_raw(Box::default()),
             acquire: None,
             buffers: Vec::new(),
             size: None,
@@ -853,7 +865,7 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
         if made.registry.is_null() {
             return Err("no registry".into());
         }
-        let globals = (&raw mut *made.globals).cast::<c_void>();
+        let globals = made.globals.cast::<c_void>();
         (client.add_listener)(
             made.registry,
             (&raw const REGISTRY_LISTENER).cast(),
@@ -928,7 +940,7 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
         {
             return Err("a global's binding failed".into());
         }
-        // The plane's surface, under SDL's, taking no input (the module doc).
+        // The plane's surface, above SDL's, taking no input (the module doc).
         let mut args = [Argument {
             o: std::ptr::null_mut(),
         }];
@@ -1004,10 +1016,10 @@ unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String
         if made.viewport.is_null() || made.syncobj_surface.is_null() || made.feedback.is_null() {
             return Err("no viewport, syncobj surface or feedback".into());
         }
-        let events = (&raw mut *made.events).cast::<c_void>();
+        let events = made.events.cast::<c_void>();
         (client.add_listener)(made.feedback, (&raw const FEEDBACK_LISTENER).cast(), events);
         for _ in 0..ROUND_TRIPS {
-            if made.events.feedback.is_some() || !made.round_trip(display) {
+            if made.events().feedback.is_some() || !made.round_trip(display) {
                 break;
             }
         }
@@ -1030,14 +1042,14 @@ impl DirectPlane for WaylandPlane {
         let made = self.made()?;
         // SAFETY: SDL's live display and the plane's queue.
         unsafe { (made.client.dispatch_queue_pending)(display, made.queue) };
-        made.events.feedback.as_ref()
+        made.events().feedback.as_ref()
     }
 
     fn import(&mut self, fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String> {
         let display = self.display;
         let made = self.made().ok_or("the plane is not made")?;
         if made.acquire.is_none() {
-            let device = (made.events.feedback.as_ref())
+            let device = (made.events().feedback.as_ref())
                 .map(|f| f.main_device)
                 .ok_or("no feedback")?;
             let node = render_node_of(device)
@@ -1072,9 +1084,9 @@ impl DirectPlane for WaylandPlane {
             if params.is_null() {
                 return Err("no buffer params".into());
             }
-            made.events.created = None;
-            made.events.failed = false;
-            let events = (&raw mut *made.events).cast::<c_void>();
+            made.events().created = None;
+            made.events().failed = false;
+            let events = made.events.cast::<c_void>();
             (client.add_listener)(params, (&raw const PARAMS_LISTENER).cast(), events);
             let mut add = [
                 Argument { h: fd.as_raw_fd() },
@@ -1113,13 +1125,16 @@ impl DirectPlane for WaylandPlane {
                 &mut create,
             );
             for _ in 0..ROUND_TRIPS {
-                if made.events.created.is_some() || made.events.failed || !made.round_trip(display)
+                if made.events().created.is_some()
+                    || made.events().failed
+                    || !made.round_trip(display)
                 {
                     break;
                 }
             }
             made.destroy(params, DESTROY);
-            match (made.events.created.take(), made.events.failed) {
+            let events = made.events();
+            match (events.created.take(), events.failed) {
                 (Some(buffer), _) => buffer,
                 (None, true) => return Err("the compositor refused the import (failed)".into()),
                 (None, false) => return Err("the compositor did not answer the import".into()),
@@ -1289,6 +1304,9 @@ impl Drop for Made {
             }
             (self.client.wrapper_destroy)(self.wrapper);
             (self.client.queue_destroy)(self.queue);
+            // The listeners' data, now that no proxy or queue of the plane is left to dispatch.
+            drop(Box::from_raw(self.events));
+            drop(Box::from_raw(self.globals));
         }
     }
 }
