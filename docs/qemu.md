@@ -1177,11 +1177,12 @@ reims-ctl makes. A VM whose settings name no controller, as those of a VM
 made before NVMe was the default do, has it on AHCI until a start with no
 installer attached moves it to NVMe and names NVMe in the settings; settings
 that name another controller keep it ("x86-64 macOS guests: the disk on
-NVMe"). AHCI and NVMe drop the TRIMs the guest sends (QEMU's
-default `discard=ignore`); virtio passes them to the image (`discard=unmap`,
-which on a Linux host keeps a qcow2 version 3 image's clusters:
-`discard-no-unref=on`, "x86-64 macOS guests: the disk on virtio") and has an
-iothread of its own. On AHCI the guest's flush (FLUSH CACHE
+NVMe"). AHCI drops the TRIMs the guest sends (QEMU's default
+`discard=ignore`). NVMe and virtio pass them to a qcow2 image of version 3,
+which keeps their clusters (`discard=unmap,discard-no-unref=on`, "x86-64
+macOS guests: the disk on NVMe"); for any other image NVMe drops them and
+virtio passes them on freeing their clusters. Virtio has an iothread of its
+own. On AHCI the guest's flush (FLUSH CACHE
 EXT) is not queued: an x86-64 macOS 26.7.2 guest started no other disk
 command while one ran, over 1,069 to 1,368
 flushes a boot. On NVMe it went on reading and writing during its flushes
@@ -1553,6 +1554,14 @@ App launches were within each other's spread (5.83 s against 6.05 s). An
 earlier measurement on SATA, against QEMU's synchronous pool before the
 fork's, had native AIO ahead; against the fork's pool on SATA it is not
 measured.
+
+The space the guest frees stays in the image's file on a Windows host. NVMe
+drops the guest's TRIMs there, and virtio passes them on, freeing their
+clusters in the image for its next writes; but QEMU's `block/file-win32.c`
+has no discard, so no TRIM punches the file. reims-ctl gives a Windows host's
+disk no `discard-no-unref`, which keeps a TRIMmed cluster in the image marked
+to read as zeros ("x86-64 macOS guests: the disk on NVMe"): it is not run,
+as no Windows host has booted with it.
 
 ### Windows hosts: guest RAM in a section
 
@@ -3305,9 +3314,10 @@ status port about 33,000 times a second until its timeout.
 ### x86-64 macOS guests: the disk on NVMe
 
 A VM reims-ctl makes has its system disk on QEMU's `nvme` device of its
-own at slot 10, on SATA's drive options (`crates/reims-ctl/src/create.rs`,
-`crates/reims-ctl/src/qemu.rs`). A VM whose settings choose SATA
-(`disk_controller = "ahci"`) has it on ICH9's AHCI controller. So does a VM
+own at slot 10, on SATA's drive options but for the guest's TRIMs
+(`crates/reims-ctl/src/create.rs`, `crates/reims-ctl/src/qemu.rs`). A VM
+whose settings choose SATA (`disk_controller = "ahci"`) has it on ICH9's AHCI
+controller. So does a VM
 whose settings name no controller, as those of a VM made before NVMe was the
 default do, while an installer is attached; its first start without one
 moves the disk to NVMe and saves `disk_controller = "nvme"` in its settings
@@ -3319,7 +3329,26 @@ runs, with the disk on NVMe. An older reims-ctl that saves the settings drops
 `disk_controller = "ahci"`, which it took for the default, so after such a
 save a VM set to SATA moves at its next start. The move frees AHCI port 3: of
 three host disks the VM is given (`crates/reims-ctl/src/disks.rs`), the
-third goes from port 5 to port 3. On NVMe the disk's drive and device are:
+third goes from port 5 to port 3. On NVMe, on a Linux host, the drive and
+device of a qcow2 image of version 3, as every disk reims-ctl makes is, are:
+
+```sh
+-drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap,discard-no-unref=on \
+-device nvme,drive=disk,serial=reims-ctl,addr=0xa
+```
+
+The guest's TRIMs (NVMe's Dataset Management deallocations) reach the image,
+which keeps each whole cluster they cover in its place, its L2 entry marked
+to read as zeros and its refcount as it was, and QEMU punches the cluster's
+range out of the image's file (`fallocate`'s `PUNCH_HOLE`, which keeps the
+file's length): the host gets the space back, and the guest's next write
+there lands in the same cluster. A whole cluster the guest TRIMs then reads
+as zeros, as the namespace tells the guest a deallocated block does (its
+DLFEAT, `hw/nvme/ns.c`), where without the option it read what it held. A
+TRIM of part of a cluster changes nothing and reads as before
+(`qcow2_co_pdiscard`). On a Windows host, and for an image of version 2,
+which QEMU refuses with `discard-no-unref` (`block/qcow2.c`), the drive has
+neither option and drops the guest's TRIMs:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M \
@@ -3390,7 +3419,8 @@ reached the menu in 40 s and listed the NVMe disk in Disk Utility (job
 20143). No boot with that set was watched past 13 minutes, so whether its
 Recovery came up at last, and without the disk, as reported, was not seen.
 reims-ctl made new VMs on SATA from that report until NVMe became the
-default again, with its drive without `discard=unmap` (below).
+default again, with its drive without `discard=unmap` (below), which it kept
+until it took `discard-no-unref=on` beside it on Linux hosts (above).
 
 **Measured** on 2026-11-12, six cold boots of macOS 26.7.2 (25G332) on
 the Lexar NM620's host (above), three with the disk on NVMe and three on AHCI, in
@@ -3442,17 +3472,43 @@ each figure is per boot, the two rounds in order:
   launch took 3.13 and 2.59 s, and its next two 2.85 and 2.40 s. With
   `discard=unmap`, sequential writes took 1,355 MB/s.
 
-Without `discard=unmap` the image keeps the space the guest frees, as on
-AHCI. **Measured** on 2026-11-12 on a host whose home is btrfs as this
-one's, from reflink clones of a macOS 26.7.2 disk on NVMe (jobs
-m3-max-21375 and 21412): a 4 GiB file written, synced and deleted came
+Without `discard=unmap`, as on a Windows host and for a version 2 image
+now, the image keeps the space the guest frees, as on AHCI. **Measured** on
+2026-11-12 on a host whose home is btrfs as this one's, from reflink clones
+of a macOS 26.7.2 disk on NVMe (jobs m3-max-21375 and 21412): a 4 GiB file
+written, synced and deleted came
 back to the host within 60 s with `discard=unmap`, and not at all without
 it. Without it the guest's next writes reuse that space: a second 4 GiB
 file took 0.1 GiB more on the host, written over blocks the guest had
 freed and the image still held.
 
+**Measured** on 2026-12-13, on the Lexar NM620 under btrfs as above, with
+the library on an RTX 5080, six cold boots of macOS 26.7.2 in turn, each
+from a reflink clone of one disk (job m3-max-98943), with the drive on NVMe
+three ways: without discard, with `discard=unmap`, and with
+`discard=unmap,discard-no-unref=on`, two boots each. Each boot wrote and
+synced a 4 GiB file, deleted and synced it, and stayed 60 s idle, while a
+4 KiB write with an `fsync` every 100 ms timed the guest's disk. Waits as
+above, of 300 ms or more, each figure per boot:
+- Without discard: no wait in the boots or after the deletes, the longest
+  timed write 566 and 72 ms, and none of the 4 GiB came back to the host.
+- With `discard=unmap`: one boot had a wait of 1.75 s in the boot and 8
+  after the delete, the longest 3.34 s, with a timed write of 7.6 s; the
+  other had none, the longest timed write 119 ms. Each gave the host back
+  3.99 GiB. A discard waited for the image file's `fdatasync`, under the
+  image's lock, 6 times after each delete.
+- With `discard-no-unref=on`: no wait in the boots, 1 (0.61 s) and 2 (0.65
+  and 0.31 s) after the deletes, the longest timed write 520 and 599 ms.
+  They gave the host back 4.0 and 3.99 GiB, and no discard waited for an
+  `fdatasync`. Two of the three waits began with a guest flush whose
+  `fdatasync` ran while a hole was being punched, and one with a host write
+  that took 0.65 s.
+
 **Unknown**: how NVMe and AHCI compare on a host whose SSD shows no waits
-(the Samsung 970 EVO Plus, above).
+(the Samsung 970 EVO Plus, above); how the three NVMe drives' waits compare
+on an image that shares no extents with another file, as a user's does,
+where these boots ran on reflink clones; and anything of
+`discard-no-unref` on a Windows host, where no run has used it.
 
 ### x86-64 macOS guests: the disk on virtio
 

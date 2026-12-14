@@ -268,13 +268,18 @@ macOS gets that 2 ms from its own driver for the VM's sound device, which report
 whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we
 don't have yet. We don't know of a workaround.
 
-## Deleting files in macOS doesn't make the VM's disk file smaller
+## On a Windows host, deleting files in macOS doesn't make the VM's disk file smaller
 
-A VM's disk file grows as macOS writes to it, and keeps its size when you delete files in the
-guest: we don't pass macOS's TRIM requests on to the file, because on one of our Linux test hosts
-they held the guest's disk still for seconds at a time. macOS writes new files over the space it
-freed, so the file grows to about the most the guest has held at once, and no further. In our
-test, a new 4 GiB file took only 0.1 GiB more on the host, written over space macOS had freed.
+A VM's disk file grows as macOS writes to it. On a Linux host, space you free in an Intel Mac VM
+goes back to the host: in our test, a 4 GiB file deleted in macOS gave the host back 4 GiB. The
+file's size as listed stays the same; what it takes on your disk (`du`) shrinks.
+
+On a Windows host the file keeps the space: QEMU on Windows can't give a file's space back while
+the VM runs, and we haven't tested the option that marks freed space on a Windows host yet.
+macOS writes new files over the space it freed, so the file grows to about the most the guest
+has held at once, and no further. In our test, a new 4 GiB file took only 0.1 GiB more on the
+host, written over space macOS had freed. The same holds on a Linux host for a disk image in
+qcow2's older version 2 format, which reims-ctl never makes but you may have brought in.
 
 ## VMs made before NVMe became the default move their disk to NVMe
 

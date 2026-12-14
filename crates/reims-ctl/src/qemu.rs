@@ -587,16 +587,24 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         disk.push_str(",cache.no-flush=on");
     }
     match q.controller() {
-        // On SATA's drive options: the guest's TRIMs are dropped, as SATA's are, since passed to
-        // the image they held the guest's disk for seconds on btrfs (docs/qemu.md, "x86-64 macOS
-        // guests: the disk on NVMe"). QEMU's NVMe controller needs a serial, and without an
-        // address takes slot 3, virtio-net's.
-        DiskController::Nvme => push(&[
-            "-drive",
-            &disk,
-            "-device",
-            "nvme,drive=disk,serial=reims-ctl,addr=0xa",
-        ]),
+        // The guest's TRIMs reach the image where it keeps their clusters
+        // ([`keeps_trimmed_clusters`]). Elsewhere they are dropped, as SATA's are, since passed
+        // to the image freeing their clusters they held the guest's disk for seconds on btrfs
+        // (docs/qemu.md, "x86-64 macOS guests: the disk on NVMe"). QEMU's NVMe controller needs
+        // a serial, and without an address takes slot 3, virtio-net's.
+        DiskController::Nvme => {
+            let drive = if keeps_trimmed_clusters(c, ctx) {
+                format!("{disk},discard=unmap,discard-no-unref=on")
+            } else {
+                disk
+            };
+            push(&[
+                "-drive",
+                &drive,
+                "-device",
+                "nvme,drive=disk,serial=reims-ctl,addr=0xa",
+            ])
+        }
         DiskController::Ahci => push(&[
             "-drive",
             &disk,
@@ -2675,8 +2683,9 @@ pub(crate) mod tests {
         assert!(!has_sound(&vm, mac()) && !has_sound(&vm, linux()));
     }
 
-    /// A disk on NVMe is on a controller of its own at slot 10, with SATA's drive options; with
-    /// no installer or host disks, AHCI is omitted and OpenCore attaches over NVMe at slot 11.
+    /// A disk on NVMe is on a controller of its own at slot 10, and on a Linux host a qcow2
+    /// version 3 image takes the guest's TRIMs keeping their clusters; with no installer or host
+    /// disks, AHCI is omitted and OpenCore attaches over NVMe at slot 11.
     #[test]
     fn a_disk_on_nvme_has_a_controller_of_its_own() {
         let mut vm = q35_vm();
@@ -2697,7 +2706,7 @@ pub(crate) mod tests {
             &a,
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M",
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,discard=unmap,discard-no-unref=on",
                 "-device",
                 "nvme,drive=disk,serial=reims-ctl,addr=0xa",
             ]
@@ -2792,9 +2801,9 @@ pub(crate) mod tests {
     }
 
     /// The system disk keeps the clusters the guest TRIMs only as a qcow2 image of version 3 on a
-    /// Linux host. On Windows, at version 2, where its header doesn't read and as a raw image,
-    /// virtio passes the guest's TRIMs on to free their clusters and NVMe drops them, as before:
-    /// QEMU refuses a version 2 image with `discard-no-unref`.
+    /// Linux host, on virtio and on NVMe. On Windows, at version 2, where its header doesn't read
+    /// and as a raw image, virtio passes the guest's TRIMs on to free their clusters and NVMe
+    /// drops them, as before: QEMU refuses a version 2 image with `discard-no-unref`.
     #[test]
     fn a_disk_keeps_trimmed_clusters_only_at_qcow2_v3_on_linux() {
         let windows = Host {
@@ -2823,7 +2832,10 @@ pub(crate) mod tests {
             drive(linux(), Some(3), DiskController::Virtio, false),
             format!("{qcow2},discard=unmap,discard-no-unref=on")
         );
-        assert_eq!(drive(linux(), Some(3), DiskController::Nvme, false), qcow2);
+        assert_eq!(
+            drive(linux(), Some(3), DiskController::Nvme, false),
+            format!("{qcow2},discard=unmap,discard-no-unref=on")
+        );
         for (host, version) in [(windows, Some(3)), (linux(), Some(2)), (linux(), None)] {
             let at = format!("{host:?}, version {version:?}");
             assert_eq!(
@@ -2912,7 +2924,7 @@ pub(crate) mod tests {
             &a,
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on"
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on,discard=unmap,discard-no-unref=on"
             ]
         ));
     }
