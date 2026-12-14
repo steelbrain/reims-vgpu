@@ -8419,8 +8419,10 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   requires the executable's path to be under `/Library/GPUBundles`, so the
   exemption follows the installed bundle and a byte-identical copy of it placed
   elsewhere is not trusted — the same pinning the install writes carry. No
-  boot-args and no SIP relaxation are involved — the guest boots
-  with SIP fully enabled (measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1: desktop
+  boot-arg of ours and no SIP relaxation are involved (the boot-args an
+  x86-64 VM boots with are reims-util's, `keepsyms=1 tlbto_us=0 vti=9` in
+  every OpenCore image it makes, and none of them is the gate's) — the guest
+  boots with SIP fully enabled (measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1: desktop
   composites on our Metal device and Safari WebGL renders, `csrutil` enabled).
   `/Library/GPUBundles` itself comes with every install: the data-volume
   template on the sealed system volume holds it, already restricted and of
@@ -9073,8 +9075,8 @@ builds a pipe), and refuses the rest.
   is settled: the install kext gives the bundle the rootless storage class so
   Metal trusts its path, and answers the library-validation, mmap and signature
   MAC checks for it by its code-directory hash, so WindowServer composites on
-  our Metal device and Safari WebGL renders with SIP fully on and no boot-args
-  ("Trusted-bundle gate", above; measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1). Open:
+  our Metal device and Safari WebGL renders with SIP fully on and no boot-arg
+  of ours ("Trusted-bundle gate", above; measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1). Open:
   the exact IOGPU accelerator user-client ABI our kext exposes, settled by a
   guest experiment.
 - **IOSurface details:** whether the device-cache sync runs on every CPU
