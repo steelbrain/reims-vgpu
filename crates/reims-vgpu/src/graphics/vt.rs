@@ -646,7 +646,10 @@ pub(super) fn layout_of(record: &RgfxVtSurface) -> Result<SurfaceLayout, String>
 /// in ([`PixelFormat`]): a tile session starts only on a stream of pictures the arm decodes
 /// (`reims_vgpu_video::paravirt`'s decoder refuses the rest at the session's `dsts`), and its
 /// `TDrs` names their format.
-fn region_layout(layout: &SurfaceLayout, region: TileRegion) -> Result<SurfaceLayout, String> {
+pub(super) fn region_layout(
+    layout: &SurfaceLayout,
+    region: TileRegion,
+) -> Result<SurfaceLayout, String> {
     let format = layout.pixel_format;
     let Some(pixels) = PixelFormat::from_fourcc(format) else {
         return Err(format!("tiles in '{format}'"));

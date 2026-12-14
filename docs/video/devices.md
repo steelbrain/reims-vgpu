@@ -127,7 +127,12 @@ least of 512, 1024, 2048 and 4096 bytes that makes the luma plane's rows whole p
 (`output_row_alignment` in `paravirt/decoder.rs`, which says what it costs), and a tile session's
 `TDrs` for planes on a page and rows of 512. So the chroma plane lies whole rows after the luma,
 and radeonsi and iHD write each picture into the buffer in place, by their video processing
-([vaapi.md](vaapi.md), zero copy). The 64-byte rows and 256-byte planes asked before put the
+([vaapi.md](vaapi.md), zero copy). A tile right of the first column in a buffer's bottom row has
+a chroma plane whose whole last row runs past the buffer, though its samples end inside it: where
+a driver writes whole rows into its target (VA-API's in place), a target is taken only where it
+holds that row, and where our code copies the rows (the NVDEC arm, the VA-API arm's GPU copy, the
+Mac's), the bound is the last row's samples (the NVDEC arm's `GuestTarget::of_copies`,
+`core/device_memory.rs`). The 64-byte rows and 256-byte planes asked before put the
 luma plane 512 bytes into the buffer's first page, as the guest's CoreVideo lays it out
 (**measured** in an arm64 macOS 26 guest, 2026-12-03, m3-max-84840), which iHD writes no picture
 into: on the Iris Xe every picture of H.264 at 1080p and HEVC at 1080p and 4K, 8 and 10 bits,

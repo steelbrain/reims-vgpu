@@ -116,10 +116,11 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_video::codec::{PictureStart, vp9};
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::device_memory::{
-    DeviceImports, GuestTarget, MemoryIdentity, TargetPlane,
+    DeviceImports, DeviceMemory, GuestTarget, MemoryIdentity, TargetPlane,
 };
 use reims_vgpu_video::core::device_wait::KeptMark;
 use reims_vgpu_video::core::runtime::Runtime;
+use reims_vgpu_video::core::surfaces::SurfaceLayout;
 use reims_vgpu_video::nvidia::{
     AnnexBCodec, AnnexBDecoder, AnnexBPicture, ChromaFormat, DecodeCapabilities, DevicePlane,
     EncodeProfileSupport, Gpu, GpuSelector, ImportedBuffer, MemoryPlane, NvdecCodec, ReadPlane,
@@ -1391,8 +1392,7 @@ impl<P: Platform> NvGuestDecoder<P> {
                 .crop_within(x, y, width, height)
                 .map_err(VideoError::Unsupported)?;
         }
-        let target =
-            GuestTarget::new(&output.layout, output.memory).map_err(VideoError::Unsupported)?;
+        let target = landing_target(&output.layout, output.memory)?;
         let sample = picture.bytes_per_sample();
         if target.pixel_format().bytes_per_sample() != sample {
             return Err(VideoError::Unsupported(format!(
@@ -1579,6 +1579,19 @@ impl<P: Platform> Drop for NvGuestDecoder<P> {
             );
         }
     }
+}
+
+/// The target a picture lands in: `layout` over `memory`, each plane bounded by its last row's
+/// samples ([`GuestTarget::of_copies`]), as every way the arm lands a picture writes each row's
+/// samples alone: CUDA's copies (`AnnexBPicture::write_into`, bounded so again), the 4:4:4
+/// gather's words ([`gathers`]) and the CPU's copy ([`copy_planes`], [`interleave_planes`]). So
+/// a tile of the surface's bottom row right of its first column, whose whole last row runs past
+/// the surface, lands as any picture. `Unsupported` says why not.
+fn landing_target<'a>(
+    layout: &SurfaceLayout,
+    memory: &'a dyn DeviceMemory,
+) -> Result<GuestTarget<'a>, VideoError> {
+    GuestTarget::of_copies(layout, memory).map_err(VideoError::Unsupported)
 }
 
 /// Copies the rows `read` holds, luma then chroma, into `planes` of `surface`, the surface's
