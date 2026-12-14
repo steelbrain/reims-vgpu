@@ -6533,7 +6533,7 @@ const VT_LENDS: reims_vgpu_vulkan::answer::MadeCodes = reims_vgpu_vulkan::answer
     live_most: "vt-lends-live-most",
 };
 
-/// The lends the host's `rels` gave back, sent ([`VT_LENDS`]).
+/// The lends the host's `rels` gave back, sent ([`VT_LENDS`]). No degradation.
 const VT_LENDS_GIVEN_BACK: &str = "vt-lends-given-back";
 
 /// The lends the host dropped without letting go of them ([`GuestSurface`]): no `rels` named

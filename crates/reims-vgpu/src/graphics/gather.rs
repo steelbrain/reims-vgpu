@@ -65,11 +65,12 @@ use super::video_host::OutOfUse;
 const GATHER_KERNEL: &str = "videoGather444";
 
 /// The code of a 4:4:4 picture the GPU wrote into a surface's two planes (the module doc),
-/// counted per picture by [`Gatherer::gather`].
+/// counted per picture by [`Gatherer::gather`]. One GPU pass a picture that a Mac does not make.
 pub(crate) const GATHERED_CODE: &str = "video-pictures-gpu-gathered";
 
 /// The code of a pass that ended in an error once its wait returned (the module doc), its picture
-/// failing: counted per pass by [`Gatherer::gather`], its first of each kind logged.
+/// failing: counted per pass by [`Gatherer::gather`], its first of each kind logged. A failure
+/// path.
 pub(crate) const FAILED_CODE: &str = "video-gpu-gathers-failed";
 
 /// The threads of a dispatch's threadgroup, along a row.

@@ -68,7 +68,8 @@ use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read};
 
 /// The kinds a buffer's escape is counted as, by the act that noted it, at its
 /// `RGFX_BUFFER_ESCAPED_*` value: the app's read of its `gpuAddress`, an argument encoder's write,
-/// the app's read of a texture's `gpuResourceID`, a residency set's add.
+/// the app's read of a texture's `gpuResourceID`, a residency set's add. No degradation
+/// (docs/graphics-kext/design.md, "A buffer's escaped identity").
 pub(crate) const ESCAPED_BY: [&str; 4] = [
     "buffer-escaped-gpu-address",
     "buffer-escaped-argument-encoder",
@@ -77,15 +78,17 @@ pub(crate) const ESCAPED_BY: [&str; 4] = [
 ];
 
 /// The kind an escaped buffer made over a copy of its pages ([`NoCopy::ReadOnlyPages`]) is
-/// counted as too, beside its act's.
+/// counted as too, beside its act's. No degradation (docs/graphics-kext/design.md, "A buffer's
+/// escaped identity").
 pub(crate) const ESCAPED_COPIES: &str = "buffer-escaped-read-only-pages";
 
 /// The kind each no-copy buffer made ([`Escape::made`]) is counted as: those the escapes are a
-/// share of.
+/// share of. No degradation (docs/graphics-kext/design.md, "A buffer's escaped identity").
 pub(crate) const NO_COPY_BUFFERS: &str = "no-copy-buffers";
 
 /// The kind each command buffer begun of a process that holds an escaped buffer over a copy of
-/// its pages is counted as ([`GraphicsDecoder::escaped_copy_commit`]).
+/// its pages is counted as ([`GraphicsDecoder::escaped_copy_commit`]). No degradation
+/// (docs/graphics-kext/design.md, "A buffer's escaped identity").
 pub(crate) const ESCAPED_COPY_COMMITS: &str = "escaped-copy-commits";
 
 /// The counter of [`ESCAPED_COPY_COMMITS`], counted at each command buffer begun with no lock

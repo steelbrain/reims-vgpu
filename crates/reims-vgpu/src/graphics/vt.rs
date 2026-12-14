@@ -99,7 +99,8 @@ pub(super) const VT_ENCODER_OPEN_FAILED: &str = "vt-encoder-open-failed";
 pub(crate) const GPU_COPIED: &str = "video-vt-pictures-gpu-copied";
 
 /// The counts' code of the KiB of the planes' rows the GPU copied into a surface the guest lent
-/// ([`GPU_COPIED`]), counted per picture. No Windows arm copies so.
+/// ([`GPU_COPIED`]), counted per picture. No Windows arm copies so. One GPU pass a picture that a
+/// Mac does not make.
 #[cfg(unix)]
 pub(crate) const GPU_COPIED_KIB: &str = "video-vt-gpu-copied-kib";
 

@@ -77,11 +77,11 @@ const STACK: usize = 256 * 1024;
 /// The trim line's kind, which makes the line once per kind (`core::logging`).
 const KIND: &str = "heap trimmed";
 
-/// The counts line's code for the trims run.
+/// The counts line's code for the trims run. No degradation.
 const TRIMS: &str = "heap-trims";
-/// The counts line's code for the trims' time, in microseconds.
+/// The counts line's code for the trims' time, in microseconds. No degradation.
 const TRIM_US: &str = "heap-trim-us";
-/// The counts line's code for the resident KiB the trims handed back.
+/// The counts line's code for the resident KiB the trims handed back. No degradation.
 const RETURNED_KIB: &str = "heap-trim-returned-kib";
 
 /// The process's trims (the module docs).

@@ -56,7 +56,7 @@ const MTL_CB_ERROR_DOMAIN: &str = "MTLCommandBufferErrorDomain";
 
 /// The counts code of a completion record posted with each error status and code the host gives
 /// a failed command buffer, `(status, code, counts code)`; a record of any other pair counts as
-/// [`FAILED_OTHER`] ([`failed_code`]).
+/// [`FAILED_OTHER`] ([`failed_code`]). A diagnostic of what the guest is told, no degradation.
 pub(crate) const FAILED_CODES: [(u32, i64, &str); 6] = [
     (
         RGFX_CB_INTERNAL,
@@ -92,7 +92,8 @@ pub(crate) const FAILED_CODES: [(u32, i64, &str); 6] = [
 
 /// The counts code of a completion record posted with an error status and code that
 /// [`FAILED_CODES`] does not name: Metal's not permitted, memoryless, device removed and stack
-/// overflow, which the Vulkan platform never gives.
+/// overflow, which the Vulkan platform never gives. A diagnostic of what the guest is told, no
+/// degradation.
 pub(crate) const FAILED_OTHER: &str = "command-buffers-failed-other";
 
 /// The counts code of a completion record posted with the error `status` and `code`.

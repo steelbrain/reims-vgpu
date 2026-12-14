@@ -139,7 +139,8 @@ pub const UNALIGNED_CODE: &str = "rt-pool-block-unaligned";
 
 /// The code of the bytes of the guest's takes refused as the pool's range held no room for them
 /// (`takes`; [`PoolConfig::sized`]: at most the guest's RAM), counted by the byte. The first such
-/// take of a boot is logged with the guest's RAM.
+/// take of a boot is logged with the guest's RAM. The bound's gap: docs/accuracy-ledger.md,
+/// "Shared memory past the guest's RAM".
 pub const FULL_REFUSED_BYTES_CODE: &str = "pool-full-refused-bytes";
 
 /// The code of the bytes the take workers zeroed through their pieces' mappings (`takes`),

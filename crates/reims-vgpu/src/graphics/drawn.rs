@@ -74,10 +74,11 @@ use reims_vgpu_vulkan::core::platform::resource::ImportedSurfaceMemory;
 use reims_vgpu_vulkan::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 
 /// The code of a picture drawn into a cache's planes over Direct3D 11 textures (the module doc),
-/// counted per picture.
+/// counted per picture. One GPU pass a picture that a Mac does not make.
 pub(crate) const DRAWN_CODE: &str = "video-pictures-drawn";
 
-/// The code of the KiB of the planes' crops drawn (the module doc), counted per picture.
+/// The code of the KiB of the planes' crops drawn (the module doc), counted per picture. One GPU
+/// pass a picture that a Mac does not make.
 pub(crate) const DRAWN_KIB_CODE: &str = "video-drawn-kib";
 
 /// The hold the draws into the textures are made with (`super::vaapi`'s `rt_windows`): how long a

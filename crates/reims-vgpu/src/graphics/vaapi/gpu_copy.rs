@@ -107,14 +107,15 @@ use super::fill::{
 use super::{CacheBytes, CacheMemory, CacheOf, GpuCopier, NAME, Place, STORAGE_PRIVATE};
 
 /// The code of a picture the GPU copied from the scratch into its output's caches (the module
-/// doc), counted per picture.
+/// doc), counted per picture. One GPU pass a picture that a Mac does not make.
 pub(crate) const COPIED_CODE: &str = "video-pictures-gpu-copied";
 
 /// The code of the KiB of the planes' rows the GPU copied (the module doc), counted per picture.
+/// One GPU pass a picture that a Mac does not make.
 pub(crate) const COPIED_KIB_CODE: &str = "video-gpu-copied-kib";
 
 /// The code of a session whose GPU copies ended at a second copy whose wait failed (the module
-/// doc), counted per session.
+/// doc), counted per session. A failure path.
 pub(crate) const ENDED_CODE: &str = "video-gpu-copies-ended";
 
 /// How the scratch of a picture lies (module doc): its even width and height, the bytes of a
