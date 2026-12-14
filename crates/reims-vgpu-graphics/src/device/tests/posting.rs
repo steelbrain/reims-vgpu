@@ -307,9 +307,8 @@ fn a_quiet_queue_keeps_no_want_of_a_seqno_no_buffer_holds() {
 /// Waits, `PATIENCE` polls at most, for the queue's thread to take the tests' queue
 /// submission ring through count `at` and go to sleep: whether it did.
 fn wait_taken(rig: &Rig, at: u64) -> bool {
-    let ring = |offset: u64| {
-        (rig.region().atomic_u64(QUEUE_SUBMIT + offset)).load(Ordering::SeqCst)
-    };
+    let ring =
+        |offset: u64| (rig.region().atomic_u64(QUEUE_SUBMIT + offset)).load(Ordering::SeqCst);
     eventually(|| ring(0x40) == at && ring(0x80) == 1)
 }
 
