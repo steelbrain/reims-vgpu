@@ -148,6 +148,27 @@ pub trait ApiPlatform: Platform {
     /// `bytes_per_row` after the last. The caller has checked that `dst` holds them.
     fn read_pixels(&self, texture: &Self::Texture, dst: &mut [u8], bytes_per_row: usize);
 
+    /// The layout of the one dma-buf plane `texture`'s pixels lie on, where the platform made it
+    /// on memory a host compositor can import, and its identity, which no other texture takes
+    /// while it lives: what a window's plane can show with no draw of the window's own
+    /// (`graphics::direct`). `None` where it did not, by default: every texture on the Vulkan
+    /// platform today.
+    #[cfg(target_os = "linux")]
+    fn exported_plane(
+        texture: &Self::Texture,
+    ) -> Option<(u64, reims_vgpu_window::direct::PlaneLayout)> {
+        let _ = texture;
+        None
+    }
+
+    /// A file of the dma-buf [`Self::exported_plane`] names for `texture`; `None` where there is
+    /// none.
+    #[cfg(target_os = "linux")]
+    fn exported_file(texture: &Self::Texture) -> Option<std::os::fd::OwnedFd> {
+        let _ = texture;
+        None
+    }
+
     /// A texture of `desc` on `device` of the platform's own, for a helper the guest never
     /// reaches (the window's glyph of the guest's cursor, `graphics::sink`'s `cursor`), so that no
     /// address or ID the guest reads depends on it: a plain texture of a descriptor of `desc` by
@@ -490,8 +511,49 @@ mod fake {
         ) {
             dst.fill(0);
         }
+
+        /// The plane a test gave the texture (`fake_exported_plane`, in tests).
+        #[cfg(all(test, target_os = "linux"))]
+        fn exported_plane(
+            texture: &<Self as Platform>::Texture,
+        ) -> Option<(u64, reims_vgpu_window::direct::PlaneLayout)> {
+            let id = reims_vgpu_vulkan::core::platform::Handle::id(texture);
+            (EXPORTED.lock().iter()).find(|(t, _)| *t == id).map(|(_, e)| *e)
+        }
+
+        /// `/dev/null`, for a texture a test gave a plane.
+        #[cfg(all(test, target_os = "linux"))]
+        fn exported_file(texture: &<Self as Platform>::Texture) -> Option<std::os::fd::OwnedFd> {
+            Self::exported_plane(texture)?;
+            std::fs::File::open("/dev/null").ok().map(Into::into)
+        }
+    }
+
+    /// The textures a test gave a dma-buf plane, as a platform that made them on exported memory
+    /// would, with their keys and layouts (`fake_exported_plane`, in tests).
+    #[cfg(all(test, target_os = "linux"))]
+    static EXPORTED: Mutex<
+        Vec<(
+            reims_vgpu_vulkan::core::platform::ObjId,
+            (u64, reims_vgpu_window::direct::PlaneLayout),
+        )>,
+    > = parking_lot::const_mutex(Vec::new());
+
+    /// Has the fake platform answer `texture` as lying on an exported dma-buf plane of `layout`,
+    /// under `key` ([`ApiPlatform::exported_plane`]).
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fake_exported_plane(
+        texture: &<FakePlatform as Platform>::Texture,
+        key: u64,
+        layout: reims_vgpu_window::direct::PlaneLayout,
+    ) {
+        EXPORTED
+            .lock()
+            .push((reims_vgpu_vulkan::core::platform::Handle::id(texture), (key, layout)));
     }
 }
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use fake::fake_exported_plane;
 #[cfg(test)]
 pub(crate) use fake::{fake_host_memory_limits, fake_view_imports};
 

@@ -699,6 +699,8 @@ pub(crate) struct PresentAnswers<A> {
 struct AnswersState<A> {
     /// The device's refreshes so far.
     refreshes: u64,
+    /// The time between the device's last two refreshes, once there were two.
+    refresh_period: Option<Duration>,
     /// When the host was told of the last of them.
     last_refresh: Option<MonoTime>,
     /// The number the next present shown takes.
@@ -1203,6 +1205,7 @@ impl<A> PresentAnswers<A> {
             state: Mutex::new(AnswersState {
                 refreshes: 0,
                 last_refresh: None,
+                refresh_period: None,
                 next: 0,
                 owed: VecDeque::new(),
                 reading: Vec::new(),
@@ -1276,6 +1279,16 @@ impl<A: Answer> PresentAnswers<A> {
         super::summary::answered(taken.at, at, at);
     }
 
+    /// The time between the device's last two refreshes, once there were two: a refresh of the
+    /// window's screen, whose rate the guest's mode runs at.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only Linux's window has a plane (`super::direct`)")
+    )]
+    pub(crate) fn refresh_period(&self) -> Option<Duration> {
+        self.state.lock().refresh_period
+    }
+
     /// The window draws the latest present: it takes every present shown so far that no draw
     /// took, and, until it hands its [`Drawing`] back to [`Self::let_go`], holds the answer of
     /// every present shown after the latest one now, whose surface it may read.
@@ -1340,6 +1353,9 @@ impl<A: Answer> PresentAnswers<A> {
         let answers: Vec<A> = {
             let mut state = self.state.lock();
             state.refreshes += 1;
+            if let Some(last) = state.last_refresh {
+                state.refresh_period = Some(at.saturating_duration_since(last));
+            }
             state.last_refresh = Some(at);
             let now = state.refreshes;
             // The latest present a draw that holds may read: those after it wait for the draw.

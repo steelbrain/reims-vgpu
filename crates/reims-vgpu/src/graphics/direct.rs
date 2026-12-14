@@ -1,0 +1,850 @@
+//! The direct route of a graphics display's window, on Linux under Wayland: a frame whose
+//! presented surface the compositor can take is shown on the window's plane
+//! (`reims_vgpu_window::direct`), the surface's own dma-buf attached to a subsurface over the
+//! window, and the window's own pass into its swapchain is not run for it. Every other frame takes
+//! today's path, the pass, as before, counted by why ([`Reason`]).
+//!
+//! **What decides.** Each frame is decided afresh ([`DirectRoute::frame`]), by the frame's own
+//! state, which the sink knows, and by the compositor's protocol events about the plane, and by
+//! nothing else: no host's or compositor's name, no setting. The frame takes the plane only where
+//! its presented surface lies on exported memory ([`Candidate`]); where it does not, the route is
+//! not a choice at all, and nothing is counted. Otherwise, in this order, it takes today's path:
+//! - after a release that came late, until the compositor's next feedback for the plane, or for
+//!   the rest of the boot after a release the host signalled itself ("A release that never
+//!   comes");
+//! - where the frame itself rules the plane out: it is not the drawable's size, its colour is not
+//!   the identity, the window draws the guest's cursor or an overlay over it, a write of its
+//!   surface may go around the platform's queue, or its format is not `BGRA8Unorm` ([`Reason`]);
+//! - where the compositor lists no global the plane needs, composites on another GPU than the
+//!   runtime's, lists the surface's format and modifier in no tranche, or lists it in a tranche
+//!   it may scan out of (the release timing of a scanout is not measured), or refuses the import.
+//!
+//! **Answers.** The route holds no present's answer: a frame shown on the plane lets go of the
+//! answers its draw holds at once, as a draw the platform has scheduled does
+//! (`DrawnPresents::after`), so every present is answered at the device's first refresh after
+//! its show, as on today's path. A surface shown is read by the compositor until it releases it:
+//! its block's hold ([`DisplayHold`]) is kept until then, so a `BLOCK_RELEASE` of it waits as it
+//! waits for a draw still running.
+//!
+//! **A release that comes late.** The compositor releases a surface it showed once a later one
+//! replaces it: within 0.2 of a refresh on every compositor measured ([`LATE`]). One not
+//! released [`LATE`] of a refresh after it was replaced is late, counted
+//! (`window-direct-late-release`): the route takes the buffer shown off the plane at once
+//! ([`DirectPlane::detach`], applied with the window's own next present), and the frames after it
+//! take today's path until the compositor sends the plane's feedback again.
+//!
+//! **A release that never comes.** Where a late release's point is still not signalled
+//! [`FORCE`] refreshes after that detach, the host signals it itself, counted
+//! (`window-direct-release-forced`), and the window takes today's path for the rest of the boot:
+//! no third buffer is made, and nothing is copied.
+//!
+//! **When the route looks.** The route reads the compositor's releases when it is asked
+//! ([`DirectRoute::tick`]), which the window's draw does at each frame: a release is late where a
+//! look past [`LATE`] of a refresh after its replacement finds it unsignalled, and a point is
+//! signalled by the host at the first look [`FORCE`] refreshes after the detach or later. The
+//! guest presents at most a refresh apart while it draws, so the looks come at most about a
+//! refresh late. A release's time, in the host's summary, is the first look that found it.
+
+use std::os::fd::OwnedFd;
+use std::sync::Arc;
+
+use reims_vgpu_vulkan::rt_platform::window_times;
+use reims_vgpu_window::direct::{BufferId, DirectPlane, PlaneLayout};
+
+use super::DisplayHold;
+
+/// How long after a surface is replaced on the plane its release may come before it is late: half
+/// a refresh of the window's screen. The longest release measured came 0.192 of a refresh after
+/// the replacing commit, on KWin 6.8.3 composited on an RTX 5080 Laptop GPU under a sweep of the
+/// commit's phase in its frame (0.096 at the 99th percentile); 0.032 on sway 1.12 headless on a
+/// Radeon 780M, and 0.054 on mutter 51.1 headless on the RTX 5080 Laptop GPU (**measured**
+/// 2026-12-14, potluck m3-max-99877, m3-max-99976 and m3-max-99980). Half a refresh leaves the
+/// compositor more than twice the longest, and the guest writes a replaced surface again no
+/// sooner than a refresh after its replacement's show, at the answer of the present that
+/// replaced it.
+pub(crate) const LATE: f64 = 0.5;
+
+/// How long after the detach of a late release the host waits for its point before it signals it
+/// itself, in refreshes: the detach is applied with the window's own next present, which the
+/// compositor takes at its next refresh, within one, and releases what it showed before within
+/// 0.2 of a refresh of that, on every compositor measured ([`LATE`]); two refreshes leave a whole
+/// refresh over that.
+pub(crate) const FORCE: f64 = 2.0;
+
+/// The code of a release that came late, counted once a late release.
+pub(crate) const LATE_CODE: &str = "window-direct-late-release";
+
+/// The code of a release point the host signalled itself, counted once a point.
+pub(crate) const FORCED_CODE: &str = "window-direct-release-forced";
+
+/// Why a frame whose surface the plane could show took today's path, each counted as
+/// `window-direct-path-<reason>` ([`Reason::code`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// The compositor lists no global the plane needs.
+    NoGlobals,
+    /// The compositor composites on another GPU than the runtime's.
+    OtherDevice,
+    /// No tranche lists the surface's format with its modifier, or no feedback came.
+    NoFormat,
+    /// The compositor refused the surface's import.
+    ImportRefused,
+    /// A tranche the compositor may scan out of lists the surface's format and modifier.
+    Scanout,
+    /// A release came late, or never came ("A release that comes late").
+    LateRelease,
+    /// The frame is not the drawable's size.
+    Size,
+    /// The display's colour is not the identity.
+    Colour,
+    /// The window draws the guest's cursor over the frame.
+    Cursor,
+    /// The window draws an overlay over the frame.
+    Overlay,
+    /// A write of the surface may go around the platform's queue (the guest's CPU, the host's
+    /// video).
+    CpuWritten,
+    /// The surface's pixel format is not `BGRA8Unorm`.
+    Format,
+}
+
+impl Reason {
+    /// Its code in the degradation counts.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Reason::NoGlobals => "window-direct-path-no-globals",
+            Reason::OtherDevice => "window-direct-path-other-device",
+            Reason::NoFormat => "window-direct-path-no-format",
+            Reason::ImportRefused => "window-direct-path-import-refused",
+            Reason::Scanout => "window-direct-path-scanout",
+            Reason::LateRelease => "window-direct-path-late-release",
+            Reason::Size => "window-direct-path-size",
+            Reason::Colour => "window-direct-path-colour",
+            Reason::Cursor => "window-direct-path-cursor",
+            Reason::Overlay => "window-direct-path-overlay",
+            Reason::CpuWritten => "window-direct-path-cpu-written",
+            Reason::Format => "window-direct-path-format",
+        }
+    }
+}
+
+/// A presented surface the plane could show: it lies on exported memory.
+pub(crate) struct Candidate<'a> {
+    /// Its identity, the same at each present of it.
+    pub(crate) key: u64,
+    /// Its one plane's layout.
+    pub(crate) layout: PlaneLayout,
+    /// A file of its memory, asked for only at its import.
+    pub(crate) file: &'a dyn Fn() -> Option<OwnedFd>,
+    /// The hold of its block, kept while the compositor may read it.
+    pub(crate) hold: Arc<DisplayHold>,
+}
+
+/// A frame, as the route decides it.
+pub(crate) struct Frame<'a> {
+    /// Now, in nanoseconds on the monotonic clock.
+    pub(crate) now: u64,
+    /// A refresh of the window's screen, in nanoseconds.
+    pub(crate) refresh: u64,
+    /// The surface it shows, where the plane could show it.
+    pub(crate) candidate: Option<Candidate<'a>>,
+    /// What of the frame's own state rules the plane out, where something does.
+    pub(crate) blocked: Option<Reason>,
+    /// Whether DRM node (major, minor) is the runtime's GPU's: `None` where it names none.
+    pub(crate) here: &'a dyn Fn((u32, u32)) -> Option<bool>,
+    /// The window's size in its surface's own units.
+    pub(crate) size: (u32, u32),
+}
+
+/// What a frame took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Took {
+    /// The plane: the window's own pass is not run.
+    Plane,
+    /// Today's path, and why where the plane could have shown its surface.
+    Today(Option<Reason>),
+}
+
+/// How many surfaces' imports the route keeps: past it, the oldest not on the plane nor awaiting
+/// its release is let go of. A guest's compositor draws its display in two or three surfaces.
+const IMPORTS_KEPT: usize = 8;
+
+/// A buffer the plane shows or showed, until the compositor releases it.
+struct Showing {
+    /// The buffer.
+    id: BufferId,
+    /// Its release point.
+    point: u64,
+    /// When a later show or a detach replaced it; `None` while it shows.
+    replaced_at: Option<u64>,
+    /// The hold of its surface's block, kept until the release (the module doc, "Answers").
+    _hold: Arc<DisplayHold>,
+}
+
+/// Where the route stands after a release that came late.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Off {
+    /// It shows frames on the plane.
+    No,
+    /// A release came late: today's path until the compositor sends feedback after its
+    /// `serial`th, and the points of the detach at `detached_at` are released.
+    Late {
+        /// The feedback's serial when the release came late.
+        serial: u64,
+        /// When the plane was detached.
+        detached_at: u64,
+    },
+    /// The host signalled a point itself: today's path for the rest of the boot.
+    Forced,
+}
+
+/// A window's direct route (the module doc).
+pub(crate) struct DirectRoute {
+    /// The window's plane.
+    plane: Box<dyn DirectPlane>,
+    /// Whether the plane is ready, once asked; why not where it is not.
+    ready: Option<Result<(), String>>,
+    /// The surfaces imported, by key, oldest first: the buffer, or `None` where the compositor
+    /// refused it.
+    imports: Vec<(u64, Option<BufferId>)>,
+    /// The buffer the plane shows.
+    shown: Option<Showing>,
+    /// The buffers a show or a detach replaced, until the compositor releases them.
+    replaced: Vec<Showing>,
+    /// Where the route stands after a late release.
+    off: Off,
+    /// When the plane was last detached.
+    detached_at: Option<u64>,
+    /// The serial of the compositor's latest feedback the route read.
+    serial: u64,
+}
+
+impl DirectRoute {
+    /// The route over `plane`, made ready at the first frame it could show.
+    pub(crate) fn new(plane: Box<dyn DirectPlane>) -> DirectRoute {
+        DirectRoute {
+            plane,
+            ready: None,
+            imports: Vec::new(),
+            shown: None,
+            replaced: Vec::new(),
+            off: Off::No,
+            detached_at: None,
+            serial: 0,
+        }
+    }
+
+    /// Reads the compositor's releases at `now`, a refresh `refresh` nanoseconds, and acts on a
+    /// late one (the module doc, "A release that comes late" and "A release that never comes").
+    pub(crate) fn tick(&mut self, now: u64, refresh: u64) {
+        let plane = &mut self.plane;
+        self.replaced.retain(|s| {
+            let released = plane.released(s.id, s.point);
+            if released && let Some(at) = s.replaced_at {
+                window_times::direct_released(now.saturating_sub(at));
+            }
+            !released
+        });
+        match self.off {
+            Off::No => {
+                let after = refreshes(LATE, refresh);
+                let late = (self.replaced.iter())
+                    .filter_map(|s| s.replaced_at)
+                    .map(|at| now.saturating_sub(at))
+                    .find(|&held| held > after);
+                if let Some(held) = late {
+                    reims_vgpu_vulkan::answer::count_kind(LATE_CODE);
+                    window_times::direct_late();
+                    log::warn!(
+                        target: "reims_vgpu::graphics", kind:% = LATE_CODE;
+                        "the compositor has not released a surface the window's plane showed {:.1} \
+                         ms after a later one replaced it, past half a refresh: the plane is \
+                         detached, and the window draws its own frames until the compositor's \
+                         next feedback ({LATE_CODE})",
+                        held as f64 / 1e6
+                    );
+                    let detached_at = self.detach(now);
+                    self.off = Off::Late {
+                        serial: self.serial,
+                        detached_at,
+                    };
+                }
+            }
+            Off::Late { detached_at, .. } => {
+                if !self.replaced.is_empty()
+                    && now >= detached_at.saturating_add(refreshes(FORCE, refresh))
+                {
+                    for s in self.replaced.drain(..) {
+                        self.plane.force_release(s.id, s.point);
+                        reims_vgpu_vulkan::answer::count_kind(FORCED_CODE);
+                        log::warn!(
+                            target: "reims_vgpu::graphics", kind:% = FORCED_CODE;
+                            "the compositor never released a surface the window's plane showed, \
+                             two refreshes after the plane's detach: the host signalled its \
+                             release point itself, and the window draws its own frames for the \
+                             rest of the boot ({FORCED_CODE})"
+                        );
+                    }
+                    self.off = Off::Forced;
+                }
+            }
+            Off::Forced => {}
+        }
+    }
+
+    /// Decides `frame`, and shows it on the plane where it takes it (the module doc).
+    pub(crate) fn frame(&mut self, frame: Frame<'_>) -> Took {
+        self.tick(frame.now, frame.refresh);
+        let Some(candidate) = frame.candidate else {
+            // Nothing the plane could show: the window's own pass shows the frame.
+            self.detach(frame.now);
+            return Took::Today(None);
+        };
+        let shown = (self.decide(&candidate, frame.blocked, frame.here))
+            .and_then(|id| self.plane.show(id, frame.size).map(|point| (id, point)).ok_or(Reason::ImportRefused));
+        match shown {
+            Ok((id, point)) => {
+                if let Some(mut before) = self.shown.take() {
+                    before.replaced_at = Some(frame.now);
+                    self.replaced.push(before);
+                }
+                self.shown = Some(Showing {
+                    id,
+                    point,
+                    replaced_at: None,
+                    _hold: candidate.hold,
+                });
+                window_times::direct_shown();
+                Took::Plane
+            }
+            Err(reason) => {
+                self.detach(frame.now);
+                reims_vgpu_vulkan::answer::count_kind(reason.code());
+                window_times::direct_today();
+                log::info!(
+                    target: "reims_vgpu::graphics", kind:% = reason.code();
+                    "a frame the window's plane could show is drawn by the window itself ({})",
+                    reason.code()
+                );
+                Took::Today(Some(reason))
+            }
+        }
+    }
+
+    /// The buffer `candidate` is imported as, where the plane may show it; why not where it may
+    /// not (the module doc, "What decides").
+    fn decide(
+        &mut self,
+        candidate: &Candidate<'_>,
+        blocked: Option<Reason>,
+        here: &dyn Fn((u32, u32)) -> Option<bool>,
+    ) -> Result<BufferId, Reason> {
+        match self.off {
+            Off::Forced => return Err(Reason::LateRelease),
+            Off::Late { serial, .. } => {
+                let fresh = (self.ready.as_ref().is_some_and(Result::is_ok))
+                    .then(|| self.plane.feedback().map(|f| f.serial))
+                    .flatten()
+                    .is_some_and(|now| now > serial);
+                if !fresh || !self.replaced.is_empty() {
+                    return Err(Reason::LateRelease);
+                }
+                self.off = Off::No;
+            }
+            Off::No => {}
+        }
+        if let Some(reason) = blocked {
+            return Err(reason);
+        }
+        let plane = &mut self.plane;
+        let ready = self.ready.get_or_insert_with(|| plane.ready());
+        if let Err(why) = ready {
+            log::info!(
+                target: "reims_vgpu::graphics", kind:% = "window-direct-unready";
+                "the window's plane is not made: {why}"
+            );
+            return Err(Reason::NoGlobals);
+        }
+        let layout = candidate.layout;
+        let (serial, device, listed, scanout) = {
+            let Some(feedback) = self.plane.feedback() else {
+                return Err(Reason::NoFormat);
+            };
+            let listing: Vec<bool> = (feedback.listing(layout.format, layout.modifier))
+                .map(|t| t.scanout)
+                .collect();
+            (
+                feedback.serial,
+                feedback.main_device,
+                !listing.is_empty(),
+                listing.contains(&true),
+            )
+        };
+        self.serial = serial;
+        if here(device) != Some(true) {
+            return Err(Reason::OtherDevice);
+        }
+        if !listed {
+            return Err(Reason::NoFormat);
+        }
+        if scanout {
+            return Err(Reason::Scanout);
+        }
+        if let Some(&(_, imported)) = self.imports.iter().find(|(k, _)| *k == candidate.key) {
+            return imported.ok_or(Reason::ImportRefused);
+        }
+        let imported = match (candidate.file)() {
+            Some(file) => self.plane.import(std::os::fd::AsFd::as_fd(&file), &layout),
+            None => Err("no file of the surface's memory".to_owned()),
+        };
+        if let Err(why) = &imported {
+            log::info!(
+                target: "reims_vgpu::graphics", kind:% = "window-direct-import";
+                "the compositor did not import a surface for the window's plane: {why}"
+            );
+        }
+        let imported = imported.ok();
+        self.imports.push((candidate.key, imported));
+        self.let_go_of_old_imports();
+        imported.ok_or(Reason::ImportRefused)
+    }
+
+    /// Lets go of the oldest imports past [`IMPORTS_KEPT`] that the plane neither shows nor
+    /// waits on.
+    fn let_go_of_old_imports(&mut self) {
+        while self.imports.len() > IMPORTS_KEPT {
+            let busy = |id: BufferId| {
+                (self.shown.iter().chain(&self.replaced)).any(|s| s.id == id)
+            };
+            let Some(i) = (self.imports.iter())
+                .position(|(_, id)| id.is_none_or(|id| !busy(id)))
+            else {
+                return;
+            };
+            let (_, id) = self.imports.remove(i);
+            if let Some(id) = id {
+                self.plane.forget(id);
+            }
+        }
+    }
+
+    /// Takes the buffer shown off the plane, if one shows, at `now`: when the plane was last
+    /// detached.
+    fn detach(&mut self, now: u64) -> u64 {
+        if let Some(mut shown) = self.shown.take() {
+            self.plane.detach();
+            shown.replaced_at = Some(now);
+            self.replaced.push(shown);
+            self.detached_at = Some(now);
+        }
+        self.detached_at.unwrap_or(now)
+    }
+}
+
+/// `n` refreshes of `refresh` nanoseconds, in nanoseconds.
+fn refreshes(n: f64, refresh: u64) -> u64 {
+    #[expect(
+        clippy::as_conversions,
+        reason = "a few refreshes of a few milliseconds, well inside both types; a cast saturates"
+    )]
+    let ns = (n * refresh as f64) as u64;
+    ns
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use reims_vgpu_vulkan::core::sync::Mutex;
+    use reims_vgpu_window::direct::stand_in::{Request, StandIn};
+    use reims_vgpu_window::direct::{Feedback, Tranche, XRGB8888};
+
+    use super::super::present::{Answer, LetGo, PresentAnswers};
+    use super::*;
+
+    /// A refresh of 60 Hz, in nanoseconds.
+    const R: u64 = 16_666_667;
+
+    /// The runtime's GPU.
+    const GPU: (u32, u32) = (226, 128);
+
+    /// A surface's layout: 64 × 32 XRGB8888, a modifier of the GPU's.
+    const LAYOUT: PlaneLayout = PlaneLayout {
+        format: XRGB8888,
+        modifier: 0x0300_0000_0060_6014,
+        width: 64,
+        height: 32,
+        offset: 0,
+        stride: 256,
+    };
+
+    /// The window's size.
+    const SIZE: (u32, u32) = (64, 32);
+
+    /// A compositor's feedback: it composites on the runtime's GPU and lists the layout's format
+    /// and modifier, in a tranche it may scan out of where `scanout`.
+    fn feedback(scanout: bool) -> Feedback {
+        Feedback {
+            main_device: GPU,
+            tranches: vec![Tranche {
+                device: GPU,
+                formats: vec![(XRGB8888, LAYOUT.modifier), (XRGB8888, 0)],
+                scanout,
+            }],
+            serial: 1,
+        }
+    }
+
+    /// An answer that records the refresh it was given at.
+    struct Recorded {
+        frame: usize,
+        log: Arc<Mutex<Vec<(usize, u64)>>>,
+        refresh: Arc<Mutex<u64>>,
+    }
+
+    impl Answer for Recorded {
+        fn answer_ok(self) {
+            let at = *self.refresh.lock();
+            self.log.lock().push((self.frame, at));
+        }
+    }
+
+    /// How the stand-in releases what a later show replaced.
+    #[derive(Clone, Copy)]
+    enum Releases {
+        /// After this long.
+        After(u64),
+        /// Never.
+        Never,
+    }
+
+    /// What a run of [`guest`] saw.
+    struct Run {
+        /// Each frame's choice.
+        took: Vec<Took>,
+        /// Each present's refresh of show and of answer.
+        answered: Vec<(u64, u64)>,
+        /// The requests the plane made, each with the time it was first seen.
+        requests: Vec<(u64, Request)>,
+        /// The degradation counts' change, by code.
+        counted: Vec<(String, u64)>,
+    }
+
+    /// The degradation count of `code`.
+    fn count_of(code: &str) -> u64 {
+        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    }
+
+    /// Every code the route counts.
+    fn codes() -> Vec<&'static str> {
+        let reasons = [
+            Reason::NoGlobals,
+            Reason::OtherDevice,
+            Reason::NoFormat,
+            Reason::ImportRefused,
+            Reason::Scanout,
+            Reason::LateRelease,
+            Reason::Size,
+            Reason::Colour,
+            Reason::Cursor,
+            Reason::Overlay,
+            Reason::CpuWritten,
+            Reason::Format,
+        ];
+        (reasons.iter().map(|r| r.code()))
+            .chain([LATE_CODE, FORCED_CODE])
+            .collect()
+    }
+
+    /// A guest presenting once a refresh for `refreshes` refreshes, its compositor drawing two
+    /// surfaces in turn, each present shown 0.3 of a refresh after a refresh and drawn by the
+    /// window at once (the plane or today's path, whose draw lets go as it is scheduled, as a
+    /// draw of a surface the platform alone writes does), the stand-in releasing what a show
+    /// replaced as `releases` says, and the route looking every tenth of a refresh. `at` changes
+    /// the stand-in at a refresh.
+    fn guest(
+        stand_in: &StandIn,
+        releases: Releases,
+        refreshes: u64,
+        at: impl Fn(u64, &StandIn),
+    ) -> Run {
+        let before: Vec<(String, u64)> =
+            codes().iter().map(|c| (c.to_string(), count_of(c))).collect();
+        let mut route = DirectRoute::new(stand_in.plane());
+        let answers = PresentAnswers::<Recorded>::default();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let refresh = Arc::new(Mutex::new(0_u64));
+        let mut shown_at = Vec::new();
+        let mut took = Vec::new();
+        let mut requests: Vec<(u64, Request)> = Vec::new();
+        let mut pending: Vec<(u64, BufferId, u64)> = Vec::new();
+        let mut on_plane: Option<(BufferId, u64)> = None;
+        let here = |node: (u32, u32)| Some(node == GPU);
+        let file = || std::fs::File::open("/dev/null").ok().map(OwnedFd::from);
+        // The new requests, each seen `now`; what a show or a detach replaced is released as the
+        // stand-in releases.
+        let note = |requests: &mut Vec<(u64, Request)>,
+                    pending: &mut Vec<(u64, BufferId, u64)>,
+                    on_plane: &mut Option<(BufferId, u64)>,
+                    now: u64| {
+            let all = stand_in.requests();
+            for request in all.into_iter().skip(requests.len()) {
+                let replaced = match request {
+                    Request::Show { id, point, .. } => on_plane.replace((id, point)),
+                    Request::Detach => on_plane.take(),
+                    _ => None,
+                };
+                if let (Some((id, point)), Releases::After(after)) = (replaced, releases) {
+                    pending.push((now + after, id, point));
+                }
+                requests.push((now, request));
+            }
+        };
+        for r in 1..=refreshes {
+            *refresh.lock() = r;
+            answers.refreshed();
+            at(r, stand_in);
+            for step in 0..10 {
+                let now = r * R + step * R / 10;
+                // The stand-in releases what came due.
+                for &(due, id, point) in &pending {
+                    if due <= now {
+                        stand_in.release(id, point);
+                    }
+                }
+                route.tick(now, R);
+                note(&mut requests, &mut pending, &mut on_plane, now);
+                if step != 3 {
+                    continue;
+                }
+                // The guest's present, at its limit of two unanswered.
+                let unanswered = shown_at.len() - log.lock().len();
+                if unanswered >= 2 {
+                    continue;
+                }
+                let frame = shown_at.len();
+                shown_at.push(r);
+                answers.shown(
+                    Recorded {
+                        frame,
+                        log: Arc::clone(&log),
+                        refresh: Arc::clone(&refresh),
+                    },
+                    answers.taken(),
+                );
+                let hold = Arc::new(DisplayHold {
+                    span: None,
+                    answers: Mutex::default(),
+                    queued: true,
+                    stamps: Default::default(),
+                });
+                let chose = route.frame(Frame {
+                    now,
+                    refresh: R,
+                    candidate: Some(Candidate {
+                        key: 1 + (frame as u64 % 2),
+                        layout: LAYOUT,
+                        file: &file,
+                        hold,
+                    }),
+                    blocked: None,
+                    here: &here,
+                    size: SIZE,
+                });
+                took.push(chose);
+                // Either path's draw lets go as it is scheduled.
+                let drawn = answers.drawn();
+                answers.let_go(drawn, LetGo::Scheduled);
+                note(&mut requests, &mut pending, &mut on_plane, now);
+            }
+        }
+        let answered = log
+            .lock()
+            .iter()
+            .map(|&(frame, at)| (shown_at[frame], at))
+            .collect();
+        let counted = before
+            .into_iter()
+            .map(|(code, n)| {
+                let now = count_of(&code);
+                (code, now - n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        Run {
+            took,
+            answered,
+            requests,
+            counted,
+        }
+    }
+
+    /// Every present was answered at the refresh after its show.
+    fn on_time(run: &Run) {
+        assert!(run.answered.len() >= run.took.len() - 1, "a present unanswered");
+        for &(shown, at) in &run.answered {
+            assert_eq!(at, shown + 1, "an answer a refresh late");
+        }
+    }
+
+    /// The count of `code` in a run.
+    fn counted(run: &Run, code: &str) -> u64 {
+        (run.counted.iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    /// A compositor that holds each surface it showed a whole refresh after the show that
+    /// replaced it: the release is late, counted once; the route takes the buffer shown off the
+    /// plane, and the frames after take today's path, counted; nothing is forced, as every point
+    /// comes well before two refreshes after the detach; and every present is answered at the
+    /// refresh after its show, as on today's path
+    #[test]
+    fn a_compositor_holding_the_replaced_buffer_a_refresh_answers_every_present_on_time() {
+        let stand_in = StandIn::new(feedback(false));
+        let run = guest(&stand_in, Releases::After(R), 12, |_, _| {});
+        on_time(&run);
+        assert_eq!(&run.took[..2], [Took::Plane, Took::Plane]);
+        assert!(
+            run.took[2..]
+                .iter()
+                .all(|t| *t == Took::Today(Some(Reason::LateRelease))),
+            "{:?}",
+            run.took
+        );
+        let late = run.took.len() as u64 - 2;
+        assert_eq!(counted(&run, LATE_CODE), 1);
+        assert_eq!(counted(&run, Reason::LateRelease.code()), late);
+        assert_eq!(counted(&run, FORCED_CODE), 0);
+        let kinds: Vec<&Request> = run.requests.iter().map(|(_, r)| r).collect();
+        assert!(
+            matches!(
+                kinds[..],
+                [
+                    Request::Import(Some(_), _),
+                    Request::Show { .. },
+                    Request::Import(Some(_), _),
+                    Request::Show { .. },
+                    Request::Detach,
+                ]
+            ),
+            "{kinds:?}"
+        );
+        assert!(stand_in.held().is_empty(), "every point released");
+    }
+
+    /// A compositor that never releases: the late release is counted, and the route first takes
+    /// the buffer shown off the plane; only two refreshes after that detach, not before, does the
+    /// host signal the points still held itself, each counted; from then on every frame takes
+    /// today's path, the compositor's next feedback included, for the rest of the boot; and every
+    /// present is answered at the refresh after its show
+    #[test]
+    fn a_compositor_that_never_releases_answers_every_present_on_time() {
+        let stand_in = StandIn::new(feedback(false));
+        let run = guest(&stand_in, Releases::Never, 16, |r, s| {
+            if r == 10 {
+                s.send_feedback(feedback(false));
+            }
+        });
+        on_time(&run);
+        assert_eq!(&run.took[..2], [Took::Plane, Took::Plane]);
+        assert!(
+            (run.took[2..].iter()).all(|t| *t == Took::Today(Some(Reason::LateRelease))),
+            "{:?}",
+            run.took
+        );
+        let detach = (run.requests.iter())
+            .find(|(_, r)| *r == Request::Detach)
+            .map(|(t, _)| *t)
+            .expect("a detach");
+        let forced: Vec<(u64, &Request)> = (run.requests.iter())
+            .filter(|(_, r)| matches!(r, Request::Forced { .. }))
+            .map(|(t, r)| (*t, r))
+            .collect();
+        assert_eq!(forced.len(), 2, "both points held: {:?}", run.requests);
+        let two_refreshes = (FORCE * R as f64) as u64;
+        for (t, _) in &forced {
+            assert!(*t >= detach + two_refreshes, "forced before two refreshes");
+            assert!(*t < detach + two_refreshes + R / 5, "forced late");
+        }
+        let after_detach: Vec<&Request> = (run.requests.iter())
+            .skip_while(|(_, r)| *r != Request::Detach)
+            .map(|(_, r)| r)
+            .collect();
+        assert!(
+            (after_detach.iter()).all(|r| matches!(r, Request::Detach | Request::Forced { .. })),
+            "no show after the detach: {after_detach:?}"
+        );
+        assert_eq!(counted(&run, LATE_CODE), 1);
+        assert_eq!(counted(&run, FORCED_CODE), 2);
+        assert_eq!(
+            counted(&run, Reason::LateRelease.code()),
+            run.took.len() as u64 - 2
+        );
+        assert!(stand_in.held().is_empty());
+    }
+
+    /// A compositor whose feedback for the plane lists the surface's format and modifier in a
+    /// tranche it may scan out of: no frame is shown on the plane, the first included, nothing is
+    /// imported, and each frame takes today's path, counted; every present is answered on time
+    #[test]
+    fn a_scanout_tranche_takes_todays_path_before_any_frame() {
+        let stand_in = StandIn::new(feedback(true));
+        let run = guest(&stand_in, Releases::After(R / 50), 8, |_, _| {});
+        on_time(&run);
+        assert!(
+            (run.took.iter()).all(|t| *t == Took::Today(Some(Reason::Scanout))),
+            "{:?}",
+            run.took
+        );
+        assert!(run.requests.is_empty(), "{:?}", run.requests);
+        assert_eq!(
+            counted(&run, Reason::Scanout.code()),
+            run.took.len() as u64
+        );
+    }
+
+    /// A compositor that refuses the import (`failed`): each surface's import is asked once, and
+    /// each frame takes today's path, counted; every present is answered on time
+    #[test]
+    fn an_import_the_compositor_fails_takes_todays_path() {
+        let stand_in = StandIn::new(feedback(false));
+        stand_in.state().refuses_imports = true;
+        let run = guest(&stand_in, Releases::After(R / 50), 8, |_, _| {});
+        on_time(&run);
+        assert!(
+            (run.took.iter()).all(|t| *t == Took::Today(Some(Reason::ImportRefused))),
+            "{:?}",
+            run.took
+        );
+        let kinds: Vec<&Request> = run.requests.iter().map(|(_, r)| r).collect();
+        assert!(
+            matches!(
+                kinds[..],
+                [Request::Import(None, _), Request::Import(None, _)]
+            ),
+            "{kinds:?}"
+        );
+        assert_eq!(
+            counted(&run, Reason::ImportRefused.code()),
+            run.took.len() as u64
+        );
+    }
+
+    /// A compositor that releases at once keeps every frame on the plane, the two surfaces
+    /// imported once each and shown in turn, nothing counted
+    #[test]
+    fn a_compositor_that_releases_at_once_keeps_every_frame_on_the_plane() {
+        let stand_in = StandIn::new(feedback(false));
+        let run = guest(&stand_in, Releases::After(R / 50), 8, |_, _| {});
+        on_time(&run);
+        assert!((run.took.iter()).all(|t| *t == Took::Plane), "{:?}", run.took);
+        let imports = (run.requests.iter())
+            .filter(|(_, r)| matches!(r, Request::Import(..)))
+            .count();
+        assert_eq!(imports, 2);
+        assert!(run.counted.is_empty(), "{:?}", run.counted);
+    }
+}

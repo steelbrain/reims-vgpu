@@ -2036,6 +2036,116 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 }
 
+/// A frame of the window as its direct route decides it ([`ScanoutDraw::on_plane`]).
+#[cfg(target_os = "linux")]
+pub(crate) struct PlaneFrame<'a> {
+    /// The drawable's size in pixels.
+    pub(crate) drawable: (u64, u64),
+    /// Its pixels a point.
+    pub(crate) scale: f64,
+    /// The image's place in it.
+    pub(crate) region: PixelRect,
+    /// The window draws the guest's cursor over the frame.
+    pub(crate) cursor: bool,
+    /// The window draws an overlay over the frame.
+    pub(crate) overlay: bool,
+    /// The window's own pass must draw this frame whatever it shows: its swapchain has presented
+    /// no frame yet, or none of this drawable's size, so the window's own surface has no buffer
+    /// of the window's size under the plane.
+    pub(crate) own_pass: bool,
+    /// Whether a DRM node is the runtime's GPU's.
+    pub(crate) here: &'a dyn Fn((u32, u32)) -> Option<bool>,
+}
+
+#[cfg(target_os = "linux")]
+impl<P: ApiPlatform> ScanoutDraw<P> {
+    /// Has `route` decide `frame` (`super::direct`): where it shows the presented surface on the
+    /// window's plane, the presents the frame took are let go of at once
+    /// ([`DrawnPresents::shown_on_plane`]), and the window's own pass is not to run. The surface
+    /// is a candidate only where the platform made it on exported memory
+    /// ([`ApiPlatform::exported_plane`]), the display's panel is on, and the device's display
+    /// has refreshed twice, so a refresh's length is known.
+    pub(crate) fn on_plane(
+        &self,
+        route: &mut super::direct::DirectRoute,
+        frame: &PlaneFrame<'_>,
+    ) -> super::direct::Took {
+        use super::direct::{Candidate, Frame, Reason, Took};
+        let answers = &self.presented.answers;
+        let Some(refresh) = answers.refresh_period() else {
+            return Took::Today(None);
+        };
+        let now = answers.now().as_nanos();
+        let refresh = u64::try_from(refresh.as_nanos()).unwrap_or(u64::MAX);
+        let shown = self.presented.shown().filter(|_| !self.shown.asleep());
+        let exported = (shown.as_ref())
+            .and_then(|(surface, _, _)| P::exported_plane(surface).map(|e| (surface, e)));
+        let file = || {
+            (shown.as_ref())
+                .and_then(|(surface, _, _)| P::exported_file(surface))
+        };
+        let candidate = match (&exported, &shown) {
+            (Some((_, (key, layout))), Some((_, _, hold))) => Some(Candidate {
+                key: *key,
+                layout: *layout,
+                file: &file,
+                hold: Arc::clone(hold),
+            }),
+            _ => None,
+        };
+        let blocked = exported.as_ref().and_then(|(surface, _)| {
+            let whole = PixelRect {
+                x: 0,
+                y: 0,
+                width: frame.drawable.0,
+                height: frame.drawable.1,
+            };
+            let size = (surface.width(), surface.height()) != frame.drawable;
+            let (_, color) = self.presented.color();
+            let queued = (shown.as_ref()).is_some_and(|(_, _, hold)| hold.queued);
+            if frame.own_pass || size || frame.region != whole {
+                Some(Reason::Size)
+            } else if !color.is_identity() {
+                Some(Reason::Colour)
+            } else if frame.cursor {
+                Some(Reason::Cursor)
+            } else if frame.overlay {
+                Some(Reason::Overlay)
+            } else if !queued {
+                Some(Reason::CpuWritten)
+            } else if surface.pixel_format() != BGRA8_UNORM {
+                Some(Reason::Format)
+            } else {
+                None
+            }
+        });
+        #[expect(
+            clippy::as_conversions,
+            reason = "a window's size in points, from its drawable's pixels and scale: a cast saturates"
+        )]
+        let size = (
+            (frame.drawable.0 as f64 / frame.scale).round() as u32,
+            (frame.drawable.1 as f64 / frame.scale).round() as u32,
+        );
+        let took = route.frame(Frame {
+            now,
+            refresh,
+            candidate,
+            blocked,
+            here: frame.here,
+            size,
+        });
+        if took == Took::Plane {
+            self.presented.drawn().shown_on_plane();
+        }
+        took
+    }
+}
+
+/// `MTLPixelFormatBGRA8Unorm`, the one format the window's plane shows (`super::direct`).
+#[cfg(target_os = "linux")]
+const BGRA8_UNORM: u64 = 80;
+
 #[cfg(test)]
 mod tests {
     use reims_vgpu_vulkan::core::platform::ObjId;
@@ -3746,6 +3856,86 @@ mod tests {
             .new_texture(OnFault::Die, &descriptor)
             .unwrap()
             .unwrap()
+    }
+
+    /// On Linux, a frame whose presented surface lies on an exported plane the compositor takes
+    /// is shown on the window's plane: the plane imports and shows it, and the window's draw
+    /// commits no command buffer of its own; a frame the window draws the guest's cursor over
+    /// takes the window's own pass, and the plane is detached first; a frame the swapchain has
+    /// not yet presented one of its size takes the pass, the plane not yet asked (`direct`)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_frame_the_plane_takes_commits_nothing_of_the_window_s_own() {
+        use reims_vgpu_window::direct::stand_in::{Request, StandIn};
+        use reims_vgpu_window::direct::{Feedback, PlaneLayout, Tranche, XRGB8888};
+
+        use super::super::direct::{DirectRoute, Reason, Took};
+        use crate::platform::fake_exported_plane;
+
+        let (platform, draw, presented, _drawable) = rig();
+        let surface = texture(&draw, BGRA8_UNORM);
+        let layout = PlaneLayout {
+            format: XRGB8888,
+            modifier: 7,
+            width: 64,
+            height: 32,
+            offset: 0,
+            stride: 256,
+        };
+        fake_exported_plane(&surface, 1, layout);
+        let _hold = show_held(&presented, &surface, true);
+        // Two refreshes: a refresh's length is known.
+        presented.answers.refreshed();
+        presented.answers.refreshed();
+        let gpu = (226, 128);
+        let stand_in = StandIn::new(Feedback {
+            main_device: gpu,
+            tranches: vec![Tranche {
+                device: gpu,
+                formats: vec![(XRGB8888, 7)],
+                scanout: false,
+            }],
+            serial: 1,
+        });
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = move |node: (u32, u32)| Some(node == gpu);
+        /// A 64 × 32 frame over the whole drawable, with the cursor drawn over it where `cursor`.
+        fn plane_frame(
+            here: &dyn Fn((u32, u32)) -> Option<bool>,
+            cursor: bool,
+            own_pass: bool,
+        ) -> PlaneFrame<'_> {
+            PlaneFrame {
+                drawable: (64, 32),
+                scale: 1.0,
+                region: WHOLE,
+                cursor,
+                overlay: false,
+                own_pass,
+                here,
+            }
+        }
+        assert_eq!(
+            draw.on_plane(&mut route, &plane_frame(&here, false, true)),
+            Took::Today(Some(Reason::Size)),
+            "no buffer of the window's size under the plane yet"
+        );
+        assert!(stand_in.requests().is_empty());
+        assert_eq!(draw.on_plane(&mut route, &plane_frame(&here, false, false)), Took::Plane);
+        assert!(platform.world().committed().is_empty(), "nothing of the window's own");
+        assert!(
+            matches!(
+                stand_in.requests()[..],
+                [Request::Import(Some(_), _), Request::Show { .. }]
+            ),
+            "{:?}",
+            stand_in.requests()
+        );
+        assert_eq!(
+            draw.on_plane(&mut route, &plane_frame(&here, true, false)),
+            Took::Today(Some(Reason::Cursor))
+        );
+        assert_eq!(stand_in.requests().last(), Some(&Request::Detach));
     }
 
     /// The calls since `mark` whose selector starts with `prefix`.

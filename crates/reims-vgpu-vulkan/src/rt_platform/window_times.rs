@@ -21,6 +21,10 @@
 //!   refused, holding the window system's lock: a window makes one at its first draw and at each
 //!   remake (a new size, a swapchain out of date), and none once rt's device is lost
 //!   (`super::swapchain`'s docs, "A lost device").
+//! - **The window's plane**, on Linux under Wayland (reims-vgpu's `graphics::direct`): the frames
+//!   shown on it, the frames it could have shown that the window drew itself, the releases that
+//!   came late, and each release's time after the show or detach that replaced it, as the route
+//!   first saw it. Written only where any was counted.
 //!
 //! The CPU times are on the trace's clock ([`crate::core::trace::now`]). The trace
 //! (`REIMS_VGPU_TRACE`) times the same spans one by one where it is on: `winacquire` each take's
@@ -68,6 +72,14 @@ struct Kinds {
     frames_on_gpu: Counter,
     /// The `vkCreateSwapchainKHR` calls.
     creates: Counter,
+    /// The frames shown on the window's plane.
+    plane_shown: Counter,
+    /// The frames the plane could have shown that the window drew itself.
+    plane_today: Counter,
+    /// The releases that came late.
+    plane_late: Counter,
+    /// The releases, each its time after its replacement.
+    plane_releases: Counter,
 }
 
 impl Kinds {
@@ -79,6 +91,10 @@ impl Kinds {
             present_lock_waits: Counter::new(),
             frames_on_gpu: Counter::new(),
             creates: Counter::new(),
+            plane_shown: Counter::new(),
+            plane_today: Counter::new(),
+            plane_late: Counter::new(),
+            plane_releases: Counter::new(),
         }
     }
 
@@ -90,6 +106,10 @@ impl Kinds {
             present_lock_waits: self.present_lock_waits.take(),
             frames_on_gpu: self.frames_on_gpu.take(),
             creates: self.creates.take(),
+            plane_shown: self.plane_shown.take(),
+            plane_today: self.plane_today.take(),
+            plane_late: self.plane_late.take(),
+            plane_releases: self.plane_releases.take(),
         }
     }
 }
@@ -118,6 +138,14 @@ pub struct Period {
     pub frames_on_gpu: Spans,
     /// The `vkCreateSwapchainKHR` calls.
     pub creates: Spans,
+    /// The frames shown on the window's plane (their count alone).
+    pub plane_shown: Spans,
+    /// The frames the plane could have shown that the window drew itself (their count alone).
+    pub plane_today: Spans,
+    /// The releases that came late (their count alone).
+    pub plane_late: Spans,
+    /// The plane's releases, each its time after the show or detach that replaced it.
+    pub plane_releases: Spans,
 }
 
 /// One kind's count, nanoseconds in all and longest, since the take before.
@@ -198,6 +226,28 @@ pub(crate) fn created(nanos: u64) {
     counted(|kinds| kinds.creates.add(nanos));
 }
 
+/// A frame was shown on the window's plane: counted where counting is on.
+pub fn direct_shown() {
+    counted(|kinds| kinds.plane_shown.add(0));
+}
+
+/// A frame the window's plane could have shown was drawn by the window itself: counted where
+/// counting is on.
+pub fn direct_today() {
+    counted(|kinds| kinds.plane_today.add(0));
+}
+
+/// A release of the window's plane came late: counted where counting is on.
+pub fn direct_late() {
+    counted(|kinds| kinds.plane_late.add(0));
+}
+
+/// The compositor released a buffer of the window's plane `nanos` after it was replaced, as the
+/// route first saw it: counted where counting is on.
+pub fn direct_released(nanos: u64) {
+    counted(|kinds| kinds.plane_releases.add(nanos));
+}
+
 /// A window frame's command buffer completed with `gpu_times_ns`, its GPU start and end
 /// ([`CompletedInfo::gpu_times_ns`]): counted where it has them and counting is on.
 ///
@@ -222,7 +272,9 @@ pub fn take_trip() -> Period {
 
 /// The summary's part of `period`: `window: ...`, each kind by name with its count, its time in
 /// all and the longest, the lock waits without their count, which is the presents'; the creates
-/// last, after the parts written before they were counted.
+/// after the parts written before they were counted; and last, where the window's plane counted
+/// any, its frames, the window's own frames it could have shown, its late releases, and its
+/// releases' times.
 pub fn line(period: &Period) -> String {
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     let spans = |name: &str, s: &Spans| {
@@ -234,7 +286,7 @@ pub fn line(period: &Period) -> String {
         )
     };
     let waits = &period.present_lock_waits;
-    format!(
+    let mut line = format!(
         "window: {}; {}; presenting-queue lock waits {:.1} ms, the longest {:.1} ms; {}; {}",
         spans("vkAcquireNextImageKHR", &period.acquires),
         spans("vkQueuePresentKHR", &period.presents),
@@ -242,7 +294,23 @@ pub fn line(period: &Period) -> String {
         ms(waits.longest),
         spans("frames on the GPU", &period.frames_on_gpu),
         spans("vkCreateSwapchainKHR", &period.creates),
-    )
+    );
+    let plane = [
+        &period.plane_shown,
+        &period.plane_today,
+        &period.plane_late,
+        &period.plane_releases,
+    ];
+    if plane.iter().any(|s| s.count > 0) {
+        line.push_str(&format!(
+            "; plane: frames {}, the window's own {}, late releases {}, {}",
+            period.plane_shown.count,
+            period.plane_today.count,
+            period.plane_late.count,
+            spans("releases", &period.plane_releases),
+        ));
+    }
+    line
 }
 
 #[cfg(test)]
@@ -281,6 +349,7 @@ mod tests {
                 present_lock_waits: spans(2, 401_000, 400_000),
                 frames_on_gpu: spans(2, 400_000, 300_000),
                 creates: spans(1, 700_000, 700_000),
+                ..Period::default()
             }
         );
         assert_eq!(take(), Period::default());
@@ -323,7 +392,8 @@ mod tests {
     }
 
     /// The part names each kind with its count, time in all and longest, in milliseconds to a
-    /// tenth, the lock waits without a count; a period with none says 0 of each.
+    /// tenth, the lock waits without a count; a period with none says 0 of each; the window's
+    /// plane's part comes last, only where it counted any.
     #[test]
     fn the_window_part_names_each_kind() {
         let spans = |count, total_us, longest_us| Spans {
@@ -337,6 +407,7 @@ mod tests {
             present_lock_waits: spans(238, 380, 160),
             frames_on_gpu: spans(238, 30_940, 310),
             creates: spans(2, 1_480, 910),
+            ..Period::default()
         };
         assert_eq!(
             line(&period),
@@ -344,6 +415,19 @@ mod tests {
              238 in 41.6 ms, the longest 2.3 ms; presenting-queue lock waits 0.4 ms, the longest \
              0.2 ms; frames on the GPU 238 in 30.9 ms, the longest 0.3 ms; vkCreateSwapchainKHR \
              2 in 1.5 ms, the longest 0.9 ms"
+        );
+        let mut planed = period;
+        planed.plane_shown = spans(230, 0, 0);
+        planed.plane_today = spans(8, 0, 0);
+        planed.plane_late = spans(1, 0, 0);
+        planed.plane_releases = spans(229, 4_580, 2_900);
+        assert!(
+            line(&planed).ends_with(
+                "vkCreateSwapchainKHR 2 in 1.5 ms, the longest 0.9 ms; plane: frames 230, the \
+                 window's own 8, late releases 1, releases 229 in 4.6 ms, the longest 2.9 ms"
+            ),
+            "{}",
+            line(&planed)
         );
         assert_eq!(
             line(&Period::default()),

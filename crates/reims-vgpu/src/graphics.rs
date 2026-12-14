@@ -197,6 +197,8 @@ mod decode;
 #[cfg(any(target_os = "linux", windows))]
 mod decode_sizes;
 mod device_info;
+#[cfg(target_os = "linux")]
+mod direct;
 #[cfg(windows)]
 mod drawn;
 mod fault_walk;
@@ -3123,6 +3125,18 @@ impl<P: Platform> DrawnPresents<P> {
     /// window's line of the shown frame's middle row (`sink`'s module doc).
     pub(crate) fn latest(&self) -> (Option<u64>, u64) {
         self.answers.drawing.latest()
+    }
+
+    /// The draw showed the surface on the window's plane, with no command buffer of its own
+    /// (`direct`): the answers it holds go at once, as a draw's go at its scheduling, the
+    /// compositor reading the surface in the guest's next write's place no sooner than the guest
+    /// could (`direct`'s module doc, "Answers"). The block's hold is the plane's to keep, until
+    /// the compositor releases the surface.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn shown_on_plane(self) {
+        let DrawnPresents { mut answers, hold } = self;
+        answers.how = LetGo::Scheduled;
+        drop((answers, hold));
     }
 
     /// Lets go of what the draw holds as `command_buffer`, the draw, which reads the surface,
