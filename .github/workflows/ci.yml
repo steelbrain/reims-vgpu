@@ -194,10 +194,12 @@ jobs:
     timeout-minutes: 120
     env:
       # The fork's tests the lab runs for it (forkunit): unit tests under tests/unit, and qtests
-      # under tests/qtest, which run against this build's qemu-system-x86_64.
+      # under tests/qtest, which run against this build's qemu-system-x86_64. audio-pipewire-test
+      # starts PipeWire daemons of its own, from the pipewire package below.
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-whpx-mmio
         unit/test-reims-pointer qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
+        qtest/audio-pipewire-test
     steps:
       # vendor/qemu alone, at its gitlink, from the fork's public repository; none of QEMU's own
       # submodules.
@@ -225,7 +227,7 @@ jobs:
             build-essential pkg-config python3 python3-venv ninja-build flex bison bzip2 binutils \
             libglib2.0-dev libpixman-1-dev libslirp-dev zlib1g-dev libfdt-dev libpipewire-0.3-dev \
             libpulse-dev libasound2-dev libusb-1.0-0-dev libspice-server-dev libgnutls28-dev \
-            libgtk-3-dev
+            libgtk-3-dev pipewire
       # The download below fetches keycodemapdb, berkeley-softfloat-3 and berkeley-testfloat-3, at
       # the commits their wraps name, from QEMU's mirrors on GitHub, which hold the same commits.
       - name: Fetch QEMU's subprojects from GitHub
@@ -303,12 +305,20 @@ jobs:
           for t in $FORK_TESTS; do targets+=("tests/$t"); done
           ninja "${targets[@]}"
           failed=()
+          out=$(mktemp)
           for t in $FORK_TESTS; do
             echo "::group::$t"
             if [ "${t%%/*}" = qtest ]; then
-              QTEST_QEMU_BINARY=./qemu-system-x86_64 timeout 300 "./tests/$t" --tap -k || failed+=("$t")
+              QTEST_QEMU_BINARY=./qemu-system-x86_64 timeout 300 "./tests/$t" --tap -k > "$out" 2>&1 || failed+=("$t")
             else
-              timeout 300 "./tests/$t" --tap -k || failed+=("$t")
+              timeout 300 "./tests/$t" --tap -k > "$out" 2>&1 || failed+=("$t")
+            fi
+            cat "$out"
+            # audio-pipewire-test skips its cases and passes where it finds no pipewire binary on
+            # the PATH: here that is a failure, so the job cannot pass without running them.
+            if grep -q "SKIPPED: no pipewire binary on PATH" "$out"; then
+              echo "::error::$t ran none of its cases: no pipewire binary on PATH"
+              failed+=("$t")
             fi
             echo "::endgroup::"
           done
