@@ -6722,7 +6722,8 @@ impl Shared {
     /// no `DISPLAY_CHANGED` is due; and it has no scanout a refresh would show (none, or a screen
     /// that shows none, `shows`).
     fn idle_screen(state: &DisplayState, modes: &[Mode], shows: bool) -> bool {
-        state.told.as_deref().is_none_or(|told| told == modes) && (state.scanout.is_none() || !shows)
+        state.told.as_deref().is_none_or(|told| told == modes)
+            && (state.scanout.is_none() || !shows)
     }
 
     /// Whether display `id`'s (`display`'s) refresh at `now` shows its scanout again

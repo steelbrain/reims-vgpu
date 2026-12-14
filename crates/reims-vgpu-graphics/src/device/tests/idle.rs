@@ -99,7 +99,11 @@ fn an_idle_display_s_refresh_thread_waits_with_no_timer() {
         wakes,
         "fifty periods, and no wake"
     );
-    assert_eq!(rig.refreshes.load(Ordering::SeqCst), refreshes, "no refresh");
+    assert_eq!(
+        rig.refreshes.load(Ordering::SeqCst),
+        refreshes,
+        "no refresh"
+    );
 }
 
 /// `VBLANK` on ends the wait: the first `VBLANK` after it is stamped with the grid's first tick
@@ -121,9 +125,7 @@ fn the_first_vblank_after_a_wait_with_no_timer_lands_on_the_grid() {
         "on the grid, every tick counted"
     );
     let s = rig.send(vblank(0));
-    let mut last = vblanks(&up_to_answer(&mut rig, s))
-        .pop()
-        .unwrap_or(before);
+    let mut last = vblanks(&up_to_answer(&mut rig, s)).pop().unwrap_or(before);
     assert!(eventually(|| waits_idle(&rig)), "off, it waits again");
     // A VBLANK posted after the answer, by a refresh that read VBLANK on before the take.
     while let Some(bytes) = rig.event_now() {
@@ -148,7 +150,10 @@ fn the_first_vblank_after_a_wait_with_no_timer_lands_on_the_grid() {
         (after.count - last.count) * PERIOD,
         "in the grid's phase, each tick of the wait counted"
     );
-    assert!(after.count - last.count >= 12, "the wait's sixty ms of ticks");
+    assert!(
+        after.count - last.count >= 12,
+        "the wait's sixty ms of ticks"
+    );
 }
 
 /// A change of what an idle display's screen offers is told when the screen wakes its thread
