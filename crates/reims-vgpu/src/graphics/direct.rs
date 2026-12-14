@@ -392,6 +392,20 @@ impl DirectRoute {
         (next, redraw)
     }
 
+    /// Whether the route waits on a release, the one state in which a look can answer a deadline
+    /// or ask a frame ([`DirectRoute::next_look`]): a route that waits on none is not looked at,
+    /// so a window that holds nothing on the plane pays nothing for its route between its frames.
+    pub(crate) fn waits(&self) -> bool {
+        !self.replaced.is_empty()
+    }
+
+    /// Whether a detach of the plane waits for the window's own present to apply it
+    /// ([`DirectRoute::presented`]): one read, so a present of the window's own reads no clock
+    /// where none does.
+    pub(crate) fn awaits_present(&self) -> bool {
+        self.applied < self.detached_at
+    }
+
     /// When the route must look next, on the monotonic clock, where it waits on a release: just
     /// past [`LATE`] of a refresh after the earliest replacement still unreleased; while a late
     /// one is unreleased, [`APPLY`] refreshes after its detach where no present of the window's

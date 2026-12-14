@@ -2145,8 +2145,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// Has `route` look with no frame drawn ([`super::direct::DirectRoute::look`]), at the
     /// device's display's clock and refresh: when the window's render thread must look again,
     /// and whether the window must draw a frame of its own. Nothing before a refresh's length is
-    /// known, as the route shows nothing before then.
+    /// known, as the route shows nothing before then, and nothing, with no clock read, where the
+    /// route waits on no release ([`super::direct::DirectRoute::waits`]).
     pub(crate) fn look(&self, route: &mut super::direct::DirectRoute) -> reims_vgpu_window::Look {
+        if !route.waits() {
+            return reims_vgpu_window::Look::default();
+        }
         let answers = &self.presented.answers;
         let Some(refresh) = answers.refresh_period() else {
             return reims_vgpu_window::Look::default();
@@ -2161,9 +2165,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// Tells `route` the window presented a frame of its own now, which applies a detach of the
-    /// plane's (`super::direct`, "A release that never comes").
+    /// plane's (`super::direct`, "A release that never comes"): the clock is read only where a
+    /// detach waits for it ([`super::direct::DirectRoute::awaits_present`]).
     pub(crate) fn presented_own(&self, route: &mut super::direct::DirectRoute) {
-        route.presented(self.presented.answers.now().as_nanos());
+        if route.awaits_present() {
+            route.presented(self.presented.answers.now().as_nanos());
+        }
     }
 }
 
@@ -4018,6 +4025,52 @@ mod tests {
         assert_eq!(stand_in.state().calls, 0, "no call of the plane");
         assert!(stand_in.requests().is_empty());
         assert_eq!(counts(), before, "nothing counted");
+    }
+
+    /// On Linux, a window whose route holds nothing on the plane, as every window's that shows no
+    /// exported surface: its look and its own present read no clock and make no call of the
+    /// plane, so each drawn frame costs what it did before the route
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_route_that_holds_nothing_reads_no_clock_at_a_look_or_an_own_present() {
+        use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
+        use reims_vgpu_window::direct::stand_in::StandIn;
+        use reims_vgpu_window::direct::{Feedback, Tranche, XRGB8888};
+
+        use super::super::direct::DirectRoute;
+
+        let reads = Arc::new(AtomicU64::new(0));
+        let clock = {
+            let reads = Arc::clone(&reads);
+            move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                MonoTime::default()
+            }
+        };
+        let platform = Arc::new(FakePlatform::new());
+        let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
+        let shown = Arc::new(Shown::default());
+        *shown.scanout.lock() = Some(SCANOUT);
+        let presented = Arc::new(Presented::<FakePlatform>::new(Box::new(clock)));
+        let draw = ScanoutDraw::new(Arc::clone(&platform), &region, &shown, &presented).unwrap();
+        presented.answers.refreshed();
+        presented.answers.refreshed();
+        let gpu = (226, 128);
+        let stand_in = StandIn::new(Feedback {
+            main_device: gpu,
+            tranches: vec![Tranche {
+                device: gpu,
+                formats: vec![(XRGB8888, 7)],
+                scanout: false,
+            }],
+            serial: 1,
+        });
+        let mut route = DirectRoute::new(stand_in.plane());
+        let before = reads.load(Ordering::SeqCst);
+        assert_eq!(draw.look(&mut route), reims_vgpu_window::Look::default());
+        draw.presented_own(&mut route);
+        assert_eq!(reads.load(Ordering::SeqCst), before, "no clock read");
+        assert_eq!(stand_in.state().calls, 0, "no call of the plane");
     }
 
     /// On Linux, a frame whose drawable is under a point at the window's scale takes today's
