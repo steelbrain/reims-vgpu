@@ -414,7 +414,7 @@ static DECLARATIONS: Counter = Counter::new(DECLARATIONS_CODE);
 static DECLARING_COMMITS: Counter = Counter::new(DECLARING_COMMITS_CODE);
 
 /// The bytes a sync compares at a time.
-const CHUNK: usize = 4096;
+pub(super) const CHUNK: usize = 4096;
 
 /// A chunk's 8-byte words.
 const WORDS: usize = CHUNK / 8;

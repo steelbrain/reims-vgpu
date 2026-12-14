@@ -6937,6 +6937,8 @@ mod tests {
     /// blit's commit compares the chunk it reads.
     #[test]
     fn a_write_after_a_name_reaches_the_device_copy_at_the_commit_that_takes_it_on_vulkan() {
+        use crate::core::num::ToU64 as _;
+
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -6946,6 +6948,7 @@ mod tests {
         let apart = managed.gpu_copy_apart();
         println!("rt keeps a device copy: {apart}");
         let compared = super::super::copied::BYTES_CODES[0];
+        let chunk = super::super::copied::CHUNK.to_u64();
         let at = pages.wrapping_add(256);
         // SAFETY: the test's pages, which no command buffer in flight uses.
         unsafe { at.as_ptr::<u8>().write_bytes(0x22, 64) };
@@ -6954,10 +6957,10 @@ mod tests {
         unsafe { at.as_ptr::<u8>().write_bytes(0x33, 64) };
         let before = counted(compared);
         assert_eq!(blit_out(&device, &queue, &managed, 256), [0x33; 64]);
-        assert_eq!(counted(compared), before + page, "the range's chunk, once");
+        assert_eq!(counted(compared), before + chunk, "the range's chunk, once");
         let before = counted(compared);
         assert_eq!(blit_out(&device, &queue, &managed, 256), [0x33; 64]);
-        let again = if apart { 0 } else { page };
+        let again = if apart { 0 } else { chunk };
         assert_eq!(counted(compared), before + again, "apart: {apart}");
     }
 
@@ -6969,6 +6972,8 @@ mod tests {
     /// the blit reads.
     #[test]
     fn a_managed_buffer_made_again_over_a_copy_holds_no_range_named_to_the_last_on_vulkan() {
+        use crate::core::num::ToU64 as _;
+
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -6989,9 +6994,10 @@ mod tests {
         let over = again.copied().expect("over a copy");
         assert!(Arc::ptr_eq(over, &copy), "over the same copy");
         let compared = super::super::copied::BYTES_CODES[0];
+        let chunk = super::super::copied::CHUNK.to_u64();
         let before = counted(compared);
         assert_eq!(blit_out(&device, &queue, &again, 0), [0x11; 64]);
-        let compared_now = if apart { 0 } else { page };
+        let compared_now = if apart { 0 } else { chunk };
         assert_eq!(counted(compared), before + compared_now, "apart: {apart}");
         drop(again);
         drop(device.known_blocks().forget(block.id));
