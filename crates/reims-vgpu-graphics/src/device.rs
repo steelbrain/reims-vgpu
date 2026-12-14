@@ -6624,7 +6624,7 @@ impl Shared {
     /// answer of a present of it ([`Display::owed`]), which it gives at the display's refreshes.
     /// A display that is not there has no refresh: its thread wakes for nothing until its plug
     /// ([`Device::set_connected`]), a present of it ([`Self::present_answer`]), a take that shows
-    /// the guest a display with a change owed ([`Self::wake_owed_changes`]), or the device's end.
+    /// the guest a display with a change owed ([`Self::wake_refreshes`]), or the device's end.
     /// A change of the modes it offers while it waits is told with its plug's. Whether it waited.
     fn wait_unplugged(&self, id: u32, display: &Display) -> bool {
         if !self.connect {
