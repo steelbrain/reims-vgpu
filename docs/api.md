@@ -454,7 +454,8 @@ reaches the old mapping between a close and its unmap reads memory still the dev
 ### The scanout's watch
 
 A display's window draws the guest's scanout again at a refresh only where the host's dirty log
-of the scanout's pages says the guest wrote them since the refresh before: the device asks
+of the scanout's pages says the guest wrote them since it last drew the scanout, and at most 60
+times a second whatever the refresh rate: the device asks
 `scanout_written` with the scanout's BAR (`RVG_GRAPHICS_PCI_BAR_REGION`, or
 `RVG_GRAPHICS_PCI_BAR_SCANOUTS` for display 1 and up on a device with a connected state), offset
 and length at each refresh while the window shows the scanout. The guest's scanout shows there
@@ -470,8 +471,19 @@ without the log the window would read the whole scanout at every refresh, 29.7 M
   watch. The host ends every watch as it releases the device.
 - **True where the host cannot tell.** A host whose hypervisor tracks no writes (QEMU under WHPX,
   whose log marks every page written) answers true at every ask, and its window draws the
-  scanout at every refresh, as a host without the function does (a table built before it, whose
-  `struct_size` ends before it). False is only a log that saw no write.
+  scanout at every refresh up to 60 times a second (below), as a host without the function does
+  (a table built before it, whose `struct_size` ends before it): on a discrete GPU at 3840 x
+  2160, about 2 GB a second of copies until the guest's first present, where a 240 Hz screen's
+  refreshes made about 7.6 GB a second of them before. False is only a log that saw no write.
+- **At most 60 redraws a second.** A refresh draws the scanout again only where no refresh of its
+  sixtieth of a second, on the clock the display's `VBLANK`s are stamped on, drew it: a screen at
+  or above 60 Hz draws a scanout written at every refresh 60 times a second, one below it at
+  every refresh. The device still asks at every refresh, and a write it found in a sixtieth that
+  drew stays owed to the next, so the write shows at most a sixtieth late and none is lost. A
+  guest that writes its scanout faster than that before its first present (an installer or
+  Recovery that WindowServer composites in software, on a screen above 60 Hz) is shown 60 times
+  a second on every host. The guest sees none of it: its frames, its `VBLANK`s, their counts and
+  their stamps are as before (`reims-vgpu-graphics`'s `device::tests::redraws`).
 - **The refresh thread, non-blocking.** The display's refresh thread asks, with no lock of the
   library's held, and posts the display's `VBLANK` after it, so the answer must come at once. QEMU
   reads its log under the BQL on its main loop: the callback answers with what the main loop's

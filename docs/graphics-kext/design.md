@@ -4100,8 +4100,9 @@ the window, and the pointer maps through the image as at any mode
 At the first mode the draw is the copy it was. While the window shows no
 presented surface, the host presents the scanout buffer to the display's
 window at a refresh only where its dirty log of the scanout's pages says the
-guest wrote them since the refresh before (`scanout_written`, docs/api.md,
-"The scanout's watch"), and at every refresh on a host that cannot tell; an
+guest wrote them since it last drew the scanout (`scanout_written`,
+docs/api.md, "The scanout's watch"), at most 60 times a second, and at every
+refresh up to that on a host that cannot tell; an
 accelerated desktop keeps no log (owner, 2026-12-09). The GPU reads the buffer
 in place: the host
 pages under the scanout are imported at its first draw, and again only when
