@@ -3884,7 +3884,12 @@ holds it, the waiter pauses and looks again, so a holder that waits for a lock
 the waiter's caller holds waits at most the look's 150 us, and the waiter then
 sleeps as before; the asks that wait with no deadline (below) are posted
 holding no lock the work loop takes. The
-rest of the work loop's service follows at the interrupt the record raised. Only a thread whose call waits for an answer
+rest of the work loop's service follows at the interrupt the record raised.
+A record taken before the host's look at the ring's `armed` raises none (the
+host finds every record taken and arms the ring again), so where the take
+handled a record other than the waiter's own answer, it kicks the work loop
+for that service (`rgfxTakeKicks`, `RgfxPassWanted.hpp`, `pass_wanted_test`).
+Only a thread whose call waits for an answer
 looks, and only that long; a later answer wakes it as before. Tested by the
 kext's `answer_look_test`.
 

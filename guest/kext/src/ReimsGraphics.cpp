@@ -1023,12 +1023,23 @@ void ReimsGraphics::takeCompletions()
 }
 
 // A waiter's take of the completion ring (lookForAnswer), in the work loop's gate as the work
-// loop's own; the rest of service() follows at the interrupt the record raised.
-IOReturn ReimsGraphics::takeAction(OSObject *owner, void *, void *, void *, void *)
+// loop's own, `waiter` the LifecycleWaiter it looks for. The rest of service() follows the
+// records it took: where it took one other than the waiter's own answer, it kicks the work loop
+// (rgfxTakeKicks), since a record taken before the host's look at `armed` raises no interrupt.
+IOReturn ReimsGraphics::takeAction(OSObject *owner, void *waiter, void *, void *, void *)
 {
 	ReimsGraphics *self = static_cast<ReimsGraphics *>(owner);
-	if (self->ready)
-		self->takeCompletions();
+	if (!self->ready)
+		return kIOReturnSuccess;
+	const LifecycleWaiter *w = static_cast<const LifecycleWaiter *>(waiter);
+	const bool answered = w && __atomic_load_n(&w->done, __ATOMIC_ACQUIRE);
+	const UInt64 from = self->eventsTaken;
+	self->takeCompletions();
+	const bool own = w && !answered && __atomic_load_n(&w->done, __ATOMIC_ACQUIRE);
+	if (rgfxTakeKicks(self->eventsTaken - from, own)) {
+		rgfxVectorCount(gRgfxVectorCounts.takeKicks);
+		self->kickWorkLoop();
+	}
 	return kIOReturnSuccess;
 }
 
@@ -1054,8 +1065,9 @@ void ReimsGraphics::lookForAnswer(const LifecycleWaiter *w)
 		           __atomic_load_n(&w->done, __ATOMIC_ACQUIRE);
 	    },
 	    [events] { return load64(events + kRingProducer) != load64(events + kRingConsumer); },
-	    [this, gate] {
-		    return gate->attemptAction(&ReimsGraphics::takeAction, this) == kIOReturnSuccess;
+	    [this, gate, w] {
+		    return gate->attemptAction(&ReimsGraphics::takeAction,
+		                               const_cast<LifecycleWaiter *>(w)) == kIOReturnSuccess;
 	    },
 	    [] { rgfxAnswerLookPause(); });
 	gate->release();
@@ -1101,6 +1113,7 @@ void ReimsGraphics::drainEvents(UInt64 end)
 		}
 		handleEvent(type, seqno, m + kHeaderBytes, size - kHeaderBytes);
 		consumed += size;
+		eventsTaken++;
 	}
 	if (consumed != from)
 		store64(header + kRingConsumer, consumed);

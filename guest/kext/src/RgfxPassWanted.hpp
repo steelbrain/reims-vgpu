@@ -85,6 +85,16 @@ inline void rgfxPassWaitEnd(uint32_t &waiting)
 	__atomic_fetch_sub(&waiting, 1, __ATOMIC_SEQ_CST);
 }
 
+// A waiter's take of the control completion ring, outside a pass (ReimsGraphics::takeAction), took
+// `taken` records, the waiter's own answer among them where `ownAnswer`: whether it kicks the work
+// loop for the pass that follows the others up. A record it took before the host's look at the
+// ring's `armed` raises no interrupt (the host finds every record taken and arms the ring again),
+// so no interrupt may come for it.
+inline bool rgfxTakeKicks(uint64_t taken, bool ownAnswer)
+{
+	return taken > (ownAnswer ? 1u : 0u);
+}
+
 // The filter's look at an interrupt: counts it in the room's passes, then reads why a pass is
 // wanted (the kRgfxPass bits), `producer()` reading the control completion ring's producer and
 // `lockWaiters()` the locks counted waiting.

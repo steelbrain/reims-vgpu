@@ -581,7 +581,7 @@ private:
 	// display 0 where one is, whatever id the device gives it.
 	UInt32 drivenIndex(UInt32 id) const { return displayCount > 1 ? id : 0; }
 	void takeCompletions();
-	static IOReturn takeAction(OSObject *owner, void *, void *, void *, void *);
+	static IOReturn takeAction(OSObject *owner, void *waiter, void *, void *, void *);
 	void lookForAnswer(const LifecycleWaiter *w);
 	// Takes the completion ring's records up to the producer `end`, and stores the consumer where
 	// it moved.
@@ -677,6 +677,9 @@ private:
 	// (RgfxCompletionArm.hpp): the work loop's alone.
 	UInt64 consumed;
 	UInt64 armedAt;
+	// The records the completion ring's takes handled (drainEvents), the work loop's gate's alone:
+	// a waiter's take reads how many it took (takeAction).
+	UInt64 eventsTaken;
 
 	// The control ring's room (roomMark, waitForRoom): the work loop's passes, which it moves
 	// at each, and the posts waiting for room, which a pass wakes under stateLock. Atomic.

@@ -32,6 +32,8 @@ struct RgfxVectorCounts {
 	uint64_t loopWakes;
 	// The work loop's wakes of the locks waiting on the GPU's writes or a hold word.
 	uint64_t lockWakes;
+	// The waiters' takes of the control ring that kicked the work loop (rgfxTakeKicks).
+	uint64_t takeKicks;
 };
 
 extern RgfxVectorCounts gRgfxVectorCounts;
