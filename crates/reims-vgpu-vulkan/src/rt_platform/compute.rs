@@ -254,9 +254,9 @@ impl RtComputeEncoder {
                 return Err(Stop::Unbuilt(Unbuilt::Predication));
             }
             ComputeCmd::EndEncoding | ComputeCmd::CompressedTextureReinterpretationFlush => {}
-            // Nothing to record: rt runs the encoder's commands after the queue's work encoded
-            // before them, all stages after all stages (render.rs's arm says how).
-            ComputeCmd::BarrierAfterQueueStages { .. } => {}
+            // rt's, which records nothing: rt runs the encoder's commands after the queue's work
+            // encoded before them, all stages after all stages (render.rs's arm says how).
+            ComputeCmd::BarrierAfterQueueStages { .. } => e.barrier_after_queue_stages(),
             ComputeCmd::ExecuteCommandsIndirect { .. }
             | ComputeCmd::ExecuteCommandsInBuffer { .. } => {
                 return Err(Stop::Metal(

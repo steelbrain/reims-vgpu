@@ -353,16 +353,17 @@ impl RtRenderEncoder {
             return Err(Stop::Metal("a command after endEncoding"));
         };
         match cmd {
-            // Nothing to record, on any encoder: rt runs each encoder's commands after the queue's
-            // work encoded before it, all stages after all stages, so a later command never
-            // waits for less than Metal's barrier asks. A pass's first barrier runs it after
-            // every earlier command; each blit command that reads or writes memory begins with a
-            // global barrier after every earlier command; a compute encoder that wrote owes one
-            // at its end, which the next command records; and each Vulkan command buffer ends
-            // with one, every queue's going to the device's one `VkQueue`
-            // (metal2vulkan-runtime's encoder docs). One pass holds a parallel pass's
-            // sub-encoders, so their barriers come after its first.
-            RenderCmd::BarrierAfterQueueStages { .. } => {}
+            // rt's `barrier_after_queue_stages`, on every encoder, which takes no stages and
+            // records nothing: rt runs each encoder's commands after the queue's work encoded
+            // before it, all stages after all stages, so a later command never waits for less
+            // than Metal's barrier asks. A pass's first barrier runs it after every earlier
+            // command; each blit command that reads or writes memory begins with a global barrier
+            // after every earlier command; a compute encoder that wrote owes one at its end,
+            // which the next command records; and each Vulkan command buffer ends with one, every
+            // queue's going to the device's one `VkQueue` (metal2vulkan-runtime's encoder docs).
+            // One pass holds a parallel pass's sub-encoders, so their barriers come after its
+            // first.
+            RenderCmd::BarrierAfterQueueStages { .. } => e.barrier_after_queue_stages(),
             RenderCmd::DrawPrimitives {
                 primitive_type,
                 vertex_start,
@@ -1683,6 +1684,119 @@ mod tests {
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         made.status()
+    }
+
+    /// `barrierAfterQueueStages:beforeStages:` on a compute, a render and a blit encoder is rt's
+    /// `barrier_after_queue_stages`, and each encoder after one sees what the encoders before it
+    /// in the command buffer wrote: a blit fill, a compute step of the filled words, a render
+    /// pass's clear, and a blit copy of the compute step's words, each encoder after the first
+    /// beginning with the call. rt's call records nothing, as rt runs every encoder after the
+    /// queue's work encoded before it, so the encoders run alike without it: no test of the
+    /// platform's tells the call from no call (rt's own test counts the same submissions,
+    /// passes, copies and barriers both ways). This one holds that each encoder takes it and
+    /// that the order stands.
+    #[test]
+    fn a_queue_barrier_on_each_encoder_keeps_the_encoders_in_order_on_vulkan() {
+        const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
+        // `MTLStageFragment`, `MTLStageDispatch` and `MTLStageBlit`.
+        const FRAGMENT: u64 = 1 << 1;
+        const DISPATCH: u64 = 1 << 27;
+        const BLIT: u64 = 1 << 28;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let buffer = || {
+            let made = device.new_buffer_of_length(on, 16, 0);
+            made.expect("never a raise").expect("a buffer")
+        };
+        let (filled, added, copied) = (buffer(), buffer(), buffer());
+        let add = {
+            let function = function(&device, ADD, "add_one");
+            let made = device.new_compute_pipeline_state_for_function(Some(&function));
+            made.expect("a compute state").expect("a compute state")
+        };
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a texture");
+        let made = queue.command_buffer(on).expect("never a raise");
+        let made = made.expect("a command buffer");
+        let blit = |cmds: Vec<BlitCmd<'_, RtPlatform>>| {
+            let encoder = made.blit_encoder(on).expect("never a raise");
+            let encoder = encoder.expect("a blit encoder");
+            for cmd in cmds {
+                assert_eq!(encoder.encode(on, cmd).map(Encoded::go_on), Ok(()));
+            }
+            let end = encoder.encode(on, BlitCmd::EndEncoding);
+            assert_eq!(end, Ok(Encoded::RECORDED));
+        };
+        blit(vec![BlitCmd::FillBuffer {
+            buffer: &filled,
+            range: NsRange::new(0, 16),
+            value: 0x21,
+        }]);
+        let encoder = made.compute_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a compute encoder");
+        let buffers = [Some(&added), Some(&filled)];
+        let cmds = [
+            ComputeCmd::BarrierAfterQueueStages {
+                after_queue_stages: BLIT,
+                before_stages: DISPATCH,
+            },
+            ComputeCmd::SetComputePipelineState { state: Some(&add) },
+            ComputeCmd::SetBuffers {
+                buffers: &buffers,
+                offsets: &[0, 0],
+                range: NsRange::new(0, 2),
+            },
+            ComputeCmd::DispatchThreads {
+                threads_per_grid: MtlSize::new(4, 1, 1),
+                threads_per_threadgroup: MtlSize::new(4, 1, 1),
+            },
+            ComputeCmd::EndEncoding,
+        ];
+        for cmd in cmds {
+            assert_eq!(encoder.encode(on, cmd).map(Encoded::go_on), Ok(()));
+        }
+        let encoder = made.render_encoder(on, &pass(&target, 2));
+        let encoder = encoder.expect("never a raise").expect("a render encoder");
+        let barrier = RenderCmd::BarrierAfterQueueStages {
+            after_queue_stages: DISPATCH,
+            before_stages: FRAGMENT,
+        };
+        assert_eq!(encoder.encode(on, barrier).map(Encoded::go_on), Ok(()));
+        let end = encoder.encode(on, RenderCmd::EndEncoding);
+        assert_eq!(end, Ok(Encoded::RECORDED));
+        blit(vec![
+            BlitCmd::BarrierAfterQueueStages {
+                after_queue_stages: DISPATCH | FRAGMENT,
+                before_stages: BLIT,
+            },
+            BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(&added),
+                source_offset: 0,
+                destination_buffer: Some(&copied),
+                destination_offset: 0,
+                size: 16,
+            },
+        ]);
+        assert_eq!(made.commit(on), Ok(()));
+        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
+        // SAFETY: a Shared buffer of 16 bytes, read after the command buffer completed.
+        let words = unsafe { std::slice::from_raw_parts(copied.contents().as_ptr::<u32>(), 4) };
+        assert_eq!(words, [0x2121_2122; 4], "the copy read the compute step's words");
+        let mut texels = [0u8; 64];
+        target.read_pixels(&mut texels, 16);
+        let red: [u8; 64] = std::array::from_fn(|i| [255, 0, 0, 255][i % 4]);
+        assert_eq!(texels, red, "the pass cleared its target");
     }
 
     /// The function `name` of the metallib `bytes`, made on `device`.
