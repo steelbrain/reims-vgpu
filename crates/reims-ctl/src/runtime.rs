@@ -2040,6 +2040,9 @@ pub fn start(
         );
     }
     preflight(vm, host)?;
+    // Before QEMU opens the disk: give back the space its image holds that the guest no longer
+    // uses, where that frees at least what the copy writes.
+    crate::compact::at_start(vm, progress)?;
     // Its GPU's driver where the host has it now, saved where it moved.
     let mut found = vm.clone();
     refind_gpu(&mut found, host, &crate::gpu::probes, progress)?;

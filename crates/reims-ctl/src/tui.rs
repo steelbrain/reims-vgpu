@@ -74,6 +74,7 @@ pub fn run() -> Result<()> {
     ratatui::restore();
     stop_restores();
     stop_snapshots();
+    stop_compactions();
     result?;
     if app.update_requested {
         return run_update(app.update_channel);
@@ -109,6 +110,17 @@ fn stop_snapshots() {
         eprintln!(
             "warning: a snapshot being taken or restored did not stop within 2 minutes: check its \
              VM with reims-ctl snapshot list before you start it"
+        );
+    }
+}
+
+/// Stops the compactions of VMs' disks that starts run as the interface ends, and waits while
+/// each removes its copy, which leaves its disk as it was.
+fn stop_compactions() {
+    if !crate::compact::stop_all(Duration::from_secs(120)) {
+        eprintln!(
+            "warning: a compaction of a VM's disk did not stop within 2 minutes: its unfinished \
+             copy beside the disk is removed at the VM's next start"
         );
     }
 }

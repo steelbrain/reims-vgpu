@@ -542,6 +542,17 @@ pub fn allocated(m: &std::fs::Metadata) -> u64 {
     m.blocks() * 512
 }
 
+/// The space the file at `p` takes on its file system, its holes left out ([`allocated`]).
+pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
+    std::fs::metadata(p).map(|m| allocated(&m))
+}
+
+/// Writes the directory `d`'s entries to its disk (`fsync` of the directory), so a rename in it
+/// lasts past a crash.
+pub fn sync_dir(d: &Path) -> io::Result<()> {
+    std::fs::File::open(d)?.sync_all()
+}
+
 /// The bytes of the file at `p` that no other file shares, as the file system counts its
 /// reflinks: the extents FIEMAP does not mark shared, as btrfs and XFS mark them (on a file
 /// system that makes no reflinks, all of them); None where it answers no FIEMAP (tmpfs).
@@ -678,6 +689,33 @@ pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
     unsafe {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
+    }
+}
+
+/// Ctrl-C (SIGINT) and SIGTERM set `flag` while the guard lives ([`set_at_interrupt`]), and
+/// then do what they did before: set the flag an earlier [`set_at_interrupt`] gave, or end the
+/// process.
+pub fn at_interrupt_while(flag: &'static std::sync::atomic::AtomicBool) -> AtInterrupt {
+    let before = INTERRUPT_FLAG.load(std::sync::atomic::Ordering::SeqCst);
+    set_at_interrupt(flag);
+    AtInterrupt { before }
+}
+
+/// What [`at_interrupt_while`] puts back as it drops.
+pub struct AtInterrupt {
+    before: *mut std::sync::atomic::AtomicBool,
+}
+
+impl Drop for AtInterrupt {
+    fn drop(&mut self) {
+        INTERRUPT_FLAG.store(self.before, std::sync::atomic::Ordering::SeqCst);
+        if self.before.is_null() {
+            // SAFETY: SIG_DFL is always a valid disposition.
+            unsafe {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            }
+        }
     }
 }
 

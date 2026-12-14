@@ -3574,6 +3574,59 @@ iothread, how virtio's waits with and without `discard-no-unref` compare on
 an image that shares no extents with another file, and anything on a Windows
 host, where no run has used the option.
 
+### x86-64 macOS guests: compacting the disk
+
+At each start, before QEMU opens it, reims-ctl looks at the VM's qcow2
+system disk and compacts it where that gives back at least what it writes
+(`crates/reims-ctl/src/compact.rs`, run from `runtime::start`):
+`qemu-img convert` writes the disk to a copy beside it,
+`disk.qcow2.compacting`, with the image's own format options as
+`qemu-img info` gives them (its version among them, so a version 2 image
+stays version 2), the copy is synced, and it is renamed over the disk.
+
+The rule reads three numbers at each start, with no setting and no
+threshold of its own:
+- what the image needs: `qemu-img measure`'s `required`, the metadata of
+  the whole disk and each cluster that does not read as zeros
+  (`qcow2_measure` skips zero ranges);
+- what its file holds on the host: its bytes no other file shares, where
+  the file system tells them (FIEMAP's unshared extents on Linux, APFS's
+  private size on macOS), else its allocated bytes;
+- the space free in the VM's directory.
+
+The disk is compacted where what it holds beyond what it needs is at least
+what it needs, and where its directory has room for the copy. A disk the
+rule doesn't pick is left as it is and nothing is said. One it picks is
+left as it is where the copy would not be the same disk or the disk is not
+the VM's own, and the start says why: snapshots, which the copy would drop
+(reims-ctl's snapshots of a qcow2 disk are internal ones), a backing file,
+encryption, an external data file, persistent bitmaps, a mark of
+corruption, a disk used in place outside the VM's directory or a link, a
+file on ReFS, where reims-ctl can't tell what the file shares with a block
+clone, or too little room.
+
+What an image holds beyond what it needs is clusters it freed that its file
+keeps: a TRIM's on a Windows host, whose QEMU punches no hole (the virtio
+section above), and those a deleted internal snapshot held there. On a
+Linux host QEMU punches a TRIMmed or freed cluster's range out of the file,
+so the rule finds little to give back. A TRIM the drive drops leaves the
+image as it was: the disk on NVMe takes no `discard=unmap` on a Windows
+host or for a version 2 image (the NVMe section above), so the clusters
+macOS frees there keep their data, which `required` counts.
+
+A copy that fails is removed, and the start goes on with the disk as it
+was; the start says why. One stopped by Ctrl-C or SIGTERM (Ctrl+C or
+Ctrl+Break on Windows), or by the interface quitting, is removed, and the
+start ends. A copy a crash left behind is removed at the next start, which
+says so. qemu-img writes a convert's target without flushing it
+(`cache=unsafe` for the target, `qemu-img.c`), so reims-ctl syncs the copy
+before the rename, and the directory after it on Linux and macOS.
+
+**Unknown**: how long a compaction of a large disk takes, and what the look
+at each start (`qemu-img info`, `qemu-img measure` and the file's held
+bytes) costs on a large image: no run has timed either. No Windows host
+has run a compaction.
+
 ### x86-64 macOS guests: VMware SVGA
 
 reims-ctl runs an x86-64 VM with `graphics = "vmware-svga"` on QEMU's VMware

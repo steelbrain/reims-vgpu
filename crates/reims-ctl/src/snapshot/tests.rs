@@ -1,5 +1,5 @@
 use super::*;
-use crate::testenv::Env;
+use crate::testenv::{Env, qemu_img_for, run_qemu_img as run};
 use crate::vm::{Entry, HostDiskChoice, Registry, Vmapple};
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
@@ -26,56 +26,6 @@ impl std::fmt::Display for Cut {
 impl std::error::Error for Cut {}
 
 const MIB: u64 = 1 << 20;
-
-/// A qemu-img for the tests that run one: `REIMS_CTL_TEST_QEMU_IMG`, else one on the PATH, else
-/// the installed reims-ctl's; reims-ctl runs it as the one beside its QEMU (`REIMS_CTL_QEMU`).
-/// None where there is none, and the test says it is skipped.
-fn qemu_img_for(env: &Env, test: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) {
-        "qemu-img.exe"
-    } else {
-        "qemu-img"
-    };
-    let on_path = || {
-        std::env::var_os("PATH").and_then(|p| {
-            std::env::split_paths(&p)
-                .map(|d| d.join(exe))
-                .find(|p| p.is_file())
-        })
-    };
-    let installed = || {
-        Some(
-            paths::home()
-                .join(".local/share/reims-ctl/qemu/current/bin")
-                .join(exe),
-        )
-        .filter(|p| p.is_file())
-    };
-    let found = std::env::var_os("REIMS_CTL_TEST_QEMU_IMG")
-        .map(PathBuf::from)
-        .or_else(on_path)
-        .or_else(installed);
-    let Some(img) = found else {
-        eprintln!("{test}: skipped: no qemu-img here (REIMS_CTL_TEST_QEMU_IMG names one)");
-        return None;
-    };
-    let qemu = if cfg!(windows) {
-        "qemu-system-x86_64.exe"
-    } else {
-        "qemu-system-x86_64"
-    };
-    env.set("REIMS_CTL_QEMU", img.with_file_name(qemu));
-    Some(img)
-}
-
-fn run(img: &Path, args: &[&std::ffi::OsStr]) {
-    let out = Command::new(img).args(args).output().unwrap();
-    assert!(
-        out.status.success(),
-        "qemu-img {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
 
 /// A raw image of 4 MiB: `fill` in its first 2 MiB, a hole after.
 fn raw_image(p: &Path, fill: u8) {

@@ -1719,7 +1719,7 @@ fn convert_dmg(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result
 /// `progress` how far it is, "`doing`: N%`of`", each whole percent, at most once a second but
 /// for the first and the last. Where `cancel` is set, it stops qemu-img and fails.
 #[allow(clippy::too_many_arguments)]
-fn convert_told(
+pub(crate) fn convert_told(
     img: &Path,
     args: &[&str],
     src: &Path,

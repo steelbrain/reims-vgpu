@@ -1215,6 +1215,32 @@ pub fn allocated(m: &std::fs::Metadata) -> u64 {
     m.len()
 }
 
+/// The space the file at `p` takes on its volume, a sparse file's holes left out: what
+/// `GetCompressedFileSizeW` answers, a sparse file's allocated bytes (a compressed file's
+/// compressed size).
+pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
+    let path: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let mut high = 0u32;
+    // SAFETY: path is NUL-terminated; the call fills `high`.
+    let low = unsafe { GetCompressedFileSizeW(path.as_ptr(), &mut high) };
+    // INVALID_FILE_SIZE, which is also a size's low half: an error where the last error says so.
+    if low == u32::MAX {
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(0) {
+            return Err(e);
+        }
+    }
+    Ok((u64::from(high) << 32) | u64::from(low))
+}
+
+/// Nothing: Windows syncs no directory as a file, and a rename (`MoveFileExW`) is a change of
+/// the volume's own metadata.
+pub fn sync_dir(_d: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// The bytes of the file at `p` that no other file shares: None, as Windows tells no file's
 /// share of the clusters a block clone shares.
 pub fn private_bytes(_p: &Path) -> Option<u64> {
@@ -1260,25 +1286,54 @@ pub fn held_against_delete(p: &Path) -> bool {
 static INTERRUPT_FLAG: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBool> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
+/// The console's handler [`set_at_interrupt`] adds: Ctrl+C and Ctrl+Break set the flag it gave,
+/// and are taken as handled.
+unsafe extern "system" fn interrupted(ctrl: u32) -> windows_sys::core::BOOL {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    let ours = ctrl == CTRL_C_EVENT || ctrl == CTRL_BREAK_EVENT;
+    let flag = INTERRUPT_FLAG.load(Ordering::SeqCst);
+    // SAFETY: a null pointer, or the &'static flag set_at_interrupt stored.
+    if let (true, Some(flag)) = (ours, unsafe { flag.as_ref() }) {
+        flag.store(true, Ordering::SeqCst);
+    }
+    ours.into()
+}
+
 /// From now, Ctrl+C and Ctrl+Break set `flag`, and end the process no more: the console's
 /// handler takes them as handled, as Unix's set_at_interrupt takes SIGINT and SIGTERM.
 pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
-    use std::sync::atomic::Ordering;
-    use windows_sys::Win32::System::Console::{
-        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
-    };
-    unsafe extern "system" fn stop(ctrl: u32) -> windows_sys::core::BOOL {
-        let ours = ctrl == CTRL_C_EVENT || ctrl == CTRL_BREAK_EVENT;
-        let flag = INTERRUPT_FLAG.load(Ordering::SeqCst);
-        // SAFETY: a null pointer, or the &'static flag set_at_interrupt stored.
-        if let (true, Some(flag)) = (ours, unsafe { flag.as_ref() }) {
-            flag.store(true, Ordering::SeqCst);
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    INTERRUPT_FLAG.store(
+        std::ptr::from_ref(flag).cast_mut(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    // SAFETY: interrupted is a function for the process's life.
+    unsafe { SetConsoleCtrlHandler(Some(interrupted), 1) };
+}
+
+/// Ctrl+C and Ctrl+Break set `flag` while the guard lives ([`set_at_interrupt`]), and then do
+/// what they did before: set the flag an earlier [`set_at_interrupt`] gave, or end the process.
+pub fn at_interrupt_while(flag: &'static std::sync::atomic::AtomicBool) -> AtInterrupt {
+    let before = INTERRUPT_FLAG.load(std::sync::atomic::Ordering::SeqCst);
+    set_at_interrupt(flag);
+    AtInterrupt { before }
+}
+
+/// What [`at_interrupt_while`] puts back as it drops.
+pub struct AtInterrupt {
+    before: *mut std::sync::atomic::AtomicBool,
+}
+
+impl Drop for AtInterrupt {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        INTERRUPT_FLAG.store(self.before, std::sync::atomic::Ordering::SeqCst);
+        if self.before.is_null() {
+            // SAFETY: removes the handler set_at_interrupt added.
+            unsafe { SetConsoleCtrlHandler(Some(interrupted), 0) };
         }
-        ours.into()
     }
-    INTERRUPT_FLAG.store(std::ptr::from_ref(flag).cast_mut(), Ordering::SeqCst);
-    // SAFETY: stop is a function for the process's life.
-    unsafe { SetConsoleCtrlHandler(Some(stop), 1) };
 }
 
 #[cfg(test)]
