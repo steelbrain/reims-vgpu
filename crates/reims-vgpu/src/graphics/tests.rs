@@ -267,7 +267,7 @@ fn on_vulkan_the_let_go_waits_for_a_callback_blocked_on_the_releasers_lock_only_
 /// one thread while either of two lives, the second sharing the first's, and none once both
 /// dropped, the last drop waiting for its end; a device on a test's platform holds none
 #[test]
-fn devices_on_the_process_s_platform_share_one_counts_rewrite_ended_by_the_last_drop() {
+fn on_vulkan_devices_on_the_process_s_platform_share_one_counts_rewrite_ended_by_the_last_drop() {
     let config = || GraphicsConfig {
         callbacks: GraphicsCallbacks {
             raise_interrupt: Some(Arc::new(|_| {})),
