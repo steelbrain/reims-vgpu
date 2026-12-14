@@ -11,8 +11,14 @@
 //!   and every cluster that does not read as zeros, which a TRIMmed or unwritten cluster does;
 //! - what it holds on the host: its file's bytes no other file shares, where the file system
 //!   tells them (a reflink or clone of the file shares its blocks, `crate::os::private_bytes`),
-//!   else its bytes on disk, its holes left out (`crate::os::bytes_on_disk`);
+//!   at most its bytes on disk, else its bytes on disk, its holes left out
+//!   (`crate::os::bytes_on_disk`);
 //! - the space free in the VM's directory.
+//!
+//! The look runs cheapest first, at every start: `qemu-img info`, `qemu-img measure`, then one
+//! stat of the file's bytes on disk. The walk of the file's extents that tells its unshared bytes
+//! (FIEMAP on Linux) runs only where its bytes on disk alone pass the rule, as what it holds is at
+//! most those ([`look`]).
 //!
 //! The disk is compacted where what it holds beyond what it needs is at least what it needs, so
 //! the copy gives back at least as much as it writes, and where the VM's directory has room for
@@ -245,9 +251,9 @@ impl Sizes {
         self.held.saturating_sub(self.required)
     }
 
-    /// Whether a compaction gives back at least what it writes: the rule.
+    /// Whether a compaction gives back at least what it writes: the [`rule`].
     fn worth(self) -> bool {
-        self.freed() > 0 && self.freed() >= self.required
+        rule(self.held, self.required)
     }
 
     /// Whether the VM's directory has room for the copy beside the disk.
@@ -256,14 +262,44 @@ impl Sizes {
     }
 }
 
-/// What the file `disk` holds on the host, and whether that is its bytes no other file shares,
-/// as the file system told them, or its bytes on disk.
-fn held(disk: &Path) -> Result<(u64, bool)> {
-    if let Some(b) = crate::os::private_bytes(disk) {
-        return Ok((b, true));
+/// The rule, for a file that holds `held` bytes of an image that needs `required`: it holds more
+/// than it needs, and what it holds beyond that is at least what it needs, so a copy gives back
+/// at least what it writes.
+fn rule(held: u64, required: u64) -> bool {
+    let freed = held.saturating_sub(required);
+    freed > 0 && freed >= required
+}
+
+/// The bytes of the file at `p` that no other file shares, as `crate::os::private_bytes` reads
+/// them; a test's stand-in where it set one (`tests::PRIVATE`).
+fn private_bytes(p: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(fake) = tests::PRIVATE.with(|f| f.get()) {
+        return fake(p);
     }
-    let b = crate::os::bytes_on_disk(disk).with_context(|| format!("read {}", disk.display()))?;
-    Ok((b, false))
+    crate::os::private_bytes(p)
+}
+
+/// The bytes the file `disk` takes on its file system, its holes left out: one stat.
+fn allocated(disk: &Path) -> Result<u64> {
+    crate::os::bytes_on_disk(disk).with_context(|| format!("read {}", disk.display()))
+}
+
+/// What the file `disk`, which takes `allocated` bytes, holds on the host, and whether the file
+/// system told it: its bytes no other file shares, at most `allocated`; else `allocated`. A file
+/// holds no more than it takes, whatever the file system sums: FIEMAP's unshared extents of a
+/// 57.9 GB golden on a two-device bcachefs, mounted degraded, summed twice its bytes on disk
+/// (measured; why is inferred: an extent counted once for each device it has a copy on).
+fn held_of(disk: &Path, allocated: u64) -> (u64, bool) {
+    match private_bytes(disk) {
+        Some(b) => (b.min(allocated), true),
+        None => (allocated, false),
+    }
+}
+
+/// [`held_of`] the file `disk`.
+fn held(disk: &Path) -> Result<(u64, bool)> {
+    Ok(held_of(disk, allocated(disk)?))
 }
 
 /// What `qemu-img info` says of a qcow2 image that a compaction reads.
@@ -354,7 +390,15 @@ fn look(img: &Path, disk: &Path) -> Result<(Info, Sizes)> {
     let required = answer(img, &measure, disk)?["required"]
         .as_u64()
         .context("qemu-img measure gives no required size")?;
-    let (held, private) = held(disk)?;
+    // Cheapest first: one stat, and the walk of the file's extents (FIEMAP: 0.8 s for the 586,649
+    // of a 57.9 GB golden, warm) only where its bytes on disk alone pass the rule, as what it
+    // holds is at most those.
+    let blocks = allocated(disk)?;
+    let (held, private) = if rule(blocks, required) {
+        held_of(disk, blocks)
+    } else {
+        (blocks, false)
+    };
     let dir = disk.parent().unwrap_or(Path::new("."));
     let free = reims_restore::pipeline::free_space(dir)?;
     let sizes = Sizes {

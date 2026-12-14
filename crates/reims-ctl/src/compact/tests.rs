@@ -6,7 +6,14 @@ use std::ffi::OsStr;
 thread_local! {
     /// The step at which a test has a compaction fail ([`failing`]).
     pub(super) static FAIL: Cell<Option<Step>> = const { Cell::new(None) };
+    /// A stand-in for the file system's count of a file's unshared bytes ([`private_bytes`]).
+    pub(super) static PRIVATE: Cell<Option<Unshared>> = const { Cell::new(None) };
+    /// How many times [`PRIVATE`]'s stand-in was asked.
+    static CALLS: Cell<usize> = const { Cell::new(0) };
 }
+
+/// What tells a file's unshared bytes, as `crate::os::private_bytes` does.
+pub(super) type Unshared = fn(&Path) -> Option<u64>;
 
 const MIB: usize = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -85,6 +92,75 @@ fn compacting(vm: &Vm) -> (Result<bool>, Vec<String>) {
 /// Fails the test where no line of `said` starts with `start`.
 fn told(said: &[String], start: &str) {
     assert!(said.iter().any(|s| s.starts_with(start)), "{said:?}");
+}
+
+/// Three times the file's bytes on disk, as a file system that counts an extent more than once
+/// sums them, counted.
+fn tripled(p: &Path) -> Option<u64> {
+    CALLS.with(|c| c.set(c.get() + 1));
+    Some(crate::os::bytes_on_disk(p).ok()? * 3)
+}
+
+/// What the file system tells of the file's unshared bytes, counted.
+fn counted(p: &Path) -> Option<u64> {
+    CALLS.with(|c| c.set(c.get() + 1));
+    crate::os::private_bytes(p)
+}
+
+/// What `f` returns with `fake` standing in for the file system's count of a file's unshared
+/// bytes, and how many times `fake` was asked.
+fn faking<T>(fake: Unshared, f: impl FnOnce() -> T) -> (T, usize) {
+    CALLS.with(|c| c.set(0));
+    PRIVATE.with(|p| p.set(Some(fake)));
+    let r = f();
+    PRIVATE.with(|p| p.set(None));
+    (r, CALLS.with(|c| c.get()))
+}
+
+/// A file holds no more than it takes on its file system, whatever the file system sums as its
+/// unshared bytes: a two-device bcachefs, mounted degraded, summed twice a golden's bytes on
+/// disk over FIEMAP, which would have had a disk with no space to give back copied at a start.
+#[test]
+fn held_bytes_are_at_most_the_files_bytes_on_disk() {
+    let env = Env::new("compact-held");
+    let file = env.root.join("disk.qcow2");
+    std::fs::write(&file, vec![b'a'; MIB]).unwrap();
+    let on_disk = crate::os::bytes_on_disk(&file).unwrap();
+    let ((bytes, told), asked) = faking(tripled, || held(&file).unwrap());
+    assert_eq!(asked, 1);
+    assert!(told);
+    assert!(
+        bytes <= on_disk,
+        "held {bytes} is more than the file's bytes on disk, {on_disk}"
+    );
+}
+
+/// The look walks the file's extents (FIEMAP: 0.8 s for the 586,649 of a 57.9 GB golden, warm)
+/// only where its bytes on disk alone pass the rule: what it holds is at most those, so a disk
+/// whose bytes on disk fail the rule needs no walk, and one whose bytes pass it is walked.
+#[test]
+fn a_disk_whose_bytes_on_disk_fail_the_rule_walks_no_extents() {
+    let env = Env::new("compact-no-walk");
+    let Some(img) = qemu_img_for(&env, "a_disk_whose_bytes_on_disk_fail") else {
+        return;
+    };
+    let dir = env.root.join("vms").join("t");
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = crate::vm::tests::x86_64_config();
+    let vm = Vm { dir, config };
+    let disk = vm.disk();
+    qi(&img, "create -q -f qcow2 @ 8M", &[&disk]);
+    write(&img, &disk, b'a');
+    let ((compacted, said), walks) = faking(counted, || compacting(&vm));
+    assert!(!compacted.unwrap() && said.is_empty(), "{said:?}");
+    assert_eq!(
+        walks, 0,
+        "FIEMAP ran {walks} times for a disk whose bytes on disk fail the rule"
+    );
+    let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+    let ((compacted, said), walks) = faking(counted, || compacting(&vm));
+    assert!(compacted.unwrap(), "{said:?}");
+    assert!(walks > 0);
 }
 
 /// The rule: a disk is compacted where what it holds beyond what it needs is at least what it

@@ -3591,8 +3591,19 @@ threshold of its own:
   (`qcow2_measure` skips zero ranges);
 - what its file holds on the host: its bytes no other file shares, where
   the file system tells them (FIEMAP's unshared extents on Linux, APFS's
-  private size on macOS), else its allocated bytes;
+  private size on macOS), at most its allocated bytes; else its allocated
+  bytes;
 - the space free in the VM's directory.
+
+The look runs cheapest first: `qemu-img info`, `qemu-img measure`, then
+one stat of the file's allocated bytes. The file's unshared bytes, which on
+Linux take a walk of all its extents, are read only where its allocated
+bytes alone pass the rule, as what the file holds is at most those. A file
+is never taken to hold more than its allocated bytes: on a two-device
+bcachefs mounted degraded, FIEMAP's unshared extents of the golden below
+summed 113,792,774,144 B, twice its 56,896,417,792 allocated bytes
+(measured; why is inferred: an extent counted once for each device it has
+a copy on).
 
 The disk is compacted where what it holds beyond what it needs is at least
 what it needs, and where its directory has room for the copy. A disk the
@@ -3622,10 +3633,28 @@ says so. qemu-img writes a convert's target without flushing it
 (`cache=unsafe` for the target, `qemu-img.c`), so reims-ctl syncs the copy
 before the rename, and the directory after it on Linux and macOS.
 
+**Measured** on 2026-12-13, the look at a 57.9 GB golden of macOS 26.7.2
+(137,438,953,472 B virtual, a 57,893,978,112 B file) on a lab node, root on
+iSCSI, 1 GbE shared (job m3-max-99260), three times back to back, the first
+with none of the image in the page cache (fincore), before the look took
+its order above:
+
+| step | first, page cache cold | then, warm |
+|---|---|---|
+| `qemu-img info` | 14 ms | 7-9 ms |
+| `qemu-img measure` | 654 ms | 30-32 ms |
+| FIEMAP walk, 586,649 extents | 889 ms | 826-861 ms |
+
+The first `measure` brought 23.2 MiB of the image into the page cache, its
+L2 tables and their readahead. QEMU reads L2 tables as the guest boots, so
+most of that cost moves into the look rather than adds to the start
+(inferred: which of them a boot reads was not measured). In the look's
+order, that golden's start costs `info` and `measure` alone: its 56.9 GB
+of allocated bytes fail the rule against its required 57.9 GB, so its
+extents are not walked.
+
 **Unknown**: how long a compaction of a large disk takes, and what the look
-at each start (`qemu-img info`, `qemu-img measure` and the file's held
-bytes) costs on a large image: no run has timed either. No Windows host
-has run a compaction.
+costs cold on a local disk. No Windows host has run a compaction.
 
 ### x86-64 macOS guests: VMware SVGA
 
