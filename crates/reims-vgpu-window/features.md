@@ -1130,6 +1130,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::windows::the_hook_lets_sdl_handle_every_message`,
   `manual` (on a Windows host's guest boot: hold a key in the guest, then drag
   the title bar; the key's up reaches the guest as the drag starts)
+- On a Windows host, the host's input method is off in every window, the
+  second and later ones as the first: an input method that composes (a
+  Japanese, Chinese or Korean one) composes none of the keys typed in a
+  window, which reach the guest alone.
+  `test: native::windows::every_window_opens_with_the_host_input_method_off`
 - The keyboard grab: whenever the window has the keyboard, titled,
   borderless and full screen alike, with no click and no setting, the window
   holds the keyboard grab, so the compositor's own shortcuts reach the guest:
