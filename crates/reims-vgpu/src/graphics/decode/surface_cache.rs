@@ -18597,7 +18597,7 @@ pub(super) mod tests {
             let mark = r.p.call_log().mark();
             let layout = Some(two_planes(sample));
             assert_eq!(
-                r.pages_asking(BLOCK, &[(1, 4)], 4 * page, layout.clone()),
+                r.pages_asking(BLOCK, &[(1, 4)], 4 * page, layout),
                 RGFX_STATUS_CACHE
             );
             assert_eq!(

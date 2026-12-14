@@ -1137,7 +1137,7 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
                 place(
                     tile_chroma_at,
                     width.div_ceil(2),
-                    (height.next_multiple_of(2) / 2, held / 2),
+                    (height.div_ceil(2), held / 2),
                 ),
                 frame.bit_depth(),
             )
