@@ -91,13 +91,14 @@
 //!   visibility result buffer as it ends; `Disabled`, at any offset, ends the count. Metal's
 //!   refusals, each encoding nothing, counted (`rt-refused-metal`): such a mode in a pass without
 //!   a visibility result buffer, at an offset that is not a multiple of 8 or whose 8 bytes run
-//!   past the buffer, or at an offset the encoder took before. rt's gaps, counted
-//!   (`rt-refused-gap`), each encoding nothing: while a count runs, a command that would end the
-//!   pass's rendering (`Gap::Draw` of `VisibilityResultInterrupt`), which rt's docs list. A pass
-//!   whose `visibilityResultType` is `Accumulate` writes each mode's result as a `Reset` pass does,
-//!   in place of the word at its offset, as Metal on a Radeon Pro 5300M and a UHD Graphics 630
-//!   writes it; Metal on an Apple M3 Max adds a `Counting` result into the word's low 32 bits and
-//!   ORs a `Boolean` one (rt's docs, measured there; docs/accuracy-ledger.md).
+//!   past the buffer, or at an offset the encoder took before. A command that ends the pass's
+//!   rendering while a count runs (rt's docs list them) splits the count, which rt sums into the
+//!   mode's word (rt's `Metrics::visibility_queries_split` and `visibility_results_summed`). A
+//!   pass whose `visibilityResultType` is `Accumulate` adds each `Counting` result into the
+//!   word's low 32 bits, its high 32 bits kept, and ORs each `Boolean` one into the word, as
+//!   Metal on an Apple M3 Max does; Metal on a Radeon Pro 5300M and a UHD Graphics 630 writes it
+//!   in place of the word, as a `Reset` pass does (rt's docs, measured there;
+//!   docs/accuracy-ledger.md).
 //! - **The alpha test's reference** (`setAlphaTestReferenceValue:`) is rt's, which a state of
 //!   rt's private alpha test reads at its draws. No state of the platform's has that test
 //!   (`super::render_pipeline`'s private state has none), so no draw reads the reference.
@@ -2498,10 +2499,12 @@ mod tests {
         assert_eq!(result(0), 16);
         assert_ne!(result(8), 0);
 
-        // A pass of `Accumulate` writes as a pass of `Reset` does, each mode's result in place of
-        // the word at its offset, with no gap counted; the draws draw.
-        // SAFETY: as above; no command buffer is in flight.
-        unsafe { results.contents().as_ptr::<u8>().write_bytes(0xa5, 16) };
+        // A pass of `Accumulate` adds the `Counting` result into the low 32 bits of the word at
+        // its offset, its high 32 bits kept, and ORs the `Boolean` one into its word, with no gap
+        // counted; the draws draw.
+        let held = [0x7_0000_0005_u64, 1 << 63];
+        // SAFETY: as above; no command buffer is in flight, and the buffer holds 16 bytes.
+        unsafe { (results.contents().as_ptr::<u64>()).copy_from_nonoverlapping(held.as_ptr(), 2) };
         let accumulated = pass(&target, 2);
         accumulated.set_pass(&PassSet {
             visibility_result_buffer: Some(Some(&results)),
@@ -2512,9 +2515,9 @@ mod tests {
         assert_eq!(run(&made(), &accumulated, draws()), done);
         assert_eq!(counted(RtRefusal::Gap.code()), gaps);
         assert_eq!(texels(), every(green));
-        assert_eq!(result(0), 16);
-        assert_ne!(result(8), 0);
-        assert_ne!(result(8), u64::from_le_bytes([0xa5; 8]));
+        assert_eq!(result(0), 0x7_0000_0005 + 16);
+        assert_eq!(result(8) >> 63, 1, "the Boolean word's bit 63 kept");
+        assert_ne!(result(8), 1 << 63, "the Boolean result ORed in");
 
         // A visibility result type Metal has none of: Metal's refusal at the encoder's creation,
         // nil, counted.
@@ -3693,19 +3696,20 @@ mod tests {
         Some(stored && made.is_ok())
     }
 
-    /// A render encoder's `useResources:` reaches rt: once it declares a write of a texture with
-    /// no storage element, a draw whose fragment function writes a texture beyond its slots
-    /// (through an argument buffer) is rt's refusal, which draws nothing and is counted under
-    /// `rt-refused-gap`, as the compute encoder's dispatch of a kernel that writes the same
-    /// texture at a slot is, wherever that dispatch is, and also for an 8-bit sRGB texture,
-    /// whose write beyond the slots has no storage element on any device. A kernel's write of
-    /// that texture at a slot is stored through its UNORM twin exactly where the device's own
+    /// A render encoder's `useResources:` reaches rt: once it declares a write of a texture with no
+    /// storage element, a draw whose fragment function writes a texture beyond its slots (through
+    /// an argument buffer) is rt's refusal, which draws nothing and is counted under
+    /// `rt-refused-gap`, as the compute encoder's dispatch of a kernel that writes the same texture
+    /// at a slot is, wherever that dispatch is, and also for an 8-bit sRGB texture and an `A8Unorm`
+    /// one, whose write beyond the slots has no storage element on any device (rt's storage
+    /// aliases, `StorageElementCase::SlotAlias`, where a slot's write is stored). A kernel's write
+    /// of that texture at a slot is stored through its UNORM twin exactly where the device's own
     /// answers say so ([`twin_stores`]), and is rt's refusal, counted, elsewhere: a driver that
-    /// makes no such extended image for an 8-bit sRGB texture made for shader writes leaves it
-    /// no storage element (rt's known gaps of textures; Intel's Windows driver on the UHD 630
-    /// answers no). The same draw before the declaration, after a declaration for reading
-    /// alone, and after a declared write of a texture with a storage element draws, and so does
-    /// a draw of a function that reaches no texture beyond its slots after the declared write.
+    /// makes no such extended image for an 8-bit sRGB texture made for shader writes leaves it no
+    /// storage element (rt's known gaps of textures; Intel's Windows driver on the UHD 630 answers
+    /// no). The same draw before the declaration, after a declaration for reading alone, and after
+    /// a declared write of a texture with a storage element draws, and so does a draw of a function
+    /// that reaches no texture beyond its slots after the declared write.
     #[test]
     fn a_draw_after_a_declared_write_of_a_texture_with_no_storage_element_is_refused_on_vulkan() {
         // `MTLResourceUsageRead`, `MTLResourceUsageWrite` and `MTLRenderStageFragment`.
@@ -3834,7 +3838,10 @@ mod tests {
                     "{format}: whether a slot's write is stored"
                 );
             }
-            let declared_refused = unstored || srgb8;
+            // An 8-bit sRGB texture and an `A8Unorm` one, which rt holds in red, have no storage
+            // element at their resource IDs on any device, whether or not a slot's write is
+            // stored (through rt's storage alias of the format, where the device has one).
+            let declared_refused = unstored || srgb8 || format == 1;
             let declared = [Some(ResourceRef::Texture(&candidate))];
 
             // A declared write, then the draw: rt's gap where the texture has no storage

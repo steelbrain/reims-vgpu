@@ -925,7 +925,6 @@ fn micros(d: Duration) -> u64 {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use std::sync::LazyLock;
-    use std::sync::atomic::AtomicU32;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::Instant;
 
@@ -945,7 +944,7 @@ mod tests {
     /// given back; a take of [`GATED`] bytes waits while its gate is shut.
     #[derive(Default)]
     struct Source {
-        next: AtomicU32,
+        next: std::sync::atomic::AtomicU64,
         out: Mutex<Vec<BlockId>>,
         back: Mutex<Vec<BlockId>>,
         refuse: std::sync::atomic::AtomicBool,
@@ -1017,7 +1016,7 @@ mod tests {
                 id,
                 class,
                 len: len.next_multiple_of(1 << 20) + 0x400,
-                gpu_address: (1 << 40) + u64::from(n) * (1 << 30),
+                gpu_address: (1 << 40) + n * (1 << 30),
                 contents: None,
             })
         }

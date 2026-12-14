@@ -602,7 +602,7 @@ impl RtBuffer {
     /// own (`super::export`), for a lost device's walk (`super::fault`), which names it where rt's
     /// fault line names the block (`export block N`). `None` for any other, whose range
     /// [`fault_address`](Self::fault_address) states.
-    pub(super) fn exported_block(&self) -> Option<(u32, u64)> {
+    pub(super) fn exported_block(&self) -> Option<(u64, u64)> {
         let made = self.rt.get()?;
         let exported = self.exported.get().is_some();
         exported.then(|| (made.block().get(), made.offset()))
@@ -1460,7 +1460,7 @@ pub struct Pin {
     pub at: u64,
     /// The number of the block (rt's `BlockId::get`) the caller names the pin a range of; `None`
     /// for the guest's own pick.
-    pub block: Option<u32>,
+    pub block: Option<u64>,
 }
 
 /// What names the known block a pin is a range of (the module's docs, "A pinned address"): never
@@ -1468,7 +1468,7 @@ pub struct Pin {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Naming {
     /// The block's number, the caller's word that the pin lies in it ([`Pin::block`]).
-    Block(u32),
+    Block(u64),
     /// The bytes its mapping holds at the pin: rt's, or the host's of a dma-buf import
     /// (`KnownBlocks::contents_of`).
     Bytes(HostPtr),

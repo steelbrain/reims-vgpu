@@ -238,12 +238,16 @@
 //! many of its ragged grids ran.
 //!
 //! **Its views written through an extended usage.** A texture made for shader writes whose own
-//! format the device does not store (an 8-bit sRGB format) is made, where the device's image
-//! format query takes it, with `VK_IMAGE_CREATE_EXTENDED_USAGE_BIT` and the storage usage for its
-//! views of a format it lists that the device does store (the sRGB format's unorm sibling), so a
-//! kernel writes the texture through such a view, as Metal does. Where the query does not take it,
-//! a dispatch that writes the view is rt's refusal, `Gap::StorageElement` of case `Unextended`.
-//! rt counts the dispatches whose kernel writes, at one of its texture slots, a view through the
+//! format the device does not store, or that rt holds through a view of another format (an 8-bit
+//! sRGB format, `A8Unorm`, an RGBX format: rt's storage aliases), is made, where the device's
+//! image format query takes it, with `VK_IMAGE_CREATE_EXTENDED_USAGE_BIT` and the storage usage
+//! for its views of its format's storage alias (the sRGB format's unorm sibling), so a function
+//! writes the texture at a slot through such a view, in a variant of the function rt makes at the
+//! first dispatch or draw that binds such a texture there, as Metal does. Where the query does
+//! not take it, a dispatch that writes the texture at a slot is rt's refusal
+//! (`Gap::StorageElement`). No resource ID reaches the alias's views: after an encoder's declared
+//! write of such a texture, a draw or dispatch that may write a texture beyond its slots is rt's
+//! refusal too (`Gap::StorageElement` of case `SlotAlias`). rt counts the dispatches whose kernel writes, at one of its texture slots, a view through the
 //! storage usage its texture's image took for that view's format alone
 //! (`Metrics::extended_view_dispatches`; a refused dispatch, a read-only slot, a write through the
 //! texture's own storage element and a draw count none), and the counts line carries them as an

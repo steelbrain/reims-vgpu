@@ -240,7 +240,7 @@ enum Image {
     /// buffer: by the buffer's block and its first byte's offset in the block, which name the
     /// bytes its address would without asking rt for one (`gpuAddress`, which hands out an
     /// address of the block, an exported one's among them).
-    Buffer { block: u32, offset: u64 },
+    Buffer { block: u64, offset: u64 },
 }
 
 /// What a texture is, kept as it is made (the module's docs).

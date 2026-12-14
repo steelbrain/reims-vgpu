@@ -1278,7 +1278,10 @@ mod tests {
             assert_eq!(other_after, other, "{refusal:?}");
         }
         // A limit and a gap of rt's own basis stay under their own kinds.
-        let limit = rt::Error::Limit(rt::Limit::BlockIds);
+        let limit = rt::Error::Limit(rt::Limit::ObjectThreadgroups {
+            groups: [1, 1, 1],
+            max: 0,
+        });
         assert_eq!(limit.basis(), Some(Basis::Ours));
         assert_eq!(RtRefusal::of(&limit), RtRefusal::Limit);
         let gap = rt::Error::Unsupported(rt::Gap::ImageblockLength);

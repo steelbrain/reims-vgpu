@@ -131,7 +131,7 @@ pub struct BufferDesc<'a> {
     /// makes the buffer a range of that block alone, where the block holds all of it. Unset, a
     /// pin is the process's own pick, a range of no block but the one whose mapping holds a
     /// no-copy buffer's contents there. Host-only: no answer carries it. No setter of Metal's.
-    pub pin_block: Option<u32>,
+    pub pin_block: Option<u64>,
     /// `setContents:`, when set: only the pointer is sent, and the range's constructor keeps it
     /// mapped until the deallocator runs.
     pub contents: Option<HostRange<'a>>,
@@ -183,7 +183,7 @@ pub struct HeapDesc {
     /// Where set with a pin, the caller's word that the pin lies in this block of the platform's,
     /// as [`BufferDesc::pin_block`]'s: a heap not over the host's memory is a range of that block
     /// alone. Host-only: no answer carries it. No setter of Metal's.
-    pub pin_block: Option<u32>,
+    pub pin_block: Option<u64>,
 }
 
 /// What `GpuDevice::new_heap` answers: the heap, and its descriptor's options.

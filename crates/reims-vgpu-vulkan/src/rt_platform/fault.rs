@@ -241,7 +241,7 @@ pub struct LiveObject {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportedObject {
     /// The exported block's number (rt's `BlockId::get`).
-    pub block: u32,
+    pub block: u64,
     /// Its context.
     pub context: u32,
     /// The guest's object id.
@@ -485,7 +485,7 @@ fn exported_text(object: &ExportedObject) -> String {
 
 /// The numbers of the exported blocks among `ranges`, ranges of rt's placement of an address
 /// (`FaultPlace`'s holders, then the nearest below and above), each once, in their order.
-fn export_blocks<'a>(ranges: impl IntoIterator<Item = &'a rt::FaultRange>) -> Vec<u32> {
+fn export_blocks<'a>(ranges: impl IntoIterator<Item = &'a rt::FaultRange>) -> Vec<u64> {
     let mut blocks = Vec::new();
     for range in ranges {
         if let rt::RangeKind::Export(block) = range.kind
@@ -499,7 +499,7 @@ fn export_blocks<'a>(ranges: impl IntoIterator<Item = &'a rt::FaultRange>) -> Ve
 
 /// What rt's placement's line adds of the exported blocks `blocks` it names: for each, the live
 /// objects of the tables that lie in it, of `exported`, or that none does.
-fn exports_text(blocks: &[u32], exported: &[ExportedObject]) -> String {
+fn exports_text(blocks: &[u64], exported: &[ExportedObject]) -> String {
     let mut text = String::new();
     for &block in blocks {
         let held = (exported.iter())
@@ -1983,7 +1983,7 @@ pub fn heap_parts(context: u32, id: u64, gone: bool, heap: &RtObj<RtHeap>) -> Pa
 /// length, storage mode and thread (`super::overlap::pool_made`), and forgets each, which rt tells
 /// it of before it frees it.
 #[derive(Default)]
-pub struct Allocations(Mutex<BTreeMap<u32, (rt::MemoryClass, u64, u64)>>);
+pub struct Allocations(Mutex<BTreeMap<u64, (rt::MemoryClass, u64, u64)>>);
 
 impl rt::BlockMappings for Allocations {
     fn map(&self, allocation: &rt::AllocationInfo) -> bool {
@@ -2290,7 +2290,7 @@ mod tests {
         }
     }
 
-    fn exported(block: u32, kind: ObjectKind, id: u64, offset: u64, len: u64) -> ExportedObject {
+    fn exported(block: u64, kind: ObjectKind, id: u64, offset: u64, len: u64) -> ExportedObject {
         ExportedObject {
             block,
             context: 3,

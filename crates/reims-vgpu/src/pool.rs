@@ -287,7 +287,7 @@ pub enum MemoryClass {
 
 /// A block's number, never reused while its source lives (metal2vulkan-runtime's `BlockId`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct BlockId(pub u32);
+pub struct BlockId(pub u64);
 
 impl BlockId {
     /// The number.
@@ -295,7 +295,7 @@ impl BlockId {
         dead_code,
         reason = "metal2vulkan-runtime's shape, kept whole so only the source changes when it lands"
     )]
-    pub fn get(self) -> u32 {
+    pub fn get(self) -> u64 {
         self.0
     }
 }

@@ -4070,7 +4070,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// for it, whatever address its guest picked), or a block of the host's pick, which has no
     /// number (the testkit platform's, which keeps every pin). With no current context (the
     /// decoder's own tests), a block any context holds.
-    pub(super) fn pin_block(&self, pin: Option<u64>, length: u64) -> Option<u32> {
+    pub(super) fn pin_block(&self, pin: Option<u64>, length: u64) -> Option<u64> {
         let (ledger, pin) = (self.shared.private.get()?, pin?);
         ledger.block_of(self.context, pin, length).map(BlockId::get)
     }
