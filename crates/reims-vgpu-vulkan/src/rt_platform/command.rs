@@ -41,11 +41,16 @@
 //!   ends with the device lost: rt's own call, or a window swapchain's that met the loss first,
 //!   which the swapchain reports to rt, rt's `Device::report_loss`), and how many of its command
 //!   buffers were committed and not complete then, the one failing among them ([`DeviceLoss`]).
-//!   Where rt named the call, the fault's lines follow it (`super::fault`): the driver's report
-//!   of the fault (rt's `DeviceLoss::fault`, or that rt read none, then rt's record of the last
-//!   command buffers, read from the device), and each address it names placed among the
-//!   decoders' live objects and the blocks the host sees, with the nearest below and above where
-//!   none holds it, and among the tables' objects' ranges released before the loss. Two lines
+//!   A line right after it says when the loss came against the GPU's last completion rt saw
+//!   (rt's `Device::loss_timing`, set with `Device::loss`): how long before the loss the
+//!   completion thread last saw the device's work complete, and how many command buffers were in
+//!   flight then, or that it saw none complete (or that rt gave no time of the loss, which it
+//!   gives for every loss it knows). Where rt named the call, the fault's lines follow
+//!   (`super::fault`): the driver's report of the fault (rt's `DeviceLoss::fault`, or that rt
+//!   read none, then rt's record of the last command buffers, read from the device), and each
+//!   address it names placed among the decoders' live objects and the blocks the host sees, with
+//!   the nearest below and above where none holds it, and among the tables' objects' ranges
+//!   released before the loss. Two lines
 //!   follow, whether rt named the call or not: the command buffers committed and
 //!   not complete, the oldest committed first, each with its context, its commit's time and its
 //!   encoders' kinds, and, for one of the host's own, what its encoders render into and bind and
@@ -569,8 +574,8 @@ struct Failure {
     error: OnceLock<NsErrorText>,
     /// Its device's loss ([`RtDevice::loss`]).
     loss: Arc<DeviceLoss>,
-    /// rt's cause of its device's loss (rt's `Device::loss`), which the loss's line names.
-    cause: Box<dyn Fn() -> Option<rt::DeviceLoss> + Send + Sync>,
+    /// What rt says of its device's loss ([`LossCause`]), which the loss's lines name.
+    cause: Box<dyn Fn() -> LossCause + Send + Sync>,
     /// The guest's names for its work, which its line names where rt ends it as in flight at the
     /// loss, as its caller named them, or the command buffer it was cut from held them
     /// (`names_work`).
@@ -602,6 +607,18 @@ impl Failure {
         let flight = self.flight.swap(0, Ordering::SeqCst);
         self.loss.flights.remove(flight);
     }
+}
+
+/// What rt says of a device's loss, which the loss's lines name (the module's docs, "A lost
+/// device's line"), each `None` before the loss.
+#[derive(Default)]
+struct LossCause {
+    /// Its cause: the Vulkan call it came at, what that returned, and the fault's report (rt's
+    /// `Device::loss`).
+    loss: Option<rt::DeviceLoss>,
+    /// When it came against the last completion of the device's work rt saw (rt's
+    /// `Device::loss_timing`).
+    timing: Option<rt::LossTiming>,
 }
 
 /// A device's loss as its command buffers see it (the module's docs, "What a completed handler
@@ -724,9 +741,9 @@ impl DeviceLoss {
     }
 
     /// A command buffer failed with the device lost: counted, and the first writes the loss's
-    /// line, with rt's cause, which `cause` reads, and the lines that follow it (the module's
-    /// docs, "A lost device's line").
-    fn lost(&self, cause: &dyn Fn() -> Option<rt::DeviceLoss>) {
+    /// line, with what rt says of it, which `cause` reads ([`LossCause`]), and the lines that
+    /// follow it (the module's docs, "A lost device's line").
+    fn lost(&self, cause: &dyn Fn() -> LossCause) {
         crate::answer::count_kind(DEVICE_LOST);
         if self.said.swap(true, Ordering::SeqCst) {
             return;
@@ -734,8 +751,8 @@ impl DeviceLoss {
         // The loss's time, as the host has it (`super::fault`'s docs).
         let when = super::fault::wall_now();
         let open = self.open.load(Ordering::SeqCst).max(0);
-        let cause = cause();
-        let at = match &cause {
+        let LossCause { loss, timing } = cause();
+        let at = match &loss {
             Some(rt::DeviceLoss { call, result, .. }) => format!(" at {call} ({result:?})"),
             None => " with no call rt named".to_owned(),
         };
@@ -745,9 +762,18 @@ impl DeviceLoss {
              makes the device again ({DEVICE_LOST})\n",
             self.gpu
         ));
+        // When the loss came against the GPU's last completion rt saw.
+        let timing = match timing {
+            Some(timing) => timing.to_string(),
+            None => "rt gave no time of the loss".to_owned(),
+        };
+        say_lost(&format!(
+            "reims-vgpu: the rt platform's device on {} at its loss: {timing}\n",
+            self.gpu
+        ));
         // The driver's report of the fault, its addresses placed (`super::fault`).
-        if let Some(cause) = &cause {
-            for line in self.watch.lines(&self.gpu, cause.fault.as_deref(), when) {
+        if let Some(loss) = &loss {
+            for line in self.watch.lines(&self.gpu, loss.fault.as_deref(), when) {
                 say_lost(&line);
             }
         }
@@ -837,7 +863,10 @@ impl RtCommandBuffer {
         let failure = Arc::new(Failure {
             error: OnceLock::new(),
             loss: Arc::clone(device.loss()),
-            cause: Box::new(move || rt_device.loss()),
+            cause: Box::new(move || LossCause {
+                loss: rt_device.loss(),
+                timing: rt_device.loss_timing(),
+            }),
             work: OnceLock::new(),
             flight: AtomicU64::new(0),
         });
@@ -1202,14 +1231,14 @@ fn status(status: rt::CommandBufferStatus) -> CommandBufferStatus {
 /// lost in flight on the device whose loss is `loss`, `InvalidResource` for one a command failed
 /// that used a texture of `Memoryless` storage, `OutOfMemory` for one rt ended because its
 /// submission ran out of memory, its device kept, `Internal` for any other; a command buffer
-/// that fails with its device lost tells `loss`, with rt's cause, which `cause` reads
-/// ([`DeviceLoss::lost`]), and one lost in flight the guest's names for its work, `work`, where
-/// its caller named them, or its number on the device's list of command buffers in flight,
-/// `flight`, 0 for none ([`DeviceLoss::lost_in_flight`]).
+/// that fails with its device lost tells `loss`, with what rt says of it, which `cause` reads
+/// ([`LossCause`], [`DeviceLoss::lost`]), and one lost in flight the guest's names for its work,
+/// `work`, where its caller named them, or its number on the device's list of command buffers in
+/// flight, `flight`, 0 for none ([`DeviceLoss::lost_in_flight`]).
 fn ns_error(
     error: rt::CommandBufferError,
     loss: &DeviceLoss,
-    cause: &dyn Fn() -> Option<rt::DeviceLoss>,
+    cause: &dyn Fn() -> LossCause,
     work: Option<&WorkNames>,
     flight: u64,
 ) -> NsErrorText {
@@ -1882,7 +1911,7 @@ mod tests {
         let codes = |errors: &[rt::CommandBufferError]| {
             let loss = DeviceLoss::new("a GPU".to_owned());
             (errors.iter())
-                .map(|&e| ns_error(e, &loss, &|| None, None, 0))
+                .map(|&e| ns_error(e, &loss, &LossCause::default, None, 0))
                 .inspect(|e| assert_eq!(e.domain, ERROR_DOMAIN))
                 .map(|e| e.code)
                 .collect::<Vec<_>>()
@@ -1900,7 +1929,7 @@ mod tests {
         let failure = |loss: &Arc<DeviceLoss>| Failure {
             error: OnceLock::new(),
             loss: Arc::clone(loss),
-            cause: Box::new(|| None),
+            cause: Box::new(LossCause::default),
             work: OnceLock::new(),
             flight: AtomicU64::new(0),
         };
@@ -1925,9 +1954,10 @@ mod tests {
     /// naming its GPU, the Vulkan call rt names as its loss and what it returned, and how many of
     /// its command buffers were committed and not complete then, the failing one among them; each
     /// command buffer that fails so is counted, once however often its error is read (the
-    /// module's docs, "A lost device's line"). The fault's lines follow it, here the one that rt
-    /// read no report (`super::fault`). Where rt names no call, the line says so, and no fault's
-    /// line follows.
+    /// module's docs, "A lost device's line"). The line right after it says when the loss came,
+    /// here that rt gave no time of it, and the fault's lines follow, here the one that rt read
+    /// no report (`super::fault`). Where rt names no call, the line says so, and no fault's line
+    /// follows.
     #[test]
     fn a_lost_device_writes_one_line_and_counts_each_command_buffer() {
         use rt::CommandBufferError::{DeviceLost, NotRun};
@@ -1937,12 +1967,13 @@ mod tests {
         let failure = || Failure {
             error: OnceLock::new(),
             loss: Arc::clone(&loss),
-            cause: Box::new(|| {
-                Some(rt::DeviceLoss {
+            cause: Box::new(|| LossCause {
+                loss: Some(rt::DeviceLoss {
                     call: "vkQueueSubmit2",
                     result: ash::vk::Result::ERROR_DEVICE_LOST,
                     fault: None,
-                })
+                }),
+                timing: None,
             }),
             work: OnceLock::new(),
             flight: AtomicU64::new(0),
@@ -1969,6 +2000,13 @@ mod tests {
             ]
         );
         assert_eq!(
+            said_lost(" on A GPU (1234:5678) at its loss: "),
+            [
+                "reims-vgpu: the rt platform's device on A GPU (1234:5678) at its loss: rt gave no \
+                 time of the loss\n"
+            ]
+        );
+        assert_eq!(
             said_lost(" on A GPU (1234:5678) faulted: "),
             [
                 "reims-vgpu: the rt platform's device on A GPU (1234:5678) faulted: rt read no \
@@ -1984,7 +2022,7 @@ mod tests {
         let unnamed = Failure {
             error: OnceLock::new(),
             loss: Arc::clone(&other),
-            cause: Box::new(|| None),
+            cause: Box::new(LossCause::default),
             work: OnceLock::new(),
             flight: AtomicU64::new(0),
         };
@@ -2025,7 +2063,7 @@ mod tests {
             let failure = Failure {
                 error: OnceLock::new(),
                 loss: Arc::clone(&loss),
-                cause: Box::new(|| None),
+                cause: Box::new(LossCause::default),
                 work: OnceLock::new(),
                 flight: AtomicU64::new(0),
             };
@@ -2121,7 +2159,8 @@ mod tests {
     /// swapchain reports one its own Vulkan call meets first) is the device's: it is lost, a
     /// command buffer committed after it ends with Metal's `MTLCommandBufferErrorInternal` (1),
     /// its status an error, as its completed handler is told, and the device's line names the
-    /// reported call and result (the module's docs, "A lost device's line").
+    /// reported call and result, the line right after it rt's timing of the loss (rt's
+    /// `Device::loss_timing`; the module's docs, "A lost device's line").
     #[test]
     fn a_loss_reported_to_rt_is_the_device_s_and_its_line_names_the_call_on_vulkan() {
         let platform = RtPlatform::new();
@@ -2156,6 +2195,11 @@ mod tests {
         assert_eq!((told.0, answered(told.1)), failed);
         let lines = said_lost(reported);
         assert_eq!(lines.len(), 1, "{lines:?}");
+        let timing = device.rt().loss_timing().expect("rt's timing of the loss it was told");
+        let said = SAID_LOST.lock().clone();
+        let at = said.iter().position(|line| line.contains(reported));
+        let next = said.get(at.expect("the loss's line") + 1).expect("a line after the loss's");
+        assert!(next.ends_with(&format!(" at its loss: {timing}\n")), "{next:?}");
     }
 
     /// On the GPU the test holds, a command buffer whose blit reads a texture of `Memoryless`
