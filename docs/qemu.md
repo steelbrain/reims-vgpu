@@ -4265,7 +4265,7 @@ KVM with 8 vCPUs and the Radeon 780M, `present_probe` full screen for 10 s
 beside N `yes` processes at nice 0, jobs `m3-max-14318`, `14617` and
 `14702`): ananicy-cpp runs `qemu-system-x86_64` at nice 9 (its `Heavy_CPU`
 type), and within one cgroup nice alone divides the CPU, so each of QEMU's
-threads weighs 110 against a spinning process's 1024. With QEMU and the
+threads weighs 137 against a spinning process's 1024. With QEMU and the
 processes in one cgroup, as a VM reims-ctl left in the cgroup of the
 terminal that started it shares that terminal's build, the guest ran the
 probe at 60.0 frames a second alone, and beside 16 processes it did not
@@ -4315,8 +4315,36 @@ set; KVM polls a halted vCPU only while no other task wants its CPU, as the
 build's tasks do, and QEMU leaves a VM's polling to the host ("Linux hosts:
 KVM halt polling"); QEMU's `-overcommit cpu-pm=on` keeps idle vCPUs on the
 host's CPUs; KVM's paravirtual spinlocks and TLB flushes need a guest
-kernel that uses them, and macOS's does not; and a higher CPU weight or nice
-for QEMU's scope would raise it over the user's own work.
+kernel that uses them, and macOS's does not. A higher CPU weight for QEMU's
+scope raises the VM over the user's own work, which reims-ctl's scope now
+asks (below).
+
+**The scope's CPU weight beside a build** (measured 2026-12-14 on the same
+Ryzen 7 8745H, with root on iSCSI over a shared 1 GbE link, x86-64 macOS
+26.7.2 on KVM with 8 vCPUs and the Radeon 780M, the boot harness's walk of
+the desktop and Safari's pages, jobs `m3-max-101106` and `m3-max-101175`):
+QEMU ran at nice 13 and a cold `cargo xtask dist` at nice 0, each in a
+systemd user scope of its own in one slice: the kernel weighs nice 0 against
+13 as it weighs the nice -4 that ananicy-cpp gives bash's compilers against
+the nice 9 it gives QEMU (1024:56 and 2501:137). With no weight asked, the
+slice had no CPU controller on (`memory pids` in its
+`cgroup.subtree_control`), so nice alone divided the CPU, and Safari
+scrolled at 7.2 and 3.4 frames a second with frame gaps of 15.6 to 20.8 s,
+against 60.1 and at most 24 ms with no build. Once QEMU's scope asked a
+weight, systemd turned the controller on in the slice (`cpu memory pids`)
+and the scope's `cpu.weight` read that weight: at 100, the build's own, the
+scroll ran at 49.9 and 47.5 with gaps of 633 and 697 ms; at 300 at 57.4
+twice with 184 and 419 ms, while QEMU waited on the disk at most 3% of the
+time; at 1000 at 60.0 and 59.2 with 64 and 70 ms, and once at 46.0 with 2.4
+s while QEMU waited on the disk 31% of the time. Safari's autoscroll stopped
+for at most 103 ms at 300 and 377 ms at 1000. Where QEMU waited on the disk
+34 to 59% of the time, as in a WebGL scene's load at 300 and at 1000, the
+host's presents stopped for up to 17.6 s. The build took 136.8 to 138.0 s
+alone, about 165 s beside the VM with no weight asked, 164 to 177 s at 300,
+and 171 to 208 s at 1000. reims-ctl's scope asks 1000
+(`runtime::SCOPE_CPU_WEIGHT`), and the start logs the cgroup's `cpu.weight`
+in the VM's `logs/qemu.log`, or a warning where it has none, as where the
+user's systemd manager has no CPU controller to give it.
 
 **A TCG run** (`-t`) runs on a Linux member. What it needs:
 - **A node** with the arm64 guests: `homelab-um870-1` holds reflink copies of
