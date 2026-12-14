@@ -6,7 +6,7 @@
 rom = "ebf34561fbf4e687dd957a3f67817345373dfc41697cc07295812fe7b92b65ec"
 
 [sources]
-"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "2894a4ac17b891406b05d661491f437fdc082a17c839a015a432023367120bb3"
+"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "410a013ef5f77fcbc5760a0475c1f567615f021c210e6886bab1fced5fe115ab"
 "firmware/Makefile" = "d85b14a3b40cc59b7c07a9e3a3a273c257e81c5674963c70c3c45eb386e653d0"
 "firmware/src/OptionRom.S" = "b910fe61a880580996a81134fba75900d3a9f48ca266e76fe2d6b8eb5a011eb9"
 "firmware/src/ReimsGraphics.c" = "554751ff15edbdf69a038d5b2aefd8315b9c54610c090c0890d9c72b13dacdef"
