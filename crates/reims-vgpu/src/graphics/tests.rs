@@ -11706,6 +11706,33 @@ fn presents_keep_their_order_and_a_gone_queue_holds_none() {
     assert_eq!(shown_width(&device), None, "the scanout, presented last");
 }
 
+/// Checking the surface's one writer can keep the guest's writer list and take no
+/// temporary allocation. The queue has published buffer 1 but the host has not taken it.
+#[test]
+fn a_present_checks_one_published_writer_without_calling_the_allocator() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (_guest, mut ring) = surface_and_queue(&device);
+    let queue = obj(1, 1);
+    ring.publish(command_buffer_at(queue, 100, 1));
+    let writer = RgfxSurfaceWriter {
+        queue_obj_id: queue,
+        seqno: 1,
+    };
+    let writers = vec![writer];
+    let presents = &device.control.presents;
+    let (kept, calls) = crate::counted::allocator_calls_in(|| presents.published(writers));
+    assert_eq!(kept, [writer]);
+    assert_eq!(calls, (0, 0));
+
+    let absent = RgfxSurfaceWriter {
+        queue_obj_id: obj(1, 99),
+        ..writer
+    };
+    assert!(presents.published(vec![absent]).is_empty());
+    assert_eq!(presents.published(vec![absent, writer]), [writer]);
+}
+
 /// A writer whose seqno is past every seqno its queue's ring has published, taken or not, names
 /// no command buffer: the present is shown at once, not held for ever, and so is the one after
 /// it; a writer the ring has published holds its present as before

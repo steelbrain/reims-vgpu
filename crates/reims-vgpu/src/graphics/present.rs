@@ -475,15 +475,24 @@ impl<P: Platform> PresentQueue<P> {
     /// `writers`, less each of a queue the host does not hold ([`Self::queue_made`] to
     /// [`Self::queue_gone`], [`Self::context_gone`] or [`Self::reset`]), and each whose seqno is
     /// past every seqno its queue's ring has published.
-    fn published(&self, writers: Vec<RgfxSurfaceWriter>) -> Vec<RgfxSurfaceWriter> {
+    pub(super) fn published(&self, writers: Vec<RgfxSurfaceWriter>) -> Vec<RgfxSurfaceWriter> {
         if writers.is_empty() {
             return writers;
         }
-        let posters: Vec<Option<CompletionPoster>> = {
+        // Keep the posters past the state lock: reading a ring can wait on a take. For
+        // a single writer the queue's own poster fits on the stack.
+        let one;
+        let many: Vec<_>;
+        let posters: &[_] = if let [writer] = writers.as_slice() {
+            one = [self.queue_poster(writer.queue_obj_id)];
+            &one
+        } else {
             let state = self.state.lock();
-            (writers.iter())
+            many = writers
+                .iter()
                 .map(|w| state.queues.get(&w.queue_obj_id).cloned())
-                .collect()
+                .collect();
+            &many
         };
         writers
             .into_iter()
