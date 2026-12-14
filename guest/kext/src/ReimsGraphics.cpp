@@ -1074,7 +1074,7 @@ void ReimsGraphics::lookForAnswer(const LifecycleWaiter *w)
 		           __atomic_load_n(&w->done, __ATOMIC_ACQUIRE);
 	    },
 	    [events] { return load64(events + kRingProducer) != load64(events + kRingConsumer); },
-	    [this, gate, w] {
+	    [gate, w] {
 		    return gate->attemptAction(&ReimsGraphics::takeAction,
 		                               const_cast<LifecycleWaiter *>(w)) == kIOReturnSuccess;
 	    },
