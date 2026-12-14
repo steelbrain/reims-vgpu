@@ -1282,15 +1282,6 @@ impl HostVm for LinuxVm {
         KernReturn::SUCCESS
     }
 
-    /// The budget's headroom ([`budget::HEADROOM`]), what the budget keeps short of itself for
-    /// what has no way but mappings of its own, kept again below the room ([`budget::room`]): a
-    /// view kept only to be taken again has another way, being made again, so the views no
-    /// object holds take of the room only what leaves that much of it, whatever number of
-    /// mappings that is.
-    fn idle_views_leave(&self) -> Option<u64> {
-        Some(budget::HEADROOM)
-    }
-
     /// The views' budget's room ([`budget::room`]): short of its headroom where a device of the
     /// process pins imported pages, as a view past it is mapped through dma-bufs there.
     fn view_room(&self) -> Option<u64> {

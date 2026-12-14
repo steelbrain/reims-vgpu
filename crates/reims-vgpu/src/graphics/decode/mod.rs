@@ -3501,7 +3501,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             PagesInPlace::No(why) => {
                 v.asked(surface_pages::Asked::Cache);
-                let released = v.released(block, self.platform.vm());
+                let released = v.released(block);
                 // The cache the block's cached `SURFACE_PAGES` makes copies out the texels alone.
                 v.laid_out(block, planes.to_vec());
                 drop(v);
@@ -3726,7 +3726,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.settle_surface(offset);
         settled();
         let (ran, trace, done) = self.timed("BLOCK_RELEASE", offset, asked, done);
-        let gone = (self.shared.surface_views.lock()).released(offset, self.platform.vm());
+        let gone = (self.shared.surface_views.lock()).released(offset);
         match gone {
             // The view first, then what waits for it, out of the views above, under their lock,
             // and handed over with none held: past the views' let-go worker's bound it is

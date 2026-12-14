@@ -178,8 +178,6 @@ struct VmState {
     aliases: Vec<Alias>,
     /// The views mapped through dma-bufs ([`FakeVm::set_views_through`]).
     throughs: Vec<Through>,
-    /// What [`HostVm::idle_views_leave`] answers ([`FakeVm::set_idle_views_leave`]).
-    idle_views_leave: Option<u64>,
     /// What [`HostVm::view_room`] answers ([`FakeVm::set_view_room`]).
     view_room: Option<u64>,
     /// The budget [`HostVm::view_room`] answers the room under, less the remaps live, where no
@@ -257,12 +255,6 @@ impl FakeVm {
             log,
             script,
         }
-    }
-
-    /// Has [`HostVm::idle_views_leave`] answer `mappings` from now on (`None` at first, as
-    /// Mach's).
-    pub fn set_idle_views_leave(&self, mappings: Option<u64>) {
-        self.state.lock().idle_views_leave = mappings;
     }
 
     /// Has [`HostVm::view_room`] answer `mappings` from now on (`None` at first, as Mach's).
@@ -620,11 +612,6 @@ impl HostVm for FakeVm {
             }
         }
         KernReturn::SUCCESS
-    }
-
-    /// As set ([`FakeVm::set_idle_views_leave`]); unlogged, as no Mach call answers it.
-    fn idle_views_leave(&self) -> Option<u64> {
-        self.state.lock().idle_views_leave
     }
 
     /// As set ([`FakeVm::set_view_room`]), else the room under the budget set
