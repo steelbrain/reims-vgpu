@@ -69,4 +69,21 @@ inline uint64_t rgfxLatencyPercentile(const RgfxLatency &l, uint32_t permille)
 	return l.maxNs;
 }
 
+// A count of timed events, their time in all and the longest, for a line that says how many, how
+// long in all and at most: the contexts' lock's waits, and the sole holders' asks' walks under it
+// (RgfxAcceleratorContexts.cpp, noteZeroing).
+struct RgfxTimedCount {
+	uint64_t count;
+	uint64_t ns;
+	uint64_t maxNs;
+};
+
+inline void rgfxTimedNote(RgfxTimedCount &c, uint64_t ns)
+{
+	c.count++;
+	c.ns += ns;
+	if (ns > c.maxNs)
+		c.maxNs = ns;
+}
+
 #endif // RGFX_LATENCY_HPP_

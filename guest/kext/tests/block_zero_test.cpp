@@ -163,8 +163,56 @@ void kept_mapping_refuses_a_span_past_it()
 	check(at == 7, "nothing answered for a refused span");
 }
 
+// A block's zeros split at the mark, the end of the highest span zeroed before them this boot: the
+// part below it zeroed again, the part at or past it the first time, each in the span's mode; the
+// mark only rises; and the log's counts sum each part by kind.
+void zeros_split_at_the_highest_span_zeroed_before()
+{
+	RgfxZeroSpan out[2] = {};
+	bool first[2] = {};
+	const RgfxZeroSpan s = {kStart + 8 * kPage, 4 * kPage, true};
+	check(rgfxZeroSplitAt(s, kStart, out, first) == 1 && out[0].offset == s.offset &&
+	          out[0].length == s.length && first[0],
+	      "a span past the mark: the first time");
+	check(rgfxZeroSplitAt(s, s.offset, out, first) == 1 && first[0],
+	      "a span starting at the mark: the first time");
+	check(rgfxZeroSplitAt(s, s.offset + s.length, out, first) == 1 && !first[0],
+	      "a span ending at the mark: again");
+	check(rgfxZeroSplitAt(s, kEnd, out, first) == 1 && !first[0], "a span below the mark: again");
+	check(rgfxZeroSplitAt(s, s.offset + kPage, out, first) == 2 && out[0].offset == s.offset &&
+	          out[0].length == kPage && !first[0] && out[1].offset == s.offset + kPage &&
+	          out[1].length == 3 * kPage && first[1] && out[0].writeCombined &&
+	          out[1].writeCombined,
+	      "a span across the mark: again below it, the first time past it, each in its mode");
+	check(rgfxZeroSplitAt({s.offset, 0, false}, s.offset + kPage, out, first) == 1 &&
+	          out[0].length == 0,
+	      "an empty span, whole");
+
+	uint64_t mark = 0;
+	rgfxZeroMarkRaise(&mark, kStart + kPage);
+	rgfxZeroMarkRaise(&mark, kStart);
+	check(mark == kStart + kPage, "the mark only rises");
+	rgfxZeroMarkRaise(&mark, kStart + 3 * kPage);
+	check(mark == kStart + 3 * kPage, "to a higher span's end");
+
+	RgfxZeroStats st = {};
+	RgfxZeroTouch t = {};
+	rgfxZeroTouchAdd(t, false, kPage, 100);
+	rgfxZeroTouchAdd(t, true, 3 * kPage, 900);
+	rgfxZeroNote(st, kRgfxZeroSplit, 4 * kPage, 1200, 200, 1000, true, t);
+	rgfxZeroNote(st, kRgfxZeroSplit, kPage, 50, 0, 50, true, {0, 0, kPage, 50});
+	rgfxZeroNote(st, kRgfxZeroBodies, kPage, 70, 0, 70, true);
+	const RgfxZeroTouch &split = st.touch[kRgfxZeroSplit];
+	check(split.firstBytes == 3 * kPage && split.firstNs == 900 && split.againBytes == 2 * kPage &&
+	          split.againNs == 150,
+	      "each kind's bytes and time, the first time and again");
+	check(st.touch[kRgfxZeroBodies].firstBytes == 0 && st.touch[kRgfxZeroBodies].againBytes == 0,
+	      "a block noted with no split adds to neither");
+}
+
 int main()
 {
+	zeros_split_at_the_highest_span_zeroed_before();
 	kept_mapping_answers_a_span_inside_it();
 	kept_mapping_refuses_a_span_past_it();
 

@@ -101,13 +101,14 @@ void RgfxAcceleratorUserClient::closeWindow()
 	// The window's range goes, every span mapped in it with it.
 	OSSafeReleaseNULL(map);
 	OSSafeReleaseNULL(memory);
-	const UInt64 n = grants, ns = grantNs, r = revokes, rns = revokeNs;
-	grants = grantNs = revokes = revokeNs = 0;
+	const UInt64 n = grants, ns = grantNs, most = grantMaxNs, r = revokes, rns = revokeNs,
+	             rmost = revokeMaxNs;
+	grants = grantNs = grantMaxNs = revokes = revokeNs = revokeMaxNs = 0;
 	IOLockUnlock(windowLock);
 	if (n || r)
-		IOLog("RgfxAccelerator: context %u's window: %llu spans mapped in (%llu us), %llu "
-		      "taken back (%llu us)\n",
-		      context, n, ns / 1000, r, rns / 1000);
+		IOLog("RgfxAccelerator: context %u's window: %llu spans mapped in (%llu us, max %llu us a "
+		      "span), %llu taken back (%llu us, max %llu us a span)\n",
+		      context, n, ns / 1000, most / 1000, r, rns / 1000, rmost / 1000);
 }
 
 void RgfxAcceleratorUserClient::openDoorbellPage()
@@ -177,7 +178,10 @@ IOReturn RgfxAcceleratorUserClient::mapSpan(UInt64 offset, UInt64 length, bool w
 			// The mapping stays: an overwrite mapping is never taken down by its release.
 			map->release();
 			grants++;
-			grantNs += nanosecondsSince(start);
+			const UInt64 took = nanosecondsSince(start);
+			grantNs += took;
+			if (took > grantMaxNs)
+				grantMaxNs = took;
 		} else {
 			r = kIOReturnNoMemory;
 		}
@@ -203,7 +207,10 @@ void RgfxAcceleratorUserClient::unmapSpan(UInt64 offset, UInt64 length)
 		if (map) {
 			map->release();
 			revokes++;
-			revokeNs += nanosecondsSince(start);
+			const UInt64 took = nanosecondsSince(start);
+			revokeNs += took;
+			if (took > revokeMaxNs)
+				revokeMaxNs = took;
 		} else {
 			// The span stays mapped, and the process could reach what goes there next: its
 			// window goes instead, and the process reaches nothing of the region from now on.

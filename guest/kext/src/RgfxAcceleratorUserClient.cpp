@@ -75,7 +75,7 @@ bool RgfxAcceleratorUserClient::initWithTask(task_t owningTask, void *securityID
 	windowMap = nullptr;
 	windowBase = 0;
 	windowSize = 0;
-	grants = grantNs = revokes = revokeNs = 0;
+	grants = grantNs = grantMaxNs = revokes = revokeNs = revokeMaxNs = 0;
 	return queueLock != nullptr && listLock != nullptr && completionSpin != nullptr &&
 	       windowLock != nullptr;
 }
