@@ -34,10 +34,11 @@
 //!
 //! The machine, `q35-x86_64`, follows the command line the x86-64 guests were measured on
 //! (docs/qemu.md): RAM as a shared memfd, which the library on Linux requires, allocated whole as
-//! QEMU starts (`prealloc`), so no guest-RAM fault runs on a vCPU: where the host backs shmem with
-//! transparent huge pages, such a fault allocates a huge page, compacting memory for it under the
-//! process's mmap lock, and stalled vCPUs for up to 1.8 s, the others queued behind it ("Linux
-//! hosts: guest RAM resident from the start" there); the keyboard and
+//! QEMU starts (`prealloc`), by as many threads as the host has CPUs (`prealloc-threads`), so no
+//! guest-RAM fault runs on a vCPU: where the host backs shmem with transparent huge pages, such a
+//! fault allocates a huge page, compacting memory for it under the process's mmap lock, and
+//! stalled vCPUs for up to 1.8 s, the others queued behind it ("Linux hosts: guest RAM resident
+//! from the start" there); the keyboard and
 //! tablet on a qemu-xhci controller, since on ICH9's EHCI the guest stops re-arming a device's
 //! interrupt transfers under GPU load and its input freezes, with the host's USB devices the VM's
 //! settings give it beside them ([`crate::usb`]); the host's whole disks its settings give it, on
@@ -190,6 +191,9 @@ pub fn run_dirs(vm: &Vm) -> Vec<RunDir> {
 
 pub struct Ctx {
     pub host: Host,
+    /// The CPUs this process may run on ([`crate::create::host_cpus`]): as many threads
+    /// preallocate a Linux VM's RAM as QEMU starts.
+    pub host_cpus: u32,
     pub qemu: PathBuf,
     /// The audio backend for a VM that names none, decided at the start from what answers on the
     /// host then ([`crate::install::default_audio_backend`]); `none`, never read, for a VM that
@@ -391,11 +395,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     push(&["-machine", &machine]);
     if c.profile.memfd_ram(ctx.host) {
-        // Resident from the start, made by as many threads as the guest has vCPUs (the module
-        // doc).
+        // Resident from the start, made by as many threads as the host has CPUs (the module doc).
         let backend = format!(
             "memory-backend-memfd,id=ram,size={mem},share=on,prealloc=on,prealloc-threads={}",
-            c.cpus
+            ctx.host_cpus
         );
         push(&["-object", &backend]);
     } else if c.profile.section_ram(ctx.host) {
@@ -1101,6 +1104,7 @@ pub(crate) mod tests {
     pub(crate) fn ctx(host: Host) -> Ctx {
         Ctx {
             host,
+            host_cpus: 16,
             qemu: "/q/bin/qemu".into(),
             audio_backend: "pipewire".into(),
             sound: crate::os::SoundDevices {
@@ -1512,7 +1516,7 @@ pub(crate) mod tests {
             "-machine",
             "q35,sata=off,memory-backend=ram,dump-guest-core=off,max-ram-below-4g=1G",
             "-object",
-            "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=6",
+            "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=16",
             "-accel",
             "kvm",
             "-m",
@@ -1672,7 +1676,7 @@ pub(crate) mod tests {
             ][..],
             &[
                 "-object",
-                "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=6",
+                "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=16",
             ],
             &["-accel", "kvm", "-m", "12288M"],
             &["-smp", "6,sockets=1,cores=6,threads=1"],
@@ -1728,6 +1732,23 @@ pub(crate) mod tests {
         assert!(!a.iter().any(|x| x.contains("installer")), "no installer");
         assert!(inv.unset.contains(&"REIMS_VGPU_WINDOW".to_string()));
         assert!(!inv.unset.contains(&"REIMS_VGPU_LOG".to_string()));
+    }
+
+    /// A Linux VM's RAM is preallocated by as many threads as the host has CPUs, whatever the
+    /// guest's vCPUs: the prealloc runs before any vCPU does, and QEMU takes at most the host's
+    /// online CPUs, 32, and one thread for each 64 MiB of the RAM (`util/oslib-posix.c`).
+    #[test]
+    fn a_linux_vms_ram_is_preallocated_on_the_hosts_cpus() {
+        let vm = q35_vm();
+        let c = Ctx {
+            host_cpus: 20,
+            ..ctx(linux())
+        };
+        let a = invocation(&vm, &c).unwrap().args;
+        let backend =
+            "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=20";
+        assert!(has(&a, &["-object", backend]), "{a:?}");
+        assert!(has(&a, &["-smp", "6,sockets=1,cores=6,threads=1"]), "{a:?}");
     }
 
     /// The host's USB devices a VM is given are on its xHCI controller after the keyboard and

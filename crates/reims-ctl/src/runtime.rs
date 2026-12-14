@@ -1100,6 +1100,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
     let smbios_memory_slots = smbios_memory_slots(vm, &qemu);
     Ok(Ctx {
         host,
+        host_cpus: crate::create::host_cpus(),
         qemu,
         audio_backend,
         sound: crate::os::sound_devices(),
@@ -1255,6 +1256,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host, headless: bool) -> Result<Invoc
         let smbios_memory_slots = smbios_memory_slots(vm, &qemu);
         Ctx {
             host,
+            host_cpus: crate::create::host_cpus(),
             qemu,
             audio_backend: default_audio_backend(vm, &[]),
             sound: crate::os::sound_devices(),

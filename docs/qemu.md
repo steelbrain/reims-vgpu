@@ -804,9 +804,11 @@ on 4 KiB pages at the same frame rate.
 ### Linux hosts: guest RAM resident from the start
 
 `reims-ctl` has QEMU allocate the guest's RAM whole as it starts
-(`prealloc=on` on the memfd backend), with as many threads as the guest has
-vCPUs (`prealloc-threads`). Without it, the guest's first touch of a page
-faults on a vCPU, and KVM resolves the fault through `get_user_pages`, which
+(`prealloc=on` on the memfd backend), with as many threads as the host has
+CPUs (`prealloc-threads`; QEMU takes at most the host's online CPUs, 32,
+and one thread for each 64 MiB of the RAM). Without it, the guest's first
+touch of a page faults on a vCPU, and KVM resolves the fault through
+`get_user_pages`, which
 holds the process's mmap lock for read. Where the host backs the memfd with
 transparent huge pages (above), that fault allocates a 2 MiB page, and with
 `defrag` at `madvise` (the kernel's default) and QEMU's `MADV_HUGEPAGE` it
