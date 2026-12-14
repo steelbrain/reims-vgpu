@@ -182,7 +182,8 @@
 //!   ([`lanes`]), which holds no lock of the device's as it carries out a lane's job, and the
 //!   call comes after the queues' table and the ended queues' rings are let go. It takes the
 //!   queue's `routing` first, so the drop comes after a route the queue's thread has under way,
-//!   and before the lane answers: a queue made again over the ring gets every write of its own.
+//!   and before the lane's next job (and a close's answer): a queue made again over the ring gets
+//!   every write of its own.
 //!   Waiting there, the lane waits for the host's lock through that one route, as it would
 //!   calling the host itself, and another lane's job waits for it only where that job waits for
 //!   the lane's earlier jobs ([`lanes`]);
@@ -1956,7 +1957,7 @@ pub(crate) struct QueueShared {
     /// Held by its service thread while it routes the queue's doorbell ([`Shared::route`]), which
     /// may wait for the host's lock: a lane that ends the queue takes it before it drops the
     /// route ([`Shared::unroute_routed`]), so the drop comes after a route under way, and before
-    /// the lane answers.
+    /// the lane's next job.
     routing: Mutex<()>,
     /// Set once its route was asked for and answered, taken or not ([`Shared::queue_service`]).
     route_asked: AtomicBool,
@@ -6088,8 +6089,8 @@ impl Shared {
     }
 
     /// [`Self::unroute`] on a lane, once its service thread's route of `queue` under way is
-    /// taken or refused ([`QueueShared::routing`]): the route goes before the lane answers, so a
-    /// queue the guest makes again over the same ring gets every write of its own. It may wait
+    /// taken or refused ([`QueueShared::routing`]): the route goes before the lane's next job, so
+    /// a queue the guest makes again over the same ring gets every write of its own. It may wait
     /// for the host's lock, as the route does; a lane holds no lock of the device's here.
     fn unroute_routed(&self, queue: &QueueShared) {
         let _routed = queue.take_routing();

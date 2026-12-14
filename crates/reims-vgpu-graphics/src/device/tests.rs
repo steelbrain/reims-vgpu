@@ -5309,12 +5309,12 @@ fn a_queue_s_doorbells_before_its_route_are_told_to_the_host_with_the_route() {
 }
 
 /// A queue destroyed while its thread's route waits for the host's lock: the destroy's lane waits
-/// for that route, and the route goes before the destroy is answered, so no route of the queue
-/// outlives the answer, and a queue the guest makes again over its ring gets every write of its
-/// own. The lane waits for the host's lock through the queue's route alone.
+/// for that route, and the route goes before the lane's job ends, so before the context's next
+/// message, which may make a queue over the same ring: that queue gets every write of its own.
+/// The lane waits for the host's lock through the queue's route alone.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_queue_destroyed_while_its_route_waits_loses_the_route_before_the_answer() {
+fn a_queue_destroyed_while_its_route_waits_loses_the_route_within_the_destroy() {
     const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
     let taking = Arc::new(Taking::default());
     taking.asks.store(true, Ordering::SeqCst);
@@ -5327,17 +5327,25 @@ fn a_queue_destroyed_while_its_route_waits_loses_the_route_before_the_answer() {
     let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
 
-    let destroy = rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
-    assert!(rig.quiet_for(100), "the destroy waits for the route under way");
+    rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
+    assert!(
+        eventually(|| !(rig.device.shared.queues.lock().by_obj).contains_key(&QUEUE)),
+        "the destroy began"
+    );
+    assert!(rig.quiet_for(100));
+    assert!(
+        !rig.device.shared.lanes.idle(),
+        "the destroy waits for the route under way"
+    );
     *taking.host_lock_owner.lock() = None;
     drop(held);
     done.send(()).expect("the watchdog waits");
     watchdog.join().expect("the watchdog ends");
 
-    assert_eq!(rig.complete(), (destroy, RGFX_STATUS_OK));
+    rig.lanes_done();
     let routes: Vec<u64> = taking.routes.lock().iter().map(|r| r.0).collect();
     assert_eq!(routes.len(), 1, "the route landed");
-    assert_eq!(*taking.unrouted.lock(), routes, "and went before the answer");
+    assert_eq!(*taking.unrouted.lock(), routes, "and went within the destroy's job");
     assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 0);
 }
 

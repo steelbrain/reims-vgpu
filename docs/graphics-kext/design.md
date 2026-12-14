@@ -8425,7 +8425,8 @@ commit. Each outcome the new design allows is one of those two:
   (`a_queue_s_create_is_answered_while_its_route_waits_for_the_host_s_lock`);
   a drop on the lane's thread after the queues' table is let go, holding the
   queue's `routing`, so it comes after a route under way and before the
-  answer (`a_queue_destroyed_while_its_route_waits_loses_the_route_before_the_answer`),
+  lane's next job
+  (`a_queue_destroyed_while_its_route_waits_loses_the_route_within_the_destroy`),
   and in a reset after its rings and table are. A route that lands after a
   reset ended its queue is dropped on the queue's thread, which then wakes
   the queue the guest made again over the ring, so a doorbell the late route
