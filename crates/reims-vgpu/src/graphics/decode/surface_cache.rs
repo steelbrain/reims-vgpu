@@ -6056,7 +6056,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// and usage, logged ([`note_refused_in_place`]).
     fn refuse_in_place(&mut self, block: u64, desc: &TextureDesc, why: &'static str) {
         self.counts.shapes.in_place_refused += 1;
-        let (code, _) = in_place_refused_code(why);
+        let code = in_place_refused_code(why);
         reims_vgpu_vulkan::answer::count_kind(code);
         let kind = (desc.pixel_format, desc.width, desc.height, desc.usage);
         note_refused_in_place(block, code, why, kind);
@@ -9024,10 +9024,9 @@ pub(crate) struct Caches<P: Platform> {
 }
 
 /// The counts' code of a shape not made in place over its pages for `why`
-/// ([`shapes::IN_PLACE_REFUSED`]), and whether the why is met for the first time
-/// ([`why_code`]).
-fn in_place_refused_code(why: &str) -> (&'static str, bool) {
-    why_code(shapes::IN_PLACE_REFUSED, why)
+/// ([`shapes::IN_PLACE_REFUSED`], [`why_code`]).
+fn in_place_refused_code(why: &str) -> &'static str {
+    why_code(shapes::IN_PLACE_REFUSED, why).0
 }
 
 /// A descriptor whose refusal in place is kept ([`SurfaceCaches::keep_refusal`]): the image's
@@ -25197,11 +25196,11 @@ pub(super) mod tests {
             log::LevelFilter::Info,
             Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
         ));
-        let (code, _) = in_place_refused_code("host-memory");
+        let code = in_place_refused_code("host-memory");
         note_refused_in_place(0x1000, code, "host-memory", (70, 18, 18, 0x7));
         note_refused_in_place(0x1000, code, "host-memory", (70, 36, 18, 0x7));
         note_refused_in_place(0x2000, code, "host-memory", (70, 18, 18, 0x7));
-        let (dma_buf, _) = in_place_refused_code("dma-buf");
+        let dma_buf = in_place_refused_code("dma-buf");
         note_refused_in_place(0x3000, dma_buf, "dma-buf", (115, 48, 48, 0x5));
         let moved = "rt-shape-moved-in-place-refused-host-memory";
         note_refused_move(0x1000, moved, "host-memory", (70, 18, 18, 0x7));
