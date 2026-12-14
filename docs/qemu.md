@@ -4027,9 +4027,11 @@ lacks the patch.
   settles) and no panic report was written in the run; its line gives the
   host's last count of IOSurface device caches (made, deferred, carrying
   pages, refused) and the kext's count lines (counted, not counted). Zero
-  deferred while caches were made, no count line, or no count that counted
-  is printed under the verdict as a `check-boot: finding:` line, not a
-  failure. `ax-matrix`: the boot's log has no `not able to set accessibility
+  deferred while caches were made, no count line while caches were made, or
+  no count that counted is printed under the verdict as a `check-boot:
+  finding:` line, not a failure. Where the host's log has no count of its
+  caches, which it logs only once one is made, no count line is not
+  applicable, and the line says so. `ax-matrix`: the boot's log has no `not able to set accessibility
   matrix` line from WindowServer. `icc`: the boot's log has no `Failed to
   set ICC curve` line and at most one `Failed to set ICC matrix`, a layer's
   `XYZ2Blend` that came a swap before its `Src2XYZ` (14.6.1's login, not at
