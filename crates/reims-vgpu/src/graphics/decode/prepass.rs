@@ -6,11 +6,20 @@
 //! threadgroup memory lengths, the imageblock size and the grid's tiles, which come with each
 //! dispatch), the first dispatch of each shape made it on the walk's thread, and the buffer's
 //! commit, and its process's wait for it, waited the make out. The pre-pass reads a buffer's
-//! dispatches as its queue's service thread begins it, and hands each pipeline not handed before
-//! to the compile pool (`CompileKind::Prepass`, `graphics::compile`, "Turns"), whose threads make
-//! it ([`ComputePipeline::prepare_dispatch`]) while the walk goes on; a dispatch then finds it
-//! made, or waits for the one thread making it.
+//! dispatches before its walk, and hands each pipeline not handed before to the compile pool
+//! (`CompileKind::Prepass`, `graphics::compile`, "Turns"), whose threads make it
+//! ([`ComputePipeline::prepare_dispatch`]) while the walk goes on; a dispatch then finds it made,
+//! or waits for the one thread making it.
 //!
+//! - **Where it reads.** On the queue's service thread as it begins the buffer, where what the
+//!   read finds may have the buffer walked there (below, "Whether every dispatch is made"): one
+//!   walked in its turn, or a short one. Any other buffer, which goes to its lane whatever the
+//!   read finds, is read as its job starts there, before its walk, so the queue's next take waits
+//!   for none of the read: a read takes about 0.3 us a dispatch (`graphics.rs`'s
+//!   `begin_command_buffer`). Two jobs of one queue's lane may read at once, so the compiles of
+//!   one queue may be handed in either order; the memo below is the device's, locked, so each key
+//!   is still handed once, and a buffer's walk makes, at its first dispatch, the shapes its own
+//!   read handed that no thread took, which its read handed before the walk began.
 //! - **What it reads.** Each compute encoder's `dispatchThreads`, `dispatchThreadgroups` and
 //!   indirect `dispatchThreadgroups`, in stream order, with the compute state set before it, the
 //!   threadgroup memory lengths its encoder set before it (each index once, in the order first

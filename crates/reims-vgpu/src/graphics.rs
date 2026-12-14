@@ -2572,8 +2572,13 @@ struct Walk {
     alone: bool,
     /// It runs no compute encoder, or its pre-pass found every dispatch it runs made
     /// (`decode::prepass`, "Whether every dispatch is made"): its walk waits for no make, nor
-    /// for a stage's fill.
+    /// for a stage's fill. False for one whose pre-pass runs on its lane ([`Walk::read_on_lane`]),
+    /// which the service thread never walks whatever this says.
     made: bool,
+    /// Its pre-pass runs as its job starts, on its lane, not on the queue's service thread
+    /// ([`GraphicsControl::begin_command_buffer`]): it computes, and the service thread would not
+    /// walk it whatever the pre-pass found ([`GraphicsControl::walks_here_if_made`]).
+    read_on_lane: bool,
     /// The pipelines it names that were pending as it was begun ([`Pending::named_by`]), which its
     /// walk waits for on its lane ([`Pending::wait_on_lane`]); empty for most.
     awaited: Vec<u64>,
@@ -4565,6 +4570,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// ([`QueueClaim::nothing_published`]), so that it is walked here where its commit would wait
     /// for nothing. One that names a pipeline still compiling is begun all the same, and waits for
     /// it on its lane before its walk ([`Self::carry_out`]).
+    ///
+    /// A buffer that computes has its dispatches read here ([`Self::hand_prepass`]) only where
+    /// what the read finds may have it walked here ([`Self::walks_here_if_made`]); any other has
+    /// them read as its job starts on its lane ([`Walk::read_on_lane`]), so the queue's next take
+    /// waits for none of the read. Read here, a GL benchmark's buffers of 1,623 dispatches at the
+    /// median, each 376 KiB, held the thread from their begin to the take of the buffer after them
+    /// for 529 us at the median (p90 838), about 0.3 us a dispatch, while the guest waited in
+    /// `commitAndWaitUntilSubmitted` for that next buffer's `CB_SUBMITTED` (13,354 such buffers
+    /// over the benchmark's run on an RTX 3090 host; the library's trace; measured).
     fn begin_command_buffer(
         self: &Arc<Self>,
         poster: &CompletionPoster,
@@ -4598,14 +4612,19 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             // the two is in both, and none is in neither.
             let awaited = self.pending.named_by(&message);
             let begun = refusing(|| decoder.begin_taken(&self.device, &message, queue, to_lane));
-            let (prepass, made) = match &begun {
-                Ok(Ok(b)) if b.computes() => self.hand_prepass(&decoder, &message),
-                _ => (None, true),
+            let (prepass, made, read_on_lane) = match &begun {
+                Ok(Ok(b)) if b.computes() && self.walks_here_if_made(b, &message, alone) => {
+                    let (prepass, made) = self.hand_prepass(&decoder, &message);
+                    (prepass, made, false)
+                }
+                Ok(Ok(b)) if b.computes() => (None, false, true),
+                _ => (None, true, false),
             };
             let walk = Walk {
                 to_lane,
                 alone,
                 made,
+                read_on_lane,
                 awaited,
             };
             let begun = (begun, prepass, walk);
@@ -4613,10 +4632,23 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         });
     }
 
+    /// Whether the `COMMAND_BUFFER` `message`, begun as `begun` and `alone` on its ring as it was
+    /// taken, may be walked on its queue's service thread where its pre-pass finds every dispatch
+    /// made ([`Self::carry_out`]): one walked in its turn ([`Begun::ordered`]), one of
+    /// [`INLINE_WALK_MAX`] bytes at most, or one alone. Any other goes to its lane whatever its
+    /// pre-pass finds.
+    fn walks_here_if_made(&self, begun: &Begun<P>, message: &[u8], alone: bool) -> bool {
+        begun.ordered()
+            || message.len() <= self.inline_walk_max.load(Ordering::Relaxed)
+            || alone
+    }
+
     /// The pre-pass of the `COMMAND_BUFFER` `message` `decoder` began
     /// ([`GraphicsDecoder::prepass`]), and whether every dispatch the buffer runs is made: each
     /// shape it hands over is one compile of the pool's, which its walk does not wait for. A
-    /// shape the pool takes no compile of, its threads gone, is left to the walk.
+    /// shape the pool takes no compile of, its threads gone, is left to the walk. On the queue's
+    /// service thread as the buffer is begun, or on its lane as its job starts
+    /// ([`Walk::read_on_lane`]).
     fn hand_prepass(
         &self,
         decoder: &GraphicsDecoder<P>,
@@ -4708,6 +4740,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             _ => false,
         };
         let control = Arc::clone(self);
+        let read_on_lane = walk.read_on_lane;
         let awaited = walk.awaited;
         // The trip's stamps (`trip`): the buffer's take and its begin here, on the queue's thread,
         // and its hand to the lane's.
@@ -4751,6 +4784,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     }
                     decoder.see_stored(&awaited);
                 }
+                // One the service thread never walks has its dispatches read now, before its walk,
+                // through the views it walks with (those stored since its begin among them).
+                let prepass = match &begun {
+                    Ok(Ok(_)) if read_on_lane => control.hand_prepass(&decoder, &message).0,
+                    _ => prepass,
+                };
                 // Its walk makes, at its first dispatch, the shapes no compile thread took.
                 decoder.make_at_first_dispatch(prepass.as_ref().map(Prepass::untaken));
                 let outcome = match begun {
