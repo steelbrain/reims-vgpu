@@ -403,30 +403,28 @@ unsafe extern "C" fn format_table(data: *mut c_void, _feedback: *mut c_void, fd:
     events.table = read_table(&file, size as usize).unwrap_or_default();
 }
 
-/// The entries of a format table of `size` bytes in `file`, mapped read-only and copied.
+/// The most entries of a format table read: a tranche names entries by 16-bit indices, so no
+/// more can be named.
+const TABLE_ENTRIES_MAX: usize = 1 << 16;
+
+/// The entries of a format table of `size` bytes in `file`, read and copied. What the compositor
+/// sends is not trusted: the file is read, not mapped, so a file shorter than `size`, or one cut
+/// short while it is read, gives its own entries and no fault (a mapping read past a file's end
+/// faults, `SIGBUS`), and no more is read than [`TABLE_ENTRIES_MAX`] entries.
 fn read_table(file: &File, size: usize) -> Option<Vec<(Fourcc, u64)>> {
-    if size == 0 {
-        return Some(Vec::new());
+    use std::os::unix::fs::FileExt as _;
+    let size = size.min(TABLE_ENTRIES_MAX * 16);
+    let mut bytes = vec![0; size];
+    let mut read = 0;
+    while read < size {
+        match file.read_at(&mut bytes[read..], read as u64) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
     }
-    // SAFETY: a shared mapping of the table's file, read-only, unmapped below.
-    let at = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            size,
-            libc::PROT_READ,
-            libc::MAP_PRIVATE,
-            file.as_raw_fd(),
-            0,
-        )
-    };
-    if at == libc::MAP_FAILED {
-        return None;
-    }
-    // SAFETY: the mapping's `size` bytes.
-    let table = parse_table(unsafe { std::slice::from_raw_parts(at.cast::<u8>(), size) });
-    // SAFETY: the mapping made above.
-    unsafe { libc::munmap(at, size) };
-    Some(table)
+    Some(parse_table(&bytes[..read]))
 }
 
 /// The entries of a format table's bytes (`read_table`).
@@ -1383,6 +1381,43 @@ mod tests {
             tranche_entries(&table, &indices),
             [(0x4834_4258, 0x0300_0000_0060_6010), (0x3432_5258, 0)]
         );
+    }
+
+    /// A file of `bytes`, as a compositor's format table is sent.
+    fn memfd(bytes: &[u8]) -> File {
+        // SAFETY: a name and no flags.
+        let fd = unsafe { libc::memfd_create(c"format-table".as_ptr(), 0) };
+        assert!(fd >= 0, "memfd_create");
+        // SAFETY: the new file, ours alone.
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        std::io::Write::write_all(&mut file, bytes).expect("written");
+        file
+    }
+
+    /// `n` table entries: format `i` with modifier `i`.
+    fn entries(n: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(n * 16);
+        for i in 0..n {
+            let i = u32::try_from(i).expect("small");
+            bytes.extend_from_slice(&i.to_ne_bytes());
+            bytes.extend_from_slice(&[0; 4]);
+            bytes.extend_from_slice(&u64::from(i).to_ne_bytes());
+        }
+        bytes
+    }
+
+    /// The table's size the compositor names is not trusted: a file shorter than it gives its own
+    /// entries, with no fault, and a table longer than a tranche's 16-bit indices can name gives
+    /// only the entries they can
+    #[test]
+    fn a_format_table_is_read_no_further_than_its_file_or_its_indices_reach() {
+        let short = memfd(&entries(3));
+        let table = read_table(&short, 1 << 20).expect("read");
+        assert_eq!(table, [(0, 0), (1, 1), (2, 2)]);
+        let long = memfd(&entries(65536 + 2));
+        let table = read_table(&long, (65536 + 2) * 16).expect("read");
+        assert_eq!(table.len(), 65536);
+        assert_eq!(table.last(), Some(&(65535, 65535)));
     }
 
     /// A feedback is published at its `done`, with its tranches, their devices, formats and
