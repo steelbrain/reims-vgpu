@@ -41,7 +41,7 @@ conventions the code follows.
 
 **The codebase is its own reference.** Its unit tests record what it does.
 Every merge ends green: the merged tree passes what the tree before it
-passed, but for the Windows tests on the mini ("Landing work").
+passed, but for the Windows host's checks ("Landing work").
 
 ## Start here
 
@@ -135,9 +135,9 @@ Run the checks a change can reach, and no others. Measured on the M3 Max on
 | the video crate (`crates/reims-vgpu-video`), or its arms in `reims-vgpu` | `cargo xtask check` on a Mac; the Linux tests on a VA-API host and on an NVIDIA host (2); where the `vaapi` module's decoders change, the conformance suite, `crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`, on a VA-API host (2); where the `videotoolbox` module or its arm changes, `crates/reims-vgpu-video/tools/vt-check.sh` on a Mac (3) |
 | Windows-only code (`cfg(windows)` files) | `cargo xtask check` on the Mac or Linux; `scripts/internal/windows-tests.sh -p <crate>` for the crate's tests on homelab-mac-mini-2018 (4) |
 | `xtask/` | `cargo test -p xtask`; `cargo fmt -p xtask --check`; `cargo clippy -p xtask --all-targets -- -D warnings` |
-| `crates/reims-ctl` or `crates/reims-restore` | `make check-ctl` on the Mac (5); where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches |
-| `guest/` (kext, bundle, rgfxgate, loader) | `make -C guest test` on a Mac (6); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
-| `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (7) |
+| `crates/reims-ctl` or `crates/reims-restore` | `make check-ctl` on the Mac (5); where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches (6) |
+| `guest/` (kext, bundle, rgfxgate, loader) | `make -C guest test` on a Mac (7); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
+| `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (8) |
 | `firmware/ambrosia` | `make -C firmware/ambrosia bundle`; where what it does with the device changes, an arm64 guest's boot on Ambrosia with the device and the module ([docs/qemu.md](docs/qemu.md), "arm64 guests") |
 | `vendor/qemu` | `make qemu`, then the device realized paused (`-S`); where `hw/display/reims-graphics-pci.c` or what QEMU calls changes, a VM boot ([docs/lessons.md](docs/lessons.md), [docs/qemu.md](docs/qemu.md)) |
 | docs and comments | nothing |
@@ -164,12 +164,15 @@ The table's notes:
    `AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar`; where
    `x86_64-w64-mingw32-gcc` is not on the PATH, a Linux host's among them,
    the target says so and fails.
-6. On Apple silicon it also runs the bundle's checks a second time for
+6. The install and boot run before the merge on each Linux and Mac host the
+   change touches. On Windows they run after it ("Landing work"), and the
+   lane's request to merge says "not run: Windows".
+7. On Apple silicon it also runs the bundle's checks a second time for
    arm64, natively, in `guest/bundle/build/arm64` (its x86_64 checks run
    under Rosetta there, and natively on an x86-64 Mac). `make -C guest
    prebuilt-check`, which checks both sets, fails where a set was not
    rewritten with its sources.
-7. A change not meant to alter what the guest's firmware sees keeps the
+8. A change not meant to alter what the guest's firmware sees keeps the
    ROM's bytes. The ROM is built from its sources, the Makefile and
    `crates/reims-vgpu-graphics/include/reims_graphics_wire.h`.
 
@@ -294,14 +297,15 @@ Finished lanes land in batches through the merge pipeline:
 [docs/orchestration.md](docs/orchestration.md) is its procedure, the
 agents' and queues' included.
 
-- **The Windows tests never hold a merge.** homelab-mac-mini-2018's UHD 630
-  is the one Windows GPU, so a batch whose other checks pass merges without
-  waiting for its Windows tests there. They run after the merge, and what
-  they find is fixed forward on the integration branch. No lane holds other
-  work for a slot on the mini. One exception: a metal2vulkan pin whose range
-  changes what a device without the attachment feedback loop does runs the
-  Windows tests on the UHD 630 before it merges, as every other test device
-  takes the loop and none reaches that path
+- **The Windows host's checks never hold a merge.** homelab-mac-mini-2018's
+  UHD 630 is the one Windows GPU, so a batch whose other checks pass merges
+  without waiting for its checks there: the Windows tests, and a reims-ctl
+  change's install and VM boot on Windows. They run after the merge, and
+  what they find is fixed forward on the integration branch. No lane holds
+  other work for a slot on the mini. One exception: a metal2vulkan pin whose
+  range changes what a device without the attachment feedback loop does
+  runs the Windows tests on the UHD 630 before it merges, as every other
+  test device takes the loop and none reaches that path
   ([docs/lessons.md](docs/lessons.md)).
 
 ## Rules for changing code
