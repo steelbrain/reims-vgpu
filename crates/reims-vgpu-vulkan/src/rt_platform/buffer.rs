@@ -487,6 +487,19 @@ pub const IMPORTS_REFUSED: &str = "rt-imports-refused";
 /// [`IMPORTS_REFUSED`] too.
 pub const IMPORTS_COPIED: &str = "rt-imports-copied";
 
+/// The code of an import of pages that lie in a view mapped through dma-bufs whose map from their
+/// files the views' budget had no room for, after a fold of the views no import holds
+/// (`crate::os`'s `map_for_pointer`), so the import goes on as refused, a copy where one is
+/// ([`IMPORTS_COPIED`]); counted per import, and its pages' KiB as
+/// [`IMPORTS_UNFOLD_SHORT_KIB`]. No view's room is made for it (`reims-vgpu`'s `surface_pages`,
+/// "Room").
+#[cfg(target_os = "linux")]
+pub const IMPORTS_UNFOLD_SHORT: &str = "rt-imports-unfold-short";
+
+/// The code whose count is the KiB of the imports counted as [`IMPORTS_UNFOLD_SHORT`].
+#[cfg(target_os = "linux")]
+pub const IMPORTS_UNFOLD_SHORT_KIB: &str = "rt-imports-unfold-short-kib";
+
 /// The code of an import of the host's memory whose pages rt refused both as a dma-buf of the
 /// files behind them and by their pointer, in either order (on Linux; the module's docs, "A copy
 /// at the refusal point"), counted per import asked, each counted as [`IMPORTS_REFUSED`] too.
@@ -1955,7 +1968,12 @@ fn unpinnable(
     if let DmaBufNo::Rt(_) = no {
         crate::os::views_need_files(&no.why());
     }
-    if !crate::os::map_for_pointer(at, len) || crate::os::through_dma_bufs(at, len) {
+    if !crate::os::map_for_pointer(at, len) {
+        crate::answer::count_kind(IMPORTS_UNFOLD_SHORT);
+        crate::answer::count_kind_by(IMPORTS_UNFOLD_SHORT_KIB, len.div_ceil(1024));
+        return refused(device, sel, codes, (at, len), then, &no, None);
+    }
+    if crate::os::through_dma_bufs(at, len) {
         return refused(device, sel, codes, (at, len), then, &no, None);
     }
     let release = holding(released(codes, then, None, LivePath::Pointer), held);

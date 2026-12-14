@@ -548,6 +548,19 @@ pub(super) const AGED: u64 = u64::MAX - 1;
 /// The target of the views' debug lines (the module doc, "The cache's debug lines").
 const VIEWS_TARGET: &str = "reims_vgpu::graphics::surface_pages";
 
+/// The code of a host's view of a surface's memory for a video device that pins its pages
+/// (`ViewMemory`'s `host_view`, for a CUDA registration) whose pages lie in a view mapped through
+/// dma-bufs and whose map from their files the views' budget had no room for, after a fold of the
+/// views no import holds (`reims_vgpu_vulkan::os::map_for_pointer`): the device's registration of
+/// it is refused, and its pictures copied by the CPU. No view's room is made for it (the module
+/// doc, "Room"). Counted per view asked, its KiB as [`UNFOLD_SHORT_KIB`].
+#[cfg(target_os = "linux")]
+pub(crate) const UNFOLD_SHORT: &str = "views-host-view-unfold-short";
+
+/// The code whose count is the KiB of the views counted as [`UNFOLD_SHORT`].
+#[cfg(target_os = "linux")]
+pub(crate) const UNFOLD_SHORT_KIB: &str = "views-host-view-unfold-short-kib";
+
 /// What let go of a view the cache kept, as the views' debug lines name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LetGo {
@@ -851,9 +864,15 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
         #[cfg(target_os = "linux")]
         let held = reims_vgpu_vulkan::os::hold_mappings(first, self.length.to_u64());
         // Past the views' budget the pages stay where they are, and the registration is refused
-        // as it is there.
+        // as it is there, counted ([`UNFOLD_SHORT`]).
         #[cfg(target_os = "linux")]
-        let _ = reims_vgpu_vulkan::os::map_for_pointer(first, self.length.to_u64());
+        {
+            let length = self.length.to_u64();
+            if !reims_vgpu_vulkan::os::map_for_pointer(first, length) {
+                reims_vgpu_vulkan::answer::count_kind(UNFOLD_SHORT);
+                reims_vgpu_vulkan::answer::count_kind_by(UNFOLD_SHORT_KIB, length.div_ceil(1024));
+            }
+        }
         #[cfg(target_os = "linux")]
         let hold: Box<dyn Send + Sync> = Box::new((Arc::clone(&self.held), held));
         #[cfg(not(target_os = "linux"))]

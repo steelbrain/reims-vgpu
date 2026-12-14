@@ -192,7 +192,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use metal2vulkan_runtime as rt;
@@ -325,6 +325,10 @@ pub const STORE_OUTS_CODE: &str = "rt-copied-store-outs";
 /// on the thread that runs the command buffers' completed handlers.
 pub const SYNC_NS_CODE: &str = "rt-copied-sync-cpu-ns";
 
+/// The code whose count is the most KiB of copies live at once, each its block's bytes, the host
+/// memory the copies hold ([`import`]; no degradation): raised as the live copies pass it.
+pub const LIVE_MOST_KIB_CODE: &str = "rt-copied-live-most-kib";
+
 /// The code whose count is the escaped copies the commits declared to rt ([`declare`]): one a
 /// copy a commit that syncs it, declared as a read (rt's `declare_read_block`) or as a write
 /// (rt's `use_heap`), the two counted together.
@@ -351,6 +355,22 @@ static COPIES: Mutex<BTreeMap<rt::BlockId, Entry>> = Mutex::new(BTreeMap::new())
 
 /// How many copies are live: none, and a commit or a buffer's `contents` asks nothing more.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// The bytes of the live copies' blocks, and the most KiB they came to, which
+/// [`LIVE_MOST_KIB_CODE`]'s count rises to.
+static LIVE_BYTES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// A copy of a block of `bytes` came live ([`import`]): [`LIVE_MOST_KIB_CODE`]'s count raised to
+/// the live copies' KiB where they pass it.
+fn live_bytes_rose(bytes: u64) {
+    let [live, most] = &LIVE_BYTES;
+    let now = live.fetch_add(bytes, Ordering::AcqRel).saturating_add(bytes);
+    let kib = now.div_ceil(1024);
+    let was = most.fetch_max(kib, Ordering::AcqRel);
+    if kib > was {
+        crate::answer::count_kind_by(LIVE_MOST_KIB_CODE, kib - was);
+    }
+}
 
 /// A live copy as [`COPIES`] keeps it: as its holders hold it, and a copy just made held here too
 /// until the make that asked for it holds it ([`Fresh`]). No copy is dropped while [`COPIES`] is
@@ -543,6 +563,7 @@ pub(super) unsafe fn import(
     let replaced = COPIES.lock().insert(id, entry);
     drop(replaced);
     LIVE.fetch_add(1, Ordering::Release);
+    live_bytes_rose(taken.len);
     Ok(taken)
 }
 
@@ -1163,6 +1184,7 @@ impl Drop for Copied {
             drop(copies);
             if gone.is_some() {
                 LIVE.fetch_sub(1, Ordering::Release);
+                LIVE_BYTES[0].fetch_sub(block.len, Ordering::AcqRel);
             }
         }
         let release = self.release.lock().take();
