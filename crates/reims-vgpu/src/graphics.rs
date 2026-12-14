@@ -6154,6 +6154,13 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         slow_answers::slow(kind, took_ns);
     }
 
+    /// Counted on the rt platform's timed take parts' line, which a walk reads for how many of a
+    /// boot's queues ran routed and how many plain doorbells each took through the device's
+    /// write before its route.
+    fn queue_routed(&self, routed: bool, bells_before: u64) {
+        reims_vgpu_vulkan::rt_platform::diag::queue_routed(routed, bells_before);
+    }
+
     fn present_surface(
         &self,
         display: u32,

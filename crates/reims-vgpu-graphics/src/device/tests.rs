@@ -4361,6 +4361,10 @@ struct Taking {
     hold_unroutes: AtomicBool,
     /// The drops waiting on `hold_unroutes`.
     unroutes_held: AtomicU32,
+    /// Each queue's route as told to the host ([`Host::queue_routed`]), in order: whether the
+    /// host took it, and the plain doorbells the device's write took for the queue before its
+    /// thread had the answer.
+    routed_told: Mutex<Vec<(bool, u64)>>,
 }
 
 impl Taking {
@@ -4473,6 +4477,9 @@ impl Host for TakingHost {
             "the route's ring"
         );
         self.0.unrouted.lock().push(route);
+    }
+    fn queue_routed(&self, routed: bool, bells_before: u64) {
+        self.0.routed_told.lock().push((routed, bells_before));
     }
     fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
@@ -5249,6 +5256,48 @@ fn a_queue_s_create_is_answered_while_its_route_waits_for_the_host_s_lock() {
         "the route is taken"
     );
     assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 1);
+}
+
+/// The plain doorbells the device's write takes for a queue before its thread has the host's
+/// answer to its route are counted, and the host is told them with the answer
+/// ([`Host::queue_routed`]): a walk reads from them how long each queue ran unrouted. A write that
+/// asks, which no route takes, is not counted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_queue_s_doorbells_before_its_route_are_told_to_the_host_with_the_route() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let taking = Arc::new(Taking::default());
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
+    );
+    rig.start();
+    let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK), "the create's answer");
+    for _ in 0..3 {
+        rig.device
+            .mmio_write(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
+    }
+    rig.device.mmio_write(
+        RGFX_REG_DOORBELL.into(),
+        QUEUE_SUBMIT as u32 | RGFX_DOORBELL_ASKS,
+    );
+    assert!(
+        taking.routed_told.lock().is_empty(),
+        "nothing is told while the route waits"
+    );
+    *taking.host_lock_owner.lock() = None;
+    drop(held);
+    done.send(()).expect("the watchdog waits");
+    watchdog.join().expect("the watchdog ends");
+
+    assert!(
+        eventually(|| !taking.routed_told.lock().is_empty()),
+        "the route is told"
+    );
+    assert_eq!(*taking.routed_told.lock(), [(true, 3)]);
 }
 
 /// A queue destroyed while its thread's route waits for the host's lock: the destroy's lane waits

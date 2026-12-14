@@ -171,9 +171,10 @@
 //! - a queue's service thread routes its queue once it has handed the host the queue's create,
 //!   holding the queue's `routing` alone, so neither the `QUEUE_CREATE`'s answer nor its lane
 //!   waits for the host's lock: until the host takes the route, the queue's doorbells come
-//!   through the device's write. A route that lands after its queue ended, or after its page was
-//!   bound to another context, is dropped on that thread, and the queue serving the ring then is
-//!   woken: a doorbell the late route took meanwhile is not lost;
+//!   through the device's write, counted ([`Host::queue_routed`]). A route that lands after its
+//!   queue ended, or after its page was bound to another context, is dropped on that thread, and
+//!   the queue serving the ring then is woken: a doorbell the late route took meanwhile is not
+//!   lost;
 //! - a `QUEUE_CREATE` drops the route of a queue it remakes or of one whose service thread could
 //!   not start; an `OBJECT_DESTROY` of a queue and a `CONTEXT_CLOSE` drop their queues' routes.
 //!   Each runs on the context's lane, on one of ring 0's threads or the control thread
@@ -871,6 +872,16 @@ pub trait Host: Send + Sync + 'static {
     fn route_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32, bell: RawDoorbell) -> bool {
         let _ = (route, at, ring_id, bell);
         false
+    }
+
+    /// A command queue's service thread asked for its doorbell's route ([`Self::route_doorbell`])
+    /// and has the host's answer: `routed` whether the host took it, `bells_before` the queue's
+    /// plain doorbells the device's write took before then, from the queue's make on, each an
+    /// exit of the guest's vCPU to the host that a route would have taken in the kernel. Called
+    /// once a queue that has a bell, on its service thread, with no lock of the device's held. A
+    /// diagnostic; the default does nothing.
+    fn queue_routed(&self, routed: bool, bells_before: u64) {
+        let _ = (routed, bells_before);
     }
 
     /// Whether the host routes doorbells on the doorbell pages ([`Host::route_doorbell`] with
@@ -1947,6 +1958,9 @@ pub(crate) struct QueueShared {
     routing: Mutex<()>,
     /// Set once its route was asked for and answered, taken or not ([`Shared::queue_service`]).
     route_asked: AtomicBool,
+    /// Its plain doorbells the device's write took before that ([`Self::rung`]), told to the host
+    /// then ([`Host::queue_routed`]): what the queue ran unrouted.
+    bells_before_route: AtomicU64,
     /// Set when the queue is destroyed, or at a reset or the device's end.
     ending: AtomicBool,
     /// Whether its context's `CONTEXT_CLOSE` was carried out ([`Shared::close_context`]) before
@@ -2117,9 +2131,15 @@ impl QueueShared {
         )
     }
 
-    /// Its doorbell was rung: its service thread wakes, and so does a post waiting for room on
-    /// its completion ring, as the guest may have taken completions before it rang.
-    fn rung(&self) {
+    /// Its doorbell was rung through the device's write, `plain` where the write asked for nothing
+    /// at the doorbell: its service thread wakes, and so does a post waiting for room on its
+    /// completion ring, as the guest may have taken completions before it rang. A plain write of a
+    /// queue that has a bell before its route was asked for is counted
+    /// ([`Self::bells_before_route`]).
+    fn rung(&self, plain: bool) {
+        if plain && self.bell.is_some() && !self.route_asked.load(Ordering::Acquire) {
+            self.bells_before_route.fetch_add(1, Ordering::Relaxed);
+        }
         if trip::on() {
             trip::count(trip::Count::MmioBells);
         }
@@ -3875,6 +3895,7 @@ impl Shared {
                 route_page: AtomicU32::new(u32::MAX),
                 routing: Mutex::new(()),
                 route_asked: AtomicBool::new(true),
+                bells_before_route: AtomicU64::new(0),
                 ending: AtomicBool::new(false),
                 context_closed: Mutex::new(false),
                 trip: trip::Queue::default(),
@@ -5388,14 +5409,14 @@ impl Shared {
     /// thread (ring id 0) or the service thread of the queue whose submission ring is at that
     /// region offset; an unknown id is ignored.
     fn ring_doorbell(&self, value: u64) {
-        let (ring_id, _) = self.doorbell_value(value);
+        let (ring_id, asks) = self.doorbell_value(value);
         if ring_id == u64::from(RGFX_CONTROL_RING_ID) {
             self.wake.wake();
             self.room.wake();
             return;
         }
         if let Some(queue) = self.queues.lock().by_ring.get(&ring_id) {
-            queue.rung();
+            queue.rung(!asks);
         }
     }
 
@@ -5434,7 +5455,7 @@ impl Shared {
             if asks {
                 self.answer_on_doorbell(&queue);
             }
-            queue.rung();
+            queue.rung(!asks);
         }
     }
 
@@ -5535,7 +5556,7 @@ impl Shared {
         if asks && offer {
             self.answer_on_doorbell(&queue);
         }
-        queue.rung();
+        queue.rung(!asks);
     }
 
     /// Marks `queue`'s submission ring walking while its service thread works on something other
@@ -5877,6 +5898,7 @@ impl Shared {
             route_page: AtomicU32::new(u32::MAX),
             routing: Mutex::new(()),
             route_asked: AtomicBool::new(false),
+            bells_before_route: AtomicU64::new(0),
             ending: AtomicBool::new(false),
             context_closed: Mutex::new(false),
             trip: trip::Queue::default(),
@@ -6163,6 +6185,11 @@ impl Shared {
             let _routing = queue.take_routing();
             self.route(queue);
             queue.route_asked.store(true, Ordering::Release);
+        }
+        if queue.bell.is_some() {
+            let routed = queue.route.load(Ordering::SeqCst) != 0;
+            let bells = queue.bells_before_route.load(Ordering::Relaxed);
+            self.host.queue_routed(routed, bells);
         }
         self.queue_loop(queue, &poster);
         // Nothing is posted onto its ring any more: what follows the records handed over is run.
