@@ -6963,9 +6963,9 @@ lies in the region.
   - **Otherwise:** two copies. The object the command buffers name is the
     platform's own Managed texture, and the block sits beside it as a Shared
     buffer. `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from
-    the block, done before the call returns, and a blit encoder's
-    `synchronizeResource:` and `synchronizeTexture:` become copies of the GPU's
-    copy into the block at that point of the encoder.
+    the block, carried out as a range message ("Range messages", below), and a
+    blit encoder's `synchronizeResource:` and `synchronizeTexture:` become
+    copies of the GPU's copy into the block at that point of the encoder.
 - Ring 0 is carried out before any later command buffer of the process, on any
   queue, so a range message is ordered before every command buffer committed
   after it, as Metal promises.

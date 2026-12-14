@@ -24,8 +24,8 @@
 //! - **A texture on any other GPU**: two copies, as Metal keeps a discrete GPU's `Managed`
 //!   resources. The object the command buffers use is the platform's own `Managed` texture, and
 //!   its CPU copy is the guest's bytes, through the `Shared` buffer over them. A
-//!   `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from the bytes, which is done
-//!   before the call returns, and `synchronizeTexture:slice:level:` and `synchronizeResource:`
+//!   `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from the bytes, carried out as a
+//!   range message (below), and `synchronizeTexture:slice:level:` and `synchronizeResource:`
 //!   copy the GPU's copy to the bytes where the blit encoder runs them
 //!   ([`GraphicsDecoder::synchronize_managed`]), so the CPU sees it once the command buffer
 //!   completes.
