@@ -5245,7 +5245,11 @@ fn a_queue_s_create_is_answered_while_its_route_waits_for_the_host_s_lock() {
     rig.start();
     let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
 
-    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK), "the create's answer");
+    assert_eq!(
+        rig.complete(),
+        (seqno, RGFX_STATUS_OK),
+        "the create's answer"
+    );
     let close = rig.send(context_close(6));
     assert_eq!(rig.complete(), (close, RGFX_STATUS_OK), "another context's");
     assert_eq!(
@@ -5283,7 +5287,11 @@ fn a_queue_s_doorbells_before_its_route_are_told_to_the_host_with_the_route() {
     );
     rig.start();
     let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
-    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK), "the create's answer");
+    assert_eq!(
+        rig.complete(),
+        (seqno, RGFX_STATUS_OK),
+        "the create's answer"
+    );
     for _ in 0..3 {
         rig.device
             .mmio_write(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
@@ -5345,7 +5353,11 @@ fn a_queue_destroyed_while_its_route_waits_loses_the_route_within_the_destroy() 
     rig.lanes_done();
     let routes: Vec<u64> = taking.routes.lock().iter().map(|r| r.0).collect();
     assert_eq!(routes.len(), 1, "the route landed");
-    assert_eq!(*taking.unrouted.lock(), routes, "and went within the destroy's job");
+    assert_eq!(
+        *taking.unrouted.lock(),
+        routes,
+        "and went within the destroy's job"
+    );
     assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 0);
 }
 
@@ -5374,7 +5386,8 @@ fn a_route_that_lands_after_a_reset_loses_no_doorbell_of_the_ring_s_new_queue() 
     // the guest starts the device again and makes its queue over the same ring, zeroed.
     rig.device.reset();
     for ring in [QUEUE_SUBMIT, QUEUE_COMPLETE] {
-        rig.region().write(ring, &[0; RGFX_RING_HEADER_SIZE as usize]);
+        rig.region()
+            .write(ring, &[0; RGFX_RING_HEADER_SIZE as usize]);
     }
     (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
     rig.device.mmio_write(
