@@ -847,9 +847,11 @@ has available (seen with an 8 GiB VM in a 3 GiB memory cgroup).
 
 On Linux the library's views of guest memory take kernel mappings, which
 count against `vm.max_map_count` (the kernel's default is 65,530; some
-distributions raise it). An x86-64 macOS guest hands out its pages
-in 16 KiB clumps laid backwards, and a mapping of a file runs only forwards,
-so a view mapped from the guest's files takes a mapping per 4 KiB page.
+distributions raise it). An x86-64 macOS 15 or 26 guest hands out its pages
+in 16 KiB clumps laid backwards where nothing reverses them (RgfxGate does:
+[docs/graphics-kext/design.md](graphics-kext/design.md), "Free-page order
+(x86-64)"), and a mapping of a file runs only forwards, so a view mapped from
+the guest's files then takes a mapping per 4 KiB page.
 Measured on an RTX 5080 Laptop GPU host (Linux 7.2.8, `vm.max_map_count`
 1,048,576) with a 16 GiB macOS 26.6.1 guest at 3840x2160 HiDPI on 2026-10-27:
 - 99.97% of the views' mappings were single 4 KiB pages;
