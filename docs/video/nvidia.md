@@ -40,16 +40,32 @@ NVIDIA parser is used: the codec module parses every stream, as for VA-API.
 - **Checked against NVIDIA's headers.** `src/nvidia/layout.rs`'s test
   (`cargo test -p reims-vgpu-video nvidia::layout -- --ignored`) writes a C
   program from the binding's tables, builds it against ffnvcodec-headers
-  13.1.15.0 in `/usr/include/ffnvcodec`, and compares what C sees with
-  what Rust declares: every struct's size and offsets, every bit-field,
-  constant, GUID and function signature. It last passed on 2026-10-24,
-  with `CUVIDRECONFIGUREDECODERINFO` and `cuvidReconfigureDecoder` among
-  its checks. The C bit-fields are words in Rust, with each field's shift
+  13.1.15.0 in `/usr/include/ffnvcodec` (or the set `CPATH` names), and
+  compares what C sees with what Rust declares: every struct's size and
+  offsets, every bit-field, constant, GUID and function signature. It last
+  passed on 2026-12-13, on the hosts of an RTX 2080 and of the RTX 5080
+  Laptop GPU (potluck jobs m3-max-98848 and m3-max-98849), with
+  `CUVIDRECONFIGUREDECODERINFO` and `cuvidReconfigureDecoder` among its
+  checks. The C bit-fields are words in Rust, with each field's shift
   and width (`nvdec::ffi::bits`), in GCC's x86-64 order, which the test
-  checks too.
-- **NVENC API 13.1.** `NvEncodeAPIGetMaxSupportedVersion` answers 13.1;
-  every versioned struct is declared at 13.1, and NVENC refuses a wrong
-  size or version.
+  checks too. The header's NVENC minor version must be the one the binding
+  names as checked (`CHECKED_HEADER_NVENCAPI_MINOR_VERSION`, 1), and the
+  NVENC struct versions are the header's macros at the version sessions
+  ask (13.0, below).
+- **NVENC API 13.0.** Sessions ask API 13.0, and the driver's NVENC must
+  answer at least that (`NvEncodeAPIGetMaxSupportedVersion`), or the
+  module refuses it before a session opens. Video Codec SDK 13.0's headers
+  name driver 570.0 or newer, on Linux and on Windows (ffnvcodec-headers
+  13.0.19.0's README), where 13.1's name 610.0 (13.1.15.0's README). A
+  user reports that a 595 driver answers 13.0 (issue 276; no driver below
+  610 has run here), and the RTX 5080 Laptop GPU's 615.71.09 and an RTX
+  2080's 620.85.02 answer 13.1 (`nvidia-probe`, 2026-12-13).
+  Every struct the binding declares has the same size, offsets and struct
+  version number in 13.0.19.0's `nvEncodeAPI.h` as in 13.1.15.0's; 13.1
+  names two places 13.0 reserves, which the module leaves zero
+  (`NV_ENC_PIC_PARAMS::diffPicNumHint`, 13.0's `reserved4`, and
+  `NV_ENC_CONFIG_HEVC`'s `enableRefPicListModification` bit). NVENC refuses
+  a wrong size or version.
 - **Threads.** The decoder is made with `cudaVideoCreate_PreferCUVID` and
   no `vidLock`: each call on a decoder holds that decoder's mutex with the
   GPU's primary context pushed, so a guest's copy on one thread and its
@@ -478,8 +494,8 @@ unmapped, freed or destroyed until it has.
     (`src/nvidia/nvdec.rs`): NVDEC's capabilities kept from the first ask,
     which the device's arm makes as it opens, for its sessions' decoders;
   - `layouts_match_nvidia_headers` (`src/nvidia/layout.rs`): the binding against
-    ffnvcodec-headers 13.1.15.0 in `/usr/include/ffnvcodec`, built with the
-    host's C compiler ("The binding");
+    ffnvcodec-headers 13.1.15.0 in `/usr/include/ffnvcodec`, or in the
+    directory `CPATH` names, built with the host's C compiler ("The binding");
   - `access_units_decode_in_place_and_land_by_the_gpu_as_they_read_back`
     (`src/nvidia/annex_b/tests.rs`): whole access units decoded in place, each
     picture written by the GPU equal to its read back;

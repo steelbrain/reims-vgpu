@@ -3,8 +3,9 @@
 //!
 //! The library hands out its entry points in a table
 //! (`NvEncodeAPICreateInstance`). A session is opened on a CUDA context at
-//! API 13.1, the version this binding declares, once the driver says it
-//! supports that (`NvEncodeAPIGetMaxSupportedVersion`).
+//! API 13.0, the version this binding asks, once the driver says it
+//! supports that (`NvEncodeAPIGetMaxSupportedVersion`): drivers from 570 on,
+//! by ffnvcodec-headers 13.0.19.0's README.
 
 pub(crate) mod encoder;
 pub(crate) mod ffi;
@@ -51,7 +52,7 @@ macro_rules! entry {
 
 impl Nvenc {
     /// libnvidia-encode, loading it on the first call. Fails when the
-    /// driver's NVENC is older than API 13.1.
+    /// driver's NVENC is older than API 13.0 ([`supported_version`]).
     pub(crate) fn get() -> Result<&'static Self, Error> {
         NVENC.get_or_init(Self::load).as_ref().map_err(Clone::clone)
     }
@@ -66,17 +67,7 @@ impl Nvenc {
         // SAFETY: the pointer is to a live u32.
         let status = unsafe { (entry_points.NvEncodeAPIGetMaxSupportedVersion)(&raw mut version) };
         check_status("NvEncodeAPIGetMaxSupportedVersion", status, None)?;
-        // The answer is (major << 4) | minor.
-        let max_version = (version >> 4, version & 0xf);
-        if max_version < (ffi::NVENCAPI_MAJOR_VERSION, ffi::NVENCAPI_MINOR_VERSION) {
-            return Err(Error::Unsupported(format!(
-                "the driver's NVENC is API {}.{}, older than {}.{}",
-                max_version.0,
-                max_version.1,
-                ffi::NVENCAPI_MAJOR_VERSION,
-                ffi::NVENCAPI_MINOR_VERSION
-            )));
-        }
+        let max_version = supported_version(version)?;
         let mut api = NV_ENCODE_API_FUNCTION_LIST::zeroed();
         api.version = ffi::NV_ENCODE_API_FUNCTION_LIST_VER;
         // SAFETY: the table is live and zeroed but for its version.
@@ -88,6 +79,24 @@ impl Nvenc {
             _library: library,
         })
     }
+}
+
+/// The driver's answer to `NvEncodeAPIGetMaxSupportedVersion`, `(major <<
+/// 4) | minor`, as its major and minor version, where it is at least the API
+/// version sessions ask (`NVENCAPI_MAJOR_VERSION` and `NVENCAPI_MINOR_VERSION`
+/// in [`ffi`], 13.0); an older driver is refused.
+fn supported_version(answer: u32) -> Result<(u32, u32), Error> {
+    let max_version = (answer >> 4, answer & 0xf);
+    if max_version < (ffi::NVENCAPI_MAJOR_VERSION, ffi::NVENCAPI_MINOR_VERSION) {
+        return Err(Error::Unsupported(format!(
+            "the driver's NVENC is API {}.{}, older than {}.{}",
+            max_version.0,
+            max_version.1,
+            ffi::NVENCAPI_MAJOR_VERSION,
+            ffi::NVENCAPI_MINOR_VERSION
+        )));
+    }
+    Ok(max_version)
 }
 
 /// The highest NVENC API version the driver supports, major and minor.
@@ -1321,6 +1330,26 @@ mod tests {
         assert!(submitted.check_pending(first).is_err(), "locked twice");
         assert_eq!(submitted.check_free(first), Ok(()));
         assert_eq!(submitted.0, [second]);
+    }
+
+    /// Sessions ask NVENC API 13.0, so a driver whose NVENC answers 13.0
+    /// (NVIDIA's 595 series, by a user's report, issue 276) encodes, as later
+    /// drivers do; an older one is refused before a session opens. The struct
+    /// versions are 13.0's: `NVENCAPI_STRUCT_VERSION(ver)` carries the minor
+    /// version.
+    #[test]
+    fn sessions_ask_api_13_0_and_a_driver_that_answers_13_0_is_taken() {
+        assert_eq!(ffi::NVENCAPI_VERSION, 0x0000_000d);
+        assert_eq!(ffi::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, 0x7001_000d);
+        assert_eq!(ffi::NV_ENC_PIC_PARAMS_VER, 0xf007_000d);
+        // The answers are (major << 4) | minor: 13.0, 13.1, 14.0 and 12.2.
+        assert_eq!(supported_version(0xd0), Ok((13, 0)));
+        assert_eq!(supported_version(0xd1), Ok((13, 1)));
+        assert_eq!(supported_version(0xe0), Ok((14, 0)));
+        assert_eq!(
+            supported_version(0xc2).map_err(|e| e.to_string()),
+            Err("unsupported: the driver's NVENC is API 12.2, older than 13.0".to_owned())
+        );
     }
 
     #[test]
