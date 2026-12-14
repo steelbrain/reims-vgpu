@@ -1639,3 +1639,93 @@ fn a_missing_reference_of_each_codec_is_one_and_other_stream_errors_are_bad_data
         assert_eq!(kind(video_error(error)), expected, "{said}");
     }
 }
+
+/// A 4:4:4 picture the GPU's gather writes lands in a tile right of the surface's first column in
+/// its bottom row, though its chroma's whole last row runs past the surface: the gather's target
+/// ends each plane with its last row's samples ([`gather_target`]), where a driver's write, of
+/// whole rows, takes no such tile. A 2048x1536 `444v` surface's 512x512 tile at (512, 1024), as a
+/// tile session places it; in memory a byte shorter than its chroma's last samples, refused.
+#[test]
+fn a_bottom_row_tile_right_of_the_first_column_is_a_gather_target() {
+    use crate::graphics::vt::region_layout;
+    use reims_vgpu_video::core::device_memory::{MemoryIdentity, MemoryLife};
+    use reims_vgpu_video::paravirt::TileRegion;
+
+    /// Memory of a length, with no dma-buf or view.
+    struct Length(MemoryLife, usize);
+
+    impl DeviceMemory for Length {
+        fn identity(&self) -> MemoryIdentity {
+            self.0.identity()
+        }
+
+        fn length(&self) -> usize {
+            self.1
+        }
+    }
+
+    let (luma_pitch, chroma_pitch) = (2048, 4096);
+    let chroma_at = luma_pitch * 1536;
+    let length = chroma_at + chroma_pitch * 1536;
+    let surface = SurfaceLayout {
+        pixel_format: FourCc::new(*b"444v"),
+        width: 2048,
+        height: 1536,
+        planes: vec![
+            PlaneLayout {
+                offset: 0,
+                bytes_per_row: luma_pitch,
+                width: 2048,
+                height: 1536,
+            },
+            PlaneLayout {
+                offset: chroma_at,
+                bytes_per_row: chroma_pitch,
+                width: 2048,
+                height: 1536,
+            },
+        ],
+        bytes_per_row: 0,
+    };
+    let region = TileRegion {
+        source_x: 0,
+        source_y: 0,
+        width: 512,
+        height: 512,
+        x: 512,
+        y: 1024,
+    };
+    let tile = region_layout(&surface, region).expect("the tile's part");
+    let chroma = tile.planes[1].offset;
+    assert_eq!(chroma, chroma_at + 1024 * chroma_pitch + 1024);
+    let memory = Length(MemoryLife::new(), length);
+    let rows_end = chroma + 512 * chroma_pitch;
+    assert_eq!(
+        GuestTarget::new(&tile, &memory).err(),
+        Some(format!(
+            "chroma: ends at {rows_end}, past the surface's {length} bytes"
+        )),
+        "a driver's target"
+    );
+    let target = gather_target(&tile, &memory).expect("the gather's target");
+    let planes = target
+        .planes()
+        .map(|p| (p.offset, p.bytes_per_row, p.row_bytes, p.rows));
+    let luma = 1024 * luma_pitch + 512;
+    assert_eq!(
+        planes,
+        [
+            (luma, luma_pitch, 512, 512),
+            (chroma, chroma_pitch, 1024, 512),
+        ]
+    );
+    let last = chroma + 511 * chroma_pitch + 1024;
+    let short = Length(MemoryLife::new(), last - 1);
+    assert_eq!(
+        gather_target(&tile, &short).err(),
+        Some(format!(
+            "chroma: ends at {last}, past the surface's {} bytes",
+            last - 1
+        ))
+    );
+}
