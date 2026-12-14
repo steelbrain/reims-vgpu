@@ -800,6 +800,37 @@ collapse), and its first failure, then the number of threads and how long
 their prealloc and collapse took. The share a host gets depends on its free
 memory as the VM starts, and the line says what it got.
 
+**Measured**: the collapse on the prealloc's bands (`3a5c026d`) against one
+pass after the prealloc (`c143c2f4`). Each arm was started paused (`-S`) with
+reims-ctl's own command line. The host was a Ryzen 7 8745H with 16 CPUs
+(CachyOS, Linux 7.3.8; `enabled` always, `shmem_enabled` advise, `defrag`
+defer+madvise), running an 8 GiB VM with 8 vCPUs and 16 prealloc threads,
+with the RTX 3090 holding the device. Before each start, 16 GiB of the
+host's NVMe was read to `/dev/null`, filling the job's 12 GiB memory cgroup
+with page cache. Each run made one warm-up start, which is left out, then
+four starts of each arm in the order A B B A A B B A:
+- m3-max-100361: the time from QEMU's start to its first vCPU thread is
+  equal. One pass took 760 to 780 ms (median 770), and the bands 740 to
+  780 ms (median 760): the bands' slowest is not below one pass's fastest,
+  and the ranges overlap. Every start of both arms put all of the RAM on
+  huge pages. The bands' prealloc and collapse took 628 to 636 ms, against
+  5 to 6 ms for the one pass's collapse after its prealloc, and neither
+  showed in the time to the first vCPU. Before each start, 4.8 to 5.4 GiB
+  of the host's free memory was in 2 MiB or larger blocks.
+- m3-max-100312, an earlier run of the same job, in which only the time to
+  the first vCPU was misread. There the collapse fell short of the whole
+  RAM on 5 of its 9 starts, the warm-up among them ("Cannot allocate
+  memory"), although 7.3 to 8.0 GiB of free memory was in 2 MiB or larger
+  blocks before each judged start. The share on huge pages had a median of
+  98.66% after one pass (100, 96.95, 97.31, 100) and 99.51% after the bands
+  (100, 100, 99.02, 99.02).
+
+The bands gain no time, and showed a larger share once, where collapses fell
+short. They are kept as a built, correct change that is neutral, at the
+cost of one more commit on the QEMU fork and a move of `vendor/qemu`. They
+go if a later census of starts on a host where collapses fall short shows
+the bands' share not above one pass's.
+
 Measured on an RTX 5080 Laptop host (macos-26, 16 GiB, a drag and a UFO test, 2026-10-27),
 with the RAM on huge pages from the THP settings at a fault: KVM mapped about
 10 GiB of the guest at 2 MiB, and the vCPUs' time a frame was 6-7% lower than
