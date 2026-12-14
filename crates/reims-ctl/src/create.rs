@@ -148,7 +148,7 @@ pub fn host_memory_mib() -> u64 {
 }
 
 /// A new VM's vCPUs, where its create names none: on a Linux host whose kernel lists efficiency
-/// cores (a hybrid Intel CPU, [`HybridCores::of_sysfs`]), its performance cores and half its
+/// cores (a hybrid Intel CPU, [`crate::os::hybrid_cores`]), its performance cores and half its
 /// efficiency cores, each core counted once whatever its threads, at least 2 and at most 16;
 /// on any other host, and on one whose topology cannot be read, half its logical CPUs, at least 2
 /// and at most 8 ([`cpus_for`]). Windows and Mac hosts take the second.
@@ -192,8 +192,8 @@ impl HybridCores {
     /// a performance core's two threads count once; a core is an efficiency one where its CPUs
     /// are in `atom`. None where `atom` is absent or empty (not a hybrid CPU), where any text does
     /// not parse or a CPU's topology is missing, where `atom` names a CPU that is not online, or
-    /// where one core is listed as both kinds.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// where one core is listed as both kinds. Linux's alone, and the tests'.
+    #[cfg(any(target_os = "linux", test))]
     pub fn of_sysfs(
         online: &str,
         atom: Option<&str>,
@@ -229,7 +229,7 @@ impl HybridCores {
 }
 
 /// The CPUs a sysfs CPU list names ("0-7,16-23"), in order; None where it does not parse.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn cpu_list(text: &str) -> Option<Vec<u32>> {
     let mut cpus = Vec::new();
     for part in text.trim().split(',').filter(|p| !p.is_empty()) {
