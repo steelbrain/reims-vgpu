@@ -201,12 +201,11 @@ fn surface_memory(
             rows_below: plane.rows_below,
         });
     }
-    let spec = rt::SurfaceSpec {
-        handle: rt_handle(desc.handle),
-        pitch_multiple: desc.pitch_multiple,
-        start_multiple: desc.start_multiple,
-        planes: &specs,
-    };
+    // The spec names no DRM format modifiers (rt's `SurfaceSpec::modifiers`), so a plane in place
+    // is a linear image, as the module's docs say.
+    let mut spec = rt::SurfaceSpec::new(rt_handle(desc.handle), &specs);
+    spec.pitch_multiple = desc.pitch_multiple;
+    spec.start_multiple = desc.start_multiple;
     let (surface, export) = match device.rt().new_exported_surface(&spec) {
         Ok(made) => made,
         Err(error) => {

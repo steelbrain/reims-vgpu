@@ -46,7 +46,19 @@
 //! each copy, `rt-over-copies-<cause>` and `rt-over-copy-bytes-<cause>` ([`over_copy_counts`]).
 //! rt counts each copy under one cause, so the causes sum to the over-copies; a copy over an
 //! imported block is counted under its import's cause too, so the imported ones are an axis of
-//! their own and no cause.
+//! their own and no cause. rt also counts the over-copies' batches, each run of them, in or
+//! back, that one command buffer records together between one pair of barriers
+//! (`Metrics::over_copy_batches`), and the counts line carries them as an amount,
+//! [`OVER_COPY_BATCHES_CODE`], so a boot's line says how many barrier pairs its over-copies took.
+//!
+//! **Its textures copied over.** rt counts the images of textures over a buffer it makes in an
+//! image of their own, the images the over-copies copy, as each is made
+//! (`Metrics::textures_copied_over_made`; a view that shares its parent's image counts none), and
+//! as each goes, by the copies made of it in its life, in and back: none or one, 2 to 10, and more
+//! than 10 (`Metrics::textures_copied_over_gone_copied_at_most_once`, `_2_to_10` and
+//! `_over_10`). The counts line carries them as amounts, [`TEXTURES_COPIED_OVER_MADE_CODE`] and
+//! [`TEXTURES_COPIED_OVER_GONE_CODES`], so a boot's line says how many copies its copied textures
+//! took each; the three of the gone sum to the made once every such image is gone.
 //!
 //! **Its over-copies' kinds.** rt keeps the first 256 kinds of texture each device over-copied,
 //! in the order it first copied them: the cause, and the texture's pixel format, size and usage
@@ -278,10 +290,26 @@
 //! (`Metrics::heap_moves`), and the counts line carries them as an amount, [`HEAP_MOVES_CODE`], so
 //! a boot's line says whether its heap textures took them.
 //!
+//! **Its images' moves out of home.** Each image rt makes has a home layout: the general layout on
+//! a device whose floor answers `unified_layouts` (`VK_KHR_unified_image_layouts`), where a pass,
+//! blit, copy or staging write uses the image at home, and else its use's own layout, where a use
+//! in another layout moves the image there and back. rt counts those image barriers
+//! (`Metrics::home_moves`: out of home, back home, or between two layouts of such a use; never a
+//! move from the undefined or preinitialized layout, nor one to or from the attachment feedback
+//! layout or the present layout), and the counts line carries them as an amount,
+//! [`HOME_MOVES_CODE`], so a boot's line says how many moves its device's form took: none on a
+//! device with unified layouts. Metal has no layouts. The device's form is on the capabilities
+//! line [`open`] logs (`unified_layouts`).
+//!
 //! **Its draws' reads of their own attachments.** A draw that reads an attachment of its own pass,
 //! a fragment function's colour read or a texture argument over the attachment, reads it in place
 //! through the attachment feedback loop, with the image in the feedback layout
-//! (`Metrics::attachment_loop_reads`, a count, no bytes). On a device without the loop, a colour
+//! (`Metrics::attachment_loop_reads`, a count, no bytes); in a pass of one layer and one sample, a
+//! read at its fragments' own pixels alone after an earlier draw that Metal orders before it waits
+//! on a by-region barrier inside the rendering (`Metrics::in_pass_barriers`). rt takes the loop
+//! where the device has `VK_EXT_attachment_feedback_loop_layout`,
+//! `VK_EXT_attachment_feedback_loop_dynamic_state` and `VK_KHR_dynamic_rendering_local_read` with
+//! their features (the capabilities line's `feedback_loop`). On a device without the loop, a colour
 //! read (`[[color(n)]]`) or a texture argument read only at the fragment's own pixel, of a colour
 //! the pass renders as its own input attachment, reads in place through that input attachment,
 //! with nothing copied (`Metrics::attachment_in_place_reads`, a count, no bytes), such a read
@@ -338,6 +366,14 @@
 //! [`D3D11_PLANE_SUBMISSIONS_CODE`] and [`D3D11_PLANE_PARTS_CODE`], so a boot's line says how many
 //! of its submissions handed planes over, and how many of them were parts of a group sent member
 //! by member. Off Windows no Direct3D 11 surface is made, and both amounts stay 0.
+//!
+//! **Its exported surfaces' release waits.** On Linux, rt's `Surface::wait_for_release` gives an
+//! exported surface the other API's release point, a sync file; the first submission part that
+//! hands the surface's memory over waits for it on the GPU (`Metrics::surface_release_waits`, one
+//! for each such surface a part takes), and a point given while another is pending on the same
+//! surface is merged with it into one (`Metrics::surface_release_merges`). The counts line carries
+//! both as amounts, [`SURFACE_RELEASE_WAITS_CODE`] and [`SURFACE_RELEASE_MERGES_CODE`]. The library
+//! gives no release point, so both stay 0.
 //!
 //! **Its compute dispatches.** rt counts no dispatch, so the rt platform's compute encoders count
 //! those they encode, by form, one relaxed add each (`super::compute`): the direct ones
@@ -402,15 +438,17 @@
 //! it has been idle, holding no block anyone holds, for 250 ms and for 1,024 of the device's
 //! events (its takes of blocks, its copies' spans of the staging regions and its command buffers
 //! committed), or once the device has been quiet, nothing in flight and no event for a second,
-//! on its block-maker thread; a spilled allocation that emptied at once; and, whatever its age,
-//! in an allocation's own pass after its first call ran short of memory (above). It counts those
+//! on its block-maker thread; a spilled allocation that emptied at once; whatever its age, in an
+//! allocation's own pass after its first call ran short of memory (above); and, whatever its age,
+//! the oldest of a class's idle long allocations (made for a take longer than 16 MiB) while they
+//! hold more than 256 MiB, once the work committed before it went idle retired. It counts those
 //! frees, Shared and Private together, by how long each allocation had been idle as its free
 //! began (`Metrics::idle_frees_by_age`: under 250 ms, 250 to 275 ms, 275 to 350 ms, 350 to
 //! 500 ms, 500 ms to 1 s, and 1 s or more), and by why (`Metrics::idle_frees_by_cause`: passed
-//! over, the device quiet, short of memory, spilled), and the Private allocations made within a
-//! second after the block-maker thread freed an idle Private one
-//! (`Metrics::private_remade_after_frees`): memory given back and taken again. The counts line
-//! carries the six age buckets, the four causes and the Private allocations made again as
+//! over, the device quiet, short of memory, spilled, and over the long allocations' bound), and
+//! the Private allocations made within a second after the block-maker thread freed an idle Private
+//! one (`Metrics::private_remade_after_frees`): memory given back and taken again. The counts line
+//! carries the six age buckets, the five causes and the Private allocations made again as
 //! amounts, [`IDLE_FREES_BY_AGE_CODES`], [`IDLE_FREES_BY_CAUSE_CODES`] and
 //! [`PRIVATE_REMADE_AFTER_FREES_CODE`], so a run's frees and remakes are its last counts line's
 //! less the last before it began; the gauges' log carries the device's own at each look
@@ -566,6 +604,27 @@ pub const OVER_COPY_BYTES_IMPORTED_CODE: &str = "rt-over-copy-bytes-imported";
 /// copies whose kind [`note_over_copy_kinds`] cannot log. Each cause's of them is an amount too,
 /// `rt-over-copies-unkept-kind-` and the cause ([`unkept_kind_counts`]).
 pub const OVER_COPIES_UNKEPT_KIND_CODE: &str = "rt-over-copies-unkept-kind";
+
+/// The code of the over-copies' batches: each run of them, in or back, that one command buffer
+/// records together between one pair of barriers, whatever its count of copies
+/// (`Metrics::over_copy_batches`), an amount on the counts line ([`fold_metrics`]; the module's
+/// docs, "Its over-copies").
+pub const OVER_COPY_BATCHES_CODE: &str = "rt-over-copy-batches";
+
+/// The code of the images of textures over a buffer rt made in an image of their own, the images
+/// the over-copies copy, counted as each is made (`Metrics::textures_copied_over_made`), an amount
+/// on the counts line ([`fold_metrics`]; the module's docs, "Its textures copied over").
+pub const TEXTURES_COPIED_OVER_MADE_CODE: &str = "rt-textures-copied-over-made";
+
+/// The codes of those images gone, counted as each goes by the copies made of it in its life, in
+/// and back: none or one, 2 to 10, and more than 10
+/// (`Metrics::textures_copied_over_gone_copied_at_most_once`, `_2_to_10`, `_over_10`); amounts on
+/// the counts line ([`fold_metrics`]; the module's docs, "Its textures copied over").
+pub const TEXTURES_COPIED_OVER_GONE_CODES: [&str; 3] = [
+    "rt-textures-copied-over-gone-copied-at-most-once",
+    "rt-textures-copied-over-gone-copied-2-to-10",
+    "rt-textures-copied-over-gone-copied-over-10",
+];
 
 /// The code of the command buffers rt held for room on its `VkQueue` (`Metrics::held_for_room`),
 /// an amount on the counts line ([`fold_metrics`]).
@@ -735,14 +794,16 @@ pub const IDLE_FREES_BY_AGE_CODES: [&str; 6] = [
 /// The codes of rt's idle allocations freed, Shared and Private together, by why each was freed
 /// (`Metrics::idle_frees_by_cause`), in the order of its fields: passed over (idle for 250 ms and
 /// for 1,024 of the device's events, with the device in use), the device quiet, short of memory
-/// (freed for an allocation whose first call failed for want of it) and spilled (a spilled
-/// allocation that emptied); amounts on the counts line ([`fold_metrics`]; the module's docs,
-/// "Its idle frees and the Private memory made again").
-pub const IDLE_FREES_BY_CAUSE_CODES: [&str; 4] = [
+/// (freed for an allocation whose first call failed for want of it), spilled (a spilled
+/// allocation that emptied) and over bound (the oldest idle long allocation of a class whose idle
+/// long allocations held more than 256 MiB); amounts on the counts line ([`fold_metrics`]; the
+/// module's docs, "Its idle frees and the Private memory made again").
+pub const IDLE_FREES_BY_CAUSE_CODES: [&str; 5] = [
     "rt-idle-frees-passed-over",
     "rt-idle-frees-quiet",
     "rt-idle-frees-short-of-memory",
     "rt-idle-frees-spilled",
+    "rt-idle-frees-over-bound",
 ];
 
 /// The code of rt's Private allocations made within a second after its block-maker thread freed
@@ -865,6 +926,17 @@ pub const D3D11_PLANE_SUBMISSIONS_CODE: &str = "rt-d3d11-plane-submissions";
 /// group that used a plane went member by member.
 pub const D3D11_PLANE_PARTS_CODE: &str = "rt-d3d11-plane-parts";
 
+/// The code of the GPU waits for the other API's release point of an exported surface, one for
+/// each surface whose pending point a submission part takes as it hands the surface's memory over
+/// (`Metrics::surface_release_waits`, on Linux), an amount on the counts line ([`fold_metrics`];
+/// the module's docs, "Its exported surfaces' release waits").
+pub const SURFACE_RELEASE_WAITS_CODE: &str = "rt-surface-release-waits";
+
+/// The code of the release points given while another was pending on the same surface, merged
+/// with it into one sync file (`Metrics::surface_release_merges`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const SURFACE_RELEASE_MERGES_CODE: &str = "rt-surface-release-merges";
+
 /// The code of the dispatches and draws whose push carried a storage texture's level count or the
 /// first of its level elements (`Metrics::level_field_commands`), an amount on the counts line
 /// ([`fold_metrics`]).
@@ -874,6 +946,12 @@ pub const LEVEL_FIELD_COMMANDS_CODE: &str = "rt-level-field-commands";
 /// that writes them, after another resource of their heap may have written their bytes
 /// (`Metrics::heap_moves`), an amount on the counts line ([`fold_metrics`]).
 pub const HEAP_MOVES_CODE: &str = "rt-heap-moves";
+
+/// The code of the image barriers that move an image out of its home layout for a pass, a blit, a
+/// copy or a staging write, back home after it, or between two layouts of such a use
+/// (`Metrics::home_moves`), an amount on the counts line ([`fold_metrics`]; the module's docs,
+/// "Its images' moves out of home"): 0 on a device with unified image layouts.
+pub const HOME_MOVES_CODE: &str = "rt-home-moves";
 
 /// The code of the draws that read an attachment of their own pass in place, through the
 /// attachment feedback loop, with the image in the feedback layout
@@ -886,9 +964,11 @@ pub const ATTACHMENT_LOOP_READS_CODE: &str = "rt-attachment-loop-reads";
 /// ([`fold_metrics`]).
 pub const ATTACHMENT_IN_PLACE_READS_CODE: &str = "rt-attachment-in-place-reads";
 
-/// The code of the by-region barriers recorded inside a pass's subpass before such a read, after
-/// earlier draws of the pass that Metal orders before it (`Metrics::in_pass_barriers`), an amount
-/// on the counts line ([`fold_metrics`]).
+/// The code of the by-region barriers recorded inside a pass's rendering before a draw that reads a
+/// colour attachment at its fragments' own pixels, after earlier draws of the pass that Metal
+/// orders before it (`Metrics::in_pass_barriers`): in place through the input attachment on a
+/// device without the attachment feedback loop, or through the loop in a pass of one layer and one
+/// sample; an amount on the counts line ([`fold_metrics`]).
 pub const IN_PASS_BARRIERS_CODE: &str = "rt-in-pass-barriers";
 
 /// The code of the copies into an image's shadow that a draw reading an attachment of its own
@@ -1034,8 +1114,9 @@ pub const RELEASES_BEHIND_UNSUBMITTED_MOST_CODE: &str = "rt-releases-behind-unsu
 /// a look (`Gauges::render_passes`, [`note_gauges`]).
 pub const RENDER_PASSES_MOST_CODE: &str = "rt-render-passes-most";
 
-/// The code of the most framebuffers of passes in flight on a device without the attachment
-/// feedback loop at a look (`Gauges::framebuffers`, [`note_gauges`]).
+/// The code of the most framebuffers a device without the attachment feedback loop held at a look
+/// (`Gauges::framebuffers`, [`note_gauges`]): those it keeps for its recent passes' views, at most
+/// 64, and those of passes in flight it does not keep.
 pub const FRAMEBUFFERS_MOST_CODE: &str = "rt-framebuffers-most";
 
 /// The code of the most bytes rt held in host memory against the guest's limit at a look
@@ -1099,9 +1180,11 @@ const UNKEPT_KIND_METRICS: usize = 14;
 /// waits' nanoseconds, the allocations made once more after a free of idle memory and those
 /// of them that the second call made, the idle allocations freed by their idle age and the
 /// Private allocations made again within a second of such a free, the idle allocations freed by
-/// their cause, the submit thread's barriers, and the Managed overs' releases that owed a copy
-/// back and the copies back taken for them.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 81;
+/// their cause, the submit thread's barriers, the Managed overs' releases that owed a copy
+/// back and the copies back taken for them, the images' moves out of their home layout, the
+/// over-copies' batches, the textures copied over made and gone by their copies, and the exported
+/// surfaces' release waits and merged release points.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 90;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1470,9 +1553,13 @@ fn over_copy_kind_line(
 /// ([`ALLOCATION_RETRIES_MADE_CODE`]), the idle allocations freed by their idle age
 /// ([`IDLE_FREES_BY_AGE_CODES`]) and the Private allocations made again within a second of such a
 /// free ([`PRIVATE_REMADE_AFTER_FREES_CODE`]), the idle allocations freed by their cause
-/// ([`IDLE_FREES_BY_CAUSE_CODES`]), the submit thread's barriers ([`SUBMIT_BARRIERS_CODE`]), and
-/// the Managed overs' releases that owed a copy back ([`MANAGED_OVER_RELEASES_CODE`]) and the
-/// copies back taken for them ([`MANAGED_OVER_RELEASE_COPIES_CODE`]).
+/// ([`IDLE_FREES_BY_CAUSE_CODES`]), the submit thread's barriers ([`SUBMIT_BARRIERS_CODE`]), the
+/// Managed overs' releases that owed a copy back ([`MANAGED_OVER_RELEASES_CODE`]) and the copies
+/// back taken for them ([`MANAGED_OVER_RELEASE_COPIES_CODE`]), the images' moves out of their home
+/// layout ([`HOME_MOVES_CODE`]), the over-copies' batches ([`OVER_COPY_BATCHES_CODE`]), the
+/// textures copied over made ([`TEXTURES_COPIED_OVER_MADE_CODE`]) and gone, by their copies
+/// ([`TEXTURES_COPIED_OVER_GONE_CODES`]), and the exported surfaces' release waits
+/// ([`SURFACE_RELEASE_WAITS_CODE`]) and merged release points ([`SURFACE_RELEASE_MERGES_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -1609,12 +1696,33 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
             m.idle_frees_by_cause.short_of_memory,
         ),
         (IDLE_FREES_BY_CAUSE_CODES[3], m.idle_frees_by_cause.spilled),
+        (
+            IDLE_FREES_BY_CAUSE_CODES[4],
+            m.idle_frees_by_cause.over_bound,
+        ),
         (SUBMIT_BARRIERS_CODE, m.submit_barriers),
         (MANAGED_OVER_RELEASES_CODE, m.managed_over_releases),
         (
             MANAGED_OVER_RELEASE_COPIES_CODE,
             m.managed_over_release_copies,
         ),
+        (HOME_MOVES_CODE, m.home_moves),
+        (OVER_COPY_BATCHES_CODE, m.over_copy_batches),
+        (TEXTURES_COPIED_OVER_MADE_CODE, m.textures_copied_over_made),
+        (
+            TEXTURES_COPIED_OVER_GONE_CODES[0],
+            m.textures_copied_over_gone_copied_at_most_once,
+        ),
+        (
+            TEXTURES_COPIED_OVER_GONE_CODES[1],
+            m.textures_copied_over_gone_copied_2_to_10,
+        ),
+        (
+            TEXTURES_COPIED_OVER_GONE_CODES[2],
+            m.textures_copied_over_gone_copied_over_10,
+        ),
+        (SURFACE_RELEASE_WAITS_CODE, m.surface_release_waits),
+        (SURFACE_RELEASE_MERGES_CODE, m.surface_release_merges),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -2110,10 +2218,11 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
 /// <its Debug>; unified_memory <bool>`. A diagnostic: the guest sees nothing of it.
 struct RtForms<'a> {
     /// rt's floor answers (`PhysicalDevice::check`), each by its field's name: among them
-    /// `feedback_loop`, the attachment feedback loop, and `tile_image_color_read`, coherent
+    /// `feedback_loop`, the attachment feedback loop, `tile_image_color_read`, coherent
     /// tile-image colour reads, under which a fragment function's read of its own colour
-    /// attachment reads its tile image in place (rt's `UndefinedFetchInHelpers` note).
-    floor: [(&'static str, bool); 11],
+    /// attachment reads its tile image in place (rt's `UndefinedFetchInHelpers` note), and
+    /// `unified_layouts`, under which every image's home is the general layout.
+    floor: [(&'static str, bool); 12],
     /// The translator's profile's `limits().max_compute_shared_memory_size`.
     max_compute_shared_memory_size: u32,
     /// The profile's `push_window()`.
@@ -2145,7 +2254,8 @@ impl<'a> RtForms<'a> {
                 texel_offset_operand,
                 attachment_reads,
                 feedback_loop,
-                tile_image_color_read
+                tile_image_color_read,
+                unified_layouts
             ),
             max_compute_shared_memory_size: profile.limits().max_compute_shared_memory_size,
             push_window: profile.push_window(),
@@ -3812,6 +3922,7 @@ mod tests {
                 ("attachment_reads", true),
                 ("feedback_loop", false),
                 ("tile_image_color_read", false),
+                ("unified_layouts", true),
             ],
             max_compute_shared_memory_size: 65536,
             push_window: 256,
@@ -3824,7 +3935,8 @@ mod tests {
              buffer_int64_atomics true, shared_int64_atomics false, float64 true, \
              maximal_reconvergence false, subgroup_uniform_control_flow true, \
              texel_offset_operand false, attachment_reads true, feedback_loop false, \
-             tile_image_color_read false; profile: max_compute_shared_memory_size 65536, \
+             tile_image_color_read false, unified_layouts true; profile: \
+             max_compute_shared_memory_size 65536, \
              push_window 256, subgroups [32, 64]; unified_memory false"
         );
     }
@@ -3956,8 +4068,10 @@ mod tests {
     /// of shared memory with their waits' nanoseconds, the allocations made once more after a free
     /// of idle memory and those of them that the second call made, the idle allocations freed by
     /// their idle age and the Private allocations made again within a second of such a free, the
-    /// idle allocations freed by their cause, the submit thread's barriers, and the Managed overs'
-    /// releases that owed a copy back and the copies back taken for them.
+    /// idle allocations freed by their cause, the submit thread's barriers, the Managed overs'
+    /// releases that owed a copy back and the copies back taken for them, the images' moves out of
+    /// their home layout, the over-copies' batches, the textures copied over made and gone by
+    /// their copies, and the exported surfaces' release waits and merged release points.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
         let codes = [
@@ -4054,9 +4168,18 @@ mod tests {
             IDLE_FREES_BY_CAUSE_CODES[1],
             IDLE_FREES_BY_CAUSE_CODES[2],
             IDLE_FREES_BY_CAUSE_CODES[3],
+            IDLE_FREES_BY_CAUSE_CODES[4],
             SUBMIT_BARRIERS_CODE,
             MANAGED_OVER_RELEASES_CODE,
             MANAGED_OVER_RELEASE_COPIES_CODE,
+            HOME_MOVES_CODE,
+            OVER_COPY_BATCHES_CODE,
+            TEXTURES_COPIED_OVER_MADE_CODE,
+            TEXTURES_COPIED_OVER_GONE_CODES[0],
+            TEXTURES_COPIED_OVER_GONE_CODES[1],
+            TEXTURES_COPIED_OVER_GONE_CODES[2],
+            SURFACE_RELEASE_WAITS_CODE,
+            SURFACE_RELEASE_MERGES_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -4140,9 +4263,16 @@ mod tests {
         m.idle_frees_by_cause.passed_over = 1_620;
         m.idle_frees_by_cause.quiet = 12;
         m.idle_frees_by_cause.spilled = 1;
+        m.idle_frees_by_cause.over_bound = 1;
         m.submit_barriers = 40;
         m.managed_over_releases = 6;
         m.managed_over_release_copies = 5;
+        m.home_moves = 4;
+        m.over_copy_batches = 2;
+        m.textures_copied_over_made = 2;
+        m.textures_copied_over_gone_copied_at_most_once = 1;
+        m.surface_release_waits = 2;
+        m.surface_release_merges = 1;
         let mut folded = [0; FOLDED_METRICS];
         fold(&mut folded, folded_counts(&m));
         m.over_copies = 3;
@@ -4226,9 +4356,17 @@ mod tests {
         m.idle_frees_by_cause.quiet = 12 + 8;
         m.idle_frees_by_cause.short_of_memory = 2;
         m.idle_frees_by_cause.spilled = 1;
+        m.idle_frees_by_cause.over_bound = 1 + 11;
         m.submit_barriers = 40 + 25;
         m.managed_over_releases = 6 + 3;
         m.managed_over_release_copies = 5 + 4;
+        m.home_moves = 4 + 6;
+        m.over_copy_batches = 2 + 1;
+        m.textures_copied_over_made = 2 + 1;
+        m.textures_copied_over_gone_copied_2_to_10 = 1;
+        m.textures_copied_over_gone_copied_over_10 = 1;
+        m.surface_release_waits = 2 + 3;
+        m.surface_release_merges = 1;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let after = counts();
@@ -4242,7 +4380,7 @@ mod tests {
                 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
                 18_750_000, 3, 1_300_000, 4, 1, 1, 2, 25, 102_400, 10, 20_480, 1, 5, 1_500_000,
                 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310, 20, 2, 1,
-                65, 9, 9
+                12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
