@@ -1,7 +1,7 @@
 // The native test of RgfxRingPosts.hpp: ring 0's posts, publishes and doorbells count by kind, a
-// doorbell against its publish's last message, SET_VBLANK's stops apart from its starts; the line
-// names the kinds with the most posts first, sums the rest, and is due at most once a minute and
-// only after a post.
+// doorbell against its publish's last message, SET_VBLANK's stops apart from its starts, the kind
+// with no key of its own (0xFFFFFFFF) as others'; the line names the kinds with the most posts
+// first, sums the rest, and is due at most once a minute and only after a post.
 #include "RgfxRingPosts.hpp"
 
 #include <cstdio>
@@ -116,6 +116,19 @@ int main()
 		check(used == kRgfxRingKinds, "the table fills");
 		tryPost(p, 1000, false);
 		check(find(p, 1000)->posts == 2 && p.otherPosts == 6, "a kind in the table keeps its slot");
+	}
+
+	// The kind 0xFFFFFFFF, whose key would be a free slot's, counts as others' and claims nothing,
+	// so a kind that hashes to the same first slot (64, as 0xFFFFFFFF does: slot 0) starts at 0.
+	{
+		RgfxRingPosts &p = fresh();
+		tryPost(p, 0xFFFFFFFFu, true);
+		uint32_t used = 0;
+		for (const RgfxRingKindCount &c : p.kinds)
+			used += c.key != 0 || c.posts != 0 || c.bells != 0;
+		check(used == 0 && p.otherPosts == 1 && p.otherBells == 1, "0xFFFFFFFF counts as others'");
+		tryPost(p, 64, false);
+		check(find(p, 64)->posts == 1 && find(p, 64)->bells == 0, "the next kind inherits nothing");
 	}
 
 	// The line: totals, then the kinds with the most posts first, then the others.

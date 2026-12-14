@@ -78,11 +78,15 @@ inline uint64_t rgfxRingRead(const uint64_t &count)
 	return __atomic_load_n(&count, __ATOMIC_RELAXED);
 }
 
-// The slot of `kind`, claimed where it has none: null where the table is full. One writer at a
-// time (submitLock).
+// The slot of `kind`, claimed where it has none: null where the table is full, and for the one
+// kind with no key of its own, 0xFFFFFFFF, whose key would be a free slot's 0 (it would count
+// into a free slot without claiming it, and the kind that claims it next would inherit them).
+// One writer at a time (submitLock).
 inline RgfxRingKindCount *rgfxRingSlot(RgfxRingPosts &p, uint32_t kind)
 {
 	const uint32_t key = kind + 1;
+	if (key == 0)
+		return nullptr;
 	const uint32_t from = (kind ^ (kind >> 16)) % kRgfxRingKinds;
 	for (uint32_t i = 0; i < kRgfxRingKinds; i++) {
 		RgfxRingKindCount &slot = p.kinds[(from + i) % kRgfxRingKinds];
