@@ -243,6 +243,28 @@ pub struct Ctx {
     pub graphics_rom: PathBuf,
     /// What an arm64 VM boots on; None for an x86-64 VM.
     pub arm64: Option<Arm64Boot>,
+    /// The version in the header of the VM's system disk, where it is a qcow2 image
+    /// ([`crate::vm::qcow2_version`]): None for a raw disk or one whose header doesn't read. It
+    /// decides whether the disk keeps the clusters the guest TRIMs ([`keeps_trimmed_clusters`]).
+    pub disk_qcow2_version: Option<u32>,
+}
+
+/// Whether the system disk keeps each cluster the guest TRIMs, QEMU's qcow2 `discard-no-unref=on`
+/// beside `discard=unmap`. The cluster's L2 entry is marked to read as zeros and keeps its
+/// refcount, so the image keeps its place for the guest's next write there, and the TRIM goes on
+/// to the image's file, where Linux punches it out of the file (`fallocate`'s `PUNCH_HOLE`,
+/// QEMU's `block/file-posix.c`): the host gets its space back and the file keeps its length.
+/// Without the option a TRIM frees the cluster in the image, changing its refcount.
+///
+/// It holds for a qcow2 image of version 3 or later ([`Ctx::disk_qcow2_version`]), as every disk
+/// `create` makes is (qemu-img's default): QEMU refuses a version 2 image with the option
+/// (`block/qcow2.c`), and such a disk keeps the drive line it had. And on a Linux host alone for
+/// now: on Windows QEMU's `block/file-win32.c` punches no hole, and no Windows host has run the
+/// option.
+pub fn keeps_trimmed_clusters(c: &crate::vm::VmConfig, ctx: &Ctx) -> bool {
+    c.disk_format == crate::vm::ImageFormat::Qcow2
+        && ctx.disk_qcow2_version.is_some_and(|v| v >= 3)
+        && ctx.host.os == Os::Linux
 }
 
 /// Whether an x86-64 guest's CPU lists the AVX-512 state components in CPUID leaf 0xD while leaf
@@ -582,16 +604,24 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("ide-hd,bus=sata.{},drive=disk,rotation_rate=1", q.disk_port),
         ]),
         // At the first slot no other device takes, with `discard=unmap`, which passes the guest's
-        // TRIMs to the image and frees their space, and an iothread of its own (`io0`), which runs
-        // the disk's requests and their completions outside QEMU's main loop.
-        DiskController::Virtio => push(&[
-            "-object",
-            "iothread,id=io0",
-            "-drive",
-            &format!("{disk},discard=unmap"),
-            "-device",
-            "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
-        ]),
+        // TRIMs to the image, which keeps their clusters where it can
+        // ([`keeps_trimmed_clusters`]) and frees them otherwise, and an iothread of its own
+        // (`io0`), which runs the disk's requests and their completions outside QEMU's main loop.
+        DiskController::Virtio => {
+            let trims = if keeps_trimmed_clusters(c, ctx) {
+                "discard=unmap,discard-no-unref=on"
+            } else {
+                "discard=unmap"
+            };
+            push(&[
+                "-object",
+                "iothread,id=io0",
+                "-drive",
+                &format!("{disk},{trims}"),
+                "-device",
+                "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
+            ])
+        }
     }
     // The installer, on port 4, past OpenCore's, or on 5 past an AHCI disk on 4.
     if let Some(p) = q.installer.as_deref().map(|p| vm.path(p)) {
@@ -1124,6 +1154,7 @@ pub(crate) mod tests {
             headless: false,
             graphics_rom: "/d/firmware/ReimsGraphics-0123456789abcdef.rom".into(),
             arm64: None,
+            disk_qcow2_version: Some(3),
         }
     }
 
@@ -2710,7 +2741,8 @@ pub(crate) mod tests {
     }
 
     /// A disk moved to virtio is a virtio-blk device of its own, off the AHCI controller, with
-    /// SATA's drive options.
+    /// SATA's drive options, and on a Linux host a qcow2 version 3 image keeps the clusters the
+    /// guest TRIMs.
     #[test]
     fn a_disk_on_virtio_is_a_device_of_its_own() {
         let mut vm = q35_vm();
@@ -2722,7 +2754,7 @@ pub(crate) mod tests {
                 "-object",
                 "iothread,id=io0",
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,discard=unmap",
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,discard=unmap,discard-no-unref=on",
                 "-device",
                 "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
             ]
@@ -2752,11 +2784,65 @@ pub(crate) mod tests {
                 "-object",
                 "iothread,id=io0",
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on,discard=unmap",
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on,discard=unmap,discard-no-unref=on",
                 "-device",
                 "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
             ]
         ));
+    }
+
+    /// The system disk keeps the clusters the guest TRIMs only as a qcow2 image of version 3 on a
+    /// Linux host. On Windows, at version 2, where its header doesn't read and as a raw image,
+    /// virtio passes the guest's TRIMs on to free their clusters and NVMe drops them, as before:
+    /// QEMU refuses a version 2 image with `discard-no-unref`.
+    #[test]
+    fn a_disk_keeps_trimmed_clusters_only_at_qcow2_v3_on_linux() {
+        let windows = Host {
+            os: Os::Windows,
+            arch: crate::host::Arch::X86_64,
+        };
+        let drive = |host: Host, version: Option<u32>, controller: DiskController, raw: bool| {
+            let mut vm = q35_vm();
+            vm.config.q35.as_mut().unwrap().disk_controller = Some(controller);
+            if raw {
+                vm.config.disk = "disk.img".into();
+                vm.config.disk_format = ImageFormat::Raw;
+            }
+            let c = Ctx {
+                disk_qcow2_version: version,
+                ..ctx(host)
+            };
+            let a = unix_paths(&invocation(&vm, &c).unwrap().args);
+            let disk: Vec<&String> = a.iter().filter(|x| x.starts_with("id=disk,")).collect();
+            assert_eq!(disk.len(), 1, "{a:?}");
+            disk[0].clone()
+        };
+        let qcow2 = "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M";
+        let raw = "id=disk,if=none,format=raw,file=/vms/t/disk.img";
+        assert_eq!(
+            drive(linux(), Some(3), DiskController::Virtio, false),
+            format!("{qcow2},discard=unmap,discard-no-unref=on")
+        );
+        assert_eq!(drive(linux(), Some(3), DiskController::Nvme, false), qcow2);
+        for (host, version) in [(windows, Some(3)), (linux(), Some(2)), (linux(), None)] {
+            let at = format!("{host:?}, version {version:?}");
+            assert_eq!(
+                drive(host, version, DiskController::Virtio, false),
+                format!("{qcow2},discard=unmap"),
+                "{at}"
+            );
+            assert_eq!(drive(host, version, DiskController::Nvme, false), qcow2, "{at}");
+        }
+        // A raw disk, whatever its first bytes read as.
+        for (host, version) in [(linux(), None), (linux(), Some(3)), (windows, None)] {
+            let at = format!("{host:?}, version {version:?}");
+            assert_eq!(
+                drive(host, version, DiskController::Virtio, true),
+                format!("{raw},discard=unmap"),
+                "{at}"
+            );
+            assert_eq!(drive(host, version, DiskController::Nvme, true), raw, "{at}");
+        }
     }
 
     /// A qcow2 system disk's L2 cache may grow to 32 MiB on every host and controller, the image

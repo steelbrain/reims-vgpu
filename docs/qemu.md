@@ -1178,8 +1178,10 @@ made before NVMe was the default do, has it on AHCI until a start with no
 installer attached moves it to NVMe and names NVMe in the settings; settings
 that name another controller keep it ("x86-64 macOS guests: the disk on
 NVMe"). AHCI and NVMe drop the TRIMs the guest sends (QEMU's
-default `discard=ignore`); virtio passes them to the image (`discard=unmap`)
-and has an iothread of its own. On AHCI the guest's flush (FLUSH CACHE
+default `discard=ignore`); virtio passes them to the image (`discard=unmap`,
+which on a Linux host keeps a qcow2 version 3 image's clusters:
+`discard-no-unref=on`, "x86-64 macOS guests: the disk on virtio") and has an
+iothread of its own. On AHCI the guest's flush (FLUSH CACHE
 EXT) is not queued: an x86-64 macOS 26.7.2 guest started no other disk
 command while one ran, over 1,069 to 1,368
 flushes a boot. On NVMe it went on reading and writing during its flushes
@@ -3456,16 +3458,29 @@ freed and the image still held.
 
 A VM whose settings choose virtio has its system disk on QEMU's
 `virtio-blk-pci` device of its own at slot 6, the first slot no other device
-of the machine takes, with `discard=unmap`, which the NVMe waits above
-followed when NVMe's drive had it, and an iothread of its own (`io0`), which runs the disk's
+of the machine takes, with `discard=unmap`, which passes the guest's TRIMs to
+the image, and an iothread of its own (`io0`), which runs the disk's
 requests and their completions outside QEMU's main loop. OpenCore's image
-and the installer stay on AHCI (`crates/reims-ctl/src/qemu.rs`):
+and the installer stay on AHCI (`crates/reims-ctl/src/qemu.rs`). On a Linux
+host, a qcow2 image of version 3, as every disk reims-ctl makes is, also
+takes `discard-no-unref=on`:
 
 ```sh
 -object iothread,id=io0 \
--drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap \
+-drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap,discard-no-unref=on \
 -device virtio-blk-pci,drive=disk,iothread=io0,addr=0x6
 ```
+
+With it, a cluster the guest TRIMs keeps its place in the image, its L2
+entry marked to read as zeros and its refcount as it was, and QEMU punches
+its range out of the image's file (`fallocate`'s `PUNCH_HOLE`, which keeps
+the file's length): the host gets the space back, and the guest's next write
+there lands in the same cluster. Without it, as on a Windows host and for a
+version 2 image, which QEMU refuses with the option (`block/qcow2.c`), a TRIM
+frees the cluster in the image, changing its refcount. Either way a whole
+TRIMmed cluster reads as zeros, and a TRIM of part of a cluster changes
+nothing (`qcow2_co_pdiscard`). On Windows QEMU punches no hole: its
+`block/file-win32.c` has no discard, so the image's file keeps the space.
 
 macOS's AppleVirtIO (`com.apple.driver.AppleVirtIO`) drives it as an
 `AppleVirtIOBlockStorageDevice`, a solid-state disk. Disk Utility names the
@@ -3487,11 +3502,21 @@ still named the disk's SATA path as its boot device (`efi-boot-device-data`:
 `PciRoot(0x0)/Pci(0x2,0x0)/Sata(0x3,0x0,0x0)/HD(2,GPT,…)`), and with no
 installer attached OpenCore started macOS from the virtio disk.
 
+**Measured** on 2026-12-13, one cold boot of macOS 26.7.2 with the disk on
+virtio and `discard-no-unref=on`, from a reflink clone on a Lexar NM620
+under btrfs (`compress=zstd:1,ssd,discard=async`), on an RTX 5080 (job
+m3-max-98943): a 4 GiB file written and synced, deleted and synced, then
+60 s idle while a 4 KiB write with an `fsync` every 100 ms timed the disk,
+gave 3.98 GiB back to the host, with one wait of 0.49 s (a span of 300 ms or
+more in which none of the guest's outstanding disk commands completed) in
+that window and none in the boot.
+
 **Unknown**: whether macOS 11 to 15 start from a disk on virtio, whether
-macOS's Recovery and installers find a new disk there, and how virtio's disk
-waits on btrfs compare with AHCI's and NVMe's, now that the guest's TRIMs
-reach the image there (`discard=unmap`, which the NVMe waits above
-followed) and its requests run on an iothread.
+macOS's Recovery and installers find a new disk there, how virtio's disk
+waits on btrfs compare with AHCI's and NVMe's now that its requests run on an
+iothread, how virtio's waits with and without `discard-no-unref` compare on
+an image that shares no extents with another file, and anything on a Windows
+host, where no run has used the option.
 
 ### x86-64 macOS guests: VMware SVGA
 

@@ -1117,6 +1117,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         headless: false,
         graphics_rom: graphics_rom(vm)?,
         arm64,
+        disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
     })
 }
 
@@ -1280,6 +1281,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host, headless: bool) -> Result<Invoc
                 )
                 .unwrap_or_default(),
             }),
+            disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         }
     });
     qemu::invocation(vm, &Ctx { headless, ..ctx })
