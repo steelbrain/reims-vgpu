@@ -1907,6 +1907,9 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
             } else {
                 crate::gpu::resource::guest_bytes(REPLACE, pixel_bytes)
             };
+            // Over a copy of host pages rt writes the copy: the chunks the texture lies over take
+            // their bases first (`super::copied`'s docs, "Written on the CPU through rt").
+            super::copied::before_cpu_write(self);
             if let Err(error) =
                 self.rt()
                     .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)

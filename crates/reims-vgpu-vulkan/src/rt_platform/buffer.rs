@@ -1341,6 +1341,10 @@ fn copy_in(sel: &'static str, buffer: &RtObj<RtBuffer>, bytes: HostRange<'_>) {
     let Some(contents) = buffer.rt().contents() else {
         return;
     };
+    // In a copy's block, where the device placed it at its pin, rt's mapping is the copy's: the
+    // chunks the buffer lies over take their bases first (`super::copied`'s docs, "Written on the
+    // CPU through rt").
+    super::copied::before_cpu_write_of_buffer(buffer);
     // SAFETY: `HostRange::new`'s contract keeps the `length` bytes at `first` mapped and readable
     // for the call; the buffer's contents are `length` bytes of a block the platform took for it
     // alone, mapped for the block's life, so the two do not overlap. The copy is made through raw
@@ -6428,9 +6432,21 @@ mod tests {
     }
 
     impl OverACopy {
-        /// The CPU writes 0x22s at the pages' first 64 bytes, and 0x33s at the copy's 64 from
-        /// 128, as the GPU writes it.
-        fn mark(&self) {
+        /// Where the copy's GPU writes reach its pages, its chunks first take their bases at the
+        /// commit of a command buffer of `queue` that declares the buffer for writing
+        /// (`useResources:`), as an earlier writer's commit gives them (`super::super::copied`'s
+        /// docs, "The base"). Then the CPU writes 0x22s at the pages' first 64 bytes, and 0x33s at
+        /// the copy's 64 from 128, as the GPU of a command buffer in flight writes it.
+        fn mark(&self, queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue) {
+            use crate::core::platform::blit::ResourceRef;
+
+            if !self.drops {
+                let declare = ComputeCmd::UseResources {
+                    resources: &[Some(ResourceRef::Buffer(&self.buffer))],
+                    usage: 3,
+                };
+                compute_and_wait(queue, vec![declare]);
+            }
             // SAFETY: inside the test's pages and the copy, which no command buffer in flight
             // writes.
             unsafe {
@@ -6644,6 +6660,73 @@ mod tests {
         }
     }
 
+    /// On the GPU the test holds: the bytes of a buffer made with them, not no-copy, that the
+    /// device places at its pin in the block of a copy whose GPU writes reach the pages are
+    /// written into the copy, outside any command buffer, and stay there: the next command buffer
+    /// that reads the buffer reads them, the pages unwritten, and a command buffer that can write
+    /// the chunk they lie in writes them into the pages at its completion
+    /// (`super::super::copied`'s docs, "Written on the CPU through rt").
+    #[test]
+    fn bytes_of_a_buffer_pinned_in_a_copy_s_block_stay_until_a_write_merges_them_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align((2 * page).to_usize(), page.to_usize());
+        let layout = layout.expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, never freed.
+        unsafe { memory.write_bytes(0x11, (2 * page).to_usize()) };
+        let pages = HostPtr::from_ptr(memory);
+        let access = PagesAccess::Writable;
+        POINTER_REFUSED.set(true);
+        let known = import_known(&device, "a test's view", pages, 2 * page, access, || {});
+        POINTER_REFUSED.set(false);
+        let (block, _, at) = known.expect("an import known to the device");
+        assert!(super::super::copied::of(block.id).is_some(), "a copy");
+        let given = [0x5a_u8; 64];
+        let desc = BufferDesc {
+            pin_block: Some(block.id.get()),
+            contents: Some(HostRange::of_slice(&given)),
+            ..pinned(at + 64, 0, None)
+        };
+        let made = device.new_buffer(desc).expect("never a raise");
+        let pinned = made.expect("a buffer pinned in the copy's block, made with bytes");
+        assert!(pinned.copied().is_some(), "it holds the copy");
+        let out = device.new_buffer_of_length(on, 64, 0);
+        let out = out.expect("never a raise").expect("a buffer");
+        let read_back = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&pinned),
+            source_offset: 0,
+            destination_buffer: Some(&out),
+            destination_offset: 0,
+            size: 64,
+        };
+        blit_and_wait(&queue, vec![read_back]);
+        let read_out = read(out.contents(), 64);
+        assert_eq!(read_out, given, "the bytes given, read by the GPU");
+        let the_pages = read(pages.wrapping_add(64), 64);
+        assert_eq!(the_pages, [0x11; 64], "the pages not written yet");
+        // The buffer's first 4 bytes, copied onto it from `out`: a write of the chunk they lie in.
+        let rewrite = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&out),
+            source_offset: 0,
+            destination_buffer: Some(&pinned),
+            destination_offset: 0,
+            size: 4,
+        };
+        blit_and_wait(&queue, vec![rewrite]);
+        let the_pages = read(pages.wrapping_add(64), 64);
+        assert_eq!(the_pages, given, "the bytes given in the pages");
+        drop(pinned);
+        drop(device.known_blocks().forget(block.id));
+    }
+
     /// On the GPU the test holds: a Managed buffer over a copy of host pages, its pointer refused,
     /// whose CPU bytes `didModifyRange:` names, reads them at the next commit of any command
     /// buffer: where rt keeps a device copy (a GPU with memory of its own), the range was copied
@@ -6798,7 +6881,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         for (drops, usage) in [(false, 1), (true, 1), (false, 3), (true, 3)] {
             let c = over_a_copy(&device, drops);
-            c.mark();
+            c.mark(&queue);
             let declare = ComputeCmd::UseResources {
                 resources: &[Some(ResourceRef::Buffer(&c.buffer))],
                 usage,
@@ -7085,7 +7168,7 @@ mod tests {
             let c = over_a_copy(&device, drops);
             let (ours, others) = (EscapedCopies::default(), EscapedCopies::default());
             others.add(&c.buffer.escaped_copy().expect("the copy under the buffer"));
-            c.mark();
+            c.mark(&queue);
             let counts = codes.map(counted);
             let fill = BlitCmd::FillBuffer {
                 buffer: &other,
@@ -7414,7 +7497,7 @@ mod tests {
             let c = over_a_copy(&device, drops);
             let escapes = EscapedCopies::default();
             escapes.add(&c.buffer.escaped_copy().expect("the copy under the buffer"));
-            c.mark();
+            c.mark(&queue);
             let fill = BlitCmd::FillBuffer {
                 buffer: &other,
                 range: NsRange::new(0, 64),
@@ -7448,7 +7531,7 @@ mod tests {
             let cw = over_a_copy(&device, drops);
             let escapes_w = EscapedCopies::default();
             escapes_w.add(&cw.buffer.escaped_copy().expect("the copy under the buffer"));
-            cw.mark();
+            cw.mark(&queue);
             let (written_tex, write_args, write_pass) =
                 argwrite_private_setup(&platform, &device, &queue);
             draw_argwrite_private(
@@ -7554,7 +7637,7 @@ mod tests {
                 blocks += copied.block().expect("rt's block of the copy").len;
             }
             for c in [&address, &residency, &resident] {
-                c.mark();
+                c.mark(&queue);
             }
             let (written_tex, write_args, write_pass) =
                 argwrite_private_setup(&platform, &device, &queue);
@@ -7652,7 +7735,7 @@ mod tests {
                 blocks_w += copied.block().expect("rt's block of the copy").len;
             }
             for c in [&addr_w, &res_w, &resident_w] {
-                c.mark();
+                c.mark(&queue);
             }
             let counts = codes.map(counted);
             let before = coherence();
@@ -8130,6 +8213,72 @@ mod tests {
             .expect("never a raise")
             .expect("a texture over the buffer");
         (texture, pitch)
+    }
+
+    /// On the GPU the test holds: `replaceRegion:` of a texture over a buffer over a copy whose
+    /// GPU writes reach the pages writes the copy, outside any command buffer, after commits that
+    /// only read it, and its bytes stay there: the next command buffer that reads the texture
+    /// reads them, the pages unwritten, and a command buffer that can write the chunk they lie in
+    /// writes them into the pages at its completion (`super::super::copied`'s docs, "Written on
+    /// the CPU through rt").
+    #[test]
+    fn a_replace_region_over_a_merging_copy_stays_until_a_write_merges_it_on_vulkan() {
+        use crate::core::platform::resource::Texture as _;
+        use crate::core::platform::types::{MtlOrigin, MtlRegion, MtlSize};
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let c = over_a_copy(&device, false);
+        assert!(!c.drops, "a copy whose GPU writes reach the pages");
+        let (texture, pitch) = rgba_over(&platform, &device, &c, 0x1);
+        assert!(
+            pitch + 4 <= 4096,
+            "row 1's start in the first 4 KiB, row 0's chunk"
+        );
+        let out = device.new_buffer_of_length(on, 512, 0);
+        let out = out.expect("never a raise").expect("a buffer");
+        let read_texture = || BlitCmd::CopyTextureToBuffer {
+            source_texture: &texture,
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::new(0, 0, 0),
+            source_size: MtlSize::new(64, 2, 1),
+            destination_buffer: &out,
+            destination_offset: 0,
+            destination_bytes_per_row: 256,
+            destination_bytes_per_image: 512,
+        };
+        blit_and_wait(&queue, vec![read_texture()]);
+        assert_eq!(read(out.contents(), 512), [0x11; 512], "the pages' bytes");
+        let row = [0x5a_u8; 256];
+        let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(64, 1, 1));
+        let replaced = texture.replace_region(region, 0, 0, HostRange::of_slice(&row), 256, 0);
+        assert_eq!(replaced, Ok(()));
+        blit_and_wait(&queue, vec![read_texture()]);
+        let rows = [[0x5a; 256], [0x11; 256]].concat();
+        assert_eq!(
+            read(out.contents(), 512),
+            rows,
+            "the replaced row, read by the GPU"
+        );
+        assert_eq!(read(c.pages, 256), [0x11; 256], "the pages not written yet");
+        // Row 1's first texel copied onto itself: a write of the chunk row 0 lies in.
+        let rewrite = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&out),
+            source_offset: 256,
+            destination_buffer: Some(&c.buffer),
+            destination_offset: pitch,
+            size: 4,
+        };
+        blit_and_wait(&queue, vec![rewrite]);
+        assert_eq!(
+            read(c.pages, 256),
+            [0x5a; 256],
+            "the replaced row in the pages"
+        );
+        assert_eq!(read(c.pages.wrapping_add(pitch), 256), [0x11; 256]);
     }
 
     /// On the GPU the test holds: a kernel's write of a texture over a buffer over a copy whose
