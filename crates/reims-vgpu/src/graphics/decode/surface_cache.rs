@@ -18634,9 +18634,12 @@ pub(super) mod tests {
     /// laid-out two-plane cache's planes (`graphics::drawn`), the cache's buffer is the
     /// platform's alone, as a plain laid-out cache's is, in the per-shape form or not: it is made
     /// by the same call as a plain cache's, whose bytes read zero before any write
-    /// (`on_vulkan_a_fresh_cache_reads_zero_before_its_first_write`), and its make zeroes nothing
-    /// on the transfer queue, so a decode's wait for the cache's fill waits for none of the
-    /// make's. The cache still gives the video its identity.
+    /// (`on_vulkan_a_fresh_cache_reads_zero_before_its_first_write`), with the same arguments but
+    /// its length, a row of its last plane longer at that plane's pitch, as a cache of two planes
+    /// made for the host's video is ([`video_cache_length`]) and a plain one, which the host's
+    /// video never writes, is not; and its make zeroes nothing on the transfer queue, so a decode's
+    /// wait for the cache's fill waits for none of the make's. The cache still gives the video its
+    /// identity.
     #[cfg(windows)]
     #[test]
     fn a_drawn_caches_make_zeroes_nothing_as_a_plain_caches() {
@@ -18717,7 +18720,21 @@ pub(super) mod tests {
         for shaped in [false, true] {
             let (plain, plain_zeroed, plain_given, plain_waited) = made(false, shaped);
             let (drawn, drawn_zeroed, drawn_given, drawn_waited) = made(true, shaped);
-            assert_eq!(drawn, plain, "shaped {shaped}: the plain cache's make");
+            // The plain cache's make, its length a row of the last plane longer, at its pitch.
+            let row = layout.planes[1].bytes_per_row;
+            let longer: Vec<(&str, Vec<Arg>)> = (plain.iter())
+                .map(|(sel, args)| {
+                    let mut args = args.clone();
+                    if let Some(Arg::U64(length)) = args.first_mut() {
+                        *length += row;
+                    }
+                    (*sel, args)
+                })
+                .collect();
+            assert_eq!(
+                drawn, longer,
+                "shaped {shaped}: the plain cache's make, a row longer"
+            );
             assert_eq!(
                 (drawn_zeroed, drawn_waited),
                 (0, true),
