@@ -8480,34 +8480,34 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
     runs with preemption disabled but interrupts on, so only an interrupt can
     stop a CPU there. Graft installs before BSD starts; the gap is not closed,
     and no boot has shown it. No branch inside the function lands in those
-    bytes on 26.7.2 (graft-c1, from the KC).
+    bytes on 26.7.2 (read from the 26.7.2 kernelcache).
   - *Free-page order and the clump size.* The route with the wire's own fault
-    order, and the `clump_size=16` boot-arg of the OpenCore image reims-util
-    makes, were measured each on its own. The route and fault order alone, at
-    the stock clump: in the timed walk on 26.7.2 an app's no-copy buffers went
-    from 0.81 to 0.51 runs a page, and the walk's peak mappings from 192,471
-    to 162,224, 16% fewer (m3-max-99057 before, m3-max-99191 after). The views
-    of the ranges the kext wires, booted to the desktop before (top-down
-    faults, no route) and after, went from 1.00 to 0.26 runs a page on 11.7.11
+    order, and a `clump_size=16` boot-arg, which reims-util's image does not set
+    at this writing and which the measurements added to the boot's own OpenCore
+    copy, were measured each on its own. The route and fault order alone, at the
+    stock clump: in the timed walk on 26.7.2 an app's no-copy buffers went from
+    0.81 to 0.51 runs a page, and the walk's peak mappings from 192,471 to
+    162,224, 16% fewer (m3-max-99057 before, m3-max-99191 after). The views of
+    the ranges the kext wires, booted to the desktop before (top-down faults, no
+    route) and after, went from 1.00 to 0.26 runs a page on 11.7.11
     (m3-max-99149, m3-max-99151) and from 0.98 to 0.32 and 0.44 on 14.8.9
     (m3-max-99153; m3-max-99157 and m3-max-99289, one build booted twice), and
-    read 0.70 and 0.71 on 15.8.2 (m3-max-99174, m3-max-99160).
-    `clump_size=16` on top of them: in the timed walk on 26.7.2 the OpenCL
-    pass took 6.0% and 7.6% less time, the host's syncs of copied writable
-    imports 17% and 22% less, and the peak mappings were 41% and 39% fewer
-    (m3-max-99204 against m3-max-99191, m3-max-99230 against m3-max-99238).
-    Booted to the desktop, all views together took 34% fewer runs on 11.7.11
-    (m3-max-99254 against m3-max-99151), 4.1% more on 14.8.9 than a boot of
-    the same build at the stock clump (m3-max-99256 against m3-max-99274,
-    where two boots of one build at one clump read 27% apart, m3-max-99157
-    and m3-max-99289), and 23% fewer on 15.8.2 (m3-max-99270 against
-    m3-max-99160). The two are independent: the route sets the order in which
-    a CPU's list hands out the pages it took, and the clump size sets how the
-    pages are grouped on the colour queues those lists are filled from (16
-    colours of 4-page clumps at the stock size, 4 colours of 16-page clumps at
-    16, with a refill of 256 pages at both: m3-max-99135, m3-max-99138). These
-    figures are measured at boot to the desktop on 11.7.11, 14.8.9, 15.8.2 and
-    in the timed walk on 26.7.2 only.
+    read 0.70 and 0.71 on 15.8.2 (m3-max-99174, m3-max-99160). `clump_size=16`
+    on top of them: in the timed walk on 26.7.2 the OpenCL pass took 6.0% and
+    7.6% less time, the host's syncs of copied writable imports 17% and 22%
+    less, and the peak mappings were 41% and 39% fewer (m3-max-99204 against
+    m3-max-99191, m3-max-99230 against m3-max-99238). Booted to the desktop, all
+    views together took 34% fewer runs on 11.7.11 (m3-max-99254 against
+    m3-max-99151), 4.1% more on 14.8.9 than a boot of the same build at the
+    stock clump (m3-max-99256 against m3-max-99274, where two boots of one build
+    at one clump read 27% apart, m3-max-99157 and m3-max-99289), and 23% fewer
+    on 15.8.2 (m3-max-99270 against m3-max-99160). The two are independent: the
+    route sets the order in which a CPU's list hands out the pages it took, and
+    the clump size sets how the pages are grouped on the colour queues those
+    lists are filled from (16 colours of 4-page clumps at the stock size, 4
+    colours of 16-page clumps at 16, with a refill of 256 pages at both:
+    m3-max-99135, m3-max-99138). These figures are measured at boot to the
+    desktop on 11.7.11, 14.8.9, 15.8.2 and in the timed walk on 26.7.2 only.
 - **Bundle updates.** The marker beside the executable (below, "Registration
   waits for the bundle") carries the kext's wire version, and the bundle is the
   kext's own payload, so a newer kext whose executable or wire version differs
