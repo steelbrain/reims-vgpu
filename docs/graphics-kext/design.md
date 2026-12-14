@@ -4716,6 +4716,29 @@ pixels of its mode, and the buttons held):
   position whose buttons changed always goes on:
   no click or release is held or lost. The device logs, at debug, how long
   each crossing took the guest.
+- **A crossing no cursor shows.** macOS hides the cursor on every display for
+  as long as it records or shares the screen, and shows it on none
+  ("A pointer for games", the hidden cursor's place): no `MOVE_CURSOR` shows
+  where a `POINTER_OVER` took it, and the guest reports no new place, as
+  WindowServer leaves the hidden cursor's place put. Kept on the display it
+  last showed on, the cursor left the crossing back onto that display untold,
+  and the tablet scaled the pointer over the display the cursor had gone to:
+  an x86-64 guest with three displays sharing its screen kept its cursor on
+  one display while the host's pointer was over another's window (a user's
+  report, issue 277). So for a guest that reports its hidden cursor's places
+  (the x86-64 kext), while it hides the cursor on every display in a hide that
+  is no game's, a crossing is carried out once its `POINTER_OVER` is posted
+  (`Pointer::crossed_hidden`): the cursor is taken to be on that display, the
+  crossing's own position is held as any crossing's, the next goes on, and
+  the pointer back over the display the cursor last showed on is told as any
+  other. The x86-64 kext carries out a `POINTER_OVER` with one post of
+  IOHIDSystem's (below), and the tablet's next position follows the host's
+  next pointer event, through the USB tablet; a position that reaches
+  WindowServer before that post lands at its mirror on the display the cursor
+  left, until the post moves the cursor (inferred, not seen). A game's hide,
+  whose hidden cursor the guest reported following the tablet, and a guest
+  that reports no hidden places (the arm64e kext, whose crossing takes up to
+  four posts) keep the hold until the cursor shows, or the second.
 - **The x86-64 kext.** On the event, display 0's framebuffer takes the
   display's mode and its rectangle in WindowServer's global space (the
   second of the two rectangles its framebuffer's `getBoundingRect` points
@@ -5403,7 +5426,11 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
     than before: the first move goes to the tablet, the guest reports the
     hidden cursor where the tablet put it, and the settle counts from the next
     move. A system recording's hide never drives it: the pointer stays the
-    tablet's, absolute, and crosses displays. A guest that sends no
+    tablet's, absolute, and crosses onto every display, each crossing carried
+    out once its `POINTER_OVER` is posted ("A crossing no cursor shows", in
+    "The pointer across displays"); until that, the pointer back over the
+    display the cursor last showed on was told nothing, and every crossing
+    held the positions the whole second. A guest that sends no
     `HIDDEN_PLACES` (a kext built before it, or the arm64e kext, whose cursor
     is a layer of IOMobileFramebuffer's swaps) is sent no `POINTER_LOOK`, and
     each hide of its counts as a game's as before; a host built before it
