@@ -491,6 +491,8 @@ impl DirectRoute {
     pub(crate) fn frame(&mut self, frame: Frame<'_>) -> Took {
         self.take_events();
         self.tick(frame.now, frame.refresh);
+        // Whatever the frame takes: a surface gone is let go of once released.
+        self.let_go_of_old_imports();
         let Some(candidate) = frame.candidate else {
             // Nothing the plane could show: the window's own pass shows the frame.
             self.detach(frame.now);
@@ -601,7 +603,6 @@ impl DirectRoute {
         }
         let (key, life) = (candidate.key, &candidate.life);
         let theirs = |(k, l, _): &(u64, Weak<()>, Import)| *k == key && Weak::ptr_eq(l, life);
-        self.let_go_of_old_imports();
         if !self.imports.iter().any(theirs) {
             let asked = match (candidate.file)() {
                 Some(file) => self.plane.import(std::os::fd::AsFd::as_fd(&file), &layout),
@@ -649,7 +650,8 @@ impl DirectRoute {
     }
 
     /// Lets go of the imports the plane neither shows nor waits on whose surface is gone, and of
-    /// the oldest past [`IMPORTS_KEPT`], the newest never.
+    /// the oldest past [`IMPORTS_KEPT`], the newest never: at each frame, before it is decided,
+    /// whatever it takes, and after each import asked.
     fn let_go_of_old_imports(&mut self) {
         let busy = |route: &DirectRoute, id: BufferId| {
             (route.shown.iter().chain(&route.replaced)).any(|s| s.id == id)
@@ -1427,6 +1429,61 @@ mod tests {
         stand_in.send_feedback(feedback(false));
         assert!(route.look(2 * R, R).0.is_some(), "the route waits");
         assert_eq!(stand_in.state().untaken, 0, "a look");
+    }
+
+    /// The buffers the stand-in imported, in order.
+    fn imported(stand_in: &StandIn) -> Vec<BufferId> {
+        (stand_in.requests().iter())
+            .filter_map(|r| match r {
+                Request::Import(id, _) => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A surface gone is let go of at the next frame whatever it takes, once the plane neither
+    /// shows nor waits on it: a frame forced off the plane for the rest of the boot lets go of
+    /// both surfaces it showed; a frame its own state rules out lets go of the replaced one at
+    /// once, and of the one it took off the plane once the compositor released it
+    #[test]
+    fn a_gone_surface_s_import_is_let_go_of_while_frames_skip_the_plane() {
+        let (mut route, stand_in, lives) = forced();
+        let [a, b] = imported(&stand_in)[..] else {
+            panic!("{:?}", stand_in.requests())
+        };
+        drop(lives);
+        let later = Arc::new(());
+        let took = a_frame(&mut route, 10 * R, 3, &later, None);
+        assert_eq!(took, Took::Today(Some(Reason::LateRelease)));
+        let requests = stand_in.requests();
+        assert!(
+            requests.contains(&Request::Forget(a)) && requests.contains(&Request::Forget(b)),
+            "forced: {requests:?}"
+        );
+
+        let stand_in = StandIn::new(feedback(false));
+        let (mut route, _first, lives) = shown_twice(&stand_in);
+        let [a, b] = imported(&stand_in)[..] else {
+            panic!("{:?}", stand_in.requests())
+        };
+        for (id, point) in stand_in.held() {
+            stand_in.release(id, point);
+        }
+        drop(lives);
+        let took = a_frame(&mut route, 3 * R, 3, &later, Some(Reason::Cursor));
+        assert_eq!(took, Took::Today(Some(Reason::Cursor)));
+        let requests = stand_in.requests();
+        assert!(requests.contains(&Request::Forget(a)), "blocked: {requests:?}");
+        assert!(!requests.contains(&Request::Forget(b)), "still shown: {requests:?}");
+        for (id, point) in stand_in.held() {
+            stand_in.release(id, point);
+        }
+        a_frame(&mut route, 4 * R, 3, &later, Some(Reason::Cursor));
+        assert!(
+            stand_in.requests().contains(&Request::Forget(b)),
+            "released: {:?}",
+            stand_in.requests()
+        );
     }
 
     /// Draws that stop while the compositor still reads a replaced surface: the route's looks
