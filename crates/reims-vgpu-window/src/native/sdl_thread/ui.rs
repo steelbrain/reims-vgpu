@@ -5,8 +5,23 @@
 //! the process: SDL's video is initialized there (so SDL takes it for its main thread) and every
 //! SDL call but a render thread's Vulkan surface is made there. Work is posted to it ([`post`]):
 //! queued, then run in the order posted, between its events, with an event of its own pushed to
-//! wake it. It waits in SDL for the next event, so it costs nothing while nothing happens. A
-//! window's input reaches the host's callbacks here, one at a time.
+//! wake it and its own wait signalled. A window's input reaches the host's callbacks here, one at
+//! a time.
+//!
+//! **Its wait.** While SDL has a window, the thread waits in SDL for the next event, so it costs
+//! nothing while nothing happens. While SDL has none (from SDL's start to the first window's
+//! opening, after an opening that failed, after the last window's close), SDL 3.4.18 would look
+//! for events every millisecond, whatever its driver: `SDL_WaitEventTimeoutNS` waits in the
+//! driver only where it has a window to wake (`SDL_find_active_window`), and otherwise pumps and
+//! sleeps a millisecond at a time (`EVENT_POLL_INTERVAL_NS`; read from its code,
+//! `src/events/SDL_events.c`). There the thread waits for work posted instead, up to [`WAIT_MS`],
+//! then hands over SDL's events of its wait, before the work runs. With no window open, the only
+//! SDL events handled here are the host's screens' changes: such a change is seen within a
+//! second, or before the next work posted (a window's opening among it). Nothing that ends the
+//! process or opens a window comes as an SDL event: SDL's signal handlers are off and its last
+//! window's close sends no quit (the settings below), the thread handles no quit event, a window
+//! opens through work posted, and the process ends through the host's exit, which this wait
+//! holds no step of (the exit gate, below).
 //!
 //! **SDL's settings**, before its video starts: no signal handlers of its own (the host's stay
 //! the host's), the screen saver allowed (the windows keep the host from sleeping no more than
@@ -89,7 +104,8 @@ const STACK: usize = 1024 * 1024;
 /// How long a look at the host's screens waits for the UI thread's first snapshot.
 const FIRST_SNAPSHOT: Duration = Duration::from_secs(1);
 
-/// How long the UI thread waits in SDL at most before it looks at its work again, in ms.
+/// How long the UI thread waits at most, in SDL or for work (the module doc), before it looks at
+/// its work and SDL's events again, in ms.
 const WAIT_MS: i32 = 1000;
 
 /// How long it waits at most while a window waits for the person's drag to end, in ms: the
@@ -131,6 +147,10 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     phase: Phase::Idle,
     jobs: VecDeque::new(),
 });
+
+/// Signalled as work is posted while SDL's video runs: the UI thread waits on it while SDL has no
+/// window (the module doc).
+static WORK: Condvar = Condvar::new();
 
 /// The event type the UI thread is woken with, once SDL has given one.
 static WAKE: AtomicU32 = AtomicU32::new(0);
@@ -193,6 +213,7 @@ pub(crate) fn post(job: impl FnOnce() + Send + 'static) {
         Phase::Running => {
             queue.jobs.push_back(job);
             drop(queue);
+            WORK.notify_one();
             wake();
         }
     }
@@ -345,6 +366,13 @@ fn run(sink: Option<Arc<dyn FrameSink>>) {
         start_video(sink.as_deref())
     };
     drop(sink);
+    serve(started);
+}
+
+/// The UI thread's work once SDL's video has `started` or not: where it has, the screens' first
+/// snapshot, then the work posted and SDL's events, for good; where it has not, the work posted
+/// dropped and no screens.
+fn serve(started: bool) {
     if !started {
         QUEUE.lock().phase = Phase::Failed;
         drop(std::mem::take(&mut QUEUE.lock().jobs));
@@ -356,32 +384,74 @@ fn run(sink: Option<Arc<dyn FrameSink>>) {
     QUEUE.lock().phase = Phase::Running;
     loop {
         run_jobs();
-        // SAFETY: an all-zero event is a valid one for SDL to fill.
-        let mut event: SDL_Event = unsafe { std::mem::zeroed() };
-        #[cfg(target_os = "linux")]
-        let wait = if crate::sdl::shell::settling() {
-            SETTLE_MS
+        if has_window() {
+            wait_in_sdl();
         } else {
-            WAIT_MS
-        };
-        #[cfg(not(target_os = "linux"))]
-        let wait = WAIT_MS;
-        // SAFETY: SDL's video runs on this thread.
-        if unsafe { SDL_WaitEventTimeout(&mut event, wait) } {
-            dispatch(&event);
-            // SAFETY: as above.
-            while unsafe { SDL_PollEvent(&mut event) } {
-                dispatch(&event);
-            }
-            #[cfg(target_os = "linux")]
-            if KEYBOARD_TAKEN.swap(false, Ordering::Relaxed) {
-                crate::sdl::shell::keyboard_taken();
-            }
-            crate::sdl::shell::batch_over();
+            wait_for_work();
         }
         #[cfg(target_os = "linux")]
         crate::sdl::shell::settle();
     }
+}
+
+/// Whether SDL has a window, where it waits in its driver for the next event (the module doc).
+fn has_window() -> bool {
+    let mut count = 0;
+    // SAFETY: SDL's video runs on this thread; the list is SDL's to free.
+    let list = unsafe { SDL_GetWindows(&mut count) };
+    if !list.is_null() {
+        // SAFETY: SDL's allocation, not read.
+        unsafe { SDL_free(list.cast()) };
+    }
+    count > 0
+}
+
+/// Waits in SDL for its next event, up to [`WAIT_MS`] (a drag's settle's shorter wait on Linux),
+/// and hands over the events it has.
+fn wait_in_sdl() {
+    // SAFETY: an all-zero event is a valid one for SDL to fill.
+    let mut event: SDL_Event = unsafe { std::mem::zeroed() };
+    #[cfg(target_os = "linux")]
+    let wait = if crate::sdl::shell::settling() {
+        SETTLE_MS
+    } else {
+        WAIT_MS
+    };
+    #[cfg(not(target_os = "linux"))]
+    let wait = WAIT_MS;
+    // SAFETY: SDL's video runs on this thread.
+    if unsafe { SDL_WaitEventTimeout(&mut event, wait) } {
+        dispatch(&event);
+        hand_over_events();
+    }
+}
+
+/// Waits for work posted, up to [`WAIT_MS`], where SDL has no window and would look for events
+/// every millisecond (the module doc); then hands over SDL's events of the wait.
+fn wait_for_work() {
+    {
+        let mut queue = QUEUE.lock();
+        if queue.jobs.is_empty() {
+            WORK.wait_for(&mut queue, Duration::from_millis(WAIT_MS.unsigned_abs().into()));
+        }
+    }
+    hand_over_events();
+}
+
+/// Hands over the events SDL has queued, then ends the batch (`crate::sdl::shell::batch_over`),
+/// with another X client's grab of the keyboard on Linux first.
+fn hand_over_events() {
+    // SAFETY: an all-zero event is a valid one for SDL to fill.
+    let mut event: SDL_Event = unsafe { std::mem::zeroed() };
+    // SAFETY: SDL's video runs on this thread.
+    while unsafe { SDL_PollEvent(&mut event) } {
+        dispatch(&event);
+    }
+    #[cfg(target_os = "linux")]
+    if KEYBOARD_TAKEN.swap(false, Ordering::Relaxed) {
+        crate::sdl::shell::keyboard_taken();
+    }
+    crate::sdl::shell::batch_over();
 }
 
 /// X11's `FocusOut` event type and its `NotifyGrab` mode (`X11/X.h`).
@@ -722,6 +792,205 @@ mod tests {
         };
         assert!(at("a 50 ms deadline answered false") < at("the opening ended"));
         assert!(at("the opening ended") < at("a 5 s deadline answered true"));
+        assert!(!stderr.contains("a job ran after the close"), "{stderr}");
+    }
+
+    /// The name of the UI thread a test's child starts ([`serve_offscreen`]), short enough for
+    /// Linux to keep whole (15 bytes).
+    const OFFSCREEN_UI: &str = "rvg-ui-test";
+
+    /// Starts the UI thread of a test's child on SDL's offscreen driver, which the parent names
+    /// ([`offscreen_child`]), as [`run`] does but for the choice, and waits for SDL's video to run.
+    fn serve_offscreen() {
+        QUEUE.lock().phase = Phase::Starting;
+        std::thread::Builder::new()
+            .name(OFFSCREEN_UI.into())
+            .spawn(|| {
+                ON_UI.with(|on| on.set(true));
+                set_hints();
+                serve(start_video_through(Choice::Sdls));
+            })
+            .unwrap();
+        for _ in 0..5000 {
+            match QUEUE.lock().phase {
+                Phase::Running => return,
+                Phase::Failed => panic!("SDL's offscreen video did not start"),
+                Phase::Idle | Phase::Starting => {}
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("SDL's offscreen video did not start in 5 s");
+    }
+
+    /// Runs `test` again in a child, with `var` set to its name and SDL's offscreen driver named
+    /// (`SDL_VIDEO_DRIVER`): the child's standard error, once it exited with 0.
+    fn offscreen_child(test: &str, var: &str) -> String {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(var, test)
+            .env("SDL_VIDEO_DRIVER", "offscreen")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    /// The number a child wrote on its standard error after `label`, a line of its own.
+    fn figure(stderr: &str, label: &str) -> u128 {
+        stderr
+            .lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("no {label:?}: {stderr}"))
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// The voluntary context switches of this process's thread `name` so far (Linux's
+    /// `/proc/self/task/*/status`): each a wait of the thread's.
+    #[cfg(target_os = "linux")]
+    fn voluntary_switches(name: &str) -> u64 {
+        for task in std::fs::read_dir("/proc/self/task").unwrap() {
+            let dir = task.unwrap().path();
+            if std::fs::read_to_string(dir.join("comm")).unwrap_or_default().trim() != name {
+                continue;
+            }
+            let status = std::fs::read_to_string(dir.join("status")).unwrap();
+            return status
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+        }
+        panic!("no thread {name}");
+    }
+
+    /// With no window open, the UI thread waits for work, not in SDL, which looks for events every
+    /// millisecond while it has no window (the module doc), and runs work posted at once; with a
+    /// window open, it waits in SDL and takes SDL's events at once. In a child, on SDL's offscreen
+    /// driver, as SDL's video is the process's
+    #[test]
+    fn with_no_window_open_the_ui_thread_waits_for_work_not_in_sdl() {
+        use reims_vgpu_vulkan::core::platform::os::Clock as _;
+        use reims_vgpu_vulkan::os::OsClock;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            with_no_window_open_the_ui_thread_waits_for_work_not_in_sdl";
+        const CHILD: &str = "RVG_UI_WAIT_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            let clock = OsClock::new();
+            serve_offscreen();
+            std::thread::sleep(Duration::from_millis(100));
+            // The thread's waits over half a second with no window open: about one a millisecond
+            // in SDL's wait.
+            #[cfg(target_os = "linux")]
+            {
+                let before = voluntary_switches(OFFSCREEN_UI);
+                std::thread::sleep(Duration::from_millis(500));
+                let waits = voluntary_switches(OFFSCREEN_UI) - before;
+                say(&format!("no window, waits in 500 ms: {waits}"));
+            }
+            // Work posted with no window open.
+            let (ran, at_ran) = std::sync::mpsc::channel();
+            let posted = clock.now_mono();
+            post(move || ran.send(OsClock::new().now_mono()).unwrap());
+            let at = at_ran.recv_timeout(Duration::from_secs(5)).unwrap();
+            say(&format!(
+                "no window, a job ran after us: {}",
+                at.saturating_duration_since(posted).as_micros()
+            ));
+            // A window open: SDL's events are taken at once.
+            let (made, at_made) = std::sync::mpsc::channel();
+            post(move || {
+                let flags = SDL_WINDOW_HIDDEN;
+                // SAFETY: SDL's video runs on this thread.
+                let window = unsafe { SDL_CreateWindow(c"wait".as_ptr(), 64, 64, flags) };
+                made.send(!window.is_null()).unwrap();
+            });
+            assert!(at_made.recv_timeout(Duration::from_secs(5)).unwrap(), "a window made");
+            std::thread::sleep(Duration::from_millis(100));
+            *SCREENS.lock() = None;
+            let pushed = clock.now_mono();
+            // SAFETY: an all-zero event is a valid one to fill; SDL copies it into its queue,
+            // from any thread.
+            unsafe {
+                let mut event: SDL_Event = std::mem::zeroed();
+                event.r#type = SDL_EVENT_DISPLAY_ADDED.0;
+                SDL_PushEvent(&mut event);
+            }
+            let mut screens = SCREENS.lock();
+            for _ in 0..500 {
+                if screens.is_some() {
+                    break;
+                }
+                SCREENS_TAKEN.wait_for(&mut screens, Duration::from_millis(10));
+            }
+            assert!(screens.is_some(), "a display event taken");
+            say(&format!(
+                "a window, a display event taken after us: {}",
+                clock.now_mono().saturating_duration_since(pushed).as_micros()
+            ));
+            drop(screens);
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = offscreen_child(TEST, CHILD);
+        #[cfg(target_os = "linux")]
+        {
+            let waits = figure(&stderr, "no window, waits in 500 ms: ");
+            say(&format!("no window: {waits} waits in 500 ms"));
+            assert!(waits < 20, "{waits} waits in 500 ms with no window open: {stderr}");
+        }
+        let job = figure(&stderr, "no window, a job ran after us: ");
+        say(&format!("no window: a job ran {job} us after its post"));
+        assert!(job < 100_000, "a job ran {job} us after its post: {stderr}");
+        let event = figure(&stderr, "a window, a display event taken after us: ");
+        say(&format!("a window: a display event taken {event} us after its push"));
+        assert!(event < 100_000, "a display event taken {event} us after its push: {stderr}");
+    }
+
+    /// With no window open, the host's quit (its quiesce's close of the exit gate, QEMU's at a
+    /// quit) is not held by the UI thread's wait for work, which is no step of the gate: the close
+    /// answers at once, and work posted after it never runs. SDL sends no quit of its own here
+    /// (the module doc). In a child, on SDL's offscreen driver, as the close is the process's
+    #[test]
+    fn a_quit_with_no_window_open_is_not_held_by_the_ui_thread_s_wait() {
+        use std::sync::atomic::AtomicBool;
+
+        use reims_vgpu_vulkan::core::platform::os::Clock as _;
+        use reims_vgpu_vulkan::os::OsClock;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            a_quit_with_no_window_open_is_not_held_by_the_ui_thread_s_wait";
+        const CHILD: &str = "RVG_UI_QUIT_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            let clock = OsClock::new();
+            serve_offscreen();
+            std::thread::sleep(Duration::from_millis(100));
+            let began = clock.now_mono();
+            let closed = exit_gate::close_ahead(began.saturating_add(Duration::from_millis(100)));
+            let took = clock.now_mono().saturating_duration_since(began);
+            say(&format!("the close answered {closed}"));
+            say(&format!("the close took us: {}", took.as_micros()));
+            let ran = Arc::new(AtomicBool::new(false));
+            let after = Arc::clone(&ran);
+            post(move || after.store(true, Ordering::SeqCst));
+            for _ in 0..300 {
+                if ran.load(Ordering::SeqCst) {
+                    say("a job ran after the close");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = offscreen_child(TEST, CHILD);
+        assert!(stderr.contains("the close answered true"), "{stderr}");
+        let took = figure(&stderr, "the close took us: ");
+        assert!(took < 100_000, "the close took {took} us: {stderr}");
         assert!(!stderr.contains("a job ran after the close"), "{stderr}");
     }
 }
