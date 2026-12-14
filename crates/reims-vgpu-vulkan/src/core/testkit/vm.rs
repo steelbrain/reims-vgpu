@@ -100,6 +100,8 @@ struct Alias {
     /// Its bytes as last synced; none for an alias of mappings alone
     /// ([`FakeVm::set_mappings_alone`]), whose two sides are never copied.
     shadow: Vec<u8>,
+    /// It lies in a view through dma-bufs ([`Through`]), whose mappings count for it.
+    through: bool,
 }
 
 impl Alias {
@@ -109,9 +111,10 @@ impl Alias {
 
     /// Whether it lies inside the view through dma-bufs `through`.
     fn inside(&self, through: &Through) -> bool {
+        let end = through.dst_off.saturating_add(through.len);
         Arc::ptr_eq(&self.dst, &through.dst)
             && through.dst_off <= self.dst_off
-            && self.dst_off.saturating_add(self.len) <= through.dst_off.saturating_add(through.len)
+            && self.dst_off.saturating_add(self.len) <= end
     }
 
     /// Copies each byte changed on one side since the last sync to the other (the destination
@@ -216,8 +219,7 @@ impl VmState {
     /// dma-bufs counted as that view's ([`Through`]), which `meets` takes by its destination.
     fn mappings(&self, meets: impl Fn(&Arc<RawRegion>, u64, u64) -> bool) -> u64 {
         let alone = (self.aliases.iter())
-            .filter(|a| meets(&a.dst, a.dst_off, a.len()))
-            .filter(|a| !self.throughs.iter().any(|t| a.inside(t)))
+            .filter(|a| !a.through && meets(&a.dst, a.dst_off, a.len()))
             .count()
             .to_u64();
         let through: u64 = (self.throughs.iter())
@@ -517,6 +519,7 @@ impl HostVm for FakeVm {
             src_off: soff,
             len,
             shadow,
+            through: false,
         });
         Ok(dst)
     }
@@ -545,16 +548,19 @@ impl HostVm for FakeVm {
         if let Some(per) = through {
             let len = (at.addr() - dst.addr()).to_u64();
             let mut g = self.state.lock();
-            if let Some((i, off)) = g.find(dst, len)
-                && let Some(area) = g.areas.get(i)
-            {
-                let dst = area.region.clone();
-                g.throughs.push(Through {
-                    dst,
-                    dst_off: off,
+            let found = (g.find(dst, len))
+                .and_then(|(i, off)| Some((g.areas.get(i)?.region.clone(), off)));
+            if let Some((region, dst_off)) = found {
+                let through = Through {
+                    dst: region,
+                    dst_off,
                     len,
                     mappings: runs.len().to_u64().div_ceil(per.max(1)),
-                });
+                };
+                for alias in &mut g.aliases {
+                    alias.through |= alias.inside(&through);
+                }
+                g.throughs.push(through);
             }
         }
         Ok(())
