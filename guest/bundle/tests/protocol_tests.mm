@@ -861,8 +861,10 @@ struct RefusingKext {
 // holds it to go with others) fails the next command buffer committed, unposted, with
 // MTLCommandBufferErrorInternal, as the buffer may name it, and the next post is refused, as a
 // full control ring refuses it; once the kext takes them again, the buffer goes before the next
-// command buffer, which goes on its ring. A texture held so does the same (serializer_tests'
-// test_held_creates checks each kind held).
+// command buffer, which goes on its ring. A texture held so does the same, and so does a device
+// buffer (RgfxSerializer::createBuffer), made all the same where the kext takes nothing, the
+// command buffer that may name it posted nowhere (serializer_tests' test_held_creates checks
+// each kind held).
 void test_commit_behind_an_untaken_buffer_fails()
 {
 	// Never freed (OUTLIVING QUEUES).
@@ -988,6 +990,48 @@ void test_commit_behind_an_untaken_buffer_fails()
 		CHECK(completion.postFromHost(&done, sizeof(done)));
 		[fourth waitUntilCompleted];
 		CHECK(fourth.status == MTLCommandBufferStatusCompleted);
+
+		// A device buffer made while the kext takes nothing: made all the same, held; the next
+		// commit, which names it, fails and is posted nowhere, and the next post is refused.
+		// Once the kext takes it again, it goes before the command buffer after it.
+		kext.refuse = true;
+		// One with no GPU address left is still nil at its make, holding nothing.
+		CHECK([RgfxBuffer bufferWithLength:static_cast<NSUInteger>(RGFX_CONTEXT_VA_SPAN)
+		                           options:MTLResourceStorageModePrivate
+		                            device:nil
+		                        serializer:&ser] == nil);
+		CHECK(!writer.holdsBut(RGFX_CMD_OBJECT_DESTROY));
+		RgfxBuffer *device = [RgfxBuffer bufferWithLength:256
+		                                          options:MTLResourceStorageModePrivate
+		                                           device:nil
+		                                       serializer:&ser];
+		CHECK(device != nil && device.gpuAddress != 0);
+		id<MTLCommandBuffer> fifth = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> blit5 = [fifth blitCommandEncoder];
+		[blit5 fillBuffer:device range:NSMakeRange(0, 256) value:4];
+		[blit5 endEncoding];
+		[fifth commit];
+		[fifth waitUntilCompleted];
+		CHECK(fifth.status == MTLCommandBufferStatusError);
+		CHECK(fifth.error != nil && fifth.error.code == MTLCommandBufferErrorInternal);
+		CHECK(!submit.next(&h, &bytes));
+		CHECK(!control.next(&h, &bytes));
+		CHECK(!ser.createEvent().posted);
+		kext.refuse = false;
+		id<MTLCommandBuffer> sixth = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> blit6 = [sixth blitCommandEncoder];
+		[blit6 fillBuffer:device range:NSMakeRange(0, 256) value:5];
+		[blit6 endEncoding];
+		[sixth commit];
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_CREATE);
+		std::memcpy(&obj, bytes.data() + sizeof(h), sizeof(obj));
+		CHECK(obj == [device rgfxObjId]);
+		CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+		done.header.seqno = h.seqno;
+		done.cb_obj_id = ((RgfxResource *)sixth).rgfxObjId;
+		CHECK(completion.postFromHost(&done, sizeof(done)));
+		[sixth waitUntilCompleted];
+		CHECK(sixth.status == MTLCommandBufferStatusCompleted);
 	}
 }
 
@@ -1464,6 +1508,103 @@ void test_commit_hands_its_publish_to_the_held()
 			kext.refuse = false;
 			CHECK(writer.flushLater());
 			CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_OBJECT_DESTROY);
+		}
+	}
+}
+
+// A device buffer one thread makes, its create held (RgfxSerializer::createBuffer), named by a
+// command buffer another thread commits: the commit posts what is held first, so the host reads
+// the create on the control ring before the buffer on its queue's ring. Where the kext takes the
+// publish (kRgfxKextFeatureQueuePublish), one call posts the create and then publishes the
+// buffer; without it, the held go in a call of their own, then the bundle publishes and rings.
+void test_a_buffer_held_on_one_thread_goes_before_a_commit_on_another()
+{
+	for (int withFeature = 0; withFeature < 2; withFeature++) {
+		// Never freed (OUTLIVING QUEUES).
+		TestRing &control = *new TestRing(0x8000);
+		RgfxRingWriter &direct = *new RgfxRingWriter(
+		    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+		TestRing &submit = *new TestRing(0x8000);
+		PublishingKext &kext = *new PublishingKext{&direct, &control, &submit, false, {}, 0, 0};
+		RgfxRingWriter &writer = *new RgfxRingWriter(&PublishingKext::submitOne, &kext, 0x4000);
+		writer.setBatch(&PublishingKext::batch, 4096, 600ull * 1000000000);
+		if (withFeature)
+			writer.setBatchPublish(&PublishingKext::batchPublish);
+		RgfxIdSpace &ids = *new RgfxIdSpace();
+		RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
+		RgfxRingWriter &submitWriter =
+		    *new RgfxRingWriter(submit.base(), submit.dataSize, PublishingKext::kQueueRing,
+		                        &PublishingKext::doorbell, &kext);
+		TestRing &completion = *new TestRing(0x8000);
+		RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+		std::vector<uint8_t> &mem = *new std::vector<uint8_t>(0x800000, 0);
+		RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
+		control.setConsumerIdle(1);
+		submit.setConsumerIdle(RGFX_CONSUMER_ASLEEP);
+		@autoreleasepool {
+			RgfxCommandQueue *queue = nil;
+			@autoreleasepool {
+				queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
+				                                 submitOffset:PublishingKext::kQueueRing
+				                               completeOffset:0
+				                             completeDataSize:0
+				                                          ids:&ids
+				                                     maxCount:0
+				                                       device:nil
+				                                   serializer:&ser];
+			}
+			CHECK(queue != nil);
+			queue.replyReader = &reader;
+			queue.region = &region;
+			(void)expectQueueCreate(control);
+			drainRing(control);
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			kext.calls.clear();
+
+			// Made on another thread, which ends with the create held.
+			id<MTLBuffer> made = nil;
+			std::thread maker([&] {
+				@autoreleasepool {
+					made = [RgfxBuffer bufferWithLength:256
+					                            options:MTLResourceStorageModePrivate
+					                             device:nil
+					                         serializer:&ser];
+				}
+			});
+			maker.join();
+			CHECK(made != nil);
+			CHECK(kext.calls.empty());
+			CHECK(!control.next(&h, &bytes));
+
+			// Committed here, naming it.
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			[blit fillBuffer:made range:NSMakeRange(0, 256) value:0];
+			[blit endEncoding];
+			[cb commit];
+			CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_CREATE);
+			uint64_t obj = 0;
+			std::memcpy(&obj, bytes.data() + sizeof(h), sizeof(obj));
+			CHECK(obj == [(RgfxResource *)made rgfxObjId]);
+			CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER && h.seqno == 1);
+			if (withFeature) {
+				// One call: the create, then the buffer's publish and its doorbell, by the kext.
+				CHECK(kext.calls == "PK");
+				CHECK(kext.heldAtPublish == control.consumed);
+			} else {
+				// The create in a call of its own, then the bundle's publish and doorbell.
+				CHECK(kext.calls == "BD");
+			}
+			RgfxCbComplete done = {};
+			done.header.type = RGFX_EVT_CB_COMPLETE;
+			done.header.size = sizeof(done);
+			done.header.seqno = h.seqno;
+			done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+			done.status = RGFX_CB_OK;
+			CHECK(completion.postFromHost(&done, sizeof(done)));
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusCompleted);
 		}
 	}
 }
@@ -4368,6 +4509,7 @@ void rgfxProtocolTests(const char *self)
 	test_commit_behind_an_untaken_buffer_fails();
 	test_commit_behind_an_untaken_write_fails();
 	test_commit_hands_its_publish_to_the_held();
+	test_a_buffer_held_on_one_thread_goes_before_a_commit_on_another();
 	rgfxRunFairShare(self, "--protocol-fair-share", "commit-counts-only-the-held-it-posted");
 	test_doorbell_page_rings_at_its_first_byte();
 	test_render_barriers();

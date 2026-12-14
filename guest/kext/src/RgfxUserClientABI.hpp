@@ -96,16 +96,16 @@ enum {
 	// Posts the client's messages no one waits for that name no block, of its own objects, on
 	// the control ring in one call (kRgfxKextFeatureSubmitBatch): struct in, inline, messages
 	// back to back of the types RgfxSubmitGate's rgfxSubmitBatchSize names (OBJECT_DESTROY,
-	// BUFFER_AT_OFFSET, TEXTURE_CREATE, TEXTURE_VIEW, MANAGED_TEXTURE_CREATE,
-	// MANAGED_BUFFER_CREATE and BUFFER_DID_MODIFY_RANGE), each whole (its header's type and size
-	// set, the size its type's; the kext stamps its seqno) and of an object in the client's
-	// context, at most kRgfxSubmitBatchBytes in all; out: how many were posted, in their order,
-	// each as kRgfxAccelMethodSubmit posts it (a destroy of one of the client's command queues
-	// ends the queue as Submit's does, after the messages before it; an object made for a context
-	// closed since is destroyed behind it). None is posted where any is not such a message
-	// (kIOReturnBadArgument). Succeeds with fewer than all only where the control ring stayed full
-	// or the device stopped: the rest were not posted, and go in a later call, before anything
-	// else of the client's.
+	// BUFFER_CREATE, BUFFER_AT_OFFSET, TEXTURE_CREATE, TEXTURE_VIEW, MANAGED_TEXTURE_CREATE,
+	// MANAGED_BUFFER_CREATE, BUFFER_DID_MODIFY_RANGE and BUFFER_ESCAPED), each whole (its
+	// header's type and size set, the size its type's; the kext stamps its seqno) and of an
+	// object in the client's context, at most kRgfxSubmitBatchBytes in all; out: how many were
+	// posted, in their order, each as kRgfxAccelMethodSubmit posts it (a destroy of one of the
+	// client's command queues ends the queue as Submit's does, after the messages before it; an
+	// object made for a context closed since is destroyed behind it). None is posted where any is
+	// not such a message (kIOReturnBadArgument). Succeeds with fewer than all only where the
+	// control ring stayed full or the device stopped: the rest were not posted, and go in a later
+	// call, before anything else of the client's.
 	// With three scalars in and two out (kRgfxKextFeatureQueuePublish): one of the client's
 	// queues, its submission ring's new producer and the publish's flags (RgfxQueuePublish.hpp's
 	// kRgfxPublish*): once every message is posted, the kext publishes the producer on the queue's

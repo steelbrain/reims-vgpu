@@ -53,8 +53,10 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// `RGFX_CMD_BUFFER_CREATE` through `serializer` (which picks the objId and GPU
 /// address). `device` is the owning shell (nil in a unit test). A Shared or Managed
 /// one has contents of its own, zeroed; a Private one has none (`contents` answers
-/// NULL). Returns nil if `serializer` is null (a buffer must have a route) or the
-/// backing cannot be allocated.
+/// NULL). Where the control ring batches, the create is held to go with the messages
+/// around it (RgfxSerializer::createBuffer). Returns nil if `serializer` is null (a
+/// buffer must have a route), no GPU address is left for it, the route refused its
+/// create, or the backing cannot be allocated.
 + (nullable instancetype)bufferWithLength:(NSUInteger)length
                                   options:(MTLResourceOptions)options
                                    device:(nullable id<MTLDevice>)device

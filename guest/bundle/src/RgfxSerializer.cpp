@@ -460,12 +460,14 @@ RgfxCreated RgfxSerializer::createBuffer(uint64_t length, uint32_t options, uint
 		return out;
 	out.obj_id = m_ids.allocObjId();
 
+	// No one waits for it, and it names no block: held where the route batches, as a heap-placed
+	// buffer is (postUnwaited).
 	RgfxBufferCreate msg = {};
 	msg.obj_id = out.obj_id;
 	msg.gpu_address = out.gpu_address;
 	msg.length = length;
 	msg.options = RgfxHostResourceOptions(options);
-	out.posted = m_control.tryPost(RGFX_CMD_BUFFER_CREATE, &msg, sizeof(msg), &out.seqno);
+	out.posted = postUnwaited(RGFX_CMD_BUFFER_CREATE, &msg, sizeof(msg), &out.seqno);
 	return out;
 }
 

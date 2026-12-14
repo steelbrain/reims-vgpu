@@ -3760,12 +3760,13 @@ buffer of a slab), 3079 and 40 to 48 ms a process, between them; and on the
 RX 7900 XTX host 8 to 13 us each of a Vision process's 276
 `TEXTURE_CREATE`s, 82 `TEXTURE_VIEW`s, 46 `MANAGED_TEXTURE_CREATE`s, 204
 `MANAGED_BUFFER_CREATE`s and 204 `BUFFER_DID_MODIFY_RANGE`s, 8.8 ms a
-process. So where the kext
+process; and a `BUFFER_CREATE`, a Private buffer the device makes at the GPU
+address the bundle picked, a call for each buffer. So where the kext
 carries `SubmitBatch` (selector 5), the bundle holds each of these messages,
 none of which anyone waits for or which names a block
 (`RgfxSerializer::postUnwaited`, `RgfxRingWriter::postLater`), and posts what
-it holds in one call, at most 4096 bytes (170 destroys, 73 buffers, 39
-textures), before anything else the process posts
+it holds in one call, at most 4096 bytes (170 destroys, 85 Private buffers,
+73 heap-placed ones, 39 textures), before anything else the process posts
 or asks of the kext (every `IOConnectCall` of the device's goes through
 `rgfxKextConn`, which posts the held first) and before any command buffer it
 commits (the host reads a command buffer after the control ring's messages
@@ -3799,9 +3800,16 @@ refusal reaches the app at the next post, refused in that call, or the next
 commit, failed, never later; and
 what the held destroys lay over has gone back, which a guest reading a heap's
 `usedSize` through a 5 s stall of the control ring sees lower than it did.
-Tested by `serializer_tests`' `test_held_destroys` and
-`test_held_buffers` and `test_held_creates`, `shell_tests`'
-`test_held_destroys_change_nothing_seen`,
+A Private buffer that finds no GPU address left is still no object at its
+make (nil, as Metal answers one it cannot place): the bundle decides that
+before it holds anything. A process that ends without its control writer's
+end (killed, or exiting without running destructors) leaves what it holds
+unposted: the held creates' objects were never made on the host, the
+context's close drops the rest of its objects, and no command buffer of the
+process is left to name them.
+Tested by `serializer_tests`' `test_held_destroys`,
+`test_held_buffers`, `test_held_device_buffers` and `test_held_creates`,
+`shell_tests`' `test_held_destroys_change_nothing_seen`,
 `test_surface_texture_destroys_go_at_once` and
 `test_commit_behind_an_untaken_buffer_fails`, and the kext's by
 `submit_gate_test`, `spans_test` and `user_client_words_test`.
@@ -3881,7 +3889,9 @@ only destroys left, the bundle publishes the buffer itself. The buffer's
 posted time (`GUEST_TIMES`) is stamped before the call, not just before the
 producer moves. Tested by `shell_tests`'
 `test_commit_hands_its_publish_to_the_held` (the route, nothing held, a kext
-without the feature, a refused create and refused destroys) and the kext's
+without the feature, a refused create and refused destroys) and
+`test_a_buffer_held_on_one_thread_goes_before_a_commit_on_another` (a create
+held by one thread, named by a buffer another thread commits), and the kext's
 `queue_publish_test` (the publish against the bundle's own, and the headers'
 table).
 

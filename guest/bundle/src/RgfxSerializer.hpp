@@ -521,7 +521,9 @@ public:
 	// --- buffers --------------------------------------------------------------
 
 	/// A device buffer of `length` bytes at a picked GPU address, in a Private block where the
-	/// process takes them (RgfxIdSpace::allocPrivateAddress).
+	/// process takes them (RgfxIdSpace::allocPrivateAddress). With no address left it is no
+	/// object, posting and holding nothing. No one waits for it: held where the control ring
+	/// batches, as createBufferAtOffset's buffer is, and `seqno` is 0.
 	RgfxCreated createBuffer(uint64_t length, uint32_t options,
 	                         uint64_t align = kDefaultAddressAlign);
 

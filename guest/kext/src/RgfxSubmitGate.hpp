@@ -62,7 +62,8 @@ inline bool rgfxSubmitRoutesQueueDestroy(uint32_t type)
 }
 
 // The size of a message of `type` kRgfxAccelMethodSubmitBatch takes, 0 for a type it does not
-// take: an OBJECT_DESTROY; the creates no one waits for that name no block, a BUFFER_AT_OFFSET
+// take: an OBJECT_DESTROY; the creates no one waits for that name no block, a BUFFER_CREATE (a
+// buffer the device makes, at a GPU address the bundle picked), a BUFFER_AT_OFFSET
 // (the buffer a heap places at an offset), a TEXTURE_CREATE, a TEXTURE_VIEW, a
 // MANAGED_TEXTURE_CREATE and a MANAGED_BUFFER_CREATE; a BUFFER_DID_MODIFY_RANGE, a write into
 // a Managed buffer the host carries out before any command buffer after it; and a
@@ -80,6 +81,8 @@ inline uint32_t rgfxSubmitBatchSize(uint32_t type)
 	switch (type) {
 	case RGFX_CMD_OBJECT_DESTROY:
 		return sizeof(RgfxObjectDestroy);
+	case RGFX_CMD_BUFFER_CREATE:
+		return sizeof(RgfxBufferCreate);
 	case RGFX_CMD_BUFFER_AT_OFFSET:
 		return sizeof(RgfxBufferAtOffset);
 	case RGFX_CMD_TEXTURE_CREATE:
