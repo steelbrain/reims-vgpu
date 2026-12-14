@@ -6510,7 +6510,7 @@ impl paravirt::Link for GuestLink {
         sent
     }
 
-    fn count(&self, code: &'static str) {
+    fn count_degradation(&self, code: &'static str) {
         reims_vgpu_vulkan::answer::count_kind(code);
     }
 

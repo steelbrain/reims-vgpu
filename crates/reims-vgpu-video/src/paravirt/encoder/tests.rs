@@ -34,7 +34,7 @@ impl Link for FakeLink {
         self.0.lock().send(message.to_vec()).is_ok()
     }
 
-    fn count(&self, code: &'static str) {
+    fn count_degradation(&self, code: &'static str) {
         self.1.lock().push(code);
     }
 }

@@ -750,7 +750,7 @@ impl Worker {
             };
             if let Err(error) = handled {
                 self.counts.unread += 1;
-                self.shared.count(MESSAGE_UNREAD);
+                self.shared.count_on_link(MESSAGE_UNREAD);
                 log::warn!(
                     kind:% = error;
                     "hardware video: a VideoToolbox message the host cannot read: {error} \
