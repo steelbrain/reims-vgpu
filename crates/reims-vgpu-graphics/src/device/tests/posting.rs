@@ -53,9 +53,17 @@ impl Host for PostingHost {
     fn times_posts_here(&self) -> bool {
         std::thread::current().name() == Some("platform-handler")
     }
-    /// `QUIET_SCHEDULED`, which no test's driver takes but [`a_quiet_queue_s_scheduled_record_raises_only_where_wanted`]'s.
+    /// `QUIET_SCHEDULED` and `SCHEDULED_ASK`, which no test's driver takes but the quiet queues'
+    /// ([`quiet_queue_rig`]).
     fn features(&self) -> u64 {
-        u64::from(RGFX_FEATURE_QUIET_SCHEDULED)
+        u64::from(RGFX_FEATURE_QUIET_SCHEDULED) | RGFX_FEATURE_SCHEDULED_ASK
+    }
+    /// Wants the `CB_SCHEDULED` the ask names, before anything else of it, as the graphics host
+    /// does (`reims-vgpu`'s `GraphicsControl::scheduled_ask`).
+    fn scheduled_ask(&self, completion: &CompletionPoster, message: &[u8]) {
+        if let Ok((ask, _)) = RgfxScheduledAsk::read_from_prefix(message) {
+            completion.want_scheduled(ask.cb_seqno);
+        }
     }
 }
 
@@ -92,7 +100,7 @@ fn scheduled(seqno: u64) -> Vec<u8> {
             size: size_of::<RgfxCbScheduled>() as u32,
             seqno,
         },
-        cb_obj_id: 0x100 + seqno,
+        cb_obj_id: 0x100_u64.wrapping_add(seqno),
     }
     .as_bytes()
     .to_vec()
@@ -158,10 +166,48 @@ fn take_all(rig: &Rig, consumed: u64) -> (Vec<u64>, u64) {
 #[test]
 fn a_quiet_queue_s_scheduled_record_raises_only_where_wanted() {
     let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let poster = host.poster();
+    let armed = rig.region().atomic_u32(QUEUE_COMPLETE + 0xc0);
+    let raised = || host.raised_on.lock().len();
+    let arm = || armed.store(1, Ordering::SeqCst);
+
+    arm();
+    poster.post(&scheduled(1));
+    assert_eq!(produced(&rig), size_of::<RgfxCbScheduled>() as u64);
+    assert_eq!(raised(), 0, "no one wants it");
+    assert_eq!(armed.load(Ordering::SeqCst), 1, "the arm stands");
+    poster.want_scheduled(1);
+    assert_eq!(raised(), 1, "wanted once posted");
+    assert_eq!(armed.load(Ordering::SeqCst), 0);
+
+    arm();
+    super::publish_queue_message(&rig, 0, 2, super::command_buffer(QUEUE, 0x102, 2));
+    assert!(
+        eventually(|| poster.quiet_kept() == Some((1, 0))),
+        "buffer 2 begun"
+    );
+    poster.want_scheduled(2);
+    assert_eq!(raised(), 1, "wanted before its post: nothing raised yet");
+    poster.post(&scheduled(2));
+    assert_eq!(raised(), 2, "wanted before its post");
+
+    arm();
+    poster.post(&record(3));
+    assert_eq!(raised(), 3, "a completion raises");
+}
+
+/// A started device whose driver took `QUIET_SCHEDULED` and `SCHEDULED_ASK`, its host `host`,
+/// with [`QUEUE`] made over the tests' rings with `RGFX_QUEUE_QUIET_SCHEDULED`.
+fn quiet_queue_rig(host: &PostingHost) -> Rig {
     let mut rig = Rig::with_host(Box::new(host.clone()));
     rig.device.mmio_write(
         RGFX_REG_DRIVER_FEATURES_LO.into(),
         RGFX_FEATURE_QUIET_SCHEDULED,
+    );
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_SCHEDULED_ASK >> 32) as u32,
     );
     rig.start();
     let context = (QUEUE >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32;
@@ -188,29 +234,61 @@ fn a_quiet_queue_s_scheduled_record_raises_only_where_wanted() {
         (seqno, RGFX_STATUS_OK),
         "the quiet queue is made"
     );
+    rig
+}
+
+/// A guest's `SCHEDULED_ASK`s on a quiet queue's ring, a thousand of seqnos past every buffer the
+/// queue took, each wanted by the host as the graphics host wants it: the ring keeps none of
+/// them, and keeps the one buffer begun until its `CB_SCHEDULED`, which raises where an ask
+/// wanted it; and a `CB_SCHEDULED` of seqno `u64::MAX` posts after it, keeping nothing
+#[test]
+fn a_quiet_queue_keeps_no_want_of_a_seqno_no_buffer_holds() {
+    const ASKS: u64 = 1000;
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
     let poster = host.poster();
+    let ask = |cb_seqno: u64| {
+        RgfxScheduledAsk {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_SCHEDULED_ASK,
+                size: size_of::<RgfxScheduledAsk>() as u32,
+                seqno: 0,
+            },
+            cb_obj_id: 0x101,
+            cb_seqno,
+        }
+        .as_bytes()
+        .to_vec()
+    };
+    let taken = |at: u64| {
+        let ring = |offset: u64| {
+            (rig.region().atomic_u64(super::QUEUE_SUBMIT + offset)).load(Ordering::SeqCst)
+        };
+        eventually(|| ring(0x40) == at && ring(0x80) == 1)
+    };
+    let mut at = super::publish_queue_message(&rig, 0, 1, super::command_buffer(QUEUE, 0x101, 1));
+    for n in 0..ASKS {
+        at = super::publish_queue_message(&rig, at, 2 + n, ask(2 + n * 7_919));
+    }
+    at = super::publish_queue_message(&rig, at, ASKS + 2, ask(u64::MAX));
+    assert!(taken(at), "every ask taken");
+    assert_eq!(poster.quiet_kept(), Some((1, 0)), "buffer 1 alone is kept");
+
     let armed = rig.region().atomic_u32(QUEUE_COMPLETE + 0xc0);
     let raised = || host.raised_on.lock().len();
-    let arm = || armed.store(1, Ordering::SeqCst);
-
-    arm();
+    super::publish_queue_message(&rig, at, ASKS + 3, ask(1));
+    assert!(
+        eventually(|| poster.quiet_kept() == Some((1, 1))),
+        "buffer 1 wanted"
+    );
+    let before = raised();
+    armed.store(1, Ordering::SeqCst);
     poster.post(&scheduled(1));
-    assert_eq!(produced(&rig), size_of::<RgfxCbScheduled>() as u64);
-    assert_eq!(raised(), 0, "no one wants it");
-    assert_eq!(armed.load(Ordering::SeqCst), 1, "the arm stands");
-    poster.want_scheduled(1);
-    assert_eq!(raised(), 1, "wanted once posted");
-    assert_eq!(armed.load(Ordering::SeqCst), 0);
-
-    arm();
-    poster.want_scheduled(2);
-    assert_eq!(raised(), 1, "wanted before its post: nothing raised yet");
-    poster.post(&scheduled(2));
-    assert_eq!(raised(), 2, "wanted before its post");
-
-    arm();
-    poster.post(&record(3));
-    assert_eq!(raised(), 3, "a completion raises");
+    assert_eq!(raised(), before + 1, "wanted by its ask");
+    assert_eq!(poster.quiet_kept(), Some((0, 0)));
+    armed.store(1, Ordering::SeqCst);
+    poster.post(&scheduled(u64::MAX));
+    assert_eq!(poster.quiet_kept(), Some((0, 0)));
 }
 
 /// A command queue's completion ring's full spell is told to the host once, at its first post

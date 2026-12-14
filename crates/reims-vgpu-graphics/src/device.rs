@@ -1983,6 +1983,17 @@ struct Untold {
 }
 
 impl QueueShared {
+    /// The queue's command buffer at submission `seqno` is begun, before anything of it is
+    /// handed to the host: taken off the submission ring, or offered at a doorbell. On a queue
+    /// created with [`RGFX_QUEUE_QUIET_SCHEDULED`], a want of its `CB_SCHEDULED` is then kept
+    /// until the record is posted, and a want of a seqno no buffer begun holds raises at once
+    /// (`ring`'s module doc, [`Producer::begun`]). Takes the completion ring's lock.
+    fn begun(&self, seqno: u64) {
+        if self.flags & RGFX_QUEUE_QUIET_SCHEDULED != 0 {
+            self.complete.lock().begun(seqno);
+        }
+    }
+
     /// The `QUEUE_CREATE` the host is handed: the create as the guest sent it, with the tail of
     /// its flags where it has any, as the kext sends it.
     fn create_message(&self) -> Vec<u8> {
@@ -3157,6 +3168,14 @@ pub struct CompletionPoster {
 }
 
 impl CompletionPoster {
+    /// Tests: on a quiet queue's ring, how many buffers begun it keeps, and how many of them are
+    /// wanted (`ring`'s `Producer::quiet_kept`); `None` on any other ring.
+    #[cfg(test)]
+    pub(crate) fn quiet_kept(&self) -> Option<(usize, usize)> {
+        let queue = self.queue.as_ref()?.0.upgrade()?;
+        queue.complete.lock().quiet_kept()
+    }
+
     /// The id of the queue whose ring the poster posts on; `None` for the control ring. A message
     /// the host takes off a queue's submission ring is handed with that queue's poster, so this
     /// names the queue (and the context) the message came from, whatever the message says.
@@ -3675,9 +3694,13 @@ impl Shared {
             consumer.set_count(qs.submit_count);
             let mut producer = Producer::new(complete_at);
             producer.set_count(qs.complete_count);
-            // Restored with nothing wanted and nothing posted: a want of a record posted before
-            // the snapshot raises nothing, and the thread that waits for it is woken by its
-            // buffer's `CB_COMPLETE`, which raises.
+            // Restored with nothing begun, wanted or posted. A want of a record posted before the
+            // snapshot names no buffer begun since, so it raises at once where the guest armed the
+            // ring and has a record untaken. A buffer taken before the snapshot whose record was
+            // not yet posted is not begun again here (the service thread takes only what follows
+            // the restored consumer count), so its want is not told again: its record, posted
+            // quiet, reaches the process at the next record that raises, its buffer's
+            // `CB_COMPLETE` at the latest.
             if qs.flags & RGFX_QUEUE_QUIET_SCHEDULED != 0 {
                 producer.set_quiet();
             }
@@ -5543,6 +5566,7 @@ impl Shared {
         // the service thread's hand-overs.
         drop(submit);
         let poster = self.queue_poster(queue);
+        queue.begun(header.seqno);
         if self.host.answer_command_buffer(&poster, &bytes[..size]) {
             *consuming = Some(header.seqno);
         }
@@ -6114,6 +6138,7 @@ impl Shared {
                 }
                 Ok(None) | Err(_) => return,
             };
+            queue.begun(message.header.seqno);
             let take = if timed {
                 queue.trip.took(taken_ns)
             } else {

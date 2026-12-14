@@ -3684,7 +3684,9 @@ const COMMAND_BUFFER_CASES: u64 = 768;
 /// Every command buffer a context sends is answered with a result, none panicking: one carried
 /// out gets exactly one completion from the decoder, and one not carried out none, which the
 /// device then posts; a stream holding an op no group decodes is not carried out; and each op the
-/// streams seed is carried out, in a stream of its group as the guest sends it
+/// streams seed is carried out, in a stream of its group as the guest sends it; and a
+/// `SCHEDULED_ASK` behind a buffer, of it or of none, at any seqno, ends nothing and completes no
+/// buffer
 #[test]
 fn no_command_buffer_ends_the_host_or_goes_unanswered() {
     let (seed, cases) = run("command buffers", COMMAND_BUFFER_CASES);
@@ -3720,6 +3722,8 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
         let mut rng = Rng(case_seed);
         let (p, mut dec, seen) = setup();
         let device = p.device();
+        // The case's scheduled asks, of a generator of their own, so the buffers are as before.
+        let mut asks = Rng(mix(!case_seed));
         for i in 0..1 + rng.below(4) {
             let cb_obj_id = OBJECTS + 1 + i;
             let ops = op_stream(&mut rng);
@@ -3779,6 +3783,40 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
             );
             if let Ok(Err(e)) = &outcome {
                 assert_ne!(*e, DecodeError::UnknownCommand, "{}", what());
+            }
+            // A thread's `SCHEDULED_ASK` behind the buffer, of it or of none, at any seqno, the
+            // greatest among them: it ends nothing and completes no buffer
+            // ([`GraphicsDecoder::ask_scheduled`]).
+            if asks.one_in(2) {
+                let seqno = match asks.below(3) {
+                    0 => word(&mut asks),
+                    1 => u64::MAX,
+                    _ => 0,
+                };
+                let asked = if asks.one_in(2) {
+                    cb_obj_id
+                } else {
+                    word(&mut asks)
+                };
+                let bytes = [seqno.to_le_bytes(), asked.to_le_bytes()].concat();
+                let input = Input {
+                    case,
+                    case_seed,
+                    what: "scheduled ask (seqno, buffer)",
+                    index: i,
+                    bytes: &bytes,
+                };
+                dec.ask_scheduled(1, seqno, asked);
+                drop(input);
+                let completes = (seen.lock().drain(..))
+                    .filter(|&(kind, _)| kind == "complete")
+                    .count();
+                assert_eq!(
+                    completes,
+                    0,
+                    "{}: a scheduled ask of {asked:#x} at {seqno:#x} completed {completes} buffers",
+                    what()
+                );
             }
         }
     }
