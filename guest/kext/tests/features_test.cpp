@@ -132,7 +132,7 @@ constexpr uint64_t kManagedAtCopy = RGFX_FEATURE_MANAGED_AT_COPY;
 constexpr uint64_t kUnnamed = 1ull << 10;
 // Every bit the wire names from bit 3 that the kext does not carry out yet.
 constexpr uint64_t kNotCarried = RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_CONSUMED_DOORBELL |
-                                 RGFX_FEATURE_QUEUE_BARRIER | RGFX_FEATURE_CB_PARTS |
+                                 RGFX_FEATURE_CB_PARTS |
                                  RGFX_FEATURE_QUEUE_VECTORS | (k16K & ~k16KCarried) |
                                  (kDisplayPower & ~kDisplayPowerCarried) |
                                  (kMultiDisplay & ~kMultiDisplayCarried) |
@@ -152,6 +152,9 @@ constexpr uint64_t kNotCarried = RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_CON
 // CPU copies in its slabs, which needs nothing of the kext; and it makes mesh render pipelines,
 // whose creates the kext admits as the other pipeline creates.
 constexpr uint64_t kPages = RGFX_FEATURE_PAGES_BUFFERS;
+// Its bundle writes its encoders' barrierAfterQueueStages:beforeStages: as ops, which needs
+// nothing of the kext.
+constexpr uint64_t kQueueBarrier = RGFX_FEATURE_QUEUE_BARRIER;
 constexpr uint64_t kOrder = RGFX_FEATURE_SURFACE_ORDER;
 constexpr uint64_t kIcb = RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS;
 constexpr uint64_t kUnshared = RGFX_FEATURE_UNSHARED_QUEUES;
@@ -213,7 +216,8 @@ constexpr uint64_t kPipelineAnswers = RGFX_FEATURE_PIPELINE_ANSWERS;
 constexpr uint64_t kBufferEscaped = RGFX_FEATURE_BUFFER_ESCAPED;
 // Its bundle asks the host to fill a cached surface's device cache again after a CPU's unlock.
 constexpr uint64_t kSurfaceRefill = RGFX_FEATURE_SURFACE_REFILL;
-constexpr uint64_t kCarried = kPages | kOrder | kIcb | kUnshared | kManaged | kHeaps | kRoom |
+constexpr uint64_t kCarried = kQueueBarrier | kPages | kOrder | kIcb | kUnshared | kManaged |
+                              kHeaps | kRoom |
                               kSlots | kCommits | kDeferred | kTime | kTextureSlabs |
                               kBufferSlabs | kSmallIds | kColor | kMesh | kShares | kOpenCL |
                               kPrivate | kCacheRefused | kDeferredAsk | kUnchangingPages |
@@ -234,7 +238,7 @@ constexpr uint64_t kNew = kNotCarried | kCarried;
 
 int main()
 {
-	// Of the bits from 3 the kext carries out PAGES_BUFFERS, SURFACE_ORDER,
+	// Of the bits from 3 the kext carries out QUEUE_BARRIER, PAGES_BUFFERS, SURFACE_ORDER,
 	// INDIRECT_COMMAND_BUFFERS, UNSHARED_QUEUES, MANAGED_AT_OFFSET, HEAP_OVER_PAGES, SUBMIT_ROOM,
 	// ICB_SLOTS, COMMIT_ORDER, SURFACE_DEFERRED, HOST_TIME, MANAGED_TEXTURE_SLABS,
 	// MANAGED_BUFFER_SLABS, SMALL_ID_CHUNKS, DISPLAY_COLOR, MESH_PIPELINES,
@@ -248,7 +252,8 @@ int main()
 	// VT_RING and, the x86-64 kext, DISPLAY_POWER, or, the arm64e kext, PAGES_16K and
 	// CURSOR_COLOR, and writes each only where offered.
 	check(kRgfxCarriedFeatures == kCarried,
-	      "the kext takes PAGES_BUFFERS, SURFACE_ORDER, ICBs, UNSHARED_QUEUES, MANAGED_AT_OFFSET, "
+	      "the kext takes QUEUE_BARRIER, PAGES_BUFFERS, SURFACE_ORDER, ICBs, UNSHARED_QUEUES, "
+	      "MANAGED_AT_OFFSET, "
 	      "HEAP_OVER_PAGES, SUBMIT_ROOM, ICB slots, COMMIT_ORDER, SURFACE_DEFERRED, HOST_TIME, "
 	      "MANAGED_TEXTURE_SLABS, MANAGED_BUFFER_SLABS, SMALL_ID_CHUNKS, DISPLAY_COLOR, "
 	      "MESH_PIPELINES, SHARED_EVENT_NAMES, OPENCL_MODE, PRIVATE_RENDER_STATE, "
@@ -261,6 +266,14 @@ int main()
 	      "PRIVATE_BLOCKS, IMPORT_ADDRESSES, IMPORT_ADDRESSES_LATER, SURFACE_CACHE_EVERY, "
 	      "MANAGED_AT_COPY, VT_MESSAGES, VT_RING and, on x86-64, "
 	      "DISPLAY_POWER, on arm64e PAGES_16K and CURSOR_COLOR, from bit 3");
+	check(RGFX_FEATURE_QUEUE_BARRIER == (1u << 5), "QUEUE_BARRIER is bit 5");
+	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kQueueBarrier) == kQueueBarrier,
+	      "QUEUE_BARRIER offered, written");
+	check(rgfxFeatureWord(kRgfxOfferedFeatures | kQueueBarrier, kQueueBarrier) ==
+	          (kRgfxOfferedFeatures | kQueueBarrier),
+	      "QUEUE_BARRIER taken is in the word");
+	check(rgfxFeatureWord(kRgfxOfferedFeatures | kQueueBarrier, 0) == kRgfxOfferedFeatures,
+	      "QUEUE_BARRIER offered but not taken (a host before it) is not in the word");
 	check(RGFX_FEATURE_PAGES_BUFFERS == (1u << 7), "PAGES_BUFFERS is bit 7");
 	check(RGFX_FEATURE_SURFACE_ORDER == (1u << 11), "SURFACE_ORDER is bit 11");
 	check(RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS == (1u << 12), "INDIRECT_COMMAND_BUFFERS is bit 12");

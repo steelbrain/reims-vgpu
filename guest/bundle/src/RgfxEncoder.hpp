@@ -198,6 +198,10 @@ public:
 	/// The buffer's later work waits until `event` reaches `value`
 	/// (`encodeWaitForEvent:value:`), between encoders.
 	void waitEvent(RgfxObjId event, uint64_t value);
+	/// The open encoder's later commands, in `before`, run after the queue's work encoded before
+	/// it, in `after` (`barrierAfterQueueStages:beforeStages:`, RGFX_OP_QUEUE_BARRIER, where the
+	/// device took RGFX_FEATURE_QUEUE_BARRIER): raw `MTLStages`, at the op's place.
+	void queueBarrier(uint64_t after, uint64_t before);
 
 	// --- video ops (RGFX_OP_VIDEO_*, group 4) ----------------------------------
 

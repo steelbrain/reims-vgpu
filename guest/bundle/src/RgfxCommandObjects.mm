@@ -18,14 +18,18 @@
  * to an upload chunk of the command buffer's in the device region (RgfxUploads.h), bound as a
  * buffer at their offset there.
  *
- * QUEUE BARRIERS. barrierAfterQueueStages:beforeStages: has no op of its own either: it waits
- * for every encoder made before it on the queue, through the queue's eight barrier fences
- * (RgfxBarrierSlot). Every encoder takes the next fence in turn, waits at its start for the
- * encoder that last took it, and updates it at its end, so the fence each encoder updated last
- * is done only once every earlier encoder of that fence is. A barrier then waits for the other
- * seven, which covers every encoder before it: over-synchronising, as the barrier may (all
- * stages, all resources). The order is the order the encoders were made in, which is the
- * queue's where its command buffers are committed in the order they were encoded.
+ * QUEUE BARRIERS. barrierAfterQueueStages:beforeStages: is RGFX_OP_QUEUE_BARRIER, with its raw
+ * stages, at each call, where the device's word holds RGFX_FEATURE_QUEUE_BARRIER
+ * (RgfxQueueBarrierDevice): the host carries it out on the encoder at its place, and the queue
+ * keeps no fences for it. Where the word does not hold it (a host before the feature), the
+ * barrier waits for every encoder made before it on the queue, through the queue's eight
+ * barrier fences (RgfxBarrierSlot). Every encoder takes the next fence in turn, waits at its
+ * start for the encoder that last took it, and updates it at its end, so the fence each encoder
+ * updated last is done only once every earlier encoder of that fence is. A barrier then waits for
+ * the other seven, which covers every encoder before it: over-synchronising, as the barrier may
+ * (all stages, all resources). The order is the order the encoders were made in, which is the
+ * queue's where its command buffers are committed in the order they were encoded. A queue takes
+ * one form as it is made, for its life.
  *
  * The render SPI-only ops with no public selector (provoking-vertex, alpha-test ref, line width,
  * point size, viewport-transform, primitive-restart, depth/stencil "cleared", resolve textures,
@@ -672,12 +676,14 @@ constexpr NSUInteger kRgfxDefaultGpuPriority = 1;
 constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 
 /// An encoder's place among its queue's barrier fences: the fences, the one it takes, and how
-/// many of them encoders before it took. All fences 0 where the queue has none (no route).
+/// many of them encoders before it took. All fences 0 where the queue has none (no route, or
+/// barriers written as their op).
 struct RgfxBarrierSlot {
 	RgfxObjId fences[kRgfxBarrierFences] = {};
 	uint32_t slot = 0;    // the fence the encoder updates at its end
 	uint32_t earlier = 0; // the fences earlier encoders took: 0..earlier-1, all once past eight
 	bool waitOwn = false; // an earlier encoder took the encoder's fence: wait for it first
+	bool op = false;      // a barrier is RGFX_OP_QUEUE_BARRIER, and there are no fences
 };
 
 @interface RgfxCommandQueue ()
@@ -787,9 +793,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// first such buffer, over the queue's region.
 	std::shared_ptr<RgfxBodyPool> _bodyPool;
 	// The barrier fences (QUEUE BARRIERS), made with the queue and never changed, and the encoders
-	// made, counted by any thread.
+	// made, counted by any thread; none where its barriers are their op (`_barrierOps`, set as it
+	// is made and never changed).
 	NSArray<RgfxFence *> *_barrierFences;
 	std::atomic<uint64_t> _encodersMade;
+	BOOL _barrierOps;
 	uint64_t _traceId; // globalTraceObjectID
 	// rgfxMessageReserve's bytes. Command buffers commit on any thread; a lost update only
 	// sizes one message's first allocation.
@@ -894,9 +902,12 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 		    "com.Metal.CompletionQueueDispatch",
 		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE,
 		                                            0));
-		// Its barrier fences (QUEUE BARRIERS), made with it, so every encoder takes one.
+		// Its barriers are their op where the device took QUEUE_BARRIER; else its barrier fences
+		// (QUEUE BARRIERS), made with it, so every encoder takes one.
+		q->_barrierOps = [(id)device respondsToSelector:@selector(rgfxTakesQueueBarriers)] &&
+		                 [(id<RgfxQueueBarrierDevice>)device rgfxTakesQueueBarriers];
 		NSMutableArray<RgfxFence *> *fences = [NSMutableArray array];
-		for (uint32_t i = 0; i < kRgfxBarrierFences; i++) {
+		for (uint32_t i = 0; i < kRgfxBarrierFences && !q->_barrierOps; i++) {
 			RgfxFence *f = [RgfxFence fenceWithDevice:device serializer:serializer];
 			if (f == nil)
 				break;
@@ -1089,10 +1100,14 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	return _uploadPool;
 }
 
-// No lock: the fences never change after the queue is made, and the count is atomic.
+// No lock: the fences and the form never change after the queue is made, and the count is atomic.
 - (RgfxBarrierSlot)rgfxTakeBarrierSlot
 {
 	RgfxBarrierSlot b;
+	if (_barrierOps) {
+		b.op = true;
+		return b;
+	}
 	if (_barrierFences.count != kRgfxBarrierFences)
 		return b;
 	for (uint32_t i = 0; i < kRgfxBarrierFences; i++)
@@ -5099,10 +5114,17 @@ RGFX_LOG_UNRECOGNIZED
 	if (mapping != nil)
 		RGFX_UNSUPPORTED("color attachment mapping (no op on the wire)");
 }
-// Waits for every encoder made before this one on the queue (QUEUE BARRIERS), whatever the
-// stages: once is enough, as no earlier encoder is added after.
+// The op at each call where the queue's barriers are their op; else waits for every encoder made
+// before this one on the queue (QUEUE BARRIERS), whatever the stages: once is enough, as no earlier
+// encoder is added after. A parallel pass's sub-encoder writes the op into its segment, at its
+// place among its commands.
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
+	if (_barrier.op) {
+		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
+		                   static_cast<uint64_t>(beforeStages));
+		return;
+	}
 	if (_barrierWaited)
 		return;
 	_barrierWaited = YES;
@@ -6226,9 +6248,15 @@ RGFX_LOG_UNRECOGNIZED
 {
 	RGFX_UNSUPPORTED("counter sampling");
 }
-// Waits for every encoder made before this one on the queue (QUEUE BARRIERS).
+// The op at each call where the queue's barriers are their op; else waits for every encoder made
+// before this one on the queue (QUEUE BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
+	if (_barrier.op) {
+		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
+		                   static_cast<uint64_t>(beforeStages));
+		return;
+	}
 	if (_barrierWaited)
 		return;
 	_barrierWaited = YES;
@@ -6722,9 +6750,15 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 {
 	RGFX_UNSUPPORTED("tensors");
 }
-// Waits for every encoder made before this one on the queue (QUEUE BARRIERS).
+// The op at each call where the queue's barriers are their op; else waits for every encoder made
+// before this one on the queue (QUEUE BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
+	if (_barrier.op) {
+		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
+		                   static_cast<uint64_t>(beforeStages));
+		return;
+	}
 	if (_barrierWaited)
 		return;
 	_barrierWaited = YES;
@@ -7040,9 +7074,16 @@ RGFX_LOG_UNRECOGNIZED
 {
 	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));
 }
-// Waits for every encoder made before this pass on the queue (QUEUE BARRIERS).
+// The op at each call where the queue's barriers are their op, in the pass's own stream, before
+// every sub-encoder's commands; else waits for every encoder made before this pass on the queue
+// (QUEUE BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
+	if (_barrier.op) {
+		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
+		                   static_cast<uint64_t>(beforeStages));
+		return;
+	}
 	if (_barrierWaited)
 		return;
 	_barrierWaited = YES;

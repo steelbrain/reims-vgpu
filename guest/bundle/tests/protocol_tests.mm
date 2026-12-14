@@ -117,7 +117,9 @@ struct QueueFixture {
 	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
 	RgfxCommandQueue *queue;
 
-	explicit QueueFixture(id<MTLDevice> device = nil)
+	// `barrierOps`: the device took QUEUE_BARRIER (RgfxQueueBarrierDevice), so the queue makes
+	// no barrier fences.
+	explicit QueueFixture(id<MTLDevice> device = nil, bool barrierOps = false)
 	{
 		control.setConsumerIdle(1);
 		submit.setConsumerIdle(1);
@@ -136,7 +138,10 @@ struct QueueFixture {
 		CHECK(queue != nil);
 		queue.replyReader = &reader;
 		queue.region = &region;
-		(void)expectQueueCreate(control);
+		if (barrierOps)
+			(void)expectQueueCreateWithoutFences(control);
+		else
+			(void)expectQueueCreate(control);
 	}
 
 	// The ops of the next command buffer on the submission ring, and its seqno.
@@ -2578,6 +2583,153 @@ void test_queue_barriers()
 	} // @autoreleasepool
 }
 
+} // namespace
+
+// A device whose kext took QUEUE_BARRIER: its queues' barriers are their op.
+@interface RgfxQueueBarrierTestDevice : NSObject
+- (BOOL)rgfxTakesQueueBarriers;
+@end
+@implementation RgfxQueueBarrierTestDevice
+- (BOOL)rgfxTakesQueueBarriers
+{
+	return YES;
+}
+@end
+
+namespace {
+
+// Whether `tag` is a fence op of any encoder's.
+bool isFenceOp(uint16_t tag)
+{
+	return tag == RGFX_OP_RENDER_UPDATE_FENCE || tag == RGFX_OP_RENDER_WAIT_FOR_FENCE ||
+	       tag == RGFX_OP_COMPUTE_UPDATE_FENCE || tag == RGFX_OP_COMPUTE_WAIT_FOR_FENCE ||
+	       tag == RGFX_OP_BLIT_UPDATE_FENCE || tag == RGFX_OP_BLIT_WAIT_FOR_FENCE;
+}
+
+// A QUEUE_BARRIER of `ops`: the encoder it stands in (its begins counted from 0), its place in
+// `ops`, and its stages.
+struct QueueBarrierAt {
+	int encoder;
+	size_t at;
+	uint64_t after, before;
+};
+
+// The QUEUE_BARRIERs of `ops`, in order; encoder -1 for one outside every encoder.
+std::vector<QueueBarrierAt> queueBarriers(const std::vector<Op> &ops)
+{
+	std::vector<QueueBarrierAt> out;
+	int begins = -1;
+	bool in = false;
+	for (size_t i = 0; i < ops.size(); i++) {
+		const uint16_t tag = ops[i].tag;
+		if (tag == RGFX_OP_ENCODER_BEGIN_RENDER || tag == RGFX_OP_ENCODER_BEGIN_COMPUTE ||
+		    tag == RGFX_OP_ENCODER_BEGIN_BLIT) {
+			begins++;
+			in = true;
+		} else if (tag == RGFX_OP_ENCODER_END) {
+			in = false;
+		} else if (tag == RGFX_OP_QUEUE_BARRIER) {
+			const auto b = ops[i].as<RgfxOpQueueBarrier>();
+			out.push_back({in ? begins : -1, i, b.after_stages, b.before_stages});
+		}
+	}
+	return out;
+}
+
+// Where the device took QUEUE_BARRIER, a queue makes no barrier fences, and 16 encoders over two
+// command buffers, render, compute, blit and a parallel pass with a sub-encoder, write no fence op.
+// Each barrierAfterQueueStages:beforeStages: is one QUEUE_BARRIER with its stages as passed, at
+// every call, a second in one encoder too, in the encoder it was called on. A parallel pass's own
+// stands after its begin and before its sub-encoders' commands, whenever it was called, and a
+// sub-encoder's among its own commands, in its place.
+void test_queue_barrier_ops()
+{
+	RgfxQueueBarrierTestDevice *device = [RgfxQueueBarrierTestDevice new];
+	QueueFixture fx((id<MTLDevice>)device, /*barrierOps*/ true);
+	// Drained while fx lives: what the test lets go (a command buffer, the queue it holds)
+	// posts its destroy through fx.
+	@autoreleasepool {
+	RgfxTexture *target = shapeTexture(
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                       width:8
+	                                                      height:8
+	                                                   mipmapped:NO],
+	    0x42);
+	// Encoders 0..7: render, compute and blit, each with a barrier, then five blits.
+	id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
+	id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:onePass(target)];
+	[renc barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageVertex];
+	[renc endEncoding];
+	id<MTLComputeCommandEncoder> cenc = [cb computeCommandEncoder];
+	[cenc barrierAfterQueueStages:MTLStageDispatch beforeStages:MTLStageDispatch];
+	[cenc endEncoding];
+	id<MTLBlitCommandEncoder> benc = [cb blitCommandEncoder];
+	[benc barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit];
+	[benc barrierAfterQueueStages:MTLStageBlit beforeStages:MTLStageBlit];
+	[benc endEncoding];
+	for (int i = 3; i < 8; i++)
+		[[cb blitCommandEncoder] endEncoding];
+	[cb commit];
+	uint64_t seqno = 0;
+	std::vector<Op> ops = fx.nextOps(&seqno);
+	int fenceOps = 0;
+	for (const Op &op : ops)
+		fenceOps += isFenceOp(op.tag) ? 1 : 0;
+	CHECK(fenceOps == 0);
+	auto barriers = queueBarriers(ops);
+	CHECK(barriers.size() == 4);
+	if (barriers.size() == 4) {
+		CHECK(barriers[0].encoder == 0 && barriers[0].after == MTLStageFragment &&
+		      barriers[0].before == MTLStageVertex);
+		CHECK(barriers[1].encoder == 1 && barriers[1].after == MTLStageDispatch &&
+		      barriers[1].before == MTLStageDispatch);
+		CHECK(barriers[2].encoder == 2 && barriers[2].after == MTLStageAll &&
+		      barriers[2].before == MTLStageBlit);
+		CHECK(barriers[3].encoder == 2 && barriers[3].after == MTLStageBlit &&
+		      barriers[3].before == MTLStageBlit);
+	}
+	fx.complete(cb, seqno);
+
+	// Encoders 8..15: a render pass, a parallel pass whose sub-encoder calls its barrier before
+	// the pass calls its own, and six blits.
+	id<MTLCommandBuffer> cb2 = [fx.queue commandBuffer];
+	[[cb2 renderCommandEncoderWithDescriptor:onePass(target)] endEncoding];
+	id<MTLParallelRenderCommandEncoder> par =
+	    [cb2 parallelRenderCommandEncoderWithDescriptor:onePass(target)];
+	id<MTLRenderCommandEncoder> sub = [par renderCommandEncoder];
+	[sub setCullMode:MTLCullModeBack];
+	[sub barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageVertex];
+	[par barrierAfterQueueStages:MTLStageVertex beforeStages:MTLStageFragment];
+	[sub endEncoding];
+	[par endEncoding];
+	for (int i = 10; i < 16; i++)
+		[[cb2 blitCommandEncoder] endEncoding];
+	[cb2 commit];
+	ops = fx.nextOps(&seqno);
+	for (const Op &op : ops)
+		fenceOps += isFenceOp(op.tag) ? 1 : 0;
+	CHECK(fenceOps == 0);
+	int begins = 0;
+	for (const Op &op : ops)
+		begins += op.tag == RGFX_OP_ENCODER_BEGIN_RENDER || op.tag == RGFX_OP_ENCODER_BEGIN_BLIT;
+	CHECK(begins == 8);
+	barriers = queueBarriers(ops);
+	CHECK(barriers.size() == 2);
+	const Op *cull = findOp(ops, RGFX_OP_RENDER_SET_CULL_MODE);
+	CHECK(cull != nullptr);
+	if (barriers.size() == 2 && cull != nullptr) {
+		const size_t cullAt = static_cast<size_t>(cull - ops.data());
+		// The pass's own, first, then the sub-encoder's, after its cull mode: both in encoder 1.
+		CHECK(barriers[0].encoder == 1 && barriers[0].after == MTLStageVertex &&
+		      barriers[0].before == MTLStageFragment);
+		CHECK(barriers[1].encoder == 1 && barriers[1].after == MTLStageFragment &&
+		      barriers[1].before == MTLStageVertex);
+		CHECK(barriers[0].at < cullAt && cullAt < barriers[1].at);
+	}
+	fx.complete(cb2, seqno);
+	} // @autoreleasepool
+}
+
 
 // --- the command buffer and the queue ---------------------------------------------
 
@@ -4247,6 +4399,7 @@ void rgfxProtocolTests(const char *self)
 	test_heap_sizes();
 	test_surface_texture_alloc_sizes();
 	test_queue_barriers();
+	test_queue_barrier_ops();
 	test_a_release_waits_for_the_buffers_committed_before_it();
 }
 

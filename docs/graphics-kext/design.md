@@ -2625,9 +2625,15 @@ only where no negotiation can carry it.
   or blit encoder at the op's place, a parallel pass's own and its
   sub-encoders' on its one render encoder. The op with none of the three open
   faults the buffer, and in a pass skipped whole it is dropped with the pass.
-  A snapshot whose guest took a feature the loading device does not offer, as
-  one built before it, is refused at the load, the device as it was. The host
-  offers bit 7, `PAGES_BUFFERS`, where it offers `SURFACE_PAGES`, and the kext
+  Both kexts take it, and where the word holds it the bundle writes the op at
+  each call, a parallel pass's own after its begin and a sub-encoder's in its
+  segment, and its queues make no barrier fences. A word without it (a host
+  before it) keeps the fences: each queue's eight, which every encoder waits
+  for and updates in turn, and a barrier waits for the seven others. A
+  snapshot whose guest took a feature the loading device does not offer, as
+  one built before it, is refused at the load, the device as it was, and a
+  snapshot is version 4, which a host before it refuses. The host offers bit
+  7, `PAGES_BUFFERS`, where it offers `SURFACE_PAGES`, and the kext
   takes it: a process's no-copy buffers lie over its own pages, wired by the
   kext in a pages block (selector 4, "The accelerator's user client";
   `BUFFER_OVER_PAGES`). No host offers the others yet, the kext takes none of
