@@ -716,9 +716,10 @@ public:
 	IOReturn watchQueue(RgfxAcceleratorUserClient *client, UInt64 objId, UInt64 completeOffset);
 	void unwatchQueue(RgfxAcceleratorUserClient *client, UInt64 objId);
 	// A kernel mapping of the ring header at region offset `offset`, write-back as the bundle maps
-	// the region, with `*header` the header in it; nullptr where it lies outside the region or
-	// none is made. A watched completion ring's, and a submission ring's the kext publishes on
-	// (RgfxQueuePublish.hpp).
+	// the region, with `*header` the header in it, held for the caller, who releases it: a retain
+	// of the kept mapping of the blocks' range where the header lies there, else a mapping of the
+	// header's own pages; nullptr where it lies outside the region or none is made. A watched
+	// completion ring's, and a submission ring's the kext publishes on (RgfxQueuePublish.hpp).
 	IOMemoryMap *mapRingHeader(UInt64 offset, volatile UInt8 **header);
 	void unwatchClient(RgfxAcceleratorUserClient *client);
 	void queueInterrupt();

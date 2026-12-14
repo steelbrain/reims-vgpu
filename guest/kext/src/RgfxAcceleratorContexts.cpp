@@ -453,6 +453,20 @@ UInt64 nanosSince(UInt64 then, UInt64 now)
 // The kept mappings' cache modes (ContextState::zeroMaps).
 enum : UInt32 { kZeroMapWriteBack, kZeroMapWriteCombined, kZeroMapModes };
 
+// What a kernel mapping made after the state's start was for: a span a kept mapping does not hold
+// (zeroSpan, writeBackSpan). None is made where the kept mappings hold every span.
+enum RgfxKernelMapUse : UInt32 {
+	kRgfxMapZeros,       // a new block's zeros (zeroSpan)
+	kRgfxMapPagesBlock,  // a pages block's runs (pagesBlockOver)
+	kRgfxMapSurfaceRuns, // a surface block's runs (writeRuns)
+	kRgfxMapRingHeader,  // a queue's ring header (mapRingHeader)
+	kRgfxMapUses
+};
+
+// The kernel mappings made after the state's start, by use, for the zeroed blocks' line
+// (noteZeroing). Atomic, under no lock.
+UInt64 mapsAfterStart[kRgfxMapUses] = {};
+
 // The blocks' range mapped into the kernel once a cache mode, write-back from `region` and
 // write-combined from its write-combined descriptor, for zeroSpan, at the state's start. A
 // mapping made once costs a new block no mapping of its own: made and taken down for each span,
@@ -499,10 +513,10 @@ bool zeroSpan(IODeviceMemory *region, const RgfxZeroSpan &s, UInt64 *mapNs, UInt
 	if (!from)
 		return false;
 	IOMemoryMap *kept = state.zeroMaps[combined ? kZeroMapWriteCombined : kZeroMapWriteBack];
-	if (kept && s.offset >= blocksStart && s.offset - blocksStart <= kept->getLength() &&
-	    s.length <= kept->getLength() - (s.offset - blocksStart)) {
+	UInt64 into = 0;
+	if (kept && rgfxKeptSpan(blocksStart, kept->getLength(), s.offset, s.length, &into)) {
 		const UInt64 start = mach_absolute_time();
-		bzero(reinterpret_cast<void *>(kept->getVirtualAddress() + (s.offset - blocksStart)),
+		bzero(reinterpret_cast<void *>(kept->getVirtualAddress() + into),
 		      static_cast<size_t>(s.length));
 #if defined(__x86_64__)
 		if (combined)
@@ -517,6 +531,7 @@ bool zeroSpan(IODeviceMemory *region, const RgfxZeroSpan &s, UInt64 *mapNs, UInt
 	    from->createMappingInTask(kernel_task, 0, kIOMapAnywhere | cache, s.offset, s.length);
 	if (!map)
 		return false;
+	__atomic_fetch_add(&mapsAfterStart[kRgfxMapZeros], 1, __ATOMIC_RELAXED);
 	const UInt64 mapped = mach_absolute_time();
 	bzero(reinterpret_cast<void *>(map->getVirtualAddress()), static_cast<size_t>(s.length));
 #if defined(__x86_64__)
@@ -528,6 +543,34 @@ bool zeroSpan(IODeviceMemory *region, const RgfxZeroSpan &s, UInt64 *mapNs, UInt
 	*mapNs += nanosSince(made, mapped) + nanosSince(stored, mach_absolute_time());
 	*storeNs += nanosSince(mapped, stored);
 	return true;
+}
+
+// A kernel pointer to the region's span [offset, offset + length), write-back as the processes and
+// the device map the region, for the kext's own writes and reads of it: inside the kept write-back
+// mapping of the blocks' range (keepZeroMaps) where the span lies there, so no mapping is made;
+// else through a mapping of the span's pages made for it, which `*own` returns for the caller to
+// release, counted under `use` (mapsAfterStart). Null where neither holds it. Made and taken
+// down for each pages block, surface block and ring header, as for each new block's zeros before
+// the mappings were kept, such mappings cost the kernel a map entry and page tables each time.
+void *writeBackSpan(IODeviceMemory *region, UInt64 offset, UInt64 length, RgfxKernelMapUse use,
+                    IOMemoryMap **own)
+{
+	*own = nullptr;
+	UInt64 into = 0;
+	if (IOMemoryMap *kept = state.zeroMaps[kZeroMapWriteBack])
+		if (rgfxKeptSpan(blocksStart, kept->getLength(), offset, length, &into))
+			return reinterpret_cast<void *>(kept->getVirtualAddress() + into);
+	if (!region)
+		return nullptr;
+	const UInt64 page = offset & ~(kPage - 1);
+	IOMemoryMap *map = region->createMappingInTask(kernel_task, 0,
+	                                               kIOMapAnywhere | kIOMapCopybackCache, page,
+	                                               alignUp(offset + length, kPage) - page);
+	if (!map)
+		return nullptr;
+	__atomic_fetch_add(&mapsAfterStart[use], 1, __ATOMIC_RELAXED);
+	*own = map;
+	return reinterpret_cast<void *>(map->getVirtualAddress() + (offset - page));
 }
 
 UInt64 loadHeader64(const volatile UInt8 *header, UInt32 field)
@@ -2119,26 +2162,27 @@ bool soleHolderAlone(IOMemoryDescriptor *md, UInt64 length)
 	return alone;
 }
 
-// Writes the `count` runs of `runs` at region offset `at` (page aligned) for the device, through a
-// kernel mapping of their pages, write-back as the processes map the region: false where none
-// could be made.
+// Writes the `count` runs of `runs` at region offset `at` (page aligned) for the device,
+// write-back as the processes map the region, through the kept mapping of the blocks' range, else
+// a kernel mapping of their pages (writeBackSpan): false where none could be had.
 bool writeRuns(IODeviceMemory *region, UInt64 at, const RgfxPageRun *runs, UInt32 count)
 {
 	UInt64 bytes = sizeof(RgfxPageRun) * static_cast<UInt64>(count);
-	IOMemoryMap *map = region->createMappingInTask(
-	    kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, at, alignUp(bytes, kPage));
-	if (!map)
+	IOMemoryMap *own = nullptr;
+	auto *to =
+	    static_cast<RgfxPageRun *>(writeBackSpan(region, at, bytes, kRgfxMapSurfaceRuns, &own));
+	if (!to)
 		return false;
-	bcopy(runs, reinterpret_cast<void *>(map->getVirtualAddress()), bytes);
+	bcopy(runs, to, bytes);
 #if RGFX_GUEST_ARM64
 	// Where the kext took PAGES_16K, the device is told of the runs in whole 16 KiB pages: the
 	// last ends at its page's end, as the length the device is told does (postPages). The caller's
 	// runs stay as the memory's segments are, which a later ask's walk compares.
 	if (pages16k)
-		rgfxRunsToPageEnd(reinterpret_cast<RgfxPageRun *>(map->getVirtualAddress()), count,
-		                  kRgfxPage16K);
+		rgfxRunsToPageEnd(to, count, kRgfxPage16K);
 #endif
-	map->release();
+	if (own)
+		own->release();
 	return true;
 }
 
@@ -2461,6 +2505,13 @@ void noteZeroing()
 	IOLog("RgfxAccelerator: zeroed blocks: %llu in all, %llu us in mappings, %llu us in stores, %llu "
 	      "not mapped\n",
 	      count, mapUs, storeUs, failed);
+	UInt64 maps[kRgfxMapUses] = {};
+	for (UInt32 i = 0; i < kRgfxMapUses; i++)
+		maps[i] = __atomic_load_n(&mapsAfterStart[i], __ATOMIC_RELAXED);
+	IOLog("RgfxAccelerator: kernel mappings made after the start: %llu for zeros, %llu for pages "
+	      "blocks, %llu for surface runs, %llu for ring headers\n",
+	      maps[kRgfxMapZeros], maps[kRgfxMapPagesBlock], maps[kRgfxMapSurfaceRuns],
+	      maps[kRgfxMapRingHeader]);
 }
 
 // The most WindowServer's blocks came to at the last line of noteReserve. Under contextLock.
@@ -3830,14 +3881,15 @@ IOReturn RgfxAccelerator::pagesBlockOver(RgfxAcceleratorUserClient *client, UInt
 			return kIOReturnNoSpace;
 		return made == kRgfxBlockTableFull ? kIOReturnNoResources : kIOReturnBadArgument;
 	}
-	// The runs, written straight into the block through a kernel mapping of it, write-back as
-	// the device reads the region.
+	// The runs, written straight into the block, write-back as the device reads the region,
+	// through the kept mapping of the blocks' range, else a kernel mapping of it (writeBackSpan).
 	bool written = false;
-	if (IOMemoryMap *map = region->createMappingInTask(
-	        kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, at, bytes)) {
-		auto *runs = reinterpret_cast<RgfxPageRun *>(map->getVirtualAddress());
+	IOMemoryMap *own = nullptr;
+	if (auto *runs = static_cast<RgfxPageRun *>(
+	        writeBackSpan(region, at, bytes, kRgfxMapPagesBlock, &own))) {
 		written = rgfxPagesRuns(length, segment, runs, count) == count;
-		map->release();
+		if (own)
+			own->release();
 	}
 	UInt64 viewAddress = 0;
 	IOReturn r = written ? postPages(context, at, bytes, at, length, count, flags, nullptr,
@@ -4070,15 +4122,19 @@ IOMemoryMap *RgfxAccelerator::mapRingHeader(UInt64 offset, volatile UInt8 **head
 {
 	if (!region || offset % 8 || offset + RGFX_RING_HEADER_SIZE > regionSize)
 		return nullptr;
-	// The header's page or pages, write-back as the bundle maps the region.
-	UInt64 page = offset & ~(kPage - 1);
-	UInt64 length = alignUp(offset + RGFX_RING_HEADER_SIZE, kPage) - page;
-	IOMemoryMap *map = region->createMappingInTask(kernel_task, 0,
-	                                               kIOMapAnywhere | kIOMapCopybackCache, page,
-	                                               length);
-	if (map)
-		*header = reinterpret_cast<volatile UInt8 *>(map->getVirtualAddress()) + (offset - page);
-	return map;
+	// The header, write-back as the bundle maps the region, through the kept mapping of the
+	// blocks' range, else a mapping of its page or pages (writeBackSpan). The caller holds the
+	// mapping it is given and releases it: a retain of the kept one, or the header's own.
+	IOMemoryMap *own = nullptr;
+	void *at = writeBackSpan(region, offset, RGFX_RING_HEADER_SIZE, kRgfxMapRingHeader, &own);
+	if (!at)
+		return nullptr;
+	if (!own) {
+		own = state.zeroMaps[kZeroMapWriteBack];
+		own->retain();
+	}
+	*header = static_cast<volatile UInt8 *>(at);
+	return own;
 }
 
 IOReturn RgfxAccelerator::watchQueue(RgfxAcceleratorUserClient *client, UInt64 objId,

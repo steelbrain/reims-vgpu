@@ -84,6 +84,20 @@ inline RgfxZeroSpan rgfxSurfaceZeroSpan(uint64_t offset, uint64_t size)
 	return {offset, rgfxWindowSpanLength(size), false};
 }
 
+// Where the region's span [offset, offset + length) lies wholly inside a kernel mapping of the
+// region's [mapStart, mapStart + mapLength), as the kept mappings of the blocks' range are: its
+// byte offset into the mapping in `*at`, and true; false where any byte of it lies outside, so the
+// span is mapped alone. The kext writes through the kept write-back mapping so (writeBackSpan):
+// a new block's zeros, a pages block's runs, a surface block's runs and a ring's header.
+inline bool rgfxKeptSpan(uint64_t mapStart, uint64_t mapLength, uint64_t offset, uint64_t length,
+                         uint64_t *at)
+{
+	if (offset < mapStart || offset - mapStart > mapLength || length > mapLength - (offset - mapStart))
+		return false;
+	*at = offset - mapStart;
+	return true;
+}
+
 // What the zeroing took, for the kext's log line: by kind, each block's time from its first
 // span's zeros begun to its last's done, and its bytes; of every kind, the time in making and
 // taking down a span's own mappings (none where the kept ones hold it) and the time in the
