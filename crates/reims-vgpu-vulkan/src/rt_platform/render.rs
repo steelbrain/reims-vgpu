@@ -1792,7 +1792,10 @@ mod tests {
         assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
         // SAFETY: a Shared buffer of 16 bytes, read after the command buffer completed.
         let words = unsafe { std::slice::from_raw_parts(copied.contents().as_ptr::<u32>(), 4) };
-        assert_eq!(words, [0x2121_2122; 4], "the copy read the compute step's words");
+        assert_eq!(
+            words, [0x2121_2122; 4],
+            "the copy read the compute step's words"
+        );
         let mut texels = [0u8; 64];
         target.read_pixels(&mut texels, 16);
         let red: [u8; 64] = std::array::from_fn(|i| [255, 0, 0, 255][i % 4]);
