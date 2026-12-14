@@ -114,6 +114,30 @@ pub fn memory_mib() -> Option<u64> {
         .map(|kib| kib / 1024)
 }
 
+/// The host's hybrid cores, where Linux's sysfs lists efficiency cores
+/// ([`crate::create::HybridCores::of_sysfs`]); None on a CPU of one kind, where sysfs cannot be
+/// read, and on a Mac.
+#[cfg(target_os = "linux")]
+pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let online = read("/sys/devices/system/cpu/online")?;
+    let atom = read("/sys/devices/cpu_atom/cpus");
+    crate::create::HybridCores::of_sysfs(&online, atom.as_deref(), |cpu| {
+        let dir = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
+        Some((
+            read(&format!("{dir}/physical_package_id"))?,
+            read(&format!("{dir}/core_id"))?,
+        ))
+    })
+}
+
+/// The host's hybrid cores: a Mac's are not read, so its VMs take the default of a CPU of one
+/// kind.
+#[cfg(not(target_os = "linux"))]
+pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
+    None
+}
+
 /// The memory a new process can take now, in MiB, where the host says: `MemAvailable` in Linux's
 /// `/proc/meminfo`. A Mac says nothing.
 pub fn memory_room_mib() -> Option<u64> {

@@ -49,7 +49,9 @@ so where none of them had that many cores in your processor's family, About This
 
 So a VM with 10 CPUs on a Core i7 host, or 4 CPUs on a Core i9 host, shows "Unknown". To see the
 name, give the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half
-your host's CPUs, at least 2 and at most 8.
+your host's CPUs, at least 2 and at most 8. On a Linux host with an Intel processor that has
+performance and efficiency cores, a new VM gets all the performance cores and half the efficiency
+cores instead, at most 16: 16 on a Core Ultra 9 275HX, for example.
 
 macOS has names for Intel processors only. On an AMD host, About This Mac shows the Intel family
 of the same rank: a Ryzen 7 shows as a Core i7, and a Threadripper or an EPYC as a Xeon. A newer

@@ -3001,6 +3001,49 @@ vCPU `vmx` with `vmx=on` and with `vmx=on,+ssse3`, and none with
 
 **Unknown**: a VM run inside the guest.
 
+### x86-64 macOS guests: the default vCPU count
+
+A VM that `reims-ctl create` (or the create form) gets no count for has
+`default_cpus` vCPUs (`crates/reims-ctl/src/create.rs`), written into its
+`vm.toml` at create; an explicit count (`--cpus`, `reims-ctl set`) is kept
+as given.
+
+- **A Linux host whose kernel lists efficiency cores**, a hybrid Intel CPU
+  (`/sys/devices/cpu_atom/cpus`): its performance cores plus half its
+  efficiency cores, at least 2 and at most 16. Cores are read from each
+  online CPU's `topology/physical_package_id` and `core_id`, one per pair,
+  so a performance core's two threads count once; a core is an efficiency
+  core where its CPUs are in the `cpu_atom` list.
+- **Every other host**, and a Linux host whose topology does not read:
+  half its logical CPUs, at least 2 and at most 8. Windows and Mac hosts
+  take this rule.
+
+Measured 2026-12-14 on a Core Ultra 9 275HX (8 performance and 16
+efficiency cores, no SMT) under an RTX 5080 Laptop GPU, macOS 26.7.2, cold
+boots at 8, 12 and 16 vCPUs, two at each, in the order 8, 12, 16, 16, 12,
+8 after a discarded warm-up:
+- Geekbench 7.1.0's eight multi-core workloads ran 1.14 times as fast in
+  wall time at 16 vCPUs as at 8 (geometric mean, 1.139 and 1.144), and
+  1.10 times at 12, against 0.998 to 1.002 between the two 8s; its 16
+  single-core workloads stayed within 0.988 to 1.015. Ray Tracer gained
+  most (1.58 at 16), Clang 1.38 to 1.39.
+- Eight guest workers piping 3000 MiB each through `md5` ran 8,073 to
+  8,083 MiB/s at 16, 6,211 to 6,473 at 12 and 4,707 to 4,765 at 8.
+- Unigine Heaven's host present intervals over 120 s were p50 17 ms at
+  every count, p99 24 to 25 ms at 16 and 25 ms at 8.
+- The vCPUs ran 37% of their time on efficiency cores at 16 vCPUs, 25% at
+  12 and 3% at 8.
+
+What it costs, and what is extrapolated:
+- Two multi-core workloads ran slower at 16: Text Processing at 0.985 of
+  the 8s' speed, and Photo Editor at 0.963 to 0.980.
+- 12 vCPUs missed only on Heaven's p99 interval, 26 ms against 25, which
+  is the log stamps' 1 ms resolution.
+- The half weight of an efficiency core comes from that one host's shape.
+  Another hybrid shape's count is extrapolated: 6 performance and 8
+  efficiency cores give 10, and 2 and 8 give 6.
+- A host of one core kind above 8 cores keeps 8 vCPUs, unmeasured.
+
 ### x86-64 macOS guests: About This Mac
 
 About This Mac, Settings' About and System Information take an x86-64
@@ -4240,8 +4283,9 @@ the workspace at nice 0 stopped the pages for at most 167 ms. With 4 vCPUs
 beside the nice -4 build, the scroll's largest gap fell to 365 ms at 44.8
 frames a second, still 5.3 times its bound, and on the idle host 8 guest
 workers each piping 3000 MiB through `md5` took 9.67 s a round, against 5.34
-s with 8 vCPUs: reims-ctl's default stays at half the host's threads, at
-most 8. Nothing of ours moves the stall: the device's threads wait on
+s with 8 vCPUs: reims-ctl's default on a host of one core kind stays at
+half the host's threads, at most 8 ("x86-64 macOS guests: the default vCPU
+count"). Nothing of ours moves the stall: the device's threads wait on
 nothing in it; KVM's pause filter is a module parameter, which QEMU does not
 set; KVM polls a halted vCPU only while no other task wants its CPU, as the
 build's tasks do, and QEMU leaves a VM's polling to the host ("Linux hosts:

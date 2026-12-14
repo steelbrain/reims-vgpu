@@ -157,6 +157,12 @@ fn stamp(fmt: &str, t: &super::LocalTime, offset: i64) -> String {
     out
 }
 
+/// The host's hybrid cores: Windows' are not read, so its VMs take the default of a CPU of one
+/// kind ([`crate::create::cpus_for`]).
+pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
+    None
+}
+
 /// The host's RAM in MiB, where the host says.
 pub fn memory_mib() -> Option<u64> {
     memory_status().map(|m| m.ullTotalPhys / (1024 * 1024))
