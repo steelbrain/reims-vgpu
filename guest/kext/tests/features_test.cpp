@@ -131,7 +131,7 @@ constexpr uint64_t kManagedAtCopy = RGFX_FEATURE_MANAGED_AT_COPY;
 // A bit the wire does not name: FEATURES_LO bit 10, which it keeps reserved.
 constexpr uint64_t kUnnamed = 1ull << 10;
 // Every bit the wire names from bit 3 that the kext does not carry out yet.
-constexpr uint64_t kNotCarried = RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_CONSUMED_DOORBELL |
+constexpr uint64_t kNotCarried = RGFX_FEATURE_CONSUMED_DOORBELL |
                                  RGFX_FEATURE_CB_PARTS |
                                  RGFX_FEATURE_QUEUE_VECTORS | (k16K & ~k16KCarried) |
                                  (kDisplayPower & ~kDisplayPowerCarried) |
@@ -155,6 +155,9 @@ constexpr uint64_t kPages = RGFX_FEATURE_PAGES_BUFFERS;
 // Its bundle writes its encoders' barrierAfterQueueStages:beforeStages: as ops, which needs
 // nothing of the kext.
 constexpr uint64_t kQueueBarrier = RGFX_FEATURE_QUEUE_BARRIER;
+// Its bundle makes its queues quiet, their CB_SCHEDULED raising only where a buffer wants it or a
+// thread asks for it, which needs nothing of the kext but the queue flag it grants.
+constexpr uint64_t kQuiet = RGFX_FEATURE_QUIET_SCHEDULED;
 constexpr uint64_t kOrder = RGFX_FEATURE_SURFACE_ORDER;
 constexpr uint64_t kIcb = RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS;
 constexpr uint64_t kUnshared = RGFX_FEATURE_UNSHARED_QUEUES;
@@ -216,7 +219,7 @@ constexpr uint64_t kPipelineAnswers = RGFX_FEATURE_PIPELINE_ANSWERS;
 constexpr uint64_t kBufferEscaped = RGFX_FEATURE_BUFFER_ESCAPED;
 // Its bundle asks the host to fill a cached surface's device cache again after a CPU's unlock.
 constexpr uint64_t kSurfaceRefill = RGFX_FEATURE_SURFACE_REFILL;
-constexpr uint64_t kCarried = kQueueBarrier | kPages | kOrder | kIcb | kUnshared | kManaged |
+constexpr uint64_t kCarried = kQuiet | kQueueBarrier | kPages | kOrder | kIcb | kUnshared | kManaged |
                               kHeaps | kRoom |
                               kSlots | kCommits | kDeferred | kTime | kTextureSlabs |
                               kBufferSlabs | kSmallIds | kColor | kMesh | kShares | kOpenCL |
@@ -677,11 +680,14 @@ int main()
 	check(rgfxFeatureWord(0, kRgfxOfferedFeatures) == 0,
 	      "bits 0 to 2 come from the offer, not the read-back");
 
-	// Queue flags: granted only where the word holds their feature, so none: the kext takes
-	// neither queue feature.
+	// Queue flags: granted only where the word holds their feature, so QUIET_SCHEDULED alone: the
+	// kext takes it and not CONSUMED_DOORBELL.
 	const uint32_t both = RGFX_QUEUE_QUIET_SCHEDULED | RGFX_QUEUE_CONSUMED_DOORBELL;
-	check(rgfxQueueFlagsGranted(both, rgfxFeatureWord(kRgfxOfferedFeatures | kNew, kNew)) == 0,
-	      "no flag is granted while the kext takes no queue feature");
+	check(rgfxQueueFlagsGranted(both, rgfxFeatureWord(kRgfxOfferedFeatures | kNew, kNew)) ==
+	          RGFX_QUEUE_QUIET_SCHEDULED,
+	      "QUIET_SCHEDULED alone is granted: the kext takes no other queue feature");
+	check(rgfxQueueFlagsGranted(both, rgfxFeatureWord(kRgfxOfferedFeatures, 0)) == 0,
+	      "nothing on a host that offers neither");
 	check(rgfxQueueFlagsGranted(both, RGFX_FEATURE_QUIET_SCHEDULED) == RGFX_QUEUE_QUIET_SCHEDULED,
 	      "QUIET_SCHEDULED with its feature");
 	check(rgfxQueueFlagsGranted(both, RGFX_FEATURE_CONSUMED_DOORBELL) ==

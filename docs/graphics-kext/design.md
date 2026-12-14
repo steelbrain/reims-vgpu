@@ -2643,10 +2643,16 @@ only where no negotiation can carry it.
   the buffer (one that comes once the record is posted raises the vector then,
   posting nothing), or the ring's `raise_all` is nonzero; any other is posted
   with `armed` left as it was, so the next record that raises wakes the
-  process for both (`ring.rs`'s module doc). No kext takes it yet. No host
-  offers the others yet, the kext takes none of them, and the host carries out
-  none of their queue flags: each lands with its feature, which says what it
-  changes.
+  process for both (`ring.rs`'s module doc). Both kexts take it and grant the
+  flag; the bundle asks it for each queue where the word also holds
+  `SCHEDULED_ASK`, writes `RGFX_OP_SCHEDULED_WANTED` before a buffer's ask for
+  its submission where the buffer has a scheduled handler or waiter at its
+  commit (a present's handler among them), posts `SCHEDULED_ASK` for every
+  thread that waits for a quiet buffer's scheduling, and reads a committed
+  buffer's status as Scheduled where its record is on the ring not yet taken
+  (`RgfxCommandQueue`'s `quiet`). No host offers the others yet,
+  the kext takes none of them, and the host carries out none of their queue
+  flags: each lands with its feature, which says what it changes.
 - Bit 9 is `IMPORT_ADDRESSES_LATER`: a pages block's `SURFACE_PAGES` is
   answered before the host gives the block's view its address, and the host
   places the buffers over the block ("Import addresses", below). A host offers

@@ -150,6 +150,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// buffer waits for nothing, not at its platform's submission. NO by default.
 @property(nonatomic) BOOL asksScheduled;
 
+/// Whether the kext granted it RGFX_QUEUE_QUIET_SCHEDULED at its create: a CB_SCHEDULED of its
+/// raises the queue's vector only where its buffer asks for it (RGFX_OP_SCHEDULED_WANTED, written
+/// where the buffer has a scheduled handler or waiter at its commit) or a thread asks for it
+/// (RGFX_CMD_SCHEDULED_ASK, posted where a thread waits for its scheduling); the others reach
+/// the process at the next record that raises, and a buffer's status reads them off the ring
+/// meanwhile. NO by default.
+@property(nonatomic) BOOL quiet;
+
 /// Whether its command buffers start their streams with the guest's times
 /// (RGFX_OP_GUEST_TIMES: made, committed and posted, on the guest's clock), where the device's
 /// word holds RGFX_FEATURE_GUEST_TIMES, a diagnostic the host splits the time before it takes

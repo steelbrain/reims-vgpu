@@ -223,6 +223,16 @@ bool RgfxReplyReader::armAndCheck()
 
 bool RgfxReplyReader::holdsSubmitted(uint64_t seqno)
 {
+	return holds(seqno, true);
+}
+
+bool RgfxReplyReader::holdsScheduled(uint64_t seqno)
+{
+	return holds(seqno, false);
+}
+
+bool RgfxReplyReader::holds(uint64_t seqno, bool submitted)
+{
 	if (m_header == nullptr)
 		return false;
 	std::lock_guard<std::mutex> guard(m_lock);
@@ -244,7 +254,7 @@ bool RgfxReplyReader::holdsSubmitted(uint64_t seqno)
 		const uint32_t least = type == RGFX_MSG_PAD ? kPadBytes : kHeaderBytes;
 		if (size % kMsgAlign != 0 || size < least || size > m_dataSize)
 			return false;
-		if (type == RGFX_EVT_CB_SUBMITTED || type == RGFX_EVT_CB_SCHEDULED ||
+		if ((submitted && type == RGFX_EVT_CB_SUBMITTED) || type == RGFX_EVT_CB_SCHEDULED ||
 		    type == RGFX_EVT_CB_COMPLETE) {
 			RgfxMsgHeader header = {};
 			readBytes(m_data, offset, &header, sizeof(header));

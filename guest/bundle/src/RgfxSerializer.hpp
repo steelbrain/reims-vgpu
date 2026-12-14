@@ -265,6 +265,8 @@ struct RgfxCreated {
 	/// at its CPU copy's (createManagedBuffer, managedAtCopy), which goes back with the copy, never
 	/// through this answer (refused, releaseAddress).
 	bool sharesAddress = false;
+	/// A queue's (createQueue): the RGFX_QUEUE_* flags the kext granted it, 0 for none.
+	uint32_t queueFlags = 0;
 };
 
 /// A rasterization rate map's descriptor (MTLRasterizationRateMapDescriptor) as RATE_MAP_CREATE
@@ -363,11 +365,12 @@ public:
 
 	/// Where queues open: `open` hands the device the queue a createQueue() describes (the
 	/// accelerator kext's QUEUE_CREATE), with its count, and answers whether the device took
-	/// it. With one set, createQueue() posts nothing on the ring; with none, it posts the
-	/// create alone, with no count, as a kext that did not take QUEUE_COUNT does. Called with
-	/// `context`.
+	/// it, writing the RGFX_QUEUE_* flags the kext granted the queue to `granted` (0 for none).
+	/// With one set, createQueue() posts nothing on the ring; with none, it posts the create
+	/// alone, with no count and no flag, as a kext that did not take QUEUE_COUNT does. Called
+	/// with `context`.
 	typedef bool (*QueueOpenFn)(void *context, const RgfxQueueCreate &queue,
-	                            uint32_t maxCommandBufferCount);
+	                            uint32_t maxCommandBufferCount, uint32_t *granted);
 	void setQueueOpener(QueueOpenFn open, void *context);
 
 	/// Where queues close: `close` hands the device the end of the queue `obj_id` (the

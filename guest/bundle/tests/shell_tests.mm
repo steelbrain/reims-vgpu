@@ -12328,7 +12328,8 @@ void test_refused_queue_create_is_nil()
 	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
 	RgfxIdSpace &ids = *new RgfxIdSpace();
 	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	ser.setQueueOpener([](void *, const RgfxQueueCreate &, uint32_t) { return false; }, nullptr);
+	ser.setQueueOpener([](void *, const RgfxQueueCreate &, uint32_t, uint32_t *) { return false; },
+	                   nullptr);
 	TestRing submit(0x8000);
 	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
 
@@ -13982,6 +13983,155 @@ std::pair<uint64_t, int> postedAsks(QueueFixture &f, int ms)
 	return {0, -1};
 }
 
+// How many RGFX_OP_SCHEDULED_WANTED ops the command buffer message `bytes` holds, each before
+// any RGFX_OP_SUBMITTED; -1 where one comes after it, or the stream does not parse.
+int scheduledWantedOps(const std::vector<uint8_t> &bytes)
+{
+	int n = 0;
+	bool asked = false;
+	size_t at = RGFX_COMMAND_BUFFER_OPS_OFFSET;
+	while (at + sizeof(RgfxOpHeader) <= bytes.size()) {
+		RgfxOpHeader op = {};
+		std::memcpy(&op, bytes.data() + at, sizeof(op));
+		if (op.len < RGFX_OP_BODY_OFFSET || at + op.len > bytes.size())
+			return -1;
+		if (op.tag == RGFX_OP_SUBMITTED)
+			asked = true;
+		if (op.tag == RGFX_OP_SCHEDULED_WANTED) {
+			if (asked || op.len != RGFX_OP_BODY_OFFSET)
+				return -1;
+			n++;
+		}
+		at += op.len;
+	}
+	return n;
+}
+
+// The next command buffer message `f`'s queue posts, waiting up to `ms` for it: its seqno and
+// how many RGFX_OP_SCHEDULED_WANTED ops it holds (scheduledWantedOps); 0 and -2 where none comes.
+std::pair<uint64_t, int> postedWants(QueueFixture &f, int ms)
+{
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	for (int i = 0; i <= ms;) {
+		if (!f.submit.next(&h, &bytes)) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			i++;
+		} else if (h.type == RGFX_CMD_COMMAND_BUFFER) {
+			return {h.seqno, scheduledWantedOps(bytes)};
+		}
+	}
+	return {0, -2};
+}
+
+// The host's raise of `ring`'s vector where the guest armed it, posting nothing, as its answer
+// to a want of a record it posted quiet.
+void hostRaise(TestRing &ring, FakeKext &kext)
+{
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	uint32_t *armed = reinterpret_cast<uint32_t *>(ring.mem.data() +
+	                                               __builtin_offsetof(RgfxRingHeader, armed));
+	if (__atomic_exchange_n(armed, 0u, __ATOMIC_SEQ_CST) == 1)
+		kext.wake();
+}
+
+// A queue the kext granted RGFX_QUEUE_QUIET_SCHEDULED is quiet. Its buffer with no scheduled
+// handler or waiter at its commit asks nothing of its CB_SCHEDULED; one with a scheduled handler
+// asks once (RGFX_OP_SCHEDULED_WANTED), before its ask for its submission; a queue not granted the
+// flag asks nothing. A committed buffer of a quiet queue whose record is on its ring, posted with
+// no raise, reads Scheduled; a thread that waits for its scheduling posts its
+// RGFX_CMD_SCHEDULED_ASK, and returns once the host raises the ring's vector at the ask.
+void test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits()
+{
+	@autoreleasepool {
+	const RgfxSerializer::QueueOpenFn quietOpener = [](void *, const RgfxQueueCreate &, uint32_t,
+	                                                   uint32_t *granted) {
+		*granted = RGFX_QUEUE_QUIET_SCHEDULED;
+		return true;
+	};
+	for (int quiet = 0; quiet < 2; quiet++) {
+		QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quiet ? quietOpener : nullptr,
+		               nullptr);
+		CHECK(f.queue.quiet == (quiet == 1));
+		f.queue.asksScheduled = YES;
+		f.queue.asksSubmitted = YES;
+
+		id<MTLCommandBuffer> plain = [f.queue commandBuffer];
+		[plain commit];
+		std::pair<uint64_t, int> posted = postedWants(f, 1000);
+		CHECK(posted.first != 0 && posted.second == 0);
+
+		id<MTLCommandBuffer> handled = [f.queue commandBuffer];
+		[handled addScheduledHandler:^(id<MTLCommandBuffer>) {
+		}];
+		[handled commit];
+		posted = postedWants(f, 1000);
+		CHECK(posted.first != 0 && posted.second == quiet);
+	}
+
+	QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quietOpener, nullptr);
+	f.queue.asksScheduled = YES;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	thread.add([f.queue sharedReplyReader]);
+	// Asleep in the kext with the ring armed: a record posted with no raise stays on the ring.
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	[cb commit];
+	std::pair<uint64_t, int> posted = postedWants(f, 1000);
+	const uint64_t seqno = posted.first;
+	CHECK(seqno != 0 && posted.second == 0);
+	CHECK(cb.status == MTLCommandBufferStatusCommitted);
+	// Posted quiet: on the ring with no raise, so the completion thread sleeps on.
+	RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
+	CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+	CHECK(cb.status == MTLCommandBufferStatusScheduled);
+	// A thread waits: its ask goes on the ring, and the host raises the vector at it.
+	std::atomic<int> asks{0};
+	std::atomic<int> others{0};
+	std::thread host([&] {
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		for (int i = 0; i < 5000 && asks.load() == 0; i++) {
+			if (!f.submit.next(&h, &bytes)) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+			if (h.type != RGFX_CMD_SCHEDULED_ASK) {
+				std::fprintf(stderr, "quiet asks: message type 0x%x seqno %llu before the ask\n",
+				             h.type, (unsigned long long)h.seqno);
+				others.fetch_add(1);
+				continue;
+			}
+			RgfxScheduledAsk ask = {};
+			CHECK(bytes.size() == sizeof(ask));
+			memcpy(&ask, bytes.data(), sizeof(ask));
+			CHECK(ask.cb_obj_id == cbObjId && ask.cb_seqno == seqno);
+			CHECK(h.seqno > seqno);
+			asks.fetch_add(1);
+		}
+		hostRaise(f.completion, *kext);
+	});
+	[cb waitUntilScheduled];
+	host.join();
+	if (asks.load() != 1)
+		std::fprintf(stderr, "quiet asks: %d asks, %d other messages, status %d\n", asks.load(),
+		             others.load(), (int)cb.status);
+	CHECK(asks.load() == 1);
+	CHECK(cb.status == MTLCommandBufferStatusScheduled);
+	RgfxCbComplete done = cbComplete(seqno, cbObjId);
+	hostPost(f.completion, *kext, &done, sizeof(done));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
 // Once a buffer of a queue presents a drawable, that buffer and every buffer the queue commits
 // after it ask for their submission (RGFX_OP_SUBMITTED, once each) where the device answers it,
 // so the host schedules them at their take where they wait for nothing, as Metal schedules such a
@@ -14786,7 +14936,9 @@ void test_queue_count_goes_with_its_create_and_only_command_buffer_waits()
 	@autoreleasepool {
 	static std::vector<uint32_t> handed;
 	handed.clear();
-	const RgfxSerializer::QueueOpenFn opener = [](void *, const RgfxQueueCreate &, uint32_t count) {
+	const RgfxSerializer::QueueOpenFn opener = [](void *, const RgfxQueueCreate &, uint32_t count,
+	                                              uint32_t *granted) {
+		*granted = 0;
 		handed.push_back(count);
 		return true;
 	};
@@ -24432,6 +24584,7 @@ int main(int argc, char **argv)
 		test_present_drawable();
 		test_a_present_holds_the_queue_s_later_buffers_until_it_is_scheduled();
 		test_a_queue_that_presents_asks_for_its_buffers_submission();
+		test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits();
 		test_submitted_before_scheduled();
 		test_waiting_asks_for_its_scheduling();
 		test_submitted_at_the_doorbell_wakes_no_thread();

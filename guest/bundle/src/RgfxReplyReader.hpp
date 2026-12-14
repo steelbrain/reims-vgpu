@@ -185,6 +185,11 @@ public:
 	/// with no wake of the completion thread (RgfxCmdBuffer's rgfxPost).
 	bool holdsSubmitted(uint64_t seqno);
 
+	/// Whether the ring holds, among the records not yet taken, the host's word that the command
+	/// buffer submitted at `seqno` is scheduled: its RGFX_EVT_CB_SCHEDULED, or the CB_COMPLETE
+	/// that stands for one. Reads as holdsSubmitted reads.
+	bool holdsScheduled(uint64_t seqno);
+
 	/// The most records holdsSubmitted reads.
 	static constexpr uint32_t kLookRecords = 64;
 
@@ -226,6 +231,9 @@ public:
 	bool awaitingReflection(uint64_t seqno);
 
 private:
+	/// holdsSubmitted (`submitted`) or holdsScheduled: the record of `seqno` among the records not
+	/// yet taken.
+	bool holds(uint64_t seqno, bool submitted);
 	/// One event listener: its obj_id and its handler, kept by token.
 	struct EventListener {
 		uint64_t obj_id;

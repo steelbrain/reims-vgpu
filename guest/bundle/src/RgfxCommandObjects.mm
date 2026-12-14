@@ -886,6 +886,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	                                                       device:device
 	                                                   serializer:serializer];
 	if (q != nil) {
+		q.quiet = (created.queueFlags & RGFX_QUEUE_QUIET_SCHEDULED) != 0;
 		q->_traceId = RgfxNextTraceObjectId();
 		q->_submitRing = submitRing;
 		q->_ids = ids;
@@ -1872,6 +1873,9 @@ enum RgfxStage : unsigned {
 	BOOL _waitsSubmitted;
 	// It asks the host for its submission (RGFX_OP_SUBMITTED), so its post expects CB_SUBMITTED.
 	BOOL _asksSubmitted;
+	// It had a scheduled handler or waiter at its commit: on a quiet queue it asks the host to
+	// raise its CB_SCHEDULED (RGFX_OP_SCHEDULED_WANTED).
+	BOOL _wantsScheduled;
 	// Its queue's submission ring, which its message and a waiting thread's ask of its scheduling
 	// go on; and where that ask is (kRgfxAsk*: a thread waits, the message is on the ring), so the
 	// one of the two that comes second posts it, once (rgfxAskScheduled).
@@ -2435,6 +2439,9 @@ enum RgfxStage : unsigned {
 		// and runs nothing of the app's: it runs where it is seen too, whatever its completion
 		// runs, so a buffer with only a completed handler pays the completion queue's wake once.
 		_schedulesWhereSeen = _scheduledHandlers.count == 0;
+		// On a quiet queue, one whose scheduling runs something of the app's asks the host to
+		// raise its CB_SCHEDULED (RGFX_OP_SCHEDULED_WANTED).
+		_wantsScheduled = _scheduledHandlers.count != 0 || _scheduledWaiters.count != 0;
 	}
 	// Committed before the host can see it, so a completion never finds an older status.
 	_status.store(MTLCommandBufferStatusCommitted);
@@ -2477,6 +2484,10 @@ enum RgfxStage : unsigned {
 		// So does every buffer of a queue that presents, so the host schedules it at its take
 		// where it waits for nothing, as Metal schedules it at its commit (PRESENT HOLD).
 		_asksSubmitted = (_waitsSubmitted || [queue rgfxPresents]) && queue.asksSubmitted;
+		// Before the ask for its submission, which the host answers at the doorbell only where
+		// it is the stream's last op.
+		if (_wantsScheduled && queue.quiet)
+			_encoder->appendScheduledWanted();
 		if (_asksSubmitted)
 			_encoder->appendSubmitted();
 	}
@@ -3296,9 +3307,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // posts the record at the ask where the buffer waits for nothing, not once its platform has
 // submitted the buffer's work, which took 1.3 to 1.5 ms of each of the GPU process's waits during
 // a window's resize on a 780M host (11-09).
+//
+// On a quiet queue (RgfxCommandQueue's quiet) the host raises a buffer's CB_SCHEDULED only where
+// it is asked for, so every waiter asks, a buffer that asked for its submission too: the host
+// then raises the record once posted, or at the ask where it is posted already.
 - (void)rgfxAskScheduled
 {
-	if (_reader == nullptr || _asksSubmitted || !_queue.asksScheduled || _scheduledReached.load())
+	if (_reader == nullptr || (_asksSubmitted && !_queue.quiet) || !_queue.asksScheduled ||
+	    _scheduledReached.load())
 		return;
 	const uint32_t prior = _scheduledAsk.fetch_or(kRgfxAskWanted, std::memory_order_acq_rel);
 	if ((prior & (kRgfxAskWanted | kRgfxAskPosted)) == kRgfxAskPosted)
@@ -3481,9 +3497,15 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 {
 	return _retained;
 }
+// On a quiet queue, a committed buffer whose CB_SCHEDULED is on its ring, not yet taken, reads
+// Scheduled: the record raised nothing, and reaches the process at the next that does.
 - (MTLCommandBufferStatus)status
 {
-	return _status.load();
+	const MTLCommandBufferStatus status = _status.load();
+	if (status == MTLCommandBufferStatusCommitted && _queue.quiet && _reader != nullptr &&
+	    _reader->holdsScheduled(_seqno))
+		return MTLCommandBufferStatusScheduled;
+	return status;
 }
 - (NSError *)error
 {
@@ -3808,12 +3830,22 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 {
 	if (block == nil)
 		return;
+	bool waits = false;
+	bool committed = false;
 	{
 		std::lock_guard<std::mutex> hold(_handlersLock);
 		if (!_scheduledWaitersDone) {
 			[_scheduledWaiters addObject:[block copy]];
-			return;
+			waits = true;
+			committed = _committed;
 		}
+	}
+	// Committed already, it is asked for as a waiting thread asks (rgfxAskScheduled); before its
+	// commit, the commit asks with its op (RGFX_OP_SCHEDULED_WANTED, on a quiet queue).
+	if (waits) {
+		if (committed)
+			[self rgfxAskScheduled];
+		return;
 	}
 	block(self);
 }

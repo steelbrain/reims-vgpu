@@ -83,6 +83,10 @@ struct RgfxKextLink {
 	bool gpuTime = false;
 	// Whether the kext takes a queue's count with its create (kRgfxKextFeatureQueueCount).
 	bool queueCount = false;
+	// Whether each queue asks to be quiet (RGFX_QUEUE_QUIET_SCHEDULED): where the device's word
+	// holds QUIET_SCHEDULED, and SCHEDULED_ASK, by which a thread that waits for a quiet record
+	// has it raise.
+	bool quiet = false;
 };
 
 // The connection of the link at `context`, for a call into the kext, once the destroys the
@@ -803,19 +807,26 @@ void rgfxKextQueueCloser(void *context, RgfxObjId objId)
 }
 
 // The serializer's queue opener: the kext posts the queue's create on the control ring and
-// returns once the device has its rings. Where the kext takes it (kRgfxKextFeatureQueueCount), the
-// queue's count goes as the eighth input, after a seventh of no flag wanted, and the kext answers
-// a second output, the flags granted; it carries the count where the device took QUEUE_COUNT.
-bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q, uint32_t maxCommandBufferCount)
+// returns once the device has its rings. The flags wanted, RGFX_QUEUE_QUIET_SCHEDULED where the
+// link's queues are quiet, go as the seventh input, and the kext answers a second output, the
+// flags granted, written to `granted`; where the kext takes it (kRgfxKextFeatureQueueCount), the
+// queue's count goes as the eighth, which it carries where the device took QUEUE_COUNT. With
+// neither, six inputs, as a kext before the flags takes them.
+bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q, uint32_t maxCommandBufferCount,
+                         uint32_t *granted)
 {
 	io_connect_t conn = rgfxKextConn(context);
-	const bool counted = static_cast<RgfxKextLink *>(context)->queueCount;
+	const auto *link = static_cast<RgfxKextLink *>(context);
+	const bool counted = link->queueCount;
+	const uint32_t wanted = link->quiet ? RGFX_QUEUE_QUIET_SCHEDULED : 0;
+	const bool flagged = counted || wanted != 0;
 	uint64_t in[8] = {q.obj_id, q.submit_offset, q.complete_offset, q.submit_data_size,
-	                  q.complete_data_size, q.priority, 0, maxCommandBufferCount};
+	                  q.complete_data_size, q.priority, wanted, maxCommandBufferCount};
 	uint64_t out[2] = {~0ull, 0};
-	uint32_t outCount = counted ? 2 : 1;
+	uint32_t outCount = flagged ? 2 : 1;
 	kern_return_t kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodQueueCreate, in,
-	                                             counted ? 8 : 6, out, &outCount);
+	                                             counted ? 8 : flagged ? 7 : 6, out, &outCount);
+	*granted = flagged && kr == KERN_SUCCESS ? static_cast<uint32_t>(out[1]) : 0;
 	return kr == KERN_SUCCESS && out[0] == RGFX_STATUS_OK;
 }
 } // namespace
@@ -1350,6 +1361,8 @@ RGFX_LOG_UNRECOGNIZED
 	_serializer = new RgfxSerializer(*_controlRing, _ids);
 	_link.serializer = _serializer;
 	_link.queueCount = (_caps.kextFeatures() & kRgfxKextFeatureQueueCount) != 0;
+	_link.quiet = (_caps.features() & RGFX_FEATURE_QUIET_SCHEDULED) != 0 &&
+	              (_caps.features() & RGFX_FEATURE_SCHEDULED_ASK) != 0;
 	_serializer->setQueueOpener(&rgfxKextQueueOpener, connContext);
 	_serializer->setQueueCloser(&rgfxKextQueueCloser, connContext);
 	_serializer->setAsker(&rgfxKextAsk, connContext);

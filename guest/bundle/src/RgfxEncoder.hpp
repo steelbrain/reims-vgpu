@@ -639,6 +639,9 @@ public:
 	/// RGFX_FEATURE_CB_SUBMITTED): it posts RGFX_EVT_CB_SUBMITTED ahead of the buffer's other
 	/// records.
 	void appendSubmitted() { appendOp(RGFX_OP_SUBMITTED); }
+	/// Asks the host to raise the buffer's CB_SCHEDULED on its quiet queue
+	/// (`RGFX_OP_SCHEDULED_WANTED`, RgfxCommandQueue's quiet).
+	void appendScheduledWanted() { appendOp(RGFX_OP_SCHEDULED_WANTED); }
 	/// Puts the `count` `RGFX_OP_SURFACE_USE` ops of bodies `uses` at the op stream's start,
 	/// before its first encoder, where the host reads them before the buffer's work.
 	void prependSurfaceUses(const RgfxOpSurfaceUse *uses, size_t count);

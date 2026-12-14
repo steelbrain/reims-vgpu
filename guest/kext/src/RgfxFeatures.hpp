@@ -8,6 +8,10 @@
 // bundle carry out, masked by the offer, and reads back the ones the host took. A host older than
 // the registers reads them as 0, so nothing from bit 3 is taken there. Of those bits the kext and
 // its bundle carry out these:
+//  - QUIET_SCHEDULED (bit 3): the bundle asks for each queue RGFX_QUEUE_QUIET_SCHEDULED, which the
+//    kext grants (rgfxQueueFlagsGranted), and writes RGFX_OP_SCHEDULED_WANTED into a command
+//    buffer that has a scheduled handler or waiter at its commit, and SCHEDULED_ASK for one waited
+//    on later, so the host raises a buffer's CB_SCHEDULED only where something waits for it;
 //  - QUEUE_BARRIER (bit 5): the bundle writes RGFX_OP_QUEUE_BARRIER at each of its encoders'
 //    barrierAfterQueueStages:beforeStages:, which the host carries out on the encoder at its
 //    place, in place of the fences its queues kept for them, which needs nothing of the kext;
@@ -259,6 +263,7 @@ constexpr uint64_t kRgfxOfferedFeatures =
 // The bits from bit 3 the kext and its bundle carry out, which the framebuffer writes to
 // DRIVER_FEATURES where the host offers them.
 constexpr uint64_t kRgfxCarriedFeatures =
+    RGFX_FEATURE_QUIET_SCHEDULED |
     RGFX_FEATURE_QUEUE_BARRIER | RGFX_FEATURE_PAGES_BUFFERS | RGFX_FEATURE_SURFACE_ORDER |
     RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS | RGFX_FEATURE_UNSHARED_QUEUES |
     RGFX_FEATURE_MANAGED_AT_OFFSET | RGFX_FEATURE_HEAP_OVER_PAGES | RGFX_FEATURE_SUBMIT_ROOM |

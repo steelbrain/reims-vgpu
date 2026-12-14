@@ -163,7 +163,9 @@ RgfxCreated RgfxSerializer::createQueue(uint64_t submit_offset, uint64_t complet
 	msg.priority = priority;
 	msg.vector = vector;
 	if (m_queueOpen != nullptr) {
-		out.posted = m_queueOpen(m_queueOpenContext, msg, max_command_buffer_count);
+		uint32_t granted = 0;
+		out.posted = m_queueOpen(m_queueOpenContext, msg, max_command_buffer_count, &granted);
+		out.queueFlags = out.posted ? granted : 0;
 		return out;
 	}
 	out.posted = m_control.tryPost(RGFX_CMD_QUEUE_CREATE, &msg, sizeof(msg), &out.seqno);
