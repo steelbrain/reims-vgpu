@@ -11,6 +11,24 @@
 //! does where the driver lists no H.264 High encoder, which makes the tests'
 //! streams (`super::gpu::encoder`).
 //!
+//! **The rings each test holds.** radeonsi's VA-API context is compute-only: the VA driver asks
+//! for one where the screen prefers compute for multimedia, as radeonsi's does, and radeonsi puts
+//! such a context on a compute ring wherever the kernel lists one, on the graphics ring only on
+//! GFX6, on a Raven without VRAM or where the kernel lists no compute ring (**read** in Mesa
+//! 26.3.1: `src/gallium/frontends/va/context.c` line 206,
+//! `src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c` line 632 and `gfx/si_gfx_context.c` lines
+//! 94-100). So the copies of `vaGetImage` and `vaPutImage`, and an encode's upload through its
+//! input's derived image, run on a compute ring, and the tests that time them hold the compute
+//! rings as well as the graphics ring ([`COPY_RINGS`]). With the graphics ring alone held, such a
+//! copy waits only behind something of the process unmapped after the spin began: the kernel
+//! makes that unmap's page-table update wait for the spin, and the copy wait for the update
+//! (docs/video/bugs.md, B92, U23; docs/video/vaapi.md, "The display's calls"). The tests unmap
+//! nothing then, so whether a hold of the graphics ring alone reached the copy turned on what the
+//! driver happened to free meanwhile: on a Radeon 780M (Hawk Point, 1002:1900; Mesa 26.3.2,
+//! 2026-12-14), one build, the concealment copy and the encode got through it in each run on an
+//! idle host and in runs of the whole set, each test over in 0.07 to 0.55 s, and failed by their
+//! deadline in runs on a loaded host, in 1.9 to 2.4 s (**measured**, docs/video/bugs.md, B78).
+//!
 //! A timed call counts only where the first spin was holding the GPU through it: it begins with
 //! more of the hold left than its deadline and slack ([`Spin::left`]), and the spin has not ended
 //! as it returns. A host under load can spend the hold's bound before the call is made, or while
@@ -56,29 +74,40 @@ const ATTEMPTS: usize = 3;
 /// rings, so that radeonsi's processing finds none free.
 const COMPUTE_SPINS: usize = 16;
 
+/// The rings the tests of radeonsi's copies and uploads hold: the compute rings, which its
+/// compute-only VA-API context runs them on, and the graphics ring, which it runs them on where
+/// the kernel lists no compute ring (module docs).
+const COPY_RINGS: [(Ring, usize); 2] = [(Ring::Graphics, 1), (Ring::Compute, COMPUTE_SPINS)];
+
 fn node() -> String {
     std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into())
 }
 
-/// `count` spins on `ring` of the display's GPU, the first begun; `None`
-/// where no spin holds the GPU, as its answer says, which is printed.
-fn held(ring: Ring, count: usize) -> Option<Vec<Spin>> {
+/// The spins `rings` names, `count` on each `ring` of the display's GPU, in that order, the first
+/// on each ring begun and the rest queued; `None` where no spin holds the GPU, as its answer says,
+/// which is printed.
+fn held(rings: &[(Ring, usize)]) -> Option<Vec<Spin>> {
     let node = node();
-    let mut spins = Vec::with_capacity(count);
-    for _ in 0..count {
-        match Spin::new(&node, ring) {
-            Ok(spin) => spins.push(spin),
-            Err(NoSpin::Unheld(why)) => {
-                eprintln!(
-                    "no spin holds {node}, as its answer says, so this test does not apply: {why}"
-                );
-                return None;
+    let mut spins = Vec::new();
+    let mut firsts = Vec::new();
+    for &(ring, count) in rings {
+        for n in 0..count {
+            match Spin::new(&node, ring) {
+                Ok(spin) => spins.push(spin),
+                Err(NoSpin::Unheld(why)) => {
+                    eprintln!(
+                        "no spin holds {node}, as its answer says, so this test does not apply: \
+                         {why}"
+                    );
+                    return None;
+                }
+                Err(NoSpin::Failed(why)) => panic!("a spin: {why}"),
             }
-            Err(NoSpin::Failed(why)) => panic!("a spin: {why}"),
+            firsts.push(n == 0);
         }
     }
-    for (n, spin) in spins.iter().enumerate() {
-        let queued = if n == 0 { spin.hold() } else { spin.queue() };
+    for (spin, first) in spins.iter().zip(firsts) {
+        let queued = if first { spin.hold() } else { spin.queue() };
         queued.expect("a spin queued");
     }
     Some(spins)
@@ -204,7 +233,8 @@ impl Drop for Restore {
     }
 }
 
-/// The way back by `vaGetImage`, which waits for the graphics ring: the
+/// The way back by `vaGetImage`, whose copy waits for the ring it runs on,
+/// a compute ring or the graphics ring ([`COPY_RINGS`]): the
 /// read back fails by its deadline, and the next at once; the display's
 /// other calls fail by theirs while the copy is in the driver; and the
 /// decoder's pool is kept until the GPU is let go and the copy returns.
@@ -223,7 +253,7 @@ fn a_get_image_read_back_on_a_held_gpu_fails_by_its_deadline() {
         let frames = decoded(&mut decoder, &samples);
         // The surface's own wait: the frame's deadline is left to its read back.
         frames[0].surface.sync().expect("the decode");
-        let Some(spins) = held(Ring::Graphics, 1) else {
+        let Some(spins) = held(&COPY_RINGS) else {
             return Ok(());
         };
         let what = "the read back by vaGetImage";
@@ -248,7 +278,8 @@ fn a_get_image_read_back_on_a_held_gpu_fails_by_its_deadline() {
 }
 
 /// The copy that conceals a missing reference, by `vaGetImage` then
-/// `vaPutImage`: it fails by its deadline, and the next at once.
+/// `vaPutImage`, with the rings their copies run on held ([`COPY_RINGS`]):
+/// it fails by its deadline, and the next at once.
 #[test]
 #[ignore = "needs an AMD GPU: run on the VA-API host"]
 fn a_concealment_copy_on_a_held_gpu_fails_by_its_deadline() {
@@ -259,7 +290,7 @@ fn a_concealment_copy_on_a_held_gpu_fails_by_its_deadline() {
         let from = pool.get().expect("a surface");
         let to = pool.get().expect("a surface");
         assert!(from.copy_to(&to).expect("a copy, the GPU free"), "no copy");
-        let Some(spins) = held(Ring::Graphics, 1) else {
+        let Some(spins) = held(&COPY_RINGS) else {
             return Ok(());
         };
         let what = "the concealment copy";
@@ -301,7 +332,7 @@ fn a_wait_in_sync_surface_on_a_held_gpu_fails_by_its_deadline() {
         let _restore = WithSyncSurface2;
         NO_SYNC_SURFACE2.set(true);
         run.run().expect("a run, the GPU free");
-        let Some(spins) = held(Ring::Compute, COMPUTE_SPINS) else {
+        let Some(spins) = held(&[(Ring::Compute, COMPUTE_SPINS)]) else {
             return Ok(());
         };
         let what = "the run waited for in vaSyncSurface";
@@ -316,8 +347,8 @@ fn a_wait_in_sync_surface_on_a_held_gpu_fails_by_its_deadline() {
 }
 
 /// An encode whose upload, by the input surface's derived image, waits
-/// for the graphics ring: the frame fails by its deadline, and the next
-/// at once.
+/// for the ring its copy runs on, a compute ring or the graphics ring
+/// ([`COPY_RINGS`]): the frame fails by its deadline, and the next at once.
 #[test]
 #[ignore = "needs an AMD GPU: run on the VA-API host"]
 fn an_encode_on_a_held_gpu_fails_by_its_deadline() {
@@ -330,7 +361,7 @@ fn an_encode_on_a_held_gpu_fails_by_its_deadline() {
         let second = noise(1);
         let coded = encoder.encode(&input(&first, 0)).expect("a frame taken");
         assert!(coded.iter().all(Result::is_ok), "an encode, the GPU free");
-        let Some(spins) = held(Ring::Graphics, 1) else {
+        let Some(spins) = held(&COPY_RINGS) else {
             return Ok(());
         };
         let (coded, took) =
@@ -365,6 +396,11 @@ fn an_encode_on_a_held_gpu_fails_by_its_deadline() {
 /// and context are kept until the GPU is let go and the call returns,
 /// after which a decoder decodes again.
 ///
+/// The graphics ring alone is held, and not the compute rings as the tests of
+/// radeonsi's copies hold them ([`COPY_RINGS`]): what this test times is the wait
+/// an unmap makes for every job of the process on any ring (U23), which the
+/// test makes itself by letting the decoder go once the spin holds the ring.
+///
 /// The picture is flat, its IDR a few kilobytes: the timed decode reads its
 /// access unit before it first waits, and the CPU work of a noise IDR's 6.2
 /// MB took 127 ms in a debug build (7 ms in a release one) and grew with
@@ -383,7 +419,7 @@ fn a_new_decoders_first_picture_after_a_free_on_a_held_gpu_fails_by_its_deadline
             .iter()
             .for_each(|frame| frame.sync().expect("a decode, the GPU free"));
         drop(frames);
-        let Some(spins) = held(Ring::Graphics, 1) else {
+        let Some(spins) = held(&[(Ring::Graphics, 1)]) else {
             return Ok(());
         };
         drop(before);

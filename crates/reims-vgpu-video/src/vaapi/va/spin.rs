@@ -2,9 +2,13 @@
 //! (`super::wait`): a Vulkan compute shader of one invocation that spins on
 //! a flag in host memory until the host sets it, on the GPU of the render
 //! node the test's display is on. Queued on a ring ahead of the driver's
-//! work, it holds that work back for as long: on the graphics queue, the
-//! ring radeonsi's video processing and image copies run on
-//! ([`Ring::Graphics`]), or on a compute queue ([`Ring::Compute`]).
+//! work, it holds that work back for as long: on the graphics queue
+//! ([`Ring::Graphics`]), or on a compute queue ([`Ring::Compute`]), the
+//! ring radeonsi's video processing and image copies run on wherever the
+//! kernel lists one, its VA-API context being compute-only (**read** in
+//! Mesa 26.3.1: `src/gallium/frontends/va/context.c` line 206 and
+//! `src/gallium/drivers/radeonsi/gfx/si_gfx_context.c` lines 94-100;
+//! `super::wait::held`'s module docs).
 //!
 //! The shader is SPIR-V, written here word by word ([`shader`]). The flag
 //! is host-visible memory the GPU reads and writes uncached
