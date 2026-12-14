@@ -1703,8 +1703,9 @@ fn no_copy(
         known_at(device, pin.at, length, private, named)
     });
     let at = |pin: Pin| known_at(device, pin.at, length, shared, Naming::Bytes(first));
-    let (block, offset, deallocator) = match pin.filter(|_| !two_copies).and_then(at) {
-        Some((block, offset)) => (block, offset, Some(Arc::clone(slot))),
+    // Whether the block was known before this make: not a copy made for it.
+    let (block, offset, deallocator, known) = match pin.filter(|_| !two_copies).and_then(at) {
+        Some((block, offset)) => (block, offset, Some(Arc::clone(slot)), true),
         None => {
             if let Some(pin) = pin
                 && copy.is_none()
@@ -1715,7 +1716,7 @@ fn no_copy(
             // GPU's writes ("Read-only memory").
             let mapping = (!o.read_only).then(|| device.known_blocks().mapping(first, length));
             match mapping.flatten() {
-                Some((block, offset)) => (block, offset, Some(Arc::clone(slot))),
+                Some((block, offset)) => (block, offset, Some(Arc::clone(slot)), true),
                 None => {
                     let held = Arc::clone(slot);
                     let then = move || run(&held);
@@ -1725,13 +1726,24 @@ fn no_copy(
                     };
                     let made = import_pages(device, sel, first, length, access, then);
                     let (block, offset) = made.ok_or(NilCause::Memory)?;
-                    (block, offset, None)
+                    (block, offset, None, false)
                 }
             }
         }
     };
     // A copy just made is the buffer's to hold from here (`super::copied::Fresh`).
     let _fresh = super::copied::Fresh(block.id);
+    // rt fills a device copy with the buffer's first bytes from the copy at the next commit of any
+    // command buffer: a copy made before the buffer may hold older bytes there, which are copied
+    // in from the pages first (`super::copied`'s docs, "Named to a device copy"); a copy made for
+    // it holds the pages' bytes as it is made.
+    if two_copies
+        && known
+        && let Some(copied) = super::copied::of(block.id)
+    {
+        let given = zero_from.map_or(length, |from| from.min(length));
+        super::copied::made(&copied, offset, given);
+    }
     let copy = copy.map(|(block, offset)| (block.id, offset));
     // In place in a known block whose writes are not dropped.
     let in_place = o.read_only && !super::copied::drops(block.id);
@@ -6778,6 +6790,104 @@ mod tests {
         };
         blit_and_wait(&queue, vec![copy]);
         assert_eq!(read(out.contents(), 64), [0x22; 64]);
+    }
+
+    /// A Managed buffer over a copy of host pages for the tests: `length` bytes at `pages`, their
+    /// pointer refused, so over a copy made for it, or over the copy made before it of those pages.
+    fn managed_over(device: &RtObj<RtDevice>, pages: HostPtr, length: u64) -> RtObj<RtBuffer> {
+        // SAFETY: the callers' memory, never freed.
+        let bytes = unsafe { HostRange::new(pages, length) };
+        POINTER_REFUSED.set(true);
+        let made = device.new_buffer_over_host_memory(OnFault::Return, bytes, MANAGED << 4, None);
+        POINTER_REFUSED.set(false);
+        let managed = made.expect("never a raise");
+        let managed = managed.expect("a Managed buffer over a copy");
+        assert!(managed.copied().is_some(), "over a copy");
+        managed
+    }
+
+    /// The block of a known import of the `length` bytes at `pages`, their pointer refused, so a
+    /// copy of them (`import_known`, as a pages block's view is), which a no-copy buffer over them
+    /// then lies over. The test forgets it as it ends.
+    fn known_copy(device: &RtObj<RtDevice>, pages: HostPtr, length: u64) -> rt::Block {
+        let access = PagesAccess::Writable;
+        POINTER_REFUSED.set(true);
+        let known = import_known(device, "a test's view", pages, length, access, || {});
+        POINTER_REFUSED.set(false);
+        let (block, _, _) = known.expect("an import known to the device");
+        assert!(super::super::copied::of(block.id).is_some(), "a copy");
+        block
+    }
+
+    /// `pages` pages of 0x11 of the test's own, never freed, and the page size.
+    fn test_pages(device: &RtObj<RtDevice>, pages: u64) -> (HostPtr, u64) {
+        use crate::core::num::ToUsize as _;
+
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align((pages * page).to_usize(), page.to_usize());
+        let layout = layout.expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, never freed.
+        unsafe { memory.write_bytes(0x11, (pages * page).to_usize()) };
+        (HostPtr::from_ptr(memory), page)
+    }
+
+    /// The 64 bytes of `buffer` at `offset`, read by a blit into a Shared buffer of `device`'s on
+    /// `queue`.
+    fn blit_out(
+        device: &RtObj<RtDevice>,
+        queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
+        buffer: &RtObj<RtBuffer>,
+        offset: u64,
+    ) -> Vec<u8> {
+        let out = device.new_buffer_of_length(OnFault::Return, 64, 0);
+        let out = out.expect("never a raise").expect("a buffer");
+        let copy = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(buffer),
+            source_offset: offset,
+            destination_buffer: Some(&out),
+            destination_offset: 0,
+            size: 64,
+        };
+        blit_and_wait(queue, vec![copy]);
+        read(out.contents(), 64)
+    }
+
+    /// On the GPU the test holds: a Managed buffer made over a copy of host pages made before it
+    /// (a known import's, as a pages block's view is), the pages written since the copy last read
+    /// them, reads the pages' bytes at its make though it is first used two commits later: where
+    /// rt keeps a device copy, rt fills it from the copy at the next commit of any command buffer,
+    /// the first empty one here, so the bytes are copied in at the make (`super::copied`'s docs,
+    /// "Named to a device copy"); elsewhere the blit's commit syncs the bytes it reads.
+    #[test]
+    fn a_managed_buffer_over_an_older_copy_reads_its_bytes_at_the_make_two_commits_later_on_vulkan()
+    {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let (pages, page) = test_pages(&device, 1);
+        // A known import of the pages makes their copy, of their bytes then.
+        let block = known_copy(&device, pages, page);
+        let copy = super::super::copied::of(block.id).expect("a copy");
+        // SAFETY: the test's pages, which no command buffer in flight uses.
+        unsafe { pages.as_ptr::<u8>().write_bytes(0x44, 64) };
+        let managed = managed_over(&device, pages, page);
+        let over = managed.copied().expect("over a copy");
+        assert!(Arc::ptr_eq(over, &copy), "over the copy made before it");
+        println!("rt keeps a device copy: {}", managed.gpu_copy_apart());
+        for _ in 0..2 {
+            let empty = queue.command_buffer(on).expect("never a raise");
+            let empty = empty.expect("a command buffer");
+            assert_eq!(empty.commit(on), Ok(()));
+            assert_eq!(empty.wait_until_completed(on), Ok(()));
+        }
+        let made = blit_out(&device, &queue, &managed, 0);
+        assert_eq!(made, [0x44; 64], "the pages' bytes at the make");
+        drop(managed);
+        drop(device.known_blocks().forget(block.id));
     }
 
     /// On the GPU the test holds: copies between a texture and buffers over copies of host

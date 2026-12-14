@@ -77,7 +77,11 @@
 //!   `didModifyRange:` named, at the next commit of any command buffer, one that uses no object
 //!   over the copy among them. So each range named is copied in as it is named, before rt hears
 //!   of it, and a command buffer committed after it reads the CPU's bytes, as Metal owes, on any
-//!   queue; a commit's own sync of the copy then takes only what its uses reach.
+//!   queue; a commit's own sync of the copy then takes only what its uses reach. rt fills the
+//!   device copy with the buffer's first bytes from the copy at the next commit of any command
+//!   buffer after its make: a copy made for the buffer holds the pages' bytes as it is made, and
+//!   over a copy made before it, which may hold older bytes there, they are copied in from the
+//!   pages at the make, before rt hears of the buffer ([`made`]).
 //! - **And for every command buffer of its process once it escaped** ([`Used::escaped`]): a copy
 //!   under an object whose identity left the guest's Metal with no message naming it (core's
 //!   `EscapedCopies`: a buffer's `gpuAddress` read, written by an argument encoder, under a
@@ -1153,6 +1157,15 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
     tally.note(copied, copied_in, (&clock, began));
     tally.count(false);
     synced(&IN_BYTES, tally.written, &clock, began);
+}
+
+/// A Managed buffer of which rt keeps a device copy, about to be made at `offset` in `copied`'s
+/// block, a copy made before it, with its first `length` bytes the pages': they are copied in now,
+/// before rt hears of the buffer, as at a name ([`modified`]), since rt fills its device copy with
+/// them from the copy at the next commit of any command buffer, which need not use it (the
+/// module's docs, "Named to a device copy").
+pub(super) fn made(copied: &Copied, offset: u64, length: u64) {
+    modified(copied, offset, 0..length);
 }
 
 /// The completed handler, to run first of a command buffer's, that writes back into the pages
