@@ -1188,6 +1188,8 @@ IOReturn RgfxAcceleratorUserClient::waitCompletionsMethod(IOExternalMethodArgume
 	// before the spin lock, under which nothing may allocate or call out.
 	if (a->scalarInputCount == 2)
 		chargeGpu(a->scalarInput[1]);
+	if (owner)
+		owner->publishVectorCounts();
 	IOReturn r = kIOReturnSuccess;
 	// As IOWorkLoop's thread waits for its interrupt sources' signal: the wait is asserted under
 	// the spin lock the wakers take, then the thread blocks with the lock dropped, so a wake

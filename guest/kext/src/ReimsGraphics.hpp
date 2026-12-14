@@ -68,6 +68,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxHiddenCursor.hpp"
 #include "RgfxPipeClients.hpp"
 #include "RgfxPointerOver.hpp"
+#include "RgfxPassWanted.hpp"
 #include "RgfxRingRoom.hpp"
 #include "RgfxScanoutOwner.hpp"
 #include "RgfxSharedPipelines.hpp"
@@ -562,12 +563,16 @@ private:
 	// The work loop: the completion ring and what follows from it.
 	static void serviceAction(OSObject *owner, IOInterruptEventSource *sender, int count);
 	// The vector's filter, at primary interrupt context: the accelerator's look at its queues'
-	// completion rings (queueFilter), and then the work loop's pass, as for every interrupt.
+	// completion rings (queueFilter), then why the work loop's pass is wanted (RgfxPassWanted.hpp),
+	// counted (RgfxVectorCounts.hpp); the pass runs, as for every interrupt.
 	static bool filterAction(OSObject *owner, IOFilterInterruptEventSource *sender);
 	void service();
 	// What service() sends for one display's framebuffer `fb`: the connect interrupt a change
-	// waited with, its SET_VBLANK and its SET_DISPLAY_POWER.
-	void serviceDisplay(ReimsGraphics *fb);
+	// waited with, its SET_VBLANK and its SET_DISPLAY_POWER. Answers kServiceDid where it fired or
+	// tried to post anything, and kServiceNoRoom where a post found no room.
+	static constexpr UInt32 kServiceDid = 1u << 0;
+	static constexpr UInt32 kServiceNoRoom = 1u << 1;
+	UInt32 serviceDisplay(ReimsGraphics *fb);
 	// Display 0's framebuffer and the heads, each retained, into `out` (RGFX_DISPLAYS_MAX of room),
 	// by display: their count. releaseDisplays lets them go.
 	UInt32 copyDisplays(ReimsGraphics **out);
@@ -676,6 +681,9 @@ private:
 	// The control ring's room (roomMark, waitForRoom): the work loop's passes, which it moves
 	// at each, and the posts waiting for room, which a pass wakes under stateLock. Atomic.
 	RgfxRingRoom room;
+	// What the work loop's pass leaves for the vector's filter (RgfxPassWanted.hpp): the control
+	// completion ring's count its last take left, and whether a post of its own found no room.
+	RgfxPassWords passWords;
 	// The host took SUBMIT_ROOM (askForRoom), set before `ready`.
 	bool submitRoom;
 	// The host took DISPLAY_COLOR (displayColor), set before `ready`.

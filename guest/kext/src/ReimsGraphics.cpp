@@ -18,6 +18,7 @@
 #include "RgfxRegionMapping.hpp"
 #include "RgfxStopRequest.hpp"
 #include "RgfxSurfaceHold.hpp"
+#include "RgfxVectorCounts.hpp"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
@@ -827,24 +828,38 @@ bool ReimsGraphics::wantPanel(bool lit)
 
 // MARK: - The work loop
 
-void ReimsGraphics::serviceAction(OSObject *owner, IOInterruptEventSource *, int)
+RgfxVectorCounts gRgfxVectorCounts = {};
+
+void ReimsGraphics::serviceAction(OSObject *owner, IOInterruptEventSource *sender, int)
 {
-	static_cast<ReimsGraphics *>(owner)->service();
+	ReimsGraphics *self = static_cast<ReimsGraphics *>(owner);
+	rgfxVectorCount(sender == self->kick ? gRgfxVectorCounts.kickPasses
+	                                     : gRgfxVectorCounts.vectorPasses);
+	self->service();
 }
 
 // At primary interrupt context, as each interrupt of the vector arrives, with interrupts disabled:
 // the accelerator looks at its queues' completion rings and wakes their clients' completion
-// threads, which then run beside the work loop's pass instead of after it. Every interrupt still
-// goes on to that pass (true), which runs as it did without the filter.
+// threads, which then run beside the work loop's pass instead of after it. Then the reasons the
+// pass is wanted (RgfxPassWanted.hpp), counted (RgfxVectorCounts.hpp). Every interrupt still goes
+// on to that pass (true), which runs as it did without the filter.
 bool ReimsGraphics::filterAction(OSObject *owner, IOFilterInterruptEventSource *)
 {
 	ReimsGraphics *self = static_cast<ReimsGraphics *>(owner);
-	if (__atomic_load_n(&self->ready, __ATOMIC_ACQUIRE) && self->queueFilterLock) {
-		IOSimpleLockLock(self->queueFilterLock);
-		if (self->queueFilter)
-			self->queueFilter(self->queueFilterTarget);
-		IOSimpleLockUnlock(self->queueFilterLock);
+	rgfxVectorCount(gRgfxVectorCounts.interrupts);
+	if (__atomic_load_n(&self->ready, __ATOMIC_ACQUIRE)) {
+		if (self->queueFilterLock) {
+			IOSimpleLockLock(self->queueFilterLock);
+			if (self->queueFilter)
+				self->queueFilter(self->queueFilterTarget);
+			IOSimpleLockUnlock(self->queueFilterLock);
+		}
+		const volatile UInt8 *events = self->ring(RGFX_CONTROL_COMPLETE_OFFSET);
+		rgfxVectorCountWants(rgfxPassWants(
+		    self->room, self->passWords, [events] { return load64(events + kRingProducer); },
+		    [] { return rgfxSurfaceLocksWaiting(); }));
 	}
+	rgfxVectorCount(gRgfxVectorCounts.filterPasses);
 	return true;
 }
 
@@ -857,13 +872,22 @@ void ReimsGraphics::service()
 {
 	if (!ready)
 		return;
+	// The records since the last pass's take, a waiter's take's among them (takeAction): the
+	// pass follows them up.
+	const UInt64 followed = __atomic_load_n(&passWords.passConsumed, __ATOMIC_RELAXED);
 	takeCompletions();
+	rgfxPassTook(passWords, consumed);
+	bool did = consumed != followed;
 	// The host has moved on: a post waiting for room on the control ring looks again.
 	if (rgfxRingRoomPass(room)) {
 		IOLockLock(stateLock);
 		IOLockWakeup(stateLock, &room, false);
 		IOLockUnlock(stateLock);
+		did = true;
 	}
+	const UInt64 mark = rgfxPassMark(passWords, room);
+	const UInt64 wakes = rgfxVectorRead(gRgfxVectorCounts.loopWakes) +
+	                     rgfxVectorRead(gRgfxVectorCounts.lockWakes);
 
 	// The queues' completions share the vector: the accelerator looks at its rings.
 	IOSimpleLockLock(interruptLock);
@@ -880,18 +904,29 @@ void ReimsGraphics::service()
 	// Each display's, display 0's first.
 	ReimsGraphics *fbs[RGFX_DISPLAYS_MAX];
 	const UInt32 n = copyDisplays(fbs);
+	UInt32 served = 0;
 	for (UInt32 i = 0; i < n; i++)
-		serviceDisplay(fbs[i]);
+		served |= serviceDisplay(fbs[i]);
 	releaseDisplays(fbs, n);
 	if (refreshes.wanted()) {
 		UInt64 seqno = 0;
 		RgfxGetDisplays getDisplays = {};
+		served |= kServiceDid;
 		if (tryPost(RGFX_CMD_GET_DISPLAYS, &getDisplays, sizeof(getDisplays), &seqno))
 			refreshes.posted(seqno);
+		else
+			served |= kServiceNoRoom;
 	}
+	// A post that found no room is tried again at the next pass (RgfxPassWanted.hpp).
+	if (served & kServiceNoRoom)
+		rgfxPassRetry(passWords, room, mark);
+	if (!did && !served &&
+	    rgfxVectorRead(gRgfxVectorCounts.loopWakes) + rgfxVectorRead(gRgfxVectorCounts.lockWakes) ==
+	        wakes)
+		rgfxVectorCount(gRgfxVectorCounts.emptyPasses);
 }
 
-void ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
+UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 {
 	IOSimpleLockLock(interruptLock);
 	Interrupt late = {};
@@ -900,22 +935,32 @@ void ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 	bool want = fb->vblankWanted || fb->pipes.anyVblank();
 	const bool panel = fb->panelWanted;
 	IOSimpleLockUnlock(interruptLock);
-	if (late.proc)
+	UInt32 served = 0;
+	if (late.proc) {
 		late.proc(late.target, late.ref);
+		served |= kServiceDid;
+	}
 	if (want != fb->vblankSent) {
 		RgfxSetVblank v = {};
 		v.display = fb->displayId;
 		v.enabled = want ? 1u : 0u;
+		served |= kServiceDid;
 		if (tryPost(RGFX_CMD_SET_VBLANK, &v, sizeof(v), nullptr))
 			fb->vblankSent = want;
+		else
+			served |= kServiceNoRoom;
 	}
 	if (rgfxPanelToSend(displayPowerTaken, panel, fb->panelTold)) {
 		RgfxSetDisplayPower p = {};
 		p.display = fb->displayId;
 		p.on = panel ? 1u : 0u;
+		served |= kServiceDid;
 		if (tryPost(RGFX_CMD_SET_DISPLAY_POWER, &p, sizeof(p), nullptr))
 			fb->panelTold = panel;
+		else
+			served |= kServiceNoRoom;
 	}
+	return served;
 }
 
 UInt32 ReimsGraphics::copyDisplays(ReimsGraphics **out)
@@ -2161,6 +2206,7 @@ bool ReimsGraphics::start(IOService *provider)
 	}
 	produced = load64(ring(RGFX_CONTROL_SUBMIT_OFFSET) + kRingProducer);
 	consumed = load64(ring(RGFX_CONTROL_COMPLETE_OFFSET) + kRingConsumer);
+	passWords = {consumed, 0};
 	// The VideoToolbox ring lies in the rings' mapping, before the guest's allocations.
 	static_assert(RGFX_VT_RING_OFFSET + RGFX_RING_HEADER_SIZE + RGFX_VT_RING_DATA_SIZE <=
 	                  RGFX_ALLOCATIONS_OFFSET,

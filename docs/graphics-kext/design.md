@@ -7526,7 +7526,16 @@ arrives, not after the work loop's thread is scheduled and has taken the
 control ring. The filter's scan takes only the watch table's spin lock and each
 woken client's wake-count lock, spin locks every holder takes with interrupts
 disabled; the work loop's scan takes the watch table's lock, which no submit
-path takes. Tested by the kext's `queue_wakes_test`. Each process has one
+path takes. Tested by the kext's `queue_wakes_test`. The filter also reads why
+the work loop's pass is wanted (`RgfxPassWanted.hpp`): the control ring holds
+records no pass has followed up, a post waits for the control ring's room, a
+CPU lock waits on the GPU's writes or a hold word, or the last pass left a post
+of its own undone. The kext counts what the vector and the pass do: interrupts,
+those reasons, passes by source, passes that did nothing, the clients each scan
+woke, and the rings watched. The accelerator publishes the counts, with the
+uptime they were read at, as its registry property `RgfxVectorCounts`, at most
+once a second, from the pass and from each completion thread's wait. A
+diagnostic: nothing decides on it. Each process has one
 completion thread in the bundle.
 It sleeps in the kext (user-client selector `0x107`, an interruptible wait on a
 per-client wake count it passes back), and each pass it drains every queue's

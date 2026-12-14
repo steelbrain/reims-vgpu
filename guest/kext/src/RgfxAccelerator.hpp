@@ -246,6 +246,9 @@ bool rgfxSurfaceLocksAttach(RgfxAccelerator *accel, task_t task, uint32_t surfac
 // The device raised its vector: the locks waiting for a surface look at the queues' completions
 // again.
 void rgfxSurfaceLocksWake();
+// The locks waiting now on the GPU's writes or on a raised hold word (RgfxPassWanted.hpp): any
+// context, the device vector's filter's at primary interrupt context among them.
+uint32_t rgfxSurfaceLocksWaiting();
 // The device stopped (ReimsGraphics::quiesce): every wait of the locks wakes, finds the device
 // answering no more (RgfxAccelerator::deviceAnswers), and ends.
 void rgfxSurfaceLocksStopped();
@@ -720,6 +723,9 @@ public:
 	void unwatchClient(RgfxAcceleratorUserClient *client);
 	void queueInterrupt();
 	void queueFilter();
+	// The vector's counts as the registry property RgfxVectorCounts, at most once a second
+	// (RgfxVectorCounts.hpp). Thread context.
+	void publishVectorCounts();
 	// The seqno the device last completed on queue `objId` (RgfxRingHeader::completed_seqno, 0
 	// where it writes none), read from its watched completion ring; 0 where it is not watched.
 	UInt64 queueCompleted(UInt64 objId);

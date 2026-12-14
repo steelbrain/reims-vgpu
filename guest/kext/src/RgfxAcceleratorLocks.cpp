@@ -85,10 +85,12 @@
 #include "RgfxAcceleratorUserClient.hpp"
 #include "RgfxAnswerWait.hpp"
 #include "RgfxIOSurfaceKPI.hpp"
+#include "RgfxPassWanted.hpp"
 #include "RgfxSurfaceCaches.hpp"
 #include "RgfxSurfaceHold.hpp"
 #include "RgfxSurfaceLocks.hpp"
 #include "RgfxTrace.hpp"
+#include "RgfxVectorCounts.hpp"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -175,6 +177,11 @@ struct LockState {
 LockState state = {nullptr, {nullptr, 0, kMaxUses, nullptr, 0, kMaxQueues}, nullptr, 0, 0, 0,
                    kRetireWaitMs, 0, {nullptr, 0, kMaxCached}, 0, 0, 0, {}, false, 0, {0, 0},
                    0, 0, 0};
+
+// The locks waiting now on the GPU's writes to their surface, or on a raised hold word, each
+// counted before its look at what it waits for (rgfxPassWaitBegin), so the device vector's filter
+// reads that the work loop's pass, which wakes them, is wanted (RgfxPassWanted.hpp). Atomic.
+uint32_t lockWaiters = 0;
 
 // Under state.lock: where the table of cached surfaces grows and is full, it doubles
 // (rgfxCacheGrow). Where the memory is not there, it stays as it is, and the add finds no room,
@@ -509,8 +516,14 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 	uint32_t surfaceId = 0;
 	bool gaveUp = false;
 	const char *waitedFor = nullptr;
+	bool counted = false;
 	IOLockLock(state.lock);
 	while (rgfxLockWaits(state.table, key)) {
+		// Counted waiting before its first read of the completions (RgfxPassWanted.hpp).
+		if (!counted) {
+			rgfxPassWaitBegin(lockWaiters);
+			counted = true;
+		}
 		// The wakes so far: one that comes while the completions are read, out of the lock, has
 		// the lock look again rather than sleep through it.
 		const uint64_t woken = state.wakes;
@@ -551,6 +564,8 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			break;
 		}
 	}
+	if (counted)
+		rgfxPassWaitEnd(lockWaiters);
 	// A cached surface: the pages take what the GPU wrote, one lock asking at a time, and a
 	// read-write lock moves its CPU generation.
 	uint32_t attachTries = 0;
@@ -671,6 +686,7 @@ RgfxHoldWaited holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t 
 {
 	uint32_t waits = 0;
 	state.holdWaiting++;
+	rgfxPassWaitBegin(lockWaiters);
 	const auto wakes = []() { return state.wakes; };
 	const auto up = [accel]() {
 		IOLockUnlock(state.lock);
@@ -698,6 +714,7 @@ RgfxHoldWaited holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t 
 	};
 	const RgfxHoldWaited ended = rgfxHoldWait(
 	    word, [&]() { return rgfxHoldSleep(wakes, up, sleepOnce, rewatch); }, &waits);
+	rgfxPassWaitEnd(lockWaiters);
 	state.holdWaiting--;
 	if (waits) {
 		state.holdLocks++;
@@ -1660,9 +1677,16 @@ void rgfxSurfaceLocksWake()
 	if (!__atomic_load_n(&state.lock, __ATOMIC_ACQUIRE))
 		return;
 	IOLockLock(state.lock);
-	if (state.table.useCount || state.holdWaiting)
+	if (state.table.useCount || state.holdWaiting) {
 		wakeLocked();
+		rgfxVectorCount(gRgfxVectorCounts.lockWakes);
+	}
 	IOLockUnlock(state.lock);
+}
+
+uint32_t rgfxSurfaceLocksWaiting()
+{
+	return __atomic_load_n(&lockWaiters, __ATOMIC_SEQ_CST);
 }
 
 void rgfxSurfaceLocksStopped()

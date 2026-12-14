@@ -71,6 +71,7 @@
 #include "RgfxTrace.hpp"
 #include "RgfxReleaseTable.hpp"
 #include "RgfxQueueWakes.hpp"
+#include "RgfxVectorCounts.hpp"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOKitKeys.h>
@@ -245,6 +246,13 @@ IOSimpleLock *&filterLock = state.filterLock;
 RgfxWatchedRing *&watched = state.watched;
 UInt32 &watchedCount = state.watchedCount;
 bool &hooked = state.hooked;
+// Under watchLock: the most rings watched at once since the start, for the vector's counts
+// (publishVectorCounts).
+UInt32 watchedMost = 0;
+// The uptime in nanoseconds of the last snapshot of the vector's counts, 0 before the first.
+// Atomic.
+uint64_t vectorCountsAtNs = 0;
+constexpr uint64_t kVectorCountsPeriodNs = 1000000000ull;
 // Whether the device uses surfaces' own pages in place (RGFX_FEATURE_SURFACE_PAGES), read from
 // FEATURES_LO at the first context's open.
 bool surfacePages = false;
@@ -4098,6 +4106,8 @@ IOReturn RgfxAccelerator::watchQueue(RgfxAcceleratorUserClient *client, UInt64 o
 	w.lastProducer = loadHeader64(header, kRingProducer);
 	w.filterProducer = w.lastProducer;
 	IOSimpleLockUnlockEnableInterrupt(filterLock, is);
+	if (watchedCount > watchedMost)
+		__atomic_store_n(&watchedMost, watchedCount, __ATOMIC_RELAXED);
 	bool hook = !hooked;
 	hooked = true;
 	IOLockUnlock(watchLock);
@@ -4174,12 +4184,15 @@ void RgfxAccelerator::queueInterrupt()
 		RgfxWatchedRing &w = watched[i];
 		const UInt64 producer = loadHeader64(w.header, kRingProducer);
 		if (rgfxLoopWakes(&w.lastProducer, &w.filterProducer, producer,
-		                  [&w] { return loadHeader64(w.header, kRingConsumer); }))
+		                  [&w] { return loadHeader64(w.header, kRingConsumer); })) {
 			w.client->wakeCompletions();
+			rgfxVectorCount(gRgfxVectorCounts.loopWakes);
+		}
 	}
 	IOLockUnlock(watchLock);
 	// A lock waiting for a surface drawn in place looks at the completions again.
 	rgfxSurfaceLocksWake();
+	publishVectorCounts();
 }
 
 // At primary interrupt context, from the vector's filter (ReimsGraphics::filterAction), with
@@ -4197,10 +4210,63 @@ void RgfxAccelerator::queueFilter()
 	for (UInt32 i = 0; i < watchedCount; i++) {
 		RgfxWatchedRing &w = watched[i];
 		if (rgfxFilterWakes(&w.filterProducer, loadHeader64(w.header, kRingProducer),
-		                    [&w] { return loadHeader64(w.header, kRingConsumer); }))
+		                    [&w] { return loadHeader64(w.header, kRingConsumer); })) {
 			w.client->wakeCompletions();
+			rgfxVectorCount(gRgfxVectorCounts.filterWakes);
+		}
 	}
 	IOSimpleLockUnlock(filterLock);
+}
+
+// A snapshot of the vector's counts (RgfxVectorCounts.hpp) as the registry property
+// RgfxVectorCounts, at most once a second, from thread context: at each work loop pass that
+// reaches the queues (queueInterrupt) and at each completion thread's wait (waitCompletionsMethod),
+// so it stays current while completions come with no pass. Each count is read once, and the
+// snapshot's uptime with them.
+void RgfxAccelerator::publishVectorCounts()
+{
+	uint64_t now = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+	uint64_t last = __atomic_load_n(&vectorCountsAtNs, __ATOMIC_RELAXED);
+	if (last != 0 && now - last < kVectorCountsPeriodNs)
+		return;
+	if (!__atomic_compare_exchange_n(&vectorCountsAtNs, &last, now != 0 ? now : 1, false,
+	                                 __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+		return;
+	const RgfxVectorCounts &c = gRgfxVectorCounts;
+	const struct {
+		const char *key;
+		uint64_t value;
+	} counts[] = {
+	    {"UptimeNs", now},
+	    {"Interrupts", rgfxVectorRead(c.interrupts)},
+	    {"FilterPasses", rgfxVectorRead(c.filterPasses)},
+	    {"WantedControl", rgfxVectorRead(c.wants[0])},
+	    {"WantedRoom", rgfxVectorRead(c.wants[1])},
+	    {"WantedLocks", rgfxVectorRead(c.wants[2])},
+	    {"WantedRetry", rgfxVectorRead(c.wants[3])},
+	    {"Wanted", rgfxVectorRead(c.wanted)},
+	    {"VectorPasses", rgfxVectorRead(c.vectorPasses)},
+	    {"KickPasses", rgfxVectorRead(c.kickPasses)},
+	    {"EmptyPasses", rgfxVectorRead(c.emptyPasses)},
+	    {"FilterWakes", rgfxVectorRead(c.filterWakes)},
+	    {"LoopWakes", rgfxVectorRead(c.loopWakes)},
+	    {"LockWakes", rgfxVectorRead(c.lockWakes)},
+	    {"WatchedRings", __atomic_load_n(&watchedCount, __ATOMIC_RELAXED)},
+	    {"WatchedRingsMost", __atomic_load_n(&watchedMost, __ATOMIC_RELAXED)},
+	};
+	OSDictionary *dict = OSDictionary::withCapacity(sizeof(counts) / sizeof(counts[0]));
+	if (!dict)
+		return;
+	for (const auto &entry : counts) {
+		OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(entry.value), 64);
+		if (n) {
+			dict->setObject(entry.key, n);
+			n->release();
+		}
+	}
+	setProperty("RgfxVectorCounts", dict);
+	dict->release();
 }
 
 UInt64 RgfxAccelerator::queueCompleted(UInt64 objId)
