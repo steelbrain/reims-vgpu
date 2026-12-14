@@ -24185,6 +24185,136 @@ pub(super) mod tests {
         assert_eq!(state.reserved[&(BLOCK + 2)].len(), 1);
     }
 
+    /// What a reservation of [`reserved_with_idle`] did, its lengths in pages.
+    #[derive(Debug, PartialEq)]
+    struct Reserved {
+        /// The lengths left to make, by block.
+        left: Vec<(u64, Vec<u64>)>,
+        /// The pieces reserved for each block that holds any: their lengths.
+        reserved: Vec<(u64, Vec<u64>)>,
+        /// The idle kept pieces' lengths, and how many are kept in all.
+        held: (Vec<u64>, usize),
+        /// How many pieces were counted as taken ([`PIECES_TAKEN`]), of them as kept ones
+        /// ([`PIECES_SPARED`]), and how many kept ones dropped ([`SPARES_DROPPED`]).
+        counted: [u64; 3],
+    }
+
+    /// [`SurfaceCaches::reserve_pieces`] of `wants`, by block, their lengths in pages, where the
+    /// copies are timed and pieces are 4 pages long: of the two kept pieces, `idle` are idle and
+    /// the rest held by a copy.
+    fn reserved_with_idle(idle: usize, wants: &[(u64, &[u64])]) -> Reserved {
+        let r = rig(8);
+        r.dec.set_staged_surface_copies();
+        let page = r.page;
+        r.dec.surface_caches.set_staging_piece(4 * page);
+        let spares = Arc::clone(&r.dec.caches().spares);
+        let mut kept = spares
+            .pieces(&r.device, &[4 * page; 2], true, None)
+            .unwrap()
+            .unwrap();
+        give_back(kept.split_off(2 - idle));
+        let codes = [PIECES_TAKEN, PIECES_SPARED, SPARES_DROPPED.0];
+        let counts = || codes.map(counted);
+        let was = counts();
+        let mut state = r.dec.caches();
+        let wants = (wants.iter())
+            .map(|&(block, lens)| (block, lens.iter().map(|l| l * page).collect(), true))
+            .collect();
+        let left = state.reserve_pieces(wants);
+        let now = counts();
+        let in_pages = |lens: Vec<u64>| lens.into_iter().map(|l| l / page).collect::<Vec<u64>>();
+        let mut reserved = Vec::new();
+        for (&block, pieces) in &state.reserved {
+            let lens = pieces.iter().map(|p| p.length()).collect();
+            reserved.push((block, in_pages(lens)));
+        }
+        reserved.sort_unstable();
+        let (lengths, all) = spares.held();
+        let taken = std::mem::take(&mut state.reserved);
+        drop(state);
+        give_back(taken.into_values().flatten().collect());
+        give_back(kept);
+        Reserved {
+            left: (left.into_iter())
+                .map(|(block, lens, _)| (block, in_pages(lens)))
+                .collect(),
+            reserved,
+            held: (in_pages(lengths), all),
+            counted: [0, 1, 2].map(|i| now[i] - was[i]),
+        }
+    }
+
+    /// A reservation takes an idle kept piece only for a length it serves, no more than there
+    /// are lengths a kept piece holds: each reserved whole for its length's block and counted
+    /// once as a kept piece taken, none dropped. Where they fall short the longest lengths take
+    /// them, of equal ones the first in block order, a length of the piece's own among them; a
+    /// length longer than the piece takes none.
+    #[test]
+    fn a_reservation_takes_an_idle_piece_only_for_a_length_it_serves() {
+        let (b0, b1, b2) = (BLOCK, BLOCK + 1, BLOCK + 2);
+        let held = |idle: usize| (vec![4; idle], 2);
+        // A length too long for a piece, with both idle: none taken.
+        assert_eq!(
+            reserved_with_idle(2, &[(b0, &[5])]),
+            Reserved {
+                left: vec![(b0, vec![5])],
+                reserved: vec![],
+                held: held(2),
+                counted: [0, 0, 0],
+            }
+        );
+        // One length for two idle pieces: one taken, one left idle.
+        assert_eq!(
+            reserved_with_idle(2, &[(b0, &[1])]),
+            Reserved {
+                left: vec![],
+                reserved: vec![(b0, vec![4])],
+                held: held(1),
+                counted: [1, 1, 0],
+            }
+        );
+        // As many lengths as idle pieces: each served, in its own block.
+        assert_eq!(
+            reserved_with_idle(2, &[(b0, &[1]), (b1, &[4])]),
+            Reserved {
+                left: vec![],
+                reserved: vec![(b0, vec![4]), (b1, vec![4])],
+                held: held(0),
+                counted: [2, 2, 0],
+            }
+        );
+        // One idle piece for two equal longest lengths: the first block's takes it.
+        assert_eq!(
+            reserved_with_idle(1, &[(b0, &[1, 2]), (b1, &[2]), (b2, &[5])]),
+            Reserved {
+                left: vec![(b0, vec![1]), (b1, vec![2]), (b2, vec![5])],
+                reserved: vec![(b0, vec![4])],
+                held: held(0),
+                counted: [1, 1, 0],
+            }
+        );
+        // Two idle pieces for five lengths: the two of the piece's own length take them.
+        assert_eq!(
+            reserved_with_idle(2, &[(b0, &[1, 4]), (b1, &[4, 1]), (b2, &[3])]),
+            Reserved {
+                left: vec![(b0, vec![1]), (b1, vec![1]), (b2, vec![3])],
+                reserved: vec![(b0, vec![4]), (b1, vec![4])],
+                held: held(0),
+                counted: [2, 2, 0],
+            }
+        );
+        // None idle: every length left to make.
+        assert_eq!(
+            reserved_with_idle(0, &[(b0, &[1]), (b1, &[2])]),
+            Reserved {
+                left: vec![(b0, vec![1]), (b1, vec![2])],
+                reserved: vec![],
+                held: held(0),
+                counted: [0, 0, 0],
+            }
+        );
+    }
+
     /// Where the caches' copies are staged, a download of a cache laid out at the GPU's pitch
     /// whose rows cross its pieces' ends moves each part of a row its piece holds into that
     /// row's own bytes of the pages: each row's texels, cut at the pieces' ends, land in the
