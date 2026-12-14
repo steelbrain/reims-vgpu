@@ -13,14 +13,16 @@
 //!   the copy last agreed on, in the process's memory, for the 4 KiB chunks a use that can write
 //!   the copy has reached. Its memory is taken whole as the copy is made, a word per 8 bytes of
 //!   the pages, where a copy with no memory for it is refused, and written a chunk at a time: a
-//!   chunk takes its base at the first commit whose use can write it (copied in first, "Copied
-//!   in"), and keeps it until the copy goes. A chunk no such use has reached has none and needs
-//!   none: no GPU work wrote it, so the copy holds the bytes the two sides last agreed on, and a
-//!   sync compares the pages with the copy there. The words of a chunk with no base are never
-//!   written or read: where the host backs a page at its first write, as Linux and macOS do,
-//!   they take no memory unless the allocator gave them memory already written, and on Windows
-//!   they count against the commit limit all the same ([`BASE_MOST_KIB_CODE`] counts the chunks
-//!   given theirs). A copy of pages whose GPU writes are dropped has none.
+//!   chunk takes its base at the first commit whose use can write it, the pages' bytes that
+//!   commit's compare read and wrote into the copy ("Copied in"), never the pages read again,
+//!   which the guest may have written since, and keeps it until the copy goes. A chunk no such
+//!   use has reached has none and needs none: no GPU work wrote it, so the copy holds the bytes
+//!   the two sides last agreed on, and a sync compares the pages with the copy there. The words
+//!   of a chunk with no base are never written or read: where the host backs a page at its first
+//!   write, as Linux and macOS do, they take no memory unless the allocator gave them memory
+//!   already written, and on Windows they count against the commit limit all the same
+//!   ([`BASE_MOST_KIB_CODE`] counts the chunks given theirs). A copy of pages whose GPU writes
+//!   are dropped has none.
 //! - **Synced for the command buffers that use it** ([`Used`]), as Metal makes resident for a
 //!   command buffer the resources its encoders set and those it declares, and no others: a
 //!   buffer, a texture or a heap over the copy that an encoder sets (a buffer or texture bound, a
@@ -210,6 +212,7 @@
 //! ([`DECLARATIONS_CODE`]), with the commits that declared one ([`DECLARING_COMMITS_CODE`]).
 
 use std::collections::BTreeMap;
+use std::iter::Peekable;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1264,6 +1267,7 @@ mod base {
         }
 
         /// How many chunks it is of.
+        #[cfg(test)]
         pub(super) fn chunks(&self) -> usize {
             self.given.len()
         }
@@ -1428,13 +1432,15 @@ impl Copied {
         })
     }
 
-    /// Writes into the copy the bytes of the pages that differ from the base in `chunks`, the
-    /// copy standing for a chunk's base where it has none, and the base takes them; then gives
-    /// each chunk of the use's `writes`, where a use can write the copy, its base where it has
-    /// none, the copy's bytes ("The base"): the bytes written and the bytes gone through. Into a
-    /// copy of pages whose GPU writes are dropped, the chunks, or the whole of the pages where a
-    /// use can write it ([`Self::copy_drops`]); nothing into one of unchanging pages ("Unchanging
-    /// pages").
+    /// Writes into the copy the bytes of the pages that differ from the base in `chunks`, by
+    /// rising chunk, the copy standing for a chunk's base where it has none, and the base takes
+    /// them; and gives each chunk of the use's `writes`, where a use can write the copy, which
+    /// `chunks` hold, its base where it has none: the pages' bytes its compare read, which the
+    /// copy holds from then, never the pages read again, which the guest may have written since
+    /// ("The base"); counted where the copy has a block ([`BASE_MOST_KIB_CODE`]). The bytes
+    /// written and the bytes gone through. Into a copy of pages whose GPU writes are dropped, the
+    /// chunks, or the whole of the pages where a use can write it ([`Self::copy_drops`]); nothing
+    /// into one of unchanging pages ("Unchanging pages").
     fn copy_in_use(
         &self,
         chunks: impl Iterator<Item = Range<usize>>,
@@ -1446,14 +1452,16 @@ impl Copied {
             Kind::Unchanging { .. } => return (0, 0),
         }
         let mut base = self.base.lock();
+        let none = Ranges::EMPTY;
+        let mut writes = writes.map(|set| set.chunks(&none, self.len).peekable());
         let (mut now, mut agreed) = ([0_u64; WORDS], [0_u64; WORDS]);
-        let mut written = 0;
-        let mut scanned = 0;
+        let (mut written, mut scanned, mut made) = (0_u64, 0_u64, 0_usize);
         for chunk in chunks.flatten() {
             scanned += CHUNK.to_u64();
             let at = chunk * CHUNK;
             // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
             unsafe { read_chunk(self.home.as_ptr().add(at), &mut now) };
+            let given = base.is_given(chunk);
             let was: &mut [u64; WORDS] = match base.of(chunk) {
                 Some(was) => was,
                 None => {
@@ -1462,45 +1470,32 @@ impl Copied {
                     &mut agreed
                 }
             };
-            if now == *was {
-                continue;
-            }
-            for (i, (now, was)) in now.iter().zip(was.iter_mut()).enumerate() {
-                if now != was {
-                    // SAFETY: the word lies in the copy's first bytes, the length of the pages,
-                    // 8-aligned as the copy is.
-                    let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
-                    // SAFETY: as above.
-                    written += unsafe { store(to, *now, *was, None) };
-                    *was = *now;
+            if now != *was {
+                for (i, (word, was)) in now.iter().zip(was.iter_mut()).enumerate() {
+                    if word != was {
+                        // SAFETY: the word lies in the copy's first bytes, the length of the
+                        // pages, 8-aligned as the copy is.
+                        let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
+                        // SAFETY: as above.
+                        written += unsafe { store(to, *word, *was, None) };
+                        *was = *word;
+                    }
                 }
             }
-        }
-        if let Some(writes) = writes {
-            self.give_bases(&mut base, writes.chunks(&Ranges::EMPTY, self.len));
-        }
-        (written, scanned)
-    }
-
-    /// Gives each of `chunks` that has no base its base, the copy's bytes there, which the pages'
-    /// and the copy's agree on, `base` being the copy's, locked; counted where the copy has a
-    /// block ([`BASE_MOST_KIB_CODE`]).
-    fn give_bases(&self, base: &mut Base, chunks: impl Iterator<Item = Range<usize>>) {
-        let mut agreed = [0_u64; WORDS];
-        let mut made = 0_usize;
-        for chunk in chunks.flatten() {
-            if chunk >= base.chunks() || base.is_given(chunk) {
-                continue;
-            }
-            // SAFETY: the chunk lies in the copy's first bytes, the length of the pages.
-            unsafe { read_chunk(self.copy.as_ptr().add(chunk * CHUNK), &mut agreed) };
-            if base.give(chunk, &agreed) {
-                made += 1;
+            if !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk)) {
+                #[cfg(test)]
+                BEFORE_GIVE.with_borrow_mut(|hook| {
+                    if let Some(hook) = hook {
+                        hook(chunk);
+                    }
+                });
+                made += usize::from(base.give(chunk, &now));
             }
         }
         if made > 0 && self.block.is_some() {
             gauge_rose(&BASE_BYTES, BASE_MOST_KIB_CODE, (made * CHUNK).to_u64());
         }
+        (written, scanned)
     }
 
     /// Syncs a read-only use of `self` over `chunks`.
@@ -1631,6 +1626,26 @@ fn texture_span(
 unsafe fn read_chunk(from: *const u8, into: &mut [u64; WORDS]) {
     // SAFETY: the caller's, and `into` is `CHUNK` bytes of the caller's own.
     unsafe { std::ptr::copy_nonoverlapping(from, into.as_mut_ptr().cast::<u8>(), CHUNK) };
+}
+
+/// Whether `chunk` lies in one of `runs`, runs of chunks by start, no two overlapping, asked of
+/// chunks in rising order: the runs that end before it are passed for good.
+fn reaches(runs: &mut Peekable<impl Iterator<Item = Range<usize>>>, chunk: usize) -> bool {
+    while runs.next_if(|run| run.end <= chunk).is_some() {}
+    runs.peek().is_some_and(|run| run.start <= chunk)
+}
+
+/// What the tests call with each chunk a sync gives its base (`BEFORE_GIVE`).
+#[cfg(test)]
+type GiveHook = Box<dyn FnMut(usize)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Called in the tests with each chunk a sync gives its base, after the chunk's compare and
+    /// before the give: a write of the guest's into the pages between the two
+    /// (`a_guest_write_between_compare_and_give_reaches_the_copy_next`).
+    static BEFORE_GIVE: std::cell::RefCell<Option<GiveHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Writes into the 8 bytes at `to` each byte of `new` that differs from `was`'s, and where `other`
@@ -2117,8 +2132,9 @@ mod tests {
     /// (`base::UNGIVEN`) until it is given one, which a read would take for the bytes the two sides
     /// agreed on. A commit's compare of such a chunk, against the copy, writes nothing where the
     /// pages and the copy agree; a merge back goes through none of it, though the GPU wrote it; a
-    /// CPU write's sync gives the chunks it reaches their base from the copy, not the mark; and
-    /// the compare of a chunk given one, against its base, writes nothing where they agree.
+    /// CPU write's sync gives the chunks it reaches their base from the pages' bytes its compare
+    /// read, which the copy then holds, not the mark; and the compare of a chunk given one, against
+    /// its base, writes nothing where they agree.
     #[test]
     fn a_chunk_with_no_base_is_never_read_as_one() -> Result<(), &'static str> {
         let len = 2 * CHUNK;
@@ -2148,6 +2164,58 @@ mod tests {
         assert_eq!(copied.copy_in(all()), (0, whole), "compared with the bases");
         let merged = copied.merge_back(all());
         assert_eq!(merged, (0, whole), "merged against the bases");
+        Ok(())
+    }
+
+    /// A chunk takes its base from the pages' bytes its commit's compare read, which the copy took,
+    /// not from the pages read again: a write of the guest's into the pages between the compare
+    /// and the give is not in the copy after that commit, a completion whose work wrote nothing
+    /// leaves it in the pages, and the next commit, which only reads the copy, writes it into the
+    /// copy. A base read from the pages after the compare would hold the write already: the
+    /// completion would put the copy's old bytes back over it, and no commit would copy it in.
+    #[test]
+    fn a_guest_write_between_compare_and_give_reaches_the_copy_next() -> Result<(), &'static str> {
+        let len = 2 * CHUNK;
+        let mut pages = chunks(2);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+        // SAFETY: the pages outlive the copy.
+        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.ok_or("copy")?);
+        let at = CHUNK + 40;
+        let wrote = std::rc::Rc::new(std::cell::Cell::new(false));
+        let guest_wrote = std::rc::Rc::clone(&wrote);
+        BEFORE_GIVE.set(Some(Box::new(move |chunk| {
+            if chunk == 1 && !guest_wrote.replace(true) {
+                // SAFETY: inside the pages, which outlive the hook, taken back below.
+                unsafe { home.as_ptr().add(at).write_bytes(0x77, 8) };
+            }
+        })));
+        let write = Used::default();
+        write.add_ranges(
+            &copied,
+            true,
+            0,
+            std::iter::once(CHUNK.to_u64()..len.to_u64()),
+        );
+        let uses = write.take();
+        copy_in(&uses);
+        BEFORE_GIVE.set(None);
+        assert!(wrote.get(), "the guest wrote before the give");
+        assert_eq!(copied.base_bytes(), CHUNK.to_u64(), "chunk 1's base");
+        // SAFETY: inside the copy.
+        let in_copy = bytes(unsafe { copied.copy.add(at) }, 8);
+        assert_eq!(in_copy, [0; 8], "not in the copy after its commit");
+        merge_back(&uses, false);
+        // SAFETY: inside the pages.
+        let in_pages = bytes(unsafe { home.add(at) }, 8);
+        assert_eq!(in_pages, [0x77; 8], "kept by the completion");
+        let read = Used::default();
+        read.add(Some(&copied), false);
+        copy_in(&read.take());
+        assert_eq!(
+            bytes(copied.copy, len),
+            bytes(home, len),
+            "in the copy at the next commit"
+        );
         Ok(())
     }
 
