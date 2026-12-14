@@ -1938,6 +1938,358 @@ mod tests {
         assert_eq!(second.tranches.len(), 1, "afresh");
     }
 
+    /// libwayland-client's calls a far end's test makes of the plane's connection beyond the
+    /// plane's own: the connection's making over a socket and its end, and the read of its
+    /// socket into its queues that SDL makes for the plane in a window.
+    struct FarCalls {
+        connect_to_fd: unsafe extern "C" fn(c_int) -> *mut c_void,
+        disconnect: unsafe extern "C" fn(*mut c_void),
+        prepare_read: unsafe extern "C" fn(*mut c_void) -> c_int,
+        read_events: unsafe extern "C" fn(*mut c_void) -> c_int,
+    }
+
+    impl FarCalls {
+        /// The calls, of the library every Linux host of the tests has.
+        fn new() -> FarCalls {
+            let lib = library().expect("libwayland-client.so.0");
+            let sym = |name: &CStr| lib.symbol(name).unwrap_or_else(|| panic!("{name:?}"));
+            // SAFETY: libwayland-client's calls of these names, of these C types
+            // (wayland-client-core.h).
+            unsafe {
+                FarCalls {
+                    connect_to_fd: std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(c_int) -> *mut c_void,
+                    >(sym(c"wl_display_connect_to_fd")),
+                    disconnect: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(
+                        sym(c"wl_display_disconnect"),
+                    ),
+                    prepare_read: std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*mut c_void) -> c_int,
+                    >(sym(c"wl_display_prepare_read")),
+                    read_events: std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*mut c_void) -> c_int,
+                    >(sym(c"wl_display_read_events")),
+                }
+            }
+        }
+    }
+
+    /// An argument of an event the far end writes.
+    enum Wire<'a> {
+        /// A `uint`.
+        U(u32),
+        /// A `string`.
+        S(&'a str),
+        /// An `array`.
+        A(&'a [u8]),
+    }
+
+    /// The far end of a Wayland connection the plane is made on, in-process: the test stands for
+    /// the compositor, reading the plane's requests off a socket and writing its events by hand.
+    /// It passes no file, so a format table, a dma-buf's import and a syncobj's are out of its
+    /// reach.
+    struct FarEnd {
+        /// The compositor's end of the socket pair.
+        end: std::os::unix::net::UnixStream,
+        /// The connection over the other end.
+        display: *mut c_void,
+        calls: FarCalls,
+        /// The objects the requests made, by id, as the test names them.
+        names: std::collections::HashMap<u32, String>,
+        /// Bytes read and not yet a whole request.
+        read: Vec<u8>,
+    }
+
+    impl FarEnd {
+        /// A connection over a socket pair, nothing sent on it yet.
+        fn new() -> FarEnd {
+            use std::os::fd::IntoRawFd as _;
+            let (near, end) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+            end.set_nonblocking(true).expect("non-blocking");
+            let calls = FarCalls::new();
+            // SAFETY: a connected socket, which the connection takes.
+            let display = unsafe { (calls.connect_to_fd)(near.into_raw_fd()) };
+            assert!(!display.is_null(), "no connection");
+            FarEnd {
+                end,
+                display,
+                calls,
+                names: std::collections::HashMap::from([(1, "display".to_owned())]),
+                read: Vec::new(),
+            }
+        }
+
+        /// An object of the connection's own to stand for SDL's window's surface as the plane's
+        /// parent: a request carries only its object's id. It is a sync's callback, never
+        /// answered, on the connection's default queue.
+        fn parent(&mut self) -> *mut c_void {
+            let client = calls().expect("libwayland-client's calls");
+            let mut args = [Argument {
+                o: std::ptr::null_mut(),
+            }];
+            // SAFETY: the live connection; a sync, whose callback is never answered.
+            let parent = unsafe {
+                let version = (client.proxy_version)(self.display);
+                let parent = (client.marshal)(
+                    self.display,
+                    SYNC,
+                    client.callback,
+                    version,
+                    0,
+                    args.as_mut_ptr(),
+                );
+                (client.flush)(self.display);
+                parent
+            };
+            assert!(!parent.is_null());
+            assert_eq!(self.requests(), [("display".to_owned(), SYNC)]);
+            let id = self.id("sync");
+            self.names.insert(id, "parent".to_owned());
+            parent
+        }
+
+        /// The requests sent so far, each as its object's name and its opcode; each object a
+        /// request makes is named as the test knows it, a global by its interface.
+        fn requests(&mut self) -> Vec<(String, u32)> {
+            use std::io::Read as _;
+            let mut buf = [0_u8; 4096];
+            loop {
+                match self.end.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => self.read.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            let word = |b: &[u8], i: usize| {
+                u32::from_ne_bytes(b[i * 4..i * 4 + 4].try_into().expect("a word"))
+            };
+            let mut out = Vec::new();
+            while self.read.len() >= 8 {
+                let (object, head) = (word(&self.read, 0), word(&self.read, 1));
+                let (size, opcode) = ((head >> 16) as usize, head & 0xffff);
+                if self.read.len() < size {
+                    break;
+                }
+                let message: Vec<u8> = self.read.drain(..size).collect();
+                let args: Vec<u32> = (2..size / 4).map(|i| word(&message, i)).collect();
+                let name = (self.names.get(&object).cloned()).unwrap_or_else(|| format!("#{object}"));
+                let made = match (name.as_str(), opcode) {
+                    ("display", GET_REGISTRY) => Some((args[0], "registry".to_owned())),
+                    ("display", SYNC) => Some((args[0], "sync".to_owned())),
+                    ("registry", BIND) => {
+                        let len = args[1] as usize;
+                        let bytes: Vec<u8> = (args[2..].iter())
+                            .flat_map(|w| w.to_ne_bytes())
+                            .take(len.saturating_sub(1))
+                            .collect();
+                        let interface = String::from_utf8(bytes).expect("an interface's name");
+                        Some((*args.last().expect("a new id"), interface))
+                    }
+                    ("wl_compositor", CREATE_SURFACE) => Some((args[0], "surface".to_owned())),
+                    ("wl_compositor", CREATE_REGION) => Some((args[0], "region".to_owned())),
+                    ("wl_subcompositor", GET_SUBSURFACE) => {
+                        Some((args[0], "subsurface".to_owned()))
+                    }
+                    ("wp_viewporter", GET_VIEWPORT) => Some((args[0], "viewport".to_owned())),
+                    ("wp_linux_drm_syncobj_manager_v1", GET_SYNCOBJ_SURFACE) => {
+                        Some((args[0], "syncobj_surface".to_owned()))
+                    }
+                    ("zwp_linux_dmabuf_v1", GET_SURFACE_FEEDBACK) => {
+                        Some((args[0], "feedback".to_owned()))
+                    }
+                    _ => None,
+                };
+                if let Some((id, made)) = made {
+                    self.names.insert(id, made);
+                }
+                out.push((name, opcode));
+            }
+            out
+        }
+
+        /// The id of the object the test names `name`.
+        fn id(&self, name: &str) -> u32 {
+            (self.names.iter())
+                .find(|(_, n)| n.as_str() == name)
+                .map(|(id, _)| *id)
+                .unwrap_or_else(|| panic!("no {name}"))
+        }
+
+        /// Writes event `opcode` of object `object` with `args`.
+        fn event(&mut self, object: u32, opcode: u32, args: &[Wire<'_>]) {
+            use std::io::Write as _;
+            let mut body = Vec::new();
+            let pad = |body: &mut Vec<u8>| body.resize(body.len().next_multiple_of(4), 0);
+            for arg in args {
+                match arg {
+                    Wire::U(u) => body.extend(u.to_ne_bytes()),
+                    Wire::S(s) => {
+                        body.extend(u32::try_from(s.len() + 1).expect("short").to_ne_bytes());
+                        body.extend(s.as_bytes());
+                        body.push(0);
+                        pad(&mut body);
+                    }
+                    Wire::A(a) => {
+                        body.extend(u32::try_from(a.len()).expect("short").to_ne_bytes());
+                        body.extend(*a);
+                        pad(&mut body);
+                    }
+                }
+            }
+            let size = u32::try_from(8 + body.len()).expect("short");
+            let mut message = object.to_ne_bytes().to_vec();
+            message.extend(((size << 16) | opcode).to_ne_bytes());
+            message.extend(body);
+            self.end.write_all(&message).expect("written");
+        }
+
+        /// Reads what the far end wrote into the connection's queues, as SDL's reads do for the
+        /// plane in a window; the plane's own calls dispatch its queue.
+        fn pump(&self) {
+            // SAFETY: the live connection; its default queue holds nothing, and the events were
+            // written before, so the read does not wait.
+            unsafe {
+                assert_eq!((self.calls.prepare_read)(self.display), 0);
+                assert!((self.calls.read_events)(self.display) >= 0);
+            }
+        }
+    }
+
+    impl Drop for FarEnd {
+        fn drop(&mut self) {
+            // SAFETY: the connection, whose plane went before it.
+            unsafe { (self.calls.disconnect)(self.display) };
+        }
+    }
+
+    /// A plane made over `far`: asked, its globals listed by the far end, and made at the ready
+    /// after their sync's `done`.
+    fn made_plane(far: &mut FarEnd) -> WaylandPlane {
+        let parent = far.parent();
+        // SAFETY: the far end's live connection and an object of it, which outlive the plane.
+        let mut plane = unsafe { WaylandPlane::new(far.display, parent) };
+        assert_eq!(plane.ready(), Poll::Pending);
+        assert_eq!(
+            far.requests(),
+            [
+                ("display".to_owned(), GET_REGISTRY),
+                ("display".to_owned(), SYNC)
+            ]
+        );
+        assert_eq!(plane.ready(), Poll::Pending, "nothing listed yet");
+        let (registry, sync) = (far.id("registry"), far.id("sync"));
+        let globals = [
+            (1, "wl_compositor", 4),
+            (2, "wl_subcompositor", 1),
+            (3, "wp_viewporter", 1),
+            (4, "zwp_linux_dmabuf_v1", 4),
+            (5, "wp_linux_drm_syncobj_manager_v1", 1),
+        ];
+        for (name, interface, version) in globals {
+            far.event(
+                registry,
+                0,
+                &[Wire::U(name), Wire::S(interface), Wire::U(version)],
+            );
+        }
+        far.event(sync, 0, &[Wire::U(1)]);
+        far.pump();
+        assert_eq!(plane.ready(), Poll::Ready(Ok(())));
+        plane
+    }
+
+    /// The plane binds the globals the far end lists once their sync's `done` came (its
+    /// registry's and callback's listeners reached through the plane's own pointers, through its
+    /// queue's dispatch), and makes its surface over the parent: an empty input region, its
+    /// subsurface, desynchronized, its viewport, syncobj surface and feedback, in that order
+    #[test]
+    fn a_plane_binds_what_the_far_end_lists_and_maps_its_surface() {
+        let mut far = FarEnd::new();
+        let plane = made_plane(&mut far);
+        let named = |n: &str, opcode: u32| (n.to_owned(), opcode);
+        assert_eq!(
+            far.requests(),
+            [
+                named("registry", BIND),
+                named("registry", BIND),
+                named("registry", BIND),
+                named("registry", BIND),
+                named("registry", BIND),
+                named("wl_compositor", CREATE_SURFACE),
+                named("wl_compositor", CREATE_REGION),
+                named("surface", SET_INPUT_REGION),
+                named("region", DESTROY),
+                named("wl_subcompositor", GET_SUBSURFACE),
+                named("subsurface", SET_DESYNC),
+                named("wp_viewporter", GET_VIEWPORT),
+                named("wp_linux_drm_syncobj_manager_v1", GET_SYNCOBJ_SURFACE),
+                named("zwp_linux_dmabuf_v1", GET_SURFACE_FEEDBACK),
+            ]
+        );
+        drop(plane);
+    }
+
+    /// The compositor's feedback for the plane's surface reaches the plane through its queue,
+    /// and an import of a format and modifier it does not list is refused at the import's own
+    /// call, with no request sent: with no format table, a tranche names no entry
+    #[test]
+    fn an_import_unlisted_is_refused_at_its_call_site_with_no_request() {
+        use std::os::fd::AsFd as _;
+
+        use crate::direct::XRGB8888;
+        let mut far = FarEnd::new();
+        let mut plane = made_plane(&mut far);
+        far.requests();
+        let feedback = far.id("feedback");
+        let device = ((226_u64 << 8) | 128).to_ne_bytes();
+        far.event(feedback, 2, &[Wire::A(&device)]);
+        far.event(feedback, 4, &[Wire::A(&device)]);
+        far.event(feedback, 5, &[Wire::A(&0_u16.to_ne_bytes())]);
+        far.event(feedback, 6, &[Wire::U(0)]);
+        far.event(feedback, 3, &[]);
+        far.event(feedback, 0, &[]);
+        far.pump();
+        let published = plane.feedback().cloned().expect("the feedback");
+        assert_eq!(published.main_device, (226, 128));
+        assert_eq!(published.serial, 1);
+        assert_eq!(published.tranches.len(), 1);
+        assert!(published.tranches[0].formats.is_empty(), "no table, no entry");
+        let file = memfd(&[0; 8192]);
+        let layout = PlaneLayout::single(XRGB8888, 0, (64, 32), (0, 256));
+        let refused = plane.import(file.as_fd(), &layout);
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains("lists no format")),
+            "{refused:?}"
+        );
+        let asked = far.requests();
+        assert!(asked.is_empty(), "nothing asked of the compositor: {asked:?}");
+    }
+
+    /// The plane's unmap destroys its subsurface first, which takes its surface off the screen
+    /// at once, then its viewport, syncobj surface and feedback, then its surface, sent at once
+    #[test]
+    fn an_unmap_destroys_the_subsurface_first() {
+        let mut far = FarEnd::new();
+        let mut plane = made_plane(&mut far);
+        far.requests();
+        plane.unmap();
+        let named = |n: &str| (n.to_owned(), DESTROY);
+        assert_eq!(
+            far.requests(),
+            [
+                named("subsurface"),
+                named("viewport"),
+                named("syncobj_surface"),
+                named("feedback"),
+                named("surface"),
+            ]
+        );
+    }
+
     /// The feedback events of a feedback listing the table's entries `indices`, on the GPU at
     /// (226, 128), then its `done`.
     fn feed(events: &mut Events, indices: &[u16]) {
