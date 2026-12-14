@@ -44,6 +44,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ash::vk;
+use reims_vgpu_vulkan::core::platform::os::MonoTime;
 use reims_vgpu_vulkan::core::rt::spawn_named;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 use reims_vgpu_vulkan::exit_gate;
@@ -169,6 +170,14 @@ struct Work {
     layout: Layout,
 }
 
+/// What the render thread does next ([`Surface::next`]).
+enum Next {
+    /// A draw.
+    Draw(Work),
+    /// A look of the presenter's, its deadline come with no draw ([`Presenting::look`]).
+    Look,
+}
+
 impl SurfaceState {
     /// The draw to make now, if any: something new, or a change of the cursor's that is due
     /// (`crate::pace`), the window shown, its window and layout there.
@@ -192,6 +201,12 @@ impl SurfaceState {
             return None;
         }
         self.cursor.wait(super::now(), self.refresh)
+    }
+
+    /// How long the render thread waits for a draw, `look` the presenter's next look
+    /// ([`wait_for`]).
+    fn wait(&self, look: Option<Duration>) -> Option<Duration> {
+        wait_for(self.cursor_wait(), look)
     }
 
     /// The draw to make again after one that had no image in time: the newest, else the same,
@@ -320,9 +335,11 @@ impl Surface {
         }
     }
 
-    /// Waits for the next draw; `None` at the window's end. `retry` asks for the last draw
-    /// again after [`RETRY`], where nothing newer comes first.
-    fn next(&self, retry: Option<Work>) -> Option<Work> {
+    /// Waits for the next draw, or for the presenter's next look `look` from now where it has
+    /// one; `None` at the window's end. `retry` asks for the last draw again after [`RETRY`],
+    /// where nothing newer comes first.
+    fn next(&self, retry: Option<Work>, look: Option<Duration>) -> Option<Next> {
+        let look_at: Option<MonoTime> = look.map(|look| super::now().saturating_add(look));
         let mut state = self.state.lock();
         if let Some(work) = retry
             && !state.closed
@@ -332,7 +349,7 @@ impl Surface {
                 return None;
             }
             if let Some(work) = state.retake(work) {
-                return Some(work);
+                return Some(Next::Draw(work));
             }
         }
         loop {
@@ -340,15 +357,30 @@ impl Surface {
                 return None;
             }
             if let Some(work) = state.take() {
-                return Some(work);
+                return Some(Next::Draw(work));
             }
-            match state.cursor_wait() {
+            let look = look_at.map(|at| at.saturating_duration_since(super::now()));
+            if look.is_some_and(|look| look.is_zero()) {
+                return Some(Next::Look);
+            }
+            match state.wait(look) {
                 Some(left) => {
                     self.wake.wait_for(&mut state, left);
                 }
                 None => self.wake.wait(&mut state),
             }
         }
+    }
+}
+
+/// How long the render thread waits for a draw: until a change of the cursor's is due
+/// (`cursor`, [`SurfaceState::cursor_wait`]), or the presenter's next look is (`look`), the
+/// sooner; `None`, untimed, where neither is. With no look it is the cursor's wait alone, as it
+/// was before looks.
+fn wait_for(cursor: Option<Duration>, look: Option<Duration>) -> Option<Duration> {
+    match (cursor, look) {
+        (Some(cursor), Some(look)) => Some(cursor.min(look)),
+        (cursor, look) => cursor.or(look),
     }
 }
 
@@ -382,11 +414,19 @@ fn run(window: &Window) {
     }
     let mut presenting = Presenting::new(window.port());
     let mut retry = None;
-    while let Some(work) = surface.next(retry.take()) {
-        // A frame is a step of the exit gate's: the process's exit waits for the frame in
-        // progress, and the next one parks the thread for good.
+    let mut look = None;
+    while let Some(next) = surface.next(retry.take(), look) {
+        // A frame, or a look, is a step of the exit gate's: the process's exit waits for the
+        // step in progress, and the next one parks the thread for good.
         let Some(_step) = exit_gate::step() else {
             exit_gate::stay()
+        };
+        let work = match next {
+            Next::Draw(work) => work,
+            Next::Look => {
+                look = looked(&mut presenting, surface);
+                continue;
+            }
         };
         if presenting.needs_presenter() {
             // The sink is copied out of the window's lock: none is held while it answers.
@@ -408,6 +448,7 @@ fn run(window: &Window) {
         ) {
             retry = Some(work);
         }
+        look = looked(&mut presenting, surface);
         if presenting.shown() {
             window.set_shown();
         }
@@ -420,6 +461,16 @@ fn run(window: &Window) {
     drop(presenting);
     let id = window.id();
     super::ui::post(move || crate::sdl::shell::released(id));
+}
+
+/// Has `presenting` look ([`Presenting::look`]), asking `surface` for a draw where the look asks
+/// for a frame of the window's own: when to look again.
+fn looked(presenting: &mut Presenting, surface: &Surface) -> Option<Duration> {
+    let look = presenting.look();
+    if look.redraw {
+        surface.request_draw();
+    }
+    look.wake_in
 }
 
 /// Has `presenting` draw the frame into `layout`'s drawable, over its pixels, at the scale the
@@ -526,8 +577,12 @@ mod tests {
         surface.set_layout(a_layout());
         assert!(surface.state.lock().take().is_none());
         surface.request_draw();
-        let work = surface.next(None).unwrap();
-        let again = surface.next(Some(work)).unwrap();
+        let Some(Next::Draw(work)) = surface.next(None, None) else {
+            panic!("a draw");
+        };
+        let Some(Next::Draw(again)) = surface.next(Some(work), None) else {
+            panic!("the draw again");
+        };
         assert_eq!(
             again.layout,
             a_layout(),
@@ -537,7 +592,7 @@ mod tests {
         surface.set_visible(true);
         assert!(surface.state.lock().take().is_some());
         surface.close();
-        assert!(surface.next(None).is_none());
+        assert!(surface.next(None, None).is_none());
     }
 
     /// A surface shown, laid out with `layout` and drawn once, with no draw left to make.
@@ -638,7 +693,9 @@ mod tests {
             surface.set_target(a_target());
             surface.set_visible(true);
             surface.set_layout(layout);
-            let work = surface.next(None).unwrap();
+            let Some(Next::Draw(work)) = surface.next(None, None) else {
+                panic!("a draw");
+            };
             let scales = Arc::new(Mutex::new(Vec::new()));
             let mut presenting = Presenting::default();
             presenting.make(|| Some(Box::new(Told(Arc::clone(&scales)))), || None);
@@ -754,6 +811,38 @@ mod tests {
         assert!(
             surface.state.lock().take().is_some(),
             "shown again, it is drawn"
+        );
+    }
+
+    /// With no look of the presenter's due, the render thread waits as it did before looks: the
+    /// cursor's wait, with no timeout added, so an idle window waits untimed, until a request; a
+    /// look only shortens the wait, to its own deadline, and a look that is due comes with no draw
+    #[test]
+    fn with_no_look_the_render_thread_waits_as_before() {
+        let ms = Duration::from_millis;
+        for cursor in [None, Some(ms(3)), Some(ms(16))] {
+            assert_eq!(wait_for(cursor, None), cursor, "no timeout added");
+        }
+        assert_eq!(wait_for(None, Some(ms(5))), Some(ms(5)));
+        assert_eq!(wait_for(Some(ms(16)), Some(ms(5))), Some(ms(5)));
+        assert_eq!(wait_for(Some(ms(3)), Some(ms(5))), Some(ms(3)));
+        let surface = drawn_with(a_layout());
+        {
+            let state = surface.state.lock();
+            assert_eq!(state.cursor_wait(), None);
+            assert_eq!(state.wait(None), None, "an idle window waits untimed");
+        }
+        assert!(
+            matches!(surface.next(None, Some(Duration::ZERO)), Some(Next::Look)),
+            "a look due, no draw"
+        );
+        surface.request_draw();
+        assert!(
+            matches!(
+                surface.next(None, Some(Duration::ZERO)),
+                Some(Next::Draw(_))
+            ),
+            "a draw first"
         );
     }
 }

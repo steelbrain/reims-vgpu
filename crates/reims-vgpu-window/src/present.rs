@@ -78,6 +78,25 @@ pub trait Presenter: Send {
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
     ) -> Drawn;
+
+    /// Looks at what the presenter waits on of its own while no frame is drawn, as a window's
+    /// direct route waits on the compositor's releases (`reims-vgpu`'s `graphics/direct.rs`), and
+    /// acts on what is due: when the render thread must look again, and whether the window must
+    /// draw a frame of its own now. Nothing by default: the render thread then waits for a draw
+    /// alone, as it did before looks.
+    fn look(&mut self) -> Look {
+        Look::default()
+    }
+}
+
+/// What a presenter's look answers ([`Presenter::look`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// How long until the presenter must look again with no frame drawn; `None` where it waits
+    /// on nothing of its own.
+    pub wake_in: Option<Duration>,
+    /// The window must draw a frame of its own now.
+    pub redraw: bool,
 }
 
 /// What draws a display's current frame into a window: `reims-vgpu`'s, over the display. It holds
@@ -216,6 +235,15 @@ impl Presenting {
     )]
     pub(crate) fn is_ended(&self) -> bool {
         self.ended
+    }
+
+    /// The presenter's look ([`Presenter::look`]); nothing without a presenter, or once the
+    /// window draws no more.
+    pub(crate) fn look(&mut self) -> Look {
+        match self.presenter.as_mut() {
+            Some(presenter) if !self.ended => presenter.look(),
+            _ => Look::default(),
+        }
     }
 
     /// Has the presenter draw the current frame into an image of `drawable` pixels, `scale` of

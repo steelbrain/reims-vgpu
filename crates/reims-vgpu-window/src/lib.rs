@@ -92,7 +92,7 @@ pub use config::{
     WheelFn, WindowCallbacks, WindowConfig,
 };
 pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window};
-pub use present::{Drawn, Presenter, VulkanTarget, WindowSystem};
+pub use present::{Drawn, Look, Presenter, VulkanTarget, WindowSystem};
 pub use screens::HostScreen;
 
 #[cfg(test)]

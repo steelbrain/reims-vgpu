@@ -44,11 +44,19 @@
 //! no third buffer is made, and nothing is copied.
 //!
 //! **When the route looks.** The route reads the compositor's releases when it is asked
-//! ([`DirectRoute::tick`]), which the window's draw does at each frame: a release is late where a
-//! look past [`LATE`] of a refresh after its replacement finds it unsignalled, and a point is
-//! signalled by the host at the first look [`FORCE`] refreshes after the detach or later. The
-//! guest presents at most a refresh apart while it draws, so the looks come at most about a
-//! refresh late. A release's time, in the host's summary, is the first look that found it.
+//! ([`DirectRoute::tick`]): at each frame the window draws, and, while it waits on a release, at
+//! the deadline it gives the window's render thread, with no frame drawn
+//! ([`DirectRoute::look`], the presenter's look): just past [`LATE`] of a refresh after the
+//! earliest replacement still unreleased, and [`FORCE`] refreshes after a late release's detach.
+//! A release is late where a look past [`LATE`] of a refresh after its replacement finds it
+//! unsignalled, and a point is signalled by the host at the first look [`FORCE`] refreshes after
+//! the detach or later, so both come on time whether or not the window draws; a look that
+//! detaches the plane asks the window for a frame of its own, whose present applies the detach.
+//! A hold whose release comes while no frame is drawn is let go of at the next look, at most
+//! about half a refresh after its replacement. A route that waits on no release asks no look:
+//! with nothing replaced on the plane, as with every surface not exported, the render thread
+//! waits for draws alone, as it did before looks. A release's time, in the host's summary, is the
+//! first look that found it.
 
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Weak};
@@ -340,6 +348,35 @@ impl DirectRoute {
                 }
             }
             Off::Forced => {}
+        }
+    }
+
+    /// Looks at the route with no frame drawn, at `now`, a refresh `refresh` nanoseconds (the
+    /// module doc, "When the route looks"): reads the compositor's releases and acts on a late
+    /// one, as each frame does ([`DirectRoute::tick`]). Answers how long until the route must look
+    /// again, where it waits on a release, and whether the window must draw a frame of its own:
+    /// where this look took the plane's buffer off, which the window's own present applies.
+    pub(crate) fn look(&mut self, now: u64, refresh: u64) -> (Option<u64>, bool) {
+        let detached = self.detached_at;
+        self.tick(now, refresh);
+        let redraw = self.detached_at != detached;
+        let next = self.next_look(refresh).map(|at| at.saturating_sub(now));
+        (next, redraw)
+    }
+
+    /// When the route must look next, on the monotonic clock, where it waits on a release: just
+    /// past [`LATE`] of a refresh after the earliest replacement still unreleased, or [`FORCE`]
+    /// refreshes after a late release's detach while one is still unreleased; `None` where it
+    /// waits on none.
+    fn next_look(&self, refresh: u64) -> Option<u64> {
+        match self.off {
+            Off::No => (self.replaced.iter())
+                .filter_map(|s| s.replaced_at)
+                .min()
+                .map(|at| at.saturating_add(refreshes(LATE, refresh)).saturating_add(1)),
+            Off::Late { detached_at, .. } => (!self.replaced.is_empty())
+                .then(|| detached_at.saturating_add(refreshes(FORCE, refresh))),
+            Off::Forced => None,
         }
     }
 
@@ -1146,5 +1183,86 @@ mod tests {
             "{:?}",
             stand_in.requests()
         );
+    }
+
+    /// A display hold of a queued present's.
+    fn a_hold() -> Arc<DisplayHold> {
+        Arc::new(DisplayHold {
+            span: None,
+            answers: Mutex::default(),
+            queued: true,
+            stamps: Default::default(),
+        })
+    }
+
+    /// A route over `stand_in` that showed surface 1 at a refresh and surface 2, replacing it, at
+    /// the next: the route, surface 1's hold, and the surfaces' lives.
+    fn shown_twice(stand_in: &StandIn) -> (DirectRoute, Arc<DisplayHold>, [Arc<()>; 2]) {
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = |node: (u32, u32)| Some(node == GPU);
+        let file = || std::fs::File::open("/dev/null").ok().map(OwnedFd::from);
+        let lives = [Arc::new(()), Arc::new(())];
+        let first = a_hold();
+        for (n, hold) in [(1_u64, Arc::clone(&first)), (2, a_hold())] {
+            let life = if n == 1 { &lives[0] } else { &lives[1] };
+            let took = route.frame(Frame {
+                now: n * R,
+                refresh: R,
+                candidate: Some(Candidate {
+                    key: n,
+                    life: Arc::downgrade(life),
+                    layout: LAYOUT,
+                    file: &file,
+                    hold,
+                }),
+                blocked: None,
+                here: &here,
+                size: SIZE,
+            });
+            assert_eq!(took, Took::Plane);
+        }
+        (route, first, lives)
+    }
+
+    /// Draws that stop while the compositor still reads a replaced surface: the route's looks
+    /// alone, with no frame drawn at all, let go of its hold once the compositor releases it; where
+    /// it never does, the look past LATE detaches the plane and asks the window for a frame of its
+    /// own, and the look past FORCE signals the point and lets go of the holds. A route that shows
+    /// nothing looks with no deadline and asks no frame
+    #[test]
+    fn looks_alone_let_go_of_a_released_hold_and_end_one_never_released() {
+        let mut inert = DirectRoute::new(StandIn::new(feedback(false)).plane());
+        assert_eq!(inert.look(R, R), (None, false));
+
+        let stand_in = StandIn::new(feedback(false));
+        let (mut route, first, _lives) = shown_twice(&stand_in);
+        assert_eq!(Arc::strong_count(&first), 2, "held while the compositor reads it");
+        let (wake, redraw) = route.look(2 * R, R);
+        assert!(!redraw);
+        let wake = wake.expect("a look at LATE");
+        assert!(wake <= refreshes(LATE, R) + 1, "{wake}");
+        let (id, point) = stand_in.held()[0];
+        stand_in.release(id, point);
+        assert_eq!(route.look(2 * R + wake, R), (None, false));
+        assert_eq!(Arc::strong_count(&first), 1, "let go of at the look");
+        let ended = |r: &Request| matches!(r, Request::Detach | Request::Forced { .. });
+        let requests = stand_in.requests();
+        assert!(!requests.iter().any(ended), "{requests:?}");
+
+        let stand_in = StandIn::new(feedback(false));
+        let (mut route, first, _lives) = shown_twice(&stand_in);
+        let (wake, _) = route.look(2 * R, R);
+        let at = 2 * R + wake.expect("a look at LATE");
+        let (wake, redraw) = route.look(at, R);
+        assert!(redraw, "the detach is applied with the window's own present");
+        assert_eq!(stand_in.requests().last(), Some(&Request::Detach));
+        let at = at + wake.expect("a look at FORCE");
+        assert_eq!(route.look(at, R), (None, false));
+        assert!(
+            (stand_in.requests().iter()).any(|r| matches!(r, Request::Forced { .. })),
+            "{:?}",
+            stand_in.requests()
+        );
+        assert_eq!(Arc::strong_count(&first), 1);
     }
 }

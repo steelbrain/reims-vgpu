@@ -2140,6 +2140,27 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl<P: ApiPlatform> ScanoutDraw<P> {
+    /// Has `route` look with no frame drawn ([`super::direct::DirectRoute::look`]), at the
+    /// device's display's clock and refresh: when the window's render thread must look again,
+    /// and whether the window must draw a frame of its own. Nothing before a refresh's length is
+    /// known, as the route shows nothing before then.
+    pub(crate) fn look(&self, route: &mut super::direct::DirectRoute) -> reims_vgpu_window::Look {
+        let answers = &self.presented.answers;
+        let Some(refresh) = answers.refresh_period() else {
+            return reims_vgpu_window::Look::default();
+        };
+        let now = answers.now().as_nanos();
+        let refresh = u64::try_from(refresh.as_nanos()).unwrap_or(u64::MAX);
+        let (wake_in, redraw) = route.look(now, refresh);
+        reims_vgpu_window::Look {
+            wake_in: wake_in.map(std::time::Duration::from_nanos),
+            redraw,
+        }
+    }
+}
+
 /// `MTLPixelFormatBGRA8Unorm`, the one format the window's plane shows (`super::direct`).
 #[cfg(target_os = "linux")]
 const BGRA8_UNORM: u64 = 80;
@@ -3938,7 +3959,8 @@ mod tests {
     /// On Linux, a frame whose presented surface the platform did not make on exported memory,
     /// as every surface on the Vulkan platform today: the route makes no call of the plane at all,
     /// not even its readiness or feedback, the frame takes today's path with no reason, and no
-    /// count of the route's moves
+    /// count of the route's moves; the route's look asks no wake and no frame, so the window's
+    /// render thread waits as it did before looks
     #[cfg(target_os = "linux")]
     #[test]
     fn on_linux_a_frame_of_a_surface_not_exported_makes_no_plane_call_and_counts_nothing() {
@@ -3982,6 +4004,11 @@ mod tests {
             };
             assert_eq!(draw.on_plane(&mut route, &frame), Took::Today(None));
         }
+        assert_eq!(
+            draw.look(&mut route),
+            reims_vgpu_window::Look::default(),
+            "no look deadline, no frame asked: the render thread waits as before"
+        );
         assert_eq!(stand_in.state().calls, 0, "no call of the plane");
         assert!(stand_in.requests().is_empty());
         assert_eq!(counts(), before, "nothing counted");

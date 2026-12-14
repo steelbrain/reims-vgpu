@@ -192,6 +192,16 @@ struct RtPresenter {
 }
 
 impl Presenter for RtPresenter {
+    /// The window's direct route's look, where the window has one (`super::direct`): nothing
+    /// otherwise, as on every host without a plane.
+    fn look(&mut self) -> reims_vgpu_window::Look {
+        #[cfg(target_os = "linux")]
+        if let Some(route) = self.direct.as_mut() {
+            return entry::run(|_| self.draw.look(route));
+        }
+        reims_vgpu_window::Look::default()
+    }
+
     /// The next image, the display drawn into it, with `cursor` drawn over it where the window
     /// draws the guest's cursor (`sink`'s module doc, "The guest's cursor") and `overlay` over all
     /// of it where the window shows one ("The window's overlay"), and its present once
