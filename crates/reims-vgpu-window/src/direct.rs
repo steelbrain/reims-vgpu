@@ -165,6 +165,14 @@ pub trait DirectPlane: Send {
     /// module doc); nothing where none is shown.
     fn detach(&mut self);
 
+    /// Takes the plane's surface off the screen at once, with no commit of the window's surface:
+    /// its subsurface is destroyed, which unmaps it (wayland's `wl_subsurface.destroy`: "The
+    /// wl_surface is unmapped immediately"), and the surface with it. The buffers and their
+    /// release timelines stay, and the compositor still signals the release points of what it
+    /// was shown (linux-drm-syncobj-v1). The plane's surface is made again at the next feedback
+    /// asked.
+    fn unmap(&mut self);
+
     /// Lets go of buffer `id`: the compositor is told it goes, once it answered its import.
     fn forget(&mut self, id: BufferId);
 }

@@ -29,6 +29,8 @@ pub enum Request {
     },
     /// The buffer shown taken off.
     Detach,
+    /// The plane's surface unmapped at once.
+    Unmap,
     /// A release point the host signalled itself.
     Forced {
         /// The buffer.
@@ -197,6 +199,12 @@ impl DirectPlane for Plane {
         state.requests.push(Request::Detach);
     }
 
+    fn unmap(&mut self) {
+        let mut state = self.stand_in.state();
+        state.calls += 1;
+        state.requests.push(Request::Unmap);
+    }
+
     fn forget(&mut self, id: BufferId) {
         let mut state = self.stand_in.state();
         state.calls += 1;
@@ -248,6 +256,7 @@ mod tests {
         stand_in.release(a, 1);
         assert!(plane.released(a, 1) && !plane.released(a, 2));
         plane.detach();
+        plane.unmap();
         plane.force_release(b, 1);
         assert!(plane.released(b, 1));
         plane.forget(b);
@@ -272,6 +281,7 @@ mod tests {
                     point: 2
                 },
                 Request::Detach,
+                Request::Unmap,
                 Request::Forced { id: b, point: 1 },
                 Request::Forget(b),
             ]

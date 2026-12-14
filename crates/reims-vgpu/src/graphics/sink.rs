@@ -2159,6 +2159,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             redraw,
         }
     }
+
+    /// Tells `route` the window presented a frame of its own now, which applies a detach of the
+    /// plane's (`super::direct`, "A release that never comes").
+    pub(crate) fn presented_own(&self, route: &mut super::direct::DirectRoute) {
+        route.presented(self.presented.answers.now().as_nanos());
+    }
 }
 
 /// `MTLPixelFormatBGRA8Unorm`, the one format the window's plane shows (`super::direct`).

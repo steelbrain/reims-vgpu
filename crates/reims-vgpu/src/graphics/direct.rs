@@ -38,16 +38,21 @@
 //! ([`DirectPlane::detach`], applied with the window's own next present), and the frames after it
 //! take today's path until the compositor sends the plane's feedback again.
 //!
-//! **A release that never comes.** Where a late release's point is still not signalled
-//! [`FORCE`] refreshes after that detach, the host signals it itself, counted
-//! (`window-direct-release-forced`), and the window takes today's path for the rest of the boot:
-//! no third buffer is made, and nothing is copied.
+//! **A release that never comes.** A late release's detach takes effect with the window's own
+//! present after it, which the route asks for at once ([`DirectRoute::look`]); where none comes
+//! within [`APPLY`] refreshes of the detach (the window hidden, or its swapchain giving no image),
+//! the route unmaps the plane itself ([`DirectPlane::unmap`]), which takes its surface off the
+//! screen at once, counted (`window-direct-unmapped`), and the plane's surface is made again at a
+//! later frame. Where the point is still not signalled [`FORCE`] refreshes after the detach took
+//! effect, the host signals it itself, counted (`window-direct-release-forced`), and the window
+//! takes today's path for the rest of the boot: no third buffer is made, and nothing is copied.
 //!
 //! **When the route looks.** The route reads the compositor's releases when it is asked
 //! ([`DirectRoute::tick`]): at each frame the window draws, and, while it waits on a release, at
 //! the deadline it gives the window's render thread, with no frame drawn
 //! ([`DirectRoute::look`], the presenter's look): just past [`LATE`] of a refresh after the
-//! earliest replacement still unreleased, and [`FORCE`] refreshes after a late release's detach.
+//! earliest replacement still unreleased, [`APPLY`] refreshes after a late release's detach that
+//! no present of the window's own has applied, and [`FORCE`] refreshes after it took effect.
 //! A release is late where a look past [`LATE`] of a refresh after its replacement finds it
 //! unsignalled, and a point is signalled by the host at the first look [`FORCE`] refreshes after
 //! the detach or later, so both come on time whether or not the window draws; a look that
@@ -78,12 +83,23 @@ use super::DisplayHold;
 /// replaced it.
 pub(crate) const LATE: f64 = 0.5;
 
-/// How long after the detach of a late release the host waits for its point before it signals it
-/// itself, in refreshes: the detach is applied with the window's own next present, which the
-/// compositor takes at its next refresh, within one, and releases what it showed before within
-/// 0.2 of a refresh of that, on every compositor measured ([`LATE`]); two refreshes leave a whole
-/// refresh over that.
+/// How long after a late release's detach took effect (the window's own present after it, or the
+/// plane's unmap) the host waits for its point before it signals it itself, in refreshes: the
+/// compositor takes the change at its next refresh, within one, and releases what it showed
+/// before within 0.2 of a refresh of that, on every compositor measured ([`LATE`]); two refreshes
+/// leave a whole refresh over that.
 pub(crate) const FORCE: f64 = 2.0;
+
+/// How long after a late release's detach the window's own present may take to apply it, in
+/// refreshes, before the route unmaps the plane itself ([`DirectPlane::unmap`]). **Inferred**:
+/// the detach is applied with the window surface's next commit, which the frame of the window's
+/// own the route asks at once makes, within a refresh where the window draws; a window that does
+/// not (hidden, or its swapchain giving no image) may never commit. Measured by S3's sessions.
+pub(crate) const APPLY: f64 = 2.0;
+
+/// The code of a plane the route unmapped itself, no present of the window's own having applied a
+/// late release's detach, counted once an unmap.
+pub(crate) const UNMAPPED_CODE: &str = "window-direct-unmapped";
 
 /// The code of a release that came late, counted once a late release.
 pub(crate) const LATE_CODE: &str = "window-direct-late-release";
@@ -256,6 +272,9 @@ pub(crate) struct DirectRoute {
     off: Off,
     /// When the plane was last detached.
     detached_at: Option<u64>,
+    /// When the plane's last detach took effect: the window's own present after it, or the
+    /// plane's unmap.
+    applied: Option<u64>,
     /// The serial of the compositor's latest feedback the route read.
     serial: u64,
     /// The kinds of line the route has logged: each once a route, counted every time.
@@ -273,6 +292,7 @@ impl DirectRoute {
             replaced: Vec::new(),
             off: Off::No,
             detached_at: None,
+            applied: None,
             serial: 0,
             logged: Vec::new(),
         }
@@ -326,27 +346,18 @@ impl DirectRoute {
                     };
                 }
             }
-            Off::Late { detached_at, .. } => {
-                if !self.replaced.is_empty()
-                    && now >= detached_at.saturating_add(refreshes(FORCE, refresh))
-                {
-                    let replaced = std::mem::take(&mut self.replaced);
-                    for s in replaced {
-                        self.plane.force_release(s.id, s.point);
-                        reims_vgpu_vulkan::answer::count_kind(FORCED_CODE);
-                        if self.first(FORCED_CODE) {
-                            log::warn!(
-                                target: "reims_vgpu::graphics", kind:% = FORCED_CODE;
-                                "the compositor never released a surface the window's plane \
-                                 showed, two refreshes after the plane's detach: the host \
-                                 signalled its release point itself, and the window draws its own \
-                                 frames for the rest of the boot ({FORCED_CODE})"
-                            );
-                        }
+            Off::Late { detached_at, .. } if !self.replaced.is_empty() => {
+                match self.applied_since(detached_at) {
+                    None if now >= detached_at.saturating_add(refreshes(APPLY, refresh)) => {
+                        self.unmap(now);
                     }
-                    self.off = Off::Forced;
+                    Some(at) if now >= at.saturating_add(refreshes(FORCE, refresh)) => {
+                        self.force();
+                    }
+                    _ => {}
                 }
             }
+            Off::Late { .. } => {}
             Off::Forced => {}
         }
     }
@@ -365,19 +376,84 @@ impl DirectRoute {
     }
 
     /// When the route must look next, on the monotonic clock, where it waits on a release: just
-    /// past [`LATE`] of a refresh after the earliest replacement still unreleased, or [`FORCE`]
-    /// refreshes after a late release's detach while one is still unreleased; `None` where it
-    /// waits on none.
+    /// past [`LATE`] of a refresh after the earliest replacement still unreleased; while a late
+    /// one is unreleased, [`APPLY`] refreshes after its detach where no present of the window's
+    /// own applied it, else [`FORCE`] refreshes after it took effect; `None` where it waits on
+    /// none.
     fn next_look(&self, refresh: u64) -> Option<u64> {
         match self.off {
             Off::No => (self.replaced.iter())
                 .filter_map(|s| s.replaced_at)
                 .min()
                 .map(|at| at.saturating_add(refreshes(LATE, refresh)).saturating_add(1)),
-            Off::Late { detached_at, .. } => (!self.replaced.is_empty())
-                .then(|| detached_at.saturating_add(refreshes(FORCE, refresh))),
+            Off::Late { detached_at, .. } => (!self.replaced.is_empty()).then(|| {
+                match self.applied_since(detached_at) {
+                    None => detached_at.saturating_add(refreshes(APPLY, refresh)),
+                    Some(at) => at.saturating_add(refreshes(FORCE, refresh)),
+                }
+            }),
             Off::Forced => None,
         }
+    }
+
+    /// The window presented a frame of its own at `now`: a detach of the plane's waiting for the
+    /// window surface's commit took effect.
+    pub(crate) fn presented(&mut self, now: u64) {
+        if let Some(detached_at) = self.detached_at
+            && self.applied_since(detached_at).is_none()
+        {
+            self.applied = Some(now);
+        }
+    }
+
+    /// When the plane's detach at `detached_at` took effect, where it has.
+    fn applied_since(&self, detached_at: u64) -> Option<u64> {
+        self.applied.filter(|&at| at >= detached_at)
+    }
+
+    /// Unmaps the plane at `now`, no present of the window's own having applied a late release's
+    /// detach within [`APPLY`] refreshes ("A release that never comes"): the unmap takes effect at
+    /// once.
+    fn unmap(&mut self, now: u64) {
+        self.plane.unmap();
+        self.applied = Some(now);
+        reims_vgpu_vulkan::answer::count_kind(UNMAPPED_CODE);
+        if self.first(UNMAPPED_CODE) {
+            log::warn!(
+                target: "reims_vgpu::graphics", kind:% = UNMAPPED_CODE;
+                "no frame of the window's own applied the detach of the window's plane two \
+                 refreshes after it: the plane is unmapped, and made again at a later frame \
+                 ({UNMAPPED_CODE})"
+            );
+        }
+    }
+
+    /// Signals every release point the compositor still owes, and takes today's path for the
+    /// rest of the boot ("A release that never comes").
+    fn force(&mut self) {
+        // Still needed after an unmap, and safe. Needed: the compositor still owes the release
+        // point of the buffer it was last shown, as linux-drm-syncobj-v1 keeps it past the
+        // plane's surface (`wp_linux_drm_syncobj_surface_v1.destroy`: "Any timeline point set by
+        // this object before the last commit will not be affected"; and
+        // `wp_linux_drm_syncobj_timeline_v1.destroy`: the points it set "are not unset"), and one
+        // that never signals it would hold the surface's block forever. Safe: FORCE refreshes
+        // after the detach took effect, by the window's own present or by the unmap, which takes
+        // the plane's surface off the screen at once, the compositor shows the buffer no more.
+        let replaced = std::mem::take(&mut self.replaced);
+        for s in replaced {
+            self.plane.force_release(s.id, s.point);
+            reims_vgpu_vulkan::answer::count_kind(FORCED_CODE);
+            if self.first(FORCED_CODE) {
+                log::warn!(
+                    target: "reims_vgpu::graphics", kind:% = FORCED_CODE;
+                    "the compositor never released a surface the window's plane showed, two \
+                     refreshes after the plane's detach took effect: the host signalled its \
+                     release point itself, and the window draws its own frames for the rest of \
+                     the boot ({FORCED_CODE})"
+                );
+            }
+        }
+        self.off = Off::Forced;
     }
 
     /// Decides `frame`, and shows it on the plane where it takes it (the module doc).
@@ -665,6 +741,8 @@ mod tests {
         requests: Vec<(u64, Request)>,
         /// The degradation counts' change, by code.
         counted: Vec<(String, u64)>,
+        /// When the window presented a frame of its own: each frame that took today's path.
+        own: Vec<u64>,
     }
 
     /// The degradation count of `code`.
@@ -692,7 +770,7 @@ mod tests {
             Reason::Format,
         ];
         (reasons.iter().map(|r| r.code()))
-            .chain([LATE_CODE, FORCED_CODE])
+            .chain([LATE_CODE, FORCED_CODE, UNMAPPED_CODE])
             .collect()
     }
 
@@ -721,6 +799,7 @@ mod tests {
         let mut requests: Vec<(u64, Request)> = Vec::new();
         let mut pending: Vec<(u64, BufferId, u64)> = Vec::new();
         let mut on_plane: Option<(BufferId, u64)> = None;
+        let mut own = Vec::new();
         let here = |node: (u32, u32)| Some(node == GPU);
         let file = || std::fs::File::open("/dev/null").ok().map(OwnedFd::from);
         let lives = [Arc::new(()), Arc::new(())];
@@ -796,6 +875,10 @@ mod tests {
                     size: SIZE,
                 });
                 took.push(chose);
+                if chose != Took::Plane {
+                    route.presented(now);
+                    own.push(now);
+                }
                 // Either path's draw lets go as it is scheduled.
                 let drawn = answers.drawn();
                 answers.let_go(drawn, LetGo::Scheduled);
@@ -820,6 +903,7 @@ mod tests {
             answered,
             requests,
             counted,
+            own,
         }
     }
 
@@ -881,8 +965,9 @@ mod tests {
     }
 
     /// A compositor that never releases: the late release is counted, and the route first takes
-    /// the buffer shown off the plane; only two refreshes after that detach, not before, does the
-    /// host signal the points still held itself, each counted; from then on every frame takes
+    /// the buffer shown off the plane; only two refreshes after that detach took effect, with the
+    /// window's own next present, not before, does the host signal the points still held itself,
+    /// each counted, the plane never unmapped; from then on every frame takes
     /// today's path, the compositor's next feedback included, for the rest of the boot; and every
     /// present is answered at the refresh after its show
     #[test]
@@ -909,11 +994,15 @@ mod tests {
             .map(|(t, r)| (*t, r))
             .collect();
         assert_eq!(forced.len(), 2, "both points held: {:?}", run.requests);
+        let applied = *(run.own.iter())
+            .find(|&&t| t >= detach)
+            .expect("a present of the window's own after the detach");
         let two_refreshes = (FORCE * R as f64) as u64;
         for (t, _) in &forced {
-            assert!(*t >= detach + two_refreshes, "forced before two refreshes");
-            assert!(*t < detach + two_refreshes + R / 5, "forced late");
+            assert!(*t >= applied + two_refreshes, "forced before two refreshes");
+            assert!(*t < applied + two_refreshes + R / 5, "forced late");
         }
+        assert_eq!(counted(&run, UNMAPPED_CODE), 0);
         let after_detach: Vec<&Request> = (run.requests.iter())
             .skip_while(|(_, r)| *r != Request::Detach)
             .map(|(_, r)| r)
@@ -1253,9 +1342,11 @@ mod tests {
         let (mut route, first, _lives) = shown_twice(&stand_in);
         let (wake, _) = route.look(2 * R, R);
         let at = 2 * R + wake.expect("a look at LATE");
-        let (wake, redraw) = route.look(at, R);
+        let (_, redraw) = route.look(at, R);
         assert!(redraw, "the detach is applied with the window's own present");
         assert_eq!(stand_in.requests().last(), Some(&Request::Detach));
+        route.presented(at);
+        let (wake, _) = route.look(at, R);
         let at = at + wake.expect("a look at FORCE");
         assert_eq!(route.look(at, R), (None, false));
         assert!(
@@ -1264,5 +1355,48 @@ mod tests {
             stand_in.requests()
         );
         assert_eq!(Arc::strong_count(&first), 1);
+    }
+
+    /// A late release's detach that no present of the window's own ever applies, the window drawing
+    /// no frame at all: the route's looks alone unmap the plane APPLY refreshes after the detach,
+    /// and signal the points still owed FORCE refreshes after the unmap, letting go of the holds;
+    /// the plane is never unmapped where the window's own present applied the detach, and the
+    /// points are then signalled FORCE refreshes after that present
+    #[test]
+    fn a_detach_no_present_applies_is_ended_by_the_looks_alone() {
+        let stand_in = StandIn::new(feedback(false));
+        let (mut route, first, _lives) = shown_twice(&stand_in);
+        let (wake, _) = route.look(2 * R, R);
+        let at = 2 * R + wake.expect("a look at LATE");
+        let (wake, redraw) = route.look(at, R);
+        assert!(redraw);
+        assert_eq!(stand_in.requests().last(), Some(&Request::Detach));
+        assert_eq!(wake, Some(refreshes(APPLY, R)), "a look at APPLY");
+        let at = at + refreshes(APPLY, R);
+        let (wake, redraw) = route.look(at, R);
+        assert!(!redraw);
+        assert_eq!(stand_in.requests().last(), Some(&Request::Unmap));
+        assert_eq!(wake, Some(refreshes(FORCE, R)), "a look at FORCE, from the unmap");
+        assert_eq!(route.look(at + refreshes(FORCE, R) - 1, R).0, Some(1));
+        assert!(!stand_in.requests().iter().any(|r| matches!(r, Request::Forced { .. })));
+        assert_eq!(route.look(at + refreshes(FORCE, R), R), (None, false));
+        let forced = (stand_in.requests().iter())
+            .filter(|r| matches!(r, Request::Forced { .. }))
+            .count();
+        assert_eq!(forced, 2, "{:?}", stand_in.requests());
+        assert_eq!(Arc::strong_count(&first), 1, "the holds let go of");
+
+        let stand_in = StandIn::new(feedback(false));
+        let (mut route, _first, _lives) = shown_twice(&stand_in);
+        let (wake, _) = route.look(2 * R, R);
+        let at = 2 * R + wake.expect("a look at LATE");
+        let (_, redraw) = route.look(at, R);
+        assert!(redraw);
+        let presented = at + R / 2;
+        route.presented(presented);
+        let (wake, _) = route.look(presented, R);
+        assert_eq!(wake, Some(refreshes(FORCE, R)), "FORCE from the present");
+        assert_eq!(route.look(presented + refreshes(FORCE, R), R), (None, false));
+        assert!(!stand_in.requests().contains(&Request::Unmap));
     }
 }

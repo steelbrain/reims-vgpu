@@ -27,9 +27,15 @@
 //! table, main device and tranches, each tranche's target device, formats (indices into the
 //! table) and flags, published at each `done` with a new serial ([`Feedback`]).
 //!
+//! **Its unmap.** [`DirectPlane::unmap`] destroys the plane's subsurface, which unmaps its surface
+//! at once, then the surface's other objects and the surface; its buffers, its timelines and its
+//! globals stay. The next feedback asked makes the surface again, with its subsurface, viewport,
+//! syncobj surface and feedback, waiting for nothing.
+//!
 //! **Its end.** The plane goes with the presenter that holds it, on the render thread, before
-//! SDL's window goes (`super::super::sdl_thread::render`): every proxy of it is destroyed, the
-//! plane's surface first among those the compositor shows, then its queue.
+//! SDL's window goes (`super::super::sdl_thread::render`): it is unmapped first, its subsurface
+//! before anything the compositor shows, then every other proxy of it is destroyed, then its
+//! queue.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
@@ -938,6 +944,36 @@ impl Made {
         alive
     }
 
+    /// Takes the plane's surface off the screen at once: its subsurface first, which unmaps it
+    /// (wayland's `wl_subsurface.destroy`: "The wl_surface is unmapped immediately"), then the
+    /// surface's viewport, syncobj surface and feedback, then the surface. The buffers and their
+    /// timelines stay ([`DirectPlane::unmap`]).
+    fn unmap(&mut self) {
+        let proxies = [
+            self.subsurface,
+            self.viewport,
+            self.syncobj_surface,
+            self.feedback,
+            self.surface,
+        ];
+        for proxy in proxies {
+            // SAFETY: the plane's own proxies, each destroyed once, used no more.
+            unsafe { self.destroy(proxy, DESTROY) };
+        }
+        self.subsurface = std::ptr::null_mut();
+        self.viewport = std::ptr::null_mut();
+        self.syncobj_surface = std::ptr::null_mut();
+        self.feedback = std::ptr::null_mut();
+        self.surface = std::ptr::null_mut();
+        self.size = None;
+        self.attached = false;
+        self.synced = false;
+        // A feedback half sent to the surface gone is the new surface's no more.
+        let events = self.events();
+        events.pending = Feedback::default();
+        events.tranche = Tranche::default();
+    }
+
     /// Lets go of the buffer in `slot`: each of its proxies is destroyed, and its slot freed.
     fn let_go(&mut self, slot: usize) {
         let Some(buffer) = self.buffers.get_mut(slot).and_then(Option::take) else {
@@ -1241,6 +1277,34 @@ unsafe fn finish(
         {
             return Err("a global's binding failed".into());
         }
+        map_surface(made, display, parent)?;
+        made.made = true;
+        Ok(())
+    }
+}
+
+/// Makes the plane's surface over `parent`, above SDL's, taking no input (the module doc), with
+/// its subsurface, viewport, syncobj surface and feedback, sent: at the plane's making, and at the
+/// first feedback asked after an unmap ([`DirectPlane::unmap`]). Why not, where a step fails.
+///
+/// # Safety
+///
+/// `display` and `parent` are SDL's, live, and the plane's globals are bound.
+unsafe fn map_surface(
+    made: &mut Made,
+    display: *mut c_void,
+    parent: *mut c_void,
+) -> Result<(), String> {
+    let client = made.client;
+    let compositor = made.compositor;
+    let compositor_version = made.compositor_version;
+    let subcompositor = made.subcompositor;
+    let viewporter = made.viewporter;
+    let dmabuf = made.dmabuf;
+    let syncobj = made.syncobj;
+    // SAFETY: the plane's bound globals; every proxy below is of the plane's queue, and is
+    // destroyed by its unmap or its drop.
+    unsafe {
         // The plane's surface, above SDL's, taking no input (the module doc).
         let mut args = [Argument {
             o: std::ptr::null_mut(),
@@ -1320,7 +1384,6 @@ unsafe fn finish(
         let events = made.events.cast::<c_void>();
         (client.add_listener)(made.feedback, (&raw const FEEDBACK_LISTENER).cast(), events);
         made.flush(display);
-        made.made = true;
         Ok(())
     }
 }
@@ -1354,8 +1417,12 @@ impl DirectPlane for WaylandPlane {
     }
 
     fn feedback(&mut self) -> Option<&Feedback> {
-        let display = self.display;
+        let (display, parent) = (self.display, self.parent);
         let made = self.made()?;
+        // SAFETY: SDL's live display and window surface (`new`); the plane's globals are bound.
+        if made.surface.is_null() && unsafe { map_surface(made, display, parent) }.is_err() {
+            made.unmap();
+        }
         made.dispatch(display);
         made.events().feedback.as_ref()
     }
@@ -1493,7 +1560,7 @@ impl DirectPlane for WaylandPlane {
     fn show(&mut self, id: BufferId, size: (u32, u32)) -> Option<u64> {
         let display = self.display;
         let (width, height) = destination(size)?;
-        let made = self.made()?;
+        let made = self.made().filter(|m| !m.surface.is_null())?;
         let Import::Made(proxy) = made.buffers.get(id as usize)?.as_ref()?.import else {
             return None;
         };
@@ -1590,6 +1657,13 @@ impl DirectPlane for WaylandPlane {
         made.attached = false;
     }
 
+    fn unmap(&mut self) {
+        let display = self.display;
+        let Some(made) = self.made() else { return };
+        made.unmap();
+        made.flush(display);
+    }
+
     fn forget(&mut self, id: BufferId) {
         let display = self.display;
         let Some(made) = self.made() else { return };
@@ -1607,8 +1681,9 @@ impl DirectPlane for WaylandPlane {
 
 impl Drop for Made {
     fn drop(&mut self) {
-        // SAFETY: every proxy is the plane's own, destroyed once, the plane's surface before the
-        // objects it names, the queue last.
+        // Unmapped first: the plane's surface leaves the screen before anything it shows goes.
+        self.unmap();
+        // SAFETY: every proxy is the plane's own, destroyed once, the queue last.
         unsafe {
             for slot in 0..self.buffers.len() {
                 self.let_go(slot);
@@ -1616,14 +1691,9 @@ impl Drop for Made {
             if !self.sync.is_null() {
                 (self.client.proxy_destroy)(self.sync);
             }
-            self.destroy(self.feedback, DESTROY);
-            self.destroy(self.syncobj_surface, DESTROY);
             if let Some((_, _, proxy, _)) = self.acquire.take() {
                 self.destroy(proxy, DESTROY);
             }
-            self.destroy(self.viewport, DESTROY);
-            self.destroy(self.subsurface, DESTROY);
-            self.destroy(self.surface, DESTROY);
             self.destroy(self.syncobj, DESTROY);
             self.destroy(self.dmabuf, DESTROY);
             self.destroy(self.viewporter, DESTROY);

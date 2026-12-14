@@ -271,6 +271,9 @@ impl Presenter for RtPresenter {
                     #[cfg(target_os = "linux")]
                     {
                         self.presented_size = Some(drawable);
+                        if let Some(route) = self.direct.as_mut() {
+                            self.draw.presented_own(route);
+                        }
                     }
                     Drawn::Presented
                 }
