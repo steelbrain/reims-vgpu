@@ -156,6 +156,12 @@ Unset or unparsable values give the defaults below.
   `manual`
 - Each guest frame is drawn as it arrives, up to the screen's refresh rate
   (120 Hz on ProMotion). `manual`
+- Until the guest's desktop first shows through its GPU driver, and after it
+  goes (the firmware's and the boot's screens), the guest's screen is drawn
+  again only once the guest has changed it, and at most 60 times a second
+  whatever the screen's refresh rate.
+  `test: reims-vgpu-graphics::device::tests::redraws::a_host_that_cannot_tell_has_the_scanout_redrawn_60_times_a_second`,
+  `test: reims-vgpu-graphics::device::tests::redraws::a_dirty_log_that_saw_no_write_has_no_redraw`
 - Colours are sRGB, not stretched over a P3 screen's gamut. `manual`
 - A window that keeps no shape resizes, its content by
   16 pixels wide and 2 high at a time (AppKit's content resize increments,
@@ -837,6 +843,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   each image presented crosses to the compositor's GPU through the window
   system, once a present (an RTX 3090 on PCIe 3.0 x4 spends 16.4 ms of its
   link on a 3648 × 2039 present; reims-vgpu-vulkan's `swapchain`). `manual`
+- Until the guest's desktop first shows through its GPU driver, and after it
+  goes (the firmware's and the boot's screens, and an x86-64 guest's
+  installer and Recovery, which macOS draws there without the GPU), the
+  guest's screen is drawn again only once the guest has changed it, and at
+  most 60 times a second whatever the screen's refresh rate, as on macOS
+  (The picture). On a Windows host, where QEMU cannot tell what the guest
+  changed, it is drawn that often whether or not the guest changed it.
+  `test: reims-vgpu-graphics::device::tests::redraws::a_host_that_cannot_tell_has_the_scanout_redrawn_60_times_a_second`
 - It never tears and never makes the guest wait: MAILBOX with at least four
   images where the compositor offers it, else FIFO; the render thread alone
   waits for an image, and a window the compositor stops showing slows only
