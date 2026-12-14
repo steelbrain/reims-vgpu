@@ -72,11 +72,17 @@
 //!   running a recorded compute pass, with the unheld views kept to leave the budget's headroom
 //!   free at each release (as the cache did before): at the budget every release let go of the
 //!   view just released (4,499 such let-gos, each at its release), and a block took the same pages
-//!   again 0.12 to 0.40 s later (10th to 90th percentile), so 159 views were made 20 to 21 times
-//!   each, 2,807 of those 3,231 makes through dma-bufs and copied, which took 0.91 s making room,
-//!   10.38 s mapping and 21.11 s importing. Its requests and releases replayed under this policy
-//!   (sizes and run counts alone) made 2,047 views, against 5,082, none of them more than twice
-//!   (`a_recorded_compute_pass_makes_no_view_more_than_twice_at_the_budget`).
+//!   again 0.12 to 0.40 s later (10th to 90th percentile), so 159 views were made 9 to 60 times
+//!   each, 156 of them 20 or 21 times, 2,807 of those 3,231 makes through dma-bufs and copied,
+//!   which took 0.91 s making room, 10.38 s mapping and 21.11 s importing. Its requests and
+//!   releases replayed under this policy (sizes and run counts alone) made 2,047 views, against
+//!   5,082, none of them more than twice
+//!   (`a_recorded_compute_pass_makes_no_view_more_than_twice_at_the_budget`). The pass run again
+//!   under this policy on the same host and guest made 2,060 views over 2,037 sets of runs, against
+//!   5,112, none of them more than three times: the views of the 2 sets made three times were let
+//!   go of for room before each make after the first. Its makes took 1.16 s making room, 1.98 s
+//!   mapping and 4.66 s importing, against 1.29 s, 12.15 s and 24.48 s for all 5,112 before
+//!   (**measured** 2026-12-13).
 //! - **Age.** A view no block holds goes once it stayed so for [`CACHED_IDLE_FOR`], so a guest
 //!   that makes no new view, which no other bound acts on, still gives back the imports and
 //!   mappings of the views it no longer takes. A thread of its own looks at the cache every
@@ -6877,8 +6883,8 @@ pub(super) mod tests {
     /// (`surface_pages/recorded_pass.txt`) is each block's runs and pages and the order the guest
     /// sent and released them, sizes and counts alone. When the cache let go of the views no block
     /// held to leave the budget's headroom free at each release, a block over the same runs soon
-    /// made its view again, 20 to 21 times each in the whole pass; now no view is made more than
-    /// twice
+    /// made its view again, 9 to 60 times each in the whole pass (156 of them 20 or 21 times); now
+    /// no view is made more than twice in the replay
     #[test]
     fn a_recorded_compute_pass_makes_no_view_more_than_twice_at_the_budget() {
         use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
