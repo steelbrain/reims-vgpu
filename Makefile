@@ -21,6 +21,13 @@
 #               (with reims-apfs), which cargo xtask check reaches neither of:
 #               rustfmt, clippy, clippy for x86-64 Windows and the tests; it
 #               stops where x86_64-w64-mingw32-gcc is not on the PATH
+#   make codes  write docs/degradation-codes.md, the register of every
+#               degradation code, from the library's sources (cargo xtask codes)
+#   make codes-check
+#               fail when the committed register differs from the one the
+#               sources give, or a count names its code in a shape the scanner
+#               does not read (cargo xtask codes --check, which cargo xtask
+#               check runs too)
 #   make clean  remove build/, QEMU's build included
 #
 # QEMU_CONFIGURE adds options to QEMU's configure and runs it again.
@@ -44,7 +51,7 @@ RUST_DIST := $(RUST_TARGET)/dist-vulkan
 # (crates/reims-vgpu-vulkan/src/rt_platform/stage.rs).
 HELPER := reims-vgpu-compile$(if $(filter Windows_NT,$(OS)),.exe)
 
-.PHONY: all qemu vulkan-links check-ctl clean
+.PHONY: all qemu vulkan-links check-ctl codes codes-check clean
 
 all:
 	CARGO_TARGET_DIR="$(RUST_TARGET)" cargo xtask dist
@@ -171,6 +178,12 @@ endif
 		cargo test --manifest-path $$w/Cargo.toml --workspace || exit 1; \
 	done
 	@echo "check-ctl: ok"
+
+codes:
+	cargo xtask codes
+
+codes-check:
+	cargo xtask codes --check
 
 clean:
 	rm -rf "$(BUILD_DIR)"
