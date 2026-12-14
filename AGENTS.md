@@ -331,7 +331,7 @@ agents' and queues' included.
   hardware out of the box, so an environment variable or flag a
   contribution adds to tune behaviour or performance is removed in
   fix-forward, and every user gets the behaviour that is best for their
-  hardware. Diagnostics that are off by default are not tuning.
+  hardware.
 - **Say what the code does.** Comments and docs describe the code and what
   the guest or host observes. They do not cite the earlier ports, which
   stay at their tags (`byte-exact-parity`, `rust-port-parity`,
