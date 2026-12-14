@@ -540,8 +540,8 @@ impl HostVm for FakeVm {
         if let Some(per) = through {
             let len = (at.addr() - dst.addr()).to_u64();
             let mut g = self.state.lock();
-            let found = (g.find(dst, len))
-                .and_then(|(i, off)| Some((g.areas.get(i)?.region.clone(), off)));
+            let found =
+                (g.find(dst, len)).and_then(|(i, off)| Some((g.areas.get(i)?.region.clone(), off)));
             if let Some((region, dst_off)) = found {
                 let through = Through {
                     dst: region,

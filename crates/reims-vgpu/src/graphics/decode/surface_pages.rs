@@ -2249,7 +2249,9 @@ impl<P: Platform> SurfaceViews<P> {
                 }
                 let weight = (c.view.length, mappings);
                 let shared = Arc::strong_count(&c.view.held) > 1;
-                per_mapping(weight, made).is_le().then_some((turn, weight, shared))
+                per_mapping(weight, made)
+                    .is_le()
+                    .then_some((turn, weight, shared))
             })
             .collect();
         // Stable: the oldest first among equals.
@@ -4706,7 +4708,10 @@ pub(super) mod tests {
         let mid = [(30, 2), (33, 2), (36, 2)];
         assert_eq!(r.pages(block(3), &mid, 6 * page), RGFX_STATUS_OK);
         assert!(unheld[0].upgrade().is_some(), "the older, wider view stays");
-        assert!(unheld[1].upgrade().is_none(), "the newer, narrower view went");
+        assert!(
+            unheld[1].upgrade().is_none(),
+            "the newer, narrower view went"
+        );
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 1);
     }
 
@@ -5189,13 +5194,14 @@ pub(super) mod tests {
     }
 
     /// Where the platform has too little room for a new view's mappings, cached views no block
-    /// holds go before it is made, until the mappings they hold cover what it lacks: first those
-    /// whose mapping no device's import holds, the oldest first, torn down at once; then one a
-    /// device's import holds, torn down on that device's thread before the new view is mapped. A
-    /// view its block holds stays, however old. Where the unheld views hold too few mappings to
-    /// cover it (a view the platform mapped another way holds fewer than its runs), none goes,
-    /// and the view is made all the same, as the platform maps it. A pages block's view makes
-    /// room alike
+    /// holds, each with no more bytes a mapping than the new view, go before it is made, until
+    /// the mappings they hold cover what it lacks: the fewest bytes a mapping first, then among
+    /// equals those whose mapping no device's import holds, the oldest first, torn down at once;
+    /// then one a device's import holds, torn down on that device's thread before the new view is
+    /// mapped. A view its block holds stays, however old. Where the unheld views hold too few
+    /// mappings to cover it (a view the platform mapped another way holds fewer than its runs),
+    /// none goes, and the view is made all the same, as the platform maps it. A pages block's view
+    /// makes room alike
     #[test]
     fn a_view_short_of_room_lets_unheld_cached_views_go_by_the_mappings_they_hold() {
         let mut r = rig(64);
@@ -5207,12 +5213,14 @@ pub(super) mod tests {
             RGFX_STATUS_OK
         );
         let held = Arc::downgrade(&r.view(block(0)));
-        // Three more, of two runs each, whose blocks go.
+        // Three more, of two runs each, whose blocks go: the first two pages a mapping, the
+        // others one.
         let sets: [&[(u64, u64)]; 3] =
-            [&[(6, 1), (8, 1)], &[(10, 1), (12, 1)], &[(14, 1), (16, 1)]];
+            [&[(6, 2), (9, 2)], &[(12, 1), (14, 1)], &[(16, 1), (18, 1)]];
         let mut unheld = Vec::new();
         for (at, runs) in (1u64..).map(block).zip(sets) {
-            assert_eq!(r.pages(at, runs, 2 * page), RGFX_STATUS_OK);
+            let pages: u64 = runs.iter().map(|&(_, n)| n).sum();
+            assert_eq!(r.pages(at, runs, pages * page), RGFX_STATUS_OK);
             unheld.push(Arc::downgrade(&r.view(at)));
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
@@ -5249,13 +5257,14 @@ pub(super) mod tests {
                 .collect::<Vec<_>>()
         };
 
-        // A view of three runs adds up to five mappings, with room for two: the two unheld views
-        // no device holds go, four mappings, torn down before the view is mapped; the oldest,
-        // whose mapping a device holds, stays.
+        // A view of three runs of two pages adds up to five mappings, 1.2 pages each, with room
+        // for two: the two unheld views no device holds, a page a mapping, go, four mappings,
+        // torn down before the view is mapped; the oldest, whose mapping a device holds, two
+        // pages a mapping, stays.
         r.p.fake_vm().set_view_room(Some(2));
         let mark = r.p.call_log().mark();
         assert_eq!(
-            r.pages(block(4), &[(20, 1), (22, 1), (24, 1)], 3 * page),
+            r.pages(block(4), &[(20, 2), (23, 2), (26, 2)], 6 * page),
             RGFX_STATUS_OK
         );
         assert!(held.upgrade().is_some(), "the view its block holds stays");
@@ -5270,14 +5279,15 @@ pub(super) mod tests {
         assert_eq!(torn_down(&r, mark), [true, true]);
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 2);
 
-        // No room at all, three mappings short: the view of block 4, unheld since and no
-        // device's, covers it alone.
+        // No room at all, a view of one run of six pages three mappings short, two pages each:
+        // the view of block 4, unheld since, two pages a mapping like the one a device holds,
+        // goes first, as nothing else holds it, and covers it alone.
         r.dec
             .block_released(&r.device, block(4), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         r.p.fake_vm().set_view_room(Some(0));
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages(block(5), &[(30, 1)], page), RGFX_STATUS_OK);
+        assert_eq!(r.pages(block(5), &[(30, 6)], 6 * page), RGFX_STATUS_OK);
         assert!(held.upgrade().is_some(), "the view its block holds stays");
         assert!(
             unheld[0].upgrade().is_some(),
@@ -5286,20 +5296,24 @@ pub(super) mod tests {
         assert_eq!(torn_down(&r, mark), [true]);
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 3);
 
-        // A pages block's view of one run, three short again: the view of block 5, one mapping,
-        // and the one a device holds, two, go, its mapping torn down on the device's thread
-        // before the view is mapped.
+        // A pages block's view of one run of 18 pages, three short again, six pages a mapping:
+        // the one a device holds, two mappings of two pages, and the view of block 5, one of
+        // six, go, the first's mapping torn down on the device's thread before the view is
+        // mapped.
         let last = Arc::downgrade(&r.view(block(5)));
         r.dec
             .block_released(&r.device, block(5), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         let pages = block(6);
         assert_eq!(
-            r.pages_flagged(pages, 0, &[(40, 1)], page, RGFX_SURFACE_PAGES_PRIVATE),
+            r.pages_flagged(pages, 0, &[(40, 18)], 18 * page, RGFX_SURFACE_PAGES_PRIVATE),
             RGFX_STATUS_OK
         );
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages_buffer(10, 0x1_0000_0000, pages, 0, page), Ok(()));
+        assert_eq!(
+            r.pages_buffer(10, 0x1_0000_0000, pages, 0, 18 * page),
+            Ok(())
+        );
         assert!(r.has_private_view(pages));
         assert!(last.upgrade().is_none(), "the unheld view went");
         assert!(unheld[0].upgrade().is_none(), "the one a device held went");
@@ -5310,7 +5324,7 @@ pub(super) mod tests {
         // An unheld view of three runs mapped another way, holding one mapping: too few for
         // the three a view of one run lacks, so it stays, and the view is made.
         assert_eq!(
-            r.pages(block(7), &[(50, 1), (52, 1), (54, 1)], 3 * page),
+            r.pages(block(7), &[(58, 1), (60, 1), (62, 1)], 3 * page),
             RGFX_STATUS_OK
         );
         let other = r.view(block(7));
@@ -5320,7 +5334,7 @@ pub(super) mod tests {
             .block_released(&r.device, block(7), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages(block(8), &[(60, 1)], page), RGFX_STATUS_OK);
+        assert_eq!(r.pages(block(8), &[(63, 1)], page), RGFX_STATUS_OK);
         assert!(
             other.upgrade().is_some(),
             "the view mapped another way stays"
@@ -6777,7 +6791,11 @@ pub(super) mod tests {
             [&c, &d, &e].iter().all(|v| v.upgrade().is_some()),
             "the rest stay"
         );
-        assert_eq!(vm.view_room(), Some(3), "its mappings gone, the new view's one taken");
+        assert_eq!(
+            vm.view_room(),
+            Some(3),
+            "its mappings gone, the new view's one taken"
+        );
 
         // The most it kept at once: three views, nine pages and nine mappings, two imports.
         let gauges = GAUGES.map(crate::platform::counted);

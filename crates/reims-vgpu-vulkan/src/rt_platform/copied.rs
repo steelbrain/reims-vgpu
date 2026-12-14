@@ -364,7 +364,9 @@ static LIVE_BYTES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 /// the live copies' KiB where they pass it.
 fn live_bytes_rose(bytes: u64) {
     let [live, most] = &LIVE_BYTES;
-    let now = live.fetch_add(bytes, Ordering::AcqRel).saturating_add(bytes);
+    let now = live
+        .fetch_add(bytes, Ordering::AcqRel)
+        .saturating_add(bytes);
     let kib = now.div_ceil(1024);
     let was = most.fetch_max(kib, Ordering::AcqRel);
     if kib > was {
