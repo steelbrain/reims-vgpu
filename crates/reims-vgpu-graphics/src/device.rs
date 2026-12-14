@@ -1427,7 +1427,9 @@ impl Queues {
 /// How long a crossing holds the pointer's positions back from the guest's pointing device
 /// ([`Shared::pointer_at`]), in nanoseconds: until the guest's cursor shows on the pointer's
 /// display, or this long after the `POINTER_OVER` that moves it there, should the guest not show
-/// it (a hidden cursor) or be slow to. A position handed on before the cursor shows there lands at
+/// it (a hidden cursor) or be slow to; a cursor hidden where the guest shows it nowhere (a
+/// recording's or a share's) until the `POINTER_OVER` is posted ([`Pointer::crossed_hidden`]).
+/// A position handed on before the cursor shows there lands at
 /// its mirror on the display the cursor is on, and the arm64e kext's crossing takes up to four
 /// posts 250 ms apart (its `kRgfxCrossingPosts` and `kRgfxLandingWaitNs`): an arm64 guest under
 /// TCG had not shown the cursor on display 1 100 ms after the `POINTER_OVER` while the pointer
@@ -1485,14 +1487,16 @@ const MOTION_OWED_MAX: usize = 64;
 struct Pointer {
     /// The reset count it is of.
     epoch: u64,
-    /// The display of the guest's last `MOVE_CURSOR` that showed its cursor.
+    /// The display of the guest's last `MOVE_CURSOR` that showed its cursor, or of the
+    /// `POINTER_OVER` posted since that took its cursor hidden there ([`Pointer::crossed_hidden`]).
     cursor: u32,
     /// The (pointer's display, cursor's display) the guest was last told the pointer is over the
-    /// first while its cursor is on the second, until the cursor shows on the pointer's display
-    /// or the pointer is over the cursor's display again.
+    /// first while its cursor is on the second, until the cursor shows on the pointer's display,
+    /// the pointer is over the cursor's display again, or the crossing of a cursor shown nowhere
+    /// is posted ([`Pointer::crossed_hidden`]).
     told: Option<(u32, u32)>,
     /// When it was told, on the device's clock: the pointer's positions over that display are
-    /// held back until the cursor shows there, or [`CROSSING_HOLD_NS`] after.
+    /// held back while it is told, for [`CROSSING_HOLD_NS`] at most.
     told_at: u64,
     /// That `POINTER_OVER`, until it is posted: one that found the ring held by another thread,
     /// full, or behind answers handed over goes at the next refresh of any display.
@@ -1622,6 +1626,34 @@ impl Pointer {
         }
         self
     }
+
+    /// The `POINTER_OVER` told of display `display` is posted: where the guest reports where its
+    /// hidden cursor goes and hides it on every display, in a hide that is no game's, it is the
+    /// crossing carried out, the cursor on `display` and the pointer's positions over it going
+    /// on. Whether it was taken so.
+    ///
+    /// macOS hides the cursor on every display for as long as it records or shares the screen,
+    /// and shows it on none: no `MOVE_CURSOR` shows it on the display the `POINTER_OVER` took it
+    /// to, nor does the guest report where it went, as WindowServer leaves the hidden cursor's
+    /// place put through a recording ([`HiddenPlace`]). Kept on the display it last showed on,
+    /// the cursor left the crossing back onto that display untold, and the tablet scaled the
+    /// pointer over the display the cursor had gone to; and each crossing held the positions for
+    /// the whole [`CROSSING_HOLD_NS`]. The x86-64 kext, the guest that reports hidden places,
+    /// carries out a `POINTER_OVER` with one post of IOHIDSystem's, and the tablet's next
+    /// position follows the host's next pointer event, so a position reaching WindowServer before
+    /// that post lands at its mirror on the display the cursor left until the post moves it
+    /// (inferred, not seen). A game's hide, whose hidden cursor the guest reported following the
+    /// tablet, and a guest that reports no hidden places (the arm64e kext, whose crossing takes
+    /// up to four posts) keep the crossing until the cursor shows.
+    fn crossed_hidden(&mut self, display: u32) -> bool {
+        let hidden_away = self.hidden_places && self.hidden_since.is_some() && !self.place.followed;
+        if !hidden_away || !self.told.is_some_and(|(over, _)| over == display) {
+            return false;
+        }
+        self.cursor = display;
+        self.told = None;
+        true
+    }
 }
 
 /// A handle that tells the guest where the host's pointer is, from any thread ([`Self::pointer_at`]):
@@ -1646,10 +1678,12 @@ impl PointerLink {
     ///
     /// Whether the position goes on to the guest's pointing device now: not while the guest has
     /// yet to move its cursor onto the display, after the `POINTER_OVER` that has it do so, for up
-    /// to 100 ms, so that the guest never takes the position as one of the display its cursor is
+    /// to a second, so that the guest never takes the position as one of the display its cursor is
     /// still on (where its tablet's place would land at the same spot of the other display), but
-    /// for a position whose buttons differ from the last that went on. True wherever nothing is
-    /// told.
+    /// for a position whose buttons differ from the last that went on. A cursor the guest hides
+    /// on every display while it records or shares the screen shows nowhere: where the guest
+    /// reports its hidden cursor's places, the crossing's own position is held and the next goes
+    /// on once the `POINTER_OVER` is posted. True wherever nothing is told.
     pub fn pointer_at(&self, display: u32, x: i32, y: i32, buttons: u32) -> bool {
         self.shared
             .upgrade()
@@ -4214,7 +4248,9 @@ impl Shared {
 
     /// Posts the `POINTER_OVER` owed at reset count `epoch`, where one is ([`Pointer::owed`]),
     /// waiting for the ring held elsewhere and for room where `wait`. One that finds answers
-    /// handed over before it, or that is not posted, stays owed.
+    /// handed over before it, or that is not posted, stays owed. One posted while the guest hides
+    /// its cursor where no `MOVE_CURSOR` will show it ([`Pointer::crossed_hidden`]) is the
+    /// crossing carried out.
     fn post_pointer(&self, epoch: u64, wait: bool) {
         let Some(event) = self.pointer.lock().at(epoch).owed else {
             return;
@@ -4222,14 +4258,20 @@ impl Shared {
         if self.control_handing.load(Ordering::Acquire) {
             return;
         }
-        if matches!(
-            self.post_on(&sized(&event), epoch, wait),
-            Post::Done | Post::Dropped
-        ) {
+        let post = self.post_on(&sized(&event), epoch, wait);
+        if matches!(post, Post::Done | Post::Dropped) {
             let mut pointer = self.pointer.lock();
             let pointer = pointer.at(epoch);
             if pointer.owed == Some(event) {
                 pointer.owed = None;
+                if post == Post::Done && pointer.crossed_hidden(event.display) {
+                    log::debug!(
+                        target: "reims_vgpu_graphics",
+                        "the guest's cursor, hidden on every display in a hide that is no \
+                         game's, is taken to be on display {} once its POINTER_OVER is posted",
+                        event.display
+                    );
+                }
             }
         }
     }
