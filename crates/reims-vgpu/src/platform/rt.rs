@@ -62,6 +62,12 @@ impl ApiPlatform for RtPlatform {
         crate::singleton::platform()
     }
 
+    /// The process's platform is the one [`crate::singleton::platform`] made: a platform of a
+    /// test's own (`rt_test_end::platform`) is another instance. Asking makes none.
+    fn is_process(platform: &Arc<RtPlatform>) -> bool {
+        crate::singleton::made().is_some_and(|made| Arc::ptr_eq(made, platform))
+    }
+
     /// The files behind the map's ranges, registered while the device lives
     /// ([`lease_guest_ram`]): on Linux the views of a pages block's guest pages, an
     /// app's no-copy memory, are mapped from them, and where the GPU takes no pointer to those

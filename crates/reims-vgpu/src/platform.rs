@@ -142,6 +142,16 @@ pub trait ApiPlatform: Platform {
     /// The process's platform, made on first use.
     fn process() -> Arc<Self>;
 
+    /// Whether `platform` is the process's own ([`ApiPlatform::process`]) rather than one a test
+    /// made: a graphics device on the process's platform holds the process's degradation counts'
+    /// rewrite (`graphics::CountsRewrite`), and one on a test's starts no thread. It answers
+    /// without making the process's platform. False by default, which only the testkit's platform
+    /// keeps: `RtPlatform`, the one platform the C API builds on (`DefaultPlatform`), answers.
+    fn is_process(platform: &Arc<Self>) -> bool {
+        let _ = platform;
+        false
+    }
+
     /// The Metal device a config names: `None` is the system's default device, `Some(id)` the
     /// device whose registry ID is `id`. `None` when there is no such device.
     fn metal_device(&self, registry_id: Option<u64>) -> Option<Self::Device>;

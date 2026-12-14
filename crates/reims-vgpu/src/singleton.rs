@@ -17,6 +17,11 @@ use reims_vgpu_vulkan::core::rt::is_our_thread;
 static PLATFORM: OnceLock<Arc<RtPlatform>> = OnceLock::new();
 static HOOK: Once = Once::new();
 
+/// The process's platform where [`platform`] has made it, without making it.
+pub(crate) fn made() -> Option<&'static Arc<RtPlatform>> {
+    PLATFORM.get()
+}
+
 /// The process's platform (D17), made on first use: the panic hook first, the logger, then one
 /// `RtPlatform`.
 pub fn platform() -> Arc<RtPlatform> {

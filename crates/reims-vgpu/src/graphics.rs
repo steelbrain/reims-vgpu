@@ -718,6 +718,9 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     pool: Option<Pool>,
     /// The platform the decoder runs on.
     platform: PhantomData<fn() -> P>,
+    /// The rewrite of the process's degradation counts this device holds, where its platform is
+    /// the process's ([`CountsRewrite`]); dropped last.
+    _counts: Option<CountsRewrite>,
 }
 
 /// How many graphics devices live in the process, of every platform: made and not dropped
@@ -786,39 +789,149 @@ impl<P: ApiPlatform> std::fmt::Debug for GraphicsDevice<P> {
 }
 
 impl GraphicsDevice<DefaultPlatform> {
-    /// A device on the process's platform. The first one made starts the thread that writes the
-    /// process's degradation counts again as they change ([`start_counts_rewrite`]).
+    /// A device on the process's platform, which holds the rewrite of the process's degradation
+    /// counts while it lives, as every device on that platform does ([`counts_rewrite_threads`]).
     pub fn new(config: GraphicsConfig) -> Result<GraphicsDevice, Error> {
-        start_counts_rewrite();
         GraphicsDevice::with_platform(DefaultPlatform::process(), config)
     }
 }
 
-/// Starts, once a process, the thread that writes its degradation counts line every
+/// A graphics device's hold of the thread that writes the process's degradation counts line every
 /// [`reims_vgpu_vulkan::answer::COUNTS_REWRITE`] where the counts changed since the line was last
 /// written (`answer::write_changed_counts`), so that a host killed or crashed, which writes
 /// nothing at its end, leaves counts in its log at most that old (docs/api.md, "The degradation
-/// counts"). Each write is an entry ([`entry::run`]): once the process's exit began, the thread
-/// parks for good. On the process's own platform alone, as [`GraphicsDevice::new`] makes a
-/// device: a test's platform runs no such thread.
-fn start_counts_rewrite() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        let made = std::thread::Builder::new()
-            .name("reims-vgpu.counts".into())
-            .spawn(|| {
-                loop {
-                    std::thread::sleep(reims_vgpu_vulkan::answer::COUNTS_REWRITE);
-                    entry::run(|_| reims_vgpu_vulkan::answer::write_changed_counts());
+/// counts"). Every device on the process's own platform holds one, whichever constructor made it
+/// ([`GraphicsDevice::with_platform`], [`ApiPlatform::is_process`]); a device on a test's platform
+/// holds none, and so starts no thread.
+///
+/// One thread a process at most: the first hold starts it, a hold taken while it runs shares it,
+/// and the drop of the last hold stops it and waits for its end (a write in progress finishes),
+/// so a device made after every other dropped starts a thread of its own. Each write is an entry
+/// ([`entry::run`]): once the process's exit began, the thread parks for good at its next write,
+/// and the last hold's drop, seeing the exit begun, stops waiting for it.
+pub(crate) struct CountsRewrite(());
+
+/// The holds of the counts' rewrite ([`CountsRewrite`]) and its thread while it runs.
+struct Rewriting {
+    /// The holds alive.
+    holds: usize,
+    /// The thread's stop and the thread, while it runs.
+    running: Option<(Arc<RewriteStop>, std::thread::JoinHandle<()>)>,
+}
+
+/// What the counts' rewrite thread waits on between its writes: the drop of the last hold sets
+/// `stop`, and the thread sets `ended` as it ends.
+#[derive(Default)]
+struct RewriteStop {
+    /// The stop asked, then the end reached.
+    state: Mutex<RewriteState>,
+    /// Signalled at the stop and at the end.
+    changed: reims_vgpu_vulkan::core::sync::Condvar,
+}
+
+/// [`RewriteStop`]'s state.
+#[derive(Default)]
+struct RewriteState {
+    /// The last hold dropped: the thread ends at its next look.
+    stop: bool,
+    /// The thread ended.
+    ended: bool,
+}
+
+/// The process's [`Rewriting`].
+static REWRITING: Mutex<Rewriting> = Mutex::new(Rewriting {
+    holds: 0,
+    running: None,
+});
+
+/// The counts' rewrite threads running ([`CountsRewrite`]): one or none.
+static COUNTS_WRITERS: AtomicUsize = AtomicUsize::new(0);
+
+/// How often the drop of the last hold looks again whether the process's exit began, while it
+/// waits for the counts' rewrite thread to end.
+const REWRITE_END_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The counts' rewrite threads running in the process: one while a graphics device on the
+/// process's platform lives, else none (a thread parked by the process's exit counts as running).
+/// Every such device holds the rewrite (docs/api.md, "The degradation counts"), whichever
+/// constructor made it, and one on a test's platform holds none. For the tests.
+#[doc(hidden)]
+pub fn counts_rewrite_threads() -> usize {
+    COUNTS_WRITERS.load(Ordering::SeqCst)
+}
+
+impl CountsRewrite {
+    /// A hold of the counts' rewrite: starts its thread where none runs. Where the host refuses
+    /// the thread, the counts are written at the device's resets and the process's exit alone,
+    /// and a warning says so.
+    pub(crate) fn hold() -> CountsRewrite {
+        let mut rewriting = REWRITING.lock();
+        rewriting.holds += 1;
+        if rewriting.running.is_none() {
+            let stop = Arc::new(RewriteStop::default());
+            let theirs = Arc::clone(&stop);
+            COUNTS_WRITERS.fetch_add(1, Ordering::SeqCst);
+            let made = std::thread::Builder::new()
+                .name("reims-vgpu.counts".into())
+                .spawn(move || rewrite_counts(&theirs));
+            match made {
+                Ok(thread) => rewriting.running = Some((stop, thread)),
+                Err(e) => {
+                    COUNTS_WRITERS.fetch_sub(1, Ordering::SeqCst);
+                    log::warn!(
+                        target: "reims_vgpu::graphics",
+                        "no thread to write the degradation counts again as they change: {e}"
+                    );
                 }
-            });
-        if let Err(e) = made {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "no thread to write the degradation counts again as they change: {e}"
-            );
+            }
         }
-    });
+        CountsRewrite(())
+    }
+}
+
+impl Drop for CountsRewrite {
+    /// The last hold stops the thread and waits for its end, under the holds' lock, so that a
+    /// hold taken meanwhile starts its thread only once this one ended: never two at once.
+    fn drop(&mut self) {
+        let mut rewriting = REWRITING.lock();
+        rewriting.holds -= 1;
+        if rewriting.holds > 0 {
+            return;
+        }
+        let Some((stop, thread)) = rewriting.running.take() else {
+            return;
+        };
+        let mut state = stop.state.lock();
+        state.stop = true;
+        stop.changed.notify_all();
+        while !state.ended && !reims_vgpu_vulkan::exit_gate::closed() {
+            let _ = stop.changed.wait_for(&mut state, REWRITE_END_LOOK);
+        }
+        let ended = state.ended;
+        drop(state);
+        if ended {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The counts' rewrite thread ([`CountsRewrite`]): a write of the counts that changed every
+/// [`reims_vgpu_vulkan::answer::COUNTS_REWRITE`] until the last hold's drop stops it.
+fn rewrite_counts(stop: &RewriteStop) {
+    let mut state = stop.state.lock();
+    while !state.stop {
+        let waited = stop
+            .changed
+            .wait_for(&mut state, reims_vgpu_vulkan::answer::COUNTS_REWRITE);
+        if waited.timed_out() && !state.stop {
+            reims_vgpu_vulkan::core::sync::MutexGuard::unlocked(&mut state, || {
+                entry::run(|_| reims_vgpu_vulkan::answer::write_changed_counts());
+            });
+        }
+    }
+    COUNTS_WRITERS.fetch_sub(1, Ordering::SeqCst);
+    state.ended = true;
+    stop.changed.notify_all();
 }
 
 impl<P: ApiPlatform> GraphicsDevice<P> {
@@ -1562,6 +1675,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 reads,
                 pool: shared_pool,
                 platform: PhantomData,
+                _counts: P::is_process(&platform).then(CountsRewrite::hold),
             })
         })
     }
