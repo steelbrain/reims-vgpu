@@ -9353,6 +9353,18 @@ impl CacheMaker {
         };
         let length = repitched.map_or(length, Repitched::length);
         let two_planes = layout.is_some_and(|planes| planes.len() == 2);
+        // A cache of two planes made for the host's video holds a row of its last plane past its
+        // bytes, whichever maker makes it ([`video_cache_length`]).
+        #[cfg(windows)]
+        let drawn = self.drawn;
+        #[cfg(not(windows))]
+        let drawn = false;
+        let length = match layout {
+            Some(planes) if two_planes && (self.exportable || self.dma_buf || drawn) => {
+                video_cache_length(length, planes, repitched)
+            }
+            _ => length,
+        };
         let mut counts = MakerCounts::default();
         let life = || Some(MemoryLife::new());
         // In the per-shape form the guest's textures over a video cache are views of its shapes'
@@ -9424,6 +9436,41 @@ impl CacheMaker {
         }
         Ok(NewCache::new(made.map(|cache| (cache, None)), counts))
     }
+}
+
+/// The bytes of the buffer of a cache of two planes made for the host's video
+/// ([`CacheMaker::make_laid`]: exportable, a dma-buf, or on Windows drawn into): the cache's own
+/// `length` and a row of the plane that lies last in it, at its pitch there (`repitched`'s where
+/// the cache lays its planes out at the GPU's pitch, else `planes`'). A picture the driver writes
+/// in place into a tile of the surface is bounded by whole rows of its planes against the cache's
+/// memory (`reims_vgpu_video`'s `GuestTarget::new`, as radeonsi refuses an import whose planes
+/// run past its dma-buf), and a tile right of the first column in the bottom row ends past the
+/// surface's last byte by its column's bytes, less than a row: with the row the buffer holds past
+/// them, it lands in place, where it was copied by the GPU (measured on radeonsi in walk
+/// m3-max-100301: three of a 2048x1536 surface's twelve 512x512 tiles, copied in 1.3 ms each on
+/// average, 1.8 ms at most). The driver's run writes only the picture's samples, so nothing reaches the row:
+/// measured on radeonsi for a picture within the surface
+/// (`vaapi`'s `a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy`), and
+/// shown for a tile that ends past it by
+/// `a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_video_cache`.
+/// The caches' budget counts the cache's own bytes, without the row ([`SurfaceCache::bytes`]); the
+/// platform's gauges of the device's memory count the memory made, the row with it. NVDEC's arm
+/// and the Mac's write each row's samples alone, within the cache's own bytes, so the row is
+/// theirs too but unused.
+pub(crate) fn video_cache_length(
+    length: u64,
+    planes: &[PagesPlane],
+    repitched: Option<&Repitched>,
+) -> u64 {
+    // A cache laid out at the GPU's pitch lays its planes in order, each past the one before.
+    let pitch = match repitched {
+        Some(laid) => laid.planes.last().map(|plane| plane.bytes_per_row),
+        None => {
+            let last = planes.iter().max_by_key(|plane| plane.offset);
+            last.map(|plane| plane.bytes_per_row)
+        }
+    };
+    length.saturating_add(pitch.unwrap_or(0))
 }
 
 /// What a cache's make counts ([`CacheCounts`]'s `exportable`, `unexportable`, `dma_buf`,
@@ -18499,6 +18546,88 @@ pub(super) mod tests {
             (vec![PADDING_UNOBSERVED_BUFFER], false),
             "one plane: as any other laid-out cache, none"
         );
+    }
+
+    /// A cache of two planes made for the host's video, a dma-buf as VA-API's or exportable as
+    /// NVDEC's, is made a row of its last plane longer than its bytes, at the plane's pitch, so
+    /// that a tile of its surface's bottom row right of the first column lands in it in place
+    /// ([`video_cache_length`]); the caches' budget counts the cache's own bytes, without the row.
+    #[cfg(unix)]
+    #[test]
+    fn a_two_plane_video_caches_buffer_holds_a_row_of_its_last_plane_past_its_bytes() {
+        use reims_vgpu_graphics::wire::RgfxSurfacePlaneLayout;
+        use reims_vgpu_vulkan::core::testkit::impls::device::{DMA_BUF_BUFFER, EXPORTABLE_BUFFER};
+        // Two planes as CoreVideo lays them from 0x20: `sample` bytes a texel, the chroma
+        // plane's rows after the luma's, interleaved and half as many.
+        let two_planes = |sample: u64| {
+            let mut layout = RgfxSurfacePagesLayout {
+                plane_count: 2,
+                ..Default::default()
+            };
+            layout.planes[0] = RgfxSurfacePlaneLayout {
+                offset: 0x20,
+                bytes_per_row: 256 * sample,
+                row_bytes: 240 * sample,
+                rows: 16,
+            };
+            layout.planes[1] = RgfxSurfacePlaneLayout {
+                offset: 0x20 + 16 * 256 * sample,
+                bytes_per_row: 256 * sample,
+                row_bytes: 240 * sample,
+                rows: 8,
+            };
+            layout
+        };
+        // The length the one buffer `sel` made since `mark` was asked for.
+        let asked = |r: &Rig, mark: u64, sel: &str| {
+            let calls = r.p.call_log().since(mark);
+            let made: Vec<&Call> = calls.iter().filter(|c| c.sel == sel).collect();
+            assert_eq!(made.len(), 1, "one cache made by {sel}");
+            made[0].args[0].clone()
+        };
+        for sample in [1, 2] {
+            let pitch = 256 * sample;
+            // VA-API's, of an asked layout on a GPU that shares the CPU's memory.
+            let mut r = rig(16);
+            let page = r.page;
+            r.dec.set_unified_memory(true);
+            r.dec.set_dma_buf_caches();
+            let world = Arc::clone(r.p.world());
+            world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
+            let mark = r.p.call_log().mark();
+            let layout = Some(two_planes(sample));
+            assert_eq!(
+                r.pages_asking(BLOCK, &[(1, 4)], 4 * page, layout.clone()),
+                RGFX_STATUS_CACHE
+            );
+            assert_eq!(
+                r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+                RGFX_STATUS_OK
+            );
+            assert_eq!(
+                asked(&r, mark, DMA_BUF_BUFFER),
+                Arg::U64(4 * page + pitch),
+                "a dma-buf cache of {sample}-byte samples"
+            );
+            assert_eq!(r.dec.caches().live().buffer_bytes, 4 * page, "its bytes");
+            // NVDEC's, of a cached block's pages that carry the layout on a GPU of its own
+            // memory.
+            let mut r = rig(16);
+            let page = r.page;
+            r.dec.set_exportable_caches();
+            let mark = r.p.call_log().mark();
+            let flags = RGFX_SURFACE_PAGES_CACHED;
+            assert_eq!(
+                r.pages_laid_out(BLOCK, 0, &[(1, 4)], 4 * page, flags, layout),
+                RGFX_STATUS_OK
+            );
+            assert_eq!(
+                asked(&r, mark, EXPORTABLE_BUFFER),
+                Arg::U64(4 * page + pitch),
+                "an exportable cache of {sample}-byte samples"
+            );
+            assert_eq!(r.dec.caches().live().buffer_bytes, 4 * page, "its bytes");
+        }
     }
 
     /// On Windows, where the host's video draws its pictures into Direct3D 11 textures under a

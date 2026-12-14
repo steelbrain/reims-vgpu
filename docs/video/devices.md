@@ -130,19 +130,20 @@ and radeonsi and iHD write each picture into the buffer in place, by their video
 ([vaapi.md](vaapi.md), zero copy). A tile right of the first column in a buffer's bottom row has
 a chroma plane whose whole last row runs past the buffer, though its samples end inside it: where
 a driver writes whole rows into its target (VA-API's in place), a target is taken only where it
-holds that row, and where our code copies the rows (the NVDEC arm, the VA-API arm's GPU copy, the
-Mac's), the bound is the last row's samples (the NVDEC arm's `GuestTarget::of_copies`,
-`core/device_memory.rs`). The 64-byte rows and 256-byte planes asked before put the
-luma plane 512 bytes into the buffer's first page, as the guest's CoreVideo lays it out
-(**measured** in an arm64 macOS 26 guest, 2026-12-03, m3-max-84840), which iHD writes no picture
-into: on the Iris Xe every picture of H.264 at 1080p and HEVC at 1080p and 4K, 8 and 10 bits,
-was copied by the CPU. Each arm answers the alignments it asks (`Backend::output_alignment` and
-`tile_alignment`, `GraphicsVideo::guest_output_alignment` and `guest_tile_alignment`): the VA-API
-and NVDEC arms ask these, and VideoToolbox's on a Mac host asks rows of 64 bytes and planes of 256
-for both (`OutputAlignment::PICTURES_OWN`), as its own GPU copy lands a picture in the lent pages
-at any pitch. With the 2048-byte rows of a 1080p 8-bit picture, rt refused 92 of the guest's
-textures over the lent pages in place for their pitch (`rt-shape-in-place-refused-pitch`) and
-made 22 in place in a boot, where the 64-byte rows' boot made 118 and refused none for its pitch
+holds that row, which a device cache's buffer holds past its surface (`video_cache_length` in
+`graphics/decode/surface_cache.rs`), and where our code copies the rows (the NVDEC arm, the VA-API
+arm's GPU copy, the Mac's), the bound is the last row's samples (the NVDEC arm's
+`GuestTarget::of_copies`, `core/device_memory.rs`). The 64-byte rows and 256-byte planes asked
+before put the luma plane 512 bytes into the buffer's first page, as the guest's CoreVideo lays it
+out (**measured** in an arm64 macOS 26 guest, 2026-12-03, m3-max-84840), which iHD writes no
+picture into: on the Iris Xe every picture of H.264 at 1080p and HEVC at 1080p and 4K, 8 and 10
+bits, was copied by the CPU. Each arm answers the alignments it asks (`Backend::output_alignment`
+and `tile_alignment`, `GraphicsVideo::guest_output_alignment` and `guest_tile_alignment`): the
+VA-API and NVDEC arms ask these, and VideoToolbox's on a Mac host asks rows of 64 bytes and planes
+of 256 for both (`OutputAlignment::PICTURES_OWN`), as its own GPU copy lands a picture in the lent
+pages at any pitch. With the 2048-byte rows of a 1080p 8-bit picture, rt refused 92 of the guest's
+textures over the lent pages in place for their pitch (`rt-shape-in-place-refused-pitch`) and made
+22 in place in a boot, where the 64-byte rows' boot made 118 and refused none for its pitch
 (**measured** on the M3 Max, macOS 27.0.1, m3-max-85387 and m3-max-85316;
 `graphics/videotoolbox.rs`, "Its output buffers"). Where a driver declines a buffer in place all
 the same, as iHD does rows that are not whole 64 bytes (a 1366-wide picture's), the session's

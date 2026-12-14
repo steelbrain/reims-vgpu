@@ -282,6 +282,9 @@ pub(crate) use sequencer::Ticket;
 pub(crate) use surface_cache::LARGEST as surface_cache_largest;
 pub(crate) use surface_cache::shapes::ShapesLive;
 pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
+// The VA-API arm's test of a tile in a video cache makes the cache as long as the caches do.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use surface_cache::video_cache_length;
 use surface_cache::{Caches, Failure, MemoryOf};
 #[cfg(test)]
 pub(crate) use surface_pages::CREATES_ANSWERED;
