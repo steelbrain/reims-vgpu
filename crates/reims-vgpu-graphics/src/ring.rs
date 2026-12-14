@@ -28,10 +28,21 @@
 //!
 //! The ring keeps a want ahead of its record only for a buffer the queue has begun
 //! ([`Producer::begun`]: taken off its submission ring, or offered to the host at a doorbell) and
-//! whose `CB_SCHEDULED` and `CB_COMPLETE` are not yet posted, so what it keeps is bounded by the
-//! buffers the host holds, whatever seqnos the guest's messages name. A want of any other seqno
-//! past the last record posted names no buffer the host holds, and raises at once, as a want of
-//! a posted record does: a wake too many, never one too few.
+//! whose `CB_SCHEDULED` and `CB_COMPLETE` are not yet posted. A want of any other seqno past the
+//! last record posted names no buffer the host holds, and raises at once, as a want of a posted
+//! record does: a wake too many, never one too few. A buffer leaves at its records' post, where
+//! one finds the ring broken, and where the host refuses it with nothing posted
+//! ([`Producer::forget`]).
+//!
+//! What the ring keeps is bounded by construction, whatever path leaves a buffer begun with no
+//! record to follow (a doorbell's offer of a message the guest rewrote before its take, say): at
+//! most as many buffers as the completion ring holds `CB_SCHEDULED` records, 170 for the
+//! smallest ring a queue may have, 4 KiB. A buffer begun past them lets go of the lowest seqno
+//! begun, and of its want with it. The guest asks for a buffer's record once and then waits for
+//! the ring's vector, so a want let go of must still raise at its record's post: a
+//! `CB_SCHEDULED` at or below the greatest seqno let go of raises as a wanted one does, and a
+//! want of that seqno that comes after raises at once, as for any seqno not begun. A buffer let
+//! go of costs at most a wake too many, never a lost one.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{Ordering, fence};
@@ -41,7 +52,7 @@ use zerocopy::{FromBytes, IntoBytes};
 use crate::region::Region;
 use crate::wire::{
     RGFX_CB_OK, RGFX_CONSUMER_ASLEEP, RGFX_CONSUMER_WALKING, RGFX_EVT_CB_COMPLETE,
-    RGFX_EVT_CB_SCHEDULED, RGFX_MSG_PAD, RgfxCbComplete, RgfxMsgHeader,
+    RGFX_EVT_CB_SCHEDULED, RGFX_MSG_PAD, RgfxCbComplete, RgfxCbScheduled, RgfxMsgHeader,
 };
 
 /// Where a ring is in the region: its header, and its byte ring of `data_size` bytes, a power of
@@ -558,10 +569,13 @@ struct Quiet {
     posted: u64,
     /// The seqnos past `posted` of the buffers begun ([`Producer::begun`]) whose `CB_COMPLETE` is
     /// not yet posted: one for each buffer the host holds, which a want may name ahead of its
-    /// record.
+    /// record, at most [`Producer::begun_most`] of them.
     begun: BTreeSet<u64>,
     /// Those of `begun` whose `CB_SCHEDULED` is wanted.
     wanted: BTreeSet<u64>,
+    /// The greatest seqno let go of from `begun` past its bound, wanted or not: a `CB_SCHEDULED`
+    /// at or below it raises as a wanted one does (the module doc). `None` before the first.
+    let_go: Option<u64>,
     /// The seqnos of the last [`LOUD_KEPT`] wanted records posted, which raised as they were
     /// posted: a want of one again (told at a buffer's doorbell and again at its take) raises
     /// nothing more. A want of a record posted before them raises as for a quiet one.
@@ -587,10 +601,17 @@ impl Quiet {
         }
     }
 
-    /// Forgets the buffer at `seqno`, whose `CB_COMPLETE` came: no record of it follows.
-    fn forget_completed(&mut self, seqno: u64) {
+    /// Forgets the buffer at `seqno`: its `CB_COMPLETE` came, a record of it found the ring
+    /// broken, or the host refused it with nothing posted.
+    fn forget(&mut self, seqno: u64) {
         self.begun.remove(&seqno);
         self.wanted.remove(&seqno);
+    }
+
+    /// Whether a `CB_SCHEDULED` of `seqno` raises as a wanted one: its buffer's want is kept, or
+    /// the buffer was let go of past the bound, at or below `let_go`.
+    fn raises(&self, seqno: u64) -> bool {
+        self.wanted.contains(&seqno) || self.let_go.is_some_and(|let_go| seqno <= let_go)
     }
 }
 
@@ -643,13 +664,38 @@ impl Producer {
 
     /// The queue's command buffer at submission `seqno` is begun: taken off its submission ring,
     /// or offered to the host at a doorbell, before anything of it is handed over, so a want of
-    /// its `CB_SCHEDULED` is kept until the record is posted (the module doc). Nothing where its
-    /// seqno is not past the last record posted, or on a ring that is not a quiet queue's.
+    /// its `CB_SCHEDULED` is kept until the record is posted (the module doc). Past
+    /// [`Self::begun_most`] buffers begun, the lowest seqno is let go of, its want with it, and
+    /// its record raises as a wanted one. Nothing where its seqno is not past the last record
+    /// posted, or on a ring that is not a quiet queue's.
     pub(crate) fn begun(&mut self, seqno: u64) {
+        let most = self.begun_most();
         if let Some(quiet) = &mut self.quiet
             && seqno > quiet.posted
         {
             quiet.begun.insert(seqno);
+            if quiet.begun.len() > most
+                && let Some(lowest) = quiet.begun.pop_first()
+            {
+                quiet.wanted.remove(&lowest);
+                quiet.let_go = quiet.let_go.max(Some(lowest));
+            }
+        }
+    }
+
+    /// The most buffers a quiet queue's ring keeps begun: as many `CB_SCHEDULED` records as the
+    /// completion ring holds (the module doc).
+    fn begun_most(&self) -> usize {
+        let most = self.at.data_size / size_of::<RgfxCbScheduled>() as u64;
+        usize::try_from(most).unwrap_or(usize::MAX)
+    }
+
+    /// The queue's command buffer at submission `seqno`, begun, is refused by the host with
+    /// nothing posted: it is forgotten, its want with it, and a want of it raises at once from
+    /// then on. Nothing on a ring that is not a quiet queue's.
+    pub(crate) fn forget(&mut self, seqno: u64) {
+        if let Some(quiet) = &mut self.quiet {
+            quiet.forget(seqno);
         }
     }
 
@@ -731,26 +777,37 @@ impl Producer {
             .as_ref()
             .and(seqno_of(message, RGFX_EVT_CB_SCHEDULED));
         let quiet_post = match (&self.quiet, scheduled) {
-            (Some(quiet), Some(seqno)) => !quiet.wanted.contains(&seqno),
+            (Some(quiet), Some(seqno)) => !quiet.raises(seqno),
             _ => false,
         };
         let posted = self.post_as(region, message, quiet_post);
         let Some(quiet) = &mut self.quiet else {
             return posted;
         };
-        if let Posted::Yes { .. } = posted {
-            if let Some(seqno) = scheduled {
-                quiet.posted = quiet.posted.max(seqno);
-                quiet.forget_posted();
-                if !quiet_post {
-                    quiet.loud.insert(seqno);
-                    if quiet.loud.len() > LOUD_KEPT {
-                        quiet.loud.pop_first();
+        match posted {
+            Posted::Yes { .. } => {
+                if let Some(seqno) = scheduled {
+                    quiet.posted = quiet.posted.max(seqno);
+                    quiet.forget_posted();
+                    if !quiet_post {
+                        quiet.loud.insert(seqno);
+                        if quiet.loud.len() > LOUD_KEPT {
+                            quiet.loud.pop_first();
+                        }
                     }
+                } else if let Some(seqno) = seqno_of(message, RGFX_EVT_CB_COMPLETE) {
+                    quiet.forget(seqno);
                 }
-            } else if let Some(seqno) = seqno_of(message, RGFX_EVT_CB_COMPLETE) {
-                quiet.forget_completed(seqno);
             }
+            // The record is dropped (the device's `Post::Dropped`): its buffer is forgotten,
+            // its want with it.
+            Posted::Broken(_) => {
+                let completed = || seqno_of(message, RGFX_EVT_CB_COMPLETE);
+                if let Some(seqno) = scheduled.or_else(completed) {
+                    quiet.forget(seqno);
+                }
+            }
+            Posted::NoRoom => {}
         }
         posted
     }
@@ -1470,6 +1527,179 @@ mod tests {
             producer.want(&region, 31),
             "a want of a seqno below the last posted raises at once"
         );
+    }
+
+    /// A quiet queue's ring keeps at most as many buffers begun as its ring holds `CB_SCHEDULED`
+    /// records, whatever a seeded walk begins, wants, posts, refuses, drops on a broken ring or
+    /// leaves with no record (the guest's seqnos rising, as its ring's do, and its wants of any
+    /// seqno): a want kept ahead of its record raises at the record's post, the buffer let go of
+    /// past the bound or not; a want of a buffer not begun raises at once; and only a want of a
+    /// buffer begun or of a record that raised raises nothing
+    #[test]
+    fn a_quiet_ring_keeps_at_most_its_bound_and_loses_no_wake() {
+        /// SplitMix64.
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = self.0;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^ (z >> 31)
+            }
+            fn below(&mut self, n: u64) -> u64 {
+                self.next() % n
+            }
+        }
+        let scheduled = |seqno| {
+            sized(&RgfxCbScheduled {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_EVT_CB_SCHEDULED,
+                    size: 0,
+                    seqno,
+                },
+                cb_obj_id: 0x10,
+            })
+        };
+        let complete = |seqno| {
+            sized(&RgfxCbComplete {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_EVT_CB_COMPLETE,
+                    size: 0,
+                    seqno,
+                },
+                ..Default::default()
+            })
+        };
+        let most = (AT.data_size / size_of::<RgfxCbScheduled>() as u64) as usize;
+        for seed in 0..16 {
+            let mut rng = Rng(seed);
+            let region = Region::new(4096).unwrap();
+            let mut producer = Producer::new(AT);
+            producer.reset(&region);
+            producer.set_quiet();
+            let consumer = region.atomic_u64(AT.header + CONSUMER);
+            let arm = || region.atomic_u32(ARMED).store(1, Ordering::SeqCst);
+            // The guest takes every record but the last, so an armed ring raises.
+            let post = |producer: &mut Producer, message: &[u8]| {
+                let posted = producer.post(&region, message);
+                let last = producer.count() - message.len() as u64;
+                consumer.store(last, Ordering::SeqCst);
+                posted
+            };
+            assert_eq!(
+                post(&mut producer, &complete(0)),
+                Posted::Yes { raise: false }
+            );
+            // The buffers begun whose records the walk may still post, the wants kept ahead of
+            // their records, and the records that raised.
+            let mut pending = BTreeSet::new();
+            let mut owed = BTreeSet::new();
+            let mut raised = BTreeSet::new();
+            let mut next = 1_u64;
+            let mut last = 0_u64;
+            for step in 0..4000 {
+                let what = format!("seed {seed}, step {step}");
+                match rng.below(8) {
+                    0 | 1 => {
+                        producer.begun(next);
+                        pending.insert(next);
+                        next += 1 + rng.below(3);
+                    }
+                    2 | 3 => {
+                        let seqno = match rng.below(4) {
+                            0 if !pending.is_empty() => {
+                                let at = rng.below(pending.len() as u64) as usize;
+                                *pending.iter().nth(at).unwrap()
+                            }
+                            0 | 1 => next.saturating_sub(rng.below(2 * most as u64 + 2)),
+                            2 => rng.next(),
+                            _ => [0, u64::MAX][rng.below(2) as usize],
+                        };
+                        arm();
+                        if !producer.want(&region, seqno) {
+                            assert!(
+                                pending.contains(&seqno) || raised.contains(&seqno),
+                                "{what}: a want of {seqno}, neither begun nor raised, raised \
+                                 nothing"
+                            );
+                            if pending.contains(&seqno) {
+                                owed.insert(seqno);
+                            }
+                        }
+                    }
+                    4 => {
+                        // The next record in the guest's order, the buffers before it left
+                        // with none, as a refusal that posts nothing leaves them.
+                        let Some(&seqno) = pending.iter().nth(rng.below(3) as usize) else {
+                            continue;
+                        };
+                        arm();
+                        let posted = post(&mut producer, &scheduled(seqno));
+                        if owed.contains(&seqno) {
+                            assert_eq!(
+                                posted,
+                                Posted::Yes { raise: true },
+                                "{what}: {seqno}'s record, wanted ahead of it, raised nothing"
+                            );
+                        }
+                        if posted == (Posted::Yes { raise: true }) {
+                            raised.insert(seqno);
+                        }
+                        last = last.max(seqno);
+                        pending = pending.split_off(&(seqno + 1));
+                        owed = owed.split_off(&(seqno + 1));
+                    }
+                    5 => {
+                        let Some(&seqno) = pending.iter().nth(rng.below(4) as usize) else {
+                            continue;
+                        };
+                        arm();
+                        assert_eq!(
+                            post(&mut producer, &complete(seqno)),
+                            Posted::Yes { raise: true },
+                            "{what}: a completion raises"
+                        );
+                        pending.remove(&seqno);
+                        owed.remove(&seqno);
+                    }
+                    6 => {
+                        let Some(&seqno) = pending.iter().nth(rng.below(4) as usize) else {
+                            continue;
+                        };
+                        producer.forget(seqno);
+                        pending.remove(&seqno);
+                        owed.remove(&seqno);
+                    }
+                    _ => {
+                        let Some(&seqno) = pending.iter().nth(rng.below(4) as usize) else {
+                            continue;
+                        };
+                        let taken = consumer.load(Ordering::SeqCst);
+                        let broken = producer.count().wrapping_sub(AT.data_size + 8);
+                        consumer.store(broken, Ordering::SeqCst);
+                        let message = if rng.below(2) == 0 {
+                            scheduled(seqno)
+                        } else {
+                            complete(seqno)
+                        };
+                        assert!(
+                            matches!(producer.post(&region, &message), Posted::Broken(_)),
+                            "{what}"
+                        );
+                        consumer.store(taken, Ordering::SeqCst);
+                        pending.remove(&seqno);
+                        owed.remove(&seqno);
+                    }
+                }
+                let (begun, wanted) = producer.quiet_kept().unwrap();
+                assert!(
+                    begun <= most && wanted <= begun,
+                    "{what}: {begun} begun, {wanted} wanted, past the ring's {most} records"
+                );
+            }
+            assert!(last > 0, "seed {seed}: no record posted");
+        }
     }
 }
 

@@ -4305,6 +4305,8 @@ struct Taking {
     carried: Mutex<Vec<(u64, Option<String>)>>,
     /// Offer `DOORBELL_ASKS`.
     asks: AtomicBool,
+    /// Offer `QUIET_SCHEDULED`.
+    quiet: AtomicBool,
     /// Refuse every doorbell's route ([`Host::route_doorbell`]).
     refuses_routes: AtomicBool,
     /// Offer `DOORBELL_PAGES`, the host mapping BAR 4.
@@ -4405,7 +4407,12 @@ impl Host for TakingHost {
         } else {
             0
         };
-        asks | pages
+        let quiet = if self.0.quiet.load(Ordering::SeqCst) {
+            u64::from(RGFX_FEATURE_QUIET_SCHEDULED)
+        } else {
+            0
+        };
+        asks | pages | quiet
     }
     fn route_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32, bell: RawDoorbell) -> bool {
         let _host = self.0.host_locked();

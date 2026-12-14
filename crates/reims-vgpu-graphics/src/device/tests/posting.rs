@@ -10,10 +10,12 @@ use parking_lot::Mutex;
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::{
-    QUEUE_COMPLETE, QUEUE_RING_DATA, Rig, eventually, object_message, present, send_queue_create,
-    vblank,
+    QUEUE_COMPLETE, QUEUE_RING_DATA, QUEUE_SUBMIT, Rig, Taking, TakingHost, eventually,
+    object_message, present, send_queue_create, vblank,
 };
-use crate::device::{CompletionPoster, Host, PresentAnswer, RingDegradation, Then};
+use crate::device::{
+    CompletionPoster, Host, MIN_QUEUE_RING_DATA, PresentAnswer, RingDegradation, Then,
+};
 use crate::wire::*;
 
 /// The queue the tests make, in context 5.
@@ -198,9 +200,22 @@ fn a_quiet_queue_s_scheduled_record_raises_only_where_wanted() {
 }
 
 /// A started device whose driver took `QUIET_SCHEDULED` and `SCHEDULED_ASK`, its host `host`,
-/// with [`QUEUE`] made over the tests' rings with `RGFX_QUEUE_QUIET_SCHEDULED`.
+/// with [`QUEUE`] made over the tests' rings with `RGFX_QUEUE_QUIET_SCHEDULED`, its completion
+/// ring the smallest a queue may have ([`QUIET_COMPLETE_DATA`]).
 fn quiet_queue_rig(host: &PostingHost) -> Rig {
-    let mut rig = Rig::with_host(Box::new(host.clone()));
+    quiet_rig(Box::new(host.clone()))
+}
+
+/// The size of a quiet queue's completion ring in the tests: the smallest a queue may have.
+const QUIET_COMPLETE_DATA: u32 = MIN_QUEUE_RING_DATA as u32;
+
+/// How many buffers begun a quiet queue's ring of the tests keeps at most: as many
+/// `CB_SCHEDULED` records as its completion ring holds (`ring`'s module doc).
+const KEPT_MOST: usize = QUIET_COMPLETE_DATA as usize / size_of::<RgfxCbScheduled>();
+
+/// [`quiet_queue_rig`] over `host`.
+fn quiet_rig(host: Box<dyn Host>) -> Rig {
+    let mut rig = Rig::with_host(host);
     rig.device.mmio_write(
         RGFX_REG_DRIVER_FEATURES_LO.into(),
         RGFX_FEATURE_QUIET_SCHEDULED,
@@ -220,7 +235,10 @@ fn quiet_queue_rig(host: &PostingHost) -> Rig {
             span,
         ));
     }
-    let mut create = super::queue_create(QUEUE);
+    let made = super::queue_create(QUEUE);
+    let (mut create, _) = RgfxQueueCreate::read_from_prefix(&made).unwrap();
+    create.complete_data_size = QUIET_COMPLETE_DATA;
+    let mut create = create.as_bytes().to_vec();
     create.extend_from_slice(
         RgfxQueueCreateFlags {
             flags: RGFX_QUEUE_QUIET_SCHEDULED,
@@ -260,12 +278,7 @@ fn a_quiet_queue_keeps_no_want_of_a_seqno_no_buffer_holds() {
         .as_bytes()
         .to_vec()
     };
-    let taken = |at: u64| {
-        let ring = |offset: u64| {
-            (rig.region().atomic_u64(super::QUEUE_SUBMIT + offset)).load(Ordering::SeqCst)
-        };
-        eventually(|| ring(0x40) == at && ring(0x80) == 1)
-    };
+    let taken = |at: u64| wait_taken(&rig, at);
     let mut at = super::publish_queue_message(&rig, 0, 1, super::command_buffer(QUEUE, 0x101, 1));
     for n in 0..ASKS {
         at = super::publish_queue_message(&rig, at, 2 + n, ask(2 + n * 7_919));
@@ -289,6 +302,172 @@ fn a_quiet_queue_keeps_no_want_of_a_seqno_no_buffer_holds() {
     armed.store(1, Ordering::SeqCst);
     poster.post(&scheduled(u64::MAX));
     assert_eq!(poster.quiet_kept(), Some((0, 0)));
+}
+
+/// Waits, `PATIENCE` polls at most, for the queue's thread to take the tests' queue
+/// submission ring through count `at` and go to sleep: whether it did.
+fn wait_taken(rig: &Rig, at: u64) -> bool {
+    let ring = |offset: u64| {
+        (rig.region().atomic_u64(QUEUE_SUBMIT + offset)).load(Ordering::SeqCst)
+    };
+    eventually(|| ring(0x40) == at && ring(0x80) == 1)
+}
+
+/// How many buffers begun the quiet queue [`QUEUE`]'s ring keeps, and how many of them are
+/// wanted.
+fn quiet_kept(rig: &Rig) -> (usize, usize) {
+    let queue = rig.device.shared.queues.lock().by_obj.get(&QUEUE).cloned();
+    let kept = queue.and_then(|queue| queue.complete.lock().quiet_kept());
+    kept.expect("the quiet queue lives")
+}
+
+/// Publishes `messages` on the tests' queue submission ring at count `at`, rings its doorbell
+/// and waits for the queue's thread to take them all: the count past them.
+fn publish_taken(rig: &Rig, at: u64, messages: &[Vec<u8>]) -> u64 {
+    let at = super::publish_unrung(rig, at, messages);
+    rig.device
+        .mmio_write(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
+    assert!(wait_taken(rig, at), "the queue's thread took them");
+    at
+}
+
+/// More messages than a quiet queue's ring of the tests keeps buffers begun.
+const PAST_KEPT: u64 = 2 * KEPT_MOST as u64 + 60;
+
+/// `COMMAND_BUFFER_IN_REGION`s that name no whole `COMMAND_BUFFER` on a quiet queue's ring, more
+/// than the ring keeps buffers begun: each begun at its take and refused there with nothing
+/// posted, so the ring keeps none of them
+#[test]
+fn a_quiet_queue_keeps_no_buffer_of_a_refused_reference() {
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let refused = |seqno| {
+        RgfxCommandBufferInRegion {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_COMMAND_BUFFER_IN_REGION,
+                size: size_of::<RgfxCommandBufferInRegion>() as u32,
+                seqno,
+            },
+            region_offset: 0,
+            byte_length: 0,
+        }
+        .as_bytes()
+        .to_vec()
+    };
+    let messages: Vec<_> = (1..=PAST_KEPT).map(refused).collect();
+    publish_taken(&rig, 0, &messages);
+    let (begun, wanted) = quiet_kept(&rig);
+    assert!(begun <= KEPT_MOST, "{begun} begun, past {KEPT_MOST}");
+    assert_eq!((begun, wanted), (0, 0), "each refused is forgotten");
+}
+
+/// `COMMAND_BUFFER`s of 16, 24 and 32 bytes on a quiet queue's ring, too short to name their
+/// buffer, more than the ring keeps buffers begun: the host can post no record of one, so the
+/// ring begins none
+#[test]
+fn a_quiet_queue_begins_no_command_buffer_too_short_to_name_its_buffer() {
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let short = |seqno: u64| {
+        let len = [16, 24, 32][(seqno % 3) as usize];
+        let mut message = vec![0; len];
+        let header = RgfxMsgHeader {
+            r#type: RGFX_CMD_COMMAND_BUFFER,
+            size: len as u32,
+            seqno,
+        };
+        message[..16].copy_from_slice(header.as_bytes());
+        message
+    };
+    let messages: Vec<_> = (1..=PAST_KEPT).map(short).collect();
+    publish_taken(&rig, 0, &messages);
+    let (begun, wanted) = quiet_kept(&rig);
+    assert!(begun <= KEPT_MOST, "{begun} begun, past {KEPT_MOST}");
+    assert_eq!((begun, wanted), (0, 0), "none begun");
+}
+
+/// Command buffers on a quiet queue's ring whose completion ring the guest broke, more than the
+/// ring keeps buffers begun: each buffer's `CB_SCHEDULED` or `CB_COMPLETE` is dropped, and the
+/// ring forgets the buffer there
+#[test]
+fn a_quiet_queue_forgets_a_buffer_whose_record_finds_its_ring_broken() {
+    const ROUND: u64 = 50;
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let poster = host.poster();
+    rig.region()
+        .atomic_u64(QUEUE_COMPLETE + 0x40)
+        .store(u64::from(QUIET_COMPLETE_DATA) + 8, Ordering::SeqCst);
+    let mut at = 0;
+    for first in (1..=PAST_KEPT).step_by(ROUND as usize) {
+        let seqnos = first..first + ROUND;
+        let messages: Vec<_> = (seqnos.clone())
+            .map(|seqno| super::command_buffer(QUEUE, 0x100 + seqno, seqno))
+            .collect();
+        at = publish_taken(&rig, at, &messages);
+        for seqno in seqnos {
+            if seqno % 2 == 0 {
+                poster.post(&scheduled(seqno));
+            } else {
+                poster.post(&record(seqno));
+            }
+        }
+        let (begun, wanted) = quiet_kept(&rig);
+        assert!(begun <= KEPT_MOST, "{begun} begun, past {KEPT_MOST}");
+        assert_eq!(
+            (begun, wanted),
+            (0, 0),
+            "each dropped record's buffer forgotten"
+        );
+    }
+    assert_eq!(produced(&rig), 0, "nothing posted on the broken ring");
+}
+
+/// A doorbell's offer of a command buffer at one seqno, which the guest rewrites to another
+/// before the queue's thread takes it, on a quiet queue, round after round, more rounds than the
+/// ring keeps buffers begun: the offered seqno is begun at the doorbell and no record of it
+/// follows, the buffer's records naming the seqno taken; the ring keeps no more buffers than its
+/// bound
+#[test]
+fn a_quiet_queue_keeps_at_most_its_bound_of_buffers_rewritten_after_their_offer() {
+    const ROUNDS: u64 = KEPT_MOST as u64 + 30;
+    let taking = Arc::new(Taking::default());
+    taking.takes.store(true, Ordering::SeqCst);
+    taking.quiet.store(true, Ordering::SeqCst);
+    let rig = quiet_rig(Box::new(TakingHost(Arc::clone(&taking))));
+    super::wait_queue_idle(&rig);
+    let mut at = 0;
+    for round in 0..ROUNDS {
+        let (offered, taken) = (1_000_000 + round, round + 1);
+        super::wait_parked(&rig);
+        let message = super::command_buffer(QUEUE, 0x100 + round, offered);
+        let region = Arc::clone(&rig.device.shared.region);
+        let seqno_at = QUEUE_SUBMIT + 256 + at + 8;
+        *taking.on_answer.lock() = Some(Box::new(move || {
+            region.write(seqno_at, &taken.to_le_bytes());
+        }));
+        at = super::publish_unrung(&rig, at, &[message]);
+        rig.device
+            .mmio_write_taking(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
+        assert!(
+            taking.answered.lock().contains_key(&offered),
+            "round {round}: offered at the doorbell"
+        );
+        assert!(
+            eventually(|| taking.carried.lock().len() as u64 == round + 1),
+            "round {round}: carried out"
+        );
+        rig.region()
+            .atomic_u64(QUEUE_COMPLETE + 0x40)
+            .store(produced(&rig), Ordering::SeqCst);
+        let (begun, _) = quiet_kept(&rig);
+        assert!(
+            begun <= KEPT_MOST,
+            "round {round}: {begun} begun, past {KEPT_MOST}"
+        );
+    }
+    let seen = taking.carried.lock().len() as u64;
+    assert_eq!(seen, ROUNDS);
 }
 
 /// A command queue's completion ring's full spell is told to the host once, at its first post

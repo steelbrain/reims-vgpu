@@ -1983,14 +1983,27 @@ struct Untold {
 }
 
 impl QueueShared {
-    /// The queue's command buffer at submission `seqno` is begun, before anything of it is
-    /// handed to the host: taken off the submission ring, or offered at a doorbell. On a queue
-    /// created with [`RGFX_QUEUE_QUIET_SCHEDULED`], a want of its `CB_SCHEDULED` is then kept
-    /// until the record is posted, and a want of a seqno no buffer begun holds raises at once
-    /// (`ring`'s module doc, [`Producer::begun`]). Takes the completion ring's lock.
-    fn begun(&self, seqno: u64) {
+    /// The queue's command buffer of message `header` is begun, before anything of it is handed
+    /// to the host: taken off the submission ring, or offered at a doorbell. On a queue created
+    /// with [`RGFX_QUEUE_QUIET_SCHEDULED`], a want of its `CB_SCHEDULED` is then kept until the
+    /// record is posted, and a want of a seqno no buffer begun holds raises at once (`ring`'s
+    /// module doc, [`Producer::begun`]). A `COMMAND_BUFFER` too short to hold its `cb_obj_id` is
+    /// not begun: no record can name it, so none would let it go. Takes the completion ring's
+    /// lock.
+    fn begun(&self, header: &RgfxMsgHeader) {
+        let names_its_buffer = header.r#type != RGFX_CMD_COMMAND_BUFFER
+            || header.size as usize >= size_of::<RgfxCommandBuffer>();
+        if self.flags & RGFX_QUEUE_QUIET_SCHEDULED != 0 && names_its_buffer {
+            self.complete.lock().begun(header.seqno);
+        }
+    }
+
+    /// The queue's command buffer at submission `seqno`, begun, is refused with nothing posted:
+    /// on a queue created with [`RGFX_QUEUE_QUIET_SCHEDULED`], it is forgotten
+    /// ([`Producer::forget`]). Takes the completion ring's lock.
+    fn forget(&self, seqno: u64) {
         if self.flags & RGFX_QUEUE_QUIET_SCHEDULED != 0 {
-            self.complete.lock().begun(seqno);
+            self.complete.lock().forget(seqno);
         }
     }
 
@@ -5566,7 +5579,7 @@ impl Shared {
         // the service thread's hand-overs.
         drop(submit);
         let poster = self.queue_poster(queue);
-        queue.begun(header.seqno);
+        queue.begun(&header);
         if self.host.answer_command_buffer(&poster, &bytes[..size]) {
             *consuming = Some(header.seqno);
         }
@@ -6138,7 +6151,7 @@ impl Shared {
                 }
                 Ok(None) | Err(_) => return,
             };
-            queue.begun(message.header.seqno);
+            queue.begun(&message.header);
             let take = if timed {
                 queue.trip.took(taken_ns)
             } else {
@@ -6253,6 +6266,7 @@ impl Shared {
                              process's: refused",
                             queue.obj_id, message.header.seqno
                         );
+                        queue.forget(message.header.seqno);
                         continue;
                     }
                 }
