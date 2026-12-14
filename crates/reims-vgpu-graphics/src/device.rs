@@ -32,9 +32,10 @@
 //! `RGFX_FEATURE_EXT_DISPLAY_RATE` and the display offers it): at each
 //! refresh it has the screen show the scanout again ([`Screen::present`]) where the guest has
 //! one, the screen shows it ([`Screen::shows_scanout`]) and the host's dirty log of its pages says
-//! the guest wrote it since the refresh before ([`Host::scanout_written`], a watch the refreshes
-//! keep only while the screen shows the scanout), sends `VBLANK` while the guest has it on,
-//! whatever the log said, stamped with the refresh's
+//! the guest wrote it since the scanout last showed ([`Host::scanout_written`], a watch the
+//! refreshes keep only while the screen shows the scanout), at most
+//! [`SCANOUT_REDRAWS_A_SECOND`] times a second ([`ScanoutWatch`]), sends `VBLANK` while the guest
+//! has it on, whatever the log said and whether the scanout showed, stamped with the refresh's
 //! time on its grid (`RefreshGrid`) as a panel's hardware stamps its vblank (dropping one the
 //! completion ring has no room for), sends
 //! `DISPLAY_CHANGED` once the display's modes are not those the guest was last told (its size,
@@ -921,7 +922,9 @@ pub trait Host: Send + Sync + 'static {
     /// Whether the guest may have written any of the `span.1` bytes at region offset `span.0`
     /// (display `display`'s scanout: in BAR 2, or in BAR 5 from [`RGFX_SCANOUTS_OFFSET`]) since
     /// the display's last ask, from the host's dirty log of those pages: the device shows the
-    /// scanout again at a refresh only where this answers true. The first ask of a watch starts
+    /// scanout again at a refresh only where this answered true since the refresh that last
+    /// showed it, and at most [`SCANOUT_REDRAWS_A_SECOND`] times a second, however many refreshes
+    /// ask ([`ScanoutWatch`]). The first ask of a watch starts
     /// the host's log and answers true, as does an ask the host cannot tell (a hypervisor with no
     /// dirty tracking): an answer of false is a log that saw no write. `None` ends the display's
     /// watch: the device asks it once its screen stops showing the scanout
@@ -929,7 +932,8 @@ pub trait Host: Send + Sync + 'static {
     /// blanks it, and the host stops its log there, so a desktop pays for none. The device asks
     /// again, starting a new watch, once the screen shows the scanout again. On the display's
     /// refresh thread, with no lock of the device's held; it must not block. The default answers
-    /// true and keeps no log: every refresh shows the scanout again.
+    /// true and keeps no log: the scanout shows again at every refresh, at most
+    /// [`SCANOUT_REDRAWS_A_SECOND`] times a second.
     fn scanout_written(&self, display: u32, span: Option<(u64, u64)>) -> bool {
         let _ = (display, span);
         true
@@ -2070,17 +2074,50 @@ impl Drop for OwedPresent {
     }
 }
 
+/// The most times a second a display's refreshes show its scanout again ([`Screen::present`]),
+/// whatever its refresh rate: the scanout the screen shows before the guest's first present and
+/// after its last (the firmware's, the boot's, an installer's frames), not the guest's presents,
+/// which the window draws as they come. Each such redraw is one draw of the whole scanout by the
+/// window, which on a discrete GPU copies the scanout's pages into the GPU's memory: 33,177,600
+/// bytes at 3840 x 2160. A host whose dirty log answers at every ask that the guest wrote the
+/// scanout ([`Host::scanout_written`]), as one that cannot tell does, had it redrawn at every
+/// refresh: on a user's RTX 3080 at 240 Hz, 95% of the refreshes before the guest's first present
+/// drew, about 7.6 GB a second (issue 262). The cap makes that 60 draws a second, about 2 GB. A
+/// guest's writes the log sees at most this often show as before; faster ones (a desktop drawn in
+/// software on a screen above this rate) show this often.
+pub(crate) const SCANOUT_REDRAWS_A_SECOND: u64 = 60;
+
+/// The slot of the scanout's redraws that `now`, on the monotonic clock, lies in: its count of
+/// [`SCANOUT_REDRAWS_A_SECOND`]ths of a second, at most one redraw in each. A display's refreshes
+/// at a rate at or above the cap find a refresh in every slot, so they show a scanout written at
+/// every refresh exactly [`SCANOUT_REDRAWS_A_SECOND`] times a second, at 75 Hz as at 240 Hz; below
+/// it, at every refresh.
+fn redraw_slot(now: u64) -> u64 {
+    let slot = u128::from(now) * u128::from(SCANOUT_REDRAWS_A_SECOND) / 1_000_000_000;
+    u64::try_from(slot).unwrap_or(u64::MAX)
+}
+
 /// A display's watch of its scanout's pages ([`Host::scanout_written`]): from the first refresh
 /// that asks the host whether the guest wrote the scanout to the refresh that ends it, which finds
-/// its screen showing no scanout ([`Screen::shows_scanout`]) or the guest's scanout blanked.
+/// its screen showing no scanout ([`Screen::shows_scanout`]) or the guest's scanout blanked. A
+/// refresh shows the scanout again where a write is owed and no refresh of its slot
+/// ([`redraw_slot`]) showed it: a write the host saw in a slot that showed the scanout stays owed
+/// to the slot's next, so it shows at most a slot late and is never lost, though the host's log,
+/// cleared by the ask that found it, says nothing of it again.
 #[derive(Debug, Default)]
 struct ScanoutWatch {
     /// The refresh time it began at, on the monotonic clock; `None` while no watch runs.
     since_ns: Option<u64>,
     /// The refreshes that asked the host in it.
     asked: u64,
-    /// Those the host answered that the guest wrote the scanout, each of which showed it again.
+    /// Those the host answered that the guest wrote the scanout.
     written: u64,
+    /// The host said the guest wrote the scanout since the refresh that last showed it.
+    owed: bool,
+    /// The slot ([`redraw_slot`]) of the refresh that last showed the scanout in it.
+    shown_slot: Option<u64>,
+    /// The refreshes that showed the scanout again in it.
+    shown: u64,
 }
 
 /// A display, as the guest has set it, and what the device has told it.
@@ -6378,11 +6415,15 @@ impl Shared {
 
     /// Whether display `id`'s (`display`'s) refresh at `now` shows its scanout again
     /// ([`Screen::present`]): where the guest has a scanout, the screen shows it
-    /// ([`Screen::shows_scanout`]), and the host's dirty log says the guest wrote it since the
-    /// display's last ask ([`Host::scanout_written`]), which starts the display's watch where none
-    /// runs. A refresh that finds no scanout, or a screen that shows none, ends the watch, telling
-    /// the host, so that its log stops ([`Self::end_watch`]). Called with no lock held.
-    fn scanout_written(
+    /// ([`Screen::shows_scanout`]), the host's dirty log said the guest wrote it since the refresh
+    /// that last showed it ([`Host::scanout_written`], asked once at every such refresh, which
+    /// starts the display's watch where none runs), and no refresh of `now`'s slot showed it
+    /// ([`redraw_slot`]): at most [`SCANOUT_REDRAWS_A_SECOND`] times a second, whatever the
+    /// display's rate. A write found in a slot that showed the scanout shows at the slot's next
+    /// ([`ScanoutWatch`]). A refresh that finds no scanout, or a screen that shows none, ends the
+    /// watch, telling the host, so that its log stops ([`Self::end_watch`]). Called with no lock
+    /// held.
+    fn redraws_scanout(
         &self,
         id: u32,
         display: &Display,
@@ -6403,7 +6444,15 @@ impl Shared {
         let mut watch = display.watch.lock();
         watch.asked = watch.asked.saturating_add(1);
         watch.written = watch.written.saturating_add(u64::from(written));
-        written
+        watch.owed |= written;
+        let slot = redraw_slot(now);
+        if !watch.owed || watch.shown_slot == Some(slot) {
+            return false;
+        }
+        watch.owed = false;
+        watch.shown_slot = Some(slot);
+        watch.shown = watch.shown.saturating_add(1);
+        true
     }
 
     /// Ends display `id`'s (`display`'s) watch of its scanout's pages, at `now` on the monotonic
@@ -6421,10 +6470,12 @@ impl Shared {
         log::info!(
             target: "reims_vgpu_graphics",
             "display {id}: the watch of the scanout's pages ended after {:.3} s ({why}): {} \
-             refreshes asked the host's dirty log, {} found the scanout written and showed it",
+             refreshes asked the host's dirty log, {} found the scanout written, {} showed it (at \
+             most {SCANOUT_REDRAWS_A_SECOND} a second)",
             now.saturating_sub(since_ns) as f64 / 1e9,
             watch.asked,
             watch.written,
+            watch.shown,
         );
     }
 
@@ -6471,7 +6522,7 @@ impl Shared {
                 display.changed && seen,
             )
         };
-        if self.scanout_written(id, display, scanout, now) {
+        if self.redraws_scanout(id, display, scanout, now) {
             display.screen.present();
         }
         if let Some(count) = vblank {

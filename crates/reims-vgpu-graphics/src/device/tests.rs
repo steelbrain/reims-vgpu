@@ -3,7 +3,7 @@
 //! interrupts and a screen that records what it is told.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 use zerocopy::{FromBytes, FromZeros, IntoBytes};
@@ -16,6 +16,7 @@ mod cursor_color;
 mod displays;
 mod motion;
 mod posting;
+mod redraws;
 mod stop;
 mod vt;
 
@@ -44,6 +45,14 @@ pub(super) fn eventually(mut done: impl FnMut() -> bool) -> bool {
 /// ([`Shared::wait_unplugged`]), reads no rate until its wake: the rig hands it over once it
 /// waits.
 const NEVER_MHZ: u32 = 1;
+
+/// The time of a rig's first refresh ([`Rig::refresh`]), on the monotonic clock.
+const RIG_FIRST_REFRESH: u64 = 1234;
+
+/// The time from one of a rig's refreshes to the next ([`Rig::refresh`]): a 60 Hz panel's period,
+/// rounded up, so each refresh lies in a sixtieth of a second of its own, and the cap on the
+/// scanout's redraws (`SCANOUT_REDRAWS_A_SECOND`) holds none back.
+const RIG_REFRESH_STEP: u64 = 16_666_667;
 
 /// The prefix of the names of the device's refresh threads (`reims-vgpu.graphics-refresh` and
 /// `reims-vgpu.graphics-refresh-<i>`).
@@ -236,6 +245,8 @@ struct Rig {
     shows: Arc<AtomicBool>,
     /// What the host was asked of the scanout's pages, and its log, which a test keeps.
     scanout_log: Arc<Mutex<ScanoutLog>>,
+    /// The time of its next refresh ([`Self::refresh`]).
+    clock: AtomicU64,
     /// The guest's count of the submission ring.
     produced: u64,
     /// The guest's count of the completion ring.
@@ -375,6 +386,7 @@ impl Rig {
             by_display: Arc::new(Mutex::new(Vec::new())),
             shows,
             scanout_log: Arc::default(),
+            clock: AtomicU64::new(RIG_FIRST_REFRESH),
             produced: 0,
             consumed: 0,
             seqno: 0,
@@ -558,8 +570,11 @@ impl Rig {
         std::mem::take(&mut *self.told.lock())
     }
 
+    /// One refresh of display 0: the first at [`RIG_FIRST_REFRESH`], each later one
+    /// [`RIG_REFRESH_STEP`] after the one before.
     fn refresh(&self) {
-        self.device.shared.refresh(0, 1234);
+        let now = self.clock.fetch_add(RIG_REFRESH_STEP, Ordering::SeqCst);
+        self.device.shared.refresh(0, now);
     }
 }
 
@@ -1399,7 +1414,7 @@ fn a_refresh_presents_the_scanout_and_sends_vblank() {
         (v.header.r#type, v.header.size, v.header.seqno, v.count),
         (RGFX_EVT_VBLANK, 40, 0, 3)
     );
-    assert_eq!(v.host_time_ns, 1234);
+    assert_eq!(v.host_time_ns, RIG_FIRST_REFRESH + 2 * RIG_REFRESH_STEP);
     rig.send(vblank(0));
     rig.complete();
     rig.refresh();

@@ -21,8 +21,9 @@
 //! region (`RGFX_SCANOUT_SPAN` bytes at `RGFX_ALLOCATIONS_OFFSET`, before the processes' blocks,
 //! so the display never shows a process's memory); the screen reads them in place. It shows them
 //! again at a refresh while it shows the scanout ([`Screen::shows_scanout`]) where the host's dirty
-//! log of the scanout's pages says the guest wrote them since the refresh before
-//! (`device::Host::scanout_written`; a host with no log says so at every refresh), through
+//! log of the scanout's pages says the guest wrote them since they last showed
+//! (`device::Host::scanout_written`; a host with no log says so at every refresh), at most 60
+//! times a second whatever the display's rate (`device::SCANOUT_REDRAWS_A_SECOND`), through
 //! [`Screen::present`], which `refresh` calls. A reset of the device keeps the scanout (`device`'s
 //! module doc); only `SET_SCANOUT` changes it.
 //!
@@ -541,7 +542,8 @@ pub trait Screen: Send + Sync + 'static {
     }
 
     /// A refresh while the screen shows the scanout ([`Screen::shows_scanout`]) and the host's log
-    /// says the guest wrote it since the refresh before: the screen shows its pixels again.
+    /// says the guest wrote it since it last showed, at most 60 times a second
+    /// (`device::SCANOUT_REDRAWS_A_SECOND`): the screen shows its pixels again.
     fn present(&self);
 
     /// The guest set its cursor image, or removed it (`None`).

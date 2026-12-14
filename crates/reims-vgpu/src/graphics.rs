@@ -261,7 +261,8 @@ pub type GraphicsRouteDoorbellPageFn =
 /// `length` bytes at region offset `offset` (display `display`'s scanout: in BAR 2, or in BAR 5
 /// from `RGFX_SCANOUTS_OFFSET`) since the display's last ask, from the host's dirty log of those
 /// pages (QEMU: `DIRTY_MEMORY_VGA` over the scanout's BAR, as QEMU's VGA keeps). The display's
-/// window draws the scanout again at a refresh only where it answers true. The first ask of a
+/// window draws the scanout again at a refresh only where it answered true since the scanout last
+/// drew, and at most 60 times a second whatever the refresh rate. The first ask of a
 /// watch starts the host's log and answers true, as does an ask the host cannot tell (QEMU under
 /// WHPX, which tracks no writes); false is a log that saw no write. With `None`, the display's
 /// watch ends, and the host stops its log: the device asks it once the window shows a presented
@@ -271,7 +272,8 @@ pub type GraphicsRouteDoorbellPageFn =
 /// refresh thread (`reims-vgpu.graphics-refresh`, `reims-vgpu.graphics-refresh-<i>` for display
 /// `i` from 1), with no lock held that a function of the device's waits for; it must not block
 /// (QEMU takes the log on its main loop, so its answer is the log as the refresh before left it).
-/// Without it, the window draws the scanout again at every refresh while it shows it.
+/// Without it, the window draws the scanout again at every refresh while it shows it, at most 60
+/// times a second.
 pub type ScanoutWrittenFn = Arc<dyn Fn(u32, Option<(u64, u64)>) -> bool + Send + Sync>;
 
 /// Whether the device offers `DOORBELL_ASKS`, on which it routes its queues' plain doorbells to
@@ -346,7 +348,7 @@ pub struct GraphicsCallbacks {
     pub pool_remove: Option<PoolRemoveFn>,
     /// Answers whether the guest wrote a display's scanout since its last ask
     /// ([`ScanoutWrittenFn`]). Without it, every refresh draws the scanout again while the window
-    /// shows it.
+    /// shows it, at most 60 times a second.
     pub scanout_written: Option<ScanoutWrittenFn>,
 }
 

@@ -272,7 +272,8 @@ pub type RvgGraphicsPoolRemoveFn =
 /// RVG_GRAPHICS_PCI_BAR_REGION, or for display 1 and up on a device whose displays have a
 /// connected state in RVG_GRAPHICS_PCI_BAR_SCANOUTS) since the display's last call, from the
 /// host's dirty log of those pages (QEMU: DIRTY_MEMORY_VGA over the BAR's memory, as its VGA keeps
-/// one). The display's window draws the scanout again at a refresh only where it answers true. The
+/// one). The display's window draws the scanout again at a refresh only where it answered true
+/// since the scanout last drew, and at most 60 times a second whatever the refresh rate. The
 /// first call of a watch starts the host's log and answers true; so does a call the host cannot
 /// tell (QEMU under WHPX, whose log marks every page written), and false is only a log that saw no
 /// write. With `length` 0 (`bar` and `offset` 0) the display's watch ends and the host stops its
@@ -288,7 +289,8 @@ pub type RvgGraphicsPoolRemoveFn =
 /// host whose log is read under a lock it holds while it calls the device (QEMU's BQL) takes the
 /// log on its own loop, and answers with what the log held as of its last take there (one refresh
 /// behind the guest's writes). May call: nothing of the library's. Without it, the window draws
-/// the scanout again at every refresh while it shows it, as for a host built before it.
+/// the scanout again at every refresh while it shows it, at most 60 times a second, as for a host
+/// built before it.
 pub type RvgGraphicsScanoutWrittenFn = Option<
     unsafe extern "C-unwind" fn(
         ctx: *mut c_void,

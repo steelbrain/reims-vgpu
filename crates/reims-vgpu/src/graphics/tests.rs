@@ -3358,8 +3358,8 @@ fn a_reset_shows_the_scanout_in_place_of_the_surface_shown() {
 
 /// With a host that keeps no dirty log of the scanout (no `scanout_written`, as a host built
 /// before it gives none), each refresh while the window shows the guest's scanout asks it to draw
-/// the scanout again, as the guest may have written it since; before the guest sets one, a
-/// refresh asks for nothing
+/// the scanout again, as the guest may have written it since, at most 60 times a second (each
+/// refresh at the window's 60 Hz here); before the guest sets one, a refresh asks for nothing
 #[test]
 fn a_refresh_draws_the_scanout_again_while_no_surface_shows() {
     let (device, _platform) = windowed();

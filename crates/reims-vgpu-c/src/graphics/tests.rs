@@ -371,7 +371,8 @@ unsafe extern "C-unwind" fn scanout_written_cb(
 
 /// A callback table whose `struct_size` ends before `scanout_written`, as a host built before the
 /// field writes it, is taken, and the function past its size is not read: the host keeps no dirty
-/// log, and each refresh draws the scanout again while the window shows it, as `reims-vgpu`'s
+/// log, and each refresh draws the scanout again while the window shows it, at most 60 times a
+/// second, as `reims-vgpu`'s
 /// `a_refresh_draws_the_scanout_again_while_no_surface_shows` holds for a device without one
 #[test]
 fn a_callback_table_without_scanout_written_is_taken_and_keeps_no_log() {
