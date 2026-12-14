@@ -4724,21 +4724,21 @@ pixels of its mode, and the buttons held):
   last showed on, the cursor left the crossing back onto that display untold,
   and the tablet scaled the pointer over the display the cursor had gone to:
   an x86-64 guest with three displays sharing its screen kept its cursor on
-  one display while the host's pointer was over another's window (a user's
-  report, issue 277). So for a guest that reports its hidden cursor's places
-  (the x86-64 kext), while it hides the cursor on every display in a hide that
-  is no game's, a crossing is carried out once its `POINTER_OVER` is posted
-  (`Pointer::crossed_hidden`): the cursor is taken to be on that display, the
-  crossing's own position is held as any crossing's, the next goes on, and
-  the pointer back over the display the cursor last showed on is told as any
-  other. The x86-64 kext carries out a `POINTER_OVER` with one post of
-  IOHIDSystem's (below), and the tablet's next position follows the host's
-  next pointer event, through the USB tablet; a position that reaches
-  WindowServer before that post lands at its mirror on the display the cursor
-  left, until the post moves the cursor (inferred, not seen). A game's hide,
-  whose hidden cursor the guest reported following the tablet, and a guest
-  that reports no hidden places (the arm64e kext, whose crossing takes up to
-  four posts) keep the hold until the cursor shows, or the second.
+  one display while the host's pointer was over another's window. So for a
+  guest that reports its hidden cursor's places (the x86-64 kext), while it
+  hides the cursor on every display in a hide that is no game's, a crossing is
+  carried out once its `POINTER_OVER` is posted (`Pointer::crossed_hidden`):
+  the cursor is taken to be on that display, the crossing's own position is
+  held as any crossing's, the next goes on, and the pointer back over the
+  display the cursor last showed on is told as any other. The x86-64 kext
+  carries out a `POINTER_OVER` with one post of IOHIDSystem's (below), and the
+  tablet's next position follows the host's next pointer event, through the
+  USB tablet; a position that reaches WindowServer before that post lands at
+  its mirror on the display the cursor left, until the post moves the cursor
+  (inferred, not seen). A game's hide, whose hidden cursor the guest reported
+  following the tablet, and a guest that reports no hidden places (the arm64e
+  kext, whose crossing takes up to four posts) keep the hold until the cursor
+  shows, or the second.
 - **The x86-64 kext.** On the event, display 0's framebuffer takes the
   display's mode and its rectangle in WindowServer's global space (the
   second of the two rectangles its framebuffer's `getBoundingRect` points
