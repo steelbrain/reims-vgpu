@@ -420,6 +420,9 @@ struct Events {
     /// The format tables read since the last take of the plane's events
     /// ([`DirectPlane::take_events`]).
     tables: u64,
+    /// The plane's surface was unmapped since the last feedback: the next is the remade
+    /// surface's first.
+    remapped: bool,
 }
 
 /// The compositor's answer to an import, which its params' listener writes.
@@ -484,17 +487,32 @@ fn device_of(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// The feedback is complete: published with the next serial, its tranches sent again at the
-/// next.
+/// next. The first feedback of a surface made again after an unmap ([`DirectPlane::unmap`]) is
+/// the compositor's answer to the plane's own new surface, no change of what it takes: it keeps
+/// the serial where it lists what the last did, so the plane's own remap never passes for the
+/// compositor's next feedback (`reims-vgpu`'s `graphics/direct.rs`, "A release that comes
+/// late").
 unsafe extern "C" fn feedback_done(data: *mut c_void, _feedback: *mut c_void) {
     // SAFETY: as `events`'.
     let events = unsafe { events(data) };
     let mut feedback = std::mem::take(&mut events.pending);
-    feedback.serial = events.feedback.as_ref().map_or(1, |f| f.serial + 1);
     if feedback.main_device == (0, 0)
         && let Some(last) = &events.feedback
     {
         feedback.main_device = last.main_device;
     }
+    let remapped = std::mem::take(&mut events.remapped);
+    feedback.serial = match &events.feedback {
+        None => 1,
+        Some(last)
+            if remapped
+                && last.main_device == feedback.main_device
+                && last.tranches == feedback.tranches =>
+        {
+            last.serial
+        }
+        Some(last) => last.serial + 1,
+    };
     events.feedback = Some(feedback);
 }
 
@@ -975,10 +993,12 @@ impl Made {
         self.size = None;
         self.attached = false;
         self.synced = false;
-        // A feedback half sent to the surface gone is the new surface's no more.
+        // A feedback half sent to the surface gone is the new surface's no more, and the new
+        // surface's first is no change (`feedback_done`).
         let events = self.events();
         events.pending = Feedback::default();
         events.tranche = Tranche::default();
+        events.remapped = true;
     }
 
     /// Lets go of the buffer in `slot`: each of its proxies is destroyed, and its slot freed.
@@ -1911,6 +1931,55 @@ mod tests {
         assert_eq!(second.serial, 2);
         assert_eq!(second.main_device, (226, 128), "kept");
         assert_eq!(second.tranches.len(), 1, "afresh");
+    }
+
+    /// The feedback events of a feedback listing the table's entries `indices`, on the GPU at
+    /// (226, 128), then its `done`.
+    fn feed(events: &mut Events, indices: &[u16]) {
+        let mut device = ((226_u64 << 8) | 128).to_ne_bytes();
+        let mut device_array = Array {
+            size: 8,
+            alloc: 8,
+            data: device.as_mut_ptr().cast(),
+        };
+        let mut bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
+        let mut index_array = Array {
+            size: bytes.len(),
+            alloc: bytes.len(),
+            data: bytes.as_mut_ptr().cast(),
+        };
+        let data = std::ptr::from_mut(events).cast::<c_void>();
+        // SAFETY: the events and arrays above, live for the calls.
+        unsafe {
+            main_device(data, std::ptr::null_mut(), &raw mut device_array);
+            tranche_target_device(data, std::ptr::null_mut(), &raw mut device_array);
+            tranche_formats(data, std::ptr::null_mut(), &raw mut index_array);
+            tranche_done(data, std::ptr::null_mut());
+            feedback_done(data, std::ptr::null_mut());
+        }
+    }
+
+    /// A surface the plane made again after an unmap gets the compositor's feedback afresh,
+    /// which is no change of what it takes: its first feedback keeps the serial where it lists
+    /// what the last did, and takes the next where it differs; each feedback after it takes the
+    /// next, as the compositor sends one again only where what it takes changed
+    #[test]
+    fn a_remade_surface_s_first_feedback_is_no_change() {
+        let mut events = Events {
+            table: vec![(1, 0), (1, 5)],
+            ..Events::default()
+        };
+        let serial = |events: &Events| events.feedback.as_ref().map(|f| f.serial);
+        feed(&mut events, &[0]);
+        assert_eq!(serial(&events), Some(1));
+        events.remapped = true;
+        feed(&mut events, &[0]);
+        assert_eq!(serial(&events), Some(1), "the remade surface's first, the same");
+        feed(&mut events, &[0]);
+        assert_eq!(serial(&events), Some(2), "sent again: a change");
+        events.remapped = true;
+        feed(&mut events, &[0, 1]);
+        assert_eq!(serial(&events), Some(3), "the remade surface's first, a change");
     }
 
     /// An import the compositor would end the connection at is refused before any request:
