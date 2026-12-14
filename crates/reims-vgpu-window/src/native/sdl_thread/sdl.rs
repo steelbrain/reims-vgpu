@@ -265,8 +265,8 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
         | SDL_WINDOW_HIGH_PIXEL_DENSITY
         | SDL_WINDOW_RESIZABLE
         | SDL_WINDOW_HIDDEN;
-    // SAFETY: SDL's video runs on this thread; the title is copied.
-    let sdl = unsafe { SDL_CreateWindow(title.as_ptr(), size.0, size.1, flags) };
+    // SAFETY: SDL's video runs on this thread.
+    let sdl = unsafe { create_window(&title, window.title(), size, flags) };
     if sdl.is_null() {
         shell::refused("no window", window.title());
         return None;
@@ -339,6 +339,31 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
             warps,
         },
     })
+}
+
+/// Makes SDL's window titled `title` (`c_title`, the string SDL takes), its content `size` in
+/// SDL's sizes, with `flags`; on Windows with the host's input method off before it can show
+/// (`super::super::windows::input_method_off`). Null where SDL refuses.
+///
+/// # Safety
+///
+/// SDL's video runs on this thread.
+pub(crate) unsafe fn create_window(
+    c_title: &CStr,
+    title: &str,
+    size: (i32, i32),
+    flags: SDL_WindowFlags,
+) -> *mut SDL_Window {
+    // SAFETY: SDL's video runs on this thread (the caller's promise); the title is copied.
+    let sdl = unsafe { SDL_CreateWindow(c_title.as_ptr(), size.0, size.1, flags) };
+    #[cfg(target_os = "windows")]
+    if !sdl.is_null() {
+        // SAFETY: the window just made, on this thread, which made it.
+        unsafe { super::super::windows::input_method_off(sdl, title) };
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = title;
+    sdl
 }
 
 /// Has SDL's window `sdl`, windowed and hidden, keep `shape` as the person resizes it, on

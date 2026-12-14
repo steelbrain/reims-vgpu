@@ -24,6 +24,18 @@
 //!   3.4.18's code, `WIN_GrabKeyboard`). No hook sees Win+L or Ctrl+Alt+Del: they stay
 //!   Windows' own. Windows calls the hook on that thread, so it is answered
 //!   between the thread's events and jobs.
+//! - **The host's input method is off** in every window ([`input_method_off`]): the guest takes
+//!   keys, not text, and an input method (IME) that composes, as Japanese, Chinese and Korean
+//!   ones do, would compose the keys typed in the window and show its own composition over it,
+//!   while each key reached the guest too: SDL sends a key the IME takes (`VK_PROCESSKEY`) with
+//!   the scan code its message carries. SDL turns the input method off as it makes each window
+//!   (`WIN_StopTextInput`), but keeps one input method state for the process, set up from its
+//!   first window, whose input context alone it then takes away (read from SDL 3.4.18's code,
+//!   `IME_Init`, `IME_Disable`, `WIN_WindowProc`): the second and later windows kept theirs. So
+//!   the library takes away each window's input context itself as SDL makes it, before it shows
+//!   (`ImmAssociateContextEx` with no context and no flags), on the UI thread, which made it. SDL
+//!   gives a window a context again only as text input starts (`SDL_StartTextInput`), which the
+//!   library never calls, and its first window as its video ends (`IME_Quit`).
 //! - **The compositor's GPU**: Windows names none to a window's client ([`compositor_device`]),
 //!   so the window presents on the runtime's device, as a window does where Linux names none.
 //! - **The release chord's keys** ([`HOST_OS`]): the Windows keys are SDL's GUI keys, the keys
@@ -99,6 +111,7 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::Ime::{ImmAssociateContextEx, ImmGetContext, ImmReleaseContext};
 use windows_sys::Win32::UI::Shell::TaskbarList;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetWindowInfo, HCBT_ACTIVATE, HCBT_DESTROYWND, IDCANCEL, IDOK, MB_DEFBUTTON2,
@@ -188,6 +201,53 @@ pub(super) unsafe fn handle_of(window: *mut SDL_Window) -> *mut c_void {
             null_mut(),
         )
     }
+}
+
+/// Turns the host's input method off in SDL's window `window`, titled `title` (the module doc,
+/// "The host's input method is off"): the window is given no input context, so no input method
+/// composes the keys typed in it. Where SDL names no window handle, or the window still has a
+/// context after it (`has_input_context`), it is logged.
+///
+/// # Safety
+///
+/// On the UI thread, which made `window`, a window SDL has open.
+pub(super) unsafe fn input_method_off(window: *mut SDL_Window, title: &str) {
+    // SAFETY: the caller's promise.
+    let hwnd = unsafe { handle_of(window) };
+    let refused = if hwnd.is_null() {
+        Some("SDL names no window handle")
+    } else {
+        // SAFETY: the window's handle, on the thread that made it; no input context, for that
+        // window alone (no flags). What it answers is not read: the window's context after it
+        // is, which is what the call is for.
+        unsafe { ImmAssociateContextEx(hwnd, null_mut(), 0) };
+        // SAFETY: as above.
+        unsafe { has_input_context(hwnd) }.then_some("the window kept its input context")
+    };
+    if let Some(why) = refused {
+        log::warn!(
+            target: "reims_vgpu_window", kind:% = why;
+            "window {title:?}: the host's input method stays on ({why}), so it can compose the \
+             keys typed in it"
+        );
+    }
+}
+
+/// Whether the window whose handle is `hwnd` has an input context, which an input method composes
+/// the keys typed in the window with (`ImmGetContext`); a context taken is given back.
+///
+/// # Safety
+///
+/// On the thread that made `hwnd`, a live window.
+unsafe fn has_input_context(hwnd: HWND) -> bool {
+    // SAFETY: the caller's promise.
+    let context = unsafe { ImmGetContext(hwnd) };
+    if context.is_null() {
+        return false;
+    }
+    // SAFETY: the context just taken, of that window, given back once.
+    unsafe { ImmReleaseContext(hwnd, context) };
+    true
 }
 
 /// Sets SDL's hook of the UI thread's window messages (the module doc, "Modal loops"), as SDL's
@@ -679,6 +739,82 @@ mod tests {
             msg.message = message;
             // SAFETY: a valid MSG, on a thread with no window open.
             assert!(unsafe { message_hook(null_mut(), (&raw mut msg).cast()) });
+        }
+    }
+
+    /// Every window the library opens has the host's input method off, the second as the first
+    /// (the module doc, "The host's input method is off"): two windows SDL makes as the library
+    /// makes them (`sdl::create_window`) have no input context. A third, which SDL makes alone
+    /// after them, has one where Windows turns input methods on (`SM_IMMENABLED`): SDL takes
+    /// away its first window's context alone, and the check sees a context where there is one.
+    /// The windows are never shown
+    #[test]
+    fn every_window_opens_with_the_host_input_method_off() {
+        use sdl3_sys::everything::{
+            SDL_CreateWindow, SDL_DestroyWindow, SDL_INIT_VIDEO, SDL_Init, SDL_Quit,
+            SDL_WINDOW_HIDDEN,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_IMMENABLED};
+
+        use crate::sdl::{c_string, sdl_error};
+
+        /// Whether SDL's window `window`, of this thread, has an input context.
+        fn has_context(window: *mut SDL_Window) -> bool {
+            // SAFETY: SDL's window, open, on this thread, which made it.
+            let hwnd = unsafe { handle_of(window) };
+            assert!(!hwnd.is_null(), "SDL names no window handle");
+            // SAFETY: the window's handle, on the thread that made it.
+            unsafe { has_input_context(hwnd) }
+        }
+
+        // SAFETY: SDL's video starts on this thread, which SDL takes for its main thread.
+        assert!(
+            unsafe { SDL_Init(SDL_INIT_VIDEO) },
+            "SDL's video: {}",
+            sdl_error()
+        );
+        let names = ["first", "second"];
+        let made = names.map(|name| {
+            // SAFETY: SDL's video runs on this thread.
+            let window = unsafe {
+                super::super::sdl_thread::sdl::create_window(
+                    &c_string(name),
+                    name,
+                    (640, 360),
+                    SDL_WINDOW_HIDDEN,
+                )
+            };
+            assert!(!window.is_null(), "the {name} window: {}", sdl_error());
+            window
+        });
+        // SAFETY: as above; the title is copied.
+        let alone = unsafe { SDL_CreateWindow(c"alone".as_ptr(), 640, 360, SDL_WINDOW_HIDDEN) };
+        assert!(
+            !alone.is_null(),
+            "the window SDL makes alone: {}",
+            sdl_error()
+        );
+        for (window, name) in made.iter().zip(names) {
+            assert!(
+                !has_context(*window),
+                "the {name} window has an input context"
+            );
+        }
+        // SAFETY: a system metric, which any thread reads.
+        if unsafe { GetSystemMetrics(SM_IMMENABLED) } != 0 {
+            assert!(
+                has_context(alone),
+                "a window SDL makes after its first has no input context: the check sees none"
+            );
+        } else {
+            eprintln!("Windows has input methods off (SM_IMMENABLED 0): no window has a context");
+        }
+        // SAFETY: the windows made above, on this thread, then SDL's video.
+        unsafe {
+            for window in made.into_iter().chain([alone]) {
+                SDL_DestroyWindow(window);
+            }
+            SDL_Quit();
         }
     }
 
