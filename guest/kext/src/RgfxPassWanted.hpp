@@ -1,9 +1,14 @@
-// RgfxPassWanted: why an interrupt of the device's vector wants the framebuffer's work-loop pass
+// RgfxPassWanted: whether an interrupt of the device's vector runs the framebuffer's work-loop pass
 // (ReimsGraphics::filterAction and service). Header-only and free of the kernel's headers, so its
-// native test builds it as the kext does.
+// native test (tests/pass_wanted_test.cpp) builds it as the kext does.
 //
 // The vector carries the control ring's completions and every command queue's. The vector's filter
-// wakes the queues' clients itself (RgfxQueueWakes.hpp); what only a pass does is:
+// wakes the queues' clients itself (RgfxQueueWakes.hpp), and then answers whether the pass runs:
+// only where something below wants it (rgfxFilterAnswer), so a queue's completion with nothing else
+// owed costs no thread wake. IOFilterInterruptEventSource's filter answering false leaves the
+// action unscheduled and the interrupt enabled (the SDK's IOFilterInterruptEventSource.h); the
+// device's vector is message-signalled, so no level stays asserted. The kick, the work loop's other
+// source, runs the pass whatever this answers. What only a pass does is:
 // - take the control completion ring and follow up its records: a pass is wanted where the ring's
 //   `producer` differs from `passConsumed`, the count the last pass's take left. Only the pass
 //   stores it: a waiter's take of the ring (ReimsGraphics::takeAction) moves the ring's count, not
@@ -24,9 +29,10 @@
 //   writes a queue's completed seqno before it raises the vector for its completion, and the
 //   filter reads the count after the interrupt. Either the lock sees the completion, or the filter
 //   sees the lock;
-// - the retry: the pass sets `retry`, then reads the passes against the mark it took after its own
-//   count; the filter counts the interrupt, then reads `retry`. Either the pass sees an interrupt
-//   that came during it, and has the work loop make one more pass, or the filter sees `retry`.
+// - the retry: the pass sets `retry`, then reads the passes against the mark it took as it began;
+//   the filter counts the interrupt, then reads `retry`. Either the pass sees an interrupt counted
+//   since it began, and has the work loop make one more pass, or the filter sees `retry`. An
+//   interrupt counted before the pass began is followed by this pass.
 //
 // Our own code.
 #ifndef RGFX_PASS_WANTED_HPP_
@@ -57,8 +63,8 @@ inline void rgfxPassTook(RgfxPassWords &w, uint64_t consumed)
 	__atomic_store_n(&w.passConsumed, consumed, __ATOMIC_SEQ_CST);
 }
 
-// The pass's mark, after its own count of the room's passes (rgfxRingRoomPass): `retry` cleared,
-// then the passes so far.
+// The pass's mark, as it begins, before its take and its own count of the room's passes
+// (rgfxRingRoomPass): `retry` cleared, then the passes so far.
 inline uint64_t rgfxPassMark(RgfxPassWords &w, const RgfxRingRoom &room)
 {
 	__atomic_store_n(&w.retry, 0, __ATOMIC_SEQ_CST);
@@ -66,11 +72,12 @@ inline uint64_t rgfxPassMark(RgfxPassWords &w, const RgfxRingRoom &room)
 }
 
 // A post of the pass found no room: `retry` set, then whether an interrupt's filter counted itself
-// since `mark` (it may have read `retry` clear), so the work loop makes one more pass.
+// since `mark` besides the pass's own count (it may have read `retry` clear), so the work loop
+// makes one more pass.
 inline bool rgfxPassRetry(RgfxPassWords &w, const RgfxRingRoom &room, uint64_t mark)
 {
 	__atomic_store_n(&w.retry, 1, __ATOMIC_SEQ_CST);
-	return __atomic_load_n(&room.passes, __ATOMIC_SEQ_CST) != mark;
+	return __atomic_load_n(&room.passes, __ATOMIC_SEQ_CST) != mark + 1;
 }
 
 // A lock counts itself waiting, before its look at the completions; and no longer.
@@ -95,14 +102,19 @@ inline bool rgfxTakeKicks(uint64_t taken, bool ownAnswer)
 	return taken > (ownAnswer ? 1u : 0u);
 }
 
-// The filter's look at an interrupt: counts it in the room's passes, then reads why a pass is
-// wanted (the kRgfxPass bits), `producer()` reading the control completion ring's producer and
-// `lockWaiters()` the locks counted waiting.
-template <class Producer, class LockWaiters>
-inline uint32_t rgfxPassWants(RgfxRingRoom &room, const RgfxPassWords &w, Producer producer,
-                              LockWaiters lockWaiters)
+// The filter's look at an interrupt, in two halves: rgfxPassInterrupt counts it in the room's
+// passes, as a pass counts itself (a post that marked before it looks again), then
+// rgfxPassReasons reads why a pass is wanted (the kRgfxPass bits), `producer()` reading the control
+// completion ring's producer and `lockWaiters()` the locks counted waiting.
+inline void rgfxPassInterrupt(RgfxRingRoom &room)
 {
 	__atomic_fetch_add(&room.passes, 1, __ATOMIC_SEQ_CST);
+}
+
+template <class Producer, class LockWaiters>
+inline uint32_t rgfxPassReasons(const RgfxRingRoom &room, const RgfxPassWords &w,
+                                Producer producer, LockWaiters lockWaiters)
+{
 	uint32_t wants = 0;
 	if (producer() != __atomic_load_n(&w.passConsumed, __ATOMIC_SEQ_CST))
 		wants |= kRgfxPassControl;
@@ -113,6 +125,20 @@ inline uint32_t rgfxPassWants(RgfxRingRoom &room, const RgfxPassWords &w, Produc
 	if (__atomic_load_n(&w.retry, __ATOMIC_SEQ_CST) != 0)
 		wants |= kRgfxPassRetry;
 	return wants;
+}
+
+template <class Producer, class LockWaiters>
+inline uint32_t rgfxPassWants(RgfxRingRoom &room, const RgfxPassWords &w, Producer producer,
+                              LockWaiters lockWaiters)
+{
+	rgfxPassInterrupt(room);
+	return rgfxPassReasons(room, w, producer, lockWaiters);
+}
+
+// The filter's answer: the pass runs where anything wants it.
+inline bool rgfxFilterAnswer(uint32_t wants)
+{
+	return wants != 0;
 }
 
 #endif // RGFX_PASS_WANTED_HPP_

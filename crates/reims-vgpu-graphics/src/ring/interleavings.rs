@@ -4,10 +4,12 @@
 //! - the host, which publishes each record, then clears `armed`, reads `consumer` where the clear
 //!   read 1, sets `armed` again where the guest took every record, and raises the vector later,
 //!   outside the ring's lock, where it decided to; one post at a time, as the ring's lock has it;
-//! - the guest's kext, whose work loop takes every vector raised so far in one pass, and wakes
+//! - the guest's kext, which looks at the ring once for every vector raised so far, and wakes
 //!   the client where the ring's producer moved since its last look and the ring holds records
-//!   the client has not taken (`RgfxAccelerator::queueInterrupt`); a vector raised for something
-//!   else (a vblank, ring 0, another queue's ring) may start a pass too;
+//!   the client has not taken: the vector's filter, as each interrupt arrives
+//!   (`RgfxAccelerator::queueFilter`; the work loop's pass, which the filter runs only where the
+//!   control ring or a waiter wants it, looks again, `RgfxAccelerator::queueInterrupt`); a vector
+//!   raised for something else (a vblank, ring 0, another queue's ring) may start a look too;
 //! - the process's completion thread (`RgfxCompletionThread`), which takes the ring's records,
 //!   arms it, reads `producer` again, and sleeps in the kext until a wake moves the client's
 //!   count, which it reads as it returns. A ring its last arm found empty, from which it has

@@ -2,15 +2,18 @@
 // postReleases and the display pipe's present). Header-only and free of the kernel's headers, so
 // its native test (tests/ring_room_test.cpp) builds it as the kext does.
 //
-// The host takes ring 0 on a thread of its own, so a post that found no room looks again at the
-// work loop's next pass: each device interrupt makes one (an answer, a queue's completion, a
-// refresh, and, where the host took SUBMIT_ROOM, the record it posts once it has taken from a ring
-// whose producer_waiting the post set), and so has the host moved on. A post reads the passes so far (its mark) before it looks at the ring; finding no room, it
-// counts itself waiting, then, under the lock the work loop wakes it under, sleeps only where
-// no pass came since its mark, until the next pass or its backstop. A pass counts itself, then
-// wakes the waiters where any is counted. Each side writes its count before it reads the other's
-// (sequentially consistent), so either the post sees the pass and looks again at once, or the
-// pass sees the post and wakes it: none sleeps through a pass that came after its look.
+// The host takes ring 0 on a thread of its own, so a post that found no room looks again after the
+// next device interrupt (an answer, a queue's completion, a refresh, and, where the host took
+// SUBMIT_ROOM, the record it posts once it has taken from a ring whose producer_waiting the post
+// set), by which the host has moved on. Each interrupt counts in `passes`: the vector's filter
+// counts it (rgfxPassInterrupt, RgfxPassWanted.hpp), and the work loop's pass, which the filter
+// runs while a post is counted waiting, counts itself too. A post reads the passes so far (its
+// mark) before it looks at the ring; finding no room, it counts itself waiting, then, under the
+// lock the work loop wakes it under, sleeps only where no interrupt or pass came since its mark,
+// until the next pass or its backstop. A pass counts itself, then wakes the waiters where any is
+// counted. Each side writes its count before it reads the other's (sequentially consistent), so
+// either the post sees the interrupt and looks again at once, or the filter sees the post and has
+// the pass run, which wakes it: none sleeps through an interrupt that came after its look.
 //
 // Our own code.
 #ifndef RGFX_RING_ROOM_HPP_

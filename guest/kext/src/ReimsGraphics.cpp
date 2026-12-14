@@ -840,9 +840,10 @@ void ReimsGraphics::serviceAction(OSObject *owner, IOInterruptEventSource *sende
 
 // At primary interrupt context, as each interrupt of the vector arrives, with interrupts disabled:
 // the accelerator looks at its queues' completion rings and wakes their clients' completion
-// threads, which then run beside the work loop's pass instead of after it. Then the reasons the
-// pass is wanted (RgfxPassWanted.hpp), counted (RgfxVectorCounts.hpp). Every interrupt still goes
-// on to that pass (true), which runs as it did without the filter.
+// threads itself. Then the reasons the work loop's pass is wanted (RgfxPassWanted.hpp), counted
+// (RgfxVectorCounts.hpp): the pass runs only where one holds (true), so a queue's completion with
+// nothing else owed wakes no work loop thread. Before the device is ready, every interrupt goes
+// on to the pass, which then does nothing.
 bool ReimsGraphics::filterAction(OSObject *owner, IOFilterInterruptEventSource *)
 {
 	ReimsGraphics *self = static_cast<ReimsGraphics *>(owner);
@@ -855,9 +856,12 @@ bool ReimsGraphics::filterAction(OSObject *owner, IOFilterInterruptEventSource *
 			IOSimpleLockUnlock(self->queueFilterLock);
 		}
 		const volatile UInt8 *events = self->ring(RGFX_CONTROL_COMPLETE_OFFSET);
-		rgfxVectorCountWants(rgfxPassWants(
+		const uint32_t wants = rgfxPassWants(
 		    self->room, self->passWords, [events] { return load64(events + kRingProducer); },
-		    [] { return rgfxSurfaceLocksWaiting(); }));
+		    [] { return rgfxSurfaceLocksWaiting(); });
+		rgfxVectorCountWants(wants);
+		if (!rgfxFilterAnswer(wants))
+			return false;
 	}
 	rgfxVectorCount(gRgfxVectorCounts.filterPasses);
 	return true;
@@ -872,6 +876,8 @@ void ReimsGraphics::service()
 {
 	if (!ready)
 		return;
+	// The pass's mark, for a post of its own that finds no room (RgfxPassWanted.hpp).
+	const UInt64 mark = rgfxPassMark(passWords, room);
 	// The records since the last pass's take, a waiter's take's among them (takeAction): the
 	// pass follows them up.
 	const UInt64 followed = __atomic_load_n(&passWords.passConsumed, __ATOMIC_RELAXED);
@@ -885,7 +891,6 @@ void ReimsGraphics::service()
 		IOLockUnlock(stateLock);
 		did = true;
 	}
-	const UInt64 mark = rgfxPassMark(passWords, room);
 	const UInt64 wakes = rgfxVectorRead(gRgfxVectorCounts.loopWakes) +
 	                     rgfxVectorRead(gRgfxVectorCounts.lockWakes);
 
@@ -917,9 +922,13 @@ void ReimsGraphics::service()
 		else
 			served |= kServiceNoRoom;
 	}
-	// A post that found no room is tried again at the next pass (RgfxPassWanted.hpp).
-	if (served & kServiceNoRoom)
-		rgfxPassRetry(passWords, room, mark);
+	// A post that found no room is tried again at the next pass: the next interrupt's filter
+	// finds `retry` set, or, where one came during this pass and may have read it clear, the work
+	// loop makes one more pass at once (RgfxPassWanted.hpp).
+	if ((served & kServiceNoRoom) && rgfxPassRetry(passWords, room, mark)) {
+		rgfxVectorCount(gRgfxVectorCounts.retryKicks);
+		kickWorkLoop();
+	}
 	if (!did && !served &&
 	    rgfxVectorRead(gRgfxVectorCounts.loopWakes) + rgfxVectorRead(gRgfxVectorCounts.lockWakes) ==
 	        wakes)

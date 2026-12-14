@@ -41,8 +41,9 @@
  *     cached block's release copies the host's cache into the pages (its locks waiting for it).
  *   - The completion rings of the clients' queues, watched: the device raises its one vector
  *     for a queue's completion as for the control ring's. The vector's filter calls
- *     queueFilter as the interrupt arrives, and the framebuffer's work loop then calls
- *     queueInterrupt; each wakes the client of each ring whose producer moved and holds
+ *     queueFilter as the interrupt arrives, and the framebuffer's work loop calls
+ *     queueInterrupt in each pass, which the filter runs only where something else wants it
+ *     (RgfxPassWanted.hpp); each wakes the client of each ring whose producer moved and holds
  *     records the client has not taken, the second skipping what the first woke for
  *     (RgfxQueueWakes.hpp). Each ring's header is mapped into the kernel at its queue's
  *     create; the work loop's scan takes only the watch table's lock, and the filter's only
@@ -4171,10 +4172,10 @@ void RgfxAccelerator::unwatchClient(RgfxAcceleratorUserClient *client)
 	IOLockUnlock(watchLock);
 }
 
-// On the framebuffer's work loop, once per pass over the control ring: the device raised its
-// vector, for a completion on some queue's ring or the control ring's. A ring whose producer
-// moved since the last look and that holds records its client has not taken wakes the client,
-// unless the vector's filter has looked at that producer (RgfxQueueWakes.hpp).
+// On the framebuffer's work loop, once per pass over the control ring, which the vector's filter
+// runs where the pass is wanted (RgfxPassWanted.hpp), and the kick at any time. A ring whose
+// producer moved since the last look and that holds records its client has not taken wakes the
+// client, unless the vector's filter has looked at that producer (RgfxQueueWakes.hpp).
 void RgfxAccelerator::queueInterrupt()
 {
 	if (!watchLock)
@@ -4253,6 +4254,7 @@ void RgfxAccelerator::publishVectorCounts()
 	    {"LoopWakes", rgfxVectorRead(c.loopWakes)},
 	    {"LockWakes", rgfxVectorRead(c.lockWakes)},
 	    {"TakeKicks", rgfxVectorRead(c.takeKicks)},
+	    {"RetryKicks", rgfxVectorRead(c.retryKicks)},
 	    {"WatchedRings", __atomic_load_n(&watchedCount, __ATOMIC_RELAXED)},
 	    {"WatchedRingsMost", __atomic_load_n(&watchedMost, __ATOMIC_RELAXED)},
 	};

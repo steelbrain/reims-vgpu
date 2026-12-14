@@ -340,7 +340,7 @@ public:
 	void unlockCursorSlot() { IOLockUnlock((isHead() ? device : this)->cursorLock); }
 	// Room on the control ring for a post that found it full (RgfxRingRoom.hpp): roomMark, read
 	// before the post's look, is the work loop's passes so far; waitForRoom sleeps until a pass
-	// after `mark` (each device interrupt makes one: the host has moved on), its backstop or
+	// after `mark` (each device interrupt counts as one: the host has moved on), its backstop or
 	// `deadline` (mach_absolute_time), and answers false once `deadline` has passed or the
 	// device is not ready. Thread context only, never on the work loop.
 	UInt64 roomMark() const;
@@ -361,7 +361,8 @@ public:
 	// `filter`, which the vector's filter calls as each interrupt arrives, at primary interrupt
 	// context with interrupts disabled and queueFilterLock held, so it takes only spin locks
 	// taken with interrupts disabled elsewhere, and neither blocks nor allocates. So the
-	// accelerator looks at its queues' completion rings twice per interrupt (RgfxQueueWakes.hpp).
+	// accelerator looks at its queues' completion rings at every interrupt, and again in each pass
+	// the interrupt runs (RgfxQueueWakes.hpp, RgfxPassWanted.hpp).
 	// nullptr clears both; once it returns, no filter call holds the old target.
 	typedef void (*QueueInterruptHook)(OSObject *target);
 	void setQueueInterrupt(OSObject *target, QueueInterruptHook hook, QueueInterruptHook filter);

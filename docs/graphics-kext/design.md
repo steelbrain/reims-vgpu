@@ -7523,19 +7523,26 @@ header into the kernel at its `QUEUE_CREATE`. The vector's interrupt source is
 a filter source: its filter, at primary interrupt context as the interrupt
 arrives, has the accelerator scan the watched rings, and a ring whose `producer`
 moved since the last scan, and still holds records its process has not taken,
-wakes that process. Then the framebuffer's work loop services the vector as it
-did without the filter, and the accelerator scans the rings again, waking a
+wakes that process. So a completion thread is woken as the interrupt arrives,
+not after the work loop's thread is scheduled and has taken the control ring.
+Then the filter answers whether the framebuffer's work loop runs its pass
+(`RgfxPassWanted.hpp`): only where the control ring holds records no pass has
+followed up, a post waits for the control ring's room, a CPU lock waits on the
+GPU's writes or a hold word, or the last pass left a post of its own undone.
+So a queue's completion with nothing else owed wakes no thread but its
+process's. Each waiter counts itself before it looks at what it waits for, and
+the filter counts the interrupt before it reads them, so either the waiter
+sees what came or the filter sees the waiter. A pass's own post that finds no
+room has the work loop pass again where an interrupt came during the pass, and
+the work loop's kick (a vblank or connect registration, the panel, a pipe's
+vblank or removal, a waiter's take of others' records) runs the pass whatever
+the filter answers. A pass that runs scans the rings again, waking a
 process only for a `producer` the filter's scan has not looked at
-(`RgfxQueueWakes.hpp`). So a completion thread is woken as the interrupt
-arrives, not after the work loop's thread is scheduled and has taken the
-control ring. The filter's scan takes only the watch table's spin lock and each
-woken client's wake-count lock, spin locks every holder takes with interrupts
-disabled; the work loop's scan takes the watch table's lock, which no submit
-path takes. Tested by the kext's `queue_wakes_test`. The filter also reads why
-the work loop's pass is wanted (`RgfxPassWanted.hpp`): the control ring holds
-records no pass has followed up, a post waits for the control ring's room, a
-CPU lock waits on the GPU's writes or a hold word, or the last pass left a post
-of its own undone. The kext counts what the vector and the pass do: interrupts,
+(`RgfxQueueWakes.hpp`). The filter's scan takes only the watch table's spin
+lock and each woken client's wake-count lock, spin locks every holder takes
+with interrupts disabled; the work loop's scan takes the watch table's lock,
+which no submit path takes. Tested by the kext's `queue_wakes_test` and
+`pass_wanted_test`. The kext counts what the vector and the pass do: interrupts,
 those reasons, passes by source, passes that did nothing, the clients each scan
 woke, and the rings watched. The accelerator publishes the counts, with the
 uptime they were read at, as its registry property `RgfxVectorCounts`, at most
