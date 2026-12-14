@@ -4365,6 +4365,9 @@ struct Taking {
     /// host took it, and the plain doorbells the device's write took for the queue before its
     /// thread had the answer.
     routed_told: Mutex<Vec<(bool, u64)>>,
+    /// The routes the host holds, each its ring, place and number: a route of a ring at a place
+    /// replaces the one there, as QEMU's does, and the drop of a route replaced does nothing.
+    live: Mutex<Vec<(u32, DoorbellAt, u64)>>,
 }
 
 impl Taking {
@@ -4459,6 +4462,10 @@ impl Host for TakingHost {
         }
         let copy = wake::duplicate(bell).expect("the bell is open");
         self.0.routes.lock().push((route, ring_id, copy));
+        let mut live = self.0.live.lock();
+        live.retain(|held| (held.0, held.1) != (ring_id, at));
+        live.push((ring_id, at, route));
+        drop(live);
         self.0.routed_at.lock().push(at);
         true
     }
@@ -4477,6 +4484,7 @@ impl Host for TakingHost {
             "the route's ring"
         );
         self.0.unrouted.lock().push(route);
+        self.0.live.lock().retain(|held| held.2 != route);
     }
     fn queue_routed(&self, routed: bool, bells_before: u64) {
         self.0.routed_told.lock().push((routed, bells_before));
@@ -5406,6 +5414,14 @@ fn a_route_that_lands_after_a_reset_loses_no_doorbell_of_the_ring_s_new_queue() 
         ],
         "the new queue took the buffer its doorbell rang for"
     );
+    // The ended queue's route may have replaced the new queue's at the host before its drop: the
+    // new queue's route is asked for again (route 3), and the host holds it.
+    let again = (QUEUE_SUBMIT as u32, DoorbellAt::Register, 3);
+    assert!(
+        eventually(|| *taking.live.lock() == [again]),
+        "the ring's new queue holds a route at the host"
+    );
+    assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 1);
 }
 
 /// A quiesce the host calls under its lock (QEMU's migration notifier, under the BQL) while a

@@ -174,7 +174,8 @@
 //!   through the device's write, counted ([`Host::queue_routed`]). A route that lands after its
 //!   queue ended, or after its page was bound to another context, is dropped on that thread, and
 //!   the queue serving the ring then is woken: a doorbell the late route took meanwhile is not
-//!   lost;
+//!   lost. That queue's route is asked for again ([`Shared::route_again`]): the host may have let
+//!   the late route replace it, and the drop then took it;
 //! - a `QUEUE_CREATE` drops the route of a queue it remakes or of one whose service thread could
 //!   not start; an `OBJECT_DESTROY` of a queue and a `CONTEXT_CLOSE` drop their queues' routes.
 //!   Each runs on the context's lane, on one of ring 0's threads or the control thread
@@ -194,8 +195,9 @@
 //!   [`Device::mmio_write`] or [`Device::mmio_write_taking`]) drops the routes on the page of its
 //!   old context's queues on the host's thread that writes it, after the queues' table is let go.
 //!
-//! The lock order: a queue's `routing` is taken only by its service thread, around its route,
-//! and by a lane, around a drop; never by a thread that may hold the host's lock (the reset's and
+//! The lock order: a queue's `routing` is taken only by its service thread, around its route, by
+//! a lane, around a drop, and by the thread of a queue that ended while it routed, around the
+//! route again of its ring's new queue; never by a thread that may hold the host's lock (the reset's and
 //! the bind's drops take none, and leave a late route to its own thread's drop, above). Holding
 //! it, a thread takes nothing but what the route or the drop takes: the host's lock inside the
 //! host's call, and the queues' table, to wake the ring's queue after a late drop. Debug builds
@@ -6052,8 +6054,26 @@ impl Shared {
         }
     }
 
+    /// After `ended`'s route was asked for, the queue ended meanwhile: the queue serving its ring
+    /// now (one the guest made again over it after a reset) has its route asked for again where
+    /// it holds one. The host may have let the ended queue's late route replace it (a route of a
+    /// ring at a place replaces the one there) before that route's drop ([`Self::route`]) took it,
+    /// which would leave the new queue's doorbells on the device's write for its life.
+    fn route_again(&self, ended: &Arc<QueueShared>) {
+        let queue = self.queues.lock().by_ring.get(&ended.ring_id).cloned();
+        let Some(queue) = queue.filter(|queue| !Arc::ptr_eq(queue, ended)) else {
+            return;
+        };
+        let _routing = queue.take_routing();
+        if queue.route.load(Ordering::SeqCst) != 0 {
+            self.unroute(&queue);
+            self.route(&queue);
+        }
+    }
+
     /// Drops the route of `queue`'s doorbell the host took ([`Host::unroute_doorbell`]), once,
-    /// where it took one; called once the queue has ended.
+    /// where it took one; called once the queue has ended, or to route it again
+    /// ([`Self::route_again`]).
     fn unroute(&self, queue: &QueueShared) {
         let route = queue.route.swap(0, Ordering::SeqCst);
         if route != 0 {
@@ -6185,6 +6205,9 @@ impl Shared {
             let _routing = queue.take_routing();
             self.route(queue);
             queue.route_asked.store(true, Ordering::Release);
+        }
+        if queue.ended() {
+            self.route_again(queue);
         }
         if queue.bell.is_some() {
             let routed = queue.route.load(Ordering::SeqCst) != 0;
