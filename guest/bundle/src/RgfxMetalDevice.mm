@@ -81,6 +81,8 @@ struct RgfxKextLink {
 	// Whether the kext takes the process's GPU time with the completion thread's wait
 	// (kRgfxKextFeatureGpuTime, which it offers on macOS 26 and later alone).
 	bool gpuTime = false;
+	// Whether the kext takes a queue's count with its create (kRgfxKextFeatureQueueCount).
+	bool queueCount = false;
 };
 
 // The connection of the link at `context`, for a call into the kext, once the destroys the
@@ -801,17 +803,20 @@ void rgfxKextQueueCloser(void *context, RgfxObjId objId)
 }
 
 // The serializer's queue opener: the kext posts the queue's create on the control ring and
-// returns once the device has its rings.
-bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q)
+// returns once the device has its rings. Where the kext takes it (kRgfxKextFeatureQueueCount), the
+// queue's count goes as the eighth input, after a seventh of no flag wanted, and the kext answers
+// a second output, the flags granted; it carries the count where the device took QUEUE_COUNT.
+bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q, uint32_t maxCommandBufferCount)
 {
 	io_connect_t conn = rgfxKextConn(context);
-	uint64_t in[6] = {q.obj_id, q.submit_offset, q.complete_offset, q.submit_data_size,
-	                  q.complete_data_size, q.priority};
-	uint64_t status = ~0ull;
-	uint32_t outCount = 1;
-	kern_return_t kr =
-	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodQueueCreate, in, 6, &status, &outCount);
-	return kr == KERN_SUCCESS && status == RGFX_STATUS_OK;
+	const bool counted = static_cast<RgfxKextLink *>(context)->queueCount;
+	uint64_t in[8] = {q.obj_id, q.submit_offset, q.complete_offset, q.submit_data_size,
+	                  q.complete_data_size, q.priority, 0, maxCommandBufferCount};
+	uint64_t out[2] = {~0ull, 0};
+	uint32_t outCount = counted ? 2 : 1;
+	kern_return_t kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodQueueCreate, in,
+	                                             counted ? 8 : 6, out, &outCount);
+	return kr == KERN_SUCCESS && out[0] == RGFX_STATUS_OK;
 }
 } // namespace
 
@@ -1344,6 +1349,7 @@ RGFX_LOG_UNRECOGNIZED
 		_controlRing->setAnswered(&rgfxKextSubmitAnswered);
 	_serializer = new RgfxSerializer(*_controlRing, _ids);
 	_link.serializer = _serializer;
+	_link.queueCount = (_caps.kextFeatures() & kRgfxKextFeatureQueueCount) != 0;
 	_serializer->setQueueOpener(&rgfxKextQueueOpener, connContext);
 	_serializer->setQueueCloser(&rgfxKextQueueCloser, connContext);
 	_serializer->setAsker(&rgfxKextAsk, connContext);

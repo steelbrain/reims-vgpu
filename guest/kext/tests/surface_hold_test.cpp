@@ -88,9 +88,20 @@ int main()
 	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE) &
 	       RGFX_FEATURE_EXT_STOP_REQUEST) == 0,
 	      "an older host's offer: no stop request taken");
+	// The queue's count (bit 6), taken where offered by both kexts: each queue's create then
+	// carries the count of command buffers the bundle holds it to (RgfxFeatures.hpp,
+	// rgfxQueueTail). A host from before it offers no bit 6, so this kext sends it no count.
+	check(RGFX_FEATURE_EXT_QUEUE_COUNT == (1u << 6), "the queue's count is bit 6");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_QUEUE_COUNT) == RGFX_FEATURE_EXT_QUEUE_COUNT,
+	      "the queue's count taken where offered, by both kexts");
+	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
+	                             RGFX_FEATURE_EXT_STOP_REQUEST) &
+	       RGFX_FEATURE_EXT_QUEUE_COUNT) == 0,
+	      "an older host's offer: no queue count taken");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
-	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST)),
+	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST) |
+	           RGFX_FEATURE_EXT_QUEUE_COUNT),
 	      "no unknown bit taken");
 	// Displays connected or not (bit 4): the x86-64 kext takes it only where BAR 5 maps the
 	// scanouts' whole span, where the displays after display 0 then scan out; the arm64e kext

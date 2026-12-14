@@ -261,7 +261,10 @@ enum {
 	// rings when it returns. A seventh input, the RGFX_QUEUE_* flags the process wants, asks for
 	// a second output, the flags granted: those whose feature the feature word holds
 	// (kRgfxAccelMethodFeatures, the kext's RgfxFeatures.hpp), which the QUEUE_CREATE carries in
-	// its tail where there are any.
+	// its tail where there are any. An eighth after it, where the kext's word holds
+	// kRgfxKextFeatureQueueCount, is the queue's maxCommandBufferCount, 1 to UINT32_MAX, which
+	// the QUEUE_CREATE carries where the device took QUEUE_COUNT (RgfxFeatures.hpp,
+	// rgfxQueueTail).
 	kRgfxAccelMethodQueueCreate = 0x103,
 	// Closes the client's queue scalarInput[0].
 	kRgfxAccelMethodQueueDestroy = 0x104,
@@ -533,6 +536,9 @@ enum {
 	// command buffers completed since its last call, which the kext charges to the process
 	// (RgfxGpuTime.hpp); set only on macOS 26 (Darwin 25) and later; the x86-64 and arm64e kexts.
 	kRgfxKextFeatureGpuTime = 1 << 23,
+	// QueueCreate's (0x103) eighth input, the queue's maxCommandBufferCount, which the bundle
+	// sends for each queue it makes; the x86-64 and arm64e kexts.
+	kRgfxKextFeatureQueueCount = 1 << 24,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

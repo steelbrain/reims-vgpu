@@ -12328,7 +12328,7 @@ void test_refused_queue_create_is_nil()
 	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
 	RgfxIdSpace &ids = *new RgfxIdSpace();
 	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	ser.setQueueOpener([](void *, const RgfxQueueCreate &) { return false; }, nullptr);
+	ser.setQueueOpener([](void *, const RgfxQueueCreate &, uint32_t) { return false; }, nullptr);
 	TestRing submit(0x8000);
 	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
 
@@ -12921,15 +12921,19 @@ struct QueueFixture {
 	RgfxCommandQueue *queue = nil;
 
 	// A queue whose submission ring has `submitData` bytes, made with `maxCount`, its doorbell
-	// `doorbell` (with `doorbellContext`).
+	// `doorbell` (with `doorbellContext`), opened by `open` (with `openContext`) where there is
+	// one, as the kext opens it, else posted on the control ring.
 	explicit QueueFixture(uint32_t submitData = 0x8000, NSUInteger maxCount = 0,
-	                      RgfxDoorbell doorbell = TestRing::doorbell, void *doorbellContext = nullptr)
+	                      RgfxDoorbell doorbell = TestRing::doorbell, void *doorbellContext = nullptr,
+	                      RgfxSerializer::QueueOpenFn open = nullptr, void *openContext = nullptr)
 	    : submit(*new TestRing(submitData)),
 	      submitWriter(*new RgfxRingWriter(submit.base(), submit.dataSize, 1, doorbell,
 	                                       doorbellContext))
 	{
 		control.setConsumerIdle(1);
 		submit.setConsumerIdle(1);
+		if (open != nullptr)
+			ser.setQueueOpener(open, openContext);
 		queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
 		                                 submitOffset:0
 		                               completeOffset:0
@@ -14768,6 +14772,82 @@ void test_command_buffer_back_pressure()
 	CHECK(g.completion.postFromHost(&d1, sizeof(d1)));
 	[first waitUntilCompleted]; // pumps: the handler runs here, and gets its buffer
 	CHECK(next != nil);
+	}
+}
+
+// The count of command buffers a queue holds goes with its create to the kext, which carries it to
+// the host where the device took QUEUE_COUNT: 8 for a queue made with 8, 64 for one made with 0, as
+// Metal's newCommandQueue holds, and the largest count of 32 bits for one past it. A queue of 8,
+// below Metal's 64, holds 8 made and not completed: each of 8 commits returns with none completed,
+// the ninth -commandBuffer waits until one completes, and its commit returns too, as Metal's queue
+// waits in -commandBuffer alone, never in -commit (docs/graphics-kext/dgpu-oracle.md, Q49).
+void test_queue_count_goes_with_its_create_and_only_command_buffer_waits()
+{
+	@autoreleasepool {
+	static std::vector<uint32_t> handed;
+	handed.clear();
+	const RgfxSerializer::QueueOpenFn opener = [](void *, const RgfxQueueCreate &, uint32_t count) {
+		handed.push_back(count);
+		return true;
+	};
+	QueueFixture f(0x8000, 8, TestRing::doorbell, nullptr, opener, nullptr);
+	CHECK(f.queue.maxCommandBufferCount == 8);
+	QueueFixture d(0x8000, 0, TestRing::doorbell, nullptr, opener, nullptr);
+	CHECK(d.queue.maxCommandBufferCount == 64);
+	const NSUInteger past = static_cast<NSUInteger>(UINT32_MAX) + 1;
+	QueueFixture e(0x8000, past, TestRing::doorbell, nullptr, opener, nullptr);
+	CHECK(e.queue.maxCommandBufferCount == past);
+	CHECK((handed == std::vector<uint32_t>{8, 64, UINT32_MAX}));
+
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	thread.add([f.queue sharedReplyReader]);
+
+	// Eight made and committed, none completed: every commit returned.
+	NSMutableArray<id<MTLCommandBuffer>> *held = [NSMutableArray array];
+	std::vector<uint64_t> seqnos;
+	for (int i = 0; i < 8; i++) {
+		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+		CHECK(cb != nil);
+		[cb commit];
+		seqnos.push_back(f.nextSeqno());
+		[held addObject:cb];
+	}
+
+	// The ninth waits for a completion, posted 50 ms from now.
+	RgfxCommandQueue *queue = f.queue;
+	std::atomic<bool> got{false};
+	std::atomic<bool> *gotp = &got;
+	id<MTLCommandBuffer> ninth = nil;
+	id<MTLCommandBuffer> __strong *ninthp = &ninth;
+	dispatch_semaphore_t made = dispatch_semaphore_create(0);
+	std::thread maker([queue, gotp, made, ninthp] {
+		@autoreleasepool {
+			*ninthp = [queue commandBuffer];
+			gotp->store(true);
+			dispatch_semaphore_signal(made);
+		}
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	CHECK(!got.load()); // still waiting: eight in flight
+	RgfxCbComplete first = cbComplete(seqnos[0], ((RgfxResource *)held[0]).rgfxObjId);
+	hostPost(f.completion, *kext, &first, sizeof(first));
+	CHECK(dispatch_semaphore_wait(made, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+	maker.join();
+	CHECK(got.load() && ninth != nil);
+	[ninth commit]; // returns, with eight in flight again
+	const uint64_t ninthSeqno = f.nextSeqno();
+
+	for (NSUInteger i = 1; i < 8; i++) {
+		RgfxCbComplete done = cbComplete(seqnos[i], ((RgfxResource *)held[i]).rgfxObjId);
+		hostPost(f.completion, *kext, &done, sizeof(done));
+	}
+	RgfxCbComplete last = cbComplete(ninthSeqno, ((RgfxResource *)ninth).rgfxObjId);
+	hostPost(f.completion, *kext, &last, sizeof(last));
+	[ninth waitUntilCompleted];
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
 	}
 }
 
@@ -24362,6 +24442,7 @@ int main(int argc, char **argv)
 		test_body_pool_keeps_every_block();
 		test_completion_expected_before_publish();
 		test_command_buffer_back_pressure();
+		test_queue_count_goes_with_its_create_and_only_command_buffer_waits();
 		test_texture_destroy_waits_for_buffers();
 		test_managed_layout();
 		test_managed_buffer_range();

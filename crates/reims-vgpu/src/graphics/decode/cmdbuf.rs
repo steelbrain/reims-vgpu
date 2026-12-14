@@ -61,7 +61,8 @@
 //! (its queue gone, the device reset) lets them go with its queue's entry. A queue's command
 //! buffers made and not completed are counted ([`InFlight`]), and one is answered there only while
 //! its queue holds fewer than [`TAKE_IN_FLIGHT_MAX`], so the platform's `commandBuffer`, which
-//! waits while a queue holds 64, does not wait at its begin.
+//! waits while a queue holds its count, more than that for every guest's queue, does not wait at
+//! its begin.
 //!
 //! **Scheduling.** A buffer that gets its `CB_SUBMITTED` at its take (it asks for one and waits
 //! for nothing) gets its `CB_SCHEDULED` there too, right after it, where no buffer begun before it
@@ -649,10 +650,12 @@ impl Askable {
 }
 
 /// The most command buffers a queue may hold made and not completed for its next to be answered
-/// on a doorbell's thread ([`Decoders::answer_at_doorbell`]): Metal's `commandBuffer`, and the
-/// Vulkan platform's, wait while a queue holds 64, and a buffer leaves the count as its completion
-/// handler ends, which may come before the platform lets its place go.
-const TAKE_IN_FLIGHT_MAX: usize = 48;
+/// on a doorbell's thread ([`Decoders::answer_at_doorbell`]), and for a buffer to be cut into
+/// parts (`super::split`): Metal's `commandBuffer`, and the Vulkan platform's, wait while a queue
+/// holds its `maxCommandBufferCount`, which for a guest's queue is the guest's count and this
+/// many more (`super::host_queue_count`), and a buffer leaves the count as its completion handler
+/// ends, which may come before the platform lets its place go.
+pub(crate) const TAKE_IN_FLIGHT_MAX: usize = 48;
 
 /// How long each slice of a begin's hold for a decode's planes lasts
 /// ([`GraphicsDecoder::hold_for_decodes`]), between its looks at whether the queue waited for or
@@ -10376,6 +10379,79 @@ mod tests {
         let (early, bytes) = a_later_commit_on_another_queue::<reims_vgpu_vulkan::RtPlatform>();
         assert!(!early, "answered as submitted while its queue was held");
         assert!(bytes.iter().all(|&b| b == 0x5a));
+    }
+
+    /// A guest's queue whose create carries a count of 100 holds 100 command buffers begun and
+    /// not completed, and none of their begins waits, as Metal's queue holds its
+    /// `maxCommandBufferCount` and waits in `commandBuffer` alone, never in `commit`
+    /// (docs/graphics-kext/dgpu-oracle.md, Q49): on rt, through the decoder, 100 buffers of the
+    /// queue are begun as its service thread begins them, none committed, so none completes, and
+    /// each begin returns, the host's queue holding the 100 and room for the parts the host cuts
+    /// buffers into besides (`super::host_queue_count`).
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: a thread, and waits for its begins
+    fn on_rt_a_queue_of_a_count_of_100_begins_100_buffers_with_none_completed() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use reims_vgpu_graphics::wire::{RGFX_QUEUE_COUNT, RgfxQueueCreateFlags};
+
+        use crate::platform::ApiPlatform as _;
+
+        const COUNT: u32 = 100;
+        let completed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&completed);
+        let (began, begins) = mpsc::channel();
+        let (end, ended) = mpsc::channel::<()>();
+        let begins_thread = std::thread::spawn(move || {
+            let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+            let platform = reims_vgpu_vulkan::RtPlatform::process();
+            let device = platform.metal_device(None).unwrap();
+            let mut dec = GraphicsDecoder::<reims_vgpu_vulkan::RtPlatform>::new(
+                Arc::clone(&platform),
+                Arc::new(crate::platform::test_region(&*platform, 0x10000)),
+            );
+            dec.set_completion_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
+            let tail = RgfxQueueCreateFlags {
+                flags: RGFX_QUEUE_COUNT,
+                max_command_buffer_count: COUNT,
+            };
+            let size = size_of::<RgfxQueueCreate>() + size_of::<RgfxQueueCreateFlags>();
+            let queue = RgfxQueueCreate {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_CMD_QUEUE_CREATE,
+                    size: size as u32,
+                    seqno: 0,
+                },
+                obj_id: 1,
+                ..RgfxQueueCreate::default()
+            };
+            let mut create = queue.as_bytes().to_vec();
+            create.extend_from_slice(tail.as_bytes());
+            assert_eq!(dec.decode(&device, &create).unwrap(), Ok(()));
+            let mut held = Vec::new();
+            for cb in 0..u64::from(COUNT) {
+                let message = command_buffer_on(1, 100 + cb, &[]);
+                let Ok(Ok(begun)) = dec.begin_command_buffer(&device, &message, None) else {
+                    panic!("buffer {cb} was not begun");
+                };
+                held.push(begun);
+                began.send(cb).unwrap();
+            }
+            // Held, none committed, until the test has looked.
+            ended.recv().unwrap();
+            drop(held);
+        });
+        for cb in 0..u64::from(COUNT) {
+            assert_eq!(
+                begins.recv_timeout(Duration::from_secs(30)),
+                Ok(cb),
+                "begin {cb} of the queue's {COUNT} waited"
+            );
+        }
+        assert!(completed.lock().is_empty(), "a buffer completed");
+        end.send(()).unwrap();
+        begins_thread.join().unwrap();
     }
 
     /// On the rt platform, through the decoder: process 1 makes a shared texture, names it, and

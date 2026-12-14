@@ -262,6 +262,8 @@ CHECK(RGFX_QUEUE_CREATE_FLAGS_OFFSET == sizeof(RgfxQueueCreate));
 CHECK(sizeof(RgfxQueueCreate) + sizeof(RgfxQueueCreateFlags) == 64);
 CHECK(RGFX_FEATURE_UNSHARED_QUEUES == (1 << 13));
 CHECK(RGFX_QUEUE_UNSHARED == (1 << 3));
+CHECK(RGFX_QUEUE_COUNT == (1 << 4) && RGFX_FEATURE_EXT_QUEUE_COUNT == (1u << 6));
+CHECK(offsetof(RgfxQueueCreateFlags, max_command_buffer_count) == 4);
 CHECK(RGFX_OP_QUEUE_BARRIER == 0x000a);
 CHECK(sizeof(RgfxOpHeader) + sizeof(RgfxOpQueueBarrier) == 24);
 CHECK(offsetof(RgfxOpQueueBarrier, before_stages) == 8);

@@ -234,14 +234,21 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return owner->freeBlock(this, in[0]);
 	case kRgfxAccelMethodQueueCreate: {
 		// Six inputs, or a seventh of the flags the process wants with a second output of the
-		// flags granted. A queue of WindowServer's is also made unshared where the host took the
-		// feature (rgfxQueueFlagsSent), whatever the process asked: the second output answers only
-		// what it asked for and was granted.
-		const bool flagged = a->scalarInputCount == 7;
+		// flags granted, or an eighth after it, the queue's maxCommandBufferCount as the bundle
+		// holds its command buffers to it (kRgfxKextFeatureQueueCount), 1 to UINT32_MAX, which
+		// the create carries where the framebuffer took QUEUE_COUNT (rgfxQueueTail). A queue of
+		// WindowServer's is also made unshared where the host took the feature
+		// (rgfxQueueFlagsSent), whatever the process asked: the second output answers only what
+		// it asked for and was granted.
+		const bool counted = a->scalarInputCount == 8;
+		const bool flagged = a->scalarInputCount == 7 || counted;
 		if ((a->scalarInputCount != 6 && !flagged) || a->scalarOutputCount != (flagged ? 2u : 1u))
 			return kIOReturnBadArgument;
 		if (flagged && in[6] > UINT32_MAX)
 			return kIOReturnBadArgument;
+		if (counted && (in[7] == 0 || in[7] > UINT32_MAX))
+			return kIOReturnBadArgument;
+		const uint32_t count = counted ? static_cast<uint32_t>(in[7]) : 0;
 		// An ask, so no queue is made or watched for a context releaseContext has closed.
 		UInt32 ctx = 0;
 		Ask ask = {this, beginAsk(&ctx)};
@@ -297,7 +304,9 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		IOLockLock(listLock);
 		creatingQueue = open.obj_id;
 		IOLockUnlock(listLock);
-		UInt32 status = owner->openQueue(open, rgfxQueueFlagsSent(granted, windowServer, word));
+		const UInt32 sent = rgfxQueueFlagsSent(granted, windowServer, word);
+		const RgfxQueueCreateFlags tail = rgfxQueueTail(sent, owner->featureExtTaken(), count);
+		UInt32 status = owner->openQueue(open, tail);
 		IOLockLock(listLock);
 		if (status == RGFX_STATUS_OK)
 			queues[queueCount++] = open.obj_id;

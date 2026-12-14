@@ -1866,11 +1866,12 @@
 
 // `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take, but
 // those [`RGFX_REG_DRIVER_FEATURES_EXT`] takes ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`]): a guest that sees one of
-// the others may send the messages it names, and the host carries out nothing else for a guest
-// that does, so a guest that never reads it gets the wire it had before. It reads
-// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`] and [`RGFX_FEATURE_EXT_STOP_REQUEST`] where the host offers
+// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
+// [`RGFX_FEATURE_EXT_QUEUE_COUNT`]): a guest that sees one of the others may send the messages it
+// names, and the host carries out nothing else for a guest that does, so a guest that never reads
+// it gets the wire it had before. It reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`],
+// [`RGFX_FEATURE_EXT_SURFACE_HOLD`], [`RGFX_FEATURE_EXT_DISPLAY_RATE`],
+// [`RGFX_FEATURE_EXT_STOP_REQUEST`] and [`RGFX_FEATURE_EXT_QUEUE_COUNT`] where the host offers
 // them; 0 from a host older than it, as at any offset a host does not know. A write is ignored.
 // Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
 // `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
@@ -1879,8 +1880,9 @@
 
 // `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
 // `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`]). A write takes the
-// bits written that `FEATURES_EXT` offers and that are taken, and a read answers the bits taken.
+// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
+// [`RGFX_FEATURE_EXT_QUEUE_COUNT`]). A write takes the bits written that `FEATURES_EXT` offers and
+// that are taken, and a read answers the bits taken.
 // As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
 // ignored, and a reset clears it. A guest that never writes it (the option ROM, a kext built
 // before it) gets the wire it had before; a host older than it reads 0 there and ignores a
@@ -1997,6 +1999,17 @@
 // guest that does not take it is never asked. Every host offers it; the x86-64 kext takes it,
 // and the arm64e kext does not.
 #define RGFX_FEATURE_EXT_STOP_REQUEST (1 << 5)
+
+// `FEATURES_EXT` bit 6, feature bit 70, `QUEUE_COUNT`, taken in
+// [`RGFX_REG_DRIVER_FEATURES_EXT`]. Where the guest took it, a `QUEUE_CREATE` may carry its
+// queue's `maxCommandBufferCount` ([`RGFX_QUEUE_COUNT`] in its tail, the count in
+// [`RgfxQueueCreateFlags::max_command_buffer_count`]), and the host's queue then holds that many
+// of the guest's command buffers made and not completed, besides those it makes on the queue
+// itself; it holds 64 of them for a create that carries none, as Metal's `newCommandQueue` does.
+// So no command buffer the guest's queue may hold waits for room at its begin on the host, which
+// would hold up the queue's later commits where Metal's commit never waits
+// (docs/graphics-kext/dgpu-oracle.md, Q49). Every host offers it; both kexts take it.
+#define RGFX_FEATURE_EXT_QUEUE_COUNT (1 << 6)
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
@@ -3267,6 +3280,11 @@
 // ([`RGFX_FEATURE_UNSHARED_QUEUES`]). The kext sets it itself, for every queue of
 // WindowServer's, and never for a process that asks for it. Bit 2 is reserved.
 #define RGFX_QUEUE_UNSHARED (1 << 3)
+
+// [`RgfxQueueCreateFlags::flags`]: the tail's [`RgfxQueueCreateFlags::max_command_buffer_count`]
+// is the queue's `maxCommandBufferCount` ([`RGFX_FEATURE_EXT_QUEUE_COUNT`]). The kext sets it for
+// every queue where it took the feature.
+#define RGFX_QUEUE_COUNT (1 << 4)
 
 // [`RgfxBlockRelease::flags`]: the block's IOSurface had no client left, no process holding it,
 // as the release was posted. The host copies the block's device cache into the pages all the
@@ -7796,14 +7814,17 @@ typedef struct {
 
 // The modes a `QUEUE_CREATE` asks for its queue, after the [`RgfxQueueCreate`] at
 // [`RGFX_QUEUE_CREATE_FLAGS_OFFSET`]. A flag whose feature the guest did not take
-// ([`RGFX_REG_DRIVER_FEATURES_LO`]), or one the host does not carry out, refuses the create with
-// [`RGFX_STATUS_INVALID_ARGUMENT`]; the host carries out [`RGFX_QUEUE_UNSHARED`] alone.
+// ([`RGFX_REG_DRIVER_FEATURES_LO`], [`RGFX_REG_DRIVER_FEATURES_EXT`]), or one the host does not
+// carry out, refuses the create with [`RGFX_STATUS_INVALID_ARGUMENT`]; the host carries out
+// [`RGFX_QUEUE_UNSHARED`] and [`RGFX_QUEUE_COUNT`].
 typedef struct {
-  // `RGFX_QUEUE_*`: [`RGFX_QUEUE_QUIET_SCHEDULED`], [`RGFX_QUEUE_CONSUMED_DOORBELL`] and
-  // [`RGFX_QUEUE_UNSHARED`].
+  // `RGFX_QUEUE_*`: [`RGFX_QUEUE_QUIET_SCHEDULED`], [`RGFX_QUEUE_CONSUMED_DOORBELL`],
+  // [`RGFX_QUEUE_UNSHARED`] and [`RGFX_QUEUE_COUNT`].
   uint32_t flags;
-  // Zero.
-  uint32_t reserved_04;
+  // With [`RGFX_QUEUE_COUNT`]: the queue's `maxCommandBufferCount`, as the bundle holds its
+  // command buffers to it (64 for a queue made with 0, as Metal's `newCommandQueue`), any count of
+  // 32 bits but 0, which refuses the create with [`RGFX_STATUS_INVALID_ARGUMENT`]. Zero without it.
+  uint32_t max_command_buffer_count;
 } RgfxQueueCreateFlags;
 
 // `RATE_MAP_ANSWER`: a `RATE_MAP_QUERY`'s answer. `status` is [`RGFX_STATUS_OK`] with the

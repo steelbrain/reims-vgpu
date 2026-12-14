@@ -861,10 +861,14 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// The ring offsets and the completion-ring size are the region allocator's
 	// (RgfxRegion::allocateRingPair); the submission ring's size is the ring we hold,
 	// and the queue's own objId is picked by the create. The priority/vector are the
-	// host's scheduling knobs, 0 (normal) here.
+	// host's scheduling knobs, 0 (normal) here. The count of command buffers it holds made and
+	// not completed, Metal's 64 for a queue made with 0, goes with the create, so the host's
+	// queue holds as many (the kext's rgfxQueueTail), the largest count of 32 bits at most.
+	const NSUInteger held = maxCount != 0 ? maxCount : 64;
+	const uint32_t count = static_cast<uint32_t>(std::min<NSUInteger>(held, UINT32_MAX));
 	RgfxCreated created = serializer->createQueue(submitOffset, completeOffset,
 	                                              submitRing->dataSize(), completeDataSize,
-	                                              /*priority*/ 0, /*vector*/ 0);
+	                                              /*priority*/ 0, /*vector*/ 0, count);
 	// One the device never opened (the kext refuses a context's queues past its limit) is no
 	// queue: nothing would take its ring, and a wait for a buffer committed to it would never
 	// return. nil, as Metal's newCommandQueue answers where it can make none.
@@ -877,7 +881,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 		q->_traceId = RgfxNextTraceObjectId();
 		q->_submitRing = submitRing;
 		q->_ids = ids;
-		q->_maxCount = maxCount != 0 ? maxCount : 64;
+		q->_maxCount = held;
 		q->_slots = dispatch_semaphore_create(static_cast<long>(q->_maxCount));
 		// Its command buffers' handlers run on a serial queue of its own, as Metal's do where no
 		// completion queue is set: Metal's has this label and user-interactive QoS, one queue's

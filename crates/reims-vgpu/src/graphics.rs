@@ -85,10 +85,10 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
-    RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
-    RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES,
-    RGFX_FEATURE_HEAP_OVER_PAGES, RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS,
-    RGFX_FEATURE_ICB_SLOTS_IN_PAGES, RGFX_FEATURE_IMPORT_ADDRESSES,
+    RGFX_FEATURE_EXT_QUEUE_COUNT, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
+    RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_FUNCTION_POINTERS,
+    RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES, RGFX_FEATURE_HOST_TIME,
+    RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES, RGFX_FEATURE_IMPORT_ADDRESSES,
     RGFX_FEATURE_IMPORT_ADDRESSES_LATER, RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS,
     RGFX_FEATURE_MANAGED_AT_COPY, RGFX_FEATURE_MANAGED_AT_OFFSET,
     RGFX_FEATURE_MANAGED_BUFFER_SLABS, RGFX_FEATURE_MANAGED_TEXTURE_SLABS,
@@ -1362,11 +1362,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // that orders a guest's CPU writes around such a make (`SURFACE_HOLD`,
             // `decode::surface_cache`'s `shapes`, "The hold"), where it maps the pages at all. Every
             // host offers a display's other rates and paces it at the one the guest sets
-            // (`DISPLAY_RATE`), and asks the guest to shut down where its user stops the VM
-            // (`STOP_REQUEST`).
+            // (`DISPLAY_RATE`), asks the guest to shut down where its user stops the VM
+            // (`STOP_REQUEST`), and makes each guest queue with the count of command buffers the
+            // guest's queue holds (`QUEUE_COUNT`).
             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
                 | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | RGFX_FEATURE_EXT_STOP_REQUEST
+                | RGFX_FEATURE_EXT_QUEUE_COUNT
                 | if unified_memory && decoder.surface_pages_available() {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
                 } else {

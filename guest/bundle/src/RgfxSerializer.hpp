@@ -354,15 +354,20 @@ public:
 
 	/// A command queue and its ring pair. The ring offsets, sizes, priority and
 	/// vector are the caller's (the region allocator that places the rings is a
-	/// later piece); the queue's own ObjId is picked here.
+	/// later piece); the queue's own ObjId is picked here. `max_command_buffer_count`
+	/// is the count of command buffers the queue holds made and not completed (its
+	/// maxCommandBufferCount, 1 or more), which the opener hands the kext.
 	RgfxCreated createQueue(uint64_t submit_offset, uint64_t complete_offset,
 	                        uint32_t submit_data_size, uint32_t complete_data_size,
-	                        uint32_t priority, uint32_t vector);
+	                        uint32_t priority, uint32_t vector, uint32_t max_command_buffer_count);
 
 	/// Where queues open: `open` hands the device the queue a createQueue() describes (the
-	/// accelerator kext's QUEUE_CREATE), and answers whether the device took it. With one
-	/// set, createQueue() posts nothing on the ring. Called with `context`.
-	typedef bool (*QueueOpenFn)(void *context, const RgfxQueueCreate &queue);
+	/// accelerator kext's QUEUE_CREATE), with its count, and answers whether the device took
+	/// it. With one set, createQueue() posts nothing on the ring; with none, it posts the
+	/// create alone, with no count, as a kext that did not take QUEUE_COUNT does. Called with
+	/// `context`.
+	typedef bool (*QueueOpenFn)(void *context, const RgfxQueueCreate &queue,
+	                            uint32_t maxCommandBufferCount);
 	void setQueueOpener(QueueOpenFn open, void *context);
 
 	/// Where queues close: `close` hands the device the end of the queue `obj_id` (the

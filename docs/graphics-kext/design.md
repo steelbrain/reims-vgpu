@@ -2342,8 +2342,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2517,7 +2517,12 @@ only where no negotiation can carry it.
   and sends no `SET_DISPLAY_RATE`. Bit 69, `FEATURES_EXT`'s bit 5, is
   `STOP_REQUEST`, taken: the host may ask the guest to shut down with a
   `STOP_REQUEST` event ("The stop request", below). Every host offers it; the
-  x86-64 kext takes it, and the arm64e kext does not.
+  x86-64 kext takes it, and the arm64e kext does not. Bit 70, `FEATURES_EXT`'s
+  bit 6, is `QUEUE_COUNT`, taken: a queue's `QUEUE_CREATE` carries the count
+  of command buffers the bundle holds the queue to ("Command buffers in
+  flight", below). Every host offers it, and the x86-64 and arm64e kexts take
+  it. A kext built before it, or one on a host before it, sends no count, and
+  the host makes the queue as for a count of 64.
 - **The surface hold.** A host whose GPU shares the CPU's memory may make an
   image in place over guest pages it imports by their pointer (metal2vulkan's
   runtime does, over a host-memory import on a device of one memory) by
@@ -2596,10 +2601,11 @@ only where no negotiation can carry it.
   on a Mac host; on Linux once a make over the block's import would copy) and
   no answered create.
 - A feature with a mode per queue rides `QUEUE_CREATE`'s tail,
-  `RgfxQueueCreateFlags` (`flags`, `RGFX_QUEUE_*`) after its 56 bytes. The kext
-  sends the tail only with a flag set. A flag whose feature the guest did not
-  take, or that the host does not carry out, refuses the create
-  (`INVALID_ARGUMENT`).
+  `RgfxQueueCreateFlags` (`flags`, `RGFX_QUEUE_*`, and
+  `max_command_buffer_count`) after its 56 bytes. The kext sends the tail only
+  with a flag set. A flag whose feature the guest did not take, or that the
+  host does not carry out, refuses the create (`INVALID_ARGUMENT`), and so does
+  `RGFX_QUEUE_COUNT` (flag 4, `QUEUE_COUNT`) with a count of 0.
 - New ops and messages are decoded wherever the host offers their bit, as
   `RGFX_OP_SUBMITTED` is.
 - The accelerator answers its processes' `Features` call (selector 3) with
@@ -5946,7 +5952,8 @@ accelerator kext posts there for each process. Every other ring is one
 queue, created on demand), which the bundle places in its kext-given blocks and
 creates through the accelerator kext. Each ring keeps a single producer and a
 single consumer, so their `consumer_idle` handshakes never race. A create carries a priority, which the bundle sends as 0 for every
-queue and the host does not read: each queue is the platform's plain `newCommandQueue`.
+queue and the host does not read: each queue is the platform's plain one, of the guest's count
+("Command buffers in flight").
 So the priority marks a guest sets on its queues (`setGPUPriority:`,
 `setBackgroundGPUPriority:`), which the bundle keeps and answers back, reach no host queue, and a
 buffer committed behind another queue's long buffers waits for all of them on the one `VkQueue`
@@ -7078,9 +7085,28 @@ ring. Measured on an RTX 5080 host, an out-of-line buffer costs what an inline
 one does, about 2.1 to 2.5 us a dispatch, up to 2000 in flight either way.
 Encoders do not stream as they end yet (Decided 3): that needs a command buffer
 in several messages, which the wire does not have. The whole buffer goes at its commit. Metal sets no maximum size, so
-nothing is refused for size. A queue holds `maxCommandBufferCount` buffers
+nothing is refused for size.
+
+**Command buffers in flight.** A queue holds `maxCommandBufferCount` buffers
 (64 by default) alive and not completed. `-commandBuffer` blocks past that, as
-Metal's does, which keeps the ring from filling in the common case. A commit
+Metal's does, which keeps the ring from filling in the common case; `-commit`
+never waits for a completion, as Metal's does not (dgpu-oracle.md, Q49: the
+5300M, the 630 and the M3 keep a queue's count in flight and block in
+`-commandBuffer` alone). The bundle hands the count to the kext with the
+queue's create (`QueueCreate`'s eighth input, where the kext's word holds
+`QueueCount`), the largest count of 32 bits at most, and the kext carries it
+in the tail, `RGFX_QUEUE_COUNT` with the count, where it took `QUEUE_COUNT`.
+The host makes the queue's platform queue hold that count, 64 where the create
+carries none, and 48 more (`TAKE_IN_FLIGHT_MAX`), the most of its own command
+buffers it adds on the queue, the parts it cuts a buffer into, which it makes
+only while the queue holds fewer than 48 made and not completed. So no begin
+of a buffer the guest's queue holds waits on the host, where a wait there, on
+the queue's service thread, would hold up the queue's later commits, and with
+them the ring. The queue's lane walks as many of its buffers ahead of their
+turns as the guest's queue holds ("What a walk sees"). The host's queue
+accepts any count of 32 bits but 0, which metal2vulkan's runtime refuses
+(`Device::new_command_queue`); the device refuses a create carrying 0 before
+the host sees it. A commit
 that still finds the ring full rings the doorbell and, where the device's word
 holds `SUBMIT_ROOM`, sets the ring's `producer_waiting`, looks once more, and
 waits for the host's `SUBMIT_ROOM` record on the queue's completion ring, which
@@ -8092,8 +8118,9 @@ commit. Each outcome the new design allows is one of those two:
   most eight of a lane's jobs walk at once; a job that waits for what is
   committed before its buffer (its turn, its tickets, the buffers its
   `COMMIT_ORDER` names, a split of its context) is not among them while it
-  waits, so the lane starts its next job meanwhile, up to 64 threads a lane,
-  as many command buffers as the host's queue holds uncompleted. The budget is
+  waits, so the lane starts its next job meanwhile, up to as many threads a
+  lane as the guest's queue holds command buffers uncompleted, 64 where its
+  create carries no count ("Command buffers in flight"). The budget is
   twice the host's cores and 64 more, for a busy queue's buffers walked ahead
   of their turns. So 2048 busy queues hold one thread each and the budget's at
   most. The waits are the same and where they were, so the commits, records
@@ -8126,7 +8153,7 @@ commit. Each outcome the new design allows is one of those two:
   `many_waiting_turns_each_go_in_their_turn`,
   `a_lane_runs_its_jobs_at_once_on_the_budget_s_threads`,
   `a_lane_starts_its_next_jobs_while_its_jobs_wait`,
-  `a_lane_of_waiting_jobs_holds_lane_most_threads_at_most`,
+  `a_lane_of_waiting_jobs_holds_its_queue_s_count_of_threads_at_most`,
   `a_wait_off_the_lane_s_threads_or_inside_another_is_the_wait_alone`,
   `a_lane_with_no_budget_left_runs_its_jobs_on_its_own_thread_in_order`,
   `busy_lanes_hold_one_thread_each_and_the_budget_s`,
@@ -8917,7 +8944,7 @@ Map 1:
 | 0x100 | `OpenContext` | 1 << 5 `ContextSpan` (its sixth output), 1 << 12 `DoorbellPage` (its seventh) | the context and its window; five outputs, six with its GPU addresses' span, or seven with its doorbell page's address in the process, 0 for none ("BAR4: the doorbell pages") |
 | 0x101 | `Alloc` | 1 << 7 `WriteCombined` (its third input), 1 << 14 `ZeroedBlocks` (the block reads zero) | a region block; 2 inputs, or 3 with the byte its write-combined part starts at |
 | 0x102 | `Free` | | frees a block |
-| 0x103 | `QueueCreate` | | a command queue; 6 inputs, or 7 with the flags wanted |
+| 0x103 | `QueueCreate` | 1 << 24 `QueueCount` (its eighth input) | a command queue; 6 inputs, 7 with the flags wanted, or 8 with the queue's `maxCommandBufferCount` after them ("Command buffers in flight") |
 | 0x104 | `QueueDestroy` | | closes a queue |
 | 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output) | one lifecycle message onto ring 0 |
 | 0x106 | `ResourceIds` | | a chunk of texture resource ids, and with a second output its size |

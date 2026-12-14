@@ -1,11 +1,13 @@
 // The native test of RgfxFeatures.hpp: what the framebuffer writes to DRIVER_FEATURES, the feature
-// word the accelerator answers the bundle, and the queue flags it grants; and the wire records of
-// the negotiation as the kext compiles them.
+// word the accelerator answers the bundle, the queue flags it grants and the tail a queue's create
+// carries; and the wire records of the negotiation as the kext compiles them.
 #include "RgfxFeatures.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 // The wire's layout as the kext reads it (design.md; wire.rs asserts the same).
 static_assert(RGFX_REG_DRIVER_FEATURES_LO == 0x024, "DRIVER_FEATURES_LO");
@@ -703,6 +705,37 @@ int main()
 	check(rgfxQueueFlagsSent(RGFX_QUEUE_QUIET_SCHEDULED, false, taken) ==
 	          RGFX_QUEUE_QUIET_SCHEDULED,
 	      "the flags granted alone for another process");
+
+	// The queue's count: carried with RGFX_QUEUE_COUNT where the kext took QUEUE_COUNT and the
+	// bundle sent one, beside the flags sent; nothing where it did not take it, or where the
+	// bundle sent none, so a create of no flag still goes with no tail. A process cannot ask for
+	// RGFX_QUEUE_COUNT itself.
+	static_assert(RGFX_QUEUE_COUNT == (1u << 4), "RGFX_QUEUE_COUNT is flag 4");
+	static_assert(offsetof(RgfxQueueCreateFlags, max_command_buffer_count) == 4, "the count");
+	const uint32_t countTaken = RGFX_FEATURE_EXT_QUEUE_COUNT;
+	for (const uint32_t count : {1u, 8u, 64u, 100u, UINT32_MAX}) {
+		const RgfxQueueCreateFlags tail = rgfxQueueTail(0, countTaken, count);
+		check(tail.flags == RGFX_QUEUE_COUNT && tail.max_command_buffer_count == count,
+		      "the count carried where QUEUE_COUNT was taken");
+	}
+	{
+		const RgfxQueueCreateFlags tail = rgfxQueueTail(RGFX_QUEUE_UNSHARED, countTaken, 8);
+		check(tail.flags == (RGFX_QUEUE_UNSHARED | RGFX_QUEUE_COUNT) &&
+		          tail.max_command_buffer_count == 8,
+		      "beside WindowServer's flag");
+		const RgfxQueueCreateFlags none = rgfxQueueTail(0, 0, 8);
+		check(none.flags == 0 && none.max_command_buffer_count == 0,
+		      "no count where QUEUE_COUNT was not taken: no tail");
+		const RgfxQueueCreateFlags older = rgfxQueueTail(RGFX_QUEUE_UNSHARED,
+		                                                 RGFX_FEATURE_EXT_STOP_REQUEST, 8);
+		check(older.flags == RGFX_QUEUE_UNSHARED && older.max_command_buffer_count == 0,
+		      "the flags sent alone on a host that took no QUEUE_COUNT");
+		const RgfxQueueCreateFlags unsent = rgfxQueueTail(0, countTaken, 0);
+		check(unsent.flags == 0 && unsent.max_command_buffer_count == 0,
+		      "no count where the bundle sent none");
+	}
+	check(rgfxQueueFlagsGranted(RGFX_QUEUE_COUNT, ~0ull) == 0,
+	      "a process asking for RGFX_QUEUE_COUNT is not granted it");
 
 	std::printf("features_test: OK (%d checks)\n", checks);
 	return 0;

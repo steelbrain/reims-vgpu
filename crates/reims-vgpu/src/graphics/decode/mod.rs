@@ -133,7 +133,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_PIPELINE_OK, RGFX_PIPELINE_REFLECT_KEYED, RGFX_PIPELINE_REFLECT_SUPPORT_ICB,
     RGFX_PIPELINE_REFLECT_THREADGROUP_MATCHES_TILE, RGFX_PIPELINE_REFUSED,
     RGFX_PRIVATE_RENDER_DEPTH_STENCIL_WRITE_DISABLED, RGFX_PRIVATE_RENDER_LOGIC_OPERATION,
-    RGFX_PRIVATE_RENDER_OPENGL_MODE, RGFX_PRIVATE_RENDER_SAMPLE_COVERAGE_INVERT,
+    RGFX_PRIVATE_RENDER_OPENGL_MODE, RGFX_PRIVATE_RENDER_SAMPLE_COVERAGE_INVERT, RGFX_QUEUE_COUNT,
     RGFX_RENDER_PIPELINE_ALPHA_TO_COVERAGE, RGFX_RENDER_PIPELINE_ALPHA_TO_ONE,
     RGFX_RENDER_PIPELINE_PRIVATE_STATE, RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED,
     RGFX_RENDER_PIPELINE_SUPPORT_ICB, RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE,
@@ -152,7 +152,7 @@ use reims_vgpu_graphics::wire::{
     RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxHeapTextureSizeAndAlign,
     RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxMeshPipelineReflection,
     RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxObjectDestroy, RgfxPageRun,
-    RgfxPipelineReflection, RgfxQueueCreate, RgfxRenderPipelineCreate,
+    RgfxPipelineReflection, RgfxQueueCreate, RgfxQueueCreateFlags, RgfxRenderPipelineCreate,
     RgfxRenderPipelinePrivateState, RgfxResourceIdChunk, RgfxSamplerCreate, RgfxSamplerCreateExt,
     RgfxSamplerState, RgfxSharedEventCreate, RgfxSharedEventSetValue, RgfxSizeAndAlign,
     RgfxStencilDescriptor, RgfxSurfaceFacts, RgfxSurfacePages, RgfxSurfacePagesLayout,
@@ -166,7 +166,9 @@ use reims_vgpu_vulkan::core::memory::map::MemoryMap;
 use reims_vgpu_vulkan::core::platform::command::{
     CommandBuffer as _, CommandQueue as _, WorkNames,
 };
-use reims_vgpu_vulkan::core::platform::device::{GpuDevice, NoCopyDeallocator};
+use reims_vgpu_vulkan::core::platform::device::{
+    GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator,
+};
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::{
@@ -259,7 +261,7 @@ pub use video::{
 pub(crate) use cmdbuf::Begun;
 pub(crate) use function_table::named_pipeline as function_table_pipeline;
 #[cfg(test)]
-pub(crate) use lane::{LANE_MOST, LANE_THREADS};
+pub(crate) use lane::{DEFAULT_LANE_MOST, LANE_THREADS};
 use lane::{Lane, Turn};
 #[cfg(test)]
 pub(crate) use library::KEY_BESIDE_MIN as TEST_KEY_BESIDE_MIN;
@@ -5429,7 +5431,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_CMD_QUEUE_CREATE => {
                 use reims_vgpu_graphics::wire::{
-                    RGFX_QUEUE_CREATE_FLAGS_OFFSET, RGFX_QUEUE_UNSHARED, RgfxQueueCreateFlags,
+                    RGFX_QUEUE_CREATE_FLAGS_OFFSET, RGFX_QUEUE_UNSHARED,
                 };
                 let Some(m) = read::<RgfxQueueCreate>(message) else {
                     return Ok(Err(DecodeError::Malformed));
@@ -5440,13 +5442,17 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // (the device took it only where the driver took its feature, and the kext asks it
                 // for WindowServer's queues) is the platform's queue that shares its GPU queue
                 // with no other command queue.
-                let unshared =
-                    read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
-                        .is_some_and(|tail| tail.flags & RGFX_QUEUE_UNSHARED != 0);
+                let tail = read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
+                    .unwrap_or_default();
+                let unshared = tail.flags & RGFX_QUEUE_UNSHARED != 0;
+                let Some(count) = guest_queue_count(tail) else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                let held = host_queue_count(count);
                 let made = if unshared {
-                    device.new_command_queue_unshared()
+                    device.new_command_queue_unshared_with_max_command_buffer_count(held)
                 } else {
-                    device.new_command_queue()
+                    device.new_command_queue_with_max_command_buffer_count(held)
                 };
                 if unshared && made.is_some() {
                     // A debug line of its own target, which a run that counts the guest's
@@ -5478,7 +5484,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         if let Some(spare) = spare {
                             drop_refused(m.obj_id, spare);
                         }
-                        let lane = Lane::new(m.obj_id, Arc::clone(&self.shared.lanes));
+                        let lane = Lane::holding(m.obj_id, count, Arc::clone(&self.shared.lanes));
                         entry.queue = Some(QueueCounts::on(lane, order));
                         self.store(m.obj_id, entry);
                         Ok(Ok(()))
@@ -8998,6 +9004,28 @@ fn read<T: FromBytes>(message: &[u8]) -> Option<T> {
     T::read_from_prefix(message).ok().map(|(t, _)| t)
 }
 
+/// The count of command buffers made and not completed a guest's queue holds, its
+/// `maxCommandBufferCount`, from its `QUEUE_CREATE`'s `tail`: the one the tail carries
+/// (`RGFX_QUEUE_COUNT`), else Metal's `newCommandQueue`'s, 64, which the bundle holds a queue made
+/// with no count to. `None` for a carried count of 0, which the device refuses before it hands the
+/// create to the host.
+fn guest_queue_count(tail: RgfxQueueCreateFlags) -> Option<u32> {
+    if tail.flags & RGFX_QUEUE_COUNT == 0 {
+        return Some(METAL_MAX_COMMAND_BUFFER_COUNT);
+    }
+    (tail.max_command_buffer_count != 0).then_some(tail.max_command_buffer_count)
+}
+
+/// The `maxCommandBufferCount` of the host's queue of a guest's queue that holds `count`: `count`,
+/// and [`cmdbuf::TAKE_IN_FLIGHT_MAX`] more, for the parts the host cuts a buffer into besides
+/// (`split`), each made only while the queue holds fewer than that many made and not completed;
+/// the largest count of 32 bits at most. So the begin of no command buffer the guest's queue may
+/// hold waits for room in the host's queue, as Metal's queue holds its count and waits in
+/// `commandBuffer` alone, never in `commit` (docs/graphics-kext/dgpu-oracle.md, Q49).
+fn host_queue_count(count: u32) -> u32 {
+    count.saturating_add(cmdbuf::TAKE_IN_FLIGHT_MAX as u32)
+}
+
 /// The `T` that follows a message's own struct at byte `offset` of `message`, or `None` where the
 /// message ends before it (a message that does not carry it).
 fn read_at<T: FromBytes>(message: &[u8], offset: u32) -> Option<T> {
@@ -9935,51 +9963,58 @@ mod tests {
         assert_eq!(made_type(over(one | 4, 1).as_bytes(), &mut dec), "1");
     }
 
+    /// A `QUEUE_CREATE` of queue `obj_id`, with `tail` after it where there is one, its size its
+    /// whole.
+    fn queue_create(obj_id: u64, tail: Option<RgfxQueueCreateFlags>) -> Vec<u8> {
+        let mut bytes = RgfxQueueCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_QUEUE_CREATE,
+                size: 0,
+                seqno: 0,
+            },
+            obj_id,
+            submit_offset: 0x2_0000,
+            complete_offset: 0x3_0000,
+            submit_data_size: 0x1_0000,
+            complete_data_size: 0x1_0000,
+            priority: 0,
+            vector: 0,
+        }
+        .as_bytes()
+        .to_vec();
+        if let Some(tail) = tail {
+            bytes.extend_from_slice(tail.as_bytes());
+        }
+        let size = bytes.len() as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        bytes
+    }
+
     /// A queue create whose tail holds `RGFX_QUEUE_UNSHARED` makes the platform's unshared queue,
-    /// and one without it (no tail, a tail of none, or of other flags) the plain `newCommandQueue`,
+    /// and one without it (no tail, a tail of none, or of other flags) the plain one, each with a
+    /// count (`a_queue_create_makes_a_host_queue_of_the_guest_s_count_and_the_host_s_room`),
     /// each stored under its id, and then its surface timeline and its device caches' end event,
     /// the first queue's followed by the caches' transfer queue, unshared, and its event, their
     /// read-back queue, plain, the queue of their long copies' later rounds, unshared, and the
-    /// read-back's end event. A queue the platform makes nothing of, either way, is refused, and
-    /// stores and makes nothing more.
+    /// read-back's end event, the host's own queues each of Metal's default count. A queue the
+    /// platform makes nothing of, either way, is refused, and stores and makes nothing more.
     #[test]
     fn an_unshared_queue_create_makes_the_platforms_unshared_queue() {
-        use reims_vgpu_graphics::wire::{
-            RGFX_QUEUE_QUIET_SCHEDULED, RGFX_QUEUE_UNSHARED, RgfxQueueCreateFlags,
+        use reims_vgpu_graphics::wire::{RGFX_QUEUE_QUIET_SCHEDULED, RGFX_QUEUE_UNSHARED};
+        use reims_vgpu_vulkan::core::testkit::impls::device::{
+            COUNTED_QUEUE, UNSHARED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
         };
-        use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
 
         let p = Arc::new(FakePlatform::new());
         let device = p.device();
         let region = Arc::new(reims_vgpu_graphics::region::Region::new(0x1_0000).unwrap());
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), Arc::clone(&region));
         let create = |obj_id: u64, flags: Option<u32>| {
-            let mut bytes = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: 0,
-                    seqno: 0,
-                },
-                obj_id,
-                submit_offset: 0x2_0000,
-                complete_offset: 0x3_0000,
-                submit_data_size: 0x1_0000,
-                complete_data_size: 0x1_0000,
-                priority: 0,
-                vector: 0,
-            }
-            .as_bytes()
-            .to_vec();
-            if let Some(flags) = flags {
-                let tail = RgfxQueueCreateFlags {
-                    flags,
-                    reserved_04: 0,
-                };
-                bytes.extend_from_slice(tail.as_bytes());
-            }
-            let size = bytes.len() as u32;
-            bytes[4..8].copy_from_slice(&size.to_le_bytes());
-            bytes
+            let tail = flags.map(|flags| RgfxQueueCreateFlags {
+                flags,
+                max_command_buffer_count: 0,
+            });
+            queue_create(obj_id, tail)
         };
         // What the decode answers, and the platform calls it made.
         let decode = |dec: &mut GraphicsDecoder<FakePlatform>, bytes: &[u8]| {
@@ -9990,10 +10025,10 @@ mod tests {
         };
         // A made queue's calls: the queue, its surface timeline and its end event, both shared.
         let made = |queue: &'static str| vec![queue, "newSharedEvent", "newSharedEvent"];
-        let plain = made("newCommandQueue");
+        let plain = made(COUNTED_QUEUE);
 
         let unshared = Some(RGFX_QUEUE_UNSHARED);
-        let mut first = made(UNSHARED_QUEUE);
+        let mut first = made(UNSHARED_QUEUE_WITH_COUNT);
         first.extend([
             UNSHARED_QUEUE,
             "newEvent",
@@ -10005,7 +10040,7 @@ mod tests {
         let both = Some(RGFX_QUEUE_UNSHARED | RGFX_QUEUE_QUIET_SCHEDULED);
         assert_eq!(
             decode(&mut dec, &create(2, both)),
-            (Ok(()), made(UNSHARED_QUEUE))
+            (Ok(()), made(UNSHARED_QUEUE_WITH_COUNT))
         );
         assert_eq!(decode(&mut dec, &create(3, None)), (Ok(()), plain.clone()));
         assert_eq!(
@@ -10022,17 +10057,83 @@ mod tests {
         }
 
         // Each call's nil refuses its create, before any event is made.
-        p.script().push(UNSHARED_QUEUE, Step::Nil);
+        p.script().push(UNSHARED_QUEUE_WITH_COUNT, Step::Nil);
         assert_eq!(
             decode(&mut dec, &create(6, unshared)),
-            (Err(DecodeError::Refused), vec![UNSHARED_QUEUE])
+            (Err(DecodeError::Refused), vec![UNSHARED_QUEUE_WITH_COUNT])
         );
-        p.script().push("newCommandQueue", Step::Nil);
+        p.script().push(COUNTED_QUEUE, Step::Nil);
         assert_eq!(
             decode(&mut dec, &create(7, None)),
-            (Err(DecodeError::Refused), vec!["newCommandQueue"])
+            (Err(DecodeError::Refused), vec![COUNTED_QUEUE])
         );
         assert!(dec.named(6).is_none() && dec.named(7).is_none());
+    }
+
+    /// A queue create makes the host's queue of the count of command buffers the guest's queue
+    /// holds and [`cmdbuf::TAKE_IN_FLIGHT_MAX`] more, for the parts the host cuts its buffers into
+    /// (`host_queue_count`): 64 and 48 where its tail carries no count, no tail or one without
+    /// `RGFX_QUEUE_COUNT`, as the guest's queue then holds Metal's default of 64; the count and 48
+    /// where it carries 8, 64 or 100, plain or unshared; the largest count of 32 bits where the two
+    /// pass it. A carried count of 0, which the device refuses before the host is handed it, is
+    /// malformed and makes nothing.
+    #[test]
+    fn a_queue_create_makes_a_host_queue_of_the_guest_s_count_and_the_host_s_room() {
+        use reims_vgpu_graphics::wire::RGFX_QUEUE_UNSHARED;
+        use reims_vgpu_vulkan::core::testkit::impls::device::{
+            COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
+        };
+
+        let p = Arc::new(FakePlatform::new());
+        let device = p.device();
+        let region = Arc::new(reims_vgpu_graphics::region::Region::new(0x1_0000).unwrap());
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), Arc::clone(&region));
+        fn tail(flags: u32, max_command_buffer_count: u32) -> Option<RgfxQueueCreateFlags> {
+            Some(RgfxQueueCreateFlags {
+                flags,
+                max_command_buffer_count,
+            })
+        }
+        let (plain, apart) = (COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT);
+        let (counted, unshared) = (RGFX_QUEUE_COUNT, RGFX_QUEUE_UNSHARED);
+        let largest = u64::from(u32::MAX);
+        let cases = [
+            (None, (plain, 112)),
+            (tail(0, 0), (plain, 112)),
+            (tail(unshared, 100), (apart, 112)),
+            (tail(counted, 8), (plain, 56)),
+            (tail(counted, 64), (plain, 112)),
+            (tail(counted, 100), (plain, 148)),
+            (tail(counted | unshared, 8), (apart, 56)),
+            (tail(counted, u32::MAX - 47), (plain, largest)),
+            (tail(counted, u32::MAX), (plain, largest)),
+        ];
+        for (obj_id, (carried, queue)) in (1..).zip(cases) {
+            let mark = p.call_log().mark();
+            assert_eq!(
+                dec.decode(&device, &queue_create(obj_id, carried)).unwrap(),
+                Ok(()),
+                "{carried:?}"
+            );
+            let calls = p.call_log().since(mark);
+            let made = (calls.iter())
+                .map(|c| (c.sel, c.args.first().and_then(Arg::as_u64).unwrap_or(0)))
+                .find(|&(sel, _)| sel == plain || sel == apart);
+            assert_eq!(made, Some(queue), "{carried:?}");
+            assert!(
+                matches!(dec.named(obj_id), Some(ObjHandle::CommandQueue(_))),
+                "queue {obj_id}"
+            );
+        }
+
+        let mark = p.call_log().mark();
+        assert_eq!(
+            dec.decode(&device, &queue_create(100, tail(counted, 0)))
+                .unwrap(),
+            Err(DecodeError::Malformed)
+        );
+        assert!(p.call_log().since(mark).is_empty());
+        assert!(dec.named(100).is_none());
     }
 
     /// A sampler create is answered with the sampler's `gpuResourceID`, the id the platform
@@ -10789,8 +10890,10 @@ mod tests {
         // The guest's shared event, the queue's surface timeline, and its device caches' end
         // event and their read-back queue's, made with the queue.
         assert_eq!(log.calls_to("newSharedEvent").len(), 4);
-        // The guest's queue, and the caches' read-back queue, made with it.
-        assert_eq!(log.calls_to("newCommandQueue").len(), 2);
+        // The guest's queue, of its count, and the caches' read-back queue, made with it.
+        let counted = reims_vgpu_vulkan::core::testkit::impls::device::COUNTED_QUEUE;
+        assert_eq!(log.calls_to(counted).len(), 1);
+        assert_eq!(log.calls_to("newCommandQueue").len(), 1);
         assert_eq!(log.calls_to("newLibraryWithData:error:").len(), 1);
         assert_eq!(log.calls_to("newSamplerStateWithDescriptor:").len(), 1);
         assert_eq!(log.calls_to("newDepthStencilStateWithDescriptor:").len(), 1);

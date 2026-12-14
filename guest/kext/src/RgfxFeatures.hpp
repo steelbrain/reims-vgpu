@@ -232,7 +232,9 @@
 // The accelerator answers the bundle's Features call with the feature word (rgfxFeatureWord), and
 // grants a queue's flags (kRgfxAccelMethodQueueCreate's seventh input) only where their feature
 // was taken (rgfxQueueFlagsGranted). RGFX_QUEUE_UNSHARED is never granted to a process that asks
-// for it: the kext alone sets it, from the kernel's own view of the client's task.
+// for it: the kext alone sets it, from the kernel's own view of the client's task. Nor is
+// RGFX_QUEUE_COUNT: the kext sets it with the count of the create's eighth input where it took
+// QUEUE_COUNT of feature bits 64 to 95 (rgfxQueueTail).
 //
 // Header-only and free of the kernel's headers, so its native test (tests/features_test.cpp)
 // builds it as the kext does.
@@ -330,6 +332,24 @@ inline uint32_t rgfxQueueFlagsSent(uint32_t granted, bool windowServer, uint64_t
 	if (windowServer && (word & RGFX_FEATURE_UNSHARED_QUEUES))
 		granted |= RGFX_QUEUE_UNSHARED;
 	return granted;
+}
+
+// The tail a queue's QUEUE_CREATE carries: `flags` (rgfxQueueFlagsSent), and RGFX_QUEUE_COUNT with
+// `count`, the count of command buffers the bundle holds the queue to (its maxCommandBufferCount,
+// kRgfxAccelMethodQueueCreate's eighth input), where the kext took QUEUE_COUNT (`takenExt`,
+// DRIVER_FEATURES_EXT as it reads, RgfxSurfaceHold.hpp) and the bundle sent a count, 1 or more:
+// the host's queue then holds that many and its own command buffers besides, so no begin of the
+// queue's waits there. Else no count: a host that does not offer the feature never sees the flag,
+// and a tail of no flag is not sent (openQueue), as a wire-2 kext sends none.
+inline RgfxQueueCreateFlags rgfxQueueTail(uint32_t flags, uint32_t takenExt, uint32_t count)
+{
+	RgfxQueueCreateFlags tail = {};
+	tail.flags = flags;
+	if ((takenExt & RGFX_FEATURE_EXT_QUEUE_COUNT) != 0 && count != 0) {
+		tail.flags |= RGFX_QUEUE_COUNT;
+		tail.max_command_buffer_count = count;
+	}
+	return tail;
 }
 
 #endif // RGFX_FEATURES_HPP_

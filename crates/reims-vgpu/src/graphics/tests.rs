@@ -8,7 +8,8 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::testkit::faults::Fault;
 use reims_vgpu_vulkan::core::testkit::impls::device::{
-    FAKE_LINEAR_ROW_ALIGNMENT, FAKE_MEMORY_HEAPS, FAKE_OWN_MEMORY,
+    COUNTED_QUEUE, FAKE_LINEAR_ROW_ALIGNMENT, FAKE_MEMORY_HEAPS, FAKE_OWN_MEMORY,
+    UNSHARED_QUEUE_WITH_COUNT,
 };
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, HeldCall};
@@ -4496,22 +4497,21 @@ fn create_queue_flagged(
     let mut create = queue_create(context, n, rings.0, rings.1, data, 0);
     let tail = RgfxQueueCreateFlags {
         flags,
-        reserved_04: 0,
+        max_command_buffer_count: 0,
     };
     create.extend_from_slice(tail.as_bytes());
     answered(device, guest, create)
 }
 
-/// The platform's queue creators' calls, newest last, once `count` of them were made
-/// ([`PATIENCE`] polls at most): each queue's handle is made on its service thread, after its
-/// create is answered.
+/// The platform's queue creators' calls for the guest's queues, each made with its count, newest
+/// last, once `count` of them were made ([`PATIENCE`] polls at most): each queue's handle is made
+/// on its service thread, after its create is answered.
 fn queue_calls(platform: &FakePlatform, count: usize) -> Vec<&'static str> {
-    use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
     let made = || -> Vec<&'static str> {
         let calls = platform.call_log().calls();
         let creators = calls.iter().map(|c| c.sel);
         creators
-            .filter(|&sel| sel == "newCommandQueue" || sel == UNSHARED_QUEUE)
+            .filter(|&sel| sel == COUNTED_QUEUE || sel == UNSHARED_QUEUE_WITH_COUNT)
             .collect()
     };
     eventually(|| made().len() >= count);
@@ -4519,11 +4519,11 @@ fn queue_calls(platform: &FakePlatform, count: usize) -> Vec<&'static str> {
 }
 
 /// Where the kext took `UNSHARED_QUEUES`, a `QUEUE_CREATE` flagged `RGFX_QUEUE_UNSHARED` is made
-/// on the platform's unshared queue, and one with no flag on its plain `newCommandQueue`. Where it
-/// did not take the feature, a flagged create is refused and the platform makes no queue for it.
+/// on the platform's unshared queue, and one with no flag on its plain one, each with its count.
+/// Where it did not take the feature, a flagged create is refused and the platform makes no queue
+/// for it.
 #[test]
 fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
-    use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
     const RING_DATA: u32 = 0x1_0000;
     let rings = |n: u64| {
         let at = RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * 0x4_0000;
@@ -4544,18 +4544,13 @@ fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
         create_queue_flagged(&device, guest, (1, n), rings(n), RING_DATA, flags)
     };
     assert_eq!(flagged(&mut guest, 1, RGFX_QUEUE_UNSHARED), RGFX_STATUS_OK);
-    assert_eq!(queue_calls(&platform, 1), [UNSHARED_QUEUE]);
-    let plain = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
-    assert_eq!(plain, RGFX_STATUS_OK);
-    assert_eq!(
-        queue_calls(&platform, 2),
-        [UNSHARED_QUEUE, "newCommandQueue"]
-    );
+    let (apart, plain) = (UNSHARED_QUEUE_WITH_COUNT, COUNTED_QUEUE);
+    assert_eq!(queue_calls(&platform, 1), [apart]);
+    let made = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
+    assert_eq!(made, RGFX_STATUS_OK);
+    assert_eq!(queue_calls(&platform, 2), [apart, plain]);
     assert_eq!(flagged(&mut guest, 3, 0), RGFX_STATUS_OK);
-    assert_eq!(
-        queue_calls(&platform, 3),
-        [UNSHARED_QUEUE, "newCommandQueue", "newCommandQueue"]
-    );
+    assert_eq!(queue_calls(&platform, 3), [apart, plain, plain]);
 
     // A kext that did not take the feature.
     let (device, platform) = headless_on(&raised);
@@ -4570,9 +4565,9 @@ fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
         RGFX_QUEUE_UNSHARED,
     );
     assert_eq!(refused, RGFX_STATUS_INVALID_ARGUMENT);
-    let plain = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
-    assert_eq!(plain, RGFX_STATUS_OK);
-    assert_eq!(queue_calls(&platform, 1), ["newCommandQueue"]);
+    let made = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
+    assert_eq!(made, RGFX_STATUS_OK);
+    assert_eq!(queue_calls(&platform, 1), [COUNTED_QUEUE]);
 }
 
 /// Ring 0 is carried out while a command buffer's walk is in flight on a queue: a sampler create
@@ -5621,7 +5616,7 @@ fn a_queue_s_buffers_are_waited_for_before_its_handle_is_made() {
 
     let sels = platform.call_log().sels_since(made);
     assert!(
-        !sels.contains(&"newCommandQueue"),
+        !sels.contains(&COUNTED_QUEUE),
         "the new queue's handle was made: {sels:?}"
     );
 
@@ -5787,13 +5782,13 @@ fn every_buffer_behind_a_held_walk_is_walked_beside_it_and_committed_in_turn() {
     }
 }
 
-/// A queue's lane holds [`decode::LANE_MOST`] threads at most, whatever count the guest's queue
-/// was made with (`QUEUE_CREATE` carries none): of the buffers sent behind a held walk, the
-/// first `LANE_MOST - 1` are walked beside it and the rest wait to start, and all are committed in
-/// the order they came, once the held one is
+/// A queue's lane holds as many threads at most as the guest's queue holds command buffers,
+/// [`decode::DEFAULT_LANE_MOST`] for a queue whose `QUEUE_CREATE` carries no count: of the buffers
+/// sent behind a held walk, the first `DEFAULT_LANE_MOST - 1` are walked beside it and the rest
+/// wait to start, and all are committed in the order they came, once the held one is
 #[test]
 fn a_queue_s_buffers_past_its_lane_s_most_threads_wait_to_start_and_commit_in_turn() {
-    const WALKED: u64 = decode::LANE_MOST as u64 - 1;
+    const WALKED: u64 = decode::DEFAULT_LANE_MOST as u64 - 1;
     const BEHIND: u64 = WALKED + 8;
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform, _guest, mut ring) = one_queue(&raised);
@@ -10479,7 +10474,7 @@ fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
     // queue's handle made.
     carried_out_of(&device, &mut guest, 1);
     let log = platform.call_log();
-    assert!(eventually(|| log.count("newCommandQueue") == 1));
+    assert!(eventually(|| log.count(COUNTED_QUEUE) == 1));
 
     // Process 1's second queue, answered while its service thread waits for the process's no-copy
     // buffer before it hands the create to the host.
@@ -10507,7 +10502,7 @@ fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
     assert_eq!(device.control.presents.waiting(), 1);
     assert!(quiet(&guest), "answered before it was shown");
     assert_eq!(
-        log.count("newCommandQueue"),
+        log.count(COUNTED_QUEUE),
         1,
         "the new queue's handle was made"
     );
@@ -10516,7 +10511,7 @@ fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
     // once the buffer finishes the surface shows and the present is answered.
     drop(held);
     let ids = committed(&platform, 1);
-    assert_eq!(log.count("newCommandQueue"), 2);
+    assert_eq!(log.count(COUNTED_QUEUE), 2);
     presents_waiting(&device, 1);
     assert!(world.complete(
         ids[0],

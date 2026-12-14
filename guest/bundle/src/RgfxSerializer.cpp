@@ -148,7 +148,8 @@ RgfxSerializer::~RgfxSerializer()
 
 RgfxCreated RgfxSerializer::createQueue(uint64_t submit_offset, uint64_t complete_offset,
                                         uint32_t submit_data_size, uint32_t complete_data_size,
-                                        uint32_t priority, uint32_t vector)
+                                        uint32_t priority, uint32_t vector,
+                                        uint32_t max_command_buffer_count)
 {
 	RgfxCreated out = {};
 	out.obj_id = m_ids.allocObjId();
@@ -162,7 +163,7 @@ RgfxCreated RgfxSerializer::createQueue(uint64_t submit_offset, uint64_t complet
 	msg.priority = priority;
 	msg.vector = vector;
 	if (m_queueOpen != nullptr) {
-		out.posted = m_queueOpen(m_queueOpenContext, msg);
+		out.posted = m_queueOpen(m_queueOpenContext, msg, max_command_buffer_count);
 		return out;
 	}
 	out.posted = m_control.tryPost(RGFX_CMD_QUEUE_CREATE, &msg, sizeof(msg), &out.seqno);

@@ -97,9 +97,9 @@ enum {
 // unlock seed (rgfxSurfaceUnlockSeedExported), SubmitBatch's publish of a queue's ring,
 // OpenContext's doorbell page, on x86-64 CpuPats (RgfxPat.hpp), ZeroedBlocks (RgfxBlockZero.hpp),
 // Pool and PoolAddresses, which Features leaves out where the device has no pool (poolMemory),
-// PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages and GpuTime, which Features
-// leaves out before macOS 26 (rgfxGpuTimeRelease, RgfxGpuTime.hpp). Each bit is set by the
-// change that lands its call.
+// PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime, which Features
+// leaves out before macOS 26 (rgfxGpuTimeRelease, RgfxGpuTime.hpp), and QueueCount. Each bit is
+// set by the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |
                                           kRgfxKextFeatureSubmitBatch |
@@ -119,7 +119,8 @@ constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeatureImportAddresses |
                                           kRgfxKextFeatureUnchangingPages |
                                           kRgfxKextFeatureSoleHolderPages |
-                                          kRgfxKextFeatureGpuTime;
+                                          kRgfxKextFeatureGpuTime |
+                                          kRgfxKextFeatureQueueCount;
 
 class RgfxAccelerator;
 class RgfxAcceleratorUserClient;
@@ -695,11 +696,13 @@ public:
 	bool findSharedPipeline(const UInt8 *key, UInt64 seqno, UInt64 objId,
 	                        RgfxPipelineReflection *out);
 	void learnSharedPipeline(const UInt8 *reply, UInt32 length);
-	// `flags` (RGFX_QUEUE_*, granted by rgfxQueueFlagsGranted) go in the QUEUE_CREATE's tail;
-	// with none, the message has no tail.
-	UInt32 openQueue(const RgfxQueueCreate &create, UInt32 flags);
+	// `tail` (rgfxQueueTail: the RGFX_QUEUE_* flags sent and the queue's count) follows the
+	// QUEUE_CREATE where it holds a flag; with none, the message has no tail.
+	UInt32 openQueue(const RgfxQueueCreate &create, const RgfxQueueCreateFlags &tail);
 	// The device's feature word (kRgfxAccelMethodFeatures), read from its registers.
 	uint64_t featureWord() const;
+	// Feature bits 64 to 95 the framebuffer took (DRIVER_FEATURES_EXT), read from the register.
+	uint32_t featureExtTaken() const;
 	void closeQueue(UInt64 objId);
 	// The completion rings of the clients' queues: watchQueue maps queue `objId`'s ring header
 	// at region offset `completeOffset`, and from then on each interrupt of the device's vector

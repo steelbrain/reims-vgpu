@@ -4375,7 +4375,7 @@ void RgfxAccelerator::learnSharedPipeline(const UInt8 *reply, UInt32 length)
 	fb->release();
 }
 
-UInt32 RgfxAccelerator::openQueue(const RgfxQueueCreate &create, UInt32 flags)
+UInt32 RgfxAccelerator::openQueue(const RgfxQueueCreate &create, const RgfxQueueCreateFlags &tail)
 {
 	struct {
 		RgfxQueueCreate create;
@@ -4384,8 +4384,8 @@ UInt32 RgfxAccelerator::openQueue(const RgfxQueueCreate &create, UInt32 flags)
 	static_assert(sizeof(message) == RGFX_QUEUE_CREATE_FLAGS_OFFSET + sizeof(RgfxQueueCreateFlags),
 	              "the tail follows the create");
 	message.create = create;
-	message.tail.flags = flags;
-	const UInt32 size = flags ? sizeof(message) : sizeof(create);
+	message.tail = tail;
+	const UInt32 size = tail.flags ? sizeof(message) : sizeof(create);
 	RgfxComplete answer = {};
 	UInt32 length = 0;
 	IOReturn r = postLifecycle(RGFX_CMD_QUEUE_CREATE, &message, size, RGFX_EVT_COMPLETE, &answer,

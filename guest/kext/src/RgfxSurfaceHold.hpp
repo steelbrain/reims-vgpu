@@ -50,13 +50,16 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // (RgfxDisplayTable.hpp, rgfxDisplayRoom); the arm64e kext never takes it, as an arm64 guest's
 // processes count its displays once (design.md, "Multiple displays"); and, the x86-64 kext
 // alone, STOP_REQUEST (bit 5, kRgfxStopRequestTaken), by which the host asks the guest to shut
-// down (RgfxStopRequest.hpp). Bit 1, the hold with its word in the block's header, which hosts
+// down (RgfxStopRequest.hpp); and QUEUE_COUNT (bit 6), both kexts, with which each queue's
+// QUEUE_CREATE carries the count of command buffers the bundle holds it to (rgfxQueueTail,
+// RgfxFeatures.hpp). Bit 1, the hold with its word in the block's header, which hosts
 // built before the word moved offer, is never taken, so such a host gives this kext no hold. A
-// host that offers no DISPLAY_RATE lists its screen's rate alone, and is told none.
+// host that offers no DISPLAY_RATE lists its screen's rate alone, and is told none; one that
+// offers no QUEUE_COUNT is sent no count, and makes each queue as it did before the bit.
 inline uint32_t rgfxDriverFeaturesExt(uint32_t offered, uint64_t scanoutsBar = 0)
 {
-	uint32_t carried =
-	    RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE | kRgfxStopRequestTaken;
+	uint32_t carried = RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
+	                   kRgfxStopRequestTaken | RGFX_FEATURE_EXT_QUEUE_COUNT;
 	if (!RGFX_GUEST_ARM64 && scanoutsBar >= RGFX_SCANOUTS_SPAN)
 		carried |= RGFX_FEATURE_EXT_DISPLAY_CONNECT;
 	return offered & carried;

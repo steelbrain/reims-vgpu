@@ -129,11 +129,11 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
     let seqno = message.header.seqno;
     match message.header.r#type {
         RGFX_CMD_QUEUE_CREATE => {
-            let flags = read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
-                .map_or(0, |tail| tail.flags);
+            let tail = read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
+                .unwrap_or_default();
             let status = read::<RgfxQueueCreate>(message)
                 .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
-                    shared.create_queue(&command, flags, epoch)
+                    shared.create_queue(&command, tail, epoch)
                 });
             Some(complete(seqno, status))
         }

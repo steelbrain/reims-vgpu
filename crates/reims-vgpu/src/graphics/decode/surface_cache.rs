@@ -17014,19 +17014,21 @@ pub(super) mod tests {
 
     /// The transfer queue is made with the first command queue, once, and unshared: a present of
     /// a surface waits for its fill. The read-back queue is made with it, plain, and the queue of
-    /// the long copies' later rounds, unshared. The fills make no queue
+    /// the long copies' later rounds, unshared, each of Metal's default count, where the guest's
+    /// queues are made with theirs. The fills make no queue
     #[test]
     fn the_transfer_queue_is_made_unshared_with_the_first_queue() {
-        use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
+        use reims_vgpu_vulkan::core::testkit::impls::device::{COUNTED_QUEUE, UNSHARED_QUEUE};
         let mut r = cached();
-        let (unshared, plain) = (
+        let (unshared, plain, guests) = (
             r.p.call_log().count(UNSHARED_QUEUE),
             r.p.call_log().count("newCommandQueue"),
+            r.p.call_log().count(COUNTED_QUEUE),
         );
         assert_eq!(
-            (unshared, plain),
-            (2, 3),
-            "made with queue 1, beside queues 1 and 2 and the read-back queue, with the rounds' queue"
+            (unshared, plain, guests),
+            (2, 1, 2),
+            "made with queue 1, the read-back queue, with the rounds' queue, beside queues 1 and 2"
         );
         let mark = r.p.call_log().mark();
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
@@ -17040,6 +17042,7 @@ pub(super) mod tests {
         );
         assert_eq!(r.p.call_log().count(UNSHARED_QUEUE), unshared);
         assert_eq!(r.p.call_log().count("newCommandQueue"), plain);
+        assert_eq!(r.p.call_log().count(COUNTED_QUEUE), guests);
     }
 
     /// A queue's end event is made with the queue, so its first command buffer that uses a cache

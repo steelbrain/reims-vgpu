@@ -1427,7 +1427,7 @@ void test_lifecycle_messages()
 	RgfxSerializer ser(writer, ids);
 
 	// Queue.
-	RgfxCreated q = ser.createQueue(0x20000, 0x30000, 0x1000, 0x1000, 2, 1);
+	RgfxCreated q = ser.createQueue(0x20000, 0x30000, 0x1000, 0x1000, 2, 1, 64);
 	CHECK(q.posted);
 	CHECK(q.obj_id == 1);
 	CHECK(q.seqno == 1); // the first message on the ring

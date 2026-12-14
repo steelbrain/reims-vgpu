@@ -501,7 +501,9 @@ use ash::vk;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::caps::{DeviceCaps, IdentityCaps, SAMPLE_COUNTS};
-use crate::core::platform::device::{GpuDevice, NoCopyDeallocator, SettleBounds, Settled};
+use crate::core::platform::device::{
+    GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator, SettleBounds, Settled,
+};
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::stage::StageFills;
 use crate::core::platform::types::{
@@ -1667,9 +1669,6 @@ fn fold(folded: &mut [u64; FOLDED_METRICS], now: [(&'static str, u64); FOLDED_ME
     }
 }
 
-/// Metal's `maxCommandBufferCount` of a queue made by `newCommandQueue`.
-pub const METAL_MAX_COMMAND_BUFFER_COUNT: u32 = 64;
-
 /// The rt device's cache directory in the user's cache directory, beside the library's own
 /// (`crate::os::cache_directory`), which it shares nothing with: rt keeps its lowered functions
 /// and its pipeline caches there, within [`SHADER_CACHE_CAPACITY`].
@@ -2417,6 +2416,22 @@ fn granted_already(error: &rt::Error) -> bool {
 /// The selector of the resource indices' reservation.
 const RESERVE: &str = "reserveResourceIndicesForResourceType:indices:indexCount:";
 
+/// rt's queue of `device` that holds `max_command_buffer_count` command buffers; nil where rt
+/// refuses it, counted at `sel`.
+fn rt_queue(
+    device: &RtObj<RtDevice>,
+    sel: &'static str,
+    max_command_buffer_count: u32,
+) -> Option<RtObj<RtQueue>> {
+    match device.rt.new_command_queue(max_command_buffer_count) {
+        Ok(queue) => Some(RtObj::new(RtQueue::new(queue, device.clone_ref()))),
+        Err(error) => {
+            rt_refused_create(sel, &error);
+            None
+        }
+    }
+}
+
 impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// Nothing: rt takes a library of any platform's.
     fn allow_foreign_libraries(&self) {}
@@ -2734,13 +2749,30 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn new_command_queue(&self) -> Option<RtObj<RtQueue>> {
         let recorded_call = crate::recorder::rec_call!("newCommandQueue", self);
         let recorded_answer = crate::recorder::run(|| -> Option<RtObj<RtQueue>> {
-            match self.rt.new_command_queue(METAL_MAX_COMMAND_BUFFER_COUNT) {
-                Ok(queue) => Some(RtObj::new(RtQueue::new(queue, self.clone_ref()))),
-                Err(error) => {
-                    rt_refused_create("newCommandQueue", &error);
-                    None
-                }
-            }
+            rt_queue(self, "newCommandQueue", METAL_MAX_COMMAND_BUFFER_COUNT)
+        });
+        crate::recorder::rec_done!(recorded_call, recorded_answer);
+        recorded_answer
+    }
+
+    /// rt's queue of `max_command_buffer_count`; nil where rt refuses it. rt refuses a count of 0
+    /// alone (metal2vulkan-runtime's `Device::new_command_queue`, which takes any other count of
+    /// 32 bits).
+    fn new_command_queue_with_max_command_buffer_count(
+        &self,
+        max_command_buffer_count: u32,
+    ) -> Option<RtObj<RtQueue>> {
+        let recorded_call = crate::recorder::rec_call!(
+            "newCommandQueueWithMaxCommandBufferCount:",
+            self,
+            max_command_buffer_count
+        );
+        let recorded_answer = crate::recorder::run(|| -> Option<RtObj<RtQueue>> {
+            rt_queue(
+                self,
+                "newCommandQueueWithMaxCommandBufferCount:",
+                max_command_buffer_count,
+            )
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
@@ -2752,6 +2784,24 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         let recorded_call = crate::recorder::rec_call!("m2v.newCommandQueueUnshared", self);
         let recorded_answer =
             crate::recorder::run(|| -> Option<RtObj<RtQueue>> { self.new_command_queue() });
+        crate::recorder::rec_done!(recorded_call, recorded_answer);
+        recorded_answer
+    }
+
+    /// [`new_command_queue_with_max_command_buffer_count`](GpuDevice::new_command_queue_with_max_command_buffer_count)'s:
+    /// rt submits every command queue's work to its one GPU queue.
+    fn new_command_queue_unshared_with_max_command_buffer_count(
+        &self,
+        max_command_buffer_count: u32,
+    ) -> Option<RtObj<RtQueue>> {
+        let recorded_call = crate::recorder::rec_call!(
+            "m2v.newCommandQueueUnsharedWithMaxCommandBufferCount:",
+            self,
+            max_command_buffer_count
+        );
+        let recorded_answer = crate::recorder::run(|| -> Option<RtObj<RtQueue>> {
+            self.new_command_queue_with_max_command_buffer_count(max_command_buffer_count)
+        });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }

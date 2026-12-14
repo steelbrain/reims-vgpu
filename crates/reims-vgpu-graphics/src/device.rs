@@ -380,7 +380,8 @@ const MIN_QUEUE_RING_DATA: u64 = 4096;
 pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
     | RGFX_FEATURE_EXT_DISPLAY_RATE
     | RGFX_FEATURE_EXT_DISPLAY_CONNECT
-    | RGFX_FEATURE_EXT_STOP_REQUEST;
+    | RGFX_FEATURE_EXT_STOP_REQUEST
+    | RGFX_FEATURE_EXT_QUEUE_COUNT;
 
 /// The feature bits whose meaning the host knows, which a `DRIVER_FEATURES` write may take:
 /// `RGFX_FEATURE_*`, bits 0 to 9 and 11 to 63.
@@ -448,11 +449,16 @@ const KNOWN_FEATURES: u64 = (RGFX_FEATURE_SURFACE_PAGES
     | RGFX_FEATURE_SURFACE_CACHE_EVERY
     | RGFX_FEATURE_MANAGED_AT_COPY;
 
-/// The `RGFX_QUEUE_*` flags the host carries out, each with the feature the guest's driver must
-/// take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_UNSHARED`] alone, so a create that asks
-/// for any other flag is refused. The host hands a queue's flags to [`Host::stage3_message`] in
-/// its `QUEUE_CREATE`'s tail.
+/// The `RGFX_QUEUE_*` flags the host carries out, each with the feature of bits 0 to 63 the guest's
+/// driver must take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_UNSHARED`]; with
+/// [`QUEUE_FLAGS_EXT`], every flag the host carries out, so a create that asks for any other flag
+/// is refused. The host hands a queue's flags to [`Host::stage3_message`] in its `QUEUE_CREATE`'s
+/// tail.
 const QUEUE_FLAGS: &[(u32, u64)] = &[(RGFX_QUEUE_UNSHARED, RGFX_FEATURE_UNSHARED_QUEUES as u64)];
+
+/// [`QUEUE_FLAGS`]' flags whose feature is of bits 64 to 95 (`DRIVER_FEATURES_EXT`):
+/// [`RGFX_QUEUE_COUNT`], with the queue's `maxCommandBufferCount` in the tail.
+const QUEUE_FLAGS_EXT: &[(u32, u32)] = &[(RGFX_QUEUE_COUNT, RGFX_FEATURE_EXT_QUEUE_COUNT)];
 
 /// The control submission ring.
 const SUBMIT: RingAt = RingAt {
@@ -1798,6 +1804,9 @@ pub(crate) struct QueueShared {
     /// The `RGFX_QUEUE_*` flags its create asked for, all of them ones the host carries out
     /// ([`QUEUE_FLAGS`]): the host is handed them in the create's tail.
     flags: u32,
+    /// The queue's `maxCommandBufferCount` its create carried ([`RGFX_QUEUE_COUNT`]), 1 or more;
+    /// 0 where it carried none. The host is handed it in the create's tail.
+    max_command_buffer_count: u32,
     /// The reset count its `QUEUE_CREATE` was taken at: a reset since ends it, and its posts are
     /// dropped.
     epoch: u64,
@@ -1930,7 +1939,7 @@ impl QueueShared {
         if self.flags != 0 {
             let tail = RgfxQueueCreateFlags {
                 flags: self.flags,
-                reserved_04: 0,
+                max_command_buffer_count: self.max_command_buffer_count,
             };
             message.extend_from_slice(tail.as_bytes());
         }
@@ -3425,6 +3434,7 @@ impl Shared {
                 QueueSnapshot {
                     create_bytes: q.create.as_bytes().to_vec(),
                     flags: q.flags,
+                    max_command_buffer_count: q.max_command_buffer_count,
                     taken_seqno: q.taken_seqno.load(Ordering::Acquire),
                     taken_buffer_seqno: q.taken_buffer_seqno.load(Ordering::Acquire),
                     submit_count: s.consumer.consumed(),
@@ -3527,6 +3537,7 @@ impl Shared {
                 context: (q.obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32,
                 create: q,
                 flags: qs.flags,
+                max_command_buffer_count: qs.max_command_buffer_count,
                 epoch,
                 ring_id: q.submit_offset,
                 vector: q.vector,
@@ -4441,13 +4452,16 @@ impl Shared {
     }
 
     /// The `RGFX_QUEUE_*` flags a `QUEUE_CREATE` may ask for: those the host carries out
-    /// ([`QUEUE_FLAGS`]) whose feature the guest's driver took.
+    /// ([`QUEUE_FLAGS`], [`QUEUE_FLAGS_EXT`]) whose feature the guest's driver took.
     fn queue_flags_allowed(&self) -> u32 {
         let taken = self.driver_features.load(Ordering::Acquire);
-        QUEUE_FLAGS
-            .iter()
+        let taken_ext = self.driver_features_ext.load(Ordering::Acquire);
+        let lo_hi = (QUEUE_FLAGS.iter())
             .filter(|&&(_, feature)| taken & feature != 0)
-            .fold(0, |allowed, &(flag, _)| allowed | flag)
+            .fold(0, |allowed, &(flag, _)| allowed | flag);
+        (QUEUE_FLAGS_EXT.iter())
+            .filter(|&&(_, feature)| taken_ext & feature != 0)
+            .fold(lo_hi, |allowed, &(flag, _)| allowed | flag)
     }
 
     /// Tells the host of a reset it has not been told of ([`Host::device_reset`]), on the control
@@ -5420,7 +5434,13 @@ impl Shared {
     /// driver took and the ring parameters are valid; the status its `COMPLETE` carries. A queue
     /// made is told to the host before this returns ([`Host::queue_made`]), which is all of the
     /// host's it waits for; it waits for no thread of the device's.
-    pub(crate) fn create_queue(&self, q: &RgfxQueueCreate, flags: u32, epoch: u64) -> u32 {
+    pub(crate) fn create_queue(
+        &self,
+        q: &RgfxQueueCreate,
+        tail: RgfxQueueCreateFlags,
+        epoch: u64,
+    ) -> u32 {
+        let flags = tail.flags;
         let refused_flags = flags & !self.queue_flags_allowed();
         if refused_flags != 0 {
             log::warn!(
@@ -5430,6 +5450,22 @@ impl Shared {
             );
             return RGFX_STATUS_INVALID_ARGUMENT;
         }
+        // Metal's queue holds at least one command buffer (the runtime refuses a queue of none,
+        // metal2vulkan-runtime's `Device::new_command_queue`); any count of 32 bits but 0 is
+        // the guest's.
+        let max_command_buffer_count = if flags & RGFX_QUEUE_COUNT != 0 {
+            if tail.max_command_buffer_count == 0 {
+                log::warn!(
+                    target: "reims_vgpu_graphics",
+                    "queue {:#x}: its create carries a maxCommandBufferCount of 0, so it is \
+                     refused", q.obj_id
+                );
+                return RGFX_STATUS_INVALID_ARGUMENT;
+            }
+            tail.max_command_buffer_count
+        } else {
+            0
+        };
         let Some((submit_at, complete_at)) = self.validate_rings(q) else {
             log::warn!(
                 target: "reims_vgpu_graphics",
@@ -5470,6 +5506,7 @@ impl Shared {
             context: (q.obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32,
             create: *q,
             flags,
+            max_command_buffer_count,
             epoch,
             ring_id: q.submit_offset,
             vector: q.vector,
