@@ -90,6 +90,19 @@ impl InPlaceRefused {
     }
 }
 
+/// The identity and layout of a texture the platform made on memory a host compositor can import
+/// ([`ApiPlatform::exported_plane`]).
+#[cfg(target_os = "linux")]
+pub struct ExportedPlane {
+    /// Its key, which no other texture takes while it lives; a later texture may take it again.
+    pub key: u64,
+    /// Its life: the texture holds the token's one strong reference, so a token of a key is the
+    /// texture's alone, and is gone with it.
+    pub life: std::sync::Weak<()>,
+    /// Its buffer's layout.
+    pub layout: reims_vgpu_window::direct::PlaneLayout,
+}
+
 /// What the API asks of a platform beyond core's: the process's instance, its GPU device, a
 /// texture's pixels, what it holds of the guest's RAM, a graphics device's region and its video.
 pub trait ApiPlatform: Platform {
@@ -149,14 +162,11 @@ pub trait ApiPlatform: Platform {
     fn read_pixels(&self, texture: &Self::Texture, dst: &mut [u8], bytes_per_row: usize);
 
     /// The layout of the dma-buf `texture`'s pixels lie in, every memory plane of it, where the
-    /// platform made it on memory a host compositor can import, and its identity, which no other texture takes
-    /// while it lives: what a window's plane can show with no draw of the window's own
-    /// (`graphics::direct`). `None` where it did not, by default: every texture on the Vulkan
-    /// platform today.
+    /// platform made it on memory a host compositor can import, and its identity: what a window's
+    /// plane can show with no draw of the window's own (`graphics::direct`). `None` where it did
+    /// not, by default: every texture on the Vulkan platform today.
     #[cfg(target_os = "linux")]
-    fn exported_plane(
-        texture: &Self::Texture,
-    ) -> Option<(u64, reims_vgpu_window::direct::PlaneLayout)> {
+    fn exported_plane(texture: &Self::Texture) -> Option<ExportedPlane> {
         let _ = texture;
         None
     }
@@ -514,13 +524,15 @@ mod fake {
 
         /// The plane a test gave the texture (`fake_exported_plane`, in tests).
         #[cfg(all(test, target_os = "linux"))]
-        fn exported_plane(
-            texture: &<Self as Platform>::Texture,
-        ) -> Option<(u64, reims_vgpu_window::direct::PlaneLayout)> {
+        fn exported_plane(texture: &<Self as Platform>::Texture) -> Option<ExportedPlane> {
             let id = reims_vgpu_vulkan::core::platform::Handle::id(texture);
-            (EXPORTED.lock().iter())
+            (EXPORTED.lock().iter().rev())
                 .find(|(t, _)| *t == id)
-                .map(|(_, e)| *e)
+                .map(|(_, (key, life, layout))| ExportedPlane {
+                    key: *key,
+                    life: life.clone(),
+                    layout: *layout,
+                })
         }
 
         /// `/dev/null`, for a texture a test gave a plane.
@@ -532,27 +544,34 @@ mod fake {
     }
 
     /// The textures a test gave a dma-buf plane, as a platform that made them on exported memory
-    /// would, with their keys and layouts (`fake_exported_plane`, in tests).
+    /// would, with their keys, lives and layouts (`fake_exported_plane`, in tests).
     #[cfg(all(test, target_os = "linux"))]
     static EXPORTED: Mutex<
         Vec<(
             reims_vgpu_vulkan::core::platform::ObjId,
-            (u64, reims_vgpu_window::direct::PlaneLayout),
+            (
+                u64,
+                std::sync::Weak<()>,
+                reims_vgpu_window::direct::PlaneLayout,
+            ),
         )>,
     > = parking_lot::const_mutex(Vec::new());
 
     /// Has the fake platform answer `texture` as lying on an exported dma-buf plane of `layout`,
-    /// under `key` ([`ApiPlatform::exported_plane`]).
+    /// under `key` ([`ApiPlatform::exported_plane`]): the texture's life token, which the test
+    /// holds as the texture would, and drops where the texture goes.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn fake_exported_plane(
         texture: &<FakePlatform as Platform>::Texture,
         key: u64,
         layout: reims_vgpu_window::direct::PlaneLayout,
-    ) {
+    ) -> std::sync::Arc<()> {
+        let life = std::sync::Arc::new(());
         EXPORTED.lock().push((
             reims_vgpu_vulkan::core::platform::Handle::id(texture),
-            (key, layout),
+            (key, std::sync::Arc::downgrade(&life), layout),
         ));
+        life
     }
 }
 #[cfg(all(test, target_os = "linux"))]

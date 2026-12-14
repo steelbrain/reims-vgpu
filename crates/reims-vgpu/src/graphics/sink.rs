@@ -2082,9 +2082,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             .and_then(|(surface, _, _)| P::exported_plane(surface).map(|e| (surface, e)));
         let file = || (shown.as_ref()).and_then(|(surface, _, _)| P::exported_file(surface));
         let candidate = match (&exported, &shown) {
-            (Some((_, (key, layout))), Some((_, _, hold))) => Some(Candidate {
-                key: *key,
-                layout: *layout,
+            (Some((_, plane)), Some((_, _, hold))) => Some(Candidate {
+                key: plane.key,
+                life: plane.life.clone(),
+                layout: plane.layout,
                 file: &file,
                 hold: Arc::clone(hold),
             }),
@@ -3872,7 +3873,7 @@ mod tests {
         let (platform, draw, presented, _drawable) = rig();
         let surface = texture(&draw, BGRA8_UNORM);
         let layout = PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 256));
-        fake_exported_plane(&surface, 1, layout);
+        let _life = fake_exported_plane(&surface, 1, layout);
         let _hold = show_held(&presented, &surface, true);
         // Two refreshes: a refresh's length is known.
         presented.answers.refreshed();
@@ -4000,7 +4001,7 @@ mod tests {
 
         let (_platform, draw, presented, _drawable) = rig();
         let surface = texture(&draw, BGRA8_UNORM);
-        fake_exported_plane(
+        let _life = fake_exported_plane(
             &surface,
             2,
             PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 256)),

@@ -51,7 +51,7 @@
 //! refresh late. A release's time, in the host's summary, is the first look that found it.
 
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::Poll;
 
 use reims_vgpu_vulkan::rt_platform::window_times;
@@ -141,8 +141,10 @@ impl Reason {
 
 /// A presented surface the plane could show: it lies on exported memory.
 pub(crate) struct Candidate<'a> {
-    /// Its identity, the same at each present of it.
+    /// Its key, the same at each present of it, which a later surface may take again.
     pub(crate) key: u64,
+    /// Its life token ([`crate::platform::ExportedPlane::life`]): with the key, its identity.
+    pub(crate) life: Weak<()>,
     /// Its buffer's layout.
     pub(crate) layout: PlaneLayout,
     /// A file of its memory, asked for only at its import.
@@ -236,8 +238,8 @@ pub(crate) struct DirectRoute {
     plane: Box<dyn DirectPlane>,
     /// Whether the plane is ready, once asked; why not where it is not.
     ready: Option<Result<(), String>>,
-    /// The surfaces imported, by key, oldest first, and where each import stands.
-    imports: Vec<(u64, Import)>,
+    /// The surfaces imported, oldest first, by key and life token, and where each import stands.
+    imports: Vec<(u64, Weak<()>, Import)>,
     /// The buffer the plane shows.
     shown: Option<Showing>,
     /// The buffers a show or a detach replaced, until the compositor releases them.
@@ -451,8 +453,10 @@ impl DirectRoute {
         if scanout {
             return Err(Reason::Scanout);
         }
-        let key = candidate.key;
-        if !self.imports.iter().any(|(k, _)| *k == key) {
+        let (key, life) = (candidate.key, &candidate.life);
+        let theirs = |(k, l, _): &(u64, Weak<()>, Import)| *k == key && Weak::ptr_eq(l, life);
+        self.let_go_of_old_imports();
+        if !self.imports.iter().any(theirs) {
             let asked = match (candidate.file)() {
                 Some(file) => self.plane.import(std::os::fd::AsFd::as_fd(&file), &layout),
                 None => Err("no file of the surface's memory".to_owned()),
@@ -464,24 +468,24 @@ impl DirectRoute {
                 },
                 Import::Asked,
             );
-            self.imports.push((key, import));
+            self.imports.push((key, life.clone(), import));
             self.let_go_of_old_imports();
         }
-        let Some(at) = self.imports.iter().position(|(k, _)| *k == key) else {
+        let Some(at) = self.imports.iter().position(theirs) else {
             return Err(Reason::ImportRefused);
         };
-        match self.imports[at].1 {
+        match self.imports[at].2 {
             Import::Made(id) => Ok(id),
             Import::Refused => Err(Reason::ImportRefused),
             Import::Asked(id) => match self.plane.imported(id) {
                 Poll::Pending => Err(Reason::Pending),
                 Poll::Ready(Ok(())) => {
-                    self.imports[at].1 = Import::Made(id);
+                    self.imports[at].2 = Import::Made(id);
                     Ok(id)
                 }
                 Poll::Ready(Err(why)) => {
                     self.import_refused(&why);
-                    self.imports[at].1 = Import::Refused;
+                    self.imports[at].2 = Import::Refused;
                     Err(Reason::ImportRefused)
                 }
             },
@@ -498,17 +502,32 @@ impl DirectRoute {
         }
     }
 
-    /// Lets go of the oldest imports past [`IMPORTS_KEPT`] that the plane neither shows nor
-    /// waits on, the newest never.
+    /// Lets go of the imports the plane neither shows nor waits on whose surface is gone, and of
+    /// the oldest past [`IMPORTS_KEPT`], the newest never.
     fn let_go_of_old_imports(&mut self) {
+        let busy = |route: &DirectRoute, id: BufferId| {
+            (route.shown.iter().chain(&route.replaced)).any(|s| s.id == id)
+        };
+        let mut at = 0;
+        while at < self.imports.len() {
+            let (_, life, import) = &self.imports[at];
+            if life.strong_count() == 0 && import.id().is_none_or(|id| !busy(self, id)) {
+                let (_, _, import) = self.imports.remove(at);
+                if let Some(id) = import.id() {
+                    self.plane.forget(id);
+                }
+            } else {
+                at += 1;
+            }
+        }
         while self.imports.len() > IMPORTS_KEPT {
-            let busy = |id: BufferId| (self.shown.iter().chain(&self.replaced)).any(|s| s.id == id);
             let older = &self.imports[..self.imports.len() - 1];
-            let Some(i) = (older.iter()).position(|(_, i)| i.id().is_none_or(|id| !busy(id)))
+            let Some(i) =
+                (older.iter()).position(|(_, _, i)| i.id().is_none_or(|id| !busy(self, id)))
             else {
                 return;
             };
-            let (_, import) = self.imports.remove(i);
+            let (_, _, import) = self.imports.remove(i);
             if let Some(id) = import.id() {
                 self.plane.forget(id);
             }
@@ -667,6 +686,7 @@ mod tests {
         let mut on_plane: Option<(BufferId, u64)> = None;
         let here = |node: (u32, u32)| Some(node == GPU);
         let file = || std::fs::File::open("/dev/null").ok().map(OwnedFd::from);
+        let lives = [Arc::new(()), Arc::new(())];
         // The new requests, each seen `now`; what a show or a detach replaced is released as the
         // stand-in releases.
         let note = |requests: &mut Vec<(u64, Request)>,
@@ -729,6 +749,7 @@ mod tests {
                     refresh: R,
                     candidate: Some(Candidate {
                         key: 1 + (frame as u64 % 2),
+                        life: Arc::downgrade(&lives[frame % 2]),
                         layout: LAYOUT,
                         file: &file,
                         hold,
@@ -1063,5 +1084,67 @@ mod tests {
             .filter(|(_, r)| matches!(r, Request::Import(..)))
             .count();
         assert_eq!(imports, 2, "{:?}", run.requests);
+    }
+
+    /// A key a later surface takes again, the surface that had it gone: the later surface is
+    /// imported anew and shown, never the buffer of the surface gone; that buffer is let go of
+    /// once the compositor released it
+    #[test]
+    fn a_key_a_later_surface_takes_again_is_imported_anew() {
+        let stand_in = StandIn::new(feedback(false));
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = |node: (u32, u32)| Some(node == GPU);
+        let file = || std::fs::File::open("/dev/null").ok().map(OwnedFd::from);
+        let mut frame = |now: u64, life: &Arc<()>| {
+            route.frame(Frame {
+                now,
+                refresh: R,
+                candidate: Some(Candidate {
+                    key: 1,
+                    life: Arc::downgrade(life),
+                    layout: LAYOUT,
+                    file: &file,
+                    hold: Arc::new(DisplayHold {
+                        span: None,
+                        answers: Mutex::default(),
+                        queued: true,
+                        stamps: Default::default(),
+                    }),
+                }),
+                blocked: None,
+                here: &here,
+                size: SIZE,
+            })
+        };
+        let first = Arc::new(());
+        assert_eq!(frame(R, &first), Took::Plane);
+        drop(first);
+        let second = Arc::new(());
+        assert_eq!(frame(2 * R, &second), Took::Plane);
+        let requests = stand_in.requests();
+        let imported: Vec<BufferId> = (requests.iter())
+            .filter_map(|r| match r {
+                Request::Import(Some(id), _) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let shown: Vec<BufferId> = (requests.iter())
+            .filter_map(|r| match r {
+                Request::Show { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(imported.len(), 2, "{requests:?}");
+        assert_eq!(shown, imported, "{requests:?}");
+        let gone = imported[0];
+        assert!(!requests.contains(&Request::Forget(gone)), "{requests:?}");
+        let point = stand_in.held()[0].1;
+        stand_in.release(gone, point);
+        assert_eq!(frame(3 * R, &second), Took::Plane);
+        assert!(
+            stand_in.requests().contains(&Request::Forget(gone)),
+            "{:?}",
+            stand_in.requests()
+        );
     }
 }
