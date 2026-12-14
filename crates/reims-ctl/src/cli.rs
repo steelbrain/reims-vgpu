@@ -2550,7 +2550,7 @@ fn doctor_on(
                     format!(
                         "{} (default {})",
                         b.join(", "),
-                        install::default_audio_backend(&b)
+                        install::default_audio_backend(&b, &crate::os::SoundHost::current())
                     ),
                 );
             }

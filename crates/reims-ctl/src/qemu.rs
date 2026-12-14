@@ -191,7 +191,9 @@ pub fn run_dirs(vm: &Vm) -> Vec<RunDir> {
 pub struct Ctx {
     pub host: Host,
     pub qemu: PathBuf,
-    /// The audio backend for a VM that names none.
+    /// The audio backend for a VM that names none, decided at the start from what answers on the
+    /// host then ([`crate::install::default_audio_backend`]); `none`, never read, for a VM that
+    /// names one or has audio off.
     pub audio_backend: String,
     /// The host's sound devices ([`sound_routing`]).
     pub sound: crate::os::SoundDevices,
@@ -784,7 +786,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // Sound only under KVM, the one accelerator an arm64 guest has booted with it on
     // (docs/qemu.md, "arm64 guests: audio"); under HVF and TCG the VM has none until a boot there
     // passes with it.
-    if c.audio.enabled && c.profile.accel(ctx.host) == "kvm" {
+    if has_sound(vm, ctx.host) {
         let sound = virtio_sound(vm, ctx, None);
         push(&sound.iter().map(String::as_str).collect::<Vec<_>>());
     }
@@ -871,6 +873,29 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
         ),
     ]);
     a
+}
+
+/// Whether `vm` started on `host` has sound devices: with audio on, an x86-64 VM does, and an
+/// arm64 VM under KVM alone (the module doc).
+pub fn has_sound(vm: &Vm, host: Host) -> bool {
+    let c = &vm.config;
+    c.audio.enabled && (c.profile == Profile::Q35X86_64 || c.profile.accel(host) == "kvm")
+}
+
+/// What a start says where its VM names no audio backend and `chosen`, the default, is `none`
+/// though `available`, its QEMU's backends, has one that reaches a host's sound server or device:
+/// none of them answers ([`crate::install::default_audio_backend`]), and the guest's sound
+/// devices are silent.
+pub fn silent_note(chosen: &str, available: &[String]) -> Option<String> {
+    let reaches = |a: &String| a == "sdl" || crate::install::HOST_SOUND.contains(&a.as_str());
+    if chosen != "none" || !available.iter().any(reaches) {
+        return None;
+    }
+    Some(
+        "this host has no sound server or device that answers (PipeWire, PulseAudio or ALSA), so \
+         the VM's sound devices play and record silence: start it again once one runs for sound"
+            .into(),
+    )
 }
 
 /// What a start says of the VM's sound where [`sound_routing`] changes it.
@@ -2560,6 +2585,36 @@ pub(crate) mod tests {
             assert_eq!(sound_routing(other, devices(false, false)), (other, false));
             assert!(sound_note(other, devices(false, false)).is_none());
         }
+    }
+
+    /// Where its VM names no backend and the default is `none` though QEMU has a backend for a
+    /// host's sound server or device, none of them answered, and the start says in one line that
+    /// the guest's sound devices are silent; not where one answered, nor where QEMU has none of
+    /// them. The VMs with sound devices: an x86-64 VM with audio on, and an arm64 VM under KVM.
+    #[test]
+    fn a_default_of_none_says_the_sound_is_silent() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let pulse = v(&["none", "alsa", "pa"]);
+        let windows = v(&["none", "dbus", "dsound", "wav"]);
+        let note = silent_note("none", &pulse).unwrap();
+        assert!(note.contains("play and record silence"), "{note}");
+        assert!(!note.contains('\n'), "{note}");
+        assert!(silent_note("alsa", &pulse).is_none());
+        assert!(silent_note("none", &windows).is_none());
+        assert!(silent_note("dsound", &windows).is_none());
+
+        let arm_linux = Host {
+            os: Os::Linux,
+            arch: Arch::Aarch64,
+        };
+        let mut vm = q35_vm();
+        assert!(has_sound(&vm, linux()));
+        vm.config.audio.enabled = false;
+        assert!(!has_sound(&vm, linux()));
+        let mut vm = arm64_vm();
+        vm.config.audio.enabled = true;
+        assert!(has_sound(&vm, arm_linux));
+        assert!(!has_sound(&vm, mac()) && !has_sound(&vm, linux()));
     }
 
     /// A disk on NVMe is on a controller of its own at slot 10, with SATA's drive options; with

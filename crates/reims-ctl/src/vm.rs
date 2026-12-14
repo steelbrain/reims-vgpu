@@ -674,8 +674,8 @@ impl Gpu {
 #[serde(default)]
 pub struct Audio {
     pub enabled: bool,
-    /// QEMU's audio backend (`pipewire`, `pa`, `alsa`, `none`); the host's best
-    /// by default.
+    /// QEMU's audio backend (`pipewire`, `pa`, `alsa`, `none`), used as named; by default, the
+    /// first whose server or device answers at each start (`install::default_audio_backend`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
 }

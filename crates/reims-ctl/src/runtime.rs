@@ -841,9 +841,17 @@ pub fn warnings(vm: &Vm, host: Host) -> Vec<String> {
     if vm.config.audio.enabled
         && let Ok(qemu) = crate::install::qemu_binary(vm.config.profile)
     {
-        let backend = vm.config.audio.backend.clone().unwrap_or_else(|| {
-            crate::install::default_audio_backend(&crate::install::audio_backends(&qemu))
-        });
+        let backends = crate::install::audio_backends(&qemu);
+        let backend = match &vm.config.audio.backend {
+            Some(b) => b.clone(),
+            None => {
+                let b = default_audio_backend(vm, &backends);
+                if crate::qemu::has_sound(vm, host) {
+                    w.extend(crate::qemu::silent_note(&b, &backends));
+                }
+                b
+            }
+        };
         w.extend(crate::qemu::sound_note(
             &backend,
             crate::os::sound_devices(),
@@ -1029,10 +1037,22 @@ fn rotate(path: &Path) {
     let _ = std::fs::rename(path, nth(1));
 }
 
+/// The audio backend for `vm` where it names none, decided now from what answers on the host
+/// ([`crate::install::default_audio_backend`]), among `backends`, its QEMU's; `none` where it names
+/// one or has audio off, which nothing then reads ([`Ctx::audio_backend`]), so that no sound
+/// server is connected to, or started, for a VM that takes none.
+fn default_audio_backend(vm: &Vm, backends: &[String]) -> String {
+    if vm.config.audio.enabled && vm.config.audio.backend.is_none() {
+        crate::install::default_audio_backend(backends, &crate::os::SoundHost::current())
+    } else {
+        "none".into()
+    }
+}
+
 pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
     let qemu = crate::install::qemu_binary(vm.config.profile)?;
     let backends = crate::install::audio_backends(&qemu);
-    let audio_backend = crate::install::default_audio_backend(&backends);
+    let audio_backend = default_audio_backend(vm, &backends);
     if vm.config.audio.enabled
         && let Some(b) = &vm.config.audio.backend
         && !backends.is_empty()
@@ -1236,7 +1256,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host, headless: bool) -> Result<Invoc
         Ctx {
             host,
             qemu,
-            audio_backend: crate::install::default_audio_backend(&[]),
+            audio_backend: default_audio_backend(vm, &[]),
             sound: crate::os::sound_devices(),
             nested_vmx: crate::host::kvm_nested_vmx(),
             whpx_nested_virt_off,

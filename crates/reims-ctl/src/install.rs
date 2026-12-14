@@ -410,19 +410,89 @@ fn smbios_takes(qemu: &Path, option: &'static str) -> bool {
     takes
 }
 
-/// The audio backend to use where the VM names none: the host's native one, among those built
-/// (DirectSound's on Windows).
-pub fn default_audio_backend(available: &[String]) -> String {
-    for w in ["pipewire", "pa", "alsa", "dsound", "sdl"] {
-        if available.iter().any(|a| a == w) {
-            return w.into();
+/// The audio backends that reach a host's sound server or device, in the order a VM that names
+/// none takes them ([`default_audio_backend`]).
+pub const HOST_SOUND: [&str; 3] = ["pipewire", "pa", "alsa"];
+
+/// The audio backend to use where the VM names none, decided at each start from what answers on
+/// `host` then ([`sound_answers`]), among `available`, the backends this QEMU was built with
+/// ([`audio_backends`]): PipeWire, then PulseAudio, then ALSA ([`HOST_SOUND`]), then DirectSound
+/// (Windows', which `crate::qemu::sound_routing` routes by Windows' devices), then SDL; else
+/// `none`, on which the guest's sound devices play and record silence. Where QEMU could not be
+/// asked (not installed yet), among the backends the installer's QEMU has on this host's OS.
+///
+/// A choice by what QEMU was built with alone killed the start of a QEMU with PulseAudio's on a
+/// host where no sound server runs: its `pa` exits at its start ("could not stat pidfile").
+/// Decided at each start, never stored at create, a VM made on a desktop still starts over ssh,
+/// and one made on a host with no sound gets it once a server runs there.
+pub fn default_audio_backend(available: &[String], host: &crate::os::SoundHost) -> String {
+    let usual: &[&str] = if cfg!(windows) {
+        &["dsound"]
+    } else {
+        &HOST_SOUND
+    };
+    let built = |w: &str| {
+        if available.is_empty() {
+            usual.contains(&w)
+        } else {
+            available.iter().any(|a| a == w)
         }
+    };
+    ["pipewire", "pa", "alsa", "dsound", "sdl"]
+        .into_iter()
+        .find(|&w| built(w) && sound_answers(w, host))
+        .unwrap_or("none")
+        .into()
+}
+
+/// Whether `backend` reaches the host's sound on `host` now, as QEMU's audio backends find it at
+/// the audiodev's realize, where QEMU exits on a failure (vendor/qemu's audio/*.c, **read** from
+/// its code):
+/// - `pipewire` connects to `pipewire-0` in `XDG_RUNTIME_DIR` ("Failed to connect to PipeWire
+///   instance" where that fails). It answers where that connect succeeds: a socket left by a
+///   server that ended refuses it.
+/// - `pa` stats `pulse/pid` there ("could not stat pidfile"), then connects to the server's
+///   `pulse/native` ("could not connect to PulseAudio server"). It answers where that connect
+///   succeeds and then `pulse/pid` is there: the connect comes first, so that a server systemd
+///   holds the socket of is started before its pid file is looked for.
+/// - `alsa` opens no device there: each voice opens ALSA's `default` as it starts, and a voice
+///   whose open fails is lost alone, QEMU running on. It answers where the host has a playback
+///   device, a `pcmC<card>D<device>p` node in `/dev/snd`.
+/// - `sdl` reaches the host's sound through one of those three, and answers where one does.
+/// - Every other (`dsound`, `none`) answers.
+///
+/// A server that ends between this and QEMU's own connect gives QEMU's error, as a backend the VM
+/// names does.
+pub fn sound_answers(backend: &str, host: &crate::os::SoundHost) -> bool {
+    let at = |name: &str| host.runtime_dir.as_ref().map(|d| d.join(name));
+    let answers = |name: &str| at(name).is_some_and(|p| connects(&p));
+    match backend {
+        "pipewire" => answers("pipewire-0"),
+        "pa" => answers("pulse/native") && at("pulse/pid").is_some_and(|p| p.exists()),
+        "alsa" => alsa_playback(&host.alsa_dir),
+        "sdl" => HOST_SOUND.iter().any(|b| sound_answers(b, host)),
+        _ => true,
     }
-    if available.is_empty() {
-        // QEMU could not be asked (not installed yet): its usual choice.
-        return if cfg!(windows) { "dsound" } else { "pipewire" }.into();
-    }
-    "none".into()
+}
+
+/// Whether a server answers on the Unix socket at `path`: a connect to it succeeds, and is closed
+/// at once. A socket that systemd holds for a server it starts on demand takes it, and starts the
+/// server.
+fn connects(path: &Path) -> bool {
+    crate::os::UnixStream::connect(path).is_ok()
+}
+
+/// Whether `dir`, ALSA's device nodes, holds a playback device, a `pcmC<card>D<device>p` node.
+/// The nodes are listed, never opened: an open would take the device.
+fn alsa_playback(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with("pcmC") && name.ends_with('p')
+    })
 }
 
 /// `qemu --version`'s first line.
@@ -1554,14 +1624,94 @@ echo installed
         );
     }
 
+    /// Backend names, as `audio_backends` lists them.
+    fn names(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// A host's sound in `dir`, which holds no sound server's socket and no ALSA device: its
+    /// runtime directory, `run` (with PulseAudio's `run/pulse`), and its ALSA devices, `snd`.
+    fn sound_host(dir: &Path) -> crate::os::SoundHost {
+        let host = crate::os::SoundHost {
+            runtime_dir: Some(dir.join("run")),
+            alsa_dir: dir.join("snd"),
+        };
+        std::fs::create_dir_all(dir.join("run").join("pulse")).unwrap();
+        std::fs::create_dir_all(&host.alsa_dir).unwrap();
+        host
+    }
+
+    /// A QEMU built with PulseAudio's and ALSA's backends, on a host where no sound server runs
+    /// and that has no ALSA device, gets `none`: its `pa` exits at QEMU's start there ("could
+    /// not stat pidfile"), which a VM that names no backend met where the backend was chosen by
+    /// what QEMU was built with alone. So does one with PipeWire's too, and one on a host whose
+    /// runtime directory is not set.
     #[test]
-    fn audio_backend_prefers_the_native_one() {
-        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            default_audio_backend(&v(&["none", "alsa", "pa", "pipewire"])),
-            "pipewire"
-        );
-        assert_eq!(default_audio_backend(&v(&["none", "alsa"])), "alsa");
-        assert_eq!(default_audio_backend(&v(&["none", "dbus"])), "none");
+    fn a_qemu_with_pulse_on_a_host_with_no_sound_gets_none() {
+        let dir = crate::testenv::SocketDir::new("snd-none");
+        let host = sound_host(&dir.0);
+        let pulse = names(&["none", "alsa", "pa"]);
+        assert_eq!(default_audio_backend(&pulse, &host), "none");
+        let all = names(&["none", "alsa", "pa", "pipewire"]);
+        assert_eq!(default_audio_backend(&all, &host), "none");
+        let unset = crate::os::SoundHost {
+            runtime_dir: None,
+            ..host
+        };
+        assert_eq!(default_audio_backend(&all, &unset), "none");
+    }
+
+    /// Leaves at `path` the socket of a server that ended: a socket file on which nothing
+    /// listens. A datagram socket's, so that a child another test forks meanwhile, holding a copy
+    /// of it until its exec, still takes no stream's connect, as a listener's copy would.
+    #[cfg(unix)]
+    fn left_behind(path: &Path) {
+        drop(std::os::unix::net::UnixDatagram::bind(path).unwrap());
+        assert!(path.exists());
+    }
+
+    /// The default backend is the first this QEMU has whose server or device answers: PipeWire's
+    /// socket, then PulseAudio's with its pid file, then an ALSA playback device. A socket whose
+    /// server ended is passed over, as is PulseAudio's without its pid file, and ALSA's capture
+    /// and control nodes are no playback device. Where QEMU could not be asked, the installer's
+    /// QEMU's backends are taken.
+    #[cfg(unix)]
+    #[test]
+    fn audio_backend_is_the_first_that_answers() {
+        use crate::os::UnixListener;
+        let dir = crate::testenv::SocketDir::new("snd");
+        let host = sound_host(&dir.0);
+        let run = host.runtime_dir.clone().unwrap();
+        let native = run.join("pulse").join("native");
+        let pick = |built: &[&str]| default_audio_backend(&names(built), &host);
+        let all = ["none", "alsa", "pa", "pipewire"];
+        for node in ["controlC0", "pcmC0D0c"] {
+            std::fs::write(host.alsa_dir.join(node), "").unwrap();
+        }
+        assert_eq!(pick(&all), "none");
+        std::fs::write(host.alsa_dir.join("pcmC0D3p"), "").unwrap();
+        assert_eq!(pick(&all), "alsa");
+
+        let pulse = UnixListener::bind(&native).unwrap();
+        assert_eq!(pick(&all), "alsa", "no pulse/pid");
+        std::fs::write(run.join("pulse").join("pid"), "1\n").unwrap();
+        assert_eq!(pick(&all), "pa");
+
+        left_behind(&run.join("pipewire-0"));
+        assert_eq!(pick(&all), "pa");
+        // PulseAudio's server ends, its socket and pid file left behind.
+        drop(pulse);
+        std::fs::remove_file(&native).unwrap();
+        left_behind(&native);
+        assert_eq!(pick(&all), "alsa");
+
+        std::fs::remove_file(run.join("pipewire-0")).unwrap();
+        let _pipewire = UnixListener::bind(run.join("pipewire-0")).unwrap();
+        assert_eq!(pick(&all), "pipewire");
+        assert_eq!(pick(&["none", "alsa", "pa"]), "alsa");
+        assert_eq!(pick(&["none", "sdl"]), "sdl");
+        assert_eq!(pick(&["none", "dbus"]), "none");
+        let installer = if cfg!(windows) { "dsound" } else { "pipewire" };
+        assert_eq!(pick(&[]), installer);
     }
 }
