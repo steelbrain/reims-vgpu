@@ -9475,9 +9475,9 @@ impl CacheMaker {
 /// memory (`reims_vgpu_video`'s `GuestTarget::new`, as radeonsi refuses an import whose planes
 /// run past its dma-buf), and a tile right of the first column in the bottom row ends past the
 /// surface's last byte by its column's bytes, less than a row: with the row the buffer holds past
-/// them, it lands in place, where it was copied by the GPU (measured on radeonsi in walk
-/// m3-max-100301: three of a 2048x1536 surface's twelve 512x512 tiles, copied in 1.3 ms each on
-/// average, 1.8 ms at most). The driver's run writes only the picture's samples, so nothing reaches the row:
+/// them, it lands in place, where it was copied by the GPU (measured on radeonsi in a walk: three
+/// of a 2048x1536 surface's twelve 512x512 tiles, copied in 1.3 ms each on average, 1.8 ms at
+/// most). The driver's run writes only the picture's samples, so nothing reaches the row:
 /// measured on radeonsi for a picture within the surface
 /// (`vaapi`'s `a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy`), and
 /// shown for a tile that ends past it by
