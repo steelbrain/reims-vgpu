@@ -557,8 +557,14 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			continue;
 		uint64_t backstop = 0;
 		clock_interval_to_deadline(kBackstopMs, kMillisecondScale, &backstop);
-		if (IOLockSleepDeadline(state.lock, &state.table, backstop, THREAD_INTERRUPTIBLE) ==
-		    THREAD_INTERRUPTED) {
+		const uint64_t sleepAt = mach_absolute_time();
+		const wait_result_t slept =
+		    IOLockSleepDeadline(state.lock, &state.table, backstop, THREAD_INTERRUPTIBLE);
+		uint64_t sleptNs = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - sleepAt, &sleptNs);
+		rgfxVectorCount(gRgfxVectorCounts.lockSleeps);
+		rgfxVectorAdd(gRgfxVectorCounts.lockSleptNs, sleptNs);
+		if (slept == THREAD_INTERRUPTED) {
 			gaveUp = true;
 			waitedFor = "the GPU's writes to it pending, its thread aborted";
 			break;

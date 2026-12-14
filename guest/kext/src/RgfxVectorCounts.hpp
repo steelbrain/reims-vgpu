@@ -32,6 +32,10 @@ struct RgfxVectorCounts {
 	uint64_t loopWakes;
 	// The work loop's wakes of the locks waiting on the GPU's writes or a hold word.
 	uint64_t lockWakes;
+	// The sleeps of CPU locks waiting on the GPU's writes to their surface, and the time they
+	// slept in all, in ns (RgfxAcceleratorLocks.cpp, op 2).
+	uint64_t lockSleeps;
+	uint64_t lockSleptNs;
 	// The waiters' takes of the control ring that kicked the work loop (rgfxTakeKicks), and the
 	// passes that kicked it for a post of their own retried (rgfxPassRetry).
 	uint64_t takeKicks;
@@ -43,6 +47,11 @@ extern RgfxVectorCounts gRgfxVectorCounts;
 inline void rgfxVectorCount(uint64_t &count)
 {
 	__atomic_fetch_add(&count, 1, __ATOMIC_RELAXED);
+}
+
+inline void rgfxVectorAdd(uint64_t &count, uint64_t by)
+{
+	__atomic_fetch_add(&count, by, __ATOMIC_RELAXED);
 }
 
 inline uint64_t rgfxVectorRead(const uint64_t &count)

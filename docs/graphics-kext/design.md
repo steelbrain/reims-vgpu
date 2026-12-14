@@ -7544,7 +7544,8 @@ with interrupts disabled; the work loop's scan takes the watch table's lock,
 which no submit path takes. Tested by the kext's `queue_wakes_test` and
 `pass_wanted_test`. The kext counts what the vector and the pass do: interrupts,
 those reasons, passes by source, passes that did nothing, the clients each scan
-woke, and the rings watched. The accelerator publishes the counts, with the
+woke, and the rings watched; and the sleeps of CPU locks waiting on the GPU's
+writes, with the time they slept. The accelerator publishes the counts, with the
 uptime they were read at, as its registry property `RgfxVectorCounts`, at most
 once a second, from the pass and from each completion thread's wait. A
 diagnostic: nothing decides on it. Each process has one

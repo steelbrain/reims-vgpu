@@ -4253,6 +4253,8 @@ void RgfxAccelerator::publishVectorCounts()
 	    {"FilterWakes", rgfxVectorRead(c.filterWakes)},
 	    {"LoopWakes", rgfxVectorRead(c.loopWakes)},
 	    {"LockWakes", rgfxVectorRead(c.lockWakes)},
+	    {"LockSleeps", rgfxVectorRead(c.lockSleeps)},
+	    {"LockSleptNs", rgfxVectorRead(c.lockSleptNs)},
 	    {"TakeKicks", rgfxVectorRead(c.takeKicks)},
 	    {"RetryKicks", rgfxVectorRead(c.retryKicks)},
 	    {"WatchedRings", __atomic_load_n(&watchedCount, __ATOMIC_RELAXED)},
