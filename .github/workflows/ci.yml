@@ -85,6 +85,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      # The crates the workspace's build takes, fetched before it with the retry, after the cache's
+      # restore, which holds cargo's registry and git directories: on a hit the fetch finds them
+      # there. Without --locked: the committed Cargo.lock leaves out metal2vulkan's git source
+      # lines, which cargo's first resolve writes back, here as in the build.
+      - name: Fetch crates
+        run: &fetch-crates |
+          . .github/retry.sh
+          retry cargo fetch
       - name: Install cbindgen
         run: &install-cbindgen |
           . .github/retry.sh
@@ -138,6 +146,13 @@ jobs:
             crates/reims-ctl -> target
             crates/reims-restore -> target
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      # The crates of reims-ctl's two workspaces, fetched with the retry, as the root's are, and
+      # --locked, as scripts/install-ctl.sh builds them.
+      - name: Fetch crates
+        run: &fetch-ctl-crates |
+          . .github/retry.sh
+          retry cargo fetch --locked --manifest-path crates/reims-ctl/Cargo.toml
+          retry cargo fetch --locked --manifest-path crates/reims-restore/Cargo.toml
       # rustfmt, clippy, clippy for x86_64-pc-windows-gnullvm and the tests, in each of reims-ctl's
       # two workspaces.
       - name: make check-ctl
@@ -161,6 +176,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-crates
       # The workspace's docs with its private items, warnings denied, for Linux and for Windows.
       - name: rustdoc for Linux
         run: cargo doc --workspace --no-deps --document-private-items --keep-going --features "$DOC_FEATURES"
@@ -273,6 +290,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-crates
       # The library's dist tree, then qemu-system-x86_64 with reims-graphics-pci linked on it.
       - name: make qemu
         run: make qemu
@@ -341,6 +360,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-crates
       # metal2vulkan's checkout at the pinned commit, as cargo fetched it.
       - name: Find metal2vulkan's lavapipe image
         id: image
@@ -437,6 +458,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-crates
       - name: Install cbindgen
         run: *install-cbindgen
       # The lab's check on a Mac but its tests: also clippy for Linux.
@@ -467,6 +490,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-crates
       # The lab's tests on a Mac: also core's tests as x86_64-apple-darwin under Rosetta, which
       # the image installs.
       - name: cargo xtask check --tests
@@ -495,6 +520,8 @@ jobs:
             crates/reims-ctl -> target
             crates/reims-restore -> target
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-ctl-crates
       - name: make check-ctl
         run: make check-ctl
       - name: Bound the cache
@@ -514,6 +541,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-crates
       - name: rustdoc
         run: cargo doc --workspace --no-deps --all-features --document-private-items
       - name: Bound the cache
@@ -575,6 +604,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-crates
       # The two clippy runs of `cargo xtask check` on a Windows host.
       - name: clippy, every feature
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -623,6 +654,8 @@ jobs:
             crates/reims-ctl -> target
             crates/reims-restore -> target
           save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Fetch crates
+        run: *fetch-ctl-crates
       # rustfmt, clippy (this host's, x86_64-pc-windows-gnullvm) and the tests, in each of
       # reims-ctl's two workspaces.
       - name: make check-ctl
