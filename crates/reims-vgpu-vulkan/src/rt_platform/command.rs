@@ -2201,8 +2201,13 @@ mod tests {
             .expect("rt's timing of the loss it was told");
         let said = SAID_LOST.lock().clone();
         let at = said.iter().position(|line| line.contains(reported));
-        let next = said.get(at.expect("the loss's line") + 1).expect("a line after the loss's");
-        assert!(next.ends_with(&format!(" at its loss: {timing}\n")), "{next:?}");
+        let next = said
+            .get(at.expect("the loss's line") + 1)
+            .expect("a line after the loss's");
+        assert!(
+            next.ends_with(&format!(" at its loss: {timing}\n")),
+            "{next:?}"
+        );
     }
 
     /// On the GPU the test holds, a command buffer whose blit reads a texture of `Memoryless`
