@@ -130,6 +130,13 @@
                                  error:(NSError **)error;
 @end
 
+// The waits Metal's Swift overlay awaits (scheduled(), completed()), which the bundle's command
+// buffer answers (RgfxCommandObjects.mm).
+@protocol RgfxTestCommandBufferAsyncSPI
+- (void)__waitUntilScheduledAsync:(void (^)(id<MTLCommandBuffer>))block;
+- (void)__waitUntilCompletedAsync:(void (^)(id<MTLCommandBuffer>))block;
+@end
+
 // A drawable that records how it was presented: "now", "at T" or "after D", in order. It keeps
 // the present-scheduled handlers Metal's presentDrawable: adds (addPresentScheduledHandler:,
 // RgfxMetalPrivate.h) and calls them at reportPresentScheduled, as CAMetalDrawable does once its
@@ -14132,6 +14139,114 @@ void test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits()
 	}
 }
 
+// A block given after a quiet queue's buffer is committed, to run once the buffer is scheduled
+// (__waitUntilScheduledAsync:, which Metal's Swift overlay awaits), the buffer having had no
+// scheduled handler or waiter at its commit: it asks for the buffer's record as a waiting thread
+// asks, its RGFX_CMD_SCHEDULED_ASK on the ring after the buffer's message, and runs once the host
+// raises the ring's vector at the ask, before the buffer completes. Where the host raises nothing
+// at the ask, it runs at the buffer's CB_COMPLETE, which raises. Either way it runs before the
+// buffer's completed handlers and the blocks given to run at its completion, in Metal's order
+// (test_async_waits_run_after_their_handlers, queue_tests.mm).
+void test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion()
+{
+	@autoreleasepool {
+	const RgfxSerializer::QueueOpenFn quietOpener = [](void *, const RgfxQueueCreate &, uint32_t,
+	                                                   uint32_t *granted) {
+		*granted = RGFX_QUEUE_QUIET_SCHEDULED;
+		return true;
+	};
+	for (int raisesAtTheAsk = 1; raisesAtTheAsk >= 0; raisesAtTheAsk--) {
+		QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quietOpener, nullptr);
+		CHECK(f.queue.quiet);
+		f.queue.asksScheduled = YES;
+		f.queue.asksSubmitted = YES;
+		FakeKext *kext = new FakeKext();
+		RgfxCompletionThread thread(&FakeKext::wait, kext);
+		CHECK(thread.start());
+		thread.add([f.queue sharedReplyReader]);
+		// Asleep in the kext with the ring armed: a record posted with no raise stays on the ring.
+		CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+
+		std::mutex lock;
+		std::vector<std::string> log;
+		std::mutex *logLock = &lock;
+		std::vector<std::string> *logp = &log;
+		auto note = [logLock, logp](const char *what) {
+			std::lock_guard<std::mutex> hold(*logLock);
+			logp->push_back(what);
+		};
+		auto logged = [&] {
+			std::lock_guard<std::mutex> hold(lock);
+			return log;
+		};
+
+		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+		id<RgfxTestCommandBufferAsyncSPI> spi = (id<RgfxTestCommandBufferAsyncSPI>)cb;
+		const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+		[cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+			note("c");
+		}];
+		[cb commit];
+		std::pair<uint64_t, int> posted = postedWants(f, 1000);
+		const uint64_t seqno = posted.first;
+		CHECK(seqno != 0 && posted.second == 0);
+		RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
+		CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+		CHECK(cb.status == MTLCommandBufferStatusScheduled);
+		[spi __waitUntilScheduledAsync:^(id<MTLCommandBuffer> x) {
+			CHECK(x == cb);
+			note("ws");
+		}];
+		[spi __waitUntilCompletedAsync:^(id<MTLCommandBuffer>) {
+			note("wc");
+		}];
+
+		// The block's ask, on the ring after the buffer's message.
+		int asks = 0;
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		for (int i = 0; i < 2000 && asks == 0; i++) {
+			if (!f.submit.next(&h, &bytes)) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+			if (h.type != RGFX_CMD_SCHEDULED_ASK)
+				continue;
+			RgfxScheduledAsk ask = {};
+			CHECK(bytes.size() == sizeof(ask));
+			memcpy(&ask, bytes.data(), sizeof(ask));
+			CHECK(ask.cb_obj_id == cbObjId && ask.cb_seqno == seqno);
+			CHECK(h.seqno > seqno);
+			asks++;
+		}
+		CHECK(asks == 1);
+		// Posted quiet, the record has woken no one.
+		CHECK(logged().empty());
+		if (raisesAtTheAsk) {
+			hostRaise(f.completion, *kext);
+			CHECK(eventually([&] { return !logged().empty(); }));
+			CHECK((logged() == std::vector<std::string>{"ws"}));
+			CHECK(cb.status == MTLCommandBufferStatusScheduled);
+		}
+		RgfxCbComplete done = cbComplete(seqno, cbObjId);
+		hostPost(f.completion, *kext, &done, sizeof(done));
+		[cb waitUntilCompleted];
+		CHECK(eventually([&] { return logged().size() >= 3; }));
+		const std::vector<std::string> ran = logged();
+		if (ran != std::vector<std::string>{"ws", "c", "wc"}) {
+			std::string seen;
+			for (const std::string &what : ran)
+				seen += " " + what;
+			std::fprintf(stderr, "quiet waiter after the commit (raise at the ask %d): ran%s\n",
+			             raisesAtTheAsk, seen.c_str());
+		}
+		CHECK((ran == std::vector<std::string>{"ws", "c", "wc"}));
+		kext->close();
+		CHECK(eventually([&] { return !thread.running(); }));
+	}
+	}
+}
+
 // Once a buffer of a queue presents a drawable, that buffer and every buffer the queue commits
 // after it ask for their submission (RGFX_OP_SUBMITTED, once each) where the device answers it,
 // so the host schedules them at their take where they wait for nothing, as Metal schedules such a
@@ -24585,6 +24700,7 @@ int main(int argc, char **argv)
 		test_a_present_holds_the_queue_s_later_buffers_until_it_is_scheduled();
 		test_a_queue_that_presents_asks_for_its_buffers_submission();
 		test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits();
+		test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion();
 		test_submitted_before_scheduled();
 		test_waiting_asks_for_its_scheduling();
 		test_submitted_at_the_doorbell_wakes_no_thread();
