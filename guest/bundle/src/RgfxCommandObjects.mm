@@ -3026,7 +3026,10 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	}
 	// A buffer that writes only surfaces in place has its results in their pages now that the
 	// device has completed it: its writes retire here, so a CPU lock waiting for them goes on
-	// at once, not behind the queue's earlier handlers. One with a copy to write back, behind
+	// at once, not behind the queue's earlier handlers. The retire is also that lock's wake: the
+	// host raises no vector for a completion that comes while this thread still takes earlier
+	// records, and without the retire the lock would wait for the kext's 20 ms backstop
+	// (RgfxAcceleratorLocks.cpp, kBackstopMs). One with a copy to write back, behind
 	// one, or not yet named (its post's naming still to come) writes its copies back and retires
 	// on the queue's write-back queue, in the ring's order, and its delivery waits for that: not
 	// behind the queue's earlier handlers either, so a handler that locks a surface a later
