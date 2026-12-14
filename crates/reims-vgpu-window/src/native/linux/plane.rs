@@ -514,7 +514,45 @@ unsafe extern "C" fn tranche_done(data: *mut c_void, _feedback: *mut c_void) {
     // SAFETY: as `events`'.
     let events = unsafe { events(data) };
     let tranche = std::mem::take(&mut events.tranche);
-    events.pending.tranches.push(tranche);
+    add_tranche(&mut events.pending, tranche);
+}
+
+/// The most tranches a feedback keeps.
+const TRANCHES_MAX: usize = 64;
+
+/// The most formats a tranche keeps: as many as a format table's entries.
+const FORMATS_MAX: usize = TABLE_ENTRIES_MAX;
+
+/// Adds `tranche` to `feedback`, where it has fewer than [`TRANCHES_MAX`]: what the compositor
+/// sends is not trusted, and a feedback of more is kept to its first.
+fn add_tranche(feedback: &mut Feedback, tranche: Tranche) {
+    if feedback.tranches.len() < TRANCHES_MAX {
+        feedback.tranches.push(tranche);
+    }
+}
+
+/// Adds the table's entries `indices` name to `tranche`, up to [`FORMATS_MAX`] in all: a
+/// tranche's formats may come in more than one event, and the first kept.
+fn add_formats(tranche: &mut Tranche, table: &[(Fourcc, u64)], indices: &[u8]) {
+    let room = FORMATS_MAX.saturating_sub(tranche.formats.len());
+    let (indices, _) = indices.as_chunks::<2>();
+    let indices = indices.get(..room).unwrap_or(indices);
+    tranche.formats.extend(tranche_entries(table, indices.as_flattened()));
+}
+
+/// The slot `item` takes in `slots`: the first empty one, or a new one at the end, so `slots`
+/// are no more than the most items held at once.
+fn take_slot<T>(slots: &mut Vec<Option<T>>, item: T) -> usize {
+    match slots.iter().position(Option::is_none) {
+        Some(slot) => {
+            slots[slot] = Some(item);
+            slot
+        }
+        None => {
+            slots.push(Some(item));
+            slots.len() - 1
+        }
+    }
 }
 
 /// A tranche's target device.
@@ -538,8 +576,7 @@ unsafe extern "C" fn tranche_formats(
 ) {
     // SAFETY: as `events`' and `bytes`'.
     let (events, bytes) = unsafe { (events(data), bytes(indices)) };
-    let listed = tranche_entries(&events.table, bytes);
-    events.tranche.formats.extend(listed);
+    add_formats(&mut events.tranche, &events.table, bytes);
 }
 
 /// The table's entries a tranche's indices name, an index past the table naming none.
@@ -1213,13 +1250,17 @@ impl DirectPlane for WaylandPlane {
             unsafe { made.destroy(buffer, DESTROY) };
             return Err("the release timeline was not imported".into());
         }
-        let id = BufferId::try_from(made.buffers.len()).map_err(|_| "too many buffers")?;
-        made.buffers.push(Some(Buffer {
-            proxy: buffer,
-            release,
-            timeline,
-            point: 0,
-        }));
+        let slot = take_slot(
+            &mut made.buffers,
+            Buffer {
+                proxy: buffer,
+                release,
+                timeline,
+                point: 0,
+            },
+        );
+        // Never past a `u32`: a slot is taken again once let go of, and the route holds a few.
+        let id = BufferId::try_from(slot).map_err(|_| "too many buffers")?;
         made.flush(display);
         Ok(id)
     }
@@ -1616,5 +1657,55 @@ mod tests {
         assert_eq!(destination((64, 0)), None);
         assert_eq!(destination((1 << 31, 32)), None);
         assert_eq!(destination((64, u32::MAX)), None);
+    }
+
+    /// A buffer takes the first slot a forgotten one left, so the plane's slots are no more than
+    /// the most buffers it held at once
+    #[test]
+    fn a_buffer_takes_the_first_slot_a_forgotten_one_left() {
+        let mut slots = Vec::new();
+        let taken: Vec<usize> = ['a', 'b', 'c'].map(|c| take_slot(&mut slots, c)).to_vec();
+        assert_eq!(taken, [0, 1, 2]);
+        slots[1] = None;
+        slots[0] = None;
+        assert_eq!(take_slot(&mut slots, 'd'), 0);
+        assert_eq!(take_slot(&mut slots, 'e'), 1);
+        assert_eq!(take_slot(&mut slots, 'f'), 3);
+        assert_eq!(slots, [Some('d'), Some('e'), Some('c'), Some('f')]);
+        for _ in 0..100 {
+            let slot = take_slot(&mut slots, 'g');
+            slots[slot] = None;
+        }
+        assert_eq!(slots.len(), 5);
+    }
+
+    /// A feedback keeps its first [`TRANCHES_MAX`] tranches, and a tranche its first
+    /// [`FORMATS_MAX`] formats however many times they are sent: what the compositor sends is not
+    /// trusted, and no more is kept than it could name
+    #[test]
+    fn a_feedback_keeps_no_more_tranches_or_formats_than_its_bounds() {
+        let mut feedback = Feedback::default();
+        for n in 0..TRANCHES_MAX + 6 {
+            let device = (u32::try_from(n).unwrap(), 0);
+            add_tranche(
+                &mut feedback,
+                Tranche {
+                    device,
+                    ..Tranche::default()
+                },
+            );
+        }
+        assert_eq!(feedback.tranches.len(), TRANCHES_MAX);
+        let last = u32::try_from(TRANCHES_MAX - 1).unwrap();
+        assert_eq!(feedback.tranches.last().map(|t| t.device), Some((last, 0)));
+        let table: Vec<(Fourcc, u64)> = (0..=u16::MAX).map(|i| (u32::from(i), 0)).collect();
+        let indices: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_ne_bytes).collect();
+        let mut tranche = Tranche::default();
+        add_formats(&mut tranche, &table, &indices[..8]);
+        add_formats(&mut tranche, &table, &indices);
+        add_formats(&mut tranche, &table, &indices);
+        assert_eq!(tranche.formats.len(), FORMATS_MAX);
+        assert_eq!(tranche.formats[..5], [(0, 0), (1, 0), (2, 0), (3, 0), (0, 0)]);
+        assert_eq!(tranche.formats.last(), Some(&(65531, 0)));
     }
 }

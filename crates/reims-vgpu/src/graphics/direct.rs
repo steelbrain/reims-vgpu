@@ -2,7 +2,8 @@
 //! presented surface the compositor can take is shown on the window's plane
 //! (`reims_vgpu_window::direct`), the surface's own dma-buf attached to a subsurface over the
 //! window, and the window's own pass into its swapchain is not run for it. Every other frame takes
-//! today's path, the pass, as before, counted by why ([`Reason`]).
+//! today's path, the pass, as before, counted by why ([`Reason`]). Each count is a frame's, or
+//! a release's; each kind's line is logged once a route.
 //!
 //! **What decides.** Each frame is decided afresh ([`DirectRoute::frame`]), by the frame's own
 //! state, which the sink knows, and by the compositor's protocol events about the plane, and by
@@ -218,6 +219,8 @@ pub(crate) struct DirectRoute {
     detached_at: Option<u64>,
     /// The serial of the compositor's latest feedback the route read.
     serial: u64,
+    /// The kinds of line the route has logged: each once a route, counted every time.
+    logged: Vec<&'static str>,
 }
 
 impl DirectRoute {
@@ -232,7 +235,18 @@ impl DirectRoute {
             off: Off::No,
             detached_at: None,
             serial: 0,
+            logged: Vec::new(),
         }
+    }
+
+    /// Whether a line of `kind` is the route's first: each kind's line is logged once a route,
+    /// as a frame may meet it again at every refresh, and counted each time.
+    fn first(&mut self, kind: &'static str) -> bool {
+        let first = !self.logged.contains(&kind);
+        if first {
+            self.logged.push(kind);
+        }
+        first
     }
 
     /// Reads the compositor's releases at `now`, a refresh `refresh` nanoseconds, and acts on a
@@ -256,14 +270,16 @@ impl DirectRoute {
                 if let Some(held) = late {
                     reims_vgpu_vulkan::answer::count_kind(LATE_CODE);
                     window_times::direct_late();
-                    log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = LATE_CODE;
-                        "the compositor has not released a surface the window's plane showed {:.1} \
-                         ms after a later one replaced it, past half a refresh: the plane is \
-                         detached, and the window draws its own frames until the compositor's \
-                         next feedback ({LATE_CODE})",
-                        held as f64 / 1e6
-                    );
+                    if self.first(LATE_CODE) {
+                        log::warn!(
+                            target: "reims_vgpu::graphics", kind:% = LATE_CODE;
+                            "the compositor has not released a surface the window's plane showed \
+                             {:.1} ms after a later one replaced it, past half a refresh: the \
+                             plane is detached, and the window draws its own frames until the \
+                             compositor's next feedback ({LATE_CODE})",
+                            held as f64 / 1e6
+                        );
+                    }
                     let detached_at = self.detach(now);
                     self.off = Off::Late {
                         serial: self.serial,
@@ -275,16 +291,19 @@ impl DirectRoute {
                 if !self.replaced.is_empty()
                     && now >= detached_at.saturating_add(refreshes(FORCE, refresh))
                 {
-                    for s in self.replaced.drain(..) {
+                    let replaced = std::mem::take(&mut self.replaced);
+                    for s in replaced {
                         self.plane.force_release(s.id, s.point);
                         reims_vgpu_vulkan::answer::count_kind(FORCED_CODE);
-                        log::warn!(
-                            target: "reims_vgpu::graphics", kind:% = FORCED_CODE;
-                            "the compositor never released a surface the window's plane showed, \
-                             two refreshes after the plane's detach: the host signalled its \
-                             release point itself, and the window draws its own frames for the \
-                             rest of the boot ({FORCED_CODE})"
-                        );
+                        if self.first(FORCED_CODE) {
+                            log::warn!(
+                                target: "reims_vgpu::graphics", kind:% = FORCED_CODE;
+                                "the compositor never released a surface the window's plane \
+                                 showed, two refreshes after the plane's detach: the host \
+                                 signalled its release point itself, and the window draws its own \
+                                 frames for the rest of the boot ({FORCED_CODE})"
+                            );
+                        }
                     }
                     self.off = Off::Forced;
                 }
@@ -326,11 +345,13 @@ impl DirectRoute {
                 self.detach(frame.now);
                 reims_vgpu_vulkan::answer::count_kind(reason.code());
                 window_times::direct_today();
-                log::info!(
-                    target: "reims_vgpu::graphics", kind:% = reason.code();
-                    "a frame the window's plane could show is drawn by the window itself ({})",
-                    reason.code()
-                );
+                if self.first(reason.code()) {
+                    log::info!(
+                        target: "reims_vgpu::graphics", kind:% = reason.code();
+                        "a frame the window's plane could show is drawn by the window itself ({})",
+                        reason.code()
+                    );
+                }
                 Took::Today(Some(reason))
             }
         }
@@ -361,13 +382,17 @@ impl DirectRoute {
         if let Some(reason) = blocked {
             return Err(reason);
         }
-        let plane = &mut self.plane;
-        let ready = self.ready.get_or_insert_with(|| plane.ready());
-        if let Err(why) = ready {
-            log::info!(
-                target: "reims_vgpu::graphics", kind:% = "window-direct-unready";
-                "the window's plane is not made: {why}"
-            );
+        if self.ready.is_none() {
+            let ready = self.plane.ready();
+            if let Err(why) = &ready {
+                log::info!(
+                    target: "reims_vgpu::graphics", kind:% = "window-direct-unready";
+                    "the window's plane is not made: {why}"
+                );
+            }
+            self.ready = Some(ready);
+        }
+        if self.ready.as_ref().is_some_and(Result::is_err) {
             return Err(Reason::NoGlobals);
         }
         let layout = candidate.layout;
@@ -402,7 +427,9 @@ impl DirectRoute {
             Some(file) => self.plane.import(std::os::fd::AsFd::as_fd(&file), &layout),
             None => Err("no file of the surface's memory".to_owned()),
         };
-        if let Err(why) = &imported {
+        if let Err(why) = &imported
+            && self.first("window-direct-import")
+        {
             log::info!(
                 target: "reims_vgpu::graphics", kind:% = "window-direct-import";
                 "the compositor did not import a surface for the window's plane: {why}"
@@ -848,5 +875,38 @@ mod tests {
             .count();
         assert_eq!(imports, 2);
         assert!(run.counted.is_empty(), "{:?}", run.counted);
+    }
+
+    /// Each kind of line the route logs is logged once a route, and counted every frame it
+    /// recurs: a plane that is not made, a frame's reason for today's path, and an import the
+    /// compositor refused, of either surface
+    #[test]
+    fn each_kind_of_line_is_logged_once_a_route_and_counted_every_frame() {
+        let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
+
+        let unready = StandIn::new(feedback(false));
+        unready.state().missing = Some("no wp_viewporter".into());
+        let run = guest(&unready, Releases::After(R / 50), 8, |_, _| {});
+        assert!(run.took.len() > 2, "{:?}", run.took);
+        assert_eq!(
+            counted(&run, Reason::NoGlobals.code()),
+            run.took.len() as u64
+        );
+        let all = logs.take();
+        let count = |text: &str| (all.iter()).filter(|(_, _, m)| m.contains(text)).count();
+        assert_eq!(count("the window's plane is not made"), 1, "{all:?}");
+        assert_eq!(count(Reason::NoGlobals.code()), 1, "{all:?}");
+
+        let refusing = StandIn::new(feedback(false));
+        refusing.state().refuses_imports = true;
+        let run = guest(&refusing, Releases::After(R / 50), 8, |_, _| {});
+        assert_eq!(
+            counted(&run, Reason::ImportRefused.code()),
+            run.took.len() as u64
+        );
+        let all = logs.take();
+        let count = |text: &str| (all.iter()).filter(|(_, _, m)| m.contains(text)).count();
+        assert_eq!(count("did not import"), 1, "{all:?}");
+        assert_eq!(count(Reason::ImportRefused.code()), 1, "{all:?}");
     }
 }
