@@ -432,7 +432,10 @@ fn wait_for_work() {
     {
         let mut queue = QUEUE.lock();
         if queue.jobs.is_empty() {
-            WORK.wait_for(&mut queue, Duration::from_millis(WAIT_MS.unsigned_abs().into()));
+            WORK.wait_for(
+                &mut queue,
+                Duration::from_millis(WAIT_MS.unsigned_abs().into()),
+            );
         }
     }
     hand_over_events();
@@ -852,7 +855,8 @@ mod tests {
     fn voluntary_switches(name: &str) -> u64 {
         for task in std::fs::read_dir("/proc/self/task").unwrap() {
             let dir = task.unwrap().path();
-            if std::fs::read_to_string(dir.join("comm")).unwrap_or_default().trim() != name {
+            let comm = std::fs::read_to_string(dir.join("comm"));
+            if comm.unwrap_or_default().trim() != name {
                 continue;
             }
             let status = std::fs::read_to_string(dir.join("status")).unwrap();
@@ -909,7 +913,8 @@ mod tests {
                 let window = unsafe { SDL_CreateWindow(c"wait".as_ptr(), 64, 64, flags) };
                 made.send(!window.is_null()).unwrap();
             });
-            assert!(at_made.recv_timeout(Duration::from_secs(5)).unwrap(), "a window made");
+            let opened = at_made.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(opened, "a window made");
             std::thread::sleep(Duration::from_millis(100));
             *SCREENS.lock() = None;
             let pushed = clock.now_mono();
@@ -928,10 +933,9 @@ mod tests {
                 SCREENS_TAKEN.wait_for(&mut screens, Duration::from_millis(10));
             }
             assert!(screens.is_some(), "a display event taken");
-            say(&format!(
-                "a window, a display event taken after us: {}",
-                clock.now_mono().saturating_duration_since(pushed).as_micros()
-            ));
+            let took = clock.now_mono().saturating_duration_since(pushed);
+            let us = took.as_micros();
+            say(&format!("a window, a display event taken after us: {us}"));
             drop(screens);
             // SAFETY: the C library's exit, which never returns.
             unsafe { exit(0) }
@@ -941,14 +945,22 @@ mod tests {
         {
             let waits = figure(&stderr, "no window, waits in 500 ms: ");
             say(&format!("no window: {waits} waits in 500 ms"));
-            assert!(waits < 20, "{waits} waits in 500 ms with no window open: {stderr}");
+            assert!(
+                waits < 20,
+                "{waits} waits in 500 ms with no window open: {stderr}"
+            );
         }
         let job = figure(&stderr, "no window, a job ran after us: ");
         say(&format!("no window: a job ran {job} us after its post"));
         assert!(job < 100_000, "a job ran {job} us after its post: {stderr}");
         let event = figure(&stderr, "a window, a display event taken after us: ");
-        say(&format!("a window: a display event taken {event} us after its push"));
-        assert!(event < 100_000, "a display event taken {event} us after its push: {stderr}");
+        say(&format!(
+            "a window: a display event taken {event} us after its push"
+        ));
+        assert!(
+            event < 100_000,
+            "a display event taken {event} us after its push: {stderr}"
+        );
     }
 
     /// With no window open, the host's quit (its quiesce's close of the exit gate, QEMU's at a

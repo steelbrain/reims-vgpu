@@ -2195,7 +2195,10 @@ mod tests {
         assert_eq!((told.0, answered(told.1)), failed);
         let lines = said_lost(reported);
         assert_eq!(lines.len(), 1, "{lines:?}");
-        let timing = device.rt().loss_timing().expect("rt's timing of the loss it was told");
+        let timing = device
+            .rt()
+            .loss_timing()
+            .expect("rt's timing of the loss it was told");
         let said = SAID_LOST.lock().clone();
         let at = said.iter().position(|line| line.contains(reported));
         let next = said.get(at.expect("the loss's line") + 1).expect("a line after the loss's");
