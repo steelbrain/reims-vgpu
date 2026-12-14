@@ -2064,6 +2064,33 @@ RTX 5080 Laptop GPU host).
 
 **Unknown**: guests before macOS 26 on `qemu-xhci`.
 
+**Measured**: the controller's interrupters. A macOS 26.7.2 guest (8 vCPUs,
+KVM on a Ryzen 7 8745H host) had its keyboard and tablet on `qemu-xhci` as
+reims-ctl gives them. Each of its MMIO accesses was traced in the host's
+kernel for 120 s at the idle desktop and for 120 s while an OpenGL scene
+rendered:
+- At QEMU's 16 interrupters (m3-max-99895), the guest puts 8 MSI-X vectors
+  to use. It completes 41.5 interrupt transfers a second, nearly all of
+  them the keyboard's, and on each one it makes 26.4 MMIO exits to QEMU,
+  all under QEMU's big lock. About 23 of them read or write the IMAN and
+  ERDP registers of the 8 interrupters it set up; the rest read USBSTS and
+  read and write a doorbell. The exits take 557 µs a transfer at idle and
+  412 µs while the scene renders.
+- With `msix=off` (m3-max-99990), every event goes to interrupter 0 on the
+  pin interrupt. The guest still walks its 8 interrupters, and reads each
+  IMAN about twice as often (interrupter 0's five times a transfer): 37.4
+  exits a transfer, 753 µs at idle.
+- With QEMU changed to show 1 or 2 interrupters (HCSPARAMS1's MaxIntrs and
+  an MSI-X table of that size; this change is not in `vendor/qemu`), the
+  guest leaves `qemu-xhci` undriven (m3-max-100114 and m3-max-100143). It
+  uses no MSI-X vector, leaves BAR 0 unmapped, and has no USB input or
+  storage. The reason is not known.
+
+reims-ctl leaves every `qemu-xhci` at QEMU's 16 interrupters, on Linux and
+Windows hosts alike. Not measured: guests on a Windows host, and arm64
+guests (reims-ctl's `vmapple-arm64` profile, whose xHCI controller is the
+`vmapple` machine's own).
+
 ### x86-64 macOS guests: USB passthrough
 
 reims-ctl gives a q35 VM the host's USB devices with QEMU's `usb-host`, on
