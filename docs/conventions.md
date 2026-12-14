@@ -421,6 +421,17 @@ repeats the ones code cites.
     `present-surface-no-texture`, a guest's present of a surface over which
     the decoder held no live texture, answered `RGFX_STATUS_INVALID_ARGUMENT`
     with nothing shown, counted apart from `rt-presents`: `graphics.rs`),
+    the direct route's of a display's window on Linux under Wayland
+    (`window-direct-path-<reason>`, a frame whose surface the window's
+    plane could show that took the window's own pass, by why: `no-globals`,
+    `other-device`, `no-format`, `pending`, an answer of the compositor's
+    the plane waits on not yet come, `import-refused`, `scanout`,
+    `late-release`, `size`, `colour`, `cursor`, `overlay`, `cpu-written`
+    and `format`; `window-direct-late-release`, a release of a surface the
+    plane showed that came late; `window-direct-unmapped`, a plane the route
+    unmapped itself, no present of the window's own having taken a late
+    release's buffer off it; and `window-direct-release-forced`, a release
+    point the host signalled itself: `graphics/direct.rs`),
     the surfaces' device
     caches' (`surface-copy-refused`, a copy of the host's own between a cache,
     its shapes, its wide home and its pages that the platform refused a
