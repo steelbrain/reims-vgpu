@@ -37,21 +37,25 @@ pick there.
 On an Intel Mac guest, About This Mac names your host's processor the way Apple names the
 processors of Intel Macs: its family, with the number of cores in front, such as "Quad-Core Intel
 Core i7". It counts your VM's CPUs rounded up to a power of two, so a VM with 3 CPUs shows
-"Quad-Core" and one with 5, 6 or 7 shows "8-Core". System Information's "Total Number of Cores"
-still shows how many CPUs the VM has. macOS only has names for the core counts Apple's Macs had,
-so where none of them had that many cores in your processor's family, About This Mac says
-"Unknown" instead. It shows a name for:
+"Quad-Core", one with 5, 6 or 7 shows "8-Core", and one with 10 or 12 shows "16-Core". System
+Information's "Total Number of Cores" still shows how many CPUs the VM has. macOS only has names
+for the core counts Apple's Macs had, so where none of them had that many cores in your
+processor's family, About This Mac says "Unknown" instead. It shows a name for:
 
 - Core i3 with 2 to 4 CPUs;
 - Core i5 and Core i7 with 2 to 8 CPUs;
 - Core i9 with 5 to 8 CPUs;
-- Xeon with 1 to 16 CPUs: Xeon up to 4, and Xeon W from 5.
+- Xeon with 1 to 8 CPUs: Xeon up to 4, and Xeon W from 5;
+- any processor with 9 to 16 CPUs, as "16-Core Intel Xeon W".
 
-So a VM with 10 CPUs on a Core i7 host, or 4 CPUs on a Core i9 host, shows "Unknown". To see the
-name, give the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half
-your host's CPUs, at least 2 and at most 8. On a Linux host with an Intel processor that has
-performance and efficiency cores, a new VM gets all the performance cores and half the efficiency
-cores instead, at most 16: 16 on a Core Ultra 9 275HX, for example.
+Apple named only its Xeon W processors with 16 cores, so a VM with 9 to 16 CPUs shows an Intel
+Xeon W whatever your processor is. With more than 16 CPUs, About This Mac says "Unknown". So does a
+VM with 4 CPUs on a Core i9 host, or 6 on a Core i3 host. To see your processor's own family, give
+the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half your host's
+CPUs, at least 2 and at most 8. On a Linux host with an Intel processor that has performance and
+efficiency cores, a new VM gets all the performance cores and half the efficiency cores instead,
+at most 16: 16 on a Core Ultra 9 275HX, for example, which About This Mac shows as "16-Core Intel
+Xeon W".
 
 macOS has names for Intel processors only. On an AMD host, About This Mac shows the Intel family
 of the same rank: a Ryzen 7 shows as a Core i7, and a Threadripper or an EPYC as a Xeon. A newer

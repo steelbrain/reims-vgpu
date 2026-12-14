@@ -1498,10 +1498,17 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         let value = crate::processor::processor_type(brand.as_deref(), vm.config.cpus);
         match crate::opencore::match_processor_type(vm, value) {
             Ok(crate::opencore::ProcessorTypeChange::Written { .. }) => {
+                let own =
+                    crate::processor::names_the_hosts_family(brand.as_deref(), vm.config.cpus);
                 progress(&match crate::processor::family_name(value) {
-                    Some(family) => format!(
+                    Some(family) if own => format!(
                         "its OpenCore image now names the processor {family}, this host's \
                          family, in About This Mac"
+                    ),
+                    Some(family) => format!(
+                        "its OpenCore image now names the processor {family} in About This \
+                         Mac, the one family Apple names at {} vCPUs",
+                        vm.config.cpus
                     ),
                     None => "its OpenCore image now leaves the processor's name in About This \
                              Mac to OpenCore, as this host's CPU states no family Apple names"

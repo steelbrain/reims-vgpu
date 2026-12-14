@@ -277,8 +277,10 @@ i5, i7 or i9 by the host's own (a Core Ultra 7 or a Ryzen 7 shows as Core i7), a
 Xeon, Threadripper or EPYC. The start writes it into the VM's OpenCore image where the image \
 holds another, as after the VM moves to another host; a processor of no such family keeps \
 OpenCore's own pick. About This Mac counts the VM's CPUs rounded up to a power of two, so 5 CPUs \
-show as 8 cores, and says Unknown where Apple has no name for that many in the family: Core i5 \
-and i7 are named at 2 to 8 CPUs, Core i9 at 5 to 8, Core i3 at 2 to 4, and a Xeon at 1 to 16.";
+show as 8 cores and 10 as 16, and says Unknown where Apple has no name for that many in the \
+family: Core i5 and i7 are named at 2 to 8 CPUs, Core i9 at 5 to 8, Core i3 at 2 to 4, and a Xeon \
+at 1 to 8. A VM of 9 to 16 CPUs shows as a 16-Core Intel Xeon W on every host, the one family \
+Apple named with 16 cores, and one of more says Unknown.";
 
 const STOP_HELP: &str = "\
 Stop presses Control-Option-Command-Power on the guest's keyboard at once, which quits macOS's \

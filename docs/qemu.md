@@ -3077,7 +3077,12 @@ guest's processor family and memory from the SMBIOS tables OpenCore makes
   family its brand string states, Intel's i3 to i9 and Core (Ultra) 3 to 9,
   Xeon, and AMD's Ryzen 3 to 9, Threadripper and EPYC by the same steps, as
   0x0909, 0x0609, 0x0709, 0x1009, and 0x0501 (up to 4 vCPUs) or 0x0F01 (from
-  5) for a Xeon; 0 for a CPU that states none. The write goes into a copy
+  5) for a Xeon; 0 for a CPU that states none. A VM of 9 to 16 vCPUs, 16
+  cores to macOS, gets 0x0F01 on every host (`XEON_W_CPUS`): Xeon W is the
+  one family the table names at 16 cores, so its guest's name is "16-Core
+  Intel Xeon W" whatever the host's family, where its own would be
+  "Unknown"; above 16 the family is the host's again, and the name
+  "Unknown". The write goes into a copy
   renamed over the image, the file's length kept. `reims-ctl` also gives the
   guest's CPU the host's brand string, `-cpu ...,model-id=`, which
   `machdep.cpu.brand_string` reads and nothing in these panes; the CPU's
