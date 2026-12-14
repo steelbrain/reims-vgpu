@@ -455,9 +455,14 @@ pub fn default_audio_backend(available: &[String], host: &crate::os::SoundHost) 
 ///   `pulse/native` ("could not connect to PulseAudio server"). It answers where that connect
 ///   succeeds and then `pulse/pid` is there: the connect comes first, so that a server systemd
 ///   holds the socket of is started before its pid file is looked for.
-/// - `alsa` opens no device there: each voice opens ALSA's `default` as it starts, and a voice
-///   whose open fails is lost alone, QEMU running on. It answers where the host has a playback
-///   device, a `pcmC<card>D<device>p` node in `/dev/snd`.
+/// - `alsa` opens no device there: each voice opens ALSA's `default` as it opens, the HDA
+///   codec's at QEMU's start, and a voice whose open fails is lost alone, QEMU running on. A
+///   guest whose output voice is lost so gets its output buffers back from virtio-snd only when
+///   it stops the stream (vendor/qemu's hw/audio/virtio-snd.c, `virtio_snd_pcm_flush`); what its
+///   audio does meanwhile is not measured. So it answers only where the host has a playback
+///   device this user may open (`SoundHost::may_open`), a `pcmC<card>D<device>p` node in
+///   `/dev/snd`: not in an ssh or service session of a user with no `audio` group, which the
+///   seat's ACL leaves out.
 /// - `sdl` reaches the host's sound through one of those three, and answers where one does.
 /// - Every other (`dsound`, `none`) answers.
 ///
@@ -469,7 +474,7 @@ pub fn sound_answers(backend: &str, host: &crate::os::SoundHost) -> bool {
     match backend {
         "pipewire" => answers("pipewire-0"),
         "pa" => answers("pulse/native") && at("pulse/pid").is_some_and(|p| p.exists()),
-        "alsa" => alsa_playback(&host.alsa_dir),
+        "alsa" => alsa_playback(&host.alsa_dir, host.may_open),
         "sdl" => HOST_SOUND.iter().any(|b| sound_answers(b, host)),
         _ => true,
     }
@@ -482,16 +487,17 @@ fn connects(path: &Path) -> bool {
     crate::os::UnixStream::connect(path).is_ok()
 }
 
-/// Whether `dir`, ALSA's device nodes, holds a playback device, a `pcmC<card>D<device>p` node.
-/// The nodes are listed, never opened: an open would take the device.
-fn alsa_playback(dir: &Path) -> bool {
+/// Whether `dir`, ALSA's device nodes, holds a playback device, a `pcmC<card>D<device>p` node,
+/// that `may_open` says this user may open. The nodes are listed, never opened: an open would
+/// take the device.
+fn alsa_playback(dir: &Path, may_open: fn(&Path) -> bool) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
     entries.flatten().any(|e| {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        name.starts_with("pcmC") && name.ends_with('p')
+        name.starts_with("pcmC") && name.ends_with('p') && may_open(&e.path())
     })
 }
 
@@ -1630,11 +1636,13 @@ echo installed
     }
 
     /// A host's sound in `dir`, which holds no sound server's socket and no ALSA device: its
-    /// runtime directory, `run` (with PulseAudio's `run/pulse`), and its ALSA devices, `snd`.
+    /// runtime directory, `run` (with PulseAudio's `run/pulse`), and its ALSA devices, `snd`,
+    /// each of which the user may open.
     fn sound_host(dir: &Path) -> crate::os::SoundHost {
         let host = crate::os::SoundHost {
             runtime_dir: Some(dir.join("run")),
             alsa_dir: dir.join("snd"),
+            may_open: |_| true,
         };
         std::fs::create_dir_all(dir.join("run").join("pulse")).unwrap();
         std::fs::create_dir_all(&host.alsa_dir).unwrap();
@@ -1659,6 +1667,33 @@ echo installed
             ..host
         };
         assert_eq!(default_audio_backend(&all, &unset), "none");
+    }
+
+    /// ALSA answers only where the user may open a listed playback node: a QEMU with ALSA's and
+    /// PulseAudio's backends, on a host with no sound server whose playback nodes the user can't
+    /// open (an ssh or service session of a user with no `audio` group, which the seat's ACL
+    /// leaves out), gets `none`, and the start says so; where it may open one of them, `alsa`.
+    #[test]
+    fn alsa_answers_only_with_a_playback_node_the_user_may_open() {
+        let dir = crate::testenv::SocketDir::new("snd-alsa");
+        let host = sound_host(&dir.0);
+        for node in ["pcmC0D3p", "pcmC1D0p"] {
+            std::fs::write(host.alsa_dir.join(node), "").unwrap();
+        }
+        let built = names(&["none", "alsa", "pa"]);
+        let shut = crate::os::SoundHost {
+            may_open: |_| false,
+            ..host.clone()
+        };
+        let chosen = default_audio_backend(&built, &shut);
+        assert_eq!(chosen, "none");
+        assert!(crate::qemu::silent_note(&chosen, &built).is_some());
+        let one = crate::os::SoundHost {
+            may_open: |p| p.ends_with("pcmC1D0p"),
+            ..host.clone()
+        };
+        assert_eq!(default_audio_backend(&built, &one), "alsa");
+        assert_eq!(default_audio_backend(&built, &host), "alsa");
     }
 
     /// Leaves at `path` the socket of a server that ended: a socket file on which nothing

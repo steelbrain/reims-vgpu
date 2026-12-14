@@ -2608,30 +2608,36 @@ guest's `wav` capture starts with 2.5 s of it. `AppleUSBAudio`, which
 macOS does ship, drives a USB audio device on the xHCI controller above
 (`-device usb-audio,audiodev=snd0,bus=xhci.0`), output only.
 
-A VM that names no backend gets one chosen at each start, from what
-answers on the host then, among the backends its QEMU was built with
+A VM that names no backend gets one chosen at each start, from what answers
+on the host then, among the backends its QEMU was built with
 (`crates/reims-ctl/src/install.rs`, `default_audio_backend`): `pipewire`
 where a connect to `$XDG_RUNTIME_DIR/pipewire-0` succeeds, then `pa` where
 one to `$XDG_RUNTIME_DIR/pulse/native` succeeds and `pulse/pid` is beside
-it, then `alsa` where `/dev/snd` lists a playback device (a
-`pcmC<card>D<device>p` node, never opened), else `none`, on which the
+it, then `alsa` where `/dev/snd` lists a playback device the user may open
+(a `pcmC<card>D<device>p` node that `access(2)` says the user may read and
+write, by its mode, group and ACL; never opened), else `none`, on which the
 guest's two devices play and record silence, and the start says so in one
 line. So a VM made on a desktop starts over ssh, and one made on a host
 with no sound gets it once a server runs there. QEMU's `pipewire` and `pa`
 exit at the audiodev's realize where their server does not answer, `pa`
 first where `pulse/pid` is missing ("could not stat pidfile", job
 `m3-max-98557`, a headless Linux host running no sound server); `alsa`
-opens a device only as a voice starts, and a voice whose open fails is
-lost alone (read from vendor/qemu's `audio/*.c`). A backend the VM names
-(`reims-ctl set NAME --audio-backend pa`, or `auto` for the default) is
-used as named, and QEMU's own error ends a start where its server does not
-answer. QEMU's meson takes libpipewire-0.3 0.3.60 or later, and the
-installer leaves the feature to configure, so on Ubuntu 22.04 (0.3.48) and
-Debian 11 (0.3.19) QEMU has no `pipewire` backend, and the default there
-is `pa` or `alsa` by the same answers. `pa`'s capture voice keeps a record
-stream only while the voice is on (vendor/qemu 1f6f4ea4), so the host's
-sound server lists QEMU as a recording client only while the guest
-records. **Measured** with the
+opens its device as each voice opens, the HDA codec's at QEMU's start, and
+a voice whose open fails is lost alone, QEMU running on; virtio-snd then
+gives the guest's output buffers back only when the guest stops the stream
+(read from vendor/qemu's `audio/*.c` and `hw/audio/virtio-snd.c`; what the
+guest's audio does meanwhile is not measured). That is why `alsa` needs a
+node the user may open: a user with no `audio` group, in an ssh or service
+session that the seat's ACL leaves out, gets `none` and its line where the
+host runs no sound server. A backend the VM names (`reims-ctl set NAME
+--audio-backend pa`, or `auto` for the default) is used as named, and
+QEMU's own error ends a start where its server does not answer. QEMU's
+meson takes libpipewire-0.3 0.3.60 or later, and the installer leaves the
+feature to configure, so on Ubuntu 22.04 (0.3.48) and Debian 11 (0.3.19)
+QEMU has no `pipewire` backend, and the default there is `pa` or `alsa` by
+the same answers. `pa`'s capture voice keeps a record stream only while the
+voice is on (vendor/qemu 1f6f4ea4), so the host's sound server lists QEMU
+as a recording client only while the guest records. **Measured** with the
 26.7.2 guest on reims-ctl's two devices and `-audiodev pa`, on an
 Iris Xe against pipewire-pulse 1.6.10, the capture named
 `auto_null.monitor` (that host has no default source), 2026-11-14

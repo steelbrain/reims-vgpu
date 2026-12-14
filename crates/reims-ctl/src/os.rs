@@ -29,6 +29,11 @@ pub struct SoundHost {
     pub runtime_dir: Option<std::path::PathBuf>,
     /// ALSA's device nodes, `/dev/snd`.
     pub alsa_dir: std::path::PathBuf,
+    /// Whether this user may open an ALSA device node to read and write it: on Linux,
+    /// `access(2)`'s answer by the node's mode, owner, group and ACL, the node not opened
+    /// ([`may_read_write`]). macOS and Windows have no `/dev/snd`, so no node is listed there and
+    /// this is never asked.
+    pub may_open: fn(&std::path::Path) -> bool,
 }
 
 impl SoundHost {
@@ -39,6 +44,7 @@ impl SoundHost {
                 .filter(|v| !v.is_empty())
                 .map(Into::into),
             alsa_dir: "/dev/snd".into(),
+            may_open: may_read_write,
         }
     }
 }
