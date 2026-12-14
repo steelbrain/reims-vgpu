@@ -891,7 +891,11 @@ impl CountsRewrite {
 
 impl Drop for CountsRewrite {
     /// The last hold stops the thread and waits for its end, under the holds' lock, so that a
-    /// hold taken meanwhile starts its thread only once this one ended: never two at once.
+    /// hold taken meanwhile starts its thread only once this one ended: never two at once. A
+    /// write in progress is waited for, with no bound but the process's exit: it is a line on
+    /// the process's stderr, so where the host has stopped reading a stderr that is a pipe, the
+    /// drop waits on that full pipe as each log line of the library's does, and a hold taken
+    /// meanwhile waits with it.
     fn drop(&mut self) {
         let mut rewriting = REWRITING.lock();
         rewriting.holds -= 1;
