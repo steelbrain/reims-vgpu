@@ -2843,7 +2843,11 @@ pub(crate) mod tests {
                 format!("{qcow2},discard=unmap"),
                 "{at}"
             );
-            assert_eq!(drive(host, version, DiskController::Nvme, false), qcow2, "{at}");
+            assert_eq!(
+                drive(host, version, DiskController::Nvme, false),
+                qcow2,
+                "{at}"
+            );
         }
         // A raw disk, whatever its first bytes read as.
         for (host, version) in [(linux(), None), (linux(), Some(3)), (windows, None)] {
@@ -2853,7 +2857,11 @@ pub(crate) mod tests {
                 format!("{raw},discard=unmap"),
                 "{at}"
             );
-            assert_eq!(drive(host, version, DiskController::Nvme, true), raw, "{at}");
+            assert_eq!(
+                drive(host, version, DiskController::Nvme, true),
+                raw,
+                "{at}"
+            );
         }
     }
 
