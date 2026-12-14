@@ -1696,10 +1696,13 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
     }
 }
 
-/// The CPU weight of the systemd user scope a VM's QEMU runs in ([`launched`]): ten times the
-/// default of 100 that the user's other units, a terminal's among them, have. Where the scope
-/// and a build each hold the CPU controller's weight, the scope gets ten shares of the CPU to
-/// the build's one while both want more than all of it, and all of it that the build leaves.
+/// The CPU weight of the systemd user scope a VM's QEMU runs in ([`launched`]): 100, the
+/// default that the user's other units, a terminal's among them, have. Asking a weight is what
+/// counts: systemd then turns the CPU controller on in the scope's slice (below), so the VM's
+/// scope and a build's scope share the CPU equally while both want more than all of it, and
+/// the VM gets all of it that the build leaves; with none asked, the kernel weighed QEMU's
+/// threads against the build's one by one, by their nices. A higher weight takes the user's
+/// own work's time for the guest's.
 ///
 /// **Measured** (2026-12-14, a Ryzen 7 8745H with 16 threads, root on iSCSI over a shared
 /// 1 GbE link, x86-64 macOS 26.7.2 on KVM with 8 vCPUs and the Radeon 780M, the boot
@@ -1707,13 +1710,15 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
 /// `cargo xtask dist` at nice 0 beside it, each in a scope of its own in one slice, the
 /// weights of the kernel's nices that ananicy-cpp gives them on CachyOS; jobs `m3-max-101106`
 /// and `m3-max-101175`): alone, Safari scrolled at 60.1 frames a second with a largest frame
-/// gap of 21 to 24 ms. Beside the build with no weight asked, as before, it scrolled at 7.2 and
-/// 3.4 with gaps of 15.6 to 20.8 s; at weight 100 at 49.9 and 47.5 with gaps of 633 and
-/// 697 ms; at 300 at 57.4 twice with gaps of 184 and 419 ms, and its autoscroll had gaps of 98
-/// and 103 ms; at 1000 at 60.0 and 59.2 with gaps of 64 and 70 ms, and at 46.0 with 2435 ms
-/// while QEMU waited on the disk 31% of the time, and its autoscroll had gaps of 377 and
-/// 127 ms. The build took 136.8 to 138.0 s alone, about 165 s beside the VM with no weight
-/// asked, and 171 to 208 s beside it at 1000.
+/// gap of 21 to 24 ms. Beside the build with no weight asked it scrolled at 7.2 and 3.4 with
+/// gaps of 15.6 to 20.8 s, and at weight 100 at 49.9 and 47.5 with gaps of 633 and 697 ms,
+/// and its autoscroll had gaps of 124 and 192 ms. Higher weights closed more of the gaps: at
+/// 300 the scroll ran at 57.4 twice with gaps of 184 and 419 ms, and its autoscroll had gaps
+/// of 98 and 103 ms; at 1000 at 60.0 and 59.2 with gaps of 64 and 70 ms, and at 46.0 with
+/// 2435 ms while QEMU waited on the disk 31% of the time, and its autoscroll had gaps of 87 to
+/// 377 ms. They cost the user's build, which is why the scope asks no more than 100: the build
+/// took 136.8 to 138.0 s alone, 163.9 and 165.9 s beside the VM with no weight asked, 166.1 and
+/// 166.7 s at 100, 163.8 and 176.8 s at 300, and 170.6 to 208.1 s at 1000.
 ///
 /// The weight takes effect where the user's manager has the CPU controller: systemd turns it on
 /// in a slice once a unit in it asks a weight. Measured on the host above, whose user manager
@@ -1722,7 +1727,7 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
 /// started, whose `cpu.weight` then read that weight. Where the manager has no CPU controller
 /// the scope has no `cpu.weight`, and QEMU shares the CPU by nice as before (inferred: no host
 /// without it was read). A start logs which ([`scope_weight_line`]).
-pub const SCOPE_CPU_WEIGHT: u32 = 1000;
+pub const SCOPE_CPU_WEIGHT: u32 = 100;
 
 /// `inv` run as `launch` says: in a scope, through `systemd-run --user --scope`, which moves
 /// itself into the new unit and then executes QEMU in its own process, with the environment it
@@ -3952,7 +3957,7 @@ mod tests {
             "--collect",
             "--unit=reims-ctl-kv-26.scope",
             "--description=reims-ctl: kv-26's QEMU",
-            "--property=CPUWeight=1000",
+            "--property=CPUWeight=100",
             "--expand-environment=no",
             "--",
             "/opt/qemu/bin/qemu-system-x86_64",
@@ -4016,7 +4021,7 @@ mod tests {
         let weight = |p: &str| (p == path).then(|| format!("{SCOPE_CPU_WEIGHT}\n"));
         assert_eq!(
             scope_weight_line(Some(&cgroup), weight),
-            "reims-ctl: the scope's CPU weight is 1000"
+            "reims-ctl: the scope's CPU weight is 100"
         );
         assert_eq!(
             scope_weight_line(Some(&cgroup), |_| None),

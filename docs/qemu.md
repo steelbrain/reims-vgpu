@@ -4315,9 +4315,9 @@ set; KVM polls a halted vCPU only while no other task wants its CPU, as the
 build's tasks do, and QEMU leaves a VM's polling to the host ("Linux hosts:
 KVM halt polling"); QEMU's `-overcommit cpu-pm=on` keeps idle vCPUs on the
 host's CPUs; KVM's paravirtual spinlocks and TLB flushes need a guest
-kernel that uses them, and macOS's does not. A higher CPU weight for QEMU's
-scope raises the VM over the user's own work, which reims-ctl's scope now
-asks (below).
+kernel that uses them, and macOS's does not. A CPU weight asked for QEMU's
+scope weighs the VM as one peer of the user's other units instead of thread
+by thread by nice, which reims-ctl's scope now asks (below).
 
 **The scope's CPU weight beside a build** (measured 2026-12-14 on the same
 Ryzen 7 8745H, with root on iSCSI over a shared 1 GbE link, x86-64 macOS
@@ -4337,14 +4337,16 @@ scroll ran at 49.9 and 47.5 with gaps of 633 and 697 ms; at 300 at 57.4
 twice with 184 and 419 ms, while QEMU waited on the disk at most 3% of the
 time; at 1000 at 60.0 and 59.2 with 64 and 70 ms, and once at 46.0 with 2.4
 s while QEMU waited on the disk 31% of the time. Safari's autoscroll stopped
-for at most 103 ms at 300 and 377 ms at 1000. Where QEMU waited on the disk
-34 to 59% of the time, as in a WebGL scene's load at 300 and at 1000, the
-host's presents stopped for up to 17.6 s. The build took 136.8 to 138.0 s
-alone, about 165 s beside the VM with no weight asked, 164 to 177 s at 300,
-and 171 to 208 s at 1000. reims-ctl's scope asks 1000
-(`runtime::SCOPE_CPU_WEIGHT`), and the start logs the cgroup's `cpu.weight`
-in the VM's `logs/qemu.log`, or a warning where it has none, as where the
-user's systemd manager has no CPU controller to give it.
+for at most 192 ms at 100, 103 ms at 300 and 377 ms at 1000. Where QEMU
+waited on the disk 34 to 59% of the time, as in a WebGL scene's load at 300
+and at 1000, the host's presents stopped for up to 17.6 s. The build took
+136.8 to 138.0 s alone, 163.9 and 165.9 s beside the VM with no weight
+asked, 166.1 and 166.7 s at 100, 163.8 and 176.8 s at 300, and 170.6 to
+208.1 s at 1000. reims-ctl's scope asks 100 (`runtime::SCOPE_CPU_WEIGHT`),
+the weight of the user's other units, as the higher weights cost the user's
+build; the start logs the cgroup's `cpu.weight` in the VM's `logs/qemu.log`,
+or a warning where it has none, as where the user's systemd manager has no
+CPU controller to give it.
 
 **A TCG run** (`-t`) runs on a Linux member. What it needs:
 - **A node** with the arm64 guests: `homelab-um870-1` holds reflink copies of
