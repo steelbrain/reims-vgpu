@@ -558,9 +558,14 @@ fn read_table(file: &File, size: usize) -> Option<Vec<(Fourcc, u64)>> {
 /// connection and the window with it, at a format and modifier the compositor did not advertise
 /// (`add`'s `invalid_format`, from version 4), a plane index past its four (`plane_idx`), a width
 /// or height under 1 (`create`'s `invalid_dimensions`) and a plane out of the dma-buf's bounds
-/// (`out_of_bounds`). The first memory plane is checked to its last row; the others to their
-/// first, as they may be subsampled, or hold a modifier's metadata, whose rows the format does not
-/// count. A plane of no stride is refused too: no layout of pixels has one.
+/// (`out_of_bounds`, "offset + stride * height goes out of dmabuf bounds"). The first memory
+/// plane is checked to its last row; the others to their first, as they may be subsampled, or
+/// hold a modifier's metadata, whose rows the format does not count. Each plane's end is checked
+/// against 32 bits as well as the dma-buf's size: `add` takes a plane's offset and stride as
+/// 32-bit `uint`s, and a compositor checks the sum in 32 bits (**inferred**, from compositors'
+/// code as remembered, not read here); a refusal wider than a compositor's own check only sends
+/// the frame to the window's own pass. A plane of no stride is refused too: no layout of pixels
+/// has one.
 fn import_refusal(layout: &PlaneLayout, size: u64, listed: bool) -> Option<String> {
     if !listed {
         return Some(format!(
@@ -580,10 +585,10 @@ fn import_refusal(layout: &PlaneLayout, size: u64, listed: bool) -> Option<Strin
         let rows = if index == 0 { layout.height } else { 1 };
         let end = (u64::from(stride).checked_mul(u64::from(rows)))
             .and_then(|bytes| bytes.checked_add(u64::from(offset)));
-        if stride == 0 || end.is_none_or(|end| end > size) {
+        if stride == 0 || end.is_none_or(|end| end > size || end > u64::from(u32::MAX)) {
             return Some(format!(
                 "memory plane {index} at {offset} with a stride of {stride} is out of a \
-                 dma-buf of {size} bytes"
+                 dma-buf of {size} bytes, or past 32 bits"
             ));
         }
     }
@@ -1980,6 +1985,25 @@ mod tests {
         events.remapped = true;
         feed(&mut events, &[0, 1]);
         assert_eq!(serial(&events), Some(3), "the remade surface's first, a change");
+    }
+
+    /// An import whose memory plane ends past 32 bits is refused, whatever the dma-buf's size:
+    /// linux-dmabuf-v1's `add` takes a plane's offset and stride as 32-bit `uint`s, and
+    /// `out_of_bounds` is "offset + stride * height goes out of dmabuf bounds"; the first plane
+    /// through its last row, the others through their first
+    #[test]
+    fn an_import_whose_plane_ends_past_32_bits_is_refused() {
+        use crate::direct::XRGB8888;
+        let big = 8 << 30;
+        let tall = PlaneLayout::single(XRGB8888, 0, (16_384, 70_000), (0, 65_536));
+        assert!(import_refusal(&tall, big, true).is_some(), "the first plane's rows");
+        let mut far = PlaneLayout::single(XRGB8888, 0, (64, 32), (0, 256));
+        far.planes = 2;
+        far.parts[1] = (u32::MAX - 10, 100);
+        assert!(import_refusal(&far, big, true).is_some(), "another plane's first row");
+        let mut near = far;
+        near.parts[1] = (u32::MAX - 100, 100);
+        assert_eq!(import_refusal(&near, big, true), None, "up to 32 bits");
     }
 
     /// An import the compositor would end the connection at is refused before any request:
