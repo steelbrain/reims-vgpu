@@ -133,7 +133,9 @@ impl Stamps {
         if std::mem::replace(&mut self.counted, true) {
             return;
         }
-        DRAWS.lock().push([signed_ns(taken, drawn), signed_ns(shown, drawn)]);
+        DRAWS
+            .lock()
+            .push([signed_ns(taken, drawn), signed_ns(shown, drawn)]);
     }
 }
 
