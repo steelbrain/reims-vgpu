@@ -150,7 +150,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | the device's `x-write-counts` property: a set to true over QMP (`qom-set`, on `/machine/peripheral/gfx` as reims-ctl names the device) has the library write its degradation counts into QEMU's log then (`rvg_write_counts`), where they changed since it last wrote them; `reims-ctl report` sets it on a running VM before it zips the VM's logs | `b057a987` |
 | the device's `x-stop-request` property: a set to true over QMP asks the guest to shut down through the device (`rvg_graphics_device_request_stop`, docs/graphics-kext/design.md, "The stop request"), and fails where the guest's driver did not take the wire's `STOP_REQUEST`; `reims-ctl stop` sets it beside the power button, a third of its timeout in | `996b026a` |
 | file-backed guest RAM (the memfd of `reims-ctl`'s VMs) mapped 2 MiB-aligned on Linux, as anonymous RAM is | `5e83e90dc2` |
-| shared file-backed guest RAM of base pages (the memfd of `reims-ctl`'s VMs) collapsed into huge pages (`MADV_COLLAPSE`) once its prealloc has run, with a line saying how much of it the collapse put on them; the device's realize fails on a Linux host below 7.2, naming its release ("Linux hosts: guest RAM's pages and the kernel's release", below) | `695ad62c`, `458f4b7b` |
+| shared file-backed guest RAM of base pages (the memfd of `reims-ctl`'s VMs) collapsed into huge pages (`MADV_COLLAPSE`), with a line saying how much of it the collapse put on them: by the prealloc's own threads, each populating its band of the RAM's whole 2 MiB units and then collapsing that band, where no `prealloc-context` places the prealloc and the kernel has `MADV_POPULATE_WRITE`, and otherwise on one thread once its prealloc has run; the device's realize fails on a Linux host below 7.2, naming its release ("Linux hosts: guest RAM's pages and the kernel's release", below) | `695ad62c`, `458f4b7b`, `3a5c026d` |
 | `isa-applesmc` answers GET_KEY_BY_INDEX, listing its keys by name and 0xb8 past the last, so the key walk macOS 15.4 and later make at boot ends ("x86-64 macOS guests: the SMC", below) | `83de566436` |
 | QMP's `screendump` in PPM, its default format, writes rows of width × 3 bytes. Upstream's wrote each row with its line buffer's stride, which pixman rounds up to 4 bytes, so a display whose width is not a multiple of 4 (a window of 3662 × 2039 pixels) read back sheared, its colours rotating from row to row; PNG's rows were right. `tests/qtest/display-screendump-test.c` dumps `bochs-display` at widths of 64, 66 and 67 | `e1360002ad` |
 | QMP's and HMP's `screendump` copy the console's surface under the BQL, then encode and write the copy on a thread of the pool with the BQL let go (`thread_pool_submit_co`), so a vCPU that touches a device the BQL guards no longer waits out the encode: a PNG of 2880x1620 takes about 120 ms on a Mac mini 2018 ("The reims-graphics device", below) | `500d30fb` |
@@ -790,10 +790,14 @@ upstream `5bf888673e0d`, read from v7.2's `drivers/dma-buf/udmabuf.c`).
 QEMU puts the guest's RAM, the memfd of `reims-ctl`'s VMs, on 2 MiB pages: it
 advises it `MADV_HUGEPAGE` (`ram_block_add`, `system/physmem.c`), as it does
 the device's RAM from the library's memory (the region, BAR 2, and each piece
-of the Shared pool), and collapses it once its prealloc has run
-(`host_memory_backend_collapse`, `backends/hostmem.c`). The backend logs one
-line saying how many of the RAM's bytes the collapse put on huge pages, in
-how long, and its first failure. The share a host gets depends on its free
+of the Shared pool), and collapses it into huge pages as it preallocates it:
+each of the prealloc's threads populates its band of the RAM, a share of its
+whole 2 MiB units, and then collapses that band
+(`qemu_prealloc_mem_collapse`, `util/oslib-posix.c`, which
+`backends/hostmem.c` calls). The backend logs one line saying how many of the
+RAM's bytes the collapse put on huge pages, in how long (the longest band's
+collapse), and its first failure, then the number of threads and how long
+their prealloc and collapse took. The share a host gets depends on its free
 memory as the VM starts, and the line says what it got.
 
 Measured on an RTX 5080 Laptop host (macos-26, 16 GiB, a drag and a UFO test, 2026-10-27),
