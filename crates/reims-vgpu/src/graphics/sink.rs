@@ -2090,6 +2090,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             }),
             _ => None,
         };
+        #[expect(
+            clippy::as_conversions,
+            reason = "a window's size in points, from its drawable's pixels and scale: a cast saturates"
+        )]
+        let size = (
+            (frame.drawable.0 as f64 / frame.scale).round() as u32,
+            (frame.drawable.1 as f64 / frame.scale).round() as u32,
+        );
         let blocked = exported.as_ref().and_then(|(surface, _)| {
             let whole = PixelRect {
                 x: 0,
@@ -2097,10 +2105,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 width: frame.drawable.0,
                 height: frame.drawable.1,
             };
-            let size = (surface.width(), surface.height()) != frame.drawable;
+            let sized = (surface.width(), surface.height()) == frame.drawable;
             let (_, color) = self.presented.color();
             let queued = (shown.as_ref()).is_some_and(|(_, _, hold)| hold.queued);
-            if frame.own_pass || size || frame.region != whole {
+            if frame.own_pass || !sized || frame.region != whole || size.0 == 0 || size.1 == 0 {
                 Some(Reason::Size)
             } else if !color.is_identity() {
                 Some(Reason::Colour)
@@ -2116,14 +2124,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 None
             }
         });
-        #[expect(
-            clippy::as_conversions,
-            reason = "a window's size in points, from its drawable's pixels and scale: a cast saturates"
-        )]
-        let size = (
-            (frame.drawable.0 as f64 / frame.scale).round() as u32,
-            (frame.drawable.1 as f64 / frame.scale).round() as u32,
-        );
         let took = route.frame(Frame {
             now,
             refresh,
@@ -3871,14 +3871,7 @@ mod tests {
 
         let (platform, draw, presented, _drawable) = rig();
         let surface = texture(&draw, BGRA8_UNORM);
-        let layout = PlaneLayout {
-            format: XRGB8888,
-            modifier: 7,
-            width: 64,
-            height: 32,
-            offset: 0,
-            stride: 256,
-        };
+        let layout = PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 256));
         fake_exported_plane(&surface, 1, layout);
         let _hold = show_held(&presented, &surface, true);
         // Two refreshes: a refresh's length is known.
@@ -3991,6 +3984,56 @@ mod tests {
         assert_eq!(stand_in.state().calls, 0, "no call of the plane");
         assert!(stand_in.requests().is_empty());
         assert_eq!(counts(), before, "nothing counted");
+    }
+
+    /// On Linux, a frame whose drawable is under a point at the window's scale takes today's
+    /// path for its size: the plane's viewport takes no destination of zero points (viewporter's
+    /// `bad_value`), and the plane is not asked
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_frame_of_no_points_takes_today_s_path_for_its_size() {
+        use reims_vgpu_window::direct::stand_in::StandIn;
+        use reims_vgpu_window::direct::{Feedback, PlaneLayout, Tranche, XRGB8888};
+
+        use super::super::direct::{DirectRoute, Reason, Took};
+        use crate::platform::fake_exported_plane;
+
+        let (_platform, draw, presented, _drawable) = rig();
+        let surface = texture(&draw, BGRA8_UNORM);
+        fake_exported_plane(
+            &surface,
+            2,
+            PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 256)),
+        );
+        let _hold = show_held(&presented, &surface, true);
+        presented.answers.refreshed();
+        presented.answers.refreshed();
+        let gpu = (226, 128);
+        let stand_in = StandIn::new(Feedback {
+            main_device: gpu,
+            tranches: vec![Tranche {
+                device: gpu,
+                formats: vec![(XRGB8888, 7)],
+                scanout: false,
+            }],
+            serial: 1,
+        });
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = move |node: (u32, u32)| Some(node == gpu);
+        let frame = PlaneFrame {
+            drawable: (64, 32),
+            scale: 200.0,
+            region: WHOLE,
+            cursor: false,
+            overlay: false,
+            own_pass: false,
+            here: &here,
+        };
+        assert_eq!(
+            draw.on_plane(&mut route, &frame),
+            Took::Today(Some(Reason::Size))
+        );
+        assert!(stand_in.requests().is_empty(), "{:?}", stand_in.requests());
     }
 
     /// The calls since `mark` whose selector starts with `prefix`.

@@ -93,7 +93,8 @@ pub(crate) enum Reason {
     Scanout,
     /// A release came late, or never came ("A release that comes late").
     LateRelease,
-    /// The frame is not the drawable's size.
+    /// The frame is not the drawable's size, or the drawable is under a point at the window's
+    /// scale, a size the plane's viewport cannot take.
     Size,
     /// The display's colour is not the identity.
     Colour,
@@ -132,7 +133,7 @@ impl Reason {
 pub(crate) struct Candidate<'a> {
     /// Its identity, the same at each present of it.
     pub(crate) key: u64,
-    /// Its one plane's layout.
+    /// Its buffer's layout.
     pub(crate) layout: PlaneLayout,
     /// A file of its memory, asked for only at its import.
     pub(crate) file: &'a dyn Fn() -> Option<OwnedFd>,
@@ -470,14 +471,8 @@ mod tests {
     const GPU: (u32, u32) = (226, 128);
 
     /// A surface's layout: 64 × 32 XRGB8888, a modifier of the GPU's.
-    const LAYOUT: PlaneLayout = PlaneLayout {
-        format: XRGB8888,
-        modifier: 0x0300_0000_0060_6014,
-        width: 64,
-        height: 32,
-        offset: 0,
-        stride: 256,
-    };
+    const LAYOUT: PlaneLayout =
+        PlaneLayout::single(XRGB8888, 0x0300_0000_0060_6014, (64, 32), (0, 256));
 
     /// The window's size.
     const SIZE: (u32, u32) = (64, 32);

@@ -148,8 +148,8 @@ pub trait ApiPlatform: Platform {
     /// `bytes_per_row` after the last. The caller has checked that `dst` holds them.
     fn read_pixels(&self, texture: &Self::Texture, dst: &mut [u8], bytes_per_row: usize);
 
-    /// The layout of the one dma-buf plane `texture`'s pixels lie on, where the platform made it
-    /// on memory a host compositor can import, and its identity, which no other texture takes
+    /// The layout of the dma-buf `texture`'s pixels lie in, every memory plane of it, where the
+    /// platform made it on memory a host compositor can import, and its identity, which no other texture takes
     /// while it lives: what a window's plane can show with no draw of the window's own
     /// (`graphics::direct`). `None` where it did not, by default: every texture on the Vulkan
     /// platform today.

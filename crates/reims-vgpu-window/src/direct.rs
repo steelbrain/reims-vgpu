@@ -33,8 +33,15 @@ pub type Fourcc = u32;
 /// Metal's `BGRA8Unorm` with its alpha not shown.
 pub const XRGB8888: Fourcc = u32::from_le_bytes(*b"XR24");
 
-/// The one plane of a dma-buf the plane imports: its format and modifier, its size in pixels, and
-/// where its pixels start in the dma-buf and how far apart its rows are.
+/// The most memory planes a buffer the plane imports has: linux-dmabuf-v1's.
+pub const MAX_PLANES: usize = 4;
+
+/// A buffer the plane imports, all of it in one dma-buf: its format and modifier, its size in
+/// pixels, and for each of its memory planes where the plane starts in the dma-buf and how far
+/// apart its rows are. A modifier may add memory planes of its own to the format's, as a
+/// compression's metadata: the count is the exporter's, its driver's for the modifier, and an
+/// import whose count does not match the format and modifier ends the compositor's connection
+/// (linux-dmabuf-v1's `incomplete`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaneLayout {
     /// Its DRM format.
@@ -45,10 +52,36 @@ pub struct PlaneLayout {
     pub width: u32,
     /// Its height in pixels.
     pub height: u32,
-    /// Where its first pixel is in the dma-buf, in bytes.
-    pub offset: u32,
-    /// Its rows' pitch, in bytes.
-    pub stride: u32,
+    /// How many memory planes it has, 1 to [`MAX_PLANES`].
+    pub planes: u32,
+    /// Each memory plane's offset in the dma-buf and its rows' pitch, in bytes: the first
+    /// `planes` of them.
+    pub parts: [(u32, u32); MAX_PLANES],
+}
+
+impl PlaneLayout {
+    /// A buffer of one memory plane, at `offset` in the dma-buf, its rows `stride` bytes apart.
+    pub const fn single(
+        format: Fourcc,
+        modifier: u64,
+        (width, height): (u32, u32),
+        (offset, stride): (u32, u32),
+    ) -> PlaneLayout {
+        PlaneLayout {
+            format,
+            modifier,
+            width,
+            height,
+            planes: 1,
+            parts: [(offset, stride), (0, 0), (0, 0), (0, 0)],
+        }
+    }
+
+    /// Its memory planes' offsets and pitches: the first `planes`, at most [`MAX_PLANES`].
+    pub fn parts(&self) -> &[(u32, u32)] {
+        let n = usize::try_from(self.planes).unwrap_or(MAX_PLANES).min(MAX_PLANES);
+        &self.parts[..n]
+    }
 }
 
 /// A tranche of the compositor's dma-buf feedback for the plane's surface: the formats and
@@ -102,13 +135,15 @@ pub trait DirectPlane: Send {
 
     /// Imports the dma-buf `fd` of `layout` as a buffer the plane can show, waiting for the
     /// compositor's answer: its number where the compositor made it (`created`), why not where it
-    /// did not (`failed`, or no answer).
+    /// did not (`failed`, or no answer), or where the import would be a protocol error, which
+    /// would end the connection the window shares, and is not asked (a format and modifier the
+    /// feedback does not list, a size under 1, a memory plane out of the dma-buf).
     fn import(&mut self, fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String>;
 
     /// Shows buffer `id` over the window, scaled to `size` (the window's size in its surface's
     /// own units, a point each), its acquire point signalled now: the point of its release
     /// timeline the compositor signals once it reads the buffer no more, `None` where the show
-    /// was not made.
+    /// was not made, as at a side of `size` of 0, which the compositor's viewport refuses.
     fn show(&mut self, id: BufferId, size: (u32, u32)) -> Option<u64>;
 
     /// Whether `id`'s release `point` is signalled.

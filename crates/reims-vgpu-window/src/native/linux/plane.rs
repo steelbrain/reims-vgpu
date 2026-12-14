@@ -40,7 +40,7 @@ use sdl3_sys::everything::{
 };
 
 use super::syncobj::{Timeline, render_node_of};
-use crate::direct::{BufferId, DirectPlane, Feedback, Fourcc, PlaneLayout, Tranche};
+use crate::direct::{BufferId, DirectPlane, Feedback, Fourcc, MAX_PLANES, PlaneLayout, Tranche};
 
 /// The highest version of `wl_compositor` bound: 4 gives the surface's `damage_buffer`.
 const COMPOSITOR_VERSION: u32 = 4;
@@ -425,6 +425,66 @@ fn read_table(file: &File, size: usize) -> Option<Vec<(Fourcc, u64)>> {
         }
     }
     Some(parse_table(&bytes[..read]))
+}
+
+/// Why the compositor would end the connection at an import of `layout` from a dma-buf of
+/// `size` bytes, where `listed` says whether the plane's feedback lists its format with its
+/// modifier; `None` where it would not. linux-dmabuf-v1 raises a protocol error, which ends SDL's
+/// connection and the window with it, at a format and modifier the compositor did not advertise
+/// (`add`'s `invalid_format`, from version 4), a plane index past its four (`plane_idx`), a width
+/// or height under 1 (`create`'s `invalid_dimensions`) and a plane out of the dma-buf's bounds
+/// (`out_of_bounds`). The first memory plane is checked to its last row; the others to their
+/// first, as they may be subsampled, or hold a modifier's metadata, whose rows the format does not
+/// count. A plane of no stride is refused too: no layout of pixels has one.
+fn import_refusal(layout: &PlaneLayout, size: u64, listed: bool) -> Option<String> {
+    if !listed {
+        return Some(format!(
+            "the compositor lists no format {:#x} with modifier {:#x}",
+            layout.format, layout.modifier
+        ));
+    }
+    let planes = usize::try_from(layout.planes).ok();
+    if !planes.is_some_and(|n| (1..=MAX_PLANES).contains(&n)) {
+        return Some(format!("{} memory planes", layout.planes));
+    }
+    let side = |n: u32| i32::try_from(n).is_ok_and(|n| n >= 1);
+    if !side(layout.width) || !side(layout.height) {
+        return Some(format!("a size of {} x {}", layout.width, layout.height));
+    }
+    for (index, &(offset, stride)) in layout.parts().iter().enumerate() {
+        let rows = if index == 0 { layout.height } else { 1 };
+        let end = (u64::from(stride).checked_mul(u64::from(rows)))
+            .and_then(|bytes| bytes.checked_add(u64::from(offset)));
+        if stride == 0 || end.is_none_or(|end| end > size) {
+            return Some(format!(
+                "memory plane {index} at {offset} with a stride of {stride} is out of a \
+                 dma-buf of {size} bytes"
+            ));
+        }
+    }
+    None
+}
+
+/// The viewport's destination for a size in points, where the compositor takes it: viewporter's
+/// `set_destination` raises `bad_value`, which ends SDL's connection, at a side of zero or less
+/// (bar -1 x -1, which unsets the destination). `None` at a side of 0 or past an `int`.
+fn destination((width, height): (u32, u32)) -> Option<(i32, i32)> {
+    let side = |n: u32| i32::try_from(n).ok().filter(|n| *n >= 1);
+    Some((side(width)?, side(height)?))
+}
+
+/// The size of the dma-buf `fd` is a file of, in bytes: a dma-buf's file seeks to its end to
+/// answer it, and back to its start, the one other seek it takes.
+fn dma_buf_size(fd: BorrowedFd<'_>) -> Result<u64, String> {
+    use std::io::{Seek as _, SeekFrom};
+    let mut file = File::from(
+        fd.try_clone_to_owned()
+            .map_err(|e| format!("the dma-buf's file was not duplicated: {e}"))?,
+    );
+    let size = (file.seek(SeekFrom::End(0)))
+        .map_err(|e| format!("the dma-buf's size is not known: {e}"))?;
+    let _ = file.seek(SeekFrom::Start(0));
+    Ok(size)
 }
 
 /// The entries of a format table's bytes (`read_table`).
@@ -1046,6 +1106,11 @@ impl DirectPlane for WaylandPlane {
     fn import(&mut self, fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String> {
         let display = self.display;
         let made = self.made().ok_or("the plane is not made")?;
+        let listed = (made.events().feedback.as_ref())
+            .is_some_and(|f| f.listing(layout.format, layout.modifier).next().is_some());
+        if let Some(why) = import_refusal(layout, dma_buf_size(fd)?, listed) {
+            return Err(why);
+        }
         if made.acquire.is_none() {
             let device = (made.events().feedback.as_ref())
                 .map(|f| f.main_device)
@@ -1086,25 +1151,29 @@ impl DirectPlane for WaylandPlane {
             made.events().failed = false;
             let events = made.events.cast::<c_void>();
             (client.add_listener)(params, (&raw const PARAMS_LISTENER).cast(), events);
-            let mut add = [
-                Argument { h: fd.as_raw_fd() },
-                Argument { u: 0 },
-                Argument { u: layout.offset },
-                Argument { u: layout.stride },
-                Argument {
-                    u: (layout.modifier >> 32) as u32,
-                },
-                Argument {
-                    u: (layout.modifier & 0xffff_ffff) as u32,
-                },
-            ];
-            made.call(
-                params,
-                PARAMS_ADD,
-                std::ptr::null(),
-                FEEDBACK_VERSION,
-                &mut add,
-            );
+            // One `add` a memory plane, each with the dma-buf's file, which libwayland
+            // duplicates as it sends it.
+            for (index, &(offset, stride)) in (0_u32..).zip(layout.parts()) {
+                let mut add = [
+                    Argument { h: fd.as_raw_fd() },
+                    Argument { u: index },
+                    Argument { u: offset },
+                    Argument { u: stride },
+                    Argument {
+                        u: (layout.modifier >> 32) as u32,
+                    },
+                    Argument {
+                        u: (layout.modifier & 0xffff_ffff) as u32,
+                    },
+                ];
+                made.call(
+                    params,
+                    PARAMS_ADD,
+                    std::ptr::null(),
+                    FEEDBACK_VERSION,
+                    &mut add,
+                );
+            }
             let mut create = [
                 Argument {
                     i: i32::try_from(layout.width).unwrap_or(i32::MAX),
@@ -1157,16 +1226,10 @@ impl DirectPlane for WaylandPlane {
 
     fn show(&mut self, id: BufferId, size: (u32, u32)) -> Option<u64> {
         let display = self.display;
+        let (width, height) = destination(size)?;
         let made = self.made()?;
         if made.size != Some(size) {
-            let mut args = [
-                Argument {
-                    i: i32::try_from(size.0).unwrap_or(i32::MAX),
-                },
-                Argument {
-                    i: i32::try_from(size.1).unwrap_or(i32::MAX),
-                },
-            ];
+            let mut args = [Argument { i: width }, Argument { i: height }];
             // SAFETY: the plane's live viewport and surface; a region of its own queue.
             unsafe {
                 made.call(
@@ -1491,5 +1554,67 @@ mod tests {
         assert_eq!(second.serial, 2);
         assert_eq!(second.main_device, (226, 128), "kept");
         assert_eq!(second.tranches.len(), 1, "afresh");
+    }
+
+    /// An import the compositor would end the connection at is refused before any request:
+    /// a format and modifier its feedback does not list (linux-dmabuf-v1's `invalid_format`),
+    /// a width or height under 1 or past an `int` (`invalid_dimensions`), no memory plane or
+    /// more than four, and a memory plane out of the dma-buf's bounds (`out_of_bounds`): its
+    /// offset or one row past the dma-buf, or the first plane's rows past it. One that fits is
+    /// not refused
+    #[test]
+    fn an_import_that_would_end_the_connection_is_refused_before_any_request() {
+        use crate::direct::XRGB8888;
+        let good = PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 256));
+        let size = 256 * 32;
+        assert_eq!(import_refusal(&good, size, true), None);
+        let two = PlaneLayout {
+            planes: 2,
+            parts: [(0, 256), (256 * 32, 64), (0, 0), (0, 0)],
+            ..good
+        };
+        assert_eq!(import_refusal(&two, size + 64, true), None);
+        let refused = |layout: PlaneLayout, size: u64, listed: bool, what: &str| {
+            assert!(import_refusal(&layout, size, listed).is_some(), "{what}");
+        };
+        refused(good, size, false, "a pair the feedback does not list");
+        refused(good, size - 1, true, "the first plane's rows one byte past the dma-buf");
+        refused(good, 0, true, "an empty dma-buf");
+        refused(PlaneLayout { width: 0, ..good }, size, true, "no width");
+        refused(PlaneLayout { height: 0, ..good }, size, true, "no height");
+        refused(PlaneLayout { width: 1 << 31, ..good }, u64::MAX, true, "a width past an int");
+        refused(PlaneLayout { height: 1 << 31, ..good }, u64::MAX, true, "a height past an int");
+        refused(PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 0)), size, true, "no stride");
+        refused(
+            PlaneLayout::single(XRGB8888, 7, (64, 32), (u32::MAX, 256)),
+            size,
+            true,
+            "an offset past the dma-buf",
+        );
+        refused(PlaneLayout { planes: 0, ..good }, size, true, "no memory plane");
+        refused(PlaneLayout { planes: 5, ..good }, size, true, "five memory planes");
+        refused(two, size + 63, true, "the second plane's row one byte past the dma-buf");
+        refused(
+            PlaneLayout {
+                parts: [(0, 256), (u32::MAX, 64), (0, 0), (0, 0)],
+                ..two
+            },
+            size + 64,
+            true,
+            "the second plane's offset past the dma-buf",
+        );
+    }
+
+    /// The viewport's destination is a size the compositor takes: each of its sides 1 to an
+    /// `int`'s most, as viewporter's `set_destination` raises `bad_value`, fatal to SDL's
+    /// display, at zero or a negative side; another is never set
+    #[test]
+    fn a_viewport_destination_a_compositor_refuses_is_never_set() {
+        assert_eq!(destination((64, 32)), Some((64, 32)));
+        assert_eq!(destination((1, i32::MAX.unsigned_abs())), Some((1, i32::MAX)));
+        assert_eq!(destination((0, 32)), None);
+        assert_eq!(destination((64, 0)), None);
+        assert_eq!(destination((1 << 31, 32)), None);
+        assert_eq!(destination((64, u32::MAX)), None);
     }
 }

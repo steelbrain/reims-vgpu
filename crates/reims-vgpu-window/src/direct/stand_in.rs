@@ -190,14 +190,7 @@ mod tests {
     use crate::direct::{Tranche, XRGB8888};
 
     /// A layout of 8 × 4 XRGB8888.
-    const LAYOUT: PlaneLayout = PlaneLayout {
-        format: XRGB8888,
-        modifier: 0,
-        width: 8,
-        height: 4,
-        offset: 0,
-        stride: 32,
-    };
+    const LAYOUT: PlaneLayout = PlaneLayout::single(XRGB8888, 0, (8, 4), (0, 32));
 
     /// A file to stand for a dma-buf.
     fn file() -> std::fs::File {
