@@ -57,7 +57,9 @@
 //! holds
 //! nothing on the plane draws no frame and makes no look while the guest presents nothing: what
 //! the compositor sends meanwhile is taken at its next frame. The host's summary gives the most
-//! events, and the most format tables, one take took.
+//! events, and the most format tables, one take took; and, where the compositor lists
+//! `wp_presentation`, the presents of the plane's commits the takes learned of, their count and
+//! their times from their commits. Nothing decides by them.
 //!
 //! **When the route looks.** The route reads the compositor's releases when it is asked
 //! ([`DirectRoute::tick`]): at each frame the window draws, and, while it waits on a release, at
@@ -492,13 +494,16 @@ impl DirectRoute {
 
     /// Takes the compositor's events, whatever the frame or look takes, once the plane was asked
     /// for: its queue holds each until it is taken, so none piles up while frames skip the plane
-    /// (the module doc, "Events"); the most one take took goes to the host's summary.
+    /// (the module doc, "Events"); the most one take took, and the presents of the plane's commits
+    /// it learned of, go to the host's summary, which nothing here reads.
     fn take_events(&mut self) {
         if !self.asked {
             return;
         }
         let taken = self.plane.take_events();
         window_times::direct_taken(taken.events, taken.tables);
+        let presented = taken.presented;
+        window_times::direct_presented(presented.count, presented.nanos, presented.longest);
     }
 
     /// Decides `frame`, and shows it on the plane where it takes it (the module doc).
@@ -1443,6 +1448,50 @@ mod tests {
         stand_in.send_feedback(feedback(false));
         assert!(route.look(2 * R, R).0.is_some(), "the route waits");
         assert_eq!(stand_in.state().untaken, 0, "a look");
+    }
+
+    /// The compositor's presents of the plane's commits reach the summary, their count and their
+    /// times after their commits, and nothing else: a route whose compositor presents its commits
+    /// takes each frame and look, and asks the plane each request, as one whose compositor says
+    /// nothing of them
+    #[test]
+    fn a_presented_time_reaches_the_summary_and_no_decision() {
+        window_times::count();
+        let mut runs = Vec::new();
+        for presents in [false, true] {
+            let stand_in = StandIn::new(feedback(false));
+            let (mut route, _first, lives) = shown_twice(&stand_in);
+            let _ = window_times::take();
+            if presents {
+                stand_in.present(4_000_000);
+                stand_in.present(9_000_000);
+            }
+            for (id, point) in stand_in.held() {
+                stand_in.release(id, point);
+            }
+            let took = a_frame(&mut route, 3 * R, 1, &lives[0], None);
+            if presents {
+                stand_in.present(6_000_000);
+            }
+            let looked = route.look(3 * R + R / 2, R);
+            let period = window_times::take();
+            runs.push((took, looked, stand_in.requests(), period.plane_presented));
+        }
+        let [(took, looked, requests, none), (took_p, looked_p, requests_p, presented)] = &runs[..]
+        else {
+            unreachable!()
+        };
+        assert_eq!(*took, Took::Plane);
+        assert_eq!((took, looked, requests), (took_p, looked_p, requests_p));
+        assert_eq!(*none, window_times::Spans::default());
+        assert_eq!(
+            *presented,
+            window_times::Spans {
+                count: 3,
+                total: std::time::Duration::from_millis(19),
+                longest: std::time::Duration::from_millis(9),
+            }
+        );
     }
 
     /// The buffers the stand-in imported, in order.

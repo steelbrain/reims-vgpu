@@ -130,6 +130,31 @@ pub struct Taken {
     pub events: u64,
     /// The format tables among them, each a file the plane read and closed.
     pub tables: u64,
+    /// The plane's commits the compositor said it presented, where it lists `wp_presentation`.
+    pub presented: Presented,
+}
+
+/// The plane's commits the compositor said it presented (`wp_presentation_feedback.presented`):
+/// their count, and each one's time from its commit to its present on the compositor's
+/// presentation clock, in nanoseconds, in all and the longest. For the host's summary alone:
+/// nothing decides by it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Presented {
+    /// How many.
+    pub count: u64,
+    /// Their times from their commits, in all.
+    pub nanos: u64,
+    /// The longest.
+    pub longest: u64,
+}
+
+impl Presented {
+    /// One more, presented `nanos` after its commit.
+    pub fn add(&mut self, nanos: u64) {
+        self.count += 1;
+        self.nanos = self.nanos.saturating_add(nanos);
+        self.longest = self.longest.max(nanos);
+    }
 }
 
 /// A plane the compositor shows a buffer on over the window (the module doc). Each call is made
@@ -150,7 +175,9 @@ pub trait DirectPlane: Send {
     /// Takes the compositor's events read so far, waiting for none, and answers how many it took
     /// and how many format tables' files among them: the plane's own queue holds each event the
     /// compositor sends until it is taken, so the route takes them at every frame and look,
-    /// whatever the frame takes. None before the plane is asked for.
+    /// whatever the frame takes. None before the plane is asked for. With them, the plane's
+    /// commits the compositor said it presented since the take before, whichever call took
+    /// their events.
     fn take_events(&mut self) -> Taken;
 
     /// Asks the compositor to import the dma-buf `fd` of `layout` as a buffer the plane can show,

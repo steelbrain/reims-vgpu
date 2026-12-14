@@ -21,7 +21,12 @@
 //! **What it binds.** `wl_compositor` (up to version 4, for `damage_buffer`),
 //! `wl_subcompositor`, `wp_viewporter`, `zwp_linux_dmabuf_v1` from version 4 (a surface's
 //! feedback) and `wp_linux_drm_syncobj_manager_v1`; a compositor that lists any of them not makes
-//! no plane, and `ready` names what it lacks.
+//! no plane, and `ready` names what it lacks. `wp_presentation` (version 1) is bound where the
+//! compositor lists it, and a compositor that lists it not makes the plane all the same: each
+//! show asks when its commit is presented, once the compositor's presentation clock came, and the
+//! time from the commit, read on that clock, to the present it reports goes to the host's summary
+//! ([`crate::direct::Presented`]), at most [`PRESENTATIONS_MAX`] asks waiting at once. Nothing
+//! decides by it.
 //!
 //! **The surface's feedback** is the plane surface's own (`get_surface_feedback`): its format
 //! table, main device and tranches, each tranche's target device, formats (indices into the
@@ -57,7 +62,9 @@ use sdl3_sys::everything::{
 };
 
 use super::syncobj::{Timeline, render_node_of};
-use crate::direct::{BufferId, DirectPlane, Feedback, Fourcc, MAX_PLANES, PlaneLayout, Tranche};
+use crate::direct::{
+    BufferId, DirectPlane, Feedback, Fourcc, MAX_PLANES, PlaneLayout, Presented, Tranche,
+};
 
 /// The calls of libwayland-client the plane makes beyond the feedback's read's ([`Client`], which
 /// it reaches through these), and the core protocol's interfaces it makes objects of, the
@@ -162,6 +169,15 @@ const CREATE_PARAMS: u32 = 1;
 /// `zwp_linux_buffer_params_v1`'s `add` and `create`.
 const PARAMS_ADD: u32 = 1;
 const PARAMS_CREATE: u32 = 2;
+/// `wp_presentation.feedback`'s opcode.
+const PRESENT_FEEDBACK: u32 = 1;
+
+/// The version of `wp_presentation` bound: 1, whose `presented` gives the time the plane reads.
+const PRESENTATION_VERSION: u32 = 1;
+
+/// The most presentation feedbacks the plane keeps waiting for their answers: a show past them
+/// asks none, so a compositor that answers none holds no more.
+const PRESENTATIONS_MAX: usize = 16;
 
 /// `wp_viewporter`'s requests.
 static VIEWPORTER_METHODS: Table<[Message; 2]> = Table([
@@ -306,6 +322,73 @@ static SYNCOBJ_SURFACE: Table<Interface> = Table(Interface {
     events: std::ptr::null(),
 });
 
+/// `wp_presentation`'s requests.
+static PRESENTATION_METHODS: Table<[Message; 2]> = Table([
+    Message {
+        name: c"destroy".as_ptr(),
+        signature: c"".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"feedback".as_ptr(),
+        signature: c"on".as_ptr(),
+        types: PRESENT_FEEDBACK_TYPES.0.as_ptr(),
+    },
+]);
+
+/// `feedback`'s argument types: the surface (any), and the new feedback.
+static PRESENT_FEEDBACK_TYPES: Table<[*const Interface; 2]> =
+    Table([std::ptr::null(), &raw const PRESENTATION_FEEDBACK.0]);
+
+/// `wp_presentation`'s one event.
+static PRESENTATION_EVENTS: Table<[Message; 1]> = Table([Message {
+    name: c"clock_id".as_ptr(),
+    signature: c"u".as_ptr(),
+    types: NO_TYPES.0.as_ptr(),
+}]);
+
+/// `wp_presentation`.
+static PRESENTATION: Table<Interface> = Table(Interface {
+    name: c"wp_presentation".as_ptr(),
+    version: PRESENTATION_VERSION as c_int,
+    method_count: 2,
+    methods: PRESENTATION_METHODS.0.as_ptr(),
+    event_count: 1,
+    events: PRESENTATION_EVENTS.0.as_ptr(),
+});
+
+/// `wp_presentation_feedback`'s events.
+static PRESENTATION_FEEDBACK_EVENTS: Table<[Message; 3]> = Table([
+    Message {
+        name: c"sync_output".as_ptr(),
+        signature: c"o".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"presented".as_ptr(),
+        signature: c"uuuuuuu".as_ptr(),
+        types: PRESENTED_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"discarded".as_ptr(),
+        signature: c"".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+]);
+
+/// `presented`'s argument types: seven numbers.
+static PRESENTED_TYPES: Table<[*const Interface; 7]> = Table([std::ptr::null(); 7]);
+
+/// `wp_presentation_feedback`, which has no request.
+static PRESENTATION_FEEDBACK: Table<Interface> = Table(Interface {
+    name: c"wp_presentation_feedback".as_ptr(),
+    version: PRESENTATION_VERSION as c_int,
+    method_count: 0,
+    methods: std::ptr::null(),
+    event_count: 3,
+    events: PRESENTATION_FEEDBACK_EVENTS.0.as_ptr(),
+});
+
 /// `zwp_linux_buffer_params_v1`'s requests made: `destroy`, `add` and `create`.
 static PARAMS_METHODS: Table<[Message; 3]> = Table([
     Message {
@@ -364,6 +447,7 @@ struct Globals {
     viewporter: Option<(u32, u32)>,
     dmabuf: Option<(u32, u32)>,
     syncobj: Option<(u32, u32)>,
+    presentation: Option<(u32, u32)>,
     /// The `sync` asked after the registry is done: every global the registry had is listed.
     listed: bool,
 }
@@ -399,6 +483,7 @@ unsafe extern "C" fn global(
         b"wp_viewporter" => &mut globals.viewporter,
         b"zwp_linux_dmabuf_v1" => &mut globals.dmabuf,
         b"wp_linux_drm_syncobj_manager_v1" => &mut globals.syncobj,
+        b"wp_presentation" => &mut globals.presentation,
         _ => return,
     };
     *slot = Some((name, version));
@@ -426,6 +511,50 @@ struct Events {
     /// The plane's surface was unmapped since the last feedback: the next is the remade
     /// surface's first.
     remapped: bool,
+    /// The compositor's presentation clock (`wp_presentation.clock_id`), once it came.
+    clock: Option<u32>,
+    /// The presentation feedbacks asked and not yet answered: each proxy, and its commit's time
+    /// on the presentation clock, in nanoseconds.
+    presentations: Vec<(*mut c_void, u64)>,
+    /// The commits presented since the last take of the plane's events.
+    presented: Presented,
+}
+
+impl Events {
+    /// Presentation `feedback` is answered: presented at `at` on the presentation clock, its time
+    /// after its commit counted, or discarded (`None`), counting nothing. Held no more.
+    fn answered(&mut self, feedback: *mut c_void, at: Option<u64>) {
+        let Some(i) = (self.presentations.iter()).position(|(p, _)| *p == feedback) else {
+            return;
+        };
+        let (_, committed) = self.presentations.swap_remove(i);
+        if let Some(at) = at {
+            self.presented.add(at.saturating_sub(committed));
+        }
+    }
+}
+
+/// The time `presented` gives, in nanoseconds: its seconds' high and low words, and its
+/// nanoseconds.
+fn presented_at(sec_hi: u32, sec_lo: u32, nsec: u32) -> u64 {
+    let seconds = (u64::from(sec_hi) << 32) | u64::from(sec_lo);
+    (seconds.saturating_mul(1_000_000_000)).saturating_add(u64::from(nsec))
+}
+
+/// The time on `clock`, a `clockid_t` the compositor named, in nanoseconds; `None` where it cannot
+/// be read.
+fn clock_now(clock: u32) -> Option<u64> {
+    let id = libc::clockid_t::try_from(clock).ok()?;
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a timespec of our own, written by the call.
+    if unsafe { libc::clock_gettime(id, &mut now) } != 0 {
+        return None;
+    }
+    let (seconds, nanos) = (u64::try_from(now.tv_sec).ok()?, u64::try_from(now.tv_nsec).ok()?);
+    Some(seconds.saturating_mul(1_000_000_000).saturating_add(nanos))
 }
 
 /// The compositor's answer to an import, which its params' listener writes.
@@ -450,6 +579,20 @@ struct FeedbackListener {
     tranche_target_device: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Array),
     tranche_formats: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Array),
     tranche_flags: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
+}
+
+/// `wp_presentation_listener`.
+#[repr(C)]
+struct PresentationListener {
+    clock_id: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
+}
+
+/// `wp_presentation_feedback_listener`.
+#[repr(C)]
+struct PresentedListener {
+    sync_output: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+    presented: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, u32, u32, u32, u32, u32),
+    discarded: unsafe extern "C" fn(*mut c_void, *mut c_void),
 }
 
 /// `zwp_linux_buffer_params_v1_listener`.
@@ -808,6 +951,64 @@ unsafe fn orphan_answered(answer: *mut Answer, params: *mut c_void, buffer: *mut
 
 static PARAMS_LISTENER: ParamsListener = ParamsListener { created, failed };
 
+/// The compositor's presentation clock.
+unsafe extern "C" fn clock_id(data: *mut c_void, _presentation: *mut c_void, clock: u32) {
+    // SAFETY: `data` is the plane's `Events` (`events`).
+    unsafe { events(data) }.clock = Some(clock);
+}
+
+static PRESENTATION_LISTENER: PresentationListener = PresentationListener { clock_id };
+
+/// The output a commit of the plane's is presented on: not read.
+unsafe extern "C" fn sync_output(_: *mut c_void, _: *mut c_void, _: *mut c_void) {}
+
+/// A commit of the plane's is presented at the time given, on the presentation clock: its time
+/// after the commit is counted, and its feedback goes, as the event ends it.
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn presented(
+    data: *mut c_void,
+    feedback: *mut c_void,
+    sec_hi: u32,
+    sec_lo: u32,
+    nsec: u32,
+    _refresh: u32,
+    _seq_hi: u32,
+    _seq_lo: u32,
+    _flags: u32,
+) {
+    // SAFETY: `data` is the plane's `Events`, and `feedback` its proxy, which the event ends.
+    unsafe { answered(data, feedback, Some(presented_at(sec_hi, sec_lo, nsec))) };
+}
+
+/// A commit of the plane's is not presented: its feedback goes, as the event ends it, counting
+/// nothing.
+unsafe extern "C" fn discarded(data: *mut c_void, feedback: *mut c_void) {
+    // SAFETY: as `presented`'s.
+    unsafe { answered(data, feedback, None) };
+}
+
+/// Presentation `feedback` is answered, presented at `at` or discarded: counted
+/// ([`Events::answered`]), and its proxy destroyed.
+///
+/// # Safety
+///
+/// `data` is the plane's `Events` (`events`), and `feedback` a proxy of the plane's whose answer
+/// this is, used no more.
+unsafe fn answered(data: *mut c_void, feedback: *mut c_void, at: Option<u64>) {
+    // SAFETY: the caller's.
+    unsafe { events(data) }.answered(feedback, at);
+    if let Some(client) = calls() {
+        // SAFETY: the caller's; `wp_presentation_feedback` has no destructor request.
+        unsafe { (client.proxy_destroy)(feedback) };
+    }
+}
+
+static PRESENTED_LISTENER: PresentedListener = PresentedListener {
+    sync_output,
+    presented,
+    discarded,
+};
+
 /// The window's plane on Wayland (the module doc), over SDL's window's surface.
 pub(crate) struct WaylandPlane {
     /// SDL's display.
@@ -869,6 +1070,8 @@ struct Made {
     viewporter: *mut c_void,
     dmabuf: *mut c_void,
     syncobj: *mut c_void,
+    /// `wp_presentation`, where the compositor lists it; null where not.
+    presentation: *mut c_void,
     /// The plane's own surface, its subsurface, viewport, syncobj surface and feedback.
     surface: *mut c_void,
     subsurface: *mut c_void,
@@ -1107,6 +1310,50 @@ impl Made {
         }
     }
 
+    /// Asks the compositor when the commit about to be made is presented, where it lists
+    /// `wp_presentation` and its clock came, and fewer than [`PRESENTATIONS_MAX`] asks wait: for
+    /// the host's summary alone (the module doc, "What it binds").
+    fn ask_presented(&mut self) {
+        let surface = self.surface;
+        let presentation = self.presentation;
+        let events = self.events();
+        let Some(clock) = events.clock.filter(|_| !presentation.is_null()) else {
+            return;
+        };
+        if events.presentations.len() >= PRESENTATIONS_MAX {
+            return;
+        }
+        let Some(committed) = clock_now(clock) else {
+            return;
+        };
+        let mut args = [
+            Argument { o: surface },
+            Argument {
+                o: std::ptr::null_mut(),
+            },
+        ];
+        // SAFETY: the plane's bound presentation and live surface; the feedback is of the plane's
+        // queue, destroyed at its answer or at the plane's drop.
+        let feedback = unsafe {
+            self.call(
+                presentation,
+                PRESENT_FEEDBACK,
+                &raw const PRESENTATION_FEEDBACK.0,
+                PRESENTATION_VERSION,
+                &mut args,
+            )
+        };
+        if feedback.is_null() {
+            return;
+        }
+        let data = self.events.cast::<c_void>();
+        // SAFETY: the new feedback, and the plane's events, which outlive its queue's dispatches.
+        unsafe {
+            (self.client.add_listener)(feedback, (&raw const PRESENTED_LISTENER).cast(), data)
+        };
+        self.events().presentations.push((feedback, committed));
+    }
+
     /// Sends what was asked.
     fn flush(&self, display: *mut c_void) {
         // SAFETY: SDL's live display.
@@ -1254,6 +1501,7 @@ unsafe fn ask(display: *mut c_void) -> Result<Made, String> {
             viewporter: std::ptr::null_mut(),
             dmabuf: std::ptr::null_mut(),
             syncobj: std::ptr::null_mut(),
+            presentation: std::ptr::null_mut(),
             surface: std::ptr::null_mut(),
             subsurface: std::ptr::null_mut(),
             viewport: std::ptr::null_mut(),
@@ -1386,6 +1634,20 @@ unsafe fn finish(made: &mut Made, display: *mut c_void, parent: *mut c_void) -> 
         if [compositor, subcompositor, viewporter, dmabuf, syncobj].contains(&std::ptr::null_mut())
         {
             return Err("a global's binding failed".into());
+        }
+        // For the host's summary alone: a compositor that lists it not, or a binding that fails,
+        // makes the plane all the same (the module doc, "What it binds").
+        if let Some(listed) = g.presentation {
+            let (presentation, _) = bind(listed, &raw const PRESENTATION.0, PRESENTATION_VERSION);
+            if !presentation.is_null() {
+                let events = made.events.cast::<c_void>();
+                (client.add_listener)(
+                    presentation,
+                    (&raw const PRESENTATION_LISTENER).cast(),
+                    events,
+                );
+            }
+            made.presentation = presentation;
         }
         map_surface(made, display, parent)?;
         made.made = true;
@@ -1547,6 +1809,7 @@ impl DirectPlane for WaylandPlane {
         crate::direct::Taken {
             events,
             tables: std::mem::take(&mut made.events().tables),
+            presented: std::mem::take(&mut made.events().presented),
         }
     }
 
@@ -1736,6 +1999,7 @@ impl DirectPlane for WaylandPlane {
         }
         made.point(SET_ACQUIRE_POINT, acquire_proxy, acquire_point);
         made.point(SET_RELEASE_POINT, timeline, point);
+        made.ask_presented();
         made.plain(made.surface, COMMIT);
         made.flush(display);
         made.attached = true;
@@ -1831,6 +2095,11 @@ impl Drop for Made {
             if let Some((_, _, proxy, _)) = self.acquire.take() {
                 self.destroy(proxy, DESTROY);
             }
+            // The presentation feedbacks still waiting, which have no destructor request.
+            for (feedback, _) in std::mem::take(&mut (*self.events).presentations) {
+                (self.client.proxy_destroy)(feedback);
+            }
+            self.destroy(self.presentation, DESTROY);
             self.destroy(self.syncobj, DESTROY);
             self.destroy(self.dmabuf, DESTROY);
             self.destroy(self.viewporter, DESTROY);
@@ -1891,7 +2160,22 @@ mod tests {
         assert_eq!(signature(&p[PARAMS_CREATE as usize]), c"iiuu");
         let d = &super::super::feedback::DMABUF_METHODS.0;
         assert_eq!(name(&d[CREATE_PARAMS as usize]), c"create_params");
-        for table in [&v[..], &m[..], &s[..], &p[..]] {
+        let r = &PRESENTATION_METHODS.0;
+        assert_eq!(name(&r[PRESENT_FEEDBACK as usize]), c"feedback");
+        assert_eq!(signature(&r[PRESENT_FEEDBACK as usize]), c"on");
+        let e = &PRESENTATION_EVENTS.0;
+        assert_eq!((name(&e[0]), signature(&e[0])), (c"clock_id", c"u"));
+        let f = &PRESENTATION_FEEDBACK_EVENTS.0;
+        let events: Vec<_> = f.iter().map(|m| (name(m), signature(m))).collect();
+        assert_eq!(
+            events,
+            [
+                (c"sync_output", c"o"),
+                (c"presented", c"uuuuuuu"),
+                (c"discarded", c"")
+            ]
+        );
+        for table in [&v[..], &m[..], &s[..], &p[..], &r[..]] {
             assert_eq!(name(&table[DESTROY as usize]), c"destroy");
         }
         // SAFETY: static tables.
@@ -2265,6 +2549,11 @@ mod tests {
     /// A plane made over `far`: asked, its globals listed by the far end, and made at the ready
     /// after their sync's `done`.
     fn made_plane(far: &mut FarEnd) -> WaylandPlane {
+        made_plane_listing(far, &[])
+    }
+
+    /// A plane made over `far` as `made_plane`'s, the far end listing `more` globals too.
+    fn made_plane_listing(far: &mut FarEnd, more: &[(u32, &str, u32)]) -> WaylandPlane {
         let parent = far.parent();
         // SAFETY: the far end's live connection and an object of it, which outlive the plane.
         let mut plane = unsafe { WaylandPlane::new(far.display, parent) };
@@ -2285,7 +2574,7 @@ mod tests {
             (4, "zwp_linux_dmabuf_v1", 4),
             (5, "wp_linux_drm_syncobj_manager_v1", 1),
         ];
-        for (name, interface, version) in globals {
+        for &(name, interface, version) in globals.iter().chain(more) {
             far.event(
                 registry,
                 0,
@@ -2410,6 +2699,60 @@ mod tests {
                 named("wl_subcompositor"),
             ]
         );
+    }
+
+    /// A compositor that lists `wp_presentation` has it bound, version 1, its clock taken with the
+    /// plane's events, and destroyed at the plane's end; one that lists it not makes the plane
+    /// all the same (`made_plane`)
+    #[test]
+    fn a_listed_presentation_is_bound_its_clock_taken_and_destroyed_at_the_end() {
+        let mut far = FarEnd::new();
+        let mut plane = made_plane_listing(&mut far, &[(6, "wp_presentation", 2)]);
+        let binds = (far.requests().iter())
+            .filter(|r| *r == &("registry".to_owned(), BIND))
+            .count();
+        assert_eq!(binds, 6);
+        let presentation = far.id("wp_presentation");
+        far.event(presentation, 0, &[Wire::U(1)]);
+        far.pump();
+        let taken = plane.take_events();
+        assert_eq!(taken.events, 1);
+        let made = plane.made().expect("made");
+        assert!(!made.presentation.is_null());
+        assert_eq!(made.events().clock, Some(1));
+        drop(plane);
+        let ended = far.requests();
+        assert!(ended.contains(&("wp_presentation".to_owned(), DESTROY)), "{ended:?}");
+    }
+
+    /// A presented commit counts its time from its commit on the presentation clock; a
+    /// discarded one, and an answer of a feedback the plane does not hold, count nothing; an
+    /// answered feedback is held no more. The time `presented` gives is its seconds' words and
+    /// its nanoseconds, and a clock the compositor names is read where it is one
+    #[test]
+    fn a_present_counts_its_time_from_its_commit_and_a_discard_counts_nothing() {
+        let [a, b, c] = [8, 16, 24].map(std::ptr::without_provenance_mut::<c_void>);
+        let mut events = Events {
+            presentations: vec![(a, 1_000), (b, 2_000)],
+            ..Events::default()
+        };
+        events.answered(b, None);
+        events.answered(a, Some(5_000));
+        events.answered(c, Some(9_000));
+        events.answered(a, Some(9_000));
+        assert!(events.presentations.is_empty());
+        assert_eq!(
+            events.presented,
+            Presented {
+                count: 1,
+                nanos: 4_000,
+                longest: 4_000,
+            }
+        );
+        assert_eq!(presented_at(1, 2, 3), ((1 << 32) | 2) * 1_000_000_000 + 3);
+        assert_eq!(presented_at(u32::MAX, u32::MAX, 5), u64::MAX);
+        assert!(clock_now(libc::CLOCK_MONOTONIC as u32).is_some());
+        assert_eq!(clock_now(u32::MAX), None);
     }
 
     /// The feedback events of a feedback listing the table's entries `indices`, on the GPU at

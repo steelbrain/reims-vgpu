@@ -9,7 +9,7 @@ use std::task::Poll;
 
 use reims_vgpu_vulkan::core::sync::{Mutex, MutexGuard};
 
-use super::{BufferId, DirectPlane, Feedback, PlaneLayout, Taken};
+use super::{BufferId, DirectPlane, Feedback, PlaneLayout, Presented, Taken};
 
 /// A request the plane made of the stand-in, in the order made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +55,9 @@ pub struct State {
     /// (`take_events`, or a call that takes them, `feedback` and `imported`): one a feedback sent
     /// anew, its format table's, each a file.
     pub untaken: u64,
+    /// The plane's commits it said it presented that the plane has not taken
+    /// ([`StandIn::present`]), until `take_events`.
+    pub presented: Presented,
     /// It refuses every import (`failed`).
     pub refuses_imports: bool,
     /// It has not yet answered the imports asked: `imported` answers `Pending`.
@@ -99,6 +102,11 @@ impl StandIn {
         feedback.serial = state.feedback.as_ref().map_or(1, |f| f.serial + 1);
         state.feedback = Some(feedback);
         state.untaken += 1;
+    }
+
+    /// The compositor presents a commit of the plane's, `nanos` after the commit.
+    pub fn present(&self, nanos: u64) {
+        self.state().presented.add(nanos);
     }
 
     /// The compositor signals `id`'s release `point`.
@@ -152,9 +160,11 @@ impl DirectPlane for Plane {
         let mut state = self.stand_in.state();
         state.calls += 1;
         let n = std::mem::take(&mut state.untaken);
+        let presented = std::mem::take(&mut state.presented);
         Taken {
-            events: n,
+            events: n + presented.count,
             tables: n,
+            presented,
         }
     }
 
