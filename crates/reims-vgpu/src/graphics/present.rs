@@ -1112,6 +1112,13 @@ pub(crate) struct Taken {
     since_refresh: Option<Duration>,
 }
 
+impl Taken {
+    /// When the present was taken, on the platform's monotonic clock.
+    pub(crate) fn at(&self) -> MonoTime {
+        self.at
+    }
+}
+
 /// What an answer's timing line says ([`PresentAnswers::refreshed`],
 /// [`PresentAnswers::answered_at_show`]).
 struct Timing {
@@ -1230,8 +1237,9 @@ impl<A: Answer> PresentAnswers<A> {
         }
     }
 
-    /// A present `taken` then is shown; the window will draw it.
-    pub(crate) fn shown(&self, answer: A, taken: Taken) {
+    /// A present `taken` then is shown; the window will draw it. When it is shown, as its timing
+    /// line reads it.
+    pub(crate) fn shown(&self, answer: A, taken: Taken) -> MonoTime {
         let shown = (self.now)();
         let mut state = self.state.lock();
         state.next += 1;
@@ -1242,6 +1250,7 @@ impl<A: Answer> PresentAnswers<A> {
             shown,
             drawn: None,
         });
+        shown
     }
 
     /// A present `taken` then is shown on a display with no window to draw it (a headless

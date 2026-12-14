@@ -10274,6 +10274,56 @@ fn a_present_waits_for_the_command_buffer_that_wrote_its_surface() {
     assert_eq!(device.control.pool.favoured(), None);
 }
 
+/// The host's summary counts a present at the end of the window's first draw of its surface: the
+/// time from its take to that end, and from its show to it, on the platform's clock. A second
+/// draw of the surface counts nothing more
+#[test]
+fn the_summary_counts_a_present_at_its_first_draw_s_end() {
+    use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
+    summary::count_presents();
+    drop(summary::take_draws());
+    let (device, platform) = windowed();
+    let (draw, drawable) = windowed_draw(&device, &platform, 64, 32);
+    // The display's window draws its presents, as one with a sink does: the testkit's platform
+    // gives none, and a display with no window to draw a present answers it at its show.
+    *device.control.presented[0].window.lock() = Some(device.window_of(0).expect("a window"));
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    let world = platform.world();
+    let ms = Duration::from_millis;
+    // Taken now; its writer, buffer 5, finishes 3 ms on, and the surface shows.
+    ring.publish(command_buffer_at(obj(1, 1), 100, 4));
+    ring.publish(command_buffer_at(obj(1, 1), 101, 5));
+    write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 5)]);
+    guest.send(&device, present_surface(0x77));
+    presents_waiting(&device, 1);
+    device.mmio_write(RGFX_REG_DOORBELL.into(), SUBMIT as u32);
+    let ids = committed(&platform, 2);
+    world.clock.advance(ms(3));
+    let done = |id| world.complete(id, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller);
+    assert!(done(ids[0]) && done(ids[1]));
+    presents_waiting(&device, 0);
+    assert_eq!(shown_width(&device), Some(64));
+
+    // The window draws it, the draw ending 5 ms after the show, then draws it again.
+    let whole = reims_vgpu_window::PixelRect {
+        x: 0,
+        y: 0,
+        width: 64,
+        height: 32,
+    };
+    let draw_ending_in = |wait| {
+        let (command_buffer, presents) = draw.encode(&drawable, whole, None, None).unwrap();
+        presents.after(&command_buffer);
+        no_catch(command_buffer.commit(OnFault::Die));
+        world.clock.advance(wait);
+        assert!(done(command_buffer.id()));
+        summary::take_draws()
+    };
+    assert_eq!(draw_ending_in(ms(5)), [[8_000_000, 5_000_000]]);
+    let again = draw_ending_in(ms(2));
+    assert!(again.is_empty(), "a second draw counted {again:?}");
+}
+
 /// A present shown late logs, at debug on the presents' timing target, its writer that finished
 /// last after its take: the buffer's queue, context and seqno, when the host first saw it, when
 /// its walk began and its commit returned, when the GPU ran it, as the platform says, whole, when

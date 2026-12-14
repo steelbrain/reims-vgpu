@@ -126,11 +126,12 @@ use reims_vgpu_video::paravirt;
 use reims_vgpu_vulkan::core::host::HostQueue;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::num::ToU64;
-use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
+use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
 use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
+use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
@@ -2601,6 +2602,9 @@ pub(crate) struct DisplayHold {
     /// then holds the presents' answers until it is scheduled, not until it has finished
     /// ([`DrawnPresents::after`]).
     queued: bool,
+    /// The present's take and show, and its first draw's end, for the host's summary: a hold is
+    /// one present's, made as it is taken ([`Presented::show`], [`DrawnPresents::after`]).
+    stamps: summary::DrawStamps,
 }
 
 impl Drop for DisplayHold {
@@ -2802,6 +2806,7 @@ impl<P: Platform> Presented<P> {
             span,
             answers: Mutex::default(),
             queued,
+            stamps: summary::DrawStamps::default(),
         });
         if let Some((at, size)) = span {
             let mut holds = self.holds.lock();
@@ -2842,6 +2847,7 @@ impl<P: Platform> Presented<P> {
             span: None,
             answers: Mutex::new(vec![answer]),
             queued: false,
+            stamps: summary::DrawStamps::default(),
         });
         for hold in held {
             let join = Arc::clone(&join);
@@ -2888,6 +2894,11 @@ impl<P: Platform> Presented<P> {
         if let Shows::Surface(_, Some(shown)) = &shows {
             reims_vgpu_vulkan::recorder::present(&shown.texture);
         }
+        // Its hold keeps its show for the summary's draws, where the summary is on.
+        let stamped = match &shows {
+            Shows::Surface(_, Some(shown)) if summary::on() => Some(Arc::clone(&shown.hold)),
+            _ => None,
+        };
         let hold = match shows {
             Shows::Kept => None,
             Shows::Surface(id, texture) => self.swap(id, texture),
@@ -2895,7 +2906,10 @@ impl<P: Platform> Presented<P> {
         let window = self.window.lock().clone();
         match window {
             Some(window) => {
-                self.answers.shown(answer, taken);
+                let shown = self.answers.shown(answer, taken);
+                if let Some(stamped) = stamped {
+                    stamped.stamps.shown(taken.at(), shown);
+                }
                 window.new_frame();
             }
             None => self.answers.answered_at_show(answer, taken),
@@ -3118,8 +3132,15 @@ impl<P: Platform> DrawnPresents<P> {
     /// the surface may go around the queue (the guest's CPU writing the pages or the copy the
     /// texture lies over, the host's video writing a cache), the answers go once the draw has
     /// finished, with the block.
+    ///
+    /// Where the host's summary is on, the completed handler of a draw that reads a surface and
+    /// completed stamps its end in the surface's hold, for the summary's draws
+    /// ([`summary::DrawStamps`]).
     pub(crate) fn after(self, command_buffer: &P::CommandBuffer) {
         let DrawnPresents { answers, hold } = self;
+        // The draw's end, for the summary's draws, where it reads a surface and the summary is
+        // on: the clock its present's take and show were read on.
+        let clock = (hold.is_some() && summary::on()).then(|| Arc::clone(&answers.presented));
         let held = !answers.drawing.is_empty();
         let at_scheduling = hold.as_ref().is_none_or(|hold| hold.queued);
         let answers = if held && at_scheduling {
@@ -3137,7 +3158,14 @@ impl<P: Platform> DrawnPresents<P> {
         if answers.is_none() && hold.is_none() {
             return;
         }
-        let finished = Box::new(move |_| drop((answers, hold)));
+        let finished = Box::new(move |info: CompletedInfo| {
+            if let (Some(clock), Some(hold)) = (&clock, &hold)
+                && info.status == CommandBufferStatus::COMPLETED
+            {
+                hold.stamps.drawn(clock.answers.now());
+            }
+            drop((answers, hold));
+        });
         no_catch(command_buffer.add_completed_handler(OnFault::Die, finished));
     }
 }
