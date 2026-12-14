@@ -19,6 +19,10 @@
 // read (RgfxGate::serializeProperties): "route" (what was routed, or why nothing), "link"
 // (unchecked, checked or mismatch: a release whose check fails passes every list through), and
 // "calls", "reversed" and "pages", the lists reversed and the pages in them.
+//
+// For the route's proof boots, and removed before it lands: "kernel", the kernel's free-page
+// geometry (vm_clump_size, vm_colors, vm_free_magazine_refill_limit, real_ncpus), each an
+// unsigned int read as the registry is read, or "no symbol".
 
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSDictionary.h>
@@ -42,6 +46,20 @@ t_get_next gGetNext;
 rgfx_free_order gOrder;
 // What was routed, or why nothing was; written once, at initialization, before any read.
 char gRoute[160] = "not asked";
+
+// The kernel's free-page geometry (proof boots only): each symbol's address, looked up at
+// initialization, 0 where the kernel has none.
+struct KernelValue {
+	const char *symbol;
+	const char *key;
+	uint64_t at;
+};
+KernelValue gKernel[] = {
+    {"_vm_clump_size", "clump_size", 0},
+    {"_vm_colors", "colors", 0},
+    {"_vm_free_magazine_refill_limit", "refill_limit", 0},
+    {"_real_ncpus", "real_ncpus", 0},
+};
 
 rgfx_grab grabInOrder(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
                       uint64_t a5)
@@ -98,6 +116,8 @@ void installFreeOrder()
 		notRouted("no client state to keep");
 		return;
 	}
+	for (KernelValue &v : gKernel)
+		v.at = lookUp(published, v.symbol);
 	if (lookUp(published, "_vm_page_free_queue_grab") == 0) {
 		notRouted("this kernel has no vm_page_free_queue_grab");
 		return;
@@ -144,6 +164,18 @@ void addFreeOrder(OSDictionary *props)
 	setNumber(d, "calls", __atomic_load_n(&gOrder.calls, __ATOMIC_RELAXED), 64);
 	setNumber(d, "reversed", __atomic_load_n(&gOrder.reversed, __ATOMIC_RELAXED), 64);
 	setNumber(d, "pages", __atomic_load_n(&gOrder.pages, __ATOMIC_RELAXED), 64);
+	if (OSDictionary *k = OSDictionary::withCapacity(4)) {
+		for (const KernelValue &v : gKernel) {
+			if (v.at != 0) {
+				setNumber(k, v.key, *reinterpret_cast<const volatile uint32_t *>(v.at), 32);
+			} else if (OSString *none = OSString::withCString("no symbol")) {
+				k->setObject(v.key, none);
+				none->release();
+			}
+		}
+		d->setObject("kernel", k);
+		k->release();
+	}
 	props->setObject("RgfxFreeOrder", d);
 	d->release();
 }
