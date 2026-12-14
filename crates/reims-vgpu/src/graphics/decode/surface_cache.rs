@@ -367,7 +367,8 @@
 //!   pieces reserved for the block lack some a copy of all of the bytes it may move would take
 //!   ([`SurfaceCaches::lacking`]), the kept pieces that serve it are taken into the block's
 //!   reserve under the lock, so no other copy takes them and no other block's reservation counts
-//!   them,
+//!   them; where the copies reserved for together lack more pieces than are idle, the longest
+//!   lengths take the idle ones ([`SurfaceCaches::reserve_pieces`]),
 //!   and the rest are made with no lock of the caches' held and reserved for the block
 //!   ([`SurfaceCaches::reserved`]): a fill's by the thread that begins the use's command
 //!   buffer, the lock let go of once for them ([`Caches::before_answering`]), or by the present's
@@ -8094,9 +8095,14 @@ impl<P: Platform> SurfaceCaches<P> {
         self.reserve_pieces(by_block)
     }
 
-    /// Take the idle pieces for the longest lengths the blocks' reserves lack: each kept piece
-    /// is whole, but a scratch piece is made only as long as the copy needs. Leave the lengths
-    /// to make in their copies' order.
+    /// The lengths of `by_block` left to make, by block, in their copies' order: those neither
+    /// a piece reserved for their block nor an idle kept piece serves. A block's reserve serves
+    /// its lengths first, each with its shortest piece that holds it. The idle kept pieces then
+    /// go to the longest of the rest that a kept piece holds, of equal ones the first in block
+    /// order, each reserved for its length's block and counted as taken ([`piece_taken`]): a
+    /// kept piece is whole whatever length it serves, where a scratch piece is made only as long
+    /// as its copy needs, so a kept piece spares the longest make where it serves the longest
+    /// length. No more are taken than there are such lengths, so each piece taken serves one.
     fn reserve_pieces(
         &mut self,
         mut by_block: Vec<(u64, Vec<u64>, bool)>,
