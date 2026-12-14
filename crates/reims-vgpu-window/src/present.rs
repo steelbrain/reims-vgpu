@@ -239,6 +239,10 @@ impl Presenting {
 
     /// The presenter's look ([`Presenter::look`]); nothing without a presenter, or once the
     /// window draws no more.
+    #[cfg_attr(
+        target_os = "macos",
+        expect(dead_code, reason = "only SDL's render thread looks between draws")
+    )]
     pub(crate) fn look(&mut self) -> Look {
         match self.presenter.as_mut() {
             Some(presenter) if !self.ended => presenter.look(),

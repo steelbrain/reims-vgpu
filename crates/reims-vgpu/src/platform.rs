@@ -526,13 +526,13 @@ mod fake {
         #[cfg(all(test, target_os = "linux"))]
         fn exported_plane(texture: &<Self as Platform>::Texture) -> Option<ExportedPlane> {
             let id = reims_vgpu_vulkan::core::platform::Handle::id(texture);
-            (EXPORTED.lock().iter().rev())
-                .find(|(t, _)| *t == id)
-                .map(|(_, (key, life, layout))| ExportedPlane {
+            (EXPORTED.lock().iter().rev()).find(|(t, _)| *t == id).map(
+                |(_, (key, life, layout))| ExportedPlane {
                     key: *key,
                     life: life.clone(),
                     layout: *layout,
-                })
+                },
+            )
         }
 
         /// `/dev/null`, for a texture a test gave a plane.
@@ -543,19 +543,19 @@ mod fake {
         }
     }
 
+    /// A texture's dma-buf plane, as `fake_exported_plane` gave it: its key, life and layout.
+    #[cfg(all(test, target_os = "linux"))]
+    type Exported = (
+        u64,
+        std::sync::Weak<()>,
+        reims_vgpu_window::direct::PlaneLayout,
+    );
+
     /// The textures a test gave a dma-buf plane, as a platform that made them on exported memory
     /// would, with their keys, lives and layouts (`fake_exported_plane`, in tests).
     #[cfg(all(test, target_os = "linux"))]
-    static EXPORTED: Mutex<
-        Vec<(
-            reims_vgpu_vulkan::core::platform::ObjId,
-            (
-                u64,
-                std::sync::Weak<()>,
-                reims_vgpu_window::direct::PlaneLayout,
-            ),
-        )>,
-    > = parking_lot::const_mutex(Vec::new());
+    static EXPORTED: Mutex<Vec<(reims_vgpu_vulkan::core::platform::ObjId, Exported)>> =
+        parking_lot::const_mutex(Vec::new());
 
     /// Has the fake platform answer `texture` as lying on an exported dma-buf plane of `layout`,
     /// under `key` ([`ApiPlatform::exported_plane`]): the texture's life token, which the test

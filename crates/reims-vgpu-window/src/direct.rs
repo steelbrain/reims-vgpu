@@ -80,7 +80,9 @@ impl PlaneLayout {
 
     /// Its memory planes' offsets and pitches: the first `planes`, at most [`MAX_PLANES`].
     pub fn parts(&self) -> &[(u32, u32)] {
-        let n = usize::try_from(self.planes).unwrap_or(MAX_PLANES).min(MAX_PLANES);
+        let n = usize::try_from(self.planes)
+            .unwrap_or(MAX_PLANES)
+            .min(MAX_PLANES);
         &self.parts[..n]
     }
 }

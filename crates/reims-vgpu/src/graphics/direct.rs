@@ -385,13 +385,16 @@ impl DirectRoute {
             Off::No => (self.replaced.iter())
                 .filter_map(|s| s.replaced_at)
                 .min()
-                .map(|at| at.saturating_add(refreshes(LATE, refresh)).saturating_add(1)),
-            Off::Late { detached_at, .. } => (!self.replaced.is_empty()).then(|| {
-                match self.applied_since(detached_at) {
+                .map(|at| {
+                    at.saturating_add(refreshes(LATE, refresh))
+                        .saturating_add(1)
+                }),
+            Off::Late { detached_at, .. } => {
+                (!self.replaced.is_empty()).then(|| match self.applied_since(detached_at) {
                     None => detached_at.saturating_add(refreshes(APPLY, refresh)),
                     Some(at) => at.saturating_add(refreshes(FORCE, refresh)),
-                }
-            }),
+                })
+            }
             Off::Forced => None,
         }
     }
@@ -1173,10 +1176,7 @@ mod tests {
             let run = guest(&stand_in, Releases::After(R / 50), 8, |_, _| {});
             on_time(&run);
             assert!(run.took.iter().all(|t| *t == pending), "{:?}", run.took);
-            assert_eq!(
-                counted(&run, Reason::Pending.code()),
-                run.took.len() as u64
-            );
+            assert_eq!(counted(&run, Reason::Pending.code()), run.took.len() as u64);
             let asked = (run.requests.iter())
                 .filter(|(_, r)| matches!(r, Request::Import(..)))
                 .count();
@@ -1325,7 +1325,11 @@ mod tests {
 
         let stand_in = StandIn::new(feedback(false));
         let (mut route, first, _lives) = shown_twice(&stand_in);
-        assert_eq!(Arc::strong_count(&first), 2, "held while the compositor reads it");
+        assert_eq!(
+            Arc::strong_count(&first),
+            2,
+            "held while the compositor reads it"
+        );
         let (wake, redraw) = route.look(2 * R, R);
         assert!(!redraw);
         let wake = wake.expect("a look at LATE");
@@ -1343,7 +1347,10 @@ mod tests {
         let (wake, _) = route.look(2 * R, R);
         let at = 2 * R + wake.expect("a look at LATE");
         let (_, redraw) = route.look(at, R);
-        assert!(redraw, "the detach is applied with the window's own present");
+        assert!(
+            redraw,
+            "the detach is applied with the window's own present"
+        );
         assert_eq!(stand_in.requests().last(), Some(&Request::Detach));
         route.presented(at);
         let (wake, _) = route.look(at, R);
@@ -1376,9 +1383,18 @@ mod tests {
         let (wake, redraw) = route.look(at, R);
         assert!(!redraw);
         assert_eq!(stand_in.requests().last(), Some(&Request::Unmap));
-        assert_eq!(wake, Some(refreshes(FORCE, R)), "a look at FORCE, from the unmap");
+        assert_eq!(
+            wake,
+            Some(refreshes(FORCE, R)),
+            "a look at FORCE, from the unmap"
+        );
         assert_eq!(route.look(at + refreshes(FORCE, R) - 1, R).0, Some(1));
-        assert!(!stand_in.requests().iter().any(|r| matches!(r, Request::Forced { .. })));
+        assert!(
+            !stand_in
+                .requests()
+                .iter()
+                .any(|r| matches!(r, Request::Forced { .. }))
+        );
         assert_eq!(route.look(at + refreshes(FORCE, R), R), (None, false));
         let forced = (stand_in.requests().iter())
             .filter(|r| matches!(r, Request::Forced { .. }))
@@ -1396,7 +1412,10 @@ mod tests {
         route.presented(presented);
         let (wake, _) = route.look(presented, R);
         assert_eq!(wake, Some(refreshes(FORCE, R)), "FORCE from the present");
-        assert_eq!(route.look(presented + refreshes(FORCE, R), R), (None, false));
+        assert_eq!(
+            route.look(presented + refreshes(FORCE, R), R),
+            (None, false)
+        );
         assert!(!stand_in.requests().contains(&Request::Unmap));
     }
 }

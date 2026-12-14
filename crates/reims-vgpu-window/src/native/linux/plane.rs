@@ -640,7 +640,9 @@ fn add_formats(tranche: &mut Tranche, table: &[(Fourcc, u64)], indices: &[u8]) {
     let room = FORMATS_MAX.saturating_sub(tranche.formats.len());
     let (indices, _) = indices.as_chunks::<2>();
     let indices = indices.get(..room).unwrap_or(indices);
-    tranche.formats.extend(tranche_entries(table, indices.as_flattened()));
+    tranche
+        .formats
+        .extend(tranche_entries(table, indices.as_flattened()));
 }
 
 /// The slot `item` takes in `slots`: the first empty one, or a new one at the end, so `slots`
@@ -1199,11 +1201,7 @@ unsafe fn ask(display: *mut c_void) -> Result<Made, String> {
 /// # Safety
 ///
 /// `display` and `parent` are SDL's, live, and the sync's `done` came.
-unsafe fn finish(
-    made: &mut Made,
-    display: *mut c_void,
-    parent: *mut c_void,
-) -> Result<(), String> {
+unsafe fn finish(made: &mut Made, display: *mut c_void, parent: *mut c_void) -> Result<(), String> {
     let client = made.client;
     // SAFETY: the sync's own proxy, answered and used no more; the plane's own allocation of its
     // globals, which no listener writes while it is read; every proxy below is of the plane's
@@ -1919,22 +1917,63 @@ mod tests {
             assert!(import_refusal(&layout, size, listed).is_some(), "{what}");
         };
         refused(good, size, false, "a pair the feedback does not list");
-        refused(good, size - 1, true, "the first plane's rows one byte past the dma-buf");
+        refused(
+            good,
+            size - 1,
+            true,
+            "the first plane's rows one byte past the dma-buf",
+        );
         refused(good, 0, true, "an empty dma-buf");
         refused(PlaneLayout { width: 0, ..good }, size, true, "no width");
         refused(PlaneLayout { height: 0, ..good }, size, true, "no height");
-        refused(PlaneLayout { width: 1 << 31, ..good }, u64::MAX, true, "a width past an int");
-        refused(PlaneLayout { height: 1 << 31, ..good }, u64::MAX, true, "a height past an int");
-        refused(PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 0)), size, true, "no stride");
+        refused(
+            PlaneLayout {
+                width: 1 << 31,
+                ..good
+            },
+            u64::MAX,
+            true,
+            "a width past an int",
+        );
+        refused(
+            PlaneLayout {
+                height: 1 << 31,
+                ..good
+            },
+            u64::MAX,
+            true,
+            "a height past an int",
+        );
+        refused(
+            PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 0)),
+            size,
+            true,
+            "no stride",
+        );
         refused(
             PlaneLayout::single(XRGB8888, 7, (64, 32), (u32::MAX, 256)),
             size,
             true,
             "an offset past the dma-buf",
         );
-        refused(PlaneLayout { planes: 0, ..good }, size, true, "no memory plane");
-        refused(PlaneLayout { planes: 5, ..good }, size, true, "five memory planes");
-        refused(two, size + 63, true, "the second plane's row one byte past the dma-buf");
+        refused(
+            PlaneLayout { planes: 0, ..good },
+            size,
+            true,
+            "no memory plane",
+        );
+        refused(
+            PlaneLayout { planes: 5, ..good },
+            size,
+            true,
+            "five memory planes",
+        );
+        refused(
+            two,
+            size + 63,
+            true,
+            "the second plane's row one byte past the dma-buf",
+        );
         refused(
             PlaneLayout {
                 parts: [(0, 256), (u32::MAX, 64), (0, 0), (0, 0)],
@@ -1952,7 +1991,10 @@ mod tests {
     #[test]
     fn a_viewport_destination_a_compositor_refuses_is_never_set() {
         assert_eq!(destination((64, 32)), Some((64, 32)));
-        assert_eq!(destination((1, i32::MAX.unsigned_abs())), Some((1, i32::MAX)));
+        assert_eq!(
+            destination((1, i32::MAX.unsigned_abs())),
+            Some((1, i32::MAX))
+        );
         assert_eq!(destination((0, 32)), None);
         assert_eq!(destination((64, 0)), None);
         assert_eq!(destination((1 << 31, 32)), None);
@@ -2005,7 +2047,10 @@ mod tests {
         add_formats(&mut tranche, &table, &indices);
         add_formats(&mut tranche, &table, &indices);
         assert_eq!(tranche.formats.len(), FORMATS_MAX);
-        assert_eq!(tranche.formats[..5], [(0, 0), (1, 0), (2, 0), (3, 0), (0, 0)]);
+        assert_eq!(
+            tranche.formats[..5],
+            [(0, 0), (1, 0), (2, 0), (3, 0), (0, 0)]
+        );
         assert_eq!(tranche.formats.last(), Some(&(65531, 0)));
     }
 }
