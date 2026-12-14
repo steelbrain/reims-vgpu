@@ -26,7 +26,9 @@ mod windows;
 // its compositor composites on, its names for the release chord's keys in the title, and on Linux
 // the rates a screen's DRM connector lists and an X11 window's resize steps.
 #[cfg(target_os = "linux")]
-use linux::{HOST_OS, ask_x11_steps, compositor_device, connector_rates, window_system};
+use linux::{
+    HOST_OS, ask_x11_steps, compositor_device, connector_rates, direct_plane, window_system,
+};
 #[cfg(target_os = "windows")]
 use windows::{HOST_OS, compositor_device, window_system};
 

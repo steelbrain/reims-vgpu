@@ -121,6 +121,15 @@ pub trait VulkanTarget {
     fn compositor_device(&self) -> Option<(u32, u32)> {
         None
     }
+
+    /// A plane the compositor shows a buffer on over the window, with no draw of the window's own
+    /// (`crate::direct`): on Linux under Wayland a subsurface of the window's surface, made at its
+    /// first ready (`native/linux/plane.rs`), which the caller drops before the window goes, as it
+    /// drops the window's Vulkan surface. `None` where the window system has none: X11.
+    #[cfg(target_os = "linux")]
+    fn direct_plane(&self) -> Option<Box<dyn crate::direct::DirectPlane>> {
+        None
+    }
 }
 
 /// A render thread's presenter, made of the sink at the first draw and made again after one ends,

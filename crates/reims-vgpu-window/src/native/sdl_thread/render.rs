@@ -104,6 +104,16 @@ impl VulkanTarget for Target {
         // SAFETY: the window lives while the render thread holds the target (above).
         unsafe { super::super::compositor_device(self.0) }
     }
+
+    /// The plane over SDL's window's Wayland surface (`super::super::direct_plane`), none on X11:
+    /// the presenter that holds it is dropped on the render thread before the window's release is
+    /// posted ([`run`]), as its Vulkan surface is.
+    #[cfg(target_os = "linux")]
+    fn direct_plane(&self) -> Option<Box<dyn crate::direct::DirectPlane>> {
+        // SAFETY: the window lives while the render thread holds the target (above), and longer
+        // than the presenter that holds the plane.
+        unsafe { super::super::direct_plane(self.0) }
+    }
 }
 
 /// What the render thread draws with, shared with the window and the UI thread.

@@ -1,0 +1,1382 @@
+//! The window's plane on Wayland ([`crate::direct`]): a subsurface of SDL's window's surface,
+//! over it, that a presented surface's own dma-buf is attached to, with an acquire and a release
+//! point at each show (linux-drm-syncobj-v1), scaled to the window by a viewport (viewporter).
+//!
+//! It is made on the window's render thread, the first time the sink asks it to be ready
+//! ([`WaylandPlane::ready`]), on an event queue of its own on SDL's display, as the feedback's
+//! read is (`super::feedback`): libwayland-client's calls looked up by name, the core protocol's
+//! interfaces the library's own, and the other protocols' tables written here; no protocol
+//! binding is linked. Its events are taken without waiting at each ask
+//! (`wl_display_dispatch_queue_pending`: SDL's thread reads the connection and queues them), and
+//! by round trips of its queue only where an answer is waited for: at its making, and at each
+//! import, a buffer's `created` or `failed` ([`ROUND_TRIPS`] at most each).
+//!
+//! **What it binds.** `wl_compositor` (up to version 4, for `damage_buffer`),
+//! `wl_subcompositor`, `wp_viewporter`, `zwp_linux_dmabuf_v1` from version 4 (a surface's
+//! feedback) and `wp_linux_drm_syncobj_manager_v1`; a compositor that lists any of them not makes
+//! no plane, and `ready` names what it lacks.
+//!
+//! **The surface's feedback** is the plane surface's own (`get_surface_feedback`): its format
+//! table, main device and tranches, each tranche's target device, formats (indices into the
+//! table) and flags, published at each `done` with a new serial ([`Feedback`]).
+//!
+//! **Its end.** The plane goes with the presenter that holds it, on the render thread, before
+//! SDL's window goes (`super::super::sdl_thread::render`): every proxy of it is destroyed, the
+//! plane's surface first among those the compositor shows, then its queue.
+
+use std::ffi::{CStr, c_char, c_void};
+use std::fs::File;
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
+use std::sync::{Arc, OnceLock};
+
+use super::feedback::{
+    Argument, Array, BIND, Client, DESTROY, DMABUF, FEEDBACK, FEEDBACK_VERSION, GET_REGISTRY,
+    GET_SURFACE_FEEDBACK, Interface, MARSHAL_DESTROY, Message, NO_TYPES, ROUND_TRIPS,
+    RegistryListener, Table, client, global_remove, major_minor,
+};
+use sdl3_sys::everything::{
+    SDL_GetPointerProperty, SDL_GetWindowProperties, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
+    SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, SDL_Window,
+};
+
+use super::syncobj::{Timeline, render_node_of};
+use crate::direct::{BufferId, DirectPlane, Feedback, Fourcc, PlaneLayout, Tranche};
+
+/// The highest version of `wl_compositor` bound: 4 gives the surface's `damage_buffer`.
+const COMPOSITOR_VERSION: u32 = 4;
+
+/// `wl_compositor`'s requests: `create_surface`, `create_region`.
+const CREATE_SURFACE: u32 = 0;
+const CREATE_REGION: u32 = 1;
+/// `wl_surface`'s requests.
+const ATTACH: u32 = 1;
+const DAMAGE: u32 = 2;
+const SET_OPAQUE_REGION: u32 = 4;
+const SET_INPUT_REGION: u32 = 5;
+const COMMIT: u32 = 6;
+const DAMAGE_BUFFER: u32 = 9;
+/// `wl_region.add`.
+const REGION_ADD: u32 = 1;
+/// `wl_subcompositor.get_subsurface`.
+const GET_SUBSURFACE: u32 = 1;
+/// `wl_subsurface.set_sync` and `set_desync`.
+const SET_SYNC: u32 = 4;
+const SET_DESYNC: u32 = 5;
+/// `wp_viewporter.get_viewport`.
+const GET_VIEWPORT: u32 = 1;
+/// `wp_viewport.set_destination`.
+const SET_DESTINATION: u32 = 2;
+/// `wp_linux_drm_syncobj_manager_v1`'s `get_surface` and `import_timeline`.
+const GET_SYNCOBJ_SURFACE: u32 = 1;
+const IMPORT_TIMELINE: u32 = 2;
+/// `wp_linux_drm_syncobj_surface_v1`'s `set_acquire_point` and `set_release_point`.
+const SET_ACQUIRE_POINT: u32 = 1;
+const SET_RELEASE_POINT: u32 = 2;
+/// `zwp_linux_dmabuf_v1.create_params`.
+const CREATE_PARAMS: u32 = 1;
+/// `zwp_linux_buffer_params_v1`'s `add` and `create`.
+const PARAMS_ADD: u32 = 1;
+const PARAMS_CREATE: u32 = 2;
+
+/// `wp_viewporter`'s requests.
+static VIEWPORTER_METHODS: Table<[Message; 2]> = Table([
+    Message {
+        name: c"destroy".as_ptr(),
+        signature: c"".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"get_viewport".as_ptr(),
+        signature: c"no".as_ptr(),
+        types: VIEWPORT_TYPES.0.as_ptr(),
+    },
+]);
+
+/// `get_viewport`'s argument types: the new viewport, and the surface (any).
+static VIEWPORT_TYPES: Table<[*const Interface; 2]> =
+    Table([&raw const VIEWPORT.0, std::ptr::null()]);
+
+/// `wp_viewporter`.
+static VIEWPORTER: Table<Interface> = Table(Interface {
+    name: c"wp_viewporter".as_ptr(),
+    version: 1,
+    method_count: 2,
+    methods: VIEWPORTER_METHODS.0.as_ptr(),
+    event_count: 0,
+    events: std::ptr::null(),
+});
+
+/// `wp_viewport`'s requests.
+static VIEWPORT_METHODS: Table<[Message; 3]> = Table([
+    Message {
+        name: c"destroy".as_ptr(),
+        signature: c"".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"set_source".as_ptr(),
+        signature: c"ffff".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"set_destination".as_ptr(),
+        signature: c"ii".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+]);
+
+/// `wp_viewport`.
+static VIEWPORT: Table<Interface> = Table(Interface {
+    name: c"wp_viewport".as_ptr(),
+    version: 1,
+    method_count: 3,
+    methods: VIEWPORT_METHODS.0.as_ptr(),
+    event_count: 0,
+    events: std::ptr::null(),
+});
+
+/// `wp_linux_drm_syncobj_manager_v1`'s requests.
+static SYNCOBJ_MANAGER_METHODS: Table<[Message; 3]> = Table([
+    Message {
+        name: c"destroy".as_ptr(),
+        signature: c"".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"get_surface".as_ptr(),
+        signature: c"no".as_ptr(),
+        types: SYNCOBJ_SURFACE_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"import_timeline".as_ptr(),
+        signature: c"nh".as_ptr(),
+        types: TIMELINE_TYPES.0.as_ptr(),
+    },
+]);
+
+/// `get_surface`'s argument types: the new surface object, and the surface (any).
+static SYNCOBJ_SURFACE_TYPES: Table<[*const Interface; 2]> =
+    Table([&raw const SYNCOBJ_SURFACE.0, std::ptr::null()]);
+
+/// `import_timeline`'s argument types, and the points' (a timeline, two numbers).
+static TIMELINE_TYPES: Table<[*const Interface; 3]> = Table([
+    &raw const SYNCOBJ_TIMELINE.0,
+    std::ptr::null(),
+    std::ptr::null(),
+]);
+
+/// `wp_linux_drm_syncobj_manager_v1`.
+static SYNCOBJ_MANAGER: Table<Interface> = Table(Interface {
+    name: c"wp_linux_drm_syncobj_manager_v1".as_ptr(),
+    version: 1,
+    method_count: 3,
+    methods: SYNCOBJ_MANAGER_METHODS.0.as_ptr(),
+    event_count: 0,
+    events: std::ptr::null(),
+});
+
+/// `wp_linux_drm_syncobj_timeline_v1`'s one request.
+static SYNCOBJ_TIMELINE_METHODS: Table<[Message; 1]> = Table([Message {
+    name: c"destroy".as_ptr(),
+    signature: c"".as_ptr(),
+    types: NO_TYPES.0.as_ptr(),
+}]);
+
+/// `wp_linux_drm_syncobj_timeline_v1`.
+static SYNCOBJ_TIMELINE: Table<Interface> = Table(Interface {
+    name: c"wp_linux_drm_syncobj_timeline_v1".as_ptr(),
+    version: 1,
+    method_count: 1,
+    methods: SYNCOBJ_TIMELINE_METHODS.0.as_ptr(),
+    event_count: 0,
+    events: std::ptr::null(),
+});
+
+/// `wp_linux_drm_syncobj_surface_v1`'s requests.
+static SYNCOBJ_SURFACE_METHODS: Table<[Message; 3]> = Table([
+    Message {
+        name: c"destroy".as_ptr(),
+        signature: c"".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"set_acquire_point".as_ptr(),
+        signature: c"ouu".as_ptr(),
+        types: TIMELINE_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"set_release_point".as_ptr(),
+        signature: c"ouu".as_ptr(),
+        types: TIMELINE_TYPES.0.as_ptr(),
+    },
+]);
+
+/// `wp_linux_drm_syncobj_surface_v1`.
+static SYNCOBJ_SURFACE: Table<Interface> = Table(Interface {
+    name: c"wp_linux_drm_syncobj_surface_v1".as_ptr(),
+    version: 1,
+    method_count: 3,
+    methods: SYNCOBJ_SURFACE_METHODS.0.as_ptr(),
+    event_count: 0,
+    events: std::ptr::null(),
+});
+
+/// `zwp_linux_buffer_params_v1`'s requests made: `destroy`, `add` and `create`.
+static PARAMS_METHODS: Table<[Message; 3]> = Table([
+    Message {
+        name: c"destroy".as_ptr(),
+        signature: c"".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"add".as_ptr(),
+        signature: c"huuuuu".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+    Message {
+        name: c"create".as_ptr(),
+        signature: c"iiuu".as_ptr(),
+        types: NO_TYPES.0.as_ptr(),
+    },
+]);
+
+/// `zwp_linux_buffer_params_v1`, whose `created` event makes a `wl_buffer`: its table names the
+/// library's own `wl_buffer_interface`, so it is made once, at the first plane, and kept.
+fn params_interface(client: &Client) -> &'static Interface {
+    static PARAMS: OnceLock<&'static Table<Interface>> = OnceLock::new();
+    let made = PARAMS.get_or_init(|| {
+        let types: &'static Table<[*const Interface; 1]> = Box::leak(Box::new(Table([client.buffer])));
+        let events: &'static Table<[Message; 2]> = Box::leak(Box::new(Table([
+            Message {
+                name: c"created".as_ptr(),
+                signature: c"n".as_ptr(),
+                types: types.0.as_ptr(),
+            },
+            Message {
+                name: c"failed".as_ptr(),
+                signature: c"".as_ptr(),
+                types: NO_TYPES.0.as_ptr(),
+            },
+        ])));
+        Box::leak(Box::new(Table(Interface {
+            name: c"zwp_linux_buffer_params_v1".as_ptr(),
+            version: FEEDBACK_VERSION as i32,
+            method_count: 3,
+            methods: PARAMS_METHODS.0.as_ptr(),
+            event_count: 2,
+            events: events.0.as_ptr(),
+        })))
+    });
+    &made.0
+}
+
+/// The globals the plane binds, as the registry lists them: name and version.
+#[derive(Default)]
+struct Globals {
+    compositor: Option<(u32, u32)>,
+    subcompositor: Option<(u32, u32)>,
+    viewporter: Option<(u32, u32)>,
+    dmabuf: Option<(u32, u32)>,
+    syncobj: Option<(u32, u32)>,
+}
+
+/// A global listed.
+unsafe extern "C" fn global(
+    data: *mut c_void,
+    _registry: *mut c_void,
+    name: u32,
+    interface: *const c_char,
+    version: u32,
+) {
+    // SAFETY: `data` is the plane's `Globals`, which outlives its queue's dispatches; `interface`
+    // is the event's string.
+    let (globals, interface) =
+        unsafe { (&mut *data.cast::<Globals>(), CStr::from_ptr(interface)) };
+    let slot = match interface.to_bytes() {
+        b"wl_compositor" => &mut globals.compositor,
+        b"wl_subcompositor" => &mut globals.subcompositor,
+        b"wp_viewporter" => &mut globals.viewporter,
+        b"zwp_linux_dmabuf_v1" => &mut globals.dmabuf,
+        b"wp_linux_drm_syncobj_manager_v1" => &mut globals.syncobj,
+        _ => return,
+    };
+    *slot = Some((name, version));
+}
+
+static REGISTRY_LISTENER: RegistryListener = RegistryListener {
+    global,
+    global_remove,
+};
+
+/// What the plane's feedback and imports' listeners gather.
+#[derive(Default)]
+struct Events {
+    /// The feedback's format table: each entry's format and modifier.
+    table: Vec<(Fourcc, u64)>,
+    /// The feedback being sent, until its `done`.
+    pending: Feedback,
+    /// The tranche being sent, until its `tranche_done`.
+    tranche: Tranche,
+    /// The feedback as of its last `done`.
+    feedback: Option<Feedback>,
+    /// The buffer an import's `created` made.
+    created: Option<*mut c_void>,
+    /// An import's `failed` came.
+    failed: bool,
+}
+
+/// `zwp_linux_dmabuf_feedback_v1_listener`.
+#[repr(C)]
+struct FeedbackListener {
+    done: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    format_table: unsafe extern "C" fn(*mut c_void, *mut c_void, i32, u32),
+    main_device: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Array),
+    tranche_done: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    tranche_target_device: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Array),
+    tranche_formats: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Array),
+    tranche_flags: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
+}
+
+/// `zwp_linux_buffer_params_v1_listener`.
+#[repr(C)]
+struct ParamsListener {
+    created: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+    failed: unsafe extern "C" fn(*mut c_void, *mut c_void),
+}
+
+/// The plane's `Events` behind a listener's `data`.
+///
+/// # Safety
+///
+/// `data` is the plane's `Events`, which outlives its queue's dispatches, and no other reference
+/// to it is live during the event.
+unsafe fn events<'a>(data: *mut c_void) -> &'a mut Events {
+    // SAFETY: the caller's.
+    unsafe { &mut *data.cast::<Events>() }
+}
+
+/// The bytes of an event's array.
+///
+/// # Safety
+///
+/// `array` is the event's, of `size` bytes at `data`.
+unsafe fn bytes<'a>(array: *mut Array) -> &'a [u8] {
+    // SAFETY: the caller's.
+    unsafe {
+        let array = &*array;
+        if array.data.is_null() || array.size == 0 {
+            return &[];
+        }
+        std::slice::from_raw_parts(array.data.cast::<u8>(), array.size)
+    }
+}
+
+/// A `dev_t` array's DRM node.
+fn device_of(bytes: &[u8]) -> Option<(u32, u32)> {
+    let raw: [u8; 8] = bytes.get(..8)?.try_into().ok()?;
+    Some(major_minor(u64::from_ne_bytes(raw)))
+}
+
+/// The feedback is complete: published with the next serial, its tranches sent again at the
+/// next.
+unsafe extern "C" fn feedback_done(data: *mut c_void, _feedback: *mut c_void) {
+    // SAFETY: as `events`'.
+    let events = unsafe { events(data) };
+    let mut feedback = std::mem::take(&mut events.pending);
+    feedback.serial = events.feedback.as_ref().map_or(1, |f| f.serial + 1);
+    if feedback.main_device == (0, 0)
+        && let Some(last) = &events.feedback
+    {
+        feedback.main_device = last.main_device;
+    }
+    events.feedback = Some(feedback);
+}
+
+/// The format table: `size` bytes of 16-byte entries, each a format, 4 bytes of padding and a
+/// modifier, read from its file, which is ours to close.
+unsafe extern "C" fn format_table(data: *mut c_void, _feedback: *mut c_void, fd: i32, size: u32) {
+    if fd < 0 {
+        return;
+    }
+    // SAFETY: as `events'`; the event hands the file over.
+    let (events, file) = unsafe { (events(data), File::from_raw_fd(fd)) };
+    events.table = read_table(&file, size as usize).unwrap_or_default();
+}
+
+/// The entries of a format table of `size` bytes in `file`, mapped read-only and copied.
+fn read_table(file: &File, size: usize) -> Option<Vec<(Fourcc, u64)>> {
+    if size == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: a shared mapping of the table's file, read-only, unmapped below.
+    let at = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            size,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if at == libc::MAP_FAILED {
+        return None;
+    }
+    // SAFETY: the mapping's `size` bytes.
+    let table = parse_table(unsafe { std::slice::from_raw_parts(at.cast::<u8>(), size) });
+    // SAFETY: the mapping made above.
+    unsafe { libc::munmap(at, size) };
+    Some(table)
+}
+
+/// The entries of a format table's bytes (`read_table`).
+fn parse_table(bytes: &[u8]) -> Vec<(Fourcc, u64)> {
+    bytes
+        .chunks_exact(16)
+        .map(|e| {
+            let format = u32::from_ne_bytes([e[0], e[1], e[2], e[3]]);
+            let modifier = u64::from_ne_bytes([e[8], e[9], e[10], e[11], e[12], e[13], e[14], e[15]]);
+            (format, modifier)
+        })
+        .collect()
+}
+
+/// The main device.
+unsafe extern "C" fn main_device(data: *mut c_void, _feedback: *mut c_void, device: *mut Array) {
+    // SAFETY: as `events`' and `bytes`'.
+    let (events, bytes) = unsafe { (events(data), bytes(device)) };
+    if let Some(device) = device_of(bytes) {
+        events.pending.main_device = device;
+    }
+}
+
+/// A tranche's end.
+unsafe extern "C" fn tranche_done(data: *mut c_void, _feedback: *mut c_void) {
+    // SAFETY: as `events`'.
+    let events = unsafe { events(data) };
+    let tranche = std::mem::take(&mut events.tranche);
+    events.pending.tranches.push(tranche);
+}
+
+/// A tranche's target device.
+unsafe extern "C" fn tranche_target_device(
+    data: *mut c_void,
+    _feedback: *mut c_void,
+    device: *mut Array,
+) {
+    // SAFETY: as `events`' and `bytes`'.
+    let (events, bytes) = unsafe { (events(data), bytes(device)) };
+    if let Some(device) = device_of(bytes) {
+        events.tranche.device = device;
+    }
+}
+
+/// A tranche's formats: 16-bit indices into the format table.
+unsafe extern "C" fn tranche_formats(data: *mut c_void, _feedback: *mut c_void, indices: *mut Array) {
+    // SAFETY: as `events`' and `bytes`'.
+    let (events, bytes) = unsafe { (events(data), bytes(indices)) };
+    let listed = tranche_entries(&events.table, bytes);
+    events.tranche.formats.extend(listed);
+}
+
+/// The table's entries a tranche's indices name, an index past the table naming none.
+fn tranche_entries(table: &[(Fourcc, u64)], indices: &[u8]) -> Vec<(Fourcc, u64)> {
+    indices
+        .chunks_exact(2)
+        .filter_map(|i| table.get(usize::from(u16::from_ne_bytes([i[0], i[1]]))).copied())
+        .collect()
+}
+
+/// A tranche's flags.
+unsafe extern "C" fn tranche_flags(data: *mut c_void, _feedback: *mut c_void, flags: u32) {
+    // SAFETY: as `events`'.
+    let events = unsafe { events(data) };
+    events.tranche.scanout = flags & TRANCHE_SCANOUT != 0;
+}
+
+/// `zwp_linux_dmabuf_feedback_v1`'s `tranche_flags.scanout`.
+const TRANCHE_SCANOUT: u32 = 1;
+
+static FEEDBACK_LISTENER: FeedbackListener = FeedbackListener {
+    done: feedback_done,
+    format_table,
+    main_device,
+    tranche_done,
+    tranche_target_device,
+    tranche_formats,
+    tranche_flags,
+};
+
+/// An import's buffer is made.
+unsafe extern "C" fn created(data: *mut c_void, _params: *mut c_void, buffer: *mut c_void) {
+    // SAFETY: as `events`'.
+    unsafe { events(data) }.created = Some(buffer);
+}
+
+/// An import is refused.
+unsafe extern "C" fn failed(data: *mut c_void, _params: *mut c_void) {
+    // SAFETY: as `events`'.
+    unsafe { events(data) }.failed = true;
+}
+
+static PARAMS_LISTENER: ParamsListener = ParamsListener { created, failed };
+
+/// The window's plane on Wayland (the module doc), over SDL's window's surface.
+pub(crate) struct WaylandPlane {
+    /// SDL's display.
+    display: *mut c_void,
+    /// SDL's window's surface, the plane's parent.
+    parent: *mut c_void,
+    /// The plane, once made; why not, where its making failed.
+    made: Option<Result<Made, String>>,
+}
+
+// SAFETY: the plane is made and used on the window's render thread alone, and dropped there
+// before SDL's window goes (the module doc, "Its end"); libwayland-client's proxies may be used
+// from any thread.
+unsafe impl Send for WaylandPlane {}
+
+/// A buffer the plane imported.
+struct Buffer {
+    /// Its `wl_buffer`.
+    proxy: *mut c_void,
+    /// Its release timeline.
+    release: Timeline,
+    /// The timeline's `wp_linux_drm_syncobj_timeline_v1`.
+    timeline: *mut c_void,
+    /// The last release point handed out.
+    point: u64,
+}
+
+/// The plane, made.
+struct Made {
+    client: &'static Client,
+    queue: *mut c_void,
+    wrapper: *mut c_void,
+    registry: *mut c_void,
+    globals: Box<Globals>,
+    compositor: *mut c_void,
+    compositor_version: u32,
+    subcompositor: *mut c_void,
+    viewporter: *mut c_void,
+    dmabuf: *mut c_void,
+    syncobj: *mut c_void,
+    /// The plane's own surface, its subsurface, viewport, syncobj surface and feedback.
+    surface: *mut c_void,
+    subsurface: *mut c_void,
+    viewport: *mut c_void,
+    syncobj_surface: *mut c_void,
+    feedback: *mut c_void,
+    events: Box<Events>,
+    /// The render node its timelines are on, and the acquire timeline with its proxy and last
+    /// point, made at the first import.
+    acquire: Option<(Arc<File>, Timeline, *mut c_void, u64)>,
+    buffers: Vec<Option<Buffer>>,
+    /// The size the viewport and the opaque region were last set to.
+    size: Option<(u32, u32)>,
+    /// A buffer is attached.
+    attached: bool,
+    /// The subsurface is synchronized, after a detach.
+    synced: bool,
+}
+
+impl WaylandPlane {
+    /// A plane over `parent`, a `wl_surface` of `display`, made at its first `ready`.
+    ///
+    /// # Safety
+    ///
+    /// `display` and `parent` are SDL's, live until the plane drops.
+    pub(crate) unsafe fn new(display: *mut c_void, parent: *mut c_void) -> WaylandPlane {
+        WaylandPlane {
+            display,
+            parent,
+            made: None,
+        }
+    }
+
+    /// The plane, made.
+    fn made(&mut self) -> Option<&mut Made> {
+        self.made.as_mut().and_then(|m| m.as_mut().ok())
+    }
+}
+
+/// A plane over SDL's `window`'s Wayland surface, made at its first ready; `None` where the window
+/// is not on Wayland.
+///
+/// # Safety
+///
+/// `window` is SDL's live window, which outlives the plane.
+pub(crate) unsafe fn plane_of(window: *mut SDL_Window) -> Option<Box<dyn DirectPlane>> {
+    // SAFETY: SDL's live window; its properties are read only.
+    let (display, surface) = unsafe {
+        let props = SDL_GetWindowProperties(window);
+        (
+            SDL_GetPointerProperty(
+                props,
+                SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
+                std::ptr::null_mut(),
+            ),
+            SDL_GetPointerProperty(
+                props,
+                SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER,
+                std::ptr::null_mut(),
+            ),
+        )
+    };
+    if display.is_null() || surface.is_null() {
+        return None;
+    }
+    // SAFETY: SDL's display and its window's surface, which outlive the plane (the caller's).
+    Some(Box::new(unsafe { WaylandPlane::new(display, surface) }))
+}
+
+impl Made {
+    /// `marshal` of `proxy`'s request `opcode` with `args`, making a proxy of `interface` of
+    /// `version` where it names one.
+    ///
+    /// # Safety
+    ///
+    /// `proxy` is a live proxy of the plane's queue, and `args` are the request's.
+    unsafe fn call(
+        &self,
+        proxy: *mut c_void,
+        opcode: u32,
+        interface: *const Interface,
+        version: u32,
+        args: &mut [Argument],
+    ) -> *mut c_void {
+        // SAFETY: the caller's.
+        unsafe {
+            (self.client.marshal)(
+                proxy,
+                opcode,
+                interface,
+                version,
+                0,
+                args.as_mut_ptr(),
+            )
+        }
+    }
+
+    /// `proxy`'s destructor request `opcode`.
+    ///
+    /// # Safety
+    ///
+    /// `proxy` is a live proxy of the plane's queue, never used again.
+    unsafe fn destroy(&self, proxy: *mut c_void, opcode: u32) {
+        if proxy.is_null() {
+            return;
+        }
+        // SAFETY: the caller's.
+        unsafe {
+            let version = (self.client.proxy_version)(proxy);
+            (self.client.marshal)(
+                proxy,
+                opcode,
+                std::ptr::null(),
+                version,
+                MARSHAL_DESTROY,
+                std::ptr::null_mut(),
+            );
+        }
+    }
+
+    /// A round trip of the plane's queue: whether the connection still answers.
+    fn round_trip(&self, display: *mut c_void) -> bool {
+        // SAFETY: SDL's live display and the plane's queue.
+        unsafe { (self.client.roundtrip_queue)(display, self.queue) >= 0 }
+    }
+
+    /// Sends what was asked.
+    fn flush(&self, display: *mut c_void) {
+        // SAFETY: SDL's live display.
+        unsafe { (self.client.flush)(display) };
+    }
+
+    /// A region of the plane's compositor, with `rect` added where given.
+    ///
+    /// # Safety
+    ///
+    /// The plane's compositor is live.
+    unsafe fn region(&self, rect: Option<(u32, u32)>) -> *mut c_void {
+        // SAFETY: the caller's.
+        unsafe {
+            let mut args = [Argument {
+                o: std::ptr::null_mut(),
+            }];
+            let region = self.call(
+                self.compositor,
+                CREATE_REGION,
+                self.client.region,
+                self.compositor_version,
+                &mut args,
+            );
+            if let Some((w, h)) = rect
+                && !region.is_null()
+            {
+                let mut add = [
+                    Argument { i: 0 },
+                    Argument { i: 0 },
+                    Argument {
+                        i: i32::try_from(w).unwrap_or(i32::MAX),
+                    },
+                    Argument {
+                        i: i32::try_from(h).unwrap_or(i32::MAX),
+                    },
+                ];
+                self.call(region, REGION_ADD, std::ptr::null(), 1, &mut add);
+            }
+            region
+        }
+    }
+
+    /// The plane surface's request `opcode`, with `region`, destroyed after.
+    ///
+    /// # Safety
+    ///
+    /// `region` is a live region of the plane's queue.
+    unsafe fn set_region(&self, opcode: u32, region: *mut c_void) {
+        if region.is_null() {
+            return;
+        }
+        // SAFETY: the caller's; the surface is live.
+        unsafe {
+            let version = (self.client.proxy_version)(self.surface);
+            let mut args = [Argument { o: region }];
+            self.call(self.surface, opcode, std::ptr::null(), version, &mut args);
+            self.destroy(region, DESTROY);
+        }
+    }
+
+    /// The plane surface's request `opcode` with no arguments, or the subsurface's.
+    fn plain(&self, proxy: *mut c_void, opcode: u32) {
+        // SAFETY: the plane's live proxy; the request takes no arguments.
+        unsafe {
+            let version = (self.client.proxy_version)(proxy);
+            self.call(proxy, opcode, std::ptr::null(), version, &mut []);
+        }
+    }
+
+    /// The syncobj surface's point request `opcode`, of `timeline` at `point`.
+    fn point(&self, opcode: u32, timeline: *mut c_void, point: u64) {
+        let mut args = [
+            Argument { o: timeline },
+            Argument {
+                u: (point >> 32) as u32,
+            },
+            Argument {
+                u: (point & 0xffff_ffff) as u32,
+            },
+        ];
+        // SAFETY: the plane's live syncobj surface and a timeline of its queue.
+        unsafe { self.call(self.syncobj_surface, opcode, std::ptr::null(), 1, &mut args) };
+    }
+
+    /// A timeline the compositor imports, of `timeline`'s syncobj; null where it was not made.
+    fn import_timeline(&self, timeline: &Timeline) -> *mut c_void {
+        let Some(file) = timeline.file() else {
+            return std::ptr::null_mut();
+        };
+        let mut args = [
+            Argument {
+                o: std::ptr::null_mut(),
+            },
+            Argument {
+                h: file.as_raw_fd(),
+            },
+        ];
+        // SAFETY: the plane's live manager; libwayland-client sends a copy of the file, which is
+        // closed as it drops after.
+        unsafe {
+            self.call(
+                self.syncobj,
+                IMPORT_TIMELINE,
+                &raw const SYNCOBJ_TIMELINE.0,
+                1,
+                &mut args,
+            )
+        }
+    }
+}
+
+/// The plane made over `parent` on `display`: why not, where a global is missing or a step fails.
+///
+/// # Safety
+///
+/// `display` and `parent` are SDL's, live.
+unsafe fn make(display: *mut c_void, parent: *mut c_void) -> Result<Made, String> {
+    let client = client().ok_or("libwayland-client lacks a call the plane makes")?;
+    // SAFETY: SDL's live display; every proxy below is of the plane's queue and is destroyed by
+    // `Made`'s drop.
+    unsafe {
+        let queue = (client.create_queue)(display);
+        if queue.is_null() {
+            return Err("no event queue".into());
+        }
+        let wrapper = (client.create_wrapper)(display);
+        if wrapper.is_null() {
+            (client.queue_destroy)(queue);
+            return Err("no display wrapper".into());
+        }
+        (client.set_queue)(wrapper, queue);
+        let mut made = Made {
+            client,
+            queue,
+            wrapper,
+            registry: std::ptr::null_mut(),
+            globals: Box::default(),
+            compositor: std::ptr::null_mut(),
+            compositor_version: 1,
+            subcompositor: std::ptr::null_mut(),
+            viewporter: std::ptr::null_mut(),
+            dmabuf: std::ptr::null_mut(),
+            syncobj: std::ptr::null_mut(),
+            surface: std::ptr::null_mut(),
+            subsurface: std::ptr::null_mut(),
+            viewport: std::ptr::null_mut(),
+            syncobj_surface: std::ptr::null_mut(),
+            feedback: std::ptr::null_mut(),
+            events: Box::default(),
+            acquire: None,
+            buffers: Vec::new(),
+            size: None,
+            attached: false,
+            synced: false,
+        };
+        let mut args = [Argument {
+            o: std::ptr::null_mut(),
+        }];
+        made.registry = (client.marshal)(
+            wrapper,
+            GET_REGISTRY,
+            client.registry,
+            (client.proxy_version)(wrapper),
+            0,
+            args.as_mut_ptr(),
+        );
+        if made.registry.is_null() {
+            return Err("no registry".into());
+        }
+        let globals = (&raw mut *made.globals).cast::<c_void>();
+        (client.add_listener)(made.registry, (&raw const REGISTRY_LISTENER).cast(), globals);
+        if !made.round_trip(display) {
+            return Err("the connection failed".into());
+        }
+        let g = &*made.globals;
+        let wanted: [(&str, Option<(u32, u32)>, u32); 5] = [
+            ("wl_compositor", g.compositor, 1),
+            ("wl_subcompositor", g.subcompositor, 1),
+            ("wp_viewporter", g.viewporter, 1),
+            ("zwp_linux_dmabuf_v1 version 4", g.dmabuf, FEEDBACK_VERSION),
+            ("wp_linux_drm_syncobj_manager_v1", g.syncobj, 1),
+        ];
+        let missing: Vec<&str> = (wanted.iter())
+            .filter(|(_, listed, least)| listed.is_none_or(|(_, v)| v < *least))
+            .map(|(name, _, _)| *name)
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("the compositor lists no {}", missing.join(", ")));
+        }
+        let bind = |(name, version): (u32, u32), interface: *const Interface, want: u32| {
+            let version = version.min(want);
+            // SAFETY: the interface's name, a static string of its table or the library's.
+            let iname = (*interface).name;
+            let mut args = [
+                Argument { u: name },
+                Argument { s: iname },
+                Argument { u: version },
+                Argument {
+                    o: std::ptr::null_mut(),
+                },
+            ];
+            ((client.marshal)(made.registry, BIND, interface, version, 0, args.as_mut_ptr()), version)
+        };
+        let (compositor, compositor_version) =
+            bind(g.compositor.unwrap_or_default(), client.compositor, COMPOSITOR_VERSION);
+        let (subcompositor, _) = bind(g.subcompositor.unwrap_or_default(), client.subcompositor, 1);
+        let (viewporter, _) = bind(g.viewporter.unwrap_or_default(), &raw const VIEWPORTER.0, 1);
+        let (dmabuf, _) = bind(g.dmabuf.unwrap_or_default(), &raw const DMABUF.0, FEEDBACK_VERSION);
+        let (syncobj, _) = bind(g.syncobj.unwrap_or_default(), &raw const SYNCOBJ_MANAGER.0, 1);
+        made.compositor = compositor;
+        made.compositor_version = compositor_version;
+        made.subcompositor = subcompositor;
+        made.viewporter = viewporter;
+        made.dmabuf = dmabuf;
+        made.syncobj = syncobj;
+        if [compositor, subcompositor, viewporter, dmabuf, syncobj].contains(&std::ptr::null_mut()) {
+            return Err("a global's binding failed".into());
+        }
+        // The plane's surface, under SDL's, taking no input (the module doc).
+        let mut args = [Argument {
+            o: std::ptr::null_mut(),
+        }];
+        made.surface = made.call(
+            compositor,
+            CREATE_SURFACE,
+            client.surface,
+            compositor_version,
+            &mut args,
+        );
+        if made.surface.is_null() {
+            return Err("no surface".into());
+        }
+        let empty = made.region(None);
+        made.set_region(SET_INPUT_REGION, empty);
+        let mut args = [
+            Argument {
+                o: std::ptr::null_mut(),
+            },
+            Argument { o: made.surface },
+            Argument { o: parent },
+        ];
+        made.subsurface = made.call(subcompositor, GET_SUBSURFACE, client.subsurface, 1, &mut args);
+        if made.subsurface.is_null() {
+            return Err("no subsurface".into());
+        }
+        made.plain(made.subsurface, SET_DESYNC);
+        let mut args = [
+            Argument {
+                o: std::ptr::null_mut(),
+            },
+            Argument { o: made.surface },
+        ];
+        made.viewport = made.call(viewporter, GET_VIEWPORT, &raw const VIEWPORT.0, 1, &mut args);
+        let mut args = [
+            Argument {
+                o: std::ptr::null_mut(),
+            },
+            Argument { o: made.surface },
+        ];
+        made.syncobj_surface = made.call(
+            syncobj,
+            GET_SYNCOBJ_SURFACE,
+            &raw const SYNCOBJ_SURFACE.0,
+            1,
+            &mut args,
+        );
+        let mut args = [
+            Argument {
+                o: std::ptr::null_mut(),
+            },
+            Argument { o: made.surface },
+        ];
+        made.feedback = made.call(
+            dmabuf,
+            GET_SURFACE_FEEDBACK,
+            &raw const FEEDBACK.0,
+            FEEDBACK_VERSION,
+            &mut args,
+        );
+        if made.viewport.is_null() || made.syncobj_surface.is_null() || made.feedback.is_null() {
+            return Err("no viewport, syncobj surface or feedback".into());
+        }
+        let events = (&raw mut *made.events).cast::<c_void>();
+        (client.add_listener)(made.feedback, (&raw const FEEDBACK_LISTENER).cast(), events);
+        for _ in 0..ROUND_TRIPS {
+            if made.events.feedback.is_some() || !made.round_trip(display) {
+                break;
+            }
+        }
+        Ok(made)
+    }
+}
+
+impl DirectPlane for WaylandPlane {
+    fn ready(&mut self) -> Result<(), String> {
+        let (display, parent) = (self.display, self.parent);
+        // SAFETY: SDL's live display and window surface (`new`).
+        let made = self
+            .made
+            .get_or_insert_with(|| unsafe { make(display, parent) });
+        made.as_ref().map(|_| ()).map_err(Clone::clone)
+    }
+
+    fn feedback(&mut self) -> Option<&Feedback> {
+        let display = self.display;
+        let made = self.made()?;
+        // SAFETY: SDL's live display and the plane's queue.
+        unsafe { (made.client.dispatch_queue_pending)(display, made.queue) };
+        made.events.feedback.as_ref()
+    }
+
+    fn import(&mut self, fd: BorrowedFd<'_>, layout: &PlaneLayout) -> Result<BufferId, String> {
+        let display = self.display;
+        let made = self.made().ok_or("the plane is not made")?;
+        if made.acquire.is_none() {
+            let device = (made.events.feedback.as_ref())
+                .map(|f| f.main_device)
+                .ok_or("no feedback")?;
+            let node = render_node_of(device)
+                .ok_or_else(|| format!("no render node of DRM node {}:{}", device.0, device.1))?;
+            let timeline = Timeline::new(&node).ok_or("the kernel refused a syncobj")?;
+            let proxy = made.import_timeline(&timeline);
+            if proxy.is_null() {
+                return Err("the acquire timeline was not imported".into());
+            }
+            made.acquire = Some((node, timeline, proxy, 0));
+        }
+        let node = made.acquire.as_ref().map(|a| Arc::clone(&a.0)).ok_or("no node")?;
+        let release = Timeline::new(&node).ok_or("the kernel refused a syncobj")?;
+        let client = made.client;
+        // SAFETY: the plane's live dmabuf global; the params proxy is destroyed below, and its
+        // listener's data, the plane's events, outlives it.
+        let buffer = unsafe {
+            let mut args = [Argument {
+                o: std::ptr::null_mut(),
+            }];
+            let params = made.call(
+                made.dmabuf,
+                CREATE_PARAMS,
+                params_interface(client),
+                FEEDBACK_VERSION,
+                &mut args,
+            );
+            if params.is_null() {
+                return Err("no buffer params".into());
+            }
+            made.events.created = None;
+            made.events.failed = false;
+            let events = (&raw mut *made.events).cast::<c_void>();
+            (client.add_listener)(params, (&raw const PARAMS_LISTENER).cast(), events);
+            let mut add = [
+                Argument { h: fd.as_raw_fd() },
+                Argument { u: 0 },
+                Argument { u: layout.offset },
+                Argument { u: layout.stride },
+                Argument {
+                    u: (layout.modifier >> 32) as u32,
+                },
+                Argument {
+                    u: (layout.modifier & 0xffff_ffff) as u32,
+                },
+            ];
+            made.call(params, PARAMS_ADD, std::ptr::null(), FEEDBACK_VERSION, &mut add);
+            let mut create = [
+                Argument {
+                    i: i32::try_from(layout.width).unwrap_or(i32::MAX),
+                },
+                Argument {
+                    i: i32::try_from(layout.height).unwrap_or(i32::MAX),
+                },
+                Argument { u: layout.format },
+                Argument { u: 0 },
+            ];
+            made.call(params, PARAMS_CREATE, std::ptr::null(), FEEDBACK_VERSION, &mut create);
+            for _ in 0..ROUND_TRIPS {
+                if made.events.created.is_some() || made.events.failed || !made.round_trip(display) {
+                    break;
+                }
+            }
+            made.destroy(params, DESTROY);
+            match (made.events.created.take(), made.events.failed) {
+                (Some(buffer), _) => buffer,
+                (None, true) => return Err("the compositor refused the import (failed)".into()),
+                (None, false) => return Err("the compositor did not answer the import".into()),
+            }
+        };
+        let timeline = made.import_timeline(&release);
+        if timeline.is_null() {
+            // SAFETY: the buffer just made, never shown.
+            unsafe { made.destroy(buffer, DESTROY) };
+            return Err("the release timeline was not imported".into());
+        }
+        let id = BufferId::try_from(made.buffers.len()).map_err(|_| "too many buffers")?;
+        made.buffers.push(Some(Buffer {
+            proxy: buffer,
+            release,
+            timeline,
+            point: 0,
+        }));
+        made.flush(display);
+        Ok(id)
+    }
+
+    fn show(&mut self, id: BufferId, size: (u32, u32)) -> Option<u64> {
+        let display = self.display;
+        let made = self.made()?;
+        if made.size != Some(size) {
+            let mut args = [
+                Argument {
+                    i: i32::try_from(size.0).unwrap_or(i32::MAX),
+                },
+                Argument {
+                    i: i32::try_from(size.1).unwrap_or(i32::MAX),
+                },
+            ];
+            // SAFETY: the plane's live viewport and surface; a region of its own queue.
+            unsafe {
+                made.call(made.viewport, SET_DESTINATION, std::ptr::null(), 1, &mut args);
+                let opaque = made.region(Some(size));
+                made.set_region(SET_OPAQUE_REGION, opaque);
+            }
+            made.size = Some(size);
+        }
+        if made.synced {
+            made.plain(made.subsurface, SET_DESYNC);
+            made.synced = false;
+        }
+        let (acquire_proxy, acquire_point) = {
+            let acquire = made.acquire.as_mut()?;
+            acquire.3 += 1;
+            acquire.1.signal(acquire.3)?;
+            (acquire.2, acquire.3)
+        };
+        let buffer = made.buffers.get_mut(id as usize)?.as_mut()?;
+        buffer.point += 1;
+        let (proxy, timeline, point) = (buffer.proxy, buffer.timeline, buffer.point);
+        // SAFETY: the plane's live surface and a buffer of its queue.
+        unsafe {
+            let version = (made.client.proxy_version)(made.surface);
+            let mut attach = [Argument { o: proxy }, Argument { i: 0 }, Argument { i: 0 }];
+            made.call(made.surface, ATTACH, std::ptr::null(), version, &mut attach);
+            let mut damage = [
+                Argument { i: 0 },
+                Argument { i: 0 },
+                Argument { i: i32::MAX },
+                Argument { i: i32::MAX },
+            ];
+            let opcode = if made.compositor_version >= 4 {
+                DAMAGE_BUFFER
+            } else {
+                DAMAGE
+            };
+            made.call(made.surface, opcode, std::ptr::null(), version, &mut damage);
+        }
+        made.point(SET_ACQUIRE_POINT, acquire_proxy, acquire_point);
+        made.point(SET_RELEASE_POINT, timeline, point);
+        made.plain(made.surface, COMMIT);
+        made.flush(display);
+        made.attached = true;
+        Some(point)
+    }
+
+    fn released(&mut self, id: BufferId, point: u64) -> bool {
+        (self.made())
+            .and_then(|m| m.buffers.get(id as usize)?.as_ref())
+            .is_some_and(|b| b.release.reached(point))
+    }
+
+    fn force_release(&mut self, id: BufferId, point: u64) {
+        if let Some(buffer) = (self.made()).and_then(|m| m.buffers.get(id as usize)?.as_ref()) {
+            let _ = buffer.release.signal(point);
+        }
+    }
+
+    fn detach(&mut self) {
+        let display = self.display;
+        let Some(made) = self.made() else { return };
+        if !made.attached {
+            return;
+        }
+        // Applied with the window surface's next commit (the module doc of `crate::direct`).
+        made.plain(made.subsurface, SET_SYNC);
+        made.synced = true;
+        // SAFETY: the plane's live surface; a null buffer.
+        unsafe {
+            let version = (made.client.proxy_version)(made.surface);
+            let mut attach = [
+                Argument {
+                    o: std::ptr::null_mut(),
+                },
+                Argument { i: 0 },
+                Argument { i: 0 },
+            ];
+            made.call(made.surface, ATTACH, std::ptr::null(), version, &mut attach);
+        }
+        made.plain(made.surface, COMMIT);
+        made.flush(display);
+        made.attached = false;
+    }
+
+    fn forget(&mut self, id: BufferId) {
+        let display = self.display;
+        let Some(made) = self.made() else { return };
+        let Some(buffer) = made.buffers.get_mut(id as usize).and_then(Option::take) else {
+            return;
+        };
+        // SAFETY: the buffer's own proxies, used no more.
+        unsafe {
+            made.destroy(buffer.proxy, DESTROY);
+            made.destroy(buffer.timeline, DESTROY);
+        }
+        made.flush(display);
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        // SAFETY: every proxy is the plane's own, destroyed once, the plane's surface before the
+        // objects it names, the queue last.
+        unsafe {
+            for buffer in std::mem::take(&mut self.buffers).into_iter().flatten() {
+                self.destroy(buffer.proxy, DESTROY);
+                self.destroy(buffer.timeline, DESTROY);
+            }
+            self.destroy(self.feedback, DESTROY);
+            self.destroy(self.syncobj_surface, DESTROY);
+            if let Some((_, _, proxy, _)) = self.acquire.take() {
+                self.destroy(proxy, DESTROY);
+            }
+            self.destroy(self.viewport, DESTROY);
+            self.destroy(self.subsurface, DESTROY);
+            self.destroy(self.surface, DESTROY);
+            self.destroy(self.syncobj, DESTROY);
+            self.destroy(self.dmabuf, DESTROY);
+            self.destroy(self.viewporter, DESTROY);
+            self.destroy(self.subcompositor, DESTROY);
+            if !self.compositor.is_null() {
+                (self.client.proxy_destroy)(self.compositor);
+            }
+            if !self.registry.is_null() {
+                (self.client.proxy_destroy)(self.registry);
+            }
+            (self.client.wrapper_destroy)(self.wrapper);
+            (self.client.queue_destroy)(self.queue);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name of a message.
+    fn name(m: &Message) -> &CStr {
+        // SAFETY: static strings.
+        unsafe { CStr::from_ptr(m.name) }
+    }
+
+    /// The signature of a message.
+    fn signature(m: &Message) -> &CStr {
+        // SAFETY: static strings.
+        unsafe { CStr::from_ptr(m.signature) }
+    }
+
+    /// The tables name the protocols' requests as viewporter, linux-drm-syncobj-v1 and
+    /// linux-dmabuf-v1 do, at the opcodes the plane makes them by, with their arguments' types
+    #[test]
+    fn the_tables_follow_the_protocols() {
+        let v = &VIEWPORTER_METHODS.0;
+        assert_eq!(name(&v[GET_VIEWPORT as usize]), c"get_viewport");
+        assert_eq!(signature(&v[GET_VIEWPORT as usize]), c"no");
+        let v = &VIEWPORT_METHODS.0;
+        assert_eq!(name(&v[SET_DESTINATION as usize]), c"set_destination");
+        assert_eq!(signature(&v[SET_DESTINATION as usize]), c"ii");
+        let m = &SYNCOBJ_MANAGER_METHODS.0;
+        assert_eq!(name(&m[GET_SYNCOBJ_SURFACE as usize]), c"get_surface");
+        assert_eq!(name(&m[IMPORT_TIMELINE as usize]), c"import_timeline");
+        assert_eq!(signature(&m[IMPORT_TIMELINE as usize]), c"nh");
+        let s = &SYNCOBJ_SURFACE_METHODS.0;
+        assert_eq!(name(&s[SET_ACQUIRE_POINT as usize]), c"set_acquire_point");
+        assert_eq!(name(&s[SET_RELEASE_POINT as usize]), c"set_release_point");
+        assert_eq!(signature(&s[SET_RELEASE_POINT as usize]), c"ouu");
+        let p = &PARAMS_METHODS.0;
+        assert_eq!(name(&p[PARAMS_ADD as usize]), c"add");
+        assert_eq!(signature(&p[PARAMS_ADD as usize]), c"huuuuu");
+        assert_eq!(name(&p[PARAMS_CREATE as usize]), c"create");
+        assert_eq!(signature(&p[PARAMS_CREATE as usize]), c"iiuu");
+        let d = &super::super::feedback::DMABUF_METHODS.0;
+        assert_eq!(name(&d[CREATE_PARAMS as usize]), c"create_params");
+        for table in [&v[..], &m[..], &s[..], &p[..]] {
+            assert_eq!(name(&table[DESTROY as usize]), c"destroy");
+        }
+        // SAFETY: static tables.
+        let made = unsafe { &*VIEWPORT_TYPES.0[0] };
+        assert_eq!(made.method_count, 3);
+    }
+
+    /// A format table's entries are a format, four bytes of padding and a modifier, 16 bytes each,
+    /// and a tranche's indices name them, one past the table naming none
+    #[test]
+    fn a_tranche_lists_the_table_s_entries_its_indices_name() {
+        let mut bytes = Vec::new();
+        for (format, modifier) in [(0x3432_5258_u32, 0_u64), (0x4834_4258, 0x0300_0000_0060_6010)] {
+            bytes.extend_from_slice(&format.to_ne_bytes());
+            bytes.extend_from_slice(&[0xee; 4]);
+            bytes.extend_from_slice(&modifier.to_ne_bytes());
+        }
+        let table = parse_table(&bytes);
+        assert_eq!(
+            table,
+            [(0x3432_5258, 0), (0x4834_4258, 0x0300_0000_0060_6010)]
+        );
+        let indices: Vec<u8> = [1_u16, 0, 7].iter().flat_map(|i| i.to_ne_bytes()).collect();
+        assert_eq!(
+            tranche_entries(&table, &indices),
+            [(0x4834_4258, 0x0300_0000_0060_6010), (0x3432_5258, 0)]
+        );
+    }
+
+    /// A feedback is published at its `done`, with its tranches, their devices, formats and
+    /// scanout flags, and a serial that counts the feedbacks; the next starts afresh, keeping the
+    /// main device where it sends none
+    #[test]
+    fn a_feedback_is_published_at_its_done_with_its_tranches() {
+        let makedev = |major: u64, minor: u64| ((major & 0x0fff) << 8) | (minor & 0xff);
+        let mut events = Events {
+            table: vec![(1, 0), (1, 5), (2, 0)],
+            ..Events::default()
+        };
+        let data = (&raw mut events).cast::<c_void>();
+        let mut device = makedev(226, 128).to_ne_bytes();
+        let mut device_array = Array {
+            size: 8,
+            alloc: 8,
+            data: device.as_mut_ptr().cast(),
+        };
+        let mut indices: Vec<u8> = [0_u16, 1].iter().flat_map(|i| i.to_ne_bytes()).collect();
+        let mut index_array = Array {
+            size: indices.len(),
+            alloc: indices.len(),
+            data: indices.as_mut_ptr().cast(),
+        };
+        let mut scanout_indices: Vec<u8> = 2_u16.to_ne_bytes().to_vec();
+        let mut scanout_array = Array {
+            size: 2,
+            alloc: 2,
+            data: scanout_indices.as_mut_ptr().cast(),
+        };
+        // SAFETY: the events and arrays above, live for the calls.
+        unsafe {
+            main_device(data, std::ptr::null_mut(), &raw mut device_array);
+            tranche_target_device(data, std::ptr::null_mut(), &raw mut device_array);
+            tranche_flags(data, std::ptr::null_mut(), TRANCHE_SCANOUT);
+            tranche_formats(data, std::ptr::null_mut(), &raw mut scanout_array);
+            tranche_done(data, std::ptr::null_mut());
+            tranche_target_device(data, std::ptr::null_mut(), &raw mut device_array);
+            tranche_formats(data, std::ptr::null_mut(), &raw mut index_array);
+            tranche_done(data, std::ptr::null_mut());
+            feedback_done(data, std::ptr::null_mut());
+        }
+        let first = events.feedback.clone().expect("published");
+        assert_eq!(first.serial, 1);
+        assert_eq!(first.main_device, (226, 128));
+        assert_eq!(
+            first.tranches,
+            [
+                Tranche {
+                    device: (226, 128),
+                    formats: vec![(2, 0)],
+                    scanout: true
+                },
+                Tranche {
+                    device: (226, 128),
+                    formats: vec![(1, 0), (1, 5)],
+                    scanout: false
+                },
+            ]
+        );
+        assert_eq!(first.listing(1, 5).count(), 1);
+        let data = (&raw mut events).cast::<c_void>();
+        // SAFETY: as above.
+        unsafe {
+            tranche_formats(data, std::ptr::null_mut(), &raw mut index_array);
+            tranche_done(data, std::ptr::null_mut());
+            feedback_done(data, std::ptr::null_mut());
+        }
+        let second = events.feedback.expect("published");
+        assert_eq!(second.serial, 2);
+        assert_eq!(second.main_device, (226, 128), "kept");
+        assert_eq!(second.tranches.len(), 1, "afresh");
+    }
+}
