@@ -1660,9 +1660,10 @@ pub enum Launch {
 /// user scope of its own ([`scope_unit`]), so the cgroup v2 CPU controller weighs the VM against
 /// other cgroups, not against the processes of the cgroup that started it: there, a build at
 /// nice 0 beside a QEMU that ananicy-cpp gives nice 9 (its `Heavy_CPU` type, as CachyOS has it)
-/// takes nine shares of the CPU for each of QEMU's, and starved an x86-64 macOS guest until it
-/// could not answer an SSH login (docs/qemu.md, "Beside a build"). The scope's weight is the
-/// manager's default, and QEMU keeps its nice and policy, so no host policy changes.
+/// takes about seven and a half shares of the CPU for each of QEMU's (the kernel weighs nice 0
+/// at 1024 and nice 9 at 137), and starved an x86-64 macOS guest until it could not answer an
+/// SSH login (docs/qemu.md, "Beside a build"). The scope asks the weight
+/// [`SCOPE_CPU_WEIGHT`], and QEMU keeps its nice and policy, so no host policy changes.
 ///
 /// No scope where no user manager answers, nor where the caller runs outside it (an SSH or
 /// console login) and the manager does not linger: that manager stops its units when the user's
@@ -1695,9 +1696,35 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
     }
 }
 
+/// The CPU weight of the systemd user scope a VM's QEMU runs in ([`launched`]): three times the
+/// default of 100 that the user's other units, a terminal's among them, have. Where the scope
+/// and a build each hold the CPU controller's weight, the scope gets three shares of the CPU to
+/// the build's one while both want more than all of it, and all of it that the build leaves.
+///
+/// **Measured** (2026-12-14, a Ryzen 7 8745H with 16 threads, root on iSCSI over a shared
+/// 1 GbE link, x86-64 macOS 26.7.2 on KVM with 8 vCPUs and the Radeon 780M, the boot
+/// harness's walk of the desktop and Safari's pages; QEMU at nice 13 and a cold
+/// `cargo xtask dist` at nice 0 beside it, each in a scope of its own in one slice, the
+/// weights of the kernel's nices that ananicy-cpp gives them on CachyOS; job `m3-max-101106`):
+/// alone, Safari scrolled at 60.1 frames a second with a largest frame gap of 24 ms. Beside the
+/// build with no weight asked, as before, it scrolled at 7.2 and 3.4 with gaps of 15.6 to
+/// 20.8 s; at weight 100 at 49.9 and 47.5 with gaps of 633 and 697 ms; at 1000 at 60.0 with
+/// 64 ms. The build took 136.8 and 138.0 s alone, and about 165 s beside the VM with no weight
+/// asked.
+///
+/// The weight takes effect where the user's manager has the CPU controller: systemd turns it on
+/// in a slice once a unit in it asks a weight. Measured on the host above, whose user manager
+/// had `cpu memory pids` in its `cgroup.subtree_control`: a slice of units asking none had
+/// `memory pids` in its own, and `cpu memory pids` from the moment a scope asking 100 or 1000
+/// started, whose `cpu.weight` then read that weight. Where the manager has no CPU controller
+/// the scope has no `cpu.weight`, and QEMU shares the CPU by nice as before (inferred: no host
+/// without it was read). A start logs which ([`scope_weight_line`]).
+pub const SCOPE_CPU_WEIGHT: u32 = 300;
+
 /// `inv` run as `launch` says: in a scope, through `systemd-run --user --scope`, which moves
 /// itself into the new unit and then executes QEMU in its own process, with the environment it
-/// was given, so QEMU keeps its pid, its environment and its detachment.
+/// was given, so QEMU keeps its pid, its environment and its detachment. The scope asks the
+/// CPU weight [`SCOPE_CPU_WEIGHT`].
 ///
 /// QEMU's program and arguments reach it as written, a path holding `$` among them, as a VM's
 /// directory may: a `systemd-run` of systemd `systemd_run` that takes `--expand-environment=`
@@ -1714,6 +1741,7 @@ pub fn launched(inv: Invocation, name: &str, launch: &Launch, systemd_run: u32) 
         "--collect".to_owned(),
         format!("--unit={unit}"),
         format!("--description=reims-ctl: {name}'s QEMU"),
+        format!("--property=CPUWeight={SCOPE_CPU_WEIGHT}"),
     ];
     if systemd_run >= EXPAND_ENVIRONMENT_FROM {
         args.push("--expand-environment=no".to_owned());
@@ -1727,6 +1755,27 @@ pub fn launched(inv: Invocation, name: &str, launch: &Launch, systemd_run: u32) 
         env: inv.env,
         unset: inv.unset,
         dirs: inv.dirs,
+    }
+}
+
+/// The line a start logs of its scope's CPU weight once QEMU runs: the `cpu.weight` of QEMU's
+/// cgroup, from `cgroup`, QEMU's `/proc/PID/cgroup`, whose `0::` line names its cgroup v2 path,
+/// and `weight`, which reads `cpu.weight` of a cgroup by that path. A cgroup with none, where
+/// the user's manager has no CPU controller, gets a warning ([`SCOPE_CPU_WEIGHT`]).
+#[cfg(any(target_os = "linux", test))]
+fn scope_weight_line(cgroup: Option<&str>, weight: impl Fn(&str) -> Option<String>) -> String {
+    let Some(path) = cgroup.and_then(|c| c.lines().find_map(|l| l.strip_prefix("0::"))) else {
+        return "reims-ctl: QEMU's cgroup v2 path was not read, so its scope's CPU weight is not \
+                known"
+            .to_owned();
+    };
+    match weight(path) {
+        Some(w) => format!("reims-ctl: the scope's CPU weight is {}", w.trim()),
+        None => format!(
+            "warning: QEMU's cgroup {path} has no CPU weight: the user's systemd manager has no \
+             CPU controller to give its scope, so QEMU shares the CPU with the user's other \
+             processes by nice alone"
+        ),
     }
 }
 
@@ -2058,7 +2107,21 @@ pub fn start(
 
         let answers = || qmp::Qmp::connect(&sock, Duration::from_secs(2)).is_ok();
         match came_up(&|| pid(vm), &answers, &|| detached.ended()) {
-            CameUp::Running(p) => return Ok(started(p, progress)),
+            CameUp::Running(p) => {
+                #[cfg(target_os = "linux")]
+                if matches!(launch, Launch::Scope(_)) {
+                    let cgroup = std::fs::read_to_string(format!("/proc/{p}/cgroup")).ok();
+                    let line = scope_weight_line(cgroup.as_deref(), |path| {
+                        std::fs::read_to_string(format!("/sys/fs/cgroup{path}/cpu.weight")).ok()
+                    });
+                    if let Ok(mut log) =
+                        std::fs::OpenOptions::new().append(true).open(vm.qemu_log())
+                    {
+                        let _ = writeln!(log, "{line}");
+                    }
+                }
+                return Ok(started(p, progress));
+            }
             CameUp::NotStarted => bail!("QEMU did not start:\n{}", tail(&vm.qemu_log(), 15)),
             CameUp::Exited => {
                 let log = tail(&vm.qemu_log(), 15);
@@ -3886,6 +3949,7 @@ mod tests {
             "--collect",
             "--unit=reims-ctl-kv-26.scope",
             "--description=reims-ctl: kv-26's QEMU",
+            "--property=CPUWeight=300",
             "--expand-environment=no",
             "--",
             "/opt/qemu/bin/qemu-system-x86_64",
@@ -3937,6 +4001,35 @@ mod tests {
         assert_eq!(systemd_version("systemd 252 (252.39-1~deb12u1)"), 252);
         assert_eq!(systemd_version("systemd-run 1.0"), 0);
         assert_eq!(systemd_version(""), 0);
+    }
+
+    /// Once QEMU runs in its scope, a start logs the `cpu.weight` of QEMU's cgroup, found by the
+    /// cgroup v2 path in its `/proc/PID/cgroup`, and warns where that cgroup has none, as where
+    /// the user's manager has no CPU controller to give it.
+    #[test]
+    fn a_start_logs_its_scopes_cpu_weight_and_warns_where_there_is_none() {
+        let path = "/user.slice/user-1000.slice/user@1000.service/app.slice/reims-ctl-kv-26.scope";
+        let cgroup = format!("0::{path}\n");
+        let weight = |p: &str| (p == path).then(|| format!("{SCOPE_CPU_WEIGHT}\n"));
+        assert_eq!(
+            scope_weight_line(Some(&cgroup), weight),
+            "reims-ctl: the scope's CPU weight is 300"
+        );
+        assert_eq!(
+            scope_weight_line(Some(&cgroup), |_| None),
+            format!(
+                "warning: QEMU's cgroup {path} has no CPU weight: the user's systemd manager has \
+                 no CPU controller to give its scope, so QEMU shares the CPU with the user's \
+                 other processes by nice alone"
+            )
+        );
+        for unread in [None, Some("1:name=systemd:/user.slice\n")] {
+            assert_eq!(
+                scope_weight_line(unread, |_| Some("300".to_owned())),
+                "reims-ctl: QEMU's cgroup v2 path was not read, so its scope's CPU weight is not \
+                 known"
+            );
+        }
     }
 
     /// On Linux a start takes a scope of its own where the user's manager answers and outlasts
