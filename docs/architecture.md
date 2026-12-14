@@ -189,7 +189,11 @@ reims-vgpu-graphics, reims-vgpu-video-*  <-  reims-vgpu  <-  reims-vgpu-c  <-  Q
     `sdl/` and what only Linux has in `native/linux.rs`), on Wayland or X11, built from SDL's
     pinned source release with its video subsystem alone and linked statically (`sdl3-sys`), and
     drawn through Vulkan on rt's device, the process's one. SDL runs on the library's thread
-    `reims-vgpu.ui` (7.3).
+    `reims-vgpu.ui` (7.3). SDL leaves a driver or option out, with no error, where the build host
+    lacks its headers, so a Linux build fails where the SDL it links lacks a piece the window
+    needs (its X11 and Wayland drivers, Xcursor, XInput2, XRandR, libdecor and Vulkan support),
+    naming each: the crate's build script reads SDL's build configuration (`build.rs`,
+    `build/sdl_config.rs`).
   - It holds two `#[link]`s of its own: Carbon's (`KBGetLayoutType` and `LMGetKbdType`, for the
     ISO keyboard check) and AppKit's (the `NSApp` global). SkyLight's hot-key functions are looked
     up with `dlsym`, since the package's link line cannot name a private framework.
