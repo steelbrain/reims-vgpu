@@ -190,10 +190,70 @@ jobs:
             libglib2.0-dev libpixman-1-dev libslirp-dev zlib1g-dev libfdt-dev libpipewire-0.3-dev \
             libpulse-dev libasound2-dev libusb-1.0-0-dev libspice-server-dev libgnutls28-dev \
             libgtk-3-dev
-      # configure fetches keycodemapdb, berkeley-softfloat-3 and berkeley-testfloat-3, at the
-      # commits their wraps name, from QEMU's mirrors on GitHub, which hold the same commits.
+      # The download below fetches keycodemapdb, berkeley-softfloat-3 and berkeley-testfloat-3, at
+      # the commits their wraps name, from QEMU's mirrors on GitHub, which hold the same commits.
       - name: Fetch QEMU's subprojects from GitHub
         run: git config --global url.https://github.com/qemu/.insteadOf https://gitlab.com/qemu-project/
+      # The three subprojects, kept in GitHub's cache under the vendor/qemu gitlink, whose tree
+      # holds their wraps and the files meson lays over them (subprojects/packagefiles). The key is
+      # exact, with no restore-keys: meson builds a subproject directory it finds as it is, so
+      # another gitlink's copy would stand in for this one's.
+      - name: Find the subprojects' cache key
+        id: gitlink
+        run: echo "key=qemu-subprojects-$(git rev-parse HEAD:vendor/qemu)" >> "$GITHUB_OUTPUT"
+      - name: Restore QEMU's subprojects
+        id: subprojects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &qemu-subprojects |
+            vendor/qemu/subprojects/keycodemapdb
+            vendor/qemu/subprojects/berkeley-softfloat-3
+            vendor/qemu/subprojects/berkeley-testfloat-3
+          key: ${{ steps.gitlink.outputs.key }}
+      # meson's own download, by the meson in QEMU's python/wheels, which its configure installs, so
+      # that configure makes no fetch: meson setup's resolver takes a subproject directory that
+      # holds its meson.build as it is, before any download (mesonbuild/wrap/wrap.py,
+      # Resolver._resolve). On a cache hit the three are there and meson fetches nothing. On a miss
+      # the download runs up to five times, 30 s apart, each try given 300 s (run 49376420970: the
+      # runner could not connect to github.com for 135 s, and configure's own fetch failed the job).
+      - name: Download QEMU's subprojects
+        env:
+          SUBPROJECTS: *qemu-subprojects
+          CACHE_HIT: ${{ steps.subprojects.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          read -rd '' -a dirs <<< "$SUBPROJECTS" || true
+          if [ "$CACHE_HIT" = true ]; then echo "cache hit"; else echo "cache miss"; fi
+          wheels=(vendor/qemu/python/wheels/meson-*.whl)
+          [ "${#wheels[@]}" = 1 ] && [ -f "${wheels[0]}" ] || { echo "::error::not one meson wheel: ${wheels[*]}"; exit 1; }
+          try=1
+          while :; do
+            # meson writes a subproject's wrap hash last, once its fetch and patch are done. A
+            # directory without it is what a failed try left, which meson would take as downloaded.
+            for dir in "${dirs[@]}"; do
+              [ -f "$dir/.meson-subproject-wrap-hash.txt" ] || rm -rf "$dir"
+            done
+            if PYTHONPATH="${wheels[0]}" timeout 300 python3 -m mesonbuild.mesonmain subprojects download \
+                --sourcedir vendor/qemu "${dirs[@]##*/}"; then
+              break
+            fi
+            [ "$try" -lt 5 ] || { echo "::error::meson subprojects download failed on all 5 tries"; exit 1; }
+            echo "meson subprojects download failed on try $try of 5; trying again in 30 s"
+            try=$((try + 1))
+            sleep 30
+          done
+          # What meson setup's resolver checks before it would fetch.
+          for dir in "${dirs[@]}"; do
+            [ -f "$dir/meson.build" ] || { echo "::error::$dir has no meson.build"; exit 1; }
+          done
+      # Saved on a push alone, as the lavapipe job's downloads are: a pull request's run restores
+      # its base branch's.
+      - name: Save QEMU's subprojects
+        if: steps.subprojects.outputs.cache-hit != 'true' && github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *qemu-subprojects
+          key: ${{ steps.gitlink.outputs.key }}
       - name: Install Rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
