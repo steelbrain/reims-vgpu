@@ -556,6 +556,10 @@ pub struct RtBuffer {
     /// The copy of host pages it lies over (`super::copied`), which a command buffer that uses it
     /// syncs; `None` for any other.
     copied: Option<Arc<super::copied::Copied>>,
+    /// Over a copy, where rt keeps a device copy of it ([`RtBuffer::gpu_copy_apart`]): the ranges
+    /// `didModifyRange:` named and no commit that uses it took yet, its own, which go with it
+    /// (`super::copied`'s docs, "Named to a device copy"); `None` for any other.
+    pending: Option<Arc<super::copied::Pending>>,
     /// The guest's object id for it, which its release's entry in the device's history names
     /// (`super::fault`).
     named: super::fault::Named,
@@ -718,6 +722,12 @@ impl RtBuffer {
     /// The copy of host pages it lies over, where it lies over one (`super::copied`).
     pub(super) fn copied(&self) -> Option<&Arc<super::copied::Copied>> {
         self.copied.as_ref()
+    }
+
+    /// The ranges named to its device copy and not yet taken, where it lies over a copy and rt
+    /// keeps a device copy of it (`super::copied`'s docs, "Named to a device copy").
+    pub(super) fn pending(&self) -> Option<&Arc<super::copied::Pending>> {
+        self.pending.as_ref()
     }
 }
 
@@ -1245,6 +1255,7 @@ fn deferred_as(
         deallocator: None,
         exported: OnceLock::new(),
         copied: None,
+        pending: None,
     }))
 }
 
@@ -1408,6 +1419,15 @@ pub(super) fn buffer_of(
     (in_heap, copied): (bool, Option<Arc<super::copied::Copied>>),
     deallocator: Option<Slot>,
 ) -> RtObj<RtBuffer> {
+    let pending = (copied.as_ref())
+        .filter(|_| apart(device, options))
+        .map(|copied| {
+            Arc::new(super::copied::Pending::new(
+                copied,
+                rt.offset(),
+                rt.length(),
+            ))
+        });
     RtObj::new(RtBuffer {
         named: super::fault::Named::default(),
         rt: OnceLock::from(rt),
@@ -1419,7 +1439,15 @@ pub(super) fn buffer_of(
         deallocator,
         exported: OnceLock::new(),
         copied,
+        pending,
     })
+}
+
+/// Whether a buffer answering `options` on `device` has a copy the GPU's work writes apart from
+/// the CPU's: a `Managed` buffer of a device without unified memory, which rt gives a device copy
+/// ([`RtBuffer::gpu_copy_apart`]).
+fn apart(device: &RtObj<RtDevice>, options: u64) -> bool {
+    (options >> 4) & 0xf == MANAGED && !device.rt().has_unified_memory()
 }
 
 /// The handle of an exportable buffer (`super::export`), of rt's buffer `rt` answering `options`,
@@ -1441,6 +1469,7 @@ pub(super) fn with_export(
         deallocator: None,
         exported: OnceLock::from(exported),
         copied: None,
+        pending: None,
     })
 }
 
@@ -2768,7 +2797,7 @@ impl RtBuffer {
     /// Whether the GPU's work writes a copy of it apart from the CPU's: a `Managed` buffer of a
     /// device without unified memory, which rt gives a device copy.
     pub(crate) fn gpu_copy_apart(&self) -> bool {
-        (self.options >> 4) & 0xf == MANAGED && !self.device.rt().has_unified_memory()
+        apart(&self.device, self.options)
     }
 
     /// Its length, as `length` answers it: a deferred buffer's own, whose memory is not made.
@@ -3112,18 +3141,26 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
             if self.storage_mode() != MANAGED {
                 return Ok(());
             }
-            // Over a copy, the bytes named are copied in before rt is told: rt fills its device
-            // copy from the copy at the first commit, on any queue, of a command buffer whose
-            // encoders name the buffer.
+            // Over a copy, the bytes named are copied in before rt is told, and pending once it
+            // was: rt fills its device copy from the copy at the first commit, on any queue, of a
+            // command buffer whose encoders name the buffer, which syncs them again
+            // (`super::copied`'s docs, "Named to a device copy").
+            let named = range.location..range.location.saturating_add(range.length);
+            let named = named.start.min(self.byte_length())..named.end.min(self.byte_length());
             if let Some(copied) = &self.copied
                 && self.gpu_copy_apart()
             {
-                let named = range.location..range.location.saturating_add(range.length);
-                let named = named.start.min(self.byte_length())..named.end.min(self.byte_length());
-                super::copied::modified(copied, self.rt().offset(), named);
+                super::copied::modified(copied, self.rt().offset(), named.clone());
             }
-            if let Err(error) = self.rt().did_modify_range(range.location, range.length) {
-                rt_refused("didModifyRange:", &error);
+            match self.rt().did_modify_range(range.location, range.length) {
+                Ok(()) => {
+                    if let Some(pending) = &self.pending {
+                        pending.name(named);
+                    }
+                }
+                Err(error) => {
+                    rt_refused("didModifyRange:", &error);
+                }
             }
             Ok(())
         });
@@ -6740,13 +6777,14 @@ mod tests {
     }
 
     /// On the GPU the test holds: a Managed buffer over a copy of host pages, its pointer refused,
-    /// whose CPU bytes `didModifyRange:` names, reads them at the next commit of any command
-    /// buffer: where rt keeps a device copy (a GPU with memory of its own), the range was copied
-    /// in as it was named, so the empty command buffer committed first, which uses no copy and
-    /// takes the range into the device copy, takes the CPU's bytes, and a later blit out of the
-    /// buffer reads them; elsewhere the blit's commit syncs the range it reads.
+    /// whose CPU bytes `didModifyRange:` names, reads them at the first commit of a command buffer
+    /// that names the buffer: where rt keeps a device copy (a GPU with memory of its own), the
+    /// empty command buffer committed first names no buffer and takes nothing, and the blit's
+    /// commit, which names it, takes the range, pending until then, into the device copy
+    /// (`super::copied`'s docs, "Named to a device copy"); elsewhere the blit's commit syncs the
+    /// range it reads.
     #[test]
-    fn a_managed_copy_s_named_range_reaches_the_gpu_at_any_commit_on_vulkan() {
+    fn a_managed_copy_s_named_range_reaches_the_gpu_at_a_commit_that_names_it_on_vulkan() {
         use crate::core::num::ToUsize as _;
 
         let platform = RtPlatform::new();
@@ -6887,6 +6925,75 @@ mod tests {
         let made = blit_out(&device, &queue, &managed, 0);
         assert_eq!(made, [0x44; 64], "the pages' bytes at the make");
         drop(managed);
+        drop(device.known_blocks().forget(block.id));
+    }
+
+    /// On the GPU the test holds: a CPU write to a Managed buffer over a copy of host pages, inside
+    /// a range `didModifyRange:` named, made after the name and before the commit of the first
+    /// command buffer that names the buffer, reaches the GPU, as rt's copy of the range reads the
+    /// copy's bytes there (`super::copied`'s docs, "Named to a device copy"): where rt keeps a
+    /// device copy, the range is pending until that commit, which compares its chunk once, and a
+    /// later commit that names the buffer, nothing named since, compares nothing; elsewhere each
+    /// blit's commit compares the chunk it reads.
+    #[test]
+    fn a_write_after_a_name_reaches_the_device_copy_at_the_commit_that_takes_it_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let (pages, page) = test_pages(&device, 1);
+        let managed = managed_over(&device, pages, page);
+        let apart = managed.gpu_copy_apart();
+        println!("rt keeps a device copy: {apart}");
+        let compared = super::super::copied::BYTES_CODES[0];
+        let at = pages.wrapping_add(256);
+        // SAFETY: the test's pages, which no command buffer in flight uses.
+        unsafe { at.as_ptr::<u8>().write_bytes(0x22, 64) };
+        assert_eq!(managed.did_modify_range(on, NsRange::new(256, 64)), Ok(()));
+        // SAFETY: as above.
+        unsafe { at.as_ptr::<u8>().write_bytes(0x33, 64) };
+        let before = counted(compared);
+        assert_eq!(blit_out(&device, &queue, &managed, 256), [0x33; 64]);
+        assert_eq!(counted(compared), before + page, "the range's chunk, once");
+        let before = counted(compared);
+        assert_eq!(blit_out(&device, &queue, &managed, 256), [0x33; 64]);
+        let again = if apart { 0 } else { page };
+        assert_eq!(counted(compared), before + again, "apart: {apart}");
+    }
+
+    /// On the GPU the test holds: the ranges named to a Managed buffer's device copy go with the
+    /// buffer (`super::copied`'s docs, "Named to a device copy"): a Managed buffer made again over
+    /// the same copy of host pages (a known import's), after one over them went with a range
+    /// named and never taken, holds none, so where rt keeps a device copy the commit of the first
+    /// command buffer that names the new one compares nothing; elsewhere it compares the chunk
+    /// the blit reads.
+    #[test]
+    fn a_managed_buffer_made_again_over_a_copy_holds_no_range_named_to_the_last_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let (pages, page) = test_pages(&device, 2);
+        let block = known_copy(&device, pages, 2 * page);
+        let copy = super::super::copied::of(block.id).expect("a copy");
+        let first = managed_over(&device, pages, 2 * page);
+        let over = first.copied().expect("over a copy");
+        assert!(Arc::ptr_eq(over, &copy), "over the copy");
+        let apart = first.gpu_copy_apart();
+        println!("rt keeps a device copy: {apart}");
+        // SAFETY: the test's pages, which no command buffer in flight uses.
+        unsafe { (pages.wrapping_add(page).as_ptr::<u8>()).write_bytes(0x55, 64) };
+        assert_eq!(first.did_modify_range(on, NsRange::new(page, 64)), Ok(()));
+        drop(first);
+        let again = managed_over(&device, pages, page);
+        let over = again.copied().expect("over a copy");
+        assert!(Arc::ptr_eq(over, &copy), "over the same copy");
+        let compared = super::super::copied::BYTES_CODES[0];
+        let before = counted(compared);
+        assert_eq!(blit_out(&device, &queue, &again, 0), [0x11; 64]);
+        let compared_now = if apart { 0 } else { page };
+        assert_eq!(counted(compared), before + compared_now, "apart: {apart}");
+        drop(again);
         drop(device.known_blocks().forget(block.id));
     }
 
@@ -8103,7 +8210,8 @@ mod tests {
     /// device copy (a GPU with memory of its own) the kernel writes that copy, and rt's
     /// `wrote_block` names no write of the copy's block (`super::copied`'s docs, "Refined by what
     /// rt's recorded commands actually write"): a command buffer that only dispatches leaves the
-    /// pages as they were, its use read alone (one page compared, at the commit); a later
+    /// pages as they were, and its commit compares nothing, none of the buffer's bytes named to
+    /// the device copy (`super::copied`'s docs, "Named to a device copy"); a later
     /// `synchronizeResource:` alone, rt's copy of the device copy into the block, is merged back
     /// (the page compared twice); and a dispatch with a synchronize after it in one command
     /// buffer is merged back at its completion. Where rt keeps none, the buffer's bytes are the
@@ -8180,7 +8288,7 @@ mod tests {
         match apart {
             true => {
                 assert_eq!(back(), [0x11; 16], "in the device copy alone");
-                assert_eq!(counted(compared), before + page, "compared at the commit");
+                assert_eq!(counted(compared), before, "compared 0 at the commit");
             }
             false => {
                 assert_eq!(back(), [1, 0, 0, 0].repeat(4), "merged back");

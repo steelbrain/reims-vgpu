@@ -48,7 +48,9 @@
 //!   an attachment, a blit's or a synchronize's), or a view of one, notes the bytes of the buffer
 //!   it lies over (`RtTexture::over`), and every byte of the buffer where it is rt's texture over
 //!   both planes of a surface (`RtTexture::is_two_plane`), whose bytes it names plane 0's of, or
-//!   where it lies over none of them. Metal asks no more: a command buffer's work reaches the
+//!   where it lies over none of them. A use of a Managed buffer with a device copy, or of a
+//!   texture over one, notes the ranges named to it and not yet taken alone, but a synchronize
+//!   ("Named to a device copy"). Metal asks no more: a command buffer's work reaches the
 //!   resources its encoders set and those they declare, `useResource:` for a resource reached
 //!   through an address ("must be called before encoding any dispatch commands which may access
 //!   the resource through an argument buffer", the macOS 27.2 SDK's
@@ -72,16 +74,36 @@
 //!   over are synced first as a commit's use that can write them syncs them, so each has its
 //!   base, and the bytes written stay in the copy until a completion whose work can write them
 //!   writes them into the pages.
-//! - **Named to a device copy** ([`modified`]): a Managed buffer over a copy, on a GPU with memory
-//!   of its own, has a device copy of rt's, which rt fills from the copy with the ranges
-//!   `didModifyRange:` named, at the next commit of any command buffer, one that uses no object
-//!   over the copy among them. So each range named is copied in as it is named, before rt hears
-//!   of it, and a command buffer committed after it reads the CPU's bytes, as Metal owes, on any
-//!   queue; a commit's own sync of the copy then takes only what its uses reach. rt fills the
-//!   device copy with the buffer's first bytes from the copy at the next commit of any command
-//!   buffer after its make: a copy made for the buffer holds the pages' bytes as it is made, and
-//!   over a copy made before it, which may hold older bytes there, they are copied in from the
-//!   pages at the make, before rt hears of the buffer ([`made`]).
+//! - **Named to a device copy** ([`Pending`], [`modified`], [`made`]): a Managed buffer over a
+//!   copy, on a GPU with memory of its own, has a device copy of rt's, which the GPU's work reads
+//!   and writes in place of the copy: rt touches the copy for it only to fill the device copy from
+//!   it and, at a synchronize, to copy the device copy into it (rt's `Buffer::shared_range`). rt
+//!   fills the device copy at two points alone:
+//!   - its first bytes, at the next commit of any command buffer after its make (rt's
+//!     `Device::new_managed_buffer`). A copy made for the buffer holds the pages' bytes as it is
+//!     made; over a copy made before it, which may hold older bytes there, they are copied in
+//!     from the pages at the make, before rt hears of the buffer ([`made`]);
+//!   - the ranges `didModifyRange:` named, at the first commit, on any queue, of a command buffer
+//!     whose encoders name the buffer, with the bytes the copy holds as rt's copy runs (rt's
+//!     `Buffer::did_modify_range`). Each range is copied in as it is named, before rt hears of it
+//!     ([`modified`]), and kept on the buffer, pending ([`Pending`]), until a commit whose
+//!     command buffer uses the buffer takes it into the bytes that use reads ([`take_named`]).
+//!     An encoder names the buffer in rt by binding it to a slot of any stage, declaring it with
+//!     `useResource:`, a blit's copy from or into it, a fill of it, a copy between it and a
+//!     texture, a synchronize of it, taking it as an index, indirect (an execution's range among
+//!     them), tessellation factor or visibility result buffer or as a patch draw's index buffer,
+//!     or through a texture over it; each is a use here ([`Used`]), so the ranges are synced at
+//!     exactly the commits where rt reads them, and a write after the name and before that
+//!     commit reaches the device copy, as rt's copy reads it.
+//!
+//!   So a use of such a buffer, or of a texture over it, reads the ranges pending alone, none
+//!   where none is, and notes no write: its work writes the device copy. A synchronize of it,
+//!   rt's copy of the device copy into the copy, is a use that writes every byte of the buffer,
+//!   or of the texture's span, and takes the ranges pending too. The ranges are the buffer's own
+//!   and go with it: a buffer made again over the same bytes holds none. A command rt refuses,
+//!   counted as refused, names nothing in rt while its use is noted here, so a commit that names
+//!   the buffer only there takes its ranges one commit early; a commit rt refuses names them
+//!   again, for the next ([`Taken::give_back`]).
 //! - **And for every command buffer of its process once it escaped** ([`Used::escaped`]): a copy
 //!   under an object whose identity left the guest's Metal with no message naming it (core's
 //!   `EscapedCopies`: a buffer's `gpuAddress` read, written by an argument encoder, under a
@@ -683,6 +705,10 @@ pub(super) struct CopyUse {
     /// Whether `writes` may actually be written by the GPU; cleared by [`refine_writes`] when rt
     /// proves no recorded command wrote the copy's block.
     writes_live: bool,
+    /// The Managed buffers with a device copy over it whose uses the command buffer's encoders
+    /// noted, each once: the ranges each holds pending join `reads` at the commit
+    /// ([`take_named`]; the module's docs, "Named to a device copy").
+    named: Vec<Arc<Pending>>,
 }
 
 impl CopyUse {
@@ -791,7 +817,7 @@ impl Used {
     }
 
     /// Notes `note` of the command buffer's use of `copied`, its first or one more; a first that
-    /// reaches no byte is not kept.
+    /// reaches no byte and names no buffer with a device copy is not kept.
     fn note(&self, copied: &Arc<Copied>, note: impl FnOnce(&mut CopyUse)) {
         let mut used = self.0.lock();
         match used.iter_mut().find(|u| Arc::ptr_eq(&u.copied, copied)) {
@@ -802,21 +828,33 @@ impl Used {
                     reads: Ranges::EMPTY,
                     writes: Ranges::EMPTY,
                     writes_live: true,
+                    named: Vec::new(),
                 };
                 note(&mut use_);
-                if !use_.reads.is_empty() || !use_.writes.is_empty() {
+                if !use_.reads.is_empty() || !use_.writes.is_empty() || !use_.named.is_empty() {
                     used.push(use_);
                 }
             }
         }
     }
 
+    /// The command buffer uses a Managed buffer with a device copy over `copied`, whose ranges
+    /// named and not yet taken are `pending`: its commit reads them ([`take_named`]; the module's
+    /// docs, "Named to a device copy").
+    fn note_named(&self, copied: &Arc<Copied>, pending: &Arc<Pending>) {
+        self.note(copied, |u| {
+            if !u.named.iter().any(|named| Arc::ptr_eq(named, pending)) {
+                u.named.push(Arc::clone(pending));
+            }
+        });
+    }
+
     /// The command buffer's blit reads `ranges` of `buffer`'s bytes, or writes them where
     /// `writes`: those ranges of its copy, where it lies over one, from the buffer's offset in
     /// its block, the copy's first byte being the block's, whether the buffer is the copy's own,
-    /// a heap's in it or a pinned buffer in it. A Managed buffer's device copy, where rt keeps
-    /// one, takes the bytes named to it from the copy at the next commit of any command buffer,
-    /// which [`modified`] copied in as they were named.
+    /// a heap's in it or a pinned buffer in it. Of a Managed buffer with a device copy, whose
+    /// work reads and writes the device copy, the ranges named to it and not yet taken alone
+    /// (the module's docs, "Named to a device copy").
     pub(super) fn buffer_ranges(
         &self,
         buffer: &RtBuffer,
@@ -826,6 +864,10 @@ impl Used {
         let Some(copied) = buffer.copied() else {
             return;
         };
+        if let Some(pending) = buffer.pending() {
+            self.note_named(copied, pending);
+            return;
+        }
         self.add_ranges(copied, writes, buffer.rt().offset(), ranges);
     }
 
@@ -870,10 +912,30 @@ impl Used {
     }
 
     /// The command buffer uses `buffer` where its work can write it (bound to a shader's slot, a
-    /// visibility result buffer, a synchronize): its bytes in its copy, where it lies over one
+    /// visibility result buffer): its bytes in its copy, where it lies over one
     /// ([`Self::buffer_ranges`]).
     pub(super) fn buffer(&self, buffer: &RtBuffer) {
         self.buffer_ranges(buffer, true, std::iter::once(0..buffer.byte_length()));
+    }
+
+    /// The command buffer synchronizes `buffer` (`synchronizeResource:`): every byte of it in
+    /// its copy, where it lies over one, in a use that writes them, for rt's copy of a device
+    /// copy into them; the ranges named to it and not yet taken too, where it has a device copy
+    /// (the module's docs, "Named to a device copy").
+    pub(super) fn buffer_synchronized(&self, buffer: &RtBuffer) {
+        let Some(copied) = buffer.copied() else {
+            return;
+        };
+        if let Some(pending) = buffer.pending() {
+            self.note_named(copied, pending);
+        }
+        self.buffer_whole(copied, buffer);
+    }
+
+    /// Every byte of `buffer`, which lies over `copied`, in a use that writes them.
+    fn buffer_whole(&self, copied: &Arc<Copied>, buffer: &RtBuffer) {
+        let whole = std::iter::once(0..buffer.byte_length());
+        self.add_ranges(copied, true, buffer.rt().offset(), whole);
     }
 
     /// The command buffer's work reads `buffer` alone (as indices, as an indirect or tessellation
@@ -885,11 +947,45 @@ impl Used {
     /// The command buffer's work uses `texture`, writing where `writes`: the bytes of its copy it
     /// lies over, where it lies over a buffer that lives ([`texture_span`]), from the buffer's
     /// offset in the copy's block; every byte of the copy where it lies over no buffer (a heap's
-    /// texture) or over one that went.
+    /// texture) or over one that went. Over a Managed buffer with a device copy, whose work reads
+    /// and writes the device copy, the ranges named to the buffer and not yet taken alone (the
+    /// module's docs, "Named to a device copy").
     pub(super) fn texture(&self, texture: &super::texture::RtTexture, writes: bool) {
         let Some(copied) = texture.copied() else {
             return;
         };
+        let over = texture.over().and_then(|(buffer, _)| buffer.upgrade());
+        if let Some(pending) = over.as_ref().and_then(|buffer| buffer.pending()) {
+            self.note_named(copied, pending);
+            return;
+        }
+        self.texture_bytes(copied, texture, writes);
+    }
+
+    /// The command buffer synchronizes `texture` (`synchronizeResource:`,
+    /// `synchronizeTexture:slice:level:`): the bytes of its copy it lies over ([`Self::texture`]),
+    /// in a use that writes them, for rt's copy into them; the ranges named to the buffer it lies
+    /// over and not yet taken too, where that buffer has a device copy (the module's docs, "Named
+    /// to a device copy").
+    pub(super) fn texture_synchronized(&self, texture: &super::texture::RtTexture) {
+        let Some(copied) = texture.copied() else {
+            return;
+        };
+        let over = texture.over().and_then(|(buffer, _)| buffer.upgrade());
+        if let Some(pending) = over.as_ref().and_then(|buffer| buffer.pending()) {
+            self.note_named(copied, pending);
+        }
+        self.texture_bytes(copied, texture, true);
+    }
+
+    /// The bytes of `copied` that `texture`, which lies over it, lies over ([`texture_span`]),
+    /// writing where `writes`.
+    fn texture_bytes(
+        &self,
+        copied: &Arc<Copied>,
+        texture: &super::texture::RtTexture,
+        writes: bool,
+    ) {
         let over = texture.over().and_then(|(buffer, bytes)| {
             let buffer = buffer.upgrade()?;
             Some((buffer.rt().offset(), buffer.byte_length(), bytes))
@@ -1064,6 +1160,10 @@ fn sync_in(copies: &[CopyUse], commit: bool) {
             tally.kinds[kind_at(u.copied.kind)].0 = true;
             continue;
         }
+        // Uses of Managed buffers with a device copy alone, none of whose ranges was pending.
+        if u.reads.is_empty() && u.writes.is_empty() {
+            continue;
+        }
         let at = clock.now_mono();
         // A write needs the pre-submit CPU bytes in the base too. Otherwise merge_back
         // would see those bytes as CPU writes made during the submission.
@@ -1082,11 +1182,11 @@ fn sync_in(copies: &[CopyUse], commit: bool) {
 /// completion whose work can write them writes them into the pages (the module's docs, "Written
 /// on the CPU through rt").
 pub(super) fn before_cpu_write(texture: &super::texture::RtTexture) {
-    if texture.copied().is_none() {
+    let Some(copied) = texture.copied() else {
         return;
-    }
+    };
     let used = Used::default();
-    used.texture(texture, true);
+    used.texture_bytes(copied, texture, true);
     sync_in(&used.take(), false);
 }
 
@@ -1095,11 +1195,11 @@ pub(super) fn before_cpu_write(texture: &super::texture::RtTexture) {
 /// that the device placed at its pin in a copy's block (the module's docs, "Written on the CPU
 /// through rt").
 pub(super) fn before_cpu_write_of_buffer(buffer: &RtBuffer) {
-    if buffer.copied().is_none() {
+    let Some(copied) = buffer.copied() else {
         return;
-    }
+    };
     let used = Used::default();
-    used.buffer(buffer);
+    used.buffer_whole(copied, buffer);
     sync_in(&used.take(), false);
 }
 
@@ -1135,8 +1235,8 @@ impl Drop for InFlightDrops {
 /// `bytes` of its own changed (`didModifyRange:`): the chunks of the pages they reach are copied in
 /// now ([`Copied::copy_in`]), before rt is told, as at a commit that reads them, and counted as a
 /// commit's copy in is, as no commit. rt copies the bytes named from the copy into its device copy
-/// at the next commit of any command buffer, which need not use the copy (the module's docs,
-/// "Named to a device copy").
+/// at the first commit of a command buffer that names the buffer, which syncs them again as they
+/// are pending ([`Pending`]; the module's docs, "Named to a device copy").
 pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
     let at = |byte: u64| {
         offset
@@ -1166,6 +1266,104 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
 /// module's docs, "Named to a device copy").
 pub(super) fn made(copied: &Copied, offset: u64, length: u64) {
     modified(copied, offset, 0..length);
+}
+
+/// The ranges named to a Managed buffer's device copy and not yet taken (`didModifyRange:`), as
+/// ranges of the bytes of the copy it lies over from the copy's first: the buffer's own
+/// (`RtBuffer::pending`), which go with it, taken into the bytes a use of it reads at the next
+/// commit whose command buffer uses it ([`take_named`]; the module's docs, "Named to a device
+/// copy").
+pub(super) struct Pending {
+    /// The buffer's bytes in the copy, which ranges apart from [`MAX_RANGES`] others become.
+    span: Range<usize>,
+    /// The ranges named and not yet taken, by start, never every byte of the copy.
+    named: Mutex<Ranges>,
+}
+
+impl Pending {
+    /// None pending, for the buffer of `length` bytes at `offset` in `copied`'s block.
+    pub(super) fn new(copied: &Copied, offset: u64, length: u64) -> Pending {
+        let at = |byte: u64| byte.min(copied.len.to_u64()).to_usize();
+        Pending {
+            span: at(offset)..at(offset.saturating_add(length)),
+            named: Mutex::new(Ranges::EMPTY),
+        }
+    }
+
+    /// `bytes` of the buffer's own named, after rt was told.
+    pub(super) fn name(&self, bytes: Range<u64>) {
+        let at = |byte: u64| {
+            self.span
+                .start
+                .saturating_add(byte.to_usize())
+                .min(self.span.end)
+        };
+        let bytes = at(bytes.start)..at(bytes.end);
+        if !bytes.is_empty() {
+            self.add(&Ranges::Known(vec![bytes]));
+        }
+    }
+
+    /// `ranges`, ranges of the copy's bytes in the buffer's, pending: the buffer's every byte,
+    /// where they lie apart from [`MAX_RANGES`] others.
+    fn add(&self, ranges: &Ranges) {
+        let mut named = self.named.lock();
+        let Ranges::Known(ranges) = ranges else {
+            *named = Ranges::Known(vec![self.span.clone()]);
+            return;
+        };
+        for bytes in ranges {
+            named.add(bytes.clone());
+        }
+        if *named == Ranges::All {
+            *named = Ranges::Known(vec![self.span.clone()]);
+        }
+    }
+
+    /// The ranges pending, taken: none is pending since.
+    fn take(&self) -> Ranges {
+        std::mem::replace(&mut *self.named.lock(), Ranges::EMPTY)
+    }
+}
+
+/// The ranges a commit took of the buffers its uses name ([`take_named`]), for a commit rt
+/// refuses to name again.
+#[must_use = "a commit rt refuses gives them back"]
+pub(super) struct Taken(Vec<(Arc<Pending>, Ranges)>);
+
+impl Taken {
+    /// Names again what was taken, for the next commit that uses each buffer: rt's commit was
+    /// refused, and rt's ranges are named still.
+    pub(super) fn give_back(self) {
+        for (pending, ranges) in self.0 {
+            pending.add(&ranges);
+        }
+    }
+}
+
+/// At a commit, before rt is handed its command buffer: the ranges pending of each Managed buffer
+/// with a device copy that `copies`, its uses, name ([`CopyUse::named`]), taken into the bytes the
+/// use of its copy reads, as rt takes them into the device copy at this commit, the first that
+/// names the buffer since they were named (the module's docs, "Named to a device copy"). What was
+/// taken, for [`Taken::give_back`].
+pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
+    let mut taken = Vec::new();
+    for u in copies.iter_mut() {
+        for pending in std::mem::take(&mut u.named) {
+            let ranges = pending.take();
+            let Ranges::Known(list) = &ranges else {
+                continue;
+            };
+            if list.is_empty() {
+                continue;
+            }
+            for bytes in list {
+                u.reads.add(bytes.clone());
+            }
+            taken.push((pending, ranges));
+        }
+    }
+    Taken(taken)
 }
 
 /// The completed handler, to run first of a command buffer's, that writes back into the pages

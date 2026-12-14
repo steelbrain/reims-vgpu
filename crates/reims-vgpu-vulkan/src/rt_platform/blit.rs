@@ -139,19 +139,23 @@ impl RtBlitEncoder {
             } => (Some(source_texture), Some(destination_texture)),
             BlitCmd::GenerateMipmaps {
                 texture: Some(texture),
-            }
-            | BlitCmd::SynchronizeResource {
-                resource: Some(ResourceRef::Texture(texture)),
-            }
-            | BlitCmd::SynchronizeTexture { texture, .. } => {
+            } => {
                 self.kept.takes().used(texture);
                 self.kept.copies().texture(texture, true);
                 (None, None)
             }
             BlitCmd::SynchronizeResource {
+                resource: Some(ResourceRef::Texture(texture)),
+            }
+            | BlitCmd::SynchronizeTexture { texture, .. } => {
+                self.kept.takes().used(texture);
+                self.kept.copies().texture_synchronized(texture);
+                (None, None)
+            }
+            BlitCmd::SynchronizeResource {
                 resource: Some(ResourceRef::Buffer(buffer)),
             } => {
-                self.kept.copies().buffer(buffer);
+                self.kept.copies().buffer_synchronized(buffer);
                 (None, None)
             }
             _ => (None, None),

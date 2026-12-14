@@ -1384,6 +1384,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 _ => Vec::new(),
             };
             let mut copies = self.kept.copies().take();
+            // The ranges named to the device copies of the Managed buffers its uses name, which
+            // rt takes at this commit (`super::copied`'s docs, "Named to a device copy").
+            let taken = super::copied::take_named(&mut copies);
             super::copied::refine_writes(&mut copies, &self.rt, writes_unbound);
             let merges = super::copied::writes(&copies);
             let flights = Arc::clone(&self.failure.loss.flights);
@@ -1466,8 +1469,13 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 }
                 committed
             };
-            if let Err(error) = committed() {
-                rt_refused(sel, &error);
+            match committed() {
+                Ok(()) => {}
+                Err(error) => {
+                    // rt's ranges are named still, for its next commit that names each buffer.
+                    taken.give_back();
+                    rt_refused(sel, &error);
+                }
             }
             Ok(())
         });
