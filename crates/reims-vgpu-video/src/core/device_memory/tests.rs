@@ -311,7 +311,9 @@ fn a_copies_target_ends_with_its_last_rows_samples() {
         let whole = chroma + 256 * pitch;
         assert_eq!(
             GuestTarget::new(&layout, &memory).err(),
-            Some(format!("chroma: ends at {whole}, past the surface's {surface} bytes")),
+            Some(format!(
+                "chroma: ends at {whole}, past the surface's {surface} bytes"
+            )),
             "{sample}-byte samples: a device's"
         );
         let target = GuestTarget::of_copies(&layout, &memory);
@@ -325,7 +327,9 @@ fn a_copies_target_ends_with_its_last_rows_samples() {
         let short = last - 1;
         assert_eq!(
             GuestTarget::of_copies(&layout, &Memory::new(short)).err(),
-            Some(format!("chroma: ends at {last}, past the surface's {short} bytes")),
+            Some(format!(
+                "chroma: ends at {last}, past the surface's {short} bytes"
+            )),
             "{sample}-byte samples: one byte short"
         );
     }

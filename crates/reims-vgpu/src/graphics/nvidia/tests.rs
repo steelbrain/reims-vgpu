@@ -762,7 +762,11 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_is_a_landing_target() {
         let [luma, chroma] = [tile.planes[0], tile.planes[1]];
         let pitch = 2048 * sample;
         assert_eq!(luma.offset, 1024 * pitch + 512 * sample, "{at}");
-        assert_eq!(chroma.offset, 1536 * pitch + 512 * pitch + 512 * sample, "{at}");
+        assert_eq!(
+            chroma.offset,
+            1536 * pitch + 512 * pitch + 512 * sample,
+            "{at}"
+        );
         let rows_end = chroma.offset + 256 * pitch;
         let samples_end = rows_end - pitch + 512 * sample;
         assert!(rows_end > length && samples_end <= length, "{at}");
@@ -770,7 +774,9 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_is_a_landing_target() {
         let whole_rows = GuestTarget::new(&tile, &surface).map(|_| ());
         assert_eq!(
             whole_rows,
-            Err(format!("chroma: ends at {rows_end}, past the surface's {length} bytes")),
+            Err(format!(
+                "chroma: ends at {rows_end}, past the surface's {length} bytes"
+            )),
             "{at}"
         );
         for memory in [surface, pages_memory(samples_end)] {
