@@ -201,9 +201,13 @@ const ERROR_TIMEOUT: i64 = 2;
 /// "A lost device's line").
 const DEVICE_LOST: &str = "rt-device-lost";
 
+/// What [`at_loss`] sets: the line a device's loss adds after its own, of the lost device's DXGI
+/// adapter's LUID.
+type LossLine = fn(Option<[u8; 8]>) -> String;
+
 /// The line a device's loss adds after its own, given the device's DXGI adapter's LUID
 /// ([`at_loss`]); none where the library set none.
-static AT_LOSS: OnceLock<fn(Option<[u8; 8]>) -> String> = OnceLock::new();
+static AT_LOSS: OnceLock<LossLine> = OnceLock::new();
 
 /// Sets the line a device's first loss writes after its own (the module's docs, "A lost device's
 /// line"): what `line` answers, a whole line with its newline, given the lost device's DXGI
