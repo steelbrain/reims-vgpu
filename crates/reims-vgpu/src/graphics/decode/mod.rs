@@ -288,7 +288,7 @@ pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
 pub(crate) use surface_cache::video_cache_length;
 use surface_cache::{Caches, Failure, MemoryOf};
 #[cfg(test)]
-pub(crate) use surface_pages::CREATES_ANSWERED;
+pub(crate) use surface_pages::{CREATES_ANSWERED, CREATES_ANSWERED_REFUSED};
 pub(crate) use surface_pages::count_create_answered;
 pub(crate) use tables::TableCounts;
 use tables::{BytesKeep, Context, Entry, GuestBytes, LaidUse, QueueCounts, View};

@@ -4066,11 +4066,20 @@ impl<P: Platform> OwnPages<P> {
 pub(crate) const CREATES_ANSWERED: &str = "rt-pages-texture-creates-answered";
 pub(crate) const CREATES_ANSWERED_NS: &str = "rt-pages-texture-creates-answered-ns";
 
-/// A create of a texture over a pages buffer answered `ns` nanoseconds after its take: counted
-/// ([`CREATES_ANSWERED`], [`CREATES_ANSWERED_NS`]).
-pub(crate) fn count_create_answered(ns: u64) {
+/// The count's code of those creates answered `RGFX_STATUS_REFUSED`, as the host did not carry
+/// them out (the platform refused the texture, or the message was malformed or faulted): the
+/// guest's driver answers nil for each, as Metal answers a texture it does not make.
+pub(crate) const CREATES_ANSWERED_REFUSED: &str = "rt-pages-texture-creates-answered-refused";
+
+/// A create of a texture over a pages buffer answered `ns` nanoseconds after its take, `made` or
+/// refused: counted ([`CREATES_ANSWERED`], [`CREATES_ANSWERED_NS`], and
+/// [`CREATES_ANSWERED_REFUSED`] where not `made`).
+pub(crate) fn count_create_answered(ns: u64, made: bool) {
     reims_vgpu_vulkan::answer::count_kind(CREATES_ANSWERED);
     reims_vgpu_vulkan::answer::count_kind_by(CREATES_ANSWERED_NS, ns);
+    if !made {
+        reims_vgpu_vulkan::answer::count_kind(CREATES_ANSWERED_REFUSED);
+    }
 }
 
 pub(crate) mod age;

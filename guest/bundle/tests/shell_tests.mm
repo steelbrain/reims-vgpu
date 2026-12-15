@@ -17579,6 +17579,90 @@ void test_no_copy_buffers_in_place()
 	CHECK(!RgfxMemoryShadow::anyLive());
 }
 
+// A texture over a buffer its BUFFER_OVER_PAGES made is posted through the answered route, where
+// the kext offers one (RgfxRingWriter::setAnswered), and the device's COMPLETE decides it: of
+// RGFX_STATUS_REFUSED, where the device did not make the texture, the create answers nil, as
+// Metal answers a texture it does not make, and posts the id's destroy, so the device keeps
+// nothing of it; of RGFX_STATUS_OK it answers the texture.
+void test_a_texture_over_pages_the_device_refuses_is_nil()
+{
+	vm_address_t app = 0;
+	CHECK(vm_allocate(mach_task_self(), &app, 0x40000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
+	@autoreleasepool {
+	Answering a;
+	a.control.setAnswered(&Answering::forward);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0xff);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	RgfxRegionSlabSource slabSource(region, a.ser, false, true);
+	RgfxSlabs slabs(slabSource);
+	struct Pages {
+		static bool block(void *, const void *, uint64_t, uint32_t, uint64_t *offset,
+		                  uint64_t *size, uint64_t *gpuAddress)
+		{
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x100000;
+			*size = 0x1000;
+			*gpuAddress = 0;
+			return true;
+		}
+	};
+	region.setPagesBlockSource(&Pages::block, nullptr);
+	// The buffer and its textures go before the region they lie in.
+	@autoreleasepool {
+	RgfxBuffer *b = [RgfxBuffer bufferWithBytesNoCopy:reinterpret_cast<void *>(app)
+	                                           length:0x10000
+	                                          options:MTLResourceStorageModeShared
+	                                      deallocator:nil
+	                                        maxLength:0
+	                                           region:&region
+	                                            slabs:&slabs
+	                                           device:nil
+	                                       serializer:&a.ser];
+	CHECK(b != nil && [b rgfxOverPagesItself]);
+	MTLTextureDescriptor *desc =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+	                                                       width:16
+	                                                      height:16
+	                                                   mipmapped:NO];
+	desc.storageMode = MTLStorageModeShared;
+	desc.usage = MTLTextureUsageShaderRead;
+	auto lastCreate = [&]() -> RgfxTextureFromBuffer {
+		std::vector<std::vector<uint8_t>> all = a.of(RGFX_CMD_TEXTURE_FROM_BUFFER);
+		RgfxTextureFromBuffer m = {};
+		if (!all.empty())
+			std::memcpy(&m, all.back().data(), sizeof(m));
+		return m;
+	};
+	const size_t creates = a.of(RGFX_CMD_TEXTURE_FROM_BUFFER).size();
+	const size_t destroys = a.of(RGFX_CMD_OBJECT_DESTROY).size();
+
+	// Refused by the device: nil, and the id's destroy follows.
+	a.answer = RGFX_STATUS_REFUSED;
+	id<MTLTexture> refused = [b newTextureWithDescriptor:desc offset:0 bytesPerRow:256];
+	a.answer = RGFX_STATUS_OK;
+	CHECK(refused == nil);
+	CHECK(a.of(RGFX_CMD_TEXTURE_FROM_BUFFER).size() == creates + 1);
+	const RgfxTextureFromBuffer asked = lastCreate();
+	CHECK(asked.buffer_obj_id == b.rgfxObjId);
+	std::vector<std::vector<uint8_t>> gone = a.of(RGFX_CMD_OBJECT_DESTROY);
+	CHECK(gone.size() == destroys + 1);
+	if (gone.size() == destroys + 1) {
+		RgfxObjectDestroy destroy = {};
+		std::memcpy(&destroy, gone.back().data(), sizeof(destroy));
+		CHECK(destroy.obj_id == asked.obj_id);
+	}
+
+	// Made: the texture, over the buffer, and no destroy.
+	id<MTLTexture> made = [b newTextureWithDescriptor:desc offset:0 bytesPerRow:256];
+	CHECK(made != nil && (id)made.buffer == (id)b);
+	CHECK(a.of(RGFX_CMD_TEXTURE_FROM_BUFFER).size() == creates + 2);
+	CHECK(a.of(RGFX_CMD_OBJECT_DESTROY).size() == destroys + 1);
+	}
+	}
+	vm_deallocate(mach_task_self(), app, 0x40000);
+}
+
 // Two no-copy buffers over the same writable bytes of the app's (Apple's OpenCL makes a Shared one
 // over its staging pages at each write; here a Shared and a Managed one) lie over one pages
 // block (RgfxRegion::acquirePages): the kext asked once, and two BUFFER_OVER_PAGES naming that
@@ -25560,6 +25644,7 @@ int main(int argc, char **argv)
 		test_no_copy_buffers();
 		test_no_copy_buffers_past_max_buffer_length_are_nil();
 		test_no_copy_buffers_in_place();
+		test_a_texture_over_pages_the_device_refuses_is_nil();
 		test_no_copy_buffers_over_the_same_bytes_share_a_block();
 		test_no_copy_buffers_lie_at_the_host_s_address();
 		test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_first();

@@ -2605,10 +2605,14 @@ only where no negotiation can carry it.
     the last two the guest takes the pages back.
   - A `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a
     `BUFFER_OVER_PAGES` made (the host's refusal of it among them) is answered
-    by a `COMPLETE` of `OK` once carried out, the texture made or refused. The
-    bundle posts such a create through the kext's Submit with
-    `kRgfxSubmitAnswered`, which waits for the answer, so the creating thread
-    writes the buffer only after the make. Every such create is answered,
+    by a `COMPLETE` once carried out: `OK` where the texture was made, and
+    `REFUSED` where it was not (the platform refused it, or the message was
+    malformed or faulted), for which the bundle's create answers nil, as
+    Metal answers a texture it does not make, and posts the id's
+    `OBJECT_DESTROY`. The bundle posts such a create through the kext's Submit
+    with `kRgfxSubmitAnswered`, which waits for the answer and hands its
+    `COMPLETE` back unread, so the creating thread writes the buffer only after
+    the make. Every such create is answered,
     whether or not its pages' import goes by their pointer, the kind of import
     a make copies out and back: the host answers a pages block before it
     imports its pages (`IMPORT_ADDRESSES_LATER`), and on Linux the import alone

@@ -1001,9 +1001,9 @@ RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t o
 	msg.creator = creator;
 	// The creator where the kext took TEXTURE_CREATOR; the struct alone otherwise, as before it.
 	const uint32_t size = m_textureCreator ? sizeof(msg) : sizeof(msg.texture);
-	out.posted =
-	    answered ? m_control.tryPostAnswered(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size, &out.seqno)
-	             : m_control.tryPost(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size, &out.seqno);
+	out.posted = answered ? m_control.tryPostAnswered(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size,
+	                                                  &out.seqno, &out.status)
+	                      : m_control.tryPost(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size, &out.seqno);
 	return out;
 }
 
@@ -1052,7 +1052,7 @@ RgfxCreated RgfxSerializer::createLinearTextureFromBuffer(RgfxObjId buffer, uint
 	msg.bytes_per_image = bytes_per_image;
 	msg.desc = desc;
 	out.posted = answered ? m_control.tryPostAnswered(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, &msg,
-	                                                  sizeof(msg), &out.seqno)
+	                                                  sizeof(msg), &out.seqno, &out.status)
 	                      : m_control.tryPost(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, &msg,
 	                                          sizeof(msg), &out.seqno);
 	return out;

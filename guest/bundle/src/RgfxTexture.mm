@@ -1486,6 +1486,23 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	}
 	if (serializer->refused(created))
 		return nil; // the device never got it
+	// An answered create the device did not carry out (its platform refused the texture): nil,
+	// as Metal answers a texture it does not make, logged once. The id's destroy drops what the
+	// device keeps of it, and the resource id goes back once that destroy has gone.
+	if (answered && created.status == RGFX_STATUS_REFUSED) {
+		static std::atomic<bool> logged{false};
+		if (!logged.exchange(true)) {
+			rgfxLogLine(@"RGFX: a texture over pages buffer 0x%llx (%llu x %llu, format %u, "
+			            @"%llu bytes a row) the device refused: answered nil",
+			            (unsigned long long)[buffer rgfxObjId], (unsigned long long)desc.width,
+			            (unsigned long long)desc.height, (unsigned)desc.pixel_format,
+			            (unsigned long long)bytesPerRow);
+		}
+		const uint64_t resourceId = created.resource_id;
+		serializer->destroy(created.obj_id,
+		                    [serializer, resourceId] { serializer->releaseResourceId(resourceId); });
+		return nil;
+	}
 	RgfxTexture *t = [[RgfxTexture alloc] initWithObjId:created.obj_id
 	                                         gpuAddress:0
 	                                         resourceId:created.resource_id

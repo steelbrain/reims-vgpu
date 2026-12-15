@@ -13516,6 +13516,84 @@ fn creates_over_pages_after_take(take: impl FnOnce(u32) -> u32, hold: bool) -> (
     (offered, taken)
 }
 
+/// Where the driver took the hold, a `TEXTURE_FROM_BUFFER` over a pages buffer whose texture the
+/// platform refuses (nil) is answered by a `COMPLETE` of `REFUSED`, counted, so the guest's create
+/// answers nil, as Metal answers a texture it does not make: never a copy or a death. The id stands
+/// refused until its destroy, and the next such create, made, is answered `OK`
+#[test]
+fn a_texture_over_a_pages_buffer_the_platform_refuses_is_answered_refused() {
+    use crate::graphics::decode::{CREATES_ANSWERED, CREATES_ANSWERED_REFUSED};
+    use decode::refused::Cause;
+    let counted = |code: &str| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let (device, platform, _ram, page) =
+        surface_device_taking_ext(8, 0, None, |_| RGFX_FEATURE_EXT_SURFACE_HOLD);
+    assert!(device.control.decoder().surface_hold_taken(), "the hold taken");
+    let mut guest = Guest::new(&device);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, resource_id_chunk(1, 0));
+    let mut pages = surface_pages(&device, page, &[(5, 2), (1, 1)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(&device, pages);
+    let pages_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
+    assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
+    device.control.decoder().flush_surfaces();
+    guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
+    let (answered, refused) = (counted(CREATES_ANSWERED), counted(CREATES_ANSWERED_REFUSED));
+
+    let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
+    let desc = RgfxTextureDescriptor {
+        width: 16,
+        height: 16,
+        ..create.desc
+    };
+    let over = |obj_id, resource_id| {
+        let mut over = RgfxTextureFromBuffer::read_from_bytes(&texture_from_buffer(
+            obj_id,
+            resource_id,
+            obj(1, 11),
+        ))
+        .unwrap();
+        over.desc = desc;
+        over.as_bytes().to_vec()
+    };
+    // The platform's first texture over a buffer is nil.
+    (platform.faults()).at(
+        "MTLBuffer",
+        "newTextureWithDescriptor:offset:bytesPerRow:",
+        0,
+        Fault::Nil,
+    );
+    guest.send(&device, over(obj(1, 12), 1));
+    let refused_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the refused create's answer"));
+    assert_eq!(answer, (refused_seqno, RGFX_STATUS_REFUSED));
+    assert_eq!(counted(CREATES_ANSWERED_REFUSED) - refused, 1);
+    assert_eq!(
+        device.decoder_refused_causes(),
+        [(obj(1, 12), Cause::Other)],
+        "the id stands refused"
+    );
+    // The next is made, and answered OK.
+    guest.send(&device, over(obj(1, 13), 2));
+    let made_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the made create's answer"));
+    assert_eq!(answer, (made_seqno, RGFX_STATUS_OK));
+    assert_eq!(counted(CREATES_ANSWERED) - answered, 2);
+    assert_eq!(counted(CREATES_ANSWERED_REFUSED) - refused, 1);
+    assert!(guest.quiet_for(50), "nothing more answered");
+}
+
 /// Two `BUFFER_OVER_PAGES` over one pages block, as the guest sends for two no-copy buffers over
 /// the same bytes (Apple's OpenCL makes one over its staging pages at each write), lie in
 /// its one view: the view and its import are made once, and a buffer over the view for each. The

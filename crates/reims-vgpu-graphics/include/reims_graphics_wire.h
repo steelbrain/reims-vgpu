@@ -1925,12 +1925,13 @@
 //   are back. A read-only lock waits for nothing.
 // - **Answered creates over pages.** A [`RGFX_CMD_TEXTURE_FROM_BUFFER`] or
 //   [`RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER`] over a buffer a [`RGFX_CMD_BUFFER_OVER_PAGES`]
-//   made (the host's refusal of it among them) is answered by an [`RGFX_EVT_COMPLETE`] of
-//   [`RGFX_STATUS_OK`] once carried out, the texture made or refused, and the guest's create
-//   waits for that answer, so the creating thread writes the buffer only after the make. Every
-//   such create is answered: the host answers a pages block before it imports the block's
-//   pages, and on Linux the import alone finds whether it goes by the pages' pointer, the kind
-//   of import a make copies out and back.
+//   made (the host's refusal of it among them) is answered by an [`RGFX_EVT_COMPLETE`] once
+//   carried out: [`RGFX_STATUS_OK`] where the texture was made, [`RGFX_STATUS_REFUSED`] where
+//   it was not (the guest's create answers nil then, as Metal answers a texture it does not
+//   make). The guest's create waits for that answer, so the creating thread writes the buffer
+//   only after the make. Every such create is answered: the host answers a pages block before
+//   it imports the block's pages, and on Linux the import alone finds whether it goes by the
+//   pages' pointer, the kind of import a make copies out and back.
 //
 // A guest that does not take it gets no image made so over a cached surface's pages, and no
 // answer. The host offers it where its GPU's memory is its own. The x86-64 and arm64e kexts

@@ -4453,7 +4453,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let mut decoder =
                     (self.decoders).sender(Some(sender_context(poster, message)), sinks);
                 // A texture over a pages buffer whose create the guest waits for, where it took
-                // the hold: answered once carried out, made or refused.
+                // the hold: answered once carried out, made (OK) or refused (REFUSED).
                 let answers = taken_at.is_some() && decoder.answers_create(message);
                 if r#type == RGFX_CMD_OBJECT_DESTROY {
                     let (_, _, obj_id) = message_identity(message);
@@ -4500,8 +4500,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 (outcome, stood_in, answers)
             };
             let (outcome, stood_in, answers) = outcome;
+            let made = matches!(outcome, Ok(Ok(())));
             self.report(poster, message, outcome, stood_in);
             if answers {
+                // Made, OK; not carried out (refused, malformed or faulted), REFUSED, which the
+                // guest's driver answers nil for, as Metal answers a texture it does not make.
                 let (_, seqno, _) = message_identity(message);
                 let complete = RgfxComplete {
                     header: RgfxMsgHeader {
@@ -4509,7 +4512,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         size: size_of::<RgfxComplete>() as u32,
                         seqno,
                     },
-                    status: RGFX_STATUS_OK,
+                    status: if made {
+                        RGFX_STATUS_OK
+                    } else {
+                        RGFX_STATUS_REFUSED
+                    },
                     ..RgfxComplete::default()
                 };
                 poster.post(complete.as_bytes());
@@ -4517,7 +4524,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     let waited = self.pool.now().saturating_duration_since(at).as_nanos();
                     u64::try_from(waited).unwrap_or(u64::MAX)
                 });
-                decode::count_create_answered(ns);
+                decode::count_create_answered(ns, made);
             }
         });
     }

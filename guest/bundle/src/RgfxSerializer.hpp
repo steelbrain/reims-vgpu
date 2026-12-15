@@ -716,7 +716,9 @@ public:
 	/// RgfxCreatorTextureMessage), and none otherwise. A resource id is picked. `answered` (a
 	/// buffer over pages a BUFFER_OVER_PAGES made) posts it through the control ring's answered
 	/// route, which returns once the device made it, where the route has one
-	/// (RgfxRingWriter::tryPostAnswered).
+	/// (RgfxRingWriter::tryPostAnswered): `status` is then its COMPLETE's, RGFX_STATUS_OK where
+	/// the device made it and RGFX_STATUS_REFUSED where it did not, or kRgfxNoAnswer where none
+	/// came back. Posted unanswered, `status` stays RGFX_STATUS_OK.
 	RgfxCreated createTextureFromBuffer(RgfxObjId buffer, uint64_t offset, uint64_t bytes_per_row,
 	                                    const RgfxTextureDescriptor &desc,
 	                                    const RgfxTextureFromBufferCreator &creator,
