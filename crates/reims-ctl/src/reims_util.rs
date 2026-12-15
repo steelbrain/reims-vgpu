@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 
 pub const REPO: &str = "https://github.com/steelbrain/reims-util";
 /// The commit [`install`] installs.
-pub const REV: &str = "def323868e00167c970ef93b043abae24fc3ab34";
+pub const REV: &str = "fbf681d0a988c1fa738de897bc6c75c8158a99ab";
 
 /// The reims-util binary: `REIMS_CTL_UTIL`, else the one beside reims-ctl, where both are
 /// installed, else the first on PATH.
