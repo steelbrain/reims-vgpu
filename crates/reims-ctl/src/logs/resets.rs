@@ -103,10 +103,11 @@ fn ends(path: &Path) -> (String, String) {
         return (String::new(), String::new());
     };
     let mut head = Vec::new();
-    let _ = (&mut f).take(END_BYTES).read_to_end(&mut head);
+    let _ = f.by_ref().take(END_BYTES).read_to_end(&mut head);
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let mut tail = Vec::new();
-    if f.seek(SeekFrom::Start(len.saturating_sub(END_BYTES))).is_ok() {
+    let from = SeekFrom::Start(len.saturating_sub(END_BYTES));
+    if f.seek(from).is_ok() {
         let _ = f.read_to_end(&mut tail);
     }
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -176,7 +177,9 @@ fn head_time(line: &str) -> Option<i64> {
     if parts.next().is_some() || digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let offset = sign * (digits[..2].parse::<i64>().ok()? * 60 + digits[2..].parse::<i64>().ok()?);
+    let hours = digits[..2].parse::<i64>().ok()?;
+    let minutes = digits[2..].parse::<i64>().ok()?;
+    let offset = sign * (hours * 60 + minutes);
     Some((civil_secs(date, time)? - offset * 60) * MICROS)
 }
 
@@ -198,7 +201,10 @@ fn line_time(line: &str) -> Option<i64> {
 fn civil_secs(date: &str, time: &str) -> Option<i64> {
     let num = |s: &str, at: usize, len: usize| -> Option<i64> {
         let part = s.get(at..at + len)?;
-        part.bytes().all(|b| b.is_ascii_digit()).then(|| part.parse().ok())?
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
     };
     let (d, t) = (date.as_bytes(), time.as_bytes());
     let dashed = d.len() == 10 && d[4] == b'-' && d[7] == b'-';
@@ -275,11 +281,7 @@ fn events(root: &Path, w: &Window) -> String {
     let query = events_query(w);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &query]);
     let said = first_lines(run_limited(cmd, EVENTS_LIMIT), "powershell");
-    if said.is_empty() {
-        "none".into()
-    } else {
-        said
-    }
+    if said.is_empty() { "none".into() } else { said }
 }
 
 /// The files of `dir`, Windows' folder of live kernel dumps of display driver resets, last
