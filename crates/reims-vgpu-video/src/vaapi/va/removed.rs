@@ -49,7 +49,7 @@ impl Kind {
 
     /// `GetDeviceRemovedReason`'s index in the device's vtable (MinGW-w64's `d3d12.h` and
     /// `d3d11.h`, as `super::d3d12` and `super::d3d11` read them).
-    fn removed_reason(self) -> usize {
+    fn removed_reason_index(self) -> usize {
         match self {
             Kind::D3d12 => 37,
             Kind::D3d11On12 | Kind::D3d11 => 39,
@@ -122,17 +122,29 @@ pub fn removed_reasons(luid: [u8; 8]) -> Vec<(&'static str, i32)> {
             continue;
         }
         asked.push(device);
-        // SAFETY: the device is alive while listed, and the list's lock is held (module doc); the
-        // method is its interface's `GetDeviceRemovedReason`, at its kind's index, which takes
-        // the interface alone and answers an HRESULT; it may be called from any thread (module
-        // doc).
-        let result = unsafe {
-            let vtable = *device.cast::<*const *const c_void>();
-            let method = &*vtable.add(entry.kind.removed_reason());
-            let reason = std::mem::transmute_copy::<*const c_void, RemovedReason>(method);
-            reason(device)
-        };
+        // SAFETY: the device, of the entry's kind, is alive while listed, and the list's lock is
+        // held (module doc).
+        let result = unsafe { removed_reason(entry.kind, device) };
         answers.push((entry.kind.name(), result));
     }
     answers
+}
+
+/// Why `device`, of `kind`, was removed: its `GetDeviceRemovedReason`'s answer, `S_OK` (0) where
+/// it was not. The video's one call of the method: the loss's ask ([`removed_reasons`]), and a
+/// test's failure that names the draws' devices' answers (`super::d3d11`, `super::d3d12`).
+///
+/// # Safety
+///
+/// `device` is a live interface of `kind`'s: an `ID3D12Device` or an `ID3D11Device`.
+pub(super) unsafe fn removed_reason(kind: Kind, device: *mut c_void) -> Hresult {
+    // SAFETY: the caller's: the device is alive and of `kind`; the method is its interface's
+    // `GetDeviceRemovedReason`, at its kind's index, which takes the interface alone and answers
+    // an HRESULT; it may be called from any thread (module doc).
+    unsafe {
+        let vtable = *device.cast::<*const *const c_void>();
+        let method = &*vtable.add(kind.removed_reason_index());
+        let reason = std::mem::transmute_copy::<*const c_void, RemovedReason>(method);
+        reason(device)
+    }
 }

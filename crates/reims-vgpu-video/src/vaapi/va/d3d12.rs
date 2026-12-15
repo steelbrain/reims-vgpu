@@ -1021,13 +1021,9 @@ impl Device {
     /// `S_OK` (0) where it was not.
     #[cfg(test)]
     pub(super) fn removed_reason(&self) -> Hresult {
-        const DEVICE_GET_DEVICE_REMOVED_REASON: usize = 37;
-        // SAFETY: the method is ID3D12Device's `GetDeviceRemovedReason`.
-        unsafe {
-            let reason: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                self.device.method(DEVICE_GET_DEVICE_REMOVED_REASON);
-            reason(self.device.raw())
-        }
+        use super::removed::{Kind, removed_reason};
+        // SAFETY: the device is this one's, alive while it is, an `ID3D12Device`.
+        unsafe { removed_reason(Kind::D3d12, self.device.raw()) }
     }
 }
 

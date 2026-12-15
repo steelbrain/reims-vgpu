@@ -1075,21 +1075,18 @@ impl PlaneDraw {
     /// was not removed, for a test's failure to name.
     #[cfg(test)]
     fn removed_reasons(&self) -> String {
-        const DEVICE_GET_DEVICE_REMOVED_REASON: usize = 39;
         let state = self.state.lock();
-        let d3d11 = |device: &Com| {
-            // SAFETY: the method is ID3D11Device's `GetDeviceRemovedReason`.
-            unsafe {
-                let reason: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                    device.method(DEVICE_GET_DEVICE_REMOVED_REASON);
-                reason(device.raw()).cast_unsigned()
-            }
+        let d3d11 = |kind, device: &Com| {
+            // SAFETY: the device is the draws', alive while their state is held, an
+            // `ID3D11Device` of `kind`.
+            let reason = unsafe { super::removed::removed_reason(kind, device.raw()) };
+            reason.cast_unsigned()
         };
         format!(
             "removed reasons: Direct3D 12 {:#010x}, D3D11On12 {:#010x}, native {:#010x}",
             state.d3d12.removed_reason().cast_unsigned(),
-            d3d11(&state.device),
-            d3d11(&state.native)
+            d3d11(Kind::D3d11On12, &state.device),
+            d3d11(Kind::D3d11, &state.native)
         )
     }
 
