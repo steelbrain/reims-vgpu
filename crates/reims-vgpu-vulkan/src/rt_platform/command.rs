@@ -57,7 +57,10 @@
 //!   what its blits read and write, by the guest's ids and the host's roles (a window
 //!   swapchain's image, the scanout's import, ...); and what the oldest's encoders name: its
 //!   render passes' attachments, the heaps and resources they declare and the buffers they bind
-//!   (`super::fault`'s docs, "The command buffers in flight"). Each commit adds its command buffer
+//!   (`super::fault`'s docs, "The command buffers in flight"). Then, where the library set one
+//!   ([`at_loss`]), a line of what the GPU's other users in the process answer, given the
+//!   device's DXGI adapter: on Windows, why each Direct3D device the library's video holds on
+//!   that adapter was removed, read there and nowhere else. Each commit adds its command buffer
 //!   to its device's list before rt has it, and its first completed handler takes it off; a
 //!   window swapchain's clear at its retire, which the swapchain commits on rt itself, is listed
 //!   from before its commit until the swapchain's wait for it returns ([`DeviceLoss::listing`]).
@@ -197,6 +200,18 @@ const ERROR_TIMEOUT: i64 = 2;
 /// The degradation code of a command buffer that fails with its device lost (the module's docs,
 /// "A lost device's line").
 const DEVICE_LOST: &str = "rt-device-lost";
+
+/// The line a device's loss adds after its own, given the device's DXGI adapter's LUID
+/// ([`at_loss`]); none where the library set none.
+static AT_LOSS: OnceLock<fn(Option<[u8; 8]>) -> String> = OnceLock::new();
+
+/// Sets the line a device's first loss writes after its own (the module's docs, "A lost device's
+/// line"): what `line` answers, a whole line with its newline, given the lost device's DXGI
+/// adapter's LUID (`HostGpu::luid`). The first set holds for the process. On Windows the
+/// library's video sets it, to say why each Direct3D device it holds on that adapter was removed.
+pub fn at_loss(line: fn(Option<[u8; 8]>) -> String) {
+    let _ = AT_LOSS.set(line);
+}
 
 /// The degradation code of a command buffer rt ends as in flight at its device's loss, counted
 /// once however many of its parts it ends so (the module's docs, "A lost device's line").
@@ -643,6 +658,9 @@ pub struct DeviceLoss {
     /// (`super::fault`'s docs, "The command buffers in flight"), by their commit order, which the
     /// platform's own indices given back wait on (`super::texture`'s `OwnIndices`).
     flights: Arc<super::fault::Flights>,
+    /// Its GPU's DXGI adapter's LUID (`HostGpu::luid`), which [`at_loss`]'s line is given; `None`
+    /// where the device names none.
+    luid: Option<[u8; 8]>,
 }
 
 impl DeviceLoss {
@@ -662,7 +680,14 @@ impl DeviceLoss {
             open: AtomicI64::new(0),
             watch,
             flights: Arc::default(),
+            luid: None,
         }
+    }
+
+    /// The loss of a device on the DXGI adapter of `luid` (`HostGpu::luid`), which [`at_loss`]'s
+    /// line is given.
+    pub fn on_adapter(self, luid: Option<[u8; 8]>) -> DeviceLoss {
+        DeviceLoss { luid, ..self }
     }
 
     /// What its fault is placed among (`super::fault`).
@@ -780,6 +805,10 @@ impl DeviceLoss {
         // The command buffers committed and not complete (`super::fault`).
         for line in self.flights.lines(&self.gpu, when) {
             say_lost(&line);
+        }
+        // What the GPU's other users answer, read here alone (`at_loss`).
+        if let Some(line) = AT_LOSS.get() {
+            say_lost(&line(self.luid));
         }
     }
 }

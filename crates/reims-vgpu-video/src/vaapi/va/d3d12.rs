@@ -316,6 +316,9 @@ impl Drop for Com {
 /// A Direct3D 12 device on the display's adapter, and its copy queue. While it lives, the device
 /// makes one video decode queue, which every ask for one gets (`super::decode_queue`).
 pub(crate) struct Device {
+    /// Its place among the devices a Vulkan device's loss asks why they were removed
+    /// (`super::removed`): first, so that it leaves before the device's reference goes.
+    _listed: super::removed::Listed,
     pub(super) device: Com,
     copies: Mutex<Option<Copies>>,
     _decode_queue: super::decode_queue::Hold,
@@ -508,7 +511,9 @@ impl Device {
             )
         };
         let device = Com::made("D3D12CreateDevice", result, device)?;
+        let listed = super::removed::Listed::new(super::removed::Kind::D3d12, luid, &device);
         Ok(Device {
+            _listed: listed,
             _decode_queue: super::decode_queue::Hold::new(&device)?,
             device,
             copies: Mutex::new(None),

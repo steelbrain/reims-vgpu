@@ -193,6 +193,8 @@ mod compile;
 mod completion;
 mod copy_counts;
 mod create_waits;
+#[cfg(any(windows, test))]
+mod d3d_removed;
 mod decode;
 #[cfg(any(target_os = "linux", windows))]
 mod decode_sizes;

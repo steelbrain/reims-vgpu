@@ -43,6 +43,8 @@ mod libva;
 #[cfg(any(windows, test))]
 mod lifecycle;
 mod readback;
+#[cfg(windows)]
+mod removed;
 #[cfg(test)]
 #[cfg(unix)]
 mod spin;
@@ -70,6 +72,8 @@ pub use caps::{
 pub use d3d11::{DrawError, PlaneDraw, PlaneTargets, Waited, WaitedOn};
 #[cfg(windows)]
 pub use d3d12::SharedTexture;
+#[cfg(windows)]
+pub use removed::removed_reasons;
 #[cfg(windows)]
 pub use display::DecoderCache;
 pub use display::{Display, Error};

@@ -2517,7 +2517,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
             .collect()
     };
     let watch = super::fault::FaultWatch::new(allocations, known.clone(), recent);
-    let loss = Arc::new(DeviceLoss::watching(gpu, watch));
+    let loss = Arc::new(DeviceLoss::watching(gpu, watch).on_adapter(host_gpu.luid));
     let order = || Arc::clone(loss.flights());
     let stage_fills = Arc::new(super::stage::fills(device.clone(), uuid));
     Ok(RtObj::new(RtDevice {
