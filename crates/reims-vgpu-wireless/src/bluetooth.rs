@@ -19,7 +19,11 @@
 //! without acting on it is counted again under its opcode: that list is what a model with a
 //! radio behind it has to carry. The calls the guest makes to the methods of the port's ACPI
 //! node are counted by name and arguments through the same PCI config registers as the Wi-Fi
-//! chip's ([`crate::backplane::CONFIG_METHOD_ARGC`]). No payload, address or name is logged.
+//! chip's ([`crate::backplane::CONFIG_METHOD_ARGC`]). The first ask of each command the model
+//! does not know and of each vendor command is logged with what it sent and was answered, where
+//! a guest's stack can part from the model: the parameter bytes, at most 32, for a vendor command
+//! and one outside the standard groups, and only their count for a standard command and the
+//! address the host writes. No data payload, address or name is logged.
 //!
 //! The model runs on the caller's thread, inside each call, under the device's one lock. It calls
 //! nothing back: the host reads the controller's bytes after each call that can make some.

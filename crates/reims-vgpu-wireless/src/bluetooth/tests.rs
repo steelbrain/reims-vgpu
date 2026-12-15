@@ -504,6 +504,39 @@ fn extended_features_answer_is_logged_by_page() {
     );
 }
 
+/// The first ask of a command the model does not know, and of each vendor command (each kind of
+/// 0xfcfe apart), is logged with the bytes sent and answered; a second ask, the patch's blocks
+/// and a known standard command are not; a standard command's line and the address the host
+/// writes show only how many bytes were sent
+#[test]
+fn unknown_and_vendor_commands_log_their_bytes_at_their_first_ask() {
+    let d = device();
+    crate::test_log::start();
+    ask(&d, 0xf007, &[0x01]);
+    ask(&d, 0xf007, &[0x01]);
+    ask(&d, commands::VENDOR_FCFE, &[4]);
+    ask(&d, commands::VENDOR_FCFE, &[4]);
+    ask(&d, commands::VENDOR_FCFE, &[7]);
+    ask(&d, commands::VENDOR_WRITE_PATCH, &[0, 0, 0, 0, 1, 2]);
+    ask(&d, commands::VENDOR_WRITE_ADDRESS, &[1, 2, 3, 4, 5, 6]);
+    ask(&d, 0x0401, &[0x33, 0x8b, 0x9e, 8, 0]);
+    ask(&d, commands::RESET, &[]);
+    let lines: Vec<String> = crate::test_log::lines()
+        .into_iter()
+        .filter(|l| l.starts_with("wireless: bluetooth command 0x"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "wireless: bluetooth command 0xf007 sent 01; answered 01",
+            "wireless: bluetooth command 0xfcfe sent 04; answered 00 04 00 02",
+            "wireless: bluetooth command 0xfcfe sent 07; answered 00 07 00 00",
+            "wireless: bluetooth command 0xfc01 sent 6 bytes, not shown; answered 00",
+            "wireless: bluetooth command 0x0401 sent 5 bytes, not shown; answered 01",
+        ]
+    );
+}
+
 /// Every known command's answer has the specification's length, its status success
 #[test]
 fn known_commands_answer_their_lengths() {

@@ -78,6 +78,9 @@ struct Inner {
     /// The pages of Read Local Extended Features asked so far, each logged at its first with the
     /// bytes answered.
     features_pages: BTreeSet<u8>,
+    /// The commands logged with their bytes at their first ask ([`logged_with_bytes`]), by opcode
+    /// and, for [`commands::VENDOR_FCFE`], the kind asked.
+    asked: BTreeSet<(u16, u8)>,
 }
 
 impl Device {
@@ -95,6 +98,7 @@ impl Device {
                 fcfe_kinds: BTreeSet::new(),
                 settings: BTreeSet::new(),
                 features_pages: BTreeSet::new(),
+                asked: BTreeSet::new(),
             }),
         }
     }
@@ -232,6 +236,20 @@ impl Inner {
             .note(&format!("command 0x{opcode:04x}"), params.len());
         let (returns, effect) = self.controller.command(opcode, params);
         self.answer(&commands::complete(opcode, &returns));
+        if let Some(key) = logged_with_bytes(opcode, params, &effect)
+            && self.asked.insert(key)
+        {
+            let line = if shows_bytes(opcode) {
+                answer_line(opcode, &params[..params.len().min(LOGGED_BYTES)], &returns)
+            } else {
+                answer_line(opcode, &[], &returns).replacen(
+                    " sent ;",
+                    &format!(" sent {} bytes, not shown;", params.len()),
+                    1,
+                )
+            };
+            log::info!(target: "reims_vgpu_wireless", "{line}");
+        }
         match effect {
             Effect::None | Effect::Unknown => {}
             Effect::Reset => self.counts.patch.note("HCI Reset", 0),
@@ -336,6 +354,36 @@ impl Inner {
         }
         call
     }
+}
+
+/// The most parameter bytes a command's first-ask line shows.
+const LOGGED_BYTES: usize = 32;
+
+/// Whether the first ask of the command `opcode` with `params`, which answering did `effect`, is
+/// logged with its bytes ([`answer_line`]), and under which key: a standard command the model
+/// does not know, and every vendor command but the patch's blocks, each kind of
+/// [`commands::VENDOR_FCFE`] apart. These are where a guest's stack can diverge from what the
+/// model answers.
+fn logged_with_bytes(opcode: u16, params: &[u8], effect: &Effect) -> Option<(u16, u8)> {
+    match effect {
+        Effect::Unknown => Some((opcode, 0)),
+        Effect::PatchBlock(_) => None,
+        _ if opcode == commands::VENDOR_FCFE => {
+            Some((opcode, params.first().copied().unwrap_or(0)))
+        }
+        _ if commands::is_vendor(opcode) => Some((opcode, 0)),
+        _ => None,
+    }
+}
+
+/// Whether a first-ask line shows the command's parameter bytes: a vendor command's but the
+/// address the host writes ([`commands::VENDOR_WRITE_ADDRESS`]), and a command's outside the
+/// standard groups (1 to 8). A standard command can carry another device's address or a name,
+/// so its line shows only how many bytes it sent.
+fn shows_bytes(opcode: u16) -> bool {
+    let group = opcode >> 10;
+    (commands::is_vendor(opcode) && opcode != commands::VENDOR_WRITE_ADDRESS)
+        || !(1..=8).contains(&group)
 }
 
 /// `old` with `size` bytes of `value` written at byte `at` of it.
