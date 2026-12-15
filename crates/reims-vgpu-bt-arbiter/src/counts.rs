@@ -13,14 +13,21 @@ pub struct Counts {
 impl Counts {
     /// Counts one of `kind`, logging the first.
     pub fn note(&mut self, kind: &'static str) {
+        self.noted(kind);
+    }
+
+    /// Counts one of `kind`, logging the first: true where this one was the first, and logged.
+    pub fn noted(&mut self, kind: &'static str) -> bool {
         let n = self.by_kind.entry(kind).or_insert(0);
-        if *n == 0 {
+        let first = *n == 0;
+        if first {
             log::warn!(
                 target: "reims_vgpu_bt_arbiter",
                 "bt arbiter: {kind} (first; later ones counted)"
             );
         }
         *n = n.saturating_add(1);
+        first
     }
 
     /// How many of `kind` so far.
@@ -31,5 +38,23 @@ impl Counts {
     /// Every kind counted so far, with its count, by kind.
     pub fn all(&self) -> Vec<(&'static str, u64)> {
         self.by_kind.iter().map(|(k, n)| (*k, *n)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Counts;
+
+    /// A kind's first is logged, the rest only counted: one line per kind for the arbiter's
+    /// life.
+    #[test]
+    fn only_the_first_of_a_kind_is_logged() {
+        let mut c = Counts::default();
+        assert!(c.noted("a"));
+        assert!(!c.noted("a"));
+        assert!(!c.noted("a"));
+        assert!(c.noted("b"));
+        assert_eq!(c.get("a"), 3);
+        assert_eq!(c.all(), vec![("a", 3), ("b", 1)]);
     }
 }

@@ -63,6 +63,19 @@ pub struct Caps {
     pub resolving_list: u8,
     /// The commands it takes at once (every answer's Num_HCI_Command_Packets).
     pub credits: u8,
+    /// Read Local Version Information's return parameters: HCI version, revision, LMP version,
+    /// company and LMP subversion.
+    pub version: [u8; 8],
+    /// LMP features page 0.
+    pub features: [u8; 8],
+    /// The highest extended features page it names.
+    pub max_page: u8,
+    /// The highest page it answers; a higher one gets Invalid HCI Command Parameters, as a chip
+    /// that names a page it does not have.
+    pub pages: u8,
+    /// Commands it claims and answers with Unknown HCI Command, as a chip that claims what it
+    /// does not do.
+    pub unimplemented: &'static [u16],
 }
 
 impl Default for Caps {
@@ -78,6 +91,11 @@ impl Default for Caps {
             accept_list: 8,
             resolving_list: 8,
             credits: 1,
+            version: [0x0c, 0x00, 0x01, 0x0c, 0x02, 0x00, 0x00, 0x01],
+            features: [0xff, 0xff, 0x8f, 0xfe, 0xdb, 0xff, 0x5b, 0x87],
+            max_page: 2,
+            pages: 2,
+            unimplemented: &[],
         }
     }
 }
@@ -505,6 +523,13 @@ impl Virt {
         let p = &c.params;
         let op = c.opcode;
         match op {
+            _ if self.caps.unimplemented.contains(&op) => {
+                if hci::answered_by_status(op) {
+                    self.status(op, hci::UNKNOWN_COMMAND);
+                } else {
+                    self.complete(op, &[hci::UNKNOWN_COMMAND]);
+                }
+            }
             hci::RESET => {
                 let caps = self.caps;
                 let air = std::mem::take(&mut self.air);
@@ -519,7 +544,11 @@ impl Virt {
             0x0c01 | 0x0c63 | 0x0c6d | 0x0c7a | 0x0c56 | 0x202e | 0x204e | 0x2024 | 0x2031 => {
                 self.complete(op, &[0]);
             }
-            0x1001 => self.complete(op, &[0, 0x0c, 0x00, 0x01, 0x0c, 0x02, 0x00, 0x00, 0x01]),
+            0x1001 => {
+                let mut r = vec![0];
+                r.extend_from_slice(&self.caps.version);
+                self.complete(op, &r);
+            }
             0x1002 => {
                 let mut map = [0xffu8; 64];
                 if !self.caps.extended {
@@ -534,7 +563,38 @@ impl Virt {
                 r.extend_from_slice(&map);
                 self.complete(op, &r);
             }
-            0x1003 => self.complete(op, &[0, 0xff, 0xff, 0x8f, 0xfe, 0xdb, 0xff, 0x5b, 0x87]),
+            0x1003 => {
+                let mut r = vec![0];
+                r.extend_from_slice(&self.caps.features);
+                self.complete(op, &r);
+            }
+            0x1004 => {
+                let page = u8_at(p, 0);
+                let (st, features) = match page {
+                    _ if page > self.caps.pages => (INVALID, [0; 8]),
+                    1 => (0, [0x0f, 0, 0, 0, 0, 0, 0, 0]),
+                    2 => (0, [0x05, 0x03, 0, 0, 0, 0, 0, 0]),
+                    _ => (0, [0; 8]),
+                };
+                let mut r = vec![st, page, self.caps.max_page];
+                r.extend_from_slice(&features);
+                self.complete(op, &r);
+            }
+            0x0c25 => self.complete(op, &[0, 0x60, 0x00]),
+            0x0c46 | 0x0c5a => self.complete(op, &[0, 0x00]),
+            0x0c5b => self.complete(op, &[0]),
+            0x204b => self.complete(op, &[0, 0xf6, 0x0a]),
+            0x1408 | 0x0c7c => {
+                let handle = hci::handle_at(p, 0);
+                let [lo, hi] = handle.to_le_bytes();
+                let linked = self.links.contains_key(&handle);
+                let st = if linked { 0 } else { hci::UNKNOWN_CONNECTION };
+                if op == 0x1408 {
+                    self.complete(op, &[st, lo, hi, if linked { 16 } else { 0 }]);
+                } else {
+                    self.complete(op, &[st, lo, hi]);
+                }
+            }
             0x1005 => {
                 let (len, n) = self.caps.acl_buffers;
                 let mut r = vec![0];

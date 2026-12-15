@@ -1,12 +1,19 @@
-use super::{Arbiter, Config, End, OUT_BYTES, STACK_CREDITS, Stack};
+use super::{ADVERTISING_WITHOUT_EXTENDED, Arbiter, Config, End, OUT_BYTES, STACK_CREDITS, Stack};
+use crate::bits;
 use crate::hci;
+use crate::rig::Rig;
+use crate::virt::Caps;
 
 const GUEST_HANDLE: u16 = 0x0001;
 const HOST_HANDLE: u16 = 0x0002;
 
-/// An arbiter whose guest owns [`GUEST_HANDLE`].
+/// An arbiter whose init of R ended, over a virtual R with the default capabilities, and whose
+/// guest owns [`GUEST_HANDLE`].
 fn arbiter() -> Arbiter {
-    let mut a = Arbiter::new(Config::default());
+    let mut rig = Rig::new(Caps::default());
+    rig.settle();
+    let mut a = rig.a;
+    assert!(a.ready());
     a.owners.give(GUEST_HANDLE, Stack::Guest).unwrap();
     a
 }
@@ -292,10 +299,41 @@ fn no_command_goes_to_r_without_its_credit() {
     let mut a = arbiter();
     a.input(End::Host, &command(0x0c14, &[]));
     assert_eq!(answer_all(&mut a, 0), vec![0x0c14]);
-    a.input(End::Host, &command(0x1009, &[]));
+    a.input(End::Host, &command(0x0c23, &[])); // Read Class of Device
     assert!(a.next_packet(End::Real).is_none());
     a.input(End::Real, &event(hci::COMMAND_COMPLETE, &[1, 0, 0]));
-    assert_eq!(opcode(&a.next_packet(End::Real).unwrap()), 0x1009);
+    assert_eq!(opcode(&a.next_packet(End::Real).unwrap()), 0x0c23);
+}
+
+/// R10: on an R without LE extended advertising, the guest's advertising commands, legacy and
+/// extended, are refused with Command Disallowed under a kind of their own, whose first is
+/// logged and the rest counted, and the guest is told of none of them; on an R with it, none is
+/// refused under that kind.
+#[test]
+fn legacy_only_r_refuses_the_guests_advertising_with_one_line() {
+    let mut rig = Rig::new(Caps {
+        extended: false,
+        ..Caps::default()
+    });
+    rig.settle();
+    for op in [0x2006_u16, 0x200a, 0x2039] {
+        assert_eq!(
+            rig.send(Stack::Guest, op, &[0]),
+            vec![hci::COMMAND_DISALLOWED],
+            "{op:#06x}"
+        );
+    }
+    assert_eq!(rig.a.count(ADVERTISING_WITHOUT_EXTENDED), 3);
+    let told = rig.send(Stack::Guest, 0x1002, &[]);
+    let told: [u8; 64] = told[1..].try_into().unwrap();
+    for op in (0x2006..=0x200a).chain(0x2035..=0x2040) {
+        assert!(!bits::has(&told, op), "{op:#06x}");
+    }
+    assert_eq!(rig.send(Stack::Guest, 0x2003, &[])[2] & 0x10, 0);
+    let mut extended = Rig::new(Caps::default());
+    extended.settle();
+    extended.send(Stack::Guest, 0x200a, &[0]);
+    assert_eq!(extended.a.count(ADVERTISING_WITHOUT_EXTENDED), 0);
 }
 
 /// Until the arbiter shares LE state between the stacks, the guest's LE commands without a

@@ -9,13 +9,22 @@
 //! command, the host's goes first: the host's stack gives each command 2 seconds before it
 //! takes the controller for dead, so a guest that floods commands may hold the host's back by
 //! one command on R at most.
+//!
+//! The arbiter starts by initialising R itself ([`crate::init`]); the stacks' commands wait
+//! until it is done, and their reads of R's identity and capabilities are then answered from
+//! what it learned ([`crate::claims`]), without a trip to R. An R the arbiter cannot share (one
+//! without LE, or one failing a read the stacks need) is refused: every stack command is
+//! refused with Command Disallowed, and the caller gives R back to the kernel
+//! ([`Arbiter::refused`]).
 
 use reims_vgpu_wireless::bluetooth::h4::{self, Limits, Split, Splitter};
 
 use crate::bounded::{Fifo, Packets};
+use crate::claims::{self, Claims};
 use crate::classify::{self, Class};
 use crate::counts::Counts;
 use crate::hci::{self, Command, Event};
+use crate::init::Init;
 use crate::owners::{MAX_OWNED, Owners};
 
 /// One of the arbiter's three ends.
@@ -134,11 +143,30 @@ impl Default for Config {
     }
 }
 
-/// R's one command in flight, and the stack it answers.
+/// The kind counted, and logged once, for each advertising command of the guest's refused on an
+/// R without LE extended advertising: a typed refusal, since legacy advertising's one random
+/// address and its connections, which name no set, cannot be shared with the host's scanning
+/// and links.
+pub const ADVERTISING_WITHOUT_EXTENDED: &str =
+    "an advertising command from G, refused: R has no LE extended advertising";
+
+/// The kind counted for each stack command refused because R could not be shared.
+pub const NOT_SHARED: &str = "a command from a stack, refused: R could not be shared";
+
+/// Whose command R has in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// A stack's, whose answer goes to it.
+    Stack(Stack),
+    /// The arbiter's own, in its init of R.
+    Arbiter,
+}
+
+/// R's one command in flight, and whose it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct InFlight {
     opcode: u16,
-    origin: Stack,
+    origin: Origin,
 }
 
 /// The arbiter.
@@ -153,14 +181,21 @@ pub struct Arbiter {
     /// (Num_HCI_Command_Packets). A controller can take one after its reset (volume 4, part E,
     /// 4.4).
     real_credits: u8,
+    /// The arbiter's init of R, while it runs.
+    init: Option<Init>,
+    /// What the init learned of R, once it ended.
+    claims: Option<Claims>,
+    /// Why R could not be shared, if it could not.
+    refused: Option<&'static str>,
     counts: Counts,
 }
 
 impl Arbiter {
-    /// An arbiter with nothing in flight, nothing queued and no handle owned.
+    /// An arbiter with nothing queued and no handle owned, its init's first command (a Reset)
+    /// waiting for R.
     pub fn new(config: Config) -> Arbiter {
         let splitter = Splitter::new(Limits::SPEC);
-        Arbiter {
+        let mut a = Arbiter {
             splitters: PerEnd {
                 real: splitter.clone(),
                 host: splitter.clone(),
@@ -178,8 +213,29 @@ impl Arbiter {
             },
             in_flight: None,
             real_credits: 1,
+            init: Some(Init::new()),
+            claims: None,
+            refused: None,
             counts: Counts::default(),
-        }
+        };
+        a.pump();
+        a
+    }
+
+    /// Whether the arbiter's init of R has ended and R is shared.
+    pub fn ready(&self) -> bool {
+        self.claims.is_some()
+    }
+
+    /// Why R could not be shared, once the arbiter's init found it could not; the caller then
+    /// gives R back to the kernel.
+    pub fn refused(&self) -> Option<&'static str> {
+        self.refused
+    }
+
+    /// What the arbiter learned of R, once its init ended.
+    pub fn claims(&self) -> Option<&Claims> {
+        self.claims.as_ref()
     }
 
     /// The bytes `end` sent, in order: their whole packets are acted on at once, one after
@@ -277,9 +333,11 @@ impl Arbiter {
         }
     }
 
-    /// A command from a stack: refused at once by its class, or queued for R.
+    /// A command from a stack: refused at once by its class, or queued for R or for the
+    /// arbiter's own answer.
     fn command(&mut self, stack: Stack, command: Command) {
-        let refusal = match classify::class(command.opcode) {
+        let opcode = command.opcode;
+        let refusal = match classify::class(opcode) {
             Class::Never => Some((
                 hci::UNKNOWN_COMMAND,
                 match stack {
@@ -287,6 +345,8 @@ impl Arbiter {
                     Stack::Guest => "a vendor or stored-key command from G, refused",
                 },
             )),
+            _ if self.refused.is_some() => Some((hci::COMMAND_DISALLOWED, NOT_SHARED)),
+            _ if Claims::reads(stack, opcode) => None,
             Class::Handle(at) => {
                 let handle = hci::handle_at(&command.params, at);
                 (!self.owners.may_name(stack, handle)).then_some((
@@ -297,6 +357,16 @@ impl Arbiter {
                     },
                 ))
             }
+            Class::Le
+                if stack == Stack::Guest
+                    && claims::advertising(opcode)
+                    && self
+                        .claims
+                        .as_ref()
+                        .is_some_and(|c| !c.extended_advertising()) =>
+            {
+                Some((hci::COMMAND_DISALLOWED, ADVERTISING_WITHOUT_EXTENDED))
+            }
             Class::Le | Class::HostOwned => (stack == Stack::Guest).then_some((
                 hci::COMMAND_DISALLOWED,
                 "a command from G of the host's state, refused",
@@ -304,10 +374,9 @@ impl Arbiter {
         };
         if let Some((status, kind)) = refusal {
             self.counts.note(kind);
-            self.send(stack.end(), hci::refusal(command.opcode, status));
+            self.send(stack.end(), hci::refusal(opcode, status));
             return;
         }
-        let opcode = command.opcode;
         if self.queued.get_mut(stack).push(command).is_err() {
             self.counts.note(match stack {
                 Stack::Host => "a command from H past its credit, refused",
@@ -317,32 +386,88 @@ impl Arbiter {
         }
     }
 
-    /// Puts the next queued command onto R, if R can take one: the host's first.
+    /// Moves what can move: the init's next command onto R while the init runs; then each
+    /// stack's queued commands, the host's first, answered by the arbiter where it answers them
+    /// itself and put onto R one at a time where R can take one.
     fn pump(&mut self) {
-        if self.in_flight.is_some() || self.real_credits == 0 {
+        loop {
+            if let Some(init) = self.init.as_mut() {
+                if self.in_flight.is_some() || self.real_credits == 0 {
+                    return;
+                }
+                let Some(command) = init.next_command() else {
+                    self.claims = self.init.take().map(Init::claims);
+                    continue;
+                };
+                if self.send(End::Real, command.h4()) {
+                    self.in_flight = Some(InFlight {
+                        opcode: command.opcode,
+                        origin: Origin::Arbiter,
+                    });
+                } else {
+                    self.refuse_r("R's queue had no room for the arbiter's init");
+                    continue;
+                }
+                return;
+            }
+            let stack = if !self.queued.get(Stack::Host).is_empty() {
+                Stack::Host
+            } else if !self.queued.get(Stack::Guest).is_empty() {
+                Stack::Guest
+            } else {
+                return;
+            };
+            if let Some(reply) = self
+                .queued
+                .get(stack)
+                .front()
+                .and_then(|c| self.own_answer(stack, c))
+            {
+                self.queued.get_mut(stack).pop();
+                self.send(stack.end(), reply);
+                continue;
+            }
+            if self.in_flight.is_some() || self.real_credits == 0 {
+                return;
+            }
+            let Some(command) = self.queued.get_mut(stack).pop() else {
+                return;
+            };
+            if self.send(End::Real, command.h4()) {
+                self.in_flight = Some(InFlight {
+                    opcode: command.opcode,
+                    origin: Origin::Stack(stack),
+                });
+            } else {
+                self.send(
+                    stack.end(),
+                    hci::refusal(command.opcode, hci::COMMAND_DISALLOWED),
+                );
+            }
             return;
         }
-        let stack = if !self.queued.get(Stack::Host).is_empty() {
-            Stack::Host
-        } else if !self.queued.get(Stack::Guest).is_empty() {
-            Stack::Guest
-        } else {
-            return;
-        };
-        let Some(command) = self.queued.get_mut(stack).pop() else {
-            return;
-        };
-        if self.send(End::Real, command.h4()) {
-            self.in_flight = Some(InFlight {
-                opcode: command.opcode,
-                origin: stack,
-            });
-        } else {
-            self.send(
-                stack.end(),
-                hci::refusal(command.opcode, hci::COMMAND_DISALLOWED),
-            );
+    }
+
+    /// The arbiter's own answer to `stack`'s queued `command`, where R is not needed for it: a
+    /// refusal once R could not be shared, an answer from R's claims, or Unknown HCI Command to
+    /// a read of a claim R did not give.
+    fn own_answer(&self, stack: Stack, command: &Command) -> Option<Vec<u8>> {
+        if self.refused.is_some() {
+            return Some(hci::refusal(command.opcode, hci::COMMAND_DISALLOWED));
         }
+        let claims = self.claims.as_ref()?;
+        if let Some(returns) = claims.answer(stack, command) {
+            return Some(hci::command_complete(command.opcode, &returns));
+        }
+        Claims::reads(stack, command.opcode)
+            .then(|| hci::refusal(command.opcode, hci::UNKNOWN_COMMAND))
+    }
+
+    /// Ends the init: R cannot be shared, for `why`.
+    fn refuse_r(&mut self, why: &'static str) {
+        self.init = None;
+        self.refused = Some(why);
+        self.counts.note(why);
     }
 
     /// A packet from R.
@@ -392,10 +517,31 @@ impl Arbiter {
         match self.in_flight {
             Some(f) if f.opcode == opcode => {
                 self.in_flight = None;
-                if let Some(num) = event.params.get_mut(num_at) {
-                    *num = 1;
+                match f.origin {
+                    Origin::Stack(stack) => {
+                        if let Some(num) = event.params.get_mut(num_at) {
+                            *num = 1;
+                        }
+                        self.send(stack.end(), event.h4());
+                    }
+                    Origin::Arbiter => {
+                        // A Command Complete's status follows its opcode; a Command Status is
+                        // its status alone.
+                        let (status, returns) = if event.code == hci::COMMAND_COMPLETE {
+                            (
+                                hci::u8_at(&event.params, 3),
+                                event.params.get(4..).unwrap_or(&[]),
+                            )
+                        } else {
+                            (hci::u8_at(&event.params, 0), &[][..])
+                        };
+                        if let Some(init) = self.init.as_mut()
+                            && let Err(why) = init.answered(status, returns)
+                        {
+                            self.refuse_r(why);
+                        }
+                    }
                 }
-                self.send(f.origin.end(), event.h4());
             }
             _ => self
                 .counts

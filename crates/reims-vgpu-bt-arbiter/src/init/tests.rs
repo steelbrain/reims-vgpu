@@ -1,0 +1,241 @@
+use crate::arbiter::{End, NOT_SHARED, Stack};
+use crate::bits;
+use crate::claims::CLONE_LOCKS;
+use crate::hci::{self, Command};
+use crate::rig::{Rig, answers};
+use crate::virt::Caps;
+
+/// The init's commands over a virtual R with the default capabilities, in order: the reset, the
+/// reads (two extended feature pages), the list sizes and the probes.
+const INIT: [u16; 19] = [
+    0x0c03, 0x1001, 0x1002, 0x1003, 0x1004, 0x1004, 0x1009, 0x1005, 0x2003, 0x2002, 0x200f, 0x202a,
+    0x0c25, 0x0c46, 0x0c5a, 0x204b, 0x1408, 0x0c7c, 0x202e,
+];
+
+/// The commands the probes cover, and the companion write cleared with Read Default Erroneous
+/// Data Reporting.
+const PROBED: [u16; 7] = [0x0c25, 0x0c46, 0x0c5a, 0x0c5b, 0x204b, 0x1408, 0x202e];
+
+/// A rig whose init of R ended.
+fn ready(caps: Caps) -> Rig {
+    let mut rig = Rig::new(caps);
+    rig.settle();
+    rig
+}
+
+/// What `stack` is told R can do.
+fn told(rig: &mut Rig, stack: Stack) -> [u8; 64] {
+    let answer = rig.send(stack, 0x1002, &[]);
+    assert_eq!(answer.first(), Some(&hci::SUCCESS));
+    answer[1..].try_into().unwrap()
+}
+
+/// The arbiter initialises R itself before any stack's command reaches it: a reset, the reads
+/// both stacks are answered from, and the probes, each once; a stack's command sent meanwhile
+/// waits for the init and then goes.
+#[test]
+fn r_is_initialised_before_any_stack_command() {
+    let mut rig = Rig::new(Caps::default());
+    assert!(!rig.a.ready());
+    let read_name = Command {
+        opcode: 0x0c14,
+        params: Vec::new(),
+    };
+    rig.a.input(End::Host, &read_name.h4());
+    rig.settle();
+    assert!(rig.a.ready());
+    let mut want = INIT.to_vec();
+    want.push(0x0c14);
+    assert_eq!(rig.r.commands, want);
+    assert!(rig.host.iter().any(|p| answers(p) == Some(0x0c14)));
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// The stacks' reads of R's identity and capabilities are answered from what the init read,
+/// equal to R's own answers, and none reaches R; R's address is never told to the guest.
+#[test]
+fn stacks_reads_are_answered_from_r_without_reaching_it() {
+    let mut rig = ready(Caps::default());
+    let caps = rig.r.caps();
+    let before = rig.r.commands.len();
+    let with = |returns: &[u8]| {
+        let mut out = vec![hci::SUCCESS];
+        out.extend_from_slice(returns);
+        out
+    };
+    assert_eq!(rig.host(0x1001, &[]), with(&caps.version));
+    assert_eq!(rig.host(0x1003, &[]), with(&caps.features));
+    assert_eq!(rig.send(Stack::Guest, 0x1003, &[]), with(&caps.features));
+    assert_eq!(
+        rig.host(0x1004, &[1]),
+        vec![0, 1, 2, 0x0f, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(rig.host(0x1009, &[]), with(&caps.public));
+    assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 8, 0, 1, 0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2002, &[]), vec![0, 251, 0, 8]);
+    assert_eq!(rig.send(Stack::Guest, 0x200f, &[]), vec![0, 8]);
+    assert_eq!(rig.send(Stack::Guest, 0x202a, &[]), vec![0, 8]);
+    assert_eq!(rig.r.commands.len(), before, "no read reached R");
+    assert_eq!(
+        rig.send(Stack::Guest, 0x1009, &[]),
+        vec![hci::COMMAND_DISALLOWED]
+    );
+}
+
+/// Neither stack is told of the stored link keys' commands, which the arbiter never sends R;
+/// the guest is told only of the commands it may send, where R has them: no advertising,
+/// scanning, list or host-owned command.
+#[test]
+fn each_stack_is_told_only_what_it_may_send() {
+    let mut rig = ready(Caps::default());
+    let host = told(&mut rig, Stack::Host);
+    for op in [0x0c0d, 0x0c11, 0x0c12] {
+        assert!(!bits::has(&host, op), "{op:#06x}");
+    }
+    assert!(bits::has(&host, 0x2006), "the host keeps the rest");
+    let guest = told(&mut rig, Stack::Guest);
+    let mut want = [0u8; 64];
+    for op in [
+        0x2002, 0x2003, 0x200f, 0x202a, 0x0406, 0x041d, 0x1408, 0x2013, 0x2015, 0x2016, 0x2019,
+        0x201a, 0x201b, 0x2030, 0x2032,
+    ] {
+        bits::set(&mut want, op);
+    }
+    assert_eq!(guest, want);
+    for op in [
+        0x2006, 0x200a, 0x200b, 0x200c, 0x2011, 0x2036, 0x2039, 0x2041, 0x0c12,
+    ] {
+        assert!(!bits::has(&guest, op), "{op:#06x}");
+    }
+}
+
+/// What R claims and then fails at the init is taken out of both stacks' claims, each probed
+/// once, as the kernel's quirks keep those commands from such a chip (an Actions ATS2851's
+/// claimed-and-not-done commands, some Broadcom chips' transmit power read); an R that does
+/// them keeps them.
+#[test]
+fn commands_r_claims_and_fails_are_taken_out_of_both_stacks_claims() {
+    const LACKS: &[u16] = &[0x0c25, 0x0c46, 0x0c5a, 0x204b, 0x1408, 0x202e];
+    let mut rig = ready(Caps {
+        unimplemented: LACKS,
+        ..Caps::default()
+    });
+    assert!(rig.a.ready());
+    for &op in LACKS {
+        let sent = rig.r.commands.iter().filter(|&&c| c == op).count();
+        assert_eq!(sent, 1, "{op:#06x}");
+    }
+    let host = told(&mut rig, Stack::Host);
+    for op in PROBED {
+        assert!(!bits::has(&host, op), "{op:#06x}");
+    }
+    let guest = told(&mut rig, Stack::Guest);
+    assert!(!bits::has(&guest, 0x1408));
+    let mut full = ready(Caps::default());
+    let host = told(&mut full, Stack::Host);
+    for op in PROBED {
+        assert!(bits::has(&host, op), "{op:#06x}");
+    }
+}
+
+/// Where R does no Write Authenticated Payload Timeout, the arbiter answers the host's itself
+/// on its own link, as the kernel skips it for such a chip; where R does it, it goes to R.
+#[test]
+fn payload_timeout_is_answered_where_r_lacks_it() {
+    let params = [0x40, 0x00, 0xb8, 0x0b];
+    let mut lacking = ready(Caps {
+        unimplemented: &[0x0c7c],
+        ..Caps::default()
+    });
+    let before = lacking.r.commands.len();
+    assert_eq!(lacking.host(0x0c7c, &params), vec![0, 0x40, 0x00]);
+    assert_eq!(lacking.r.commands.len(), before);
+    let mut doing = ready(Caps::default());
+    assert_eq!(
+        doing.host(0x0c7c, &params),
+        vec![hci::UNKNOWN_CONNECTION, 0x40, 0x00]
+    );
+    assert_eq!(doing.r.commands.last(), Some(&0x0c7c));
+}
+
+/// An unbranded CSR clone, known by its version answer, is sent none of the commands clones
+/// lock up on, and neither stack is told of them; a genuine CSR controller is probed as any.
+#[test]
+fn a_csr_clone_is_never_sent_what_clones_lock_up_on() {
+    // Company 10 (CSR), HCI revision 0x2312 against LMP subversion 0x22bb.
+    let mut clone = ready(Caps {
+        version: [0x09, 0x12, 0x23, 0x09, 0x0a, 0x00, 0xbb, 0x22],
+        ..Caps::default()
+    });
+    assert!(clone.a.ready());
+    for op in CLONE_LOCKS {
+        assert!(!clone.r.commands.contains(&op), "{op:#06x} sent");
+    }
+    let host = told(&mut clone, Stack::Host);
+    for op in CLONE_LOCKS {
+        assert!(!bits::has(&host, op), "{op:#06x} told");
+    }
+    // Its revision and subversion agree, and its build fits the version it claims (4.0).
+    let genuine = ready(Caps {
+        version: [0x06, 0xbb, 0x22, 0x06, 0x0a, 0x00, 0xbb, 0x22],
+        ..Caps::default()
+    });
+    for op in [0x0c25, 0x0c46, 0x0c5a] {
+        assert!(genuine.r.commands.contains(&op), "{op:#06x} not probed");
+    }
+}
+
+/// An R without LE is refused: the init stops at its features, and every stack command is
+/// refused with Command Disallowed and counted.
+#[test]
+fn an_r_without_le_is_refused() {
+    let mut features = Caps::default().features;
+    features[4] &= !0x40;
+    let mut rig = ready(Caps {
+        features,
+        ..Caps::default()
+    });
+    assert_eq!(rig.a.refused(), Some("R has no LE"));
+    assert!(!rig.a.ready());
+    assert_eq!(rig.r.commands, vec![0x0c03, 0x1001, 0x1002, 0x1003]);
+    assert_eq!(rig.host(0x0c14, &[]), vec![hci::COMMAND_DISALLOWED]);
+    assert_eq!(
+        rig.send(Stack::Guest, 0x1002, &[]),
+        vec![hci::COMMAND_DISALLOWED]
+    );
+    assert_eq!(rig.a.count(NOT_SHARED), 2);
+}
+
+/// An R failing a read the stacks are answered from is refused, and the init stops there.
+#[test]
+fn an_r_failing_a_read_the_stacks_need_is_refused() {
+    let rig = ready(Caps {
+        unimplemented: &[0x1009],
+        ..Caps::default()
+    });
+    assert_eq!(rig.a.refused(), Some("R answered no address"));
+    assert_eq!(rig.r.commands.last(), Some(&0x1009));
+}
+
+/// The feature pages are bounded: of an R naming more pages than the arbiter keeps, pages 1 and
+/// 2 are read and 2 is told as the highest; a page R names and fails is not told.
+#[test]
+fn feature_pages_past_the_kept_or_failed_are_not_told() {
+    let mut many = ready(Caps {
+        max_page: 9,
+        pages: 9,
+        ..Caps::default()
+    });
+    let read = many.r.commands.iter().filter(|&&c| c == 0x1004).count();
+    assert_eq!(read, 2);
+    assert_eq!(many.host(0x1004, &[1])[2], 2);
+    assert_eq!(many.host(0x1004, &[3])[0], 0x12);
+    let mut failing = ready(Caps {
+        max_page: 2,
+        pages: 1,
+        ..Caps::default()
+    });
+    assert!(failing.a.ready());
+    assert_eq!(failing.host(0x1004, &[1])[2], 1);
+    assert_eq!(failing.host(0x1004, &[2])[0], 0x12);
+}
