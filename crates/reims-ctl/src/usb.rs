@@ -2374,7 +2374,10 @@ mod tests {
         let reloaded = format!("sudo rm -f -- {shown}\nsudo {reload}\n");
         assert!(text.contains(&reloaded), "{text}");
         assert!(!text.contains("udevadm trigger"), "{text}");
-        assert!(text.contains("udev did not apply its rules again"), "{text}");
+        assert!(
+            text.contains("udev did not apply its rules again"),
+            "{text}"
+        );
         // A line of the user's in it.
         let mine = r#"KERNEL=="udmabuf", GROUP="kvm", MODE="0660""#;
         std::fs::write(&file, format!("{installed}{mine}\n")).unwrap();
