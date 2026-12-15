@@ -10725,9 +10725,11 @@ mod tests {
         let sink = Arc::clone(&completed);
         let (began, begins) = mpsc::channel();
         let (end, ended) = mpsc::channel::<()>();
+        // Taken here, on the test's thread, so that the test's end lets go of its device before
+        // the process exits (`crate::rt_test_end`); the begins' thread uses it.
+        let platform = reims_vgpu_vulkan::RtPlatform::process();
         let begins_thread = std::thread::spawn(move || {
             let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
-            let platform = reims_vgpu_vulkan::RtPlatform::process();
             let device = platform.metal_device(None).unwrap();
             let mut dec = GraphicsDecoder::<reims_vgpu_vulkan::RtPlatform>::new(
                 Arc::clone(&platform),
