@@ -269,6 +269,9 @@ impl Chip {
         let old = std::mem::replace(self, Chip::new(config));
         self.firmware.requests = old.firmware.requests;
         self.backplane.keep_counts(old.backplane);
+        // The level the host was last told stays, so the update after a reset lowers an
+        // asserted interrupt.
+        self.asserted = old.asserted;
     }
 
     /// Forgets the rings: the firmware stopped or restarted.

@@ -478,3 +478,19 @@ fn answers_and_completions_past_their_bounds_are_dropped() {
     let name = String::from("completion dropped on the control complete ring");
     assert!(requests.contains(&(name, 300 - 15 - u64::from(ITEMS))));
 }
+
+/// A reset lowers an asserted interrupt and tells the host, as the chip comes out of reset with
+/// none raised
+#[test]
+fn reset_lowers_an_asserted_interrupt() {
+    let (d, host) = device();
+    bring_up(&d, 64);
+    d.write(Bar::Registers, 0x2000 + 0x4c, 0x00ff_0300, 4);
+    d.write(Bar::Memory, u64::from(rings::HOST_MAILBOX_DATA), 1, 4);
+    d.write(Bar::Registers, 0x2000 + 0x144, 1, 4);
+    assert_eq!(*host.0.levels.lock(), vec![true]);
+    d.reset();
+    assert_eq!(*host.0.levels.lock(), vec![true, false]);
+    d.reset();
+    assert_eq!(*host.0.levels.lock(), vec![true, false]);
+}

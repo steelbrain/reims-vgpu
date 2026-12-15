@@ -921,8 +921,9 @@ typedef bool (*RvgWirelessDmaWriteFn)(void *ctx, uint64_t address, const uint8_t
 
 // `set_interrupt(ctx, asserted)`: the device's interrupt's new level, called only where it
 // changes; true while a status bit the guest's driver unmasked is raised. A host on MSI signals
-// at each rise; one on INTx follows the level. Called as dma_read is. Without it the guest gets
-// no interrupt.
+// at each rise; one on INTx follows the level. Called as dma_read is, and also inside
+// rvg_wireless_device_reset, on its calling thread with the device's lock held, to lower an
+// asserted interrupt. Without it the guest gets no interrupt.
 typedef void (*RvgWirelessSetInterruptFn)(void *ctx, bool asserted);
 
 // The Wi-Fi device's callbacks.
