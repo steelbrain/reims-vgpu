@@ -1283,6 +1283,61 @@ mod tests {
         );
     }
 
+    /// What the installer says where vendor/qemu has another commit checked out than the one the
+    /// checkout's commit names (its `qemu_moved`), as a git pull by hand leaves it: both commits,
+    /// and how to check out the named one, from which QEMU builds otherwise; nothing where they
+    /// are one.
+    #[test]
+    fn the_installer_says_when_vendor_qemu_is_not_the_checkouts_commit() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
+        let function = script_function(&text, "qemu_moved");
+        let d = std::env::temp_dir().join(format!("reims-ctl-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (qemu, repo) = (d.join("qemu"), d.join("repo"));
+        for r in [&qemu, &repo] {
+            std::fs::create_dir_all(r).unwrap();
+            scratch_git(r, &["init", "-q"]);
+        }
+        let named = scratch_commit(&qemu, "configure", "one");
+        let other = scratch_commit(&qemu, "configure", "two");
+        // The checkout names the first commit, which its vendor/qemu has checked out.
+        let q = qemu.to_str().unwrap();
+        scratch_git(&repo, &["submodule", "add", "-q", q, "vendor/qemu"]);
+        scratch_git(&repo.join("vendor/qemu"), &["checkout", "-q", &named]);
+        scratch_git(&repo, &["add", "vendor/qemu"]);
+        scratch_git(&repo, &["commit", "-q", "-m", "qemu"]);
+        let moved = || {
+            let mut bash = bash();
+            for v in crate::update::GIT_REPOSITORY_ENV {
+                bash.env_remove(v);
+            }
+            let out = bash
+                .arg("-c")
+                .arg(format!("set -euo pipefail\n{function}qemu_moved"))
+                .env("ROOT", &repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let same = moved();
+        scratch_git(&repo.join("vendor/qemu"), &["checkout", "-q", &other]);
+        let after = moved();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(same, "");
+        let (n, o) = (&named[..10], &other[..10]);
+        assert_eq!(
+            after,
+            format!(
+                "vendor/qemu has {o} checked out, and this checkout names {n}: QEMU builds from \
+                 {o} (git submodule update vendor/qemu checks out {n})\n"
+            )
+        );
+    }
+
     /// The PowerShell install.ps1 runs in: on Windows, Windows PowerShell, by its path, which a
     /// new PowerShell window runs `irm ... | iex` in; elsewhere PowerShell 7, pwsh, from PATH,
     /// for the tests ignored there. git in it works on the repository each test names alone.

@@ -24,9 +24,12 @@
 #      three tries; on a Mac, Homebrew's, and Xcode's command line tools are
 #      needed), and rustup through rustup.rs, beside any other cargo, whose
 #      installer asks its own questions;
-#   2. fetches vendor/qemu, QEMU's source, without QEMU's own submodules (its
-#      build fetches what it needs); cargo fetches metal2vulkan itself, at the
-#      commit the library's Cargo.toml names;
+#   2. fetches vendor/qemu, QEMU's source, where it is empty or with --update,
+#      without QEMU's own submodules (its build fetches what it needs), and says
+#      where vendor/qemu has another commit checked out than the one this
+#      checkout names, as a git pull by hand leaves it, which QEMU then builds
+#      from; cargo fetches metal2vulkan itself, at the commit the library's
+#      Cargo.toml names;
 #   3. builds the library (cargo xtask dist) on Vulkan and QEMU on it, in
 #      ~/.cache/reims-ctl, and installs QEMU, with the library's stage helper
 #      beside its binaries, into
@@ -741,6 +744,18 @@ fetch_qemu() {
     die "could not fetch vendor/qemu's commit $(git -C "$ROOT" ls-tree HEAD vendor/qemu | awk '{print $3}') from $(git -C "$ROOT" config -f .gitmodules --get submodule.vendor/qemu.url): check that you can read that repository; a commit it does not have was not pushed to it"
 }
 
+# qemu_moved: a line saying that vendor/qemu has a commit checked out other
+# than the one this checkout's commit names, which QEMU then builds from; none
+# where they are one. A git pull or switch by hand moves the checkout and leaves
+# vendor/qemu as it was, and only an empty vendor/qemu or --update fetches it.
+qemu_moved() {
+  local have want
+  have="$(git -C "$ROOT/vendor/qemu" rev-parse HEAD 2>/dev/null)" || return 0
+  want="$(git -C "$ROOT" rev-parse HEAD:vendor/qemu 2>/dev/null)" || return 0
+  [[ $have == "$want" ]] ||
+    echo "vendor/qemu has ${have:0:10} checked out, and this checkout names ${want:0:10}: QEMU builds from ${have:0:10} (git submodule update vendor/qemu checks out ${want:0:10})"
+}
+
 if [[ $SKIP_QEMU == 0 ]]; then
   # A linked worktree shares the main checkout's module repository: initialising
   # vendor/qemu here would rewrite that repository's core.worktree for every
@@ -756,6 +771,8 @@ if [[ $SKIP_QEMU == 0 ]]; then
   elif [[ $UPDATE == 1 && "$gitdir" == "$commondir" ]]; then
     fetch_qemu
   fi
+  moved="$(qemu_moved)"
+  [[ -z $moved ]] || warn "$moved"
 fi
 
 # ------------------------------------------------------------------ the library and QEMU
