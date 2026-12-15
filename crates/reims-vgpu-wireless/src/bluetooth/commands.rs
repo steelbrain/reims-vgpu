@@ -3,12 +3,12 @@
 //!
 //! - A standard command in [`KNOWN`] gets a status of success and return parameters of the
 //!   length the specification gives it: the controller's identity and fixed values for the reads,
-//!   what the host last wrote for the reads of a setting it writes, zeros for the rest. Two
-//!   writes of a setting the model has one value of, Set Controller To Host Flow Control and
-//!   Write Default Erroneous Data Reporting, take only that value, off (0), and refuse another
-//!   (`zero_only`). Its bit, where the specification's table has one (Read Local Supported
-//!   Commands has none), is set in the map Read Local Supported Commands answers, and no other
-//!   bit is.
+//!   what the host last wrote for the reads of a setting it writes, zeros for the rest. Set
+//!   Controller To Host Flow Control takes only off (0), the value that asks nothing of the
+//!   model, and refuses another (`zero_only`); Write Default Erroneous Data Reporting takes
+//!   either defined value, which Read Default Erroneous Data Reporting answers. Each known
+//!   command's bit, where the specification's table has one (Read Local Supported Commands has
+//!   none), is set in the map Read Local Supported Commands answers, and no other bit is.
 //! - Any other standard command gets the status Unknown HCI Command (0x01) and nothing else.
 //! - A vendor command (group 0x3f) gets a status of success. The model acts on four: the read of
 //!   its configuration, which it answers ([`super::identity::VENDOR_CONFIG`]); the read of one
@@ -134,6 +134,7 @@ pub const KNOWN: &[Known] = &[
     known(0x0c55, 141, 2),   // Read Simple Pairing Mode
     known(0x0c56, 142, 1),   // Write Simple Pairing Mode
     known(0x0c58, 144, 2),   // Read Inquiry Response Transmit Power Level
+    known(0x0c5a, 146, 2),   // Read Default Erroneous Data Reporting
     known(0x0c5b, 147, 1),   // Write Default Erroneous Data Reporting
     known(0x0c63, 178, 1),   // Set Event Mask Page 2
     known(0x0c6c, 197, 3),   // Read LE Host Support
@@ -217,7 +218,8 @@ pub enum Effect {
     /// An answer to [`VENDOR_FCFE`] for a kind the model has no value for, this one: the kind
     /// and two zeros past the status.
     FcfeKind(u8),
-    /// A write of a setting the model has one value of (`zero_only`): the value the host sent.
+    /// A write of Set Controller To Host Flow Control or Write Default Erroneous Data Reporting:
+    /// the value the host sent.
     Setting(u8),
     /// A block of a downloaded patch, of this many bytes, which the model dropped.
     PatchBlock(usize),
@@ -241,8 +243,8 @@ pub struct Controller {
     /// Set Controller To Host Flow Control's Flow_Control_Enable: 0, off, the only value the
     /// model accepts.
     pub flow_control: u8,
-    /// Write Default Erroneous Data Reporting's value: 0, disabled, the only value the model
-    /// accepts.
+    /// Write Default Erroneous Data Reporting's value, disabled (0) or enabled (1), which Read
+    /// Default Erroneous Data Reporting answers.
     pub erroneous_data_reporting: u8,
     inquiry_mode: u8,
     link_policy: [u8; 2],
@@ -380,10 +382,18 @@ impl Controller {
                 put(0, &[status]);
                 return Effect::Setting(p(0));
             }
+            0x0c5a => put(1, &[self.erroneous_data_reporting]),
             0x0c5b => {
-                // Reporting enabled (1) would oblige the model to mark synchronous data it does
-                // not carry.
-                let status = zero_only(p(0), 0x01);
+                // Both defined values are kept: enabled (1) asks the controller to set the
+                // Packet_Status_Flag of the HCI Synchronous Data packets it sends (Core spec, Vol
+                // 4 Part E, 5.4.3), and the model sends none, as it carries no synchronous data.
+                // The day it does, enabled reporting must set that flag as the specification
+                // says; the test no_synchronous_transport holds this and fails then.
+                let status = if p(0) <= 0x01 {
+                    SUCCESS
+                } else {
+                    INVALID_PARAMETERS
+                };
                 if status == SUCCESS {
                     self.erroneous_data_reporting = p(0);
                 }

@@ -154,6 +154,7 @@ const SPEC_BITS: &[(u16, Option<u16>)] = &[
     (0x0c55, Some(141)), // HCI_Read_Simple_Pairing_Mode
     (0x0c56, Some(142)), // HCI_Write_Simple_Pairing_Mode
     (0x0c58, Some(144)), // HCI_Read_Inquiry_Response_Transmit_Power_Level
+    (0x0c5a, Some(146)), // HCI_Read_Default_Erroneous_Data_Reporting
     (0x0c5b, Some(147)), // HCI_Write_Default_Erroneous_Data_Reporting
     (0x0c63, Some(178)), // HCI_Set_Event_Mask_Page_2
     (0x0c6c, Some(197)), // HCI_Read_LE_Host_Support
@@ -263,16 +264,13 @@ fn supported_commands_map_and_answers_agree() {
     }
 }
 
-/// Set Controller To Host Flow Control and Write Default Erroneous Data Reporting are claimed
-/// (octet 10 bit 5, octet 18 bit 3) and take only the value that asks nothing of the model, off
-/// or disabled (0), with success; a value the specification defines that would oblige it (flow
-/// control on, reporting enabled) gets Unsupported Feature or Parameter Value, a reserved one
-/// Invalid HCI Command Parameters
+/// Set Controller To Host Flow Control is claimed (octet 10 bit 5) and takes only the value that
+/// asks nothing of the model, off (0), with success; flow control on (1 to 3) would oblige it to
+/// honour the host's buffer credits, which it does not, and gets Unsupported Feature or
+/// Parameter Value; a reserved value gets Invalid HCI Command Parameters
 #[test]
-fn flow_control_and_erroneous_data_reporting_take_only_off() {
-    let map = supported_commands();
-    assert_eq!(map[10] & 0x20, 0x20);
-    assert_eq!(map[18] & 0x08, 0x08);
+fn flow_control_takes_only_off() {
+    assert_eq!(supported_commands()[10] & 0x20, 0x20);
     let d = device();
     for (value, status) in [
         (0x00, 0x00),
@@ -282,28 +280,56 @@ fn flow_control_and_erroneous_data_reporting_take_only_off() {
         (0x04, 0x12),
         (0xff, 0x12),
     ] {
-        assert_eq!(
-            ask(&d, 0x0c31, &[value]),
-            vec![status],
-            "0x0c31 {value:#04x}"
-        );
-    }
-    for (value, status) in [(0x00, 0x00), (0x01, 0x11), (0x02, 0x12)] {
-        assert_eq!(
-            ask(&d, 0x0c5b, &[value]),
-            vec![status],
-            "0x0c5b {value:#04x}"
-        );
+        assert_eq!(ask(&d, 0x0c31, &[value]), vec![status], "{value:#04x}");
     }
     assert_eq!(count(&d, "commands", "command 0x0c31"), (6, 6));
-    assert_eq!(count(&d, "commands", "command 0x0c5b"), (3, 3));
-    // The controller keeps the value it took, and a refused one leaves it as it was.
     let mut c = commands::Controller::new(ADDRESS);
-    for opcode in [0x0c31, 0x0c5b] {
-        assert_eq!(c.command(opcode, &[0x00]).0, vec![0x00]);
-        assert_eq!(c.command(opcode, &[0x01]).0, vec![0x11]);
+    assert_eq!(c.command(0x0c31, &[0x00]).0, vec![0x00]);
+    assert_eq!(c.command(0x0c31, &[0x01]).0, vec![0x11]);
+    assert_eq!(c.flow_control, 0);
+}
+
+/// Write and Read Default Erroneous Data Reporting are claimed (octet 18 bits 3 and 2): the write
+/// takes disabled (0) or enabled (1) and keeps it, the read answers the kept value, a reserved
+/// value gets Invalid HCI Command Parameters and leaves it, and HCI Reset puts back disabled
+#[test]
+fn erroneous_data_reporting_keeps_its_value() {
+    let map = supported_commands();
+    assert_eq!(map[18] & 0x0c, 0x0c);
+    let d = device();
+    assert_eq!(ask(&d, 0x0c5a, &[]), vec![0, 0]);
+    assert_eq!(ask(&d, 0x0c5b, &[0x01]), vec![0]);
+    assert_eq!(ask(&d, 0x0c5a, &[]), vec![0, 1]);
+    assert_eq!(ask(&d, 0x0c5b, &[0x02]), vec![0x12]);
+    assert_eq!(ask(&d, 0x0c5a, &[]), vec![0, 1]);
+    assert_eq!(ask(&d, 0x0c5b, &[0x00]), vec![0]);
+    assert_eq!(ask(&d, 0x0c5a, &[]), vec![0, 0]);
+    assert_eq!(ask(&d, 0x0c5b, &[0x01]), vec![0]);
+    assert_eq!(ask(&d, commands::RESET, &[]), vec![0]);
+    assert_eq!(ask(&d, 0x0c5a, &[]), vec![0, 0]);
+}
+
+/// The model carries no synchronous data: it knows no command that sets up or accepts a
+/// synchronous connection, and drops the host's HCI Synchronous Data packets, sending nothing
+/// back. Write Default Erroneous Data Reporting keeps its enabled value only because of this: a
+/// model that carries synchronous data must set the Packet_Status_Flag of the packets it sends
+/// as the Core specification says (Vol 4 Part E, 5.4.3), at the 0x0c5b handler in commands.rs
+#[test]
+fn no_synchronous_transport() {
+    const WHY: &str = "the model carries synchronous data now: enabled erroneous data reporting \
+                       (0x0c5b) must set the Packet_Status_Flag, see its handler in commands.rs";
+    // Setup, Accept, Enhanced Setup and Enhanced Accept Synchronous Connection.
+    for opcode in [0x0428, 0x0429, 0x043d, 0x043e] {
+        assert!(lookup(opcode).is_none(), "{opcode:#06x}: {WHY}");
     }
-    assert_eq!((c.flow_control, c.erroneous_data_reporting), (0, 0));
+    let d = device();
+    d.write(&[h4::SCO, 0x01, 0x00, 0x03, 0xaa, 0xbb, 0xcc]);
+    assert_eq!(d.pending(), 0, "{WHY}");
+    assert_eq!(
+        count(&d, "other", "SCO data from the host"),
+        (1, 3),
+        "{WHY}"
+    );
 }
 
 /// Read Local Version Information's Command Complete has the specification's layout: 12
