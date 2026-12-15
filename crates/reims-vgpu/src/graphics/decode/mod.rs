@@ -5909,6 +5909,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 let desc = texture_desc(&m.desc, m.resource_id);
                 let descriptor = self.platform.texture_descriptor(&desc);
+                // The line's form tells levels, not creators: `tiled` is more than one level, and
+                // `one level` the public creator or the tiled one (`note_asked_pitch`).
                 let form = match m.desc.mipmap_level_count > 1 {
                     true => "tiled",
                     false => "one level",
@@ -9150,18 +9152,23 @@ fn texture_bytes(
 /// The target of the lines of what textures over a buffer asked ([`note_asked_pitch`]).
 const ASKED_PITCH_TARGET: &str = "reims_vgpu::graphics::asked_pitch";
 
-/// What a texture over a buffer asked ([`note_asked_pitch`]): the form of the guest's creator, the
-/// texture's pixel format, width and height, its bytes per row, and its offset's remainder of
-/// 256.
+/// What a texture over a buffer asked ([`note_asked_pitch`]): its form (the message and its levels,
+/// not always the guest's creator), the texture's pixel format, width and height, its bytes per
+/// row, and its offset's remainder of 256.
 type AskedPitch = (&'static str, u32, u32, u32, u64, u64);
 
 /// Logs at debug, once a process for each [`AskedPitch`], what a texture over a buffer asked, so a
-/// walk names the pitch the guest asked of each such texture ([`asked_pitch_line`]). Its form is
-/// the creator the guest's call came by: `linear`, the platform's linear form
-/// (`LINEAR_TEXTURE_FROM_BUFFER`); `tiled`, a shape of more than one level, which the guest sends
-/// from `newTiledTextureWithDescriptor:offset:bytesPerRow:` alone; and `one level`, the public
-/// `newTextureWithDescriptor:offset:bytesPerRow:` or the tiled creator of one level, which the
-/// message does not tell apart. A diagnostic: its set is kept only while the line is on.
+/// walk names the pitch the guest asked of each such texture ([`asked_pitch_line`]). Its form
+/// names the message and its levels, which do not always name the guest's creator:
+/// - `linear`: the platform's linear form (`LINEAR_TEXTURE_FROM_BUFFER`).
+/// - `tiled`: a shape of more than one level (`TEXTURE_FROM_BUFFER`), and only that. Only the
+///   guest's `newTiledTextureWithDescriptor:offset:bytesPerRow:` sends one, but a tiled texture
+///   of one level reads `one level`, so the `tiled` lines are not all the tiled creator's asks.
+/// - `one level`: a shape of one level (`TEXTURE_FROM_BUFFER`). It does not mean the public
+///   `newTextureWithDescriptor:offset:bytesPerRow:`: the tiled creator of one level sends the
+///   same message, and the line does not tell the two apart.
+///
+/// A diagnostic: its set is kept only while the line is on.
 fn note_asked_pitch(
     form: &'static str,
     desc: &RgfxTextureDescriptor,
