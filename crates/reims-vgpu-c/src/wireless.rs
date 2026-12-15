@@ -136,7 +136,8 @@ pub struct RvgWirelessDeviceConfig {
     pub struct_size: u32,
     /// The callbacks; dma_read and dma_write are required.
     pub callbacks: *const RvgWirelessCallbacks,
-    /// The MAC the chip's firmware answers; not all zeros.
+    /// The MAC the chip's firmware answers: a unicast one (bit 0 of its first byte clear), not
+    /// all zeros.
     pub mac: [u8; 6],
     /// The PCI device ID the host presents, which the firmware answers too; not 0.
     pub pci_device_id: u16,
@@ -214,7 +215,8 @@ fn bar(bar: u32) -> Option<Bar> {
 /// A new Wi-Fi device, as the chip comes out of reset. Its config and table are read before the
 /// table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
 /// Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
-/// PCI device ID or chip number of 0, a chip revision past 15, a MAC of all zeros),
+/// PCI device ID or chip number of 0, a chip revision past 15, a multicast MAC or one of all
+/// zeros),
 /// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
 ///
 /// # Safety
@@ -257,6 +259,7 @@ unsafe fn create(
         || c.chip_id == 0
         || c.chip_revision > 15
         || c.mac == [0; 6]
+        || c.mac[0] & 1 != 0
     {
         table.end();
         return RVG_ERR_INVALID_ARGUMENT;
@@ -520,5 +523,26 @@ mod tests {
             RVG_ERR_INVALID_ARGUMENT
         );
         assert!(d.is_null());
+    }
+
+    /// A multicast MAC is refused: a station's address is a unicast one, bit 0 of its first byte
+    /// clear
+    #[test]
+    fn a_multicast_mac_is_refused() {
+        let cb = callbacks();
+        let mut c = config(&cb);
+        c.mac = [0x01, 0x00, 0x5e, 0x00, 0x00, 0x01];
+        let mut d = std::ptr::null_mut();
+        // SAFETY: a live config and a writable out-pointer.
+        assert_eq!(
+            unsafe { rvg_wireless_device_create(&c, &mut d) },
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert!(d.is_null());
+        c.mac = [0x02, 0x00, 0x5e, 0x00, 0x00, 0x01];
+        // SAFETY: as above.
+        assert_eq!(unsafe { rvg_wireless_device_create(&c, &mut d) }, RVG_OK);
+        // SAFETY: the device just made.
+        unsafe { rvg_wireless_device_release(d) };
     }
 }
