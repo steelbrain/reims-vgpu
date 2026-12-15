@@ -248,7 +248,7 @@ fn patch_is_acknowledged_and_counted() {
 
 /// The vendor command 0xfcfe is acknowledged with one zero byte after the status until the host
 /// sets another number, which the controller's resets and restarts keep; a number past what a
-/// Command Complete event holds is refused
+/// Command Complete event holds is refused; 0 is the walk
 #[test]
 fn fcfe_answer_carries_the_set_number_of_bytes() {
     let d = device();
@@ -265,9 +265,42 @@ fn fcfe_answer_carries_the_set_number_of_bytes() {
     assert_eq!(full.len(), 1 + commands::MAX_RETURNS_AFTER_STATUS);
     assert!(!d.set_fcfe_returns(commands::MAX_RETURNS_AFTER_STATUS + 1));
     assert_eq!(ask(&d, commands::VENDOR_FCFE, &[1]), full);
-    assert!(d.set_fcfe_returns(0));
-    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[1]), vec![0]);
+    assert_eq!(commands::FCFE_WALK, 0);
+    assert!(d.set_fcfe_returns(commands::FCFE_WALK));
+    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[1]), vec![0, 1, 0, 0, 0]);
     assert_eq!(count(&d, "acknowledged", "vendor 0xfcfe"), (6, 6));
+}
+
+/// The walk answers each 0xfcfe with its parameter byte echoed past the status, then zeros, to
+/// the next of its lengths, in turn and from the first again after the last; the controller's
+/// resets, restarts and power-on keep its place, and setting the number again starts it over
+#[test]
+fn fcfe_walk_echoes_the_asked_kind_at_each_length() {
+    let d = device();
+    assert!(d.set_fcfe_returns(commands::FCFE_WALK));
+    let walk = commands::FCFE_WALK_RETURNS;
+    assert_eq!(walk[0], 4);
+    for (i, &len) in walk.iter().chain(walk.iter().take(2)).enumerate() {
+        match i {
+            1 => assert_eq!(ask(&d, commands::RESET, &[]), vec![0]),
+            2 => assert_eq!(ask(&d, commands::VENDOR_LAUNCH_PATCH, &[]), vec![0]),
+            3 => d.reset(),
+            _ => {}
+        }
+        let asked = 0x10 + u8::try_from(i).unwrap();
+        let mut want = vec![0, asked];
+        want.resize(1 + len, 0);
+        assert_eq!(ask(&d, commands::VENDOR_FCFE, &[asked]), want, "answer {i}");
+    }
+    // A command with no parameter byte has a zero in its place.
+    let mut want = vec![0; 1 + walk[2]];
+    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[]), want);
+    assert!(d.set_fcfe_returns(commands::FCFE_WALK));
+    want = vec![0; 1 + walk[0]];
+    want[1] = 7;
+    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[7]), want);
+    let n = u64::try_from(walk.len()).unwrap() + 4;
+    assert_eq!(count(&d, "acknowledged", "vendor 0xfcfe"), (n, n - 1));
 }
 
 /// What the host writes, the reads of it answer back

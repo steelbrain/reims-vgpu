@@ -1039,10 +1039,12 @@ void rvg_bluetooth_device_write_counts(RvgBluetoothDevice *device);
 
 // Sets how many zero bytes follow the status in the controller's answer to the vendor command
 // 0xfcfe from its next answer on, kept across the controller's resets and restarts;
-// RVG_BLUETOOTH_FCFE_RETURNS until set. The guest's Bluetooth stack reads that answer past its
-// status, and what it asks is not known yet: this is a probe of how many bytes the stack reads,
-// which goes once that is known. Refusals: RVG_ERR_INVALID_ARGUMENT (a count past
-// RVG_BLUETOOTH_MAX_FCFE_RETURNS), with nothing set. Calls back: never.
+// RVG_BLUETOOTH_FCFE_RETURNS until set. 0 makes the answers walk a list of lengths instead, one
+// an answer, in turn, from its first: each the status, the command's parameter byte echoed, then
+// zeros, and each logged. The guest's Bluetooth stack reads that answer past its status, and what
+// the answer holds is not known yet: this is a probe of it, which goes once that is known.
+// Refusals: RVG_ERR_INVALID_ARGUMENT (a count past RVG_BLUETOOTH_MAX_FCFE_RETURNS), with nothing
+// set. Calls back: never.
 //
 // # Safety
 // `device` is a live Bluetooth device handle.

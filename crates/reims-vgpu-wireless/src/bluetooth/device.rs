@@ -191,13 +191,16 @@ impl Device {
 
     /// Sets how many zero bytes follow the status in the controller's answer to
     /// [`commands::VENDOR_FCFE`] from its next answer on, kept across resets and restarts: a
-    /// probe of how many the guest's stack reads. False, and nothing set, past
-    /// [`commands::MAX_RETURNS_AFTER_STATUS`].
+    /// probe of how many the guest's stack reads. [`commands::FCFE_WALK`] makes the answers
+    /// walk [`commands::FCFE_WALK_RETURNS`] from its first length, each logged. False, and
+    /// nothing set, past [`commands::MAX_RETURNS_AFTER_STATUS`].
     pub fn set_fcfe_returns(&self, count: usize) -> bool {
         if count > commands::MAX_RETURNS_AFTER_STATUS {
             return false;
         }
-        self.inner.lock().controller.fcfe_returns = count;
+        let mut inner = self.inner.lock();
+        inner.controller.fcfe_returns = count;
+        inner.controller.fcfe_walked = 0;
         true
     }
 }
@@ -252,6 +255,22 @@ impl Inner {
                     );
                 }
             }
+            Effect::Walked { step, asked } => {
+                self.counts
+                    .acknowledged
+                    .note(&format!("vendor 0x{opcode:04x}"), params.len());
+                let asked = match asked {
+                    Some(a) => format!("0x{a:02x}"),
+                    None => "nothing".to_owned(),
+                };
+                let past = returns.len().saturating_sub(1);
+                log::info!(
+                    target: "reims_vgpu_wireless",
+                    "wireless: bluetooth vendor 0x{opcode:04x} walk answer {}: asked {asked}; answered it echoed and {} zero bytes, {past} past the status",
+                    step.saturating_add(1),
+                    past.saturating_sub(1)
+                );
+            }
             Effect::PatchBlock(n) => {
                 self.counts
                     .acknowledged
@@ -273,12 +292,14 @@ impl Inner {
     }
 
     /// The controller back to its state at power-on: no bytes waiting, none half-framed, its
-    /// configured address; the number of bytes the answer to [`commands::VENDOR_FCFE`] carries
-    /// kept. Counted.
+    /// configured address; the number of bytes the answer to [`commands::VENDOR_FCFE`] carries,
+    /// and the walk's place, kept. Counted.
     fn power_on(&mut self) {
         let fcfe_returns = self.controller.fcfe_returns;
+        let fcfe_walked = self.controller.fcfe_walked;
         self.controller = Controller::new(self.config.address);
         self.controller.fcfe_returns = fcfe_returns;
+        self.controller.fcfe_walked = fcfe_walked;
         self.framer = Framer::default();
         self.pending.clear();
         self.counts.patch.note("power-on reset", 0);

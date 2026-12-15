@@ -249,10 +249,12 @@ pub unsafe extern "C" fn rvg_bluetooth_device_write_counts(device: *mut RvgBluet
 
 /// Sets how many zero bytes follow the status in the controller's answer to the vendor command
 /// 0xfcfe from its next answer on, kept across the controller's resets and restarts;
-/// RVG_BLUETOOTH_FCFE_RETURNS until set. The guest's Bluetooth stack reads that answer past its
-/// status, and what it asks is not known yet: this is a probe of how many bytes the stack reads,
-/// which goes once that is known. Refusals: RVG_ERR_INVALID_ARGUMENT (a count past
-/// RVG_BLUETOOTH_MAX_FCFE_RETURNS), with nothing set. Calls back: never.
+/// RVG_BLUETOOTH_FCFE_RETURNS until set. 0 makes the answers walk a list of lengths instead, one
+/// an answer, in turn, from its first: each the status, the command's parameter byte echoed, then
+/// zeros, and each logged. The guest's Bluetooth stack reads that answer past its status, and what
+/// the answer holds is not known yet: this is a probe of it, which goes once that is known.
+/// Refusals: RVG_ERR_INVALID_ARGUMENT (a count past RVG_BLUETOOTH_MAX_FCFE_RETURNS), with nothing
+/// set. Calls back: never.
 ///
 /// # Safety
 /// `device` is a live Bluetooth device handle.
@@ -310,7 +312,7 @@ mod tests {
     }
 
     /// The answer to the vendor command 0xfcfe carries one zero byte after its status until the
-    /// host sets another number, which it then carries; a number past the most is refused
+    /// host sets another number, which it then carries; a number past the most is refused; 0 walks
     #[test]
     fn fcfe_returns_are_set() {
         let c = config();
@@ -338,6 +340,19 @@ mod tests {
                 &buf[..11],
                 &[
                     0x04, 0x0e, 0x08, 0x01, 0xfe, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00
+                ]
+            );
+            // 0: the walk's first answer, the parameter byte echoed and three zeros.
+            assert_eq!(rvg_bluetooth_device_set_fcfe_returns(d, 0), RVG_OK);
+            rvg_bluetooth_device_write(d, fcfe.as_ptr(), fcfe.len());
+            assert_eq!(
+                rvg_bluetooth_device_read(d, buf.as_mut_ptr(), buf.len()),
+                11
+            );
+            assert_eq!(
+                &buf[..11],
+                &[
+                    0x04, 0x0e, 0x08, 0x01, 0xfe, 0xfc, 0x00, 0x01, 0x00, 0x00, 0x00
                 ]
             );
             rvg_bluetooth_device_release(d);

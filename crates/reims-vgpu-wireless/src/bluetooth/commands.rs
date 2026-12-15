@@ -13,7 +13,9 @@
 //!   the line's speed, sleep, audio routing and whatever else the host sends are acknowledged
 //!   only ([`Effect::Acknowledged`]), with the status alone, but for [`VENDOR_FCFE`], whose
 //!   answer the guest's stack reads past the status: the status, then
-//!   [`Controller::fcfe_returns`] zero bytes.
+//!   [`Controller::fcfe_returns`] zero bytes, or, where that is [`FCFE_WALK`], the walk: the
+//!   status, the command's parameter byte echoed, then zeros, to the next length of
+//!   [`FCFE_WALK_RETURNS`] ([`Effect::Walked`]).
 
 use super::identity;
 
@@ -42,6 +44,15 @@ pub const VENDOR_FCFE: u16 = 0xfcfe;
 /// How many zero bytes follow the status in the answer to [`VENDOR_FCFE`] until the host sets
 /// another number: the one byte the guest's stack is known to read.
 pub const FCFE_RETURNS: usize = 1;
+
+/// The value of [`Controller::fcfe_returns`] that makes the answers to [`VENDOR_FCFE`] walk
+/// [`FCFE_WALK_RETURNS`].
+pub const FCFE_WALK: usize = 0;
+
+/// The lengths past the status the walk ([`FCFE_WALK`]) gives the answers to [`VENDOR_FCFE`], one
+/// an answer, in turn, from the first again after the last. Each answer's first byte past the
+/// status is the command's parameter byte (the kind of answer it asks for), the rest zeros.
+pub const FCFE_WALK_RETURNS: [usize; 8] = [4, 2, 8, 16, 32, 64, 128, MAX_RETURNS_AFTER_STATUS];
 
 /// The most bytes that can follow the status in a Command Complete event: its parameters hold
 /// at most 255 bytes, three of them the command count and the opcode.
@@ -182,6 +193,14 @@ pub enum Effect {
     Restarted,
     /// A vendor command the model acknowledged without acting on it.
     Acknowledged,
+    /// An answer of the walk ([`FCFE_WALK`]) to [`VENDOR_FCFE`]: its number, from 0, and the
+    /// parameter byte it echoed, if the command had one.
+    Walked {
+        /// The answer's number in the walk, from 0.
+        step: usize,
+        /// The command's parameter byte.
+        asked: Option<u8>,
+    },
     /// A block of a downloaded patch, of this many bytes, which the model dropped.
     PatchBlock(usize),
     /// A command the model does not know.
@@ -207,9 +226,12 @@ pub struct Controller {
     inquiry_response: Vec<u8>,
     /// The state LE Rand's answers come from.
     rand: u64,
-    /// How many zero bytes follow the status in the answer to [`VENDOR_FCFE`]: a probe of how
-    /// many the guest's stack reads, which the host sets and which resets and restarts keep.
+    /// How many zero bytes follow the status in the answer to [`VENDOR_FCFE`], or
+    /// [`FCFE_WALK`]: a probe of how many the guest's stack reads, which the host sets and which
+    /// resets and restarts keep.
     pub fcfe_returns: usize,
+    /// How many answers the walk ([`FCFE_WALK`]) has given, which resets and restarts keep.
+    pub fcfe_walked: usize,
 }
 
 impl Controller {
@@ -232,26 +254,29 @@ impl Controller {
                 address[0], address[1], address[2], address[3], address[4], address[5], 0x5a, 0xa5,
             ]),
             fcfe_returns: FCFE_RETURNS,
+            fcfe_walked: 0,
         }
     }
 
     /// Back to the state after HCI Reset: every setting at its default, the address kept.
     pub fn reset(&mut self) {
         let address = self.address;
-        let fcfe_returns = self.fcfe_returns;
+        let (fcfe_returns, fcfe_walked) = (self.fcfe_returns, self.fcfe_walked);
         *self = Controller {
             address,
             fcfe_returns,
+            fcfe_walked,
             ..Controller::new(self.configured)
         };
     }
 
     /// Back to the state at power-on: the address too, and only the number of bytes the answer
-    /// to [`VENDOR_FCFE`] carries kept.
+    /// to [`VENDOR_FCFE`] carries, and the walk's place, kept.
     pub fn restart(&mut self) {
-        let fcfe_returns = self.fcfe_returns;
+        let (fcfe_returns, fcfe_walked) = (self.fcfe_returns, self.fcfe_walked);
         *self = Controller {
             fcfe_returns,
+            fcfe_walked,
             ..Controller::new(self.configured)
         };
     }
@@ -290,6 +315,14 @@ impl Controller {
                 vec![SUCCESS],
                 Effect::PatchBlock(params.len().saturating_sub(4)),
             ),
+            VENDOR_FCFE if self.fcfe_returns == FCFE_WALK => {
+                let step = self.fcfe_walked;
+                self.fcfe_walked = step.saturating_add(1);
+                let asked = params.first().copied();
+                let mut out = vec![SUCCESS, asked.unwrap_or(0)];
+                out.resize(1 + FCFE_WALK_RETURNS[step % FCFE_WALK_RETURNS.len()], 0);
+                (out, Effect::Walked { step, asked })
+            }
             VENDOR_FCFE => {
                 let mut out = vec![SUCCESS];
                 out.resize(1 + self.fcfe_returns.min(MAX_RETURNS_AFTER_STATUS), 0);
