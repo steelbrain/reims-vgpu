@@ -19,6 +19,11 @@
 //! - its `vkQueueSubmit2` calls, their count and time inside the driver in all, those longer than
 //!   100 ms, and the longest since the device was made; then the submit thread's waits for rt's
 //!   queue lock before them, their time in all and the longest since the device was made;
+//! - its command buffers' waits from their commit to their scheduling, their count and time in
+//!   all, and those of 32.8 ms or more by rt's stage bucket, `[i:n,...]` (bucket `i` from 2^i us to
+//!   under 2^(i+1) us, the last from 2^22 us; from bucket 15, 2^15 us, on); then the segments its
+//!   submit thread held for an event's value that neither the host had set nor a submitted signal
+//!   promised, their count, and those held 32.8 ms or more by bucket ([`long_waits`]);
 //! - rt's own command buffers (its uploads and Managed buffers' copy-ins) it submitted, and their
 //!   GPU time in all, from their own timestamp pairs;
 //! - the bytes rt copied for calls: in all, then by cause: staging (`replace_region` and
@@ -164,6 +169,8 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
         };
     }
     let ms = |nanos: u64| Duration::from_nanos(nanos).as_secs_f64() * 1e3;
+    let (waits, waits_past) = long_waits(&before.commit_to_scheduled, &now.commit_to_scheduled);
+    let (holds, holds_past) = long_waits(&before.event_holds, &now.event_holds);
     let causes = [
         ("imported", rose!(over_copy_bytes_imported)),
         ("host memory", rose!(over_copy_bytes_host_memory)),
@@ -262,10 +269,11 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
          the longest since the device was made {:.1} ms; makes at encode {} in {:.1} ms, the \
          longest since the device was made {:.1} ms; {chroma}\
          submits {} in {:.1} ms ({} over 100 ms), the longest since the device was made {:.1} \
-         ms; queue-lock waits {:.1} ms, the longest since the device was made {:.1} ms; own \
-         command buffers {} in {:.1} ms on the GPU; bytes copied {copied}: staging {staging}, \
-         attachment reads {attachments}, over-copies {over}{}, resolve copies {resolve}; counted \
-         {}; gauges {}",
+         ms; queue-lock waits {:.1} ms, the longest since the device was made {:.1} ms; commit \
+         to scheduled {waits} in {:.1} ms, past 32.8 ms {waits_past}; event holds {holds}, past \
+         32.8 ms {holds_past}; own command buffers {} in {:.1} ms on the GPU; bytes copied \
+         {copied}: staging {staging}, attachment reads {attachments}, over-copies {over}{}, \
+         resolve copies {resolve}; counted {}; gauges {}",
         rose!(pipelines_created),
         rose!(finished_pipelines),
         ms(rose!(finished_pipeline_nanos)),
@@ -289,6 +297,7 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
         ms(now.submit_call_max_nanos),
         ms(rose!(queue_lock_wait_nanos)),
         ms(now.queue_lock_wait_max_nanos),
+        ms(rose!(commit_to_scheduled_nanos)),
         rose!(runtime_command_buffers),
         ms(rose!(runtime_command_buffer_gpu_nanos)),
         if by_cause.is_empty() {
@@ -299,6 +308,20 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
         by_name(&counted),
         by_name(&gauged),
     )
+}
+
+/// What rt's stage histogram rose by from `before` to `now`, each bucket where it fell what it
+/// is: in all, and as `[i:n,...]` each bucket from 2^15 us (32.768 ms) on that rose, by its index
+/// (bucket `i` from 2^i us to under 2^(i+1) us, the last from 2^22 us).
+fn long_waits(before: &[u64; 23], now: &[u64; 23]) -> (u64, String) {
+    let rose: Vec<u64> = (before.iter().zip(now))
+        .map(|(&then, &n)| n.checked_sub(then).unwrap_or(n))
+        .collect();
+    let past: Vec<String> = (rose.iter().enumerate().skip(15))
+        .filter(|&(_, &n)| n != 0)
+        .map(|(i, n)| format!("{i}:{n}"))
+        .collect();
+    (rose.iter().sum(), format!("[{}]", past.join(",")))
 }
 
 /// `NAME VALUE` of each of `named`, in its order.
@@ -365,6 +388,14 @@ mod tests {
         now.submit_call_max_nanos = 140_000_000;
         now.queue_lock_wait_nanos = 1_000_000 + 2_300_000;
         now.queue_lock_wait_max_nanos = 900_000;
+        before.commit_to_scheduled[3] = 100;
+        before.commit_to_scheduled_nanos = 1_000_000;
+        now.commit_to_scheduled[3] = 100 + 40;
+        now.commit_to_scheduled[15] = 2;
+        now.commit_to_scheduled[16] = 1;
+        now.commit_to_scheduled_nanos = 1_000_000 + 250_000_000;
+        now.event_holds[2] = 3;
+        now.event_holds[16] = 1;
         before.runtime_command_buffers = 30;
         before.runtime_command_buffer_gpu_nanos = 4_000_000;
         now.runtime_command_buffers = 30 + 12;
@@ -440,10 +471,11 @@ mod tests {
              since the device was made 38.4 ms; 4:2:2 contents 2, launches 45, textures 1; \
              submits 60 \
              in 312.5 ms (2 over 100 ms), the longest since the device was made 140.0 ms; \
-             queue-lock waits 2.3 ms, the longest since the device was made 0.9 ms; own command \
-             buffers 12 in 1.7 ms on the GPU; bytes copied 6720: staging 64, attachment reads 512, \
-             over-copies 4096 (dma-buf 4000, pitch 96), resolve copies 2048; counted \
-             texture_clears 2, \
+             queue-lock waits 2.3 ms, the longest since the device was made 0.9 ms; commit to \
+             scheduled 43 in 250.0 ms, past 32.8 ms [15:2,16:1]; event holds 4, past 32.8 ms \
+             [16:1]; own command buffers 12 in 1.7 ms on the GPU; bytes copied 6720: staging 64, \
+             attachment reads 512, over-copies 4096 (dma-buf 4000, pitch 96), resolve copies \
+             2048; counted texture_clears 2, \
              texture_clear_bytes 524288, texture_clear_barriers 1, heap_moves 5, \
              attachment_loop_reads 14, attachment_in_place_reads 11, in_pass_barriers 3, \
              attachment_read_copies 1, stencil_bit_draws 16, indirect_executions 4, \

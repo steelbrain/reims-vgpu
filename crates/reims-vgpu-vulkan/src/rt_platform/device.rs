@@ -537,6 +537,19 @@
 //! command buffer waited unsubmitted and how many releases waited behind one, how far the frees
 //! fell behind, and how many released textures' images a Managed buffer kept at once.
 //!
+//! **Its command buffers' waits to their scheduling.** rt counts its command buffers by the span
+//! from their commit to their scheduling (`Metrics::commit_to_scheduled`, with the spans' sum,
+//! `commit_to_scheduled_nanos`), and the segments its submit thread held for an event's value
+//! that neither the host had set nor a submitted signal promised, by the span of each hold
+//! (`Metrics::event_holds`), each in its stage buckets: bucket 0 under 2 us, bucket `i` from 2^i
+//! us to under 2^(i+1) us, the last from 2^22 us (about 4.19 s). The counts line carries, of
+//! each, the buckets under 2^15 us (32.768 ms) together and each bucket from there on, as
+//! amounts, [`COMMIT_TO_SCHEDULED_CODES`] and [`EVENT_HOLDS_CODES`] ([`long_waits`]), and the
+//! spans' sum as one, [`COMMIT_TO_SCHEDULED_NS_CODE`]; so a boot's line says how many command
+//! buffers waited 32.8 ms or more for their scheduling, and how many holds for an event lasted as
+//! long, beside the longest wait ([`UNSUBMITTED_NS_MOST_CODE`]). Each ten seconds' summary says
+//! the same of its ten seconds (`super::summary`).
+//!
 //! **Its memory at its highest.** Four of rt's gauges split the device memory a device holds past
 //! its places and blocks: the preprocess regions executions of indirect command buffers hold
 //! (`Gauges::preprocess_used_bytes`) and those kept idle for the next (`preprocess_idle_bytes`),
@@ -851,6 +864,48 @@ pub const UNFINISHED_WAIT_MAX_NS_CODE: &str = "rt-first-use-unfinished-wait-max-
 /// nanoseconds (`Metrics::longest_unsubmitted_nanos`), an amount risen to it
 /// ([`note_highest_metrics`]).
 pub const UNSUBMITTED_NS_MOST_CODE: &str = "rt-unsubmitted-ns-most";
+
+/// The codes of rt's command buffers by the span from their commit to their scheduling
+/// (`Metrics::commit_to_scheduled`), as the counts line carries rt's stage buckets
+/// ([`long_waits`]): those under 32.768 ms together, then 32.768 to 65.536 ms, 65.536 to 131.072
+/// ms, 131.072 to 262.144 ms, 262.144 to 524.288 ms, 524.288 to 1,048.576 ms, 1,048.576 to
+/// 2,097.152 ms, 2,097.152 to 4,194.304 ms, and 4,194.304 ms or more; amounts on the counts line
+/// ([`fold_metrics`]; the module's docs, "Its command buffers' waits to their scheduling").
+pub const COMMIT_TO_SCHEDULED_CODES: [&str; 9] = [
+    "rt-commit-to-scheduled-under-33ms",
+    "rt-commit-to-scheduled-33-66ms",
+    "rt-commit-to-scheduled-66-131ms",
+    "rt-commit-to-scheduled-131-262ms",
+    "rt-commit-to-scheduled-262-524ms",
+    "rt-commit-to-scheduled-524-1049ms",
+    "rt-commit-to-scheduled-1049-2097ms",
+    "rt-commit-to-scheduled-2097-4194ms",
+    "rt-commit-to-scheduled-4194ms-up",
+];
+
+/// The code of the spans [`COMMIT_TO_SCHEDULED_CODES`] count, summed, in nanoseconds
+/// (`Metrics::commit_to_scheduled_nanos`), an amount on the counts line ([`fold_metrics`]).
+pub const COMMIT_TO_SCHEDULED_NS_CODE: &str = "rt-commit-to-scheduled-ns";
+
+/// The codes of the segments rt's submit thread held for an event's value that neither the host
+/// had set nor a submitted signal promised, by the span of each hold (`Metrics::event_holds`), in
+/// [`COMMIT_TO_SCHEDULED_CODES`]' buckets ([`long_waits`]); amounts on the counts line
+/// ([`fold_metrics`]; the module's docs, "Its command buffers' waits to their scheduling").
+pub const EVENT_HOLDS_CODES: [&str; 9] = [
+    "rt-event-holds-under-33ms",
+    "rt-event-holds-33-66ms",
+    "rt-event-holds-66-131ms",
+    "rt-event-holds-131-262ms",
+    "rt-event-holds-262-524ms",
+    "rt-event-holds-524-1049ms",
+    "rt-event-holds-1049-2097ms",
+    "rt-event-holds-2097-4194ms",
+    "rt-event-holds-4194ms-up",
+];
+
+/// rt's first stage bucket the counts line carries on its own ([`long_waits`]): spans from 2^15
+/// us, 32.768 ms.
+const LONG_WAIT_BUCKET: usize = 15;
 
 /// The code of rt's `vkFlushMappedMemoryRanges` calls over Shared memory
 /// (`Metrics::shared_flushes`), an amount on the counts line ([`fold_metrics`]): 0, as are the
@@ -1332,8 +1387,9 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// over-copies' batches, the textures copied over made and gone by their copies, the exported
 /// surfaces' release waits and merged release points, the `VkPipeline`s linked from graphics
 /// pipeline libraries and the libraries made, the over-copies' bytes over Shared memory and over
-/// Private memory, and the render makes' parts.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 106;
+/// Private memory, the render makes' parts, and the command buffers by their wait to their
+/// scheduling, the waits' sum and the segments held for an event by their hold.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 125;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1865,10 +1921,15 @@ fn over_copy_kind_line(
 /// the `VkPipeline`s linked from graphics pipeline libraries ([`PIPELINES_LINKED_CODE`]) and the
 /// libraries made ([`LIBRARIES_MADE_CODE`]), the over-copies' bytes over Shared memory
 /// ([`OVER_COPY_BYTES_SHARED_CODE`]) and over Private memory ([`OVER_COPY_BYTES_PRIVATE_CODE`]),
-/// and the render makes' parts (the module's docs, "Its render makes' parts").
+/// the render makes' parts (the module's docs, "Its render makes' parts"), and the command
+/// buffers by their wait from commit to scheduling ([`COMMIT_TO_SCHEDULED_CODES`]), the waits' sum
+/// ([`COMMIT_TO_SCHEDULED_NS_CODE`]) and the segments held for an event by their hold
+/// ([`EVENT_HOLDS_CODES`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
+    let waits = long_waits(&m.commit_to_scheduled);
+    let holds = long_waits(&m.event_holds);
     let more = [
         (HELD_FOR_ROOM_CODE, m.held_for_room),
         (CACHE_WRITES_DROPPED_CODE, m.cache_writes_dropped),
@@ -2045,6 +2106,25 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (RENDER_TRANSLATION_NS_CODE, m.render_translation_nanos),
         (FRAGMENT_LOWERINGS_CODE, m.fragment_lowerings),
         (FRAGMENT_LOWERING_NS_CODE, m.fragment_lowering_nanos),
+        (COMMIT_TO_SCHEDULED_CODES[0], waits[0]),
+        (COMMIT_TO_SCHEDULED_CODES[1], waits[1]),
+        (COMMIT_TO_SCHEDULED_CODES[2], waits[2]),
+        (COMMIT_TO_SCHEDULED_CODES[3], waits[3]),
+        (COMMIT_TO_SCHEDULED_CODES[4], waits[4]),
+        (COMMIT_TO_SCHEDULED_CODES[5], waits[5]),
+        (COMMIT_TO_SCHEDULED_CODES[6], waits[6]),
+        (COMMIT_TO_SCHEDULED_CODES[7], waits[7]),
+        (COMMIT_TO_SCHEDULED_CODES[8], waits[8]),
+        (COMMIT_TO_SCHEDULED_NS_CODE, m.commit_to_scheduled_nanos),
+        (EVENT_HOLDS_CODES[0], holds[0]),
+        (EVENT_HOLDS_CODES[1], holds[1]),
+        (EVENT_HOLDS_CODES[2], holds[2]),
+        (EVENT_HOLDS_CODES[3], holds[3]),
+        (EVENT_HOLDS_CODES[4], holds[4]),
+        (EVENT_HOLDS_CODES[5], holds[5]),
+        (EVENT_HOLDS_CODES[6], holds[6]),
+        (EVENT_HOLDS_CODES[7], holds[7]),
+        (EVENT_HOLDS_CODES[8], holds[8]),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -2052,6 +2132,17 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
             None => unkept[at],
             Some(at) => more[at],
         },
+    })
+}
+
+/// rt's stage histogram `buckets` (bucket 0 under 2 us, bucket `i` from 2^i us to under
+/// 2^(i+1) us, the last from 2^22 us) as the counts line carries it, in
+/// [`COMMIT_TO_SCHEDULED_CODES`]' order: the buckets under [`LONG_WAIT_BUCKET`] summed, then each
+/// bucket from it on (the module's docs, "Its command buffers' waits to their scheduling").
+fn long_waits(buckets: &[u64; 23]) -> [u64; 9] {
+    std::array::from_fn(|at| match at {
+        0 => buckets[..LONG_WAIT_BUCKET].iter().sum(),
+        at => buckets[LONG_WAIT_BUCKET + at - 1],
     })
 }
 
@@ -4807,6 +4898,54 @@ mod tests {
                 "{code} names no cause of the over-copies"
             );
         }
+    }
+
+    /// rt's command buffers by their wait from commit to scheduling, and its segments held for an
+    /// event by their hold, go to the counts by their rise ([`folded_counts`], [`long_waits`]):
+    /// the buckets under 32.768 ms together, then each bucket from there on, with the waits' sum.
+    #[test]
+    fn the_waits_to_scheduling_and_the_event_holds_fold_by_their_long_buckets() {
+        let mut codes = COMMIT_TO_SCHEDULED_CODES.to_vec();
+        codes.push(COMMIT_TO_SCHEDULED_NS_CODE);
+        codes.extend(EVENT_HOLDS_CODES);
+        let counts = || -> Vec<u64> {
+            let all = crate::answer::degradation_counts();
+            (codes.iter())
+                .map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
+                .collect()
+        };
+        let before = counts();
+        let mut m = rt::Metrics::default();
+        m.commit_to_scheduled[3] = 40;
+        m.commit_to_scheduled[14] = 2;
+        m.commit_to_scheduled[15] = 2;
+        m.commit_to_scheduled[16] = 1;
+        m.commit_to_scheduled[22] = 1;
+        m.commit_to_scheduled_nanos = 4_500_000_000;
+        m.event_holds[2] = 5;
+        m.event_holds[16] = 3;
+        let mut folded = [0; FOLDED_METRICS];
+        fold(&mut folded, folded_counts(&m));
+        m.commit_to_scheduled[3] += 10;
+        m.commit_to_scheduled[17] = 1;
+        m.commit_to_scheduled_nanos += 150_000_000;
+        m.event_holds[16] += 1;
+        m.event_holds[17] = 1;
+        fold(&mut folded, folded_counts(&m));
+        assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(
+            rose,
+            [
+                52, 2, 1, 1, 0, 0, 0, 0, 1, 4_650_000_000, 5, 0, 4, 1, 0, 0, 0, 0, 0
+            ]
+        );
+        let mut buckets = [0; 23];
+        buckets[0] = 7;
+        buckets[14] = 1;
+        buckets[15] = 2;
+        buckets[22] = 3;
+        assert_eq!(long_waits(&buckets), [8, 2, 0, 0, 0, 0, 0, 0, 3]);
     }
 
     /// The longest first-use wait goes to the counts at its longest over the process's devices
