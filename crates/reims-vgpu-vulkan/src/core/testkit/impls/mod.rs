@@ -1394,7 +1394,7 @@ mod tests {
     /// rows a whole number of texels apart and at least a row, from an offset of whole texels,
     /// every texel inside the buffer (RGBA8Unorm's of 4 bytes); one of another shape, off the
     /// texels or past the buffer is nil, and its call is still sent. The tiled form takes more
-    /// than one level by the same rows
+    /// than one level by the same rows.
     #[test]
     fn a_texture_over_a_buffer_off_its_texels_or_past_the_buffer_is_nil() {
         const SEL: &str = "newTextureWithDescriptor:offset:bytesPerRow:";

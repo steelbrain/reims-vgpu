@@ -60,7 +60,6 @@ use crate::core::sync::{Mutex, MutexGuard};
 use metal2vulkan_runtime as rt;
 
 use super::diag::{InBuffer, Point, Target};
-use super::tiled::Tiled;
 use super::unbuilt::{Unbuilt, refuse, refuse_with};
 use super::{RtBuffer, RtObj, RtPlatform, RtTexture};
 
@@ -554,13 +553,6 @@ impl PassFields {
         (colors.chain(one(Point::Depth, &pass.depth)))
             .chain(one(Point::Stencil, &pass.stencil))
             .collect()
-    }
-
-    /// The tiled textures the pass's attachments render, each attachment's (`super::tiled`).
-    pub fn tiled(&self) -> Vec<std::sync::Arc<Tiled>> {
-        let pass = self.lock();
-        let attachments = (pass.colors.iter()).chain([&pass.depth, &pass.stencil]);
-        (attachments.filter_map(|a| a.texture.as_ref()?.tiled().cloned())).collect()
     }
 
     /// Notes in `used` the copies the pass's attachments, their resolves and its visibility
