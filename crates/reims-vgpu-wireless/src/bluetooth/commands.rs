@@ -11,7 +11,9 @@
 //!   address, which it keeps until the controller next restarts; and the launch of a downloaded
 //!   patch, after which it restarts, as a chip does. It acts on no other: the patch's download,
 //!   the line's speed, sleep, audio routing and whatever else the host sends are acknowledged
-//!   only ([`Effect::Acknowledged`]).
+//!   only ([`Effect::Acknowledged`]), with the status alone, but for [`VENDOR_FCFE`], whose
+//!   answer the guest's stack reads past the status: the status, then
+//!   [`Controller::fcfe_returns`] zero bytes.
 
 use super::identity;
 
@@ -30,6 +32,20 @@ pub const VENDOR_LAUNCH_PATCH: u16 = 0xfc4e;
 
 /// The vendor command that reads the controller's configuration.
 pub const VENDOR_READ_CONFIG: u16 = 0xfc79;
+
+/// The vendor command the guest's stack sends after the read of the configuration, with one
+/// parameter byte, and reads at least one byte of the answer past the status. What it asks is
+/// not known yet: the model acknowledges it with zero bytes after the status, as many as
+/// [`Controller::fcfe_returns`] says.
+pub const VENDOR_FCFE: u16 = 0xfcfe;
+
+/// How many zero bytes follow the status in the answer to [`VENDOR_FCFE`] until the host sets
+/// another number: the one byte the guest's stack is known to read.
+pub const FCFE_RETURNS: usize = 1;
+
+/// The most bytes that can follow the status in a Command Complete event: its parameters hold
+/// at most 255 bytes, three of them the command count and the opcode.
+pub const MAX_RETURNS_AFTER_STATUS: usize = 251;
 
 /// The status of success.
 pub const SUCCESS: u8 = 0x00;
@@ -191,6 +207,9 @@ pub struct Controller {
     inquiry_response: Vec<u8>,
     /// The state LE Rand's answers come from.
     rand: u64,
+    /// How many zero bytes follow the status in the answer to [`VENDOR_FCFE`]: a probe of how
+    /// many the guest's stack reads, which the host sets and which resets and restarts keep.
+    pub fcfe_returns: usize,
 }
 
 impl Controller {
@@ -212,21 +231,29 @@ impl Controller {
             rand: u64::from_le_bytes([
                 address[0], address[1], address[2], address[3], address[4], address[5], 0x5a, 0xa5,
             ]),
+            fcfe_returns: FCFE_RETURNS,
         }
     }
 
     /// Back to the state after HCI Reset: every setting at its default, the address kept.
     pub fn reset(&mut self) {
         let address = self.address;
+        let fcfe_returns = self.fcfe_returns;
         *self = Controller {
             address,
+            fcfe_returns,
             ..Controller::new(self.configured)
         };
     }
 
-    /// Back to the state at power-on: the address too.
+    /// Back to the state at power-on: the address too, and only the number of bytes the answer
+    /// to [`VENDOR_FCFE`] carries kept.
     pub fn restart(&mut self) {
-        *self = Controller::new(self.configured);
+        let fcfe_returns = self.fcfe_returns;
+        *self = Controller {
+            fcfe_returns,
+            ..Controller::new(self.configured)
+        };
     }
 
     /// The answer to the command `opcode` with `params`: the Command Complete event's return
@@ -263,6 +290,11 @@ impl Controller {
                 vec![SUCCESS],
                 Effect::PatchBlock(params.len().saturating_sub(4)),
             ),
+            VENDOR_FCFE => {
+                let mut out = vec![SUCCESS];
+                out.resize(1 + self.fcfe_returns.min(MAX_RETURNS_AFTER_STATUS), 0);
+                (out, Effect::Acknowledged)
+            }
             _ => (vec![SUCCESS], Effect::Acknowledged),
         }
     }

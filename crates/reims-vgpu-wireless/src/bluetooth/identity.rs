@@ -39,7 +39,7 @@ pub const LMP_SUBVERSION: u16 = 0x305b;
 /// The answer to the vendor read of the controller's configuration (opcode
 /// [`super::commands::VENDOR_READ_CONFIG`]), after its status byte: the chip's number, its
 /// target, and its build's base and number, each 16-bit field little-endian.
-pub const VENDOR_CONFIG: [u8; 6] = [0x64, 0x00, 0x01, 0x00, 0x01, 0x00];
+pub const VENDOR_CONFIG: [u8; 6] = [0x96, 0x00, 0x01, 0x00, 0x01, 0x00];
 
 /// The ACL buffers Read Buffer Size answers: their length in bytes and their number.
 pub const ACL_BUFFERS: (u16, u16) = (1021, 8);

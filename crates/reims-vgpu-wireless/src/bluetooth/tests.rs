@@ -246,6 +246,30 @@ fn patch_is_acknowledged_and_counted() {
     assert_eq!(count(&d, "acknowledged", "vendor 0xfc99"), (1, 2));
 }
 
+/// The vendor command 0xfcfe is acknowledged with one zero byte after the status until the host
+/// sets another number, which the controller's resets and restarts keep; a number past what a
+/// Command Complete event holds is refused
+#[test]
+fn fcfe_answer_carries_the_set_number_of_bytes() {
+    let d = device();
+    assert_eq!(commands::FCFE_RETURNS, 1);
+    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[1]), vec![0, 0]);
+    assert!(d.set_fcfe_returns(4));
+    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[1]), vec![0; 5]);
+    assert_eq!(ask(&d, commands::RESET, &[]), vec![0]);
+    d.reset();
+    assert_eq!(ask(&d, commands::VENDOR_LAUNCH_PATCH, &[]), vec![0]);
+    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[1]), vec![0; 5]);
+    assert!(d.set_fcfe_returns(commands::MAX_RETURNS_AFTER_STATUS));
+    let full = ask(&d, commands::VENDOR_FCFE, &[1]);
+    assert_eq!(full.len(), 1 + commands::MAX_RETURNS_AFTER_STATUS);
+    assert!(!d.set_fcfe_returns(commands::MAX_RETURNS_AFTER_STATUS + 1));
+    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[1]), full);
+    assert!(d.set_fcfe_returns(0));
+    assert_eq!(ask(&d, commands::VENDOR_FCFE, &[1]), vec![0]);
+    assert_eq!(count(&d, "acknowledged", "vendor 0xfcfe"), (6, 6));
+}
+
 /// What the host writes, the reads of it answer back
 #[test]
 fn writes_are_read_back() {

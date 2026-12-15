@@ -1,7 +1,7 @@
 //! The device: the H4 framer, the controller and the bytes waiting for the guest, behind one
 //! lock, with the counts the host has the device log.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use parking_lot::Mutex;
 
@@ -67,6 +67,8 @@ struct Inner {
     counts: Counts,
     /// The method registers' last writes, by dword offset.
     method_registers: BTreeMap<u32, u32>,
+    /// The vendor commands answered with the status alone so far, each logged at its first.
+    status_only: BTreeSet<u16>,
 }
 
 impl Device {
@@ -80,6 +82,7 @@ impl Device {
                 pending: VecDeque::new(),
                 counts: Counts::default(),
                 method_registers: BTreeMap::new(),
+                status_only: BTreeSet::new(),
             }),
         }
     }
@@ -185,6 +188,18 @@ impl Device {
     pub fn address(&self) -> [u8; 6] {
         self.inner.lock().controller.address
     }
+
+    /// Sets how many zero bytes follow the status in the controller's answer to
+    /// [`commands::VENDOR_FCFE`] from its next answer on, kept across resets and restarts: a
+    /// probe of how many the guest's stack reads. False, and nothing set, past
+    /// [`commands::MAX_RETURNS_AFTER_STATUS`].
+    pub fn set_fcfe_returns(&self, count: usize) -> bool {
+        if count > commands::MAX_RETURNS_AFTER_STATUS {
+            return false;
+        }
+        self.inner.lock().controller.fcfe_returns = count;
+        true
+    }
 }
 
 impl Inner {
@@ -230,6 +245,12 @@ impl Inner {
                 self.counts
                     .acknowledged
                     .note(&format!("vendor 0x{opcode:04x}"), params.len());
+                if returns.len() == 1 && self.status_only.insert(opcode) {
+                    log::info!(
+                        target: "reims_vgpu_wireless",
+                        "wireless: bluetooth vendor command 0x{opcode:04x} answered with its status alone"
+                    );
+                }
             }
             Effect::PatchBlock(n) => {
                 self.counts
@@ -252,9 +273,12 @@ impl Inner {
     }
 
     /// The controller back to its state at power-on: no bytes waiting, none half-framed, its
-    /// configured address. Counted.
+    /// configured address; the number of bytes the answer to [`commands::VENDOR_FCFE`] carries
+    /// kept. Counted.
     fn power_on(&mut self) {
+        let fcfe_returns = self.controller.fcfe_returns;
         self.controller = Controller::new(self.config.address);
+        self.controller.fcfe_returns = fcfe_returns;
         self.framer = Framer::default();
         self.pending.clear();
         self.counts.patch.note("power-on reset", 0);
