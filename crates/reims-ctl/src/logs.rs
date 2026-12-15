@@ -7,7 +7,10 @@
 //! state.txt says why it stopped, and whether the counts its log holds are as of the run's end
 //! ([`stopped_state`]): a QEMU killed or crashed wrote none at its end. system.txt's head
 //! names reims-ctl's build, the library's as the VM's QEMU log names it, and the install's, and
-//! says so where they differ ([`builds`]).
+//! says so where they differ ([`builds`]). On a Windows host, display-resets.txt holds Windows'
+//! own record of display driver resets around the VM's last run ([`resets`]).
+
+mod resets;
 
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os};
@@ -69,7 +72,8 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let prefix = format!("reims-ctl-{}-{stamp}", vm.name());
     // First, before vulkaninfo loads the host's GPU, and so before the logs are read: the
     // counts, the build and the pacing line of the 10 s between the two asks.
-    let state = match runtime::pid(vm) {
+    let running = runtime::pid(vm);
+    let state = match running {
         Some(p) => format!(
             "running, pid {p}\n{}\n",
             ask_pacing(&vm.qmp_socket(), PACING_SPAN, COUNTS_WAIT)
@@ -101,6 +105,10 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
         )?;
     }
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
+    if host.os == Os::Windows {
+        let record = resets::report(vm, running.is_some());
+        zip.add(&format!("{prefix}/display-resets.txt"), record.as_bytes())?;
+    }
     if let Ok(rd) = std::fs::read_dir(vm.logs_dir()) {
         let mut files: Vec<PathBuf> = rd
             .flatten()

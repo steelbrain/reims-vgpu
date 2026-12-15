@@ -320,8 +320,10 @@ fn report_help() -> String {
          reims-ctl start runs from those settings (the last start's own, with any --extra-args \
          and --env it was given, is at the head of logs/qemu.log); state.txt, whether the VM \
          runs and, if it does, whether its GPU wrote what it counted so far into qemu.log for \
-         the report; and logs/, the end of each of its logs, where qemu.log says which commits \
-         of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
+         the report; on a Windows host, display-resets.txt, the display driver resets Windows \
+         logged and the live kernel dumps it wrote around the VM's last run, with their times, \
+         to set beside qemu.log's; and logs/, the end of each of its logs, where qemu.log says \
+         which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
          For a running VM the report first watches it for {} s, so keep the slow app going \
          meanwhile. qemu.log then ends with a `reims-vgpu: pacing` line about those seconds: \
          how many frames a second the display showed and how far apart, how long the GPU worked \
