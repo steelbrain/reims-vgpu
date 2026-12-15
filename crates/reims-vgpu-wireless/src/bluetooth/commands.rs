@@ -6,16 +6,15 @@
 //!   what the host last wrote for the reads of a setting it writes, zeros for the rest. Its bit is
 //!   set in the map Read Local Supported Commands answers, and no other bit is.
 //! - Any other standard command gets the status Unknown HCI Command (0x01) and nothing else.
-//! - A vendor command (group 0x3f) gets a status of success. The model acts on three: the read of
-//!   its configuration, which it answers ([`super::identity::VENDOR_CONFIG`]); the write of its
-//!   address, which it keeps until the controller next restarts; and the launch of a downloaded
-//!   patch, after which it restarts, as a chip does. It acts on no other: the patch's download,
-//!   the line's speed, sleep, audio routing and whatever else the host sends are acknowledged
-//!   only ([`Effect::Acknowledged`]), with the status alone, but for [`VENDOR_FCFE`], whose
-//!   answer the guest's stack reads past the status: the status, then
-//!   [`Controller::fcfe_returns`] zero bytes, or, where that is [`FCFE_WALK`], the walk: the
-//!   status, the command's parameter byte echoed, then zeros, to the next length of
-//!   [`FCFE_WALK_RETURNS`] ([`Effect::Walked`]).
+//! - A vendor command (group 0x3f) gets a status of success. The model acts on four: the read of
+//!   its configuration, which it answers ([`super::identity::VENDOR_CONFIG`]); the read of one
+//!   kind of its information ([`VENDOR_FCFE`]), which it answers by the kind the parameter byte
+//!   asks for, three bytes past the status: [`FCFE_MODE_ANSWER`] for [`FCFE_KIND_MODE`], the
+//!   kind and two zeros for any other ([`Effect::FcfeKind`]); the write of its address, which it
+//!   keeps until the controller next restarts; and the launch of a downloaded patch, after which
+//!   it restarts, as a chip does. It acts on no other: the patch's download, the line's speed,
+//!   sleep, audio routing and whatever else the host sends are acknowledged only
+//!   ([`Effect::Acknowledged`]), with the status alone.
 
 use super::identity;
 
@@ -35,28 +34,17 @@ pub const VENDOR_LAUNCH_PATCH: u16 = 0xfc4e;
 /// The vendor command that reads the controller's configuration.
 pub const VENDOR_READ_CONFIG: u16 = 0xfc79;
 
-/// The vendor command the guest's stack sends after the read of the configuration, with one
-/// parameter byte, and reads at least one byte of the answer past the status. What it asks is
-/// not known yet: the model acknowledges it with zero bytes after the status, as many as
-/// [`Controller::fcfe_returns`] says.
+/// The vendor command that reads one kind of the controller's information: its one parameter
+/// byte is the kind asked for. The answer's three bytes past the status are the kind, a byte
+/// the host reads for every kind, and the kind's value.
 pub const VENDOR_FCFE: u16 = 0xfcfe;
 
-/// How many zero bytes follow the status in the answer to [`VENDOR_FCFE`] until the host sets
-/// another number: the one byte the guest's stack is known to read.
-pub const FCFE_RETURNS: usize = 1;
+/// The kind of [`VENDOR_FCFE`] answer that reads the controller's current mode.
+pub const FCFE_KIND_MODE: u8 = 0x04;
 
-/// The value of [`Controller::fcfe_returns`] that makes the answers to [`VENDOR_FCFE`] walk
-/// [`FCFE_WALK_RETURNS`].
-pub const FCFE_WALK: usize = 0;
-
-/// The lengths past the status the walk ([`FCFE_WALK`]) gives the answers to [`VENDOR_FCFE`], one
-/// an answer, in turn, from the first again after the last. Each answer's first byte past the
-/// status is the command's parameter byte (the kind of answer it asks for), the rest zeros.
-pub const FCFE_WALK_RETURNS: [usize; 8] = [4, 2, 8, 16, 32, 64, 128, MAX_RETURNS_AFTER_STATUS];
-
-/// The most bytes that can follow the status in a Command Complete event: its parameters hold
-/// at most 255 bytes, three of them the command count and the opcode.
-pub const MAX_RETURNS_AFTER_STATUS: usize = 251;
+/// The model's answer to [`VENDOR_FCFE`] for [`FCFE_KIND_MODE`], past the status: the kind, a
+/// zero, and mode 2, the plain mode, the only one the model's controller has.
+pub const FCFE_MODE_ANSWER: [u8; 3] = [FCFE_KIND_MODE, 0x00, 0x02];
 
 /// The status of success.
 pub const SUCCESS: u8 = 0x00;
@@ -193,14 +181,9 @@ pub enum Effect {
     Restarted,
     /// A vendor command the model acknowledged without acting on it.
     Acknowledged,
-    /// An answer of the walk ([`FCFE_WALK`]) to [`VENDOR_FCFE`]: its number, from 0, and the
-    /// parameter byte it echoed, if the command had one.
-    Walked {
-        /// The answer's number in the walk, from 0.
-        step: usize,
-        /// The command's parameter byte.
-        asked: Option<u8>,
-    },
+    /// An answer to [`VENDOR_FCFE`] for a kind the model has no value for, this one: the kind
+    /// and two zeros past the status.
+    FcfeKind(u8),
     /// A block of a downloaded patch, of this many bytes, which the model dropped.
     PatchBlock(usize),
     /// A command the model does not know.
@@ -226,12 +209,6 @@ pub struct Controller {
     inquiry_response: Vec<u8>,
     /// The state LE Rand's answers come from.
     rand: u64,
-    /// How many zero bytes follow the status in the answer to [`VENDOR_FCFE`], or
-    /// [`FCFE_WALK`]: a probe of how many the guest's stack reads, which the host sets and which
-    /// resets and restarts keep.
-    pub fcfe_returns: usize,
-    /// How many answers the walk ([`FCFE_WALK`]) has given, which resets and restarts keep.
-    pub fcfe_walked: usize,
 }
 
 impl Controller {
@@ -253,32 +230,21 @@ impl Controller {
             rand: u64::from_le_bytes([
                 address[0], address[1], address[2], address[3], address[4], address[5], 0x5a, 0xa5,
             ]),
-            fcfe_returns: FCFE_RETURNS,
-            fcfe_walked: 0,
         }
     }
 
     /// Back to the state after HCI Reset: every setting at its default, the address kept.
     pub fn reset(&mut self) {
         let address = self.address;
-        let (fcfe_returns, fcfe_walked) = (self.fcfe_returns, self.fcfe_walked);
         *self = Controller {
             address,
-            fcfe_returns,
-            fcfe_walked,
             ..Controller::new(self.configured)
         };
     }
 
-    /// Back to the state at power-on: the address too, and only the number of bytes the answer
-    /// to [`VENDOR_FCFE`] carries, and the walk's place, kept.
+    /// Back to the state at power-on: the address too.
     pub fn restart(&mut self) {
-        let (fcfe_returns, fcfe_walked) = (self.fcfe_returns, self.fcfe_walked);
-        *self = Controller {
-            fcfe_returns,
-            fcfe_walked,
-            ..Controller::new(self.configured)
-        };
+        *self = Controller::new(self.configured);
     }
 
     /// The answer to the command `opcode` with `params`: the Command Complete event's return
@@ -315,19 +281,14 @@ impl Controller {
                 vec![SUCCESS],
                 Effect::PatchBlock(params.len().saturating_sub(4)),
             ),
-            VENDOR_FCFE if self.fcfe_returns == FCFE_WALK => {
-                let step = self.fcfe_walked;
-                self.fcfe_walked = step.saturating_add(1);
-                let asked = params.first().copied();
-                let mut out = vec![SUCCESS, asked.unwrap_or(0)];
-                out.resize(1 + FCFE_WALK_RETURNS[step % FCFE_WALK_RETURNS.len()], 0);
-                (out, Effect::Walked { step, asked })
-            }
-            VENDOR_FCFE => {
-                let mut out = vec![SUCCESS];
-                out.resize(1 + self.fcfe_returns.min(MAX_RETURNS_AFTER_STATUS), 0);
-                (out, Effect::Acknowledged)
-            }
+            VENDOR_FCFE => match params.first().copied().unwrap_or(0) {
+                FCFE_KIND_MODE => {
+                    let mut out = vec![SUCCESS];
+                    out.extend_from_slice(&FCFE_MODE_ANSWER);
+                    (out, Effect::None)
+                }
+                kind => (vec![SUCCESS, kind, 0, 0], Effect::FcfeKind(kind)),
+            },
             _ => (vec![SUCCESS], Effect::Acknowledged),
         }
     }
