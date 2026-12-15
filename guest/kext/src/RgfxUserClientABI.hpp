@@ -539,6 +539,12 @@ enum {
 	// QueueCreate's (0x103) eighth input, the queue's maxCommandBufferCount, which the bundle
 	// sends for each queue it makes; the x86-64 and arm64e kexts.
 	kRgfxKextFeatureQueueCount = 1 << 24,
+	// Submit's TEXTURE_FROM_BUFFER with its RgfxTextureFromBufferCreator, and its
+	// TEXTURE_DID_MODIFY_DATA with its RgfxTextureDidModifyDataCause, for every tiled texture,
+	// which the bundle sends where the word holds it; set only where the kext took
+	// RGFX_FEATURE_EXT_TEXTURE_CREATOR in DRIVER_FEATURES_EXT (rgfxCreatorKextWord,
+	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
+	kRgfxKextFeatureTextureCreator = 1 << 25,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

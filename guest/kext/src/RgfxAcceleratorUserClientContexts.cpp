@@ -494,8 +494,9 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 			                               kRgfxKextFeaturePoolAddresses);
 		if (!rgfxGpuTimeRelease(version_major))
 			kext &= ~static_cast<uint64_t>(kRgfxKextFeatureGpuTime);
-		out[1] = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
-		                          owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
+		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
+		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
+		out[1] = rgfxCreatorKextWord(kext, owner->featureExtTaken());
 		out[2] = kRgfxSelectorMap;
 		return kIOReturnSuccess;
 	}
