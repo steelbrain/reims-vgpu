@@ -28,7 +28,9 @@
 //!   mode switch macOS asks of it, drove it off the bus until it was plugged in again.
 //! - QEMU can't take an interface another program holds through usbfs, as the usbmuxd a Linux
 //!   host runs for Apple's iOS devices holds an iPhone's: the guest lists the device and can't
-//!   use it. `reims-ctl usb --add` and a start say so ([`kept_from_guest`]).
+//!   use it. `reims-ctl usb --add` and a start say so ([`kept_from_guest`]). On Windows, an iOS
+//!   device won't work at all, which they say too: macOS switches it to another configuration,
+//!   which QEMU's libusb can't do there.
 //! - QEMU opens the device's file, `/dev/bus/usb/BBB/DDD`, which only root may write unless a
 //!   udev rule says otherwise: scripts/install-ctl.sh adds one ([`UDEV_RULE`]), which gives USB
 //!   devices other than hubs to the kvm group and to the user at the host's screen.
@@ -714,6 +716,24 @@ fn held_line(shown: &str, ios: bool, usbmuxd: bool) -> String {
     )
 }
 
+/// The line that says an Apple iOS device ([`never_reset`]) won't work in a guest on a Windows
+/// host: macOS sets it to a configuration other than its first (5, read from an arm64 guest's
+/// boot, docs/qemu.md), and QEMU's libusb sets none on Windows. Read from libusb's source: under
+/// UsbDk its `set_configuration` does nothing, and it gives the first configuration as the active
+/// one; under WinUSB and libusbK it refuses a SET_CONFIGURATION for any but the active one
+/// (`LIBUSB_ERROR_NOT_SUPPORTED`). None for every other device.
+#[cfg(any(windows, test))]
+fn windows_ios_line(u: &UsbDevice) -> Option<String> {
+    let (v, p) = u.ids().ok()?;
+    never_reset(v, p).then(|| {
+        format!(
+            "USB device {} won't work in the guest on a Windows host: macOS switches an iOS \
+             device to another USB configuration, which QEMU's libusb can't do on Windows.",
+            shown(u)
+        )
+    })
+}
+
 /// Whether a process named `comm` runs, from `proc`, Linux's list of processes.
 #[cfg(not(windows))]
 fn runs(proc: &Path, comm: &str) -> bool {
@@ -736,7 +756,7 @@ fn runs(proc: &Path, comm: &str) -> bool {
 /// What keeps each of `chosen` from the guest though QEMU attaches it, a line each. On Linux, one
 /// of `devices`, the host's, that another program holds (`held_lines`); only where QEMU holds
 /// none of them itself, which it does through usbfs too: `qemu_holds` where the VM runs and they
-/// are its. None on Windows.
+/// are its. On Windows, Apple's iOS devices (`windows_ios_line`).
 fn kept_from_guest(
     chosen: &[&UsbDevice],
     devices: &[HostDevice],
@@ -744,8 +764,8 @@ fn kept_from_guest(
 ) -> Vec<String> {
     #[cfg(windows)]
     {
-        let _ = (chosen, devices, qemu_holds);
-        Vec::new()
+        let _ = (devices, qemu_holds);
+        chosen.iter().filter_map(|u| windows_ios_line(u)).collect()
     }
     #[cfg(not(windows))]
     {
@@ -1842,6 +1862,26 @@ mod tests {
         s.entry("977", &[("comm", "usbmuxd")]);
         assert!(runs(&s.0, "usbmuxd"));
         assert!(!runs(&s.0.join("none"), "usbmuxd"));
+    }
+
+    /// On a Windows host, a VM given one of Apple's iOS devices is told in one line that the
+    /// guest can't use it, and why; no other device is.
+    #[test]
+    fn an_ios_device_is_said_not_to_work_on_windows() {
+        assert_eq!(
+            windows_ios_line(&choice("05ac:12a8", None, "iPhone")).as_deref(),
+            Some(
+                "USB device iPhone (05ac:12a8) won't work in the guest on a Windows host: macOS \
+                 switches an iOS device to another USB configuration, which QEMU's libusb can't \
+                 do on Windows."
+            )
+        );
+        // One with no name is said by its IDs.
+        let bare = windows_ios_line(&choice("05ac:1901", None, "")).unwrap();
+        assert!(bare.starts_with("USB device 05ac:1901 won't work"), "{bare}");
+        for id in ["05ac:024f", "1050:0407", "05ac:12a"] {
+            assert_eq!(windows_ios_line(&choice(id, None, "x")), None, "{id}");
+        }
     }
 
     /// A host's VMs take its USB devices where it runs them on Linux: x86-64 VMs there and on
