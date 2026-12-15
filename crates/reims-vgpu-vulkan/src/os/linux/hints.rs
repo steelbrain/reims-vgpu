@@ -501,6 +501,68 @@ mod tests {
         assert_eq!(platform.sched_runtime, kernels);
     }
 
+    /// The kernel's base slice: the slice a thread the test's thread starts reads back.
+    fn kernels_slice() -> u64 {
+        (std::thread::Builder::new().spawn(read_back))
+            .unwrap()
+            .join()
+            .unwrap()
+            .sched_runtime
+    }
+
+    /// The kernel starts a thread made by one that asked for a slice with
+    /// `SCHED_FLAG_RESET_ON_FORK` at the kernel's own slice, and one made by a thread that asked
+    /// without the flag at its creator's: the kernel's `sched_fork`, measured, which the wake
+    /// slice relies on for the threads a third party starts from a thread on the guest's wake path
+    #[test]
+    fn the_kernel_starts_the_child_of_a_reset_on_fork_thread_at_its_own_slice() {
+        let kernels = kernels_slice();
+        let child_of = |flags: u64| {
+            (std::thread::Builder::new().spawn(move || {
+                let mut request = read_slice().unwrap();
+                request.size = u32::try_from(size_of::<SliceAttr>()).unwrap();
+                request.sched_flags = flags;
+                request.sched_runtime = WAKE_SLICE_NS;
+                request.sched_deadline = 0;
+                request.sched_period = 0;
+                // SAFETY: the calling thread's attributes, from a live `sched_attr` of the size it
+                // names.
+                let rc = unsafe {
+                    libc::syscall(libc::SYS_sched_setattr, 0, std::ptr::from_ref(&request), 0)
+                };
+                assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+                let child = (std::thread::Builder::new().spawn(read_back)).unwrap();
+                (read_back().sched_runtime, child.join().unwrap().sched_runtime)
+            }))
+            .unwrap()
+            .join()
+            .unwrap()
+        };
+        assert_eq!(child_of(RESET_ON_FORK), (WAKE_SLICE_NS, kernels));
+        assert_eq!(child_of(0), (WAKE_SLICE_NS, WAKE_SLICE_NS));
+    }
+
+    /// A thread a third party starts from one that asked for the wake slice, which neither the
+    /// platform's start nor a lane's `keep_kernel_slice` sees, runs with the kernel's own slice
+    #[test]
+    fn a_third_partys_thread_started_from_a_wake_path_thread_runs_with_the_kernels_slice() {
+        let kernels = kernels_slice();
+        let (wake, third) = (std::thread::Builder::new())
+            .name("reims-vgpu.graphics-queue-0x3c".into())
+            .spawn(|| {
+                ask_wake_slice();
+                let third = (std::thread::Builder::new().name("pool-0".into()))
+                    .spawn(read_back)
+                    .unwrap();
+                (read_back(), third.join().unwrap())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(wake.sched_runtime, WAKE_SLICE_NS);
+        assert_eq!(third.sched_runtime, kernels);
+    }
+
     /// A slice other than the wake slice, as a host's policy may give the process, stays on a
     /// thread off the guest's wake path
     #[test]
