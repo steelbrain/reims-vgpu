@@ -137,6 +137,101 @@ fn supported_commands_map_is_the_known_list() {
     assert_eq!(map[15] & 0x02, 0x02);
 }
 
+/// Every opcode outside the vendor group is answered Unknown HCI Command exactly where its bit is
+/// clear in the map Read Local Supported Commands answers: a set bit is one entry of the known
+/// table, whose opcode is answered, and an answered opcode is one entry whose bit is set
+#[test]
+fn supported_commands_map_and_answers_agree() {
+    let map = supported_commands();
+    let set = |bit: u16| map[usize::from(bit / 8)] & (1 << (bit % 8)) != 0;
+    let mut c = commands::Controller::new(ADDRESS);
+    let mut answered = 0;
+    for opcode in 0..=u16::MAX {
+        if commands::is_vendor(opcode) {
+            continue;
+        }
+        let (out, effect) = c.command(opcode, &[0; 8]);
+        let unknown = matches!(effect, commands::Effect::Unknown);
+        assert_eq!(
+            unknown,
+            out == [UNKNOWN_COMMAND],
+            "{opcode:#06x}: {out:02x?}"
+        );
+        match lookup(opcode) {
+            Some(k) => {
+                assert!(!unknown, "{opcode:#06x} is known and answered Unknown");
+                assert!(
+                    set(k.bit),
+                    "{opcode:#06x} is answered and its bit {} is clear",
+                    k.bit
+                );
+                answered += 1;
+            }
+            None => assert!(
+                unknown,
+                "{opcode:#06x} is not known and answered {out:02x?}"
+            ),
+        }
+    }
+    assert_eq!(answered, KNOWN.len());
+    for bit in 0..(64 * 8) {
+        if set(bit) {
+            let owners: Vec<_> = KNOWN.iter().filter(|k| k.bit == bit).collect();
+            assert_eq!(owners.len(), 1, "bit {bit}: {owners:?}");
+        }
+    }
+}
+
+/// Read Local OOB Data, which the model has no pairing data for, is not claimed: its bit (octet
+/// 17 bit 7) is clear and it answers Unknown HCI Command
+#[test]
+fn read_local_oob_data_is_not_claimed() {
+    assert!(lookup(0x0c57).is_none());
+    assert_eq!(supported_commands()[17] & 0x80, 0);
+    let d = device();
+    assert_eq!(ask(&d, 0x0c57, &[]), vec![UNKNOWN_COMMAND]);
+}
+
+/// The scan activities and the LE suggested default data length read what the host last wrote,
+/// the specification's defaults before any write and again after HCI Reset
+#[test]
+fn scan_activity_and_default_data_length_keep_their_writes() {
+    let d = device();
+    let defaults = [
+        (0x0c1b, [0x00, 0x08, 0x12, 0x00]),
+        (0x0c1d, [0x00, 0x10, 0x12, 0x00]),
+        (0x2023, [0x1b, 0x00, 0x48, 0x01]),
+    ];
+    for (read, value) in defaults {
+        assert_eq!(
+            ask(&d, read, &[]),
+            [&[0][..], &value].concat(),
+            "{read:#06x}"
+        );
+    }
+    let writes = [
+        (0x0c1c, 0x0c1b, [0x00, 0x04, 0x24, 0x00]),
+        (0x0c1e, 0x0c1d, [0x00, 0x02, 0x18, 0x00]),
+        (0x2024, 0x2023, [0xfb, 0x00, 0x90, 0x42]),
+    ];
+    for (write, read, value) in writes {
+        assert_eq!(ask(&d, write, &value), vec![0], "{write:#06x}");
+        assert_eq!(
+            ask(&d, read, &[]),
+            [&[0][..], &value].concat(),
+            "{read:#06x}"
+        );
+    }
+    assert_eq!(ask(&d, commands::RESET, &[]), vec![0]);
+    for (read, value) in defaults {
+        assert_eq!(
+            ask(&d, read, &[]),
+            [&[0][..], &value].concat(),
+            "{read:#06x}"
+        );
+    }
+}
+
 /// HCI Reset answers success; the controller's settings go back to their defaults, its address
 /// stays
 #[test]

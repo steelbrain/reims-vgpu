@@ -113,7 +113,6 @@ pub const KNOWN: &[Known] = &[
     known(0x0c52, 137, 1),   // Write Extended Inquiry Response
     known(0x0c55, 141, 2),   // Read Simple Pairing Mode
     known(0x0c56, 142, 1),   // Write Simple Pairing Mode
-    known(0x0c57, 143, 33),  // Read Local OOB Data
     known(0x0c58, 144, 2),   // Read Inquiry Response Transmit Power Level
     known(0x0c63, 178, 1),   // Set Event Mask Page 2
     known(0x0c6c, 197, 3),   // Read LE Host Support
@@ -207,6 +206,13 @@ pub struct Controller {
     link_policy: [u8; 2],
     voice: [u8; 2],
     inquiry_response: Vec<u8>,
+    /// Write Page Scan Activity's interval and window, which Read Page Scan Activity answers.
+    page_scan_activity: [u8; 4],
+    /// Write Inquiry Scan Activity's interval and window, which Read Inquiry Scan Activity answers.
+    inquiry_scan_activity: [u8; 4],
+    /// LE Write Suggested Default Data Length's octets and time, which LE Read Suggested Default
+    /// Data Length answers.
+    le_default_data_length: [u8; 4],
     /// The state LE Rand's answers come from.
     rand: u64,
 }
@@ -227,6 +233,11 @@ impl Controller {
             link_policy: [0; 2],
             voice: [0x60, 0x00],
             inquiry_response: vec![0; 241],
+            // The specification's defaults: page scan every 0x0800 slots, inquiry scan every
+            // 0x1000, each for 0x0012; 27 octets in 328 µs.
+            page_scan_activity: [0x00, 0x08, 0x12, 0x00],
+            inquiry_scan_activity: [0x00, 0x10, 0x12, 0x00],
+            le_default_data_length: [0x1b, 0x00, 0x48, 0x01],
             rand: u64::from_le_bytes([
                 address[0], address[1], address[2], address[3], address[4], address[5], 0x5a, 0xa5,
             ]),
@@ -317,8 +328,10 @@ impl Controller {
             0x0c14 => put(1, &self.name),
             0x0c19 => put(1, &[self.scan_enable]),
             0x0c1a => self.scan_enable = p(0),
-            0x0c1b => put(1, &[0x00, 0x08, 0x12, 0x00]),
-            0x0c1d => put(1, &[0x00, 0x10, 0x12, 0x00]),
+            0x0c1b => put(1, &self.page_scan_activity),
+            0x0c1c => self.page_scan_activity = [p(0), p(1), p(2), p(3)],
+            0x0c1d => put(1, &self.inquiry_scan_activity),
+            0x0c1e => self.inquiry_scan_activity = [p(0), p(1), p(2), p(3)],
             0x0c23 => put(1, &self.class),
             0x0c24 => self.class = [p(0), p(1), p(2)],
             0x0c25 => put(1, &self.voice),
@@ -388,13 +401,8 @@ impl Controller {
                 put(1, &x.to_le_bytes());
             }
             0x201c => put(1, &identity::LE_STATES),
-            0x2023 => {
-                let (octets, time) = identity::LE_MAX_DATA;
-                put(1, &[0x1b, 0x00, 0x48, 0x01]);
-                // The default above is the specification's initial one (27 octets, 328 µs); the
-                // maximum below is the model's.
-                let _ = (octets, time);
-            }
+            0x2023 => put(1, &self.le_default_data_length),
+            0x2024 => self.le_default_data_length = [p(0), p(1), p(2), p(3)],
             0x202f => {
                 let (octets, time) = identity::LE_MAX_DATA;
                 for at in [1, 5] {
