@@ -221,6 +221,9 @@ pub enum Effect {
     /// A write of Set Controller To Host Flow Control or Write Default Erroneous Data Reporting:
     /// the value the host sent.
     Setting(u8),
+    /// An answer to Read Local Extended Features for this page, which depends on the page the
+    /// host asks for: the device logs its bytes at the page's first ask.
+    FeaturesPage(u8),
     /// A block of a downloaded patch, of this many bytes, which the model dropped.
     PatchBlock(usize),
     /// A command the model does not know.
@@ -446,6 +449,7 @@ impl Controller {
                     1 => put(3, &[self.host_features()]),
                     _ => {}
                 }
+                return Effect::FeaturesPage(page);
             }
             0x1005 => {
                 let (acl_len, acl_n) = identity::ACL_BUFFERS;

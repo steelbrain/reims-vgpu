@@ -1,4 +1,5 @@
 use super::commands::{self, KNOWN, UNKNOWN_COMMAND, lookup, supported_commands};
+use super::device::answer_line;
 use super::h4::{self, Framer, Packet};
 use super::identity;
 use super::{Config, Device, MAX_PENDING};
@@ -476,6 +477,31 @@ fn le_advertising_tx_power_is_the_models_figure() {
     assert!((-127..=20).contains(&power));
     assert_eq!(ask(&d, 0x2007, &[]), vec![0, power as u8]);
     assert_eq!(ask(&d, 0x2007, &[]), vec![0, 0x04]);
+}
+
+/// Read Local Extended Features answers by the page asked, and the line the device logs at a
+/// page's first ask names the page sent and every byte answered
+#[test]
+fn extended_features_answer_is_logged_by_page() {
+    let mut c = commands::Controller::new(ADDRESS);
+    let (page0, effect) = c.command(0x1004, &[0]);
+    assert_eq!(effect, commands::Effect::FeaturesPage(0));
+    assert_eq!(
+        page0,
+        [&[0, 0, identity::MAX_FEATURE_PAGE][..], &identity::FEATURES].concat()
+    );
+    assert_eq!(
+        answer_line(0x1004, &[0], &page0),
+        "wireless: bluetooth command 0x1004 sent 00; answered 00 00 01 a7 00 00 46 40 00 0b 80"
+    );
+    c.command(0x0c56, &[1]);
+    c.command(0x0c6d, &[1, 0]);
+    let (page1, effect) = c.command(0x1004, &[1]);
+    assert_eq!(effect, commands::Effect::FeaturesPage(1));
+    assert_eq!(
+        answer_line(0x1004, &[1], &page1),
+        "wireless: bluetooth command 0x1004 sent 01; answered 00 01 01 03 00 00 00 00 00 00 00"
+    );
 }
 
 /// Every known command's answer has the specification's length, its status success

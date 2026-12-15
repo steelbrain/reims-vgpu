@@ -75,6 +75,9 @@ struct Inner {
     /// The commands that write a setting the model has one value of, sent so far, each logged
     /// at its first with the value the host sent.
     settings: BTreeSet<u16>,
+    /// The pages of Read Local Extended Features asked so far, each logged at its first with the
+    /// bytes answered.
+    features_pages: BTreeSet<u8>,
 }
 
 impl Device {
@@ -91,6 +94,7 @@ impl Device {
                 status_only: BTreeSet::new(),
                 fcfe_kinds: BTreeSet::new(),
                 settings: BTreeSet::new(),
+                features_pages: BTreeSet::new(),
             }),
         }
     }
@@ -268,6 +272,15 @@ impl Inner {
                     );
                 }
             }
+            Effect::FeaturesPage(page) => {
+                if self.features_pages.insert(page) {
+                    log::info!(
+                        target: "reims_vgpu_wireless",
+                        "{}",
+                        answer_line(opcode, params, &returns)
+                    );
+                }
+            }
             Effect::PatchBlock(n) => {
                 self.counts
                     .acknowledged
@@ -335,4 +348,21 @@ fn merge(old: u32, at: u32, value: u32, size: u32) -> u32 {
     };
     let shift = at.saturating_mul(8).min(31);
     (old & !(mask << shift)) | ((value & mask) << shift)
+}
+
+/// The line the device logs for a command whose answer it logs in full: the opcode, the
+/// parameter bytes the host sent and the return parameters answered, status first, in hex.
+pub(super) fn answer_line(opcode: u16, params: &[u8], returns: &[u8]) -> String {
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!(
+        "wireless: bluetooth command 0x{opcode:04x} sent {}; answered {}",
+        hex(params),
+        hex(returns)
+    )
 }
