@@ -1094,6 +1094,18 @@ fn a_queue_s_count_is_handed_to_the_host_in_its_create_s_tail() {
     assert_eq!(guest.rig.device.queue_count(), 1);
 }
 
+/// `TEXTURE_CREATOR` is taken where the host offers it, and is not where it does not (a host
+/// built before it), whatever the driver writes: a guest then sends neither of its records.
+#[test]
+fn texture_creator_is_taken_only_where_the_host_offers_it() {
+    let feature = RGFX_FEATURE_EXT_TEXTURE_CREATOR;
+    for offered in [0, feature] {
+        let mut guest = FakeGuest::offered_ext(EVERY_FEATURE, offered);
+        let (_, taken_ext) = guest.start_taking_ext(Some(0), feature);
+        assert_eq!(taken_ext, offered, "{offered:#x} offered");
+    }
+}
+
 /// `RGFX_QUEUE_COUNT` where the driver did not take `QUEUE_COUNT` refuses the create, as a host
 /// that does not offer the feature (one built before it) leaves it untaken whatever the driver
 /// writes; and so does a count of 0, a queue of no command buffer, where it took it. The host is

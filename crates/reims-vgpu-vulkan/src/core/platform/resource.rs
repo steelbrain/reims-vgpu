@@ -138,6 +138,21 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     fn escaped_copy(&self) -> Option<super::command::EscapedCopy> {
         None
     }
+    /// No Metal counterpart: whether a texture of `descriptor`, of one level, over the buffer's
+    /// bytes from `offset`, rows `bytes_per_row` apart, as [`Buffer::new_texture`] makes one,
+    /// lies in place over them, reading and writing them as they lie: `Some(false)` where the
+    /// platform makes it an image of its own, which it copies the bytes into and back. It makes
+    /// nothing. `None` where the platform cannot tell, as by default. Asked after such a make, for
+    /// the counts of textures over buffers (reims-vgpu's `graphics::decode::creator`).
+    fn texture_lies_in_place(
+        &self,
+        descriptor: &P::TextureDescriptor,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<bool> {
+        let _ = (descriptor, offset, bytes_per_row);
+        None
+    }
 }
 
 /// No Metal counterpart: the use a deferred buffer's memory is made ahead of

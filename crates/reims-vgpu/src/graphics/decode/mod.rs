@@ -210,6 +210,7 @@ mod completions;
 #[cfg(test)]
 mod composite_cost;
 mod compute;
+mod creator;
 mod describe;
 #[cfg(test)]
 mod dispatch_cost;
@@ -5901,6 +5902,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let Some(m) = read::<RgfxTextureFromBuffer>(message) else {
                     return Ok(Err(DecodeError::Malformed));
                 };
+                // The creator, where the guest took `TEXTURE_CREATOR`: named in the line of what
+                // the texture asked and counted, the texture made as it would be without it
+                // (`creator`).
+                let levels = m.desc.mipmap_level_count;
+                let named = match creator::creator_record(&m.header, message, levels) {
+                    Ok(named) => named,
+                    Err(error) => return Ok(Err(error)),
+                };
                 if !self.holds_resource_id(m.obj_id, m.resource_id) {
                     return Ok(Err(DecodeError::BadResourceId));
                 }
@@ -5909,13 +5918,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 let desc = texture_desc(&m.desc, m.resource_id);
                 let descriptor = self.platform.texture_descriptor(&desc);
-                // The line's form tells levels, not creators: `tiled` is more than one level, and
-                // `one level` the public creator or the tiled one (`note_asked_pitch`).
-                let form = match m.desc.mipmap_level_count > 1 {
-                    true => "tiled",
-                    false => "one level",
-                };
-                note_asked_pitch(form, &m.desc, m.offset, m.bytes_per_row);
+                let form = creator::Form::of(named.map(|n| n.creator));
+                note_asked_pitch(form.name(), &m.desc, (m.offset, m.bytes_per_row), named);
                 self.texture_over_cache(device, m.buffer_obj_id)?;
                 // The texture reads the guest's named buffer; a buffer the host
                 // does not hold is a guest protocol error, not a refusal.
@@ -5926,8 +5930,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // A shape of more than one level is made by the platform's tiled form, the
                     // one creator over a buffer that makes one (the guest sends it from
                     // newTiledTextureWithDescriptor:offset:bytesPerRow: alone); one of one level
-                    // by the public form, which the tiled form makes alike.
-                    let made = match m.desc.mipmap_level_count > 1 {
+                    // by the public form, which the tiled form makes alike, whichever creator
+                    // the record names.
+                    let made = match levels > 1 {
                         true => buffer.new_tiled_texture(&descriptor, m.offset, m.bytes_per_row)?,
                         false => buffer.new_texture(
                             OnFault::Return,
@@ -5936,7 +5941,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                             m.bytes_per_row,
                         )?,
                     };
-                    if made.is_none() {
+                    if made.is_some() {
+                        // Of one level, its rows' bytes where the platform laid it in place over
+                        // them.
+                        let in_place = levels <= 1
+                            && buffer.texture_lies_in_place(
+                                &descriptor,
+                                m.offset,
+                                m.bytes_per_row,
+                            ) == Some(true);
+                        let bytes = texture_bytes(&m.desc, m.bytes_per_row, None);
+                        creator::count_made(named, levels, in_place.then_some(bytes));
+                    } else {
                         log_refused_texture(&TextureOverBuffer {
                             obj_id: m.obj_id,
                             buffer_obj_id: m.buffer_obj_id,
@@ -5982,7 +5998,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let descriptor = self.platform.texture_descriptor(&desc);
                 // As TEXTURE_FROM_BUFFER's, by the platform's linear form, which takes a 2D
                 // array and the bytes between its slices.
-                note_asked_pitch("linear", &m.desc, m.offset, m.bytes_per_row);
+                note_asked_pitch("linear", &m.desc, (m.offset, m.bytes_per_row), None);
                 self.texture_over_cache(device, m.buffer_obj_id)?;
                 let made = {
                     let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
@@ -6345,8 +6361,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// mipmapped texture over a buffer's bytes takes its copy of them again from at its next use,
     /// after the context's buffers answered before it are committed and before every command
     /// buffer of the context begun after it ([`Self::after_submitted`], which `drain` is held
-    /// through), as a `Managed` range is carried out. A bad reference for an object that is no
-    /// texture.
+    /// through), as a `Managed` range is carried out; a texture of one level reads the bytes as
+    /// they lie, and takes nothing. Its cause, where the message carries one, is counted alone
+    /// ([`creator`]). A bad reference for an object that is no texture.
     fn texture_did_modify_data(
         &self,
         message: &[u8],
@@ -6355,6 +6372,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(m) = read::<RgfxTextureDidModifyData>(message) else {
             return Ok(Err(DecodeError::Malformed));
         };
+        // Its cause and the texture's creator, where the guest took `TEXTURE_CREATOR`: counted,
+        // the message carried out as it would be without them (`creator`).
+        let cause = match creator::modified_cause(&m.header, message) {
+            Ok(cause) => cause,
+            Err(error) => return Ok(Err(error)),
+        };
+        creator::count_modified(cause);
         // One whose create the host refused holds no copy to take again ([`refused`]).
         if let Some(ObjHandle::Refused(r)) = self.named(m.obj_id) {
             r.used(m.obj_id);
@@ -9152,57 +9176,98 @@ fn texture_bytes(
 /// The target of the lines of what textures over a buffer asked ([`note_asked_pitch`]).
 const ASKED_PITCH_TARGET: &str = "reims_vgpu::graphics::asked_pitch";
 
-/// What a texture over a buffer asked ([`note_asked_pitch`]): its form (the message and its levels,
-/// not always the guest's creator), the texture's pixel format, width and height, its bytes per
-/// row, and its offset's remainder of 256.
-type AskedPitch = (&'static str, u32, u32, u32, u64, u64);
+/// What a texture over a buffer asked ([`note_asked_pitch`]): its creator, its pixel format,
+/// width, height and levels, its usage, its bytes per row and its offset's remainder of 256, and,
+/// where its record says them, the storage mode its descriptor asked and whether its buffer is a
+/// heap's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct AskedPitch {
+    /// The creator: a [`creator::Form`]'s name, or `linear` (`LINEAR_TEXTURE_FROM_BUFFER`).
+    creator: &'static str,
+    /// `MTLPixelFormat`.
+    format: u32,
+    /// Its width.
+    width: u32,
+    /// Its height.
+    height: u32,
+    /// Its levels.
+    levels: u32,
+    /// `MTLTextureUsage`.
+    usage: u32,
+    /// Its bytes per row.
+    bytes_per_row: u64,
+    /// Its offset's remainder of 256.
+    offset: u64,
+    /// The storage mode its descriptor asked, where its record says it.
+    asked: Option<creator::AskedStorage>,
+    /// Whether its buffer is a heap's, where its record says it.
+    in_heap: Option<bool>,
+}
 
 /// Logs at debug, once a process for each [`AskedPitch`], what a texture over a buffer asked, so a
-/// walk names the pitch the guest asked of each such texture ([`asked_pitch_line`]). Its form
-/// names the message and its levels, which do not always name the guest's creator:
-/// - `linear`: the platform's linear form (`LINEAR_TEXTURE_FROM_BUFFER`).
-/// - `tiled`: a shape of more than one level (`TEXTURE_FROM_BUFFER`), and only that. Only the
-///   guest's `newTiledTextureWithDescriptor:offset:bytesPerRow:` sends one, but a tiled texture
-///   of one level reads `one level`, so the `tiled` lines are not all the tiled creator's asks.
-/// - `one level`: a shape of one level (`TEXTURE_FROM_BUFFER`). It does not mean the public
-///   `newTextureWithDescriptor:offset:bytesPerRow:`: the tiled creator of one level sends the
-///   same message, and the line does not tell the two apart.
+/// walk names the creator and the pitch the guest asked of each such texture
+/// ([`asked_pitch_line`]): `public`, `tiled` or `surface` as a `TEXTURE_FROM_BUFFER`'s record names
+/// it ([`creator`]), `unnamed` for one of a guest that names none (whose `tiled` and `public`
+/// textures of one level are one message), and `linear` for a `LINEAR_TEXTURE_FROM_BUFFER`.
 ///
 /// A diagnostic: its set is kept only while the line is on.
 fn note_asked_pitch(
-    form: &'static str,
+    creator: &'static str,
     desc: &RgfxTextureDescriptor,
-    offset: u64,
-    bytes_per_row: u64,
+    (offset, bytes_per_row): (u64, u64),
+    named: Option<creator::Named>,
 ) {
     static ASKED: Mutex<BTreeSet<AskedPitch>> = Mutex::new(BTreeSet::new());
     if !log::log_enabled!(target: ASKED_PITCH_TARGET, log::Level::Debug) {
         return;
     }
-    let asked = asked_pitch(form, desc, offset, bytes_per_row);
+    let asked = asked_pitch(creator, desc, (offset, bytes_per_row), named);
     if ASKED.lock().insert(asked) {
         log::debug!(target: ASKED_PITCH_TARGET, "{}", asked_pitch_line(asked));
     }
 }
 
-/// The [`AskedPitch`] of a texture over a buffer of `form` and shape `desc`, at `offset` with
-/// `bytes_per_row`.
+/// The [`AskedPitch`] of a texture over a buffer of `creator` and shape `desc`, at `offset` with
+/// `bytes_per_row`, whose record says `named` where it carries one.
 fn asked_pitch(
-    form: &'static str,
+    creator: &'static str,
     desc: &RgfxTextureDescriptor,
-    offset: u64,
-    bytes_per_row: u64,
+    (offset, bytes_per_row): (u64, u64),
+    named: Option<creator::Named>,
 ) -> AskedPitch {
-    let (format, width, height) = (desc.pixel_format, desc.width, desc.height);
-    (form, format, width, height, bytes_per_row, offset % 256)
+    AskedPitch {
+        creator,
+        format: desc.pixel_format,
+        width: desc.width,
+        height: desc.height,
+        levels: desc.mipmap_level_count,
+        usage: desc.usage,
+        bytes_per_row,
+        offset: offset % 256,
+        asked: named.map(|n| n.asked),
+        in_heap: named.map(|n| n.in_heap),
+    }
 }
 
 /// The line of what a texture over a buffer asked ([`note_asked_pitch`]).
-fn asked_pitch_line((form, format, width, height, bytes_per_row, offset): AskedPitch) -> String {
+fn asked_pitch_line(a: AskedPitch) -> String {
+    let levels = match a.levels {
+        1 => "1 level".to_owned(),
+        n => format!("{n} levels"),
+    };
+    let asked = match a.asked {
+        Some(mode) => format!(", its descriptor {}", mode.name()),
+        None => String::new(),
+    };
+    let heap = match a.in_heap {
+        Some(true) => ", over a heap's buffer",
+        Some(false) | None => "",
+    };
     format!(
-        "a texture over a buffer asked, the first of its kind: form {form}, pixel format \
-         {format}, {width} by {height}, {bytes_per_row} bytes a row, its offset {offset} past a \
-         multiple of 256"
+        "a texture over a buffer asked, the first of its kind: creator {}, pixel format {}, {} by \
+         {}, {levels}, usage {:#x}{asked}{heap}, {} bytes a row, its offset {} past a multiple of \
+         256",
+        a.creator, a.format, a.width, a.height, a.usage, a.bytes_per_row, a.offset
     )
 }
 
@@ -9499,7 +9564,10 @@ mod tests {
 
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_LIBRARY_BYTES_OFFSET, RGFX_RESOURCE_ID_CHUNKS,
-        RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxTextureView,
+        RGFX_TEXTURE_CREATOR_IN_HEAP, RGFX_TEXTURE_CREATOR_PUBLIC, RGFX_TEXTURE_CREATOR_TILED,
+        RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA, RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION,
+        RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxTextureDidModifyDataCause,
+        RgfxTextureFromBufferCreator, RgfxTextureView,
     };
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, Step};
     use zerocopy::IntoBytes;
@@ -15492,27 +15560,91 @@ lacks {part}"
         offset: u64,
         bytes_per_row: u64,
     ) -> (GraphicsDecoder<P>, P::Device, Result<(), DecodeError>) {
+        tiled_made_as::<P>((offset, bytes_per_row), TILED_LEVELS, None)
+    }
+
+    /// [`tiled_made`]'s texture, but of `levels` levels, its message carrying `record` where
+    /// given (a guest that took `TEXTURE_CREATOR`).
+    fn tiled_made_as<P: crate::platform::ApiPlatform>(
+        (offset, bytes_per_row): (u64, u64),
+        levels: u32,
+        record: Option<RgfxTextureFromBufferCreator>,
+    ) -> (GraphicsDecoder<P>, P::Device, Result<(), DecodeError>) {
         let (mut dec, device) = surface_decoder::<P>();
         buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
+        let desc = RgfxTextureDescriptor {
+            mipmap_level_count: levels,
+            ..surface_desc(80, (TILED_SIZE, TILED_SIZE))
+        };
+        let m = from_buffer_message(11, (10, offset, bytes_per_row), desc, record);
+        let made = dec.decode(&device, &m).unwrap();
+        (dec, device, made)
+    }
+
+    /// A `TEXTURE_FROM_BUFFER` of context 1's object `n`, resource id `n`, of `desc` over context
+    /// 1's object `buffer` from `offset`, rows `bytes_per_row` apart, with `record` after its
+    /// struct where given.
+    fn from_buffer_message(
+        n: u64,
+        (buffer, offset, bytes_per_row): (u64, u64, u64),
+        desc: RgfxTextureDescriptor,
+        record: Option<RgfxTextureFromBufferCreator>,
+    ) -> Vec<u8> {
+        let size = size_of::<RgfxTextureFromBuffer>()
+            + record.map_or(0, |_| size_of::<RgfxTextureFromBufferCreator>());
         let m = RgfxTextureFromBuffer {
             header: RgfxMsgHeader {
                 r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                size: size_of::<RgfxTextureFromBuffer>() as u32,
+                size: size as u32,
                 seqno: 0,
             },
-            obj_id: context_obj(11),
-            resource_id: 11,
-            buffer_obj_id: context_obj(10),
+            obj_id: context_obj(n),
+            resource_id: n,
+            buffer_obj_id: context_obj(buffer),
             offset,
             bytes_per_row,
-            desc: RgfxTextureDescriptor {
-                mipmap_level_count: TILED_LEVELS,
-                ..surface_desc(80, (TILED_SIZE, TILED_SIZE))
-            },
+            desc,
         };
-        let made = dec.decode(&device, m.as_bytes()).unwrap();
-        (dec, device, made)
+        let mut message = m.as_bytes().to_vec();
+        if let Some(record) = record {
+            message.extend_from_slice(record.as_bytes());
+        }
+        message
     }
+
+    /// A `TEXTURE_DID_MODIFY_DATA` of context 1's object `n`, with `cause` after its struct where
+    /// given.
+    fn modified_message(n: u64, cause: Option<RgfxTextureDidModifyDataCause>) -> Vec<u8> {
+        let size = size_of::<RgfxTextureDidModifyData>()
+            + cause.map_or(0, |_| size_of::<RgfxTextureDidModifyDataCause>());
+        let m = RgfxTextureDidModifyData {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
+                size: size as u32,
+                seqno: 0,
+            },
+            obj_id: context_obj(n),
+        };
+        let mut message = m.as_bytes().to_vec();
+        if let Some(cause) = cause {
+            message.extend_from_slice(cause.as_bytes());
+        }
+        message
+    }
+
+    /// The record a guest that took `TEXTURE_CREATOR` sends with a tiled texture of a Managed
+    /// descriptor, over a buffer of no heap.
+    const TILED_RECORD: RgfxTextureFromBufferCreator = RgfxTextureFromBufferCreator {
+        creator: RGFX_TEXTURE_CREATOR_TILED,
+        descriptor_storage_mode: 1,
+        flags: 0,
+    };
+
+    /// The cause a guest that took `TEXTURE_CREATOR` sends with a tiled texture's `didModifyData`.
+    const TILED_DID_MODIFY_DATA: RgfxTextureDidModifyDataCause = RgfxTextureDidModifyDataCause {
+        cause: RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA,
+        creator: RGFX_TEXTURE_CREATOR_TILED,
+    };
 
     /// The CPU's write of `texel(x, y)` at each texel of [`tiled_made`]'s level 0 into its buffer's
     /// rows, [`TILED_ROW`] bytes apart from its first byte.
@@ -15557,6 +15689,17 @@ lacks {part}"
         device: &P::Device,
         queue: &P::CommandQueue,
     ) -> [Vec<u8>; 2] {
+        tiled_read(dec, device, queue, [0, 1])
+    }
+
+    /// [`tiled_made`]'s texture's `levels`, each read by a blit of a command buffer of `queue`'s:
+    /// packed rows.
+    fn tiled_read<P: Platform, const N: usize>(
+        dec: &GraphicsDecoder<P>,
+        device: &P::Device,
+        queue: &P::CommandQueue,
+        levels: [u64; N],
+    ) -> [Vec<u8>; N] {
         use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
         use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -15564,7 +15707,7 @@ lacks {part}"
         let Some(ObjHandle::Texture(t)) = dec.object(context_obj(11)) else {
             panic!("no texture");
         };
-        [0u64, 1].map(|level| {
+        levels.map(|level| {
             let s = (TILED_SIZE >> level).max(1);
             let out = device
                 .new_buffer_of_length(OnFault::Return, s * s * 4, 0)
@@ -15711,6 +15854,43 @@ lacks {part}"
         );
         assert_eq!(r.marked[0], rows(0x3c), "level 0 after the message");
         tiled_second_level_of(&r.marked[1], 0x3c).unwrap();
+    }
+
+    /// On the rt platform, a tiled texture of one level that a guest which took `TEXTURE_CREATOR`
+    /// names (its record, and its `didModifyData` forwarded with a cause) reads the buffer's bytes
+    /// as they lie, as one the record does not name, before the message and after it: the message
+    /// takes no copy, so a CPU write after it with no call is read at the next use. This fails
+    /// where a one-level texture's message reaches a take
+    #[test]
+    fn on_vulkan_rt_s_one_level_tiled_texture_reads_its_bytes_as_they_lie_through_its_message() {
+        one_level_tiled_reads_its_bytes_as_they_lie::<reims_vgpu_vulkan::RtPlatform>();
+    }
+
+    /// On `P`, [`TILED_SIZE`]'s tiled texture of one level with [`TILED_RECORD`] reads the
+    /// buffer's rows as they lie at each use: after the CPU's write of seed 0x5a, after a
+    /// `TEXTURE_DID_MODIFY_DATA` with [`TILED_DID_MODIFY_DATA`], and after a CPU write of seed
+    /// 0xa5 with no call.
+    fn one_level_tiled_reads_its_bytes_as_they_lie<P: crate::platform::ApiPlatform>() {
+        let (mut dec, device, made) =
+            tiled_made_as::<P>((0, TILED_ROW), 1, Some(TILED_RECORD));
+        assert_eq!(made, Ok(()));
+        let queue = device.new_command_queue().unwrap();
+        let rows = |seed: u8| -> Vec<u8> {
+            (0..TILED_SIZE * TILED_SIZE)
+                .flat_map(|i| tiled_texel(i % TILED_SIZE, i / TILED_SIZE, seed))
+                .collect()
+        };
+        let read = |dec: &GraphicsDecoder<P>| {
+            let [first] = tiled_read(dec, &device, &queue, [0]);
+            first
+        };
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0x5a));
+        assert_eq!(read(&dec), rows(0x5a), "at the first use");
+        let modified = modified_message(11, Some(TILED_DID_MODIFY_DATA));
+        assert_eq!(dec.decode(&device, &modified).unwrap(), Ok(()));
+        assert_eq!(read(&dec), rows(0x5a), "after the message");
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0xa5));
+        assert_eq!(read(&dec), rows(0xa5), "after a write with no call");
     }
 
     /// The region of level 0 [`tiled_replaced_levels`] replaces: 20 x 10 texels from (6, 3).
@@ -16413,27 +16593,216 @@ lacks {part}"
         ledger.close();
     }
 
-    /// What a texture over a buffer asked is one kind for each form, pixel format, size, bytes
-    /// per row and offset's remainder of 256 ([`asked_pitch`]), and its line names each
-    /// ([`asked_pitch_line`]).
+    /// What a texture over a buffer asked is one kind for each creator, pixel format, size,
+    /// levels, usage, bytes per row, offset's remainder of 256, and storage mode and heap its
+    /// record says ([`asked_pitch`]), and its line names each ([`asked_pitch_line`]).
     #[test]
-    fn an_asked_pitch_names_its_form_size_row_and_offset_past_256() {
+    fn an_asked_pitch_names_its_creator_size_usage_row_and_offset_past_256() {
         let desc = RgfxTextureDescriptor {
             pixel_format: 80,
             width: 1000,
             height: 600,
             mipmap_level_count: 1,
+            usage: 0x5,
             ..Default::default()
         };
-        let asked = asked_pitch("one level", &desc, 0x1_0040, 4096);
-        assert_eq!(asked, ("one level", 80, 1000, 600, 4096, 0x40));
-        assert_eq!(asked, asked_pitch("one level", &desc, 0x40, 4096));
-        assert_ne!(asked, asked_pitch("linear", &desc, 0x40, 4096));
-        assert_ne!(asked, asked_pitch("one level", &desc, 0x40, 4000));
+        let named = creator::Named {
+            creator: creator::Creator::Tiled,
+            asked: creator::AskedStorage::Managed,
+            in_heap: true,
+        };
+        let asked = asked_pitch("tiled", &desc, (0x1_0040, 4096), Some(named));
+        assert_eq!(
+            asked,
+            asked_pitch("tiled", &desc, (0x40, 4096), Some(named))
+        );
+        for other in [
+            asked_pitch("public", &desc, (0x40, 4096), Some(named)),
+            asked_pitch("tiled", &desc, (0x40, 4000), Some(named)),
+            asked_pitch("tiled", &desc, (0x40, 4096), None),
+            asked_pitch(
+                "tiled",
+                &RgfxTextureDescriptor { usage: 0x1, ..desc },
+                (0x40, 4096),
+                Some(named),
+            ),
+        ] {
+            assert_ne!(asked, other);
+        }
         assert_eq!(
             asked_pitch_line(asked),
-            "a texture over a buffer asked, the first of its kind: form one level, pixel format \
-             80, 1000 by 600, 4096 bytes a row, its offset 64 past a multiple of 256"
+            "a texture over a buffer asked, the first of its kind: creator tiled, pixel format 80, \
+             1000 by 600, 1 level, usage 0x5, its descriptor Managed, over a heap's buffer, 4096 \
+             bytes a row, its offset 64 past a multiple of 256"
         );
+        let unnamed = RgfxTextureDescriptor {
+            mipmap_level_count: 6,
+            ..desc
+        };
+        assert_eq!(
+            asked_pitch_line(asked_pitch("unnamed", &unnamed, (0x40, 4096), None)),
+            "a texture over a buffer asked, the first of its kind: creator unnamed, pixel format \
+             80, 1000 by 600, 6 levels, usage 0x5, 4096 bytes a row, its offset 64 past a \
+             multiple of 256"
+        );
+    }
+
+    /// A decoder on the fake platform with context 1's first chunk of resource ids and a 64 KiB
+    /// buffer, context 1's object 10.
+    fn creator_decoder() -> (
+        Arc<FakePlatform>,
+        <FakePlatform as Platform>::Device,
+        GraphicsDecoder<FakePlatform>,
+    ) {
+        let p = Arc::new(FakePlatform::new());
+        let device = p.device();
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(
+            Arc::clone(&p),
+            Arc::new(Region::new(0x10000).unwrap()),
+        );
+        let grant = RgfxResourceIdChunk {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
+                size: size_of::<RgfxResourceIdChunk>() as u32,
+                seqno: 0,
+            },
+            context: 1,
+            chunk: 0,
+        };
+        assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
+        let buffer = RgfxBufferCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_BUFFER_CREATE,
+                size: size_of::<RgfxBufferCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: context_obj(10),
+            length: 0x10000,
+            ..RgfxBufferCreate::default()
+        };
+        assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
+        (p, device, dec)
+    }
+
+    /// A `TEXTURE_FROM_BUFFER` is made by its levels whatever creator its record names, as one of
+    /// its struct alone (104 bytes, a guest that did not take `TEXTURE_CREATOR`) is: of one level
+    /// by the platform's public form, of more by its tiled form. One past its struct by less
+    /// than the record (105 to 111 bytes), and a public texture of more than one level, are
+    /// malformed and make nothing. Each texture made counts under its creator: made, mipmapped,
+    /// its descriptor's storage mode and its buffer a heap's.
+    #[test]
+    fn a_texture_over_a_buffer_is_made_by_its_levels_whatever_creator_it_names() {
+        let (p, device, mut dec) = creator_decoder();
+        let desc = |levels: u32| RgfxTextureDescriptor {
+            mipmap_level_count: levels,
+            ..surface_desc(80, (64, 64))
+        };
+        let public = RgfxTextureFromBufferCreator {
+            creator: RGFX_TEXTURE_CREATOR_PUBLIC,
+            descriptor_storage_mode: 0,
+            flags: 0,
+        };
+        let in_heap = RgfxTextureFromBufferCreator {
+            flags: RGFX_TEXTURE_CREATOR_IN_HEAP,
+            ..TILED_RECORD
+        };
+        let codes = [
+            "texture-over-buffer-made-unnamed",
+            "texture-over-buffer-mipmapped-unnamed",
+            "texture-over-buffer-made-tiled",
+            "texture-over-buffer-mipmapped-tiled",
+            "texture-over-buffer-asked-managed-tiled",
+            "texture-over-buffer-in-heap-tiled",
+            "texture-over-buffer-made-public",
+            "texture-over-buffer-asked-shared-public",
+        ];
+        let before = codes.map(crate::platform::counted);
+        let over = (10, 0, 64 * 4);
+        let made = |dec: &mut GraphicsDecoder<FakePlatform>, message: &[u8]| {
+            dec.decode(&device, message).unwrap()
+        };
+        assert_eq!(made(&mut dec, &from_buffer_message(11, over, desc(1), None)), Ok(()));
+        assert_eq!(made(&mut dec, &from_buffer_message(12, over, desc(3), None)), Ok(()));
+        let tiled_one = from_buffer_message(13, over, desc(1), Some(TILED_RECORD));
+        assert_eq!(made(&mut dec, &tiled_one), Ok(()));
+        let tiled_three = from_buffer_message(14, over, desc(3), Some(in_heap));
+        assert_eq!(made(&mut dec, &tiled_three), Ok(()));
+        let public_one = from_buffer_message(15, over, desc(1), Some(public));
+        assert_eq!(made(&mut dec, &public_one), Ok(()));
+        let log = p.call_log();
+        let (one, tiled) = (
+            "newTextureWithDescriptor:offset:bytesPerRow:",
+            "newTiledTextureWithDescriptor:offset:bytesPerRow:",
+        );
+        assert_eq!(log.calls_to(one).len(), 3);
+        assert_eq!(log.calls_to(tiled).len(), 2);
+
+        // Malformed, with nothing made: a record cut short, and a public texture of 3 levels.
+        for size in 105..112 {
+            let mut cut = from_buffer_message(16, over, desc(1), Some(TILED_RECORD));
+            cut.truncate(size);
+            cut[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+            assert_eq!(made(&mut dec, &cut), Err(DecodeError::Malformed), "{size} bytes");
+        }
+        let public_three = from_buffer_message(17, over, desc(3), Some(public));
+        assert_eq!(made(&mut dec, &public_three), Err(DecodeError::Malformed));
+        assert_eq!(log.calls_to(one).len(), 3);
+        assert_eq!(log.calls_to(tiled).len(), 2);
+        assert!(dec.object(context_obj(16)).is_none());
+        assert!(dec.object(context_obj(17)).is_none());
+
+        // Each made counted under its creator: two unnamed, one of 3 levels; two tiled, one of 3
+        // levels, both of a Managed descriptor, one over a heap's buffer; one public, of a Shared
+        // descriptor.
+        let after = codes.map(crate::platform::counted);
+        for ((code, before), (after, want)) in
+            (codes.iter().zip(before)).zip(after.into_iter().zip([2, 1, 2, 1, 2, 1, 1, 1]))
+        {
+            assert!(after >= before + want, "{code}: {before} then {after}");
+        }
+    }
+
+    /// A `TEXTURE_DID_MODIFY_DATA` with a cause is carried out as one of its struct alone (24
+    /// bytes, a guest that did not take `TEXTURE_CREATOR`): the platform's `didModifyData` of the
+    /// texture, once each. One past its struct by less than the cause (25 to 31 bytes) is
+    /// malformed and calls nothing. Each counts by its cause and its texture's creator, or as
+    /// unnamed.
+    #[test]
+    fn a_texture_s_modified_data_is_carried_out_alike_with_its_cause_or_none() {
+        let (p, device, mut dec) = creator_decoder();
+        let desc = surface_desc(80, (64, 64));
+        let tiled = from_buffer_message(11, (10, 0, 64 * 4), desc, Some(TILED_RECORD));
+        assert_eq!(dec.decode(&device, &tiled).unwrap(), Ok(()));
+        let replaced = RgfxTextureDidModifyDataCause {
+            cause: RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION,
+            ..TILED_DID_MODIFY_DATA
+        };
+        let codes = [
+            "texture-modified-unnamed",
+            "texture-modified-did-modify-data-tiled",
+            "texture-modified-replace-region-tiled",
+        ];
+        let before = codes.map(crate::platform::counted);
+        for cause in [None, Some(TILED_DID_MODIFY_DATA), Some(replaced)] {
+            let message = modified_message(11, cause);
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()), "{cause:?}");
+        }
+        let called = || p.call_log().calls_to("didModifyData").len();
+        assert_eq!(called(), 3);
+        for size in 25..32 {
+            let mut cut = modified_message(11, Some(TILED_DID_MODIFY_DATA));
+            cut.truncate(size);
+            cut[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+            assert_eq!(
+                dec.decode(&device, &cut).unwrap(),
+                Err(DecodeError::Malformed),
+                "{size} bytes"
+            );
+        }
+        assert_eq!(called(), 3);
+        let after = codes.map(crate::platform::counted);
+        for ((code, before), after) in codes.iter().zip(before).zip(after) {
+            assert!(after > before, "{code}: {before} then {after}");
+        }
     }
 }

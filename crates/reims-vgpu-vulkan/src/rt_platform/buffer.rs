@@ -3312,6 +3312,21 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         recorded_answer
     }
 
+    /// rt's answer for the buffer's bytes (rt's `Buffer::texture_copy_cause`, which makes
+    /// nothing, and which the make answers alike): `None` where the buffer holds no memory yet,
+    /// or rt cannot answer for the descriptor.
+    fn texture_lies_in_place(
+        &self,
+        descriptor: &RtObj<TextureFields>,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<bool> {
+        let made = self.rt.get()?;
+        let d = rt_texture_descriptor(&descriptor.desc()).ok()?;
+        let cause = made.texture_copy_cause(&d, offset, bytes_per_row).ok()?;
+        Some(cause.is_none())
+    }
+
     /// An exportable buffer's memory as a new opaque handle (`super::export`), a deferred one's
     /// made first where it is not yet (`super::export`, "Deferred exports"); `Err` for any other,
     /// and where rt refused the memory or its export.
