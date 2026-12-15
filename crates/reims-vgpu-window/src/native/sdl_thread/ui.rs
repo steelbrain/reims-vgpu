@@ -16,12 +16,16 @@
 //! sleeps a millisecond at a time (`EVENT_POLL_INTERVAL_NS`; read from its code,
 //! `src/events/SDL_events.c`). There the thread waits for work posted instead, up to [`WAIT_MS`],
 //! then hands over SDL's events of its wait, before the work runs. With no window open, the only
-//! SDL events handled here are the host's screens' changes: such a change is seen within a
-//! second, or before the next work posted (a window's opening among it). Nothing that ends the
-//! process or opens a window comes as an SDL event: SDL's signal handlers are off and its last
-//! window's close sends no quit (the settings below), the thread handles no quit event, a window
-//! opens through work posted, and the process ends through the host's exit, which this wait
-//! holds no step of (the exit gate, below).
+//! SDL events handled here are the host's screens' changes, which the snapshot below takes: a
+//! look at it off the UI thread while the thread waits there ([`screens`]) wakes the thread to
+//! hand over SDL's events, and waits for that, so it sees every change SDL has, as a look did
+//! while SDL looked for events every millisecond; the thread hands them over again where a look
+//! asked during a handover, so no look waits for one behind the work posted. Otherwise a change
+//! is taken within a second, or before the next work posted (a window's opening among it).
+//! Nothing that ends the process or opens a window comes as an SDL event: SDL's signal handlers
+//! are off and its last window's close sends no quit (the settings below), the thread handles no
+//! quit event, a window opens through work posted, and the process ends through the host's exit,
+//! which this wait holds no step of (the exit gate, below).
 //!
 //! **SDL's settings**, before its video starts: no signal handlers of its own (the host's stay
 //! the host's), the screen saver allowed (the windows keep the host from sleeping no more than
@@ -73,8 +77,13 @@
 //! **The host's screens** ([`screens`]): a snapshot the UI thread takes once SDL's video starts
 //! and again when SDL reports a screen added, removed, moved or changed. The main screen (SDL's
 //! primary display) comes first, then the others top to bottom, left to right. A look before the
-//! first snapshot starts the UI thread and waits for it, up to [`FIRST_SNAPSHOT`]; on the UI
-//! thread itself it never waits.
+//! first snapshot starts the UI thread and waits for it, up to [`FIRST_SNAPSHOT`]; a look off the
+//! UI thread while it waits for work with no window open has it hand over SDL's events first
+//! (its wait, above), waiting up to [`ASK_WAIT`], which a look meets only where the handover
+//! takes that long: SDL's pump held up by its window system (an X server or a Wayland compositor
+//! that does not answer), or the thread not run. With no window that handover reaches no window
+//! and calls none of the host's callbacks, so it waits for no lock a look's caller holds. On the
+//! UI thread itself a look never waits and never asks.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -87,7 +96,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_vulkan::core::rt::spawn_named;
-use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::os::OsThreads;
 use sdl3_sys::everything::*;
@@ -107,6 +116,10 @@ const FIRST_SNAPSHOT: Duration = Duration::from_secs(1);
 /// How long the UI thread waits at most, in SDL or for work (the module doc), before it looks at
 /// its work and SDL's events again, in ms.
 const WAIT_MS: i32 = 1000;
+
+/// How long a look at the host's screens off the UI thread waits at most for the UI thread to
+/// hand over SDL's events, while the thread waits for work with no window open (the module doc).
+const ASK_WAIT: Duration = Duration::from_millis(100);
 
 /// How long it waits at most while a window waits for the person's drag to end, in ms: the
 /// window takes whole steps of its shape at most this long after the drag ends
@@ -136,21 +149,36 @@ enum Phase {
     Failed,
 }
 
-/// The work posted and not run yet, with where SDL's video is.
+/// The work posted and not run yet, with where SDL's video is, and the looks at the host's
+/// screens that asked the UI thread for SDL's events (the module doc).
 struct Queue {
     phase: Phase,
     jobs: VecDeque<Job>,
+    /// The UI thread waits for work with no window open, or hands over SDL's events after that
+    /// wait ([`wait_for_work`]): a look at the host's screens asks it for SDL's events then.
+    waiting: bool,
+    /// How many looks at the host's screens have asked for SDL's events ([`ask_for_events`]).
+    asked: u64,
+    /// How many of them a handover of SDL's events that began after them answered.
+    answered: u64,
 }
 
 /// The queue.
 static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     phase: Phase::Idle,
     jobs: VecDeque::new(),
+    waiting: false,
+    asked: 0,
+    answered: 0,
 });
 
-/// Signalled as work is posted while SDL's video runs: the UI thread waits on it while SDL has no
-/// window (the module doc).
+/// Signalled as work is posted while SDL's video runs, or a look at the host's screens asks for
+/// SDL's events: the UI thread waits on it while SDL has no window (the module doc).
 static WORK: Condvar = Condvar::new();
+
+/// Signalled when the UI thread has answered the looks at the host's screens that asked for
+/// SDL's events.
+static ANSWERED: Condvar = Condvar::new();
 
 /// The event type the UI thread is woken with, once SDL has given one.
 static WAKE: AtomicU32 = AtomicU32::new(0);
@@ -235,14 +263,32 @@ fn wake() {
 }
 
 /// The host's screens (the module doc): the snapshot, waited for up to [`FIRST_SNAPSHOT`] where
-/// none is taken yet, off the UI thread. Empty where none comes.
+/// none is taken yet, off the UI thread, and taken after SDL's events are handed over where the
+/// UI thread waits for work with no window open. Empty where none comes.
 pub(crate) fn screens() -> Vec<HostScreen> {
     start();
+    if !on_ui_thread() {
+        ask_for_events();
+    }
     let mut screens = SCREENS.lock();
     if screens.is_none() && !on_ui_thread() {
         SCREENS_TAKEN.wait_for(&mut screens, FIRST_SNAPSHOT);
     }
     screens.clone().unwrap_or_default()
+}
+
+/// Where the UI thread waits for work with no window open, or hands over SDL's events after that
+/// wait, has it hand over SDL's events, and waits for that up to [`ASK_WAIT`] (the module doc).
+/// Off the UI thread, which answers.
+fn ask_for_events() {
+    let mut queue = QUEUE.lock();
+    if !queue.waiting {
+        return;
+    }
+    queue.asked += 1;
+    let ask = queue.asked;
+    WORK.notify_one();
+    ANSWERED.wait_while_for(&mut queue, |queue| queue.answered < ask, ASK_WAIT);
 }
 
 /// SDL's settings (the module doc).
@@ -426,19 +472,29 @@ fn wait_in_sdl() {
     }
 }
 
-/// Waits for work posted, up to [`WAIT_MS`], where SDL has no window and would look for events
-/// every millisecond (the module doc); then hands over SDL's events of the wait.
+/// Waits for work posted or a look at the host's screens, up to [`WAIT_MS`], where SDL has no
+/// window and would look for events every millisecond (the module doc); then hands over SDL's
+/// events of the wait, again until no look asked during a handover, and answers the looks.
 fn wait_for_work() {
-    {
-        let mut queue = QUEUE.lock();
-        if queue.jobs.is_empty() {
-            WORK.wait_for(
-                &mut queue,
-                Duration::from_millis(WAIT_MS.unsigned_abs().into()),
-            );
+    let mut queue = QUEUE.lock();
+    queue.waiting = true;
+    if queue.jobs.is_empty() {
+        WORK.wait_for(
+            &mut queue,
+            Duration::from_millis(WAIT_MS.unsigned_abs().into()),
+        );
+    }
+    loop {
+        let asked = queue.asked;
+        MutexGuard::unlocked(&mut queue, hand_over_events);
+        if queue.asked == asked {
+            break;
         }
     }
-    hand_over_events();
+    queue.answered = queue.asked;
+    queue.waiting = false;
+    drop(queue);
+    ANSWERED.notify_all();
 }
 
 /// Hands over the events SDL has queued, then ends the batch (`crate::sdl::shell::batch_over`),
@@ -825,6 +881,17 @@ mod tests {
         panic!("SDL's offscreen video did not start in 5 s");
     }
 
+    /// Waits for the UI thread to wait for work, with no window open, up to 5 s.
+    fn until_waiting() {
+        for _ in 0..5000 {
+            if QUEUE.lock().waiting {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the UI thread does not wait for work");
+    }
+
     /// Runs `test` again in a child, with `var` set to its name and SDL's offscreen driver named
     /// (`SDL_VIDEO_DRIVER`): the child's standard error, once it exited with 0.
     fn offscreen_child(test: &str, var: &str) -> String {
@@ -960,6 +1027,60 @@ mod tests {
         assert!(
             event < 100_000,
             "a display event taken {event} us after its push: {stderr}"
+        );
+    }
+
+    /// With no window open, a look at the host's screens off the UI thread has the thread hand
+    /// over SDL's events first, so it sees a change of the screens SDL has at once, as when SDL
+    /// looked for events every millisecond, and not at the thread's next look, up to a second
+    /// later (the module doc). In a child, on SDL's offscreen driver, as SDL's video is the
+    /// process's
+    #[test]
+    fn with_no_window_open_a_look_at_the_screens_sees_a_change_sdl_has() {
+        use reims_vgpu_vulkan::core::platform::os::Clock as _;
+        use reims_vgpu_vulkan::os::OsClock;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            with_no_window_open_a_look_at_the_screens_sees_a_change_sdl_has";
+        const CHILD: &str = "RVG_UI_SCREENS_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            let clock = OsClock::new();
+            serve_offscreen();
+            until_waiting();
+            let first = screens().len();
+            say(&format!("the first snapshot's screens: {first}"));
+            until_waiting();
+            // A snapshot behind SDL's events: no screens, where SDL now has a screen added.
+            *SCREENS.lock() = Some(Vec::new());
+            // SAFETY: an all-zero event is a valid one to fill; SDL copies it into its queue,
+            // from any thread.
+            unsafe {
+                let mut event: SDL_Event = std::mem::zeroed();
+                event.r#type = SDL_EVENT_DISPLAY_ADDED.0;
+                SDL_PushEvent(&mut event);
+            }
+            let asked = clock.now_mono();
+            let seen = screens().len();
+            let took = clock.now_mono().saturating_duration_since(asked);
+            let us = took.as_micros();
+            say(&format!("no window, screens after a change: {seen}"));
+            say(&format!("no window, screens() answered after us: {us}"));
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = offscreen_child(TEST, CHILD);
+        let first = figure(&stderr, "the first snapshot's screens: ");
+        let seen = figure(&stderr, "no window, screens after a change: ");
+        let took = figure(&stderr, "no window, screens() answered after us: ");
+        say(&format!(
+            "no window: screens() answered {took} us after its call, {seen} screens seen \
+             ({first} at the first snapshot)"
+        ));
+        assert!(first > 0, "SDL's offscreen driver lists a screen: {stderr}");
+        assert_eq!(seen, first, "the change SDL has seen: {stderr}");
+        assert!(
+            took < ASK_WAIT.as_micros(),
+            "screens() answered {took} us after its call: {stderr}"
         );
     }
 
