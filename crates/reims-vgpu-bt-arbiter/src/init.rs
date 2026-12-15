@@ -16,6 +16,9 @@
 //! chip that fails it has taken out of both stacks' LE features, and on LE 1M, which a chip
 //! that fails it has its scans made with the legacy commands.
 //!
+//! Beside its commands, the arbiter asks R's driver about R's USB alternate settings
+//! ([`crate::drv`]); the kernel answers that at once, and the init ends once it did.
+//!
 //! The init is a fixed list of steps, one command each at most, so it ends after at most
 //! [`STEPS`] of R's answers.
 
@@ -216,6 +219,8 @@ impl Step {
                         c.clear(op);
                     }
                 }
+                // R's version came before: its company's rules apply.
+                c.company_rules();
             }
             Step::Features => {
                 needed("R answered no features")?;

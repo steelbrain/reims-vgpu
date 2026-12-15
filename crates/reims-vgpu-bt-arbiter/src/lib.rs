@@ -9,8 +9,9 @@
 //! - H ([`End::Host`]), the controller the host's stack sees;
 //! - G ([`End::Guest`]), the controller the guest's stack sees through its controller model.
 //!
-//! It initialises R itself ([`init`]), answers H and G as two controllers with R's features
-//! ([`claims`]), and arbitrates R between them:
+//! It initialises R itself ([`init`]), asking R's driver about R's USB alternate settings too
+//! ([`drv`]), answers H and G as two controllers with R's features ([`claims`]), and arbitrates
+//! R between them:
 //! - commands go onto R one at a time, the host's first ([`arbiter`]), each stack given one
 //!   command credit;
 //! - every connection handle has one owner ([`owners`]): a stack's command or data naming
@@ -56,6 +57,7 @@ pub mod claims;
 pub mod classify;
 pub mod conn;
 mod counts;
+pub mod drv;
 pub mod hci;
 pub mod init;
 pub mod lists;

@@ -1,4 +1,4 @@
-use super::{advertising, csr_clone};
+use super::{COMPANIES, Claims, ENHANCED_SETUP, advertising, company, csr_clone};
 
 /// A version answer: HCI version, revision, LMP version (the HCI one again), company and LMP
 /// subversion.
@@ -54,4 +54,64 @@ fn advertising_commands_are_legacy_extended_and_periodic() {
     for op in [0x2005_u16, 0x200b, 0x200c, 0x2041, 0x2042, 0x2043, 0x0c1a] {
         assert!(!advertising(op), "{op:#06x}");
     }
+}
+
+/// The company rules are one table, one row per company, each with the kernel's rule it follows
+/// and marked inferred; a company with no row has none.
+#[test]
+fn company_rules_are_one_table_of_inferred_rows() {
+    let ids: Vec<u16> = COMPANIES.iter().map(|c| c.id).collect();
+    assert_eq!(ids, vec![70, 29, 69, 93]);
+    for c in &COMPANIES {
+        assert!(c.source.starts_with("btusb.c:"), "{}", c.name);
+        assert!(c.inferred, "{}", c.name);
+        assert_eq!(company(c.id), Some(c));
+    }
+    for id in [70, 29, 69] {
+        assert!(!company(id).unwrap().enhanced_setup, "{id}");
+    }
+    assert!(company(93).unwrap().enhanced_setup);
+    for id in [0, 2, 15, 0xffff] {
+        assert_eq!(company(id), None, "{id}");
+    }
+}
+
+/// Claims of R with every command and the version of `company`, its rules applied.
+fn ruled(company: u16) -> Claims {
+    let mut c = Claims {
+        version: version(0x0c, 0x0100, company, 0x0100),
+        commands: [0xff; 64],
+        ..Claims::default()
+    };
+    c.company_rules();
+    c
+}
+
+/// Enhanced Setup Synchronous Connection is kept only for a company whose row keeps it; a
+/// company with no row gets the conservative claim, and nothing else is taken out.
+#[test]
+fn enhanced_setup_is_kept_only_by_a_row_that_keeps_it() {
+    assert!(ruled(93).has(ENHANCED_SETUP));
+    for id in [70, 29, 69, 2, 15, 0xffff] {
+        let c = ruled(id);
+        assert!(!c.has(ENHANCED_SETUP), "{id}");
+        let mut want = [0xffu8; 64];
+        want[29] &= !0x08;
+        assert_eq!(c.commands, want, "{id}");
+    }
+}
+
+/// Narrowband takes transparent SCO out of page 0 alone.
+#[test]
+fn narrowband_takes_out_transparent_sco_alone() {
+    let mut c = Claims {
+        features: [[0xff; 8]; 3],
+        ..Claims::default()
+    };
+    assert!(c.transparent());
+    c.narrowband();
+    assert!(!c.transparent());
+    let mut want = [[0xffu8; 8]; 3];
+    want[0][2] = 0xf7;
+    assert_eq!(c.features, want);
 }

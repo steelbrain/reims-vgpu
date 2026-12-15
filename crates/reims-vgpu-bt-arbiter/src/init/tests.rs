@@ -1,9 +1,11 @@
 use crate::arbiter::{End, NOT_SHARED, Stack};
 use crate::bits;
-use crate::claims::CLONE_LOCKS;
+use crate::claims::{CLONE_LOCKS, ENHANCED_SETUP};
+use crate::drv;
 use crate::hci::{self, Command};
 use crate::rig::{Rig, answers};
 use crate::virt::Caps;
+use reims_vgpu_wireless::bluetooth::h4;
 
 /// The init's commands over a virtual R with the default capabilities, in order: the reset, the
 /// reads (two extended feature pages, the advertising sets and their data's length), the list
@@ -257,4 +259,154 @@ fn feature_pages_past_the_kept_or_failed_are_not_told() {
     assert!(failing.a.ready());
     assert_eq!(failing.host(0x1004, &[1])[2], 1);
     assert_eq!(failing.host(0x1004, &[2])[0], 0x12);
+}
+
+/// Caps of an R whose version answer names `company`.
+fn of_company(company: u16) -> Caps {
+    let mut version = Caps::default().version;
+    version[4..6].copy_from_slice(&company.to_le_bytes());
+    Caps {
+        version,
+        ..Caps::default()
+    }
+}
+
+/// The kernel's driver sets MediaTek's and Qualcomm's chips up with no Enhanced Setup
+/// Synchronous Connection (btusb.c:4269, 3714-3717): an R whose version answer names their
+/// company is not told to the host to have it either, so the host's stack sets its SCO links
+/// up with the plain command; the rest of R's commands are told.
+#[test]
+fn enhanced_setup_is_not_told_for_mediatek_or_qualcomm() {
+    for company in [70, 29, 69] {
+        let mut rig = ready(of_company(company));
+        assert!(rig.a.ready(), "{company}");
+        let host = told(&mut rig, Stack::Host);
+        assert!(!bits::has(&host, ENHANCED_SETUP), "{company}");
+        assert!(bits::has(&host, 0x041d), "{company}");
+    }
+}
+
+/// An R whose company has no row in the table of company rules gets the conservative claim,
+/// never a guess: it is not told to the host to have Enhanced Setup Synchronous Connection.
+#[test]
+fn enhanced_setup_is_not_told_for_a_company_with_no_row() {
+    for company in [2, 15, 0xffff] {
+        let mut rig = ready(of_company(company));
+        assert!(rig.a.ready(), "{company}");
+        let host = told(&mut rig, Stack::Host);
+        assert!(!bits::has(&host, ENHANCED_SETUP), "{company}");
+    }
+}
+
+/// Realtek's row keeps Enhanced Setup Synchronous Connection, on which the kernel sets no quirk
+/// for Realtek's chips (btusb.c:4328-4338).
+#[test]
+fn enhanced_setup_is_told_for_realtek() {
+    let mut rig = ready(of_company(93));
+    let host = told(&mut rig, Stack::Host);
+    assert!(bits::has(&host, ENHANCED_SETUP));
+}
+
+/// Caps of an R on btusb whose USB isochronous interface has `alts`.
+fn on_btusb(alts: &'static [u8]) -> Caps {
+    Caps {
+        driver: "btusb",
+        alts,
+        ..Caps::default()
+    }
+}
+
+/// Whether `stack` is told R has transparent SCO (LMP features page 0, octet 2, bit 3).
+fn transparent(rig: &mut Rig, stack: Stack) -> bool {
+    let answer = rig.send(stack, 0x1003, &[]);
+    assert_eq!(answer.first(), Some(&hci::SUCCESS));
+    answer[3] & 0x08 != 0
+}
+
+/// Alternate settings without wideband speech's (6): all but 6, Realtek's 3 among them, and
+/// the fewest.
+const NO_6: [&[u8]; 3] = [&[0, 1, 2, 3, 4, 5], &[0, 1, 3], &[0, 1]];
+
+/// Narrowband over garble: on an R on USB whose alternate settings lack wideband speech's (6),
+/// neither stack is told of transparent SCO, so the host's calls run on narrowband speech
+/// rather than on wideband speech that can garble; R's driver was asked its name and then its
+/// settings, once each.
+#[test]
+fn transparent_sco_is_not_told_without_alternate_setting_6() {
+    for alts in NO_6 {
+        let mut rig = ready(on_btusb(alts));
+        assert!(rig.a.ready(), "{alts:?}");
+        assert_eq!(
+            rig.r.drv,
+            vec![drv::READ_INFO, drv::SUPPORTED_ALTSETTINGS],
+            "{alts:?}"
+        );
+        assert!(!transparent(&mut rig, Stack::Host), "{alts:?}");
+        assert!(!transparent(&mut rig, Stack::Guest), "{alts:?}");
+        assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+    }
+}
+
+/// An R with wideband speech's setting, one on btusb with no isochronous interface, one whose
+/// driver is not btusb and one whose driver has no HCI Drv keep transparent SCO; only btusb is
+/// asked its settings.
+#[test]
+fn transparent_sco_is_kept_with_setting_6_or_off_btusb() {
+    let cases: [(Caps, &[u16]); 4] = [
+        (on_btusb(&[0, 1, 2, 3, 4, 5, 6]), &[0x0000, 0x0400]),
+        (on_btusb(&[]), &[0x0000, 0x0400]),
+        (
+            Caps {
+                driver: "btintel_pcie",
+                alts: &[0, 1],
+                ..Caps::default()
+            },
+            &[0x0000],
+        ),
+        (Caps::default(), &[0x0000]),
+    ];
+    for (caps, asked) in cases {
+        let mut rig = ready(caps);
+        assert!(rig.a.ready(), "{caps:?}");
+        assert_eq!(rig.r.drv, asked, "{caps:?}");
+        assert!(transparent(&mut rig, Stack::Host), "{caps:?}");
+        assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+    }
+}
+
+/// The init ends only once R's driver answered: with its answer held back, R answered every
+/// init command and the arbiter is still not ready; it is once the answer comes, and takes it
+/// into what the stacks are told.
+#[test]
+fn the_init_ends_only_once_rs_driver_answered() {
+    let mut rig = Rig::new(on_btusb(&[0, 1, 2, 3, 4, 5]));
+    let mut held = Vec::new();
+    loop {
+        let mut moved = false;
+        while let Some(p) = rig.a.next_packet(End::Real) {
+            if p.first() == Some(&h4::DRV) {
+                held.push(p);
+            } else {
+                rig.r.input(&p);
+            }
+            moved = true;
+        }
+        while let Some(p) = rig.r.next_packet() {
+            rig.a.input(End::Real, &p);
+            moved = true;
+        }
+        if !moved {
+            break;
+        }
+    }
+    assert_eq!(held, vec![drv::command(drv::READ_INFO, &[])]);
+    assert_eq!(rig.r.commands, INIT[..INIT.len() - 1]);
+    assert!(!rig.a.ready());
+    for p in held {
+        rig.r.input(&p);
+    }
+    rig.settle();
+    assert!(rig.a.ready());
+    assert_eq!(rig.r.commands, INIT);
+    assert!(!transparent(&mut rig, Stack::Host));
 }

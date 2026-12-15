@@ -21,6 +21,7 @@ const RUN_2: (u16, u16, usize) = (0x2025, 0x204e, 273);
 const SINGLE: &[(u16, usize, u8)] = &[
     (0x0406, 0, 0x20),  // Disconnect
     (0x041d, 2, 0x80),  // Read Remote Version Information
+    (0x043d, 29, 0x08), // Enhanced Setup Synchronous Connection
     (0x0c0d, 6, 0x20),  // Read Stored Link Key
     (0x0c11, 6, 0x40),  // Write Stored Link Key: between the read's bit and the delete's
     (0x0c12, 6, 0x80),  // Delete Stored Link Key
@@ -83,6 +84,8 @@ mod tests {
         let tested: &[(u16, usize, u8)] = &[
             (0x0406, 0, 0x20),
             (0x041d, 2, 0x80),
+            // enhanced_sync_conn_capable (include/net/bluetooth/hci_core.h:2010-2012).
+            (0x043d, 29, 0x08),
             (0x0c0d, 6, 0x20),
             (0x0c12, 6, 0x80),
             (0x0c25, 9, 0x04),

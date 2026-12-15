@@ -9,6 +9,11 @@
 //! - neither is told of a command R claims and then fails at the arbiter's init, which is how
 //!   the arbiter learns, from R's own answers, what the kernel's driver keeps from a chip by a
 //!   quirk;
+//! - neither is told of Enhanced Setup Synchronous Connection unless R's company, as R's own
+//!   version answer names it, has a row in the one table of company rules ([`COMPANIES`]) that
+//!   keeps it;
+//! - neither is told of transparent SCO where R's USB alternate settings lack wideband speech's
+//!   ([`crate::drv::narrowband`]);
 //! - the guest is told only of the commands it may send: the reads answered here and the
 //!   commands on a link of its own.
 //!
@@ -35,6 +40,80 @@ pub const STORED_KEYS: [u16; 3] = [0x0c0d, 0x0c11, 0x0c12];
 /// keeps from one by its quirks (btusb.c, the fake-CSR quirks): Read Voice Setting, Read Page
 /// Scan Type, and the default erroneous data reporting's read and write.
 pub const CLONE_LOCKS: [u16; 4] = [0x0c25, 0x0c46, 0x0c5a, 0x0c5b];
+
+/// Enhanced Setup Synchronous Connection, which the host's stack sends for a SCO link where R
+/// has it (enhanced_sync_conn_capable, include/net/bluetooth/hci_core.h:2010-2012), and the
+/// plain Setup Synchronous Connection where it does not.
+pub const ENHANCED_SETUP: u16 = 0x043d;
+
+/// Transparent Synchronous Data, the LMP feature (page 0, octet 2, bit 3: LMP_TRANSPARENT,
+/// include/net/bluetooth/hci.h:589) without which the host's stack refuses wideband speech
+/// (net/bluetooth/sco.c:344).
+const TRANSPARENT: u8 = 0x08;
+
+/// A company's row in the table of company rules: what the kernel's driver does for that
+/// company's chips that the stacks are to be told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Company {
+    /// The company identifier, as R's version answer names it (Read Local Version
+    /// Information's Company_Identifier, the Bluetooth SIG's assigned number).
+    pub id: u16,
+    /// The company's name.
+    pub name: &'static str,
+    /// Whether the stacks are told of Enhanced Setup Synchronous Connection where R has it.
+    pub enhanced_setup: bool,
+    /// The kernel's rule this row follows (Linux v7.2, drivers/bluetooth/btusb.c).
+    pub source: &'static str,
+    /// Whether the match of the company to the chips the kernel's rule is for is inferred: the
+    /// kernel keys its rule on the chip's USB ids, not on the company it answers. A row stays
+    /// inferred until tier 2 or a real adapter shows it.
+    pub inferred: bool,
+}
+
+/// The one table of company rules, keyed by the company R's own version answer names (a
+/// controller's standard answer over the protocol, the key the kernel's own drivers set: btusb.c
+/// gives MediaTek's chips manufacturer 70, btusb.c:4265). A company with no row gets the
+/// conservative claims, never a guess: no Enhanced Setup Synchronous Connection, so the host's
+/// stack sets its SCO links up with the plain command, as the kernel does under
+/// HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN.
+pub static COMPANIES: [Company; 4] = [
+    Company {
+        id: 70,
+        name: "MediaTek",
+        enhanced_setup: false,
+        source: "btusb.c:4269: HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN for BTUSB_MEDIATEK",
+        inferred: true,
+    },
+    Company {
+        id: 29,
+        name: "Qualcomm",
+        enhanced_setup: false,
+        source: "btusb.c:3714-3717: HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN in \
+                 btusb_setup_qca, \"doesn't seem to work with the likes of HSP/HFP mSBC\"",
+        inferred: true,
+    },
+    Company {
+        id: 69,
+        name: "Qualcomm Atheros",
+        enhanced_setup: false,
+        source: "btusb.c:3714-3717: HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN in \
+                 btusb_setup_qca, \"doesn't seem to work with the likes of HSP/HFP mSBC\"",
+        inferred: true,
+    },
+    Company {
+        id: 93,
+        name: "Realtek",
+        enhanced_setup: true,
+        source: "btusb.c:4328-4338: BTUSB_REALTEK sets no quirk on the enhanced setup; its \
+                 wideband rule is an alternate setting's, BTUSB_USE_ALT3_FOR_WBS",
+        inferred: true,
+    },
+];
+
+/// The row of `id` in the table of company rules, where it has one.
+pub fn company(id: u16) -> Option<&'static Company> {
+    COMPANIES.iter().find(|c| c.id == id)
+}
 
 /// The reads the arbiter answers the host from its claims.
 const HOST_READS: [u16; 12] = [
@@ -261,6 +340,32 @@ impl Claims {
     /// Whether R is an unbranded clone of a CSR controller ([`csr_clone`]).
     pub fn csr_clone(&self) -> bool {
         csr_clone(&self.version)
+    }
+
+    /// R's company, as its version answer names it.
+    pub fn company(&self) -> u16 {
+        u16_at(&self.version, 4)
+    }
+
+    /// Takes out what R's company's row does not keep, or what a company with no row is not
+    /// told ([`COMPANIES`]): Enhanced Setup Synchronous Connection.
+    pub(crate) fn company_rules(&mut self) {
+        if !company(self.company()).is_some_and(|c| c.enhanced_setup) {
+            self.clear(ENHANCED_SETUP);
+        }
+    }
+
+    /// Whether the stacks are told R has transparent SCO, which wideband speech needs.
+    pub fn transparent(&self) -> bool {
+        self.feature(0, 2) & TRANSPARENT != 0
+    }
+
+    /// Takes transparent SCO out of the features both stacks are told: R's USB alternate
+    /// settings lack wideband speech's ([`crate::drv::narrowband`]).
+    pub(crate) fn narrowband(&mut self) {
+        if let Some(o) = self.features.first_mut().and_then(|p| p.get_mut(2)) {
+            *o &= !TRANSPARENT;
+        }
     }
 
     /// Whether R has `opcode`, as the arbiter now knows: R said so and has not failed it.

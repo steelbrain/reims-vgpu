@@ -3,10 +3,12 @@ use super::{
     STACK_CREDITS, Stack,
 };
 use crate::bits;
+use crate::drv;
 use crate::hci;
 use crate::rig::Rig;
 use crate::scan::SEEN;
 use crate::virt::Caps;
+use reims_vgpu_wireless::bluetooth::h4;
 
 const GUEST_HANDLE: u16 = 0x0001;
 const HOST_HANDLE: u16 = 0x0002;
@@ -414,8 +416,14 @@ fn random_bytes_on_every_end_never_panic() {
             let len = usize::try_from(rng.below(300)).unwrap();
             bytes.extend((0..len).map(|_| rng.step() as u8));
         } else {
-            let kind = [hci::COMMAND, hci::ACL, hci::SCO, hci::EVENT, hci::ISO]
-                [usize::try_from(rng.below(5)).unwrap()];
+            let kind = match rng.below(6) {
+                0 => hci::COMMAND,
+                1 => hci::ACL,
+                2 => hci::SCO,
+                3 => hci::EVENT,
+                4 => hci::ISO,
+                _ => h4::DRV,
+            };
             let len = usize::try_from(rng.below(40)).unwrap();
             bytes.push(kind);
             match kind {
@@ -451,6 +459,19 @@ fn random_bytes_on_every_end_never_panic() {
                     bytes.extend_from_slice(&(rng.below(4) as u16).to_le_bytes());
                     bytes.extend_from_slice(&(len as u16).to_le_bytes());
                 }
+                h4::DRV => {
+                    // A driver's answer to Read Info or Supported Altsettings, or a command.
+                    bytes.extend_from_slice(&(rng.below(2) as u16).to_le_bytes());
+                    bytes.extend_from_slice(&(len as u16).to_le_bytes());
+                    let ops = [drv::READ_INFO, drv::SUPPORTED_ALTSETTINGS];
+                    let op = ops[usize::try_from(rng.below(2)).unwrap()];
+                    if len >= 2 {
+                        bytes.extend_from_slice(&op.to_le_bytes());
+                        bytes.extend((2..len).map(|_| rng.below(8) as u8));
+                        a.input(end, &bytes);
+                        continue;
+                    }
+                }
                 _ => {
                     bytes.extend_from_slice(&(rng.below(4) as u16).to_le_bytes());
                     bytes.push(len as u8);
@@ -479,4 +500,36 @@ fn random_bytes_on_every_end_never_panic() {
         assert!(a.scans.host.seen.len() <= SEEN && a.scans.guest.seen.len() <= SEEN);
         assert!(a.scripts.host.len() <= SCRIPT_STEPS && a.scripts.guest.len() <= SCRIPT_STEPS);
     }
+}
+
+/// R's driver is the arbiter's alone to ask: a driver packet from either stack never reaches R,
+/// is answered by nothing, and is counted.
+#[test]
+fn driver_packets_from_the_stacks_never_reach_r() {
+    let mut a = arbiter();
+    let read_info = [h4::DRV, 0x00, 0x00, 0x00, 0x00];
+    a.input(End::Host, &read_info);
+    a.input(End::Guest, &read_info);
+    a.input(End::Guest, &[h4::DRV, 0x01, 0x04, 0x01, 0x00, 6]);
+    assert!(a.next_packet(End::Real).is_none());
+    assert!(a.next_packet(End::Host).is_none());
+    assert!(a.next_packet(End::Guest).is_none());
+    assert_eq!(a.count("a driver packet from H, dropped"), 1);
+    assert_eq!(a.count("a driver packet from G, dropped"), 2);
+}
+
+/// A driver packet from R that answers no question of the arbiter's changes nothing and is
+/// counted.
+#[test]
+fn a_driver_packet_from_r_to_no_question_is_counted() {
+    let mut a = arbiter();
+    let before = a.claims().cloned();
+    a.input(
+        End::Real,
+        &[h4::DRV, 0x00, 0x00, 0x03, 0x00, 0x01, 0x04, 0x00],
+    );
+    assert_eq!(a.count(drv::NO_QUESTION), 1);
+    assert_eq!(a.claims().cloned(), before);
+    assert!(a.ready());
+    assert!(a.next_packet(End::Real).is_none());
 }

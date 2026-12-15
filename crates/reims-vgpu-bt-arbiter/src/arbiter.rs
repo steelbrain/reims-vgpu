@@ -44,6 +44,7 @@ use crate::claims::{self, Claims};
 use crate::classify::{self, Class};
 use crate::conn;
 use crate::counts::Counts;
+use crate::drv::{self, Driver};
 use crate::hci::{self, Command, Event};
 use crate::init::Init;
 use crate::lists::{List, MAX_LIST};
@@ -424,6 +425,8 @@ pub struct Arbiter {
     real_credits: u8,
     /// The arbiter's init of R, while it runs.
     init: Option<Init>,
+    /// R's driver, as its answers to the arbiter's questions left it.
+    driver: Driver,
     /// What the init learned of R, once it ended.
     claims: Option<Claims>,
     /// Why R could not be shared, if it could not.
@@ -492,10 +495,11 @@ pub struct Arbiter {
 }
 
 impl Arbiter {
-    /// An arbiter with nothing queued and no handle owned, its init's first command (a Reset)
-    /// waiting for R.
+    /// An arbiter with nothing queued and no handle owned, its first question to R's driver and
+    /// its init's first command (a Reset) waiting for R.
     pub fn new(config: Config) -> Arbiter {
         let splitter = Splitter::new(Limits::SPEC);
+        let (driver, ask) = Driver::start();
         let mut a = Arbiter {
             config,
             splitters: PerEnd {
@@ -515,6 +519,7 @@ impl Arbiter {
             in_flight: None,
             real_credits: 1,
             init: Some(Init::new()),
+            driver,
             claims: None,
             refused: None,
             counts: Counts::default(),
@@ -548,6 +553,9 @@ impl Arbiter {
             held: Table::new(0),
             ended_first: Table::new(0),
         };
+        if !a.send(End::Real, ask) {
+            a.refuse_r("R's queue had no room for the arbiter's init");
+        }
         a.pump();
         a
     }
@@ -676,6 +684,11 @@ impl Arbiter {
                     .counts
                     .note("SCO or ISO data from G, dropped: the host's alone"),
             },
+            // R's driver is the arbiter's to ask; neither stack's kernel side sends one.
+            h4::DRV => self.counts.note(match stack {
+                Stack::Host => "a driver packet from H, dropped",
+                Stack::Guest => "a driver packet from G, dropped",
+            }),
             _ => self.counts.note(match stack {
                 Stack::Host => "an event from H, dropped",
                 Stack::Guest => "an event from G, dropped",
@@ -748,6 +761,12 @@ impl Arbiter {
                     return;
                 }
                 let Some(command) = init.next_command() else {
+                    if !self.driver.known() {
+                        // R's driver answers each question as the kernel takes it, ahead of R's
+                        // answers to the commands after it: its answers come before the init's
+                        // last, and the init ends with them.
+                        return;
+                    }
                     let claims = self.init.take().map(Init::claims);
                     self.ready_up(claims);
                     continue;
@@ -788,10 +807,13 @@ impl Arbiter {
         self.scripts.host.pop().or_else(|| self.scripts.guest.pop())
     }
 
-    /// The init ended with `claims`: the arbiter's maps are made to R's sizes, and R's LE event
-    /// mask is given the events the arbiter routes by.
-    fn ready_up(&mut self, claims: Option<Claims>) {
-        if let Some(c) = &claims {
+    /// The init ended with `claims`: what R's driver told is taken into them, the arbiter's maps
+    /// are made to R's sizes, and R's LE event mask is given the events the arbiter routes by.
+    fn ready_up(&mut self, mut claims: Option<Claims>) {
+        if let Some(c) = claims.as_mut() {
+            if drv::narrowband(self.driver.alts()) {
+                c.narrowband();
+            }
             self.sets = Sets::new(c.sets);
             self.held = Table::new(usize::from(c.sets));
             self.ended_first = Table::new(usize::from(c.sets));
@@ -1051,6 +1073,15 @@ impl Arbiter {
             hci::SCO | hci::ISO => {
                 self.send(End::Host, h4::packet(kind, bytes));
             }
+            h4::DRV => match self.driver.answered(bytes) {
+                Ok(Some(ask)) => {
+                    if !self.send(End::Real, ask) {
+                        self.driver = Driver::Known(None);
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => self.counts.note(why),
+            },
             _ => self.counts.note("a command from R, dropped"),
         }
     }

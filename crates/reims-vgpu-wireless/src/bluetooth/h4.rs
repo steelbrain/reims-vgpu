@@ -3,6 +3,9 @@
 //! [`SCO`], [`EVENT`], [`ISO`]), and its header says how long it is. The stream has no other
 //! framing, so a byte that names no kind where a packet should start cannot be framed: the
 //! framer drops it ([`Packet::Unframed`]) and reads the next byte as a packet's start.
+//!
+//! A Linux HCI user channel carries one kind more, [`DRV`], between its user and the
+//! controller's driver; only the [`Splitter`], which frames an arbiter's streams, takes it.
 
 /// The kind byte of a command, host to controller.
 pub const COMMAND: u8 = 0x01;
@@ -14,6 +17,11 @@ pub const SCO: u8 = 0x03;
 pub const EVENT: u8 = 0x04;
 /// The kind byte of ISO data.
 pub const ISO: u8 = 0x05;
+/// The kind byte of a driver packet on a Linux HCI user channel (HCI_DRV_PKT, Linux's
+/// include/net/bluetooth/hci.h): a command to the controller's driver, which the kernel answers
+/// itself, or its answer. Its header is a two-byte opcode and a two-byte length. It is no kind of
+/// H4 between a host and a controller.
+pub const DRV: u8 = 0xf1;
 
 /// A packet the host sent, as far as the model reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,12 +56,21 @@ fn header_len(kind: u8) -> Option<usize> {
     }
 }
 
+/// The length of the header that follows the kind byte `kind` in a [`Splitter`]'s stream, which
+/// takes driver packets too.
+fn split_header_len(kind: u8) -> Option<usize> {
+    match kind {
+        DRV => Some(4),
+        _ => header_len(kind),
+    }
+}
+
 /// The length of the payload a header of `kind` gives.
 fn payload_len(kind: u8, header: &[u8]) -> usize {
     let byte = |i: usize| usize::from(header.get(i).copied().unwrap_or(0));
     match kind {
         COMMAND | SCO => byte(2),
-        ACL => byte(2) | (byte(3) << 8),
+        ACL | DRV => byte(2) | (byte(3) << 8),
         // An ISO header's length is its low 14 bits.
         ISO => (byte(2) | (byte(3) << 8)) & 0x3fff,
         _ => byte(1),
@@ -196,7 +213,8 @@ pub fn event(code: u8, params: &[u8]) -> Vec<u8> {
 }
 
 /// The longest payload a [`Splitter`] keeps of each kind of packet, in bytes. Each is at most what
-/// its kind's header can give (volume 4, part E, 5.4): [`Limits::SPEC`].
+/// its kind's header can give (volume 4, part E, 5.4; a driver packet's, Linux's
+/// include/net/bluetooth/hci_drv.h): [`Limits::SPEC`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// A command's parameters.
@@ -209,18 +227,21 @@ pub struct Limits {
     pub event: usize,
     /// An ISO data packet's payload.
     pub iso: usize,
+    /// A driver packet's payload.
+    pub drv: usize,
 }
 
 impl Limits {
     /// The most each kind's header can give: a command's, a SCO packet's and an event's one-byte
-    /// length (255), an ACL packet's two-byte length (65535), and an ISO packet's 14-bit length
-    /// (16383).
+    /// length (255), an ACL packet's and a driver packet's two-byte length (65535), and an ISO
+    /// packet's 14-bit length (16383).
     pub const SPEC: Limits = Limits {
         command: 255,
         acl: 0xffff,
         sco: 255,
         event: 255,
         iso: 0x3fff,
+        drv: 0xffff,
     };
 
     /// The limit for packets of `kind`, or 0 for a byte that names no kind.
@@ -231,6 +252,7 @@ impl Limits {
             SCO => self.sco,
             EVENT => self.event,
             ISO => self.iso,
+            DRV => self.drv,
             _ => 0,
         }
     }
@@ -298,10 +320,11 @@ enum SplitState {
 }
 
 /// The framer of a stream that carries every kind of packet both ways (an arbiter's, between a
-/// controller and its hosts): it keeps each whole packet whose payload is within its kind's
-/// limit, and skips any longer one by its header's length. It holds at most one packet: a header
-/// (at most 4 bytes) and a payload of at most its kind's limit, which is at most what the header
-/// can give ([`Limits::SPEC`]), so no stream grows it further.
+/// controller and its hosts), a Linux user channel's driver packets ([`DRV`]) among them: it
+/// keeps each whole packet whose payload is within its kind's limit, and skips any longer one by
+/// its header's length. It holds at most one packet: a header (at most 4 bytes) and a payload of
+/// at most its kind's limit, which is at most what the header can give ([`Limits::SPEC`]), so no
+/// stream grows it further.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Splitter {
     limits: Limits,
@@ -340,7 +363,7 @@ impl Splitter {
     /// Takes one byte; what it ends, if it ends something.
     pub fn push(&mut self, byte: u8) -> Option<Split> {
         match std::mem::take(&mut self.state) {
-            SplitState::Idle => match header_len(byte) {
+            SplitState::Idle => match split_header_len(byte) {
                 Some(_) => {
                     self.state = SplitState::Header {
                         kind: byte,
@@ -352,7 +375,7 @@ impl Splitter {
             },
             SplitState::Header { kind, mut have } => {
                 have.push(byte);
-                let header = header_len(kind).unwrap_or(0);
+                let header = split_header_len(kind).unwrap_or(0);
                 if have.len() < header {
                     self.state = SplitState::Header { kind, have };
                     return None;

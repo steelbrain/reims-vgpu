@@ -17,6 +17,10 @@
 //!   not ask for the enhanced connection events gets the legacy one;
 //! - at most its ACL buffers held: data past them is a violation the test sees.
 //!
+//! Its driver packets are answered as the kernel answers them on a user channel, at once and
+//! ahead of its answers to the commands after them: by btusb's HCI Drv where its driver is
+//! btusb, and Unknown Command where its driver has none.
+//!
 //! The air holds virtual peers: advertisers (a keyboard reconnecting, a phone), each with an
 //! address and whether it takes connections. Every frame the controller puts on the air is
 //! logged with the address it carries (its advertising sets', its scan requests', its connection
@@ -88,6 +92,12 @@ pub struct Caps {
     /// Whether it takes the legacy scanning and creation commands beside its extended
     /// advertising, as a chip whose extended scanning or creation is broken does.
     pub legacy_in_extended: bool,
+    /// The name its driver answers HCI Drv's Read Info with; empty for a driver with no HCI
+    /// Drv, which the kernel answers Unknown Command.
+    pub driver: &'static str,
+    /// The alternate settings of its USB isochronous interface, as btusb tells them (Supported
+    /// Altsettings), where its driver is btusb.
+    pub alts: &'static [u8],
 }
 
 impl Default for Caps {
@@ -111,6 +121,8 @@ impl Default for Caps {
             coded: false,
             coded_scan: false,
             legacy_in_extended: false,
+            driver: "",
+            alts: &[],
         }
     }
 }
@@ -255,6 +267,8 @@ pub struct Virt {
     pub air: Air,
     /// Every command it took, by opcode, in order.
     pub commands: Vec<u16>,
+    /// Every driver command it took, by opcode, in order.
+    pub drv: Vec<u16>,
     /// What the arbiter did that a controller does not allow, in order.
     pub violations: Vec<String>,
     credits: u8,
@@ -293,6 +307,7 @@ impl Virt {
             out: VecDeque::new(),
             air: Air::default(),
             commands: Vec::new(),
+            drv: Vec::new(),
             violations: Vec::new(),
             credits: 1,
             mode: None,
@@ -332,6 +347,7 @@ impl Virt {
                 Split::Packet { kind, bytes } => match kind {
                     hci::COMMAND => self.command(Command::parse(&bytes)),
                     hci::ACL => self.acl(&bytes),
+                    h4::DRV => self.driver(&bytes),
                     k => self
                         .violations
                         .push(format!("a packet of kind {k:#04x} to R")),
@@ -488,6 +504,58 @@ impl Virt {
         self.event(hci::COMMAND_STATUS, &[status, self.caps.credits, lo, hi]);
     }
 
+    /// A driver packet, answered at once as the kernel answers it (net/bluetooth/hci_drv.c,
+    /// hci_drv_process_cmd), by btusb's HCI Drv where its driver is btusb (btusb.c:3962-4045).
+    fn driver(&mut self, bytes: &[u8]) {
+        const UNSPECIFIED: u8 = 0x01;
+        const UNKNOWN: u8 = 0x02;
+        const INVALID_PARAMETERS: u8 = 0x03;
+        let opcode = u16_at(bytes, 0);
+        let params = bytes.get(4..).unwrap_or(&[]);
+        self.drv.push(opcode);
+        let btusb = self.caps.driver == "btusb";
+        let fits = |want: usize| params.len() == want;
+        let (status, data) = match opcode {
+            _ if self.caps.driver.is_empty() => (UNKNOWN, None),
+            0x0000 if !fits(0) => (INVALID_PARAMETERS, None),
+            0x0000 => {
+                let mut info = self.caps.driver.as_bytes().to_vec();
+                info.resize(32, 0);
+                let commands: &[u16] = if btusb {
+                    &[0x0000, 0x0400, 0x0401]
+                } else {
+                    &[0x0000]
+                };
+                info.extend_from_slice(&u16::try_from(commands.len()).unwrap().to_le_bytes());
+                for c in commands {
+                    info.extend_from_slice(&c.to_le_bytes());
+                }
+                (0, Some(info))
+            }
+            0x0400 if btusb && fits(0) => {
+                let mut r = vec![u8::try_from(self.caps.alts.len()).unwrap()];
+                r.extend_from_slice(self.caps.alts);
+                (0, Some(r))
+            }
+            0x0401 if btusb && fits(1) => match u8_at(params, 0) {
+                alt if alt > 6 => (INVALID_PARAMETERS, None),
+                alt if self.caps.alts.contains(&alt) => (0, None),
+                _ => (UNSPECIFIED, None),
+            },
+            0x0400 | 0x0401 if btusb => (INVALID_PARAMETERS, None),
+            _ => (UNKNOWN, None),
+        };
+        // Command Complete (0x0001) with return data, Command Status (0x0000) without.
+        let event: u16 = if data.is_some() { 0x0001 } else { 0x0000 };
+        let data = data.unwrap_or_default();
+        let mut p = event.to_le_bytes().to_vec();
+        p.extend_from_slice(&u16::try_from(data.len() + 3).unwrap().to_le_bytes());
+        p.extend_from_slice(&opcode.to_le_bytes());
+        p.push(status);
+        p.extend_from_slice(&data);
+        self.out.push_back(h4::packet(h4::DRV, &p));
+    }
+
     /// Whether it takes a legacy scanning or creation command: it does beside its extended
     /// advertising where its caps say so, else as [`Virt::lock`] says.
     fn legacy_ok(&mut self) -> bool {
@@ -571,11 +639,17 @@ impl Virt {
                 let caps = self.caps;
                 let air = std::mem::take(&mut self.air);
                 let commands = std::mem::take(&mut self.commands);
+                let drv = std::mem::take(&mut self.drv);
                 let violations = std::mem::take(&mut self.violations);
+                // What it sent before the reset is sent: the kernel's answers to driver packets
+                // among it.
+                let out = std::mem::take(&mut self.out);
                 *self = Virt::new(caps);
                 self.air = air;
                 self.commands = commands;
+                self.drv = drv;
                 self.violations = violations;
+                self.out = out;
                 self.complete(op, &[0]);
             }
             0x0c01 | 0x0c63 | 0x0c6d | 0x0c7a | 0x0c56 | 0x202e | 0x204e | 0x2024 | 0x2031 => {
