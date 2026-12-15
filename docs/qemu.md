@@ -885,7 +885,9 @@ has available (seen with an 8 GiB VM in a 3 GiB memory cgroup).
 On Linux the library's views of guest memory take kernel mappings, which
 count against `vm.max_map_count` (the kernel's default is 65,530; some
 distributions raise it). An x86-64 macOS 15 or 26 guest hands out its pages
-in 16 KiB clumps laid backwards where nothing reverses them (RgfxGate does:
+in clumps laid backwards where nothing reverses them, of 16 KiB at the stock
+clump size and of 64 KiB under the `clump_size=16` that new OpenCore images
+set (RgfxGate reverses them:
 [docs/graphics-kext/design.md](graphics-kext/design.md), "Free-page order
 (x86-64)"), and a mapping of a file runs only forwards, so a view mapped from
 the guest's files then takes a mapping per 4 KiB page.

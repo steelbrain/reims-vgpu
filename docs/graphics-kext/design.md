@@ -528,9 +528,11 @@ Stages:
       its rows are multiples of the host's linear texture alignment, every
       plane lies in the allocation), the bundle asks the kext for the surface's shared
       block in place. The kext wires the surface's whole allocation (on
-      x86-64 the kernel gives its pages in ascending runs of a 16 KiB clump,
-      on macOS 15 and 26 through RgfxGate's free-page order route: "Free-page
-      order (x86-64)", below), writes its page runs into the block past the
+      x86-64 the kernel gives its pages in ascending runs of a clump, 16 KiB
+      at the stock clump size and 64 KiB under the `clump_size=16` that new
+      OpenCore images set, on macOS 15 and 26 through RgfxGate's free-page
+      order route: "Free-page order (x86-64)", below), writes its page runs
+      into the block past the
       part the processes map, and
       hands them to the host (`SURFACE_PAGES`, answered), which maps them as
       one view. Each process's buffer lies over the view
@@ -8491,9 +8493,11 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   requires the executable's path to be under `/Library/GPUBundles`, so the
   exemption follows the installed bundle and a byte-identical copy of it placed
   elsewhere is not trusted — the same pinning the install writes carry. No
-  boot-arg of ours and no SIP relaxation are involved (the boot-args an
-  x86-64 VM boots with are reims-util's, `keepsyms=1 tlbto_us=0 vti=9` in
-  every OpenCore image it makes, and none of them is the gate's) — the guest
+  boot-arg and no SIP relaxation is involved in it (the boot-args an x86-64
+  VM boots with are reims-util's: `keepsyms=1 tlbto_us=0 vti=9 clump_size=16`
+  in every OpenCore image reims-ctl makes now, where an image made before
+  keeps the first three alone until it is made again, and none of them is
+  the gate's) — the guest
   boots with SIP fully enabled (measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1: desktop
   composites on our Metal device and Safari WebGL renders, `csrutil` enabled).
   `/Library/GPUBundles` itself comes with every install: the data-volume
@@ -8554,9 +8558,10 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
     and no boot has shown it. No branch inside the function lands in those
     bytes on 26.7.2 (read from the 26.7.2 kernelcache).
   - *Free-page order and the clump size.* The route with the wire's own fault
-    order, and a `clump_size=16` boot-arg, which reims-util's image does not set
-    at this writing and which the measurements added to the boot's own OpenCore
-    copy, were measured each on its own. The route and fault order alone, at the
+    order, and a `clump_size=16` boot-arg, were measured each on its own; the
+    measurements added the boot-arg to the boot's own OpenCore copy. Every
+    OpenCore image reims-ctl makes now boots with it, where an image made
+    before keeps its boot-args until it is made again. The route and fault order alone, at the
     stock clump: in the timed walk on 26.7.2 an app's no-copy buffers went from
     0.81 to 0.51 runs a page, and the walk's peak mappings from 192,471 to
     162,224, 16% fewer (m3-max-99057 before, m3-max-99191 after). The views of
@@ -9175,7 +9180,7 @@ builds a pipe), and refuses the rest.
   Metal trusts its path, and answers the library-validation, mmap and signature
   MAC checks for it by its code-directory hash, so WindowServer composites on
   our Metal device and Safari WebGL renders with SIP fully on and no boot-arg
-  of ours ("Trusted-bundle gate", above; measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1). Open:
+  for the gate ("Trusted-bundle gate", above; measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1). Open:
   the exact IOGPU accelerator user-client ABI our kext exposes, settled by a
   guest experiment.
 - **IOSurface details:** whether the device-cache sync runs on every CPU
