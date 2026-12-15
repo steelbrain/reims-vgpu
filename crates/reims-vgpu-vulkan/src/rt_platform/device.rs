@@ -138,8 +138,10 @@
 //! ([`FRAGMENT_LOWERINGS_CODE`]) and their nanoseconds ([`FRAGMENT_LOWERING_NS_CODE`]). The
 //! counts line carries them as amounts, and the longest content make, front, back and link since
 //! a device was made at their highest ([`highest_metrics`]), so a boot's line says how its render
-//! makes' time divided. A make's own parts are the differences of two reads around it, which the
-//! compile line gives (`reims_vgpu::graphics::compile`).
+//! makes' time divided. A make's own parts are the differences of two reads around it
+//! ([`render_make_parts`], [`RenderMakeParts::since`]), which the compile line gives
+//! (`reims_vgpu::graphics::compile`): exact where no other render make ran meanwhile, as rt
+//! counts every thread's makes together.
 //!
 //! **Its render stages past the kernels' bound.** rt compiles a kernel whose stage weighs more
 //! than the kernels' stage bound only in the compile helper, and a render stage that heavy in the
@@ -1428,6 +1430,143 @@ fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
         (BACK_LIBRARY_MAX_NS_CODE, m.back_library_max_nanos),
         (PIPELINE_LINK_MAX_NS_CODE, m.pipeline_link_max_nanos),
     ]
+}
+
+/// The render makes' parts of the process's device as one read of its metrics gives them (the
+/// module's docs, "Its render makes' parts"): each count and total since the device was made,
+/// and each longest since then. Two reads around a make give its own parts ([`Self::since`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderMakeParts {
+    /// The render contents made (`Metrics::render_content_makes`).
+    pub content_makes: u64,
+    /// Their nanoseconds (`Metrics::render_content_make_nanos`).
+    pub content_make_nanos: u64,
+    /// The longest of them (`Metrics::render_content_make_max_nanos`).
+    pub content_make_max_nanos: u64,
+    /// The fronts made (`Metrics::front_libraries_made`).
+    pub fronts_made: u64,
+    /// The makes that found their front made (`Metrics::front_libraries_found`).
+    pub fronts_found: u64,
+    /// The fronts' nanoseconds (`Metrics::front_library_nanos`).
+    pub front_nanos: u64,
+    /// The longest front (`Metrics::front_library_max_nanos`).
+    pub front_max_nanos: u64,
+    /// The backs made (`Metrics::back_libraries_made`).
+    pub backs_made: u64,
+    /// The makes that found their back made (`Metrics::back_libraries_found`).
+    pub backs_found: u64,
+    /// The backs' nanoseconds (`Metrics::back_library_nanos`).
+    pub back_nanos: u64,
+    /// The longest back (`Metrics::back_library_max_nanos`).
+    pub back_max_nanos: u64,
+    /// The `VkPipeline`s linked from a front and a back (`Metrics::pipelines_linked`).
+    pub links: u64,
+    /// Their nanoseconds (`Metrics::pipeline_link_nanos`).
+    pub link_nanos: u64,
+    /// The longest link (`Metrics::pipeline_link_max_nanos`).
+    pub link_max_nanos: u64,
+    /// The render contents' translator calls' nanoseconds (`Metrics::render_translation_nanos`).
+    pub render_translation_nanos: u64,
+    /// The fragment functions lowered for render contents (`Metrics::fragment_lowerings`).
+    pub fragment_lowerings: u64,
+    /// Their nanoseconds in the translator (`Metrics::fragment_lowering_nanos`).
+    pub fragment_lowering_nanos: u64,
+}
+
+impl RenderMakeParts {
+    /// The parts `m` reads.
+    fn of(m: &rt::Metrics) -> RenderMakeParts {
+        RenderMakeParts {
+            content_makes: m.render_content_makes,
+            content_make_nanos: m.render_content_make_nanos,
+            content_make_max_nanos: m.render_content_make_max_nanos,
+            fronts_made: m.front_libraries_made,
+            fronts_found: m.front_libraries_found,
+            front_nanos: m.front_library_nanos,
+            front_max_nanos: m.front_library_max_nanos,
+            backs_made: m.back_libraries_made,
+            backs_found: m.back_libraries_found,
+            back_nanos: m.back_library_nanos,
+            back_max_nanos: m.back_library_max_nanos,
+            links: m.pipelines_linked,
+            link_nanos: m.pipeline_link_nanos,
+            link_max_nanos: m.pipeline_link_max_nanos,
+            render_translation_nanos: m.render_translation_nanos,
+            fragment_lowerings: m.fragment_lowerings,
+            fragment_lowering_nanos: m.fragment_lowering_nanos,
+        }
+    }
+
+    /// What rose from `before`, an earlier read of the same device, to this read: each count and
+    /// total its difference (0 where it fell, after another device's open), each longest as this
+    /// read has it, since a maximum's difference says nothing of the makes between.
+    pub fn since(&self, before: &RenderMakeParts) -> RenderMakeParts {
+        let d = |now: u64, then: u64| now.saturating_sub(then);
+        RenderMakeParts {
+            content_makes: d(self.content_makes, before.content_makes),
+            content_make_nanos: d(self.content_make_nanos, before.content_make_nanos),
+            content_make_max_nanos: self.content_make_max_nanos,
+            fronts_made: d(self.fronts_made, before.fronts_made),
+            fronts_found: d(self.fronts_found, before.fronts_found),
+            front_nanos: d(self.front_nanos, before.front_nanos),
+            front_max_nanos: self.front_max_nanos,
+            backs_made: d(self.backs_made, before.backs_made),
+            backs_found: d(self.backs_found, before.backs_found),
+            back_nanos: d(self.back_nanos, before.back_nanos),
+            back_max_nanos: self.back_max_nanos,
+            links: d(self.links, before.links),
+            link_nanos: d(self.link_nanos, before.link_nanos),
+            link_max_nanos: self.link_max_nanos,
+            render_translation_nanos: d(
+                self.render_translation_nanos,
+                before.render_translation_nanos,
+            ),
+            fragment_lowerings: d(self.fragment_lowerings, before.fragment_lowerings),
+            fragment_lowering_nanos: d(
+                self.fragment_lowering_nanos,
+                before.fragment_lowering_nanos,
+            ),
+        }
+    }
+
+    /// The parts as a line's words, times in milliseconds to a tenth: the contents made and their
+    /// time, the fronts and the backs made and found and their time, the links and their time,
+    /// each with the longest since the device was made, then the render translation's time and
+    /// the fragment lowerings and their time.
+    pub fn line(&self) -> String {
+        let ms = |nanos: u64| nanos as f64 / 1e6;
+        format!(
+            "contents {} made in {:.1} ms (longest {:.1} ms), fronts {} made {} found in {:.1} ms \
+             (longest {:.1} ms), backs {} made {} found in {:.1} ms (longest {:.1} ms), links {} \
+             in {:.1} ms (longest {:.1} ms), render translation {:.1} ms, fragment lowerings {} in \
+             {:.1} ms",
+            self.content_makes,
+            ms(self.content_make_nanos),
+            ms(self.content_make_max_nanos),
+            self.fronts_made,
+            self.fronts_found,
+            ms(self.front_nanos),
+            ms(self.front_max_nanos),
+            self.backs_made,
+            self.backs_found,
+            ms(self.back_nanos),
+            ms(self.back_max_nanos),
+            self.links,
+            ms(self.link_nanos),
+            ms(self.link_max_nanos),
+            ms(self.render_translation_nanos),
+            self.fragment_lowerings,
+            ms(self.fragment_lowering_nanos),
+        )
+    }
+}
+
+/// The render makes' parts of the device the process made last, read now: none before a device
+/// is made. A read of rt's metrics, so a caller reads them only where it logs them (the compile
+/// line at debug).
+pub fn render_make_parts() -> Option<RenderMakeParts> {
+    let counters = COUNTERS.lock().as_ref()?.0.clone();
+    Some(RenderMakeParts::of(&counters.metrics()))
 }
 
 /// Looks at `g`, the gauges of the process's device now: counts each of [`highest_gauges`]'s by
@@ -4780,6 +4919,75 @@ mod tests {
         );
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose, [10_705_000, 1_200_000, 5_200_000, 110_000]);
+    }
+
+    /// A make's parts are the rise of two reads around it ([`RenderMakeParts::since`]): each
+    /// count and total its difference, each longest as the later read has it; and its line gives
+    /// each, times in milliseconds to a tenth ([`RenderMakeParts::line`]).
+    #[test]
+    fn a_make_s_parts_are_the_rise_between_two_reads() {
+        let mut m = rt::Metrics::default();
+        m.render_content_makes = 4;
+        m.render_content_make_nanos = 90_000_000;
+        m.render_content_make_max_nanos = 60_000_000;
+        m.front_libraries_made = 3;
+        m.front_libraries_found = 1;
+        m.front_library_nanos = 6_000_000;
+        m.front_library_max_nanos = 4_000_000;
+        m.back_libraries_made = 3;
+        m.back_library_nanos = 70_000_000;
+        m.back_library_max_nanos = 50_000_000;
+        m.pipelines_linked = 4;
+        m.pipeline_link_nanos = 2_000_000;
+        m.pipeline_link_max_nanos = 800_000;
+        m.render_translation_nanos = 15_000_000;
+        m.fragment_lowerings = 3;
+        m.fragment_lowering_nanos = 9_000_000;
+        let before = RenderMakeParts::of(&m);
+        m.render_content_makes += 1;
+        m.render_content_make_nanos += 646_600_000;
+        m.render_content_make_max_nanos = 646_600_000;
+        m.front_libraries_made += 1;
+        m.front_library_nanos += 35_100_000;
+        m.back_libraries_made += 1;
+        m.back_library_nanos += 520_240_000;
+        m.back_library_max_nanos = 520_240_000;
+        m.pipelines_linked += 1;
+        m.pipeline_link_nanos += 900_000;
+        m.pipeline_link_max_nanos = 900_000;
+        m.render_translation_nanos += 80_000_000;
+        m.fragment_lowerings += 1;
+        m.fragment_lowering_nanos += 61_440_000;
+        let made = RenderMakeParts::of(&m).since(&before);
+        assert_eq!(
+            made,
+            RenderMakeParts {
+                content_makes: 1,
+                content_make_nanos: 646_600_000,
+                content_make_max_nanos: 646_600_000,
+                fronts_made: 1,
+                fronts_found: 0,
+                front_nanos: 35_100_000,
+                front_max_nanos: 4_000_000,
+                backs_made: 1,
+                backs_found: 0,
+                back_nanos: 520_240_000,
+                back_max_nanos: 520_240_000,
+                links: 1,
+                link_nanos: 900_000,
+                link_max_nanos: 900_000,
+                render_translation_nanos: 80_000_000,
+                fragment_lowerings: 1,
+                fragment_lowering_nanos: 61_440_000,
+            }
+        );
+        assert_eq!(
+            made.line(),
+            "contents 1 made in 646.6 ms (longest 646.6 ms), fronts 1 made 0 found in 35.1 ms \
+             (longest 4.0 ms), backs 1 made 0 found in 520.2 ms (longest 520.2 ms), links 1 in \
+             0.9 ms (longest 0.9 ms), render translation 80.0 ms, fragment lowerings 1 in 61.4 ms"
+        );
+        assert_eq!(before.since(&RenderMakeParts::of(&m)).content_makes, 0);
     }
 
     /// Twenty-seven of rt's gauges go to the counts at their highest ([`note_gauges`]): each
