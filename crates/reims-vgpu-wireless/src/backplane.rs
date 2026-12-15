@@ -18,8 +18,9 @@
 //!
 //! The PCI config registers from [`CONFIG_METHOD_ARGC`] to [`CONFIG_METHOD_NAME`] are where the
 //! host's ACPI tables report each call the guest makes to a method of the chip's node: the
-//! argument count, up to [`CONFIG_METHOD_MAX_ARGS`] arguments, then the method's name as four
-//! ASCII bytes, whose write counts the call by name and arguments ([`Backplane::methods`]).
+//! argument count, up to [`CONFIG_METHOD_MAX_ARGS`] arguments, for a method that returns a value
+//! that value ([`CONFIG_METHOD_RET`]), then the method's name as four ASCII bytes, whose write
+//! counts the call by name, arguments and returned value ([`Backplane::methods`]).
 
 use std::collections::BTreeMap;
 
@@ -36,10 +37,13 @@ pub const CONFIG_WINDOW_B: u32 = 0x70;
 pub const CONFIG_METHOD_ARGC: u32 = 0xe8;
 /// The first of the [`CONFIG_METHOD_MAX_ARGS`] registers the call's arguments go to, in order.
 pub const CONFIG_METHOD_ARGS: u32 = 0xec;
+/// The register a call that returns a value writes it to, before its name: a call that writes
+/// none here returned none.
+pub const CONFIG_METHOD_RET: u32 = 0xf8;
 /// The register the call writes its method's name to, last: four ASCII bytes, the first lowest.
 pub const CONFIG_METHOD_NAME: u32 = 0xfc;
 /// How many arguments a call reports.
-pub const CONFIG_METHOD_MAX_ARGS: u32 = 4;
+pub const CONFIG_METHOD_MAX_ARGS: u32 = 3;
 
 /// Where BAR 0 shows window B.
 pub const BAR0_WINDOW_B: u64 = 0x1000;
@@ -280,7 +284,8 @@ impl Backplane {
     }
 
     /// A PCI config write the host passes on: the windows' bases among them, and an ACPI method's
-    /// call, counted at its name's write.
+    /// call, counted at its name's write, which also ends the call: its returned value, if it
+    /// wrote one, is not the next call's.
     pub fn config_write(&mut self, offset: u32, value: u32, size: u32) {
         let dword = offset & !3;
         let old = self.config.get(&dword).copied().unwrap_or(0);
@@ -288,6 +293,7 @@ impl Backplane {
         self.config.insert(dword, new);
         if dword == CONFIG_METHOD_NAME {
             self.methods.note(&self.method_call(new), 0);
+            self.config.remove(&CONFIG_METHOD_RET);
         } else if !(CONFIG_METHOD_ARGC..CONFIG_METHOD_NAME).contains(&dword)
             && dword != CONFIG_WINDOW_A
             && dword != CONFIG_WINDOW_B
@@ -297,9 +303,18 @@ impl Backplane {
         }
     }
 
-    /// The call whose name `name` holds, with the count and arguments written before it:
-    /// `DPWR called with (0x1)`, or `DPWR called` where it reported none.
+    /// The call whose name `name` holds, with the count, arguments and returned value written
+    /// before it: `DPWR called with (0x1) returned 0x1`, `DWAK called` where it reported none.
     fn method_call(&self, name: u32) -> String {
+        let call = self.method_args(name);
+        match self.config.get(&CONFIG_METHOD_RET) {
+            Some(r) => format!("{call} returned {r:#x}"),
+            None => call,
+        }
+    }
+
+    /// The call's name and arguments: `DPWR called with (0x1)`, or `DWAK called`.
+    fn method_args(&self, name: u32) -> String {
         let name = crate::requests::printable(&name.to_le_bytes());
         let argc = self
             .config
@@ -736,6 +751,22 @@ mod tests {
         assert_eq!(b.methods.count("DPWR called with (0x1)").count, 2);
         assert_eq!(b.methods.count("DPWR called with (0x0)").count, 1);
         assert_eq!(b.methods.count("_RST called").count, 1);
+        assert_eq!(b.accesses.all().count(), 0);
+    }
+
+    /// A call that writes a returned value is counted with it, and the next call that writes none
+    /// is counted without it
+    #[test]
+    fn a_returned_value_counts_with_its_call_only() {
+        let mut b = Backplane::new(identity());
+        b.config_write(CONFIG_METHOD_ARGC, 1, 4);
+        b.config_write(CONFIG_METHOD_ARGS, 1, 4);
+        b.config_write(CONFIG_METHOD_RET, 1, 4);
+        b.config_write(CONFIG_METHOD_NAME, u32::from_le_bytes(*b"DPWR"), 4);
+        b.config_write(CONFIG_METHOD_ARGC, 0, 4);
+        b.config_write(CONFIG_METHOD_NAME, u32::from_le_bytes(*b"DWAK"), 4);
+        assert_eq!(b.methods.count("DPWR called with (0x1) returned 0x1").count, 1);
+        assert_eq!(b.methods.count("DWAK called").count, 1);
         assert_eq!(b.accesses.all().count(), 0);
     }
 

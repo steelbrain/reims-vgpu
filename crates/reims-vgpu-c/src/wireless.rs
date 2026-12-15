@@ -49,12 +49,16 @@ pub const RVG_WIRELESS_CONFIG_METHOD_ARGC: u32 = 0xe8;
 /// RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS.
 pub const RVG_WIRELESS_CONFIG_METHOD_ARGS: u32 = 0xec;
 
+/// Then, for a method that returns a value, that value, here; a call that writes none here
+/// returned none.
+pub const RVG_WIRELESS_CONFIG_METHOD_RET: u32 = 0xf8;
+
 /// Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
-/// call by name and arguments.
+/// call by name, arguments and returned value.
 pub const RVG_WIRELESS_CONFIG_METHOD_NAME: u32 = 0xfc;
 
 /// How many arguments a call reports (RVG_WIRELESS_CONFIG_METHOD_ARGS).
-pub const RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS: u32 = 4;
+pub const RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS: u32 = 3;
 
 const _: () = {
     assert!(RVG_WIRELESS_PCI_VENDOR_ID == identity::PCI_VENDOR_ID);
@@ -65,6 +69,7 @@ const _: () = {
     assert!(RVG_WIRELESS_CONFIG_WINDOW_B == reims_vgpu_wireless::backplane::CONFIG_WINDOW_B);
     assert!(RVG_WIRELESS_CONFIG_METHOD_ARGC == reims_vgpu_wireless::backplane::CONFIG_METHOD_ARGC);
     assert!(RVG_WIRELESS_CONFIG_METHOD_ARGS == reims_vgpu_wireless::backplane::CONFIG_METHOD_ARGS);
+    assert!(RVG_WIRELESS_CONFIG_METHOD_RET == reims_vgpu_wireless::backplane::CONFIG_METHOD_RET);
     assert!(RVG_WIRELESS_CONFIG_METHOD_NAME == reims_vgpu_wireless::backplane::CONFIG_METHOD_NAME);
     assert!(
         RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS

@@ -222,12 +222,16 @@
 // RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS.
 #define RVG_WIRELESS_CONFIG_METHOD_ARGS 236
 
+// Then, for a method that returns a value, that value, here; a call that writes none here
+// returned none.
+#define RVG_WIRELESS_CONFIG_METHOD_RET 248
+
 // Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
-// call by name and arguments.
+// call by name, arguments and returned value.
 #define RVG_WIRELESS_CONFIG_METHOD_NAME 252
 
 // How many arguments a call reports (RVG_WIRELESS_CONFIG_METHOD_ARGS).
-#define RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS 4
+#define RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS 3
 
 // The graphics device.
 typedef struct RvgGraphicsDevice RvgGraphicsDevice;
