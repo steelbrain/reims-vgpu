@@ -376,14 +376,12 @@ fn logged_with_bytes(opcode: u16, params: &[u8], effect: &Effect) -> Option<(u16
     }
 }
 
-/// Whether a first-ask line shows the command's parameter bytes: a vendor command's but the
-/// address the host writes ([`commands::VENDOR_WRITE_ADDRESS`]), and a command's outside the
-/// standard groups (1 to 8). A standard command can carry another device's address or a name,
-/// so its line shows only how many bytes it sent.
+/// Whether a first-ask line shows the command's parameter bytes: a command's outside the
+/// standard groups (1 to 8), the vendor group among them, but the address the host writes
+/// ([`commands::VENDOR_WRITE_ADDRESS`]). A standard command can carry another device's address
+/// or a name, so its line, and the address's, show only how many bytes were sent.
 fn shows_bytes(opcode: u16) -> bool {
-    let group = opcode >> 10;
-    (commands::is_vendor(opcode) && opcode != commands::VENDOR_WRITE_ADDRESS)
-        || !(1..=8).contains(&group)
+    opcode != commands::VENDOR_WRITE_ADDRESS && !(1..=8).contains(&(opcode >> 10))
 }
 
 /// `old` with `size` bytes of `value` written at byte `at` of it.
