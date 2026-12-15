@@ -303,8 +303,14 @@ impl Backplane {
 
     /// A PCI config write the host passes on: the windows' bases among them, and an ACPI method's
     /// call, counted at its name's write, which also ends the call: its returned value, if it
-    /// wrote one, is not the next call's.
+    /// wrote one, is not the next call's. A write at or past [`CONFIG_SPACE_SIZE`], where a PCI
+    /// Express function's config space ends, is dropped and counted, so the registers kept are
+    /// bounded whatever offsets a host passes.
     pub fn config_write(&mut self, offset: u32, value: u32, size: u32) {
+        if offset >= CONFIG_SPACE_SIZE {
+            self.accesses.note("config write past the config space", 0);
+            return;
+        }
         let dword = offset & !3;
         let old = self.config.get(&dword).copied().unwrap_or(0);
         let new = merge(old, offset & 3, value, size);
@@ -778,6 +784,22 @@ mod tests {
         assert_eq!(b.read(PCIE.base + pcie::CONFIG_DATA, 4), 0x77);
         assert!(b.config.len() <= 1024);
         let name = "config data write past the config space";
+        assert_eq!(b.accesses.count(name).count, 4096);
+    }
+
+    /// The host's config writes at or past the config space's end are dropped and counted, so the
+    /// registers kept stay bounded whatever offsets the host passes
+    #[test]
+    fn host_config_writes_past_the_config_space_are_dropped() {
+        let mut b = Backplane::new(identity());
+        for i in 0..4096u32 {
+            b.config_write(CONFIG_SPACE_SIZE + i * 4, i + 1, 4);
+        }
+        b.config_write(CONFIG_SPACE_SIZE - 4, 0x77, 4);
+        assert!(b.config.len() <= 1024);
+        assert!(!b.config.contains_key(&CONFIG_SPACE_SIZE));
+        assert_eq!(b.config.get(&(CONFIG_SPACE_SIZE - 4)), Some(&0x77));
+        let name = "config write past the config space";
         assert_eq!(b.accesses.count(name).count, 4096);
     }
 
