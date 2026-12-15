@@ -44,7 +44,8 @@
 //!
 //! The arbiter is plain state over bytes: it reads nothing, writes nothing and keeps no clock
 //! of its own. A caller passes in each end's bytes ([`Arbiter::input`]) and the time
-//! ([`Arbiter::at`]), and takes out the packets for each end ([`Arbiter::next_packet`]).
+//! ([`Arbiter::at`]), and takes out the packets for each end ([`Arbiter::next_packet`]); on
+//! Unix, the runner does so over three file descriptors until A dies ([`runner`]).
 
 #![cfg_attr(
     not(test),
@@ -71,6 +72,8 @@ pub mod lists;
 pub mod owners;
 #[cfg(test)]
 mod rig;
+#[cfg(unix)]
+pub mod runner;
 pub mod scan;
 pub mod sco;
 #[cfg(test)]

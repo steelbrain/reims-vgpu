@@ -431,6 +431,7 @@ dependencies = [
 name = "reims-vgpu-bt-arbiter"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "log",
  "reims-vgpu-wireless",
 ]

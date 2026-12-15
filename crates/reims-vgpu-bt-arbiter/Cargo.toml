@@ -15,3 +15,7 @@ workspace = true
 reims-vgpu-wireless.workspace = true
 # The arbiter's lines: each degradation's first, then its count.
 log.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# poll(2) and fcntl(2), which the runner waits on its ends and makes them non-blocking with.
+libc.workspace = true

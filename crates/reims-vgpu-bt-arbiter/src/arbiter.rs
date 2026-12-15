@@ -656,6 +656,11 @@ impl Arbiter {
         self.out.get(end).bytes()
     }
 
+    /// Counts `kind`, a degradation of what runs the arbiter ([`crate::runner`]).
+    pub fn note(&mut self, kind: &'static str) {
+        self.counts.note(kind);
+    }
+
     /// How many of `kind` the arbiter has counted.
     pub fn count(&self, kind: &str) -> u64 {
         self.counts.get(kind)

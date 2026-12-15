@@ -431,6 +431,14 @@ impl Virt {
         Some(handle)
     }
 
+    /// R as the kernel leaves it once A's user channel is released: closed, and handed back to
+    /// the kernel's own stack, whose init resets it (net/bluetooth/hci_sock.c:934-952,
+    /// hci_sync.c:3873), so its links end. The runner's tests release it ([`crate::runner`]).
+    #[cfg(unix)]
+    pub fn released(&mut self) {
+        *self = Virt::new(self.caps);
+    }
+
     /// The link `handle` ends from the peer's side.
     pub fn peer_disconnects(&mut self, handle: u16) {
         if self.links.remove(&handle).is_some() {
