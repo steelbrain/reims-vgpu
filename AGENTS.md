@@ -58,7 +58,7 @@ The Makefile's header lists every target. README.md lists the requirements.
 
 | what | where |
 |---|---|
-| the Cargo workspace: eight crates and `xtask` | `Cargo.toml`, `crates/`, `xtask/` |
+| the Cargo workspace: nine crates and `xtask` | `Cargo.toml`, `crates/`, `xtask/` |
 | `reims-ctl`, the VM manager users run, and its installer | `crates/reims-ctl` (a workspace of its own, linking nothing of the library), `scripts/install-ctl.sh`, and on Windows `scripts/install.ps1`, which runs it in MSYS2's CLANG64 shell; reims-util, which it runs to make an x86-64 VM's OpenCore image and download its installer, is pinned in `crates/reims-ctl/src/reims_util.rs` |
 | the C API | `crates/reims-vgpu-c/include/reims_vgpu.h`, specified in [docs/api.md](docs/api.md) |
 | the device: its wire, rings and transport | `crates/reims-vgpu-graphics`, whose `include/reims_graphics_wire.h` the guest's kexts and the option ROM compile; its design and protocol are [docs/graphics-kext](docs/graphics-kext) |

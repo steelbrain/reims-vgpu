@@ -1,0 +1,405 @@
+use super::{Arbiter, Config, End, OUT_BYTES, STACK_CREDITS, Stack};
+use crate::hci;
+
+const GUEST_HANDLE: u16 = 0x0001;
+const HOST_HANDLE: u16 = 0x0002;
+
+/// An arbiter whose guest owns [`GUEST_HANDLE`].
+fn arbiter() -> Arbiter {
+    let mut a = Arbiter::new(Config::default());
+    a.owners.give(GUEST_HANDLE, Stack::Guest).unwrap();
+    a
+}
+
+/// The H4 bytes of a command.
+fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
+    hci::Command {
+        opcode,
+        params: params.to_vec(),
+    }
+    .h4()
+}
+
+/// The H4 bytes of an event.
+fn event(code: u8, params: &[u8]) -> Vec<u8> {
+    hci::Event {
+        code,
+        params: params.to_vec(),
+    }
+    .h4()
+}
+
+/// The H4 bytes of an ACL packet on `handle` carrying `data`.
+fn acl(handle: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![hci::ACL];
+    out.extend_from_slice(&(handle | 0x2000).to_le_bytes());
+    out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// Every packet waiting for `end`.
+fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
+    std::iter::from_fn(|| a.next_packet(end)).collect()
+}
+
+/// The opcode of an H4 command packet.
+fn opcode(packet: &[u8]) -> u16 {
+    assert_eq!(packet[0], hci::COMMAND, "a command: {packet:02x?}");
+    u16::from_le_bytes([packet[1], packet[2]])
+}
+
+/// R, scripted: answers every command waiting for it with a Command Complete of success that
+/// allows `credits` more, and returns their opcodes in order.
+fn answer_all(a: &mut Arbiter, credits: u8) -> Vec<u16> {
+    let mut seen = Vec::new();
+    while let Some(p) = a.next_packet(End::Real) {
+        let op = opcode(&p);
+        seen.push(op);
+        let [lo, hi] = op.to_le_bytes();
+        a.input(
+            End::Real,
+            &event(hci::COMMAND_COMPLETE, &[credits, lo, hi, 0]),
+        );
+    }
+    seen
+}
+
+/// The status and opcode of an answer a stack got: a Command Complete's or a Command Status's.
+fn answer(packet: &[u8]) -> (u8, u16, u8) {
+    assert_eq!(packet[0], hci::EVENT, "an event: {packet:02x?}");
+    match packet[1] {
+        hci::COMMAND_COMPLETE => (
+            packet[6],
+            u16::from_le_bytes([packet[4], packet[5]]),
+            packet[3],
+        ),
+        hci::COMMAND_STATUS => (
+            packet[3],
+            u16::from_le_bytes([packet[5], packet[6]]),
+            packet[4],
+        ),
+        code => panic!("not an answer: event {code:#04x}"),
+    }
+}
+
+/// R4: a guest that floods commands holds the host's command back by at most the one command R
+/// has in flight; the host's goes next, ahead of the guest's queued one.
+#[test]
+fn host_command_waits_at_most_one_guest_command() {
+    let mut a = arbiter();
+    let mut flood = Vec::new();
+    for _ in 0..50 {
+        flood.extend(command(0x1405, &GUEST_HANDLE.to_le_bytes())); // Read RSSI
+    }
+    a.input(End::Guest, &flood);
+    a.input(End::Host, &command(0x0c14, &[])); // Read Local Name
+    let first = a.next_packet(End::Real).unwrap();
+    assert_eq!(opcode(&first), 0x1405);
+    assert!(a.next_packet(End::Real).is_none(), "one command at a time");
+    a.input(
+        End::Real,
+        &event(hci::COMMAND_COMPLETE, &[1, 0x05, 0x14, 0]),
+    );
+    let order = answer_all(&mut a, 1);
+    assert_eq!(order, vec![0x0c14, 0x1405], "the host's command goes next");
+    let host = drain(&mut a, End::Host);
+    assert_eq!(host.len(), 1);
+    assert_eq!(answer(&host[0]), (0, 0x0c14, 1));
+}
+
+/// A stack has at most its credit's commands queued: the rest are refused at once with Command
+/// Disallowed, so a flood never grows the queue.
+#[test]
+fn stack_queue_past_its_credit_is_refused_not_grown() {
+    let mut a = arbiter();
+    let mut flood = Vec::new();
+    for _ in 0..50 {
+        flood.extend(command(0x1405, &GUEST_HANDLE.to_le_bytes()));
+    }
+    a.input(End::Guest, &flood);
+    assert!(a.queued.get(Stack::Guest).len() <= STACK_CREDITS);
+    let refused = drain(&mut a, End::Guest);
+    // One in flight, one queued, the rest refused.
+    assert_eq!(refused.len(), 50 - 1 - STACK_CREDITS);
+    for p in &refused {
+        assert_eq!(answer(p), (hci::COMMAND_DISALLOWED, 0x1405, 1));
+    }
+    assert_eq!(a.count("a command from G past its credit, refused"), 48);
+}
+
+/// R13: vendor commands (a patch's download and launch, an address write, any other) and the
+/// stored link keys' writes reach R from neither stack; each is answered as a controller that
+/// does not know it.
+#[test]
+fn vendor_patch_and_stored_key_writes_never_reach_r() {
+    let classes: &[(&str, u16, &[u8])] = &[
+        ("vendor: address write", 0xfc01, &[1, 2, 3, 4, 5, 6]),
+        ("patch: a block's download", 0xfc4c, &[0, 0, 0, 0, 9, 9]),
+        ("patch: its launch", 0xfc4e, &[0, 0, 0, 0]),
+        ("vendor: any other", 0xfc20, &[]),
+        ("stored keys: write", 0x0c11, &[1, 1, 2, 3, 4, 5, 6]),
+        ("stored keys: delete", 0x0c12, &[0, 0, 0, 0, 0, 0, 1]),
+    ];
+    for stack in [Stack::Host, Stack::Guest] {
+        let mut a = arbiter();
+        for (what, op, params) in classes {
+            a.input(stack.end(), &command(*op, params));
+            assert!(
+                a.next_packet(End::Real).is_none(),
+                "{what} from {stack:?} reached R"
+            );
+            let got = drain(&mut a, stack.end());
+            assert_eq!(got.len(), 1, "{what} from {stack:?}");
+            assert_eq!(answer(&got[0]), (hci::UNKNOWN_COMMAND, *op, 1), "{what}");
+        }
+    }
+}
+
+/// A command naming another stack's handle gets Unknown Connection Identifier from the
+/// arbiter and never reaches R; on its own handle it does.
+#[test]
+fn commands_naming_another_stacks_handle_get_unknown_connection() {
+    let mut a = arbiter();
+    let disconnect = |h: u16| {
+        let [lo, hi] = h.to_le_bytes();
+        command(0x0406, &[lo, hi, 0x13])
+    };
+    a.input(End::Host, &disconnect(GUEST_HANDLE));
+    a.input(End::Guest, &disconnect(HOST_HANDLE));
+    assert!(a.next_packet(End::Real).is_none());
+    let h = drain(&mut a, End::Host);
+    let g = drain(&mut a, End::Guest);
+    assert_eq!(h.len(), 1);
+    assert_eq!(g.len(), 1);
+    // Disconnect is answered with a Command Status.
+    assert_eq!(h[0][1], hci::COMMAND_STATUS);
+    assert_eq!(answer(&h[0]), (hci::UNKNOWN_CONNECTION, 0x0406, 1));
+    assert_eq!(answer(&g[0]), (hci::UNKNOWN_CONNECTION, 0x0406, 1));
+    a.input(End::Guest, &disconnect(GUEST_HANDLE));
+    assert_eq!(answer_all(&mut a, 1), vec![0x0406]);
+    a.input(End::Host, &disconnect(HOST_HANDLE));
+    assert_eq!(answer_all(&mut a, 1), vec![0x0406]);
+}
+
+/// R's events about a handle go to the handle's owner alone; those about no handle go to the
+/// host.
+#[test]
+fn handle_events_go_to_their_owner() {
+    let mut a = arbiter();
+    let g = GUEST_HANDLE.to_le_bytes();
+    let h = HOST_HANDLE.to_le_bytes();
+    let to_guest = [
+        event(hci::ENCRYPTION_CHANGE, &[0, g[0], g[1], 1]),
+        event(
+            hci::LE_META,
+            &[0x05, g[0], g[1], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ),
+        event(hci::LE_META, &[0x03, 0, g[0], g[1], 6, 0, 0, 0, 0x48, 0]),
+        event(hci::AUTHENTICATED_PAYLOAD_TIMEOUT_EXPIRED, &[g[0], g[1]]),
+    ];
+    let to_host = [
+        event(hci::ENCRYPTION_CHANGE, &[0, h[0], h[1], 1]),
+        event(
+            hci::LE_META,
+            &[0x07, h[0], h[1], 0xfb, 0, 0x48, 0x08, 0xfb, 0, 0x48, 0x08],
+        ),
+        event(0x10, &[0x01]), // Hardware Error
+    ];
+    for e in to_guest.iter().chain(&to_host) {
+        a.input(End::Real, e);
+    }
+    assert_eq!(drain(&mut a, End::Guest), to_guest.to_vec());
+    assert_eq!(drain(&mut a, End::Host), to_host.to_vec());
+}
+
+/// A link's Disconnection Complete goes to its owner, and then its handle is no stack's.
+#[test]
+fn disconnection_frees_the_handle() {
+    let mut a = arbiter();
+    let g = GUEST_HANDLE.to_le_bytes();
+    let done = event(hci::DISCONNECTION_COMPLETE, &[0, g[0], g[1], 0x13]);
+    a.input(End::Real, &done);
+    assert_eq!(drain(&mut a, End::Guest), vec![done]);
+    assert_eq!(a.owners.owner(GUEST_HANDLE), Stack::Host);
+    assert!(a.owners.is_empty());
+}
+
+/// ACL data goes by its handle both ways: R's to the handle's owner, a stack's to R only on its
+/// own handle.
+#[test]
+fn acl_goes_by_handle_both_ways() {
+    let mut a = arbiter();
+    a.input(End::Real, &acl(GUEST_HANDLE, &[1, 2, 3]));
+    a.input(End::Real, &acl(HOST_HANDLE, &[4, 5]));
+    assert_eq!(
+        drain(&mut a, End::Guest),
+        vec![acl(GUEST_HANDLE, &[1, 2, 3])]
+    );
+    assert_eq!(drain(&mut a, End::Host), vec![acl(HOST_HANDLE, &[4, 5])]);
+    a.input(End::Guest, &acl(HOST_HANDLE, &[6]));
+    a.input(End::Host, &acl(GUEST_HANDLE, &[7]));
+    assert!(a.next_packet(End::Real).is_none());
+    a.input(End::Guest, &acl(GUEST_HANDLE, &[8]));
+    a.input(End::Host, &acl(HOST_HANDLE, &[9]));
+    assert_eq!(
+        drain(&mut a, End::Real),
+        vec![acl(GUEST_HANDLE, &[8]), acl(HOST_HANDLE, &[9])]
+    );
+    assert_eq!(
+        a.count("ACL data from G on a handle not its own, dropped"),
+        1
+    );
+    assert_eq!(
+        a.count("ACL data from H on a handle not its own, dropped"),
+        1
+    );
+}
+
+/// R's answer goes to the stack whose command it answers, allowing that stack one command
+/// whatever R allows; R's credit-only answer (opcode 0) goes to no stack.
+#[test]
+fn answers_go_to_the_sender_with_one_credit() {
+    let mut a = arbiter();
+    a.input(End::Real, &event(hci::COMMAND_COMPLETE, &[5, 0, 0]));
+    assert!(drain(&mut a, End::Host).is_empty());
+    a.input(End::Guest, &command(0x1405, &GUEST_HANDLE.to_le_bytes()));
+    assert_eq!(opcode(&a.next_packet(End::Real).unwrap()), 0x1405);
+    a.input(
+        End::Real,
+        &event(hci::COMMAND_COMPLETE, &[5, 0x05, 0x14, 0, 1, 0, 0xc4]),
+    );
+    assert!(drain(&mut a, End::Host).is_empty());
+    assert_eq!(
+        drain(&mut a, End::Guest),
+        vec![event(
+            hci::COMMAND_COMPLETE,
+            &[1, 0x05, 0x14, 0, 1, 0, 0xc4]
+        )]
+    );
+    // An answer to nothing in flight goes nowhere.
+    a.input(
+        End::Real,
+        &event(hci::COMMAND_COMPLETE, &[1, 0x14, 0x0c, 0]),
+    );
+    assert!(drain(&mut a, End::Host).is_empty());
+    assert!(drain(&mut a, End::Guest).is_empty());
+}
+
+/// While R says it can take no command, none is sent; its next credit sends the queued one.
+#[test]
+fn no_command_goes_to_r_without_its_credit() {
+    let mut a = arbiter();
+    a.input(End::Host, &command(0x0c14, &[]));
+    assert_eq!(answer_all(&mut a, 0), vec![0x0c14]);
+    a.input(End::Host, &command(0x1009, &[]));
+    assert!(a.next_packet(End::Real).is_none());
+    a.input(End::Real, &event(hci::COMMAND_COMPLETE, &[1, 0, 0]));
+    assert_eq!(opcode(&a.next_packet(End::Real).unwrap()), 0x1009);
+}
+
+/// Until the arbiter shares LE state between the stacks, the guest's LE commands without a
+/// handle, and its commands of the host's state, are refused with Command Disallowed; its SCO
+/// and ISO data are dropped.
+#[test]
+fn guest_commands_of_the_hosts_state_are_refused() {
+    let mut a = arbiter();
+    for op in [0x200c_u16, 0x0c03, 0x0c13, 0x0401] {
+        a.input(End::Guest, &command(op, &[0]));
+        assert!(a.next_packet(End::Real).is_none(), "{op:#06x}");
+        let got = drain(&mut a, End::Guest);
+        assert_eq!(answer(&got[0]).0, hci::COMMAND_DISALLOWED);
+    }
+    a.input(End::Guest, &[hci::SCO, 0x01, 0x00, 0x01, 0xaa]);
+    a.input(End::Guest, &[hci::ISO, 0x01, 0x00, 0x01, 0x00, 0xaa]);
+    assert!(a.next_packet(End::Real).is_none());
+    a.input(End::Host, &command(0x200c, &[1, 0]));
+    assert_eq!(answer_all(&mut a, 1), vec![0x200c]);
+}
+
+/// The packets waiting for an end are bounded: past its bytes, a packet is dropped whole and
+/// counted, and the end never holds more.
+#[test]
+fn output_queue_past_its_budget_drops_whole() {
+    let mut a = Arbiter::new(Config {
+        out_bytes: 20,
+        ..Config::default()
+    });
+    for _ in 0..10 {
+        a.input(End::Real, &event(0x10, &[1, 2, 3, 4, 5]));
+        assert!(a.waiting(End::Host) <= 20);
+    }
+    // Each is 8 bytes: two fit.
+    assert_eq!(drain(&mut a, End::Host).len(), 2);
+    assert_eq!(a.count("a packet for H dropped: its queue was full"), 8);
+    assert_eq!(Config::default().out_bytes, OUT_BYTES);
+}
+
+/// A tiny xorshift, so the random test repeats.
+struct Rng(u64);
+
+impl Rng {
+    fn step(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.step() % n
+    }
+}
+
+/// No panic path from any end: random bytes, and random packets with well-formed headers, on
+/// every end, never panic the arbiter, and no end's packets grow past its bound.
+#[test]
+fn random_bytes_on_every_end_never_panic() {
+    let mut rng = Rng(0x5eed_1234_abcd_0001);
+    let mut a = arbiter();
+    for round in 0..60_000 {
+        let end = End::ALL[usize::try_from(rng.below(3)).unwrap()];
+        let mut bytes = Vec::new();
+        if round % 2 == 0 {
+            let len = usize::try_from(rng.below(300)).unwrap();
+            bytes.extend((0..len).map(|_| rng.step() as u8));
+        } else {
+            let kind = [hci::COMMAND, hci::ACL, hci::SCO, hci::EVENT, hci::ISO]
+                [usize::try_from(rng.below(5)).unwrap()];
+            let len = usize::try_from(rng.below(40)).unwrap();
+            bytes.push(kind);
+            match kind {
+                hci::COMMAND => {
+                    let ops = [0x0406_u16, 0x1405, 0x2019, 0xfc01, 0x0c11, 0x200c, 0x0c03];
+                    let op = ops[usize::try_from(rng.below(7)).unwrap()];
+                    bytes.extend_from_slice(&op.to_le_bytes());
+                    bytes.push(len as u8);
+                }
+                hci::EVENT => {
+                    let codes = [0x0e_u8, 0x0f, 0x05, 0x08, 0x3e, 0x57, 0x13, 0x10];
+                    bytes.push(codes[usize::try_from(rng.below(8)).unwrap()]);
+                    bytes.push(len as u8);
+                }
+                hci::ACL | hci::ISO => {
+                    bytes.extend_from_slice(&(rng.below(4) as u16).to_le_bytes());
+                    bytes.extend_from_slice(&(len as u16).to_le_bytes());
+                }
+                _ => {
+                    bytes.extend_from_slice(&(rng.below(4) as u16).to_le_bytes());
+                    bytes.push(len as u8);
+                }
+            }
+            bytes.extend((0..len).map(|_| rng.step() as u8));
+        }
+        a.input(end, &bytes);
+        for e in End::ALL {
+            assert!(a.waiting(e) <= OUT_BYTES);
+            if rng.below(4) == 0 {
+                drain(&mut a, e);
+            }
+        }
+        assert!(a.queued.get(Stack::Host).len() <= STACK_CREDITS);
+        assert!(a.queued.get(Stack::Guest).len() <= STACK_CREDITS);
+        assert!(a.owners.len() <= crate::owners::MAX_OWNED);
+    }
+}

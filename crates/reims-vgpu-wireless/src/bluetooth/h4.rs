@@ -194,3 +194,219 @@ pub fn event(code: u8, params: &[u8]) -> Vec<u8> {
     out.extend_from_slice(params);
     out
 }
+
+/// The longest payload a [`Splitter`] keeps of each kind of packet, in bytes. Each is at most what
+/// its kind's header can give (volume 4, part E, 5.4): [`Limits::SPEC`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// A command's parameters.
+    pub command: usize,
+    /// An ACL data packet's payload.
+    pub acl: usize,
+    /// A SCO data packet's payload.
+    pub sco: usize,
+    /// An event's parameters.
+    pub event: usize,
+    /// An ISO data packet's payload.
+    pub iso: usize,
+}
+
+impl Limits {
+    /// The most each kind's header can give: a command's, a SCO packet's and an event's one-byte
+    /// length (255), an ACL packet's two-byte length (65535), and an ISO packet's 14-bit length
+    /// (16383).
+    pub const SPEC: Limits = Limits {
+        command: 255,
+        acl: 0xffff,
+        sco: 255,
+        event: 255,
+        iso: 0x3fff,
+    };
+
+    /// The limit for packets of `kind`, or 0 for a byte that names no kind.
+    pub fn of(&self, kind: u8) -> usize {
+        match kind {
+            COMMAND => self.command,
+            ACL => self.acl,
+            SCO => self.sco,
+            EVENT => self.event,
+            ISO => self.iso,
+            _ => 0,
+        }
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits::SPEC
+    }
+}
+
+/// What a [`Splitter`] gives for the bytes it took.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Split {
+    /// A whole packet: its kind byte, then its header and payload.
+    Packet {
+        /// Its kind byte.
+        kind: u8,
+        /// Its header and payload, the kind byte left out.
+        bytes: Vec<u8>,
+    },
+    /// A packet whose payload was longer than the splitter's limit for its kind: skipped whole by
+    /// its header's length, none of it kept.
+    Oversize {
+        /// Its kind byte.
+        kind: u8,
+        /// Its payload's length, which its header gave.
+        len: usize,
+    },
+    /// A byte that names no kind, where a packet should start.
+    Unframed(u8),
+}
+
+/// Where a [`Splitter`] is in the stream.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SplitState {
+    /// Between packets.
+    #[default]
+    Idle,
+    /// In a packet's header: its kind, and the header's bytes so far.
+    Header {
+        /// The kind byte.
+        kind: u8,
+        /// The header's bytes so far.
+        have: Vec<u8>,
+    },
+    /// In a kept packet's payload.
+    Payload {
+        /// The kind byte.
+        kind: u8,
+        /// The header's bytes and the payload's so far.
+        bytes: Vec<u8>,
+        /// The header's and payload's length together.
+        want: usize,
+    },
+    /// Skipping the payload of a packet past its kind's limit.
+    Skip {
+        /// Its kind byte.
+        kind: u8,
+        /// Its payload's length.
+        len: usize,
+        /// The bytes still to skip.
+        left: usize,
+    },
+}
+
+/// The framer of a stream that carries every kind of packet both ways (an arbiter's, between a
+/// controller and its hosts): it keeps each whole packet whose payload is within its kind's
+/// limit, and skips any longer one by its header's length. It holds at most one packet: a header
+/// (at most 4 bytes) and a payload of at most its kind's limit, which is at most what the header
+/// can give ([`Limits::SPEC`]), so no stream grows it further.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Splitter {
+    limits: Limits,
+    state: SplitState,
+}
+
+impl Splitter {
+    /// A splitter between packets, keeping payloads within `limits`.
+    pub fn new(limits: Limits) -> Splitter {
+        Splitter {
+            limits,
+            state: SplitState::Idle,
+        }
+    }
+
+    /// The limits it keeps payloads within.
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// Keeps payloads within `limits` from the next packet's header on.
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
+    /// Whether the splitter is between packets.
+    pub fn idle(&self) -> bool {
+        self.state == SplitState::Idle
+    }
+
+    /// What `bytes` end, in order.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Split> {
+        bytes.iter().filter_map(|&b| self.push(b)).collect()
+    }
+
+    /// Takes one byte; what it ends, if it ends something.
+    pub fn push(&mut self, byte: u8) -> Option<Split> {
+        match std::mem::take(&mut self.state) {
+            SplitState::Idle => match header_len(byte) {
+                Some(_) => {
+                    self.state = SplitState::Header {
+                        kind: byte,
+                        have: Vec::with_capacity(4),
+                    };
+                    None
+                }
+                None => Some(Split::Unframed(byte)),
+            },
+            SplitState::Header { kind, mut have } => {
+                have.push(byte);
+                let header = header_len(kind).unwrap_or(0);
+                if have.len() < header {
+                    self.state = SplitState::Header { kind, have };
+                    return None;
+                }
+                let len = payload_len(kind, &have);
+                if len > self.limits.of(kind) {
+                    // Past a limit, so at least one byte long.
+                    self.state = SplitState::Skip {
+                        kind,
+                        len,
+                        left: len,
+                    };
+                    return None;
+                }
+                if len == 0 {
+                    return Some(Split::Packet { kind, bytes: have });
+                }
+                let want = header.saturating_add(len);
+                let mut bytes = Vec::with_capacity(want);
+                bytes.extend_from_slice(&have);
+                self.state = SplitState::Payload { kind, bytes, want };
+                None
+            }
+            SplitState::Payload {
+                kind,
+                mut bytes,
+                want,
+            } => {
+                bytes.push(byte);
+                if bytes.len() < want {
+                    self.state = SplitState::Payload { kind, bytes, want };
+                    return None;
+                }
+                Some(Split::Packet { kind, bytes })
+            }
+            SplitState::Skip { kind, len, left } => {
+                let left = left.saturating_sub(1);
+                if left > 0 {
+                    self.state = SplitState::Skip { kind, len, left };
+                    return None;
+                }
+                Some(Split::Oversize { kind, len })
+            }
+        }
+    }
+}
+
+/// The H4 bytes of a packet of `kind` whose header and payload are `bytes`.
+pub fn packet(kind: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len().saturating_add(1));
+    out.push(kind);
+    out.extend_from_slice(bytes);
+    out
+}
+
+#[cfg(test)]
+mod tests;

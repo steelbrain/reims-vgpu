@@ -428,6 +428,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reims-vgpu-bt-arbiter"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "reims-vgpu-wireless",
+]
+
+[[package]]
 name = "reims-vgpu-c"
 version = "0.1.0"
 dependencies = [

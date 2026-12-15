@@ -1,0 +1,17 @@
+[package]
+name = "reims-vgpu-bt-arbiter"
+description = "The Bluetooth sharing arbiter: one host adapter shared between the host's own Bluetooth stack and a guest's, each seeing a controller of its own, with the host keeping every link it has"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The H4 framing, shared with the guest's controller model.
+reims-vgpu-wireless.workspace = true
+# The arbiter's lines: each degradation's first, then its count.
+log.workspace = true

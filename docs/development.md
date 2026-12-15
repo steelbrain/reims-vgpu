@@ -11,7 +11,7 @@ AGENTS.md                   the rules for working on the repository
 Cargo.toml                  the Cargo workspace, with Cargo.lock,
                             rust-toolchain.toml, clippy.toml and
                             .cargo/config.toml
-crates/                     its eight crates (below), and reims-ctl, a
+crates/                     its nine crates (below), and reims-ctl, a
                             workspace of its own that links none of them
 xtask/                      cargo xtask (below)
 firmware/                   the reims-graphics device's option ROM: its UEFI
@@ -338,6 +338,7 @@ doc holds its area's ordering contracts and the measured platform facts it relie
 | `reims-vgpu-video-conformance` | `crates/reims-vgpu-video/conformance` | the test streams' readers and writers the video examples use: MP4 in and out, and frames hashed as ffmpeg's `framemd5` does |
 | `reims-vgpu-graphics` | `crates/reims-vgpu-graphics` | the reims-graphics device (1234:5247, `docs/graphics-kext/design.md`): its wire format, whose C header (`include/reims_graphics_wire.h`) the guest's kext and option ROM include, and its host side |
 | `reims-vgpu-wireless` | `crates/reims-vgpu-wireless` | the Wi-Fi chip model for the guest's own Wi-Fi driver, which binds it but does not yet start it (`rvg_wireless_device_*`, QEMU's `reims-wlan-pci`): its registers, its RAM and the firmware download into it, the rings it shares with the driver, and its firmware side's answers, counting every request by name; no threads, and nothing of the platform |
+| `reims-vgpu-bt-arbiter` | `crates/reims-vgpu-bt-arbiter` | the Bluetooth sharing arbiter: one host adapter (R) shared between the host's stack (H) and a guest's (G), each answered as a controller of its own; commands onto R one at a time, the host's first, each stack given one credit; every connection handle owned by one stack; vendor commands and stored-key writes never reach R; every queue and table bounded; plain state over HCI bytes, no threads and no clock |
 | `xtask` | `xtask` | `cargo xtask`, below |
 
 ### Build and test
