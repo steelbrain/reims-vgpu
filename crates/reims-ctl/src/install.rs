@@ -1350,7 +1350,12 @@ mod tests {
         #[cfg(not(windows))]
         let program = PathBuf::from("pwsh");
         let mut c = std::process::Command::new(program);
-        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]);
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ]);
         for v in crate::update::GIT_REPOSITORY_ENV {
             c.env_remove(v);
         }
@@ -1375,7 +1380,12 @@ mod tests {
     fn scratch_git(dir: &Path, args: &[&str]) -> String {
         let out = crate::update::git_command(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(["-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "protocol.file.allow=always",
+            ])
             .args(args)
             .output()
             .unwrap();
@@ -1421,7 +1431,10 @@ mod tests {
         scratch_commit(&origin, "file", "one");
         let (o, c) = (origin.to_str().unwrap(), clone.to_str().unwrap());
         scratch_git(d, &["clone", "-q", "-b", "master", o, c]);
-        scratch_git(&clone, &["submodule", "update", "-q", "--init", "vendor/qemu"]);
+        scratch_git(
+            &clone,
+            &["submodule", "update", "-q", "--init", "vendor/qemu"],
+        );
         (origin, clone, named, other)
     }
 
@@ -1470,17 +1483,30 @@ mod tests {
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
-            let said: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("==> ")).collect();
+            assert!(
+                out.status.success(),
+                "{text}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let said: Vec<&str> = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("==> "))
+                .collect();
             assert_eq!(said.len(), 1, "{text}");
             let update = text.lines().any(|l| l == "returned True");
-            assert!(update || text.lines().any(|l| l == "returned False"), "{text}");
+            assert!(
+                update || text.lines().any(|l| l == "returned False"),
+                "{text}"
+            );
             (update, said[0].to_string())
         };
         let at = |r: &str| scratch_git(&clone, &["rev-parse", r]);
         let first = at("HEAD");
         let f = &first[..10];
-        let up_to_date = (true, format!("{c} is up to date: master is at {f}, as origin's is"));
+        let up_to_date = (
+            true,
+            format!("{c} is up to date: master is at {f}, as origin's is"),
+        );
         assert_eq!(run("master", "wet"), up_to_date);
         // The build's Cargo.lock, and vendor/qemu at another commit with a file git does not
         // track, which the update's fetch moves past.
@@ -1506,9 +1532,15 @@ mod tests {
         assert_eq!(at("origin/master"), first);
         assert_eq!(
             run("master", "wet"),
-            (true, format!("Bringing {c} up to date: master moves from {f} to {s}"))
+            (
+                true,
+                format!("Bringing {c} up to date: master moves from {f} to {s}")
+            )
         );
-        assert_eq!((at("HEAD"), at("origin/master")), (first.clone(), second.clone()));
+        assert_eq!(
+            (at("HEAD"), at("origin/master")),
+            (first.clone(), second.clone())
+        );
 
         // Changes of the user's: a tracked file, an untracked one, vendor/qemu's tracked files.
         let changes = (
@@ -1523,7 +1555,10 @@ mod tests {
         std::fs::remove_file(clone.join("notes")).unwrap();
         std::fs::write(clone.join("vendor/qemu/configure"), "mine").unwrap();
         assert_eq!(run("master", "wet"), changes);
-        scratch_git(&clone.join("vendor/qemu"), &["checkout", "-q", "--", "configure"]);
+        scratch_git(
+            &clone.join("vendor/qemu"),
+            &["checkout", "-q", "--", "configure"],
+        );
         scratch_git(&clone.join("vendor/qemu"), &["checkout", "-q", &named]);
 
         // Another branch, the other channel's, and none.
@@ -1566,24 +1601,36 @@ mod tests {
         scratch_git(&clone, &["branch", "--unset-upstream"]);
         assert_eq!(
             run("master", "wet"),
-            (false, format!("{c}'s master tracks no remote branch: building it as it is"))
+            (
+                false,
+                format!("{c}'s master tracks no remote branch: building it as it is")
+            )
         );
         scratch_git(&clone, &["branch", "--set-upstream-to=origin/master"]);
         let gone = d.join("gone");
-        scratch_git(&clone, &["remote", "set-url", "origin", gone.to_str().unwrap()]);
+        scratch_git(
+            &clone,
+            &["remote", "set-url", "origin", gone.to_str().unwrap()],
+        );
         let unfetched = (
             false,
             "Could not fetch master from origin: building it as it is".to_string(),
         );
         assert_eq!(run("master", "wet"), unfetched);
         assert_eq!(run("master", "dry"), unfetched);
-        scratch_git(&clone, &["remote", "set-url", "origin", origin.to_str().unwrap()]);
+        scratch_git(
+            &clone,
+            &["remote", "set-url", "origin", origin.to_str().unwrap()],
+        );
 
         // A commit of the clone's own, which the remote lacks.
         scratch_commit(&clone, "file", "mine");
         assert_eq!(
             run("master", "wet"),
-            (false, format!("{c}'s master has commits origin's lacks: building it as it is"))
+            (
+                false,
+                format!("{c}'s master has commits origin's lacks: building it as it is")
+            )
         );
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1614,7 +1661,11 @@ mod tests {
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{text}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             text
         };
         let command = format!(
@@ -1641,7 +1692,10 @@ mod tests {
             format!("{first}\n{first}")
         );
         let mut own = powershell();
-        own.arg("-File").arg(&ps1).args(["-DryRun", "-Msys2"]).arg(&msys2);
+        own.arg("-File")
+            .arg(&ps1)
+            .args(["-DryRun", "-Msys2"])
+            .arg(&msys2);
         let own = dry(&mut own);
         for said in [
             "; run from a checkout, this builds it as it is",
@@ -1649,7 +1703,10 @@ mod tests {
         ] {
             assert!(own.contains(said), "{own}");
         }
-        assert!(!own.contains("--update") && !own.contains("origin's"), "{own}");
+        assert!(
+            !own.contains("--update") && !own.contains("origin's"),
+            "{own}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
