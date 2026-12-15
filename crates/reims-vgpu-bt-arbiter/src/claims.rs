@@ -72,11 +72,13 @@ pub struct Company {
 
 /// The one table of company rules, keyed by the company R's own version answer names (a
 /// controller's standard answer over the protocol, the key the kernel's own drivers set: btusb.c
-/// gives MediaTek's chips manufacturer 70, btusb.c:4265). A company with no row gets the
+/// gives MediaTek's chips manufacturer 70, btusb.c:4265). A row that keeps the command passes R's
+/// own bit through, as the host's stack uses it without the arbiter: its evidence is that the
+/// kernel's drivers for the company's chips set no quirk on it. A company with no row gets the
 /// conservative claims, never a guess: no Enhanced Setup Synchronous Connection, so the host's
 /// stack sets its SCO links up with the plain command, as the kernel does under
 /// HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN.
-pub static COMPANIES: [Company; 4] = [
+pub static COMPANIES: [Company; 6] = [
     Company {
         id: 70,
         name: "MediaTek",
@@ -106,6 +108,23 @@ pub static COMPANIES: [Company; 4] = [
         enhanced_setup: true,
         source: "btusb.c:4328-4338: BTUSB_REALTEK sets no quirk on the enhanced setup; its \
                  wideband rule is an alternate setting's, BTUSB_USE_ALT3_FOR_WBS",
+        inferred: true,
+    },
+    Company {
+        id: 2,
+        name: "Intel",
+        enhanced_setup: true,
+        source: "btintel.c:3757, btintel_pcie.c:2815, btusb.c:4284: Intel's setups give \
+                 manufacturer 2 and set no quirk on the enhanced setup (set only at btusb.c:3717 \
+                 and 4269)",
+        inferred: true,
+    },
+    Company {
+        id: 15,
+        name: "Broadcom",
+        enhanced_setup: true,
+        source: "btusb.c:4217-4233: the patchram and Apple setups give manufacturer 15 and set \
+                 no quirk on the enhanced setup (set only at btusb.c:3717 and 4269)",
         inferred: true,
     },
 ];

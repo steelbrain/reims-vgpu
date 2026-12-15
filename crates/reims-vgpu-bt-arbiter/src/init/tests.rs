@@ -290,7 +290,7 @@ fn enhanced_setup_is_not_told_for_mediatek_or_qualcomm() {
 /// never a guess: it is not told to the host to have Enhanced Setup Synchronous Connection.
 #[test]
 fn enhanced_setup_is_not_told_for_a_company_with_no_row() {
-    for company in [2, 15, 0xffff] {
+    for company in [0, 0x0131, 0xffff] {
         let mut rig = ready(of_company(company));
         assert!(rig.a.ready(), "{company}");
         let host = told(&mut rig, Stack::Host);
@@ -305,6 +305,18 @@ fn enhanced_setup_is_told_for_realtek() {
     let mut rig = ready(of_company(93));
     let host = told(&mut rig, Stack::Host);
     assert!(bits::has(&host, ENHANCED_SETUP));
+}
+
+/// Intel's and Broadcom's rows pass R's own bit through: the kernel sets no quirk on their
+/// chips' enhanced setup, so the host's stack uses it today without the arbiter, and keeps it
+/// with it.
+#[test]
+fn enhanced_setup_passes_through_for_intel_and_broadcom() {
+    for company in [2, 15] {
+        let mut rig = ready(of_company(company));
+        let host = told(&mut rig, Stack::Host);
+        assert!(bits::has(&host, ENHANCED_SETUP), "{company}");
+    }
 }
 
 /// Caps of an R on btusb whose USB isochronous interface has `alts`.

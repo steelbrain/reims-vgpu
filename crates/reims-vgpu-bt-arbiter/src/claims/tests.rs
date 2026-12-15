@@ -61,17 +61,20 @@ fn advertising_commands_are_legacy_extended_and_periodic() {
 #[test]
 fn company_rules_are_one_table_of_inferred_rows() {
     let ids: Vec<u16> = COMPANIES.iter().map(|c| c.id).collect();
-    assert_eq!(ids, vec![70, 29, 69, 93]);
+    assert_eq!(ids, vec![70, 29, 69, 93, 2, 15]);
     for c in &COMPANIES {
-        assert!(c.source.starts_with("btusb.c:"), "{}", c.name);
+        let file = c.source.split(':').next().unwrap_or("");
+        assert!(file.ends_with(".c") && file.starts_with("bt"), "{}", c.name);
         assert!(c.inferred, "{}", c.name);
         assert_eq!(company(c.id), Some(c));
     }
     for id in [70, 29, 69] {
         assert!(!company(id).unwrap().enhanced_setup, "{id}");
     }
-    assert!(company(93).unwrap().enhanced_setup);
-    for id in [0, 2, 15, 0xffff] {
+    for id in [93, 2, 15] {
+        assert!(company(id).unwrap().enhanced_setup, "{id}");
+    }
+    for id in [0, 10, 0xffff] {
         assert_eq!(company(id), None, "{id}");
     }
 }
@@ -91,13 +94,30 @@ fn ruled(company: u16) -> Claims {
 /// company with no row gets the conservative claim, and nothing else is taken out.
 #[test]
 fn enhanced_setup_is_kept_only_by_a_row_that_keeps_it() {
-    assert!(ruled(93).has(ENHANCED_SETUP));
-    for id in [70, 29, 69, 2, 15, 0xffff] {
+    for id in [93, 2, 15] {
+        assert!(ruled(id).has(ENHANCED_SETUP), "{id}");
+    }
+    for id in [70, 29, 69, 0, 0xffff] {
         let c = ruled(id);
         assert!(!c.has(ENHANCED_SETUP), "{id}");
         let mut want = [0xffu8; 64];
         want[29] &= !0x08;
         assert_eq!(c.commands, want, "{id}");
+    }
+}
+
+/// A row that keeps the command passes R's own bit through: it never tells a stack of a command
+/// R does not claim.
+#[test]
+fn a_row_that_keeps_enhanced_setup_never_adds_it() {
+    for id in [93, 2, 15] {
+        let mut c = Claims {
+            version: version(0x0c, 0x0100, id, 0x0100),
+            ..Claims::default()
+        };
+        c.company_rules();
+        assert!(!c.has(ENHANCED_SETUP), "{id}");
+        assert_eq!(c.commands, [0u8; 64], "{id}");
     }
 }
 
