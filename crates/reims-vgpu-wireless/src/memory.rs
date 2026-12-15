@@ -6,7 +6,9 @@
 //! covers ([`Download`]), and its bytes are dropped. Two things are kept, since the protocol reads
 //! them back:
 //! - RAM's last word, which the driver writes before it releases the ARM core and then watches:
-//!   the firmware, once up, writes its shared structure's address there;
+//!   the firmware, once up, writes its shared structure's address there, and into the word the
+//!   driver's download ended at, where that is short of RAM's end; a halt forgets that second
+//!   word, as it forgets the area, so at most two words are kept;
 //! - once the firmware is up, the firmware's own area ([`AREA_BASE`], [`AREA_SIZE`]), where the
 //!   device lays out the shared structure and the rings' descriptors and indices
 //!   ([`crate::rings`]), which the driver reads and writes from then on.
@@ -91,8 +93,8 @@ impl Download {
 pub struct Memory {
     /// The firmware's area, once the firmware is up.
     area: Option<Vec<u8>>,
-    /// Words kept outside the area, by address: RAM's last word, and any word the firmware wrote
-    /// its shared structure's address into.
+    /// Words kept outside the area, by address: RAM's last word, and the word the firmware wrote
+    /// its shared structure's address into at its last start, until the next halt.
     words: BTreeMap<u32, u32>,
     download: Download,
     /// Reads of bytes the device dropped, and the first one's address.
@@ -170,9 +172,12 @@ impl Memory {
         std::mem::take(&mut self.download)
     }
 
-    /// The firmware stops (the ARM core halted): its area goes, and a new download record begins.
+    /// The firmware stops (the ARM core halted): its area goes, and so does every word it wrote
+    /// outside it but RAM's last word, which reads as the driver or firmware last wrote it; a new
+    /// download record begins.
     pub fn firmware_down(&mut self) {
         self.area = None;
+        self.words.retain(|&addr, _| addr == LAST_WORD);
         self.download = Download::default();
     }
 
@@ -278,6 +283,26 @@ mod tests {
         m.firmware_down();
         assert!(!m.area_live());
         assert_eq!(m.read(AREA_BASE + 0x10, 4), 0);
+    }
+
+    /// A halt forgets the words the firmware wrote outside its area but RAM's last word, so a
+    /// driver that halts, downloads and releases again and again keeps no more of them
+    #[test]
+    fn a_halt_forgets_the_firmwares_words_but_the_last() {
+        let mut m = Memory::default();
+        for i in 0..100u32 {
+            m.write(RAM_BASE + i * 16, &[1; 4]);
+            m.firmware_up();
+            m.keep_word(RAM_BASE + i * 16, AREA_BASE);
+            m.keep_word(LAST_WORD, AREA_BASE);
+            assert_eq!(m.read(RAM_BASE + i * 16, 4), u64::from(AREA_BASE));
+            m.firmware_down();
+        }
+        assert_eq!(m.words.len(), 1);
+        assert_eq!(m.read(LAST_WORD, 4), u64::from(AREA_BASE));
+        let dropped = m.dropped_reads;
+        assert_eq!(m.read(RAM_BASE + 99 * 16, 4), 0);
+        assert_eq!(m.dropped_reads, dropped + 1);
     }
 
     /// Ranges past the bound fold into the last one, and none is lost
