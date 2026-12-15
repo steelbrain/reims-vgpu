@@ -26,7 +26,6 @@ use crate::firmware::{BAD_ARGUMENT, Firmware};
 use crate::identity::Identity;
 use crate::memory::{LAST_WORD, Memory};
 use crate::messages::{Kind, completion, field};
-use crate::requests::Requests;
 use crate::rings::{self, CommonRing, Ring};
 
 /// What the device asks of its host. Every call comes on the thread that called the device,
@@ -267,16 +266,9 @@ impl Chip {
 
     fn reset(&mut self) {
         let config = self.config;
-        let firmware = std::mem::replace(
-            &mut self.firmware,
-            Firmware::new(config.identity, config.mac),
-        );
-        let accesses = std::mem::replace(&mut self.backplane.accesses, Requests::quiet());
-        let methods = std::mem::take(&mut self.backplane.methods);
-        *self = Chip::new(config);
-        self.firmware.requests = firmware.requests;
-        self.backplane.accesses = accesses;
-        self.backplane.methods = methods;
+        let old = std::mem::replace(self, Chip::new(config));
+        self.firmware.requests = old.firmware.requests;
+        self.backplane.keep_counts(old.backplane);
     }
 
     /// Forgets the rings: the firmware stopped or restarted.

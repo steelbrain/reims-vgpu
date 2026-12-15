@@ -75,6 +75,13 @@ impl Requests {
         self.changed = true;
     }
 
+    /// Whether a request of `name` counts under its own name: it has one, or the log has room
+    /// for one more.
+    pub fn tells_apart(&self, name: &str) -> bool {
+        let name = name.get(..MAX_NAME_LEN).unwrap_or(name);
+        self.counts.contains_key(name) || self.counts.len() < MAX_NAMES
+    }
+
     /// The count of `name`.
     pub fn count(&self, name: &str) -> Count {
         self.counts.get(name).copied().unwrap_or_default()

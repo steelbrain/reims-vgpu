@@ -43,5 +43,7 @@ pub mod memory;
 pub mod messages;
 pub mod requests;
 pub mod rings;
+#[cfg(test)]
+mod test_log;
 
 pub use device::{Bar, Config, Device, Host};

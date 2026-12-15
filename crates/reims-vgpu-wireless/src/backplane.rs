@@ -16,7 +16,8 @@
 //! the chip its own PCI config registers, [`CONFIG_SPACE_SIZE`] bytes of them: a write past them
 //! is dropped and counted, and reads 0. Every other register keeps what the driver writes and
 //! reads it back. Every access is counted by register ([`crate::requests`]); one at an address no
-//! core answers is logged at its first.
+//! core answers is logged at its first, while the counts tell its name apart, and past their
+//! bound one more such address is logged, once for the device.
 //!
 //! The PCI config registers from [`CONFIG_METHOD_ARGC`] to [`CONFIG_METHOD_NAME`] are where the
 //! host's ACPI tables report each call the guest makes to a method of the chip's node: the
@@ -235,6 +236,8 @@ pub struct Backplane {
     /// The calls to the chip node's ACPI methods, by name and arguments: `DPWR called with
     /// (0x1)`.
     pub methods: Requests,
+    /// Whether an address no core answers was logged past the bound of [`Backplane::accesses`].
+    unmodelled_past_bound: bool,
 }
 
 impl Backplane {
@@ -252,6 +255,7 @@ impl Backplane {
             arm_running: true,
             accesses: Requests::quiet(),
             methods: Requests::default(),
+            unmodelled_past_bound: false,
         };
         for c in CORES {
             b.written
@@ -260,6 +264,14 @@ impl Backplane {
         b.config.insert(CONFIG_WINDOW_A, ENUM_BASE);
         b.config.insert(CONFIG_WINDOW_B, ENUM_BASE);
         b
+    }
+
+    /// Takes `old`'s counts, as a reset keeps them: its register accesses, its ACPI method calls,
+    /// and whether it logged an address no core answers past the accesses' bound.
+    pub fn keep_counts(&mut self, old: Backplane) {
+        self.accesses = old.accesses;
+        self.methods = old.methods;
+        self.unmodelled_past_bound = old.unmodelled_past_bound;
     }
 
     /// Whether the ARM core runs.
@@ -519,10 +531,17 @@ impl Backplane {
             .note(&format!("{op} {}{part}+0x{offset:03x}", c.name), 0);
     }
 
+    /// An access at an address no core answers: counted, and logged at the first of its name;
+    /// past the counts' bound, where names are no longer told apart, logged once for the device.
     fn unmodelled(&mut self, op: &str, addr: u32) {
         let name = format!("{op} unmodelled bus 0x{addr:08x}");
-        if self.accesses.count(&name).count == 0 {
-            log::info!(target: "reims_vgpu_wireless", "wireless: no core answers a {op} at bus address 0x{addr:08x}");
+        if self.accesses.tells_apart(&name) {
+            if self.accesses.count(&name).count == 0 {
+                log::info!(target: "reims_vgpu_wireless", "wireless: no core answers a {op} at bus address 0x{addr:08x}");
+            }
+        } else if !self.unmodelled_past_bound {
+            self.unmodelled_past_bound = true;
+            log::info!(target: "reims_vgpu_wireless", "wireless: no core answers a {op} at bus address 0x{addr:08x}; the register counts tell no more names apart, so later such addresses are counted together and not logged");
         }
         self.accesses.note(&name, 0);
     }
@@ -810,5 +829,24 @@ mod tests {
         let mut b = Backplane::new(identity());
         assert_eq!(b.read(0x1900_0000, 4), 0);
         assert_eq!(b.accesses.count("read unmodelled bus 0x19000000").count, 1);
+    }
+
+    /// Each new address no core holds is logged at its first access while the register counts
+    /// tell names apart; past their bound, one more line is logged, not one per access
+    #[test]
+    fn unmodelled_addresses_past_the_names_bound_log_once() {
+        crate::test_log::start();
+        let mut b = Backplane::new(identity());
+        let names = u32::try_from(crate::requests::MAX_NAMES).unwrap();
+        for i in 0..names + 100 {
+            b.read(0x1900_0000 + i * 4, 4);
+            b.read(0x1900_0000 + i * 4, 4);
+        }
+        let lines = crate::test_log::lines();
+        let logged = lines
+            .iter()
+            .filter(|l| l.contains("no core answers"))
+            .count();
+        assert_eq!(logged, crate::requests::MAX_NAMES + 1);
     }
 }
