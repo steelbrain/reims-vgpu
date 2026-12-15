@@ -5920,7 +5920,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let descriptor = self.platform.texture_descriptor(&desc);
                 let form = creator::Form::of(named.map(|n| n.creator));
                 let under = self.under_of(m.buffer_obj_id);
-                note_asked_pitch(form.name(), &m.desc, (m.offset, m.bytes_per_row), named, under);
+                note_asked_pitch(
+                    form.name(),
+                    &m.desc,
+                    (m.offset, m.bytes_per_row),
+                    named,
+                    under,
+                );
                 self.texture_over_cache(device, m.buffer_obj_id)?;
                 // The texture reads the guest's named buffer; a buffer the host
                 // does not hold is a guest protocol error, not a refusal.

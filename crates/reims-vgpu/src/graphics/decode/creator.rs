@@ -317,7 +317,10 @@ impl Under {
     /// Whether a display of the host's may show the bytes: a scanout's, an IOSurface's pages or a
     /// surface's device cache.
     pub(super) fn displayed(self) -> bool {
-        matches!(self, Under::Scanout | Under::SurfacePages | Under::SurfaceCache)
+        matches!(
+            self,
+            Under::Scanout | Under::SurfacePages | Under::SurfaceCache
+        )
     }
 
     /// Where the bytes lie, as the line of what a texture over a buffer asked says it.
@@ -435,7 +438,12 @@ pub(super) fn count_made(
     in_place_bytes: Option<u64>,
     under: Under,
 ) {
-    count_form(Form::of(named.map(|n| n.creator)), levels, in_place_bytes, under);
+    count_form(
+        Form::of(named.map(|n| n.creator)),
+        levels,
+        in_place_bytes,
+        under,
+    );
     if let Some(named) = named {
         count_named(named.creator, named.asked, named.in_heap);
     }
@@ -666,17 +674,43 @@ mod tests {
         let scanout = RGFX_ALLOCATIONS_OFFSET;
         let past = RGFX_ALLOCATIONS_OFFSET + RGFX_SCANOUT_SPAN;
         let cases = [
-            ((Some((past, 0x1000)), false, false, true), Under::SurfaceCache),
-            ((Some((past, 0x1000)), false, true, false), Under::SurfacePages),
-            ((Some((scanout, 0x1000)), true, false, false), Under::Pages),
-            ((Some((scanout, 0x1000)), false, false, false), Under::Scanout),
-            ((Some((scanout - 0x1000, 0x1001)), false, false, false), Under::Scanout),
-            ((Some((past - 1, 0x1000)), false, false, false), Under::Scanout),
-            ((Some((scanout - 0x1000, 0x1000)), false, false, false), Under::Region),
-            ((Some((past, 0x1000)), false, false, false), Under::Region),
-            ((Some((RGFX_SCANOUTS_OFFSET, 0x1000)), false, false, false), Under::Scanout),
             (
-                (Some((RGFX_SCANOUTS_OFFSET + RGFX_SCANOUTS_SPAN, 0x1000)), false, false, false),
+                (Some((past, 0x1000)), false, false, true),
+                Under::SurfaceCache,
+            ),
+            (
+                (Some((past, 0x1000)), false, true, false),
+                Under::SurfacePages,
+            ),
+            ((Some((scanout, 0x1000)), true, false, false), Under::Pages),
+            (
+                (Some((scanout, 0x1000)), false, false, false),
+                Under::Scanout,
+            ),
+            (
+                (Some((scanout - 0x1000, 0x1001)), false, false, false),
+                Under::Scanout,
+            ),
+            (
+                (Some((past - 1, 0x1000)), false, false, false),
+                Under::Scanout,
+            ),
+            (
+                (Some((scanout - 0x1000, 0x1000)), false, false, false),
+                Under::Region,
+            ),
+            ((Some((past, 0x1000)), false, false, false), Under::Region),
+            (
+                (Some((RGFX_SCANOUTS_OFFSET, 0x1000)), false, false, false),
+                Under::Scanout,
+            ),
+            (
+                (
+                    Some((RGFX_SCANOUTS_OFFSET + RGFX_SCANOUTS_SPAN, 0x1000)),
+                    false,
+                    false,
+                    false,
+                ),
                 Under::Region,
             ),
             ((None, true, false, false), Under::Pages),
