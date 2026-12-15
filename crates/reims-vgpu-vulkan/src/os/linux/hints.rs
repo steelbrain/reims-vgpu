@@ -527,8 +527,10 @@ mod tests {
 
     /// The kernel starts a thread made by one that asked for a slice with
     /// `SCHED_FLAG_RESET_ON_FORK` at the kernel's own slice, and one made by a thread that asked
-    /// without the flag at its creator's: the kernel's `sched_fork`, measured, which the wake
-    /// slice relies on for the threads a third party starts from a thread on the guest's wake path
+    /// without the flag at its creator's: the kernel's `sched_fork`, which the wake slice relies
+    /// on for the threads a third party starts from a thread on the guest's wake path. Measured
+    /// on CachyOS's 7.3.8 (`m3-max-101926`); on the 7.2 floor it is read from `sched_fork`'s
+    /// reset-on-fork block, not measured
     #[test]
     fn the_kernel_starts_the_child_of_a_reset_on_fork_thread_at_its_own_slice() {
         let kernels = kernels_slice();
