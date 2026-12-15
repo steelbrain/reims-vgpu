@@ -2297,8 +2297,10 @@ mod tests {
     /// `sudo` and `id` standing in and no terminal. Off Linux, on macOS and in Windows' MSYS2, it
     /// says there is nothing to remove and exits 0, running nothing after it, `--yes` or not. On
     /// Linux it removes an install's rule file through sudo only with `--yes` (or a yes at a
-    /// terminal), and then reloads udev's rules; it keeps a file the user added lines to, naming
-    /// them and exiting 1, and says where there is none.
+    /// terminal), and then reloads udev's rules and applies them to the USB devices plugged in, as
+    /// the install's trigger applied the rule; where the reload fails it triggers nothing and says
+    /// so. It keeps a file the user added lines to, naming them and exiting 1, and says where there
+    /// is none.
     #[cfg(unix)]
     #[test]
     fn remove_usb_rule_removes_an_installs_rule_file_on_linux_alone() {
@@ -2312,7 +2314,7 @@ mod tests {
             script_part(script, "ask() {", "}"),
             script_part(script, "usb_rule_file=", "}"),
             "usb_rule_file=$RULE_FILE",
-            "sudo() { echo \"sudo $*\"; }",
+            "sudo() { echo \"sudo $*\"; [[ \"$*\" != \"$SUDO_FAILS\" ]]; }",
             "id() { echo test; }",
             "OS=$TEST_OS",
             script_part(script, "if [[ $REMOVE_USB_RULE == 1 ]]", "fi"),
@@ -2320,7 +2322,7 @@ mod tests {
         ];
         let s = Sysfs::new("remove-rule");
         let file = s.0.join("70-reims-ctl-usb.rules");
-        let run = |os: &str, args: &[&str]| {
+        let run_failing = |os: &str, args: &[&str], fails: &str| {
             let out = std::process::Command::new("bash")
                 .arg("-c")
                 .arg(parts.join("\n"))
@@ -2328,12 +2330,14 @@ mod tests {
                 .args(args)
                 .env("RULE_FILE", &file)
                 .env("TEST_OS", os)
+                .env("SUDO_FAILS", fails)
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);
             (out.status.code(), format!("{stdout}{stderr}"))
         };
+        let run = |os: &str, args: &[&str]| run_failing(os, args, "");
         let header = "# reims-ctl: USB devices for VMs (reims-ctl usb --help)";
         let installed = format!("{header}\n{UDEV_RULE}\n{UDEV_HOLD_RULE}\n");
         std::fs::write(&file, &installed).unwrap();
@@ -2357,9 +2361,20 @@ mod tests {
         let (code, text) = run("Linux", &["--remove-usb-rule", "--yes"]);
         assert_eq!(code, Some(0), "{text}");
         let shown = file.display();
-        let removed = format!("sudo rm -f -- {shown}\nsudo udevadm control --reload\n");
+        let removed = format!(
+            "sudo rm -f -- {shown}\nsudo udevadm control --reload\n\
+             sudo udevadm trigger --subsystem-match=usb --action=change\n==> Removed {shown}\n"
+        );
         assert!(text.contains(&removed), "{text}");
         assert!(!text.contains("ran-on-after-the-step"), "{text}");
+        // udev's rules not reloaded: nothing triggered, and said.
+        let reload = "udevadm control --reload";
+        let (code, text) = run_failing("Linux", &["--remove-usb-rule", "--yes"], reload);
+        assert_eq!(code, Some(0), "{text}");
+        let reloaded = format!("sudo rm -f -- {shown}\nsudo {reload}\n");
+        assert!(text.contains(&reloaded), "{text}");
+        assert!(!text.contains("udevadm trigger"), "{text}");
+        assert!(text.contains("udev did not apply its rules again"), "{text}");
         // A line of the user's in it.
         let mine = r#"KERNEL=="udmabuf", GROUP="kvm", MODE="0660""#;
         std::fs::write(&file, format!("{installed}{mine}\n")).unwrap();

@@ -61,9 +61,10 @@
 # --remove-usb-rule
 #             on Linux, remove the udev rule an install wrote for USB
 #             passthrough, /etc/udev/rules.d/70-reims-ctl-usb.rules, with sudo,
-#             and reload udev's rules, then your markers that keep usbmuxd off
-#             an iPhone or iPad a running VM has; build and install nothing. A
-#             rule file holding lines an install did not write is left as it is
+#             reload udev's rules and apply them to the USB devices plugged in,
+#             then remove your markers that keep usbmuxd off an iPhone or iPad
+#             a running VM has; build and install nothing. A rule file holding
+#             lines an install did not write is left as it is
 #
 # Environment: CARGO_TARGET_DIR, the library's build (default the checkout's
 # target/); XDG_DATA_HOME and XDG_CACHE_HOME move the install, with reims-ctl's
@@ -182,9 +183,11 @@ if [[ $REMOVE_USB_RULE == 1 ]]; then
       exit 0
     fi
     sudo rm -f -- "$usb_rule_file"
-    sudo udevadm control --reload ||
-      warn "udev did not reload its rules: the removed rule applies to devices plugged in until it does, or until a restart"
-    say "Removed $usb_rule_file: USB devices keep the access it gave them until they're plugged in again"
+    # Applied to the devices plugged in now, as the install's trigger applied the
+    # rule.
+    sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb --action=change ||
+      warn "udev did not apply its rules again: USB devices plugged in now keep the access the removed rule gave them until they're plugged in again, or until a restart"
+    say "Removed $usb_rule_file"
   else
     say "There's no $usb_rule_file to remove"
   fi

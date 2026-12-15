@@ -2402,8 +2402,9 @@ and usbmuxd's udev rule; no x86-64 guest has been given one:
   for this. A usbmuxd that runs for another Apple device still takes it;
   one that holds it alone gives it up as it is unplugged (`usbmuxd -x`),
   and the line keeps usbmuxd off it as it comes back.
-  `scripts/install-ctl.sh --remove-usb-rule` removes the file and the
-  user's markers.
+  `scripts/install-ctl.sh --remove-usb-rule` removes the file, applies
+  udev's rules again to the USB devices plugged in (`udevadm trigger
+  --subsystem-match=usb --action=change`), and removes the user's markers.
 - None of this has run on a device. The line takes back the two keys that
   a rule for an iPhone's serial number took back on the arm64 guest's
   host, where usbmuxd then never started.
