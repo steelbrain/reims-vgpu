@@ -757,11 +757,7 @@ fn runs(proc: &Path, comm: &str) -> bool {
 /// of `devices`, the host's, that another program holds (`held_lines`); only where QEMU holds
 /// none of them itself, which it does through usbfs too: `qemu_holds` where the VM runs and they
 /// are its. On Windows, Apple's iOS devices (`windows_ios_line`).
-fn kept_from_guest(
-    chosen: &[&UsbDevice],
-    devices: &[HostDevice],
-    qemu_holds: bool,
-) -> Vec<String> {
+fn kept_from_guest(chosen: &[&UsbDevice], devices: &[HostDevice], qemu_holds: bool) -> Vec<String> {
     #[cfg(windows)]
     {
         let _ = (devices, qemu_holds);
@@ -1878,7 +1874,10 @@ mod tests {
         );
         // One with no name is said by its IDs.
         let bare = windows_ios_line(&choice("05ac:1901", None, "")).unwrap();
-        assert!(bare.starts_with("USB device 05ac:1901 won't work"), "{bare}");
+        assert!(
+            bare.starts_with("USB device 05ac:1901 won't work"),
+            "{bare}"
+        );
         for id in ["05ac:024f", "1050:0407", "05ac:12a"] {
             assert_eq!(windows_ios_line(&choice(id, None, "x")), None, "{id}");
         }
