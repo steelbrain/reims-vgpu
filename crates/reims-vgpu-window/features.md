@@ -66,7 +66,13 @@ Unset or unparsable values give the defaults below.
   a screen comes on, the window's later work and every other display's with
   it, and at QEMU's exit the quiesce waits its 5 s for it, then the exit goes
   on (four X11 opens on a KWin session, its one screen off,
-  m3-max-87109 to m3-max-87130). Where the GPU the desktop is drawn on is
+  m3-max-87109 to m3-max-87130). Where SDL refuses to make a window, its line
+  says so as the opening returns ("could not open: SDL could not make it",
+  with SDL's error), and where SDL's video does not start, the process says
+  so once ("SDL's video did not start, so no window opens", with SDL's
+  error); neither is followed by the not-opened line, and where the process
+  told that no window opens at all, no window warns later that it has not
+  opened. Where the GPU the desktop is drawn on is
   known (the Wayland compositor's, from its dma-buf feedback, where the GPU
   does not present to its window), a no-window line ends naming its DRM
   node, and reims-ctl's start names that GPU's number in `reims-ctl gpus`
@@ -77,6 +83,9 @@ Unset or unparsable values give the defaults below.
   `test: present::the_host_is_told_once_whether_the_window_shows`,
   `test: told::the_window_s_lines_start_as_the_host_reads_them`,
   `test: told::a_no_window_line_names_the_desktop_s_gpu_where_it_is_known`,
+  `test: told::a_window_is_not_told_late_where_no_window_opens_at_all`,
+  `test: native::sdl_thread::ui::where_sdl_s_video_does_not_start_the_host_is_told_no_window_opens`,
+  `test: native::sdl_thread::ui::a_window_sdl_cannot_make_is_told_so_as_its_opening_returns`,
   `test: reims-ctl::runtime::a_no_window_reason_names_the_gpu_the_desktop_is_drawn_on`,
   `manual` (the not-opened line, on a session whose screens are off)
 - A new window shows its mode a guest pixel per host point, shrunk to fit
