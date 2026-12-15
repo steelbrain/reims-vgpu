@@ -2383,6 +2383,20 @@ drawn in its first rows):
   Metal support, its viewfinder stayed black while the camera sent 589
   frames (m3-max-31926).
 
+What you see with an iPhone or iPad given to a VM on a Linux host:
+- While the VM runs, the phone is the guest's. This host's own tools for
+  it, usbmuxd and the programs that use it, don't see it, until you unplug
+  it and plug it in again after the VM stops.
+- If the phone was plugged in before the VM started, the host has taken it
+  already: unplug it and plug it in again while the VM runs, and the guest
+  gets it.
+- `scripts/install-ctl.sh --remove-usb-rule` removes the udev rule that
+  does this. It removes the whole file, so a VM can then be given only the
+  USB devices you may open yourself.
+- This hasn't been tried with a real iPhone or iPad yet. reims-ctl's side
+  of it, the rule file and the markers below, ran on a Linux host with no
+  iPhone plugged in.
+
 Apple's iOS devices on a Linux host, read from reims-ctl's code (usb.rs)
 and usbmuxd's udev rule; no x86-64 guest has been given one:
 - usbmuxd's rule, `39-usbmuxd.rules`, unconfigures each one as it arrives
