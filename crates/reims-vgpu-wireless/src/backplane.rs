@@ -12,9 +12,11 @@
 //! answer ready, the ARM core's RAM banks give the RAM's size ([`crate::memory`]), the OTP answers
 //! [`crate::identity::otp_image`], and the ARM core's wrapper tells the device when the driver
 //! halts the ARM core and when it releases it ([`Effect`]). The PCIe core holds the mailbox:
-//! the device's interrupt status and mask, and the two doorbells the driver rings. Every other
-//! register keeps what the driver writes and reads it back. Every access is counted by register
-//! ([`crate::requests`]); one at an address no core answers is logged at its first.
+//! the device's interrupt status and mask, and the two doorbells the driver rings. It also shows
+//! the chip its own PCI config registers, [`CONFIG_SPACE_SIZE`] bytes of them: a write past them
+//! is dropped and counted, and reads 0. Every other register keeps what the driver writes and
+//! reads it back. Every access is counted by register ([`crate::requests`]); one at an address no
+//! core answers is logged at its first.
 //!
 //! The PCI config registers from [`CONFIG_METHOD_ARGC`] to [`CONFIG_METHOD_NAME`] are where the
 //! host's ACPI tables report each call the guest makes to a method of the chip's node: the
@@ -32,6 +34,9 @@ use crate::requests::Requests;
 pub const CONFIG_WINDOW_A: u32 = 0x80;
 /// The PCI config register holding window B's bus address.
 pub const CONFIG_WINDOW_B: u32 = 0x70;
+/// The size of the chip's PCI config space, a PCIe function's: the chip's own writes to it
+/// through [`pcie::CONFIG_DATA`] are kept below it, and dropped past it.
+pub const CONFIG_SPACE_SIZE: u32 = 0x1000;
 
 /// The PCI config register an ACPI method's call writes its argument count to, first.
 pub const CONFIG_METHOD_ARGC: u32 = 0xe8;
@@ -170,7 +175,8 @@ pub mod pcie {
     pub const MAILBOX_MASK: u32 = 0x04c;
     /// The PCI config register [`CONFIG_DATA`] reads and writes.
     pub const CONFIG_ADDR: u32 = 0x120;
-    /// The PCI config register at [`CONFIG_ADDR`].
+    /// The PCI config register at [`CONFIG_ADDR`]; past [`super::CONFIG_SPACE_SIZE`], a write is
+    /// dropped and counted, and a read answers 0.
     pub const CONFIG_DATA: u32 = 0x124;
     /// The doorbell the driver rings after it writes a ring.
     pub const DOORBELL_0: u32 = 0x140;
@@ -421,7 +427,12 @@ impl Backplane {
                 pcie::CONFIG_DATA => {
                     let reg = self.written.get(&(PCIE.base + pcie::CONFIG_ADDR));
                     let reg = reg.copied().unwrap_or(0) & !3;
-                    self.config.insert(reg, word);
+                    if reg < CONFIG_SPACE_SIZE {
+                        self.config.insert(reg, word);
+                    } else {
+                        self.accesses
+                            .note("config data write past the config space", 0);
+                    }
                     return Effect::None;
                 }
                 pcie::DOORBELL_0 => return Effect::Doorbell(0),
@@ -729,6 +740,26 @@ mod tests {
         b.write(PCIE.base + pcie::CONFIG_ADDR, 0x4c, 4);
         b.write(PCIE.base + pcie::CONFIG_DATA, 0x8, 4);
         assert_eq!(b.read(PCIE.base + pcie::CONFIG_DATA, 4), 0x8);
+    }
+
+    /// The chip's writes to its own config registers past its 4 KiB of config space are dropped
+    /// and counted, and read 0: a driver that walks the config address keeps at most the config
+    /// space's registers
+    #[test]
+    fn config_writes_past_the_config_space_are_dropped() {
+        let mut b = Backplane::new(identity());
+        for i in 0..4096u32 {
+            b.write(PCIE.base + pcie::CONFIG_ADDR, 0x1000 + i * 4, 4);
+            b.write(PCIE.base + pcie::CONFIG_DATA, i + 1, 4);
+        }
+        b.write(PCIE.base + pcie::CONFIG_ADDR, 0x1004, 4);
+        assert_eq!(b.read(PCIE.base + pcie::CONFIG_DATA, 4), 0);
+        b.write(PCIE.base + pcie::CONFIG_ADDR, 0xffc, 4);
+        b.write(PCIE.base + pcie::CONFIG_DATA, 0x77, 4);
+        assert_eq!(b.read(PCIE.base + pcie::CONFIG_DATA, 4), 0x77);
+        assert!(b.config.len() <= 1024);
+        let name = "config data write past the config space";
+        assert_eq!(b.accesses.count(name).count, 4096);
     }
 
     /// An ACPI method's call reports its count, arguments and name through the config registers,
