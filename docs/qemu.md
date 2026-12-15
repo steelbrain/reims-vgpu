@@ -3636,7 +3636,11 @@ Ctrl+Break on Windows), or by the interface quitting, is removed, and the
 start ends. A copy a crash left behind is removed at the next start, which
 says so. qemu-img writes a convert's target without flushing it
 (`cache=unsafe` for the target, `qemu-img.c`), so reims-ctl syncs the copy
-before the rename, and the directory after it on Linux and macOS.
+before the rename, and the directory after it on Linux and macOS. On Linux
+qemu-img ends with reims-ctl, however reims-ctl ends (its parent-death
+signal, `PR_SET_PDEATHSIG`), so none left running goes on writing a copy no
+start takes; on macOS and Windows one left after reims-ctl was killed runs
+until its copy is written.
 
 **Measured** on 2026-12-13, the look at a 57.9 GB golden of macOS 26.7.2
 (137,438,953,472 B virtual, a 57,893,978,112 B file) on a lab node, root on

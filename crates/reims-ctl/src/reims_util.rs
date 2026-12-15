@@ -661,10 +661,13 @@ pub(crate) fn size(bytes: u64) -> String {
     }
 }
 
-/// On Linux, has reims-util end when the reims-ctl thread that started it does, which waits for
-/// it, so with reims-ctl: a download stops where it is when the interface quits, and the next
-/// one continues it.
-fn end_with_parent(cmd: &mut Command) {
+/// On Linux, has the child `cmd` starts end when the reims-ctl thread that started it does, which
+/// waits for it, so with reims-ctl, however reims-ctl ends: reims-util's download stops where it
+/// is when the interface quits, and the next one continues it; qemu-img's copy of a disk
+/// ([`crate::create::convert_told`]) stops when reims-ctl is killed, so no qemu-img left running
+/// holds the disk's lock. Elsewhere nothing: macOS has no parent-death signal, and on Windows
+/// a child outlives reims-ctl.
+pub(crate) fn end_with_parent(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -727,6 +730,38 @@ fn lock(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Lock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On Linux a child started with [`end_with_parent`] ends when the thread that started it
+    /// does, as it does when reims-ctl is killed: a qemu-img copying a disk then stops rather
+    /// than hold the disk's lock.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_ends_with_the_thread_that_started_it() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = std::thread::spawn(|| {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("60");
+            end_with_parent(&mut cmd);
+            cmd.spawn().unwrap()
+        })
+        .join()
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break Some(s);
+            }
+            if Instant::now() >= end {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if status.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(status.and_then(|s| s.signal()), Some(libc::SIGTERM));
+    }
 
     /// On Windows reims-util caches where reims-ctl does, in the user's profile, whatever `HOME`
     /// a shell set or left unset; elsewhere its environment is the user's.

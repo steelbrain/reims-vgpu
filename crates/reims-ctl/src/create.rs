@@ -1730,13 +1730,17 @@ pub(crate) fn convert_told(
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<()> {
     use std::sync::mpsc::RecvTimeoutError;
-    let mut child = Command::new(img)
-        .args(args)
+    let mut cmd = Command::new(img);
+    cmd.args(args)
         .arg(src)
         .arg(dst)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // On Linux qemu-img ends with reims-ctl, however reims-ctl ends: one left running would go on
+    // writing a copy no start takes, holding its source's lock.
+    crate::reims_util::end_with_parent(&mut cmd);
+    let mut child = cmd
         .spawn()
         .with_context(|| format!("run {}", img.display()))?;
     let stderr = child.stderr.take();
