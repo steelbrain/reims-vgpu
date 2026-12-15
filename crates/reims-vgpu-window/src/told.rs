@@ -20,7 +20,6 @@
 //! compositor's), with [`DESKTOP`] and that GPU's DRM node, `<major>:<minor>`, which what starts
 //! the VM can name the GPU by: one that can show a window there.
 
-use std::io::Write as _;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -161,9 +160,10 @@ fn none_line(why: &str, desktop: Option<(u32, u32)>) -> String {
     }
 }
 
-/// Writes `line` on stderr in one write, so it never interleaves with another thread's.
+/// Writes `line` on stderr after its time, in one write, so it never interleaves with another
+/// thread's (`reims_vgpu_vulkan::core::logging::write_stderr`).
 fn write(line: &str) {
-    let _ = std::io::stderr().write_all(line.as_bytes());
+    reims_vgpu_vulkan::core::logging::write_stderr(line);
 }
 
 #[cfg(test)]

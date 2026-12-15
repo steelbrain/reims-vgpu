@@ -64,8 +64,7 @@ pub fn install_panic_hook() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if is_our_thread() {
-                use std::io::Write as _;
-                let _ = std::io::stderr().write_all(hook_message(info).as_bytes());
+                reims_vgpu_vulkan::core::logging::write_stderr(&hook_message(info));
                 if reims_vgpu_vulkan::core::raise::refusals::refuses_panics() {
                     return;
                 }

@@ -504,8 +504,9 @@ pub fn write_changed_counts() {
     write_counts_line();
 }
 
-/// Writes the counts line where it changed since it was last written, in one write, so the line
-/// never interleaves with another thread's.
+/// Writes the counts line where it changed since it was last written, after its time, in one
+/// write, so the line never interleaves with another thread's
+/// (`crate::core::logging::write_stderr`).
 fn write_counts_line() {
     let Some(line) = counts_line(&degradation_counts()) else {
         return;
@@ -514,7 +515,7 @@ fn write_counts_line() {
     if *written == line {
         return;
     }
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    crate::core::logging::write_stderr(&line);
     *written = line;
 }
 

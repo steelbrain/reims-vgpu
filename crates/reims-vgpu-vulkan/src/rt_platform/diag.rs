@@ -2906,9 +2906,10 @@ fn origin_name(origin: &Origin) -> String {
     )
 }
 
-/// Writes `line` on stderr in one write, so it never interleaves with another thread's.
+/// Writes `line` on stderr after its time, in one write, so it never interleaves with another
+/// thread's (`crate::core::logging::write_stderr`).
 fn say(line: &str) {
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    crate::core::logging::write_stderr(line);
 }
 
 #[cfg(test)]

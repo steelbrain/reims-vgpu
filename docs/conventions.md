@@ -234,6 +234,12 @@ repeats the ones code cites.
     the whole line public: an NSLog argument that is an object or a string
     made at run time reads `<private>` in macOS 26's log. Its lines start
     `RGFX:`.
+- **A line on stderr** goes through `core::logging::write_stderr`, in one
+  write, which puts the line's time before it (docs/api.md, "The time on
+  each line"); a reader of the lines finds a line's words past it
+  (`core::logging::untimed`), or matches them anywhere in the line, never
+  at its start. Windows' fault handler (`reims-vgpu`'s `faults`), which
+  may not allocate, writes the same time into its own buffer.
 - Tests sit in `mod tests` beside the code and are named by behaviour.
 - **Integers**: std spells wrapping, overflowing, widening and sign
   reinterpretation (`wrapping_add`, `overflowing_mul`, `u64::from`,

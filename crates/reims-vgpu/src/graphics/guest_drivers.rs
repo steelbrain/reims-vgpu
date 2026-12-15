@@ -21,7 +21,6 @@ use reims_vgpu_graphics::wire::{
     RGFX_GATE_UNTOLD, RGFX_GUEST_BUNDLE_ABSENT, RGFX_GUEST_BUNDLE_GATE_BUSY,
     RGFX_GUEST_BUNDLE_OTHER_VERSION, RGFX_GUEST_BUNDLE_OURS, RGFX_VERSION,
 };
-use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How the line starts where the guest's graphics driver left the device at `VERSION`.
@@ -144,9 +143,10 @@ fn errno(e: u32) -> String {
     format!("error {e}, {name}")
 }
 
-/// Writes `line` on stderr in one write, so it never interleaves with another thread's.
+/// Writes `line` on stderr after its time, in one write, so it never interleaves with another
+/// thread's (`reims_vgpu_vulkan::core::logging::write_stderr`).
 pub(crate) fn write(line: &str) {
-    let _ = std::io::stderr().write_all(line.as_bytes());
+    reims_vgpu_vulkan::core::logging::write_stderr(line);
 }
 
 #[cfg(test)]

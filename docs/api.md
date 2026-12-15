@@ -269,6 +269,18 @@ an exit handler, so the handler calls none: it runs the same exit work and ends 
 `_exit(EXIT_FAILURE)`, and the library writes no degradation counts. After the cleanup's true
 answer it does nothing. QEMU's trace event `reims_graphics_end` names each end through `_exit`.
 
+### The time on each line
+
+Every line the library writes on stderr starts with its time and a space: the host's wall clock
+in UTC, to the microsecond, `2026-12-14T20:32:06.123456Z ` (the Vulkan crate's `core::logging`,
+`write_stderr`). QEMU's `-msg timestamp=on`, which reims-ctl's starts pass, puts the same form
+before QEMU's own lines (GLib's, which leaves out the fraction at a whole second), so the two
+interleave in one log and set beside the host's own records of the same moments, such as the
+display driver resets of a Windows host that `reims-ctl report` collects. The lines this section
+names are shown without their time. A hook that takes the library's log lines in place of stderr
+(core's `logging::set_hook`) gets a line's level, target and message, with no time. The time is a
+diagnostic, and always on.
+
 ### The degradation counts
 
 The library writes its degradation counts on stderr, one line of every kind it counted since the

@@ -2516,7 +2516,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         entry::run(|_| {
             reims_vgpu_vulkan::answer::write_counts();
             let build = reims_vgpu_vulkan::stamp::line();
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), build.as_bytes());
+            reims_vgpu_vulkan::core::logging::write_stderr(&build);
             reims_vgpu_vulkan::pacing::write_at_ask();
         });
     }

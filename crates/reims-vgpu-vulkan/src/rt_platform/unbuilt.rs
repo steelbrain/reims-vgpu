@@ -978,9 +978,10 @@ fn first(said: &[AtomicBool], at: usize) -> bool {
         .is_some_and(|said| !said.swap(true, Ordering::Relaxed))
 }
 
-/// Writes `line` on stderr in one write, so it never interleaves with another thread's.
+/// Writes `line` on stderr after its time, in one write, so it never interleaves with another
+/// thread's (`crate::core::logging::write_stderr`).
 pub(super) fn say(line: &str) {
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    crate::core::logging::write_stderr(line);
 }
 
 #[cfg(test)]
