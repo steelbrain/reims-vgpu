@@ -1105,7 +1105,7 @@ impl Kept {
     pub fn used(&self, texture: &RtObj<RtTexture>, how: Use) {
         self.1.add(texture, how);
         let writes = match how {
-            Use::Sampled => texture.shader_writes(),
+            Use::DispatchSlot | Use::DrawSlot => texture.shader_writes(),
             Use::Blitted => false,
             Use::Rendered | Use::BlittedInto => true,
         };

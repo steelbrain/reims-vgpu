@@ -249,7 +249,7 @@ impl RtRenderEncoder {
         let made = texture.map(|t| t.made());
         seen.bound.set(stage, slot, made, &self.targets);
         if let Some(t) = texture {
-            self.kept.used(t, Use::Sampled);
+            self.kept.used(t, Use::DrawSlot);
         }
     }
 

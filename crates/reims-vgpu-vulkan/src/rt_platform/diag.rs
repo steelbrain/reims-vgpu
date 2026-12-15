@@ -72,9 +72,14 @@
 //!   decoder's message the import was made under, the thread's name without its number, and
 //!   whether rt took the pages themselves or a copy of them, `pages` or `copy`: [`imported`]).
 //!   For each kind, the textures made, and their uses in submissions
-//!   ([`Uses::submitted`]): their bytes, and how many sampled, rendered or blitted it. Their bytes
-//!   are not read: the committing thread runs the guest's call, and a hash of them at each commit
-//!   held it in proportion to them.
+//!   ([`Uses::submitted`]): their bytes, how many sampled, rendered or blitted it, and the kinds
+//!   of encoder that used it: a compute encoder (a slot of its kernel), a render encoder (a slot
+//!   of a stage or an attachment of its pass) and a blit encoder, each counted once a submission
+//!   ([`OVER_TEXTURE_USES_DISPATCH_CODE`], [`OVER_TEXTURE_USES_DRAW_CODE`] and
+//!   [`OVER_TEXTURE_USES_BLIT_CODE`], also on the counts line, the three summed over the kinds).
+//!   A use is the texture's binding in the encoder, as the encoder's call names it: one bound and
+//!   reached by no dispatch or draw counts too. Their bytes are not read: the committing thread
+//!   runs the guest's call, and a hash of them at each commit held it in proportion to them.
 //! - **Imports by origin**, as the textures' kinds name it.
 //! - **Imports by path.** Each import of the host's pages a no-copy buffer or heap asked
 //!   (`super::buffer::import_pages`), by the kind of the make that asked it
@@ -914,6 +919,9 @@ struct OverTotals {
     sampled: AtomicU64,
     rendered: AtomicU64,
     blitted: AtomicU64,
+    /// Of its submissions, those whose command buffer used it in a compute encoder, a render
+    /// encoder and a blit encoder, in that order ([`How::encoders`]).
+    encoders: [AtomicU64; 3],
 }
 
 /// The kinds' totals.
@@ -941,13 +949,14 @@ impl Over {
         Some(Over { len, totals })
     }
 
-    /// A submission used it as `how` says: counts it under its kind.
+    /// A submission used it as `how` says: counts it under its kind, and each kind of encoder
+    /// that used it under its code ([`OVER_TEXTURE_USES`]).
     fn submitted(&self, how: How) {
         let t = &self.totals;
         t.submissions.fetch_add(1, Relaxed);
         t.bytes.fetch_add(self.len, Relaxed);
         for (used, count) in [
-            (how.sampled, &t.sampled),
+            (how.dispatched || how.drawn, &t.sampled),
             (how.rendered, &t.rendered),
             (how.blitted || how.blitted_into, &t.blitted),
         ] {
@@ -955,14 +964,46 @@ impl Over {
                 count.fetch_add(1, Relaxed);
             }
         }
+        let encoders = t.encoders.iter().zip(&OVER_TEXTURE_USES);
+        for (used, (count, code)) in how.encoders().into_iter().zip(encoders) {
+            if used {
+                count.fetch_add(1, Relaxed);
+                code.count();
+            }
+        }
     }
 }
+
+/// The code of the submissions that used a texture over an imported block in a compute encoder,
+/// bound to a slot of its kernel: one for each such texture a committed command buffer bound so
+/// ([`Uses::submitted`]). A diagnostic, no degradation: with [`OVER_TEXTURE_USES_DRAW_CODE`] and
+/// [`OVER_TEXTURE_USES_BLIT_CODE`] it says which kinds of encoder use the textures rt copies at
+/// each submission, a submission that used one in two kinds of encoder counted under both.
+pub const OVER_TEXTURE_USES_DISPATCH_CODE: &str = "rt-over-texture-uses-dispatch";
+
+/// The code of the submissions that used a texture over an imported block in a render encoder,
+/// bound to a slot of a stage or as an attachment of its pass, one for each such texture.
+pub const OVER_TEXTURE_USES_DRAW_CODE: &str = "rt-over-texture-uses-draw";
+
+/// The code of the submissions that used a texture over an imported block in a blit encoder, as
+/// a blit's source or its destination, one for each such texture.
+pub const OVER_TEXTURE_USES_BLIT_CODE: &str = "rt-over-texture-uses-blit";
+
+/// The counters of the three codes above, in [`How::encoders`]' order, counted at each commit
+/// with no lock (`crate::answer::Counter`).
+static OVER_TEXTURE_USES: [crate::answer::Counter; 3] = crate::answer::Counter::each([
+    OVER_TEXTURE_USES_DISPATCH_CODE,
+    OVER_TEXTURE_USES_DRAW_CODE,
+    OVER_TEXTURE_USES_BLIT_CODE,
+]);
 
 /// How a command buffer used a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
-    /// Bound to a shader's slot.
-    Sampled,
+    /// Bound to a slot of a compute encoder's kernel.
+    DispatchSlot,
+    /// Bound to a slot of a render encoder's stage.
+    DrawSlot,
     /// Rendered into, an attachment of a pass.
     Rendered,
     /// A blit's source.
@@ -974,10 +1015,23 @@ pub enum Use {
 /// A submission's uses of one texture.
 #[derive(Clone, Copy, Default)]
 struct How {
-    sampled: bool,
+    dispatched: bool,
+    drawn: bool,
     rendered: bool,
     blitted: bool,
     blitted_into: bool,
+}
+
+impl How {
+    /// Whether a compute encoder, a render encoder and a blit encoder used the texture, in that
+    /// order.
+    fn encoders(self) -> [bool; 3] {
+        [
+            self.dispatched,
+            self.drawn || self.rendered,
+            self.blitted || self.blitted_into,
+        ]
+    }
 }
 
 /// A texture a command buffer used, and how.
@@ -1015,7 +1069,8 @@ impl Uses {
                 .entry(made.id)
                 .or_insert_with(|| (Arc::clone(&made), How::default()));
             match used {
-                Use::Sampled => how.sampled = true,
+                Use::DispatchSlot => how.dispatched = true,
+                Use::DrawSlot => how.drawn = true,
                 Use::Rendered => how.rendered = true,
                 Use::Blitted => how.blitted = true,
                 Use::BlittedInto => how.blitted_into = true,
@@ -2801,25 +2856,7 @@ pub fn write() {
     let handlers = super::handler_times::line();
     let _ = writeln!(out, "reims-vgpu: rt-diag {handlers}");
     for (kind, t) in OVERS.lock().iter() {
-        let n = |a: &AtomicU64| a.load(Relaxed);
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag over-texture: format {} {}x{} rows {} usage {:#x} storage {} over \
-             {}: made {}, submissions {} ({} bytes), sampled {}, rendered {}, blitted {}",
-            kind.format,
-            kind.width,
-            kind.height,
-            kind.bytes_per_row,
-            kind.usage,
-            kind.storage,
-            origin_name(&kind.origin),
-            n(&t.made),
-            n(&t.submissions),
-            n(&t.bytes),
-            n(&t.sampled),
-            n(&t.rendered),
-            n(&t.blitted),
-        );
+        let _ = writeln!(out, "{}", over_texture_line(kind, t));
     }
     for (origin, n) in IMPORTS.lock().iter() {
         let _ = writeln!(
@@ -2912,6 +2949,36 @@ fn origin_name(origin: &Origin) -> String {
     )
 }
 
+/// The over-texture line of `kind` with its totals `t` (the module's docs, "Textures over an
+/// imported block"): the kind's fields, the textures made, their submissions and bytes, the
+/// submissions that sampled, rendered and blitted them, and those that used them in each kind of
+/// encoder.
+fn over_texture_line(kind: &OverKind, t: &OverTotals) -> String {
+    let n = |a: &AtomicU64| a.load(Relaxed);
+    let [dispatch, draw, blit] = &t.encoders;
+    format!(
+        "reims-vgpu: rt-diag over-texture: format {} {}x{} rows {} usage {:#x} storage {} over {}: \
+         made {}, submissions {} ({} bytes), sampled {}, rendered {}, blitted {}, encoders: \
+         dispatch {}, draw {}, blit {}",
+        kind.format,
+        kind.width,
+        kind.height,
+        kind.bytes_per_row,
+        kind.usage,
+        kind.storage,
+        origin_name(&kind.origin),
+        n(&t.made),
+        n(&t.submissions),
+        n(&t.bytes),
+        n(&t.sampled),
+        n(&t.rendered),
+        n(&t.blitted),
+        n(dispatch),
+        n(draw),
+        n(blit),
+    )
+}
+
 /// Writes `line` on stderr after its time, in one write, so it never interleaves with another
 /// thread's (`crate::core::logging::write_stderr`).
 fn say(line: &str) {
@@ -2921,6 +2988,102 @@ fn say(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The count of `code` in the degradation counts' line.
+    fn counted(code: &str) -> u64 {
+        (crate::answer::degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    }
+
+    /// A kind of textures over an imported block, for the census tests.
+    fn over_kind() -> OverKind {
+        OverKind {
+            format: 70,
+            width: 64,
+            height: 32,
+            bytes_per_row: 256,
+            usage: 0x1,
+            storage: 0,
+            origin: Origin {
+                sel: "newBufferWithBytesNoCopy:length:options:deallocator:",
+                message: 0x10,
+                thread: "reims-vgpu.graphics-lane",
+                copy: false,
+            },
+        }
+    }
+
+    /// A submission's use of a texture over an imported block counts once under each kind of
+    /// encoder that used it, in the kind's totals and under the encoder's code: a compute
+    /// encoder's slot as a dispatch, a stage's slot or a pass's attachment as a draw, a blit's
+    /// source or destination as a blit; a submission that used it in two kinds of encoder counts
+    /// under both, and two uses in one kind count once.
+    #[test]
+    fn an_over_texture_use_counts_under_its_encoder_kind() {
+        let codes = [
+            OVER_TEXTURE_USES_DISPATCH_CODE,
+            OVER_TEXTURE_USES_DRAW_CODE,
+            OVER_TEXTURE_USES_BLIT_CODE,
+        ];
+        let before = codes.map(counted);
+        let over = Over {
+            len: 8192,
+            totals: Arc::default(),
+        };
+        let how = |uses: &[Use]| {
+            let mut how = How::default();
+            for used in uses {
+                match used {
+                    Use::DispatchSlot => how.dispatched = true,
+                    Use::DrawSlot => how.drawn = true,
+                    Use::Rendered => how.rendered = true,
+                    Use::Blitted => how.blitted = true,
+                    Use::BlittedInto => how.blitted_into = true,
+                }
+            }
+            how
+        };
+        over.submitted(how(&[Use::DispatchSlot]));
+        over.submitted(how(&[Use::DrawSlot, Use::Rendered]));
+        over.submitted(how(&[Use::Rendered, Use::BlittedInto]));
+        over.submitted(how(&[Use::Blitted, Use::BlittedInto, Use::DispatchSlot]));
+        let t = &over.totals;
+        let n = |a: &AtomicU64| a.load(Relaxed);
+        assert_eq!(t.encoders.each_ref().map(n), [2, 2, 2]);
+        assert_eq!((n(&t.submissions), n(&t.bytes)), (4, 4 * 8192));
+        assert_eq!((n(&t.sampled), n(&t.rendered), n(&t.blitted)), (3, 2, 2));
+        let after = codes.map(counted);
+        let rose: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [2, 2, 2]);
+    }
+
+    /// The over-texture line names the kind, its textures, submissions and bytes, the uses by how
+    /// they used it, and then by the kind of encoder that used it.
+    #[test]
+    fn over_texture_line_names_its_encoders() {
+        let t = OverTotals::default();
+        for (count, value) in [
+            (&t.made, 3),
+            (&t.submissions, 9),
+            (&t.bytes, 73728),
+            (&t.sampled, 7),
+            (&t.rendered, 1),
+            (&t.blitted, 2),
+        ] {
+            count.store(value, Relaxed);
+        }
+        for (count, value) in t.encoders.iter().zip([5, 3, 2]) {
+            count.store(value, Relaxed);
+        }
+        assert_eq!(
+            over_texture_line(&over_kind(), &t),
+            "reims-vgpu: rt-diag over-texture: format 70 64x32 rows 256 usage 0x1 storage 0 over \
+             newBufferWithBytesNoCopy:length:options:deallocator: message 0x10 thread \
+             reims-vgpu.graphics-lane, pages: made 3, submissions 9 (73728 bytes), sampled 7, \
+             rendered 1, blitted 2, encoders: dispatch 5, draw 3, blit 2"
+        );
+    }
 
     /// A thread's name loses the number that ends it, and keeps any other end.
     #[test]

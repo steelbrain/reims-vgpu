@@ -351,7 +351,7 @@ impl RtComputeEncoder {
             ComputeCmd::SetTexture { texture, index } => {
                 e.set_texture(texture.map(|t| t.rt()), small(index)?)?;
                 if let Some(texture) = texture {
-                    self.kept.used(texture, Use::Sampled);
+                    self.kept.used(texture, Use::DispatchSlot);
                 }
             }
             ComputeCmd::SetTextures { textures, range } => {
@@ -359,7 +359,7 @@ impl RtComputeEncoder {
                 for (texture, index) in textures.iter().zip(at) {
                     e.set_texture(texture.map(|t| t.rt()), index)?;
                     if let Some(texture) = texture {
-                        self.kept.used(texture, Use::Sampled);
+                        self.kept.used(texture, Use::DispatchSlot);
                     }
                 }
             }
