@@ -3609,15 +3609,17 @@ summed 113,792,774,144 B, twice its 56,896,417,792 allocated bytes
 a copy on).
 
 The disk is compacted where what it holds beyond what it needs is at least
-what it needs, and where its directory has room for the copy. A disk the
-rule doesn't pick is left as it is and nothing is said. One it picks is
-left as it is where the copy would not be the same disk or the disk is not
-the VM's own, and the start says why: snapshots, which the copy would drop
+what it needs, and where its directory has room for the copy twice over:
+the copy takes at most what the image needs, so at least as much stays free
+while it is written, and a start never fills the drive. A disk the rule
+doesn't pick is left as it is and nothing is said. One it picks is left as
+it is where the copy would not be the same disk or the disk is not the VM's
+own, and the start says why: snapshots, which the copy would drop
 (reims-ctl's snapshots of a qcow2 disk are internal ones), a backing file,
 encryption, an external data file, persistent bitmaps, a mark of
 corruption, a disk used in place outside the VM's directory or a link, a
 file on ReFS, where reims-ctl can't tell what the file shares with a block
-clone, or too little room.
+clone, or less room than twice the copy, naming what it needs.
 
 What an image holds beyond what it needs is clusters it freed that its file
 keeps: a TRIM's on a Windows host, whose QEMU punches no hole (the virtio

@@ -20,14 +20,15 @@
 //! (FIEMAP on Linux) runs only where its bytes on disk alone pass the rule, as what it holds is at
 //! most those ([`look`]).
 //!
-//! The disk is compacted where what it holds beyond what it needs is at least what it needs, so
-//! the copy gives back at least as much as it writes, and where the VM's directory has room for
-//! the copy. A disk that rule picks is left as it is, saying why ([`Skip`]), where the copy would
-//! not be the same disk or the disk is not the VM's own: one with snapshots, which a copy drops,
-//! over a backing file, encrypted, with an external data file or persistent bitmaps, or marked
-//! corrupt; one used in place outside the VM's directory, or a link; and one on ReFS, where
-//! reims-ctl can't tell what the file shares with a clone of it, so a copy could take space
-//! instead of giving it back.
+//! The disk is compacted where what it holds beyond what it needs is at least what it needs, so the
+//! copy gives back at least as much as it writes, and where the VM's directory has room for the
+//! copy twice over, so at least as much as the copy writes stays free while it is written: a start
+//! never fills the drive ([`Sizes::room`]). A disk that rule picks is left as it is, saying why
+//! ([`Skip`]), where the copy would not be the same disk or the disk is not the VM's own: one with
+//! snapshots, which a copy drops, over a backing file, encrypted, with an external data file or
+//! persistent bitmaps, or marked corrupt; one used in place outside the VM's directory, or a link;
+//! and one on ReFS, where reims-ctl can't tell what the file shares with a clone of it, so a copy
+//! could take space instead of giving it back.
 //!
 //! The copy is made with the image's own format options, as `qemu-img info` gives them ([`Info`]):
 //! its version among them, so a version 2 image stays version 2 and keeps its drive line. It
@@ -257,9 +258,16 @@ impl Sizes {
         rule(self.held, self.required)
     }
 
-    /// Whether the VM's directory has room for the copy beside the disk.
+    /// Whether the VM's directory has room for the copy beside the disk twice over: the copy
+    /// takes at most `required`, so at least as much stays free while it is written, for the
+    /// host's other writes, and the start never fills the drive.
     fn room(self) -> bool {
-        self.free >= self.required
+        self.free >= self.need()
+    }
+
+    /// The space free in the VM's directory that a compaction needs: twice what the copy takes.
+    fn need(self) -> u64 {
+        self.required.saturating_mul(2)
     }
 }
 
@@ -486,7 +494,8 @@ impl std::fmt::Display for Skip {
             ),
             Skip::Room { need, dir, free } => write!(
                 f,
-                "compacting it needs {} free in {}, which has {}",
+                "compacting it needs {} free in {}, twice what its copy takes so that the drive \
+                 never fills, and it has {}",
                 size(*need),
                 paths::tilde(dir),
                 size(*free)
@@ -523,7 +532,7 @@ fn skip(info: &Info, place: &Place, sizes: Sizes) -> Option<Skip> {
         Skip::Clones
     } else if !sizes.room() {
         Skip::Room {
-            need: sizes.required,
+            need: sizes.need(),
             dir,
             free: sizes.free,
         }

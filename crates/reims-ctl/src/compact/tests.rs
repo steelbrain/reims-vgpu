@@ -165,7 +165,8 @@ fn a_disk_whose_bytes_on_disk_fail_the_rule_walks_no_extents() {
 
 /// The rule: a disk is compacted where what it holds beyond what it needs is at least what it
 /// needs, so the copy gives back at least what it writes, and only where the VM's directory has
-/// room for the copy.
+/// room for the copy twice over, so that as much as the copy writes stays free while it is
+/// written.
 #[test]
 fn a_disk_is_compacted_where_that_frees_at_least_what_it_writes() {
     let s = |held, required, free| Sizes {
@@ -183,8 +184,11 @@ fn a_disk_is_compacted_where_that_frees_at_least_what_it_writes() {
     assert!(!s(0, 0, 100).worth());
     assert_eq!(s(30, 10, 0).freed(), 20);
     assert_eq!(s(5, 10, 0).freed(), 0);
-    assert!(s(30, 10, 10).room());
-    assert!(!s(30, 10, 9).room());
+    assert!(s(30, 10, 20).room());
+    assert!(!s(30, 10, 19).room());
+    assert!(!s(30, 10, 10).room());
+    assert_eq!(s(30, 10, 0).need(), 20);
+    assert_eq!(s(30, u64::MAX, 0).need(), u64::MAX);
 }
 
 /// An image with nothing that keeps it from being compacted.
@@ -279,9 +283,16 @@ fn a_disk_the_rule_picks_is_left_as_it_is_saying_why() {
         ..sizes
     };
     let room = why(&plain(), &home, short);
-    let needs = "compacting it needs 10.7 GB free in ";
+    let needs = "compacting it needs 21.5 GB free in ";
     assert!(room.starts_with(needs), "{room}");
-    assert!(room.ends_with(", which has 5.4 GB"), "{room}");
+    let has = ", twice what its copy takes so that the drive never fills, and it has 5.4 GB";
+    assert!(room.ends_with(has), "{room}");
+    // Room for the copy once, not twice, is short too.
+    let once = Sizes {
+        free: 10 * GIB,
+        ..sizes
+    };
+    assert!(why(&plain(), &home, once).starts_with(needs));
     // The first reason that holds is the one told.
     let both = with(|i| {
         i.snapshots = 1;
