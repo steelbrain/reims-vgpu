@@ -221,11 +221,7 @@ pub(crate) fn start_presenting(sink: Option<Arc<dyn FrameSink>>) {
         "reims-vgpu.ui",
         STACK,
         Box::new(()),
-        move || {
-            // On the guest's wake path: a window's input reaches the host's callbacks here.
-            reims_vgpu_vulkan::os::ask_wake_slice();
-            run(sink);
-        },
+        move || run(sink),
     );
 }
 
@@ -421,6 +417,9 @@ fn run(sink: Option<Arc<dyn FrameSink>>) {
         start_video(sink.as_deref())
     };
     drop(sink);
+    // On the guest's wake path: a window's input reaches the host's callbacks here. It asks once
+    // SDL's video has started, so the threads SDL's start makes keep the kernel's slice.
+    reims_vgpu_vulkan::os::ask_wake_slice();
     serve(started);
 }
 
@@ -578,15 +577,20 @@ unsafe extern "C" fn x11_event(_userdata: *mut std::ffi::c_void, event: *mut XEv
 /// where it was posted; once the process's exit closed the gate, parks for good at the next job,
 /// which never runs (the module doc).
 fn run_jobs() {
-    loop {
-        let Some(job) = QUEUE.lock().jobs.pop_front() else {
-            return;
-        };
-        let Some(_step) = exit_gate::step_at(job.site) else {
-            exit_gate::stay()
-        };
-        (job.run)();
-    }
+    let Some(first) = QUEUE.lock().jobs.pop_front() else {
+        return;
+    };
+    // A job may start a driver's threads (a window's opening loads the Vulkan library), which
+    // would inherit the thread's wake slice: the jobs run with the kernel's own.
+    reims_vgpu_vulkan::os::with_kernel_slice(|| {
+        let mut next = Some(first);
+        while let Some(job) = next.take().or_else(|| QUEUE.lock().jobs.pop_front()) {
+            let Some(_step) = exit_gate::step_at(job.site) else {
+                exit_gate::stay()
+            };
+            (job.run)();
+        }
+    });
 }
 
 /// Hands `event` to whatever it is about.
