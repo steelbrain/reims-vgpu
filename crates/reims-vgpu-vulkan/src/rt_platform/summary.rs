@@ -17,7 +17,8 @@
 //!   encode, the draws and dispatches that ran one, and the 4:2:2 textures alive now; left out
 //!   where none was made or ran and none lives, so a camera closed reads as none;
 //! - its `vkQueueSubmit2` calls, their count and time inside the driver in all, those longer than
-//!   100 ms, and the longest since the device was made; then the submit thread's waits for rt's
+//!   100 ms, and those that met a free of rt's block-maker thread inside the driver with their
+//!   time, and the longest since the device was made; then the submit thread's waits for rt's
 //!   queue lock before them, their time in all and the longest since the device was made;
 //! - its command buffers' waits from their commit to their scheduling, their count and time in
 //!   all, and those of 32.8 ms or more by rt's stage bucket, `[i:n,...]` (bucket `i` from 2^i us to
@@ -268,12 +269,12 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
          {} in {:.1} ms, lines {} in {:.1} ms, points {} in {:.1} ms, unfinished {} in {:.1} ms), \
          the longest since the device was made {:.1} ms; makes at encode {} in {:.1} ms, the \
          longest since the device was made {:.1} ms; {chroma}\
-         submits {} in {:.1} ms ({} over 100 ms), the longest since the device was made {:.1} \
-         ms; queue-lock waits {:.1} ms, the longest since the device was made {:.1} ms; commit \
-         to scheduled {waits} in {:.1} ms, past 32.8 ms {waits_past}; event holds {holds}, past \
-         32.8 ms {holds_past}; own command buffers {} in {:.1} ms on the GPU; bytes copied \
-         {copied}: staging {staging}, attachment reads {attachments}, over-copies {over}{}, \
-         resolve copies {resolve}; counted {}; gauges {}",
+         submits {} in {:.1} ms ({} over 100 ms, {} during frees in {:.1} ms), the longest since \
+         the device was made {:.1} ms; queue-lock waits {:.1} ms, the longest since the device \
+         was made {:.1} ms; commit to scheduled {waits} in {:.1} ms, past 32.8 ms {waits_past}; \
+         event holds {holds}, past 32.8 ms {holds_past}; own command buffers {} in {:.1} ms on \
+         the GPU; bytes copied {copied}: staging {staging}, attachment reads {attachments}, \
+         over-copies {over}{}, resolve copies {resolve}; counted {}; gauges {}",
         rose!(pipelines_created),
         rose!(finished_pipelines),
         ms(rose!(finished_pipeline_nanos)),
@@ -294,6 +295,8 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
         rose!(submissions),
         ms(rose!(submit_call_nanos)),
         rose!(submit_calls_over_100_ms),
+        rose!(submissions_during_frees),
+        ms(rose!(submit_call_nanos_during_frees)),
         ms(now.submit_call_max_nanos),
         ms(rose!(queue_lock_wait_nanos)),
         ms(now.queue_lock_wait_max_nanos),
@@ -385,6 +388,8 @@ mod tests {
         now.submissions = 160;
         now.submit_call_nanos = 50_000_000 + 312_500_000;
         now.submit_calls_over_100_ms = 2;
+        now.submissions_during_frees = 4;
+        now.submit_call_nanos_during_frees = 40_000_000;
         now.submit_call_max_nanos = 140_000_000;
         now.queue_lock_wait_nanos = 1_000_000 + 2_300_000;
         now.queue_lock_wait_max_nanos = 900_000;
@@ -470,7 +475,8 @@ mod tests {
              longest since the device was made 4.2 ms; makes at encode 3 in 61.2 ms, the longest \
              since the device was made 38.4 ms; 4:2:2 contents 2, launches 45, textures 1; \
              submits 60 \
-             in 312.5 ms (2 over 100 ms), the longest since the device was made 140.0 ms; \
+             in 312.5 ms (2 over 100 ms, 4 during frees in 40.0 ms), the longest since the device \
+             was made 140.0 ms; \
              queue-lock waits 2.3 ms, the longest since the device was made 0.9 ms; commit to \
              scheduled 43 in 250.0 ms, past 32.8 ms [15:2,16:1]; event holds 4, past 32.8 ms \
              [16:1]; own command buffers 12 in 1.7 ms on the GPU; bytes copied 6720: staging 64, \

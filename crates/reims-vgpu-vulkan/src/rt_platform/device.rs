@@ -550,6 +550,15 @@
 //! long, beside the longest wait ([`UNSUBMITTED_NS_MOST_CODE`]). Each ten seconds' summary says
 //! the same of its ten seconds (`super::summary`).
 //!
+//! **Its submissions during frees.** rt counts its `vkQueueSubmit2` calls that met one of its
+//! block-maker thread's `vkFreeMemory` calls, or one of an allocation's own pass of idle memory on
+//! another thread, inside the driver (`Metrics::submissions_during_frees`), and the nanoseconds
+//! those calls took, from each call to its return (`Metrics::submit_call_nanos_during_frees`): the
+//! time a driver may have held them behind the frees, with their own time in the driver. The
+//! counts line carries both as amounts, [`SUBMISSIONS_DURING_FREES_CODE`] and
+//! [`SUBMIT_CALL_NS_DURING_FREES_CODE`], and each ten seconds' summary says them of its ten seconds
+//! (`super::summary`), so a run's frees' share of its submits' time is on its lines.
+//!
 //! **Its memory at its highest.** Four of rt's gauges split the device memory a device holds past
 //! its places and blocks: the preprocess regions executions of indirect command buffers hold
 //! (`Gauges::preprocess_used_bytes`) and those kept idle for the next (`preprocess_idle_bytes`),
@@ -906,6 +915,16 @@ pub const EVENT_HOLDS_CODES: [&str; 9] = [
 /// rt's first stage bucket the counts line carries on its own ([`long_waits`]): spans from 2^15
 /// us, 32.768 ms.
 const LONG_WAIT_BUCKET: usize = 15;
+
+/// The code of rt's `vkQueueSubmit2` calls that met one of its block-maker thread's
+/// `vkFreeMemory` calls, or one of an allocation's own pass of idle memory, inside the driver
+/// (`Metrics::submissions_during_frees`), an amount on the counts line ([`fold_metrics`]; the
+/// module's docs, "Its submissions during frees").
+pub const SUBMISSIONS_DURING_FREES_CODE: &str = "rt-submissions-during-frees";
+
+/// The code of the nanoseconds those calls took, each from its call to its return
+/// (`Metrics::submit_call_nanos_during_frees`), an amount on the counts line ([`fold_metrics`]).
+pub const SUBMIT_CALL_NS_DURING_FREES_CODE: &str = "rt-submit-call-ns-during-frees";
 
 /// The code of rt's `vkFlushMappedMemoryRanges` calls over Shared memory
 /// (`Metrics::shared_flushes`), an amount on the counts line ([`fold_metrics`]): 0, as are the
@@ -1388,8 +1407,9 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// surfaces' release waits and merged release points, the `VkPipeline`s linked from graphics
 /// pipeline libraries and the libraries made, the over-copies' bytes over Shared memory and over
 /// Private memory, the render makes' parts, and the command buffers by their wait to their
-/// scheduling, the waits' sum and the segments held for an event by their hold.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 125;
+/// scheduling, the waits' sum and the segments held for an event by their hold, and the
+/// submissions during frees and their time.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 127;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1924,7 +1944,8 @@ fn over_copy_kind_line(
 /// the render makes' parts (the module's docs, "Its render makes' parts"), and the command
 /// buffers by their wait from commit to scheduling ([`COMMIT_TO_SCHEDULED_CODES`]), the waits' sum
 /// ([`COMMIT_TO_SCHEDULED_NS_CODE`]) and the segments held for an event by their hold
-/// ([`EVENT_HOLDS_CODES`]).
+/// ([`EVENT_HOLDS_CODES`]), and the submissions during frees ([`SUBMISSIONS_DURING_FREES_CODE`])
+/// and their nanoseconds ([`SUBMIT_CALL_NS_DURING_FREES_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -2125,6 +2146,11 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (EVENT_HOLDS_CODES[6], holds[6]),
         (EVENT_HOLDS_CODES[7], holds[7]),
         (EVENT_HOLDS_CODES[8], holds[8]),
+        (SUBMISSIONS_DURING_FREES_CODE, m.submissions_during_frees),
+        (
+            SUBMIT_CALL_NS_DURING_FREES_CODE,
+            m.submit_call_nanos_during_frees,
+        ),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -4946,6 +4972,31 @@ mod tests {
         buckets[15] = 2;
         buckets[22] = 3;
         assert_eq!(long_waits(&buckets), [8, 2, 0, 0, 0, 0, 0, 0, 3]);
+    }
+
+    /// rt's submissions during frees and their nanoseconds go to the counts by their rise
+    /// ([`folded_counts`]).
+    #[test]
+    fn the_submissions_during_frees_fold_by_their_rise() {
+        let codes = [
+            SUBMISSIONS_DURING_FREES_CODE,
+            SUBMIT_CALL_NS_DURING_FREES_CODE,
+        ];
+        let counts = || {
+            let all = crate::answer::degradation_counts();
+            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
+        };
+        let before = counts();
+        let mut m = rt::Metrics::default();
+        m.submissions_during_frees = 3;
+        m.submit_call_nanos_during_frees = 41_000_000;
+        let mut folded = [0; FOLDED_METRICS];
+        fold(&mut folded, folded_counts(&m));
+        m.submissions_during_frees += 2;
+        m.submit_call_nanos_during_frees += 9_500_000;
+        fold(&mut folded, folded_counts(&m));
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [5, 50_500_000]);
     }
 
     /// The longest first-use wait goes to the counts at its longest over the process's devices
