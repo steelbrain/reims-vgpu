@@ -169,7 +169,12 @@ pub(crate) fn drop_inherited_hints() {
 pub fn keep_kernel_slice() {
     ASKED.with(|asked| asked.set(false));
     if read_slice().is_ok_and(|attr| attr.sched_runtime == WAKE_SLICE_NS) {
-        let _ = set_slice(0);
+        let outcome = set_slice(0);
+        log::debug!(
+            "thread {} {} drops the wake slice it inherited: {outcome:?} ns",
+            thread_id(),
+            std::thread::current().name().unwrap_or("unnamed")
+        );
     }
 }
 
@@ -209,14 +214,20 @@ static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// utilization floor; a second call on the thread does nothing. The first thread of each class
 /// (its name without `reims-vgpu.` and a last part that is a number or an ID, [`thread_class`])
 /// logs the slice it reads back, or that the kernel refused the request; nothing else follows
-/// from either.
+/// from either. Each thread's ask is a debug line with its ID and whole name, which Linux cuts to
+/// 15 bytes in the thread's `comm`.
 pub fn ask_wake_slice() {
     if ASKED.with(|asked| asked.replace(true)) {
         return;
     }
     let outcome = set_slice(WAKE_SLICE_NS);
     let thread = std::thread::current();
-    let class = thread_class(thread.name().unwrap_or("unnamed")).to_owned();
+    let name = thread.name().unwrap_or("unnamed");
+    log::debug!(
+        "thread {} {name} asks for the wake slice: {outcome:?} ns",
+        thread_id()
+    );
+    let class = thread_class(name).to_owned();
     {
         let mut logged = LOGGED.lock();
         if logged.contains(&class) {
@@ -234,6 +245,12 @@ pub fn ask_wake_slice() {
             "{class} threads keep the scheduler's CPU slice: sched_setattr refused {asked} us ({e})"
         ),
     }
+}
+
+/// The calling thread's ID, as `/proc/<pid>/task` lists it.
+fn thread_id() -> i32 {
+    // SAFETY: gettid takes nothing and cannot fail.
+    unsafe { libc::gettid() }
 }
 
 /// A thread's class, for the wake slice's line: its name without `reims-vgpu.`, and without a last
