@@ -117,29 +117,111 @@ fn events_are_framed() {
     assert_eq!(h4::event(0x0e, &[1, 2]), vec![h4::EVENT, 0x0e, 2, 1, 2]);
 }
 
-/// Each known command's bit is set in the map of supported commands, no other bit is, and no
-/// opcode is listed twice
+/// The bit of each command the model answers in the map of supported commands (octet × 8 +
+/// bit), as the Core specification's table gives it (Vol 4, Part E, 6.27), or None where the
+/// table has no bit for the command. Kept apart from [`KNOWN`], which the tests check against it.
+const SPEC_BITS: &[(u16, Option<u16>)] = &[
+    (0x080e, Some(43)),  // HCI_Read_Default_Link_Policy_Settings
+    (0x080f, Some(44)),  // HCI_Write_Default_Link_Policy_Settings
+    (0x0c01, Some(46)),  // HCI_Set_Event_Mask
+    (0x0c03, Some(47)),  // HCI_Reset
+    (0x0c05, Some(48)),  // HCI_Set_Event_Filter
+    (0x0c0a, Some(51)),  // HCI_Write_PIN_Type
+    (0x0c0d, Some(53)),  // HCI_Read_Stored_Link_Key
+    (0x0c12, Some(55)),  // HCI_Delete_Stored_Link_Key
+    (0x0c13, Some(56)),  // HCI_Write_Local_Name
+    (0x0c14, Some(57)),  // HCI_Read_Local_Name
+    (0x0c16, Some(59)),  // HCI_Write_Connection_Accept_Timeout
+    (0x0c18, Some(61)),  // HCI_Write_Page_Timeout
+    (0x0c19, Some(62)),  // HCI_Read_Scan_Enable
+    (0x0c1a, Some(63)),  // HCI_Write_Scan_Enable
+    (0x0c1b, Some(64)),  // HCI_Read_Page_Scan_Activity
+    (0x0c1c, Some(65)),  // HCI_Write_Page_Scan_Activity
+    (0x0c1d, Some(66)),  // HCI_Read_Inquiry_Scan_Activity
+    (0x0c1e, Some(67)),  // HCI_Write_Inquiry_Scan_Activity
+    (0x0c1f, Some(68)),  // HCI_Read_Authentication_Enable
+    (0x0c23, Some(72)),  // HCI_Read_Class_Of_Device
+    (0x0c24, Some(73)),  // HCI_Write_Class_Of_Device
+    (0x0c25, Some(74)),  // HCI_Read_Voice_Setting
+    (0x0c26, Some(75)),  // HCI_Write_Voice_Setting
+    (0x0c31, Some(85)),  // HCI_Set_Controller_To_Host_Flow_Control
+    (0x0c33, Some(86)),  // HCI_Host_Buffer_Size
+    (0x0c44, Some(102)), // HCI_Read_Inquiry_Mode
+    (0x0c45, Some(103)), // HCI_Write_Inquiry_Mode
+    (0x0c46, Some(104)), // HCI_Read_Page_Scan_Type
+    (0x0c51, Some(136)), // HCI_Read_Extended_Inquiry_Response
+    (0x0c52, Some(137)), // HCI_Write_Extended_Inquiry_Response
+    (0x0c55, Some(141)), // HCI_Read_Simple_Pairing_Mode
+    (0x0c56, Some(142)), // HCI_Write_Simple_Pairing_Mode
+    (0x0c58, Some(144)), // HCI_Read_Inquiry_Response_Transmit_Power_Level
+    (0x0c5b, Some(147)), // HCI_Write_Default_Erroneous_Data_Reporting
+    (0x0c63, Some(178)), // HCI_Set_Event_Mask_Page_2
+    (0x0c6c, Some(197)), // HCI_Read_LE_Host_Support
+    (0x0c6d, Some(198)), // HCI_Write_LE_Host_Support
+    (0x0c79, Some(258)), // HCI_Read_Secure_Connections_Host_Support
+    (0x0c7a, Some(259)), // HCI_Write_Secure_Connections_Host_Support
+    (0x1001, Some(115)), // HCI_Read_Local_Version_Information
+    (0x1002, None),      // HCI_Read_Local_Supported_Commands: no bit of its own
+    (0x1003, Some(117)), // HCI_Read_Local_Supported_Features
+    (0x1004, Some(118)), // HCI_Read_Local_Extended_Features
+    (0x1005, Some(119)), // HCI_Read_Buffer_Size
+    (0x1009, Some(121)), // HCI_Read_BD_ADDR
+    (0x100b, Some(237)), // HCI_Read_Local_Supported_Codecs
+    (0x2001, Some(200)), // HCI_LE_Set_Event_Mask
+    (0x2002, Some(201)), // HCI_LE_Read_Buffer_Size [v1]
+    (0x2003, Some(202)), // HCI_LE_Read_Local_Supported_Features
+    (0x2005, Some(204)), // HCI_LE_Set_Random_Address
+    (0x2006, Some(205)), // HCI_LE_Set_Advertising_Parameters
+    (0x2007, Some(206)), // HCI_LE_Read_Advertising_Physical_Channel_Tx_Power
+    (0x2008, Some(207)), // HCI_LE_Set_Advertising_Data
+    (0x2009, Some(208)), // HCI_LE_Set_Scan_Response_Data
+    (0x200a, Some(209)), // HCI_LE_Set_Advertising_Enable
+    (0x200b, Some(210)), // HCI_LE_Set_Scan_Parameters
+    (0x200c, Some(211)), // HCI_LE_Set_Scan_Enable
+    (0x200f, Some(214)), // HCI_LE_Read_Filter_Accept_List_Size
+    (0x2018, Some(223)), // HCI_LE_Rand
+    (0x201c, Some(227)), // HCI_LE_Read_Supported_States
+    (0x2023, Some(271)), // HCI_LE_Read_Suggested_Default_Data_Length
+    (0x2024, Some(272)), // HCI_LE_Write_Suggested_Default_Data_Length
+    (0x2029, Some(277)), // HCI_LE_Clear_Resolving_List
+    (0x202a, Some(278)), // HCI_LE_Read_Resolving_List_Size
+    (0x202f, Some(283)), // HCI_LE_Read_Maximum_Data_Length
+];
+
+/// The known table is the specification's: the same commands as [`SPEC_BITS`], each with its
+/// bit, no opcode twice, and the map of supported commands sets exactly their bits
 #[test]
-fn supported_commands_map_is_the_known_list() {
-    let map = supported_commands();
-    let set: u32 = map.iter().map(|b| b.count_ones()).sum();
-    assert_eq!(usize::try_from(set).unwrap_or(0), KNOWN.len());
+fn known_table_bits_are_the_specifications() {
+    assert_eq!(KNOWN.len(), SPEC_BITS.len());
     for k in KNOWN {
-        assert_ne!(map[usize::from(k.bit / 8)] & (1 << (k.bit % 8)), 0, "{k:?}");
+        let spec: Vec<_> = SPEC_BITS.iter().filter(|(o, _)| *o == k.opcode).collect();
+        assert_eq!(spec.len(), 1, "{k:?} is not in SPEC_BITS once");
+        assert_eq!(
+            k.bit, spec[0].1,
+            "{k:?}: the specification's bit is {:?}",
+            spec[0].1
+        );
         assert_eq!(
             KNOWN.iter().filter(|o| o.opcode == k.opcode).count(),
             1,
             "{k:?}"
         );
     }
-    // Reset is octet 5 bit 7, Read BD_ADDR octet 15 bit 1 (the specification's table).
-    assert_eq!(map[5] & 0x80, 0x80);
-    assert_eq!(map[15] & 0x02, 0x02);
+    let map = supported_commands();
+    let set: u32 = map.iter().map(|b| b.count_ones()).sum();
+    let with_bits = SPEC_BITS.iter().filter(|(_, b)| b.is_some()).count();
+    assert_eq!(usize::try_from(set).unwrap_or(0), with_bits);
+    for bit in SPEC_BITS.iter().filter_map(|(_, b)| *b) {
+        assert_ne!(map[usize::from(bit / 8)] & (1 << (bit % 8)), 0, "bit {bit}");
+    }
+    // Read Local Supported Commands has no bit: octet 14 bit 4 is reserved.
+    assert_eq!(map[14] & 0x10, 0);
 }
 
-/// Every opcode outside the vendor group is answered Unknown HCI Command exactly where its bit is
-/// clear in the map Read Local Supported Commands answers: a set bit is one entry of the known
-/// table, whose opcode is answered, and an answered opcode is one entry whose bit is set
+/// Every opcode outside the vendor group is answered Unknown HCI Command exactly where it has no
+/// entry in the known table; an entry's opcode is answered, its bit set in the map Read Local
+/// Supported Commands answers (Read Local Supported Commands itself has none), and a set bit
+/// is one entry's
 #[test]
 fn supported_commands_map_and_answers_agree() {
     let map = supported_commands();
@@ -160,11 +242,10 @@ fn supported_commands_map_and_answers_agree() {
         match lookup(opcode) {
             Some(k) => {
                 assert!(!unknown, "{opcode:#06x} is known and answered Unknown");
-                assert!(
-                    set(k.bit),
-                    "{opcode:#06x} is answered and its bit {} is clear",
-                    k.bit
-                );
+                match k.bit {
+                    Some(bit) => assert!(set(bit), "{opcode:#06x}: its bit {bit} is clear"),
+                    None => assert_eq!(opcode, 0x1002),
+                }
                 answered += 1;
             }
             None => assert!(
@@ -176,10 +257,85 @@ fn supported_commands_map_and_answers_agree() {
     assert_eq!(answered, KNOWN.len());
     for bit in 0..(64 * 8) {
         if set(bit) {
-            let owners: Vec<_> = KNOWN.iter().filter(|k| k.bit == bit).collect();
+            let owners: Vec<_> = KNOWN.iter().filter(|k| k.bit == Some(bit)).collect();
             assert_eq!(owners.len(), 1, "bit {bit}: {owners:?}");
         }
     }
+}
+
+/// Set Controller To Host Flow Control and Write Default Erroneous Data Reporting are claimed
+/// (octet 10 bit 5, octet 18 bit 3) and take only the value that asks nothing of the model, off
+/// or disabled (0), with success; a value the specification defines that would oblige it (flow
+/// control on, reporting enabled) gets Unsupported Feature or Parameter Value, a reserved one
+/// Invalid HCI Command Parameters
+#[test]
+fn flow_control_and_erroneous_data_reporting_take_only_off() {
+    let map = supported_commands();
+    assert_eq!(map[10] & 0x20, 0x20);
+    assert_eq!(map[18] & 0x08, 0x08);
+    let d = device();
+    for (value, status) in [
+        (0x00, 0x00),
+        (0x01, 0x11),
+        (0x02, 0x11),
+        (0x03, 0x11),
+        (0x04, 0x12),
+        (0xff, 0x12),
+    ] {
+        assert_eq!(
+            ask(&d, 0x0c31, &[value]),
+            vec![status],
+            "0x0c31 {value:#04x}"
+        );
+    }
+    for (value, status) in [(0x00, 0x00), (0x01, 0x11), (0x02, 0x12)] {
+        assert_eq!(
+            ask(&d, 0x0c5b, &[value]),
+            vec![status],
+            "0x0c5b {value:#04x}"
+        );
+    }
+    assert_eq!(count(&d, "commands", "command 0x0c31"), (6, 6));
+    assert_eq!(count(&d, "commands", "command 0x0c5b"), (3, 3));
+    // The controller keeps the value it took, and a refused one leaves it as it was.
+    let mut c = commands::Controller::new(ADDRESS);
+    for opcode in [0x0c31, 0x0c5b] {
+        assert_eq!(c.command(opcode, &[0x00]).0, vec![0x00]);
+        assert_eq!(c.command(opcode, &[0x01]).0, vec![0x11]);
+    }
+    assert_eq!((c.flow_control, c.erroneous_data_reporting), (0, 0));
+}
+
+/// Read Local Version Information's Command Complete has the specification's layout: 12
+/// parameter bytes, one command allowed, the opcode, then the status, HCI_Version,
+/// HCI_Subversion (2), LMP_Version, Company_Identifier (2) and LMP_Subversion (2)
+#[test]
+fn read_local_version_event_has_the_specifications_layout() {
+    let d = device();
+    d.write(&command(0x1001, &[]));
+    let [sub_lo, sub_hi] = identity::HCI_REVISION.to_le_bytes();
+    let [co_lo, co_hi] = identity::COMPANY.to_le_bytes();
+    let [lmp_lo, lmp_hi] = identity::LMP_SUBVERSION.to_le_bytes();
+    assert_eq!(
+        drain(&d),
+        vec![
+            h4::EVENT,
+            commands::COMMAND_COMPLETE,
+            12,
+            1,
+            0x01,
+            0x10,
+            0x00,
+            identity::HCI_VERSION,
+            sub_lo,
+            sub_hi,
+            identity::LMP_VERSION,
+            co_lo,
+            co_hi,
+            lmp_lo,
+            lmp_hi,
+        ]
+    );
 }
 
 /// Read Local OOB Data, which the model has no pairing data for, is not claimed: its bit (octet

@@ -3,8 +3,12 @@
 //!
 //! - A standard command in [`KNOWN`] gets a status of success and return parameters of the
 //!   length the specification gives it: the controller's identity and fixed values for the reads,
-//!   what the host last wrote for the reads of a setting it writes, zeros for the rest. Its bit is
-//!   set in the map Read Local Supported Commands answers, and no other bit is.
+//!   what the host last wrote for the reads of a setting it writes, zeros for the rest. Two
+//!   writes of a setting the model has one value of, Set Controller To Host Flow Control and
+//!   Write Default Erroneous Data Reporting, take only that value, off (0), and refuse another
+//!   (`zero_only`). Its bit, where the specification's table has one (Read Local Supported
+//!   Commands has none), is set in the map Read Local Supported Commands answers, and no other
+//!   bit is.
 //! - Any other standard command gets the status Unknown HCI Command (0x01) and nothing else.
 //! - A vendor command (group 0x3f) gets a status of success. The model acts on four: the read of
 //!   its configuration, which it answers ([`super::identity::VENDOR_CONFIG`]); the read of one
@@ -52,6 +56,12 @@ pub const SUCCESS: u8 = 0x00;
 /// The status of a command the controller does not know.
 pub const UNKNOWN_COMMAND: u8 = 0x01;
 
+/// The status Unsupported Feature or Parameter Value.
+pub const UNSUPPORTED_VALUE: u8 = 0x11;
+
+/// The status Invalid HCI Command Parameters.
+pub const INVALID_PARAMETERS: u8 = 0x12;
+
 /// The code of the Command Complete event.
 pub const COMMAND_COMPLETE: u8 = 0x0e;
 
@@ -64,17 +74,26 @@ pub const RESET: u16 = 0x0c03;
 pub struct Known {
     /// The opcode.
     pub opcode: u16,
-    /// Its bit in the supported commands' map.
-    pub bit: u16,
+    /// Its bit in the supported commands' map, or None for a command the map has no bit for.
+    pub bit: Option<u16>,
     /// The length of its return parameters, status included.
     pub returns: usize,
 }
 
-/// One entry of [`KNOWN`].
+/// One entry of [`KNOWN`], with its bit.
 const fn known(opcode: u16, bit: u16, returns: usize) -> Known {
     Known {
         opcode,
-        bit,
+        bit: Some(bit),
+        returns,
+    }
+}
+
+/// One entry of [`KNOWN`] that the map of supported commands has no bit for.
+const fn unlisted(opcode: u16, returns: usize) -> Known {
+    Known {
+        opcode,
+        bit: None,
         returns,
     }
 }
@@ -105,6 +124,7 @@ pub const KNOWN: &[Known] = &[
     known(0x0c24, 73, 1),    // Write Class of Device
     known(0x0c25, 74, 3),    // Read Voice Setting
     known(0x0c26, 75, 1),    // Write Voice Setting
+    known(0x0c31, 85, 1),    // Set Controller To Host Flow Control
     known(0x0c33, 86, 1),    // Host Buffer Size
     known(0x0c44, 102, 2),   // Read Inquiry Mode
     known(0x0c45, 103, 1),   // Write Inquiry Mode
@@ -114,13 +134,14 @@ pub const KNOWN: &[Known] = &[
     known(0x0c55, 141, 2),   // Read Simple Pairing Mode
     known(0x0c56, 142, 1),   // Write Simple Pairing Mode
     known(0x0c58, 144, 2),   // Read Inquiry Response Transmit Power Level
+    known(0x0c5b, 147, 1),   // Write Default Erroneous Data Reporting
     known(0x0c63, 178, 1),   // Set Event Mask Page 2
     known(0x0c6c, 197, 3),   // Read LE Host Support
     known(0x0c6d, 198, 1),   // Write LE Host Support
     known(0x0c79, 258, 2),   // Read Secure Connections Host Support
     known(0x0c7a, 259, 1),   // Write Secure Connections Host Support
     known(0x1001, 115, 9),   // Read Local Version Information
-    known(0x1002, 116, 65),  // Read Local Supported Commands
+    unlisted(0x1002, 65),    // Read Local Supported Commands
     known(0x1003, 117, 9),   // Read Local Supported Features
     known(0x1004, 118, 11),  // Read Local Extended Features
     known(0x1005, 119, 8),   // Read Buffer Size
@@ -152,15 +173,28 @@ pub fn lookup(opcode: u16) -> Option<&'static Known> {
     KNOWN.iter().find(|k| k.opcode == opcode)
 }
 
-/// The map Read Local Supported Commands answers: the bit of each command in [`KNOWN`].
+/// The map Read Local Supported Commands answers: the bit of each command in [`KNOWN`] that has
+/// one.
 pub fn supported_commands() -> [u8; 64] {
     let mut map = [0u8; 64];
-    for k in KNOWN {
-        if let Some(octet) = map.get_mut(usize::from(k.bit / 8)) {
-            *octet |= 1 << (k.bit % 8);
+    for bit in KNOWN.iter().filter_map(|k| k.bit) {
+        if let Some(octet) = map.get_mut(usize::from(bit / 8)) {
+            *octet |= 1 << (bit % 8);
         }
     }
     map
+}
+
+/// The status of a write of a setting the model has one value of, 0, the value that asks nothing
+/// of it: success for 0; Unsupported Feature or Parameter Value for another value the
+/// specification defines (up to `last`), which would ask the model for what it does not do;
+/// Invalid HCI Command Parameters for a value it reserves.
+fn zero_only(value: u8, last: u8) -> u8 {
+    match value {
+        0 => SUCCESS,
+        v if v <= last => UNSUPPORTED_VALUE,
+        _ => INVALID_PARAMETERS,
+    }
 }
 
 /// Whether `opcode` is a vendor command's.
@@ -183,6 +217,8 @@ pub enum Effect {
     /// An answer to [`VENDOR_FCFE`] for a kind the model has no value for, this one: the kind
     /// and two zeros past the status.
     FcfeKind(u8),
+    /// A write of a setting the model has one value of (`zero_only`): the value the host sent.
+    Setting(u8),
     /// A block of a downloaded patch, of this many bytes, which the model dropped.
     PatchBlock(usize),
     /// A command the model does not know.
@@ -202,6 +238,12 @@ pub struct Controller {
     simple_pairing: u8,
     le_host: [u8; 2],
     secure_connections: u8,
+    /// Set Controller To Host Flow Control's Flow_Control_Enable: 0, off, the only value the
+    /// model accepts.
+    pub flow_control: u8,
+    /// Write Default Erroneous Data Reporting's value: 0, disabled, the only value the model
+    /// accepts.
+    pub erroneous_data_reporting: u8,
     inquiry_mode: u8,
     link_policy: [u8; 2],
     voice: [u8; 2],
@@ -229,6 +271,8 @@ impl Controller {
             simple_pairing: 0,
             le_host: [0; 2],
             secure_connections: 0,
+            flow_control: 0,
+            erroneous_data_reporting: 0,
             inquiry_mode: 0,
             link_policy: [0; 2],
             voice: [0x60, 0x00],
@@ -268,10 +312,8 @@ impl Controller {
             return (vec![UNKNOWN_COMMAND], Effect::Unknown);
         };
         let mut out = vec![0u8; known.returns];
+        // The status is success (0) unless the command's answer sets another.
         let effect = self.standard(opcode, params, &mut out);
-        if let Some(status) = out.first_mut() {
-            *status = SUCCESS;
-        }
         (out, effect)
     }
 
@@ -328,6 +370,26 @@ impl Controller {
             0x0c14 => put(1, &self.name),
             0x0c19 => put(1, &[self.scan_enable]),
             0x0c1a => self.scan_enable = p(0),
+            0x0c31 => {
+                // Flow control on (1 to 3) would oblige the model to honour the host's buffer
+                // credits, which it does not.
+                let status = zero_only(p(0), 0x03);
+                if status == SUCCESS {
+                    self.flow_control = p(0);
+                }
+                put(0, &[status]);
+                return Effect::Setting(p(0));
+            }
+            0x0c5b => {
+                // Reporting enabled (1) would oblige the model to mark synchronous data it does
+                // not carry.
+                let status = zero_only(p(0), 0x01);
+                if status == SUCCESS {
+                    self.erroneous_data_reporting = p(0);
+                }
+                put(0, &[status]);
+                return Effect::Setting(p(0));
+            }
             0x0c1b => put(1, &self.page_scan_activity),
             0x0c1c => self.page_scan_activity = [p(0), p(1), p(2), p(3)],
             0x0c1d => put(1, &self.inquiry_scan_activity),

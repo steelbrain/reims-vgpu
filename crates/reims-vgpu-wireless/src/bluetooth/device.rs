@@ -72,6 +72,9 @@ struct Inner {
     /// The kinds of [`commands::VENDOR_FCFE`] answer the model has no value for, asked so far,
     /// each logged at its first.
     fcfe_kinds: BTreeSet<u8>,
+    /// The commands that write a setting the model has one value of, sent so far, each logged
+    /// at its first with the value the host sent.
+    settings: BTreeSet<u16>,
 }
 
 impl Device {
@@ -87,6 +90,7 @@ impl Device {
                 method_registers: BTreeMap::new(),
                 status_only: BTreeSet::new(),
                 fcfe_kinds: BTreeSet::new(),
+                settings: BTreeSet::new(),
             }),
         }
     }
@@ -252,6 +256,15 @@ impl Inner {
                     log::info!(
                         target: "reims_vgpu_wireless",
                         "wireless: bluetooth vendor command 0x{opcode:04x} asked kind 0x{kind:02x}, which the model answers with the kind and zeros"
+                    );
+                }
+            }
+            Effect::Setting(value) => {
+                if self.settings.insert(opcode) {
+                    log::info!(
+                        target: "reims_vgpu_wireless",
+                        "wireless: bluetooth command 0x{opcode:04x} sent 0x{value:02x}; answered status 0x{:02x}",
+                        returns.first().copied().unwrap_or(0)
                     );
                 }
             }
