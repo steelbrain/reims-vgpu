@@ -26,6 +26,9 @@
 //!   and as it lets go of the device, except for Apple's iOS devices ([`never_reset`]): a reset
 //!   makes an iPhone leave the bus and come back as a new device, and either reset, on top of the
 //!   mode switch macOS asks of it, drove it off the bus until it was plugged in again.
+//! - QEMU can't take an interface another program holds through usbfs, as the usbmuxd a Linux
+//!   host runs for Apple's iOS devices holds an iPhone's: the guest lists the device and can't
+//!   use it. `reims-ctl usb --add` and a start say so ([`kept_from_guest`]).
 //! - QEMU opens the device's file, `/dev/bus/usb/BBB/DDD`, which only root may write unless a
 //!   udev rule says otherwise: scripts/install-ctl.sh adds one ([`UDEV_RULE`]), which gives USB
 //!   devices other than hubs to the kvm group and to the user at the host's screen.
@@ -65,6 +68,9 @@ const SYSFS: &str = "/sys/bus/usb/devices";
 const SYS: &str = "/sys";
 #[cfg(not(windows))]
 const USB_IDS: &str = "/usr/share/hwdata/usb.ids";
+/// Linux's list of processes, each a directory named by its pid holding its name, `comm`.
+#[cfg(not(windows))]
+const PROC: &str = "/proc";
 
 /// A USB device plugged into the host, other than a hub.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +86,11 @@ pub struct HostDevice {
     pub name: String,
     /// What its interfaces say it is, where they say: a keyboard, storage, Bluetooth.
     pub kinds: Vec<&'static str>,
+    /// On Linux, whether a program on this host holds one of its interfaces through usbfs, as
+    /// QEMU holds those of a device it passes through and usbmuxd an iPhone's: the interface's
+    /// driver in sysfs is `usbfs`.
+    #[cfg(not(windows))]
+    pub held: bool,
     /// On Windows, whether QEMU's libusb can open it, decided with the listing
     /// ([`windows::listing`]).
     #[cfg(windows)]
@@ -252,12 +263,15 @@ fn read_devices<'a>(sysfs: &Path, usb_ids: impl Fn() -> &'a str) -> Vec<HostDevi
             names.iter().filter(|n| n.starts_with(&prefix)).collect();
         interfaces.sort();
         let mut kinds = Vec::new();
+        let mut held = false;
         for i in interfaces {
             for k in interface_kinds(&sysfs.join(i)) {
                 if !kinds.contains(&k) {
                     kinds.push(k);
                 }
             }
+            held |= std::fs::read_link(sysfs.join(i).join("driver"))
+                .is_ok_and(|t| t.file_name().is_some_and(|n| n == "usbfs"));
         }
         out.push(HostDevice {
             vendor,
@@ -267,6 +281,7 @@ fn read_devices<'a>(sysfs: &Path, usb_ids: impl Fn() -> &'a str) -> Vec<HostDevi
             address,
             name,
             kinds,
+            held,
         });
     }
     out.sort_by_key(|d| port_order(&d.port));
@@ -669,6 +684,100 @@ pub fn never_reset(v: u16, p: u16) -> bool {
     v == 0x05ac && matches!(p, 0x1290..=0x12af | 0x1901..=0x1905 | 0x8600)
 }
 
+/// A device's name and IDs as reims-ctl's lines say them: `iPhone (05ac:12a8)`, or its IDs alone
+/// where it has no name.
+fn shown(u: &UsbDevice) -> String {
+    match u.name.as_str() {
+        "" => u.id.clone(),
+        n => format!("{n} ({})", u.id),
+    }
+}
+
+/// The line that says a device the guest is given is held on a Linux host by another program
+/// through usbfs (`HostDevice::held`): QEMU detaches the host's drivers from a device it opens
+/// (`libusb_detach_kernel_driver`), but libusb takes usbfs for no driver, so an interface another
+/// program has claimed stays its, and the guest's SET_CONFIGURATION fails (hw/usb/host-libusb.c,
+/// `usb_host_set_config`, `usb_host_claim_interfaces`): the guest lists the device and can't use
+/// it. usbmuxd, which a Linux host starts for Apple's iOS devices, claims each one it finds
+/// (docs/qemu.md, "arm64 guests: USB passthrough"), and is named where `ios` and `usbmuxd`, that
+/// a process of that name runs.
+#[cfg(not(windows))]
+fn held_line(shown: &str, ios: bool, usbmuxd: bool) -> String {
+    let who = if ios && usbmuxd {
+        "this host's usbmuxd, which takes Apple's iOS devices"
+    } else {
+        "another program on this host"
+    };
+    format!(
+        "USB device {shown} is held by {who}: QEMU can't take it over, so the guest sees it but \
+         can't use it."
+    )
+}
+
+/// Whether a process named `comm` runs, from `proc`, Linux's list of processes.
+#[cfg(not(windows))]
+fn runs(proc: &Path, comm: &str) -> bool {
+    let Ok(dir) = std::fs::read_dir(proc) else {
+        return false;
+    };
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for e in dir.flatten() {
+        if !e.file_name().to_str().is_some_and(number) {
+            continue;
+        }
+        let name = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+        if name.trim() == comm {
+            return true;
+        }
+    }
+    false
+}
+
+/// What keeps each of `chosen` from the guest though QEMU attaches it, a line each. On Linux, one
+/// of `devices`, the host's, that another program holds (`held_lines`); only where QEMU holds
+/// none of them itself, which it does through usbfs too: `qemu_holds` where the VM runs and they
+/// are its. None on Windows.
+fn kept_from_guest(
+    chosen: &[&UsbDevice],
+    devices: &[HostDevice],
+    qemu_holds: bool,
+) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let _ = (chosen, devices, qemu_holds);
+        Vec::new()
+    }
+    #[cfg(not(windows))]
+    {
+        if qemu_holds {
+            return Vec::new();
+        }
+        held_lines(chosen, devices, || runs(Path::new(PROC), "usbmuxd"))
+    }
+}
+
+/// [`held_line`] of each of `chosen` that one of `devices` another program holds
+/// (`HostDevice::held`), naming usbmuxd where it is one of Apple's iOS devices and `usbmuxd`, asked
+/// once and only for such a device, says a usbmuxd runs.
+#[cfg(not(windows))]
+fn held_lines(
+    chosen: &[&UsbDevice],
+    devices: &[HostDevice],
+    usbmuxd: impl Fn() -> bool,
+) -> Vec<String> {
+    let mut asked = None;
+    let mut out = Vec::new();
+    for u in chosen {
+        let Some(d) = devices.iter().find(|d| d.is(u) && d.held) else {
+            continue;
+        };
+        let ios = never_reset(d.vendor, d.product);
+        let muxd = ios && *asked.get_or_insert_with(&usbmuxd);
+        out.push(held_line(&shown(u), ios, muxd));
+    }
+    out
+}
+
 /// The `-device` that passes `u` through, on `bus`, one of the VM's xHCI controllers'
 /// ([`start_buses`]).
 pub fn device_arg(u: &UsbDevice, bus: &str) -> Result<String> {
@@ -729,6 +838,9 @@ pub fn apply(
         "" => u.id.clone(),
         n => n.to_string(),
     };
+    let devices = host_devices();
+    // Read before QEMU takes the new ones, whether the VM runs or not.
+    let kept = kept_from_guest(&new, &devices, false);
     if !runtime::running(&now) {
         let mut said: Vec<String> = gone
             .iter()
@@ -738,9 +850,9 @@ pub fn apply(
             new.iter()
                 .map(|u| format!("{name}: {} is the guest's from its next start", label(u))),
         );
+        said.extend(kept.into_iter().map(|k| format!("{name}: {k}")));
         return Ok((now, said));
     }
-    let devices = host_devices();
     let mut q =
         qmp::Qmp::connect(&now.qmp_socket(), Duration::from_secs(5)).with_context(|| {
             format!("{name}: saved for its next start, but its QEMU did not answer")
@@ -805,6 +917,7 @@ pub fn apply(
             )),
         }
     }
+    said.extend(kept.into_iter().map(|k| format!("{name}: {k}")));
     Ok((now, said))
 }
 
@@ -946,7 +1059,8 @@ pub fn fix() -> String {
 }
 
 /// What keeps the VM's chosen USB devices from its guest, a sentence each: one not plugged in,
-/// which joins when it is, or one this user can't open.
+/// which joins when it is, one this user can't open, or one QEMU attaches that the guest still
+/// can't use ([`kept_from_guest`]).
 pub fn problems(vm: &Vm) -> Vec<String> {
     if vm.config.usb.is_empty() {
         return Vec::new();
@@ -954,10 +1068,7 @@ pub fn problems(vm: &Vm) -> Vec<String> {
     let devices = host_devices();
     let mut p = Vec::new();
     for u in &vm.config.usb {
-        let name = match u.name.as_str() {
-            "" => u.id.clone(),
-            n => format!("{n} ({})", u.id),
-        };
+        let name = shown(u);
         match devices.iter().find(|d| d.is(u)) {
             None => p.push(format!(
                 "USB device {name} isn't plugged in{}: the guest gets it when it is.",
@@ -973,6 +1084,8 @@ pub fn problems(vm: &Vm) -> Vec<String> {
             Some(_) => {}
         }
     }
+    let chosen: Vec<&UsbDevice> = vm.config.usb.iter().collect();
+    p.extend(kept_from_guest(&chosen, &devices, runtime::running(vm)));
     p
 }
 
@@ -1142,6 +1255,7 @@ mod tests {
             address: 3,
             name: "SanDisk Ultra Fit".into(),
             kinds: vec!["storage"],
+            held: false,
         };
         let devices = [
             device("2-1", 0x5583),
@@ -1357,6 +1471,8 @@ mod tests {
             address: 9,
             name: name.into(),
             kinds: vec![],
+            #[cfg(not(windows))]
+            held: false,
             #[cfg(windows)]
             openable: true,
             #[cfg(windows)]
@@ -1645,6 +1761,87 @@ mod tests {
             assert!(!never_reset(0x05ac, p), "{p:#x}");
         }
         assert!(!never_reset(0x1050, 0x12a8));
+    }
+
+    /// A device one of whose interfaces a program holds through usbfs, its driver in sysfs, is
+    /// held; one bound to a kernel driver alone is not. Given to a VM that is not running, a held
+    /// device is said in one line, naming usbmuxd for an iPhone where a usbmuxd runs, which is
+    /// asked once and only for an iOS device; a running VM's own devices, which its QEMU holds
+    /// through usbfs too, are said of none.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_another_program_holds_is_said_and_usbmuxd_by_name() {
+        let s = Sysfs::new("held");
+        s.device("1-2", "05ac:12a8", 5, &[("product", "iPhone")])
+            .interface("1-2:5.0", "06/01/01")
+            .interface("1-2:5.1", "ff/fe/02")
+            .interface("1-2:5.2", "02/0d/00")
+            .device("1-3", "1050:0407", 6, &[("product", "YubiKey")])
+            .interface("1-3:1.0", "03/00/00")
+            .device("1-4", "0403:6001", 7, &[("product", "FT232R")])
+            .interface("1-4:1.0", "ff/ff/ff");
+        let driver = |interface: &str, name: &str| {
+            let d = s.0.join("drivers").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::os::unix::fs::symlink(&d, s.0.join(interface).join("driver")).unwrap();
+        };
+        driver("1-2:5.1", "usbfs");
+        driver("1-2:5.2", "cdc_ncm");
+        driver("1-3:1.0", "usbfs");
+        driver("1-4:1.0", "ftdi_sio");
+        let devices = read_devices(&s.0, || "");
+        let ports: Vec<&str> = devices.iter().map(|d| d.port.as_str()).collect();
+        assert_eq!(ports, ["1-2", "1-3", "1-4"]);
+        let held: Vec<bool> = devices.iter().map(|d| d.held).collect();
+        assert_eq!(held, [true, true, false]);
+
+        let iphone = choice("05ac:12a8", None, "iPhone");
+        let key = choice("1050:0407", None, "YubiKey");
+        let ftdi = choice("0403:6001", None, "FT232R");
+        let absent = choice("05ac:12ab", None, "iPad");
+        let chosen = [&iphone, &key, &ftdi, &absent];
+        let asked = std::cell::Cell::new(0);
+        let lines = held_lines(&chosen, &devices, || {
+            asked.set(asked.get() + 1);
+            true
+        });
+        assert_eq!(
+            lines,
+            [
+                "USB device iPhone (05ac:12a8) is held by this host's usbmuxd, which takes Apple's \
+                 iOS devices: QEMU can't take it over, so the guest sees it but can't use it.",
+                "USB device YubiKey (1050:0407) is held by another program on this host: QEMU \
+                 can't take it over, so the guest sees it but can't use it.",
+            ]
+        );
+        assert_eq!(asked.get(), 1);
+        // No usbmuxd runs: the iPhone's holder is another program.
+        let lines = held_lines(&[&iphone], &devices, || false);
+        assert!(lines[0].contains("held by another program"), "{lines:?}");
+        // No held iOS device: usbmuxd is not asked.
+        asked.set(0);
+        let lines = held_lines(&[&key, &ftdi], &devices, || {
+            asked.set(asked.get() + 1);
+            true
+        });
+        assert_eq!((lines.len(), asked.get()), (1, 0));
+        // The VM runs: its QEMU holds them.
+        assert!(kept_from_guest(&chosen, &devices, true).is_empty());
+    }
+
+    /// A process runs where a numbered directory of `/proc` names it in its `comm`.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_is_found_by_its_name_in_proc() {
+        let s = Sysfs::new("proc");
+        s.entry("1", &[("comm", "systemd")])
+            .entry("self", &[("comm", "usbmuxd")])
+            .entry("4242", &[("comm", "qemu-system-x86")]);
+        assert!(!runs(&s.0, "usbmuxd"));
+        assert!(runs(&s.0, "qemu-system-x86"));
+        s.entry("977", &[("comm", "usbmuxd")]);
+        assert!(runs(&s.0, "usbmuxd"));
+        assert!(!runs(&s.0.join("none"), "usbmuxd"));
     }
 
     /// A host's VMs take its USB devices where it runs them on Linux: x86-64 VMs there and on
