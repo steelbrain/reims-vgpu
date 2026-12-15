@@ -467,6 +467,8 @@ impl Lane {
                 .name(format!("reims-vgpu.graphics-lane-{:#x}", self.queue))
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
+                    // Long work, off the guest's wake path, started from a thread on it.
+                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     lane.serve()
                 });
             state = self.state.lock();

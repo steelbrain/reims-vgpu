@@ -1627,6 +1627,8 @@ impl<P: Platform> HostVideoSession<P> {
                 .name("reims-vgpu.graphics-video-land".into())
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
+                    // Off the guest's wake path, maybe started from a thread on it.
+                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     land_pictures(&taken, stage, &*clock, &event, &counts, name)
                 })
         };

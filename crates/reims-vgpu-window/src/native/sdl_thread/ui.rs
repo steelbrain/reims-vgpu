@@ -221,7 +221,11 @@ pub(crate) fn start_presenting(sink: Option<Arc<dyn FrameSink>>) {
         "reims-vgpu.ui",
         STACK,
         Box::new(()),
-        move || run(sink),
+        move || {
+            // On the guest's wake path: a window's input reaches the host's callbacks here.
+            reims_vgpu_vulkan::os::ask_wake_slice();
+            run(sink);
+        },
     );
 }
 

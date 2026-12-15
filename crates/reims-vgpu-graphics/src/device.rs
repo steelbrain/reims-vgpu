@@ -3911,7 +3911,10 @@ impl Shared {
             let service = Arc::clone(&queue);
             std::thread::Builder::new()
                 .name(format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id))
-                .spawn(move || me.queue_service_restored(&service))
+                .spawn(move || {
+                    crate::threads::started();
+                    me.queue_service_restored(&service);
+                })
                 .map_err(|_| "failed to spawn restored queue thread")?;
             self.route(&queue);
             self.host.queue_made(&self.queue_poster(&queue));

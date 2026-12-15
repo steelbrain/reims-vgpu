@@ -110,6 +110,8 @@ impl Helpers {
             .name("reims-vgpu.graphics-helper".to_owned())
             .spawn(move || {
                 reims_vgpu_vulkan::pacing::name_this_thread();
+                // Off the guest's wake path, maybe started from a thread on it.
+                reims_vgpu_vulkan::os::keep_kernel_slice();
                 helpers.serve()
             });
         if spawned.is_err() {

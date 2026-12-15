@@ -353,7 +353,11 @@ impl PrivateBlocks {
         drop(st);
         let spawned = std::thread::Builder::new()
             .name("reims-vgpu.graphics-private-take".into())
-            .spawn(move || hold.run(context));
+            .spawn(move || {
+                // Off the guest's wake path, maybe started from a thread on it.
+                reims_vgpu_vulkan::os::keep_kernel_slice();
+                hold.run(context);
+            });
         if spawned.is_err() {
             // The hold went with the thread's closure.
             log::warn!("private blocks: no thread for context {context}'s takes: they are refused");

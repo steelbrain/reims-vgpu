@@ -493,6 +493,9 @@ fn hand_on(
     settle: Arc<SettleMark>,
 ) -> impl FnOnce(&rt::CommandBuffer) + Send + 'static {
     move |made: &rt::CommandBuffer| {
+        // rt's completion thread posts the guest's completions and raises its interrupt from the
+        // handlers it runs: on the guest's wake path (`crate::os::ask_wake_slice`).
+        crate::os::ask_wake_slice();
         // When it entered, and the GPU's idle before it and its end, for the decoder's handlers'
         // trip, and its record on the card (`core::trip`).
         let entered = crate::core::trip::stamp();
@@ -527,6 +530,9 @@ fn hand_on(
             SerialQueue::new(&crate::os::OsThreads::new(), "reims-vgpu.rt-handed-on")
         });
         queue.exec_async(move || {
+            // The handlers handed on post the guest's completions and raise its interrupt: on
+            // the guest's wake path (`crate::os::ask_wake_slice`), from whichever worker runs them.
+            crate::os::ask_wake_slice();
             let Some(step) = crate::exit_gate::step() else {
                 crate::exit_gate::stay()
             };

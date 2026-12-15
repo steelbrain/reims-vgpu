@@ -577,7 +577,11 @@ impl PoolLedger {
         let hold = ThreadHold::of(&self.shared);
         let spawned = std::thread::Builder::new()
             .name("reims-vgpu.graphics-pool-take".into())
-            .spawn(move || hold.work(context));
+            .spawn(move || {
+                // Off the guest's wake path, maybe started from a thread on it.
+                reims_vgpu_vulkan::os::keep_kernel_slice();
+                hold.work(context);
+            });
         if spawned.is_err() {
             log::warn!("pool: no thread for context {context}'s takes: they are refused");
             let mut st = self.shared.state.lock();
@@ -1467,7 +1471,11 @@ pub(super) fn spawn_zeroer(shared: &Arc<Shared>) {
     let hold = ThreadHold::of(shared);
     let spawned = std::thread::Builder::new()
         .name("reims-vgpu.graphics-pool-zero".into())
-        .spawn(move || hold.zero());
+        .spawn(move || {
+            // Off the guest's wake path, maybe started from a thread on it.
+            reims_vgpu_vulkan::os::keep_kernel_slice();
+            hold.zero();
+        });
     if spawned.is_err() {
         log::warn!("pool: no thread to zero the pool ahead of its takes: the takes zero it");
         let mut st = shared.state.lock();

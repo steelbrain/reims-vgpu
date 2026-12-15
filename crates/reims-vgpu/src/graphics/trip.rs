@@ -64,6 +64,8 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
         let made = std::thread::Builder::new()
             .name("reims-vgpu-trip".into())
             .spawn(move || {
+                // Off the guest's wake path, maybe started from a thread on it.
+                reims_vgpu_vulkan::os::keep_kernel_slice();
                 let clock = platform.clock();
                 let mut rt = reims_vgpu_vulkan::rt_platform::trip::Stages::default();
                 let mut since = clock.now_mono();
