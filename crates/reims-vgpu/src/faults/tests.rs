@@ -1,10 +1,10 @@
 use std::process::Command;
 use std::sync::atomic::AtomicU64;
 
+use reims_vgpu_vulkan::core::logging::untimed;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
 };
-use reims_vgpu_vulkan::core::logging::untimed;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
 use super::*;

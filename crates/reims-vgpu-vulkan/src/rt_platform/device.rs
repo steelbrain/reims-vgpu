@@ -3009,7 +3009,10 @@ fn alignments_line(linear: &[(u64, Option<u64>)], largest: u64, row: u64) -> Str
     let mut refused = Vec::new();
     for &(format, answer) in linear {
         match answer {
-            Some(answer) => by_answer.entry(answer).or_default().push(format.to_string()),
+            Some(answer) => by_answer
+                .entry(answer)
+                .or_default()
+                .push(format.to_string()),
             None => refused.push(format.to_string()),
         }
     }
@@ -5047,12 +5050,9 @@ mod tests {
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
-        assert_eq!(
-            rose,
-            [
-                52, 2, 1, 1, 0, 0, 0, 0, 1, 4_650_000_000, 5, 0, 4, 1, 0, 0, 0, 0, 0
-            ]
-        );
+        assert_eq!(rose[..9], [52, 2, 1, 1, 0, 0, 0, 0, 1]);
+        assert_eq!(rose[9], 4_650_000_000);
+        assert_eq!(rose[10..], [5, 0, 4, 1, 0, 0, 0, 0, 0]);
         let mut buckets = [0; 23];
         buckets[0] = 7;
         buckets[14] = 1;
