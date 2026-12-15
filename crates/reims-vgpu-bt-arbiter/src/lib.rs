@@ -44,5 +44,9 @@ pub mod classify;
 mod counts;
 pub mod hci;
 pub mod owners;
+#[cfg(test)]
+mod rig;
+#[cfg(test)]
+mod virt;
 
 pub use arbiter::{Arbiter, Config, End, Stack};
