@@ -65,14 +65,18 @@
 //! interrupt: rt's submit thread, from the first scheduled handler it runs, and rt's completion
 //! thread and the platform's `reims-vgpu.rt-handed-on`, from the first completed handler each
 //! runs (`rt_platform::command`'s commit and `hand_on`). QEMU's KVM vCPU
-//! threads and its main loop ask the same in QEMU. The UI thread keeps the kernel's slice: a
-//! window's opening there loads the Vulkan library, whose drivers start threads of their own that
-//! would inherit it. The lane, compile, into-pages and decode
+//! threads and its main loop ask the same in QEMU. The UI thread keeps the kernel's slice. The
+//! lane, compile, into-pages and decode
 //! workers' threads do long work and keep the kernel's slice: a short one would make them preempt
-//! and be preempted far more often, and no waiter feels their wakes. A thread inherits its
-//! creator's slice (measured below), so those threads, every thread the platform starts and the
-//! device's other threads (its pool's, its video's landing and encoding, its shared events', its
-//! helpers' and its diagnostics') ask for the kernel's own as they start ([`keep_kernel_slice`]).
+//! and be preempted far more often, and no waiter feels their wakes. The ask sets
+//! `SCHED_FLAG_RESET_ON_FORK`, so the kernel starts each thread an asking thread makes at its own
+//! slice (measured below): a library's or a driver's thread started from one on the wake path,
+//! which no code of ours sees start, keeps the kernel's slice, and a thread of ours that wants the
+//! wake slice asks for it itself, as each of those above does. A thread made by one that set the
+//! slice without the flag inherits it (measured below), so those threads, every thread the
+//! platform starts and the device's other threads (its pool's, its video's landing and encoding,
+//! its shared events', its helpers' and its diagnostics') also ask for the kernel's own as they
+//! start ([`keep_kernel_slice`]).
 //! Two threads of `core` keep what they inherit: the EFI console's present timer and the trace's
 //! writer, which start once, early, and wake no guest.
 //!
@@ -86,8 +90,10 @@
 //! its weight and its cgroup's give it. On v7.2 a group's entity takes the shortest slice of the
 //! tasks queued in it (`enqueue_task_fair`), so the slice reaches past a systemd scope, as a VM's
 //! scope beside a terminal's build. The request keeps the thread's policy and nice as it reads
-//! them (a lower nice would need privilege), and its utilization floor. A thread started from one
-//! that asked inherits the slice (measured below).
+//! them (a lower nice would need privilege), and its utilization floor, and adds
+//! `SCHED_FLAG_RESET_ON_FORK`, which an unprivileged thread may set and not clear: the kernel's
+//! `sched_fork` then starts each thread it makes at the kernel's own slice, with the flag cleared,
+//! and a negative nice at 0 (no thread of ours or QEMU's runs at one).
 //!
 //! Measured (job `m3-max-101628`, a Ryzen 7 7840HS with 16 threads, CachyOS's 7.3.8 kernel, as an
 //! unprivileged user): a fair task that asked none reads back a slice of 1.6 ms; asks of 10 us to
@@ -102,6 +108,13 @@
 //! beside it either way (94.5% at 100 us). A kernel that ignores the slice reads back its own,
 //! and one that refuses the request leaves the thread as it was; either is logged once a class,
 //! and nothing else changes.
+//!
+//! Measured (job `m3-max-101926`, a Ryzen 7 8745H with 16 threads, CachyOS's 7.3.8 kernel, as an
+//! unprivileged user): the child of a thread that set a 100 us slice with
+//! `SCHED_FLAG_RESET_ON_FORK` reads back the kernel's 1.6 ms, and the child of one that set it
+//! without the flag reads back 100 us; a plain std thread started from a thread that asked for
+//! the wake slice without the flag read back 100 us, as a walk's `pool-0` did (smoke
+//! `m3-max-101899`, the same host).
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,15 +177,16 @@ pub(crate) fn drop_inherited_hints() {
 }
 
 /// The calling thread, one off the guest's wake path, runs with the kernel's own CPU slice in
-/// place of the wake slice it inherited from the thread that started it, where that one asked
-/// for it ([`ask_wake_slice`]; the module doc, "The wake slice"), keeping its policy and nice: a
+/// place of the wake slice it inherited from the thread that started it, where that one set it
+/// without `SCHED_FLAG_RESET_ON_FORK`, which [`ask_wake_slice`] adds (the module doc, "The wake
+/// slice"), keeping its policy and nice: a
 /// lane's, a compile's and a decode worker's thread, and every thread the platform starts
 /// ([`drop_inherited_hints`]). A slice the host gave the process otherwise stays, and a kernel
 /// that refuses the request leaves the thread as it started.
 pub fn keep_kernel_slice() {
     ASKED.with(|asked| asked.set(false));
     if read_slice().is_ok_and(|attr| attr.sched_runtime == WAKE_SLICE_NS) {
-        let outcome = set_slice(0);
+        let outcome = set_slice(0, 0);
         log::debug!(
             "thread {} {} drops the wake slice it inherited: {outcome:?} ns",
             thread_id(),
@@ -214,7 +228,8 @@ static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The calling thread, one on the guest's wake path, asks for the shortest CPU slice the kernel
 /// grants ([`WAKE_SLICE_NS`]; the module doc, "The wake slice"), keeping its policy, nice and
-/// utilization floor; a second call on the thread does nothing. The first thread of each class
+/// utilization floor, with `SCHED_FLAG_RESET_ON_FORK`, so each thread it starts begins at the
+/// kernel's own slice; a second call on the thread does nothing. The first thread of each class
 /// (its name without `reims-vgpu.` and a last part that is a number or an ID, [`thread_class`])
 /// logs the slice it reads back, or that the kernel refused the request; nothing else follows
 /// from either. Each thread's ask is a debug line with its ID and whole name, which Linux cuts to
@@ -223,7 +238,7 @@ pub fn ask_wake_slice() {
     if ASKED.with(|asked| asked.replace(true)) {
         return;
     }
-    let outcome = set_slice(WAKE_SLICE_NS);
+    let outcome = set_slice(WAKE_SLICE_NS, RESET_ON_FORK);
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("unnamed");
     log::debug!(
@@ -271,8 +286,8 @@ fn thread_class(name: &str) -> &str {
 }
 
 /// Asks the slice `ns` for the calling thread, its policy, nice and reset-on-fork flag as the
-/// kernel reads them now: the slice it reads back after.
-fn set_slice(ns: u64) -> std::io::Result<u64> {
+/// kernel reads them now, with `flags` added: the slice it reads back after.
+fn set_slice(ns: u64, flags: u64) -> std::io::Result<u64> {
     let mut request = read_slice()?;
     if ![libc::SCHED_OTHER, libc::SCHED_BATCH, libc::SCHED_IDLE]
         .iter()
@@ -284,7 +299,7 @@ fn set_slice(ns: u64) -> std::io::Result<u64> {
         )));
     }
     request.size = u32::try_from(size_of::<SliceAttr>()).unwrap_or(u32::MAX);
-    request.sched_flags &= RESET_ON_FORK;
+    request.sched_flags = (request.sched_flags & RESET_ON_FORK) | flags;
     request.sched_runtime = ns;
     request.sched_deadline = 0;
     request.sched_period = 0;
@@ -571,7 +586,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .spawn(move || {
-                let given = set_slice(host).unwrap();
+                let given = set_slice(host, 0).unwrap();
                 keep_kernel_slice();
                 tx.send((given, read_back())).unwrap();
             })
