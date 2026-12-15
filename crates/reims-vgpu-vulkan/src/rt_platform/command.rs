@@ -2714,6 +2714,45 @@ mod tests {
         assert_eq!((made.status(), answered(made.error())), failed);
     }
 
+    /// On the GPU the test holds: rt's submit and completion threads run a command buffer's
+    /// scheduled and completed handlers, which post onto the guest's queues and raise its
+    /// interrupt, so each runs them with the wake slice (`crate::os::ask_wake_slice`), under the
+    /// name rt gives it, which the slice's lines know it by. A rename of rt's threads, a handler
+    /// moved off them, or one run before the thread asked shows here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rt_s_submit_and_completion_threads_run_handlers_with_the_wake_slice_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let made = queue.command_buffer(on).expect("never a raise");
+        let made = made.expect("a command buffer");
+        type Ran = Arc<Mutex<Vec<(&'static str, Option<String>, u64)>>>;
+        let ran: Ran = Arc::new(Mutex::new(Vec::new()));
+        let note = |ran: &Ran, handler: &'static str| {
+            let name = std::thread::current().name().map(str::to_owned);
+            ran.lock().push((handler, name, crate::os::own_slice()));
+        };
+        let (on_submit, on_complete) = (Arc::clone(&ran), Arc::clone(&ran));
+        let scheduled: ScheduledHandler = Box::new(move || note(&on_submit, "scheduled"));
+        let completed: CompletedHandler =
+            Box::new(move |_: CompletedInfo| note(&on_complete, "completed"));
+        assert_eq!(made.add_scheduled_handler(on, scheduled), Ok(()));
+        assert_eq!(made.add_completed_handler(on, completed), Ok(()));
+        assert_eq!(made.commit(on), Ok(()));
+        assert_eq!(made.wait_until_completed(on), Ok(()));
+        let wake = crate::os::WAKE_SLICE_NS;
+        let thread = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            *ran.lock(),
+            [
+                ("scheduled", thread("m2v-submit"), wake),
+                ("completed", thread("m2v-complete"), wake),
+            ]
+        );
+    }
+
     /// Command buffers on the GPU the test holds: handlers in core's order whatever the order
     /// added, each completed handler told the status and GPU times; a handler added after the
     /// commit, and a second commit, refused and counted; kept whole once committed, and while it

@@ -316,6 +316,13 @@ fn read_slice() -> std::io::Result<SliceAttr> {
     }
 }
 
+/// The calling thread's CPU slice, as `sched_getattr` reads it (0 where it refuses), for the tests
+/// of the threads that ask for the wake slice.
+#[cfg(test)]
+pub(crate) fn own_slice() -> u64 {
+    read_slice().map_or(0, |attr| attr.sched_runtime)
+}
+
 /// The request that sets the calling thread's utilization floor to `floor`, leaving its policy,
 /// nice and slice as they are.
 fn util_floor_request(floor: u32) -> SchedAttr {

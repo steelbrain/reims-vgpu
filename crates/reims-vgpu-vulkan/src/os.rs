@@ -75,6 +75,10 @@ pub use host_os::make_ended;
 /// Linux (`os/linux/hints.rs`, "The wake slice"); and the slice the first asks.
 #[cfg(target_os = "linux")]
 pub use host_os::{WAKE_SLICE_NS, ask_wake_slice, keep_kernel_slice};
+/// The calling thread's CPU slice, for the tests of the threads that ask for the wake slice, on
+/// Linux (`os/linux/hints.rs`).
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use host_os::own_slice;
 /// The calling thread, one on the guest's wake path, keeps its scheduling: macOS and Windows take
 /// no request for a thread's CPU slice.
 #[cfg(not(target_os = "linux"))]

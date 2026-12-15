@@ -7367,6 +7367,60 @@ mod tests {
         }
     }
 
+    /// On the GPU the test holds: the completed handlers of a command buffer whose use of a copy
+    /// can write it, handed on off rt's completion thread (`super::super::command`'s docs,
+    /// "Handed on"), post the guest's completions and raise its interrupt, so they run with the
+    /// wake slice (`crate::os::ask_wake_slice`) on the platform's queue of handlers handed on,
+    /// whose thread the platform names with the first 15 bytes of `reims-vgpu.rt-handed-on`, all
+    /// Linux keeps (`os/linux/threads.rs`). A rename of the queue, or its handlers run before
+    /// the thread asked, shows here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn handlers_handed_on_run_with_the_wake_slice_on_vulkan() {
+        use crate::core::platform::command::{CompletedHandler, CompletedInfo};
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let source = device.new_buffer_of_length(on, 64, 0);
+        let source = source.expect("never a raise").expect("a buffer");
+        let c = over_a_copy(&device, false);
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let note = Arc::clone(&ran);
+        let handler: CompletedHandler = Box::new(move |_: CompletedInfo| {
+            let name = std::thread::current().name().map(str::to_owned);
+            note.lock().push((name, crate::os::own_slice()));
+        });
+        let commands = queue.command_buffer(on).expect("never a raise");
+        let commands = commands.expect("a command buffer");
+        assert_eq!(commands.add_completed_handler(on, handler), Ok(()));
+        let encoder = commands.blit_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a blit encoder");
+        let into = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&source),
+            source_offset: 0,
+            destination_buffer: Some(&c.buffer),
+            destination_offset: 128,
+            size: 64,
+        };
+        let recorded = Ok(crate::core::platform::Encoded::RECORDED);
+        assert_eq!(encoder.encode(on, into), recorded);
+        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), recorded);
+        assert_eq!(commands.commit(on), Ok(()));
+        assert_eq!(commands.wait_until_completed(on), Ok(()));
+        let ran = ran.lock();
+        let [(name, slice)] = ran.as_slice() else {
+            panic!("one handler run: {ran:?}")
+        };
+        let name = name.as_deref().unwrap_or("unnamed");
+        assert!(
+            name.len() == 15 && "reims-vgpu.rt-handed-on".starts_with(name),
+            "the handed-on queue's thread: {name}"
+        );
+        assert_eq!(*slice, crate::os::WAKE_SLICE_NS, "{name}");
+    }
+
     /// On the GPU the test holds: a command buffer that uses no copy, of a process none of whose
     /// copies escaped, syncs none, as the platform's own command buffers, its fills and
     /// write-backs, use none, though another process's copy escaped: a live copy keeps what it
