@@ -462,6 +462,7 @@ impl Controller {
                 put(3, &[n]);
             }
             0x2003 => put(1, &identity::LE_FEATURES),
+            0x2007 => put(1, &identity::LE_ADVERTISING_TX_POWER.to_le_bytes()),
             0x200f | 0x202a => put(1, &[identity::LE_LIST_SIZE]),
             0x2018 => {
                 // A sequence that differs from one answer to the next (xorshift).

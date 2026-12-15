@@ -467,6 +467,17 @@ fn identity_reads_answer_the_identity() {
     assert_eq!(count(&d, "acknowledged", "vendor 0xfc79"), (0, 0));
 }
 
+/// LE Read Advertising Physical Channel Tx Power answers the model's figure, which lies in the
+/// specification's range for the parameter, -127 to +20 dBm
+#[test]
+fn le_advertising_tx_power_is_the_models_figure() {
+    let d = device();
+    let power = identity::LE_ADVERTISING_TX_POWER;
+    assert!((-127..=20).contains(&power));
+    assert_eq!(ask(&d, 0x2007, &[]), vec![0, power as u8]);
+    assert_eq!(ask(&d, 0x2007, &[]), vec![0, 0x04]);
+}
+
 /// Every known command's answer has the specification's length, its status success
 #[test]
 fn known_commands_answer_their_lengths() {

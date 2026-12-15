@@ -73,3 +73,8 @@ pub const LE_LIST_SIZE: u8 = 16;
 /// The longest LE data length, in octets and in microseconds, the model answers for both
 /// directions (LE Read Maximum Data Length).
 pub const LE_MAX_DATA: (u16, u16) = (251, 2120);
+
+/// The transmit power, in dBm, LE Read Advertising Physical Channel Tx Power answers: the
+/// model's own figure, inside the range the specification gives the parameter, -127 to +20 dBm
+/// (Core spec, Vol 4 Part E, 7.8.6).
+pub const LE_ADVERTISING_TX_POWER: i8 = 4;
