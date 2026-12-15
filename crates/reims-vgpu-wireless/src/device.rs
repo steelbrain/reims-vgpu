@@ -61,9 +61,6 @@ pub struct Config {
     pub mac: [u8; 6],
 }
 
-/// The largest control request input the device reads.
-const MAX_CONTROL_INPUT: usize = 0x1_0000;
-
 /// The device.
 pub struct Device {
     chip: Mutex<Chip>,
@@ -505,7 +502,7 @@ impl Chip {
     fn control(&mut self, interface: u8, request: u32, item: &[u8], host: &dyn Host) {
         let command = u32_at(item, field::COMMAND);
         let transaction = u16_at(item, field::TRANSACTION);
-        let input_length = usize::from(u16_at(item, field::INPUT_LENGTH)).min(MAX_CONTROL_INPUT);
+        let input_length = usize::from(u16_at(item, field::INPUT_LENGTH));
         let room = usize::from(u16_at(item, field::OUTPUT_LENGTH));
         let buffer = u64_at(item, field::BUFFER);
         let mut input = vec![0u8; input_length];

@@ -28,7 +28,12 @@
 //! rings or the firmware side's answers.
 //!
 //! The model runs on the caller's thread, inside each call, under the device's one lock; it calls
-//! the host back ([`Host`]) synchronously, on that thread, inside the call.
+//! the host back ([`Host`]) synchronously, on that thread, inside the call. A doorbell's work is
+//! the longest such call: it walks every submission ring the driver set up, each at most once
+//! around (its item count, which the driver gives, up to 65535), reading each item by DMA and
+//! answering it, all under the lock and inside the guest's register write. That is bounded, by
+//! the rings' sizes, but not short for a driver that fills every ring; the device holds no more
+//! than its bounds afterwards ([`Device`]).
 //!
 //! Beside the Wi-Fi chip, the crate models the Bluetooth controller a guest's own Bluetooth stack
 //! finds behind a serial port ([`bluetooth`]): a device of its own, with its own lock.

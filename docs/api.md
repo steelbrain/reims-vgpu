@@ -4,7 +4,7 @@ This is the library's API, as a host uses it:
 - the C API (`crates/reims-vgpu-c`), whose header cbindgen generates from the crate;
 - the Rust API it wraps (`crates/reims-vgpu`).
 
-Its objects are two devices:
+Its objects are three devices:
 - the reims-graphics device (PCI 1234:5247), the GPU our guest drivers (`guest/`) drive. QEMU's
   `reims-graphics-pci` (`vendor/qemu/hw/display/reims-graphics-pci.c`) is its host, in C
   ([qemu.md](qemu.md), "The reims-graphics device"). The device's wire protocol, what the guest

@@ -930,11 +930,16 @@ typedef void (*RvgWirelessSetInterruptFn)(void *ctx, bool asserted);
 typedef struct {
   // sizeof(RvgWirelessCallbacks) as the host was compiled.
   uint32_t struct_size;
+  // The host's own pointer, which every callback, destroy's included, gets as its `ctx`.
   void *ctx;
   // Runs once at the device's release, after its last callback.
   RvgDestroyFn destroy;
+  // Reads guest memory as the device's DMA (RvgWirelessDmaReadFn); required.
   RvgWirelessDmaReadFn dma_read;
+  // Writes guest memory as the device's DMA (RvgWirelessDmaWriteFn); required.
   RvgWirelessDmaWriteFn dma_write;
+  // Sets the device's interrupt's level (RvgWirelessSetInterruptFn); NULL leaves the guest
+  // without an interrupt.
   RvgWirelessSetInterruptFn set_interrupt;
 } RvgWirelessCallbacks;
 

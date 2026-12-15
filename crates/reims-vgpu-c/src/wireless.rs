@@ -109,18 +109,19 @@ pub type RvgWirelessSetInterruptFn =
 /// The Wi-Fi device's callbacks.
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[expect(
-    missing_docs,
-    reason = "the fields' names say what they hold, as the header shows them"
-)]
 pub struct RvgWirelessCallbacks {
     /// sizeof(RvgWirelessCallbacks) as the host was compiled.
     pub struct_size: u32,
+    /// The host's own pointer, which every callback, destroy's included, gets as its `ctx`.
     pub ctx: *mut c_void,
     /// Runs once at the device's release, after its last callback.
     pub destroy: RvgDestroyFn,
+    /// Reads guest memory as the device's DMA (RvgWirelessDmaReadFn); required.
     pub dma_read: RvgWirelessDmaReadFn,
+    /// Writes guest memory as the device's DMA (RvgWirelessDmaWriteFn); required.
     pub dma_write: RvgWirelessDmaWriteFn,
+    /// Sets the device's interrupt's level (RvgWirelessSetInterruptFn); NULL leaves the guest
+    /// without an interrupt.
     pub set_interrupt: RvgWirelessSetInterruptFn,
 }
 
