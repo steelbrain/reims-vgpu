@@ -943,7 +943,7 @@ typedef struct {
   uint32_t struct_size;
   // The callbacks; dma_read and dma_write are required.
   const RvgWirelessCallbacks *callbacks;
-  // The MAC the chip's firmware answers.
+  // The MAC the chip's firmware answers; not all zeros.
   uint8_t mac[6];
   // The PCI device ID the host presents, which the firmware answers too; not 0.
   uint16_t pci_device_id;
@@ -1476,8 +1476,8 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
 // A new Wi-Fi device, as the chip comes out of reset. Its config and table are read before the
 // table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
 // Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
-// PCI device ID or chip number of 0, a chip revision past 15), RVG_ERR_UNSUPPORTED. Calls back:
-// never, but a refusal's destroy.
+// PCI device ID or chip number of 0, a chip revision past 15, a MAC of all zeros),
+// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
 //
 // # Safety
 // `config` is NULL or a live config; `device` is NULL or writable.
