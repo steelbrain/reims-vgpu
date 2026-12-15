@@ -291,6 +291,19 @@ void syncAsCommitted(std::initializer_list<id> textures);
 }
 @end
 
+// A device whose hasUnifiedMemory answers `unified`, as the bundle's device answers the host's
+// (RgfxMetalDevice.mm): YES where the host's GPU memory is unified, NO by default.
+@interface RgfxUnifiedTestDevice : NSObject
+@property(nonatomic) BOOL unified;
+- (BOOL)hasUnifiedMemory;
+@end
+@implementation RgfxUnifiedTestDevice
+- (BOOL)hasUnifiedMemory
+{
+	return self.unified;
+}
+@end
+
 // The device of a texture over a buffer as the host's platform answers the CPU's copies the
 // bundle routes through it: a blit between a staging buffer of its own and a slice-0 region of
 // level 0 reads and writes the buffer's bytes inside its length in place, and those past it in
@@ -1779,9 +1792,11 @@ void test_texture_cpu_copies()
 // pitch, from a Managed descriptor. It is a texture over the buffer's bytes with the buffer's
 // storage (TEXTURE_FROM_BUFFER), whose CPU copies read and write the tile's bytes in the
 // buffer. A Shared or a Private descriptor makes the same texture, as the AMD 5300M and the Intel
-// 630 under macOS 26.7.1 make it without Metal's validation layer. A buffer other than Shared,
-// of any of the three descriptors, and a tile past the buffer's bytes answer nil and post
-// nothing.
+// 630 under macOS 26.7.1 make it without Metal's validation layer. A Managed buffer whose device
+// answers hasUnifiedMemory makes one of storage Managed, as the 630 does, of any of the three
+// descriptors. A Private buffer, a Managed one whose device answers no unified memory, as the
+// 5300M answers nil, or that has no device, and a tile past the buffer's bytes answer nil and
+// post nothing.
 void test_tiled_texture_over_backing()
 {
 	Fixture fx;
@@ -1938,41 +1953,72 @@ void test_tiled_texture_over_backing()
 	desc.textureType = MTLTextureType2D;
 	desc.height = 2;
 
-	// A buffer other than Shared answers nil.
-	std::vector<uint8_t> other(pitch * 6, 0);
+	// Over a buffer other than Shared. Each device is held: a buffer keeps its device weakly.
+	RgfxUnifiedTestDevice *unified = [RgfxUnifiedTestDevice new];
+	unified.unified = YES;
+	RgfxUnifiedTestDevice *separate = [RgfxUnifiedTestDevice new];
+	std::vector<uint8_t> other(pitch * 6, 0), separateBytes(pitch * 6, 0),
+	    unifiedBytes(pitch * 6, 0);
+	auto managedOver = [&](std::vector<uint8_t> &memory, uint64_t regionOffset, id device) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-	RgfxBuffer *managed = [RgfxBuffer bufferOverHostMemoryWithContents:other.data()
-	                                                      regionOffset:0x20000
-	                                                            length:other.size()
-	                                                           options:MTLResourceStorageModeManaged
-	                                                       deallocator:nil
-	                                                            device:nil
-	                                                        serializer:&fx.ser];
+		return [RgfxBuffer bufferOverHostMemoryWithContents:memory.data()
+		                                       regionOffset:regionOffset
+		                                             length:memory.size()
+		                                            options:MTLResourceStorageModeManaged
+		                                        deallocator:nil
+		                                             device:(id<MTLDevice>)device
+		                                         serializer:&fx.ser];
 #pragma clang diagnostic pop
-	CHECK(managed != nil);
+	};
+	RgfxBuffer *managed = managedOver(other, 0x20000, nil);
+	RgfxBuffer *managedSeparate = managedOver(separateBytes, 0x30000, separate);
+	RgfxBuffer *managedUnified = managedOver(unifiedBytes, 0x40000, unified);
+	CHECK(managed != nil && managedSeparate != nil && managedUnified != nil);
 	RgfxBuffer *priv = [RgfxBuffer bufferWithLength:other.size()
 	                                        options:MTLResourceStorageModePrivate
-	                                         device:nil
+	                                         device:(id<MTLDevice>)unified
 	                                     serializer:&fx.ser];
 	CHECK(priv != nil);
 	while (fx.ring.next(&h, &bytes)) {
 	}
-	// Of each descriptor that makes one over a Shared buffer.
+	// Of each descriptor that makes one over a Shared buffer: a Managed buffer whose device
+	// answers hasUnifiedMemory makes one of the buffer's storage, Managed, as the 630 does; a
+	// Private buffer, and a Managed one whose device answers no unified memory or that has no
+	// device, answer nil and post nothing.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	for (MTLStorageMode asked :
 	     {MTLStorageModeShared, MTLStorageModeManaged, MTLStorageModePrivate}) {
 #pragma clang diagnostic pop
 		desc.storageMode = asked;
-		for (RgfxBuffer *notShared : {managed, priv}) {
-			CHECK([(id<RgfxMetalBufferInternals>)notShared newTiledTextureWithDescriptor:desc
-			                                                                      offset:0
-			                                                                 bytesPerRow:pitch] ==
+		for (RgfxBuffer *notMade : {managed, managedSeparate, priv}) {
+			CHECK([(id<RgfxMetalBufferInternals>)notMade newTiledTextureWithDescriptor:desc
+			                                                                    offset:0
+			                                                               bytesPerRow:pitch] ==
 			      nil);
 		}
+		CHECK(ringEmpty(fx.ring));
+		id<MTLTexture> made =
+		    [(id<RgfxMetalBufferInternals>)managedUnified newTiledTextureWithDescriptor:desc
+		                                                                         offset:pitch
+		                                                                    bytesPerRow:pitch];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		CHECK(made != nil && made.storageMode == MTLStorageModeManaged &&
+		      made.buffer == managedUnified && made.bufferOffset == pitch &&
+		      made.bufferBytesPerRow == pitch);
+		auto overManaged =
+		    expectMessage<RgfxTextureFromBuffer>(fx.ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+		CHECK(overManaged.buffer_obj_id == managedUnified.rgfxObjId &&
+		      overManaged.offset == pitch && overManaged.bytes_per_row == pitch &&
+		      (overManaged.desc.options & MTLResourceStorageModeMask) ==
+		          MTLResourceStorageModeManaged);
+#pragma clang diagnostic pop
+		if (made != nil)
+			[kept addObject:made];
+		CHECK(ringEmpty(fx.ring));
 	}
-	CHECK(ringEmpty(fx.ring));
 	}
 }
 

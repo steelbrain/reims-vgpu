@@ -16167,6 +16167,72 @@ lacks {part}"
         }
     }
 
+    /// On the rt platform, a tiled texture over a `Managed` buffer, as the guest's driver sends one
+    /// only where the device answers it `hasUnifiedMemory` (`RgfxBuffer.mm`,
+    /// `newTiledTextureWithDescriptor:offset:bytesPerRow:`): made there, of storage `Managed`, as
+    /// rt's tiled form makes one over a `Managed` buffer it keeps no device copy of and the Intel
+    /// 630 makes one; refused elsewhere, counted under rt's kind, as rt refuses one over a buffer
+    /// it keeps a device copy of (`Refusal::TiledTextureNotShared`) and the AMD 5300M answers nil.
+    /// The device's answer to the guest and rt's form agree.
+    #[test]
+    fn on_vulkan_rt_s_tiled_texture_over_a_managed_buffer_is_made_where_memory_is_unified() {
+        let refused = || {
+            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+                .filter(|(code, _)| code.starts_with("rt-refused-"))
+                .map(|(_, n)| n)
+                .sum::<u64>()
+        };
+        let before = refused();
+        let unified =
+            tiled_over_a_managed_buffer_is_made_where_unified::<reims_vgpu_vulkan::RtPlatform>();
+        assert_eq!(refused() - before, u64::from(!unified), "unified {unified}");
+    }
+
+    /// On `P`, a `Managed` buffer of the decoder's, object 10, and over it a one-level tiled
+    /// texture of a `Managed` descriptor with [`TILED_RECORD`], object 11: made, of storage
+    /// `Managed`, where the device answers `hasUnifiedMemory` (its identity's flag), and refused
+    /// where it does not. Answers whether it does.
+    fn tiled_over_a_managed_buffer_is_made_where_unified<P: crate::platform::ApiPlatform>() -> bool
+    {
+        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+        use reims_vgpu_vulkan::core::platform::resource::GpuResource as _;
+        const MANAGED_OPTIONS: u32 = (STORAGE_MODE_MANAGED as u32) << 4;
+        let (mut dec, device) = surface_decoder::<P>();
+        let unified = device.identity_caps().flags.has_unified_memory == Some(true);
+        let create = RgfxBufferCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_BUFFER_CREATE,
+                size: size_of::<RgfxBufferCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: context_obj(10),
+            length: 0x4000,
+            options: MANAGED_OPTIONS,
+            ..RgfxBufferCreate::default()
+        };
+        assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
+        let desc = RgfxTextureDescriptor {
+            options: MANAGED_OPTIONS,
+            ..surface_desc(80, (TILED_SIZE, TILED_SIZE))
+        };
+        let m = from_buffer_message(11, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
+        let answer = dec.decode(&device, &m).unwrap();
+        match unified {
+            true => {
+                assert_eq!(answer, Ok(()));
+                let Some(ObjHandle::Texture(t)) = dec.object(context_obj(11)) else {
+                    panic!("no texture");
+                };
+                assert_eq!(t.storage_mode(), STORAGE_MODE_MANAGED);
+            }
+            false => {
+                assert_eq!(answer, Err(DecodeError::Refused));
+                assert!(dec.object(context_obj(11)).is_none());
+            }
+        }
+        unified
+    }
+
     /// What a `SAMPLER_CREATE` costs the host, through the decoder as the guest's waited create
     /// reaches it ([`GraphicsDecoder::sampler_state`]), with 1, 64 and 1000 of the context's
     /// samplers alive, and its `OBJECT_DESTROY` after it, so as many stay alive: each create a

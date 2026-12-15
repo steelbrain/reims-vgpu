@@ -1171,8 +1171,12 @@ RGFX_RESOURCE_SPI
 // and pitch past that pass (an offset of 4, a pitch of 4100). WindowServer's arguments pass.
 // Without the validation layer, the AMD 5300M and the Intel 630 under macOS 26.7.1 make one over
 // a Shared buffer from a Shared, a Managed or a Private descriptor, each answering storage Shared,
-// and none over a buffer of another storage. So does the bundle: it makes one from those three,
-// of the buffer's storage, and the message names the storage the descriptor asked where the kext
+// and none over a Private buffer. Over a Managed buffer the 5300M, which keeps a device copy of
+// it, answers nil, and the 630, whose memory is unified, makes one of storage Managed
+// (metal2vulkan-runtime's Buffer::new_tiled_texture, from its conformance probe on the two). So
+// does the bundle: it makes one from those three descriptors, of the buffer's storage, over a
+// Shared buffer and over a Managed one where its device answers hasUnifiedMemory, as the host's
+// platform makes them, and the message names the storage the descriptor asked where the kext
 // took TEXTURE_CREATOR. Not measured: a Memoryless descriptor, nor what Metal does with a tile
 // past the buffer's bytes without the validation layer: the bundle answers nil for each, logged
 // once for each rule, as it does for the linear form's. A descriptor of more than one level the
@@ -1209,12 +1213,18 @@ RGFX_RESOURCE_SPI
 		}
 		return nil;
 	}
-	if ([self storageMode] != MTLStorageModeShared) {
+	// Over a Shared buffer, and over a Managed one where the device's memory is unified, as the x86
+	// Macs make one (the comment above).
+	const MTLStorageMode under = [self storageMode];
+	const bool overUnifiedManaged =
+	    under == MTLStorageModeManaged && self.device != nil && [self.device hasUnifiedMemory];
+	if (under != MTLStorageModeShared && !overUnifiedManaged) {
 		static std::atomic<bool> logged{false};
 		if (!logged.exchange(true)) {
-			rgfxLogLine(@"RGFX: a tiled texture over buffer 0x%llx of storage %lu, not Shared, which "
-			            @"Metal's validation asserts at: answered nil",
-			            (unsigned long long)[self rgfxObjId], (unsigned long)[self storageMode]);
+			rgfxLogLine(@"RGFX: a tiled texture over buffer 0x%llx of storage %lu, neither Shared "
+			            @"nor Managed on unified memory, which the x86 Macs make none over: "
+			            @"answered nil",
+			            (unsigned long long)[self rgfxObjId], (unsigned long)under);
 		}
 		return nil;
 	}
@@ -1251,9 +1261,9 @@ RGFX_RESOURCE_SPI
 	// tiled form takes those its public form refuses (`oracle_storage AMD linalign`).
 	// The message names the tiled creator and the storage the descriptor asked, where the kext
 	// took TEXTURE_CREATOR.
-	MTLTextureDescriptor *shared = [descriptor copy];
-	shared.storageMode = [self storageMode];
-	RgfxTexture *texture = [RgfxTexture textureWithDescriptor:shared
+	MTLTextureDescriptor *ofBuffer = [descriptor copy];
+	ofBuffer.storageMode = under;
+	RgfxTexture *texture = [RgfxTexture textureWithDescriptor:ofBuffer
 	                                                   buffer:self
 	                                                   offset:offset
 	                                              bytesPerRow:bytesPerRow
