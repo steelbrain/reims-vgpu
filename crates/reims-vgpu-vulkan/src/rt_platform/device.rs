@@ -141,7 +141,10 @@
 //! makes' time divided. A make's own parts are the differences of two reads around it
 //! ([`render_make_parts`], [`RenderMakeParts::since`]), which the compile line gives
 //! (`reims_vgpu::graphics::compile`): exact where no other render make ran meanwhile, as rt
-//! counts every thread's makes together.
+//! counts every thread's makes together. Beside them a make's parts give the time creations
+//! through the pipeline cache waited for the reaper's looks at it
+//! (`Metrics::pipeline_cache_lock_wait_nanos`), which a front's, a back's or a link's time holds
+//! where it waited: so a slow back's line says whether the driver's compile or that wait took it.
 //!
 //! **Its render stages past the kernels' bound.** rt compiles a kernel whose stage weighs more
 //! than the kernels' stage bound only in the compile helper, and a render stage that heavy in the
@@ -1541,6 +1544,10 @@ pub struct RenderMakeParts {
     pub link_nanos: u64,
     /// The longest link (`Metrics::pipeline_link_max_nanos`).
     pub link_max_nanos: u64,
+    /// The nanoseconds creations through the pipeline cache waited for the reaper's looks at it
+    /// (`Metrics::pipeline_cache_lock_wait_nanos`), which the fronts', backs' and links' times
+    /// hold where they waited.
+    pub cache_lock_wait_nanos: u64,
     /// The render contents' translator calls' nanoseconds (`Metrics::render_translation_nanos`).
     pub render_translation_nanos: u64,
     /// The fragment functions lowered for render contents (`Metrics::fragment_lowerings`).
@@ -1567,6 +1574,7 @@ impl RenderMakeParts {
             links: m.pipelines_linked,
             link_nanos: m.pipeline_link_nanos,
             link_max_nanos: m.pipeline_link_max_nanos,
+            cache_lock_wait_nanos: m.pipeline_cache_lock_wait_nanos,
             render_translation_nanos: m.render_translation_nanos,
             fragment_lowerings: m.fragment_lowerings,
             fragment_lowering_nanos: m.fragment_lowering_nanos,
@@ -1593,6 +1601,7 @@ impl RenderMakeParts {
             links: d(self.links, before.links),
             link_nanos: d(self.link_nanos, before.link_nanos),
             link_max_nanos: self.link_max_nanos,
+            cache_lock_wait_nanos: d(self.cache_lock_wait_nanos, before.cache_lock_wait_nanos),
             render_translation_nanos: d(
                 self.render_translation_nanos,
                 before.render_translation_nanos,
@@ -1607,15 +1616,16 @@ impl RenderMakeParts {
 
     /// The parts as a line's words, times in milliseconds to a tenth: the contents made and their
     /// time, the fronts and the backs made and found and their time, the links and their time,
-    /// each with the longest since the device was made, then the render translation's time and
-    /// the fragment lowerings and their time.
+    /// each with the longest since the device was made, then the creations' waits for the
+    /// reaper's looks at the pipeline cache, the render translation's time and the fragment
+    /// lowerings and their time.
     pub fn line(&self) -> String {
         let ms = |nanos: u64| nanos as f64 / 1e6;
         format!(
             "contents {} made in {:.1} ms (longest {:.1} ms), fronts {} made {} found in {:.1} ms \
              (longest {:.1} ms), backs {} made {} found in {:.1} ms (longest {:.1} ms), links {} \
-             in {:.1} ms (longest {:.1} ms), render translation {:.1} ms, fragment lowerings {} in \
-             {:.1} ms",
+             in {:.1} ms (longest {:.1} ms), pipeline cache lock waits {:.1} ms, render \
+             translation {:.1} ms, fragment lowerings {} in {:.1} ms",
             self.content_makes,
             ms(self.content_make_nanos),
             ms(self.content_make_max_nanos),
@@ -1630,6 +1640,7 @@ impl RenderMakeParts {
             self.links,
             ms(self.link_nanos),
             ms(self.link_max_nanos),
+            ms(self.cache_lock_wait_nanos),
             ms(self.render_translation_nanos),
             self.fragment_lowerings,
             ms(self.fragment_lowering_nanos),
@@ -5130,6 +5141,7 @@ mod tests {
         m.pipelines_linked = 4;
         m.pipeline_link_nanos = 2_000_000;
         m.pipeline_link_max_nanos = 800_000;
+        m.pipeline_cache_lock_wait_nanos = 3_000_000;
         m.render_translation_nanos = 15_000_000;
         m.fragment_lowerings = 3;
         m.fragment_lowering_nanos = 9_000_000;
@@ -5145,6 +5157,7 @@ mod tests {
         m.pipelines_linked += 1;
         m.pipeline_link_nanos += 900_000;
         m.pipeline_link_max_nanos = 900_000;
+        m.pipeline_cache_lock_wait_nanos += 212_300_000;
         m.render_translation_nanos += 80_000_000;
         m.fragment_lowerings += 1;
         m.fragment_lowering_nanos += 61_440_000;
@@ -5166,6 +5179,7 @@ mod tests {
                 links: 1,
                 link_nanos: 900_000,
                 link_max_nanos: 900_000,
+                cache_lock_wait_nanos: 212_300_000,
                 render_translation_nanos: 80_000_000,
                 fragment_lowerings: 1,
                 fragment_lowering_nanos: 61_440_000,
@@ -5175,7 +5189,8 @@ mod tests {
             made.line(),
             "contents 1 made in 646.6 ms (longest 646.6 ms), fronts 1 made 0 found in 35.1 ms \
              (longest 4.0 ms), backs 1 made 0 found in 520.2 ms (longest 520.2 ms), links 1 in \
-             0.9 ms (longest 0.9 ms), render translation 80.0 ms, fragment lowerings 1 in 61.4 ms"
+             0.9 ms (longest 0.9 ms), pipeline cache lock waits 212.3 ms, render translation 80.0 \
+             ms, fragment lowerings 1 in 61.4 ms"
         );
         assert_eq!(before.since(&RenderMakeParts::of(&m)).content_makes, 0);
     }
