@@ -4398,6 +4398,23 @@ build; the start logs the cgroup's `cpu.weight` in the VM's `logs/qemu.log`,
 or a warning where it has none, as where the user's systemd manager has no
 CPU controller to give it.
 
+**The wake slice** (Linux hosts): the threads on the guest's wake path ask
+the kernel for the shortest CPU slice it grants a fair task, 100 us, so a
+wake preempts a running task of a longer slice at once, the build's
+compilers among them, while each thread's share of the CPU stays what its
+weight gives it. In QEMU these are the KVM vCPU threads
+(`kvm_vcpu_thread_fn`) and the main loop (`qemu_main_loop`, which asks once
+the machine is made); every thread `qemu_thread_create` starts drops a slice
+it inherited from them, and TCG's vCPU threads keep the kernel's. In the
+library they are the device's control, ring 0, queue and refresh threads,
+the UI thread and the threads that run a command buffer's completed
+handlers; its other threads keep the kernel's slice
+(`crates/reims-vgpu-vulkan/src/os/linux/hints.rs`, "The wake slice", with
+the kernel's rules and their measurements). `logs/qemu.log` says, once for
+each class of thread, the slice it asked and the slice it runs with, or
+that the kernel refused the request, after which the thread runs as it
+would have.
+
 **A TCG run** (`-t`) runs on a Linux member. What it needs:
 - **A node** with the arm64 guests: `homelab-um870-1` holds reflink copies of
   all five in `~/.cache/rvg-vms` (`macos-13-arm64` to `macos-27-0-arm64`,
