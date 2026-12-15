@@ -204,6 +204,8 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | qemu-vdagent carries PNG and TIFF images (`QEMU_CLIPBOARD_TYPE_PNG`, `QEMU_CLIPBOARD_TYPE_TIFF`, VD_AGENT_CLIPBOARD_IMAGE_PNG/TIFF) in a buffer of up to 64 MiB, where it carried text in 1 MiB; and resets the clipboard serial only while its peer is not yet registered, as spice-vdagentd announces its capabilities twice, and the reset at the second closed the port, which the macOS agent never reopens, so its clipboard stayed dead | `10b1bdf7` |
 | on Windows, `-object win32-clipboard`, a clipboard peer that bridges QEMU's clipboard to the Windows clipboard with no display front end (`-display none`, as reims-ctl runs QEMU): text as CF_UNICODETEXT, images to the guest as PNG from the Windows "PNG" format or CF_DIB, and from the guest as both, converted with the Windows Imaging Component (`ui/win32-clipboard.c`) | `44ac7aec` |
 | a qcow2 node writes an L2 table back only once a completed flush of the image's file covers every write its entries depend on (the refcount blocks written for them, and the data, zero and COW writes of each request linked into them), as before; the flush that satisfies that dependency is now made with the node's lock (`s->lock`) dropped. Each table cache records the file's write generation when its dependency is set and after its last write, and an entry write skips the dependency flush where a completed flush already covers them (`qcow2_cache_dependency_state`), on every path, cache eviction included. Flush-to-os writes the refcount cache under the lock, drops it, flushes the file and checks again, at most four times, then writes the caches as before; any state it does not name keeps the flush under the lock, as does an external data file. A compressed cluster's dependency is raised once its data is written, as its L2 entry is linked first. On an image that keeps discarded clusters (`discard-no-unref=on`), the writes after a discard made the next guest flush hold the lock, and every other request on the disk, for that sync: 29.4 s and 34.1 s on a filesystem over an iSCSI LUN after the guest wrote 4 GB (job `m3-max-102673`), and 30.9 s with a sync before the lock (`f7ac0f00`, job `m3-max-102876`). iotest 122's writeback case arms its failing flush at `flush_to_os`; `tests/qcow2-dependency-flush` rebuilds the image as a host crash could leave it at each L2 table write, from a blklogwrites log, and reads each cluster back | `f7ac0f00`, `2e4cbe08`, `f5ec68eb`, `d0421f26`, `f14c21a5`, `f784646d`, `3f8d8066` |
+| on a Linux host each KVM vCPU thread and the main loop ask the kernel for a 100 us CPU slice (`sched_setattr`), keeping their policy and nice, with `SCHED_FLAG_RESET_ON_FORK`, so every thread they start begins at the kernel's slice ("The wake slice", below); a refusal is a warning on stderr, once for each class of thread, and each thread's ask is the trace event `qemu_thread_wake_slice` | `f4fda782`, `31d53121`, `18b48704` |
+| the iotests' `check`, with no `SOCK_DIR` set, makes its socket directory as `/tmp/s-xxxxxxxx` where `/tmp` exists, so a test's socket paths stay within the 107 bytes a UNIX socket's path holds (`tests/qemu-iotests/testenv.py`) | `cdca5bf3` |
 
 The branch's other commits are the apple-gfx work `96e1b470` removes, and
 `cfaadbfa09`, an HVF workaround that `478c28ff70` reverts, upstream having
@@ -4587,9 +4589,11 @@ a driver's alike, which no code of ours sees start; a thread that wants the
 wake slice asks for it itself
 (`crates/reims-vgpu-vulkan/src/os/linux/hints.rs`, "The wake slice", with
 the kernel's rules and their measurements). `logs/qemu.log` says, once for
-each class of thread, the slice it asked and the slice it runs with, or
-that the kernel refused the request, after which the thread runs as it
-would have.
+each class of the library's threads, the slice it asked and the slice it
+runs with, or that the kernel refused the request. QEMU's threads log only
+a refusal there, once for each class, and trace each thread's ask (the
+trace event `qemu_thread_wake_slice`: the slice asked, the slice read back
+and the error). After a refusal the thread runs as it would have.
 
 **A TCG run** (`-t`) runs on a Linux member. What it needs:
 - **A node** with the arm64 guests: `homelab-um870-1` holds reflink copies of
