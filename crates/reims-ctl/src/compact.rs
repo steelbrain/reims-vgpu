@@ -172,7 +172,8 @@ fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Resu
         return Ok(false);
     }
     progress(&format!(
-        "compacting its disk, which takes {} here and needs {}, into a copy beside it",
+        "compacting its disk, which takes {} here and needs {}, into a copy beside it; the VM \
+         starts once it is done",
         size(sizes.held),
         size(sizes.required)
     ));

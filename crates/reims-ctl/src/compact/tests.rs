@@ -356,6 +356,13 @@ fn a_compaction_gives_space_back_and_keeps_the_disk_as_it_reads() {
         assert_eq!(i["cluster-size"], 65536);
         assert!(!copy_of(&disk).exists());
         told(&said, "compacting its disk, which takes ");
+        // The start says it goes on once the copy is done.
+        let first = said
+            .iter()
+            .find(|s| s.starts_with("compacting its disk, which takes "));
+        let then = ", into a copy beside it; the VM starts once it is done";
+        assert!(first.is_some_and(|s| s.ends_with(then)), "{said:?}");
+        told(&said, "compacting its disk: ");
         told(&said, "compacted its disk in ");
         // Compacted, it is left alone, saying nothing.
         let (again, said) = compacting(&vm);

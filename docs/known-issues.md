@@ -283,8 +283,9 @@ qcow2's older version 2 format, which reims-ctl never makes but you may have bro
 
 When you start a VM, reims-ctl checks whether its disk file takes at least twice the space its
 data needs. If it does, the start copies the disk into a new, smaller file and puts it in place
-of the old one before macOS boots, and tells you how much space that gave back. The copy needs
-room for the disk's data on the drive with the VM. A disk with snapshots is left as it is, since
+of the old one before macOS boots. While it copies, the start says so and shows how far it has
+got; then it tells you how much space that gave back and starts the VM. The copy needs room for
+the disk's data on the drive with the VM. A disk with snapshots is left as it is, since
 the copy would lose them, and the start tells you that too. We haven't run this on a Windows host
 yet. There it can give back the space macOS freed on a disk on virtio, but not yet on one on
 NVMe, the default.
