@@ -9,15 +9,19 @@
 //! **What is counted.** At each texture the platform makes over a buffer, by its [`Form`]:
 //! the make ([`FormCodes::made`]), whether it is of more than one level
 //! ([`FormCodes::mipmapped`]), and, of one level, whether the platform lays it in place over the
-//! buffer's bytes, with those bytes ([`FormCodes::in_place`], [`FormCodes::in_place_bytes`]). By
-//! its [`Creator`], where the record names one: the storage mode its descriptor asked
-//! ([`CreatorCodes::asked_shared`] and the others), whether the buffer is a heap's
+//! buffer's bytes, with those bytes ([`FormCodes::in_place`], [`FormCodes::in_place_bytes`]);
+//! and whether its bytes are ones a display of the host's may show ([`FormCodes::over_display`],
+//! [`Under`]), whose readers, the display's draw and the host's read of it, read the bytes
+//! where a render into the texture may not be. By its [`Creator`], where the record names one:
+//! the storage mode its descriptor asked ([`CreatorCodes::asked_shared`] and the others),
+//! whether the buffer is a heap's
 //! ([`CreatorCodes::in_heap`]), and each `TEXTURE_DID_MODIFY_DATA` of it by cause
 //! ([`CreatorCodes::did_modify_data`], [`CreatorCodes::replace_region`]); one that carries no
 //! cause is [`MODIFIED_UNNAMED`]. They are diagnostics, no degradation: they say what the guest's
 //! textures over buffers are, so the work on the tiled textures can be sized by what guests make.
 
 use reims_vgpu_graphics::wire::{
+    RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_SPAN, RGFX_SCANOUTS_OFFSET, RGFX_SCANOUTS_SPAN,
     RGFX_TEXTURE_CREATOR_IN_HEAP, RGFX_TEXTURE_CREATOR_PUBLIC, RGFX_TEXTURE_CREATOR_SURFACE,
     RGFX_TEXTURE_CREATOR_TILED, RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET,
     RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET, RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA,
@@ -48,6 +52,11 @@ pub(super) struct FormCodes {
     /// The bytes of the buffer those in place lie over, an amount,
     /// `texture-over-buffer-in-place-bytes-<form>`.
     pub(super) in_place_bytes: &'static str,
+    /// The form's textures over a buffer whose bytes a display of the host's may show (a
+    /// display's scanout, an IOSurface's pages or a surface's device cache, [`Under::displayed`]),
+    /// `texture-over-buffer-over-display-<form>`: the display's draw reads those bytes, where a
+    /// render into a texture the platform keeps apart from them is not.
+    pub(super) over_display: &'static str,
 }
 
 /// A [`Creator`]'s codes, counted at each texture the platform makes over a buffer whose record
@@ -256,6 +265,74 @@ fn tail<T: FromBytes>(
         .ok_or(DecodeError::Malformed)
 }
 
+/// What the bytes a texture over a buffer lies over are, as the host holds the buffer: which of the
+/// host's readers other than the texture may read them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Under {
+    /// A display's scanout room: display 0's, [`RGFX_SCANOUT_SPAN`] bytes at
+    /// [`RGFX_ALLOCATIONS_OFFSET`], or BAR 5's, the other displays'. The display's draw reads them
+    /// while it shows the scanout (`sink`), and so does the host's read of the display (`read`).
+    Scanout,
+    /// An IOSurface's own pages (`BUFFER_OVER_SURFACE_PAGES`), which a present may show.
+    SurfacePages,
+    /// A surface's device cache, which a present may show.
+    SurfaceCache,
+    /// The process's own pages (`BUFFER_OVER_PAGES`, or a heap over a pages block).
+    Pages,
+    /// A block of the region past the scanouts (`BUFFER_OVER_HOST_MEMORY`, or a buffer placed in
+    /// one).
+    Region,
+    /// The host's own memory: a buffer the device made.
+    Host,
+}
+
+impl Under {
+    /// The bytes of a buffer over a surface's device cache where `over_cache`, over an IOSurface's
+    /// pages where `over_view`, over the process's own pages where `pages`, else over the region's
+    /// bytes `region` names (their offset and length) where it names some, else the host's.
+    pub(super) fn of(
+        region: Option<(u64, u64)>,
+        pages: bool,
+        over_view: bool,
+        over_cache: bool,
+    ) -> Under {
+        let rooms = [
+            (RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_SPAN),
+            (RGFX_SCANOUTS_OFFSET, RGFX_SCANOUTS_SPAN),
+        ];
+        let in_scanout = |(at, length): (u64, u64)| {
+            let end = at.saturating_add(length.max(1));
+            (rooms.iter()).any(|&(start, span)| at < start + span && start < end)
+        };
+        match region {
+            _ if over_cache => Under::SurfaceCache,
+            _ if over_view => Under::SurfacePages,
+            _ if pages => Under::Pages,
+            Some(bytes) if in_scanout(bytes) => Under::Scanout,
+            Some(_) => Under::Region,
+            None => Under::Host,
+        }
+    }
+
+    /// Whether a display of the host's may show the bytes: a scanout's, an IOSurface's pages or a
+    /// surface's device cache.
+    pub(super) fn displayed(self) -> bool {
+        matches!(self, Under::Scanout | Under::SurfacePages | Under::SurfaceCache)
+    }
+
+    /// Where the bytes lie, as the line of what a texture over a buffer asked says it.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Under::Scanout => "in a display's scanout",
+            Under::SurfacePages => "in an IOSurface's pages",
+            Under::SurfaceCache => "in a surface's device cache",
+            Under::Pages => "in the process's own pages",
+            Under::Region => "in a block of the region",
+            Under::Host => "in the host's memory",
+        }
+    }
+}
+
 /// The codes of the form named `$form`.
 macro_rules! form_codes {
     ($form:literal) => {
@@ -264,6 +341,7 @@ macro_rules! form_codes {
             mipmapped: concat!("texture-over-buffer-mipmapped-", $form),
             in_place: concat!("texture-over-buffer-in-place-", $form),
             in_place_bytes: concat!("texture-over-buffer-in-place-bytes-", $form),
+            over_display: concat!("texture-over-buffer-over-display-", $form),
         }
     };
 }
@@ -350,16 +428,21 @@ pub(super) const MODIFIED_UNNAMED: &str = "texture-modified-unnamed";
 
 /// Counts a texture the platform made over a buffer, of `levels` levels, whose record named
 /// `named` (none for a guest that names none): the bytes it lies over in place where
-/// `in_place_bytes` gives them, for one the platform laid there.
-pub(super) fn count_made(named: Option<Named>, levels: u32, in_place_bytes: Option<u64>) {
-    count_form(Form::of(named.map(|n| n.creator)), levels, in_place_bytes);
+/// `in_place_bytes` gives them, for one the platform laid there, and what they are, `under`.
+pub(super) fn count_made(
+    named: Option<Named>,
+    levels: u32,
+    in_place_bytes: Option<u64>,
+    under: Under,
+) {
+    count_form(Form::of(named.map(|n| n.creator)), levels, in_place_bytes, under);
     if let Some(named) = named {
         count_named(named.creator, named.asked, named.in_heap);
     }
 }
 
 /// [`count_made`]'s counts of the texture's `form`.
-fn count_form(form: Form, levels: u32, in_place_bytes: Option<u64>) {
+fn count_form(form: Form, levels: u32, in_place_bytes: Option<u64>, under: Under) {
     let codes = form.codes();
     count_kind(codes.made);
     if levels > 1 {
@@ -368,6 +451,9 @@ fn count_form(form: Form, levels: u32, in_place_bytes: Option<u64>) {
     if let Some(bytes) = in_place_bytes {
         count_kind(codes.in_place);
         count_kind_by(codes.in_place_bytes, bytes);
+    }
+    if under.displayed() {
+        count_kind(codes.over_display);
     }
 }
 
@@ -570,6 +656,51 @@ mod tests {
         }
     }
 
+    /// A buffer's bytes are named by what holds them: a surface's device cache, an IOSurface's
+    /// pages and the process's pages by the buffer's kind, whatever region span it names; else a
+    /// span that meets display 0's scanout room or BAR 5 is a scanout's, any other a region
+    /// block's, and none the host's. Only a scanout's, an IOSurface's pages and a device cache
+    /// are bytes a display may show.
+    #[test]
+    fn a_buffer_s_bytes_are_named_by_what_a_display_may_show_of_them() {
+        let scanout = RGFX_ALLOCATIONS_OFFSET;
+        let past = RGFX_ALLOCATIONS_OFFSET + RGFX_SCANOUT_SPAN;
+        let cases = [
+            ((Some((past, 0x1000)), false, false, true), Under::SurfaceCache),
+            ((Some((past, 0x1000)), false, true, false), Under::SurfacePages),
+            ((Some((scanout, 0x1000)), true, false, false), Under::Pages),
+            ((Some((scanout, 0x1000)), false, false, false), Under::Scanout),
+            ((Some((scanout - 0x1000, 0x1001)), false, false, false), Under::Scanout),
+            ((Some((past - 1, 0x1000)), false, false, false), Under::Scanout),
+            ((Some((scanout - 0x1000, 0x1000)), false, false, false), Under::Region),
+            ((Some((past, 0x1000)), false, false, false), Under::Region),
+            ((Some((RGFX_SCANOUTS_OFFSET, 0x1000)), false, false, false), Under::Scanout),
+            (
+                (Some((RGFX_SCANOUTS_OFFSET + RGFX_SCANOUTS_SPAN, 0x1000)), false, false, false),
+                Under::Region,
+            ),
+            ((None, true, false, false), Under::Pages),
+            ((None, false, false, false), Under::Host),
+        ];
+        for ((region, pages, over_view, over_cache), want) in cases {
+            assert_eq!(
+                Under::of(region, pages, over_view, over_cache),
+                want,
+                "{region:x?} pages {pages} view {over_view} cache {over_cache}"
+            );
+        }
+        let displayed = [
+            Under::Scanout,
+            Under::SurfacePages,
+            Under::SurfaceCache,
+            Under::Pages,
+            Under::Region,
+            Under::Host,
+        ]
+        .map(Under::displayed);
+        assert_eq!(displayed, [true, true, true, false, false, false]);
+    }
+
     /// Each form's and creator's codes name it, and no two codes are one.
     #[test]
     fn each_form_and_creator_counts_under_codes_of_its_own() {
@@ -578,7 +709,13 @@ mod tests {
         let mut codes: Vec<&str> = vec![MODIFIED_UNNAMED];
         for form in forms {
             let c = form.codes();
-            for code in [c.made, c.mipmapped, c.in_place, c.in_place_bytes] {
+            for code in [
+                c.made,
+                c.mipmapped,
+                c.in_place,
+                c.in_place_bytes,
+                c.over_display,
+            ] {
                 assert!(code.ends_with(&format!("-{}", form.name())), "{code}");
                 codes.push(code);
             }
