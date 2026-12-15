@@ -22,6 +22,10 @@
 //!   stacks ([`adv`]), and R's peripheral connections go to the set's owner; each stack gets
 //!   R's LE events in the form its own LE event mask asks for ([`conn`]); the guest's addresses
 //!   on the air are its own, never R's public one;
+//! - R scans once for both stacks ([`scan`]), each stack getting the reports its own scan takes
+//!   in its own form, and R's filter accept list and resolving list hold both stacks' entries,
+//!   each with its holders ([`lists`]); a stack's write of one pauses what R does with it for
+//!   the other stack, and puts it back after;
 //! - what may never reach R from either stack, whatever it sends, is refused by class
 //!   ([`classify`]): vendor commands (a patch download among them) and the writes of the
 //!   controller's stored link keys.
@@ -54,9 +58,11 @@ pub mod conn;
 mod counts;
 pub mod hci;
 pub mod init;
+pub mod lists;
 pub mod owners;
 #[cfg(test)]
 mod rig;
+pub mod scan;
 #[cfg(test)]
 mod virt;
 

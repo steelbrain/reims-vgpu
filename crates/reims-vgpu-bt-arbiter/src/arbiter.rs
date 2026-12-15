@@ -25,6 +25,14 @@
 //! plan's steps have all gone onto R and been answered, so a stack that keeps to its credit
 //! never has more than one plan.
 //!
+//! Some steps are made when they go to R, from what R and the stacks then have ([`Sync`]): R's
+//! one scan, made from both stacks' ([`scanning`]), and the pauses a list's write needs of
+//! what R does for the other stack ([`holding`]). A step that then needs no command is done at
+//! once. A plan that holds R (its write needs R's scan or advertising paused) goes onto R
+//! before any other stack's steps, so the host's command may wait behind the guest's held
+//! write and its pause, a few steps, besides R's one in flight. A plan's last steps, which put
+//! back what it paused, go onto R even where an earlier step failed.
+//!
 //! Time is the caller's: [`Arbiter::at`] tells the arbiter the time, and
 //! [`Arbiter::deadline`] says when it next needs to be told.
 
@@ -32,15 +40,19 @@ use reims_vgpu_wireless::bluetooth::h4::{self, Limits, Split, Splitter};
 
 use crate::adv::Sets;
 use crate::bounded::{Fifo, Packets, Table};
-use crate::claims::{self, Claims, MAX_SETS};
+use crate::claims::{self, Claims};
 use crate::classify::{self, Class};
 use crate::conn;
 use crate::counts::Counts;
 use crate::hci::{self, Command, Event};
 use crate::init::Init;
+use crate::lists::{List, MAX_LIST};
 use crate::owners::{MAX_OWNED, Owners};
+use crate::scan;
 
+mod holding;
 mod le;
+mod scanning;
 
 /// One of the arbiter's three ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -147,16 +159,18 @@ pub const STACK_CREDITS: usize = 1;
 /// not fit is dropped whole and counted.
 pub const OUT_BYTES: usize = 2 * (1 + 4 + 0xffff);
 
-/// The most steps a stack's plans hold at once: a Clear's, one removal for each of R's sets, at
-/// most [`MAX_SETS`] (R's own answer's bound), and a create's four, which may be queued behind
-/// it. A plan past them is refused with Command Disallowed, and a create's ends in a failed
-/// completion.
-pub const SCRIPT_STEPS: usize = MAX_SETS as usize + 8;
+/// The most steps a stack's plans hold at once: the longest plan, a Clear of a full list, one
+/// removal for each of R's entries ([`MAX_LIST`], more than R's advertising sets, at most
+/// [`claims::MAX_SETS`]), inside its pause and the steps putting back what it paused (11), and
+/// a create's four and a scan's three, which may be queued behind it. A plan past them is
+/// refused with Command Disallowed, and a create's ends in a failed completion.
+pub const SCRIPT_STEPS: usize = MAX_LIST + 18;
 
-/// The most steps of the arbiter's own at once: putting back the host's random address, its
-/// scan and its legacy advertising after the guest's create, and the cancel of a guest's create
-/// that holds the host's back. A step past them is dropped and counted.
-pub const OWN_STEPS: usize = 4;
+/// The most steps of the arbiter's own at once: R's LE event mask; the cancel of a create for
+/// the other stack; after the guest's create, the host's random address, the hold's end and
+/// its legacy advertising put back; and R's scan made again (three). A step past them is
+/// dropped and counted, but for a hold's end, which is done at once.
+pub const OWN_STEPS: usize = 9;
 
 /// How long the host's create waits behind the guest's before the arbiter cancels the guest's
 /// and makes it again after the host's: 1 second, which keeps the host's reconnection of a
@@ -183,6 +197,8 @@ pub struct Config {
     /// a resolvable private one, as R's public address is the host's. None: the guest's
     /// commands that need it are refused ([`NO_IDENTITY`]).
     pub guest_address: Option<[u8; 6]>,
+    /// The most advertisers each stack's duplicate filter remembers ([`scan::SEEN`]).
+    pub seen: usize,
 }
 
 impl Default for Config {
@@ -195,6 +211,7 @@ impl Default for Config {
             own_steps: OWN_STEPS,
             preempt_ms: PREEMPT_MS,
             guest_address: None,
+            seen: scan::SEEN,
         }
     }
 }
@@ -225,13 +242,10 @@ pub const NO_GUEST_SET: &str = "an advertising command from G, refused: R's one 
 /// which is the host's identity (R12).
 pub const PUBLIC_ADDRESS: &str = "an address from G naming R's public address, refused";
 
-/// The kind counted for each guest's create cancelled for the host's, which had waited
-/// [`Config::preempt_ms`] behind it; it is made again after the host's.
-pub const PREEMPTED: &str = "G's create cancelled for H's, to be made again after it";
-
-/// The kind counted for each create of the guest's on the filter accept list, refused: the
-/// lists are the host's.
-pub const GUEST_ACCEPT_LIST: &str = "a create from G on the filter accept list, refused";
+/// The kind counted for each create the arbiter cancelled on R for the other stack: the
+/// guest's after the host's create or scan waited [`Config::preempt_ms`] for it, or either's
+/// for the other's write of the resolving list. It is made again after.
+pub const PREEMPTED: &str = "a create cancelled for the other stack, to be made again after";
 
 /// What becomes of R's answer to a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,8 +267,63 @@ enum Then {
     Create(Stack),
     /// A step the stack's create needs: a failure drops the create and ends it as above.
     Prefix(Stack),
-    /// The arbiter's cancel of the guest's create, for the host's.
+    /// The arbiter's cancel of a create on R, for the other stack.
     Preempt,
+}
+
+/// What a plan's write needs R not to use while it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// The filter accept list (volume 4, part E, 7.8.15 to 7.8.17): R's scan with a filter
+    /// policy that uses it, and advertising whose filter policy does.
+    AcceptList,
+    /// The resolving list (7.8.38 to 7.8.40, 7.8.77): while address resolution is on, anything
+    /// R advertises, scans or initiates.
+    Resolving,
+    /// Address resolution's switch (7.8.44): anything R advertises, scans or initiates.
+    Resolution,
+    /// R's random address (7.8.4): its scan and legacy advertising.
+    Random,
+}
+
+/// A step whose command the arbiter makes when the step goes to R, from what R and the stacks
+/// then have; a step that then needs none is done at once, with success.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sync {
+    /// The plan holds R for its write: its steps go first, no create starts, and where R's
+    /// scan or the host's legacy advertising uses what the write needs, they stay off.
+    Hold(Use),
+    /// The plan's hold ends.
+    Release,
+    /// R's scan off where it is on and not as wanted; with `true` also where R filters
+    /// duplicates, so that its filter starts afresh for a stack starting to scan.
+    ScanOff(bool),
+    /// R's scan's parameters, where R is off and is wanted on with other ones.
+    ScanParams,
+    /// R's scan on, where it is off and wanted.
+    ScanOn,
+    /// R's advertising sets that use what the write needs, off until the plan's end.
+    SetsOff(Use),
+    /// The sets the plan paused, on again.
+    SetsOn,
+    /// The host's legacy advertising on or off as wanted.
+    HostAdv,
+    /// The create on R cancelled, where it uses what the write needs; it waits again.
+    CreateOff(Use),
+    /// R's address resolution on where either stack wants it.
+    Resolution,
+}
+
+/// The hold bit of the guest's create, which borrows R's random address: R's scan and the
+/// host's legacy advertising stay off.
+const HOLD_CREATE: u8 = 0x01;
+
+/// A stack's plan's hold bit, which keeps R's scan and the host's legacy advertising off.
+fn hold_bit(stack: Stack) -> u8 {
+    match stack {
+        Stack::Host => 0x02,
+        Stack::Guest => 0x04,
+    }
 }
 
 /// One command of a plan, for R.
@@ -269,6 +338,13 @@ struct Step {
     made: Option<(Stack, u8)>,
     /// Whose plans it is in: a stack's, or the arbiter's own.
     of: Option<Stack>,
+    /// Where its command is made when it goes ([`Sync`]).
+    sync: Option<Sync>,
+    /// Whether it goes even after an earlier step of its plan failed: a plan's last steps,
+    /// which put back what it paused.
+    always: bool,
+    /// The stack's scan as it was before the plan, to put back where R refuses the plan.
+    revert: Option<(Stack, scanning::Share)>,
 }
 
 impl Step {
@@ -279,11 +355,37 @@ impl Step {
             starts: true,
             made: None,
             of: None,
+            sync: None,
+            always: false,
+            revert: None,
         }
+    }
+
+    /// A step made when it goes ([`Sync`]).
+    fn sync(sync: Sync, then: Then) -> Step {
+        let none = Command {
+            opcode: 0,
+            params: Vec::new(),
+        };
+        let mut step = Step::new(none, then);
+        step.sync = Some(sync);
+        step
     }
 
     fn made(mut self, made: Option<(Stack, u8)>) -> Step {
         self.made = made;
+        self
+    }
+
+    /// The step goes even after an earlier step of its plan failed.
+    fn always(mut self) -> Step {
+        self.always = true;
+        self
+    }
+
+    /// Where the step fails, `stack`'s scan goes back to `share`.
+    fn reverting(mut self, stack: Stack, share: scanning::Share) -> Step {
+        self.revert = Some((stack, share));
         self
     }
 }
@@ -345,13 +447,42 @@ pub struct Arbiter {
     guest_random: Option<[u8; 6]>,
     /// The own address type of the guest's legacy advertising.
     guest_legacy_own: u8,
-    /// The host's last LE Set Random Address R took, its scan's enable and its legacy
-    /// advertising's, to put back after the guest borrowed R's random address.
+    /// The host's last LE Set Random Address R took, to put back after the guest borrowed R's
+    /// random address.
     host_random: Option<Command>,
-    host_scan: Option<Command>,
+    /// The host's legacy advertising's enable, while it has it on, and its filter policy.
     host_adv: Option<Command>,
+    host_adv_filter: u8,
+    /// Whether R does legacy advertising, as its last answer said.
+    real_adv: bool,
     /// Whether R's random address is the guest's, for its create.
     borrowed: bool,
+    /// What keeps R's scan and the host's legacy advertising off: the guest's create's
+    /// [`HOLD_CREATE`], and a holding plan's bit ([`hold_bit`]).
+    holds: u8,
+    /// The stack whose plan holds R, its steps going first.
+    holding: Option<Stack>,
+    /// R's sets the holding plan paused, at most R's sets.
+    paused: Vec<u8>,
+    /// Each stack's scan.
+    scans: PerStack<scanning::StackScan>,
+    /// R's scan, as its last answers left it.
+    real_scan: scanning::RealScan,
+    /// Each stack's accept-list create, which the arbiter carries as a scan for the peers on
+    /// the stack's accept list until one advertises, then as a create to it.
+    seeking: PerStack<Option<Command>>,
+    /// When the guest's create went onto R, and when its create may next go (after the host's
+    /// scan had its turn).
+    guest_since: Option<u64>,
+    guest_after: Option<u64>,
+    /// Whether R takes LE Extended Create Connection: false once it failed one as unknown.
+    ext_create: bool,
+    /// R's filter accept list and resolving list, by entry.
+    accept: List,
+    resolving: List,
+    /// Each stack's address resolution, and R's.
+    resolution: PerStack<bool>,
+    real_resolution: bool,
     /// Peripheral connections' completions without a set, each held until R's Advertising Set
     /// Terminated names its handle: at most one for each of R's sets.
     held: Table<u16, Vec<u8>>,
@@ -397,9 +528,23 @@ impl Arbiter {
             guest_random: None,
             guest_legacy_own: 0,
             host_random: None,
-            host_scan: None,
             host_adv: None,
+            host_adv_filter: 0,
+            real_adv: false,
             borrowed: false,
+            holds: 0,
+            holding: None,
+            paused: Vec::new(),
+            scans: PerStack::both(scanning::StackScan::new(config.seen)),
+            real_scan: scanning::RealScan::default(),
+            seeking: PerStack::both(None),
+            guest_since: None,
+            guest_after: None,
+            ext_create: true,
+            accept: List::new(false, 0),
+            resolving: List::new(true, 0),
+            resolution: PerStack::both(false),
+            real_resolution: false,
             held: Table::new(0),
             ended_first: Table::new(0),
         };
@@ -414,14 +559,17 @@ impl Arbiter {
         self.pump();
     }
 
-    /// When the arbiter next needs [`Arbiter::at`], if it waits for a time: the host's create
-    /// behind the guest's.
+    /// When the arbiter next needs [`Arbiter::at`], if it waits for a time: the guest's create
+    /// yielding to the host's create or scan, the guest's create waiting for its next turn,
+    /// and the stacks' scan durations and periods.
     pub fn deadline(&self) -> Option<u64> {
-        let since = self.host_since?;
-        self.creating
-            .as_ref()
-            .filter(|c| c.stack == Stack::Guest && c.on_r && !c.cancelling)?;
-        Some(since.saturating_add(self.config.preempt_ms))
+        let turn = self
+            .guest_after
+            .filter(|_| self.waiting.guest.is_some() && self.creating.is_none());
+        [self.preempt_at(), turn, self.scan_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Whether the arbiter's init of R has ended and R is shared.
@@ -619,16 +767,25 @@ impl Arbiter {
             if self.in_flight.is_some() || self.real_credits == 0 {
                 return;
             }
-            let Some(step) = self
-                .own
-                .pop()
-                .or_else(|| self.scripts.host.pop())
-                .or_else(|| self.scripts.guest.pop())
-            else {
+            let Some(step) = self.next_step() else {
                 return;
             };
             self.put(step);
         }
+    }
+
+    /// The next step for R: the arbiter's own, then the holding plan's, then the host's, then
+    /// the guest's.
+    fn next_step(&mut self) -> Option<Step> {
+        if let Some(step) = self.own.pop() {
+            return Some(step);
+        }
+        if let Some(stack) = self.holding
+            && let Some(step) = self.scripts.get_mut(stack).pop()
+        {
+            return Some(step);
+        }
+        self.scripts.host.pop().or_else(|| self.scripts.guest.pop())
     }
 
     /// The init ended with `claims`: the arbiter's maps are made to R's sizes, and R's LE event
@@ -638,6 +795,8 @@ impl Arbiter {
             self.sets = Sets::new(c.sets);
             self.held = Table::new(usize::from(c.sets));
             self.ended_first = Table::new(usize::from(c.sets));
+            self.accept = List::new(false, c.accept_list.unwrap_or(0));
+            self.resolving = List::new(true, c.resolving_list.unwrap_or(0));
         }
         self.claims = claims;
         if self.wanted_mask() != self.real_mask {
@@ -652,16 +811,28 @@ impl Arbiter {
             if let Some(c) = self.creating.as_mut() {
                 c.cancelling = true;
             }
+            if self.waiting.host.is_none() {
+                // The host's scan's turn: the guest's create waits as long as it had R.
+                let turn = self.now.saturating_add(self.config.preempt_ms);
+                self.guest_after = Some(turn);
+            }
             let cancel = le::command(le::CREATE_CANCEL, Vec::new());
             self.own_step(Step::new(cancel, Then::Preempt));
             return true;
         }
-        if self.creating.is_none() {
-            for stack in [Stack::Host, Stack::Guest] {
-                if let Some(c) = self.waiting.get_mut(stack).take() {
-                    self.start_create(stack, c);
-                    return true;
-                }
+        if self.scan_timers() {
+            return true;
+        }
+        if self.creating.is_none() && self.holds == 0 && self.holding.is_none() {
+            if let Some(c) = self.waiting.host.take() {
+                self.start_create(Stack::Host, c);
+                return true;
+            }
+            let turn = self.guest_after.is_none_or(|t| self.now >= t);
+            if turn && let Some(c) = self.waiting.guest.take() {
+                self.guest_after = None;
+                self.start_create(Stack::Guest, c);
+                return true;
             }
         }
         for stack in [Stack::Host, Stack::Guest] {
@@ -699,21 +870,30 @@ impl Arbiter {
         }
     }
 
+    /// Whether `n` more steps fit `stack`'s plans; where not, the refusal is counted.
+    fn fits(&mut self, stack: Stack, n: usize) -> bool {
+        let q = self.scripts.get(stack);
+        if q.capacity().saturating_sub(q.len()) >= n {
+            return true;
+        }
+        self.counts.note(match stack {
+            Stack::Host => "a plan of H's past its steps' room, refused",
+            Stack::Guest => "a plan of G's past its steps' room, refused",
+        });
+        false
+    }
+
     /// Puts `steps`, one plan, after `stack`'s: false, keeping none, where they do not fit.
     fn script(&mut self, stack: Stack, steps: Vec<Step>) -> bool {
-        let q = self.scripts.get_mut(stack);
-        if q.capacity().saturating_sub(q.len()) < steps.len() {
+        if !self.fits(stack, steps.len()) {
             for s in &steps {
                 if let Some((st, h)) = s.made {
                     self.sets.remove(st, h);
                 }
             }
-            self.counts.note(match stack {
-                Stack::Host => "a plan of H's past its steps' room, refused",
-                Stack::Guest => "a plan of G's past its steps' room, refused",
-            });
             return false;
         }
+        let q = self.scripts.get_mut(stack);
         for (i, mut step) in steps.into_iter().enumerate() {
             step.starts = i == 0;
             step.of = Some(stack);
@@ -722,16 +902,30 @@ impl Arbiter {
         true
     }
 
-    /// Puts `step` after the arbiter's own, or drops and counts it where they are full.
+    /// Puts `step` after the arbiter's own, or drops and counts it where they are full; a
+    /// hold's end is done at once instead, so that no hold outlives its plan.
     fn own_step(&mut self, step: Step) {
+        let release = step.sync == Some(Sync::Release);
+        let of = step.of;
         if self.own.push(step).is_err() {
+            if release {
+                self.release(of);
+                return;
+            }
             self.counts
                 .note("a step of the arbiter's own past its room, dropped");
         }
     }
 
-    /// Sends R `step`: R's LE event mask as the stacks' masks now make it.
+    /// Sends R `step`: R's LE event mask as the stacks' masks now make it, and a step made
+    /// when it goes as R and the stacks now have it, done at once where it needs no command.
     fn put(&mut self, mut step: Step) {
+        if let Some(sync) = step.sync {
+            match self.resolve(sync, step.of) {
+                Some(command) => step.command = command,
+                None => return self.done(step, hci::SUCCESS, None),
+            }
+        }
         if step.command.opcode == le::SET_EVENT_MASK {
             step.command.params = self.wanted_mask().to_le_bytes().to_vec();
         }
@@ -742,11 +936,29 @@ impl Arbiter {
         }
     }
 
+    /// The command a step made when it goes makes now, if any ([`Sync`]), for the plan of
+    /// `of`.
+    fn resolve(&mut self, sync: Sync, of: Option<Stack>) -> Option<Command> {
+        match sync {
+            Sync::ScanOff(_) | Sync::ScanParams | Sync::ScanOn => self.scan_sync(sync),
+            _ => self.hold_sync(sync, of),
+        }
+    }
+
     /// `step` was answered with `status` (`answer`: R's answer for the stack, if R gave one):
     /// what it changed in R, and where its answer goes.
     fn done(&mut self, step: Step, status: u8, answer: Option<Vec<u8>>) {
         let failed = status != hci::SUCCESS;
         self.effects(&step, failed);
+        if failed {
+            if let Some((stack, share)) = step.revert {
+                self.scans.get_mut(stack).share = share;
+            }
+            if step.sync.is_some() && step.of.is_some() {
+                // A stack's scan R refused: R's scan is made again for what is left.
+                self.rescan();
+            }
+        }
         let opcode = step.command.opcode;
         match step.then {
             Then::Init => {}
@@ -776,9 +988,12 @@ impl Arbiter {
             }
             Then::Create(stack) => {
                 if failed {
-                    self.create_failed(stack, status);
+                    self.create_refused(stack, opcode, status);
                 } else if let Some(c) = self.creating.as_mut().filter(|c| c.stack == stack) {
                     c.on_r = true;
+                    if stack == Stack::Guest {
+                        self.guest_since = Some(self.now);
+                    }
                 }
             }
             Then::Prefix(stack) => {
@@ -791,13 +1006,14 @@ impl Arbiter {
         }
     }
 
-    /// Drops the rest of the plan whose step failed, from the plans `of` names.
+    /// Drops the rest of the plan whose step failed, from the plans `of` names, up to its last
+    /// steps, which go whatever failed (a plan has them last).
     fn drop_rest(&mut self, of: Option<Stack>) {
         let q = match of {
             Some(stack) => self.scripts.get_mut(stack),
             None => &mut self.own,
         };
-        while q.front().is_some_and(|s| !s.starts) {
+        while q.front().is_some_and(|s| !s.starts && !s.always) {
             q.pop();
         }
     }

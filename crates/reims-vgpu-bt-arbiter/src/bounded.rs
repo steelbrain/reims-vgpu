@@ -63,6 +63,11 @@ impl<T> Fifo<T> {
     pub fn clear(&mut self) {
         self.items.clear();
     }
+
+    /// The items, front first.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.items.iter()
+    }
 }
 
 /// The packets waiting for one end, oldest first, at most a fixed number of bytes in all.

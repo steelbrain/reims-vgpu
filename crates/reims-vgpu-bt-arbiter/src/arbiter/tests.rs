@@ -1,9 +1,11 @@
 use super::{
-    ADVERTISING_WITHOUT_EXTENDED, Arbiter, Config, End, OUT_BYTES, OWN_STEPS, STACK_CREDITS, Stack,
+    ADVERTISING_WITHOUT_EXTENDED, Arbiter, Config, End, OUT_BYTES, OWN_STEPS, SCRIPT_STEPS,
+    STACK_CREDITS, Stack,
 };
 use crate::bits;
 use crate::hci;
 use crate::rig::Rig;
+use crate::scan::SEEN;
 use crate::virt::Caps;
 
 const GUEST_HANDLE: u16 = 0x0001;
@@ -346,13 +348,13 @@ fn legacy_only_r_refuses_the_guests_advertising_with_one_line() {
     assert_eq!(extended.a.count(ADVERTISING_WITHOUT_EXTENDED), 0);
 }
 
-/// Until the arbiter shares LE state between the stacks, the guest's LE commands without a
-/// handle, and its commands of the host's state, are refused with Command Disallowed; its SCO
-/// and ISO data are dropped.
+/// The guest's commands of the host's state, LE's among them, are refused with Command
+/// Disallowed; its SCO and ISO data are dropped. The host's scan enable goes onto R's merged
+/// scan: its parameters, then its enable.
 #[test]
 fn guest_commands_of_the_hosts_state_are_refused() {
     let mut a = arbiter();
-    for op in [0x200c_u16, 0x0c03, 0x0c13, 0x0401] {
+    for op in [0x202e_u16, 0x0c03, 0x0c13, 0x0401] {
         a.input(End::Guest, &command(op, &[0]));
         assert!(a.next_packet(End::Real).is_none(), "{op:#06x}");
         let got = drain(&mut a, End::Guest);
@@ -362,7 +364,7 @@ fn guest_commands_of_the_hosts_state_are_refused() {
     a.input(End::Guest, &[hci::ISO, 0x01, 0x00, 0x01, 0x00, 0xaa]);
     assert!(a.next_packet(End::Real).is_none());
     a.input(End::Host, &command(0x200c, &[1, 0]));
-    assert_eq!(answer_all(&mut a, 1), vec![0x200c]);
+    assert_eq!(answer_all(&mut a, 1), vec![0x2041, 0x2042]);
 }
 
 /// The packets waiting for an end are bounded: past its bytes, a packet is dropped whole and
@@ -421,9 +423,10 @@ fn random_bytes_on_every_end_never_panic() {
                     let ops = [
                         0x0406_u16, 0x1405, 0x2019, 0xfc01, 0x0c11, 0x200c, 0x0c03, 0x2001, 0x2005,
                         0x2006, 0x2008, 0x200a, 0x200d, 0x200e, 0x2035, 0x2036, 0x2039, 0x203c,
-                        0x203d, 0x2042, 0x2043,
+                        0x203d, 0x2042, 0x2043, 0x200b, 0x2041, 0x2010, 0x2011, 0x2012, 0x2027,
+                        0x2028, 0x2029, 0x202b, 0x202d, 0x204e,
                     ];
-                    let op = ops[usize::try_from(rng.below(21)).unwrap()];
+                    let op = ops[usize::try_from(rng.below(ops.len() as u64)).unwrap()];
                     bytes.extend_from_slice(&op.to_le_bytes());
                     bytes.push(len as u8);
                 }
@@ -433,9 +436,12 @@ fn random_bytes_on_every_end_never_panic() {
                     bytes.push(code);
                     bytes.push(len as u8);
                     if code == hci::LE_META && len > 0 {
-                        // A connection's completion, a set's end or a scan request, mostly.
-                        let subevents = [0x01_u8, 0x0a, 0x29, 0x12, 0x13, 0x05, 0x07];
-                        bytes.push(subevents[usize::try_from(rng.below(7)).unwrap()]);
+                        // A connection's completion, a set's end, a scan request or an
+                        // advertising report, mostly.
+                        let subevents = [
+                            0x01_u8, 0x0a, 0x29, 0x12, 0x13, 0x05, 0x07, 0x02, 0x0b, 0x0d, 0x11,
+                        ];
+                        bytes.push(subevents[usize::try_from(rng.below(11)).unwrap()]);
                         bytes.extend((1..len).map(|_| rng.below(4) as u8));
                         a.input(end, &bytes);
                         continue;
@@ -468,5 +474,9 @@ fn random_bytes_on_every_end_never_panic() {
         assert!(a.sets.len() <= 4, "R's sets");
         assert!(a.held.len() <= 4 && a.ended_first.len() <= 4);
         assert!(a.own.len() <= OWN_STEPS);
+        assert!(a.paused.len() <= 4, "R's sets");
+        assert!(a.accept.len() <= 8 && a.resolving.len() <= 8, "R's lists");
+        assert!(a.scans.host.seen.len() <= SEEN && a.scans.guest.seen.len() <= SEEN);
+        assert!(a.scripts.host.len() <= SCRIPT_STEPS && a.scripts.guest.len() <= SCRIPT_STEPS);
     }
 }

@@ -8,7 +8,11 @@
 //! - the filter accept list refused while an operation uses it, and the resolving list while
 //!   address resolution is on and advertising, scanning or initiating is (7.8.14-16, 7.8.38-41);
 //! - legacy and extended advertising, scanning and creation commands never mixed until a reset
-//!   (3.1.1): the first of either kind locks the controller to it;
+//!   (3.1.1): the first of either kind locks the controller to it (but for a chip whose
+//!   extended scanning or creation is broken, which takes the legacy ones beside its extended
+//!   advertising, as the kernel's quirks for such chips assume);
+//! - with address resolution on, an advertiser's resolvable private address reported as the
+//!   identity its resolving entry names;
 //! - an LE event's form decided by the LE event mask the host set (7.8.1), so a host that did
 //!   not ask for the enhanced connection events gets the legacy one;
 //! - at most its ACL buffers held: data past them is a violation the test sees.
@@ -76,6 +80,14 @@ pub struct Caps {
     /// Commands it claims and answers with Unknown HCI Command, as a chip that claims what it
     /// does not do.
     pub unimplemented: &'static [u16],
+    /// Whether it claims LE Coded (LE features bit 11).
+    pub coded: bool,
+    /// Whether it scans on LE Coded; a chip that claims LE Coded without doing it refuses a
+    /// scan on it with Unsupported Feature or Parameter Value.
+    pub coded_scan: bool,
+    /// Whether it takes the legacy scanning and creation commands beside its extended
+    /// advertising, as a chip whose extended scanning or creation is broken does.
+    pub legacy_in_extended: bool,
 }
 
 impl Default for Caps {
@@ -96,6 +108,9 @@ impl Default for Caps {
             max_page: 2,
             pages: 2,
             unimplemented: &[],
+            coded: false,
+            coded_scan: false,
+            legacy_in_extended: false,
         }
     }
 }
@@ -137,6 +152,12 @@ pub struct Peer {
     pub connectable: bool,
     /// Its advertising data.
     pub data: Vec<u8>,
+    /// Its scan response's data, where it answers scan requests.
+    pub response: Option<Vec<u8>>,
+    /// The RSSI it is heard at.
+    pub rssi: u8,
+    /// Whether it advertises with extended PDUs, which only an extended scan reports.
+    pub extended_pdu: bool,
 }
 
 impl Peer {
@@ -148,6 +169,9 @@ impl Peer {
             advertising: true,
             connectable: true,
             data: vec![0x02, 0x01, 0x06],
+            response: None,
+            rssi: 0xc4,
+            extended_pdu: false,
         }
     }
 
@@ -159,6 +183,9 @@ impl Peer {
             advertising: true,
             connectable: false,
             data: data.to_vec(),
+            response: None,
+            rssi: 0xc4,
+            extended_pdu: false,
         }
     }
 }
@@ -196,6 +223,7 @@ struct Set {
 struct Resolving {
     kind: u8,
     peer: [u8; 6],
+    peer_irk: [u8; 16],
     local_irk: [u8; 16],
 }
 
@@ -235,6 +263,7 @@ pub struct Virt {
     le_mask: u64,
     legacy_adv: bool,
     legacy_own: u8,
+    legacy_filter: u8,
     sets: BTreeMap<u8, Set>,
     scanning: bool,
     scan_active: bool,
@@ -271,6 +300,7 @@ impl Virt {
             le_mask: 0x1f,
             legacy_adv: false,
             legacy_own: 0,
+            legacy_filter: 0,
             sets: BTreeMap::new(),
             scanning: false,
             scan_active: false,
@@ -458,6 +488,12 @@ impl Virt {
         self.event(hci::COMMAND_STATUS, &[status, self.caps.credits, lo, hi]);
     }
 
+    /// Whether it takes a legacy scanning or creation command: it does beside its extended
+    /// advertising where its caps say so, else as [`Virt::lock`] says.
+    fn legacy_ok(&mut self) -> bool {
+        self.caps.legacy_in_extended || self.lock(Mode::Legacy)
+    }
+
     /// Locks the controller to `mode`, or says it is locked to the other.
     fn lock(&mut self, mode: Mode) -> bool {
         match self.mode {
@@ -477,6 +513,7 @@ impl Virt {
         (self.scanning && self.scan_policy & 1 != 0)
             || self.creating.is_some_and(|c| c.policy & 1 != 0)
             || self.sets.values().any(|s| s.enabled && s.filter != 0)
+            || (self.legacy_adv && self.legacy_filter != 0)
     }
 
     fn accept_room(&self) -> usize {
@@ -625,8 +662,10 @@ impl Virt {
                 self.complete(op, &r);
             }
             0x2003 => {
-                // Encryption, data length, privacy, 2M, and extended advertising where it has it.
+                // Encryption, data length, privacy, 2M, and extended advertising and LE Coded
+                // where it has them.
                 let f1 = if self.caps.extended { 0x51 } else { 0x41 };
+                let f1 = if self.caps.coded { f1 | 0x08 } else { f1 };
                 self.complete(op, &[0, 0x61, f1, 0, 0, 0, 0, 0, 0]);
             }
             0x2005 => {
@@ -647,6 +686,7 @@ impl Virt {
                     DISALLOWED
                 } else {
                     self.legacy_own = u8_at(p, 5);
+                    self.legacy_filter = u8_at(p, 14);
                     0
                 };
                 self.complete(op, &[st]);
@@ -673,7 +713,7 @@ impl Virt {
                 self.complete(op, &[0]);
             }
             0x200b => {
-                let st = if !self.lock(Mode::Legacy) || self.scanning {
+                let st = if !self.legacy_ok() || self.scanning {
                     DISALLOWED
                 } else {
                     self.scan_active = u8_at(p, 0) == 1;
@@ -684,7 +724,7 @@ impl Virt {
                 self.complete(op, &[st]);
             }
             0x200c => {
-                if !self.lock(Mode::Legacy) {
+                if !self.legacy_ok() {
                     self.complete(op, &[DISALLOWED]);
                     return;
                 }
@@ -692,7 +732,7 @@ impl Virt {
                 self.complete(op, &[0]);
             }
             0x200d => {
-                if !self.lock(Mode::Legacy) || self.creating.is_some() {
+                if !self.legacy_ok() || self.creating.is_some() {
                     self.status(op, DISALLOWED);
                     return;
                 }
@@ -776,6 +816,10 @@ impl Virt {
                     for (i, b) in peer.iter_mut().enumerate() {
                         *b = u8_at(p, 1 + i);
                     }
+                    let mut peer_irk = [0u8; 16];
+                    for (i, b) in peer_irk.iter_mut().enumerate() {
+                        *b = u8_at(p, 7 + i);
+                    }
                     let mut local_irk = [0u8; 16];
                     for (i, b) in local_irk.iter_mut().enumerate() {
                         *b = u8_at(p, 23 + i);
@@ -788,6 +832,7 @@ impl Virt {
                             self.resolving.push(Resolving {
                                 kind,
                                 peer,
+                                peer_irk,
                                 local_irk,
                             });
                             0
@@ -805,6 +850,33 @@ impl Virt {
                 self.complete(op, &[st]);
             }
             0x202a => self.complete(op, &[0, self.caps.resolving_list]),
+            0x202b | 0x202c => {
+                // The resolvable private address the entry's peer or local IRK makes.
+                let kind = u8_at(p, 0);
+                let mut peer = [0u8; 6];
+                for (i, b) in peer.iter_mut().enumerate() {
+                    *b = u8_at(p, 1 + i);
+                }
+                let found = self
+                    .resolving
+                    .iter()
+                    .find(|r| r.kind == kind && r.peer == peer)
+                    .map(|r| {
+                        if op == 0x202b {
+                            r.peer_irk
+                        } else {
+                            r.local_irk
+                        }
+                    });
+                match found {
+                    Some(irk) => {
+                        let mut r = vec![0];
+                        r.extend_from_slice(&rpa(&irk));
+                        self.complete(op, &r);
+                    }
+                    None => self.complete(op, &[hci::UNKNOWN_CONNECTION]),
+                }
+            }
             0x202d => {
                 let st = if self.advertising() || self.scanning || self.creating.is_some() {
                     DISALLOWED
@@ -827,6 +899,8 @@ impl Virt {
             0x2041 => {
                 let st = if !self.lock(Mode::Extended) || self.scanning {
                     DISALLOWED
+                } else if u8_at(p, 2) & 0x04 != 0 && !self.caps.coded_scan {
+                    0x11
                 } else {
                     self.scan_own = u8_at(p, 0);
                     self.scan_policy = u8_at(p, 1);
@@ -1016,36 +1090,67 @@ impl Virt {
 
     fn scan_round(&mut self) {
         let peers = self.air.peers.clone();
+        let extended = self.mode == Some(Mode::Extended);
         for peer in peers.iter().filter(|p| p.advertising) {
-            if self.scan_policy & 1 != 0 && !self.accept.contains(&(peer.kind, peer.address)) {
+            if peer.extended_pdu && !extended {
                 continue;
             }
-            if self.scan_dups && !self.seen.insert(peer.address) {
+            // With resolution on, an address a resolving entry's peer IRK makes is reported as
+            // that entry's identity (type 0x02 or 0x03).
+            let resolved = self
+                .resolving
+                .iter()
+                .find(|r| {
+                    self.resolution && r.peer_irk != [0; 16] && rpa(&r.peer_irk) == peer.address
+                })
+                .map(|r| (r.kind | 0x02, r.peer));
+            let (kind, address) = resolved.unwrap_or((peer.kind, peer.address));
+            if self.scan_policy & 1 != 0 && !self.accept.contains(&(kind & 0x01, address)) {
                 continue;
             }
+            if self.scan_dups && !self.seen.insert(address) {
+                continue;
+            }
+            let mut reports = vec![(false, peer.data.clone())];
             if self.scan_active {
-                let address = self.own_address(self.scan_own, peer.kind, peer.address, self.random);
-                self.air.log.push(Frame::ScanRequest { address });
+                let own = self.own_address(self.scan_own, peer.kind, peer.address, self.random);
+                self.air.log.push(Frame::ScanRequest { address: own });
+                if let Some(response) = &peer.response {
+                    reports.push((true, response.clone()));
+                }
             }
-            let report = if self.mode == Some(Mode::Extended) {
-                let kind: u16 = if peer.connectable { 0x0013 } else { 0x0010 };
-                let mut r = vec![0x0d, 1];
-                r.extend_from_slice(&kind.to_le_bytes());
-                r.push(peer.kind);
-                r.extend_from_slice(&peer.address);
-                r.extend_from_slice(&[1, 0, 0xff, 0x7f, 0xc4, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-                r.push(u8::try_from(peer.data.len()).unwrap_or(0));
-                r.extend_from_slice(&peer.data);
-                r
-            } else {
-                let mut r = vec![0x02, 1, if peer.connectable { 0 } else { 3 }, peer.kind];
-                r.extend_from_slice(&peer.address);
-                r.push(u8::try_from(peer.data.len()).unwrap_or(0));
-                r.extend_from_slice(&peer.data);
-                r.push(0xc4);
-                r
-            };
-            self.event(hci::LE_META, &report);
+            for (response, data) in reports {
+                let report = if extended {
+                    let event_type: u16 = match (peer.extended_pdu, response, peer.connectable) {
+                        (true, _, true) => 0x0001,
+                        (true, _, false) => 0x0000,
+                        (false, true, _) => 0x001b,
+                        (false, false, true) => 0x0013,
+                        (false, false, false) => 0x0010,
+                    };
+                    let mut r = vec![0x0d, 1];
+                    r.extend_from_slice(&event_type.to_le_bytes());
+                    r.push(kind);
+                    r.extend_from_slice(&address);
+                    r.extend_from_slice(&[1, 0, 0xff, 0x7f, peer.rssi, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                    r.push(u8::try_from(data.len()).unwrap_or(0));
+                    r.extend_from_slice(&data);
+                    r
+                } else {
+                    let legacy_type = match (response, peer.connectable) {
+                        (true, _) => 4,
+                        (false, true) => 0,
+                        (false, false) => 3,
+                    };
+                    let mut r = vec![0x02, 1, legacy_type, kind];
+                    r.extend_from_slice(&address);
+                    r.push(u8::try_from(data.len()).unwrap_or(0));
+                    r.extend_from_slice(&data);
+                    r.push(peer.rssi);
+                    r
+                };
+                self.event(hci::LE_META, &report);
+            }
         }
     }
 

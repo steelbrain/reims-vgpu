@@ -11,7 +11,10 @@
 //! Probes are reads, writes of R's default and commands on handle 0x0000, which names no link
 //! after the reset, so a controller that does the command answers Unknown Connection
 //! Identifier and one that does not answers Unknown HCI Command. A CSR clone is sent none of
-//! the commands it locks up on ([`crate::claims::CLONE_LOCKS`]).
+//! the commands it locks up on ([`crate::claims::CLONE_LOCKS`]). On R with LE extended
+//! advertising, the scan's parameters are probed too: on LE Coded where R claims it, which a
+//! chip that fails it has taken out of both stacks' LE features, and on LE 1M, which a chip
+//! that fails it has its scans made with the legacy commands.
 //!
 //! The init is a fixed list of steps, one command each at most, so it ends after at most
 //! [`STEPS`] of R's answers.
@@ -66,10 +69,17 @@ enum Step {
     /// LE Set Resolvable Private Address Timeout to its default, which the host's init writes
     /// (an ATS2851's claimed and not done).
     RpaTimeout,
+    /// LE Set Extended Scan Parameters on LE 1M and LE Coded, where R claims LE Coded (some
+    /// Intel chips claim it and do not scan on it, which the kernel's driver keeps from them
+    /// by a quirk).
+    ScanCoded,
+    /// LE Set Extended Scan Parameters on LE 1M, where the Coded probe did not pass (an
+    /// ATS2851's and an RTL8761B's extended scanning, which the kernel skips by a quirk).
+    Scan1M,
 }
 
 /// How many steps the init has: it ends after at most this many of R's answers.
-pub const STEPS: usize = 21;
+pub const STEPS: usize = 23;
 
 /// The steps, in order.
 const ORDER: [Step; STEPS] = [
@@ -94,6 +104,8 @@ const ORDER: [Step; STEPS] = [
     Step::KeySize,
     Step::PayloadTimeout,
     Step::RpaTimeout,
+    Step::ScanCoded,
+    Step::Scan1M,
 ];
 
 /// The Resolvable Private Address timeout after a reset: 900 seconds (volume 4, part E, 7.8.45).
@@ -101,6 +113,13 @@ const RPA_TIMEOUT: [u8; 2] = 0x0384u16.to_le_bytes();
 
 /// An Authenticated Payload Timeout of 30 seconds, in 10 ms units: the default (7.3.94).
 const PAYLOAD_TIMEOUT: [u8; 2] = 0x0bb8u16.to_le_bytes();
+
+/// LE Set Extended Scan Parameters' start for the probes, public and unfiltered, then LE 1M's
+/// passive scan of 30 ms every 60 ms: on LE 1M alone.
+const SCAN_1M: [u8; 8] = [0x00, 0x00, 0x01, 0x00, 0x60, 0x00, 0x30, 0x00];
+
+/// The Coded probe's LE Coded scan, after [`SCAN_1M`]'s (whose PHYs octet then says both).
+const SCAN_CODED: [u8; 5] = [0x00, 0x60, 0x00, 0x30, 0x00];
 
 impl Step {
     /// The step's command, or None where it does not apply to R as known so far.
@@ -139,6 +158,18 @@ impl Step {
                 (0x0c7c, vec![0, 0, lo, hi])
             }
             Step::RpaTimeout => (0x202e, RPA_TIMEOUT.to_vec()),
+            Step::ScanCoded | Step::Scan1M if !c.extended_advertising() => return None,
+            Step::ScanCoded if !c.coded() => return None,
+            Step::Scan1M if c.ext_scan => return None,
+            Step::ScanCoded => {
+                let mut p = SCAN_1M.to_vec();
+                if let Some(phys) = p.get_mut(2) {
+                    *phys = 0x05;
+                }
+                p.extend_from_slice(&SCAN_CODED);
+                (0x2041, p)
+            }
+            Step::Scan1M => (0x2041, SCAN_1M.to_vec()),
         };
         // A probe goes only where R says it has the command (Write Authenticated Payload
         // Timeout, whose bit is not known here, always).
@@ -280,6 +311,13 @@ impl Step {
             Step::PayloadTimeout => {
                 c.answers_payload_timeout =
                     !matches!(status, hci::SUCCESS | hci::UNKNOWN_CONNECTION);
+            }
+            Step::ScanCoded | Step::Scan1M => {
+                if failed {
+                    c.clear_coded();
+                } else {
+                    c.ext_scan = true;
+                }
             }
         }
         Ok(())

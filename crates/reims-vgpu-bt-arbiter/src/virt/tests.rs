@@ -1,7 +1,7 @@
-use super::{Caps, Frame, Peer, rpa};
+use super::{Caps, Frame, Peer, Virt, rpa};
 use crate::arbiter::Stack;
-use crate::hci;
-use crate::rig::Rig;
+use crate::hci::{self, Command};
+use crate::rig::{Rig, answers, returns};
 
 const KEYBOARD: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xc6];
 const PHONE: [u8; 6] = [0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6];
@@ -42,6 +42,23 @@ fn set_params(handle: u8, properties: u16, own: u8) -> Vec<u8> {
     p.extend_from_slice(&[0; 6]);
     p.extend_from_slice(&[0, 0x7f, 1, 0, 1, 0, 0]);
     p
+}
+
+/// Sends R `opcode` with `params` past the arbiter, and takes R's answer: its status and return
+/// parameters.
+fn direct(r: &mut Virt, opcode: u16, params: &[u8]) -> Vec<u8> {
+    let command = Command {
+        opcode,
+        params: params.to_vec(),
+    };
+    r.input(&command.h4());
+    let mut answer = None;
+    while let Some(p) = r.next_packet() {
+        if answers(&p) == Some(opcode) {
+            answer = Some(returns(&p));
+        }
+    }
+    answer.unwrap_or_else(|| panic!("no answer to {opcode:#06x}"))
 }
 
 /// A rig whose host's LE event mask asks for every LE event.
@@ -117,54 +134,86 @@ fn virt_refuses_the_random_address_while_scanning_or_initiating() {
     assert_eq!(rig.host(0x2005, &RANDOM), vec![hci::COMMAND_DISALLOWED]);
 }
 
-/// R refuses the accept list's writes while an operation uses it, the resolving list's while
-/// resolution is on and R scans, and a write past either list's size.
+/// R refuses the accept list's writes while an operation uses it (a scan or legacy advertising
+/// filtered by it), the resolving list's while resolution is on and R scans, and a write past
+/// either list's size.
 #[test]
 fn virt_refuses_list_writes_while_in_use() {
-    let mut rig = rig(Caps {
+    let mut r = Virt::new(Caps {
         accept_list: 1,
         ..Caps::default()
     });
-    assert_eq!(rig.host(0x2011, &[0, 1, 2, 3, 4, 5, 6]), vec![0]);
-    assert_eq!(rig.host(0x2011, &[0, 6, 5, 4, 3, 2, 1]), vec![0x07]);
-    assert_eq!(rig.host(0x2041, &ext_scan_params(0, 1, false)), vec![0]);
-    assert_eq!(rig.host(0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
+    let disallowed = vec![hci::COMMAND_DISALLOWED];
+    assert_eq!(direct(&mut r, 0x2011, &[0, 1, 2, 3, 4, 5, 6]), vec![0]);
+    assert_eq!(direct(&mut r, 0x2011, &[0, 6, 5, 4, 3, 2, 1]), vec![0x07]);
     assert_eq!(
-        rig.host(0x2012, &[0, 1, 2, 3, 4, 5, 6]),
-        vec![hci::COMMAND_DISALLOWED]
+        direct(&mut r, 0x2041, &ext_scan_params(0, 1, false)),
+        vec![0]
     );
-    assert_eq!(rig.host(0x2042, &[0, 0, 0, 0, 0, 0]), vec![0]);
+    assert_eq!(direct(&mut r, 0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
+    assert_eq!(direct(&mut r, 0x2012, &[0, 1, 2, 3, 4, 5, 6]), disallowed);
+    assert_eq!(direct(&mut r, 0x2042, &[0, 0, 0, 0, 0, 0]), vec![0]);
     let mut entry = vec![0];
     entry.extend_from_slice(&PHONE);
     entry.extend_from_slice(&[0; 16]);
     entry.extend_from_slice(&IRK);
-    assert_eq!(rig.host(0x2027, &entry), vec![0]);
-    assert_eq!(rig.host(0x2027, &entry), vec![0x12]);
-    assert_eq!(rig.host(0x202d, &[1]), vec![0]);
-    assert_eq!(rig.host(0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
-    assert_eq!(rig.host(0x2029, &[]), vec![hci::COMMAND_DISALLOWED]);
-    assert_eq!(rig.host(0x202d, &[0]), vec![hci::COMMAND_DISALLOWED]);
+    assert_eq!(direct(&mut r, 0x2027, &entry), vec![0]);
+    assert_eq!(direct(&mut r, 0x2027, &entry), vec![0x12]);
+    assert_eq!(direct(&mut r, 0x202d, &[1]), vec![0]);
+    assert_eq!(direct(&mut r, 0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
+    assert_eq!(direct(&mut r, 0x2029, &[]), disallowed);
+    assert_eq!(direct(&mut r, 0x202d, &[0]), disallowed);
+    let mut legacy = Virt::new(Caps {
+        extended: false,
+        ..Caps::default()
+    });
+    let mut filtered = vec![0xa0, 0, 0xa0, 0, 0x00, 0, 0];
+    filtered.extend_from_slice(&[0; 6]);
+    filtered.extend_from_slice(&[0x07, 0x01]);
+    assert_eq!(direct(&mut legacy, 0x2006, &filtered), vec![0]);
+    assert_eq!(direct(&mut legacy, 0x200a, &[1]), vec![0]);
+    assert_eq!(
+        direct(&mut legacy, 0x2011, &[0, 1, 2, 3, 4, 5, 6]),
+        disallowed
+    );
+    assert_eq!(direct(&mut legacy, 0x200a, &[0]), vec![0]);
+    assert_eq!(direct(&mut legacy, 0x2011, &[0, 1, 2, 3, 4, 5, 6]), vec![0]);
+    assert!(r.violations.is_empty() && legacy.violations.is_empty());
 }
 
 /// R never mixes the legacy and extended commands: the first family locks it until a reset.
-/// The arbiter's init reads R's advertising sets, an extended command, so R takes only the
-/// extended ones after it until the next reset.
+/// A chip whose extended scanning or creation is broken takes the legacy scanning and creation
+/// commands beside its extended advertising, and still no legacy advertising.
 #[test]
 fn virt_never_mixes_legacy_and_extended() {
-    let mut rig = rig(Caps::default());
+    let mut r = Virt::new(Caps::default());
+    let disallowed = vec![hci::COMMAND_DISALLOWED];
     let legacy_scan = [0, 0x60, 0, 0x30, 0, 0, 0];
+    assert_eq!(direct(&mut r, 0x203b, &[]), vec![0, 4]);
+    assert_eq!(direct(&mut r, 0x200b, &legacy_scan), disallowed);
     assert_eq!(
-        rig.host(0x200b, &legacy_scan),
-        vec![hci::COMMAND_DISALLOWED]
+        direct(&mut r, 0x2041, &ext_scan_params(0, 0, false)),
+        vec![0]
     );
-    assert_eq!(rig.host(0x2041, &ext_scan_params(0, 0, false)), vec![0]);
-    assert_eq!(rig.host(hci::RESET, &[]), vec![0]);
-    assert_eq!(rig.host(0x200b, &legacy_scan), vec![0]);
+    assert_eq!(direct(&mut r, hci::RESET, &[]), vec![0]);
+    assert_eq!(direct(&mut r, 0x200b, &legacy_scan), vec![0]);
     assert_eq!(
-        rig.host(0x2041, &ext_scan_params(0, 0, false)),
-        vec![hci::COMMAND_DISALLOWED]
+        direct(&mut r, 0x2041, &ext_scan_params(0, 0, false)),
+        disallowed
     );
-    assert!(rig.r.commands.contains(&hci::RESET));
+    assert_eq!(direct(&mut r, 0x203b, &[]), disallowed);
+    let mut quirky = Virt::new(Caps {
+        legacy_in_extended: true,
+        ..Caps::default()
+    });
+    assert_eq!(direct(&mut quirky, 0x203b, &[]), vec![0, 4]);
+    assert_eq!(direct(&mut quirky, 0x200b, &legacy_scan), vec![0]);
+    assert_eq!(direct(&mut quirky, 0x200c, &[1, 0]), vec![0]);
+    assert_eq!(direct(&mut quirky, 0x200c, &[0, 0]), vec![0]);
+    let create = legacy_create(0, 0, 0, KEYBOARD);
+    assert_eq!(direct(&mut quirky, 0x200d, &create), vec![0]);
+    assert_eq!(direct(&mut quirky, 0x2006, &[0; 15]), disallowed);
+    assert!(r.violations.is_empty() && quirky.violations.is_empty());
 }
 
 /// A pending create connects once its peer advertises, with the initiator's address the own

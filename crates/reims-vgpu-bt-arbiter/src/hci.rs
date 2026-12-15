@@ -12,6 +12,8 @@ pub const UNKNOWN_COMMAND: u8 = 0x01;
 pub const UNKNOWN_CONNECTION: u8 = 0x02;
 /// The status Command Disallowed.
 pub const COMMAND_DISALLOWED: u8 = 0x0c;
+/// The status Invalid HCI Command Parameters.
+pub const INVALID_PARAMETERS: u8 = 0x12;
 
 /// The event Disconnection Complete.
 pub const DISCONNECTION_COMPLETE: u8 = 0x05;

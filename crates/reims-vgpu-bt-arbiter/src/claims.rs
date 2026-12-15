@@ -60,14 +60,29 @@ const GUEST_READS: [u16; 11] = [
 
 /// The commands the guest is told R has, where R has them and their bits are known
 /// ([`bits`]): the reads answered here, its LE event mask and random address, its connections'
-/// creation, and the commands on a link of its own. Each later share of LE state with the guest
-/// adds its commands here.
-const GUEST_COMMANDS: [u16; 20] = [
+/// creation, scanning, its entries in the filter accept list and the resolving list with
+/// address resolution, and the commands on a link of its own. Each later share of LE state with
+/// the guest adds its commands here.
+const GUEST_COMMANDS: [u16; 34] = [
     0x2001, // LE Set Event Mask
     0x2005, // LE Set Random Address
     0x200d, // LE Create Connection
     0x200e, // LE Create Connection Cancel
     0x2043, // LE Extended Create Connection
+    0x200b, // LE Set Scan Parameters
+    0x200c, // LE Set Scan Enable
+    0x2041, // LE Set Extended Scan Parameters
+    0x2042, // LE Set Extended Scan Enable
+    0x2010, // LE Clear Filter Accept List
+    0x2011, // LE Add Device To Filter Accept List
+    0x2012, // LE Remove Device From Filter Accept List
+    0x2027, // LE Add Device To Resolving List
+    0x2028, // LE Remove Device From Resolving List
+    0x2029, // LE Clear Resolving List
+    0x202b, // LE Read Peer Resolvable Address
+    0x202c, // LE Read Local Resolvable Address
+    0x202d, // LE Set Address Resolution Enable
+    0x204e, // LE Set Privacy Mode
     0x2002, // LE Read Buffer Size
     0x2003, // LE Read Local Supported Features
     0x200f, // LE Read Filter Accept List Size
@@ -92,6 +107,9 @@ const GUEST_ADVERTISING: [u16; 13] = [
     0x2006, 0x2008, 0x2009, 0x200a, 0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c,
     0x203d,
 ];
+
+/// LE Coded's bit (bit 11) in the second octet of the LE features.
+const CODED: u8 = 0x08;
 
 /// The most advertising sets a controller has: LE Read Number of Supported Advertising Sets
 /// answers at most 0xF0 (volume 4, part E, 7.8.58).
@@ -168,6 +186,11 @@ pub struct Claims {
     pub(crate) sets: u8,
     /// LE Read Maximum Advertising Data Length's.
     pub(crate) max_advertising_data: [u8; 2],
+    /// Whether R scans with the extended commands: it has LE extended advertising and took LE
+    /// Set Extended Scan Parameters at the arbiter's init. Where it failed them, as some chips do
+    /// that claim them, the arbiter scans with the legacy commands, which such a chip takes
+    /// beside its extended advertising.
+    pub(crate) ext_scan: bool,
 }
 
 impl Default for Claims {
@@ -186,6 +209,7 @@ impl Default for Claims {
             answers_payload_timeout: false,
             sets: 0,
             max_advertising_data: [0; 2],
+            ext_scan: false,
         }
     }
 }
@@ -206,6 +230,19 @@ impl Claims {
     /// advertising's one set under its one random address.
     pub fn extended_advertising(&self) -> bool {
         u8_at(&self.le_features, 1) & 0x10 != 0
+    }
+
+    /// Whether the stacks are told R scans on LE Coded (LE features bit 11): R said so, and took
+    /// a scan on it at the arbiter's init.
+    pub fn coded(&self) -> bool {
+        u8_at(&self.le_features, 1) & CODED != 0
+    }
+
+    /// Takes LE Coded out of the LE features both stacks are told: R failed a scan on it.
+    pub(crate) fn clear_coded(&mut self) {
+        if let Some(f) = self.le_features.get_mut(1) {
+            *f &= !CODED;
+        }
     }
 
     /// The advertising sets `stack` is told R has, and may hold: on R with LE extended

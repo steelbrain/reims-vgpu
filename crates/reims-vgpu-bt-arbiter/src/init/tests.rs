@@ -7,11 +7,11 @@ use crate::virt::Caps;
 
 /// The init's commands over a virtual R with the default capabilities, in order: the reset, the
 /// reads (two extended feature pages, the advertising sets and their data's length), the list
-/// sizes and the probes; then the arbiter's LE event mask, which asks R for Advertising Set
-/// Terminated.
-const INIT: [u16; 22] = [
+/// sizes and the probes, the scan's on LE 1M last (R claims no LE Coded); then the arbiter's LE
+/// event mask, which asks R for Advertising Set Terminated.
+const INIT: [u16; 23] = [
     0x0c03, 0x1001, 0x1002, 0x1003, 0x1004, 0x1004, 0x1009, 0x1005, 0x2003, 0x2002, 0x203b, 0x203a,
-    0x200f, 0x202a, 0x0c25, 0x0c46, 0x0c5a, 0x204b, 0x1408, 0x0c7c, 0x202e, 0x2001,
+    0x200f, 0x202a, 0x0c25, 0x0c46, 0x0c5a, 0x204b, 0x1408, 0x0c7c, 0x202e, 0x2041, 0x2001,
 ];
 
 /// The commands the probes cover, and the companion write cleared with Read Default Erroneous
@@ -90,8 +90,9 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
 
 /// Neither stack is told of the stored link keys' commands, which the arbiter never sends R;
 /// the guest is told only of the commands it may send, where R has them: its event mask,
-/// random address, creates and advertising sets, legacy advertising, and its links' commands;
-/// no scanning, list, periodic advertising or host-owned command.
+/// random address, creates and advertising sets, legacy advertising, scanning, its entries in
+/// the accept and resolving lists with address resolution, and its links' commands; no
+/// periodic advertising, periodic advertiser list or host-owned command.
 #[test]
 fn each_stack_is_told_only_what_it_may_send() {
     let mut rig = ready(Caps::default());
@@ -106,13 +107,13 @@ fn each_stack_is_told_only_what_it_may_send() {
         0x2001, 0x2005, 0x200d, 0x200e, 0x2043, 0x2002, 0x2003, 0x200f, 0x202a, 0x0406, 0x041d,
         0x1408, 0x2013, 0x2015, 0x2016, 0x2019, 0x201a, 0x201b, 0x2030, 0x2032, 0x2006, 0x2008,
         0x2009, 0x200a, 0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c, 0x203d,
+        0x200b, 0x200c, 0x2041, 0x2042, 0x2010, 0x2011, 0x2012, 0x2027, 0x2028, 0x2029, 0x202b,
+        0x202c, 0x202d, 0x204e,
     ] {
         bits::set(&mut want, op);
     }
     assert_eq!(guest, want);
-    for op in [
-        0x2007, 0x200b, 0x200c, 0x2011, 0x203e, 0x2041, 0x2042, 0x0c12,
-    ] {
+    for op in [0x2007, 0x203e, 0x2047, 0x202e, 0x0c12] {
         assert!(!bits::has(&guest, op), "{op:#06x}");
     }
     // On R with one set, the host's, the guest is told of no advertising.

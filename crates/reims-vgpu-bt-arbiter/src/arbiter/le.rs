@@ -7,16 +7,22 @@
 //!   ([`conn::for_mask`]).
 //! - **Creates.** R has one create at a time (volume 4, part E, 7.8.12 and 7.8.66). A stack's
 //!   create gets its Command Status at once and waits for R; R takes the host's first. The
-//!   host's create that waits [`super::Config::preempt_ms`] behind the guest's has the
-//!   guest's cancelled: the cancel's failed completion goes to no stack, and the guest's create
-//!   is made again after the host's (R1). A stack's cancel of a create still waiting ends it
-//!   here, as R would.
+//!   guest's create on R yields after [`super::Config::preempt_ms`] to the host's create
+//!   waiting behind it, and to the host's scan, which it pauses: the cancel's failed completion
+//!   goes to no stack, and the guest's create is made again after the host's create, or after
+//!   the host's scan has had as long again (R1). A stack's cancel of a create still waiting
+//!   ends it here, as R would. A create on the filter accept list is carried as a scan for the
+//!   stack's own entries ([`super::scanning`]) until one advertises, then as a create to it, so
+//!   R never connects one stack to the other's entry. Where R fails LE Extended Create
+//!   Connection as unknown, as some chips do that claim it, the arbiter makes its creates with
+//!   LE Create Connection from then on.
 //! - **Addresses.** A create's own address is R's random address when its type says random.
-//!   The guest's create borrows it: the arbiter pauses the host's scan (and, on R without
-//!   extended advertising, its legacy advertising), which R requires before LE Set Random
+//!   The guest's create borrows it: the arbiter pauses R's scan (and, on R without extended
+//!   advertising, the host's legacy advertising), which R requires before LE Set Random
 //!   Address (7.8.4), gives R the guest's address, creates, and puts the host's address, scan
 //!   and advertising back once the create ends. Meanwhile the host's own writes of them are
 //!   answered here and kept for then. The guest's random address never reaches R otherwise.
+//!   The host's LE Set Random Address while R scans for the guest alone pauses that scan for it.
 //! - **The guest's identity.** The air never carries R's public address for the guest (R12):
 //!   the guest's own address types that name the public address or a resolvable private one
 //!   are carried as random with the guest's identity address
@@ -32,13 +38,14 @@
 use reims_vgpu_wireless::bluetooth::h4;
 
 use super::{
-    ADVERTISING_WITHOUT_EXTENDED, Arbiter, Creating, GUEST_ACCEPT_LIST, NO_GUEST_SET, NO_IDENTITY,
-    PREEMPTED, PUBLIC_ADDRESS, Stack, Step, Then,
+    ADVERTISING_WITHOUT_EXTENDED, Arbiter, Creating, HOLD_CREATE, NO_GUEST_SET, NO_IDENTITY,
+    PREEMPTED, PUBLIC_ADDRESS, Stack, Step, Sync, Then, Use,
 };
-use crate::adv::{self, LEGACY, OWN_AT, Onto};
+use crate::adv::{self, FILTER_AT, LEGACY, OWN_AT, Onto};
 use crate::claims::{self, take};
 use crate::conn::{self, CREATE, EXT_CREATE, SET_AT};
-use crate::hci::{self, Command, handle_at, u8_at};
+use crate::hci::{self, Command, handle_at, u8_at, u16_at};
+use crate::scan;
 
 /// LE Set Event Mask.
 pub(super) const SET_EVENT_MASK: u16 = 0x2001;
@@ -52,8 +59,6 @@ const LEGACY_DATA: u16 = 0x2008;
 const LEGACY_SCAN_RESPONSE: u16 = 0x2009;
 /// LE Set Advertising Enable.
 const LEGACY_ENABLE: u16 = 0x200a;
-/// LE Set Scan Enable.
-const LEGACY_SCAN_ENABLE: u16 = 0x200c;
 /// LE Create Connection Cancel.
 pub(super) const CREATE_CANCEL: u16 = 0x200e;
 /// LE Set Advertising Set Random Address.
@@ -70,8 +75,6 @@ const SET_ENABLE: u16 = 0x2039;
 const SET_REMOVE: u16 = 0x203c;
 /// LE Clear Advertising Sets.
 const SET_CLEAR: u16 = 0x203d;
-/// LE Set Extended Scan Enable.
-const EXT_SCAN_ENABLE: u16 = 0x2042;
 
 /// The own address type that names R's random address (or a set's).
 const RANDOM: u8 = 0x01;
@@ -89,11 +92,15 @@ const ADVERTISING_TIMEOUT: u8 = 0x3c;
 
 /// The kind counted where R refused the LE event mask the arbiter gave it.
 pub(super) const MASK_REFUSED: &str = "R refused the LE event mask the stacks' masks make";
-/// The kind counted where R refused a pause of the host's scan or legacy advertising for the
-/// guest's create.
-const PAUSE_REFUSED: &str = "R refused a pause of H's scan or advertising for G's create";
-/// The kind counted where R refused the host's state put back after the guest's create.
-const RESTORE_REFUSED: &str = "R refused H's address, scan or advertising put back";
+/// The kind counted where R refused a pause of its scan or advertising, for the guest's create
+/// or a list's write.
+pub(super) const PAUSE_REFUSED: &str = "R refused a pause of its scan or advertising";
+/// The kind counted where R refused what a pause put back: the host's address, R's scan or
+/// advertising.
+pub(super) const RESTORE_REFUSED: &str = "R refused H's address, a scan or advertising put back";
+/// The kind counted where R failed LE Extended Create Connection as unknown, so that the
+/// arbiter makes its creates with LE Create Connection from then on.
+const EXT_CREATE_FAILED: &str = "R failed LE Extended Create Connection as unknown: legacy creates";
 /// The kind counted where R refused the guest's address for one of its sets.
 const IDENTITY_REFUSED: &str = "R refused the guest's address for one of its sets";
 /// The kind counted where a connection's handle could not be given its owner.
@@ -102,10 +109,15 @@ const HANDLE_NOT_GIVEN: &str = "a connection's handle past the owners table, not
 const HELD_FULL: &str = "a peripheral connection's completion past the held ones, to H";
 /// The kind counted where an Advertising Set Terminated could not be kept for its connection.
 const ENDED_FULL: &str = "an Advertising Set Terminated past the kept ones, not kept";
+/// The kind counted for an LE Scan Timeout from R, which no scan of the arbiter's asks for (R
+/// scans without a duration; the stacks' durations are kept here).
+pub(super) const SCAN_TIMEOUT: &str =
+    "an LE Scan Timeout from R, dropped: R's scans have no duration";
 
 /// Whether the guest may send `opcode`, an LE command without a handle: its event mask, its
-/// random address, its creates, and advertising (which the arbiter refuses later on an R
-/// that cannot share it).
+/// random address, its creates, advertising (which the arbiter refuses later on an R that
+/// cannot share it), scanning, and its entries in the filter accept list and the resolving
+/// list with address resolution.
 pub(super) fn guest_may(opcode: u16) -> bool {
     matches!(
         opcode,
@@ -119,23 +131,20 @@ pub(super) fn guest_may(opcode: u16) -> bool {
             | CREATE_CANCEL
             | EXT_CREATE
             | 0x2035..=0x203d
+            | 0x200b
+            | 0x200c
+            | 0x2041
+            | 0x2042
+            | 0x2010..=0x2012
+            | 0x2027..=0x2029
+            | 0x202b..=0x202d
+            | 0x204e
     )
 }
 
 /// A command of `opcode` with `params`.
 pub(super) fn command(opcode: u16, params: Vec<u8>) -> Command {
     Command { opcode, params }
-}
-
-/// The command that turns off the scan `enable` turned on: its own opcode, enable and the
-/// duplicate filter off, and for the extended one no duration or period.
-fn scan_off(enable: &Command) -> Command {
-    let len = if enable.opcode == EXT_SCAN_ENABLE {
-        6
-    } else {
-        2
-    };
-    command(enable.opcode, vec![0; len])
 }
 
 /// LE Set Advertising Set Random Address's parameters: R's set `r` and `address`.
@@ -147,13 +156,13 @@ fn set_address(r: u8, address: [u8; 6]) -> Command {
 
 impl Arbiter {
     /// Whether R has LE extended advertising.
-    fn r_extended(&self) -> bool {
+    pub(super) fn r_extended(&self) -> bool {
         let known = self.claims.as_ref();
         known.is_some_and(|c| c.extended_advertising())
     }
 
     /// Whose create R has or is about to have.
-    fn creating_of(&self) -> Option<Stack> {
+    pub(super) fn creating_of(&self) -> Option<Stack> {
         self.creating.as_ref().map(|k| k.stack)
     }
 
@@ -168,10 +177,25 @@ impl Arbiter {
         self.masks.host | self.masks.guest | terminated
     }
 
-    /// Whether the host's create has waited long enough behind the guest's, which R has.
+    /// When the guest's create on R yields: [`super::Config::preempt_ms`] after the host's
+    /// create began to wait behind it, or after it went onto R while the host scans.
+    pub(super) fn preempt_at(&self) -> Option<u64> {
+        let guest_on_r = |c: &Creating| c.stack == Stack::Guest && c.on_r && !c.cancelling;
+        self.creating.as_ref().filter(|c| guest_on_r(c))?;
+        let wait = self.config.preempt_ms;
+        let behind = self.waiting.host.as_ref().and(self.host_since);
+        let scanning = self.scans.host.share.running || self.seeking.host.is_some();
+        let beside = self.guest_since.filter(|_| scanning);
+        [behind, beside]
+            .into_iter()
+            .flatten()
+            .map(|t| t.saturating_add(wait))
+            .min()
+    }
+
+    /// Whether the guest's create on R yields now.
     pub(super) fn preempt_due(&self) -> bool {
-        let due = self.deadline().is_some_and(|d| self.now >= d);
-        due && self.waiting.host.is_some()
+        self.preempt_at().is_some_and(|d| self.now >= d)
     }
 
     /// The address the guest's create or legacy advertising with own address type `own` puts
@@ -186,12 +210,12 @@ impl Arbiter {
     }
 
     /// Answers `stack`'s `opcode` with `status`, as a controller does.
-    fn reply(&mut self, stack: Stack, opcode: u16, status: u8) {
+    pub(super) fn reply(&mut self, stack: Stack, opcode: u16, status: u8) {
         self.send(stack.end(), hci::refusal(opcode, status));
     }
 
     /// Refuses `stack`'s `opcode` with `status`, counted under `kind`.
-    fn refuse(&mut self, stack: Stack, opcode: u16, status: u8, kind: &'static str) {
+    pub(super) fn refuse(&mut self, stack: Stack, opcode: u16, status: u8, kind: &'static str) {
         self.counts.note(kind);
         self.reply(stack, opcode, status);
     }
@@ -206,7 +230,6 @@ impl Arbiter {
         let share = known.sets_for(stack);
         let public = known.address;
         let op = c.opcode;
-        let on = u8_at(&c.params, 0) != 0;
         let host = stack == Stack::Host;
         if !host && claims::advertising(op) {
             let kind = if !extended {
@@ -221,6 +244,9 @@ impl Arbiter {
                 return true;
             }
         }
+        if self.plan_scan(stack, c) || self.plan_lists(stack, c) {
+            return true;
+        }
         match op {
             SET_EVENT_MASK => {
                 *self.masks.get_mut(stack) = u64::from_le_bytes(take(&c.params));
@@ -229,11 +255,8 @@ impl Arbiter {
                 self.steps(stack, op, vec![step]);
             }
             SET_RANDOM_ADDRESS => self.random_address(stack, c, public),
-            LEGACY_SCAN_ENABLE | EXT_SCAN_ENABLE if host && self.borrowed => {
-                self.host_scan = on.then(|| c.clone());
-                self.reply(stack, op, hci::SUCCESS);
-            }
             LEGACY_ENABLE if host && self.borrowed => {
+                let on = u8_at(&c.params, 0) != 0;
                 self.host_adv = on.then(|| c.clone());
                 self.reply(stack, op, hci::SUCCESS);
             }
@@ -264,46 +287,60 @@ impl Arbiter {
         } else if self.borrowed {
             self.host_random = Some(c.clone());
             self.reply(stack, op, hci::SUCCESS);
-        } else {
+        } else if self.own_view_uses(stack, Use::Random) {
+            // The host's own scan, create or advertising: R's own answer.
             let step = Step::new(c.clone(), Then::Answer(stack));
             self.steps(stack, op, vec![step]);
+        } else {
+            // R may scan for the guest: paused for the write.
+            let step = Step::new(c.clone(), Then::Answer(stack));
+            self.held(stack, op, Use::Random, vec![step]);
         }
     }
 
     /// A stack's create: refused where it has one already, as R would; else answered with
-    /// Command Status at once, and kept until R is free.
+    /// Command Status at once, and kept until R is free, or, on the filter accept list, until
+    /// one of the stack's entries advertises.
     fn create(&mut self, stack: Stack, c: &Command) {
         let op = c.opcode;
-        let has_one = self.waiting.get(stack).is_some() || self.creating_of() == Some(stack);
+        let has_one = self.waiting.get(stack).is_some()
+            || self.seeking.get(stack).is_some()
+            || self.creating_of() == Some(stack);
         if has_one {
             self.reply(stack, op, hci::COMMAND_DISALLOWED);
             return;
         }
-        if stack == Stack::Guest {
-            let (policy, own) = conn::policy_and_own(c);
-            let kind = if policy & 0x01 != 0 {
-                GUEST_ACCEPT_LIST
-            } else if self.guest_address_for(own).is_none() {
-                NO_IDENTITY
-            } else {
-                ""
-            };
-            if !kind.is_empty() {
-                self.refuse(stack, op, hci::COMMAND_DISALLOWED, kind);
+        let (policy, own) = conn::policy_and_own(c);
+        if stack == Stack::Guest && self.guest_address_for(own).is_none() {
+            self.refuse(stack, op, hci::COMMAND_DISALLOWED, NO_IDENTITY);
+            return;
+        }
+        if policy & 0x01 != 0 {
+            if !super::scanning::seeks_validly(c) {
+                self.reply(stack, op, hci::INVALID_PARAMETERS);
                 return;
             }
+            self.reply(stack, op, hci::SUCCESS);
+            *self.seeking.get_mut(stack) = Some(c.clone());
+            self.rescan();
+            return;
         }
         self.reply(stack, op, hci::SUCCESS);
-        *self.waiting.get_mut(stack) = Some(c.clone());
+        self.wait_create(stack, c.clone());
+    }
+
+    /// `stack`'s create `c` waits for R.
+    pub(super) fn wait_create(&mut self, stack: Stack, c: Command) {
+        *self.waiting.get_mut(stack) = Some(c);
         if stack == Stack::Host && self.creating_of() == Some(Stack::Guest) {
             self.host_since = Some(self.now);
         }
     }
 
     /// `stack`'s create `c` goes onto R, which has none: the guest's after R's random address
-    /// is its own.
+    /// is its own, R's scan and the host's legacy advertising held off meanwhile.
     pub(super) fn start_create(&mut self, stack: Stack, c: Command) {
-        let extended = self.r_extended();
+        let extended = self.r_extended() && self.ext_create;
         let mut steps = Vec::new();
         if stack == Stack::Host {
             self.host_since = None;
@@ -317,13 +354,10 @@ impl Arbiter {
                 self.deliver_le(stack, &failed);
                 return;
             };
-            if let Some(scan) = &self.host_scan {
-                steps.push(Step::new(scan_off(scan), Then::Quiet(PAUSE_REFUSED)));
-            }
-            if self.host_adv.is_some() {
-                let off = command(LEGACY_ENABLE, vec![0]);
-                steps.push(Step::new(off, Then::Quiet(PAUSE_REFUSED)));
-            }
+            self.holds |= HOLD_CREATE;
+            let pause = Then::Quiet(PAUSE_REFUSED);
+            steps.push(Step::sync(Sync::ScanOff(false), pause));
+            steps.push(Step::sync(Sync::HostAdv, pause));
             let random = command(SET_RANDOM_ADDRESS, address.to_vec());
             steps.push(Step::new(random, Then::Prefix(stack)));
             let create = conn::create_on_r(extended, &c, Some(RANDOM));
@@ -353,28 +387,52 @@ impl Arbiter {
         }
     }
 
+    /// R refused `stack`'s create, `opcode`, with `status`: where it failed LE Extended Create
+    /// Connection as unknown, the create waits again, to go as LE Create Connection; else it
+    /// ended.
+    pub(super) fn create_refused(&mut self, stack: Stack, opcode: u16, status: u8) {
+        let unknown = status == hci::UNKNOWN_COMMAND && opcode == EXT_CREATE && self.ext_create;
+        let mine = self.creating.clone().filter(|k| k.stack == stack);
+        if unknown && let Some(k) = mine {
+            self.ext_create = false;
+            self.counts.note(EXT_CREATE_FAILED);
+            *self.waiting.get_mut(stack) = Some(k.command);
+            return self.finish_create();
+        }
+        self.create_failed(stack, status);
+    }
+
     /// The create R had ended: R is free for the next, and where the guest borrowed R's random
-    /// address the host's address, scan and advertising are put back.
+    /// address the host's address goes back first, then the hold ends and R's scan and the
+    /// host's legacy advertising come back.
     fn finish_create(&mut self) {
         self.creating = None;
+        self.guest_since = None;
         if !self.borrowed {
             return;
         }
         self.borrowed = false;
-        let back = [
-            self.host_random.clone(),
-            self.host_scan.clone(),
-            self.host_adv.clone(),
-        ];
-        for c in back.into_iter().flatten() {
+        if let Some(c) = self.host_random.clone() {
             self.own_step(Step::new(c, Then::Quiet(RESTORE_REFUSED)));
         }
+        let back = Then::Quiet(RESTORE_REFUSED);
+        self.own_step(Step::sync(Sync::Release, back).always());
+        if self.host_adv.is_some() {
+            self.own_step(Step::sync(Sync::HostAdv, back).always());
+        }
+        self.rescan();
     }
 
     /// A stack's LE Create Connection Cancel: a create still waiting ends here; one R has, R
     /// cancels; with none, Command Disallowed, as R answers.
     fn cancel(&mut self, stack: Stack) {
         let op = CREATE_CANCEL;
+        if self.seeking.get_mut(stack).take().is_some() {
+            self.reply(stack, op, hci::SUCCESS);
+            let cancelled = conn::failure(hci::UNKNOWN_CONNECTION);
+            self.deliver_le(stack, &cancelled);
+            return self.rescan();
+        }
         if self.waiting.get_mut(stack).take().is_some() {
             if stack == Stack::Host {
                 self.host_since = None;
@@ -543,9 +601,12 @@ impl Arbiter {
     }
 
     /// What `step`'s answer changed in R, for the arbiter's view of it: a set made or
-    /// removed, sets enabled or disabled, R's LE event mask, and the host's address, scan and
-    /// legacy advertising it gave R.
+    /// removed, sets enabled or disabled (for their stack, or paused by the arbiter), R's LE
+    /// event mask, its scan, lists and legacy advertising, and the host's address and legacy
+    /// advertising it gave R.
     pub(super) fn effects(&mut self, step: &Step, failed: bool) {
+        self.scan_effects(step, failed);
+        self.list_effects(step, failed);
         let c = &step.command;
         let p = &c.params;
         let on = u8_at(p, 0) != 0;
@@ -555,6 +616,7 @@ impl Arbiter {
                     self.sets.remove(s, h);
                 }
             }
+            SET_PARAMS => self.sets.set_filter(u8_at(p, 0), u8_at(p, FILTER_AT)),
             SET_REMOVE if !failed => {
                 if let Some((s, h)) = self.sets.owner(u8_at(p, 0)) {
                     self.sets.remove(s, h);
@@ -563,10 +625,19 @@ impl Arbiter {
             SET_ENABLE if !failed => {
                 for i in 0..usize::from(u8_at(p, 1)) {
                     let at = i.saturating_mul(4).saturating_add(2);
-                    self.sets.set_enabled(u8_at(p, at), on);
+                    let r = u8_at(p, at);
+                    if step.sync.is_some() {
+                        self.sets.set_on_r(r, on);
+                    } else {
+                        self.sets.set_enabled(r, on);
+                        let duration = u16_at(p, at.saturating_add(1));
+                        let events = u8_at(p, at.saturating_add(3));
+                        self.sets.set_timing(r, duration, events);
+                    }
                 }
             }
             SET_EVENT_MASK if !failed => self.real_mask = u64::from_le_bytes(take(p)),
+            LEGACY_ENABLE if !failed => self.real_adv = on,
             _ => {}
         }
         if failed || step.then != Then::Answer(Stack::Host) {
@@ -574,7 +645,7 @@ impl Arbiter {
         }
         match c.opcode {
             SET_RANDOM_ADDRESS => self.host_random = Some(c.clone()),
-            LEGACY_SCAN_ENABLE | EXT_SCAN_ENABLE => self.host_scan = on.then(|| c.clone()),
+            LEGACY_PARAMS => self.host_adv_filter = u8_at(p, 14),
             LEGACY_ENABLE => self.host_adv = on.then(|| c.clone()),
             _ => {}
         }
@@ -582,7 +653,7 @@ impl Arbiter {
 
     /// Sends `stack` the LE event `params` (its subevent first) in the form its mask asks for,
     /// or nothing where its mask has none of it.
-    fn deliver_le(&mut self, stack: Stack, params: &[u8]) {
+    pub(super) fn deliver_le(&mut self, stack: Stack, params: &[u8]) {
         let mask = *self.masks.get(stack);
         if let Some(p) = conn::for_mask(mask, params) {
             self.send(stack.end(), h4::event(hci::LE_META, &p));
@@ -605,6 +676,8 @@ impl Arbiter {
         match subevent {
             SET_TERMINATED => self.terminated(params),
             SCAN_REQUEST => self.scan_request(params),
+            scan::REPORT | scan::DIRECTED_REPORT | scan::EXT_REPORT => self.reports(&params),
+            scan::TIMEOUT => self.counts.note(SCAN_TIMEOUT),
             _ => {
                 let event = hci::Event {
                     code: hci::LE_META,

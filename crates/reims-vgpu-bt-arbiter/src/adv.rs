@@ -33,10 +33,27 @@ pub const NO_ROOM: u8 = 0x07;
 /// Invalid HCI Command Parameters.
 pub const INVALID: u8 = 0x12;
 
+/// One of R's sets, as the arbiter knows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Set {
+    /// R's handle.
+    r: u8,
+    /// Whether R advertises on it, as R last said.
+    on_r: bool,
+    /// Whether its stack has it enabled: on R, or paused by the arbiter for a list's write.
+    wanted: bool,
+    /// Its advertising filter policy: nonzero where it uses the filter accept list.
+    filter: u8,
+    /// Its last Enable's duration (10 ms units) and most advertising events, to enable it
+    /// again with after a pause.
+    duration: u16,
+    events: u8,
+}
+
 /// Each stack's sets, by its own handle, onto R's, with whether R advertises on each.
 #[derive(Clone, Debug)]
 pub struct Sets {
-    map: Table<(Stack, u8), (u8, bool)>,
+    map: Table<(Stack, u8), Set>,
 }
 
 impl Sets {
@@ -49,7 +66,7 @@ impl Sets {
 
     /// R's handle for `stack`'s `handle`.
     pub fn get(&self, stack: Stack, handle: u8) -> Option<u8> {
-        self.map.get(&(stack, handle)).map(|&(r, _)| r)
+        self.map.get(&(stack, handle)).map(|s| s.r)
     }
 
     /// R's handle for `stack`'s `handle`, a new one where it has none and `stack` holds fewer
@@ -62,8 +79,12 @@ impl Sets {
         if held >= usize::from(share) {
             return None;
         }
-        let free = (0..=HIGHEST).find(|r| !self.map.iter().any(|(_, (v, _))| v == r))?;
-        self.map.insert((stack, handle), (free, false)).ok()?;
+        let free = (0..=HIGHEST).find(|r| !self.map.iter().any(|(_, s)| s.r == *r))?;
+        let set = Set {
+            r: free,
+            ..Set::default()
+        };
+        self.map.insert((stack, handle), set).ok()?;
         Some(free)
     }
 
@@ -71,13 +92,13 @@ impl Sets {
     pub fn owner(&self, r: u8) -> Option<(Stack, u8)> {
         self.map
             .iter()
-            .find(|(_, (v, _))| *v == r)
+            .find(|(_, s)| s.r == r)
             .map(|(&(stack, handle), _)| (stack, handle))
     }
 
     /// Takes `stack`'s `handle` out, returning R's.
     pub fn remove(&mut self, stack: Stack, handle: u8) -> Option<u8> {
-        self.map.remove(&(stack, handle)).map(|(r, _)| r)
+        self.map.remove(&(stack, handle)).map(|s| s.r)
     }
 
     /// `stack`'s sets: its handle and R's.
@@ -85,27 +106,83 @@ impl Sets {
         self.map
             .iter()
             .filter(|((s, _), _)| *s == stack)
-            .map(|(&(_, handle), &(r, _))| (handle, r))
+            .map(|(&(_, handle), s)| (handle, s.r))
             .collect()
     }
 
     /// Whether R advertises on its set `r`, as its last answers said.
     pub fn enabled(&self, r: u8) -> bool {
-        self.map.iter().any(|(_, &(v, on))| v == r && on)
+        self.map.iter().any(|(_, s)| s.r == r && s.on_r)
     }
 
-    /// Whether R advertises on any of `stack`'s sets.
+    /// Whether `stack` has any of its sets enabled, R advertising on it or the arbiter having
+    /// paused it.
     pub fn any_enabled(&self, stack: Stack) -> bool {
-        self.map.iter().any(|(&(s, _), &(_, on))| s == stack && on)
+        self.map.iter().any(|(&(st, _), s)| st == stack && s.wanted)
     }
 
-    /// R's set `r` was enabled or disabled (its Enable's success, or its end).
+    /// Whether `stack` has a set enabled whose advertising uses the filter accept list.
+    pub fn any_filtered(&self, stack: Stack) -> bool {
+        let filtered = |s: &Set| s.wanted && s.filter != 0;
+        self.map
+            .iter()
+            .any(|(&(st, _), s)| st == stack && filtered(s))
+    }
+
+    /// R's set `r` was enabled or disabled for its stack (its Enable's success, or its end).
     pub fn set_enabled(&mut self, r: u8, on: bool) {
-        if let Some(key) = self.owner(r)
-            && let Some(v) = self.map.get_mut(&key)
-        {
-            v.1 = on;
+        if let Some(s) = self.by_r(r) {
+            s.on_r = on;
+            s.wanted = on;
         }
+    }
+
+    /// R's set `r` was turned on or off by the arbiter, its stack's wish unchanged.
+    pub fn set_on_r(&mut self, r: u8, on: bool) {
+        if let Some(s) = self.by_r(r) {
+            s.on_r = on;
+        }
+    }
+
+    /// R's set `r`'s advertising filter policy.
+    pub fn set_filter(&mut self, r: u8, filter: u8) {
+        if let Some(s) = self.by_r(r) {
+            s.filter = filter;
+        }
+    }
+
+    /// R's set `r`'s Enable: its duration and most events.
+    pub fn set_timing(&mut self, r: u8, duration: u16, events: u8) {
+        if let Some(s) = self.by_r(r) {
+            s.duration = duration;
+            s.events = events;
+        }
+    }
+
+    /// R's sets R advertises on: all of them, or (`filtered`) those using the filter accept
+    /// list.
+    pub fn on_r(&self, filtered: bool) -> Vec<u8> {
+        self.map
+            .iter()
+            .filter(|(_, s)| s.on_r && (!filtered || s.filter != 0))
+            .map(|(_, s)| s.r)
+            .collect()
+    }
+
+    /// Of R's sets `rs`, those their stacks have enabled and R does not advertise on, each with
+    /// its Enable's duration and most events.
+    pub fn to_resume(&self, rs: &[u8]) -> Vec<(u8, u16, u8)> {
+        self.map
+            .iter()
+            .filter(|(_, s)| rs.contains(&s.r) && s.wanted && !s.on_r)
+            .map(|(_, s)| (s.r, s.duration, s.events))
+            .collect()
+    }
+
+    /// R's set `r`.
+    fn by_r(&mut self, r: u8) -> Option<&mut Set> {
+        let key = self.owner(r)?;
+        self.map.get_mut(&key)
     }
 
     /// How many sets are held.
@@ -261,8 +338,32 @@ pub fn legacy_enable(handle: u8, p: &[u8]) -> Vec<u8> {
     vec![u8_at(p, 0), 1, handle, 0, 0, 0]
 }
 
+/// LE Set Extended Advertising Enable.
+pub const SET_ENABLE: u16 = 0x2039;
+
+/// LE Set Extended Advertising Enable's parameters turning R's `sets` on or off, each with its
+/// duration and most advertising events.
+pub fn set_enables(on: bool, sets: impl Iterator<Item = (u8, u16, u8)>) -> Vec<u8> {
+    let mut p = vec![u8::from(on), 0];
+    let mut n = 0u8;
+    for (r, duration, events) in sets {
+        p.push(r);
+        p.extend_from_slice(&duration.to_le_bytes());
+        p.push(events);
+        n = n.saturating_add(1);
+    }
+    if let Some(count) = p.get_mut(1) {
+        *count = n;
+    }
+    p
+}
+
 /// The offset of the own address type in LE Set Extended Advertising Parameters' parameters.
 pub const OWN_AT: usize = 10;
+
+/// The offset of the advertising filter policy in LE Set Extended Advertising Parameters'
+/// parameters.
+pub const FILTER_AT: usize = 18;
 
 #[cfg(test)]
 mod tests;

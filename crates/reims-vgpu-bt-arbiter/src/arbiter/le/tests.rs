@@ -1,4 +1,4 @@
-use super::{ENDED_FULL, HELD_FULL};
+use super::{ENDED_FULL, EXT_CREATE_FAILED, HELD_FULL};
 use crate::adv::LEGACY;
 use crate::arbiter::{Config, End, NO_GUEST_SET, NO_IDENTITY, PREEMPTED, PUBLIC_ADDRESS, Stack};
 use crate::hci::{self, Event};
@@ -477,8 +477,9 @@ fn a_plan_past_its_steps_room_is_refused_whole() {
     assert!(!rig.r.creating());
 }
 
-/// The arbiter's own steps are bounded: past them, a step is dropped and counted. Here, with
-/// room for one, the host's scan is not put back after the guest's create; its address is.
+/// The arbiter's own steps are bounded: past them, a step is dropped and counted, but for a
+/// hold's end, which is done at once. Here, with room for one, R's scan is not made again after
+/// the guest's create (its three steps dropped); the host's address is put back.
 #[test]
 fn an_own_step_past_its_room_is_dropped() {
     let config = Config {
@@ -495,7 +496,39 @@ fn an_own_step_past_its_room_is_dropped() {
     assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
     assert_eq!(rig.send(Stack::Guest, 0x200e, &[]), vec![0]);
     let dropped = "a step of the arbiter's own past its room, dropped";
-    assert_eq!(rig.a.count(dropped), 1);
+    assert_eq!(rig.a.count(dropped), 3);
     assert_eq!(rig.r.commands.last(), Some(&0x2005));
     assert!(!rig.r.scanning());
+}
+
+/// Where R fails LE Extended Create Connection as unknown, as some chips do that claim it, the
+/// create waits again and goes as LE Create Connection, as every create after it does: the
+/// stack sees only its create connect.
+#[test]
+fn creates_go_as_legacy_ones_where_rs_extended_create_fails() {
+    let mut rig = rig(Caps {
+        unimplemented: &[0x2043],
+        legacy_in_extended: true,
+        ..Caps::default()
+    });
+    rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
+    assert_eq!(rig.host(0x2043, &ext_create(0, 0, 0, KEYBOARD)), vec![0]);
+    assert_eq!(count(&rig.r.commands, 0x2043), 1);
+    assert_eq!(count(&rig.r.commands, 0x200d), 1);
+    assert_eq!(rig.a.count(EXT_CREATE_FAILED), 1);
+    rig.tick();
+    let host = rig.le_events(Stack::Host);
+    assert_eq!(host.len(), 1, "{host:02x?}");
+    assert_eq!((host[0][0], host[0][1]), (0x29, 0));
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    assert_eq!(count(&rig.r.commands, 0x2043), 1, "no second try");
+    assert_eq!(count(&rig.r.commands, 0x200d), 2);
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    rig.tick();
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!(guest.len(), 1, "{guest:02x?}");
+    assert_eq!((guest[0][0], guest[0][1]), (0x29, 0));
+    assert_eq!(rig.a.count(EXT_CREATE_FAILED), 1);
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
