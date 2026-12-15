@@ -1475,7 +1475,15 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
             };
             let committed = || -> Result<(), rt::Error> {
                 if !submission.is_empty() {
-                    self.rt.add_scheduled_handler(run(submission))?;
+                    let handlers = run(submission);
+                    // rt's submit thread posts onto the guest's queues and raises its interrupt
+                    // from the handlers it runs: on the guest's wake path
+                    // (`crate::os::ask_wake_slice`).
+                    let asking = move |made: &rt::CommandBuffer| {
+                        crate::os::ask_wake_slice();
+                        handlers(made);
+                    };
+                    self.rt.add_scheduled_handler(asking)?;
                 }
                 let handed = Arc::clone(&self.handed);
                 let card = crate::core::trip::card();

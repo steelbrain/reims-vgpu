@@ -61,9 +61,10 @@
 //! the kernel for the shortest CPU slice it grants a fair task ([`WAKE_SLICE_NS`], 100 us) as it
 //! starts ([`ask_wake_slice`]): the device's control, ring 0, queue and refresh threads
 //! (`reims_vgpu_graphics::threads::on_start`, which `reims-vgpu` sets), the UI thread, and the
-//! threads that run a command buffer's completed handlers, which post the guest's completions and
-//! raise its interrupt (rt's completion thread and the platform's `reims-vgpu.rt-handed-on`, from
-//! the first completed handler each runs: `rt_platform::command`'s `hand_on`). QEMU's KVM vCPU
+//! threads that run a command buffer's handlers, which post onto the guest's queues and raise its
+//! interrupt: rt's submit thread, from the first scheduled handler it runs, and rt's completion
+//! thread and the platform's `reims-vgpu.rt-handed-on`, from the first completed handler each
+//! runs (`rt_platform::command`'s commit and `hand_on`). QEMU's KVM vCPU
 //! threads and its main loop ask the same in QEMU. The lane, compile, into-pages and decode
 //! workers' threads do long work and keep the kernel's slice: a short one would make them preempt
 //! and be preempted far more often, and no waiter feels their wakes. A thread inherits its
