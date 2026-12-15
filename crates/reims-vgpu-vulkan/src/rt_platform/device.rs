@@ -126,6 +126,21 @@
 //! device held at a look, [`LIBRARIES_MOST_CODE`] (below, "Its memory at its highest"), so a
 //! boot's line says which form its device took: none of the three on a device without them.
 //!
+//! **Its render makes' parts.** rt counts what each render content's make spent where
+//! (`Metrics`' parts of a make): the contents made ([`RENDER_CONTENT_MAKES_CODE`]) and their
+//! nanoseconds ([`RENDER_CONTENT_MAKE_NS_CODE`]), everything before a content's first
+//! `VkPipeline`; the fronts and backs made ([`FRONT_LIBRARIES_MADE_CODE`],
+//! [`BACK_LIBRARIES_MADE_CODE`]) with their nanoseconds ([`FRONT_LIBRARY_NS_CODE`],
+//! [`BACK_LIBRARY_NS_CODE`]), and the makes of a linked `VkPipeline` that found its front or its
+//! back made ([`FRONT_LIBRARIES_FOUND_CODE`], [`BACK_LIBRARIES_FOUND_CODE`]); the links'
+//! nanoseconds ([`PIPELINE_LINK_NS_CODE`]); the render contents' translator calls'
+//! nanoseconds ([`RENDER_TRANSLATION_NS_CODE`]), and of them the fragment functions lowered
+//! ([`FRAGMENT_LOWERINGS_CODE`]) and their nanoseconds ([`FRAGMENT_LOWERING_NS_CODE`]). The
+//! counts line carries them as amounts, and the longest content make, front, back and link since
+//! a device was made at their highest ([`highest_metrics`]), so a boot's line says how its render
+//! makes' time divided. A make's own parts are the differences of two reads around it, which the
+//! compile line gives (`reims_vgpu::graphics::compile`).
+//!
 //! **Its render stages past the kernels' bound.** rt compiles a kernel whose stage weighs more
 //! than the kernels' stage bound only in the compile helper, and a render stage that heavy in the
 //! process, up to the render stages' own bound, past which it refuses the state (rt's README,
@@ -708,6 +723,76 @@ pub const PIPELINES_LINKED_CODE: &str = "rt-pipelines-linked";
 /// counts line ([`fold_metrics`]; the module's docs, "Its pipeline libraries").
 pub const LIBRARIES_MADE_CODE: &str = "rt-libraries-made";
 
+/// The code of the render contents rt made, those the device's map of contents did not hold
+/// (`Metrics::render_content_makes`), an amount on the counts line ([`fold_metrics`]; the
+/// module's docs, "Its render makes' parts").
+pub const RENDER_CONTENT_MAKES_CODE: &str = "rt-render-content-makes";
+
+/// The code of the nanoseconds those makes took, each everything before its content's first
+/// `VkPipeline` (`Metrics::render_content_make_nanos`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const RENDER_CONTENT_MAKE_NS_CODE: &str = "rt-render-content-make-ns";
+
+/// The code of the longest of those makes, in nanoseconds
+/// (`Metrics::render_content_make_max_nanos`), an amount risen to it ([`highest_metrics`]).
+pub const RENDER_CONTENT_MAKE_MAX_NS_CODE: &str = "rt-render-content-make-max-ns";
+
+/// The code of the fronts rt made, each a render content's vertex input interface and
+/// pre-rasterization shaders (`Metrics::front_libraries_made`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const FRONT_LIBRARIES_MADE_CODE: &str = "rt-front-libraries-made";
+
+/// The code of the makes of a linked `VkPipeline` that took their front made
+/// (`Metrics::front_libraries_found`), an amount on the counts line ([`fold_metrics`]).
+pub const FRONT_LIBRARIES_FOUND_CODE: &str = "rt-front-libraries-found";
+
+/// The code of the nanoseconds the fronts' makes took (`Metrics::front_library_nanos`), an amount
+/// on the counts line ([`fold_metrics`]).
+pub const FRONT_LIBRARY_NS_CODE: &str = "rt-front-library-ns";
+
+/// The code of the longest front's make, in nanoseconds (`Metrics::front_library_max_nanos`), an
+/// amount risen to it ([`highest_metrics`]).
+pub const FRONT_LIBRARY_MAX_NS_CODE: &str = "rt-front-library-max-ns";
+
+/// The code of the backs rt made, each a render content's fragment shader and fragment output
+/// interface (`Metrics::back_libraries_made`), an amount on the counts line ([`fold_metrics`]).
+pub const BACK_LIBRARIES_MADE_CODE: &str = "rt-back-libraries-made";
+
+/// The code of the makes of a linked `VkPipeline` that took their back made
+/// (`Metrics::back_libraries_found`), an amount on the counts line ([`fold_metrics`]).
+pub const BACK_LIBRARIES_FOUND_CODE: &str = "rt-back-libraries-found";
+
+/// The code of the nanoseconds the backs' makes took (`Metrics::back_library_nanos`), an amount
+/// on the counts line ([`fold_metrics`]).
+pub const BACK_LIBRARY_NS_CODE: &str = "rt-back-library-ns";
+
+/// The code of the longest back's make, in nanoseconds (`Metrics::back_library_max_nanos`), an
+/// amount risen to it ([`highest_metrics`]).
+pub const BACK_LIBRARY_MAX_NS_CODE: &str = "rt-back-library-max-ns";
+
+/// The code of the nanoseconds the links of a front and a back into a `VkPipeline` took
+/// (`Metrics::pipeline_link_nanos`; their count is [`PIPELINES_LINKED_CODE`]'s), an amount on the
+/// counts line ([`fold_metrics`]).
+pub const PIPELINE_LINK_NS_CODE: &str = "rt-pipeline-link-ns";
+
+/// The code of the longest link, in nanoseconds (`Metrics::pipeline_link_max_nanos`), an amount
+/// risen to it ([`highest_metrics`]).
+pub const PIPELINE_LINK_MAX_NS_CODE: &str = "rt-pipeline-link-max-ns";
+
+/// The code of the nanoseconds rt's translator calls made for render contents took, of
+/// [`TRANSLATION_NS_CODE`]'s (`Metrics::render_translation_nanos`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const RENDER_TRANSLATION_NS_CODE: &str = "rt-render-translation-ns";
+
+/// The code of the fragment functions the translator lowered for render contents
+/// (`Metrics::fragment_lowerings`), an amount on the counts line ([`fold_metrics`]).
+pub const FRAGMENT_LOWERINGS_CODE: &str = "rt-fragment-lowerings";
+
+/// The code of the nanoseconds those lowerings took in the translator, of
+/// [`RENDER_TRANSLATION_NS_CODE`]'s (`Metrics::fragment_lowering_nanos`), an amount on the counts
+/// line ([`fold_metrics`]).
+pub const FRAGMENT_LOWERING_NS_CODE: &str = "rt-fragment-lowering-ns";
+
 /// The code of the render contents' records pipeline states read from rt's cache directory, each
 /// naming the lowerings of the content's stages, which count among the translations loaded
 /// (`Metrics::render_records_read`), an amount on the counts line ([`fold_metrics`]).
@@ -1244,13 +1329,13 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// back and the copies back taken for them, the images' moves out of their home layout, the
 /// over-copies' batches, the textures copied over made and gone by their copies, the exported
 /// surfaces' release waits and merged release points, the `VkPipeline`s linked from graphics
-/// pipeline libraries and the libraries made, and the over-copies' bytes over Shared memory and
-/// over Private memory.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 94;
+/// pipeline libraries and the libraries made, the over-copies' bytes over Shared memory and over
+/// Private memory, and the render makes' parts.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 106;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
-const HIGHEST_METRICS: usize = 4;
+const HIGHEST_METRICS: usize = 8;
 
 /// The highest of each of [`highest_metrics`]'s metrics a fold saw, in its order, over the
 /// process's devices.
@@ -1321,8 +1406,10 @@ fn note_highest_metrics(m: &rt::Metrics) {
 /// stage's weight of the render makes past the kernels' bound
 /// ([`RENDER_WEIGHT_PAST_KERNEL_BOUND_MOST_CODE`]), the longest first-use wait of a compute
 /// dispatch ([`FIRST_USE_WAIT_MAX_NS_CODE`]), the longest wait for an unfinished main
-/// pipeline ([`UNFINISHED_WAIT_MAX_NS_CODE`]), and the longest a command buffer stayed committed
-/// and not yet scheduled ([`UNSUBMITTED_NS_MOST_CODE`]).
+/// pipeline ([`UNFINISHED_WAIT_MAX_NS_CODE`]), the longest a command buffer stayed committed
+/// and not yet scheduled ([`UNSUBMITTED_NS_MOST_CODE`]), and the longest render content make
+/// ([`RENDER_CONTENT_MAKE_MAX_NS_CODE`]), front ([`FRONT_LIBRARY_MAX_NS_CODE`]), back
+/// ([`BACK_LIBRARY_MAX_NS_CODE`]) and link ([`PIPELINE_LINK_MAX_NS_CODE`]).
 fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
     let weight = m.render_weight_past_kernel_bound_max;
     let wait = m.first_use_variant_wait_max_nanos;
@@ -1333,6 +1420,13 @@ fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
         (FIRST_USE_WAIT_MAX_NS_CODE, wait),
         (UNFINISHED_WAIT_MAX_NS_CODE, unfinished),
         (UNSUBMITTED_NS_MOST_CODE, unsubmitted),
+        (
+            RENDER_CONTENT_MAKE_MAX_NS_CODE,
+            m.render_content_make_max_nanos,
+        ),
+        (FRONT_LIBRARY_MAX_NS_CODE, m.front_library_max_nanos),
+        (BACK_LIBRARY_MAX_NS_CODE, m.back_library_max_nanos),
+        (PIPELINE_LINK_MAX_NS_CODE, m.pipeline_link_max_nanos),
     ]
 }
 
@@ -1630,8 +1724,9 @@ fn over_copy_kind_line(
 /// ([`TEXTURES_COPIED_OVER_GONE_CODES`]), the exported surfaces' release waits
 /// ([`SURFACE_RELEASE_WAITS_CODE`]) and merged release points ([`SURFACE_RELEASE_MERGES_CODE`]),
 /// the `VkPipeline`s linked from graphics pipeline libraries ([`PIPELINES_LINKED_CODE`]) and the
-/// libraries made ([`LIBRARIES_MADE_CODE`]), and the over-copies' bytes over Shared memory
-/// ([`OVER_COPY_BYTES_SHARED_CODE`]) and over Private memory ([`OVER_COPY_BYTES_PRIVATE_CODE`]).
+/// libraries made ([`LIBRARIES_MADE_CODE`]), the over-copies' bytes over Shared memory
+/// ([`OVER_COPY_BYTES_SHARED_CODE`]) and over Private memory ([`OVER_COPY_BYTES_PRIVATE_CODE`]),
+/// and the render makes' parts (the module's docs, "Its render makes' parts").
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -1799,6 +1894,18 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (LIBRARIES_MADE_CODE, m.libraries_made),
         (OVER_COPY_BYTES_SHARED_CODE, m.over_copy_bytes_shared),
         (OVER_COPY_BYTES_PRIVATE_CODE, m.over_copy_bytes_private),
+        (RENDER_CONTENT_MAKES_CODE, m.render_content_makes),
+        (RENDER_CONTENT_MAKE_NS_CODE, m.render_content_make_nanos),
+        (FRONT_LIBRARIES_MADE_CODE, m.front_libraries_made),
+        (FRONT_LIBRARIES_FOUND_CODE, m.front_libraries_found),
+        (FRONT_LIBRARY_NS_CODE, m.front_library_nanos),
+        (BACK_LIBRARIES_MADE_CODE, m.back_libraries_made),
+        (BACK_LIBRARIES_FOUND_CODE, m.back_libraries_found),
+        (BACK_LIBRARY_NS_CODE, m.back_library_nanos),
+        (PIPELINE_LINK_NS_CODE, m.pipeline_link_nanos),
+        (RENDER_TRANSLATION_NS_CODE, m.render_translation_nanos),
+        (FRAGMENT_LOWERINGS_CODE, m.fragment_lowerings),
+        (FRAGMENT_LOWERING_NS_CODE, m.fragment_lowering_nanos),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -4172,8 +4279,8 @@ mod tests {
     /// releases that owed a copy back and the copies back taken for them, the images' moves out of
     /// their home layout, the over-copies' batches, the textures copied over made and gone by
     /// their copies, the exported surfaces' release waits and merged release points, the
-    /// `VkPipeline`s linked from graphics pipeline libraries and the libraries made, and the
-    /// over-copies' bytes over Shared memory and over Private memory.
+    /// `VkPipeline`s linked from graphics pipeline libraries and the libraries made, the
+    /// over-copies' bytes over Shared memory and over Private memory, and the render makes' parts.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
         let codes = [
@@ -4292,6 +4399,18 @@ mod tests {
             LIBRARIES_MADE_CODE,
             OVER_COPY_BYTES_SHARED_CODE,
             OVER_COPY_BYTES_PRIVATE_CODE,
+            RENDER_CONTENT_MAKES_CODE,
+            RENDER_CONTENT_MAKE_NS_CODE,
+            FRONT_LIBRARIES_MADE_CODE,
+            FRONT_LIBRARIES_FOUND_CODE,
+            FRONT_LIBRARY_NS_CODE,
+            BACK_LIBRARIES_MADE_CODE,
+            BACK_LIBRARIES_FOUND_CODE,
+            BACK_LIBRARY_NS_CODE,
+            PIPELINE_LINK_NS_CODE,
+            RENDER_TRANSLATION_NS_CODE,
+            FRAGMENT_LOWERINGS_CODE,
+            FRAGMENT_LOWERING_NS_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -4388,6 +4507,16 @@ mod tests {
         m.pipelines_linked = 3;
         m.libraries_made = 2;
         m.over_copy_bytes_shared = 4096;
+        m.render_content_makes = 2;
+        m.render_content_make_nanos = 4_000_000;
+        m.front_libraries_made = 2;
+        m.front_library_nanos = 900_000;
+        m.back_libraries_made = 2;
+        m.back_library_nanos = 3_000_000;
+        m.pipeline_link_nanos = 150_000;
+        m.render_translation_nanos = 2_500_000;
+        m.fragment_lowerings = 2;
+        m.fragment_lowering_nanos = 1_800_000;
         let mut folded = [0; FOLDED_METRICS];
         fold(&mut folded, folded_counts(&m));
         m.over_copies = 3;
@@ -4492,6 +4621,18 @@ mod tests {
         m.libraries_made = 2 + 4;
         m.over_copy_bytes_shared = 4096 + 4096;
         m.over_copy_bytes_private = 4096;
+        m.render_content_makes = 2 + 1;
+        m.render_content_make_nanos = 4_000_000 + 60_000_000;
+        m.front_libraries_made = 2 + 1;
+        m.front_libraries_found = 3;
+        m.front_library_nanos = 900_000 + 400_000;
+        m.back_libraries_made = 2 + 1;
+        m.back_libraries_found = 1;
+        m.back_library_nanos = 3_000_000 + 40_000_000;
+        m.pipeline_link_nanos = 150_000 + 70_000;
+        m.render_translation_nanos = 2_500_000 + 55_000_000;
+        m.fragment_lowerings = 2 + 1;
+        m.fragment_lowering_nanos = 1_800_000 + 50_000_000;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let after = counts();
@@ -4505,7 +4646,8 @@ mod tests {
                 21, 17, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246,
                 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10, 20_480, 1, 5,
                 1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310,
-                20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6, 8192, 4096
+                20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6, 8192, 4096, 3, 64_000_000,
+                3, 3, 1_300_000, 3, 1, 43_000_000, 220_000, 57_500_000, 3, 51_800_000
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
@@ -4546,7 +4688,7 @@ mod tests {
         assert_eq!(count() - before, 7_000);
         m.first_use_variant_wait_max_nanos = 2_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 7_000, 0, 0]);
+        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 7_000);
     }
 
@@ -4572,7 +4714,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.first_use_unfinished_wait_max_nanos = 5_000_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 5_000_000, 0]);
+        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 5_000_000);
     }
 
@@ -4599,8 +4741,45 @@ mod tests {
         assert_eq!(count() - before, 2_400_000);
         second.longest_unsubmitted_nanos = 9_100_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 9_100_000]);
+        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0]);
         assert_eq!(count() - before, 9_100_000);
+    }
+
+    /// The longest render content make, front, back and link go to the counts at their highest
+    /// ([`highest_metrics`]): rt's maxima since a device was made, so a second device's smaller
+    /// one leaves each count as it was and a larger one raises it to itself.
+    #[test]
+    fn the_longest_render_make_parts_count_at_their_highest() {
+        let codes = [
+            RENDER_CONTENT_MAKE_MAX_NS_CODE,
+            FRONT_LIBRARY_MAX_NS_CODE,
+            BACK_LIBRARY_MAX_NS_CODE,
+            PIPELINE_LINK_MAX_NS_CODE,
+        ];
+        let counts = || {
+            let all = crate::answer::degradation_counts();
+            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
+        };
+        let before = counts();
+        let mut highest = [0; HIGHEST_METRICS];
+        let mut m = rt::Metrics::default();
+        m.render_content_make_max_nanos = 6_466_000;
+        m.front_library_max_nanos = 1_200_000;
+        m.back_library_max_nanos = 5_200_000;
+        m.pipeline_link_max_nanos = 90_000;
+        raise_to(&mut highest, highest_metrics(&m));
+        let mut second = rt::Metrics::default();
+        second.render_content_make_max_nanos = 10_705_000;
+        second.front_library_max_nanos = 800_000;
+        second.back_library_max_nanos = 5_200_000;
+        second.pipeline_link_max_nanos = 110_000;
+        raise_to(&mut highest, highest_metrics(&second));
+        assert_eq!(
+            highest,
+            [0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000]
+        );
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [10_705_000, 1_200_000, 5_200_000, 110_000]);
     }
 
     /// Twenty-seven of rt's gauges go to the counts at their highest ([`note_gauges`]): each
@@ -4907,7 +5086,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.render_weight_past_kernel_bound_max = 61_500;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [61_500, 0, 0, 0]);
+        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 61_500);
     }
 
