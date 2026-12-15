@@ -2268,16 +2268,19 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
 /// The answers on which rt chose between its forms on a device, which [`open`] logs after the
 /// device's line, so that a log tells which form a refusal met: `rt capabilities: <field>
 /// <value>, …; profile: max_compute_shared_memory_size <bytes>, push_window <bytes>, subgroups
-/// <its Debug>; unified_memory <bool>`. A diagnostic: the guest sees nothing of it.
+/// <its Debug>; unified_memory <bool>; driver_bugs [<bug>, …]`. A diagnostic: the guest sees
+/// nothing of it.
 struct RtForms<'a> {
     /// rt's floor answers (`PhysicalDevice::check`), each by its field's name: among them
     /// `feedback_loop`, the attachment feedback loop, `tile_image_color_read`, coherent
     /// tile-image colour reads, under which a fragment function's read of its own colour
     /// attachment reads its tile image in place (rt's `UndefinedFetchInHelpers` note),
-    /// `unified_layouts`, under which every image's home is the general layout, and
+    /// `unified_layouts`, under which every image's home is the general layout,
     /// `pipeline_libraries`, under which each render content's `VkPipeline`s are links of its
-    /// graphics pipeline libraries.
-    floor: [(&'static str, bool); 13],
+    /// graphics pipeline libraries, and `raster_order`, under which a device without the
+    /// feedback loop orders a subpass's reads of its own colours as input attachments within a
+    /// draw.
+    floor: [(&'static str, bool); 14],
     /// The translator's profile's `limits().max_compute_shared_memory_size`.
     max_compute_shared_memory_size: u32,
     /// The profile's `push_window()`.
@@ -2286,12 +2289,19 @@ struct RtForms<'a> {
     subgroups: &'a dyn std::fmt::Debug,
     /// rt's `has_unified_memory()`.
     unified_memory: bool,
+    /// rt's floor's `driver_bugs`, the rows of its driver-bug table that apply to the device's
+    /// driver: empty on most devices.
+    driver_bugs: &'a [rt::floor::DriverBug],
 }
 
 impl<'a> RtForms<'a> {
     /// The answers of `device`, of rt's floor answers `floor`, whose `has_unified_memory()` is
     /// `unified_memory`: read from what rt keeps, with no call into the driver.
-    fn of(floor: &rt::floor::Capabilities, device: &'a rt::Device, unified_memory: bool) -> Self {
+    fn of(
+        floor: &'a rt::floor::Capabilities,
+        device: &'a rt::Device,
+        unified_memory: bool,
+    ) -> Self {
         // Each name is its field's, so the line says the name rt's code reads.
         macro_rules! named {
             ($($field:ident),*) => { [$((stringify!($field), floor.$field)),*] };
@@ -2311,12 +2321,14 @@ impl<'a> RtForms<'a> {
                 feedback_loop,
                 tile_image_color_read,
                 unified_layouts,
-                pipeline_libraries
+                pipeline_libraries,
+                raster_order
             ),
             max_compute_shared_memory_size: profile.limits().max_compute_shared_memory_size,
             push_window: profile.push_window(),
             subgroups: profile.subgroups(),
             unified_memory,
+            driver_bugs: &floor.driver_bugs,
         }
     }
 }
@@ -2331,11 +2343,12 @@ impl std::fmt::Display for RtForms<'_> {
         write!(
             f,
             "; profile: max_compute_shared_memory_size {}, push_window {}, subgroups {:?}; \
-             unified_memory {}",
+             unified_memory {}; driver_bugs {:?}",
             self.max_compute_shared_memory_size,
             self.push_window,
             self.subgroups,
-            self.unified_memory
+            self.unified_memory,
+            self.driver_bugs
         )
     }
 }
@@ -3962,7 +3975,8 @@ mod tests {
     }
 
     /// The line of the answers rt chose its forms on gives each floor answer by its name, in
-    /// order, then the profile's, then whether memory is unified, on one line.
+    /// order, then the profile's, then whether memory is unified, then the driver bugs rt works
+    /// around, on one line.
     #[test]
     fn the_forms_line_names_each_answer() {
         let forms = RtForms {
@@ -3979,12 +3993,14 @@ mod tests {
                 ("feedback_loop", false),
                 ("tile_image_color_read", false),
                 ("unified_layouts", true),
-                ("pipeline_libraries", true),
+                ("pipeline_libraries", false),
+                ("raster_order", true),
             ],
             max_compute_shared_memory_size: 65536,
             push_window: 256,
             subgroups: &[32_u32, 64],
             unified_memory: false,
+            driver_bugs: &[rt::floor::DriverBug::PipelineLibraries],
         };
         assert_eq!(
             forms.to_string(),
@@ -3992,9 +4008,9 @@ mod tests {
              buffer_int64_atomics true, shared_int64_atomics false, float64 true, \
              maximal_reconvergence false, subgroup_uniform_control_flow true, \
              texel_offset_operand false, attachment_reads true, feedback_loop false, \
-             tile_image_color_read false, unified_layouts true, pipeline_libraries true; profile: \
-             max_compute_shared_memory_size 65536, \
-             push_window 256, subgroups [32, 64]; unified_memory false"
+             tile_image_color_read false, unified_layouts true, pipeline_libraries false, \
+             raster_order true; profile: max_compute_shared_memory_size 65536, push_window 256, \
+             subgroups [32, 64]; unified_memory false; driver_bugs [PipelineLibraries]"
         );
     }
 
