@@ -213,12 +213,24 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
     (yoe + era * 400 + u64::from(month <= 2), month, day)
 }
 
-/// Writes `line`, a whole line with its newline, on stderr after its time ([`LineTime::now`]) and
-/// a space, in one write, so it never interleaves with another thread's: how each line of the
-/// library's reaches stderr (the module docs).
-pub fn write_stderr(line: &str) {
-    let timed = format!("{} {line}", LineTime::now());
-    let _ = std::io::stderr().write_all(timed.as_bytes());
+/// Writes `lines`, whole lines with their newlines, one or several, on stderr, each after their
+/// time ([`LineTime::now`]) and a space ([`timed`]), in one write, so they never interleave with
+/// another thread's: how each line of the library's reaches stderr (the module docs).
+pub fn write_stderr(lines: &str) {
+    let _ = std::io::stderr().write_all(timed(LineTime::now(), lines).as_bytes());
+}
+
+/// `lines`, each after `time` and a space: a block of several lines, which one write puts on
+/// stderr, gets the time on each, so every line starts with it.
+fn timed(time: LineTime, lines: &str) -> String {
+    let time = time.to_string();
+    let mut out = String::with_capacity(lines.len().saturating_add(time.len()));
+    for line in lines.split_inclusive('\n') {
+        out.push_str(&time);
+        out.push(' ');
+        out.push_str(line);
+    }
+    out
 }
 
 /// The shape of a line's time and the space after it ([`write_stderr`]), `0` for a digit.
@@ -1149,8 +1161,9 @@ mod tests {
     }
 
     /// A line's time is UTC to the microsecond, as QEMU's `-msg timestamp=on` shows its own
-    /// lines', with the fraction always shown; a reader finds a line's text past it, and reads a
-    /// line with no time, or a time of another form, whole
+    /// lines', with the fraction always shown, and a block of lines written at once has it on
+    /// each line; a reader finds a line's text past it, and reads a line with no time, or a time
+    /// of another form, whole
     #[test]
     fn a_lines_time_is_utc_to_the_microsecond() {
         let at = |secs: u64, us: u32| LineTime(Duration::new(secs, us * 1_000)).to_string();
@@ -1163,6 +1176,15 @@ mod tests {
         assert_eq!(now.len(), 27, "{now}");
         let line = format!("{now} reims-vgpu: fatal: a death\n");
         assert_eq!(untimed(&line), "reims-vgpu: fatal: a death\n");
+        let when = LineTime(Duration::new(1_797_060_694, 26_882_000));
+        let stamp = "2026-12-12T07:31:34.026882Z";
+        assert_eq!(
+            timed(when, "reims-vgpu: a\nreims-vgpu: b\n"),
+            format!("{stamp} reims-vgpu: a\n{stamp} reims-vgpu: b\n"),
+            "a block's every line"
+        );
+        assert_eq!(timed(when, "x"), format!("{stamp} x"));
+        assert_eq!(timed(when, ""), "");
         for whole in [
             "reims-vgpu: fatal: a death",
             "2026-12-12T07:31:34Z qemu: a line of QEMU's at a whole second",
