@@ -2252,16 +2252,14 @@ mod tests {
     }
 
     /// `--remove-usb-rule` removes the rule file only where it holds an install's lines alone, an
-    /// older install's or this one's: one the user added lines to stays as it is, the script
-    /// naming those lines and ending before its `sudo rm`. scripts/install-ctl.sh's
-    /// `usb_rule_foreign`, which tells them, run by bash with the script's own rule lines.
+    /// older install's or this one's: one the user added lines to stays as it is.
+    /// scripts/install-ctl.sh's `usb_rule_foreign`, which tells them, run by bash with the
+    /// script's own rule lines.
     #[cfg(unix)]
     #[test]
     fn the_rule_file_is_removed_only_where_it_holds_an_installs_lines_alone() {
         let script = include_str!("../../../scripts/install-ctl.sh");
-        let start = script.find("usb_rule_file=").unwrap();
-        let end = start + script[start..].find("\n}\n").unwrap() + 3;
-        let defined = &script[start..end];
+        let defined = script_part(script, "usb_rule_file=", "}");
         assert!(defined.contains("usb_rule_foreign() {"), "{defined}");
         let s = Sysfs::new("rule-file");
         let file = s.0.join("70-reims-ctl-usb.rules");
@@ -2270,7 +2268,7 @@ mod tests {
             std::fs::write(&file, lines.join("\n") + "\n").unwrap();
             let out = std::process::Command::new("bash")
                 .arg("-c")
-                .arg(format!("{defined}usb_rule_foreign \"$1\""))
+                .arg(format!("{defined}\nusb_rule_foreign \"$1\""))
                 .arg("bash")
                 .arg(&file)
                 .output()
@@ -2283,12 +2281,98 @@ mod tests {
         let mine = r#"KERNEL=="udmabuf", GROUP="kvm", MODE="0660""#;
         let edited = foreign(&[header, UDEV_RULE, mine, UDEV_HOLD_RULE]);
         assert_eq!(edited, format!("{mine}\n"));
-        // The removal ends on such lines before it removes anything.
-        let remove = &script[script.find("if [[ $REMOVE_USB_RULE == 1 ]]").unwrap()..];
-        let at = |text: &str| remove.find(text).unwrap();
-        assert!(at("if [[ -n $foreign ]]") < at("exit 1"), "{remove}");
-        let rm = at("sudo rm -f -- \"$usb_rule_file\"");
-        assert!(at("exit 1") < rm, "{remove}");
+    }
+
+    /// The text of scripts/install-ctl.sh from `from` to the end of the first line after it that
+    /// is `to` alone.
+    #[cfg(unix)]
+    fn script_part<'a>(script: &'a str, from: &str, to: &str) -> &'a str {
+        let start = script.find(from).unwrap();
+        let end = script[start..].find(&format!("\n{to}\n")).unwrap();
+        &script[start..start + end + 1 + to.len()]
+    }
+
+    /// `--remove-usb-rule` as scripts/install-ctl.sh runs it: its option parsing, its helpers, its
+    /// rule lines and its step, run by bash as the script runs them (`set -euo pipefail`), with
+    /// `sudo` and `id` standing in and no terminal. Off Linux, on macOS and in Windows' MSYS2, it
+    /// says there is nothing to remove and exits 0, running nothing after it, `--yes` or not. On
+    /// Linux it removes an install's rule file through sudo only with `--yes` (or a yes at a
+    /// terminal), and then reloads udev's rules; it keeps a file the user added lines to, naming
+    /// them and exiting 1, and says where there is none.
+    #[cfg(unix)]
+    #[test]
+    fn remove_usb_rule_removes_an_installs_rule_file_on_linux_alone() {
+        let script = include_str!("../../../scripts/install-ctl.sh");
+        let parts = [
+            "set -euo pipefail",
+            script_part(script, "YES=0 UPDATE=0", "done"),
+            "echo \"parsed: $REMOVE_USB_RULE $YES $UPDATE $SKIP_QEMU\"",
+            "bold= red= yellow= green= off=",
+            script_part(script, "say() {", "}"),
+            script_part(script, "ask() {", "}"),
+            script_part(script, "usb_rule_file=", "}"),
+            "usb_rule_file=$RULE_FILE",
+            "sudo() { echo \"sudo $*\"; }",
+            "id() { echo test; }",
+            "OS=$TEST_OS",
+            script_part(script, "if [[ $REMOVE_USB_RULE == 1 ]]", "fi"),
+            "echo ran-on-after-the-step",
+        ];
+        let s = Sysfs::new("remove-rule");
+        let file = s.0.join("70-reims-ctl-usb.rules");
+        let run = |os: &str, args: &[&str]| {
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(parts.join("\n"))
+                .arg("bash")
+                .args(args)
+                .env("RULE_FILE", &file)
+                .env("TEST_OS", os)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            (out.status.code(), format!("{stdout}{stderr}"))
+        };
+        let header = "# reims-ctl: USB devices for VMs (reims-ctl usb --help)";
+        let installed = format!("{header}\n{UDEV_RULE}\n{UDEV_HOLD_RULE}\n");
+        std::fs::write(&file, &installed).unwrap();
+        let off = "==> There's no udev rule to remove: an install writes one on Linux alone\n";
+        let asks: [&[&str]; 2] = [&["--remove-usb-rule"], &["--remove-usb-rule", "--yes"]];
+        for os in ["Darwin", "MINGW64_NT-10.0-26100"] {
+            for args in asks {
+                let (code, text) = run(os, args);
+                assert_eq!(code, Some(0), "{text}");
+                let parsed = format!("parsed: 1 {} 0 0\n", args.len() - 1);
+                assert_eq!(text, parsed + off);
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), installed);
+        // Not asked to remove it: kept.
+        let (code, text) = run("Linux", &["--remove-usb-rule"]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(text.contains("==> Kept "), "{text}");
+        assert!(!text.contains("sudo"), "{text}");
+        // Asked to.
+        let (code, text) = run("Linux", &["--remove-usb-rule", "--yes"]);
+        assert_eq!(code, Some(0), "{text}");
+        let shown = file.display();
+        let removed = format!("sudo rm -f -- {shown}\nsudo udevadm control --reload\n");
+        assert!(text.contains(&removed), "{text}");
+        assert!(!text.contains("ran-on-after-the-step"), "{text}");
+        // A line of the user's in it.
+        let mine = r#"KERNEL=="udmabuf", GROUP="kvm", MODE="0660""#;
+        std::fs::write(&file, format!("{installed}{mine}\n")).unwrap();
+        let (code, text) = run("Linux", &["--remove-usb-rule", "--yes"]);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains(mine), "{text}");
+        assert!(!text.contains("sudo"), "{text}");
+        // None there.
+        std::fs::remove_file(&file).unwrap();
+        let (code, text) = run("Linux", &["--remove-usb-rule"]);
+        assert_eq!(code, Some(0), "{text}");
+        let none = format!("==> There's no {shown} to remove\n");
+        assert!(text.ends_with(&none), "{text}");
     }
 
     /// The line that keeps usbmuxd off a device, read as udev reads it (`rule_matches`): it
