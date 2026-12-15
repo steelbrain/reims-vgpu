@@ -615,7 +615,7 @@ use std::sync::{Arc, OnceLock};
 use ash::vk;
 use metal2vulkan_runtime as rt;
 
-use crate::core::platform::caps::{DeviceCaps, IdentityCaps, SAMPLE_COUNTS};
+use crate::core::platform::caps::{DeviceCaps, IdentityCaps, SAMPLE_COUNTS, SDK_PIXEL_FORMATS};
 use crate::core::platform::device::{
     GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator, SettleBounds, Settled,
 };
@@ -2611,6 +2611,17 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         "{}",
         RtForms::of(floor, &device, facts.unified_memory)
     );
+    if log::log_enabled!(target: ALIGNMENTS_TARGET, log::Level::Debug) {
+        let linear: Vec<(u64, Option<u64>)> = (SDK_PIXEL_FORMATS.iter())
+            .map(|&format| (format, linear_alignment(&device, format)))
+            .collect();
+        let (largest, row) = (facts.linear_alignment_largest, facts.linear_alignment_bgra8);
+        log::debug!(
+            target: ALIGNMENTS_TARGET,
+            "{}",
+            alignments_line(&linear, largest, row.unwrap_or(0))
+        );
+    }
     // The driver's answers to a video plane's import queries, for the diagnostic lines
     // (`super::d3d11_surface`, "The import's answers").
     #[cfg(windows)]
@@ -2974,6 +2985,46 @@ fn facts(
 fn linear_alignment(device: &rt::Device, format: u64) -> Option<u64> {
     let pf = crate::gpu::runtime_pixel_format(format)?;
     device.minimum_linear_texture_alignment(pf).ok()
+}
+
+/// The target of the line of the alignments the device answers the guest ([`alignments_line`]).
+const ALIGNMENTS_TARGET: &str = "reims_vgpu_vulkan::rt_platform::alignments";
+
+/// The guest bundle's own `iosurfaceTextureAlignmentBytes`, Metal's 16, which it answers in place
+/// of the platform's (reims-vgpu's `graphics::device_info`, the bundle's
+/// `kRgfxIOSurfaceTextureAlignmentBytes`).
+const BUNDLE_IOSURFACE_TEXTURE_ALIGNMENT: u64 = 16;
+
+/// The line of the alignments the device answers the guest, which [`open`] logs at debug under
+/// [`ALIGNMENTS_TARGET`], once a device: each SDK pixel format's
+/// `minimumLinearTextureAlignmentForPixelFormat:`, rt's, `linear` (none where rt refuses the
+/// format), the formats by their raw values grouped by their answer; the device's
+/// `linearTextureAlignmentBytes`, `deviceLinearTextureAlignmentBytes` and the platform's IOSurface
+/// alignments, the largest of those, `largest` ([`Facts::linear_alignment_largest`]); the
+/// IOSurface row alignment the device info carries, BGRA8's, `row` (0 where rt refuses it); and the
+/// bundle's own `iosurfaceTextureAlignmentBytes`. A diagnostic: a walk's log then says what each
+/// answer was on its card.
+fn alignments_line(linear: &[(u64, Option<u64>)], largest: u64, row: u64) -> String {
+    let mut by_answer: std::collections::BTreeMap<u64, Vec<String>> = Default::default();
+    let mut refused = Vec::new();
+    for &(format, answer) in linear {
+        match answer {
+            Some(answer) => by_answer.entry(answer).or_default().push(format.to_string()),
+            None => refused.push(format.to_string()),
+        }
+    }
+    let mut groups: Vec<String> = (by_answer.iter())
+        .map(|(answer, formats)| format!("{answer} for {}", formats.join(", ")))
+        .collect();
+    if !refused.is_empty() {
+        groups.push(format!("none for {}", refused.join(", ")));
+    }
+    format!(
+        "the alignments the guest is answered: linear texture alignment by pixel format: {}; the \
+         device's linear texture alignment {largest}; the IOSurface row alignment {row}; the \
+         bundle's IOSurface texture alignment {BUNDLE_IOSURFACE_TEXTURE_ALIGNMENT}",
+        groups.join("; ")
+    )
 }
 
 /// rt's `minimumTextureBufferAlignmentForPixelFormat:` of the raw pixel format `format`, the
@@ -4373,6 +4424,31 @@ mod tests {
         let ceiling = crate::os::compile_helper::Limits::of_host().memory;
         assert_ne!(ceiling, 0);
         assert_eq!(options.stage_memory_ceiling, ceiling);
+    }
+
+    /// The line of the alignments the guest is answered groups the formats by their linear
+    /// alignment, those rt refuses last, then gives the device-wide answer, the IOSurface row
+    /// alignment and the bundle's own ([`alignments_line`]).
+    #[test]
+    fn the_alignments_line_groups_the_formats_by_their_answer() {
+        let linear = [
+            (10, Some(256)),
+            (70, Some(256)),
+            (80, Some(256)),
+            (115, Some(1024)),
+            (125, Some(512)),
+            (500, None),
+            (501, None),
+        ];
+        assert_eq!(
+            alignments_line(&linear, 1024, 256),
+            "the alignments the guest is answered: linear texture alignment by pixel format: 256 \
+             for 10, 70, 80; 512 for 125; 1024 for 115; none for 500, 501; the device's linear \
+             texture alignment 1024; the IOSurface row alignment 256; the bundle's IOSurface \
+             texture alignment 16"
+        );
+        let one = alignments_line(&[(80, Some(128))], 128, 128);
+        assert!(one.contains("format: 128 for 80; the"), "{one}");
     }
 
     /// The line of the answers rt chose its forms on gives each floor answer by its name, in
