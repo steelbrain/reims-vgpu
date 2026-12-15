@@ -9,10 +9,10 @@ Its objects are two devices:
   `reims-graphics-pci` (`vendor/qemu/hw/display/reims-graphics-pci.c`) is its host, in C
   ([qemu.md](qemu.md), "The reims-graphics device"). The device's wire protocol, what the guest
   sees, is [graphics-kext/design.md](graphics-kext/design.md);
-- the Wi-Fi chip model (`rvg_wireless_device_*`), a PCIe Wi-Fi chip that the guest's own Wi-Fi
-  driver drives, with the chip's firmware side answered by the library
-  (`crates/reims-vgpu-wireless`). QEMU's `reims-wlan-pci` (`vendor/qemu/hw/net/reims-wlan-pci.c`)
-  is its host;
+- the Wi-Fi chip model (`rvg_wireless_device_*`), a PCIe Wi-Fi chip for the guest's own Wi-Fi
+  driver, which binds it but does not yet start it, with the chip's firmware side answered by the
+  library (`crates/reims-vgpu-wireless`). QEMU's `reims-wlan-pci`
+  (`vendor/qemu/hw/net/reims-wlan-pci.c`) is its host;
 - the Bluetooth controller model (`rvg_bluetooth_device_*`), a controller behind a serial port
   that the guest's own Bluetooth stack drives over H4, with the controller's answers given by the
   library (`crates/reims-vgpu-wireless`'s `bluetooth` module). QEMU's `reims-bt-uart`

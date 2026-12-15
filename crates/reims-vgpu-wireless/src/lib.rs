@@ -1,5 +1,5 @@
-//! The Wi-Fi chip model: a PCIe Wi-Fi chip of the full-MAC kind, which the guest's own Wi-Fi
-//! driver attaches to, downloads its firmware into and then drives over message rings. The chip's
+//! The Wi-Fi chip model: a PCIe Wi-Fi chip of the full-MAC kind, made for the guest's own Wi-Fi
+//! driver to attach to, download its firmware into and then drive over message rings. The chip's
 //! 802.11 work (scans, joins, keys) is its firmware's, so a full-MAC chip's host interface carries
 //! requests and Ethernet frames, not 802.11 frames: the model is the chip's firmware side, and
 //! answers those requests itself.
@@ -22,6 +22,10 @@
 //! Every request the driver makes of the firmware side is counted by its name ([`requests`]):
 //! the control requests by number, the variables it gets and sets by name, the ring messages by
 //! type, the frames it hands down by their Ethernet type. No payload is logged or kept.
+//!
+//! Not done yet: the guest's driver binds the chip but does not start it. It stops before the
+//! chip's firmware comes up, so the guest has no Wi-Fi interface, and no guest has yet driven the
+//! rings or the firmware side's answers.
 //!
 //! The model runs on the caller's thread, inside each call, under the device's one lock; it calls
 //! the host back ([`Host`]) synchronously, on that thread, inside the call.
