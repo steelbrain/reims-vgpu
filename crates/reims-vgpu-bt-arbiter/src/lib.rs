@@ -31,6 +31,8 @@
 //!   the other stack, and puts it back after;
 //! - R's ACL data buffers are split between the stacks, each told its share and given its own
 //!   handles' completions, so R never holds more than it has ([`buffers`]);
+//! - R's synchronous links get the USB alternate setting btusb would take for them, asked of
+//!   R's driver as they come and go ([`sco`]);
 //! - what may never reach R from either stack, whatever it sends, is refused by class
 //!   ([`classify`]): vendor commands (a patch download among them) and the writes of the
 //!   controller's stored link keys.
@@ -70,6 +72,7 @@ pub mod owners;
 #[cfg(test)]
 mod rig;
 pub mod scan;
+pub mod sco;
 #[cfg(test)]
 mod virt;
 

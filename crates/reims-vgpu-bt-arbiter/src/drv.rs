@@ -10,7 +10,8 @@
 //! Altsettings, drivers/bluetooth/btusb.c:3997-4027). The driver-specific commands mean what each
 //! driver makes them mean (hci_drv.h), so only btusb is asked btusb's. Where R has alternate
 //! settings and not wideband speech's, the stacks are told R has no transparent SCO
-//! ([`narrowband`]).
+//! ([`narrowband`]). As R's synchronous links come and go, btusb is asked to switch R's
+//! isochronous interface to the setting they want ([`crate::sco`]).
 //!
 //! What the arbiter keeps of the answers has a fixed size: the driver's state and a set of at
 //! most seven settings in a byte.
@@ -48,6 +49,9 @@ pub const WIDEBAND: u8 = 1 << 6;
 
 /// What a driver packet from R that answered no question in flight is counted as.
 pub const NO_QUESTION: &str = "a driver packet from R to no question, dropped";
+
+/// What btusb's failure of a Switch Altsetting is counted as.
+pub const SWITCH_FAILED: &str = "a Switch Altsetting R's driver failed";
 
 /// The H4 bytes of the driver command `opcode` with `params`: its opcode and its parameters'
 /// length, two bytes each, then the parameters.
@@ -159,7 +163,8 @@ impl Driver {
     }
 
     /// The driver packet `bytes` from R: the next question for R's driver, if there is one. Err
-    /// names a packet that answers no question in flight, which changes nothing.
+    /// names what is counted, which changes nothing: a packet that answers no question in
+    /// flight, or btusb's failure of a Switch Altsetting.
     pub fn answered(&mut self, bytes: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
         let Some(a) = answer(bytes) else {
             return Err(NO_QUESTION);
@@ -177,6 +182,8 @@ impl Driver {
                 *self = Driver::Known((a.status == SUCCESS).then(|| alts(a.data)));
                 Ok(None)
             }
+            (Driver::Known(Some(_)), SWITCH_ALTSETTING) if a.status == SUCCESS => Ok(None),
+            (Driver::Known(Some(_)), SWITCH_ALTSETTING) => Err(SWITCH_FAILED),
             _ => Err(NO_QUESTION),
         }
     }

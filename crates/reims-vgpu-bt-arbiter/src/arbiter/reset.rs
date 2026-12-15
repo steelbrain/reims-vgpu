@@ -5,7 +5,8 @@
 //! hears:
 //! - its links end: each is disconnected with reason 0x15, as for a device powering off
 //!   (volume 1, part F), and is forgotten: R's events and data for it go to neither stack, and
-//!   its Disconnection Complete frees it. Its packets still on R count against the stack's
+//!   its Disconnection Complete frees it; the host's synchronous links go so too, before the
+//!   ACL links they ride on ([`crate::sco`]). Its packets still on R count against the stack's
 //!   share until R frees them, so the stack's packets past its room meanwhile are held, in
 //!   order, and its packets held before go ([`crate::buffers`]);
 //! - its create that waits here ends; one on R is cancelled, and its completion goes to
@@ -63,6 +64,8 @@ pub(super) const POWER_OFF: u8 = 0x15;
 
 /// Connection Complete's link type of an ACL link (volume 4, part E, 7.7.3).
 const ACL_LINK: u8 = 0x01;
+/// Connection Complete's link type of a SCO link.
+const SCO_LINK: u8 = 0x00;
 
 /// The kind counted where R refused the Disconnect of a link a stack's Reset ended.
 pub(super) const DISCONNECT_REFUSED: &str = "R refused the Disconnect of a link a Reset ended";
@@ -140,6 +143,7 @@ impl Arbiter {
         *self.seeking.get_mut(stack) = None;
         if stack == Stack::Host {
             self.host_since = None;
+            self.sco.forget_all();
         }
         *self.scans.get_mut(stack) = StackScan::new(self.config.seen);
         self.rescan();
@@ -206,7 +210,12 @@ impl Arbiter {
     /// The Disconnect of the next link `stack` forgot whose Disconnect has not gone, put in
     /// its plans with no answer for it: true where there was one.
     pub(super) fn disconnect_forgotten(&mut self, stack: Stack) -> bool {
-        let Some(handle) = self.buffers.to_disconnect(stack) else {
+        // The host's synchronous links go first, before the ACL links they ride on.
+        let sco = match stack {
+            Stack::Host => self.sco.to_disconnect(),
+            Stack::Guest => None,
+        };
+        let Some(handle) = sco.or_else(|| self.buffers.to_disconnect(stack)) else {
             return false;
         };
         let [lo, hi] = handle.to_le_bytes();
@@ -226,13 +235,14 @@ impl Arbiter {
     /// The stack R's events and data for `handle` go to: its owner, or neither where its link
     /// was forgotten.
     pub(super) fn to_of(&self, handle: u16) -> Option<Stack> {
-        let forgotten = self.buffers.forgotten(handle);
+        let forgotten = self.buffers.forgotten(handle) || self.sco.forgotten(handle);
         (!forgotten).then(|| self.owners.owner(handle))
     }
 
     /// Whether `stack` may name `handle`: it owns it, and its link was not forgotten.
     pub(super) fn may_name(&self, stack: Stack, handle: u16) -> bool {
-        self.owners.may_name(stack, handle) && !self.buffers.forgotten(handle)
+        let forgotten = self.buffers.forgotten(handle) || self.sco.forgotten(handle);
+        self.owners.may_name(stack, handle) && !forgotten
     }
 
     /// What `step`'s answer changed in the host's classic create: R took the host's Create
@@ -246,18 +256,22 @@ impl Arbiter {
     }
 
     /// R's Connection Complete (volume 4, part E, 7.7.3: the status, the handle, the peer's
-    /// address, then the link type): an ACL link is one of R's, and the host's classic create
-    /// to the peer has ended. Where the host's Reset cancelled that create, or the host resets
-    /// now, it goes to neither stack, and an ACL link it made is forgotten (a synchronous one
-    /// ends with its ACL link); else it is the host's.
+    /// address, then the link type): an ACL link is one of R's, a SCO link one of its
+    /// synchronous links ([`crate::sco`]), and the host's classic create to the peer has ended.
+    /// Where the host's Reset cancelled that create, or the host resets now, it goes to neither
+    /// stack, and a link it made is forgotten; else it is the host's.
     pub(super) fn classic_completed(&mut self, event: Event) {
         let p = &event.params;
         let success = hci::u8_at(p, 0) == hci::SUCCESS;
         let handle = hci::handle_at(p, 1);
         let peer: [u8; 6] = take(p.get(3..).unwrap_or(&[]));
         let link = success && hci::u8_at(p, 9) == ACL_LINK;
+        let sco = success && hci::u8_at(p, 9) == SCO_LINK;
         if link {
             self.opened(handle, false);
+        }
+        if sco {
+            self.sco_opened(handle, self.sco.legacy_air());
         }
         if self.classic_create == Some(peer) {
             self.classic_create = None;
@@ -269,6 +283,9 @@ impl Arbiter {
         if cancelled || self.resetting(Stack::Host) {
             if link {
                 self.forget(handle, Stack::Host);
+            }
+            if sco {
+                self.sco.forget(handle);
             }
             return;
         }

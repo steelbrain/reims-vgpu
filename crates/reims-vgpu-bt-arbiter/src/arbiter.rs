@@ -51,11 +51,13 @@ use crate::init::Init;
 use crate::lists::{List, MAX_LIST};
 use crate::owners::{MAX_OWNED, Owners};
 use crate::scan;
+use crate::sco::Sco;
 
 mod holding;
 mod le;
 mod reset;
 mod scanning;
+mod sco;
 
 /// One of the arbiter's three ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -449,6 +451,9 @@ pub struct Arbiter {
     /// R's links and the packets each stack has on R for them, its buffers split as the claims
     /// say once the init ended; at most [`Config::owners`] links.
     buffers: Buffers,
+    /// R's synchronous links, its voice setting and the alternate setting last asked of its
+    /// driver ([`crate::sco`]); at most [`Config::owners`] links.
+    sco: Sco,
     /// Why R could not be shared, if it could not.
     refused: Option<&'static str>,
     counts: Counts,
@@ -550,6 +555,7 @@ impl Arbiter {
             driver,
             claims: None,
             buffers: Buffers::new(Shares::default(), 0),
+            sco: Sco::new(config.owners),
             refused: None,
             counts: Counts::default(),
             now: 0,
@@ -705,6 +711,9 @@ impl Arbiter {
         match kind {
             hci::COMMAND => self.command(stack, Command::parse(bytes)),
             hci::ACL => self.stack_data(stack, bytes),
+            hci::SCO if stack == Stack::Host && self.sco.forgotten(hci::handle_at(bytes, 0)) => {
+                self.counts.note(sco::SCO_ENDED);
+            }
             hci::SCO | hci::ISO => match stack {
                 Stack::Host => {
                     self.send(End::Real, h4::packet(kind, bytes));
@@ -1177,7 +1186,13 @@ impl Arbiter {
                     self.send(to.end(), h4::packet(kind, bytes));
                 }
             }
-            hci::SCO | hci::ISO => {
+            hci::SCO => {
+                // A link the host's Reset ended goes to neither stack.
+                if !self.sco.forgotten(hci::handle_at(bytes, 0)) {
+                    self.send(End::Host, h4::packet(kind, bytes));
+                }
+            }
+            hci::ISO => {
                 self.send(End::Host, h4::packet(kind, bytes));
             }
             h4::DRV => match self.driver.answered(bytes) {
@@ -1201,6 +1216,7 @@ impl Arbiter {
             hci::LE_META => self.le_event(event.params),
             hci::NUMBER_OF_COMPLETED_PACKETS => self.completed(&event.params),
             hci::CONNECTION_COMPLETE => self.classic_completed(event),
+            hci::SYNC_CONNECTION_COMPLETE => self.sync_completed(event),
             _ => {
                 let handle = handle_of(&event);
                 let to = handle.map_or(Some(Stack::Host), |h| self.to_of(h));
@@ -1214,6 +1230,9 @@ impl Arbiter {
                     self.release_held();
                     self.held.remove(&h);
                     self.ended_first.remove(&h);
+                    if self.sco.closed(h) {
+                        self.switch_setting();
+                    }
                 }
                 if let Some(to) = to {
                     self.send(to.end(), event.h4());
@@ -1288,6 +1307,10 @@ impl Arbiter {
         } else {
             (hci::u8_at(&event.params, 0), &[][..])
         };
+        if status == hci::SUCCESS {
+            // R's voice setting, which the setting for its synchronous links follows.
+            self.sco.answered(opcode, &step.command.params, returns);
+        }
         if step.then == Then::Init {
             if let Some(init) = self.init.as_mut()
                 && let Err(why) = init.answered(status, returns)

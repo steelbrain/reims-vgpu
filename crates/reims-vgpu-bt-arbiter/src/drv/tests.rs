@@ -1,6 +1,6 @@
 use super::{
-    Driver, NAME, NO_QUESTION, READ_INFO, SUPPORTED_ALTSETTINGS, SWITCH_ALTSETTING, alts, command,
-    narrowband,
+    Driver, NAME, NO_QUESTION, READ_INFO, SUPPORTED_ALTSETTINGS, SWITCH_ALTSETTING, SWITCH_FAILED,
+    alts, command, narrowband,
 };
 use reims_vgpu_wireless::bluetooth::h4;
 
@@ -126,4 +126,18 @@ fn narrowband_where_r_has_settings_and_not_6() {
     assert!(!narrowband(Some(0b0100_0000)));
     assert!(!narrowband(Some(0)));
     assert!(!narrowband(None));
+}
+
+/// A Switch Altsetting's answer is taken once btusb told R's settings, and its failure counted;
+/// a driver that told none answers no question with one.
+#[test]
+fn a_switch_answer_is_taken_and_its_failure_counted() {
+    let mut d = Driver::Known(Some(0b0111_1111));
+    assert_eq!(d.answered(&status(SWITCH_ALTSETTING, 0)), Ok(None));
+    let failed = d.answered(&status(SWITCH_ALTSETTING, 0x03));
+    assert_eq!(failed, Err(SWITCH_FAILED));
+    assert_eq!(d, Driver::Known(Some(0b0111_1111)));
+    let mut other = Driver::Known(None);
+    let stray = other.answered(&status(SWITCH_ALTSETTING, 0));
+    assert_eq!(stray, Err(NO_QUESTION));
 }
