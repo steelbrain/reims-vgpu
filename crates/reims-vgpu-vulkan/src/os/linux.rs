@@ -29,7 +29,7 @@ pub use device_lend::{
 pub(crate) use device_lend::{dma_bufs_of_host, through_dma_bufs};
 #[cfg(target_env = "gnu")]
 pub use heap_trim::make_ended;
-pub use hints::{WAKE_SLICE_NS, ask_wake_slice, keep_kernel_slice, with_kernel_slice};
+pub use hints::{WAKE_SLICE_NS, ask_wake_slice, keep_kernel_slice};
 #[cfg(test)]
 pub(crate) use import::{FreshImports, imports_need_files, several_dma_bufs_refused};
 pub(crate) use import::{learn_dma_buf_granule, views_need_files, views_past_one_dma_buf};

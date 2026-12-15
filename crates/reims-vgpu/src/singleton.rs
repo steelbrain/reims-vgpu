@@ -33,9 +33,9 @@ pub fn platform() -> Arc<RtPlatform> {
             #[cfg(target_os = "linux")]
             log::info!(
                 "on the guest's wake path, QEMU's KVM vCPU threads and main loop and the device's \
-                 control, ring 0, queue, refresh and UI threads and rt's submit and completion \
-                 threads ask the scheduler for a {} us CPU slice; the lane, compile, into-pages \
-                 and decode workers' threads and the device's other threads keep its own",
+                 control, ring 0, queue and refresh threads and rt's submit and completion threads \
+                 ask the scheduler for a {} us CPU slice; the lane, compile, into-pages and decode \
+                 workers' threads, the UI thread and the device's other threads keep its own",
                 reims_vgpu_vulkan::os::WAKE_SLICE_NS / 1000
             );
             Arc::new(RtPlatform::new())

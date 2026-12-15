@@ -60,14 +60,14 @@
 //! A thread on the guest's wake path, where a late wake is a late frame or a late answer, asks
 //! the kernel for the shortest CPU slice it grants a fair task ([`WAKE_SLICE_NS`], 100 us) as it
 //! starts ([`ask_wake_slice`]): the device's control, ring 0, queue and refresh threads
-//! (`reims_vgpu_graphics::threads::on_start`, which `reims-vgpu` sets), the UI thread once SDL's
-//! video has started, running the work posted to it with the kernel's slice, since a window's
-//! opening starts a driver's threads ([`with_kernel_slice`]), and the
+//! (`reims_vgpu_graphics::threads::on_start`, which `reims-vgpu` sets), and the
 //! threads that run a command buffer's handlers, which post onto the guest's queues and raise its
 //! interrupt: rt's submit thread, from the first scheduled handler it runs, and rt's completion
 //! thread and the platform's `reims-vgpu.rt-handed-on`, from the first completed handler each
 //! runs (`rt_platform::command`'s commit and `hand_on`). QEMU's KVM vCPU
-//! threads and its main loop ask the same in QEMU. The lane, compile, into-pages and decode
+//! threads and its main loop ask the same in QEMU. The UI thread keeps the kernel's slice: a
+//! window's opening there loads the Vulkan library, whose drivers start threads of their own that
+//! would inherit it. The lane, compile, into-pages and decode
 //! workers' threads do long work and keep the kernel's slice: a short one would make them preempt
 //! and be preempted far more often, and no waiter feels their wakes. A thread inherits its
 //! creator's slice (measured below), so those threads, every thread the platform starts and the
@@ -248,20 +248,6 @@ pub fn ask_wake_slice() {
             "{class} threads keep the scheduler's CPU slice: sched_setattr refused {asked} us ({e})"
         ),
     }
-}
-
-/// Runs `f` with the kernel's own CPU slice on a thread that asked for the wake slice, then asks
-/// for the wake slice again; on any other thread, just runs `f`. The threads a driver or SDL
-/// starts inside `f` (a window's opening loads the Vulkan library, whose drivers start threads of
-/// their own) inherit the kernel's slice, not the wake slice (the module doc, "The wake slice").
-pub fn with_kernel_slice<R>(f: impl FnOnce() -> R) -> R {
-    if !ASKED.with(Cell::get) {
-        return f();
-    }
-    let _ = set_slice(0);
-    let made = f();
-    let _ = set_slice(WAKE_SLICE_NS);
-    made
 }
 
 /// The calling thread's ID, as `/proc/<pid>/task` lists it.
@@ -506,36 +492,6 @@ mod tests {
         assert_eq!(wake.sched_runtime, WAKE_SLICE_NS);
         assert_eq!(lane.sched_runtime, kernels);
         assert_eq!(platform.sched_runtime, kernels);
-    }
-
-    /// A thread a driver starts while a wake path thread runs work with the kernel's slice runs
-    /// with the kernel's slice, and the wake path thread has the wake slice again after it
-    #[test]
-    fn a_thread_started_inside_with_kernel_slice_runs_with_the_kernels_slice() {
-        let kernels = (std::thread::Builder::new().spawn(read_back))
-            .unwrap()
-            .join()
-            .unwrap()
-            .sched_runtime;
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("reims-vgpu.ui".into())
-            .spawn(move || {
-                ask_wake_slice();
-                let (inside, driver) = with_kernel_slice(|| {
-                    let driver = (std::thread::Builder::new().spawn(read_back))
-                        .unwrap()
-                        .join()
-                        .unwrap();
-                    (read_back(), driver)
-                });
-                tx.send((inside, driver, read_back())).unwrap();
-            })
-            .unwrap();
-        let (inside, driver, after) = rx.recv_timeout(WAIT).unwrap();
-        assert_eq!(inside.sched_runtime, kernels);
-        assert_eq!(driver.sched_runtime, kernels);
-        assert_eq!(after.sched_runtime, WAKE_SLICE_NS);
     }
 
     /// A slice other than the wake slice, as a host's policy may give the process, stays on a

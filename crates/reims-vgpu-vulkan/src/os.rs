@@ -74,7 +74,7 @@ pub use host_os::make_ended;
 /// it grants, and one off it runs with the kernel's own slice in place of one it inherited, on
 /// Linux (`os/linux/hints.rs`, "The wake slice"); and the slice the first asks.
 #[cfg(target_os = "linux")]
-pub use host_os::{WAKE_SLICE_NS, ask_wake_slice, keep_kernel_slice, with_kernel_slice};
+pub use host_os::{WAKE_SLICE_NS, ask_wake_slice, keep_kernel_slice};
 /// The calling thread, one on the guest's wake path, keeps its scheduling: macOS and Windows take
 /// no request for a thread's CPU slice.
 #[cfg(not(target_os = "linux"))]
@@ -83,11 +83,6 @@ pub fn ask_wake_slice() {}
 /// no request for a thread's CPU slice.
 #[cfg(not(target_os = "linux"))]
 pub fn keep_kernel_slice() {}
-/// Runs `f`: macOS and Windows take no request for a thread's CPU slice.
-#[cfg(not(target_os = "linux"))]
-pub fn with_kernel_slice<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
 /// Each live thread of the process, its OS ID, name and CPU time, read at a host's ask for the
 /// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
 /// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
