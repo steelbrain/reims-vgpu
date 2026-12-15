@@ -213,6 +213,22 @@
 // The second of them (RVG_WIRELESS_CONFIG_WINDOW_A).
 #define RVG_WIRELESS_CONFIG_WINDOW_B 112
 
+// The PCI config registers through which the host's ACPI tables report each call the guest makes
+// to a method of the chip's node, which the host passes on (rvg_wireless_device_config_write):
+// first the call's argument count, here.
+#define RVG_WIRELESS_CONFIG_METHOD_ARGC 232
+
+// Then its arguments, one 32-bit register each from here, at most
+// RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS.
+#define RVG_WIRELESS_CONFIG_METHOD_ARGS 236
+
+// Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
+// call by name and arguments.
+#define RVG_WIRELESS_CONFIG_METHOD_NAME 252
+
+// How many arguments a call reports (RVG_WIRELESS_CONFIG_METHOD_ARGS).
+#define RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS 4
+
 // The graphics device.
 typedef struct RvgGraphicsDevice RvgGraphicsDevice;
 

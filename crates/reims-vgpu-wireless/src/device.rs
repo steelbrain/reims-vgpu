@@ -156,6 +156,9 @@ impl Device {
         if let Some(line) = chip.backplane.accesses.summary("registers") {
             log::info!(target: "reims_vgpu_wireless", "{line}");
         }
+        if let Some(line) = chip.backplane.methods.summary("ACPI methods") {
+            log::info!(target: "reims_vgpu_wireless", "{line}");
+        }
         if chip.memory.dropped_reads > 0 || chip.memory.late_writes > 0 {
             log::info!(
                 target: "reims_vgpu_wireless",
@@ -252,9 +255,11 @@ impl Chip {
             Firmware::new(config.identity, config.mac),
         );
         let accesses = std::mem::replace(&mut self.backplane.accesses, Requests::quiet());
+        let methods = std::mem::take(&mut self.backplane.methods);
         *self = Chip::new(config);
         self.firmware.requests = firmware.requests;
         self.backplane.accesses = accesses;
+        self.backplane.methods = methods;
     }
 
     /// Forgets the rings: the firmware stopped or restarted.

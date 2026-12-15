@@ -40,6 +40,22 @@ pub const RVG_WIRELESS_CONFIG_WINDOW_A: u32 = 0x80;
 /// The second of them (RVG_WIRELESS_CONFIG_WINDOW_A).
 pub const RVG_WIRELESS_CONFIG_WINDOW_B: u32 = 0x70;
 
+/// The PCI config registers through which the host's ACPI tables report each call the guest makes
+/// to a method of the chip's node, which the host passes on (rvg_wireless_device_config_write):
+/// first the call's argument count, here.
+pub const RVG_WIRELESS_CONFIG_METHOD_ARGC: u32 = 0xe8;
+
+/// Then its arguments, one 32-bit register each from here, at most
+/// RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS.
+pub const RVG_WIRELESS_CONFIG_METHOD_ARGS: u32 = 0xec;
+
+/// Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
+/// call by name and arguments.
+pub const RVG_WIRELESS_CONFIG_METHOD_NAME: u32 = 0xfc;
+
+/// How many arguments a call reports (RVG_WIRELESS_CONFIG_METHOD_ARGS).
+pub const RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS: u32 = 4;
+
 const _: () = {
     assert!(RVG_WIRELESS_PCI_VENDOR_ID == identity::PCI_VENDOR_ID);
     assert!(RVG_WIRELESS_PCI_CLASS == identity::PCI_CLASS);
@@ -47,6 +63,13 @@ const _: () = {
     assert!(RVG_WIRELESS_MEMORY_SIZE as u64 == identity::MEMORY_SIZE);
     assert!(RVG_WIRELESS_CONFIG_WINDOW_A == reims_vgpu_wireless::backplane::CONFIG_WINDOW_A);
     assert!(RVG_WIRELESS_CONFIG_WINDOW_B == reims_vgpu_wireless::backplane::CONFIG_WINDOW_B);
+    assert!(RVG_WIRELESS_CONFIG_METHOD_ARGC == reims_vgpu_wireless::backplane::CONFIG_METHOD_ARGC);
+    assert!(RVG_WIRELESS_CONFIG_METHOD_ARGS == reims_vgpu_wireless::backplane::CONFIG_METHOD_ARGS);
+    assert!(RVG_WIRELESS_CONFIG_METHOD_NAME == reims_vgpu_wireless::backplane::CONFIG_METHOD_NAME);
+    assert!(
+        RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS
+            == reims_vgpu_wireless::backplane::CONFIG_METHOD_MAX_ARGS
+    );
 };
 
 /// `dma_read(ctx, address, buf, len)`: read `len` bytes of guest memory at guest physical

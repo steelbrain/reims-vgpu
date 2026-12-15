@@ -15,6 +15,11 @@
 //! the device's interrupt status and mask, and the two doorbells the driver rings. Every other
 //! register keeps what the driver writes and reads it back. Every access is counted by register
 //! ([`crate::requests`]); one at an address no core answers is logged at its first.
+//!
+//! The PCI config registers from [`CONFIG_METHOD_ARGC`] to [`CONFIG_METHOD_NAME`] are where the
+//! host's ACPI tables report each call the guest makes to a method of the chip's node: the
+//! argument count, up to [`CONFIG_METHOD_MAX_ARGS`] arguments, then the method's name as four
+//! ASCII bytes, whose write counts the call by name and arguments ([`Backplane::methods`]).
 
 use std::collections::BTreeMap;
 
@@ -26,6 +31,15 @@ use crate::requests::Requests;
 pub const CONFIG_WINDOW_A: u32 = 0x80;
 /// The PCI config register holding window B's bus address.
 pub const CONFIG_WINDOW_B: u32 = 0x70;
+
+/// The PCI config register an ACPI method's call writes its argument count to, first.
+pub const CONFIG_METHOD_ARGC: u32 = 0xe8;
+/// The first of the [`CONFIG_METHOD_MAX_ARGS`] registers the call's arguments go to, in order.
+pub const CONFIG_METHOD_ARGS: u32 = 0xec;
+/// The register the call writes its method's name to, last: four ASCII bytes, the first lowest.
+pub const CONFIG_METHOD_NAME: u32 = 0xfc;
+/// How many arguments a call reports.
+pub const CONFIG_METHOD_MAX_ARGS: u32 = 4;
 
 /// Where BAR 0 shows window B.
 pub const BAR0_WINDOW_B: u64 = 0x1000;
@@ -208,6 +222,9 @@ pub struct Backplane {
     arm_running: bool,
     /// The register accesses, by register.
     pub accesses: Requests,
+    /// The calls to the chip node's ACPI methods, by name and arguments: `DPWR called with
+    /// (0x1)`.
+    pub methods: Requests,
 }
 
 impl Backplane {
@@ -224,6 +241,7 @@ impl Backplane {
             mailbox_mask: 0,
             arm_running: true,
             accesses: Requests::quiet(),
+            methods: Requests::default(),
         };
         for c in CORES {
             b.written
@@ -261,16 +279,44 @@ impl Backplane {
         }
     }
 
-    /// A PCI config write the host passes on: the windows' bases among them.
+    /// A PCI config write the host passes on: the windows' bases among them, and an ACPI method's
+    /// call, counted at its name's write.
     pub fn config_write(&mut self, offset: u32, value: u32, size: u32) {
         let dword = offset & !3;
         let old = self.config.get(&dword).copied().unwrap_or(0);
         let new = merge(old, offset & 3, value, size);
         self.config.insert(dword, new);
-        if dword != CONFIG_WINDOW_A && dword != CONFIG_WINDOW_B {
+        if dword == CONFIG_METHOD_NAME {
+            self.methods.note(&self.method_call(new), 0);
+        } else if !(CONFIG_METHOD_ARGC..CONFIG_METHOD_NAME).contains(&dword)
+            && dword != CONFIG_WINDOW_A
+            && dword != CONFIG_WINDOW_B
+        {
             self.accesses
                 .note(&format!("config write 0x{dword:03x}"), 0);
         }
+    }
+
+    /// The call whose name `name` holds, with the count and arguments written before it:
+    /// `DPWR called with (0x1)`, or `DPWR called` where it reported none.
+    fn method_call(&self, name: u32) -> String {
+        let name = crate::requests::printable(&name.to_le_bytes());
+        let argc = self
+            .config
+            .get(&CONFIG_METHOD_ARGC)
+            .copied()
+            .unwrap_or(0)
+            .min(CONFIG_METHOD_MAX_ARGS);
+        if argc == 0 {
+            return format!("{name} called");
+        }
+        let args: Vec<String> = (0..argc)
+            .map(|i| {
+                let a = self.config.get(&(CONFIG_METHOD_ARGS + 4 * i));
+                format!("{:#x}", a.copied().unwrap_or(0))
+            })
+            .collect();
+        format!("{name} called with ({})", args.join(", "))
     }
 
     /// A read of `size` bytes at bus address `addr`.
@@ -668,6 +714,29 @@ mod tests {
         b.write(PCIE.base + pcie::CONFIG_ADDR, 0x4c, 4);
         b.write(PCIE.base + pcie::CONFIG_DATA, 0x8, 4);
         assert_eq!(b.read(PCIE.base + pcie::CONFIG_DATA, 4), 0x8);
+    }
+
+    /// An ACPI method's call reports its count, arguments and name through the config registers,
+    /// and is counted by name and arguments at the name's write, not as a register access
+    #[test]
+    fn method_calls_count_by_name_and_arguments() {
+        let mut b = Backplane::new(identity());
+        let name = u32::from_le_bytes(*b"DPWR");
+        b.config_write(CONFIG_METHOD_ARGC, 1, 4);
+        b.config_write(CONFIG_METHOD_ARGS, 1, 4);
+        b.config_write(CONFIG_METHOD_NAME, name, 4);
+        b.config_write(CONFIG_METHOD_ARGC, 1, 4);
+        b.config_write(CONFIG_METHOD_ARGS, 1, 4);
+        b.config_write(CONFIG_METHOD_NAME, name, 4);
+        b.config_write(CONFIG_METHOD_ARGC, 1, 4);
+        b.config_write(CONFIG_METHOD_ARGS, 0, 4);
+        b.config_write(CONFIG_METHOD_NAME, name, 4);
+        b.config_write(CONFIG_METHOD_ARGC, 0, 4);
+        b.config_write(CONFIG_METHOD_NAME, u32::from_le_bytes(*b"_RST"), 4);
+        assert_eq!(b.methods.count("DPWR called with (0x1)").count, 2);
+        assert_eq!(b.methods.count("DPWR called with (0x0)").count, 1);
+        assert_eq!(b.methods.count("_RST called").count, 1);
+        assert_eq!(b.accesses.all().count(), 0);
     }
 
     /// An address no core holds reads zero and is counted
