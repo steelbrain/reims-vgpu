@@ -100,7 +100,7 @@
 //! the caller to drop with no lock held ([`GraphicsDecoder::drain_context`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -5909,6 +5909,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 let desc = texture_desc(&m.desc, m.resource_id);
                 let descriptor = self.platform.texture_descriptor(&desc);
+                let form = match m.desc.mipmap_level_count > 1 {
+                    true => "tiled",
+                    false => "one level",
+                };
+                note_asked_pitch(form, &m.desc, m.offset, m.bytes_per_row);
                 self.texture_over_cache(device, m.buffer_obj_id)?;
                 // The texture reads the guest's named buffer; a buffer the host
                 // does not hold is a guest protocol error, not a refusal.
@@ -5975,6 +5980,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let descriptor = self.platform.texture_descriptor(&desc);
                 // As TEXTURE_FROM_BUFFER's, by the platform's linear form, which takes a 2D
                 // array and the bytes between its slices.
+                note_asked_pitch("linear", &m.desc, m.offset, m.bytes_per_row);
                 self.texture_over_cache(device, m.buffer_obj_id)?;
                 let made = {
                     let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
@@ -9139,6 +9145,58 @@ fn texture_bytes(
     let image =
         bytes_per_image.unwrap_or(bytes_per_row.saturating_mul(u64::from(desc.height.max(1))));
     image.saturating_mul(slices)
+}
+
+/// The target of the lines of what textures over a buffer asked ([`note_asked_pitch`]).
+const ASKED_PITCH_TARGET: &str = "reims_vgpu::graphics::asked_pitch";
+
+/// What a texture over a buffer asked ([`note_asked_pitch`]): the form of the guest's creator, the
+/// texture's pixel format, width and height, its bytes per row, and its offset's remainder of
+/// 256.
+type AskedPitch = (&'static str, u32, u32, u32, u64, u64);
+
+/// Logs at debug, once a process for each [`AskedPitch`], what a texture over a buffer asked, so a
+/// walk names the pitch the guest asked of each such texture ([`asked_pitch_line`]). Its form is
+/// the creator the guest's call came by: `linear`, the platform's linear form
+/// (`LINEAR_TEXTURE_FROM_BUFFER`); `tiled`, a shape of more than one level, which the guest sends
+/// from `newTiledTextureWithDescriptor:offset:bytesPerRow:` alone; and `one level`, the public
+/// `newTextureWithDescriptor:offset:bytesPerRow:` or the tiled creator of one level, which the
+/// message does not tell apart. A diagnostic: its set is kept only while the line is on.
+fn note_asked_pitch(
+    form: &'static str,
+    desc: &RgfxTextureDescriptor,
+    offset: u64,
+    bytes_per_row: u64,
+) {
+    static ASKED: Mutex<BTreeSet<AskedPitch>> = Mutex::new(BTreeSet::new());
+    if !log::log_enabled!(target: ASKED_PITCH_TARGET, log::Level::Debug) {
+        return;
+    }
+    let asked = asked_pitch(form, desc, offset, bytes_per_row);
+    if ASKED.lock().insert(asked) {
+        log::debug!(target: ASKED_PITCH_TARGET, "{}", asked_pitch_line(asked));
+    }
+}
+
+/// The [`AskedPitch`] of a texture over a buffer of `form` and shape `desc`, at `offset` with
+/// `bytes_per_row`.
+fn asked_pitch(
+    form: &'static str,
+    desc: &RgfxTextureDescriptor,
+    offset: u64,
+    bytes_per_row: u64,
+) -> AskedPitch {
+    let (format, width, height) = (desc.pixel_format, desc.width, desc.height);
+    (form, format, width, height, bytes_per_row, offset % 256)
+}
+
+/// The line of what a texture over a buffer asked ([`note_asked_pitch`]).
+fn asked_pitch_line((form, format, width, height, bytes_per_row, offset): AskedPitch) -> String {
+    format!(
+        "a texture over a buffer asked, the first of its kind: form {form}, pixel format \
+         {format}, {width} by {height}, {bytes_per_row} bytes a row, its offset {offset} past a \
+         multiple of 256"
+    )
 }
 
 /// Logs a texture over a buffer the platform made none of: it names no reason (Metal answers nil
@@ -16346,5 +16404,29 @@ lacks {part}"
             assert_eq!(dec.gpu_address_of(obj_id), Some(pin), "{obj_id:#x}");
         }
         ledger.close();
+    }
+
+    /// What a texture over a buffer asked is one kind for each form, pixel format, size, bytes
+    /// per row and offset's remainder of 256 ([`asked_pitch`]), and its line names each
+    /// ([`asked_pitch_line`]).
+    #[test]
+    fn an_asked_pitch_names_its_form_size_row_and_offset_past_256() {
+        let desc = RgfxTextureDescriptor {
+            pixel_format: 80,
+            width: 2448,
+            height: 3264,
+            mipmap_level_count: 1,
+            ..Default::default()
+        };
+        let asked = asked_pitch("one level", &desc, 0x1_0040, 9984);
+        assert_eq!(asked, ("one level", 80, 2448, 3264, 9984, 0x40));
+        assert_eq!(asked, asked_pitch("one level", &desc, 0x40, 9984));
+        assert_ne!(asked, asked_pitch("linear", &desc, 0x40, 9984));
+        assert_ne!(asked, asked_pitch("one level", &desc, 0x40, 9792));
+        assert_eq!(
+            asked_pitch_line(asked),
+            "a texture over a buffer asked, the first of its kind: form one level, pixel format \
+             80, 2448 by 3264, 9984 bytes a row, its offset 64 past a multiple of 256"
+        );
     }
 }
