@@ -2911,18 +2911,28 @@ only where no negotiation can carry it.
   level with no record) is a copy of the buffer's bytes with every level made
   from them, taken at its first use, as the x86 Macs' (dgpu-oracle.md, Q11):
   a CPU write of the bytes with no call reaches none of it, and a GPU write
-  into it stays in it. The platform's `didModifyData` makes it take them
-  again at its next use. The
-  host carries it out as a range message ("Range messages", below), so a
+  into it stays in it, so the bundle's `getBytes:` of level 0, which reads
+  the buffer, does not show it. The platform's `didModifyData` makes it take
+  them again at its next use. The bundle makes one over a Shared buffer, and
+  over a Managed one where its device answers `hasUnifiedMemory`, as the
+  Intel 630 does, and the platform makes it over those buffers alone. The
+  platform makes no levels past the first of a format its blits do not make
+  them of, nor any texture over a buffer of a format of other than one
+  colour texel an element: an integer, unfilterable or block-compressed
+  multi-level tiled make is nil under the runtime's tiled form, where both
+  x86 Macs make one, counted (`rt-tiled-levels-gap`). Its `getBytes:` of a
+  level past the first is a blit from the platform's level
+  (`rt-tiled-level-reads` bounds how often), as the 630's reads its copy.
+  The host carries it out as a range message ("Range messages", below), so a
   command buffer of the process begun after it takes the bytes, a CPU write
   made after the call among them. Every host offers it, and the kext takes
   it; a guest that did not take it posts nothing, and the copy keeps what it
   took. Where the guest also took `TEXTURE_CREATOR` (bit 71, above), the
-  bundle posts it for every texture the tiled creator made, of one level too,
-  and for a level-0 `replaceRegion:` of one; the host carries it out alike,
-  each such texture taking the bytes again. A guest's tiled texture of one
-  level with no record is the public form's, which reads the bytes as they
-  lie, and its driver posts no message for it.
+  bundle posts it for every texture the tiled creator made, of one level
+  too, and for a level-0 `replaceRegion:` of one; the host carries it out
+  alike, each such texture taking the bytes again. A guest's tiled texture
+  of one level with no record is the public form's, which reads the bytes as
+  they lie, and its driver posts no message for it.
 - Bit 37, `FEATURES_HI`'s bit 5, is `DISPLAY_POWER`: ring 0 carries
   `SET_DISPLAY_POWER` (8, `RgfxSetDisplayPower`: display u32, on u32),
   answered by `COMPLETE`, which turns the display's panel off while the
@@ -6187,7 +6197,7 @@ that waits for its answer would close it, at the cost the known creates remove.
 
 | group | messages | `Platform` call |
 |---|---|---|
-| memory | `HEAP_OVER_HOST_MEMORY`, `HEAP_CREATE`, `BUFFER_CREATE`, `BUFFER_OVER_HOST_MEMORY`, `BUFFER_AT_OFFSET`, `BUFFER_MANAGED_AT_OFFSET`, `HEAP_OVER_PAGES`, `TEXTURE_CREATE`, `TEXTURE_FROM_BUFFER`, `TEXTURE_FROM_IOSURFACE`, `MANAGED_TEXTURE_CREATE`, `MANAGED_BUFFER_CREATE`, `*_DESTROY` | `new_heap_over_host_memory`, `new_heap`, `new_buffer`, `Heap::new_buffer_at_offset`, `new_texture`, `Buffer::new_texture`, drop |
+| memory | `HEAP_OVER_HOST_MEMORY`, `HEAP_CREATE`, `BUFFER_CREATE`, `BUFFER_OVER_HOST_MEMORY`, `BUFFER_AT_OFFSET`, `BUFFER_MANAGED_AT_OFFSET`, `HEAP_OVER_PAGES`, `TEXTURE_CREATE`, `TEXTURE_FROM_BUFFER`, `TEXTURE_FROM_IOSURFACE`, `MANAGED_TEXTURE_CREATE`, `MANAGED_BUFFER_CREATE`, `*_DESTROY` | `new_heap_over_host_memory`, `new_heap`, `new_buffer`, `Heap::new_buffer_at_offset`, `new_texture`, `Buffer::new_texture`, `Buffer::new_tiled_texture`, drop |
 | Managed ranges | `BUFFER_DID_MODIFY_RANGE`, `TEXTURE_REPLACE_REGION` | `Buffer::did_modify_range`, `Texture::replace_region` |
 | a texture's bytes changed | `TEXTURE_DID_MODIFY_DATA` (not answered; carried out as a range message) | `Texture::did_modify_data` |
 | heap sizes | `HEAP_TEXTURE_SIZE_AND_ALIGN` (answered `SIZE_AND_ALIGN` on the control completion ring; makes nothing) | `heap_texture_size_and_align` |

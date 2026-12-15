@@ -329,9 +329,9 @@ pub const DEFERRED_ON_USE_CODE: &str = "rt-deferred-buffers-made-on-use";
 
 /// The code of a tiled texture of more than one level that rt makes none of for its format
 /// (`Gap::TextureOverBuffer`, `Gap::MipmapFilter`; the module's docs, "Tiled textures"), counted
-/// per make: an integer, unfilterable or block-compressed tiled texture of more than one level is
-/// nil, where the x86 Macs make one. The process's first such make logs a line with the format,
-/// its kind and the gap.
+/// per make: an integer, unfilterable or block-compressed multi-level tiled make is nil under the
+/// runtime's tiled form, where the x86 Macs make one, until the runtime makes such levels. The
+/// process's first such make logs a line with the format, its kind and the gap.
 pub const TILED_LEVELS_GAP_CODE: &str = "rt-tiled-levels-gap";
 
 /// The code of a deferred buffer that went with its memory never made, counted per buffer.

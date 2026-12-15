@@ -127,7 +127,13 @@ sample and slice, or a texture buffer (`Gap::TextureOverBuffer`), so a linear te
 (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) of any other shape, a 2D
 array among them, answers nil without asking rt, counted nowhere (`rt_platform/buffer.rs`,
 "Linear textures"): a `Managed` 2D array on unified memory is two copies there, logged once
-(`graphics/decode/managed.rs`). One form of a kernel's `[[stage_in]]` is a gap too, named by
+(`graphics/decode/managed.rs`). A tiled texture (`newTiledTextureWithDescriptor:offset:
+bytesPerRow:`, rt's `Buffer::new_tiled_texture`) of more than one level is made of a format of one
+colour texel an element whose levels rt's blits make (`Gap::TextureOverBuffer`,
+`Gap::MipmapFilter`): an integer, unfilterable or block-compressed multi-level tiled make is nil
+under the runtime's tiled form, until the runtime makes such levels, where both x86 Macs make
+one, counted `rt-tiled-levels-gap` beside rt's gap (`rt_platform/buffer.rs`, "Tiled textures").
+One form of a kernel's `[[stage_in]]` is a gap too, named by
 its form in the boot diagnostics' gaps line (`reims-vgpu: rt-diag gaps:`, written beside every
 counts line) and in its first refusal's line: a stage-in region read from a buffer
 (`setStageInRegionWithIndirectBuffer:indirectBufferOffset:`, `StageIn-IndirectRegion`), which
