@@ -379,7 +379,8 @@ pub const RGFX_FEATURE_DISPLAY_SCALE: u64 = 0x8_0000_0000;
 /// `FEATURES_HI` bit 4, feature bit 36, `TEXTURE_DID_MODIFY_DATA`, which the guest takes through
 /// [`RGFX_REG_DRIVER_FEATURES_HI`]: ring 0 carries [`RGFX_CMD_TEXTURE_DID_MODIFY_DATA`], a
 /// texture's `didModifyData` (SPI), which a mipmapped texture over a buffer's bytes needs to take
-/// them again. Every host offers it.
+/// them again; where the guest also took [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], that and a level-0
+/// `replaceRegion:` of every tiled texture. Every host offers it.
 pub const RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA: u64 = 0x10_0000_0000;
 
 /// `FEATURES_HI` bit 5, feature bit 37, `DISPLAY_POWER`, which the guest takes through
@@ -734,11 +735,12 @@ pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
 /// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take, but
 /// those [`RGFX_REG_DRIVER_FEATURES_EXT`] takes ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 /// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
-/// [`RGFX_FEATURE_EXT_QUEUE_COUNT`]): a guest that sees one of the others may send the messages it
-/// names, and the host carries out nothing else for a guest that does, so a guest that never reads
-/// it gets the wire it had before. It reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`],
-/// [`RGFX_FEATURE_EXT_SURFACE_HOLD`], [`RGFX_FEATURE_EXT_DISPLAY_RATE`],
-/// [`RGFX_FEATURE_EXT_STOP_REQUEST`] and [`RGFX_FEATURE_EXT_QUEUE_COUNT`] where the host offers
+/// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`]): a guest that sees one
+/// of the others may send the messages it names, and the host carries out nothing else for a guest
+/// that does, so a guest that never reads it gets the wire it had before. It reads
+/// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
+/// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
+/// [`RGFX_FEATURE_EXT_QUEUE_COUNT`] and [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`] where the host offers
 /// them; 0 from a host older than it, as at any offset a host does not know. A write is ignored.
 /// Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
 /// `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
@@ -747,8 +749,8 @@ pub const RGFX_REG_FEATURES_EXT: u32 = 0x058;
 /// `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
 /// `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 /// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
-/// [`RGFX_FEATURE_EXT_QUEUE_COUNT`]). A write takes the bits written that `FEATURES_EXT` offers and
-/// that are taken, and a read answers the bits taken.
+/// [`RGFX_FEATURE_EXT_QUEUE_COUNT`], [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`]). A write takes the bits
+/// written that `FEATURES_EXT` offers and that are taken, and a read answers the bits taken.
 /// As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
 /// ignored, and a reset clears it. A guest that never writes it (the option ROM, a kext built
 /// before it) gets the wire it had before; a host older than it reads 0 there and ignores a
@@ -868,6 +870,23 @@ pub const RGFX_FEATURE_EXT_STOP_REQUEST: u32 = 1 << 5;
 /// would hold up the queue's later commits where Metal's commit never waits
 /// (docs/graphics-kext/dgpu-oracle.md, Q49). Every host offers it; both kexts take it.
 pub const RGFX_FEATURE_EXT_QUEUE_COUNT: u32 = 1 << 6;
+/// `FEATURES_EXT` bit 7, feature bit 71, `TEXTURE_CREATOR`, taken in
+/// [`RGFX_REG_DRIVER_FEATURES_EXT`]. Where the guest took it:
+/// - **The creator.** A [`RGFX_CMD_TEXTURE_FROM_BUFFER`] carries an
+///   [`RgfxTextureFromBufferCreator`] at [`RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET`]: which of the
+///   guest's creators made the texture (an `RGFX_TEXTURE_CREATOR_*`), the storage mode its
+///   descriptor asked, and whether the buffer is a heap's.
+/// - **Every tiled texture's changes.** The guest sends [`RGFX_CMD_TEXTURE_DID_MODIFY_DATA`] for
+///   a `didModifyData` and a level-0 `replaceRegion:` of every texture
+///   [`RGFX_TEXTURE_CREATOR_TILED`] made, of one level too, where it took
+///   [`RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA`], each with an [`RgfxTextureDidModifyDataCause`] at
+///   [`RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET`]: which call it is, and the texture's creator.
+///
+/// The host carries out each message as it would without them: the records name what the guest
+/// did, and the host counts them. A guest that does not take it sends neither record, and sends
+/// `TEXTURE_DID_MODIFY_DATA` for a texture of more than one level alone, as before. Every host
+/// offers it; both kexts take it.
+pub const RGFX_FEATURE_EXT_TEXTURE_CREATOR: u32 = 1 << 7;
 /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 /// and the accelerator registered for it.
 pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
@@ -1266,7 +1285,9 @@ pub const RGFX_CMD_BUFFER_AT_OFFSET: u32 = 0x206;
 /// Command `TEXTURE_CREATE`: a texture from a descriptor. Struct in a later
 /// increment (carries the texture descriptor schema).
 pub const RGFX_CMD_TEXTURE_CREATE: u32 = 0x207;
-/// Command `TEXTURE_FROM_BUFFER`: a texture over a buffer. Struct later.
+/// Command `TEXTURE_FROM_BUFFER` ([`RgfxTextureFromBuffer`]): a texture over a buffer, with the
+/// creator that made it ([`RgfxTextureFromBufferCreator`]) where the guest took
+/// [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`].
 pub const RGFX_CMD_TEXTURE_FROM_BUFFER: u32 = 0x208;
 /// Command `TEXTURE_FROM_IOSURFACE` ([`RgfxTextureFromIOSurface`]): a texture
 /// over a guest process's copy of an IOSurface plane, named by the surface's
@@ -1440,8 +1461,11 @@ pub const RGFX_CMD_SHARED_EVENT_UNNAME: u32 = 0x231;
 /// holds a copy of them, every level made from them, taken at its first use; it takes them again
 /// at its first use in a command buffer of the context begun after this, on any queue, and a CPU
 /// write before that use is in the copy. Any other texture reads the bytes as they lie, and the
-/// message changes nothing for it. Not answered; a texture the host does not hold is refused. A
-/// host without the feature refuses the message as one it does not know.
+/// message changes nothing for it. Where the guest took [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], it
+/// sends one for every texture the tiled creator made, of one level too, and for a level-0
+/// `replaceRegion:` of one, with an [`RgfxTextureDidModifyDataCause`] at
+/// [`RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET`]. Not answered; a texture the host does not hold
+/// is refused. A host without the feature refuses the message as one it does not know.
 pub const RGFX_CMD_TEXTURE_DID_MODIFY_DATA: u32 = 0x232;
 /// Command `RATE_MAP_CREATE` ([`RgfxRateMapCreate`]), where the guest took
 /// [`RGFX_FEATURE_RATE_MAPS`]: a rasterization rate map of the descriptor the message carries
@@ -4278,6 +4302,35 @@ pub struct RgfxTextureDidModifyData {
     pub obj_id: u64,
 }
 
+/// Where a `TEXTURE_DID_MODIFY_DATA` message's [`RgfxTextureDidModifyDataCause`] starts: right
+/// after its [`RgfxTextureDidModifyData`]. A message whose `size` is at least
+/// `RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET + size_of::<RgfxTextureDidModifyDataCause>()`
+/// carries it, one of `RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET` none, and a size between the two
+/// is malformed. The guest sends it with every such message where it took
+/// [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], and none otherwise.
+pub const RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET: u32 = 24;
+
+/// What made the guest send a `TEXTURE_DID_MODIFY_DATA`, after the [`RgfxTextureDidModifyData`] at
+/// [`RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET`]: the call, and the creator of the texture. The
+/// host carries the message out as it would without it, and counts it.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxTextureDidModifyDataCause {
+    /// [`RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA`] or [`RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION`].
+    pub cause: u32,
+    /// The texture's creator, as its [`RgfxTextureFromBufferCreator`] named it: an
+    /// `RGFX_TEXTURE_CREATOR_*`.
+    pub creator: u32,
+}
+
+/// An [`RgfxTextureDidModifyDataCause`]'s `cause`: the guest called the texture's `didModifyData`.
+pub const RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA: u32 = 1;
+/// An [`RgfxTextureDidModifyDataCause`]'s `cause`: a `replaceRegion:` of the texture's level 0,
+/// which the guest wrote into the buffer's bytes.
+pub const RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION: u32 = 2;
+
 /// `BUFFER_ESCAPED`: buffer `obj_id`'s identity left the guest's Metal by the act `kind`.
 #[repr(C)]
 #[derive(
@@ -4885,6 +4938,13 @@ pub struct RgfxTextureCreate {
 /// of Metal's `newTiledTextureWithDescriptor:offset:bytesPerRow:`, holds a
 /// copy of those bytes, every level made from them, taken at its first use
 /// and again after [`RGFX_CMD_TEXTURE_DID_MODIFY_DATA`].
+///
+/// The texture's creator ([`RgfxTextureFromBufferCreator`]) may follow the
+/// struct, at [`RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET`]: a message whose
+/// `size` is at least `RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET +
+/// size_of::<RgfxTextureFromBufferCreator>()` carries it, one of
+/// `RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET` none, and a size between the two
+/// is malformed.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -4905,6 +4965,47 @@ pub struct RgfxTextureFromBuffer {
     /// The texture's shape.
     pub desc: RgfxTextureDescriptor,
 }
+
+/// Where a `TEXTURE_FROM_BUFFER` message's [`RgfxTextureFromBufferCreator`] starts: right after
+/// its [`RgfxTextureFromBuffer`]. The guest sends it with every such message where it took
+/// [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], and none otherwise.
+pub const RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET: u32 = 104;
+
+/// Which of the guest's creators made a `TEXTURE_FROM_BUFFER`'s texture, after the
+/// [`RgfxTextureFromBuffer`] at [`RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET`], with what the
+/// message's own fields do not say: the storage mode the guest's descriptor asked, which the tiled
+/// creator sets to the buffer's in `desc`, and whether the buffer is a heap's. The host makes the
+/// texture as it would without it, and counts it.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxTextureFromBufferCreator {
+    /// An `RGFX_TEXTURE_CREATOR_*`.
+    pub creator: u32,
+    /// The `MTLStorageMode` the guest's descriptor asked: 0 Shared, 1 Managed, 2 Private, 3
+    /// Memoryless.
+    pub descriptor_storage_mode: u16,
+    /// [`RGFX_TEXTURE_CREATOR_IN_HEAP`], or 0.
+    pub flags: u16,
+}
+
+/// An [`RgfxTextureFromBufferCreator`]'s `creator`: the buffer's public
+/// `newTextureWithDescriptor:offset:bytesPerRow:`.
+pub const RGFX_TEXTURE_CREATOR_PUBLIC: u32 = 1;
+/// An [`RgfxTextureFromBufferCreator`]'s `creator`: a tiled texture, the buffer's
+/// `newTiledTextureWithDescriptor:offset:bytesPerRow:` (SPI) or the device's
+/// `newTiledTextureWithBytesNoCopy:` forms (SPI), which make it over a buffer of the caller's
+/// bytes. On the x86 Macs a mipmapped one takes the buffer's bytes at its first use on the GPU and
+/// is a copy of them from then on, which a `didModifyData` or a level-0 `replaceRegion:` takes
+/// again (docs/graphics-kext/dgpu-oracle.md, Q11).
+pub const RGFX_TEXTURE_CREATOR_TILED: u32 = 2;
+/// An [`RgfxTextureFromBufferCreator`]'s `creator`: the texture of a display's scanout over its
+/// framebuffer (`newTextureWithSurface:buffer:`, SPI).
+pub const RGFX_TEXTURE_CREATOR_SURFACE: u32 = 3;
+/// An [`RgfxTextureFromBufferCreator`]'s `flags` bit: the buffer is a heap's
+/// (`newBufferWithLength:options:` of an `MTLHeap`).
+pub const RGFX_TEXTURE_CREATOR_IN_HEAP: u16 = 1 << 0;
 
 /// `LINEAR_TEXTURE_FROM_BUFFER`: a texture of shape `desc` over the buffer
 /// `buffer_obj_id` from `offset`, each row `bytes_per_row` apart, with the
@@ -6302,6 +6403,8 @@ const _: () = {
     assert!(size_of::<RgfxTextureDescriptor>() == 48);
     assert!(size_of::<RgfxTextureCreate>() == 104);
     assert!(size_of::<RgfxTextureFromBuffer>() == 104);
+    assert!(RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET as usize == size_of::<RgfxTextureFromBuffer>());
+    assert!(size_of::<RgfxTextureFromBufferCreator>() == 8);
     assert!(size_of::<RgfxLinearTextureFromBuffer>() == 112);
     assert!(size_of::<RgfxTextureFromIOSurface>() == 120);
     assert!(RGFX_SURFACE_FACTS_OFFSET as usize == size_of::<RgfxTextureFromIOSurface>());
@@ -6319,6 +6422,10 @@ const _: () = {
     assert!(size_of::<RgfxLibraryLookup>() == 64);
     assert!(size_of::<RgfxBufferDidModifyRange>() == 40);
     assert!(size_of::<RgfxTextureDidModifyData>() == 24);
+    assert!(
+        RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET as usize == size_of::<RgfxTextureDidModifyData>()
+    );
+    assert!(size_of::<RgfxTextureDidModifyDataCause>() == 8);
     assert!(size_of::<RgfxBufferEscaped>() == 32);
     assert!(size_of::<RgfxPagesBufferAddress>() == 24);
     assert!(size_of::<RgfxRateMapCreate>() == 64);

@@ -2345,8 +2345,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2525,7 +2525,30 @@ only where no negotiation can carry it.
   of command buffers the bundle holds the queue to ("Command buffers in
   flight", below). Every host offers it, and the x86-64 and arm64e kexts take
   it. A kext built before it, or one on a host before it, sends no count, and
-  the host makes the queue as for a count of 64.
+  the host makes the queue as for a count of 64. Bit 71, `FEATURES_EXT`'s bit
+  7, is `TEXTURE_CREATOR`, taken: each `TEXTURE_FROM_BUFFER` carries an
+  `RgfxTextureFromBufferCreator` after its struct, at byte 104 (8 bytes:
+  creator u32, 1 public, 2 tiled, 3 the scanout's surface texture; the
+  `MTLStorageMode` the guest's descriptor asked, u16; flags u16, bit 0 the
+  buffer a heap's), and the bundle sends `TEXTURE_DID_MODIFY_DATA` for a
+  `didModifyData` and a level-0 `replaceRegion:` of every texture the tiled
+  creator made, of one level too, each with an `RgfxTextureDidModifyDataCause`
+  after its struct, at byte 24 (8 bytes: cause u32, 1 `didModifyData`, 2 a
+  `replaceRegion:`; the texture's creator u32). Each record is read by the
+  message's size: a message of its struct alone carries none, one past it by
+  less than the record is malformed, as is a creator or cause the host does
+  not know, or a public or surface texture of more than one level. The host
+  makes each texture and carries out each message as it would without them;
+  it names the creator in the line of what a texture over a buffer asked
+  (`reims_vgpu::graphics::asked_pitch`) and counts each creator's textures,
+  their asked storage modes, those over a heap's buffer, those the platform
+  lays in place with their bytes, and their `TEXTURE_DID_MODIFY_DATA`s by
+  cause (`texture-over-buffer-*` and `texture-modified-*`,
+  docs/degradation-codes.md). Every host offers it, and the x86-64 and arm64e
+  kexts take it and pass it to the bundle as their feature bit 1 << 25
+  `TextureCreator`. A kext built before it, or one on a host before it, takes
+  nothing, and its bundle sends today's bytes: no record, and
+  `TEXTURE_DID_MODIFY_DATA` for a mipmapped texture alone.
 - **The surface hold.** A host whose GPU shares the CPU's memory may make an
   image in place over guest pages it imports by their pointer (metal2vulkan's
   runtime does, over a host-memory import on a device of one memory) by
@@ -2883,7 +2906,11 @@ only where no negotiation can carry it.
   command buffer of the process begun after it takes the bytes, a CPU write
   made after the call among them. Every host offers it, and the kext takes
   it; a guest that did not take it posts nothing, and the copy keeps what it
-  took.
+  took. Where the guest also took `TEXTURE_CREATOR` (bit 71, above), the
+  bundle posts it for every texture the tiled creator made, of one level too,
+  and for a level-0 `replaceRegion:` of one; the host carries it out alike,
+  and a texture of one level, which reads the bytes as they lie, takes
+  nothing.
 - Bit 37, `FEATURES_HI`'s bit 5, is `DISPLAY_POWER`: ring 0 carries
   `SET_DISPLAY_POWER` (8, `RgfxSetDisplayPower`: display u32, on u32),
   answered by `COMPLETE`, which turns the display's panel off while the
