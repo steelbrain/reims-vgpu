@@ -1416,6 +1416,50 @@ void test_creates_with_no_address_post_nothing()
 	      pm.gpu_address == 0);
 }
 
+// A TEXTURE_DID_MODIFY_DATA is its struct alone, 24 bytes, as before the cause record, where the
+// kext did not take TEXTURE_CREATOR: so a host that offers no such bit (one built before it)
+// reads every such message the bundle sends as it always did, the texture's id after the header,
+// and the cause the caller gives goes nowhere. Where the kext took it, the cause follows at byte
+// 24 (RgfxModifiedTextureMessage). Where the host does not carry the message, nothing is posted.
+void test_texture_did_modify_data_names_its_cause_only_where_taken()
+{
+	TestRing ring(0x8000);
+	ring.setConsumerIdle(1); // the host is idle, so each post rings the doorbell
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	const RgfxTextureDidModifyDataCause cause = {RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION,
+	                                             RGFX_TEXTURE_CREATOR_TILED};
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+
+	CHECK(!ser.textureDidModifyData(0x41, cause));
+	CHECK(!ring.next(&h, &bytes));
+
+	ser.setCarriesTextureDidModifyData(true);
+	CHECK(ser.textureDidModifyData(0x41, cause));
+	auto plain = expectMessage<RgfxTextureDidModifyData>(ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
+	CHECK(plain.header.size == RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET && plain.obj_id == 0x41);
+	CHECK(!ring.next(&h, &bytes));
+
+	ser.setCarriesTextureCreator(true);
+	CHECK(ser.textureDidModifyData(0x42, cause));
+	auto named = expectMessage<RgfxModifiedTextureMessage>(ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
+	CHECK(named.modified.header.size ==
+	      RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET + sizeof(RgfxTextureDidModifyDataCause));
+	CHECK(named.modified.obj_id == 0x42);
+	CHECK(named.cause.cause == RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION &&
+	      named.cause.creator == RGFX_TEXTURE_CREATOR_TILED);
+	CHECK(!ring.next(&h, &bytes));
+
+	ser.setCarriesTextureCreator(false);
+	CHECK(ser.textureDidModifyData(0x43, cause));
+	CHECK(expectMessage<RgfxTextureDidModifyData>(ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA).obj_id ==
+	      0x43);
+	CHECK(!ring.next(&h, &bytes));
+}
+
 void test_lifecycle_messages()
 {
 	TestRing ring(0x8000);
@@ -6050,6 +6094,7 @@ int main(int argc, char **argv)
 	test_feature_profile_for_guest();
 	test_archive_file();
 	test_lifecycle_messages();
+	test_texture_did_modify_data_names_its_cause_only_where_taken();
 	test_managed_buffers_at_their_copies();
 	test_creates_with_no_address_post_nothing();
 	test_library_message();
