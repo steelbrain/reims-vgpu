@@ -1726,7 +1726,7 @@ pub fn launch_note(name: &str, launch: &Launch) -> Option<String> {
 /// `memory pids` in its own, and `cpu memory pids` from the moment a scope asking 100 or 1000
 /// started, whose `cpu.weight` then read that weight. Where the manager has no CPU controller
 /// the scope has no `cpu.weight`, and QEMU shares the CPU by nice as before (inferred: no host
-/// without it was read). A start logs which ([`scope_weight_line`]).
+/// without it was read). A start logs which (`scope_weight_line`).
 pub const SCOPE_CPU_WEIGHT: u32 = 100;
 
 /// `inv` run as `launch` says: in a scope, through `systemd-run --user --scope`, which moves
