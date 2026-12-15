@@ -122,7 +122,11 @@ pub fn copy_of(disk: &Path) -> PathBuf {
 /// SIGTERM stop it meanwhile, and the start with it ([`Stopped`]), the only way it fails: a
 /// compaction that fails says why, its disk left as it was, and the start goes on. One start of
 /// this process does this at a time, so that each puts back the signals' handling it found.
-pub fn at_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
+/// Whether it found a copy an earlier start left: the qemu-img of a compaction that reims-ctl
+/// did not end, killed where the host has no parent-death signal, may still be writing it, holding
+/// the disk's lock, which the start then names where QEMU can't take the lock
+/// (`crate::runtime`).
+pub fn at_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<bool> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let _busy = Busy::new();
@@ -132,11 +136,12 @@ pub fn at_start(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
         return Err(Stopped { compacted: false }.into());
     }
     let _interrupts = crate::os::at_interrupt_while(&CANCEL);
+    let left = std::fs::symlink_metadata(copy_of(&vm.disk())).is_ok();
     let compacted = compact(vm, progress, &CANCEL)?;
     if CANCEL.load(Ordering::SeqCst) {
         return Err(Stopped { compacted }.into());
     }
-    Ok(())
+    Ok(left)
 }
 
 /// [`at_start`], stopped where `cancel` is set; whether it compacted the disk.

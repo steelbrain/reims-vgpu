@@ -3640,7 +3640,10 @@ before the rename, and the directory after it on Linux and macOS. On Linux
 qemu-img ends with reims-ctl, however reims-ctl ends (its parent-death
 signal, `PR_SET_PDEATHSIG`), so none left running goes on writing a copy no
 start takes; on macOS and Windows one left after reims-ctl was killed runs
-until its copy is written.
+until its copy is written. Where a start finds such a copy and its QEMU then
+cannot lock the disk (`Failed to get "write" lock`), the start says that a
+compaction an earlier start left running may hold the lock, and that its
+qemu-img lets go of the disk once it ends.
 
 **Measured** on 2026-12-13, the look at a 57.9 GB golden of macOS 26.7.2
 (137,438,953,472 B virtual, a 57,893,978,112 B file) on a lab node, root on

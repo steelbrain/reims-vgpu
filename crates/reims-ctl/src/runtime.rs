@@ -2042,7 +2042,7 @@ pub fn start(
     preflight(vm, host)?;
     // Before QEMU opens the disk: give back the space its image holds that the guest no longer
     // uses, where that frees at least what the copy writes.
-    crate::compact::at_start(vm, progress)?;
+    let left_copy = crate::compact::at_start(vm, progress)?;
     // Its GPU's driver where the host has it now, saved where it moved.
     let mut found = vm.clone();
     refind_gpu(&mut found, host, &crate::gpu::probes, progress)?;
@@ -2157,7 +2157,7 @@ pub fn start(
                     std::thread::sleep(wait);
                     continue 'start;
                 }
-                bail!("{}", exited_message(vm, &log, how));
+                bail!("{}", exited_message(vm, &log, how, left_copy));
             }
         }
     }
@@ -2594,9 +2594,11 @@ pub fn memory_note(name: &str, memory_mib: u64, room_mib: Option<u64>, how: RamR
 }
 
 /// What a start says where QEMU exited before it ran: `log`, the tail of QEMU's log, then what
-/// the VM's RAM needs where QEMU ended for want of host memory, `how` ([`memory_note`]), and the
-/// host port where QEMU could not forward one of the VM's ([`forward_note`]).
-fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>) -> String {
+/// the VM's RAM needs where QEMU ended for want of host memory, `how` ([`memory_note`]), the
+/// host port where QEMU could not forward one of the VM's ([`forward_note`]), and, where QEMU
+/// could not lock the VM's disk and the start found a copy an earlier start's compaction left
+/// (`left_copy`, [`crate::compact::at_start`]), that compaction's qemu-img as what may hold it.
+fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) -> String {
     let mut said = format!("QEMU exited:\n{log}");
     if let Some(how) = how {
         let room = crate::os::memory_room_mib();
@@ -2613,7 +2615,28 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>) -> String {
             unprivileged_port_start(),
         ));
     }
+    if left_copy && disk_lock_refused(log, &vm.disk()) {
+        said.push('\n');
+        said.push_str(&format!(
+            "{}: its disk is locked, which a compaction an earlier start left running may hold: \
+             this start found that compaction's unfinished copy beside the disk. Its qemu-img \
+             lets go of the disk once it ends",
+            vm.name()
+        ));
+    }
     said
+}
+
+/// Whether `log`, the tail of QEMU's log, says QEMU could not take its lock on `disk`: QEMU ends
+/// a start so where another process holds the image (`Failed to get "write" lock`, then `Is
+/// another process using the image [PATH]?`, block/file-posix.c).
+fn disk_lock_refused(log: &str, disk: &Path) -> bool {
+    log.contains("Failed to get \"")
+        && log
+            .split("Is another process using the image [")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("]?").map(|(p, _)| p))
+            .any(|p| Path::new(p).file_name() == disk.file_name())
 }
 
 /// The host port a start's QEMU could not forward, from `log`, the tail of its log, as `network`
@@ -3664,7 +3687,7 @@ mod tests {
             crate::vm::Forward::parse(&format!("udp:127.0.0.1:{u}-:5353")).unwrap(),
         ];
         let log = qemu(&format!("tcp:127.0.0.1:{t}-:22"));
-        let said = exited_message(&vm, &log, None);
+        let said = exited_message(&vm, &log, None, false);
         assert!(
             said.starts_with(&format!("QEMU exited:\n{log}\n")),
             "{said}"
@@ -3676,7 +3699,8 @@ mod tests {
             )),
             "{said}"
         );
-        let said = exited_message(&vm, &qemu(&format!("udp:127.0.0.1:{u}-:5353")), None);
+        let log = qemu(&format!("udp:127.0.0.1:{u}-:5353"));
+        let said = exited_message(&vm, &log, None, false);
         assert!(
             said.contains(&format!(
                 "host port udp:127.0.0.1:{u}, which its forward udp:127.0.0.1:{u}-:5353 takes: \
@@ -3686,7 +3710,8 @@ mod tests {
         );
         vm.config.network.forwards.clear();
         vm.config.network.ssh_port = Some(t);
-        let said = exited_message(&vm, &qemu(&format!("tcp:127.0.0.1:{t}-:22")), None);
+        let log = qemu(&format!("tcp:127.0.0.1:{t}-:22"));
+        let said = exited_message(&vm, &log, None, false);
         assert!(
             said.contains(&format!(
                 "host port tcp:127.0.0.1:{t}, which its SSH port takes: {held}. reims-ctl set \
@@ -3699,11 +3724,59 @@ mod tests {
             "qemu: another error".to_string(),
         ] {
             assert_eq!(
-                exited_message(&vm, &log, None),
+                exited_message(&vm, &log, None, false),
                 format!("QEMU exited:\n{log}")
             );
         }
         drop((tcp, udp));
+    }
+
+    /// A start QEMU ended because it could not lock the VM's disk, where the start found the
+    /// unfinished copy of an earlier start's compaction, names that compaction's qemu-img as what
+    /// may hold the lock. Without that copy, or with the lock refused on another image, it adds
+    /// nothing to QEMU's lines.
+    #[test]
+    fn a_start_on_a_locked_disk_names_a_compaction_left_running() {
+        let config = r#"
+            name = "mac"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.qcow2"
+            [q35]
+            opencore = "opencore.qcow2"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+        "#;
+        let vm = Vm {
+            dir: std::path::PathBuf::from("/vms/mac"),
+            config: toml::from_str(config).unwrap(),
+        };
+        // QEMU's lines as it ends such a start, with the time `-msg timestamp=on` puts first.
+        let locked = |image: &str| {
+            format!(
+                "2026-12-15T21:30:02.118303Z qemu-system-x86_64: -drive \
+                 id=disk,if=none,format=qcow2,file={image}: Failed to get \"write\" lock\nIs \
+                 another process using the image [{image}]?"
+            )
+        };
+        let log = locked("/vms/mac/disk.qcow2");
+        let note = "mac: its disk is locked, which a compaction an earlier start left running may \
+                    hold: this start found that compaction's unfinished copy beside the disk. Its \
+                    qemu-img lets go of the disk once it ends";
+        assert_eq!(
+            exited_message(&vm, &log, None, true),
+            format!("QEMU exited:\n{log}\n{note}")
+        );
+        assert_eq!(
+            exited_message(&vm, &log, None, false),
+            format!("QEMU exited:\n{log}")
+        );
+        let other = locked("/vms/mac/opencore.qcow2");
+        assert_eq!(
+            exited_message(&vm, &other, None, true),
+            format!("QEMU exited:\n{other}")
+        );
     }
 
     /// Why a host refuses a forward's port, as a bind of it answers: a port below Linux's
