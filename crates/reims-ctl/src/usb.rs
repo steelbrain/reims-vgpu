@@ -2533,7 +2533,7 @@ mod tests {
         let iphone = choice("05ac:12a8", None, "iPhone");
         let key = choice("1050:0407", None, "YubiKey");
         let chosen = [&iphone, &key];
-        let mut devices = vec![
+        let mut devices = [
             dev("1-2", "05ac:12a8", "iPhone"),
             dev("1-3", "1050:0407", "YubiKey"),
         ];
