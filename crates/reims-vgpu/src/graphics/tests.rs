@@ -13531,7 +13531,10 @@ fn a_texture_over_a_pages_buffer_the_platform_refuses_is_answered_refused() {
     };
     let (device, platform, _ram, page) =
         surface_device_taking_ext(8, 0, None, |_| RGFX_FEATURE_EXT_SURFACE_HOLD);
-    assert!(device.control.decoder().surface_hold_taken(), "the hold taken");
+    assert!(
+        device.control.decoder().surface_hold_taken(),
+        "the hold taken"
+    );
     let mut guest = Guest::new(&device);
     guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     guest.send(&device, resource_id_chunk(1, 0));

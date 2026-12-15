@@ -287,9 +287,9 @@ pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use surface_cache::video_cache_length;
 use surface_cache::{Caches, Failure, MemoryOf};
+pub(crate) use surface_pages::count_create_answered;
 #[cfg(test)]
 pub(crate) use surface_pages::{CREATES_ANSWERED, CREATES_ANSWERED_REFUSED};
-pub(crate) use surface_pages::count_create_answered;
 pub(crate) use tables::TableCounts;
 use tables::{BytesKeep, Context, Entry, GuestBytes, LaidUse, QueueCounts, View};
 
@@ -16264,7 +16264,10 @@ lacks {part}"
         let Some(ObjHandle::Texture(t)) = dec.object(context_obj(11)) else {
             panic!("no texture");
         };
-        let out = (device.new_buffer_of_length(OnFault::Return, 0x4000, 0).unwrap()).unwrap();
+        let out = (device
+            .new_buffer_of_length(OnFault::Return, 0x4000, 0)
+            .unwrap())
+        .unwrap();
         let queue = device.new_command_queue().unwrap();
         let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
         let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
