@@ -88,9 +88,7 @@ irm https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/insta
 
 It installs MSYS2 and Git for Windows with winget if you don't have them, turns on the Windows
 Hypervisor Platform that VMs run on (Windows asks for an administrator for that step alone, and you
-restart once before your first VM), and turns on Developer Mode if a standard user cannot create
-symbolic links, which QEMU's build does (Windows asks for an administrator for that step alone, and
-no restart is needed). It clones the repository into your user folder (or into
+restart once before your first VM), clones the repository into your user folder (or into
 `C:\reims-vgpu` if your user folder's path has a space, since QEMU's build can't take one), and runs
 `scripts/install-ctl.sh` in MSYS2's CLANG64 shell. That builds the library and QEMU with MSYS2's
 clang, with the Rust toolchain that goes with it: it installs Rust if you don't have it, and adds
