@@ -67,8 +67,10 @@
 //! took each; the three of the gone sum to the made once every such image is gone.
 //!
 //! **Its over-copies' kinds.** rt keeps the first 256 kinds of texture each device over-copied,
-//! in the order it first copied them: the cause, and the texture's pixel format, size and usage
-//! (`Counters::over_copy_kinds`). The counts' folds read the kinds a device added since the last
+//! in the order it first copied them: the cause, and the texture's pixel format, size, usage and
+//! pitch in the buffer (`Counters::over_copy_kinds`); a plane layout's cause names the check that
+//! found it (rt's `PlaneLayoutCause`: `PastDmaBuf`, `Refused` or `Moved`), and a texture of one
+//! size at two pitches is two kinds. The counts' folds read the kinds a device added since the last
 //! ([`fold_metrics`], and [`follow`]'s of the device before the next), and each kind the process
 //! had not logged goes to the log at info once ([`note_over_copy_kinds`]), by its fields
 //! ([`over_copy_kind_line`]): a kind two devices copied is logged once, at the first fold that
@@ -1526,6 +1528,7 @@ fn note_over_copy_kinds(kinds: Vec<rt::OverCopyKind>) {
             kind.pixel_format,
             [kind.width, kind.height],
             kind.usage,
+            kind.bytes_per_row,
         );
         log::info!(target: TARGET, "{line}");
     }
@@ -1545,17 +1548,20 @@ fn first_seen<K: PartialEq + Copy>(logged: &mut Vec<K>, kinds: Vec<K>) -> Vec<K>
 }
 
 /// The line of an over-copy's kind ([`note_over_copy_kinds`]), by its fields: the cause rt gives
-/// it (`rt::OverCause`), then the texture's pixel format by its Metal name and value, its width
-/// by its height in texels, and its usage's bits as its descriptor stated them.
+/// it (`rt::OverCause`; a plane layout's with the check that found it, `rt::PlaneLayoutCause`),
+/// then the texture's pixel format by its Metal name and value, its width by its height in
+/// texels, its usage's bits as its descriptor stated them, and the bytes from one of its rows'
+/// start to the next's in the buffer as it was made with them (`bytesPerRow`).
 fn over_copy_kind_line(
     cause: rt::OverCause,
     pixel_format: rt::PixelFormat,
     [width, height]: [u32; 2],
     usage: rt::TextureUsage,
+    bytes_per_row: u64,
 ) -> String {
     format!(
         "rt's first over-copy of a kind: cause {cause:?}, pixel format {} ({}), {width} by \
-         {height}, usage {:#x}",
+         {height}, usage {:#x}, bytes per row {bytes_per_row}",
         pixel_format.name(),
         pixel_format.as_raw(),
         usage.as_raw()
@@ -4847,8 +4853,8 @@ mod tests {
     }
 
     /// An over-copy's kind's line names each of its fields ([`over_copy_kind_line`]): the cause by
-    /// its name in rt, the pixel format by its Metal name and value, the size in texels and the
-    /// usage's bits.
+    /// its name in rt, a plane layout's with the check that found it, the pixel format by its
+    /// Metal name and value, the size in texels, the usage's bits and the bytes per row.
     #[test]
     fn an_over_copy_kind_s_line_names_its_fields() {
         let usage = rt::TextureUsage::SHADER_READ | rt::TextureUsage::RENDER_TARGET;
@@ -4857,11 +4863,24 @@ mod tests {
             rt::PixelFormat::BGRA8Unorm,
             [1920, 1080],
             usage,
+            7_808,
         );
         assert_eq!(
             line,
             "rt's first over-copy of a kind: cause Pitch, pixel format MTLPixelFormatBGRA8Unorm \
-             (80), 1920 by 1080, usage 0x5"
+             (80), 1920 by 1080, usage 0x5, bytes per row 7808"
+        );
+        let line = over_copy_kind_line(
+            rt::OverCause::PlaneLayout(rt::PlaneLayoutCause::Moved),
+            rt::PixelFormat::BGRA8Unorm,
+            [1920, 1080],
+            usage,
+            7_680,
+        );
+        assert_eq!(
+            line,
+            "rt's first over-copy of a kind: cause PlaneLayout(Moved), pixel format \
+             MTLPixelFormatBGRA8Unorm (80), 1920 by 1080, usage 0x5, bytes per row 7680"
         );
     }
 
