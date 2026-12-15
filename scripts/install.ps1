@@ -14,10 +14,15 @@
 #      (symlink-install-tree.py), and turns on Developer Mode where it cannot: that step alone
 #      runs as an administrator (Windows asks), and no restart is needed;
 #   4. clones the repository into DIR (default %USERPROFILE%\reims-vgpu, the stable channel's
-#      master branch) where it is not run from a checkout of it;
+#      master branch) where it is not run from a checkout of it. Run so again, it brings the
+#      clone up to date where it has the channel's branch checked out with no changes of its own
+#      and that branch's remote has its commit, saying the commit it moves from and the one it
+#      moves to; else it says in one line why it builds the clone as it is. Run from a
+#      checkout, it builds that checkout as it is;
 #   5. runs scripts/install-ctl.sh there in MSYS2's CLANG64 shell, which installs CLANG64's
-#      packages and rustup where they are missing, builds the library and QEMU, and installs
-#      QEMU, reims-ctl and reims-util in your profile (install-ctl.sh --help).
+#      packages and rustup where they are missing, brings the clone up to date where step 4
+#      says so (its --update, the pull reims-ctl update runs), builds the library and QEMU, and
+#      installs QEMU, reims-ctl and reims-util in your profile (install-ctl.sh --help).
 # Each step is skipped where its work is done, so a second run changes nothing it need not.
 #
 # -Yes      install what is missing without asking (install-ctl.sh --yes too)
@@ -161,13 +166,94 @@ if ($canSymlink) {
     }
 }
 
-# 4. The checkout: this script's own, else a clone.
+# 4. The checkout: this script's own, else a clone, which a run from no checkout (irm ... | iex)
+# brings up to date where it can.
+#
+# Test-CloneUpdate DIR BRANCH DRY: whether install-ctl.sh is to run with --update, the pull
+# reims-ctl update runs, in DIR, a checkout this script does not run from, saying why in one
+# line. It is where DIR has BRANCH, the channel's branch, checked out with no changes of its own,
+# and the remote branch BRANCH tracks has its commit: --update then fast-forwards it, puts back
+# the committed Cargo.lock and fetches vendor/qemu at the commit DIR names. Elsewhere DIR is
+# built as it is. The Cargo.lock the build rewrites (cargo adds the git sources the committed
+# one leaves out) is no change of the user's, and neither is vendor/qemu at another commit or
+# with files git does not track, which the update's fetch moves past. A dry run (DRY) reads the
+# remote branch with ls-remote, which moves no ref.
+function Test-CloneUpdate($dir, $branch, $dry) {
+    # git says why it fails on stderr, which Windows PowerShell turns into errors where it is
+    # redirected: here they stop nothing, and each git's exit code is read instead.
+    $ErrorActionPreference = "Continue"
+    $as = "building it as it is"
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Say "There is no git to read $dir with yet: $as"
+        return $false
+    }
+    $head = git -C $dir symbolic-ref -q --short HEAD 2>$null
+    if ($head -ne $branch) {
+        $on = if ($head) { $head } else { "no branch" }
+        $channel = if ($branch -eq "master") { "stable" } else { $branch }
+        Say "$dir is on $on, not ${branch}: $as (reims-ctl update --channel $channel switches it to $branch)"
+        return $false
+    }
+    $changes = @(git -C $dir status --porcelain --ignore-submodules=all 2>$null | Where-Object { $_ -notmatch '^.. Cargo\.lock$' })
+    $read = $LASTEXITCODE -eq 0
+    $qemu = Join-Path $dir "vendor\qemu"
+    if ($read -and (Test-Path (Join-Path $qemu ".git"))) {
+        $changes += @(git -C $qemu status --porcelain --untracked-files=no 2>$null)
+        $read = $LASTEXITCODE -eq 0
+    }
+    $old = git -C $dir rev-parse HEAD 2>$null
+    if (-not $read -or -not $old) {
+        Say "git cannot read $dir's state: $as"
+        return $false
+    }
+    if ($changes.Count -gt 0) {
+        Say "$dir has changes of its own, which git status lists: $as"
+        return $false
+    }
+    $remote = git -C $dir config "branch.$branch.remote" 2>$null
+    $merge = git -C $dir config "branch.$branch.merge" 2>$null
+    $upref = git -C $dir rev-parse --symbolic-full-name ($branch + '@{u}') 2>$null
+    if (-not $remote -or $remote -eq "." -or -not $merge -or -not $upref) {
+        Say "$dir's $branch tracks no remote branch: $as"
+        return $false
+    }
+    if ($dry) {
+        $lines = @(git -C $dir ls-remote $remote $merge 2>$null)
+        $new = if ($LASTEXITCODE -eq 0 -and $lines.Count -gt 0) { ($lines[0] -split "\s+")[0] } else { "" }
+    } else {
+        git -C $dir fetch -q $remote "+${merge}:$upref" 2>$null | Out-Null
+        $new = if ($LASTEXITCODE -eq 0) { git -C $dir rev-parse $upref 2>$null } else { "" }
+    }
+    if (-not $new) {
+        Say "Could not fetch $branch from ${remote}: $as"
+        return $false
+    }
+    $o = $old.Substring(0, 10)
+    $n = $new.Substring(0, 10)
+    if ($new -eq $old) {
+        Say "$dir is up to date: $branch is at $o, as $remote's is"
+        return $true
+    }
+    if ($dry) {
+        Say "$dir's $branch is at $o, and $remote's at ${n}: the install would bring it to $n where that is a fast-forward"
+        return $true
+    }
+    git -C $dir merge-base --is-ancestor $old $new 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Say "$dir's $branch has commits $remote's lacks: $as"
+        return $false
+    }
+    Say "Bringing $dir up to date: $branch moves from $o to $n"
+    return $true
+}
+
 $here = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { "" }
+$fromCheckout = $here -and (Test-Path (Join-Path $here "scripts\install-ctl.sh"))
 # QEMU's build refuses a source directory whose path holds a space, and a user's folder can hold
 # one (C:\Users\First Last): there the default is reims-vgpu at the system drive's root, which a
 # user may make a folder in without an administrator.
 if ($Checkout -eq "") {
-    if ($here -and (Test-Path (Join-Path $here "scripts\install-ctl.sh"))) { $Checkout = $here }
+    if ($fromCheckout) { $Checkout = $here }
     else {
         $Checkout = Join-Path $env:USERPROFILE "reims-vgpu"
         if ($Checkout -match "\s") {
@@ -180,8 +266,14 @@ if ($Checkout -match "\s") {
     Die "$Checkout has a space in its path, which QEMU's build refuses: give a folder without spaces with -Checkout, such as $(Join-Path "$env:SystemDrive\" "reims-vgpu")"
 }
 $branch = if ($Channel -eq "development") { "development" } else { "master" }
+$update = $false
 if (Test-Path (Join-Path $Checkout "scripts\install-ctl.sh")) {
-    Say "The checkout is $Checkout"
+    if ($fromCheckout) {
+        Say "The checkout is $Checkout; run from a checkout, this builds it as it is (reims-ctl update brings it up to date)"
+    } else {
+        Say "The checkout is $Checkout"
+        $update = Test-CloneUpdate $Checkout $branch $DryRun.IsPresent
+    }
 } else {
     if ((Test-Path $Checkout) -and (Get-ChildItem $Checkout -Force | Select-Object -First 1)) { Die "$Checkout is not empty and holds no checkout: give another folder with -Checkout" }
     Step "clone $Repo ($branch) into $Checkout" {
@@ -202,6 +294,7 @@ Step "bring MSYS2's packages up to date: pacman -Syuu, twice" {
 }
 $unix = if ($DryRun) { $Checkout } else { (& $bash -lc "cygpath -u '$Checkout'").Trim() }
 $flags = if ($Yes) { " --yes" } else { "" }
+if ($update) { $flags += " --update" }
 Step "run scripts/install-ctl.sh$flags in MSYS2's CLANG64 shell, in $Checkout" {
     Push-Location $Checkout
     try { & $bash -lc "cd '$unix' && scripts/install-ctl.sh$flags" } finally { Pop-Location }

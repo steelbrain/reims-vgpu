@@ -1442,7 +1442,16 @@ Hypervisor Platform on from an elevated PowerShell where it is off (Windows
 then needs a restart), clones the repository into `%USERPROFILE%\reims-vgpu`
 where it runs from no checkout, brings MSYS2's packages up to date
 (`pacman -Syuu`, twice), and runs `scripts/install-ctl.sh --yes` in MSYS2's
-CLANG64 shell. That installs its MSYS2 packages with pacman, in up to three
+CLANG64 shell. Run from no checkout again, it finds that clone, and where
+the clone has the channel's branch checked out with no changes of its own
+(the build's `Cargo.lock` aside, and vendor/qemu's commit) and the remote
+branch has its commit, it says the commit it moves from and the one it
+moves to and runs install-ctl.sh with `--update` too, the pull
+`reims-ctl update` runs, which also fetches vendor/qemu at the new commit's.
+Anywhere else (another branch, changes, no remote branch, a fetch that
+fails, commits the remote lacks) it says why in one line and builds the
+clone as it is (`Test-CloneUpdate`). Run from a checkout, it builds that
+checkout as it is. install-ctl.sh installs its MSYS2 packages with pacman, in up to three
 tries 5 seconds apart (a download from MSYS2's mirrors can stall, which
 fails pacman's whole transaction), and, where
 there is no rustup, rustup with the `x86_64-pc-windows-gnullvm` host, whose

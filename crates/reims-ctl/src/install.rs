@@ -1283,6 +1283,321 @@ mod tests {
         );
     }
 
+    /// The PowerShell install.ps1 runs in: on Windows, Windows PowerShell, by its path, which a
+    /// new PowerShell window runs `irm ... | iex` in; elsewhere PowerShell 7, pwsh, from PATH,
+    /// for the tests ignored there. git in it works on the repository each test names alone.
+    fn powershell() -> std::process::Command {
+        #[cfg(windows)]
+        let program = {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+        };
+        #[cfg(not(windows))]
+        let program = PathBuf::from("pwsh");
+        let mut c = std::process::Command::new(program);
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]);
+        for v in crate::update::GIT_REPOSITORY_ENV {
+            c.env_remove(v);
+        }
+        c.stdin(std::process::Stdio::null());
+        c
+    }
+
+    /// The PowerShell function `name` of scripts/install.ps1, as the script defines it: its one
+    /// line, or its lines to the first `}` that starts a line.
+    fn ps_function(script: &str, name: &str) -> String {
+        let start = script.find(&format!("\nfunction {name}(")).expect(name) + 1;
+        let line = script[start..].find('\n').expect(name) + 1;
+        let len = if script[start..start + line].trim_end().ends_with('}') {
+            line
+        } else {
+            script[start..].find("\n}\n").expect(name) + 3
+        };
+        script[start..start + len].to_string()
+    }
+
+    /// git in `dir`, as a test makes a repository there, its output trimmed.
+    fn scratch_git(dir: &Path, args: &[&str]) -> String {
+        let out = crate::update::git_command(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Commits `text` as `file` in `dir`, giving the commit.
+    fn scratch_commit(dir: &Path, file: &str, text: &str) -> String {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        scratch_git(dir, &["add", file]);
+        scratch_git(dir, &["commit", "-q", "-m", file]);
+        scratch_git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// In `d`: `origin`, a repository whose master holds scripts/install-ctl.sh, this tree's
+    /// scripts/install.ps1, a Cargo.lock, a file and vendor/qemu, a submodule of `qemu` in `d`
+    /// at the first of its two commits; and `clone`, a clone of that master with vendor/qemu
+    /// checked out, as install.ps1 and install-ctl.sh leave one. Gives the two and qemu's two
+    /// commits.
+    fn scratch_clone(d: &Path) -> (PathBuf, PathBuf, String, String) {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let ps1 =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install.ps1")).unwrap();
+        let _ = std::fs::remove_dir_all(d);
+        let (qemu, origin, clone) = (d.join("qemu"), d.join("origin"), d.join("clone"));
+        for r in [&qemu, &origin] {
+            std::fs::create_dir_all(r).unwrap();
+            scratch_git(r, &["init", "-q", "-b", "master"]);
+        }
+        let named = scratch_commit(&qemu, "configure", "one");
+        let other = scratch_commit(&qemu, "configure", "two");
+        scratch_commit(&origin, "scripts/install-ctl.sh", "#!/bin/bash\n");
+        scratch_commit(&origin, "scripts/install.ps1", &ps1);
+        scratch_commit(&origin, "Cargo.lock", "committed\n");
+        let q = qemu.to_str().unwrap();
+        scratch_git(&origin, &["submodule", "add", "-q", q, "vendor/qemu"]);
+        scratch_git(&origin.join("vendor/qemu"), &["checkout", "-q", &named]);
+        scratch_git(&origin, &["add", "vendor/qemu"]);
+        scratch_commit(&origin, "file", "one");
+        let (o, c) = (origin.to_str().unwrap(), clone.to_str().unwrap());
+        scratch_git(d, &["clone", "-q", "-b", "master", o, c]);
+        scratch_git(&clone, &["submodule", "update", "-q", "--init", "vendor/qemu"]);
+        (origin, clone, named, other)
+    }
+
+    /// install.ps1 run from no checkout (`irm ... | iex`) brings a clone an earlier run made up
+    /// to date (its `Test-CloneUpdate`) where the clone has the channel's branch checked out
+    /// with no changes of its own and the remote's branch has its commit: it says the commits
+    /// it moves from and to, or that the clone is up to date, and has install-ctl.sh run with
+    /// --update, which moves it. The build's Cargo.lock and vendor/qemu at another commit or
+    /// with untracked files are no changes. Anywhere else it says why in one line and builds
+    /// the clone as it is: another branch or none, changes (vendor/qemu's tracked files too),
+    /// no remote branch, a remote it cannot fetch, commits the remote lacks. It moves nothing
+    /// itself, and a dry run moves no ref.
+    #[test]
+    #[cfg_attr(
+        not(windows),
+        ignore = "runs install.ps1's PowerShell, which Windows has: elsewhere run it with \
+                  --ignored where pwsh is on PATH"
+    )]
+    fn the_one_line_installer_updates_a_clean_clone_and_says_why_it_does_not() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install.ps1")).unwrap();
+        let d = std::env::temp_dir().join(format!("reims-ctl-ps1-{}", std::process::id()));
+        let (origin, clone, named, other) = scratch_clone(&d);
+        let driver = d.join("run.ps1");
+        std::fs::write(
+            &driver,
+            format!(
+                "param([string]$dir, [string]$branch, [string]$mode)\n\
+                 $ErrorActionPreference = \"Stop\"\n{}{}\
+                 $r = Test-CloneUpdate $dir $branch ($mode -eq \"dry\")\n\
+                 Write-Host \"returned $r\"\n",
+                ps_function(&text, "Say"),
+                ps_function(&text, "Test-CloneUpdate")
+            ),
+        )
+        .unwrap();
+        let c = clone.to_str().unwrap().to_string();
+        // What the function returned, and the one line it said.
+        let run = |branch: &str, mode: &str| {
+            let out = powershell()
+                .arg("-File")
+                .arg(&driver)
+                .args([c.as_str(), branch, mode])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+            let said: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("==> ")).collect();
+            assert_eq!(said.len(), 1, "{text}");
+            let update = text.lines().any(|l| l == "returned True");
+            assert!(update || text.lines().any(|l| l == "returned False"), "{text}");
+            (update, said[0].to_string())
+        };
+        let at = |r: &str| scratch_git(&clone, &["rev-parse", r]);
+        let first = at("HEAD");
+        let f = &first[..10];
+        let up_to_date = (true, format!("{c} is up to date: master is at {f}, as origin's is"));
+        assert_eq!(run("master", "wet"), up_to_date);
+        // The build's Cargo.lock, and vendor/qemu at another commit with a file git does not
+        // track, which the update's fetch moves past.
+        std::fs::write(clone.join("Cargo.lock"), "built\n").unwrap();
+        scratch_git(&clone.join("vendor/qemu"), &["checkout", "-q", &other]);
+        std::fs::write(clone.join("vendor/qemu/build.log"), "x").unwrap();
+        assert_eq!(run("master", "wet"), up_to_date);
+
+        // A commit on the remote: a dry run reads it and moves no ref; a run fetches it, and
+        // leaves the move to install-ctl.sh --update.
+        let second = scratch_commit(&origin, "file", "two");
+        let s = &second[..10];
+        assert_eq!(
+            run("master", "dry"),
+            (
+                true,
+                format!(
+                    "{c}'s master is at {f}, and origin's at {s}: the install would bring it to \
+                     {s} where that is a fast-forward"
+                )
+            )
+        );
+        assert_eq!(at("origin/master"), first);
+        assert_eq!(
+            run("master", "wet"),
+            (true, format!("Bringing {c} up to date: master moves from {f} to {s}"))
+        );
+        assert_eq!((at("HEAD"), at("origin/master")), (first.clone(), second.clone()));
+
+        // Changes of the user's: a tracked file, an untracked one, vendor/qemu's tracked files.
+        let changes = (
+            false,
+            format!("{c} has changes of its own, which git status lists: building it as it is"),
+        );
+        std::fs::write(clone.join("file"), "mine").unwrap();
+        assert_eq!(run("master", "wet"), changes);
+        scratch_git(&clone, &["checkout", "-q", "--", "file"]);
+        std::fs::write(clone.join("notes"), "mine").unwrap();
+        assert_eq!(run("master", "wet"), changes);
+        std::fs::remove_file(clone.join("notes")).unwrap();
+        std::fs::write(clone.join("vendor/qemu/configure"), "mine").unwrap();
+        assert_eq!(run("master", "wet"), changes);
+        scratch_git(&clone.join("vendor/qemu"), &["checkout", "-q", "--", "configure"]);
+        scratch_git(&clone.join("vendor/qemu"), &["checkout", "-q", &named]);
+
+        // Another branch, the other channel's, and none.
+        scratch_git(&clone, &["switch", "-q", "-c", "other"]);
+        assert_eq!(
+            run("master", "wet"),
+            (
+                false,
+                format!(
+                    "{c} is on other, not master: building it as it is (reims-ctl update \
+                     --channel stable switches it to master)"
+                )
+            )
+        );
+        scratch_git(&clone, &["switch", "-q", "master"]);
+        assert_eq!(
+            run("development", "wet"),
+            (
+                false,
+                format!(
+                    "{c} is on master, not development: building it as it is (reims-ctl update \
+                     --channel development switches it to development)"
+                )
+            )
+        );
+        scratch_git(&clone, &["switch", "-q", "--detach"]);
+        assert_eq!(
+            run("master", "wet"),
+            (
+                false,
+                format!(
+                    "{c} is on no branch, not master: building it as it is (reims-ctl update \
+                     --channel stable switches it to master)"
+                )
+            )
+        );
+        scratch_git(&clone, &["switch", "-q", "master"]);
+
+        // No remote branch, and a remote that cannot be fetched (no network).
+        scratch_git(&clone, &["branch", "--unset-upstream"]);
+        assert_eq!(
+            run("master", "wet"),
+            (false, format!("{c}'s master tracks no remote branch: building it as it is"))
+        );
+        scratch_git(&clone, &["branch", "--set-upstream-to=origin/master"]);
+        let gone = d.join("gone");
+        scratch_git(&clone, &["remote", "set-url", "origin", gone.to_str().unwrap()]);
+        let unfetched = (
+            false,
+            "Could not fetch master from origin: building it as it is".to_string(),
+        );
+        assert_eq!(run("master", "wet"), unfetched);
+        assert_eq!(run("master", "dry"), unfetched);
+        scratch_git(&clone, &["remote", "set-url", "origin", origin.to_str().unwrap()]);
+
+        // A commit of the clone's own, which the remote lacks.
+        scratch_commit(&clone, "file", "mine");
+        assert_eq!(
+            run("master", "wet"),
+            (false, format!("{c}'s master has commits origin's lacks: building it as it is"))
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// install.ps1's dry run: run from no checkout, as `irm ... | iex` runs it (here a script
+    /// block of its text, which takes its parameters), it says it would run install-ctl.sh with
+    /// --update in a clone the remote is ahead of, and moves no ref; run from that clone's own
+    /// copy, it says it builds the clone as it is, and would run install-ctl.sh without it.
+    #[test]
+    #[cfg_attr(
+        not(windows),
+        ignore = "runs install.ps1's PowerShell, which Windows has: elsewhere run it with \
+                  --ignored where pwsh is on PATH"
+    )]
+    fn the_installers_dry_run_updates_only_a_clone_it_does_not_run_from() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-ps1-dry-{}", std::process::id()));
+        let (origin, clone, _, _) = scratch_clone(&d);
+        let first = scratch_git(&clone, &["rev-parse", "HEAD"]);
+        let second = scratch_commit(&origin, "file", "two");
+        let (c, msys2) = (clone.to_str().unwrap(), d.join("msys64"));
+        let ps1 = clone.join("scripts").join("install.ps1");
+        // The host's checks of the hypervisor platform skipped, and an MSYS2 that is missing,
+        // which the dry run says it would install. pwsh has no PROCESSOR_ARCHITECTURE.
+        let dry = |cmd: &mut std::process::Command| {
+            let out = cmd
+                .env("REIMS_INSTALL_SKIP_HOST_CHECKS", "1")
+                .env("PROCESSOR_ARCHITECTURE", "AMD64")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+            text
+        };
+        let command = format!(
+            "& ([scriptblock]::Create([IO.File]::ReadAllText('{}'))) -DryRun -Checkout '{c}' \
+             -Msys2 '{}'",
+            ps1.display(),
+            msys2.display()
+        );
+        let mut one_line = powershell();
+        one_line.arg("-Command").arg(command);
+        let one_line = dry(&mut one_line);
+        let (f, s) = (&first[..10], &second[..10]);
+        let ahead = format!(
+            "==> {c}'s master is at {f}, and origin's at {s}: the install would bring it to {s} \
+             where that is a fast-forward"
+        );
+        let update = format!(
+            "==> would run scripts/install-ctl.sh --update in MSYS2's CLANG64 shell, in {c}"
+        );
+        assert!(one_line.lines().any(|l| l == ahead), "{one_line}");
+        assert!(one_line.lines().any(|l| l == update), "{one_line}");
+        assert_eq!(
+            scratch_git(&clone, &["rev-parse", "HEAD", "origin/master"]),
+            format!("{first}\n{first}")
+        );
+        let mut own = powershell();
+        own.arg("-File").arg(&ps1).args(["-DryRun", "-Msys2"]).arg(&msys2);
+        let own = dry(&mut own);
+        for said in [
+            "; run from a checkout, this builds it as it is",
+            "==> would run scripts/install-ctl.sh in MSYS2's CLANG64 shell, in ",
+        ] {
+            assert!(own.contains(said), "{own}");
+        }
+        assert!(!own.contains("--update") && !own.contains("origin's"), "{own}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// What the installer says last (its `check_note`): how to check the host with the
     /// reims-ctl it installed and, where the user's shell won't run that one as reims-ctl, what
     /// puts the directory it installed into first on PATH, naming that directory. Cargo's home's
