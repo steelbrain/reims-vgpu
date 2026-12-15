@@ -2853,7 +2853,8 @@ fn texel_bytes(desc: &TextureDesc, offset: u64, bytes_per_row: u64, length: u64)
 
 /// The name a texture not made in place counts its why under, of rt's cause `cause`
 /// (`OverCause`): rt's own counts' name for it (`rt-over-copies-<why>`, `super::device`'s
-/// `over_copy_counts`).
+/// `over_copy_counts`). A plane layout's is one name whichever check found it (rt's
+/// `PlaneLayoutCause`), as rt's counts are one.
 fn over_cause_why(cause: rt::OverCause) -> &'static str {
     match cause {
         rt::OverCause::HostMemory => "host-memory",
@@ -2870,7 +2871,7 @@ fn over_cause_why(cause: rt::OverCause) -> &'static str {
         rt::OverCause::Alignment => "alignment",
         rt::OverCause::ImageMemory => "image-memory",
         rt::OverCause::ViewStorage => "view-storage",
-        rt::OverCause::PlaneLayout => "plane-layout",
+        rt::OverCause::PlaneLayout(_) => "plane-layout",
         rt::OverCause::Allocations => "allocations",
         _ => "other-cause",
     }
