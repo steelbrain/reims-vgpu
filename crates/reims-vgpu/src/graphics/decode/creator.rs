@@ -29,6 +29,54 @@ use zerocopy::FromBytes;
 
 use super::DecodeError;
 
+// The codes' structs come first: `cargo xtask codes` gives each code that `form_codes!` and
+// `creator_codes!` make the doc of the first public field of its name in the file.
+
+/// A [`Form`]'s codes, counted at each texture the platform makes over a buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FormCodes {
+    /// The form's textures over a buffer the platform made, `texture-over-buffer-made-<form>`.
+    pub(super) made: &'static str,
+    /// Those of more than one level, `texture-over-buffer-mipmapped-<form>`: the platform makes
+    /// each an image of its own, which takes the buffer's bytes at its first use.
+    pub(super) mipmapped: &'static str,
+    /// Those of one level the platform laid in place over the buffer's bytes, which read and
+    /// write the bytes as they lie, `texture-over-buffer-in-place-<form>`; the others it copies
+    /// the bytes into and back at each command buffer that uses them (metal2vulkan-runtime's
+    /// `rt-over-copies`).
+    pub(super) in_place: &'static str,
+    /// The bytes of the buffer those in place lie over, an amount,
+    /// `texture-over-buffer-in-place-bytes-<form>`.
+    pub(super) in_place_bytes: &'static str,
+}
+
+/// A [`Creator`]'s codes, counted at each texture the platform makes over a buffer whose record
+/// names it, and at each `TEXTURE_DID_MODIFY_DATA` of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CreatorCodes {
+    /// Those whose descriptor asked Shared storage, `texture-over-buffer-asked-shared-<creator>`.
+    pub(super) asked_shared: &'static str,
+    /// Those whose descriptor asked Managed storage,
+    /// `texture-over-buffer-asked-managed-<creator>`.
+    pub(super) asked_managed: &'static str,
+    /// Those whose descriptor asked Private storage,
+    /// `texture-over-buffer-asked-private-<creator>`.
+    pub(super) asked_private: &'static str,
+    /// Those whose descriptor asked Memoryless storage,
+    /// `texture-over-buffer-asked-memoryless-<creator>`.
+    pub(super) asked_memoryless: &'static str,
+    /// Those over a heap's buffer, `texture-over-buffer-in-heap-<creator>`.
+    pub(super) in_heap: &'static str,
+    /// Its textures' `TEXTURE_DID_MODIFY_DATA`s for a `didModifyData`,
+    /// `texture-modified-did-modify-data-<creator>`: one each, but where an equal one already
+    /// waited in the guest for room on ring 0, which then sends one.
+    pub(super) did_modify_data: &'static str,
+    /// Its textures' `TEXTURE_DID_MODIFY_DATA`s for a `replaceRegion:` of level 0,
+    /// `texture-modified-replace-region-<creator>`, counted as
+    /// [`CreatorCodes::did_modify_data`]'s are.
+    pub(super) replace_region: &'static str,
+}
+
 /// The guest's creator of a texture over a buffer, as its [`RgfxTextureFromBufferCreator`] names
 /// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -284,25 +332,6 @@ impl Form {
     }
 }
 
-/// A [`Form`]'s codes, counted at each texture the platform makes over a buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FormCodes {
-    /// The form's textures over a buffer the platform made, `texture-over-buffer-made-<form>`.
-    pub(super) made: &'static str,
-    /// Those of more than one level, `texture-over-buffer-mipmapped-<form>`: the platform makes
-    /// each an image of its own, which takes the buffer's bytes at its first use.
-    pub(super) mipmapped: &'static str,
-    /// Those of one level the platform laid in place over the buffer's bytes, which read and
-    /// write the bytes as they lie, `texture-over-buffer-in-place-<form>`; the others it copies
-    /// the bytes into and back at each command buffer that uses them (metal2vulkan-runtime's
-    /// `rt-over-copies`).
-    pub(super) in_place: &'static str,
-    /// The bytes of the buffer those in place lie over, an amount,
-    /// `texture-over-buffer-in-place-bytes-<form>`.
-    pub(super) in_place_bytes: &'static str,
-}
-
-
 impl Creator {
     /// Its codes.
     pub(super) const fn codes(self) -> CreatorCodes {
@@ -313,34 +342,6 @@ impl Creator {
         }
     }
 }
-
-/// A [`Creator`]'s codes, counted at each texture the platform makes over a buffer whose record
-/// names it, and at each `TEXTURE_DID_MODIFY_DATA` of one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct CreatorCodes {
-    /// Those whose descriptor asked Shared storage, `texture-over-buffer-asked-shared-<creator>`.
-    pub(super) asked_shared: &'static str,
-    /// Those whose descriptor asked Managed storage,
-    /// `texture-over-buffer-asked-managed-<creator>`.
-    pub(super) asked_managed: &'static str,
-    /// Those whose descriptor asked Private storage,
-    /// `texture-over-buffer-asked-private-<creator>`.
-    pub(super) asked_private: &'static str,
-    /// Those whose descriptor asked Memoryless storage,
-    /// `texture-over-buffer-asked-memoryless-<creator>`.
-    pub(super) asked_memoryless: &'static str,
-    /// Those over a heap's buffer, `texture-over-buffer-in-heap-<creator>`.
-    pub(super) in_heap: &'static str,
-    /// Its textures' `TEXTURE_DID_MODIFY_DATA`s for a `didModifyData`,
-    /// `texture-modified-did-modify-data-<creator>`: one each, but where an equal one already
-    /// waited in the guest for room on ring 0, which then sends one.
-    pub(super) did_modify_data: &'static str,
-    /// Its textures' `TEXTURE_DID_MODIFY_DATA`s for a `replaceRegion:` of level 0,
-    /// `texture-modified-replace-region-<creator>`, counted as
-    /// [`CreatorCodes::did_modify_data`]'s are.
-    pub(super) replace_region: &'static str,
-}
-
 
 /// The code of the `TEXTURE_DID_MODIFY_DATA`s that carry no cause: a guest's that did not take
 /// `TEXTURE_CREATOR`, which sends one for a `didModifyData` or a level-0 `replaceRegion:` of a
@@ -497,7 +498,10 @@ mod tests {
                 (3, AskedStorage::Memoryless),
             ] {
                 let named = read(record(value, mode, 0), 1).unwrap().unwrap();
-                assert_eq!((named.creator, named.asked, named.in_heap), (creator, asked, false));
+                assert_eq!(
+                    (named.creator, named.asked, named.in_heap),
+                    (creator, asked, false)
+                );
             }
         }
         for bad in [
@@ -529,12 +533,9 @@ mod tests {
                 size: size as u32,
                 seqno: 0,
             };
-            let mut bytes = RgfxTextureDidModifyData {
-                header,
-                obj_id: 1,
-            }
-            .as_bytes()
-            .to_vec();
+            let mut bytes = RgfxTextureDidModifyData { header, obj_id: 1 }
+                .as_bytes()
+                .to_vec();
             bytes.extend_from_slice(RgfxTextureDidModifyDataCause { cause, creator }.as_bytes());
             bytes.truncate(size);
             (header, bytes)

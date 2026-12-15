@@ -5945,11 +5945,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                         // Of one level, its rows' bytes where the platform laid it in place over
                         // them.
                         let in_place = levels <= 1
-                            && buffer.texture_lies_in_place(
-                                &descriptor,
-                                m.offset,
-                                m.bytes_per_row,
-                            ) == Some(true);
+                            && buffer.texture_lies_in_place(&descriptor, m.offset, m.bytes_per_row)
+                                == Some(true);
                         let bytes = texture_bytes(&m.desc, m.bytes_per_row, None);
                         creator::count_made(named, levels, in_place.then_some(bytes));
                     } else {
@@ -15871,8 +15868,7 @@ lacks {part}"
     /// `TEXTURE_DID_MODIFY_DATA` with [`TILED_DID_MODIFY_DATA`], and after a CPU write of seed
     /// 0xa5 with no call.
     fn one_level_tiled_reads_its_bytes_as_they_lie<P: crate::platform::ApiPlatform>() {
-        let (mut dec, device, made) =
-            tiled_made_as::<P>((0, TILED_ROW), 1, Some(TILED_RECORD));
+        let (mut dec, device, made) = tiled_made_as::<P>((0, TILED_ROW), 1, Some(TILED_RECORD));
         assert_eq!(made, Ok(()));
         let queue = device.new_command_queue().unwrap();
         let rows = |seed: u8| -> Vec<u8> {
@@ -16721,8 +16717,14 @@ lacks {part}"
         let made = |dec: &mut GraphicsDecoder<FakePlatform>, message: &[u8]| {
             dec.decode(&device, message).unwrap()
         };
-        assert_eq!(made(&mut dec, &from_buffer_message(11, over, desc(1), None)), Ok(()));
-        assert_eq!(made(&mut dec, &from_buffer_message(12, over, desc(3), None)), Ok(()));
+        assert_eq!(
+            made(&mut dec, &from_buffer_message(11, over, desc(1), None)),
+            Ok(())
+        );
+        assert_eq!(
+            made(&mut dec, &from_buffer_message(12, over, desc(3), None)),
+            Ok(())
+        );
         let tiled_one = from_buffer_message(13, over, desc(1), Some(TILED_RECORD));
         assert_eq!(made(&mut dec, &tiled_one), Ok(()));
         let tiled_three = from_buffer_message(14, over, desc(3), Some(in_heap));
@@ -16742,7 +16744,11 @@ lacks {part}"
             let mut cut = from_buffer_message(16, over, desc(1), Some(TILED_RECORD));
             cut.truncate(size);
             cut[4..8].copy_from_slice(&(size as u32).to_le_bytes());
-            assert_eq!(made(&mut dec, &cut), Err(DecodeError::Malformed), "{size} bytes");
+            assert_eq!(
+                made(&mut dec, &cut),
+                Err(DecodeError::Malformed),
+                "{size} bytes"
+            );
         }
         let public_three = from_buffer_message(17, over, desc(3), Some(public));
         assert_eq!(made(&mut dec, &public_three), Err(DecodeError::Malformed));
