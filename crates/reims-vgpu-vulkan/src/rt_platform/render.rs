@@ -61,7 +61,8 @@
 //!   bind counts and the device's tokens (`super::icb::ExecutionDetail`).
 //! - **`useResources:`** in each form is rt's `use_resource` of each resource it names but nil, as
 //!   the compute encoder's is (`super::compute`): the command buffer keeps the resource until it
-//!   retires, and rt records nothing.
+//!   retires, and rt records nothing. A tiled texture the platform takes itself that it names is
+//!   a use of it (`super::tiled`).
 //!   Of usage 0 it declares nothing, and is no refusal, as the compute encoder's (its docs, "No
 //!   usage").
 //!   After a usage that writes a texture made for shader writes with no storage element, each
@@ -244,7 +245,8 @@ impl RtRenderEncoder {
     }
 
     /// Notes `texture` bound to slot `slot` of stage `stage` (0 vertex, 1 fragment) for the boot
-    /// diagnostics, and as a use of it ([`Kept::used`]).
+    /// diagnostics, and as a use of it ([`Kept::used`]), a tiled texture's take among them
+    /// (`super::tiled`).
     fn bound(&self, seen: &mut Seen, stage: usize, slot: u32, texture: Option<&RtObj<RtTexture>>) {
         let made = texture.map(|t| t.made());
         seen.bound.set(stage, slot, made, &self.targets);
@@ -576,7 +578,7 @@ impl RtRenderEncoder {
             } => {
                 if let Some(usage) = resource_usage(usage)? {
                     for resource in resources.iter().flatten() {
-                        e.use_resource(declared(resource), usage)?;
+                        e.use_resource(declared(&self.kept, resource), usage)?;
                     }
                 }
             }

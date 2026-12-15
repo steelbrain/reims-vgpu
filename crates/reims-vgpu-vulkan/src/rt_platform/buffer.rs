@@ -215,8 +215,10 @@
 //! of more than one level of a format whose levels its blits do not make (`Gap::MipmapFilter`: an
 //! integer format, or one the device's blits do not filter) or of a format of other than one
 //! colour texel an element (`Gap::TextureOverBuffer`: a block-compressed, depth or stencil one
-//! among them), which the x86 Macs make: each such make is nil, counted under rt's kind and as
-//! [`TILED_LEVELS_GAP_CODE`] ([`tiled_levels_gap`]).
+//! among them), which the x86 Macs make: the platform makes each such one by its own take, of
+//! level 0 alone, its later levels not made (`super::tiled`), counted as [`TILED_LEVELS_GAP_CODE`]
+//! ([`tiled_levels_gap`]). A tiled texture of more than one level is made only of rows Metal
+//! takes (`tiled::bad_layout`): any other is nil, counted as Metal's refusal.
 //!
 //! **Linear textures** (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`): the
 //! texture over the bytes `newTextureWithDescriptor:offset:bytesPerRow:` makes, of a shape rt makes
@@ -276,6 +278,7 @@ use super::descriptor::rt_texture_descriptor;
 use super::device::RtDevice;
 use super::diag::{Call, ImportPath, InBuffer, Made, Shape};
 use super::texture::{self, RtTexture, refused_metal};
+use super::tiled::{self, Tiled};
 use super::unbuilt::{Unbuilt, refuse_create, rt_refused, rt_refused_create, rt_refused_nil};
 use super::{RtObj, RtPlatform, TextureFields};
 
@@ -329,9 +332,10 @@ pub const DEFERRED_ON_USE_CODE: &str = "rt-deferred-buffers-made-on-use";
 
 /// The code of a tiled texture of more than one level that rt makes none of for its format
 /// (`Gap::TextureOverBuffer`, `Gap::MipmapFilter`; the module's docs, "Tiled textures"), counted
-/// per make: an integer, unfilterable or block-compressed multi-level tiled make is nil under the
-/// runtime's tiled form, where the x86 Macs make one, until the runtime makes such levels. The
-/// process's first such make logs a line with the format, its kind and the gap.
+/// per make: an integer, unfilterable or block-compressed multi-level tiled make is the
+/// platform's own take of level 0 alone (`super::tiled`), its later levels not made, where the
+/// x86 Macs make every level, until the runtime makes such levels. The process's first such make
+/// logs a line with the format, its kind and the gap.
 pub const TILED_LEVELS_GAP_CODE: &str = "rt-tiled-levels-gap";
 
 /// The code of a deferred buffer that went with its memory never made, counted per buffer.
@@ -3098,27 +3102,28 @@ impl RtObj<RtBuffer> {
     }
 }
 
-/// Counts rt's refusal `error` of a tiled texture of `d` for `sel` as [`TILED_LEVELS_GAP_CODE`]
-/// where `d` has more than one level and the refusal is `Gap::TextureOverBuffer` or
-/// `Gap::MipmapFilter`, the process's first such logging the format, its kind
-/// ([`tiled_levels_gap_kind`]) and the gap. Any other refusal is rt's kind's alone.
-fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Error) {
+/// Whether rt's refusal `error` of a tiled texture of `d` for `sel` is one the platform makes by
+/// its own take (`super::tiled`): where `d` has more than one level and the refusal is
+/// `Gap::TextureOverBuffer` or `Gap::MipmapFilter`, counted as [`TILED_LEVELS_GAP_CODE`], the
+/// process's first such logging the format, its kind ([`tiled_levels_gap_kind`]) and the gap.
+/// Any other refusal is rt's kind's alone, the make nil.
+fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Error) -> bool {
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let gap = match error {
         rt::Error::Unsupported(rt::Gap::TextureOverBuffer { .. }) => "TextureOverBuffer",
         rt::Error::Unsupported(rt::Gap::MipmapFilter { .. }) => "MipmapFilter",
-        _ => return,
+        _ => return false,
     };
     if d.mipmap_level_count <= 1 {
-        return;
+        return false;
     }
     crate::answer::count_kind(TILED_LEVELS_GAP_CODE);
     if !LOGGED.swap(true, Ordering::Relaxed) {
         log::warn!(
             target: "reims_vgpu_vulkan::rt_platform",
-            "{sel}: a tiled texture of {} levels of {:?}, a {} format, {}x{}: nil, as the runtime \
-             makes no such levels (Gap::{gap}), where the x86 Macs make them \
-             ({TILED_LEVELS_GAP_CODE}), counted from here",
+            "{sel}: a tiled texture of {} levels of {:?}, a {} format, {}x{}: level 0 alone, by \
+             the platform's own take, as the runtime makes no such levels (Gap::{gap}), where \
+             the x86 Macs make them ({TILED_LEVELS_GAP_CODE}), counted from here",
             d.mipmap_level_count,
             d.pixel_format,
             tiled_levels_gap_kind(d.pixel_format),
@@ -3126,11 +3131,12 @@ fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Er
             d.height,
         );
     }
+    true
 }
 
-/// The kind of `format` a tiled texture of more levels is nil of ([`tiled_levels_gap`]):
-/// `block-compressed`, `depth`, `stencil`, `integer`, or `unfilterable` for any other (one the
-/// device's blits do not filter, or held through a conversion).
+/// The kind of `format` a tiled texture of more levels is made of level 0 alone of
+/// ([`tiled_levels_gap`]): `block-compressed`, `depth`, `stencil`, `integer`, or `unfilterable`
+/// for any other (one the device's blits do not filter, or held through a conversion).
 fn tiled_levels_gap_kind(format: rt::PixelFormat) -> &'static str {
     use metal2vulkan::metal::format;
     use metal2vulkan::pipeline::SampledType;
@@ -3330,7 +3336,10 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// rt's tiled texture over the buffer's bytes from `offset`, rows `bytes_per_row` apart (rt's
     /// `Buffer::new_tiled_texture`, the module's docs, "Tiled textures"), of any level count, at
     /// an index as `newTextureWithDescriptor:`'s, of the buffer's storage mode. Nil where rt
-    /// refuses it, counted under rt's kind.
+    /// refuses it, counted under rt's kind; but of more than one level of a format rt makes no
+    /// such levels of, rt's texture of the descriptor, whose level 0 the platform's own take fills
+    /// (`super::tiled`), counted ([`tiled_levels_gap`]). Of more than one level, nil, counted as
+    /// Metal's refusal, for rows Metal's validation stops (`tiled::bad_layout`).
     fn new_tiled_texture(
         &self,
         descriptor: &RtObj<TextureFields>,
@@ -3346,22 +3355,38 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         );
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
+            let (desc, rt_device) = (descriptor.desc(), self.device.rt());
+            // Of more than one level, rows Metal takes alone (`tiled::bad_layout`).
+            if desc.mipmap_level_count > 1
+                && let Some(why) =
+                    tiled::bad_layout(rt_device, &desc, self.length(), offset, bytes_per_row)
+            {
+                return Ok(refused_metal(sel, &why));
+            }
             // A deferred buffer's memory first, which the takes read: nil where rt refuses it,
             // counted.
             let Some(made) = self.made(Some(MemoryFor::Texture)) else {
                 return Ok(None);
             };
+            // Where rt makes no such levels of the format, the platform's own take.
+            let own = Cell::new(false);
             let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
                 let texture = made.new_tiled_texture(d, index, offset, bytes_per_row);
-                if let Err(error) = &texture {
-                    tiled_levels_gap(sel, d, error);
+                if matches!(&texture, Err(error) if tiled_levels_gap(sel, d, error)) {
+                    own.set(true);
+                    return rt_device.new_texture(d, index);
                 }
                 texture
             };
             let held = (self.options, texture::STORAGE_BITS);
             let diag = |shape: &Shape| Made::new(Call::Tiled, shape);
-            let (desc, copied) = (descriptor.desc(), self.copied.as_ref());
+            let copied = self.copied.as_ref();
             let texture = texture::make_over(&self.device, sel, &desc, held, over, diag, copied);
+            if own.get()
+                && let Some(texture) = &texture
+            {
+                texture.set_tiled(Tiled::new(texture.rt(), self, offset, bytes_per_row));
+            }
             self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
             Ok(texture)
         });

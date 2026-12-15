@@ -2916,11 +2916,13 @@ only where no negotiation can carry it.
   them again at its next use. The bundle makes one over a Shared buffer, and
   over a Managed one where its device answers `hasUnifiedMemory`, as the
   Intel 630 does, and the platform makes it over those buffers alone. The
-  platform makes no levels past the first of a format its blits do not make
-  them of, nor any texture over a buffer of a format of other than one
-  colour texel an element: an integer, unfilterable or block-compressed
-  multi-level tiled make is nil under the runtime's tiled form, where both
-  x86 Macs make one, counted (`rt-tiled-levels-gap`). Its `getBytes:` of a
+  runtime's tiled form makes no levels past the first of a format its blits
+  do not make them of, nor any texture over a buffer of a format of other
+  than one colour texel an element: an integer, unfilterable or
+  block-compressed multi-level tiled make is the platform's own take of
+  level 0 alone, taken at its first use and again after the message, its
+  later levels not made, where both x86 Macs make every level, counted
+  (`rt-tiled-levels-gap`). Its `getBytes:` of a
   level past the first is a blit from the platform's level
   (`rt-tiled-level-reads` bounds how often), as the 630's reads its copy.
   The host carries it out as a range message ("Range messages", below), so a

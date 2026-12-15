@@ -716,10 +716,11 @@ every texture the tiled SPI makes is the host's platform's tiled form, of one le
 (metal2vulkan's `Buffer::new_tiled_texture`), carried as above. The bundle makes one over a Managed
 buffer where its device answers `hasUnifiedMemory`, the host's own answer, as the 630 does, and
 answers nil elsewhere, as the 5300M does (RgfxBuffer.mm); the platform makes it over the same
-buffers. The platform makes levels past the first by its blits, and no texture over a buffer of a
-format of other than one colour texel an element: an integer, unfilterable or block-compressed
-multi-level tiled make is nil under the runtime's tiled form, where both x86 Macs make one *(class
-2)*, each such make counted (`rt-tiled-levels-gap`).
+buffers. The runtime's tiled form makes levels past the first by its blits, and no texture over a
+buffer of a format of other than one colour texel an element: an integer, unfilterable or
+block-compressed multi-level tiled make is the platform's own take of level 0 alone, its later
+levels not made, where both x86 Macs make every level *(class 2)*, each such make counted
+(`rt-tiled-levels-gap`).
 
 *(class 2: the tiled forms are x86's alone.)* WindowServer's tiled backings use the buffer's SPI
 (RgfxBuffer.mm). Our stack: the public form ends the process at more than one level with

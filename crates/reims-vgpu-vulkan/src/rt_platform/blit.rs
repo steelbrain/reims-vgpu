@@ -71,7 +71,7 @@ pub struct RtBlitEncoder {
     /// Its command buffer's mark of it open, until it ends.
     open: OpenMark,
     /// What its command buffer keeps: its uses of textures, for the boot diagnostics
-    /// (`super::diag`).
+    /// (`super::diag`) and its tiled textures' takes (`super::tiled`).
     kept: Kept,
 }
 
@@ -107,8 +107,9 @@ impl RtBlitEncoder {
     }
 
     /// Notes `cmd`'s textures in its command buffer's `kept`: its copies' as uses
-    /// ([`Kept::used`]); and the copies these textures, a mipmap generation's and a
-    /// synchronize's, and synchronized buffers lie over ([`super::copied::Used`]).
+    /// ([`Kept::used`]), and a mipmap generation's and a synchronize's as tiled textures' uses
+    /// alone (`super::tiled`); and the copies these textures and synchronized buffers lie over
+    /// ([`super::copied::Used`]).
     fn note_uses(&self, cmd: &BlitCmd<'_, RtPlatform>) {
         let (from, into) = match *cmd {
             BlitCmd::CopyBufferToTexture {
@@ -139,6 +140,7 @@ impl RtBlitEncoder {
             BlitCmd::GenerateMipmaps {
                 texture: Some(texture),
             } => {
+                self.kept.takes().used(texture);
                 self.kept.copies().texture(texture, true);
                 (None, None)
             }
@@ -146,6 +148,7 @@ impl RtBlitEncoder {
                 resource: Some(ResourceRef::Texture(texture)),
             }
             | BlitCmd::SynchronizeTexture { texture, .. } => {
+                self.kept.takes().used(texture);
                 self.kept.copies().texture_synchronized(texture);
                 (None, None)
             }

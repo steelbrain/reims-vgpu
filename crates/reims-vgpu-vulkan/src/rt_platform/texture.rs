@@ -3,9 +3,11 @@
 //! image in device-local memory (or a view of one) that the guest's CPU reaches only through
 //! `replaceRegion:`; and textures over a buffer's bytes, made by the buffers' piece
 //! (`super::buffer`) through [`make_over`], of the buffer's storage mode, rt's tiled form among
-//! them (`super::buffer`'s docs, "Tiled textures"). A texture buffer the device makes is rt's
-//! over a buffer of the platform's own, which it holds ([`make_texture_buffer`]): rt makes
-//! texture buffers only over buffers.
+//! them (`super::buffer`'s docs, "Tiled textures"), and a tiled one of more levels of a format
+//! that form makes none of, an image of the platform's own whose level 0 takes the bytes at its
+//! first use (`super::tiled`). A texture buffer the device makes is rt's over a buffer of the
+//! platform's own, which it holds ([`make_texture_buffer`]): rt makes texture buffers only over
+//! buffers.
 //! Textures in heaps and over IOSurfaces are their pieces'.
 //!
 //! **Images for views.** A shape's image of an IOSurface plane (`reims_vgpu`'s
@@ -129,6 +131,7 @@ use super::descriptor::rt_texture_descriptor;
 use super::device::RtDevice;
 use super::diag::{Call, Made, Shape};
 use super::fault::Flights;
+use super::tiled::Tiled;
 use super::unbuilt::{
     RtRefusal, Unbuilt, refuse_create, refused_as, rt_refused, rt_refused_texture_create,
 };
@@ -298,6 +301,9 @@ pub struct RtTexture {
     purgeable: AtomicU64,
     /// What it is, for the boot diagnostics (`super::diag`).
     made: Arc<Made>,
+    /// What a tiled texture the platform takes itself takes its bytes from, and a view's of one
+    /// (`super::tiled`); unset for any other, rt's tiled form among them.
+    tiled: OnceLock<Arc<Tiled>>,
     /// The copy of host pages it lies over, a buffer's or a heap's, and a view's of one
     /// (`super::copied`); unset for any other.
     copied: OnceLock<Arc<Copied>>,
@@ -446,6 +452,12 @@ impl RtTexture {
         &self.made
     }
 
+    /// What it takes its bytes from, where it is a tiled texture the platform takes itself or a
+    /// view of one (`super::tiled`).
+    pub(super) fn tiled(&self) -> Option<&Arc<Tiled>> {
+        self.tiled.get()
+    }
+
     /// The copy of host pages it lies over, where it lies over one (`super::copied`), which a
     /// command buffer that uses it syncs.
     pub(super) fn copied(&self) -> Option<&Arc<Copied>> {
@@ -457,6 +469,12 @@ impl RtTexture {
     /// such usage with no storage usage, so no shader writes it (`super::copied`'s docs).
     pub(super) fn shader_writes(&self) -> bool {
         self.usage & (USAGE_SHADER_WRITE | USAGE_SHADER_ATOMIC) != 0
+    }
+
+    /// Makes it a tiled texture the platform takes itself, taking its bytes as `tiled` says
+    /// (`super::tiled`): once, as the buffers' piece makes it.
+    pub(super) fn set_tiled(&self, tiled: Arc<Tiled>) {
+        let _ = self.tiled.set(tiled);
     }
 
     /// The buffer it lies over and which bytes of it, where it lies over one, a view's of one
@@ -631,6 +649,7 @@ impl RtObj<RtTexture> {
             own,
             purgeable: purgeable_state(),
             made: Made::view(&self.made, format_raw, first),
+            tiled: self.tiled.clone(),
             copied: self.copied.clone(),
             over: self.over.clone(),
             two_plane: self.two_plane.clone(),
@@ -995,6 +1014,7 @@ fn answered(
         own,
         purgeable: purgeable_state(),
         made: diag(&shape),
+        tiled: OnceLock::new(),
         copied: OnceLock::new(),
         over: OnceLock::new(),
         two_plane: OnceLock::new(),
@@ -1061,6 +1081,7 @@ pub(super) fn drawable(
         own,
         purgeable: purgeable_state(),
         made,
+        tiled: OnceLock::new(),
         copied: OnceLock::new(),
         over: OnceLock::new(),
         two_plane: OnceLock::new(),
@@ -1607,11 +1628,15 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     /// rt's `Texture::did_modify_data`: a tiled texture's (rt's tiled form) next use committed
     /// after the call takes the buffer's bytes again, its levels past the first made from them;
     /// of a texture over a Managed buffer, rt's `did_modify_range` of its rows; nothing for any
-    /// other. A refusal of rt's is counted under its kind, and changes nothing.
+    /// other. A refusal of rt's is counted under its kind, and changes nothing. A tiled texture
+    /// the platform takes itself, or a view of one, takes its level 0 again at its next use
+    /// instead (`super::tiled`).
     fn did_modify_data(&self) {
         let recorded_call = crate::recorder::rec_call!("didModifyData", self);
         crate::recorder::run(|| {
-            if let Err(error) = self.rt().did_modify_data() {
+            if let Some(tiled) = self.tiled() {
+                tiled.modified();
+            } else if let Err(error) = self.rt().did_modify_data() {
                 super::unbuilt::rt_refused("didModifyData", &error);
             }
         });
@@ -1835,7 +1860,8 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     /// `first_bytes`). What rt refuses (a Private
     /// texture, a region outside the level or off its format's block grid, rows that do not cover
     /// it) changes nothing, counted, where Metal's validation aborts. Of a tiled texture's level 0
-    /// rt writes its buffer's bytes, which its next use takes again whole (rt's tiled form).
+    /// rt writes its buffer's bytes, which its next use takes again whole (rt's tiled form); of one
+    /// the platform takes itself it writes the image, as at any level (`super::tiled`).
     fn replace_region(
         &self,
         region: MtlRegion,

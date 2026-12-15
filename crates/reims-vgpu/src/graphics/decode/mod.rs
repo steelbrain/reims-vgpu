@@ -16295,50 +16295,102 @@ lacks {part}"
     }
 
     /// On the rt platform, a tiled texture of more than one level of a format rt makes no such
-    /// levels of is refused and counted (`rt-tiled-levels-gap`), once a make: an integer format
-    /// (`RGBA8Uint`) and a block-compressed one (`BC1_RGBA`); of one level, the integer one is
-    /// made, and a filterable one (`BGRA8Unorm`) of more levels is made, neither counted
+    /// levels of is made by the platform's own take and counted (`rt-tiled-levels-gap`), once a
+    /// make: an integer format (`RGBA8Uint`) and a block-compressed one (`BC1_RGBA`); of one
+    /// level, the integer one is made, and a filterable one (`BGRA8Unorm`) of more levels is made,
+    /// neither counted
     #[test]
-    fn on_vulkan_rt_s_tiled_texture_of_levels_rt_makes_none_of_is_refused_and_counted() {
+    fn on_vulkan_rt_s_tiled_texture_of_levels_rt_makes_none_of_is_made_and_counted() {
         use reims_vgpu_vulkan::rt_platform::buffer::TILED_LEVELS_GAP_CODE;
         let before = count_of(TILED_LEVELS_GAP_CODE);
         let gaps = tiled_levels_by_format::<reims_vgpu_vulkan::RtPlatform>();
         assert_eq!(count_of(TILED_LEVELS_GAP_CODE) - before, gaps);
     }
 
-    /// On `P`, through the decoder, tiled textures of [`TILED_RECORD`] over a Shared buffer: of
-    /// `RGBA8Uint` (73) and `BC1_RGBA` (130) of [`TILED_LEVELS`] levels, each refused; of
-    /// `RGBA8Uint` of one level and `BGRA8Unorm` (80) of [`TILED_LEVELS`], each made. Answers how
-    /// many were refused.
+    /// On `P`, through the decoder, tiled textures of [`TILED_RECORD`] over a Shared buffer, each
+    /// made: of `RGBA8Uint` (73) and `BC1_RGBA` (130) of [`TILED_LEVELS`] levels, of levels rt makes
+    /// none of; of `RGBA8Uint` of one level and `BGRA8Unorm` (80) of [`TILED_LEVELS`]. Answers how
+    /// many were of levels rt makes none of.
     fn tiled_levels_by_format<P: crate::platform::ApiPlatform>() -> u64 {
         const RGBA8_UINT: u32 = 73;
         const BC1_RGBA: u32 = 130;
         const BGRA8_UNORM: u32 = 80;
         let cases = [
-            (RGBA8_UINT, TILED_LEVELS, false),
-            (BC1_RGBA, TILED_LEVELS, false),
-            (RGBA8_UINT, 1, true),
-            (BGRA8_UNORM, TILED_LEVELS, true),
+            (RGBA8_UINT, TILED_LEVELS, true),
+            (BC1_RGBA, TILED_LEVELS, true),
+            (RGBA8_UINT, 1, false),
+            (BGRA8_UNORM, TILED_LEVELS, false),
         ];
         let (mut dec, device) = surface_decoder::<P>();
         buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
-        for (n, (format, levels, made)) in (20..).zip(cases) {
+        for (n, (format, levels, _)) in (20..).zip(cases) {
             let desc = RgfxTextureDescriptor {
                 mipmap_level_count: levels,
                 ..surface_desc(format, (TILED_SIZE, TILED_SIZE))
             };
             let m = from_buffer_message(n, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
             let answer = dec.decode(&device, &m).unwrap();
-            let what = format!("format {format}, {levels} levels");
-            match made {
-                true => assert_eq!(answer, Ok(()), "{what}"),
-                false => {
-                    assert_eq!(answer, Err(DecodeError::Refused), "{what}");
-                    assert!(dec.object(context_obj(n)).is_none(), "{what}");
-                }
-            }
+            assert_eq!(answer, Ok(()), "format {format}, {levels} levels");
         }
-        cases.iter().filter(|&&(_, _, made)| !made).count() as u64
+        cases.iter().filter(|&&(_, _, gap)| gap).count() as u64
+    }
+
+    /// On the rt platform, a tiled texture of more than one level of a format rt makes no such
+    /// levels of (`RGBA8Uint`), whose create is not answered (the guest's driver took no
+    /// `SURFACE_HOLD`, as on every host whose GPU's memory is its own), is made by the platform's
+    /// own take, counted (`rt-tiled-levels-gap`): its level 0 reads the buffer's rows at its
+    /// first use, a CPU write with no call reaches it not, and it reads them again at its first
+    /// use after a `TEXTURE_DID_MODIFY_DATA`, the CPU's writes after the message among them, as
+    /// the x86 Macs' level 0 does (docs/graphics-kext/dgpu-oracle.md, Q11)
+    #[test]
+    fn on_vulkan_rt_s_unanswered_tiled_texture_of_levels_rt_makes_none_of_reads_its_rows() {
+        use reims_vgpu_vulkan::rt_platform::buffer::TILED_LEVELS_GAP_CODE;
+        let before = count_of(TILED_LEVELS_GAP_CODE);
+        let r = tiled_gap_level_0::<reims_vgpu_vulkan::RtPlatform>();
+        assert_eq!(count_of(TILED_LEVELS_GAP_CODE) - before, 1);
+        let rows = |seed: u8| -> Vec<u8> {
+            (0..TILED_SIZE * TILED_SIZE)
+                .flat_map(|i| tiled_texel(i % TILED_SIZE, i / TILED_SIZE, seed))
+                .collect()
+        };
+        assert_eq!(r[0], rows(0x5a), "level 0 at the first use");
+        assert_eq!(r[1], rows(0x5a), "level 0 after a write with no call");
+        assert_eq!(r[2], rows(0x3c), "level 0 after the message");
+    }
+
+    /// On `P`, through a decoder whose guest's driver took no `SURFACE_HOLD`, an `RGBA8Uint`
+    /// texture of [`TILED_LEVELS`] levels with [`TILED_RECORD`], object 11, over object 10, a
+    /// Shared buffer, rows [`TILED_ROW`] apart, its create not answered; then, in order: the CPU
+    /// writes the rows of [`tiled_texel`]'s seed 0x5a, and a blit reads level 0; the CPU writes
+    /// those of seed 0xa5, and a blit reads it again; the decoder takes a
+    /// `TEXTURE_DID_MODIFY_DATA` of the texture, the CPU writes the rows of seed 0x3c, and a blit
+    /// reads it once more. Answers the three reads, packed rows.
+    fn tiled_gap_level_0<P: crate::platform::ApiPlatform>() -> [Vec<u8>; 3] {
+        const RGBA8_UINT: u32 = 73;
+        let (mut dec, device) = surface_decoder::<P>();
+        buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
+        let desc = RgfxTextureDescriptor {
+            mipmap_level_count: TILED_LEVELS,
+            ..surface_desc(RGBA8_UINT, (TILED_SIZE, TILED_SIZE))
+        };
+        let m = from_buffer_message(11, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
+        assert!(!dec.surface_hold_taken(), "the hold is taken");
+        assert!(!dec.answers_create(&m), "the create is answered");
+        assert_eq!(dec.decode(&device, &m).unwrap(), Ok(()));
+        let queue = device.new_command_queue().unwrap();
+        let read = |dec: &GraphicsDecoder<P>| {
+            let [level_0] = tiled_read(dec, &device, &queue, [0]);
+            level_0
+        };
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0x5a));
+        let first = read(&dec);
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0xa5));
+        let unmarked = read(&dec);
+        let modified = modified_message(11, Some(TILED_DID_MODIFY_DATA));
+        assert_eq!(dec.decode(&device, &modified).unwrap(), Ok(()));
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0x3c));
+        let marked = read(&dec);
+        [first, unmarked, marked]
     }
 
     /// What a `SAMPLER_CREATE` costs the host, through the decoder as the guest's waited create

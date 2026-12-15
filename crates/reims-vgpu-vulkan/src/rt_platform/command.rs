@@ -118,6 +118,9 @@
 //!   committed before the release, by the device's commit order (`super::texture`'s
 //!   `OwnIndices`), which its first completed handler advances as it takes it off the device's
 //!   command buffers in flight (`super::fault`'s `Flights`).
+//! - **Tiled textures the platform takes itself** (`super::tiled`): its encoders note each such
+//!   texture they use whose bytes are to take, and its commit takes them first, in a command
+//!   buffer committed ahead of it.
 //! - **A signal as it is scheduled** (`encodeSignalEventScheduled:value:`) sets the shared
 //!   event's value in the scheduled handler, as Metal signals it once the command buffer is
 //!   scheduled, in its order among the scheduled handlers.
@@ -186,6 +189,7 @@ use super::device::RtDevice;
 use super::diag::{Use, Uses};
 use super::render::RtRenderEncoder;
 use super::texture::{RtTexture, refused_metal};
+use super::tiled::Takes;
 use super::unbuilt::{RtRefusal, Unbuilt, refuse, refused_as, rt_refused, rt_refused_create};
 use super::{RtObj, RtPlatform};
 
@@ -1043,14 +1047,16 @@ impl RtCommandBuffer {
 /// while rt keeps its own state. The commit hands them to a completed handler, which drops them
 /// after core's; a command buffer never committed drops them with itself.
 /// It holds too its uses of textures over an imported block, for the boot diagnostics
-/// (`super::diag`), which its commit counts, whether its caller failed it for a deferred
-/// buffer's memory ([`Failed`]), the copies of host pages it used, which its commit and
-/// completion sync (`super::copied`), and its encoders' names, which its commit takes for its
-/// device's list of command buffers in flight (`super::fault`'s `Encoded`).
+/// (`super::diag`), which its commit counts, the tiled textures it used whose bytes its commit
+/// takes (`super::tiled`), whether its caller failed it for a deferred buffer's memory
+/// ([`Failed`]), the copies of host pages it used, which its commit and completion sync
+/// (`super::copied`), and its encoders' names, which its commit takes for its device's
+/// list of command buffers in flight (`super::fault`'s `Encoded`).
 #[derive(Clone, Default)]
 pub struct Kept(
     Arc<Mutex<KeptObjects>>,
     Uses,
+    Takes,
     Failed,
     super::copied::Used,
     super::fault::Encoded,
@@ -1092,35 +1098,42 @@ impl Kept {
         &self.1
     }
 
+    /// The tiled textures it used whose bytes are to take (`super::tiled`).
+    pub fn takes(&self) -> &Takes {
+        &self.2
+    }
+
     /// The copies of host pages it used, to sync at its commit and completion (`super::copied`).
     pub fn copies(&self) -> &super::copied::Used {
-        &self.3
+        &self.4
     }
 
     /// Its encoders' names, each joined as its encoder ends (`super::fault`'s `Naming`).
     pub fn encoded(&self) -> &super::fault::Encoded {
-        &self.4
+        &self.5
     }
 
     /// An encoder of it used `texture` as `how` says: a use for the boot diagnostics
-    /// ([`Uses::add`]), of a texture over a copy, the copy's use (`super::copied::Used`), one
+    /// ([`Uses::add`]), of a tiled texture whose bytes are to take, a take at its commit
+    /// ([`Takes::used`]), of a texture over a copy, the copy's use (`super::copied::Used`), one
     /// that can write it unless the texture is a blit's source or is bound to a shader's slot and
     /// no shader writes it (`RtTexture::shader_writes`).
     pub fn used(&self, texture: &RtObj<RtTexture>, how: Use) {
         self.1.add(texture, how);
+        self.2.used(texture);
         let writes = match how {
             Use::DispatchSlot | Use::DrawSlot => texture.shader_writes(),
             Use::Blitted => false,
             Use::Rendered | Use::BlittedInto => true,
         };
-        self.3.texture(texture, writes);
+        self.4.texture(texture, writes);
     }
 
     /// Fails the command buffer with `Internal` (1), unless it was failed already: a dispatch of
     /// it that its stage's fill skipped (`super::compute`; the module's docs, "What a completed
     /// handler learns").
     pub fn fail_internal(&self) {
-        self.2.fail(ERROR_INTERNAL);
+        self.3.fail(ERROR_INTERNAL);
     }
 
     /// Keeps the object `object` makes, whose identity is `id`, unless an object of that identity
@@ -1315,7 +1328,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// Held until the commit, behind the completion-seen handlers (the module's docs).
     fn add_completed_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()> {
         let _ = on;
-        let handler = completed(block, Arc::clone(&self.failure), self.kept.2.clone());
+        let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
         self.hold("addCompletedHandler:", |h| &mut h.completed, handler);
         Ok(())
     }
@@ -1340,7 +1353,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// Run first of the completed handlers, on rt's completion thread.
     fn add_completion_seen_handler(&self, on: OnFault, block: CompletedHandler) -> RaiseResult<()> {
         let _ = on;
-        let handler = completed(block, Arc::clone(&self.failure), self.kept.2.clone());
+        let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
         self.hold("addCompletionSeenHandler", |h| &mut h.seen, handler);
         Ok(())
     }
@@ -1378,11 +1391,11 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// escaped copies to rt first when its commands may reach unbound memory, refining writes
     /// against `rt.wrote_block`, copying in the copies of host pages it used and any synced
     /// escaped ones, and merging back those a use of which can write them first of the completed
-    /// handlers (`super::copied`), which are then handed on ([`hand_on`]). A second commit is
-    /// Metal's refusal, counted; a commit rt refuses is counted, and its handlers never run, as is
-    /// one whose escaped copies' declaration rt refuses. In a process that records, the recorder
-    /// writes the memory it reaches that changed before rt has it
-    /// ([`crate::recorder::before_commit`]), and takes what
+    /// handlers (`super::copied`), which are then handed on ([`hand_on`]), then the bytes of the
+    /// tiled textures it used taken (`super::tiled`). A second commit is Metal's refusal, counted;
+    /// a commit rt refuses is counted, and its handlers never run, as is one whose escaped copies'
+    /// declaration rt refuses. In a process that records, the recorder writes the memory it
+    /// reaches that changed before rt has it ([`crate::recorder::before_commit`]), and takes what
     /// its GPU work wrote after the merge of the host pages it copied, before core's handlers can
     /// tell the guest ([`crate::recorder::completion_seen`]).
     fn commit(&self, on: OnFault) -> RaiseResult<()> {
@@ -1490,6 +1503,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 ))?;
                 super::copied::declare(&self.rt, &escaped, writes_unbound)?;
                 super::copied::copy_in(&copies);
+                self.kept.takes().take(&self.device);
                 // Not complete until its first completed handler runs, which a refusal never runs.
                 let loss = &self.failure.loss;
                 let work = self.failure.work.get();
@@ -1652,7 +1666,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// rt's error as Metal's, the one its completed handlers learn, or the caller's failure of it
     /// (the module's docs).
     fn error(&self) -> Option<NsErrorText> {
-        error_of(&self.rt, &self.failure, &self.kept.2)
+        error_of(&self.rt, &self.failure, &self.kept.3)
     }
 
     /// rt's render encoder of the pass the descriptor keeps: nil where Metal refuses the pass (an
@@ -1687,6 +1701,9 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         let blocks = targets.iter().filter_map(|t| t.made.block());
                         super::copied::store_outs(sel, blocks);
                         render_pass_descriptor.note_copies(kept.copies());
+                        for tiled in render_pass_descriptor.tiled() {
+                            kept.takes().used_tiled(&tiled);
+                        }
                         let operands = self.names_operands();
                         let default_samples = pass.default_raster_sample_count;
                         Some(RtObj::new(RtRenderEncoder::new(
@@ -1732,7 +1749,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// is answered once the recorder took what its GPU work wrote
     /// ([`crate::recorder::completion_seen`]).
     fn status(&self) -> CommandBufferStatus {
-        let status = status_of(&self.rt, &self.kept.2);
+        let status = status_of(&self.rt, &self.kept.3);
         if (status == CommandBufferStatus::COMPLETED || status == CommandBufferStatus::ERROR)
             && let Some(id) = crate::recorder::completion_key(self)
         {
@@ -1744,13 +1761,13 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// Ends the command buffer with `OutOfMemory` (the module's docs, "What a completed handler
     /// learns").
     fn fail_out_of_memory(&self) {
-        self.kept.2.fail(ERROR_OUT_OF_MEMORY);
+        self.kept.3.fail(ERROR_OUT_OF_MEMORY);
     }
 
     /// Ends the command buffer with `Internal` (the module's docs, "What a completed handler
     /// learns").
     fn fail_internal(&self) {
-        self.kept.2.fail(ERROR_INTERNAL);
+        self.kept.3.fail(ERROR_INTERNAL);
     }
 
     /// rt's wait, then the wait for its completed handlers handed on ([`hand_on`]); none,

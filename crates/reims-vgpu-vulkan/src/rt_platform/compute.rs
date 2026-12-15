@@ -401,7 +401,7 @@ impl RtComputeEncoder {
                 }
                 if let Some(usage) = usage {
                     for resource in resources.iter().flatten() {
-                        e.use_resource(declared(resource), usage)?;
+                        e.use_resource(declared(&self.kept, resource), usage)?;
                     }
                 }
             }
@@ -469,12 +469,19 @@ pub(super) fn resource_usage(usage: u64) -> Result<Option<rt::ResourceUsage>, St
         .reduce(|a, b| a | b))
 }
 
-/// rt's resource of `resource`, which a compute or render encoder's `useResources:` declares to its
-/// command buffer.
-pub(super) fn declared<'r>(resource: &'r ResourceRef<'_, RtPlatform>) -> rt::Resource<'r> {
+/// rt's resource of `resource`, which a compute or render encoder's `useResources:` declares to the
+/// command buffer that keeps `kept`: a texture's declaration is a use of it where it is tiled
+/// (`super::tiled`).
+pub(super) fn declared<'r>(
+    kept: &Kept,
+    resource: &'r ResourceRef<'_, RtPlatform>,
+) -> rt::Resource<'r> {
     match resource {
         ResourceRef::Buffer(b) => rt::Resource::Buffer(b.rt()),
-        ResourceRef::Texture(t) => rt::Resource::Texture(t.rt()),
+        ResourceRef::Texture(t) => {
+            kept.takes().used(t);
+            rt::Resource::Texture(t.rt())
+        }
         ResourceRef::Icb(icb) => rt::Resource::IndirectCommandBuffer(icb.rt()),
     }
 }

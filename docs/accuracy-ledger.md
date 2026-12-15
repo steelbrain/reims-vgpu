@@ -130,9 +130,10 @@ array among them, answers nil without asking rt, counted nowhere (`rt_platform/b
 (`graphics/decode/managed.rs`). A tiled texture (`newTiledTextureWithDescriptor:offset:
 bytesPerRow:`, rt's `Buffer::new_tiled_texture`) of more than one level is made of a format of one
 colour texel an element whose levels rt's blits make (`Gap::TextureOverBuffer`,
-`Gap::MipmapFilter`): an integer, unfilterable or block-compressed multi-level tiled make is nil
-under the runtime's tiled form, until the runtime makes such levels, where both x86 Macs make
-one, counted `rt-tiled-levels-gap` beside rt's gap (`rt_platform/buffer.rs`, "Tiled textures").
+`Gap::MipmapFilter`): an integer, unfilterable or block-compressed multi-level tiled make is the
+platform's own take of level 0 alone (`rt_platform/tiled.rs`), its later levels not made, until
+the runtime makes such levels, where both x86 Macs make every level, counted `rt-tiled-levels-gap`
+(`rt_platform/buffer.rs`, "Tiled textures").
 One form of a kernel's `[[stage_in]]` is a gap too, named by
 its form in the boot diagnostics' gaps line (`reims-vgpu: rt-diag gaps:`, written beside every
 counts line) and in its first refusal's line: a stage-in region read from a buffer

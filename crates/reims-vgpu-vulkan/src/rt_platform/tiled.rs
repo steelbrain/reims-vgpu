@@ -1,0 +1,240 @@
+//! The rt platform's own take of a tiled texture rt's tiled form makes none of ([`Tiled`]):
+//! `newTiledTextureWithDescriptor:offset:bytesPerRow:` of a 2D texture of more than one level of a
+//! format whose levels rt's blits do not make (`Gap::MipmapFilter`: an integer format, or one the
+//! device's blits do not filter) or of other than one colour texel an element
+//! (`Gap::TextureOverBuffer`: a block-compressed, depth or stencil one among them), which the x86
+//! Macs make (`super::buffer`'s docs, "Tiled textures"). Every other tiled texture is rt's tiled
+//! form.
+//!
+//! Such a texture is rt's texture of the descriptor, an image of every level of the platform's own
+//! (`super::texture::make_over`, of the buffer's storage mode), whose level 0 takes the buffer's
+//! bytes at its first use, and again at its first use after a `didModifyData`, as an x86 Mac's
+//! tiled texture takes them (docs/graphics-kext/dgpu-oracle.md, Q11). Its later levels are not
+//! made, where the Macs make each from the one above: they keep what they hold, as rt makes none
+//! of the format's. Each such make is counted (`super::buffer`'s `TILED_LEVELS_GAP_CODE`).
+//!
+//! - **A use** is a command of an encoder that names the texture or a view of it: a texture a
+//!   render or compute command binds, a resource `useResources:` names, an attachment of a render
+//!   pass, a blit's source or destination, `generateMipmapsForTexture:` and a synchronize. The
+//!   command buffer notes the texture where its bytes are to take ([`Takes`]).
+//! - **The take.** The commit of a command buffer that used the texture while its bytes were to
+//!   take, the first such commit, takes them before it commits: one command buffer, of a queue of
+//!   its own that holds nothing, committed ahead of it, copies the bytes from the offset, rows
+//!   `bytes_per_row` apart, into level 0 (rt's `copy_from_buffer`). rt submits in the device's
+//!   commit order where nothing is held, and each of its copies' barriers reaches every command
+//!   submitted after it, so the guest's commands read the level taken. The copy reads the bytes as
+//!   they are when it runs: the CPU's writes made before the commit are in it, of a Managed
+//!   buffer those its `didModifyRange:` named.
+//! - **Between takes nothing moves**: a CPU write of the bytes reaches no level, and what the GPU
+//!   writes into a level stays in the texture, never in the bytes.
+//! - **`replaceRegion:`** writes the image, of level 0 too, whose texels the GPU reads until the
+//!   next take. The guest's driver writes a `replaceRegion:` of level 0 into the buffer's bytes
+//!   itself and tells the host by a `didModifyData`, as the Macs' write reaches the bytes and the
+//!   next use takes them.
+//! - **Made only of rows Metal takes** ([`bad_layout`]): rows a whole number of the format's
+//!   blocks apart and no closer than a row, an offset a whole number of blocks in, and every row
+//!   within the buffer. Any other is Metal's validation's stop as the texture is made, here nil,
+//!   counted (`rt-refused-metal`).
+//!
+//! What differs from the Macs, and from rt's tiled form, which takes the bytes as the using command
+//! runs: a CPU write after the commit and before the command, and a GPU write of the bytes by an
+//! earlier command buffer the device still holds (at an event wait, or in a queue's group), are in
+//! no level; and the later levels are not made. Each texture's take is counted ([`TAKES_CODE`]).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use metal2vulkan_runtime as rt;
+
+use crate::core::num::ToU64 as _;
+use crate::core::platform::Handle as _;
+use crate::core::platform::values::TextureDesc;
+use crate::core::sync::Mutex;
+
+use super::RtObj;
+use super::buffer::RtBuffer;
+use super::device::RtDevice;
+use super::texture::RtTexture;
+use super::unbuilt::{rt_refused, rt_refused_texture};
+
+/// The selector whose texture's take a refusal names.
+const SEL: &str = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
+
+/// The code of a tiled texture's take by the platform's own take, counted per texture taken.
+pub const TAKES_CODE: &str = "rt-tiled-takes";
+
+/// Metal's flag of a format of blocks (`MTLPixelFormatGetInfoForDevice`'s flags bit 10).
+const BLOCKS: u64 = 0x400;
+
+/// What a tiled texture takes its bytes from, and whether they are to take (the module's docs).
+pub struct Tiled {
+    /// rt's texture, whose level 0 the take fills.
+    texture: rt::Texture,
+    /// The buffer whose bytes it takes, held as Metal's texture holds its buffer.
+    buffer: RtObj<RtBuffer>,
+    /// Where level 0's first row lies in the buffer.
+    offset: u64,
+    /// From one row's first byte to the next's.
+    bytes_per_row: u64,
+    /// Its next use takes the bytes: from its making, and again from a `didModifyData`.
+    stale: AtomicBool,
+}
+
+impl Tiled {
+    /// rt's `texture`, taking the bytes of `buffer` from `offset`, rows `bytes_per_row` apart,
+    /// at its first use.
+    pub(super) fn new(
+        texture: &rt::Texture,
+        buffer: &RtObj<RtBuffer>,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Arc<Tiled> {
+        Arc::new(Tiled {
+            texture: texture.clone(),
+            buffer: buffer.clone_ref(),
+            offset,
+            bytes_per_row,
+            stale: AtomicBool::new(true),
+        })
+    }
+
+    /// `didModifyData`: its next use takes the bytes again.
+    pub(super) fn modified(&self) {
+        self.stale.store(true, Ordering::Release);
+    }
+}
+
+/// The bytes of one of `raw`'s blocks and its width and height in texels, from Metal's description
+/// (rt's `pixel_format_info`): of a format not of blocks, a texel's bytes and one texel; 0 bytes for
+/// a value Metal describes no format for.
+fn block(device: &rt::Device, raw: u64) -> (u64, [u64; 2]) {
+    let info = device.pixel_format_info(raw);
+    let [bytes, width, height, _] = info.words;
+    match info.flags & BLOCKS != 0 {
+        true => (bytes, [width.max(1), height.max(1)]),
+        false => (bytes, [1, 1]),
+    }
+}
+
+/// Why Metal's validation stops a tiled texture of `desc` over a buffer of `length` bytes, from
+/// `offset`, rows `bytes_per_row` apart, as it is made (the module's docs): rows not a whole number
+/// of the format's blocks apart or closer than a row, an offset not a whole number of blocks in, or
+/// rows past the buffer. `None` where it stops none of them, and for a value Metal describes no
+/// format for, which the make refuses.
+pub(super) fn bad_layout(
+    device: &rt::Device,
+    desc: &TextureDesc,
+    length: u64,
+    offset: u64,
+    bytes_per_row: u64,
+) -> Option<String> {
+    let (bytes, [bw, bh]) = block(device, desc.pixel_format);
+    if bytes == 0 {
+        return None;
+    }
+    let row = desc.width.div_ceil(bw).saturating_mul(bytes);
+    if bytes_per_row < row || !bytes_per_row.is_multiple_of(bytes) {
+        return Some(format!(
+            "rows {bytes_per_row} bytes apart, for rows of {row} bytes in blocks of {bytes}"
+        ));
+    }
+    if !offset.is_multiple_of(bytes) {
+        return Some(format!("an offset of {offset} bytes, in blocks of {bytes}"));
+    }
+    let rows = desc.height.div_ceil(bh).max(1);
+    let end = ((rows - 1).checked_mul(bytes_per_row))
+        .and_then(|b| b.checked_add(row))
+        .and_then(|b| b.checked_add(offset));
+    match end {
+        Some(end) if end <= length => None,
+        _ => Some(format!(
+            "{rows} rows {bytes_per_row} bytes apart from an offset of {offset}, past the \
+             buffer's {length} bytes"
+        )),
+    }
+}
+
+/// A command buffer's tiled textures used while their bytes were to take, each once, until its
+/// commit takes those whose bytes still are ([`Takes::take`]).
+#[derive(Clone, Default)]
+pub struct Takes(Arc<Mutex<Vec<Arc<Tiled>>>>);
+
+impl Takes {
+    /// The command buffer used `texture`: noted where it is tiled and its bytes are to take.
+    pub fn used(&self, texture: &RtTexture) {
+        if let Some(tiled) = texture.tiled() {
+            self.used_tiled(tiled);
+        }
+    }
+
+    /// The command buffer used the tiled texture `tiled`: noted where its bytes are to take.
+    pub fn used_tiled(&self, tiled: &Arc<Tiled>) {
+        if !tiled.stale.load(Ordering::Acquire) {
+            return;
+        }
+        let mut noted = self.0.lock();
+        if !noted.iter().any(|t| Arc::ptr_eq(t, tiled)) {
+            noted.push(Arc::clone(tiled));
+        }
+    }
+
+    /// The commit, on `device`: takes the bytes of each texture noted whose bytes are still to
+    /// take, ahead of the command buffer (the module's docs). None is noted since.
+    pub fn take(&self, device: &RtDevice) {
+        let noted = std::mem::take(&mut *self.0.lock());
+        let stale: Vec<Arc<Tiled>> = (noted.into_iter())
+            .filter(|t| t.stale.swap(false, Ordering::AcqRel))
+            .collect();
+        if !stale.is_empty() {
+            take(device.rt(), &stale);
+        }
+    }
+}
+
+/// Takes the bytes of each of `tiled` on `device`: one command buffer of a new queue, which holds
+/// nothing, its copies into level 0 encoded in order, committed. What rt refuses is counted under
+/// its kind; the level of a texture whose copy it refused is left as it is.
+fn take(device: &rt::Device, tiled: &[Arc<Tiled>]) {
+    let made = (device.new_command_queue(1)).and_then(|queue| queue.command_buffer());
+    let command_buffer = match made {
+        Ok(command_buffer) => command_buffer,
+        Err(error) => {
+            rt_refused(SEL, &error);
+            return;
+        }
+    };
+    let mut encoder = match command_buffer.blit_command_encoder() {
+        Ok(encoder) => encoder,
+        Err(error) => {
+            rt_refused(SEL, &error);
+            return;
+        }
+    };
+    for t in tiled {
+        let d = t.texture.descriptor();
+        let layout = rt::BufferLayout {
+            offset: t.offset,
+            bytes_per_row: t.bytes_per_row,
+            bytes_per_image: 0,
+        };
+        let level_0 = rt::TexturePlace::default();
+        let size = [d.width, d.height, 1];
+        let copied = encoder.copy_from_buffer(t.buffer.rt(), layout, size, &t.texture, level_0);
+        if let Err(error) = copied {
+            rt_refused_texture(SEL, &error);
+        }
+    }
+    encoder.end_encoding();
+    // Its GPU times join the pacing line's GPU time (`crate::pacing`).
+    let timed = command_buffer.add_completed_handler(|made: &rt::CommandBuffer| {
+        crate::pacing::gpu_ran(made.gpu_start_time(), made.gpu_end_time());
+    });
+    if let Err(error) = timed {
+        rt_refused(SEL, &error);
+    }
+    if let Err(error) = command_buffer.commit() {
+        rt_refused(SEL, &error);
+        return;
+    }
+    crate::answer::count_kind_by(TAKES_CODE, tiled.len().to_u64());
+}
