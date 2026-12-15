@@ -44,8 +44,12 @@
 //!   A line right after it says when the loss came against the GPU's last completion rt saw
 //!   (rt's `Device::loss_timing`, set with `Device::loss`): how long before the loss the
 //!   completion thread last saw the device's work complete, and how many command buffers were in
-//!   flight then, or that it saw none complete (or that rt gave no time of the loss, which it
-//!   gives for every loss it knows). Where rt named the call, the fault's lines follow
+//!   flight then, or that it saw none complete; how long the failing call was inside the driver,
+//!   where rt timed it (its submit thread's `vkQueueSubmit2`, its completion thread's wait), and,
+//!   for a failing `vkQueueSubmit2`, whether one of rt's frees ran beside it; rt's frees in flight
+//!   at the loss; and the ranges rt freed in the second before the loss, as a fault report names
+//!   them (or that rt gave no time of the loss, which it gives for every loss it knows). Where rt
+//!   named the call, the fault's lines follow
 //!   (`super::fault`): the driver's report of the fault (rt's `DeviceLoss::fault`, or that rt
 //!   read none, then rt's record of the last command buffers, read from the device), and each
 //!   address it names placed among the decoders' live objects and the blocks the host sees, with
