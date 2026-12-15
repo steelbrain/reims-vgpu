@@ -765,7 +765,10 @@ mod tests {
         b.config_write(CONFIG_METHOD_NAME, u32::from_le_bytes(*b"DPWR"), 4);
         b.config_write(CONFIG_METHOD_ARGC, 0, 4);
         b.config_write(CONFIG_METHOD_NAME, u32::from_le_bytes(*b"DWAK"), 4);
-        assert_eq!(b.methods.count("DPWR called with (0x1) returned 0x1").count, 1);
+        assert_eq!(
+            b.methods.count("DPWR called with (0x1) returned 0x1").count,
+            1
+        );
         assert_eq!(b.methods.count("DWAK called").count, 1);
         assert_eq!(b.accesses.all().count(), 0);
     }
