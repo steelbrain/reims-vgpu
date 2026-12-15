@@ -56,6 +56,11 @@ impl Owners {
         self.table.get(&handle).copied().unwrap_or(Stack::Host)
     }
 
+    /// The stack `handle` was given to, if it was given.
+    pub fn given(&self, handle: u16) -> Option<Stack> {
+        self.table.get(&handle).copied()
+    }
+
     /// Whether `stack` may name `handle`.
     pub fn may_name(&self, stack: Stack, handle: u16) -> bool {
         handle <= MAX_HANDLE && self.owner(handle) == stack

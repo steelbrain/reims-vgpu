@@ -16,7 +16,7 @@
 //! The init is a fixed list of steps, one command each at most, so it ends after at most
 //! [`STEPS`] of R's answers.
 
-use crate::claims::{CLONE_LOCKS, Claims, PAGES, STORED_KEYS, take};
+use crate::claims::{CLONE_LOCKS, Claims, MAX_SETS, PAGES, STORED_KEYS, take};
 use crate::hci::{self, Command, u8_at};
 
 /// One step of the init.
@@ -40,6 +40,10 @@ enum Step {
     LeFeatures,
     /// LE Read Buffer Size.
     LeBuffers,
+    /// LE Read Number of Supported Advertising Sets, on R with LE extended advertising.
+    Sets,
+    /// LE Read Maximum Advertising Data Length, on R with LE extended advertising.
+    AdvertisingData,
     /// LE Read Filter Accept List Size.
     AcceptList,
     /// LE Read Resolving List Size.
@@ -65,7 +69,7 @@ enum Step {
 }
 
 /// How many steps the init has: it ends after at most this many of R's answers.
-pub const STEPS: usize = 19;
+pub const STEPS: usize = 21;
 
 /// The steps, in order.
 const ORDER: [Step; STEPS] = [
@@ -79,6 +83,8 @@ const ORDER: [Step; STEPS] = [
     Step::Buffers,
     Step::LeFeatures,
     Step::LeBuffers,
+    Step::Sets,
+    Step::AdvertisingData,
     Step::AcceptList,
     Step::ResolvingList,
     Step::VoiceSetting,
@@ -118,6 +124,9 @@ impl Step {
             Step::Buffers => (0x1005, Vec::new()),
             Step::LeFeatures => (0x2003, Vec::new()),
             Step::LeBuffers => (0x2002, Vec::new()),
+            Step::Sets | Step::AdvertisingData if !c.extended_advertising() => return None,
+            Step::Sets => (0x203b, Vec::new()),
+            Step::AdvertisingData => (0x203a, Vec::new()),
             Step::AcceptList => (0x200f, Vec::new()),
             Step::ResolvingList => (0x202a, Vec::new()),
             Step::VoiceSetting => (0x0c25, Vec::new()),
@@ -144,6 +153,8 @@ impl Step {
                 | Step::Buffers
                 | Step::LeFeatures
                 | Step::LeBuffers
+                | Step::Sets
+                | Step::AdvertisingData
                 | Step::PayloadTimeout
         );
         if probed && !c.has(opcode) {
@@ -212,6 +223,16 @@ impl Step {
             Step::LeBuffers => {
                 needed("R answered no LE buffer size")?;
                 c.le_buffers = take(returns);
+            }
+            Step::Sets => {
+                c.sets = if failed {
+                    0
+                } else {
+                    u8_at(returns, 0).min(MAX_SETS)
+                };
+            }
+            Step::AdvertisingData => {
+                c.max_advertising_data = take(returns);
             }
             Step::AcceptList => {
                 c.accept_list = (!failed).then(|| u8_at(returns, 0));

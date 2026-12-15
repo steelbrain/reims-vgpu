@@ -17,6 +17,11 @@
 //!   another stack's handle never reaches R, and R's events and data for a handle go to its
 //!   owner alone;
 //! - the host owns R's single-valued state and all of BR/EDR; the guest gets LE alone;
+//! - the LE state both stacks use is shared: R has one create at a time, the host's first and
+//!   the guest's cancelled for it after a second; R's advertising sets are split between the
+//!   stacks ([`adv`]), and R's peripheral connections go to the set's owner; each stack gets
+//!   R's LE events in the form its own LE event mask asks for ([`conn`]); the guest's addresses
+//!   on the air are its own, never R's public one;
 //! - what may never reach R from either stack, whatever it sends, is refused by class
 //!   ([`classify`]): vendor commands (a patch download among them) and the writes of the
 //!   controller's stored link keys.
@@ -27,8 +32,8 @@
 //! specification gives) and held by a test that fills it past capacity ([`bounded`]).
 //!
 //! The arbiter is plain state over bytes: it reads nothing, writes nothing and keeps no clock
-//! of its own. A caller passes in each end's bytes ([`Arbiter::input`]) and takes out the
-//! packets for each end ([`Arbiter::next_packet`]).
+//! of its own. A caller passes in each end's bytes ([`Arbiter::input`]) and the time
+//! ([`Arbiter::at`]), and takes out the packets for each end ([`Arbiter::next_packet`]).
 
 #![cfg_attr(
     not(test),
@@ -39,11 +44,13 @@
     )
 )]
 
+pub mod adv;
 pub mod arbiter;
 mod bits;
 pub mod bounded;
 pub mod claims;
 pub mod classify;
+pub mod conn;
 mod counts;
 pub mod hci;
 pub mod init;

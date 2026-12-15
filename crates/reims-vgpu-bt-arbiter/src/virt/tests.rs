@@ -61,7 +61,8 @@ fn virt_answers_its_init_reads_from_its_caps() {
     want.extend_from_slice(&caps.public);
     assert_eq!(rig.host(0x1009, &[]), want);
     assert_eq!(rig.host(0x2002, &[]), vec![0, 251, 0, 8]);
-    assert_eq!(rig.host(0x203b, &[]), vec![0, 4]);
+    assert_eq!(rig.r.commands.iter().filter(|&&c| c == 0x203b).count(), 1);
+    assert_eq!(rig.a.claims().unwrap().sets, 4);
     assert_eq!(rig.host(0x200f, &[]), vec![0, 8]);
     assert_eq!(rig.host(0x2003, &[])[2] & 0x10, 0x10);
     let mut legacy = Rig::new(Caps {
@@ -98,10 +99,14 @@ fn virt_allows_one_pending_create() {
     assert_eq!(rig.host(0x200e, &[]), vec![hci::COMMAND_DISALLOWED]);
 }
 
-/// R refuses LE Set Random Address while scanning or initiating is on.
+/// R refuses LE Set Random Address while scanning or initiating is on (a legacy-only R, which
+/// takes the legacy commands after the arbiter's init).
 #[test]
 fn virt_refuses_the_random_address_while_scanning_or_initiating() {
-    let mut rig = rig(Caps::default());
+    let mut rig = rig(Caps {
+        extended: false,
+        ..Caps::default()
+    });
     assert_eq!(rig.host(0x2005, &RANDOM), vec![0]);
     assert_eq!(rig.host(0x200b, &[1, 0x60, 0, 0x30, 0, 0, 0]), vec![0]);
     assert_eq!(rig.host(0x200c, &[1, 0]), vec![0]);
@@ -142,18 +147,21 @@ fn virt_refuses_list_writes_while_in_use() {
 }
 
 /// R never mixes the legacy and extended commands: the first family locks it until a reset.
+/// The arbiter's init reads R's advertising sets, an extended command, so R takes only the
+/// extended ones after it until the next reset.
 #[test]
 fn virt_never_mixes_legacy_and_extended() {
     let mut rig = rig(Caps::default());
-    assert_eq!(rig.host(0x200b, &[0, 0x60, 0, 0x30, 0, 0, 0]), vec![0]);
+    let legacy_scan = [0, 0x60, 0, 0x30, 0, 0, 0];
     assert_eq!(
-        rig.host(0x2041, &ext_scan_params(0, 0, false)),
+        rig.host(0x200b, &legacy_scan),
         vec![hci::COMMAND_DISALLOWED]
     );
-    assert_eq!(rig.host(hci::RESET, &[]), vec![0]);
     assert_eq!(rig.host(0x2041, &ext_scan_params(0, 0, false)), vec![0]);
+    assert_eq!(rig.host(hci::RESET, &[]), vec![0]);
+    assert_eq!(rig.host(0x200b, &legacy_scan), vec![0]);
     assert_eq!(
-        rig.host(0x200b, &[0, 0x60, 0, 0x30, 0, 0, 0]),
+        rig.host(0x2041, &ext_scan_params(0, 0, false)),
         vec![hci::COMMAND_DISALLOWED]
     );
     assert!(rig.r.commands.contains(&hci::RESET));
@@ -242,7 +250,8 @@ fn virt_reports_advertisers_once_when_filtering_duplicates() {
 }
 
 /// A central's connection to an advertising set comes with the set's end: on a v1 controller
-/// in either order, on v2 naming the set.
+/// in either order, on v2 naming the set. The host's set 2 is R's set 0, its first, and the
+/// host gets both events under its own handle.
 #[test]
 fn virt_sets_end_and_connect_in_either_order() {
     for (v2, terminated_first, want) in [
@@ -261,11 +270,11 @@ fn virt_sets_end_and_connect_in_either_order() {
         assert_eq!(
             rig.r.air.log,
             vec![Frame::Advert {
-                set: Some(2),
+                set: Some(0),
                 address: public
             }]
         );
-        let handle = rig.r.central_connects(2, PHONE).unwrap();
+        let handle = rig.r.central_connects(0, PHONE).unwrap();
         rig.settle();
         let le = rig.le_events(Stack::Host);
         assert_eq!(
@@ -279,15 +288,18 @@ fn virt_sets_end_and_connect_in_either_order() {
         if v2 {
             assert_eq!(le[0][31], 2, "v2 names the set");
         }
-        assert!(rig.r.central_connects(2, PHONE).is_none(), "the set ended");
+        assert!(rig.r.central_connects(0, PHONE).is_none(), "the set ended");
     }
 }
 
 /// R completes held ACL packets with Number Of Completed Packets, and sees data past its
-/// buffers as a violation.
+/// buffers as a violation (a legacy-only R, whose legacy advertising the host takes).
 #[test]
 fn virt_completes_held_acl_and_flags_past_its_buffers() {
-    let mut rig = rig(Caps::default());
+    let mut rig = rig(Caps {
+        extended: false,
+        ..Caps::default()
+    });
     assert_eq!(
         rig.host(
             0x2006,

@@ -1,4 +1,6 @@
-use super::{ADVERTISING_WITHOUT_EXTENDED, Arbiter, Config, End, OUT_BYTES, STACK_CREDITS, Stack};
+use super::{
+    ADVERTISING_WITHOUT_EXTENDED, Arbiter, Config, End, OUT_BYTES, OWN_STEPS, STACK_CREDITS, Stack,
+};
 use crate::bits;
 use crate::hci;
 use crate::rig::Rig;
@@ -6,11 +8,16 @@ use crate::virt::Caps;
 
 const GUEST_HANDLE: u16 = 0x0001;
 const HOST_HANDLE: u16 = 0x0002;
+const GUEST_ADDRESS: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
 
-/// An arbiter whose init of R ended, over a virtual R with the default capabilities, and whose
-/// guest owns [`GUEST_HANDLE`].
+/// An arbiter whose init of R ended, over a virtual R with the default capabilities, with the
+/// guest's identity, and whose guest owns [`GUEST_HANDLE`].
 fn arbiter() -> Arbiter {
-    let mut rig = Rig::new(Caps::default());
+    let config = Config {
+        guest_address: Some(GUEST_ADDRESS),
+        ..Config::default()
+    };
+    let mut rig = Rig::with(config, Caps::default());
     rig.settle();
     let mut a = rig.a;
     assert!(a.ready());
@@ -190,10 +197,13 @@ fn commands_naming_another_stacks_handle_get_unknown_connection() {
 }
 
 /// R's events about a handle go to the handle's owner alone; those about no handle go to the
-/// host.
+/// host. (The host asks for every LE event; the guest gets those of its default mask.)
 #[test]
 fn handle_events_go_to_their_owner() {
     let mut a = arbiter();
+    a.input(End::Host, &command(0x2001, &[0xff; 8]));
+    assert_eq!(answer_all(&mut a, 1), vec![0x2001]);
+    drain(&mut a, End::Host);
     let g = GUEST_HANDLE.to_le_bytes();
     let h = HOST_HANDLE.to_le_bytes();
     let to_guest = [
@@ -408,15 +418,28 @@ fn random_bytes_on_every_end_never_panic() {
             bytes.push(kind);
             match kind {
                 hci::COMMAND => {
-                    let ops = [0x0406_u16, 0x1405, 0x2019, 0xfc01, 0x0c11, 0x200c, 0x0c03];
-                    let op = ops[usize::try_from(rng.below(7)).unwrap()];
+                    let ops = [
+                        0x0406_u16, 0x1405, 0x2019, 0xfc01, 0x0c11, 0x200c, 0x0c03, 0x2001, 0x2005,
+                        0x2006, 0x2008, 0x200a, 0x200d, 0x200e, 0x2035, 0x2036, 0x2039, 0x203c,
+                        0x203d, 0x2042, 0x2043,
+                    ];
+                    let op = ops[usize::try_from(rng.below(21)).unwrap()];
                     bytes.extend_from_slice(&op.to_le_bytes());
                     bytes.push(len as u8);
                 }
                 hci::EVENT => {
                     let codes = [0x0e_u8, 0x0f, 0x05, 0x08, 0x3e, 0x57, 0x13, 0x10];
-                    bytes.push(codes[usize::try_from(rng.below(8)).unwrap()]);
+                    let code = codes[usize::try_from(rng.below(8)).unwrap()];
+                    bytes.push(code);
                     bytes.push(len as u8);
+                    if code == hci::LE_META && len > 0 {
+                        // A connection's completion, a set's end or a scan request, mostly.
+                        let subevents = [0x01_u8, 0x0a, 0x29, 0x12, 0x13, 0x05, 0x07];
+                        bytes.push(subevents[usize::try_from(rng.below(7)).unwrap()]);
+                        bytes.extend((1..len).map(|_| rng.below(4) as u8));
+                        a.input(end, &bytes);
+                        continue;
+                    }
                 }
                 hci::ACL | hci::ISO => {
                     bytes.extend_from_slice(&(rng.below(4) as u16).to_le_bytes());
@@ -430,6 +453,9 @@ fn random_bytes_on_every_end_never_panic() {
             bytes.extend((0..len).map(|_| rng.step() as u8));
         }
         a.input(end, &bytes);
+        if round % 97 == 0 {
+            a.at(round * 20);
+        }
         for e in End::ALL {
             assert!(a.waiting(e) <= OUT_BYTES);
             if rng.below(4) == 0 {
@@ -439,5 +465,8 @@ fn random_bytes_on_every_end_never_panic() {
         assert!(a.queued.get(Stack::Host).len() <= STACK_CREDITS);
         assert!(a.queued.get(Stack::Guest).len() <= STACK_CREDITS);
         assert!(a.owners.len() <= crate::owners::MAX_OWNED);
+        assert!(a.sets.len() <= 4, "R's sets");
+        assert!(a.held.len() <= 4 && a.ended_first.len() <= 4);
+        assert!(a.own.len() <= OWN_STEPS);
     }
 }

@@ -15,6 +15,8 @@ pub struct Rig {
     pub host: Vec<Vec<u8>>,
     /// The guest's packets, oldest first.
     pub guest: Vec<Vec<u8>>,
+    /// The time the arbiter was last told, in milliseconds.
+    pub now: u64,
 }
 
 /// The opcode a Command Complete or Command Status packet answers, or None for any other
@@ -54,7 +56,15 @@ impl Rig {
             r: Virt::new(caps),
             host: Vec::new(),
             guest: Vec::new(),
+            now: 0,
         }
+    }
+
+    /// `ms` milliseconds pass: the arbiter is told, and everything it makes moves.
+    pub fn wait(&mut self, ms: u64) {
+        self.now += ms;
+        self.a.at(self.now);
+        self.settle();
     }
 
     /// Moves packets between the arbiter, R and the stacks until none moves.

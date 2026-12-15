@@ -37,7 +37,7 @@ pub const STORED_KEYS: [u16; 3] = [0x0c0d, 0x0c11, 0x0c12];
 pub const CLONE_LOCKS: [u16; 4] = [0x0c25, 0x0c46, 0x0c5a, 0x0c5b];
 
 /// The reads the arbiter answers the host from its claims.
-const HOST_READS: [u16; 10] = [
+const HOST_READS: [u16; 12] = [
     0x1001, // Read Local Version Information
     0x1002, // Read Local Supported Commands
     0x1003, // Read Local Supported Features
@@ -48,18 +48,26 @@ const HOST_READS: [u16; 10] = [
     0x2003, // LE Read Local Supported Features
     0x200f, // LE Read Filter Accept List Size
     0x202a, // LE Read Resolving List Size
+    0x203a, // LE Read Maximum Advertising Data Length
+    0x203b, // LE Read Number of Supported Advertising Sets
 ];
 
 /// The reads the arbiter answers the guest: the host's but R's address, which is never the
 /// guest's (the guest has an identity of its own).
-const GUEST_READS: [u16; 9] = [
-    0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x2002, 0x2003, 0x200f, 0x202a,
+const GUEST_READS: [u16; 11] = [
+    0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x2002, 0x2003, 0x200f, 0x202a, 0x203a, 0x203b,
 ];
 
 /// The commands the guest is told R has, where R has them and their bits are known
-/// ([`bits`]): the reads answered here and the commands on a link of its own. Each later share
-/// of LE state with the guest adds its commands here.
-const GUEST_COMMANDS: [u16; 15] = [
+/// ([`bits`]): the reads answered here, its LE event mask and random address, its connections'
+/// creation, and the commands on a link of its own. Each later share of LE state with the guest
+/// adds its commands here.
+const GUEST_COMMANDS: [u16; 20] = [
+    0x2001, // LE Set Event Mask
+    0x2005, // LE Set Random Address
+    0x200d, // LE Create Connection
+    0x200e, // LE Create Connection Cancel
+    0x2043, // LE Extended Create Connection
     0x2002, // LE Read Buffer Size
     0x2003, // LE Read Local Supported Features
     0x200f, // LE Read Filter Accept List Size
@@ -76,6 +84,18 @@ const GUEST_COMMANDS: [u16; 15] = [
     0x2030, // LE Read PHY
     0x2032, // LE Set PHY
 ];
+
+/// The advertising commands the guest is told R has where it shares R's advertising sets: the
+/// extended sets' own, and legacy advertising's, which the arbiter carries on a set of the
+/// guest's.
+const GUEST_ADVERTISING: [u16; 13] = [
+    0x2006, 0x2008, 0x2009, 0x200a, 0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c,
+    0x203d,
+];
+
+/// The most advertising sets a controller has: LE Read Number of Supported Advertising Sets
+/// answers at most 0xF0 (volume 4, part E, 7.8.58).
+pub const MAX_SETS: u8 = 0xf0;
 
 /// Whether `opcode` is an advertising command: legacy advertising's, and the extended and
 /// periodic advertising sets' (volume 4, part E, 7.8.5 to 7.8.9 and 7.8.53 to 7.8.63).
@@ -144,6 +164,10 @@ pub struct Claims {
     /// Whether R does no Write Authenticated Payload Timeout: the arbiter then answers a stack's
     /// itself, as the kernel skips it for such a chip (hci_event.c, its quirk).
     pub(crate) answers_payload_timeout: bool,
+    /// R's advertising sets, at most [`MAX_SETS`]; 0 without LE extended advertising.
+    pub(crate) sets: u8,
+    /// LE Read Maximum Advertising Data Length's.
+    pub(crate) max_advertising_data: [u8; 2],
 }
 
 impl Default for Claims {
@@ -160,6 +184,8 @@ impl Default for Claims {
             accept_list: None,
             resolving_list: None,
             answers_payload_timeout: false,
+            sets: 0,
+            max_advertising_data: [0; 2],
         }
     }
 }
@@ -180,6 +206,19 @@ impl Claims {
     /// advertising's one set under its one random address.
     pub fn extended_advertising(&self) -> bool {
         u8_at(&self.le_features, 1) & 0x10 != 0
+    }
+
+    /// The advertising sets `stack` is told R has, and may hold: on R with LE extended
+    /// advertising, one for the host (its stack advertises only when an application asks) and
+    /// the rest for the guest; none without.
+    pub fn sets_for(&self, stack: Stack) -> u8 {
+        if !self.extended_advertising() {
+            return 0;
+        }
+        match stack {
+            Stack::Host => self.sets.min(1),
+            Stack::Guest => self.sets.saturating_sub(1),
+        }
     }
 
     /// Whether R is an unbranded clone of a CSR controller ([`csr_clone`]).
@@ -208,7 +247,12 @@ impl Claims {
             Stack::Host => self.commands,
             Stack::Guest => {
                 let mut out = [0; 64];
-                for op in GUEST_COMMANDS {
+                let advertising: &[u16] = if self.sets_for(Stack::Guest) > 0 {
+                    GUEST_ADVERTISING.as_slice()
+                } else {
+                    &[]
+                };
+                for &op in GUEST_COMMANDS.iter().chain(advertising) {
                     if self.has(op) {
                         bits::set(&mut out, op);
                     }
@@ -270,6 +314,8 @@ impl Claims {
             0x2003 => with(&self.le_features),
             0x200f => self.accept_list.and_then(|n| with(&[n])),
             0x202a => self.resolving_list.and_then(|n| with(&[n])),
+            0x203a if self.extended_advertising() => with(&self.max_advertising_data),
+            0x203b if self.extended_advertising() => with(&[self.sets_for(stack)]),
             _ => None,
         }
     }

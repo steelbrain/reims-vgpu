@@ -1,0 +1,501 @@
+use super::{ENDED_FULL, HELD_FULL};
+use crate::adv::LEGACY;
+use crate::arbiter::{Config, End, NO_GUEST_SET, NO_IDENTITY, PREEMPTED, PUBLIC_ADDRESS, Stack};
+use crate::hci::{self, Event};
+use crate::rig::Rig;
+use crate::virt::{Caps, Frame, Peer};
+
+/// The guest's identity: a static random address.
+const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
+/// Random addresses the stacks set.
+const GUEST_RANDOM: [u8; 6] = [0x21, 0x22, 0x23, 0x24, 0x25, 0xe6];
+const HOST_RANDOM: [u8; 6] = [0x31, 0x32, 0x33, 0x34, 0x35, 0xc7];
+const HOST_RANDOM_2: [u8; 6] = [0x41, 0x42, 0x43, 0x44, 0x45, 0xc8];
+/// Peers on the air.
+const KEYBOARD: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xc6];
+const PHONE: [u8; 6] = [0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6];
+
+/// The arbiter made with the guest's identity, over R with `caps`, its init ended.
+fn with_identity(caps: Caps) -> Rig {
+    let config = Config {
+        guest_address: Some(GUEST),
+        ..Config::default()
+    };
+    let mut rig = Rig::with(config, caps);
+    rig.settle();
+    rig
+}
+
+/// As [`with_identity`], with both stacks asking for every LE event.
+fn rig(caps: Caps) -> Rig {
+    let mut rig = with_identity(caps);
+    assert_eq!(rig.host(0x2001, &[0xff; 8]), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2001, &[0xff; 8]), vec![0]);
+    rig
+}
+
+/// LE Extended Create Connection's parameters: one PHY, the rest the specification's typical.
+fn ext_create(policy: u8, own: u8, kind: u8, peer: [u8; 6]) -> Vec<u8> {
+    let mut p = vec![policy, own, kind];
+    p.extend_from_slice(&peer);
+    p.push(0x01);
+    p.extend_from_slice(&[
+        0x60, 0, 0x60, 0, 0x18, 0, 0x28, 0, 0, 0, 0x48, 0, 0, 0, 0, 0,
+    ]);
+    p
+}
+
+/// LE Set Extended Scan Parameters' for one PHY.
+fn ext_scan_params(own: u8, policy: u8, active: bool) -> Vec<u8> {
+    vec![own, policy, 0x01, u8::from(active), 0x60, 0, 0x30, 0]
+}
+
+/// LE Set Extended Advertising Parameters' for set `handle` with `properties` and `own`.
+fn set_params(handle: u8, properties: u16, own: u8) -> Vec<u8> {
+    let mut p = vec![handle];
+    p.extend_from_slice(&properties.to_le_bytes());
+    p.extend_from_slice(&[0xa0, 0, 0, 0xa0, 0, 0, 0x07, own, 0]);
+    p.extend_from_slice(&[0; 6]);
+    p.extend_from_slice(&[0, 0x7f, 1, 0, 1, 0, 0]);
+    p
+}
+
+/// LE Set Advertising Parameters' for connectable undirected advertising with `own`.
+fn legacy_params(own: u8) -> Vec<u8> {
+    let mut p = vec![0xa0, 0, 0xa0, 0, 0x00, own, 0];
+    p.extend_from_slice(&[0; 6]);
+    p.extend_from_slice(&[0x07, 0]);
+    p
+}
+
+/// How many of `opcode` R took.
+fn count(commands: &[u16], opcode: u16) -> usize {
+    commands.iter().filter(|&&c| c == opcode).count()
+}
+
+/// R1: the host's create waits at most a second behind the guest's. Then the guest's is
+/// cancelled, the cancel's failed completion goes to neither stack, and the host's goes onto R
+/// and connects; the guest's is made again after it, and connects once its peer comes. Each
+/// stack gets its own completion and no other.
+#[test]
+fn r1_the_hosts_create_waits_at_most_a_second_behind_the_guests() {
+    let mut rig = rig(Caps::default());
+    let second = Config::default().preempt_ms;
+    assert_eq!(second, 1000);
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    assert!(rig.r.creating());
+    // The host's create toward its keyboard has its status at once, and waits.
+    assert_eq!(rig.host(0x2043, &ext_create(0, 0, 0, KEYBOARD)), vec![0]);
+    assert_eq!(rig.a.deadline(), Some(second));
+    rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
+    rig.wait(second - 1);
+    rig.tick();
+    assert!(rig.le_events(Stack::Host).is_empty(), "still behind");
+    let creates = count(&rig.r.commands, 0x2043) + 1;
+    rig.wait(1);
+    assert_eq!(count(&rig.r.commands, 0x200e), 1, "the guest's cancelled");
+    assert_eq!(count(&rig.r.commands, 0x2043), creates, "the host's on R");
+    assert_eq!(rig.a.deadline(), None);
+    assert!(rig.le_events(Stack::Guest).is_empty(), "no completion");
+    rig.tick();
+    let host = rig.le_events(Stack::Host);
+    assert_eq!(host.len(), 1, "{host:02x?}");
+    assert_eq!((host[0][0], host[0][1]), (0x29, 0));
+    // The guest's create is R's again, and connects once its peer comes.
+    assert!(rig.r.creating());
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    rig.tick();
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!(guest.len(), 1, "{guest:02x?}");
+    assert_eq!((guest[0][0], guest[0][1]), (0x29, 0));
+    assert!(rig.le_events(Stack::Host).is_empty());
+    assert_eq!(rig.a.count(PREEMPTED), 1);
+    let handle = hci::handle_at(&guest[0], 2);
+    assert_eq!(rig.a.owners.owner(handle), Stack::Guest);
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// A stack's cancel of its create that still waits for R ends it here, as R ends its own: a
+/// Command Complete, then a failed completion, and R never sees it. A second create while one
+/// waits is refused, as R refuses one; a cancel with none is refused too.
+#[test]
+fn a_create_still_waiting_is_cancelled_here() {
+    let mut rig = rig(Caps::default());
+    assert_eq!(rig.host(0x2043, &ext_create(0, 0, 0, KEYBOARD)), vec![0]);
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    assert_eq!(
+        rig.send(Stack::Guest, 0x2043, &toward_phone),
+        vec![hci::COMMAND_DISALLOWED]
+    );
+    let creates = count(&rig.r.commands, 0x2043);
+    assert_eq!(rig.send(Stack::Guest, 0x200e, &[]), vec![0]);
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!(guest.len(), 1);
+    assert_eq!((guest[0][0], guest[0][1]), (0x29, hci::UNKNOWN_CONNECTION));
+    assert_eq!(count(&rig.r.commands, 0x200e), 0, "R never saw it");
+    // The host's create, which R has, R cancels.
+    assert_eq!(rig.host(0x200e, &[]), vec![0]);
+    assert_eq!(count(&rig.r.commands, 0x200e), 1);
+    let host = rig.le_events(Stack::Host);
+    assert_eq!((host[0][0], host[0][1]), (0x29, hci::UNKNOWN_CONNECTION));
+    rig.tick();
+    assert_eq!(count(&rig.r.commands, 0x2043), creates, "nothing waits");
+    assert!(!rig.r.creating());
+    assert_eq!(
+        rig.send(Stack::Guest, 0x200e, &[]),
+        vec![hci::COMMAND_DISALLOWED]
+    );
+}
+
+/// The guest's create borrows R's random address: the host's scan pauses, R takes the guest's
+/// address and the create; the host's writes of its address and scan meanwhile are answered at
+/// once and kept; once the create ends, R has the host's address and scan back.
+#[test]
+fn the_guests_create_borrows_rs_random_address() {
+    let mut rig = rig(Caps::default());
+    assert_eq!(rig.host(0x2005, &HOST_RANDOM), vec![0]);
+    assert_eq!(rig.host(0x2041, &ext_scan_params(1, 0, true)), vec![0]);
+    assert_eq!(rig.host(0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
+    assert!(rig.r.scanning());
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    assert!(!rig.r.scanning(), "paused for the guest's address");
+    assert!(rig.r.creating());
+    let before = rig.r.commands.len();
+    assert_eq!(rig.host(0x2005, &HOST_RANDOM_2), vec![0]);
+    assert_eq!(rig.host(0x2042, &[1, 1, 0, 0, 0, 0]), vec![0]);
+    assert_eq!(rig.r.commands.len(), before, "kept for the create's end");
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    rig.tick();
+    let connect = Frame::Connect {
+        initiator: GUEST,
+        peer: PHONE,
+    };
+    assert!(rig.r.air.log.contains(&connect));
+    assert_eq!(rig.le_events(Stack::Guest).len(), 1);
+    assert_eq!(rig.r.commands[before..], [0x2005, 0x2042]);
+    assert!(rig.r.scanning());
+    rig.tick();
+    let request = Frame::ScanRequest {
+        address: HOST_RANDOM_2,
+    };
+    assert_eq!(rig.r.air.log.last(), Some(&request));
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// R2: R's peripheral connections go to the owner of the set they came on, under its handle,
+/// and their handles are its: by the set LE Enhanced Connection Complete v2 names, and on v1
+/// by the Advertising Set Terminated naming the connection, in either order R sends the two.
+/// The other stack hears of none of them.
+#[test]
+fn r2_incoming_connections_go_to_their_sets_owner() {
+    for (v2, terminated_first, want) in [
+        (true, false, [0x29, 0x12]),
+        (false, false, [0x0a, 0x12]),
+        (false, true, [0x12, 0x0a]),
+    ] {
+        let mut rig = rig(Caps {
+            v2,
+            terminated_first,
+            ..Caps::default()
+        });
+        let what = format!("v2 {v2}, terminated first {terminated_first}");
+        // The host's set 0 is R's 0, and the guest's set 0 R's 1.
+        assert_eq!(rig.host(0x2036, &set_params(0, 0x0001, 0)), vec![0, 0]);
+        assert_eq!(rig.host(0x2039, &[1, 1, 0, 0, 0, 0]), vec![0]);
+        let params = set_params(0, 0x0001, 0);
+        assert_eq!(rig.send(Stack::Guest, 0x2036, &params), vec![0, 0]);
+        let enable = [1, 1, 0, 0, 0, 0];
+        assert_eq!(rig.send(Stack::Guest, 0x2039, &enable), vec![0]);
+        let handle = rig.r.central_connects(1, PHONE).unwrap();
+        rig.settle();
+        assert!(rig.le_events(Stack::Host).is_empty(), "{what}");
+        let guest = rig.le_events(Stack::Guest);
+        let forms: Vec<u8> = guest.iter().map(|e| e[0]).collect();
+        assert_eq!(forms, want, "{what}");
+        let terminated = guest.iter().find(|e| e[0] == 0x12).unwrap();
+        assert_eq!(terminated[2], 0, "the guest's own handle: {what}");
+        assert_eq!(hci::handle_at(terminated, 3), handle);
+        if v2 {
+            assert_eq!(guest[0][31], 0, "v2 names the guest's set");
+        }
+        assert_eq!(rig.a.owners.owner(handle), Stack::Guest, "{what}");
+        let host_link = rig.r.central_connects(0, KEYBOARD).unwrap();
+        rig.settle();
+        assert!(rig.le_events(Stack::Guest).is_empty(), "{what}");
+        assert_eq!(rig.le_events(Stack::Host).len(), 2, "{what}");
+        assert_eq!(rig.a.owners.owner(host_link), Stack::Host);
+        assert!(rig.a.held.is_empty() && rig.a.ended_first.is_empty());
+        assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+    }
+}
+
+/// R2: the guest's legacy advertising, carried on a set of its own, takes its connections: the
+/// guest gets the completion in the legacy form its mask asks for, and no set's end, which
+/// legacy advertising does not have.
+#[test]
+fn r2_the_guests_legacy_advertising_takes_its_connections() {
+    let mut rig = with_identity(Caps::default());
+    assert_eq!(rig.host(0x2001, &[0xff; 8]), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2006, &legacy_params(0)), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2008, &[3, 2, 1, 6]), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x200a, &[1]), vec![0]);
+    let r = rig.a.sets.get(Stack::Guest, LEGACY).unwrap();
+    let handle = rig.r.central_connects(r, PHONE).unwrap();
+    rig.settle();
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!(guest.len(), 1, "{guest:02x?}");
+    assert_eq!(guest[0][0], 0x01);
+    assert_eq!(hci::handle_at(&guest[0], 2), handle);
+    assert!(rig.le_events(Stack::Host).is_empty());
+    assert_eq!(rig.a.owners.owner(handle), Stack::Guest);
+}
+
+/// R12: the air never carries R's public address for the guest. Its random addresses naming
+/// R's public one are refused, counted; its sets, its legacy advertising and its creates whose
+/// own address type names the public address carry its identity; the host's keep R's public
+/// address.
+#[test]
+fn r12_the_air_never_carries_rs_public_address_for_the_guest() {
+    let mut rig = rig(Caps::default());
+    let public = rig.r.caps().public;
+    assert_eq!(rig.send(Stack::Guest, 0x2005, &public), vec![0x12]);
+    let params = set_params(1, 0x0001, 0);
+    assert_eq!(rig.send(Stack::Guest, 0x2036, &params), vec![0, 0]);
+    let mut named = vec![1];
+    named.extend_from_slice(&public);
+    assert_eq!(rig.send(Stack::Guest, 0x2035, &named), vec![0x12]);
+    assert_eq!(rig.a.count(PUBLIC_ADDRESS), 2);
+    let enable = [1, 1, 1, 0, 0, 0];
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &enable), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2006, &legacy_params(0)), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x200a, &[1]), vec![0]);
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    rig.tick();
+    assert_eq!(rig.le_events(Stack::Guest).len(), 1);
+    assert_eq!(rig.host(0x2036, &set_params(0, 0x0001, 0)), vec![0, 0]);
+    assert_eq!(rig.host(0x2039, &[1, 1, 0, 0, 0, 0]), vec![0]);
+    let log = vec![
+        Frame::Advert {
+            set: Some(0),
+            address: GUEST,
+        },
+        Frame::Advert {
+            set: Some(1),
+            address: GUEST,
+        },
+        Frame::Connect {
+            initiator: GUEST,
+            peer: PHONE,
+        },
+        Frame::Advert {
+            set: Some(2),
+            address: public,
+        },
+    ];
+    assert_eq!(rig.r.air.log, log);
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// Without the guest's identity, its commands that would put an address of its on the air
+/// under the public or a private own address type are refused with Command Disallowed and
+/// counted, and make no set; those under its own random address go.
+#[test]
+fn without_an_identity_the_guest_goes_only_under_its_random_address() {
+    let mut rig = Rig::new(Caps::default());
+    rig.settle();
+    let refused = vec![hci::COMMAND_DISALLOWED];
+    let public_set = set_params(0, 0x0001, 0);
+    assert_eq!(rig.send(Stack::Guest, 0x2036, &public_set), refused);
+    let public_create = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &public_create), refused);
+    assert_eq!(rig.send(Stack::Guest, 0x2006, &legacy_params(0)), refused);
+    assert_eq!(rig.a.count(NO_IDENTITY), 3);
+    assert!(rig.a.sets.is_empty(), "no set was made");
+    let random_set = set_params(0, 0x0001, 1);
+    assert_eq!(rig.send(Stack::Guest, 0x2036, &random_set), vec![0, 0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
+    let random_create = ext_create(0, 1, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &random_create), vec![0]);
+    assert!(rig.r.creating());
+}
+
+/// On R with one advertising set, the host's, the guest's advertising is refused with Command
+/// Disallowed under a kind of its own; the host's set goes.
+#[test]
+fn a_one_set_r_keeps_its_set_for_the_host() {
+    let mut rig = rig(Caps {
+        sets: 1,
+        ..Caps::default()
+    });
+    for op in [0x2006_u16, 0x2036, 0x200a] {
+        let got = rig.send(Stack::Guest, op, &[0]);
+        assert_eq!(got, vec![hci::COMMAND_DISALLOWED], "{op:#06x}");
+    }
+    assert_eq!(rig.a.count(NO_GUEST_SET), 3);
+    assert_eq!(rig.host(0x2036, &set_params(0, 0x0001, 0)), vec![0, 0]);
+}
+
+/// A stack's Clear removes its own sets alone, refused while R advertises on one of them, as R
+/// refuses its own Clear; the other stack's set stays, advertising, and R's own Clear never
+/// goes.
+#[test]
+fn each_stacks_clear_removes_its_own_sets_alone() {
+    let mut rig = rig(Caps::default());
+    assert_eq!(rig.host(0x2036, &set_params(0, 0x0001, 0)), vec![0, 0]);
+    assert_eq!(rig.host(0x2039, &[1, 1, 0, 0, 0, 0]), vec![0]);
+    for h in [0, 1] {
+        let params = set_params(h, 0x0001, 0);
+        assert_eq!(rig.send(Stack::Guest, 0x2036, &params), vec![0, 0]);
+    }
+    let enable = [1, 1, 1, 0, 0, 0];
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &enable), vec![0]);
+    let refused = vec![hci::COMMAND_DISALLOWED];
+    assert_eq!(rig.send(Stack::Guest, 0x203d, &[]), refused);
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &[0, 0]), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x203d, &[]), vec![0]);
+    assert!(rig.a.sets.of(Stack::Guest).is_empty());
+    assert_eq!(rig.a.sets.of(Stack::Host), vec![(0, 0)]);
+    assert!(rig.a.sets.enabled(0), "the host's set advertises on");
+    assert_eq!(count(&rig.r.commands, 0x203d), 0);
+    assert_eq!(count(&rig.r.commands, 0x203c), 2);
+    let params = set_params(5, 0x0001, 0);
+    assert_eq!(rig.send(Stack::Guest, 0x2036, &params), vec![0, 0]);
+    assert_eq!(rig.a.sets.get(Stack::Guest, 5), Some(1), "R's free set");
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// Each stack gets R's LE events as its own LE event mask asks: R's mask is both stacks' and
+/// Advertising Set Terminated; a connection's completion comes in each stack's form, and an
+/// event its mask leaves out does not come.
+#[test]
+fn each_stack_gets_le_events_as_its_mask_asks() {
+    let mut rig = with_identity(Caps::default());
+    let enhanced = 0x1f_u64 | (1 << 9);
+    assert_eq!(rig.host(0x2001, &enhanced.to_le_bytes()), vec![0]);
+    assert_eq!(rig.a.real_mask, enhanced | (1 << 17));
+    rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    assert_eq!(rig.host(0x2043, &ext_create(0, 0, 0, KEYBOARD)), vec![0]);
+    rig.tick();
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    rig.tick();
+    let host = rig.le_events(Stack::Host);
+    assert_eq!((host.len(), host[0][0], host[0].len()), (1, 0x0a, 31));
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!((guest.len(), guest[0][0], guest[0].len()), (1, 0x01, 19));
+    // Data Length Change on the guest's link: bit 6, in no mask yet.
+    let [lo, hi] = hci::handle_at(&guest[0], 2).to_le_bytes();
+    let change = Event {
+        code: hci::LE_META,
+        params: vec![0x07, lo, hi, 0xfb, 0, 0x48, 0x08, 0xfb, 0, 0x48, 0x08],
+    };
+    rig.a.input(End::Real, &change.h4());
+    rig.settle();
+    assert!(rig.le_events(Stack::Guest).is_empty());
+    assert!(rig.le_events(Stack::Host).is_empty());
+    let with_change = (0x1f_u64 | (1 << 6)).to_le_bytes();
+    assert_eq!(rig.send(Stack::Guest, 0x2001, &with_change), vec![0]);
+    rig.a.input(End::Real, &change.h4());
+    rig.settle();
+    assert_eq!(rig.le_events(Stack::Guest), vec![change.params]);
+}
+
+/// The peripheral completions held for their set's end are at most R's sets: past them, one
+/// goes to the host at once, counted. The set's ends kept for a completion still to come are as
+/// many: past them, one is not kept, counted.
+#[test]
+fn held_completions_and_ends_past_rs_sets_are_not_kept() {
+    let mut rig = rig(Caps {
+        sets: 2,
+        ..Caps::default()
+    });
+    for handle in 0x40_u16..0x43 {
+        let [lo, hi] = handle.to_le_bytes();
+        let mut params = vec![0x0a, 0, lo, hi, 0x01, 0];
+        params.resize(31, 0);
+        let completion = Event {
+            code: hci::LE_META,
+            params,
+        };
+        rig.a.input(End::Real, &completion.h4());
+    }
+    rig.settle();
+    assert_eq!(rig.a.held.len(), 2);
+    assert_eq!(rig.a.count(HELD_FULL), 1);
+    assert_eq!(rig.le_events(Stack::Host).len(), 1);
+    assert_eq!(rig.host(0x2036, &set_params(0, 0x0001, 0)), vec![0, 0]);
+    for handle in 0x50_u16..0x53 {
+        let [lo, hi] = handle.to_le_bytes();
+        let ended = Event {
+            code: hci::LE_META,
+            params: vec![0x12, 0, 0, lo, hi, 0],
+        };
+        rig.a.input(End::Real, &ended.h4());
+    }
+    rig.settle();
+    assert_eq!(rig.a.ended_first.len(), 2);
+    assert_eq!(rig.a.count(ENDED_FULL), 1);
+    assert_eq!(rig.le_events(Stack::Host).len(), 3, "each end the host's");
+}
+
+/// A stack's plans are bounded: a plan past the room left is refused whole with Command
+/// Disallowed, counted, and keeps no set it would have made; a create past it ends in a
+/// failed completion.
+#[test]
+fn a_plan_past_its_steps_room_is_refused_whole() {
+    let config = Config {
+        guest_address: Some(GUEST),
+        script_steps: 1,
+        ..Config::default()
+    };
+    let mut rig = Rig::with(config, Caps::default());
+    rig.settle();
+    // The guest's set with own type public takes two steps: its parameters and its address.
+    let public_set = set_params(0, 0x0001, 0);
+    let got = rig.send(Stack::Guest, 0x2036, &public_set);
+    assert_eq!(got, vec![hci::COMMAND_DISALLOWED]);
+    assert!(rig.a.sets.is_empty());
+    assert_eq!(
+        rig.a.count("a plan of G's past its steps' room, refused"),
+        1
+    );
+    let random_set = set_params(0, 0x0001, 1);
+    assert_eq!(rig.send(Stack::Guest, 0x2036, &random_set), vec![0, 0]);
+    // A create's two steps, the guest's address and the create, do not fit either.
+    assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
+    let random_create = ext_create(0, 1, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &random_create), vec![0]);
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!(guest.len(), 1);
+    assert_eq!((guest[0][0], guest[0][1]), (0x01, hci::COMMAND_DISALLOWED));
+    assert!(!rig.r.creating());
+}
+
+/// The arbiter's own steps are bounded: past them, a step is dropped and counted. Here, with
+/// room for one, the host's scan is not put back after the guest's create; its address is.
+#[test]
+fn an_own_step_past_its_room_is_dropped() {
+    let config = Config {
+        guest_address: Some(GUEST),
+        own_steps: 1,
+        ..Config::default()
+    };
+    let mut rig = Rig::with(config, Caps::default());
+    rig.settle();
+    assert_eq!(rig.host(0x2005, &HOST_RANDOM), vec![0]);
+    assert_eq!(rig.host(0x2041, &ext_scan_params(1, 0, false)), vec![0]);
+    assert_eq!(rig.host(0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x200e, &[]), vec![0]);
+    let dropped = "a step of the arbiter's own past its room, dropped";
+    assert_eq!(rig.a.count(dropped), 1);
+    assert_eq!(rig.r.commands.last(), Some(&0x2005));
+    assert!(!rig.r.scanning());
+}
