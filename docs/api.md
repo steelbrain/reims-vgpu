@@ -554,7 +554,7 @@ Objective-C.
 | the process's exit | `rvg_quiesce_for_exit` |
 | the process's degradation counts | `rvg_write_counts` |
 | the Wi-Fi device | `RVG_WIRELESS_PCI_VENDOR_ID` 0x14e4, `RVG_WIRELESS_PCI_CLASS` 0x28000, `RVG_WIRELESS_PCI_BAR_REGISTERS` 0, `RVG_WIRELESS_REGISTERS_SIZE` 32 KiB, `RVG_WIRELESS_PCI_BAR_MEMORY` 2, `RVG_WIRELESS_MEMORY_SIZE` 4 MiB, `RVG_WIRELESS_CONFIG_WINDOW_A` 0x80 and `_B` 0x70, `RVG_WIRELESS_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3; `RvgWirelessDeviceConfig`, `RvgWirelessCallbacks` and its function types; `rvg_wireless_device_create`, `_release`, `_mmio_read`, `_mmio_write`, `_config_write`, `_reset`, `_write_counts` |
-| the Bluetooth device | `RVG_BLUETOOTH_PCI_VENDOR_ID` 0x8086, `_PCI_DEVICE_ID` 0x6a8, `_PCI_CLASS` 0x78000, `RVG_BLUETOOTH_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3, `RVG_BLUETOOTH_MAX_PENDING` 64 KiB; `RvgBluetoothDeviceConfig`; `rvg_bluetooth_device_create`, `_release`, `_write`, `_read`, `_pending`, `_config_write`, `_reset`, `_write_counts` |
+| the Bluetooth device | `RVG_BLUETOOTH_PCI_VENDOR_ID` 0x8086, `_PCI_DEVICE_ID` 0x6a8, `_PCI_CLASS` 0x78000, `RVG_BLUETOOTH_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3, `RVG_BLUETOOTH_MAX_PENDING` 64 KiB, `RVG_BLUETOOTH_FCFE_RETURNS` 1 and `RVG_BLUETOOTH_MAX_FCFE_RETURNS` 251; `RvgBluetoothDeviceConfig`; `rvg_bluetooth_device_create`, `_release`, `_write`, `_read`, `_pending`, `_config_write`, `_reset`, `_write_counts`, `_set_fcfe_returns` (a probe of the vendor command 0xfcfe's answer, which goes once its length is known) |
 | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
 | its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
 
@@ -691,6 +691,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_bluetooth_device_config_write` | never | the device's lock |
 | `rvg_bluetooth_device_reset` | never | the device's lock |
 | `rvg_bluetooth_device_write_counts` | never | the device's lock |
+| `rvg_bluetooth_device_set_fcfe_returns` | never | the device's lock |
 
 ## 5. Callbacks and threads
 

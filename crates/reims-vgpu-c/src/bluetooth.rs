@@ -4,7 +4,7 @@
 //! guest's driver sends; the library answers as the controller (`reims-vgpu-wireless`'s
 //! `bluetooth`), and the host takes the controller's bytes back as the port can hold them.
 
-use reims_vgpu_wireless::bluetooth::{Config, Device, identity};
+use reims_vgpu_wireless::bluetooth::{Config, Device, commands, identity};
 
 use crate::status::{RVG_ERR_INVALID_ARGUMENT, RVG_OK, RvgStatus};
 use crate::{ffi, handle, null_handle, sized};
@@ -44,6 +44,14 @@ pub const RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS: u32 = 3;
 /// answer is dropped whole and counted.
 pub const RVG_BLUETOOTH_MAX_PENDING: u32 = 0x1_0000;
 
+/// How many zero bytes follow the status in the controller's answer to the vendor command 0xfcfe
+/// until rvg_bluetooth_device_set_fcfe_returns sets another number.
+pub const RVG_BLUETOOTH_FCFE_RETURNS: u32 = 1;
+
+/// The most rvg_bluetooth_device_set_fcfe_returns takes: what a Command Complete event holds
+/// after the status.
+pub const RVG_BLUETOOTH_MAX_FCFE_RETURNS: u32 = 251;
+
 const _: () = {
     use reims_vgpu_wireless::backplane;
     assert!(RVG_BLUETOOTH_PCI_VENDOR_ID == identity::PCI_VENDOR_ID);
@@ -55,6 +63,8 @@ const _: () = {
     assert!(RVG_BLUETOOTH_CONFIG_METHOD_NAME == backplane::CONFIG_METHOD_NAME);
     assert!(RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS == backplane::CONFIG_METHOD_MAX_ARGS);
     assert!(RVG_BLUETOOTH_MAX_PENDING as usize == reims_vgpu_wireless::bluetooth::MAX_PENDING);
+    assert!(RVG_BLUETOOTH_FCFE_RETURNS as usize == commands::FCFE_RETURNS);
+    assert!(RVG_BLUETOOTH_MAX_FCFE_RETURNS as usize == commands::MAX_RETURNS_AFTER_STATUS);
 };
 
 /// What a Bluetooth device is made with.
@@ -237,6 +247,30 @@ pub unsafe extern "C" fn rvg_bluetooth_device_write_counts(device: *mut RvgBluet
     })
 }
 
+/// Sets how many zero bytes follow the status in the controller's answer to the vendor command
+/// 0xfcfe from its next answer on, kept across the controller's resets and restarts;
+/// RVG_BLUETOOTH_FCFE_RETURNS until set. The guest's Bluetooth stack reads that answer past its
+/// status, and what it asks is not known yet: this is a probe of how many bytes the stack reads,
+/// which goes once that is known. Refusals: RVG_ERR_INVALID_ARGUMENT (a count past
+/// RVG_BLUETOOTH_MAX_FCFE_RETURNS), with nothing set. Calls back: never.
+///
+/// # Safety
+/// `device` is a live Bluetooth device handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_bluetooth_device_set_fcfe_returns(
+    device: *mut RvgBluetoothDevice,
+    count: u32,
+) -> RvgStatus {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        let d = unsafe { live(device, "rvg_bluetooth_device_set_fcfe_returns") };
+        match usize::try_from(count) {
+            Ok(n) if d.set_fcfe_returns(n) => RVG_OK,
+            _ => RVG_ERR_INVALID_ARGUMENT,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +306,41 @@ mod tests {
             rvg_bluetooth_device_write_counts(d);
             rvg_bluetooth_device_release(d);
             rvg_bluetooth_device_release(std::ptr::null_mut());
+        }
+    }
+
+    /// The answer to the vendor command 0xfcfe carries one zero byte after its status until the
+    /// host sets another number, which it then carries; a number past the most is refused
+    #[test]
+    fn fcfe_returns_are_set() {
+        let c = config();
+        let mut d = std::ptr::null_mut();
+        // SAFETY: a live config and a writable out-pointer.
+        assert_eq!(unsafe { rvg_bluetooth_device_create(&c, &mut d) }, RVG_OK);
+        let fcfe = [0x01u8, 0xfe, 0xfc, 0x01, 0x01];
+        let mut buf = [0u8; 16];
+        // SAFETY: `d` is live until its release; the buffers are as long as their lengths.
+        unsafe {
+            rvg_bluetooth_device_write(d, fcfe.as_ptr(), fcfe.len());
+            assert_eq!(rvg_bluetooth_device_read(d, buf.as_mut_ptr(), buf.len()), 8);
+            assert_eq!(&buf[..8], &[0x04, 0x0e, 0x05, 0x01, 0xfe, 0xfc, 0x00, 0x00]);
+            assert_eq!(rvg_bluetooth_device_set_fcfe_returns(d, 4), RVG_OK);
+            assert_eq!(
+                rvg_bluetooth_device_set_fcfe_returns(d, RVG_BLUETOOTH_MAX_FCFE_RETURNS + 1),
+                RVG_ERR_INVALID_ARGUMENT
+            );
+            rvg_bluetooth_device_write(d, fcfe.as_ptr(), fcfe.len());
+            assert_eq!(
+                rvg_bluetooth_device_read(d, buf.as_mut_ptr(), buf.len()),
+                11
+            );
+            assert_eq!(
+                &buf[..11],
+                &[
+                    0x04, 0x0e, 0x08, 0x01, 0xfe, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00
+                ]
+            );
+            rvg_bluetooth_device_release(d);
         }
     }
 

@@ -148,6 +148,14 @@
 // answer is dropped whole and counted.
 #define RVG_BLUETOOTH_MAX_PENDING 65536
 
+// How many zero bytes follow the status in the controller's answer to the vendor command 0xfcfe
+// until rvg_bluetooth_device_set_fcfe_returns sets another number.
+#define RVG_BLUETOOTH_FCFE_RETURNS 1
+
+// The most rvg_bluetooth_device_set_fcfe_returns takes: what a Command Complete event holds
+// after the status.
+#define RVG_BLUETOOTH_MAX_FCFE_RETURNS 251
+
 // The PCI vendor ID of the graphics device: a placeholder until its own is picked.
 #define RVG_GRAPHICS_PCI_VENDOR_ID 4660
 
@@ -1028,6 +1036,17 @@ void rvg_bluetooth_device_reset(RvgBluetoothDevice *device);
 // # Safety
 // `device` is a live Bluetooth device handle.
 void rvg_bluetooth_device_write_counts(RvgBluetoothDevice *device);
+
+// Sets how many zero bytes follow the status in the controller's answer to the vendor command
+// 0xfcfe from its next answer on, kept across the controller's resets and restarts;
+// RVG_BLUETOOTH_FCFE_RETURNS until set. The guest's Bluetooth stack reads that answer past its
+// status, and what it asks is not known yet: this is a probe of how many bytes the stack reads,
+// which goes once that is known. Refusals: RVG_ERR_INVALID_ARGUMENT (a count past
+// RVG_BLUETOOTH_MAX_FCFE_RETURNS), with nothing set. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+RvgStatus rvg_bluetooth_device_set_fcfe_returns(RvgBluetoothDevice *device, uint32_t count);
 
 // A new graphics device, its region mapped and zeroed, its threads started, with a window for
 // each display where the config gives them. Its config and window configs are read, with their

@@ -605,6 +605,8 @@ static void check_bluetooth(void) {
     RvgBluetoothDevice *d = NULL;
     static const uint8_t reset[] = {0x01, 0x03, 0x0c, 0x00};
     static const uint8_t complete[] = {0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00};
+    static const uint8_t fcfe[] = {0x01, 0xfe, 0xfc, 0x01, 0x01};
+    static const uint8_t fcfe_answer[] = {0x04, 0x0e, 0x05, 0x01, 0xfe, 0xfc, 0x00, 0x00};
     uint8_t buf[16];
     CHECK_STATUS(rvg_bluetooth_device_create(NULL, &d), RVG_ERR_INVALID_ARGUMENT);
     CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
@@ -616,6 +618,12 @@ static void check_bluetooth(void) {
     CHECK(rvg_bluetooth_device_read(d, buf, sizeof buf) == sizeof complete);
     CHECK(memcmp(buf, complete, sizeof complete) == 0);
     CHECK(rvg_bluetooth_device_pending(d) == 0);
+    rvg_bluetooth_device_write(d, fcfe, sizeof fcfe);
+    CHECK(rvg_bluetooth_device_read(d, buf, sizeof buf) == sizeof fcfe_answer);
+    CHECK(memcmp(buf, fcfe_answer, sizeof fcfe_answer) == 0);
+    CHECK_STATUS(rvg_bluetooth_device_set_fcfe_returns(d, RVG_BLUETOOTH_MAX_FCFE_RETURNS + 1),
+                 RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_bluetooth_device_set_fcfe_returns(d, RVG_BLUETOOTH_FCFE_RETURNS), RVG_OK);
     rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_ARGC, 0, 4);
     rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_NAME, 0x53525442u, 4);
     rvg_bluetooth_device_reset(d);
