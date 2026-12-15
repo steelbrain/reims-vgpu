@@ -22,7 +22,9 @@
 //!   queue lock before them, their time in all and the longest since the device was made;
 //! - its command buffers' waits from their commit to their scheduling, their count and time in
 //!   all, and those of 32.8 ms or more by rt's stage bucket, `[i:n,...]` (bucket `i` from 2^i us to
-//!   under 2^(i+1) us, the last from 2^22 us; from bucket 15, 2^15 us, on); then the segments its
+//!   under 2^(i+1) us, the last from 2^22 us; from bucket 15, 2^15 us, on), and the longest since
+//!   the device was made with how long before the line its command buffer was committed, on rt's
+//!   host clock (`Metrics::longest_unsubmitted_at`), where rt recorded one; then the segments its
 //!   submit thread held for an event's value that neither the host had set nor a submitted signal
 //!   promised, their count, and those held 32.8 ms or more by bucket ([`long_waits`]);
 //! - rt's own command buffers (its uploads and Managed buffers' copy-ins) it submitted, and their
@@ -92,7 +94,12 @@ impl Part {
     pub fn take(&mut self) -> Option<String> {
         let now = super::device::metrics()?;
         let gauges = super::device::gauges().unwrap_or_default();
-        let part = line(&self.last.unwrap_or_default(), &now, &gauges);
+        let part = line(
+            &self.last.unwrap_or_default(),
+            &now,
+            &gauges,
+            rt::host_time(),
+        );
         self.last = Some(now);
         Some(part)
     }
@@ -161,8 +168,14 @@ pub fn live_textures_and_buffers() -> Option<(u64, u64)> {
     Some((gauges.textures, gauges.buffers))
 }
 
-/// The part of what rose from `before` to `now`, with `gauges` as they are (the module doc).
-pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges) -> String {
+/// The part of what rose from `before` to `now`, with `gauges` as they are and `host_now` rt's
+/// host time now (the module doc).
+pub(crate) fn line(
+    before: &rt::Metrics,
+    now: &rt::Metrics,
+    gauges: &rt::Gauges,
+    host_now: u64,
+) -> String {
     // What a count rose by; where it fell, a new device's, what it is.
     macro_rules! rose {
         ($field:ident) => {
@@ -172,6 +185,13 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
     let ms = |nanos: u64| Duration::from_nanos(nanos).as_secs_f64() * 1e3;
     let (waits, waits_past) = long_waits(&before.commit_to_scheduled, &now.commit_to_scheduled);
     let (holds, holds_past) = long_waits(&before.event_holds, &now.event_holds);
+    let longest_at = match now.longest_unsubmitted_at {
+        0 => String::new(),
+        at => format!(
+            ", its commit {:.3} s before this line",
+            Duration::from_nanos(host_now.saturating_sub(at)).as_secs_f64()
+        ),
+    };
     let causes = [
         ("imported", rose!(over_copy_bytes_imported)),
         ("host memory", rose!(over_copy_bytes_host_memory)),
@@ -271,10 +291,11 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
          longest since the device was made {:.1} ms; {chroma}\
          submits {} in {:.1} ms ({} over 100 ms, {} during frees in {:.1} ms), the longest since \
          the device was made {:.1} ms; queue-lock waits {:.1} ms, the longest since the device \
-         was made {:.1} ms; commit to scheduled {waits} in {:.1} ms, past 32.8 ms {waits_past}; \
-         event holds {holds}, past 32.8 ms {holds_past}; own command buffers {} in {:.1} ms on \
-         the GPU; bytes copied {copied}: staging {staging}, attachment reads {attachments}, \
-         over-copies {over}{}, resolve copies {resolve}; counted {}; gauges {}",
+         was made {:.1} ms; commit to scheduled {waits} in {:.1} ms, past 32.8 ms {waits_past}, \
+         the longest since the device was made {:.1} ms{longest_at}; event holds {holds}, past \
+         32.8 ms {holds_past}; own command buffers {} in {:.1} ms on the GPU; bytes copied \
+         {copied}: staging {staging}, attachment reads {attachments}, over-copies {over}{}, \
+         resolve copies {resolve}; counted {}; gauges {}",
         rose!(pipelines_created),
         rose!(finished_pipelines),
         ms(rose!(finished_pipeline_nanos)),
@@ -301,6 +322,7 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
         ms(rose!(queue_lock_wait_nanos)),
         ms(now.queue_lock_wait_max_nanos),
         ms(rose!(commit_to_scheduled_nanos)),
+        ms(now.longest_unsubmitted_nanos),
         rose!(runtime_command_buffers),
         ms(rose!(runtime_command_buffer_gpu_nanos)),
         if by_cause.is_empty() {
@@ -401,6 +423,11 @@ mod tests {
         now.commit_to_scheduled_nanos = 1_000_000 + 250_000_000;
         now.event_holds[2] = 3;
         now.event_holds[16] = 1;
+        // The longest is since the device was made, its commit 12.345 s before the line.
+        before.longest_unsubmitted_nanos = 40_000_000;
+        before.longest_unsubmitted_at = 500_000_000;
+        now.longest_unsubmitted_nanos = 65_000_000;
+        now.longest_unsubmitted_at = 1_000_000_000;
         before.runtime_command_buffers = 30;
         before.runtime_command_buffer_gpu_nanos = 4_000_000;
         now.runtime_command_buffers = 30 + 12;
@@ -469,7 +496,7 @@ mod tests {
         gauges.surface_import_bytes = 12_441_600;
         gauges.chroma_textures = 1;
         assert_eq!(
-            line(&before, &now, &gauges),
+            line(&before, &now, &gauges, 13_345_000_000),
             "rt: pipelines made 3, finished 2 in 3.4 ms; first-use waits 3 in 7.5 ms (variants 2 \
              in 6.0 ms, lines 1 in 1.5 ms, points 1 in 0.5 ms, unfinished 1 in 0.8 ms), the \
              longest since the device was made 4.2 ms; makes at encode 3 in 61.2 ms, the longest \
@@ -478,7 +505,8 @@ mod tests {
              in 312.5 ms (2 over 100 ms, 4 during frees in 40.0 ms), the longest since the device \
              was made 140.0 ms; \
              queue-lock waits 2.3 ms, the longest since the device was made 0.9 ms; commit to \
-             scheduled 43 in 250.0 ms, past 32.8 ms [15:2,16:1]; event holds 4, past 32.8 ms \
+             scheduled 43 in 250.0 ms, past 32.8 ms [15:2,16:1], the longest since the device was \
+             made 65.0 ms, its commit 12.345 s before this line; event holds 4, past 32.8 ms \
              [16:1]; own command buffers 12 in 1.7 ms on the GPU; bytes copied 6720: staging 64, \
              attachment reads 512, over-copies 4096 (dma-buf 4000, pitch 96), resolve copies \
              2048; counted texture_clears 2, \
@@ -499,7 +527,7 @@ mod tests {
         );
         let mut fresh = rt::Metrics::default();
         fresh.pipelines_created = 2;
-        let part = line(&now, &fresh, &rt::Gauges::default());
+        let part = line(&now, &fresh, &rt::Gauges::default(), 0);
         assert!(
             part.starts_with("rt: pipelines made 2, finished 0 in 0.0 ms; first-use waits 0 in"),
             "{part}"
@@ -548,13 +576,13 @@ mod tests {
         let mut launched = before;
         launched.chroma_launches += 60;
         gauges.chroma_textures = 2;
-        let part = line(&before, &launched, &gauges);
+        let part = line(&before, &launched, &gauges, 0);
         assert_eq!(
             four_two_two(&part).as_deref(),
             Some("contents 0, launches 60, textures 2"),
             "{part}"
         );
-        let part = line(&launched, &launched, &gauges);
+        let part = line(&launched, &launched, &gauges, 0);
         assert_eq!(
             four_two_two(&part).as_deref(),
             Some("contents 0, launches 0, textures 2"),
@@ -563,13 +591,13 @@ mod tests {
         gauges.chroma_textures = 0;
         let mut made = launched;
         made.chroma_contents += 1;
-        let part = line(&launched, &made, &gauges);
+        let part = line(&launched, &made, &gauges, 0);
         assert_eq!(
             four_two_two(&part).as_deref(),
             Some("contents 1, launches 0, textures 0"),
             "{part}"
         );
-        let part = line(&made, &made, &gauges);
+        let part = line(&made, &made, &gauges, 0);
         assert_eq!(four_two_two(&part), None, "{part}");
         assert!(
             part.contains("the longest since the device was made 0.0 ms; submits 0 in"),
