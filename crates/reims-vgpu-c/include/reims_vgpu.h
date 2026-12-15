@@ -113,6 +113,41 @@
 // Momentum scrolling stopped.
 #define RVG_WINDOW_SCROLL_MOMENTUM_ENDED 3
 
+// The PCI vendor ID the controller's serial port presents.
+#define RVG_BLUETOOTH_PCI_VENDOR_ID 32902
+
+// The PCI device ID the port presents, a low-power serial port's: the model's choice, since the
+// guest's serial driver matches the port by the name of its ACPI node.
+#define RVG_BLUETOOTH_PCI_DEVICE_ID 1704
+
+// The PCI class code the port presents (class, subclass and interface): a communication
+// controller of the "other" kind.
+#define RVG_BLUETOOTH_PCI_CLASS 491520
+
+// The PCI config registers through which the host's ACPI tables report each call the guest makes
+// to a method of the port's nodes, which the host passes on (rvg_bluetooth_device_config_write):
+// first the call's argument count, here. The layout is the Wi-Fi device's
+// (RVG_WIRELESS_CONFIG_METHOD_ARGC and on).
+#define RVG_BLUETOOTH_CONFIG_METHOD_ARGC 232
+
+// Then its arguments, one 32-bit register each from here, at most
+// RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS.
+#define RVG_BLUETOOTH_CONFIG_METHOD_ARGS 236
+
+// Then, for a method that returns a value, that value, here.
+#define RVG_BLUETOOTH_CONFIG_METHOD_RET 248
+
+// Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
+// call, and a call of BTRS resets the controller to its state at power-on.
+#define RVG_BLUETOOTH_CONFIG_METHOD_NAME 252
+
+// How many arguments a call reports (RVG_BLUETOOTH_CONFIG_METHOD_ARGS).
+#define RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS 3
+
+// The most of the controller's bytes the library keeps waiting for the guest; past it, an
+// answer is dropped whole and counted.
+#define RVG_BLUETOOTH_MAX_PENDING 65536
+
 // The PCI vendor ID of the graphics device: a placeholder until its own is picked.
 #define RVG_GRAPHICS_PCI_VENDOR_ID 4660
 
@@ -233,6 +268,9 @@
 // How many arguments a call reports (RVG_WIRELESS_CONFIG_METHOD_ARGS).
 #define RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS 3
 
+// The Bluetooth device.
+typedef struct RvgBluetoothDevice RvgBluetoothDevice;
+
 // The graphics device.
 typedef struct RvgGraphicsDevice RvgGraphicsDevice;
 
@@ -241,6 +279,15 @@ typedef struct RvgWirelessDevice RvgWirelessDevice;
 
 // A function's result: RVG_OK or one of RVG_ERR_*.
 typedef uint32_t RvgStatus;
+
+// What a Bluetooth device is made with.
+typedef struct {
+  // sizeof(RvgBluetoothDeviceConfig) as the host was compiled.
+  uint32_t struct_size;
+  // The controller's address, which it answers until the guest writes another, and goes back
+  // to at a restart; not all zero.
+  uint8_t address[6];
+} RvgBluetoothDeviceConfig;
 
 // `destroy(ctx)`: the last call of a callback table (see the preamble).
 typedef void (*RvgDestroyFn)(void *ctx);
@@ -917,6 +964,70 @@ extern "C" {
 // A static, NUL-terminated description of `status`; "unknown status" for a value this
 // library does not define. Any thread, inside any callback.
 const char *rvg_status_message(RvgStatus status);
+
+// A new Bluetooth device, as the controller comes out of power-on. Refusals:
+// RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, an address of all zeros),
+// RVG_ERR_UNSUPPORTED. Calls back: never.
+//
+// # Safety
+// `config` is NULL or a live config; `device` is NULL or writable.
+RvgStatus rvg_bluetooth_device_create(const RvgBluetoothDeviceConfig *config,
+                                      RvgBluetoothDevice **device);
+
+// Releases the device. NULL does nothing. Calls back: never.
+//
+// # Safety
+// `device` is NULL or a live Bluetooth device handle, not used again.
+void rvg_bluetooth_device_release(RvgBluetoothDevice *device);
+
+// The `len` bytes at `data` that the guest's driver sent on the line, in order. The
+// controller's answers to the packets they end wait for rvg_bluetooth_device_read. On any
+// thread; the calls on one device take its lock in turn. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle; `data` is readable for `len` bytes, or `len` is 0.
+void rvg_bluetooth_device_write(RvgBluetoothDevice *device, const uint8_t *data, size_t len);
+
+// Takes up to `cap` of the controller's bytes for the guest into `buf`, oldest first, and
+// returns how many it took. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle; `buf` is writable for `cap` bytes, or `cap` is 0.
+size_t rvg_bluetooth_device_read(RvgBluetoothDevice *device, uint8_t *buf, size_t cap);
+
+// How many of the controller's bytes wait for the guest. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+size_t rvg_bluetooth_device_pending(RvgBluetoothDevice *device);
+
+// A write of `size` bytes of `value` at PCI config `offset` the guest made, which the host
+// passes on after taking it: the method registers (RVG_BLUETOOTH_CONFIG_METHOD_ARGC to _NAME)
+// among them. A call of BTRS drops the bytes waiting for the guest. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+void rvg_bluetooth_device_config_write(RvgBluetoothDevice *device,
+                                       uint32_t offset,
+                                       uint32_t value,
+                                       uint32_t size);
+
+// The machine's reset: the controller back to its state at power-on, the bytes waiting for the
+// guest dropped, its counts kept. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+void rvg_bluetooth_device_reset(RvgBluetoothDevice *device);
+
+// Writes the device's counts to the library's log, where any came since the last time: every
+// command by opcode, the vendor commands acknowledged without acting by opcode, the patch's
+// blocks and the controller's restarts, the ACPI methods' calls, and what the model dropped
+// (`wireless: bluetooth commands: …` and the like). QEMU calls it once a minute. Calls back:
+// never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+void rvg_bluetooth_device_write_counts(RvgBluetoothDevice *device);
 
 // A new graphics device, its region mapped and zeroed, its threads started, with a window for
 // each display where the config gives them. Its config and window configs are read, with their

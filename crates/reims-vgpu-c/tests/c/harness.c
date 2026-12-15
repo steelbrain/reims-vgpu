@@ -597,6 +597,33 @@ static void check_wireless(void) {
     rvg_wireless_device_release(NULL);
 }
 
+/* The Bluetooth controller model: refused without a config or with an all-zero address, made
+ * with one; HCI Reset sent on the line answers its Command Complete, which waits for the guest
+ * until read; a BTRS call through the method registers, its reset and counts, and its release. */
+static void check_bluetooth(void) {
+    RvgBluetoothDeviceConfig c = {sizeof c, {0, 0, 0, 0, 0, 0}};
+    RvgBluetoothDevice *d = NULL;
+    static const uint8_t reset[] = {0x01, 0x03, 0x0c, 0x00};
+    static const uint8_t complete[] = {0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00};
+    uint8_t buf[16];
+    CHECK_STATUS(rvg_bluetooth_device_create(NULL, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+    c.address[0] = 2;
+    c.address[5] = 1;
+    CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_OK);
+    rvg_bluetooth_device_write(d, reset, sizeof reset);
+    CHECK(rvg_bluetooth_device_pending(d) == sizeof complete);
+    CHECK(rvg_bluetooth_device_read(d, buf, sizeof buf) == sizeof complete);
+    CHECK(memcmp(buf, complete, sizeof complete) == 0);
+    CHECK(rvg_bluetooth_device_pending(d) == 0);
+    rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_ARGC, 0, 4);
+    rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_NAME, 0x53525442u, 4);
+    rvg_bluetooth_device_reset(d);
+    rvg_bluetooth_device_write_counts(d);
+    rvg_bluetooth_device_release(d);
+    rvg_bluetooth_device_release(NULL);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "die-null") == 0) {
         rvg_graphics_device_reset(NULL);
@@ -609,6 +636,7 @@ int main(int argc, char **argv) {
     check_displays();
     check_snapshot();
     check_wireless();
+    check_bluetooth();
     /* As QEMU does when reims-ctl's report asks for them while the guest runs: the degradation
      * counts on stderr now, where they changed since the library last wrote them. */
     rvg_write_counts();

@@ -12,7 +12,11 @@ Its objects are two devices:
 - the Wi-Fi chip model (`rvg_wireless_device_*`), a PCIe Wi-Fi chip that the guest's own Wi-Fi
   driver drives, with the chip's firmware side answered by the library
   (`crates/reims-vgpu-wireless`). QEMU's `reims-wlan-pci` (`vendor/qemu/hw/net/reims-wlan-pci.c`)
-  is its host.
+  is its host;
+- the Bluetooth controller model (`rvg_bluetooth_device_*`), a controller behind a serial port
+  that the guest's own Bluetooth stack drives over H4, with the controller's answers given by the
+  library (`crates/reims-vgpu-wireless`'s `bluetooth` module). QEMU's `reims-bt-uart`
+  (`vendor/qemu/hw/char/reims-bt-uart.c`), the serial port and its ACPI nodes, is its host.
 
 The header, `crates/reims-vgpu-c/include/reims_vgpu.h`, is the reference. Sections 1 and 5 state
 the rules, and the header repeats each rule where it applies. The C API has no Objective-C types,
@@ -31,6 +35,7 @@ library's `reims-vgpu.ui` on Linux and Windows.
 | window | `reims-vgpu-window` | a display's own window (AppKit's or SDL3's on macOS, SDL3's on Linux and Windows), its input and the host's screens; it knows nothing of devices |
 | device | `reims-vgpu-graphics` | the wire: the records, rings and registers the guest and the host share, and the C header the guest's kexts and the option ROM compile |
 | Wi-Fi device | `reims-vgpu-wireless` | the Wi-Fi chip model: its registers, its RAM, the rings it shares with the guest's driver and its firmware side's answers; it has no threads and no Rust API layer, and the C API wraps it directly |
+| Bluetooth device | `reims-vgpu-wireless`'s `bluetooth` | the Bluetooth controller model: the H4 line's framing and the controller's answers to the commands on it; it has no threads, no callbacks and no Rust API layer, and the C API wraps it directly |
 | Rust API | `reims-vgpu` | the graphics device over the platform: its rings, decoder, display and window, and owned Rust types for its config and callbacks |
 | C API | `reims-vgpu-c` | a thin FFI layer over the Rust API; cbindgen writes `include/reims_vgpu.h` from it |
 
@@ -45,6 +50,7 @@ every call to the host are the device's, and a window's are the window's.
 |---|---|---|---|
 | `RvgGraphicsDevice` | `rvg_graphics_device_create` | `rvg_graphics_device_release` | its windows close and its threads end at its release, waited for by nothing but the release of the process's last device ("The process's exit"); its region stays mapped until both threads and the window's GPU work have let it go |
 | `RvgWirelessDevice` | `rvg_wireless_device_create` | `rvg_wireless_device_release` | it has no threads: the release ends it, and its table's `destroy` runs on the releasing thread before the release returns |
+| `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | it has no threads and no callbacks: the release ends it |
 
 - **One reference.** The host owns exactly one reference to a device; there is no retain.
 - **NULL.** A release of NULL does nothing. Elsewhere a NULL handle is `RVG_ERR_INVALID_ARGUMENT`
@@ -548,6 +554,7 @@ Objective-C.
 | the process's exit | `rvg_quiesce_for_exit` |
 | the process's degradation counts | `rvg_write_counts` |
 | the Wi-Fi device | `RVG_WIRELESS_PCI_VENDOR_ID` 0x14e4, `RVG_WIRELESS_PCI_CLASS` 0x28000, `RVG_WIRELESS_PCI_BAR_REGISTERS` 0, `RVG_WIRELESS_REGISTERS_SIZE` 32 KiB, `RVG_WIRELESS_PCI_BAR_MEMORY` 2, `RVG_WIRELESS_MEMORY_SIZE` 4 MiB, `RVG_WIRELESS_CONFIG_WINDOW_A` 0x80 and `_B` 0x70, `RVG_WIRELESS_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3; `RvgWirelessDeviceConfig`, `RvgWirelessCallbacks` and its function types; `rvg_wireless_device_create`, `_release`, `_mmio_read`, `_mmio_write`, `_config_write`, `_reset`, `_write_counts` |
+| the Bluetooth device | `RVG_BLUETOOTH_PCI_VENDOR_ID` 0x8086, `_PCI_DEVICE_ID` 0x6a8, `_PCI_CLASS` 0x78000, `RVG_BLUETOOTH_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3, `RVG_BLUETOOTH_MAX_PENDING` 64 KiB; `RvgBluetoothDeviceConfig`; `rvg_bluetooth_device_create`, `_release`, `_write`, `_read`, `_pending`, `_config_write`, `_reset`, `_write_counts` |
 | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
 | its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
 
@@ -676,6 +683,14 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_wireless_device_config_write` | never | the device's lock |
 | `rvg_wireless_device_reset` | `set_interrupt`, on the calling thread, where the interrupt was asserted | the device's lock, and the host's callback |
 | `rvg_wireless_device_write_counts` | never | the device's lock |
+| `rvg_bluetooth_device_create` | never | nothing |
+| `rvg_bluetooth_device_release` | never | nothing |
+| `rvg_bluetooth_device_write` | never | the device's lock |
+| `rvg_bluetooth_device_read` | never | the device's lock |
+| `rvg_bluetooth_device_pending` | never | the device's lock |
+| `rvg_bluetooth_device_config_write` | never | the device's lock |
+| `rvg_bluetooth_device_reset` | never | the device's lock |
+| `rvg_bluetooth_device_write_counts` | never | the device's lock |
 
 ## 5. Callbacks and threads
 
