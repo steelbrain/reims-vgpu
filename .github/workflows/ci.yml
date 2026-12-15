@@ -199,7 +199,7 @@ jobs:
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-whpx-mmio
         unit/test-reims-pointer qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
-        qtest/audio-pipewire-test qtest/reims-wlan-pci-test
+        qtest/audio-pipewire-test qtest/reims-wlan-pci-test qtest/reims-bt-uart-test
     steps:
       # vendor/qemu alone, at its gitlink, from the fork's public repository; none of QEMU's own
       # submodules.
