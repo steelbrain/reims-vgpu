@@ -4404,12 +4404,14 @@ wake preempts a running task of a longer slice at once, the build's
 compilers among them, while each thread's share of the CPU stays what its
 weight gives it. In QEMU these are the KVM vCPU threads
 (`kvm_vcpu_thread_fn`) and the main loop (`qemu_main_loop`, which asks once
-the machine is made); every thread `qemu_thread_create` starts drops a slice
-it inherited from them, and TCG's vCPU threads keep the kernel's. In the
+the machine is made), and TCG's vCPU threads keep the kernel's. In the
 library they are the device's control, ring 0, queue and refresh threads
 and the threads that run a command buffer's scheduled and completed
 handlers; its other threads, the UI thread among them, keep the kernel's
-slice
+slice. Each ask sets `SCHED_FLAG_RESET_ON_FORK`, so every thread an asking
+thread starts begins at the kernel's slice: QEMU's own and a library's or
+a driver's alike, which no code of ours sees start; a thread that wants the
+wake slice asks for it itself
 (`crates/reims-vgpu-vulkan/src/os/linux/hints.rs`, "The wake slice", with
 the kernel's rules and their measurements). `logs/qemu.log` says, once for
 each class of thread, the slice it asked and the slice it runs with, or
