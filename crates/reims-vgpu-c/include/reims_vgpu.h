@@ -186,8 +186,38 @@
 // An arm64 guest.
 #define RVG_GUEST_ARCH_ARM64 1
 
+// The PCI vendor ID the Wi-Fi device presents; the host gives its device ID
+// (RvgWirelessDeviceConfig).
+#define RVG_WIRELESS_PCI_VENDOR_ID 5348
+
+// The PCI class code the Wi-Fi device presents (class, subclass and interface): a network
+// controller of the "other" kind.
+#define RVG_WIRELESS_PCI_CLASS 163840
+
+// The BAR of the chip's registers.
+#define RVG_WIRELESS_PCI_BAR_REGISTERS 0
+
+// The size of RVG_WIRELESS_PCI_BAR_REGISTERS, a 64-bit memory BAR.
+#define RVG_WIRELESS_REGISTERS_SIZE 32768
+
+// The BAR of the chip's RAM.
+#define RVG_WIRELESS_PCI_BAR_MEMORY 2
+
+// The size of RVG_WIRELESS_PCI_BAR_MEMORY, a 64-bit memory BAR.
+#define RVG_WIRELESS_MEMORY_SIZE 4194304
+
+// The two PCI config registers the chip's driver writes its register windows' bases into: the
+// host makes them writable and passes their writes on (rvg_wireless_device_config_write).
+#define RVG_WIRELESS_CONFIG_WINDOW_A 128
+
+// The second of them (RVG_WIRELESS_CONFIG_WINDOW_A).
+#define RVG_WIRELESS_CONFIG_WINDOW_B 112
+
 // The graphics device.
 typedef struct RvgGraphicsDevice RvgGraphicsDevice;
+
+// The Wi-Fi device.
+typedef struct RvgWirelessDevice RvgWirelessDevice;
 
 // A function's result: RVG_OK or one of RVG_ERR_*.
 typedef uint32_t RvgStatus;
@@ -810,6 +840,56 @@ typedef struct {
   uint32_t connected_displays;
 } RvgGraphicsDeviceConfig;
 
+// `dma_read(ctx, address, buf, len)`: read `len` bytes of guest memory at guest physical
+// `address` into `buf`, as the device's DMA (QEMU: pci_dma_read, which honours bus mastering).
+// Return false where the guest memory refused; the device then reads zeros there. Called on the
+// thread that called the device, inside rvg_wireless_device_mmio_write, with the device's lock
+// held: it may call no rvg_wireless_device_* function of the same device.
+typedef bool (*RvgWirelessDmaReadFn)(void *ctx, uint64_t address, uint8_t *buf, size_t len);
+
+// `dma_write(ctx, address, data, len)`: write `len` bytes of `data` into guest memory at guest
+// physical `address`, as the device's DMA (QEMU: pci_dma_write). Return false where the guest
+// memory refused. Called as dma_read is.
+typedef bool (*RvgWirelessDmaWriteFn)(void *ctx, uint64_t address, const uint8_t *data, size_t len);
+
+// `set_interrupt(ctx, asserted)`: the device's interrupt's new level, called only where it
+// changes; true while a status bit the guest's driver unmasked is raised. A host on MSI signals
+// at each rise; one on INTx follows the level. Called as dma_read is. Without it the guest gets
+// no interrupt.
+typedef void (*RvgWirelessSetInterruptFn)(void *ctx, bool asserted);
+
+// The Wi-Fi device's callbacks.
+typedef struct {
+  // sizeof(RvgWirelessCallbacks) as the host was compiled.
+  uint32_t struct_size;
+  void *ctx;
+  // Runs once at the device's release, after its last callback.
+  RvgDestroyFn destroy;
+  RvgWirelessDmaReadFn dma_read;
+  RvgWirelessDmaWriteFn dma_write;
+  RvgWirelessSetInterruptFn set_interrupt;
+} RvgWirelessCallbacks;
+
+// What a Wi-Fi device is made with.
+typedef struct {
+  // sizeof(RvgWirelessDeviceConfig) as the host was compiled.
+  uint32_t struct_size;
+  // The callbacks; dma_read and dma_write are required.
+  const RvgWirelessCallbacks *callbacks;
+  // The MAC the chip's firmware answers.
+  uint8_t mac[6];
+  // The PCI device ID the host presents, which the firmware answers too; not 0.
+  uint16_t pci_device_id;
+  // The PCI subsystem vendor ID the host presents.
+  uint16_t subsystem_vendor_id;
+  // The PCI subsystem ID the host presents.
+  uint16_t subsystem_id;
+  // The chip's number, which its registers answer; not 0.
+  uint16_t chip_id;
+  // The chip's revision, which its registers answer (0 to 15).
+  uint8_t chip_revision;
+} RvgWirelessDeviceConfig;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -1261,6 +1341,74 @@ void rvg_graphics_snapshot_free(uint8_t *data, size_t len);
 RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
                                             const uint8_t *data,
                                             size_t len);
+
+// A new Wi-Fi device, as the chip comes out of reset. Its config and table are read before the
+// table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
+// Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
+// PCI device ID or chip number of 0, a chip revision past 15), RVG_ERR_UNSUPPORTED. Calls back:
+// never, but a refusal's destroy.
+//
+// # Safety
+// `config` is NULL or a live config; `device` is NULL or writable.
+RvgStatus rvg_wireless_device_create(const RvgWirelessDeviceConfig *config,
+                                     RvgWirelessDevice **device);
+
+// Releases the device; its table's destroy runs on the calling thread. NULL does nothing.
+// Calls back: destroy alone.
+//
+// # Safety
+// `device` is NULL or a live Wi-Fi device handle, not used again.
+void rvg_wireless_device_release(RvgWirelessDevice *device);
+
+// A read of `size` bytes (1, 2, 4 or 8) at `offset` of BAR `bar`
+// (RVG_WIRELESS_PCI_BAR_REGISTERS or RVG_WIRELESS_PCI_BAR_MEMORY); any other BAR reads 0. On any
+// thread, the vCPU's included; the calls on one device take its lock in turn. Calls back: never.
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+uint64_t rvg_wireless_device_mmio_read(RvgWirelessDevice *device,
+                                       uint32_t bar,
+                                       uint64_t offset,
+                                       uint32_t size);
+
+// A write of `size` bytes (1, 2, 4 or 8) of `value` at `offset` of BAR `bar`; any other BAR's
+// writes are dropped. On any thread, the vCPU's included. Calls back: dma_read, dma_write and
+// set_interrupt, on the calling thread, inside the call (a doorbell's ring work runs here).
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+void rvg_wireless_device_mmio_write(RvgWirelessDevice *device,
+                                    uint32_t bar,
+                                    uint64_t offset,
+                                    uint64_t value,
+                                    uint32_t size);
+
+// A write of `size` bytes of `value` at PCI config `offset` the guest made, which the host
+// passes on after taking it: the window registers (RVG_WIRELESS_CONFIG_WINDOW_A and _B) among
+// them. Calls back: never.
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+void rvg_wireless_device_config_write(RvgWirelessDevice *device,
+                                      uint32_t offset,
+                                      uint32_t value,
+                                      uint32_t size);
+
+// The chip's reset (the machine's): back to how it came out of reset, its request counts kept.
+// Calls back: set_interrupt where the interrupt was asserted.
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+void rvg_wireless_device_reset(RvgWirelessDevice *device);
+
+// Writes the device's counts to the library's log, where any came since the last time: every
+// request the guest's driver made of the chip's firmware side by name and count, and its
+// register accesses (`wireless: requests: …`, `wireless: registers: …`). QEMU calls it once a
+// minute. Calls back: never.
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+void rvg_wireless_device_write_counts(RvgWirelessDevice *device);
 
 #ifdef __cplusplus
 }  // extern "C"

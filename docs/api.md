@@ -4,10 +4,15 @@ This is the library's API, as a host uses it:
 - the C API (`crates/reims-vgpu-c`), whose header cbindgen generates from the crate;
 - the Rust API it wraps (`crates/reims-vgpu`).
 
-Its one object is the reims-graphics device (PCI 1234:5247), the GPU our guest drivers (`guest/`)
-drive. QEMU's `reims-graphics-pci` (`vendor/qemu/hw/display/reims-graphics-pci.c`) is its host, in
-C ([qemu.md](qemu.md), "The reims-graphics device"). The device's wire protocol, what the guest
-sees, is [graphics-kext/design.md](graphics-kext/design.md).
+Its objects are two devices:
+- the reims-graphics device (PCI 1234:5247), the GPU our guest drivers (`guest/`) drive. QEMU's
+  `reims-graphics-pci` (`vendor/qemu/hw/display/reims-graphics-pci.c`) is its host, in C
+  ([qemu.md](qemu.md), "The reims-graphics device"). The device's wire protocol, what the guest
+  sees, is [graphics-kext/design.md](graphics-kext/design.md);
+- the Wi-Fi chip model (`rvg_wireless_device_*`), a PCIe Wi-Fi chip that the guest's own Wi-Fi
+  driver drives, with the chip's firmware side answered by the library
+  (`crates/reims-vgpu-wireless`). QEMU's `reims-wlan-pci` (`vendor/qemu/hw/net/reims-wlan-pci.c`)
+  is its host.
 
 The header, `crates/reims-vgpu-c/include/reims_vgpu.h`, is the reference. Sections 1 and 5 state
 the rules, and the header repeats each rule where it applies. The C API has no Objective-C types,
@@ -25,6 +30,7 @@ library's `reims-vgpu.ui` on Linux and Windows.
 | platform | `reims-vgpu-vulkan` | core's `Platform`: `RtPlatform`, over metal2vulkan-runtime, on the host's Vulkan driver on Linux and Windows, and on macOS on Mesa's KosmicKrisp |
 | window | `reims-vgpu-window` | a display's own window (AppKit's or SDL3's on macOS, SDL3's on Linux and Windows), its input and the host's screens; it knows nothing of devices |
 | device | `reims-vgpu-graphics` | the wire: the records, rings and registers the guest and the host share, and the C header the guest's kexts and the option ROM compile |
+| Wi-Fi device | `reims-vgpu-wireless` | the Wi-Fi chip model: its registers, its RAM, the rings it shares with the guest's driver and its firmware side's answers; it has no threads and no Rust API layer, and the C API wraps it directly |
 | Rust API | `reims-vgpu` | the graphics device over the platform: its rings, decoder, display and window, and owned Rust types for its config and callbacks |
 | C API | `reims-vgpu-c` | a thin FFI layer over the Rust API; cbindgen writes `include/reims_vgpu.h` from it |
 
@@ -38,6 +44,7 @@ every call to the host are the device's, and a window's are the window's.
 | object | made by | released by | its end |
 |---|---|---|---|
 | `RvgGraphicsDevice` | `rvg_graphics_device_create` | `rvg_graphics_device_release` | its windows close and its threads end at its release, waited for by nothing but the release of the process's last device ("The process's exit"); its region stays mapped until both threads and the window's GPU work have let it go |
+| `RvgWirelessDevice` | `rvg_wireless_device_create` | `rvg_wireless_device_release` | it has no threads: the release ends it, and its table's `destroy` runs on the releasing thread before the release returns |
 
 - **One reference.** The host owns exactly one reference to a device; there is no retain.
 - **NULL.** A release of NULL does nothing. Elsewhere a NULL handle is `RVG_ERR_INVALID_ARGUMENT`
@@ -540,6 +547,7 @@ Objective-C.
 | status | `rvg_status_message` |
 | the process's exit | `rvg_quiesce_for_exit` |
 | the process's degradation counts | `rvg_write_counts` |
+| the Wi-Fi device | `RVG_WIRELESS_PCI_VENDOR_ID` 0x14e4, `RVG_WIRELESS_PCI_CLASS` 0x28000, `RVG_WIRELESS_PCI_BAR_REGISTERS` 0, `RVG_WIRELESS_REGISTERS_SIZE` 32 KiB, `RVG_WIRELESS_PCI_BAR_MEMORY` 2, `RVG_WIRELESS_MEMORY_SIZE` 4 MiB, `RVG_WIRELESS_CONFIG_WINDOW_A` 0x80 and `_B` 0x70; `RvgWirelessDeviceConfig`, `RvgWirelessCallbacks` and its function types; `rvg_wireless_device_create`, `_release`, `_mmio_read`, `_mmio_write`, `_config_write`, `_reset`, `_write_counts` |
 | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
 | its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
 
@@ -661,6 +669,13 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_graphics_device_snapshot_save` | as `rvg_graphics_device_quiesce` | as `rvg_graphics_device_quiesce`, then the Private blocks' takes, 5 s at most, then refused, and the GPU's reads of the blocks' bytes and values |
 | `rvg_graphics_snapshot_free` | never | nothing |
 | `rvg_graphics_device_snapshot_load` | `pool_add`, on the calling thread, for each pool piece it takes again, and `route_doorbell` and `route_doorbell_page` there, routing the command queues it makes again | the GPU's work, until it ends |
+| `rvg_wireless_device_create` | a refusal's destroy | nothing |
+| `rvg_wireless_device_release` | the table's `destroy`, on the calling thread | nothing |
+| `rvg_wireless_device_mmio_read` | never | the device's lock |
+| `rvg_wireless_device_mmio_write` | `dma_read`, `dma_write` and `set_interrupt`, on the calling thread: a doorbell write's ring work, a write of the chip's RAM that frees room for the completions waiting for it, and any write that changes the interrupt's level run there | the device's lock, and the host's callbacks |
+| `rvg_wireless_device_config_write` | never | the device's lock |
+| `rvg_wireless_device_reset` | `set_interrupt`, on the calling thread, where the interrupt was asserted | the device's lock, and the host's callback |
+| `rvg_wireless_device_write_counts` | never | the device's lock |
 
 ## 5. Callbacks and threads
 
@@ -675,7 +690,8 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `pool_remove` | the device's pool thread, `reims-vgpu.graphics-pool`, before it gives the piece's block back to its block source, with no lock of the library's held; never inside a call of the host's; it must not wait for a lock the host holds while it calls the device | nothing | once a piece, after its `pool_add`; not called once the release has closed the pool, at its start; a call the pool thread began before that may still be running, and the release waits for it; the host answers with `rvg_graphics_device_pool_removed` once the piece is out of the guest's address space and no thread of its own touches it, and the device gives the block back, which the source may free, only then |
 | `scanout_written` | a display's refresh thread, `reims-vgpu.graphics-refresh` (display 0's) and `reims-vgpu.graphics-refresh-<i>` (display i's from 1), at a refresh while the display's window shows its scanout, with no lock of the library's held; never inside a call of the host's; it must not block, since the display's `VBLANK` follows it (QEMU answers from its main loop's last take of the log, and queues the next) | nothing: the displays' threads may call at once, each for its own display | one ask a refresh, each watch's asks after its start and before its end (`length` 0); none once the release has ended the device's threads ("The scanout's watch", section 1) |
 | a window's `pointer`, `wheel`, `key`, `close`, `scroll` | on macOS the process's main thread, where AppKit runs; on Linux and Windows the library's thread `reims-vgpu.ui`; never inside a call of the host's | every window callback of the process: one at a time | the order the events arrived; `wheel` and `scroll` are not called for scrolling the guest's own devices take (an x86-64 guest whose kext has its mouse up, from its start to its next reset), which the device sends the guest instead, at 10 points a line where the window reports lines (Linux, Windows) |
-| `destroy` (each table) | the device's: once its threads have ended, after their last callback, possibly on one of them after the release has returned; the window's: once the release has closed the window, on the releasing thread or, while a window callback runs, the window's thread once it returns; either, on the caller's thread, in a refused create | nothing | once, after every call of its table |
+| `dma_read`, `dma_write`, `set_interrupt` (the Wi-Fi device's) | the host's own thread, inside `rvg_wireless_device_mmio_write`, and for `set_interrupt` also inside `rvg_wireless_device_reset`, with the device's lock held: in QEMU the vCPU thread that wrote the register, under the BQL, and for a reset the thread that resets the machine, under the BQL. The device has no thread of its own, so they never arrive outside those calls. They must not call any `rvg_wireless_device_*` function of the same device | the device's lock: one at a time per device | the order of the guest's ring items and doorbells; each completion's `dma_write` before the `set_interrupt` that tells the guest of it |
+| `destroy` (each table) | the Wi-Fi device's: inside `rvg_wireless_device_release`, on the releasing thread, or in a refused create; the graphics device's: once its threads have ended, after their last callback, possibly on one of them after the release has returned; the window's: once the release has closed the window, on the releasing thread or, while a window callback runs, the window's thread once it returns; either, on the caller's thread, in a refused create | nothing | once, after every call of its table |
 
 Threads are named `reims-vgpu.<role>`: those above, `reims-vgpu.display` (the display thread),
 `reims-vgpu.window` (a window's drawing thread), `reims-vgpu.ui` (on Linux and Windows, the thread

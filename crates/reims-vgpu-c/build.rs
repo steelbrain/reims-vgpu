@@ -17,7 +17,7 @@ mod build_stamp;
 
 /// The library's crates and the workspace's manifest, whose change the stamp is read again for
 /// (`src/build_stamp.rs`): a tree changed since the last read is marked dirty.
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     "Cargo.toml",
     "crates/reims-vgpu",
     "crates/reims-vgpu-c",
@@ -25,6 +25,7 @@ const SOURCES: [&str; 7] = [
     "crates/reims-vgpu-video",
     "crates/reims-vgpu-vulkan",
     "crates/reims-vgpu-window",
+    "crates/reims-vgpu-wireless",
 ];
 
 fn main() {
