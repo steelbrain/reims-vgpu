@@ -38,7 +38,8 @@
 //! the start said nothing. The render thread, which starts before the opening is posted, waits for
 //! SDL's window up to `told::OPEN_WAIT` first; where it has not come, it logs so and tells the host
 //! (`crate::told`), with both readings, a screen off or a GPU the window system does not show, then
-//! waits on as before.
+//! waits on as before. Where the host was told that no window opens at all (`crate::told`'s
+//! `none`: SDL's video did not start, `super::ui`), no opening is under way, and it says nothing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -399,10 +400,11 @@ pub(crate) fn start(window: Arc<Window>) {
 /// the window's release to the UI thread.
 fn run(window: &Window) {
     let surface = window.surface();
-    if !surface.opened_within(told::OPEN_WAIT) {
-        // SDL's opening waits, with no bound of its own, for the window system to show the window
-        // (on X11, `X11_ShowWindow` for the window manager to map it): the host is told, rather
-        // than a start that says nothing (the module doc, "An opening that does not return").
+    // SDL's opening waits, with no bound of its own, for the window system to show the window (on
+    // X11, `X11_ShowWindow` for the window manager to map it): the host is told, rather than a
+    // start that says nothing, unless it was told no window opens at all, where none is under way
+    // (the module doc, "An opening that does not return").
+    if !surface.opened_within(told::OPEN_WAIT) && told::not_opened(window.port()) {
         log::warn!(
             target: "reims_vgpu_window",
             "window {:?} has not opened in {} s: the window system has not shown it (on X11 under \
@@ -410,7 +412,6 @@ fn run(window: &Window) {
             window.title(),
             told::OPEN_WAIT.as_secs()
         );
-        told::not_opened(window.port());
     }
     let mut presenting = Presenting::new(window.port());
     let mut retry = None;

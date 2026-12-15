@@ -9,7 +9,8 @@
 //!   watch): the window system has not shown it yet, which it does once a screen is on, or, with
 //!   a screen on, may not do for this GPU's window ([`NOT_OPENED`]);
 //! - [`NONE`], once a process, where no window opens at all because the GPU presents to no
-//!   window system of the host's session, or the session has none (`crate::winsys`).
+//!   window system of the host's session, or the session has none (`crate::winsys`). No opening
+//!   is under way then, so no window's line says later that its opening has not returned.
 //!
 //! A line ends with the reason, in words for the person at the host, and, where the window system
 //! named the GPU the host's desktop is drawn on ([`desktop_is_on`]: on Linux under Wayland, the
@@ -76,21 +77,24 @@ pub(crate) fn empty(display: u64, why: &str) {
     write(&empty_line(display, why, DESKTOP_NODE.get().copied()));
 }
 
-/// Display `display`'s window has not opened within [`OPEN_WAIT`]; nothing where the host was
-/// told already that no window opens at all ([`none`]).
+/// Display `display`'s window has not opened within [`OPEN_WAIT`]: the host is told so, and
+/// true; false, and nothing written, where the host was told already that no window opens at all
+/// ([`none`]), as no opening is under way then.
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
+    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
     expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
 )]
-pub(crate) fn not_opened(display: u64) {
-    if !NONE_TOLD.load(Ordering::Acquire) {
-        write(&not_opened_line(display, DESKTOP_NODE.get().copied()));
+pub(crate) fn not_opened(display: u64) -> bool {
+    if NONE_TOLD.load(Ordering::Acquire) {
+        return false;
     }
+    write(&not_opened_line(display, DESKTOP_NODE.get().copied()));
+    true
 }
 
 /// No window opens, for `why`.
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "windows")),
+    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
     expect(dead_code, reason = "only SDL's UI thread chooses a window system")
 )]
 pub(crate) fn none(why: &str) {
@@ -178,5 +182,15 @@ mod tests {
              is on; if a screen is on and it does not, this GPU may not show a window on this \
              desktop\n"
         );
+    }
+
+    /// Where the host was told that no window opens at all, no opening is under way: a window
+    /// whose opening has not returned in time tells nothing more, and the render thread does not
+    /// warn of it (`native::sdl_thread::render`). Under nextest, in a process of its own, as what
+    /// the host was told is the process's
+    #[test]
+    fn a_window_is_not_told_late_where_no_window_opens_at_all() {
+        none("there is no desktop here to show a window on");
+        assert!(!not_opened(0), "no opening is under way");
     }
 }
