@@ -3,7 +3,7 @@
 //! Completed Packets gives them back by connection handle (volume 4, part E, 4.1.1), so each
 //! stack is told a share of R's buffers in its own buffer-size answers and counts against it,
 //! and the arbiter gives each completion to the handle's owner: R never holds more packets than
-//! it has buffers, and the arbiter holds none.
+//! it has buffers, and the arbiter holds none but a reset stack's, below.
 //! - Where R's LE has a pool of its own (LE Read Buffer Size names its packets), the guest gets
 //!   half of it, rounded down, and the host the rest and every BR/EDR buffer.
 //! - Where LE shares the BR/EDR pool (LE Read Buffer Size answers 0), the host's classic links
@@ -19,11 +19,22 @@
 //! handle ([`crate::owners::MAX_OWNED`]), and each link's count at most its stack's share.
 //!
 //! A link its stack's Reset ended is kept, forgotten, until R's Disconnection Complete frees
-//! it: its packets on R still count against its stack's share, as R frees them only then.
+//! it: its packets on R still count against its stack's share, as R frees them only then. The
+//! stack, reset, counts none of them, so its packets past its room while they are on R are
+//! held, not dropped, and go to R in order as R frees room ([`Buffers::release`]):
+//! - each stack has a queue for each pool, holding at most its share of the pool (the split
+//!   above): the most a stack that keeps to its share has outstanding after its Reset, so a
+//!   queue holds at most that many of H4's longest ACL packets, 4 + 65535 bytes each;
+//! - once a packet is held, the stack's later packets in its pool queue behind it, so each
+//!   link's data keeps its order;
+//! - a packet past the queue's bound is refused: only a stack that breaks flow control sends
+//!   one;
+//! - the held packets of a link that ends go with it, never to a link R makes on its handle
+//!   again, and a stack's Reset flushes its queues, as a controller's Reset does.
 
 use crate::arbiter::Stack;
-use crate::bounded::{Full, Table};
-use crate::hci::{u8_at, u16_at};
+use crate::bounded::{Fifo, Full, Table};
+use crate::hci::{handle_at, u8_at, u16_at};
 use crate::owners::Owners;
 
 /// The most of a shared pool's packets the guest gets: two packets in flight carry the guest's
@@ -126,15 +137,31 @@ struct Link {
 pub enum Refusal {
     /// Its handle names no link R has.
     NoLink,
-    /// Its stack has its share of R's buffers on R.
+    /// Its stack has its share of R's buffers on R, or packets of the pool held before it.
     Full,
+    /// Its stack's held packets of the pool are its share: the stack sent past its share.
+    PastHold,
 }
 
-/// R's links and the packets each has on R.
+/// R's links, the packets each has on R, and each stack's packets held while links its Reset
+/// ended have packets on R.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Buffers {
     shares: Shares,
     links: Table<u16, Link>,
+    /// The host's held packets, oldest first: the BR/EDR pool's (LE's too, where LE shares
+    /// it), then LE's own pool's, each queue holding at most the host's share of its pool.
+    host_held: [Fifo<Vec<u8>>; 2],
+    /// The guest's held packets, as the host's.
+    guest_held: [Fifo<Vec<u8>>; 2],
+}
+
+/// A stack's queues of held packets, each holding at most `share` of its pool.
+fn queues(share: Share) -> [Fifo<Vec<u8>>; 2] {
+    [
+        Fifo::new(usize::from(share.acl)),
+        Fifo::new(usize::from(share.le)),
+    ]
 }
 
 impl Buffers {
@@ -144,6 +171,8 @@ impl Buffers {
         Buffers {
             shares,
             links: Table::new(capacity),
+            host_held: queues(shares.host),
+            guest_held: queues(shares.guest),
         }
     }
 
@@ -164,9 +193,17 @@ impl Buffers {
         Ok(())
     }
 
-    /// `handle`'s link ended: R freed its packets (volume 4, part E, 7.7.5).
-    pub fn closed(&mut self, handle: u16) {
+    /// `handle`'s link ended: R freed its packets (volume 4, part E, 7.7.5), and its held
+    /// packets go with it, never to a link R makes on the handle again. Back: how many went.
+    pub fn closed(&mut self, handle: u16) -> usize {
         self.links.remove(&handle);
+        let mut gone = 0usize;
+        for queue in self.host_held.iter_mut().chain(self.guest_held.iter_mut()) {
+            let before = queue.len();
+            queue.retain(|p| handle_at(p, 0) != handle);
+            gone = gone.saturating_add(before.saturating_sub(queue.len()));
+        }
+        gone
     }
 
     /// The packets `stack` has on R for its links of the kind `le` says.
@@ -181,16 +218,105 @@ impl Buffers {
         n
     }
 
-    /// `stack`'s packet on `handle` (a handle it owns) goes to R, or is refused.
+    /// Whether `stack` has room on R for a packet on its links of the kind `le` says.
+    fn room(&self, owners: &Owners, stack: Stack, le: bool) -> bool {
+        self.on_r(owners, stack, le) < u32::from(self.shares.for_links(stack, le))
+    }
+
+    /// `stack`'s packet on `handle` (a handle it owns) goes to R, or is refused: on no link,
+    /// past its share, or behind packets of its pool held before it.
     pub fn send(&mut self, owners: &Owners, stack: Stack, handle: u16) -> Result<(), Refusal> {
         let le = self.links.get(&handle).ok_or(Refusal::NoLink)?.le;
-        let share = u32::from(self.shares.for_links(stack, le));
-        if self.on_r(owners, stack, le) >= share {
+        if !self.queue(stack, le).is_empty() || !self.room(owners, stack, le) {
             return Err(Refusal::Full);
         }
         let link = self.links.get_mut(&handle).ok_or(Refusal::NoLink)?;
         link.on_r = link.on_r.saturating_add(1);
         Ok(())
+    }
+
+    /// `stack`'s ACL packet `packet` on `handle`, which [`Buffers::send`] refused, held until R
+    /// has room for it: where packets of its pool are held already, or links its Reset ended
+    /// have packets on R in that pool. Refused where neither (the stack is past its share), and
+    /// where the queue holds the stack's share.
+    pub fn hold(&mut self, stack: Stack, handle: u16, packet: Vec<u8>) -> Result<(), Refusal> {
+        let le = self.links.get(&handle).ok_or(Refusal::NoLink)?.le;
+        if self.queue(stack, le).is_empty() && !self.freeing(stack, le) {
+            return Err(Refusal::Full);
+        }
+        let queue = self.queue_mut(stack, le);
+        queue.push(packet).map_err(|Full| Refusal::PastHold)
+    }
+
+    /// The held packets R has room for now, oldest first in each queue, each counted on its
+    /// link as it goes to R.
+    pub fn release(&mut self, owners: &Owners) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for stack in [Stack::Host, Stack::Guest] {
+            for le in [false, true] {
+                while self.room(owners, stack, le) {
+                    let Some(packet) = self.queue_mut(stack, le).pop() else {
+                        break;
+                    };
+                    if let Some(link) = self.links.get_mut(&handle_at(&packet, 0)) {
+                        link.on_r = link.on_r.saturating_add(1);
+                    }
+                    out.push(packet);
+                }
+            }
+        }
+        out
+    }
+
+    /// `stack` reset: its held packets go, as a controller's Reset flushes them.
+    pub fn flush(&mut self, stack: Stack) {
+        let queues = match stack {
+            Stack::Host => &mut self.host_held,
+            Stack::Guest => &mut self.guest_held,
+        };
+        for queue in queues {
+            queue.clear();
+        }
+    }
+
+    /// How many packets `stack` has held.
+    pub fn held(&self, stack: Stack) -> usize {
+        let [shared, own] = match stack {
+            Stack::Host => &self.host_held,
+            Stack::Guest => &self.guest_held,
+        };
+        shared.len().saturating_add(own.len())
+    }
+
+    /// The queue of `stack`'s held packets for its links of the kind `le` says.
+    fn queue(&self, stack: Stack, le: bool) -> &Fifo<Vec<u8>> {
+        let own_pool = self.shares.own_le && le;
+        let [shared, own] = match stack {
+            Stack::Host => &self.host_held,
+            Stack::Guest => &self.guest_held,
+        };
+        if own_pool { own } else { shared }
+    }
+
+    /// [`Buffers::queue`], to change.
+    fn queue_mut(&mut self, stack: Stack, le: bool) -> &mut Fifo<Vec<u8>> {
+        let own_pool = self.shares.own_le && le;
+        let [shared, own] = match stack {
+            Stack::Host => &mut self.host_held,
+            Stack::Guest => &mut self.guest_held,
+        };
+        if own_pool { own } else { shared }
+    }
+
+    /// Whether links `stack`'s Reset ended have packets on R in the pool its links of the kind
+    /// `le` says use.
+    fn freeing(&self, stack: Stack, le: bool) -> bool {
+        let pool_le = self.shares.own_le && le;
+        self.links.iter().any(|(_, l)| {
+            l.on_r > 0
+                && l.forgotten.is_some_and(|(s, _)| s == stack)
+                && (self.shares.own_le && l.le) == pool_le
+        })
     }
 
     /// The handles of R's links.

@@ -64,6 +64,11 @@ impl<T> Fifo<T> {
         self.items.clear();
     }
 
+    /// Keeps only the items `keep` says yes to, in their order.
+    pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.items.retain(keep);
+    }
+
     /// The items, front first.
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.items.iter()

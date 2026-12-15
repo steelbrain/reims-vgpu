@@ -5,7 +5,9 @@
 //! hears:
 //! - its links end: each is disconnected with reason 0x15, as for a device powering off
 //!   (volume 1, part F), and is forgotten: R's events and data for it go to neither stack, and
-//!   its Disconnection Complete frees it;
+//!   its Disconnection Complete frees it. Its packets still on R count against the stack's
+//!   share until R frees them, so the stack's packets past its room meanwhile are held, in
+//!   order, and its packets held before go ([`crate::buffers`]);
 //! - its create that waits here ends; one on R is cancelled, and its completion goes to
 //!   neither stack, a link it made being forgotten;
 //! - the host's classic Create Connection that R took and has not completed is cancelled
@@ -133,6 +135,7 @@ impl Arbiter {
         for h in mine {
             self.forget(h, stack);
         }
+        self.buffers.flush(stack);
         *self.waiting.get_mut(stack) = None;
         *self.seeking.get_mut(stack) = None;
         if stack == Stack::Host {

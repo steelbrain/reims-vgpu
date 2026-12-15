@@ -1,5 +1,5 @@
 use super::POWER_OFF;
-use crate::arbiter::{Arbiter, Config, End, Stack};
+use crate::arbiter::{Arbiter, Config, End, HELD_LINK_ENDED, Stack};
 use crate::conn::DEFAULT_MASK;
 use crate::hci;
 use crate::rig::Rig;
@@ -363,4 +363,126 @@ fn the_hosts_second_classic_create_takes_the_firsts_place() {
     let first = connection_complete(0x00, 0x0040, SPEAKER);
     a.input(End::Real, &first);
     assert_eq!(drain(&mut a, End::Host), vec![first]);
+}
+
+/// The H4 bytes of R's Number Of Completed Packets: `n` of `handle`'s.
+fn nocp(handle: u16, n: u16) -> Vec<u8> {
+    let mut p = vec![1];
+    p.extend_from_slice(&handle.to_le_bytes());
+    p.extend_from_slice(&n.to_le_bytes());
+    event(hci::NUMBER_OF_COMPLETED_PACKETS, &p)
+}
+
+/// The H4 bytes of R's Disconnection Complete for `handle`, ended by the local host.
+fn ended(handle: u16) -> Vec<u8> {
+    let [lo, hi] = handle.to_le_bytes();
+    event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x16])
+}
+
+/// [`raw`] where the host's classic link to the speaker had 2 packets on R when the host reset,
+/// and R has made the host's new link to the headset since, on 0x0041. R's 8 BR/EDR buffers
+/// are all the host's: LE has a pool of its own.
+fn reset_with_two_on_r() -> Arbiter {
+    let mut a = raw();
+    a.input(End::Real, &connection_complete(0x00, 0x0040, SPEAKER));
+    for n in 0..2 {
+        a.input(End::Host, &acl(0x0040, &[n]));
+    }
+    assert_eq!(drain(&mut a, End::Real).len(), 2);
+    a.input(End::Host, &command(hci::RESET, &[]));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    let link = connection_complete(0x00, 0x0041, HEADSET);
+    a.input(End::Real, &link);
+    assert_eq!(drain(&mut a, End::Host), vec![link]);
+    a
+}
+
+/// After the host's Reset, while its ended link's 2 packets are still on R, the host's new link
+/// sends its full share of R's 8 buffers: 6 reach R at once and the other 2 as R frees the old
+/// ones, every packet in order, and R never holds more than its 8. None is dropped.
+#[test]
+fn after_its_reset_the_hosts_full_share_reaches_r_in_order() {
+    let mut a = reset_with_two_on_r();
+    let sent: Vec<Vec<u8>> = (0..8).map(|n| acl(0x0041, &[n])).collect();
+    for p in &sent {
+        a.input(End::Host, p);
+    }
+    let mut on_r = drain(&mut a, End::Real);
+    assert_eq!(on_r, sent[..6]);
+    a.input(End::Real, &nocp(0x0040, 1));
+    on_r.extend(drain(&mut a, End::Real));
+    assert_eq!(on_r, sent[..7]);
+    a.input(End::Real, &ended(0x0040));
+    on_r.extend(drain(&mut a, End::Real));
+    assert_eq!(on_r, sent);
+    let heard = drain(&mut a, End::Host);
+    assert!(heard.is_empty(), "nothing of the old link: {heard:02x?}");
+    let past = "ACL data from H past its share of R's buffers, dropped";
+    assert_eq!(a.count(past), 0);
+}
+
+/// A host that breaks flow control after its Reset, sending past its share, fills its hold with
+/// its share of 8, and its next packet is dropped and counted; the held go to R in order as R
+/// frees room.
+#[test]
+fn the_hosts_data_past_its_hold_is_dropped_and_counted() {
+    let mut a = reset_with_two_on_r();
+    let sent: Vec<Vec<u8>> = (0..15).map(|n| acl(0x0041, &[n])).collect();
+    for p in &sent {
+        a.input(End::Host, p);
+    }
+    let past = "ACL data from H past its hold after its Reset, dropped";
+    assert_eq!(a.count(past), 1);
+    let mut on_r = drain(&mut a, End::Real);
+    assert_eq!(on_r, sent[..6]);
+    a.input(End::Real, &nocp(0x0040, 2));
+    a.input(End::Real, &ended(0x0040));
+    a.input(End::Real, &nocp(0x0041, 6));
+    on_r.extend(drain(&mut a, End::Real));
+    assert_eq!(on_r, sent[..14]);
+    assert_eq!(drain(&mut a, End::Host), vec![nocp(0x0041, 6)]);
+}
+
+/// The host's new link ends while 2 of its packets are held: they go with it, each dropped and
+/// counted, and none reaches R as R frees the old link's room.
+#[test]
+fn held_data_goes_with_its_link_and_is_counted() {
+    let mut a = reset_with_two_on_r();
+    for n in 0..8 {
+        a.input(End::Host, &acl(0x0041, &[n]));
+    }
+    assert_eq!(drain(&mut a, End::Real).len(), 6);
+    let link_ended = ended(0x0041);
+    a.input(End::Real, &link_ended);
+    assert_eq!(drain(&mut a, End::Host), vec![link_ended]);
+    assert_eq!(a.count(HELD_LINK_ENDED), 2);
+    a.input(End::Real, &nocp(0x0040, 2));
+    a.input(End::Real, &ended(0x0040));
+    assert!(a.next_packet(End::Real).is_none());
+}
+
+/// Held packets never reach a link R makes again on their handle: not after their link's
+/// Disconnection Complete, nor where R makes it again with none (an R breaking the
+/// specification), which ends the held link as well and counts its held packets.
+#[test]
+fn held_data_never_reaches_a_new_link_on_its_handle() {
+    for with_end in [true, false] {
+        let mut a = reset_with_two_on_r();
+        for n in 0..8 {
+            a.input(End::Host, &acl(0x0041, &[n]));
+        }
+        assert_eq!(drain(&mut a, End::Real).len(), 6);
+        if with_end {
+            a.input(End::Real, &ended(0x0041));
+        }
+        a.input(End::Real, &connection_complete(0x00, 0x0041, SPEAKER));
+        assert_eq!(a.count(HELD_LINK_ENDED), 2, "{with_end}");
+        a.input(End::Real, &nocp(0x0040, 2));
+        a.input(End::Real, &ended(0x0040));
+        assert!(a.next_packet(End::Real).is_none(), "{with_end}");
+        let fresh = acl(0x0041, &[9]);
+        a.input(End::Host, &fresh);
+        assert_eq!(drain(&mut a, End::Real), vec![fresh], "{with_end}");
+    }
 }

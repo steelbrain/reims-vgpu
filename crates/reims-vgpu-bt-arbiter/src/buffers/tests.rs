@@ -153,3 +153,91 @@ fn a_forgotten_link_is_disconnected_once() {
     assert!(!b.forgotten(1));
     assert_eq!(b.handles().collect::<Vec<_>>(), vec![2]);
 }
+
+/// The ACL bytes of a packet on `handle` carrying `n`.
+fn packet(handle: u16, n: u8) -> Vec<u8> {
+    let [lo, hi] = handle.to_le_bytes();
+    vec![lo, hi, 1, 0, n]
+}
+
+/// After the host's Reset, its packets past its room while its forgotten link has packets on R
+/// are held, and go to R in order as R frees room; a packet sent while some are held queues
+/// behind them, though R has room.
+#[test]
+fn held_packets_go_to_r_in_order_as_forgotten_ones_free() {
+    let o = owners(&[]);
+    let mut b = Buffers::new(Shares::split(3, 0), 16);
+    b.opened(1, false).unwrap();
+    for _ in 0..2 {
+        assert_eq!(b.send(&o, Stack::Host, 1), Ok(()));
+    }
+    assert!(b.forget(1, Stack::Host));
+    b.opened(2, false).unwrap();
+    assert_eq!(b.send(&o, Stack::Host, 2), Ok(()));
+    assert_eq!(b.send(&o, Stack::Host, 2), Err(Refusal::Full));
+    assert_eq!(b.hold(Stack::Host, 2, packet(2, 1)), Ok(()));
+    assert!(b.release(&o).is_empty(), "R has no room");
+    b.completed(1, 1);
+    assert_eq!(b.send(&o, Stack::Host, 2), Err(Refusal::Full), "behind");
+    assert_eq!(b.hold(Stack::Host, 2, packet(2, 2)), Ok(()));
+    assert_eq!(b.release(&o), vec![packet(2, 1)]);
+    assert_eq!(b.closed(1), 0);
+    assert_eq!(b.release(&o), vec![packet(2, 2)]);
+    assert_eq!(b.held(Stack::Host), 0);
+    assert_eq!(b.on_r(&o, Stack::Host, false), 3);
+}
+
+/// Each queue holds its stack's share of its pool and refuses the next packet; a stack past its
+/// share with nothing of a forgotten link's on R is refused at once; and a held LE packet never
+/// holds back the host's BR/EDR data, whose pool is apart.
+#[test]
+fn the_hold_past_its_bound_refuses() {
+    let o = owners(&[]);
+    let mut b = Buffers::new(Shares::split(2, 4), 16);
+    b.opened(1, true).unwrap();
+    for _ in 0..2 {
+        assert_eq!(b.send(&o, Stack::Host, 1), Ok(()));
+    }
+    assert_eq!(b.send(&o, Stack::Host, 1), Err(Refusal::Full));
+    let past = b.hold(Stack::Host, 1, packet(1, 0));
+    assert_eq!(past, Err(Refusal::Full), "no Reset ended a link");
+    assert!(b.forget(1, Stack::Host));
+    b.opened(2, true).unwrap();
+    b.opened(3, false).unwrap();
+    assert_eq!(b.send(&o, Stack::Host, 2), Err(Refusal::Full));
+    for n in 0..2 {
+        assert_eq!(b.hold(Stack::Host, 2, packet(2, n)), Ok(()));
+    }
+    let past = b.hold(Stack::Host, 2, packet(2, 2));
+    assert_eq!(past, Err(Refusal::PastHold));
+    assert_eq!(b.held(Stack::Host), 2);
+    assert_eq!(b.send(&o, Stack::Host, 3), Ok(()), "the BR/EDR pool apart");
+}
+
+/// A link that ends takes its held packets with it, counted back, before R can make a link on
+/// its handle again; a stack's Reset flushes its queues.
+#[test]
+fn held_packets_go_with_their_link_or_their_stacks_reset() {
+    let o = owners(&[5, 7]);
+    let mut b = Buffers::new(Shares::split(8, 4), 16);
+    for (h, stack) in [(4, Stack::Host), (5, Stack::Guest)] {
+        b.opened(h, true).unwrap();
+        for _ in 0..2 {
+            assert_eq!(b.send(&o, stack, h), Ok(()));
+        }
+        assert!(b.forget(h, stack));
+        b.opened(h + 2, true).unwrap();
+        for n in 0..2 {
+            assert_eq!(b.hold(stack, h + 2, packet(h + 2, n)), Ok(()));
+        }
+    }
+    assert_eq!(b.closed(6), 2, "the host's new link ended");
+    assert_eq!((b.held(Stack::Host), b.held(Stack::Guest)), (0, 2));
+    b.opened(6, true).unwrap();
+    b.completed(4, 2);
+    assert!(b.release(&o).is_empty(), "none to the new link");
+    b.flush(Stack::Guest);
+    b.completed(5, 2);
+    assert!(b.release(&o).is_empty());
+    assert_eq!(b.held(Stack::Guest), 0);
+}

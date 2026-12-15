@@ -235,6 +235,10 @@ pub const NO_GUEST_BUFFERS: &str =
 /// never reaches R.
 pub const LINKS_FULL: &str = "a link of R's past the links table, not kept";
 
+/// The kind counted for each packet a stack's Reset left held ([`buffers`]) whose link ended
+/// before R had room for it: it went with its link.
+pub const HELD_LINK_ENDED: &str = "a held ACL packet whose link ended, dropped";
+
 /// The kind counted for each command of the guest's refused for being of the host's state.
 pub const HOST_STATE: &str = "a command from G of the host's state, refused";
 
@@ -721,7 +725,8 @@ impl Arbiter {
         }
     }
 
-    /// ACL data from a stack: to R on a link of its own, within its share of R's buffers.
+    /// ACL data from a stack: to R on a link of its own, within its share of R's buffers, or
+    /// held while links its Reset ended have packets on R ([`buffers`]).
     fn stack_data(&mut self, stack: Stack, bytes: &[u8]) {
         let handle = hci::handle_at(bytes, 0);
         if !self.may_name(stack, handle) {
@@ -730,13 +735,13 @@ impl Arbiter {
                 Stack::Guest => "ACL data from G on a handle not its own, dropped",
             });
         }
-        match self.buffers.send(&self.owners, stack, handle) {
-            Ok(()) => {
-                if !self.send(End::Real, h4::packet(hci::ACL, bytes)) {
-                    // Not on R: its room is the stack's again.
-                    self.buffers.completed(handle, 1);
-                }
-            }
+        let sent = match self.buffers.send(&self.owners, stack, handle) {
+            Ok(()) => return self.data_to_r(handle, bytes),
+            Err(Refusal::Full) => self.buffers.hold(stack, handle, bytes.to_vec()),
+            Err(refusal) => Err(refusal),
+        };
+        match sent {
+            Ok(()) => {}
             Err(Refusal::NoLink) => self.counts.note(match stack {
                 Stack::Host => "ACL data from H on no link of R's, dropped",
                 Stack::Guest => "ACL data from G on no link of R's, dropped",
@@ -745,6 +750,32 @@ impl Arbiter {
                 Stack::Host => "ACL data from H past its share of R's buffers, dropped",
                 Stack::Guest => "ACL data from G past its share of R's buffers, dropped",
             }),
+            Err(Refusal::PastHold) => self.counts.note(match stack {
+                Stack::Host => "ACL data from H past its hold after its Reset, dropped",
+                Stack::Guest => "ACL data from G past its hold after its Reset, dropped",
+            }),
+        }
+    }
+
+    /// A stack's ACL packet `bytes` on `handle`, counted on R, goes to R.
+    fn data_to_r(&mut self, handle: u16, bytes: &[u8]) {
+        if !self.send(End::Real, h4::packet(hci::ACL, bytes)) {
+            // Not on R: its room is the stack's again.
+            self.buffers.completed(handle, 1);
+        }
+    }
+
+    /// The held packets R now has room for go to it, oldest first ([`buffers`]).
+    fn release_held(&mut self) {
+        for packet in self.buffers.release(&self.owners) {
+            self.data_to_r(hci::handle_at(&packet, 0), &packet);
+        }
+    }
+
+    /// Counts `gone` held packets whose link ended, dropped with it.
+    fn held_packets_gone(&mut self, gone: usize) {
+        for _ in 0..gone {
+            self.counts.note(HELD_LINK_ENDED);
         }
     }
 
@@ -1178,7 +1209,9 @@ impl Arbiter {
                     && let Some(h) = handle
                 {
                     self.owners.free(h);
-                    self.buffers.closed(h);
+                    let gone = self.buffers.closed(h);
+                    self.held_packets_gone(gone);
+                    self.release_held();
                     self.held.remove(&h);
                     self.ended_first.remove(&h);
                 }
@@ -1192,6 +1225,10 @@ impl Arbiter {
     /// R made a link on `handle`, LE's where `le` says: its data counts against its stack's share
     /// of R's buffers.
     fn opened(&mut self, handle: u16, le: bool) {
+        // A link R makes on a handle it holds ends the link it held, whose held packets never
+        // reach the new one.
+        let gone = self.buffers.closed(handle);
+        self.held_packets_gone(gone);
         if self.buffers.opened(handle, le).is_err() {
             self.counts.note(LINKS_FULL);
         }
@@ -1224,6 +1261,7 @@ impl Arbiter {
                 self.send(stack.end(), event);
             }
         }
+        self.release_held();
     }
 
     /// R's Command Complete or Command Status, whose Num_HCI_Command_Packets is at `num_at` of
