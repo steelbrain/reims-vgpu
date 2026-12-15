@@ -407,8 +407,8 @@ fn copy_texture(
 /// `into` holds, else from the texture into the buffer. A copy rt refuses names its kind, the
 /// texture and its place and the buffer's layout in the process's first line of its kind
 /// ([`super::unbuilt::refusal_detail`]), and is counted with the command ([`report`]). A copy
-/// into the buffer from a level past the first of a tiled texture is counted
-/// ([`TILED_LEVEL_READS_CODE`]).
+/// into the buffer from a level past the first of a tiled texture, through a view of it too, is
+/// counted ([`TILED_LEVEL_READS_CODE`]).
 fn copy_bytes(
     e: &mut rt::BlitCommandEncoder,
     (sel, used): (&'static str, &Used),
@@ -446,8 +446,11 @@ fn copy_bytes(
         super::unbuilt::refusal_detail(sel, &error, Some(&what));
         Stop::Rt(error)
     })?;
-    if !into && place.level >= 1 && texture.made().tiled() {
-        tiled_level_read(sel, texture, place.level);
+    if !into
+        && let Some(first) = texture.made().tiled_level()
+        && first.saturating_add(place.level) >= 1
+    {
+        tiled_level_read(sel, texture, first.saturating_add(place.level));
     }
     if buffer.copied().is_some() {
         match buffer_image_ranges(texture.rt().descriptor(), size, lies, option) {
@@ -459,18 +462,19 @@ fn copy_bytes(
     Ok(())
 }
 
-/// The code of a blit's copy into a buffer from a level past the first of a texture rt's tiled
-/// form made (`super::buffer`'s docs, "Tiled textures"), counted per copy carried out. The guest's
-/// driver answers `getBytes:` of such a level by such a copy, which reads the level's image, so
-/// the count bounds those reads from above, an app's own copies counted too. The x86 Macs answer
+/// The code of a blit's copy into a buffer from a level past the first of a tiled texture
+/// (`super::buffer`'s docs, "Tiled textures"), through a view of it too, the level counted as
+/// the texture's, counted per copy carried out. The guest's driver answers `getBytes:` of such a
+/// level by such a copy, which reads the level's image, so the count bounds those reads from
+/// above, an app's own copies counted too. The x86 Macs answer
 /// that `getBytes:` apart (docs/graphics-kext/dgpu-oracle.md, Q11): the AMD makes the level from
 /// the buffer's bytes as they lie, and the Intel 630 reads what its copy held, as the copy here
 /// does. The process's first such copy logs a line with the texture's format and size and the
 /// level.
 pub const TILED_LEVEL_READS_CODE: &str = "rt-tiled-level-reads";
 
-/// Counts a copy into a buffer from level `level` (past the first) of `texture`, a tiled one, for
-/// `sel` ([`TILED_LEVEL_READS_CODE`]); the process's first logs its line.
+/// Counts a copy into a buffer from level `level` (past the first) of the tiled texture `texture`
+/// is, or is a view of, for `sel` ([`TILED_LEVEL_READS_CODE`]); the process's first logs its line.
 fn tiled_level_read(sel: &'static str, texture: &RtTexture, level: u32) {
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     crate::answer::count_kind(TILED_LEVEL_READS_CODE);

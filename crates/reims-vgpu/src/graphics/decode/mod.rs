@@ -16393,6 +16393,78 @@ lacks {part}"
         [first, unmarked, marked]
     }
 
+    /// On the rt platform, a blit's copy into a buffer from a view of a tiled texture is counted
+    /// (`rt-tiled-level-reads`) where the level it reads is past the texture's first, the view's
+    /// first level counted in: a view of levels 1 to 5, its levels 0 and 2 (the texture's 1 and
+    /// 3), and a view of every level, its level 1; that view's level 0 is not
+    #[test]
+    fn on_vulkan_rt_s_copy_from_a_view_of_a_tiled_texture_s_later_level_is_counted() {
+        use reims_vgpu_vulkan::rt_platform::blit::TILED_LEVEL_READS_CODE;
+        let before = count_of(TILED_LEVEL_READS_CODE);
+        let copies = [(1, 0), (1, 2), (0, 0), (0, 1)];
+        tiled_view_levels_copied::<reims_vgpu_vulkan::RtPlatform>(&copies);
+        let later = (copies.iter())
+            .filter(|&&(first, level)| first + level >= 1)
+            .count() as u64;
+        assert_eq!(count_of(TILED_LEVEL_READS_CODE) - before, later);
+    }
+
+    /// On `P`, [`tiled_made`]'s texture of [`TILED_LEVELS`] levels, and for each `(first, level)`
+    /// of `copies` a view of it from level `first` to its last, whose level `level` a blit copies
+    /// whole into a Shared buffer, in one command buffer, which completes with no error.
+    fn tiled_view_levels_copied<P: crate::platform::ApiPlatform>(copies: &[(u64, u64)]) {
+        use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+        use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use reims_vgpu_vulkan::core::platform::resource::Texture as _;
+        use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
+        let (dec, device, made) = tiled_made::<P>(0, TILED_ROW);
+        assert_eq!(made, Ok(()));
+        let Some(ObjHandle::Texture(t)) = dec.object(context_obj(11)) else {
+            panic!("no texture");
+        };
+        let views: Vec<_> = (copies.iter())
+            .map(|&(first, _)| {
+                let levels = NsRange {
+                    location: first,
+                    length: u64::from(TILED_LEVELS) - first,
+                };
+                let slices = NsRange {
+                    location: 0,
+                    length: 1,
+                };
+                (t.new_texture_subview(80, 2, levels, slices).unwrap()).expect("no view")
+            })
+            .collect();
+        let out = (device
+            .new_buffer_of_length(OnFault::Return, 0x4000, 0)
+            .unwrap())
+        .unwrap();
+        let queue = device.new_command_queue().unwrap();
+        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+        let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        for (view, &(first, level)) in views.iter().zip(copies) {
+            let side = (TILED_SIZE >> (first + level)).max(1);
+            let copy = BlitCmd::CopyTextureToBuffer {
+                source_texture: view,
+                source_slice: 0,
+                source_level: level,
+                source_origin: MtlOrigin::new(0, 0, 0),
+                source_size: MtlSize::new(side, side, 1),
+                destination_buffer: &out,
+                destination_offset: 0,
+                destination_bytes_per_row: side * 4,
+                destination_bytes_per_image: side * side * 4,
+            };
+            e.encode(OnFault::Return, copy).unwrap().go_on();
+        }
+        e.encode(OnFault::Return, BlitCmd::EndEncoding)
+            .unwrap()
+            .go_on();
+        cb.commit(OnFault::Return).unwrap();
+        cb.wait_until_completed(OnFault::Return).unwrap();
+        assert!(cb.error().is_none(), "{:?}", cb.error());
+    }
+
     /// What a `SAMPLER_CREATE` costs the host, through the decoder as the guest's waited create
     /// reaches it ([`GraphicsDecoder::sampler_state`]), with 1, 64 and 1000 of the context's
     /// samplers alive, and its `OBJECT_DESTROY` after it, so as many stay alive: each create a

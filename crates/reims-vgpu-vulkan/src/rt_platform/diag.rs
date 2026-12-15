@@ -279,6 +279,9 @@ pub struct Made {
     /// A view's first level and slice; 0 for any other.
     level: u32,
     slice: u32,
+    /// Where it is a tiled texture, its first level in it, 0; a view's of one, the view's first
+    /// level in that texture; `None` for any other ([`Made::tiled_level`]).
+    tiled_level: Option<u32>,
     /// Where it lies over an imported block: what of it rt copies.
     over: Option<Over>,
     /// The block of the buffer it lies over; a view's, its texture's; `None` for any other.
@@ -361,7 +364,7 @@ impl Made {
             storage: of.storage,
             usage: of.usage,
         };
-        let made = Made::of(
+        let mut made = Made::of(
             id,
             of.image,
             Call::View,
@@ -370,16 +373,20 @@ impl Made {
             (level, slice),
             (None, of.block, None),
         );
+        if let Some(view) = Arc::get_mut(&mut made) {
+            view.tiled_level = of.tiled_level.map(|first| first.saturating_add(level));
+        }
         if of.of_a_plane() {
             made.of_plane.store(true, Relaxed);
         }
         made
     }
 
-    /// Whether rt's tiled form made it (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): a
-    /// view of such a texture is a view.
-    pub fn tiled(&self) -> bool {
-        self.call == Call::Tiled
+    /// Where it is a tiled texture (`newTiledTextureWithDescriptor:offset:bytesPerRow:`), or a
+    /// view of one, of a view among them, its first level in that texture: 0 for the texture, a
+    /// view's first level for a view; `None` for any other.
+    pub fn tiled_level(&self) -> Option<u32> {
+        self.tiled_level
     }
 
     /// The block of the buffer it lies over, a view's its texture's: `None` for any other.
@@ -441,6 +448,7 @@ impl Made {
             declared: AtomicU64::new(NONE),
             level,
             slice,
+            tiled_level: (call == Call::Tiled).then_some(0),
             over,
             block,
             in_buffer,
