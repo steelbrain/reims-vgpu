@@ -10,9 +10,12 @@
 #   2. turns on the Windows Hypervisor Platform, the optional feature VMs run on, where it is
 #      off: that step alone runs as an administrator (Windows asks), and Windows needs a restart
 #      before a VM starts;
-#   3. clones the repository into DIR (default %USERPROFILE%\reims-vgpu, the stable channel's
+#   3. checks that a standard user can create symbolic links, which QEMU's build does
+#      (symlink-install-tree.py), and turns on Developer Mode where it cannot: that step alone
+#      runs as an administrator (Windows asks), and no restart is needed;
+#   4. clones the repository into DIR (default %USERPROFILE%\reims-vgpu, the stable channel's
 #      master branch) where it is not run from a checkout of it;
-#   4. runs scripts/install-ctl.sh there in MSYS2's CLANG64 shell, which installs CLANG64's
+#   5. runs scripts/install-ctl.sh there in MSYS2's CLANG64 shell, which installs CLANG64's
 #      packages and rustup where they are missing, builds the library and QEMU, and installs
 #      QEMU, reims-ctl and reims-util in your profile (install-ctl.sh --help).
 # Each step is skipped where its work is done, so a second run changes nothing it need not.
@@ -20,12 +23,12 @@
 # -Yes      install what is missing without asking (install-ctl.sh --yes too)
 # -DryRun   say what each step finds and would do, and change nothing
 #
-# REIMS_INSTALL_PRETEND_MISSING (msys2, git, whp, comma-separated) has the checks find those
-# missing, for a dry run of the steps that install them on a machine that has them.
+# REIMS_INSTALL_PRETEND_MISSING (msys2, git, whp, devmode, comma-separated) has the checks find
+# those missing, for a dry run of the steps that install them on a machine that has them.
 # REIMS_INSTALL_SKIP_HOST_CHECKS=1 skips step 2, the check of the Windows Hypervisor Platform
 # and its turning on as an administrator, saying once that it skipped it; install-ctl.sh, which
-# gets the variable too, then skips its own check of the platform. Steps 1, 3 and 4 run as they
-# do without it. VMs start only once the platform is on, which reims-ctl doctor checks.
+# gets the variable too, then skips its own check of the platform. Steps 1, 3, 4 and 5 run as
+# they do without it. VMs start only once the platform is on, which reims-ctl doctor checks.
 param(
     [switch]$Yes,
     [switch]$DryRun,
@@ -112,7 +115,53 @@ if ($skipHostChecks) {
     }
 }
 
-# 3. The checkout: this script's own, else a clone.
+# 3. Developer Mode, or an elevated shell, which QEMU's build needs to create symbolic links:
+# symlink-install-tree.py calls os.symlink() for every installed file, and Windows lets a
+# standard user make symbolic links only with Developer Mode on. A test link says whether this
+# process may make one (New-Item's own check refuses non-elevated shells even with Developer
+# Mode on, so the probe is mklink in a scratch folder).
+function Test-CanSymlink {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("reims-install-link-" + [Guid]::NewGuid().ToString("N"))
+    try {
+        New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir "target") -Value "probe" -ErrorAction Stop
+        Push-Location -LiteralPath $dir
+        try { & cmd /c "mklink link target >nul 2>&1" } finally { Pop-Location }
+        return ($LASTEXITCODE -eq 0) -and (Test-Path -LiteralPath (Join-Path $dir "link"))
+    } catch {
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+$canSymlink = if ($pretend -contains "devmode") { $false } else { Test-CanSymlink }
+if ($canSymlink) {
+    Say "Symbolic links can be created (Developer Mode is on, or this shell is elevated)"
+} else {
+    if (-not $DryRun -and -not (Ask "Turn on Developer Mode, which QEMU's build needs to create symbolic links? Windows asks for an administrator")) {
+        Die "Developer Mode is off, and QEMU's build needs symbolic links: turn on Developer Mode in Settings > System > For developers (or run this installer from an administrator's PowerShell), then run this again"
+    } else {
+        Step "turn on Developer Mode, as an administrator: set AllowDevelopmentWithoutDevLicense to 1 under HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" {
+            $ok = $false
+            try {
+                $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList @(
+                    "-NoProfile", "-Command",
+                    "try { New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Force -ErrorAction Stop | Out-Null; New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Value 1 -PropertyType DWord -Force -ErrorAction Stop | Out-Null; exit 0 } catch { exit 1 }")
+                $ok = ($p.ExitCode -eq 0)
+            } catch {
+                $ok = $false
+            }
+            if (-not $ok) {
+                Die "could not turn on Developer Mode: turn it on in Settings > System > For developers (or run this installer from an administrator's PowerShell), then run this again"
+            }
+            if (-not (Test-CanSymlink)) {
+                Die "Developer Mode was turned on, but this shell still cannot create symbolic links: open a new PowerShell window and run this again"
+            }
+        }
+    }
+}
+
+# 4. The checkout: this script's own, else a clone.
 $here = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { "" }
 # QEMU's build refuses a source directory whose path holds a space, and a user's folder can hold
 # one (C:\Users\First Last): there the default is reims-vgpu at the system drive's root, which a
@@ -141,7 +190,7 @@ if (Test-Path (Join-Path $Checkout "scripts\install-ctl.sh")) {
     }
 }
 
-# 4. install-ctl.sh in CLANG64: a login shell, which puts CLANG64's tools first on PATH, in the
+# 5. install-ctl.sh in CLANG64: a login shell, which puts CLANG64's tools first on PATH, in the
 # checkout (CHERE_INVOKING). MSYS2's packages come up to date first, as MSYS2 asks before any
 # install: a new MSYS2 holds the package lists of the day its archive was made, whose packages its
 # mirrors drop. Twice: an update that replaces pacman or MSYS2's runtime ends every MSYS2 program,
