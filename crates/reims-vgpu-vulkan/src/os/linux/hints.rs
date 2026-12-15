@@ -549,7 +549,10 @@ mod tests {
                 };
                 assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
                 let child = (std::thread::Builder::new().spawn(read_back)).unwrap();
-                (read_back().sched_runtime, child.join().unwrap().sched_runtime)
+                (
+                    read_back().sched_runtime,
+                    child.join().unwrap().sched_runtime,
+                )
             }))
             .unwrap()
             .join()
