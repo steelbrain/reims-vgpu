@@ -7,10 +7,13 @@
 //!   not made, or ended again and again, or its GPU's device was lost: the window stays empty;
 //!   or where its opening has not returned within [`OPEN_WAIT`] (`crate::native`'s opening
 //!   watch): the window system has not shown it yet, which it does once a screen is on, or, with
-//!   a screen on, may not do for this GPU's window ([`NOT_OPENED`]);
+//!   a screen on, may not do for this GPU's window ([`NOT_OPENED`]); or where SDL could not make
+//!   it ([`UNMADE`]), with SDL's error, as its opening returns, and no line later that it has not
+//!   opened;
 //! - [`NONE`], once a process, where no window opens at all because the GPU presents to no
-//!   window system of the host's session, or the session has none (`crate::winsys`). No opening
-//!   is under way then, so no window's line says later that its opening has not returned.
+//!   window system of the host's session, or the session has none (`crate::winsys`), or SDL's
+//!   video did not start, with SDL's error (`crate::native`'s UI thread). No opening is under way
+//!   then, so no window's line says later that its opening has not returned.
 //!
 //! A line ends with the reason, in words for the person at the host, and, where the window system
 //! named the GPU the host's desktop is drawn on ([`desktop_is_on`]: on Linux under Wayland, the
@@ -45,6 +48,14 @@ pub(crate) const NOT_OPENED: &str = concat!(
     "'s window has not opened yet: it opens once a screen is on; ",
     "if a screen is on and it does not, this GPU may not show a window on this desktop"
 );
+
+/// What a window's line says where SDL could not make the window, after the display and before
+/// SDL's error.
+#[cfg_attr(
+    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
+    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
+)]
+pub(crate) const UNMADE: &str = "'s window could not open: SDL could not make it: ";
 
 /// How long a window's opening may take before the host is told the window has not opened: SDL's
 /// opening waits, with no bound of its own, for the window system to show the window (on X11, for
@@ -92,6 +103,15 @@ pub(crate) fn not_opened(display: u64) -> bool {
     true
 }
 
+/// Display `display`'s window could not open: SDL could not make it, for `why`, SDL's error.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
+)]
+pub(crate) fn unmade(display: u64, why: &str) {
+    write(&unmade_line(display, why, DESKTOP_NODE.get().copied()));
+}
+
 /// No window opens, for `why`.
 #[cfg_attr(
     all(not(any(target_os = "linux", target_os = "windows")), not(test)),
@@ -124,6 +144,15 @@ fn not_opened_line(display: u64, desktop: Option<(u32, u32)>) -> String {
     none_line(&format!("display {display}{NOT_OPENED}"), desktop)
 }
 
+/// [`unmade`]'s line, naming `desktop` where it is known.
+#[cfg_attr(
+    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
+    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
+)]
+fn unmade_line(display: u64, why: &str, desktop: Option<(u32, u32)>) -> String {
+    none_line(&format!("display {display}{UNMADE}{why}"), desktop)
+}
+
 /// [`none`]'s line, naming `desktop` where it is known.
 fn none_line(why: &str, desktop: Option<(u32, u32)>) -> String {
     match desktop {
@@ -152,6 +181,11 @@ mod tests {
              for it\n"
         );
         assert_eq!(none_line("why", None), "reims-vgpu: no window: why\n");
+        assert_eq!(
+            unmade_line(1, "Failed to load Vulkan", None),
+            "reims-vgpu: no window: display 1's window could not open: SDL could not make it: \
+             Failed to load Vulkan\n"
+        );
     }
 
     /// Where the window system named the GPU the desktop is drawn on, every no-window line ends

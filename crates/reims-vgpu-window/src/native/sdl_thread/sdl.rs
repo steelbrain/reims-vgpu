@@ -80,6 +80,7 @@ use crate::screens;
 use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
 use crate::sdl::units::{self, Units};
 use crate::sdl::{c_string, sdl_error};
+use crate::told;
 
 /// Points of a screen's height kept for a window's title bar and a panel: Wayland gives a client
 /// no work area, nor the size of the compositor's decorations, and Windows's work area leaves out
@@ -271,7 +272,12 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
     // SAFETY: SDL's video runs on this thread.
     let sdl = unsafe { create_window(&title, window.title(), size, flags) };
     if sdl.is_null() {
+        let why = sdl_error();
         shell::refused("no window", window.title());
+        // The opening has returned, with no window: the host is told so now, and not later that
+        // the window has not opened (`super::render`).
+        window.surface().unmade();
+        told::unmade(window.port(), &why);
         return None;
     }
     set_icon(sdl);

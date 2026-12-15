@@ -301,7 +301,10 @@ Each display's window writes one line on stderr, in one write, once it is known 
   show the window with no bound of its own (KWin shows no X window while every screen is off), and
   the library's UI thread with it, so the window's later work, and every other display's, waits
   too, until it opens. At the process's exit the quiesce waits its 5 s for that opening, then the
-  exit goes on.
+  exit goes on;
+- `reims-vgpu: no window: display <n>'s window could not open: SDL could not make it: <SDL's
+  error>` where SDL refused to make the window: its opening returns at once, and no line follows
+  that it has not opened.
 
 And on Linux, where the GPU presents to none of the session's window systems (the Wayland
 compositor, and the X server where it does not present to the compositor; each asked once, before
@@ -311,7 +314,10 @@ of a window's surface), no window opens, and the process writes
 (`reims-vgpu-window`'s `winsys`). Where the session has neither a Wayland compositor nor an X
 server, no window opens either, and the process writes
 `reims-vgpu: no window: there is no desktop here to show a window on: ...` once: SDL's own pick
-there, its KMS/DRM driver, would open a window that stays empty. Where the GPU does not present to the compositor's window,
+there, its KMS/DRM driver, would open a window that stays empty. On Linux and Windows, where SDL's own
+start of its video fails, no window opens, and the process writes
+`reims-vgpu: no window: SDL's video did not start, so no window opens: <SDL's error>` once; no
+window's line follows that it has not opened. Where the GPU does not present to the compositor's window,
 each no-window line ends with `; the desktop is drawn on DRM node <major>:<minor>`, the GPU the
 compositor composites on as its dma-buf feedback names it, which can show a window there.
 Where the GPU presents to the compositor, SDL picks the window system as it does on its own

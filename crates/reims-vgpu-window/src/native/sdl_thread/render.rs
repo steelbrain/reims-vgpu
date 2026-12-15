@@ -39,7 +39,9 @@
 //! SDL's window up to `told::OPEN_WAIT` first; where it has not come, it logs so and tells the host
 //! (`crate::told`), with both readings, a screen off or a GPU the window system does not show, then
 //! waits on as before. Where the host was told that no window opens at all (`crate::told`'s
-//! `none`: SDL's video did not start, `super::ui`), no opening is under way, and it says nothing.
+//! `none`: SDL's video did not start, `super::ui`), no opening is under way, and it says nothing;
+//! where SDL could not make the window ([`Surface::unmade`]), the opening has returned, told so
+//! (`super::sdl`), and it says nothing either.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -143,6 +145,8 @@ struct SurfaceState {
     refresh: Duration,
     /// The window has ended: the render thread ends.
     closed: bool,
+    /// SDL could not make the window: its opening returned with none.
+    unmade: bool,
     /// What the window draws over the frame, while it shows one.
     overlay: Option<DrawnOverlay>,
     /// The UI thread was told this overlay does not show.
@@ -159,6 +163,7 @@ impl Default for SurfaceState {
             cursor: CursorPace::default(),
             refresh: DEFAULT_REFRESH,
             closed: false,
+            unmade: false,
             overlay: None,
             unshown_told: false,
         }
@@ -319,13 +324,20 @@ impl Surface {
         self.update(|s| s.closed = true);
     }
 
+    /// SDL could not make the window, from the UI thread as the opening returns: the render
+    /// thread does not tell the host the window has not opened (the module doc).
+    pub(crate) fn unmade(&self) {
+        self.update(|s| s.unmade = true);
+    }
+
     /// Waits up to `wait` for SDL's window, which the UI thread hands over once the window has
-    /// opened ([`Surface::set_target`]), or for the window's end: whether either came.
-    fn opened_within(&self, wait: Duration) -> bool {
+    /// opened ([`Surface::set_target`]), for SDL's refusal to make it ([`Surface::unmade`]), or
+    /// for the window's end: whether one came.
+    pub(super) fn opened_within(&self, wait: Duration) -> bool {
         let until = super::now().saturating_add(wait);
         let mut state = self.state.lock();
         loop {
-            if state.target.is_some() || state.closed {
+            if state.target.is_some() || state.closed || state.unmade {
                 return true;
             }
             let left = until.saturating_duration_since(super::now());

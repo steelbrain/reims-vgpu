@@ -58,8 +58,9 @@
 //! every millisecond: `crate::winsys`), and the host is told so on stderr (`crate::told`).
 //!
 //! Where SDL's video does not start (no Wayland compositor and no X server to reach on Linux, or
-//! none the GPU presents to), the reason is logged once, no window opens, the work posted is
-//! dropped, the host's screens are none, and the UI thread ends.
+//! none the GPU presents to, or SDL's own start fails), the reason is logged once and told to the
+//! host (`crate::told`), no window opens, the work posted is dropped, the host's screens are
+//! none, and the UI thread ends.
 //!
 //! **The process's exit.** SDL's video's start and each job posted are steps of the exit gate
 //! ([`reims_vgpu_vulkan::exit_gate`]), each job's begun where it was posted, since each may call a
@@ -318,6 +319,9 @@ const PRESENTS_TO_NEITHER: &str = "this GPU cannot show a window on this desktop
 const NO_WINDOW_SYSTEM: &str = "there is no desktop here to show a window on: neither a Wayland \
                                 compositor nor an X server";
 
+/// What the host is told where SDL's video does not start, before SDL's error.
+const NO_VIDEO: &str = "SDL's video did not start, so no window opens: ";
+
 /// Starts SDL's video, through the window system `sink`'s GPU presents to (the module doc):
 /// whether it started.
 fn start_video(sink: Option<&dyn FrameSink>) -> bool {
@@ -348,11 +352,12 @@ fn start_video_through(choice: Choice) -> bool {
     // SAFETY: SDL's video starts on this thread, which becomes its main thread; only the hints,
     // which SDL takes on any thread before it starts, came first.
     if !unsafe { SDL_Init(SDL_INIT_VIDEO) } {
+        let error = sdl_error();
         log::warn!(
             target: "reims_vgpu_window",
-            "SDL's video does not start ({}): no window opens",
-            sdl_error()
+            "SDL's video does not start ({error}): no window opens"
         );
+        told::none(&format!("{NO_VIDEO}{error}"));
         return false;
     }
     // A modal loop of Windows' over a window lifts what its input holds as it starts.
@@ -895,10 +900,16 @@ mod tests {
     /// Runs `test` again in a child, with `var` set to its name and SDL's offscreen driver named
     /// (`SDL_VIDEO_DRIVER`): the child's standard error, once it exited with 0.
     fn offscreen_child(test: &str, var: &str) -> String {
+        sdl_child(test, var, &[("SDL_VIDEO_DRIVER", "offscreen")])
+    }
+
+    /// Runs `test` again in a child, with `var` set to its name and SDL's settings `sdl` in its
+    /// environment: the child's standard error, once it exited with 0.
+    fn sdl_child(test: &str, var: &str, sdl: &[(&str, &str)]) -> String {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(var, test)
-            .env("SDL_VIDEO_DRIVER", "offscreen")
+            .envs(sdl.iter().copied())
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -1082,6 +1093,85 @@ mod tests {
             took < ASK_WAIT.as_micros(),
             "screens() answered {took} us after its call: {stderr}"
         );
+    }
+
+    /// Where SDL's own start of its video fails, the host is told that no window opens, with
+    /// SDL's error (`crate::told`), and not later that a window has not opened. In a child, with
+    /// SDL told a video driver it does not have, as SDL's video is the process's
+    #[test]
+    fn where_sdl_s_video_does_not_start_the_host_is_told_no_window_opens() {
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            where_sdl_s_video_does_not_start_the_host_is_told_no_window_opens";
+        const CHILD: &str = "RVG_UI_NO_VIDEO_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            QUEUE.lock().phase = Phase::Starting;
+            std::thread::Builder::new()
+                .name(OFFSCREEN_UI.into())
+                .spawn(|| {
+                    ON_UI.with(|on| on.set(true));
+                    set_hints();
+                    serve(start_video_through(Choice::Sdls));
+                })
+                .unwrap();
+            for _ in 0..5000 {
+                if QUEUE.lock().phase == Phase::Failed {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            say(&format!("phase: {:?}", QUEUE.lock().phase));
+            say(&format!("a late opening told: {}", told::not_opened(0)));
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = sdl_child(TEST, CHILD, &[("SDL_VIDEO_DRIVER", "none-such")]);
+        assert!(stderr.contains("phase: Failed"), "{stderr}");
+        let line = format!("{}{NO_VIDEO}", told::NONE);
+        assert!(stderr.contains(&line), "no {line:?}: {stderr}");
+        assert!(stderr.contains("a late opening told: false"), "{stderr}");
+        assert!(!stderr.contains("has not opened yet"), "{stderr}");
+    }
+
+    /// Where SDL cannot make a window, its opening returns at once, and the host is told so then,
+    /// with SDL's error, and not later that the window has not opened (`super::super::render`).
+    /// In a child, on SDL's offscreen driver with a Vulkan library that is not there, as SDL's
+    /// video is the process's
+    #[test]
+    fn a_window_sdl_cannot_make_is_told_so_as_its_opening_returns() {
+        use crate::handle::{Window, title};
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            a_window_sdl_cannot_make_is_told_so_as_its_opening_returns";
+        const CHILD: &str = "RVG_UI_UNMADE_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let window = Window::new(crate::WindowConfig::default(), 0, title(0));
+            let (returned, at_return) = std::sync::mpsc::channel();
+            let opening = Arc::clone(&window);
+            post(move || {
+                let opened = super::super::sdl::open(&opening, false, &[]);
+                returned.send(opened.is_none()).unwrap();
+            });
+            let refused = at_return.recv_timeout(Duration::from_secs(5)).unwrap();
+            say(&format!("refused: {refused}"));
+            let returned = window.surface().opened_within(Duration::ZERO);
+            say(&format!("the opening returned: {returned}"));
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let stderr = sdl_child(
+            TEST,
+            CHILD,
+            &[
+                ("SDL_VIDEO_DRIVER", "offscreen"),
+                ("SDL_VULKAN_LIBRARY", "/nonexistent/libvulkan.so"),
+            ],
+        );
+        assert!(stderr.contains("refused: true"), "{stderr}");
+        let line = format!("{}display 0{}", told::NONE, told::UNMADE);
+        assert!(stderr.contains(&line), "no {line:?}: {stderr}");
+        assert!(stderr.contains("the opening returned: true"), "{stderr}");
+        assert!(!stderr.contains("has not opened yet"), "{stderr}");
     }
 
     /// With no window open, the host's quit (its quiesce's close of the exit gate, QEMU's at a
