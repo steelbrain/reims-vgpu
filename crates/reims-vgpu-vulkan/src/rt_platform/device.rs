@@ -104,6 +104,20 @@
 //! once each count their own time, so where they overlap the nanoseconds pass the time that went
 //! by. The counts line carries only the codes counted above zero, so an absent code reads as 0.
 //!
+//! **Its pipeline libraries.** On a device whose floor answers `pipeline_libraries`
+//! (`VK_KHR_pipeline_library` and `VK_EXT_graphics_pipeline_library` with the
+//! `graphicsPipelineLibrary` feature, fast linking and independent interpolation decorations; the
+//! capabilities line [`open`] logs), rt makes each render content as graphics pipeline libraries,
+//! a front (its vertex input interface and pre-rasterization shaders) and a back (its fragment
+//! shader and fragment output interface), and each of the content's `VkPipeline`s is a link of a
+//! front and a back with no link-time optimization; on any other device it makes each
+//! `VkPipeline` whole. The counts line carries, as amounts, the `VkPipeline`s linked so,
+//! [`PIPELINES_LINKED_CODE`] (`Metrics::pipelines_linked`, which count among the `VkPipeline`s
+//! made), and the libraries made, [`LIBRARIES_MADE_CODE`] (`Metrics::libraries_made`, which do
+//! not, though their makes' time counts in the driver's nanoseconds), and the most libraries a
+//! device held at a look, [`LIBRARIES_MOST_CODE`] (below, "Its memory at its highest"), so a
+//! boot's line says which form its device took: none of the three on a device without them.
+//!
 //! **Its render stages past the kernels' bound.** rt compiles a kernel whose stage weighs more
 //! than the kernels' stage bound only in the compile helper, and a render stage that heavy in the
 //! process, up to the render stages' own bound, past which it refuses the state (rt's README,
@@ -524,22 +538,27 @@
 //! pass object, and stay 0 on a device with it: the render pass objects it keeps (`render_passes`)
 //! and the framebuffers of its passes in flight (`framebuffers`). One more is the bytes rt holds in
 //! host memory against the guest's limit (`host_bytes`: the pool's Shared allocations and the
-//! Private memory that spilled out of the Private memory type, [`HOST_BYTES_MOST_CODE`]). The last
-//! two are the textures rt holds (`textures`, [`TEXTURES_MOST_CODE`]) and those over a buffer it
+//! Private memory that spilled out of the Private memory type, [`HOST_BYTES_MOST_CODE`]). Two are
+//! the textures rt holds (`textures`, [`TEXTURES_MOST_CODE`]) and those over a buffer it
 //! holds in an image of their own, whose copies to and from their buffers are the over-copies
 //! (`textures_copied_over`, [`TEXTURES_COPIED_OVER_MOST_CODE`]), so that a fold carries beside the
-//! over-copies the most textures they were made for. A gauge rises and falls, so the counts line
-//! carries the highest each reached at a look, `rt-<gauge>-most` ([`highest_gauges`]), as an amount
-//! risen to it ([`note_gauges`]): the in-run highest, to within the looks. The gauges' thread looks
-//! every 5 s from the process's first device's open on, whether or not its lines are in the log
-//! (`super::gauge_log`); so do the counts' folds ([`fold_metrics`]: a guest device's reset, after
-//! its objects dropped, a host's ask for the counts and the process's exit), and the let-go of a
-//! device once every handle but the platform's is gone, before rt's quiesce and teardown of it
-//! (`RtPlatform::let_go_of_device`), since the teardown sets every gauge to zero and the counts
-//! line of an exit after a let-go, as at a host's quit, comes after it. A value rt held between two
-//! looks is not seen. The trace's `rtcounts` carries the compiled kernels and the map's entries as
-//! they are at each of its events (`super::command`), at most one each 50 ms while command buffers
-//! commit or complete, so a traced run shows them over time.
+//! over-copies the most textures they were made for. The last two are the textures' own imports of
+//! the dma-buf their buffer lies in, each under a texture in place as an explicit
+//! `DRM_FORMAT_MOD_LINEAR` image, which rt holds to half the device's `maxMemoryAllocationCount`, a
+//! texture past it the counted copy under the cause `allocations` (`over_imports`,
+//! [`OVER_IMPORTS_MOST_CODE`]), and the graphics pipeline libraries live (`libraries`,
+//! [`LIBRARIES_MOST_CODE`]; above, "Its pipeline libraries"). A gauge rises and falls, so the
+//! counts line carries the highest each reached at a look, `rt-<gauge>-most` ([`highest_gauges`]),
+//! as an amount risen to it ([`note_gauges`]): the in-run highest, to within the looks. The gauges'
+//! thread looks every 5 s from the process's first device's open on, whether or not its lines are
+//! in the log (`super::gauge_log`); so do the counts' folds ([`fold_metrics`]: a guest device's
+//! reset, after its objects dropped, a host's ask for the counts and the process's exit), and the
+//! let-go of a device once every handle but the platform's is gone, before rt's quiesce and
+//! teardown of it (`RtPlatform::let_go_of_device`), since the teardown sets every gauge to zero and
+//! the counts line of an exit after a let-go, as at a host's quit, comes after it. A value rt held
+//! between two looks is not seen. The trace's `rtcounts` carries the compiled kernels and the map's
+//! entries as they are at each of its events (`super::command`), at most one each 50 ms while
+//! command buffers commit or complete, so a traced run shows them over time.
 
 use std::sync::{Arc, OnceLock};
 
@@ -659,6 +678,16 @@ pub const PIPELINES_CREATED_CODE: &str = "rt-pipelines-created";
 /// among them (`Metrics::pipeline_creation_nanos`), an amount on the counts line
 /// ([`fold_metrics`]).
 pub const PIPELINE_CREATION_NS_CODE: &str = "rt-pipeline-creation-ns";
+
+/// The code of the `VkPipeline`s rt linked from a render content's graphics pipeline libraries, of
+/// those it made (`Metrics::pipelines_linked`), an amount on the counts line ([`fold_metrics`];
+/// the module's docs, "Its pipeline libraries").
+pub const PIPELINES_LINKED_CODE: &str = "rt-pipelines-linked";
+
+/// The code of the graphics pipeline libraries rt made, each a render content's front or back,
+/// which count apart from the `VkPipeline`s made (`Metrics::libraries_made`), an amount on the
+/// counts line ([`fold_metrics`]; the module's docs, "Its pipeline libraries").
+pub const LIBRARIES_MADE_CODE: &str = "rt-libraries-made";
 
 /// The code of the render contents' records pipeline states read from rt's cache directory, each
 /// naming the lowerings of the content's stages, which count among the translations loaded
@@ -1135,8 +1164,20 @@ pub const TEXTURES_MOST_CODE: &str = "rt-textures-most";
 /// in place.
 pub const TEXTURES_COPIED_OVER_MOST_CODE: &str = "rt-textures-copied-over-most";
 
+/// The code of the most textures' own imports of a dma-buf rt held at a look
+/// (`Gauges::over_imports`, [`note_gauges`]): each under a texture over a buffer in a dma-buf's
+/// one import, in place as an explicit `DRM_FORMAT_MOD_LINEAR` image, at most half the device's
+/// `maxMemoryAllocationCount`, past which such a texture is the counted copy under the cause
+/// `allocations`.
+pub const OVER_IMPORTS_MOST_CODE: &str = "rt-over-imports-most";
+
+/// The code of the most graphics pipeline libraries rt held at a look (`Gauges::libraries`,
+/// [`note_gauges`]): each held by its render content (the module's docs, "Its pipeline
+/// libraries"); 0 on a device without them.
+pub const LIBRARIES_MOST_CODE: &str = "rt-libraries-most";
+
 /// The gauges the counts line carries at their highest ([`highest_gauges`]).
-const HIGHEST_GAUGES: usize = 25;
+const HIGHEST_GAUGES: usize = 27;
 
 /// The highest of each of [`highest_gauges`]'s gauges a look saw, in its order, over the
 /// process's devices.
@@ -1144,12 +1185,12 @@ static GAUGES_HIGHEST: crate::core::sync::Mutex<[u64; HIGHEST_GAUGES]> =
     crate::core::sync::Mutex::new([0; HIGHEST_GAUGES]);
 
 /// The over-copy metrics the counts line and the trace's `rtcounts` carry ([`over_copy_counts`]):
-/// the over-copies and their bytes, those over an imported block, and the 14 causes' pairs.
-pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
+/// the over-copies and their bytes, those over an imported block, and the 16 causes' pairs.
+pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 16;
 
 /// The over-copies of a kind rt kept none of that the counts line carries by their cause
-/// ([`unkept_kind_counts`]): the 14 causes' each.
-const UNKEPT_KIND_METRICS: usize = 14;
+/// ([`unkept_kind_counts`]): the 16 causes' each.
+const UNKEPT_KIND_METRICS: usize = 16;
 
 /// The metrics the counts line carries ([`folded_counts`]): the over-copy metrics and the
 /// over-copies of a kind rt kept none of by their cause ([`unkept_kind_counts`]), then the
@@ -1182,9 +1223,10 @@ const UNKEPT_KIND_METRICS: usize = 14;
 /// Private allocations made again within a second of such a free, the idle allocations freed by
 /// their cause, the submit thread's barriers, the Managed overs' releases that owed a copy
 /// back and the copies back taken for them, the images' moves out of their home layout, the
-/// over-copies' batches, the textures copied over made and gone by their copies, and the exported
-/// surfaces' release waits and merged release points.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 90;
+/// over-copies' batches, the textures copied over made and gone by their copies, the exported
+/// surfaces' release waits and merged release points, and the `VkPipeline`s linked from graphics
+/// pipeline libraries and the libraries made.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 92;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1372,8 +1414,9 @@ pub(super) fn private_peak() -> PrivatePeak {
 /// releases waiting behind one ([`RELEASES_BEHIND_UNSUBMITTED_MOST_CODE`]), and, on a device
 /// without the attachment feedback loop, the render pass objects ([`RENDER_PASSES_MOST_CODE`]) and
 /// the framebuffers ([`FRAMEBUFFERS_MOST_CODE`]); the bytes rt holds in host memory against the
-/// guest's limit ([`HOST_BYTES_MOST_CODE`]); and the textures ([`TEXTURES_MOST_CODE`]) and those
-/// copied over ([`TEXTURES_COPIED_OVER_MOST_CODE`]).
+/// guest's limit ([`HOST_BYTES_MOST_CODE`]); the textures ([`TEXTURES_MOST_CODE`]) and those
+/// copied over ([`TEXTURES_COPIED_OVER_MOST_CODE`]); and the textures' own imports of a dma-buf
+/// ([`OVER_IMPORTS_MOST_CODE`]) and the graphics pipeline libraries ([`LIBRARIES_MOST_CODE`]).
 fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
     [
         (PREPROCESS_USED_MOST_CODE, g.preprocess_used_bytes),
@@ -1407,6 +1450,8 @@ fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
         (HOST_BYTES_MOST_CODE, g.host_bytes),
         (TEXTURES_MOST_CODE, g.textures),
         (TEXTURES_COPIED_OVER_MOST_CODE, g.textures_copied_over),
+        (OVER_IMPORTS_MOST_CODE, g.over_imports),
+        (LIBRARIES_MOST_CODE, g.libraries),
     ]
 }
 
@@ -1558,8 +1603,10 @@ fn over_copy_kind_line(
 /// back taken for them ([`MANAGED_OVER_RELEASE_COPIES_CODE`]), the images' moves out of their home
 /// layout ([`HOME_MOVES_CODE`]), the over-copies' batches ([`OVER_COPY_BATCHES_CODE`]), the
 /// textures copied over made ([`TEXTURES_COPIED_OVER_MADE_CODE`]) and gone, by their copies
-/// ([`TEXTURES_COPIED_OVER_GONE_CODES`]), and the exported surfaces' release waits
-/// ([`SURFACE_RELEASE_WAITS_CODE`]) and merged release points ([`SURFACE_RELEASE_MERGES_CODE`]).
+/// ([`TEXTURES_COPIED_OVER_GONE_CODES`]), the exported surfaces' release waits
+/// ([`SURFACE_RELEASE_WAITS_CODE`]) and merged release points ([`SURFACE_RELEASE_MERGES_CODE`]),
+/// and the `VkPipeline`s linked from graphics pipeline libraries ([`PIPELINES_LINKED_CODE`]) and
+/// the libraries made ([`LIBRARIES_MADE_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -1723,6 +1770,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         ),
         (SURFACE_RELEASE_WAITS_CODE, m.surface_release_waits),
         (SURFACE_RELEASE_MERGES_CODE, m.surface_release_merges),
+        (PIPELINES_LINKED_CODE, m.pipelines_linked),
+        (LIBRARIES_MADE_CODE, m.libraries_made),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -1757,6 +1806,8 @@ fn unkept_kind_counts(m: &rt::Metrics) -> [(&'static str, u64); UNKEPT_KIND_METR
         "alignment" over_copies_unkept_kind_alignment,
         "image-memory" over_copies_unkept_kind_image_memory,
         "view-storage" over_copies_unkept_kind_view_storage,
+        "plane-layout" over_copies_unkept_kind_plane_layout,
+        "allocations" over_copies_unkept_kind_allocations,
     )
 }
 
@@ -1793,6 +1844,8 @@ pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_CO
         "alignment" over_copies_alignment over_copy_bytes_alignment,
         "image-memory" over_copies_image_memory over_copy_bytes_image_memory,
         "view-storage" over_copies_view_storage over_copy_bytes_view_storage,
+        "plane-layout" over_copies_plane_layout over_copy_bytes_plane_layout,
+        "allocations" over_copies_allocations over_copy_bytes_allocations,
     )
 }
 
@@ -2220,9 +2273,11 @@ struct RtForms<'a> {
     /// rt's floor answers (`PhysicalDevice::check`), each by its field's name: among them
     /// `feedback_loop`, the attachment feedback loop, `tile_image_color_read`, coherent
     /// tile-image colour reads, under which a fragment function's read of its own colour
-    /// attachment reads its tile image in place (rt's `UndefinedFetchInHelpers` note), and
-    /// `unified_layouts`, under which every image's home is the general layout.
-    floor: [(&'static str, bool); 12],
+    /// attachment reads its tile image in place (rt's `UndefinedFetchInHelpers` note),
+    /// `unified_layouts`, under which every image's home is the general layout, and
+    /// `pipeline_libraries`, under which each render content's `VkPipeline`s are links of its
+    /// graphics pipeline libraries.
+    floor: [(&'static str, bool); 13],
     /// The translator's profile's `limits().max_compute_shared_memory_size`.
     max_compute_shared_memory_size: u32,
     /// The profile's `push_window()`.
@@ -2255,7 +2310,8 @@ impl<'a> RtForms<'a> {
                 attachment_reads,
                 feedback_loop,
                 tile_image_color_read,
-                unified_layouts
+                unified_layouts,
+                pipeline_libraries
             ),
             max_compute_shared_memory_size: profile.limits().max_compute_shared_memory_size,
             push_window: profile.push_window(),
@@ -3923,6 +3979,7 @@ mod tests {
                 ("feedback_loop", false),
                 ("tile_image_color_read", false),
                 ("unified_layouts", true),
+                ("pipeline_libraries", true),
             ],
             max_compute_shared_memory_size: 65536,
             push_window: 256,
@@ -3935,7 +3992,7 @@ mod tests {
              buffer_int64_atomics true, shared_int64_atomics false, float64 true, \
              maximal_reconvergence false, subgroup_uniform_control_flow true, \
              texel_offset_operand false, attachment_reads true, feedback_loop false, \
-             tile_image_color_read false, unified_layouts true; profile: \
+             tile_image_color_read false, unified_layouts true, pipeline_libraries true; profile: \
              max_compute_shared_memory_size 65536, \
              push_window 256, subgroups [32, 64]; unified_memory false"
         );
@@ -4071,7 +4128,8 @@ mod tests {
     /// idle allocations freed by their cause, the submit thread's barriers, the Managed overs'
     /// releases that owed a copy back and the copies back taken for them, the images' moves out of
     /// their home layout, the over-copies' batches, the textures copied over made and gone by
-    /// their copies, and the exported surfaces' release waits and merged release points.
+    /// their copies, the exported surfaces' release waits and merged release points, and the
+    /// `VkPipeline`s linked from graphics pipeline libraries and the libraries made.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
         let codes = [
@@ -4087,6 +4145,10 @@ mod tests {
             "rt-over-copy-bytes-image-memory",
             "rt-over-copies-view-storage",
             "rt-over-copy-bytes-view-storage",
+            "rt-over-copies-plane-layout",
+            "rt-over-copy-bytes-plane-layout",
+            "rt-over-copies-allocations",
+            "rt-over-copy-bytes-allocations",
             HELD_FOR_ROOM_CODE,
             CACHE_WRITES_DROPPED_CODE,
             CACHE_BYTES_WRITTEN_CODE,
@@ -4144,6 +4206,8 @@ mod tests {
             "rt-over-copies-unkept-kind-host-memory",
             "rt-over-copies-unkept-kind-pitch",
             "rt-over-copies-unkept-kind-view-storage",
+            "rt-over-copies-unkept-kind-plane-layout",
+            "rt-over-copies-unkept-kind-allocations",
             SHARED_FLUSHES_CODE,
             SHARED_FLUSHED_BYTES_CODE,
             SHARED_INVALIDATES_CODE,
@@ -4180,6 +4244,8 @@ mod tests {
             TEXTURES_COPIED_OVER_GONE_CODES[2],
             SURFACE_RELEASE_WAITS_CODE,
             SURFACE_RELEASE_MERGES_CODE,
+            PIPELINES_LINKED_CODE,
+            LIBRARIES_MADE_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -4273,6 +4339,8 @@ mod tests {
         m.textures_copied_over_gone_copied_at_most_once = 1;
         m.surface_release_waits = 2;
         m.surface_release_merges = 1;
+        m.pipelines_linked = 3;
+        m.libraries_made = 2;
         let mut folded = [0; FOLDED_METRICS];
         fold(&mut folded, folded_counts(&m));
         m.over_copies = 3;
@@ -4281,6 +4349,10 @@ mod tests {
         m.over_copy_bytes_image_memory = 4096;
         m.over_copies_view_storage = 2;
         m.over_copy_bytes_view_storage = 8192;
+        m.over_copies_plane_layout = 1;
+        m.over_copy_bytes_plane_layout = 4096;
+        m.over_copies_allocations = 2;
+        m.over_copy_bytes_allocations = 8192;
         m.held_for_room = 5;
         m.cache_writes_dropped = 3;
         m.cache_bytes_written = 98_304;
@@ -4334,9 +4406,11 @@ mod tests {
         m.finished_pipeline_nanos = 12_000_000 + 6_750_000;
         m.first_use_unfinished_waits = 3;
         m.first_use_unfinished_wait_nanos = 400_000 + 900_000;
-        m.over_copies_unkept_kind = 4;
+        m.over_copies_unkept_kind = 6;
         m.over_copies_unkept_kind_pitch = 1;
         m.over_copies_unkept_kind_view_storage = 2;
+        m.over_copies_unkept_kind_plane_layout = 1;
+        m.over_copies_unkept_kind_allocations = 1;
         m.shared_flushes = 10 + 15;
         m.shared_flushed_bytes = 40_960 + 61_440;
         m.shared_invalidates = 4 + 6;
@@ -4367,6 +4441,8 @@ mod tests {
         m.textures_copied_over_gone_copied_over_10 = 1;
         m.surface_release_waits = 2 + 3;
         m.surface_release_merges = 1;
+        m.pipelines_linked = 3 + 5;
+        m.libraries_made = 2 + 4;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let after = counts();
@@ -4374,13 +4450,13 @@ mod tests {
         assert_eq!(
             rose,
             [
-                3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 5, 3, 98_304, 9, 4,
-                4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
-                14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17,
-                3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
-                18_750_000, 3, 1_300_000, 4, 1, 1, 2, 25, 102_400, 10, 20_480, 1, 5, 1_500_000,
-                10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310, 20, 2, 1,
-                12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1
+                3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 1, 4096, 2, 8192, 5, 3,
+                98_304, 9, 4, 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10,
+                4, 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6, 19, 21,
+                17, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246, 5,
+                18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10, 20_480, 1, 5,
+                1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310,
+                20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
@@ -4478,7 +4554,7 @@ mod tests {
         assert_eq!(count() - before, 9_100_000);
     }
 
-    /// Twenty-five of rt's gauges go to the counts at their highest ([`note_gauges`]): each
+    /// Twenty-seven of rt's gauges go to the counts at their highest ([`note_gauges`]): each
     /// counted by its rise over the highest a look saw, so that one that falls leaves its count as
     /// it was and one that rises past it raises it, the pipeline cache's data falling as its
     /// reaper replaces a full cache with a fresh one, the resolve images as their textures drop,
@@ -4492,9 +4568,10 @@ mod tests {
     /// submitted, and, on a device without the attachment feedback loop, the render pass objects
     /// as the contents and passes that held them go and the framebuffers as their passes' command
     /// buffers retire, the bytes rt holds in host memory as its Shared allocations are freed, and
-    /// the textures and those copied over as their textures go.
+    /// the textures and those copied over as their textures go, the textures' own imports of a
+    /// dma-buf as their textures go, and the graphics pipeline libraries as their contents go.
     #[test]
-    fn twenty_five_gauges_count_at_their_highest() {
+    fn twenty_seven_gauges_count_at_their_highest() {
         let codes = [
             PREPROCESS_USED_MOST_CODE,
             PREPROCESS_IDLE_MOST_CODE,
@@ -4521,6 +4598,8 @@ mod tests {
             HOST_BYTES_MOST_CODE,
             TEXTURES_MOST_CODE,
             TEXTURES_COPIED_OVER_MOST_CODE,
+            OVER_IMPORTS_MOST_CODE,
+            LIBRARIES_MOST_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -4553,6 +4632,8 @@ mod tests {
         g.host_bytes = 256 << 20;
         g.textures = 500;
         g.textures_copied_over = 40;
+        g.over_imports = 6;
+        g.libraries = 24;
         let mut highest = [0; HIGHEST_GAUGES];
         raise_to(&mut highest, highest_gauges(&g));
         g.preprocess_used_bytes = 12 << 20;
@@ -4578,6 +4659,8 @@ mod tests {
         g.host_bytes = 64 << 20;
         g.textures = 450;
         g.textures_copied_over = 30;
+        g.over_imports = 2;
+        g.libraries = 18;
         raise_to(&mut highest, highest_gauges(&g));
         g.pipeline_cache_bytes = 31 << 20;
         raise_to(&mut highest, highest_gauges(&g));
@@ -4595,6 +4678,8 @@ mod tests {
         g.host_bytes = 320 << 20;
         g.textures = 620;
         g.textures_copied_over = 35;
+        g.over_imports = 9;
+        g.libraries = 20;
         raise_to(&mut highest, highest_gauges(&g));
         assert_eq!(
             highest,
@@ -4623,7 +4708,9 @@ mod tests {
                 6,
                 320 << 20,
                 620,
-                40
+                40,
+                9,
+                24
             ]
         );
         let after = counts();
