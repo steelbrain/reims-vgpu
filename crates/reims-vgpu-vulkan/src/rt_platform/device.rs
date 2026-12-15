@@ -562,6 +562,13 @@
 //! [`SUBMIT_CALL_NS_DURING_FREES_CODE`], and each ten seconds' summary says them of its ten seconds
 //! (`super::summary`), so a run's frees' share of its submits' time is on its lines.
 //!
+//! **Its tiled fills.** rt counts its copies of a tiled texture's buffer into the texture's image
+//! of its own (`Metrics::tiled_fills`) and their bytes (`Metrics::tiled_fill_bytes`): one at the
+//! texture's first use in the command stream, and one after each `did_modify_data` or
+//! `replace_region` that follows it. rt's docs say Metal's tiled texture takes the same copies, so
+//! they are not over-copies, and the bytes count in rt's bytes copied too. The counts line carries
+//! both as amounts, [`TILED_FILLS_CODE`] and [`TILED_FILL_BYTES_CODE`].
+//!
 //! **Its memory at its highest.** Four of rt's gauges split the device memory a device holds past
 //! its places and blocks: the preprocess regions executions of indirect command buffers hold
 //! (`Gauges::preprocess_used_bytes`) and those kept idle for the next (`preprocess_idle_bytes`),
@@ -928,6 +935,15 @@ pub const SUBMISSIONS_DURING_FREES_CODE: &str = "rt-submissions-during-frees";
 /// The code of the nanoseconds those calls took, each from its call to its return
 /// (`Metrics::submit_call_nanos_during_frees`), an amount on the counts line ([`fold_metrics`]).
 pub const SUBMIT_CALL_NS_DURING_FREES_CODE: &str = "rt-submit-call-ns-during-frees";
+
+/// The code of rt's copies of a tiled texture's buffer into the texture's image of its own
+/// (`Metrics::tiled_fills`), an amount on the counts line ([`fold_metrics`]; the module's docs,
+/// "Its tiled fills").
+pub const TILED_FILLS_CODE: &str = "rt-tiled-fills";
+
+/// The code of those copies' bytes (`Metrics::tiled_fill_bytes`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const TILED_FILL_BYTES_CODE: &str = "rt-tiled-fill-bytes";
 
 /// The code of rt's `vkFlushMappedMemoryRanges` calls over Shared memory
 /// (`Metrics::shared_flushes`), an amount on the counts line ([`fold_metrics`]): 0, as are the
@@ -1412,7 +1428,7 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// Private memory, the render makes' parts, and the command buffers by their wait to their
 /// scheduling, the waits' sum and the segments held for an event by their hold, and the
 /// submissions during frees and their time.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 127;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 129;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1453,8 +1469,8 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// none of, its flushes and invalidates of Shared memory, its restoring makes and their waits,
 /// its allocations' retries and those that made the allocation, its idle frees by their idle
 /// age, its Private allocations made again after them, its idle frees by their cause, its submit
-/// thread's barriers, and its Managed overs' releases owing a copy back and the copies back taken
-/// for them rose by since the last fold
+/// thread's barriers, its Managed overs' releases owing a copy back and the copies back taken for
+/// them, and its tiled textures' fills and their bytes rose by since the last fold
 /// ([`folded_counts`]), so the counts line carries their totals, then its maxima
 /// ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their highest, and logs its
 /// over-copies' kinds the process had not logged ([`note_over_copy_kinds`]) (the module's docs).
@@ -1955,8 +1971,9 @@ fn over_copy_kind_line(
 /// the render makes' parts (the module's docs, "Its render makes' parts"), and the command
 /// buffers by their wait from commit to scheduling ([`COMMIT_TO_SCHEDULED_CODES`]), the waits' sum
 /// ([`COMMIT_TO_SCHEDULED_NS_CODE`]) and the segments held for an event by their hold
-/// ([`EVENT_HOLDS_CODES`]), and the submissions during frees ([`SUBMISSIONS_DURING_FREES_CODE`])
-/// and their nanoseconds ([`SUBMIT_CALL_NS_DURING_FREES_CODE`]).
+/// ([`EVENT_HOLDS_CODES`]), the submissions during frees ([`SUBMISSIONS_DURING_FREES_CODE`]) and
+/// their nanoseconds ([`SUBMIT_CALL_NS_DURING_FREES_CODE`]), and the tiled textures' fills
+/// ([`TILED_FILLS_CODE`]) and their bytes ([`TILED_FILL_BYTES_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -2162,6 +2179,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
             SUBMIT_CALL_NS_DURING_FREES_CODE,
             m.submit_call_nanos_during_frees,
         ),
+        (TILED_FILLS_CODE, m.tiled_fills),
+        (TILED_FILL_BYTES_CODE, m.tiled_fill_bytes),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -5084,6 +5103,27 @@ mod tests {
         fold(&mut folded, folded_counts(&m));
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose, [5, 50_500_000]);
+    }
+
+    /// rt's tiled fills and their bytes go to the counts by their rise ([`folded_counts`]).
+    #[test]
+    fn the_tiled_fills_fold_by_their_rise() {
+        let codes = [TILED_FILLS_CODE, TILED_FILL_BYTES_CODE];
+        let counts = || {
+            let all = crate::answer::degradation_counts();
+            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
+        };
+        let before = counts();
+        let mut m = rt::Metrics::default();
+        m.tiled_fills = 3;
+        m.tiled_fill_bytes = 3 * 16_384;
+        let mut folded = [0; FOLDED_METRICS];
+        fold(&mut folded, folded_counts(&m));
+        m.tiled_fills += 2;
+        m.tiled_fill_bytes += 2 * 4_096;
+        fold(&mut folded, folded_counts(&m));
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [5, 57_344]);
     }
 
     /// The longest first-use wait goes to the counts at its longest over the process's devices
