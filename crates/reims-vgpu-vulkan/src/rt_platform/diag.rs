@@ -371,6 +371,12 @@ impl Made {
         made
     }
 
+    /// Whether rt's tiled form made it (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): a
+    /// view of such a texture is a view.
+    pub fn tiled(&self) -> bool {
+        self.call == Call::Tiled
+    }
+
     /// The block of the buffer it lies over, a view's its texture's: `None` for any other.
     pub fn block(&self) -> Option<rt::BlockId> {
         self.block

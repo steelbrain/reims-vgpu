@@ -211,7 +211,12 @@
 //! `replaceRegion:` of its first level, its other levels made from the first at each take, as the
 //! x86 Macs' tiled texture is. A GPU write into it stays in the image. rt makes one over a Shared
 //! buffer and over a Managed one with no device copy, and refuses one over any other, as Metal
-//! answers nil there; nil, counted under rt's kind, where rt refuses it.
+//! answers nil there; nil, counted under rt's kind, where rt refuses it. rt makes no tiled texture
+//! of more than one level of a format whose levels its blits do not make (`Gap::MipmapFilter`: an
+//! integer format, or one the device's blits do not filter) or of a format of other than one
+//! colour texel an element (`Gap::TextureOverBuffer`: a block-compressed, depth or stencil one
+//! among them), which the x86 Macs make: each such make is nil, counted under rt's kind and as
+//! [`TILED_LEVELS_GAP_CODE`] ([`tiled_levels_gap`]).
 //!
 //! **Linear textures** (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`): the
 //! texture over the bytes `newTextureWithDescriptor:offset:bytesPerRow:` makes, of a shape rt makes
@@ -321,6 +326,13 @@ pub const DEFERRED_REFUSED_CODE: &str = "rt-deferred-buffers-refused";
 /// The code of a deferred buffer whose memory was made by the use itself, which answers no
 /// refusal ([`RtBuffer::rt`]), not ahead of it, counted per buffer.
 pub const DEFERRED_ON_USE_CODE: &str = "rt-deferred-buffers-made-on-use";
+
+/// The code of a tiled texture of more than one level that rt makes none of for its format
+/// (`Gap::TextureOverBuffer`, `Gap::MipmapFilter`; the module's docs, "Tiled textures"), counted
+/// per make: an integer, unfilterable or block-compressed tiled texture of more than one level is
+/// nil, where the x86 Macs make one. The process's first such make logs a line with the format,
+/// its kind and the gap.
+pub const TILED_LEVELS_GAP_CODE: &str = "rt-tiled-levels-gap";
 
 /// The code of a deferred buffer that went with its memory never made, counted per buffer.
 pub const DEFERRED_GONE_UNMADE_CODE: &str = "rt-deferred-buffers-released-unmade";
@@ -3086,6 +3098,60 @@ impl RtObj<RtBuffer> {
     }
 }
 
+/// Counts rt's refusal `error` of a tiled texture of `d` for `sel` as [`TILED_LEVELS_GAP_CODE`]
+/// where `d` has more than one level and the refusal is `Gap::TextureOverBuffer` or
+/// `Gap::MipmapFilter`, the process's first such logging the format, its kind
+/// ([`tiled_levels_gap_kind`]) and the gap. Any other refusal is rt's kind's alone.
+fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Error) {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let gap = match error {
+        rt::Error::Unsupported(rt::Gap::TextureOverBuffer { .. }) => "TextureOverBuffer",
+        rt::Error::Unsupported(rt::Gap::MipmapFilter { .. }) => "MipmapFilter",
+        _ => return,
+    };
+    if d.mipmap_level_count <= 1 {
+        return;
+    }
+    crate::answer::count_kind(TILED_LEVELS_GAP_CODE);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        log::warn!(
+            target: "reims_vgpu_vulkan::rt_platform",
+            "{sel}: a tiled texture of {} levels of {:?}, a {} format, {}x{}: nil, as the runtime \
+             makes no such levels (Gap::{gap}), where the x86 Macs make them \
+             ({TILED_LEVELS_GAP_CODE}), counted from here",
+            d.mipmap_level_count,
+            d.pixel_format,
+            tiled_levels_gap_kind(d.pixel_format),
+            d.width,
+            d.height,
+        );
+    }
+}
+
+/// The kind of `format` a tiled texture of more levels is nil of ([`tiled_levels_gap`]):
+/// `block-compressed`, `depth`, `stencil`, `integer`, or `unfilterable` for any other (one the
+/// device's blits do not filter, or held through a conversion).
+fn tiled_levels_gap_kind(format: rt::PixelFormat) -> &'static str {
+    use metal2vulkan::metal::format;
+    use metal2vulkan::pipeline::SampledType;
+    use metal2vulkan::vk::ImageAspectFlags;
+    if format::block_extent(format).is_some() {
+        return "block-compressed";
+    }
+    if let Some(aspects) = format::aspects(format) {
+        if aspects.contains(ImageAspectFlags::DEPTH) {
+            return "depth";
+        }
+        if aspects.contains(ImageAspectFlags::STENCIL) {
+            return "stencil";
+        }
+    }
+    match format::sampled_type(format) {
+        Some(SampledType::Uint | SampledType::Sint | SampledType::Uint64) => "integer",
+        _ => "unfilterable",
+    }
+}
+
 impl GpuResource<RtPlatform> for RtObj<RtBuffer> {
     fn device(&self) -> Option<RtObj<RtDevice>> {
         Some(self.device.clone_ref())
@@ -3286,7 +3352,11 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 return Ok(None);
             };
             let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
-                made.new_tiled_texture(d, index, offset, bytes_per_row)
+                let texture = made.new_tiled_texture(d, index, offset, bytes_per_row);
+                if let Err(error) = &texture {
+                    tiled_levels_gap(sel, d, error);
+                }
+                texture
             };
             let held = (self.options, texture::STORAGE_BITS);
             let diag = |shape: &Shape| Made::new(Call::Tiled, shape);

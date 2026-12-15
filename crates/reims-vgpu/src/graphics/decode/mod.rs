@@ -16233,6 +16233,111 @@ lacks {part}"
         unified
     }
 
+    /// The count of `code` among the process's degradation counts; 0 before its first.
+    fn count_of(code: &str) -> u64 {
+        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    }
+
+    /// On the rt platform, a blit's copy into a buffer from a level past the first of a tiled
+    /// texture is counted (`rt-tiled-level-reads`), each copy once, as the guest's driver answers
+    /// `getBytes:` of such a level by one; a copy from its first level is not
+    #[test]
+    fn on_vulkan_rt_s_copy_from_a_tiled_texture_s_later_level_is_counted() {
+        use reims_vgpu_vulkan::rt_platform::blit::TILED_LEVEL_READS_CODE;
+        let before = count_of(TILED_LEVEL_READS_CODE);
+        let levels = [0, 1, 3, 0];
+        tiled_levels_copied::<reims_vgpu_vulkan::RtPlatform>(&levels);
+        let later = levels.iter().filter(|&&level| level >= 1).count() as u64;
+        assert_eq!(count_of(TILED_LEVEL_READS_CODE) - before, later);
+    }
+
+    /// On `P`, [`tiled_made`]'s texture of [`TILED_LEVELS`] levels, each of `levels` copied whole
+    /// into a Shared buffer by a blit, in one command buffer, which completes with no error.
+    fn tiled_levels_copied<P: crate::platform::ApiPlatform>(levels: &[u64]) {
+        use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+        use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
+        let (dec, device, made) = tiled_made::<P>(0, TILED_ROW);
+        assert_eq!(made, Ok(()));
+        let Some(ObjHandle::Texture(t)) = dec.object(context_obj(11)) else {
+            panic!("no texture");
+        };
+        let out = (device.new_buffer_of_length(OnFault::Return, 0x4000, 0).unwrap()).unwrap();
+        let queue = device.new_command_queue().unwrap();
+        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+        let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        for &level in levels {
+            let side = (TILED_SIZE >> level).max(1);
+            let copy = BlitCmd::CopyTextureToBuffer {
+                source_texture: t,
+                source_slice: 0,
+                source_level: level,
+                source_origin: MtlOrigin::new(0, 0, 0),
+                source_size: MtlSize::new(side, side, 1),
+                destination_buffer: &out,
+                destination_offset: 0,
+                destination_bytes_per_row: side * 4,
+                destination_bytes_per_image: side * side * 4,
+            };
+            e.encode(OnFault::Return, copy).unwrap().go_on();
+        }
+        e.encode(OnFault::Return, BlitCmd::EndEncoding)
+            .unwrap()
+            .go_on();
+        cb.commit(OnFault::Return).unwrap();
+        cb.wait_until_completed(OnFault::Return).unwrap();
+        assert!(cb.error().is_none(), "{:?}", cb.error());
+    }
+
+    /// On the rt platform, a tiled texture of more than one level of a format rt makes no such
+    /// levels of is refused and counted (`rt-tiled-levels-gap`), once a make: an integer format
+    /// (`RGBA8Uint`) and a block-compressed one (`BC1_RGBA`); of one level, the integer one is
+    /// made, and a filterable one (`BGRA8Unorm`) of more levels is made, neither counted
+    #[test]
+    fn on_vulkan_rt_s_tiled_texture_of_levels_rt_makes_none_of_is_refused_and_counted() {
+        use reims_vgpu_vulkan::rt_platform::buffer::TILED_LEVELS_GAP_CODE;
+        let before = count_of(TILED_LEVELS_GAP_CODE);
+        let gaps = tiled_levels_by_format::<reims_vgpu_vulkan::RtPlatform>();
+        assert_eq!(count_of(TILED_LEVELS_GAP_CODE) - before, gaps);
+    }
+
+    /// On `P`, through the decoder, tiled textures of [`TILED_RECORD`] over a Shared buffer: of
+    /// `RGBA8Uint` (73) and `BC1_RGBA` (130) of [`TILED_LEVELS`] levels, each refused; of
+    /// `RGBA8Uint` of one level and `BGRA8Unorm` (80) of [`TILED_LEVELS`], each made. Answers how
+    /// many were refused.
+    fn tiled_levels_by_format<P: crate::platform::ApiPlatform>() -> u64 {
+        const RGBA8_UINT: u32 = 73;
+        const BC1_RGBA: u32 = 130;
+        const BGRA8_UNORM: u32 = 80;
+        let cases = [
+            (RGBA8_UINT, TILED_LEVELS, false),
+            (BC1_RGBA, TILED_LEVELS, false),
+            (RGBA8_UINT, 1, true),
+            (BGRA8_UNORM, TILED_LEVELS, true),
+        ];
+        let (mut dec, device) = surface_decoder::<P>();
+        buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
+        for (n, (format, levels, made)) in (20..).zip(cases) {
+            let desc = RgfxTextureDescriptor {
+                mipmap_level_count: levels,
+                ..surface_desc(format, (TILED_SIZE, TILED_SIZE))
+            };
+            let m = from_buffer_message(n, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
+            let answer = dec.decode(&device, &m).unwrap();
+            let what = format!("format {format}, {levels} levels");
+            match made {
+                true => assert_eq!(answer, Ok(()), "{what}"),
+                false => {
+                    assert_eq!(answer, Err(DecodeError::Refused), "{what}");
+                    assert!(dec.object(context_obj(n)).is_none(), "{what}");
+                }
+            }
+        }
+        cases.iter().filter(|&&(_, _, made)| !made).count() as u64
+    }
+
     /// What a `SAMPLER_CREATE` costs the host, through the decoder as the guest's waited create
     /// reaches it ([`GraphicsDecoder::sampler_state`]), with 1, 64 and 1000 of the context's
     /// samplers alive, and its `OBJECT_DESTROY` after it, so as many stay alive: each create a
