@@ -4889,7 +4889,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 // The pipelines it names that were still compiling as it was begun, waited for out
                 // of the lane's walks; its views then name those stored since.
                 if matches!(&begun, Ok(Ok(_))) && !awaited.is_empty() {
+                    let from = compile::made_line_on().then(|| control.pool.now());
                     decoder.waiting(|| control.pending.wait_on_lane(&awaited));
+                    if let Some(from) = from {
+                        let waited = control.pool.now().saturating_duration_since(from);
+                        compile::lane_waited(&awaited, waited);
+                    }
                     // Of a queue the device's reset ended as it waited: nothing of it is carried
                     // out, and nothing is owed.
                     if poster.stale() {

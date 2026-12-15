@@ -55,7 +55,10 @@
 //! the line also says how many other pipeline compiles of the pool's ran beside it (in flight as
 //! it began, or begun before it ended): the split is the make's own where that is 0 and no
 //! command buffer's encode made a render content meanwhile, which a content count above one
-//! shows.
+//! shows. What a make held of the guest's work is a line of its own: each command buffer that
+//! waited on its lane for pipelines still pending as it was begun ([`Pending::wait_on_lane`])
+//! logs how long it waited and for which ([`lane_waited`]), so a reader puts a make's line
+//! beside the waits it caused.
 //!
 //! **Order.** A compile's thread settles it in two steps (`GraphicsControl::settle`). The
 //! reply: the platform's make of the state (the device's pipeline creator) made every answer the
@@ -794,6 +797,24 @@ fn run(shared: &Shared, queued: Queued) {
     reims_vgpu_vulkan::os::make_ended(ended.saturating_duration_since(started));
 }
 
+/// Logs, where the compile lines are on ([`made_line_on`]), a command buffer's wait on its lane
+/// for the pipelines `named` that were pending as it was begun ([`Pending::wait_on_lane`]): how
+/// long it waited, `waited`, and for which (the module docs, "A make's parts").
+pub(crate) fn lane_waited(named: &[u64], waited: Duration) {
+    log::debug!(target: LOG_TARGET, "{}", lane_wait_line(named, waited));
+}
+
+/// The line of a command buffer's wait on its lane ([`lane_waited`]): its milliseconds to a
+/// tenth, then the pipelines it waited for by their ids.
+fn lane_wait_line(named: &[u64], waited: Duration) -> String {
+    let ids: Vec<String> = named.iter().map(|id| format!("{id:#x}")).collect();
+    format!(
+        "a command buffer waited {:.1} ms on its lane for pipelines {}",
+        waited.as_secs_f64() * 1e3,
+        ids.join(", ")
+    )
+}
+
 /// The end line's note of a make's parts (the module docs, "A make's parts"): `parts`, the
 /// rt platform's words for them, and the `beside` other pipeline compiles that ran beside it.
 fn parts_note(parts: &str, beside: u64) -> String {
@@ -1521,6 +1542,17 @@ mod tests {
             parts_note("contents 1 made in 646.6 ms (longest 646.6 ms)", 0),
             "; rt's render parts: contents 1 made in 646.6 ms (longest 646.6 ms); 0 other \
              pipeline compiles beside it"
+        );
+    }
+
+    /// A command buffer's wait on its lane names its milliseconds and the pipelines it waited
+    /// for ([`lane_wait_line`]).
+    #[test]
+    fn a_lane_wait_s_line_names_its_time_and_pipelines() {
+        let waited = Duration::from_micros(362_140);
+        assert_eq!(
+            lane_wait_line(&[0x1_0000_0326, 0x1_0000_0327], waited),
+            "a command buffer waited 362.1 ms on its lane for pipelines 0x100000326, 0x100000327"
         );
     }
 
