@@ -1,0 +1,204 @@
+//! R's ACL data buffers, split between the stacks, and the packets each stack has on R. A host
+//! counts the packets it gave the controller against the controller's buffers, and Number Of
+//! Completed Packets gives them back by connection handle (volume 4, part E, 4.1.1), so each
+//! stack is told a share of R's buffers in its own buffer-size answers and counts against it,
+//! and the arbiter gives each completion to the handle's owner: R never holds more packets than
+//! it has buffers, and the arbiter holds none.
+//! - Where R's LE has a pool of its own (LE Read Buffer Size names its packets), the guest gets
+//!   half of it, rounded down, and the host the rest and every BR/EDR buffer.
+//! - Where LE shares the BR/EDR pool (LE Read Buffer Size answers 0), the host's classic links
+//!   and call audio live in that pool: the guest gets a quarter of it, at most
+//!   [`GUEST_SHARED_MOST`], and the host the rest.
+//!
+//! A guest share of 0 (an LE pool of one packet, or a shared pool of fewer than 4) is a typed
+//! refusal: the guest's creates and connectable advertising are refused ([`connects`]), so it
+//! has no link to send data on.
+//!
+//! A stack's packet past its share, or on a handle with no link, never reaches R: a stack that
+//! counts as a host does sends none. The links table holds at most one entry for each valid
+//! handle ([`crate::owners::MAX_OWNED`]), and each link's count at most its stack's share.
+
+use crate::arbiter::Stack;
+use crate::bounded::{Full, Table};
+use crate::hci::{u8_at, u16_at};
+use crate::owners::Owners;
+
+/// The most of a shared pool's packets the guest gets: two packets in flight carry the guest's
+/// LE data, and the rest stay the host's, whose classic links and call audio use the same pool.
+pub const GUEST_SHARED_MOST: u16 = 2;
+
+/// The packets a stack may have on R: in the BR/EDR pool, and in LE's own pool where R has one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Share {
+    /// Packets in the BR/EDR pool (LE's too, where LE shares it).
+    pub acl: u16,
+    /// Packets in LE's own pool.
+    pub le: u16,
+}
+
+/// R's buffers, split between the stacks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shares {
+    /// Whether R's LE has a pool of its own.
+    pub own_le: bool,
+    /// The host's share.
+    pub host: Share,
+    /// The guest's share.
+    pub guest: Share,
+}
+
+impl Shares {
+    /// The split of R's `acl` BR/EDR packets and `le` LE packets; `le` 0 when LE shares the
+    /// BR/EDR pool.
+    pub fn split(acl: u16, le: u16) -> Shares {
+        if le == 0 {
+            let guest = acl.checked_div(4).unwrap_or(0).min(GUEST_SHARED_MOST);
+            return Shares {
+                own_le: false,
+                host: Share {
+                    acl: acl.saturating_sub(guest),
+                    le: 0,
+                },
+                guest: Share { acl: guest, le: 0 },
+            };
+        }
+        let guest = le.checked_div(2).unwrap_or(0);
+        Shares {
+            own_le: true,
+            host: Share {
+                acl,
+                le: le.saturating_sub(guest),
+            },
+            guest: Share { acl: 0, le: guest },
+        }
+    }
+
+    /// `stack`'s share.
+    pub fn of(&self, stack: Stack) -> Share {
+        match stack {
+            Stack::Host => self.host,
+            Stack::Guest => self.guest,
+        }
+    }
+
+    /// The packets `stack` may have on R for its links of the kind `le` says.
+    pub fn for_links(&self, stack: Stack, le: bool) -> u16 {
+        let share = self.of(stack);
+        if self.own_le && le {
+            share.le
+        } else {
+            share.acl
+        }
+    }
+
+    /// Whether the guest may have an LE link: its share of the pool its LE data uses is not 0.
+    pub fn guest_connects(&self) -> bool {
+        self.for_links(Stack::Guest, true) > 0
+    }
+}
+
+/// Whether the command `opcode` with `params` would give its stack an LE link: a create, or
+/// advertising parameters that take connections (legacy advertising's ADV_IND and ADV_DIRECT_IND,
+/// types 0x00, 0x01 and 0x04; an extended set's connectable property, bit 0).
+pub fn connects(opcode: u16, params: &[u8]) -> bool {
+    match opcode {
+        0x200d | 0x2043 => true,
+        0x2006 => matches!(u8_at(params, 4), 0x00 | 0x01 | 0x04),
+        0x2036 => u16_at(params, 1) & 0x0001 != 0,
+        _ => false,
+    }
+}
+
+/// A link: whether it is LE's, and the packets its stack has on R for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Link {
+    le: bool,
+    on_r: u16,
+}
+
+/// Why a stack's packet did not go to R.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Its handle names no link R has.
+    NoLink,
+    /// Its stack has its share of R's buffers on R.
+    Full,
+}
+
+/// R's links and the packets each has on R.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Buffers {
+    shares: Shares,
+    links: Table<u16, Link>,
+}
+
+impl Buffers {
+    /// No links, R's buffers split as `shares`, room for `capacity` links
+    /// ([`crate::owners::MAX_OWNED`] in use; a test fills a smaller one).
+    pub fn new(shares: Shares, capacity: usize) -> Buffers {
+        Buffers {
+            shares,
+            links: Table::new(capacity),
+        }
+    }
+
+    /// The split.
+    pub fn shares(&self) -> Shares {
+        self.shares
+    }
+
+    /// R made a link on `handle`, LE's where `le` says, with no packet on R.
+    pub fn opened(&mut self, handle: u16, le: bool) -> Result<(), Full> {
+        self.links.insert(handle, Link { le, on_r: 0 })?;
+        Ok(())
+    }
+
+    /// `handle`'s link ended: R freed its packets (volume 4, part E, 7.7.5).
+    pub fn closed(&mut self, handle: u16) {
+        self.links.remove(&handle);
+    }
+
+    /// The packets `stack` has on R for its links of the kind `le` says.
+    pub fn on_r(&self, owners: &Owners, stack: Stack, le: bool) -> u32 {
+        let pool_le = self.shares.own_le && le;
+        let mut n = 0u32;
+        for (h, l) in self.links.iter() {
+            if owners.owner(*h) == stack && (self.shares.own_le && l.le) == pool_le {
+                n = n.saturating_add(u32::from(l.on_r));
+            }
+        }
+        n
+    }
+
+    /// `stack`'s packet on `handle` (a handle it owns) goes to R, or is refused.
+    pub fn send(&mut self, owners: &Owners, stack: Stack, handle: u16) -> Result<(), Refusal> {
+        let le = self.links.get(&handle).ok_or(Refusal::NoLink)?.le;
+        let share = u32::from(self.shares.for_links(stack, le));
+        if self.on_r(owners, stack, le) >= share {
+            return Err(Refusal::Full);
+        }
+        let link = self.links.get_mut(&handle).ok_or(Refusal::NoLink)?;
+        link.on_r = link.on_r.saturating_add(1);
+        Ok(())
+    }
+
+    /// R completed `n` of `handle`'s packets.
+    pub fn completed(&mut self, handle: u16, n: u16) {
+        if let Some(link) = self.links.get_mut(&handle) {
+            link.on_r = link.on_r.saturating_sub(n);
+        }
+    }
+
+    /// How many links it holds.
+    pub fn len(&self) -> usize {
+        self.links.len()
+    }
+
+    /// Whether it holds none.
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests;

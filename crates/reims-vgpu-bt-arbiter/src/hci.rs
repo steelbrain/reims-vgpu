@@ -17,6 +17,8 @@ pub const INVALID_PARAMETERS: u8 = 0x12;
 
 /// The event Disconnection Complete.
 pub const DISCONNECTION_COMPLETE: u8 = 0x05;
+/// The event Connection Complete (a BR/EDR link's).
+pub const CONNECTION_COMPLETE: u8 = 0x03;
 /// The event Encryption Change (v1).
 pub const ENCRYPTION_CHANGE: u8 = 0x08;
 /// The event Read Remote Supported Features Complete.

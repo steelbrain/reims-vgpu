@@ -22,6 +22,7 @@
 
 use crate::arbiter::Stack;
 use crate::bits;
+use crate::buffers::Shares;
 use crate::hci::{self, Command, u8_at, u16_at};
 
 /// The LMP feature pages the arbiter reads and keeps: page 0 and the extended pages 1 and 2, as
@@ -387,6 +388,46 @@ impl Claims {
         }
     }
 
+    /// R's ACL data buffers as the arbiter splits them between the stacks ([`crate::buffers`]):
+    /// its BR/EDR packets, and LE's own where LE Read Buffer Size names a length.
+    pub fn shares(&self) -> Shares {
+        let le = if u16_at(&self.le_buffers, 0) == 0 {
+            0
+        } else {
+            u16::from(u8_at(&self.le_buffers, 2))
+        };
+        Shares::split(u16_at(&self.buffers, 3), le)
+    }
+
+    /// Read Buffer Size's return parameters for `stack`: R's, but for the ACL packets where LE
+    /// shares the BR/EDR pool, which are `stack`'s share. Where LE has its own pool, the guest
+    /// is told R's BR/EDR buffers, which it has no link to use on.
+    fn buffers_for(&self, stack: Stack) -> [u8; 7] {
+        let mut out = self.buffers;
+        let shares = self.shares();
+        if !shares.own_le {
+            let [lo, hi] = shares.of(stack).acl.to_le_bytes();
+            if let Some(o) = out.get_mut(3) {
+                *o = lo;
+            }
+            if let Some(o) = out.get_mut(4) {
+                *o = hi;
+            }
+        }
+        out
+    }
+
+    /// LE Read Buffer Size's return parameters for `stack`: R's, but for the packets of LE's own
+    /// pool, which are `stack`'s share.
+    fn le_buffers_for(&self, stack: Stack) -> [u8; 3] {
+        let mut out = self.le_buffers;
+        let shares = self.shares();
+        if let Some(o) = out.get_mut(2).filter(|_| shares.own_le) {
+            *o = u8::try_from(shares.of(stack).le).unwrap_or(u8::MAX);
+        }
+        out
+    }
+
     /// Whether R has `opcode`, as the arbiter now knows: R said so and has not failed it.
     pub fn has(&self, opcode: u16) -> bool {
         bits::has(&self.commands, opcode)
@@ -469,9 +510,9 @@ impl Claims {
                 out.extend_from_slice(kept.unwrap_or(&[0; 8]));
                 Some(out)
             }
-            0x1005 => with(&self.buffers),
+            0x1005 => with(&self.buffers_for(stack)),
             0x1009 => with(&self.address),
-            0x2002 => with(&self.le_buffers),
+            0x2002 => with(&self.le_buffers_for(stack)),
             0x2003 => with(&self.le_features),
             0x200f => self.accept_list.and_then(|n| with(&[n])),
             0x202a => self.resolving_list.and_then(|n| with(&[n])),

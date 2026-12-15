@@ -77,7 +77,7 @@ fn virt_answers_its_init_reads_from_its_caps() {
     let mut want = vec![0];
     want.extend_from_slice(&caps.public);
     assert_eq!(rig.host(0x1009, &[]), want);
-    assert_eq!(rig.host(0x2002, &[]), vec![0, 251, 0, 8]);
+    assert_eq!(rig.a.claims().unwrap().le_buffers, [251, 0, 8]);
     assert_eq!(rig.r.commands.iter().filter(|&&c| c == 0x203b).count(), 1);
     assert_eq!(rig.a.claims().unwrap().sets, 4);
     assert_eq!(rig.host(0x200f, &[]), vec![0, 8]);
@@ -342,7 +342,8 @@ fn virt_sets_end_and_connect_in_either_order() {
 }
 
 /// R completes held ACL packets with Number Of Completed Packets, and sees data past its
-/// buffers as a violation (a legacy-only R, whose legacy advertising the host takes).
+/// buffers as a violation (a legacy-only R, whose legacy advertising the host takes). The data
+/// goes to R straight, as the arbiter keeps the host to its share.
 #[test]
 fn virt_completes_held_acl_and_flags_past_its_buffers() {
     let mut rig = rig(Caps {
@@ -362,10 +363,10 @@ fn virt_completes_held_acl_and_flags_past_its_buffers() {
     assert_eq!(rig.le_events(Stack::Host)[0][0], 0x01);
     let [lo, hi] = handle.to_le_bytes();
     for _ in 0..8 {
-        rig.put(Stack::Host, &[hci::ACL, lo, hi | 0x20, 1, 0, 0xaa]);
+        rig.r.input(&[hci::ACL, lo, hi | 0x20, 1, 0, 0xaa]);
     }
     assert!(rig.r.violations.is_empty());
-    rig.put(Stack::Host, &[hci::ACL, lo, hi | 0x20, 1, 0, 0xaa]);
+    rig.r.input(&[hci::ACL, lo, hi | 0x20, 1, 0, 0xaa]);
     assert_eq!(rig.r.violations.len(), 1);
     assert_eq!(rig.r.most_held, 9);
     rig.tick();

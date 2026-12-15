@@ -1,6 +1,8 @@
 use super::{ENDED_FULL, EXT_CREATE_FAILED, HELD_FULL};
 use crate::adv::LEGACY;
-use crate::arbiter::{Config, End, NO_GUEST_SET, NO_IDENTITY, PREEMPTED, PUBLIC_ADDRESS, Stack};
+use crate::arbiter::{
+    Config, End, NO_GUEST_BUFFERS, NO_GUEST_SET, NO_IDENTITY, PREEMPTED, PUBLIC_ADDRESS, Stack,
+};
 use crate::hci::{self, Event};
 use crate::rig::Rig;
 use crate::virt::{Caps, Frame, Peer};
@@ -531,4 +533,133 @@ fn creates_go_as_legacy_ones_where_rs_extended_create_fails() {
     assert_eq!((guest[0][0], guest[0][1]), (0x29, 0));
     assert_eq!(rig.a.count(EXT_CREATE_FAILED), 1);
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// The H4 bytes of an ACL packet on `handle` carrying `data`.
+fn acl(handle: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![hci::ACL];
+    out.extend_from_slice(&(handle | 0x2000).to_le_bytes());
+    out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// The handles and counts of the Number Of Completed Packets events `stack` received, in order.
+fn completions(rig: &mut Rig, stack: Stack) -> Vec<(u16, u16)> {
+    let mut out = Vec::new();
+    for e in rig.events(stack) {
+        if e.code == hci::NUMBER_OF_COMPLETED_PACKETS {
+            for c in e.params[1..].chunks(4) {
+                out.push((hci::handle_at(c, 0), hci::u16_at(c, 2)));
+            }
+        }
+    }
+    out
+}
+
+/// A rig over R with `caps` whose host has a link to its keyboard and whose guest has one to
+/// its phone, with their handles.
+fn linked(caps: Caps) -> (Rig, u16, u16) {
+    let mut rig = rig(caps);
+    rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    let toward_keyboard = ext_create(0, 0, 0, KEYBOARD);
+    assert_eq!(rig.host(0x2043, &toward_keyboard), vec![0]);
+    rig.tick();
+    let host = rig.le_events(Stack::Host);
+    assert_eq!((host[0][0], host[0][1]), (0x29, 0), "{host:02x?}");
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    rig.tick();
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!((guest[0][0], guest[0][1]), (0x29, 0), "{guest:02x?}");
+    let (h, g) = (hci::handle_at(&host[0], 2), hci::handle_at(&guest[0], 2));
+    (rig, h, g)
+}
+
+/// R3: both stacks flood ACL data on their links. Each is told half of R's LE buffers, R never
+/// holds more than it has, each stack's packets past its share never reach R, and each stack's
+/// completions are its own handle's and give its room back.
+#[test]
+fn r3_both_stacks_flood_acl_and_r_never_holds_more_than_its_buffers() {
+    let (mut rig, host, guest) = linked(Caps::default());
+    assert_eq!(rig.host(0x2002, &[]), vec![0, 251, 0, 4]);
+    assert_eq!(rig.send(Stack::Guest, 0x2002, &[]), vec![0, 251, 0, 4]);
+    for _ in 0..10 {
+        rig.put(Stack::Host, &acl(host, &[1, 2, 3]));
+        rig.put(Stack::Guest, &acl(guest, &[4, 5]));
+    }
+    assert_eq!(rig.r.most_held, 8);
+    let past_h = "ACL data from H past its share of R's buffers, dropped";
+    let past_g = "ACL data from G past its share of R's buffers, dropped";
+    assert_eq!((rig.a.count(past_h), rig.a.count(past_g)), (6, 6));
+    rig.tick();
+    assert_eq!(completions(&mut rig, Stack::Host), vec![(host, 4)]);
+    assert_eq!(completions(&mut rig, Stack::Guest), vec![(guest, 4)]);
+    for _ in 0..4 {
+        rig.put(Stack::Host, &acl(host, &[1]));
+        rig.put(Stack::Guest, &acl(guest, &[2]));
+    }
+    assert_eq!((rig.a.count(past_h), rig.a.count(past_g)), (6, 6));
+    assert_eq!(rig.r.most_held, 8);
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// R3 where R's LE shares its BR/EDR pool of eight packets: the guest is told two of them and
+/// the host six, R never holds more than eight, and each stack's completions are its own.
+#[test]
+fn r3_on_a_shared_pool_the_guest_gets_two_packets() {
+    let caps = Caps {
+        le_buffers: (0, 0),
+        ..Caps::default()
+    };
+    let (mut rig, host, guest) = linked(caps);
+    assert_eq!(rig.host(0x2002, &[]), vec![0, 0, 0, 0]);
+    assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 6, 0, 1, 0]);
+    let told = rig.send(Stack::Guest, 0x1005, &[]);
+    assert_eq!(told, vec![0, 0xfd, 0x03, 64, 2, 0, 1, 0]);
+    for _ in 0..10 {
+        rig.put(Stack::Host, &acl(host, &[1, 2, 3]));
+        rig.put(Stack::Guest, &acl(guest, &[4, 5]));
+    }
+    assert_eq!(rig.r.most_held, 8);
+    let past_h = "ACL data from H past its share of R's buffers, dropped";
+    let past_g = "ACL data from G past its share of R's buffers, dropped";
+    assert_eq!((rig.a.count(past_h), rig.a.count(past_g)), (4, 8));
+    rig.tick();
+    assert_eq!(completions(&mut rig, Stack::Host), vec![(host, 6)]);
+    assert_eq!(completions(&mut rig, Stack::Guest), vec![(guest, 2)]);
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// A guest share of none (R's LE pool holds one packet) is a typed refusal: the guest's
+/// creates and connectable advertising are refused with Command Disallowed and counted, and
+/// never reach R; its scannable advertising goes on, and the host keeps R's one packet.
+#[test]
+fn a_guest_without_buffers_is_refused_its_links() {
+    let caps = Caps {
+        le_buffers: (251, 1),
+        ..Caps::default()
+    };
+    let mut rig = rig(caps);
+    assert_eq!(rig.send(Stack::Guest, 0x2002, &[]), vec![0, 251, 0, 0]);
+    assert_eq!(rig.host(0x2002, &[]), vec![0, 251, 0, 1]);
+    let before = rig.r.commands.len();
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    let refused = rig.send(Stack::Guest, 0x2043, &toward_phone);
+    assert_eq!(refused[0], hci::COMMAND_DISALLOWED);
+    let connectable = rig.send(Stack::Guest, 0x2036, &set_params(0, 0x0013, 0));
+    assert_eq!(connectable[0], hci::COMMAND_DISALLOWED);
+    let legacy = rig.send(Stack::Guest, 0x2006, &legacy_params(0));
+    assert_eq!(legacy[0], hci::COMMAND_DISALLOWED);
+    assert_eq!(rig.r.commands.len(), before, "none reached R");
+    assert_eq!(rig.a.count(NO_GUEST_BUFFERS), 3);
+    let scannable = rig.send(Stack::Guest, 0x2036, &set_params(0, 0x0012, 0));
+    assert_eq!(scannable[0], hci::SUCCESS);
+    rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
+    let toward_keyboard = ext_create(0, 0, 0, KEYBOARD);
+    assert_eq!(rig.host(0x2043, &toward_keyboard), vec![0]);
+    rig.tick();
+    let host = rig.le_events(Stack::Host);
+    assert_eq!((host[0][0], host[0][1]), (0x29, 0), "{host:02x?}");
 }

@@ -704,6 +704,9 @@ impl Arbiter {
         let status = u8_at(&params, 1);
         let handle = handle_at(&params, 2);
         let central = u8_at(&params, conn::ROLE_AT) == 0;
+        if status == hci::SUCCESS {
+            self.opened(handle, true);
+        }
         if let Some(k) = self.ends_create(status, central) {
             if k.cancelling && status == hci::UNKNOWN_CONNECTION {
                 // The arbiter's cancel: the stack's create waits again, unless the stack

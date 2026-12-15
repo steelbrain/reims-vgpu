@@ -40,6 +40,7 @@ use reims_vgpu_wireless::bluetooth::h4::{self, Limits, Split, Splitter};
 
 use crate::adv::Sets;
 use crate::bounded::{Fifo, Packets, Table};
+use crate::buffers::{self, Buffers, Refusal, Shares};
 use crate::claims::{self, Claims};
 use crate::classify::{self, Class};
 use crate::conn;
@@ -223,6 +224,15 @@ impl Default for Config {
 /// and links.
 pub const ADVERTISING_WITHOUT_EXTENDED: &str =
     "an advertising command from G, refused: R has no LE extended advertising";
+
+/// The kind counted for each of the guest's creates and connectable advertising refused because
+/// its share of R's ACL data buffers is none ([`buffers`]).
+pub const NO_GUEST_BUFFERS: &str =
+    "a connection of G's, refused: R has too few ACL data buffers to share with G";
+
+/// The kind counted for each of R's links past the links table ([`buffers`]), whose data then
+/// never reaches R.
+pub const LINKS_FULL: &str = "a link of R's past the links table, not kept";
 
 /// The kind counted for each command of the guest's refused for being of the host's state.
 pub const HOST_STATE: &str = "a command from G of the host's state, refused";
@@ -429,6 +439,9 @@ pub struct Arbiter {
     driver: Driver,
     /// What the init learned of R, once it ended.
     claims: Option<Claims>,
+    /// R's links and the packets each stack has on R for them, its buffers split as the claims
+    /// say once the init ended; at most [`Config::owners`] links.
+    buffers: Buffers,
     /// Why R could not be shared, if it could not.
     refused: Option<&'static str>,
     counts: Counts,
@@ -521,6 +534,7 @@ impl Arbiter {
             init: Some(Init::new()),
             driver,
             claims: None,
+            buffers: Buffers::new(Shares::default(), 0),
             refused: None,
             counts: Counts::default(),
             now: 0,
@@ -666,16 +680,7 @@ impl Arbiter {
     fn stack_packet(&mut self, stack: Stack, kind: u8, bytes: &[u8]) {
         match kind {
             hci::COMMAND => self.command(stack, Command::parse(bytes)),
-            hci::ACL => {
-                if self.owners.may_name(stack, hci::handle_at(bytes, 0)) {
-                    self.send(End::Real, h4::packet(kind, bytes));
-                } else {
-                    self.counts.note(match stack {
-                        Stack::Host => "ACL data from H on a handle not its own, dropped",
-                        Stack::Guest => "ACL data from G on a handle not its own, dropped",
-                    });
-                }
-            }
+            hci::ACL => self.stack_data(stack, bytes),
             hci::SCO | hci::ISO => match stack {
                 Stack::Host => {
                     self.send(End::Real, h4::packet(kind, bytes));
@@ -692,6 +697,33 @@ impl Arbiter {
             _ => self.counts.note(match stack {
                 Stack::Host => "an event from H, dropped",
                 Stack::Guest => "an event from G, dropped",
+            }),
+        }
+    }
+
+    /// ACL data from a stack: to R on a link of its own, within its share of R's buffers.
+    fn stack_data(&mut self, stack: Stack, bytes: &[u8]) {
+        let handle = hci::handle_at(bytes, 0);
+        if !self.owners.may_name(stack, handle) {
+            return self.counts.note(match stack {
+                Stack::Host => "ACL data from H on a handle not its own, dropped",
+                Stack::Guest => "ACL data from G on a handle not its own, dropped",
+            });
+        }
+        match self.buffers.send(&self.owners, stack, handle) {
+            Ok(()) => {
+                if !self.send(End::Real, h4::packet(hci::ACL, bytes)) {
+                    // Not on R: its room is the stack's again.
+                    self.buffers.completed(handle, 1);
+                }
+            }
+            Err(Refusal::NoLink) => self.counts.note(match stack {
+                Stack::Host => "ACL data from H on no link of R's, dropped",
+                Stack::Guest => "ACL data from G on no link of R's, dropped",
+            }),
+            Err(Refusal::Full) => self.counts.note(match stack {
+                Stack::Host => "ACL data from H past its share of R's buffers, dropped",
+                Stack::Guest => "ACL data from G past its share of R's buffers, dropped",
             }),
         }
     }
@@ -729,6 +761,16 @@ impl Arbiter {
                         .is_some_and(|c| !c.extended_advertising()) =>
             {
                 Some((hci::COMMAND_DISALLOWED, ADVERTISING_WITHOUT_EXTENDED))
+            }
+            Class::Le
+                if stack == Stack::Guest
+                    && buffers::connects(opcode, &command.params)
+                    && self
+                        .claims
+                        .as_ref()
+                        .is_some_and(|c| !c.shares().guest_connects()) =>
+            {
+                Some((hci::COMMAND_DISALLOWED, NO_GUEST_BUFFERS))
             }
             Class::Le => (stack == Stack::Guest && !le::guest_may(opcode))
                 .then_some((hci::COMMAND_DISALLOWED, HOST_STATE)),
@@ -814,6 +856,7 @@ impl Arbiter {
             if drv::narrowband(self.driver.alts()) {
                 c.narrowband();
             }
+            self.buffers = Buffers::new(c.shares(), self.config.owners);
             self.sets = Sets::new(c.sets);
             self.held = Table::new(usize::from(c.sets));
             self.ended_first = Table::new(usize::from(c.sets));
@@ -1092,18 +1135,65 @@ impl Arbiter {
             hci::COMMAND_COMPLETE => self.answered(event, 0, 1),
             hci::COMMAND_STATUS => self.answered(event, 1, 2),
             hci::LE_META => self.le_event(event.params),
+            hci::NUMBER_OF_COMPLETED_PACKETS => self.completed(&event.params),
             _ => {
                 let handle = handle_of(&event);
                 let to = handle.map_or(Stack::Host, |h| self.owners.owner(h));
+                let success = hci::u8_at(&event.params, 0) == hci::SUCCESS;
                 if event.code == hci::DISCONNECTION_COMPLETE
-                    && hci::u8_at(&event.params, 0) == hci::SUCCESS
+                    && success
                     && let Some(h) = handle
                 {
                     self.owners.free(h);
+                    self.buffers.closed(h);
                     self.held.remove(&h);
                     self.ended_first.remove(&h);
                 }
+                // A BR/EDR ACL link's Connection Complete: the status, the handle, the peer's
+                // address, then the link type, 0x01 for ACL (volume 4, part E, 7.7.3).
+                if event.code == hci::CONNECTION_COMPLETE
+                    && success
+                    && hci::u8_at(&event.params, 9) == 0x01
+                {
+                    self.opened(hci::handle_at(&event.params, 1), false);
+                }
                 self.send(to.end(), event.h4());
+            }
+        }
+    }
+
+    /// R made a link on `handle`, LE's where `le` says: its data counts against its stack's share
+    /// of R's buffers.
+    fn opened(&mut self, handle: u16, le: bool) {
+        if self.buffers.opened(handle, le).is_err() {
+            self.counts.note(LINKS_FULL);
+        }
+    }
+
+    /// R's Number Of Completed Packets (volume 4, part E, 7.7.19): each handle's count gives its
+    /// stack's room on R back and goes to the handle's owner, in an event of its own handles
+    /// alone. A count past the handles the event carries reads only those.
+    fn completed(&mut self, params: &[u8]) {
+        let n = usize::from(hci::u8_at(params, 0));
+        let mut host = vec![0u8];
+        let mut guest = vec![0u8];
+        let (pairs, _) = params.get(1..).unwrap_or(&[]).as_chunks::<4>();
+        for pair in pairs.iter().take(n) {
+            let handle = hci::handle_at(pair, 0);
+            self.buffers.completed(handle, hci::u16_at(pair, 2));
+            let to = match self.owners.owner(handle) {
+                Stack::Host => &mut host,
+                Stack::Guest => &mut guest,
+            };
+            to.extend_from_slice(pair);
+            if let Some(k) = to.first_mut() {
+                *k = k.saturating_add(1);
+            }
+        }
+        for (stack, p) in [(Stack::Host, host), (Stack::Guest, guest)] {
+            if p.len() > 1 {
+                let event = h4::event(hci::NUMBER_OF_COMPLETED_PACKETS, &p);
+                self.send(stack.end(), event);
             }
         }
     }

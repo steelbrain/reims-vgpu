@@ -26,6 +26,8 @@ fn arbiter() -> Arbiter {
     let mut a = rig.a;
     assert!(a.ready());
     a.owners.give(GUEST_HANDLE, Stack::Guest).unwrap();
+    a.buffers.opened(GUEST_HANDLE, true).unwrap();
+    a.buffers.opened(HOST_HANDLE, true).unwrap();
     a
 }
 
@@ -59,6 +61,25 @@ fn acl(handle: u16, data: &[u8]) -> Vec<u8> {
 /// Every packet waiting for `end`.
 fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
     std::iter::from_fn(|| a.next_packet(end)).collect()
+}
+
+/// The H4 bytes of R's Connection Complete with `status` for a BR/EDR link of `link_type` on
+/// `handle`.
+fn connection_complete(status: u8, handle: u16, link_type: u8) -> Vec<u8> {
+    let mut p = vec![status];
+    p.extend_from_slice(&handle.to_le_bytes());
+    p.extend_from_slice(&[0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, link_type, 0]);
+    event(hci::CONNECTION_COMPLETE, &p)
+}
+
+/// The H4 bytes of Number Of Completed Packets with `pairs` of a handle and its count.
+fn nocp(pairs: &[(u16, u16)]) -> Vec<u8> {
+    let mut p = vec![u8::try_from(pairs.len()).unwrap()];
+    for (handle, n) in pairs {
+        p.extend_from_slice(&handle.to_le_bytes());
+        p.extend_from_slice(&n.to_le_bytes());
+    }
+    event(hci::NUMBER_OF_COMPLETED_PACKETS, &p)
 }
 
 /// The opcode of an H4 command packet.
@@ -532,4 +553,54 @@ fn a_driver_packet_from_r_to_no_question_is_counted() {
     assert_eq!(a.claims().cloned(), before);
     assert!(a.ready());
     assert!(a.next_packet(End::Real).is_none());
+}
+
+/// R3: R's Number Of Completed Packets is split by handle: each stack gets an event of its own
+/// handles alone, a handle no stack was given being the host's; a count past the handles the
+/// event carries reads only those, and an event of none goes nowhere.
+#[test]
+fn completions_go_to_each_handles_owner() {
+    let mut a = arbiter();
+    let all = nocp(&[(GUEST_HANDLE, 2), (HOST_HANDLE, 1), (0x0040, 5)]);
+    a.input(End::Real, &all);
+    let guest = nocp(&[(GUEST_HANDLE, 2)]);
+    assert_eq!(drain(&mut a, End::Guest), vec![guest]);
+    let host = nocp(&[(HOST_HANDLE, 1), (0x0040, 5)]);
+    assert_eq!(drain(&mut a, End::Host), vec![host]);
+    let mut short = nocp(&[(GUEST_HANDLE, 1)]);
+    short[3] = 4;
+    a.input(End::Real, &short);
+    assert_eq!(drain(&mut a, End::Guest), vec![nocp(&[(GUEST_HANDLE, 1)])]);
+    a.input(End::Real, &nocp(&[]));
+    assert!(drain(&mut a, End::Host).is_empty());
+    assert!(drain(&mut a, End::Guest).is_empty());
+}
+
+/// R3: a BR/EDR ACL link's Connection Complete makes a link the host's data counts on; a
+/// synchronous link's, or a failed one's, makes none.
+#[test]
+fn a_br_edr_acl_links_completion_makes_a_link() {
+    let mut a = arbiter();
+    a.input(End::Real, &connection_complete(0x00, 0x0040, 0x00));
+    a.input(End::Real, &connection_complete(0x04, 0x0041, 0x01));
+    a.input(End::Real, &connection_complete(0x00, 0x0042, 0x01));
+    assert_eq!(drain(&mut a, End::Host).len(), 3);
+    for handle in [0x0040, 0x0041, 0x0042] {
+        a.input(End::Host, &acl(handle, &[1]));
+    }
+    assert_eq!(drain(&mut a, End::Real), vec![acl(0x0042, &[1])]);
+    assert_eq!(a.count("ACL data from H on no link of R's, dropped"), 2);
+}
+
+/// A stack's ACL data on a handle of its own that names no link of R's never reaches R, and is
+/// counted.
+#[test]
+fn acl_data_on_no_link_never_reaches_r() {
+    let mut a = arbiter();
+    a.buffers.closed(GUEST_HANDLE);
+    a.input(End::Guest, &acl(GUEST_HANDLE, &[1]));
+    a.input(End::Host, &acl(0x0040, &[2]));
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(a.count("ACL data from G on no link of R's, dropped"), 1);
+    assert_eq!(a.count("ACL data from H on no link of R's, dropped"), 1);
 }

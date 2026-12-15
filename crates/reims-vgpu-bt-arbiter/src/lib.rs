@@ -27,6 +27,8 @@
 //!   in its own form, and R's filter accept list and resolving list hold both stacks' entries,
 //!   each with its holders ([`lists`]); a stack's write of one pauses what R does with it for
 //!   the other stack, and puts it back after;
+//! - R's ACL data buffers are split between the stacks, each told its share and given its own
+//!   handles' completions, so R never holds more than it has ([`buffers`]);
 //! - what may never reach R from either stack, whatever it sends, is refused by class
 //!   ([`classify`]): vendor commands (a patch download among them) and the writes of the
 //!   controller's stored link keys.
@@ -53,6 +55,7 @@ pub mod adv;
 pub mod arbiter;
 mod bits;
 pub mod bounded;
+pub mod buffers;
 pub mod claims;
 pub mod classify;
 pub mod conn;

@@ -56,7 +56,8 @@ fn r_is_initialised_before_any_stack_command() {
 }
 
 /// The stacks' reads of R's identity and capabilities are answered from what the init read,
-/// equal to R's own answers, and none reaches R; R's address is never told to the guest.
+/// equal to R's own answers but for each stack's share of R's LE buffers, and none reaches R;
+/// R's address is never told to the guest.
 #[test]
 fn stacks_reads_are_answered_from_r_without_reaching_it() {
     let mut rig = ready(Caps::default());
@@ -76,7 +77,9 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
     );
     assert_eq!(rig.host(0x1009, &[]), with(&caps.public));
     assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 8, 0, 1, 0]);
-    assert_eq!(rig.send(Stack::Guest, 0x2002, &[]), vec![0, 251, 0, 8]);
+    // Of R's eight LE buffers, each stack is told half.
+    assert_eq!(rig.send(Stack::Guest, 0x2002, &[]), vec![0, 251, 0, 4]);
+    assert_eq!(rig.host(0x2002, &[]), vec![0, 251, 0, 4]);
     assert_eq!(rig.send(Stack::Guest, 0x200f, &[]), vec![0, 8]);
     assert_eq!(rig.send(Stack::Guest, 0x202a, &[]), vec![0, 8]);
     // Of R's four advertising sets, the host is told one and the guest the rest.
