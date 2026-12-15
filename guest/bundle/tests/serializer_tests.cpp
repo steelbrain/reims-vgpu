@@ -714,7 +714,7 @@ void test_resource_id_chunks()
 	}
 	RgfxCreated none = ser.createTexture(desc);
 	CHECK(!none.posted && none.obj_id == 0 && none.resource_id == 0 && none.gpu_address == 0);
-	RgfxCreated noneFromBuffer = ser.createTextureFromBuffer(1, 0, 4, desc);
+	RgfxCreated noneFromBuffer = ser.createTextureFromBuffer(1, 0, 4, desc, {});
 	CHECK(!noneFromBuffer.posted && noneFromBuffer.resource_id == 0);
 	RgfxCreated noneFromSurface = ser.createTextureFromIOSurface(1, 0, 4, 0x55, 0, desc, 0, RgfxSurfaceFacts{});
 	CHECK(!noneFromSurface.posted && noneFromSurface.resource_id == 0);
@@ -1542,11 +1542,29 @@ void test_lifecycle_messages()
 	auto thm = expectMessage<RgfxTextureCreate>(ring, RGFX_CMD_TEXTURE_CREATE);
 	CHECK(thm.heap_obj_id == h.obj_id && thm.heap_offset == 0x400);
 
-	RgfxCreated tb = ser.createTextureFromBuffer(b.obj_id, 0x10, 7680, desc);
+	RgfxTextureFromBufferCreator tiled = {};
+	tiled.creator = RGFX_TEXTURE_CREATOR_TILED;
+	tiled.descriptor_storage_mode = 1; // Managed
+	tiled.flags = RGFX_TEXTURE_CREATOR_IN_HEAP;
+	RgfxCreated tb = ser.createTextureFromBuffer(b.obj_id, 0x10, 7680, desc, tiled);
 	CHECK(tb.posted);
 	auto tbm = expectMessage<RgfxTextureFromBuffer>(ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+	CHECK(tbm.header.size == sizeof(RgfxTextureFromBuffer)); // no creator: the kext took none
 	CHECK(tbm.buffer_obj_id == b.obj_id && tbm.offset == 0x10 && tbm.bytes_per_row == 7680);
 	CHECK(tbm.resource_id == tb.resource_id && tbm.desc.width == 1920);
+
+	// Where the kext took TEXTURE_CREATOR, the creator follows the struct, as given.
+	ser.setCarriesTextureCreator(true);
+	RgfxCreated tc = ser.createTextureFromBuffer(b.obj_id, 0x10, 7680, desc, tiled);
+	CHECK(tc.posted);
+	auto tcm = expectMessage<RgfxCreatorTextureMessage>(ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+	CHECK(tcm.texture.header.size == RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET + 8);
+	CHECK(tcm.texture.obj_id == tc.obj_id && tcm.texture.resource_id == tc.resource_id);
+	CHECK(tcm.texture.buffer_obj_id == b.obj_id && tcm.texture.bytes_per_row == 7680);
+	CHECK(tcm.creator.creator == RGFX_TEXTURE_CREATOR_TILED);
+	CHECK(tcm.creator.descriptor_storage_mode == 1);
+	CHECK(tcm.creator.flags == RGFX_TEXTURE_CREATOR_IN_HEAP);
+	ser.setCarriesTextureCreator(false);
 
 	// A view: the parent and shape as given, the ids picked.
 	RgfxTextureView v = {};

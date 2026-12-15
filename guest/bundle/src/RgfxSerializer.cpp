@@ -748,12 +748,17 @@ bool RgfxSerializer::bufferDidModifyRange(RgfxObjId buffer, uint64_t location, u
 	return postWrite(buffer, RGFX_CMD_BUFFER_DID_MODIFY_RANGE, &msg, sizeof(msg), true);
 }
 
-bool RgfxSerializer::textureDidModifyData(RgfxObjId texture)
+bool RgfxSerializer::textureDidModifyData(RgfxObjId texture,
+                                          const RgfxTextureDidModifyDataCause &cause)
 {
 	if (!m_textureDidModifyData)
 		return false;
-	RgfxTextureDidModifyData msg = {};
-	msg.obj_id = texture;
+	RgfxModifiedTextureMessage msg = {};
+	msg.modified.obj_id = texture;
+	if (!m_textureCreator)
+		return postWrite(texture, RGFX_CMD_TEXTURE_DID_MODIFY_DATA, &msg.modified,
+		                 sizeof(msg.modified));
+	msg.cause = cause;
 	return postWrite(texture, RGFX_CMD_TEXTURE_DID_MODIFY_DATA, &msg, sizeof(msg));
 }
 
@@ -977,6 +982,7 @@ bool RgfxSerializer::textureReplaceRegion(RgfxObjId texture, uint32_t level, uin
 RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t offset,
                                                     uint64_t bytes_per_row,
                                                     const RgfxTextureDescriptor &desc,
+                                                    const RgfxTextureFromBufferCreator &creator,
                                                     bool answered)
 {
 	RgfxCreated out = {};
@@ -985,17 +991,19 @@ RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t o
 		return out;
 	out.obj_id = m_ids.allocObjId();
 
-	RgfxTextureFromBuffer msg = {};
-	msg.obj_id = out.obj_id;
-	msg.resource_id = out.resource_id;
-	msg.buffer_obj_id = buffer;
-	msg.offset = offset;
-	msg.bytes_per_row = bytes_per_row;
-	msg.desc = desc;
+	RgfxCreatorTextureMessage msg = {};
+	msg.texture.obj_id = out.obj_id;
+	msg.texture.resource_id = out.resource_id;
+	msg.texture.buffer_obj_id = buffer;
+	msg.texture.offset = offset;
+	msg.texture.bytes_per_row = bytes_per_row;
+	msg.texture.desc = desc;
+	msg.creator = creator;
+	// The creator where the kext took TEXTURE_CREATOR; the struct alone otherwise, as before it.
+	const uint32_t size = m_textureCreator ? sizeof(msg) : sizeof(msg.texture);
 	out.posted =
-	    answered
-	        ? m_control.tryPostAnswered(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, sizeof(msg), &out.seqno)
-	        : m_control.tryPost(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, sizeof(msg), &out.seqno);
+	    answered ? m_control.tryPostAnswered(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size, &out.seqno)
+	             : m_control.tryPost(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size, &out.seqno);
 	return out;
 }
 

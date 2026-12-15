@@ -1386,6 +1386,10 @@ RGFX_LOG_UNRECOGNIZED
 	                                          0);
 	_serializer->setCarriesTextureDidModifyData(
 	    (_caps.features() & RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA) != 0);
+	// Textures over buffers name their creator, and every tiled one's changes are told, where the
+	// kext took TEXTURE_CREATOR (RgfxSerializer::carriesTextureCreator).
+	_serializer->setCarriesTextureCreator((_caps.kextFeatures() & kRgfxKextFeatureTextureCreator) !=
+	                                      0);
 	_serializer->setCarriesBufferEscaped((_caps.features() & RGFX_FEATURE_BUFFER_ESCAPED) != 0);
 	_serializer->setCarriesRateMaps((_caps.features() & RGFX_FEATURE_RATE_MAPS) != 0);
 	_serializer->setSharesPipelines(_controlRing->shares());
@@ -1631,6 +1635,8 @@ RGFX_LOG_UNRECOGNIZED
 	                                   buffer:span
 	                                   offset:0
 	                              bytesPerRow:rowBytes
+	                                  creator:RGFX_TEXTURE_CREATOR_SURFACE
+	                             askedStorage:d.storageMode
 	                                   device:self
 	                               serializer:[self serializer]];
 }

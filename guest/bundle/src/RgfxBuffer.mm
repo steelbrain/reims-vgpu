@@ -1241,12 +1241,16 @@ RGFX_RESOURCE_SPI
 	}
 	// As newTextureWithDescriptor:offset:bytesPerRow: makes one, at any offset and pitch: the AMD's
 	// tiled form takes those its public form refuses (`oracle_storage AMD linalign`).
+	// The message names the tiled creator and the storage the descriptor asked, where the kext
+	// took TEXTURE_CREATOR.
 	MTLTextureDescriptor *shared = [descriptor copy];
 	shared.storageMode = [self storageMode];
 	RgfxTexture *texture = [RgfxTexture textureWithDescriptor:shared
 	                                                   buffer:self
 	                                                   offset:offset
 	                                              bytesPerRow:bytesPerRow
+	                                                  creator:RGFX_TEXTURE_CREATOR_TILED
+	                                             askedStorage:descriptor.storageMode
 	                                                   device:self.device
 	                                               serializer:[self serializer]];
 	if (descriptor.mipmapLevelCount > 1) {

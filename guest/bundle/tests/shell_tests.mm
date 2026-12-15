@@ -1938,6 +1938,154 @@ void test_tiled_texture_over_backing()
 	}
 }
 
+// Where the kext took TEXTURE_CREATOR (RgfxSerializer::carriesTextureCreator), a texture over a
+// buffer names its creator after its TEXTURE_FROM_BUFFER (RgfxCreatorTextureMessage): the tiled
+// creator, with the storage its descriptor asked where the texture takes the buffer's, or the
+// buffer's public form, with the descriptor's own, and whether the buffer is a heap's. Every tiled
+// texture's didModifyData and level-0 replaceRegion: then tell the host, each with its cause
+// (RgfxModifiedTextureMessage), of one level too, where the host carries TEXTURE_DID_MODIFY_DATA;
+// no other texture's do, and a CPU read tells nothing.
+void test_texture_over_buffer_names_its_creator()
+{
+	Fixture fx;
+	fx.ser.setCarriesTextureDidModifyData(true);
+	fx.ser.setCarriesTextureCreator(true);
+	auto created = [&](uint32_t creator, uint16_t asked, uint16_t flags) {
+		auto m = expectMessage<RgfxCreatorTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+		CHECK(m.texture.header.size ==
+		      RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET + sizeof(RgfxTextureFromBufferCreator));
+		CHECK(m.creator.creator == creator && m.creator.descriptor_storage_mode == asked &&
+		      m.creator.flags == flags);
+		return m.texture;
+	};
+	auto modified = [&](id<MTLTexture> t, uint32_t cause) {
+		auto m =
+		    expectMessage<RgfxModifiedTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
+		CHECK(m.modified.header.size ==
+		      RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET + sizeof(RgfxTextureDidModifyDataCause));
+		CHECK(m.modified.obj_id == [(RgfxTexture *)t rgfxObjId]);
+		CHECK(m.cause.cause == cause && m.cause.creator == RGFX_TEXTURE_CREATOR_TILED);
+	};
+	@autoreleasepool {
+	// A backing of 8 x 6 BGRA8 pixels, 32 bytes a row, and a 3 x 2 tile of it at (2, 3).
+	const NSUInteger pitch = 32, tileOffset = 3 * pitch + 2 * 4;
+	std::vector<uint8_t> memory(pitch * 6, 0xee);
+	RgfxBuffer *buf = [RgfxBuffer bufferOverHostMemoryWithContents:memory.data()
+	                                                  regionOffset:0x10000
+	                                                        length:memory.size()
+	                                                       options:MTLResourceStorageModeShared
+	                                                   deallocator:nil
+	                                                        device:nil
+	                                                    serializer:&fx.ser];
+	CHECK(buf != nil);
+	drainRing(fx.ring);
+	MTLTextureDescriptor *desc =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                       width:3
+	                                                      height:2
+	                                                   mipmapped:NO];
+	desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	desc.storageMode = MTLStorageModeManaged;
+	const uint16_t managed = MTLStorageModeManaged;
+#pragma clang diagnostic pop
+	id<RgfxMetalBufferInternals> tiled = (id<RgfxMetalBufferInternals>)buf;
+
+	// A tiled texture of one level: the tiled creator, from a Managed descriptor, the texture of
+	// the buffer's storage, as without the record.
+	id<MTLTexture> one = [tiled newTiledTextureWithDescriptor:desc
+	                                                   offset:tileOffset
+	                                              bytesPerRow:pitch];
+	CHECK(one != nil && one.storageMode == MTLStorageModeShared);
+	auto oneMade = created(RGFX_TEXTURE_CREATOR_TILED, managed, 0);
+	CHECK(oneMade.obj_id == [(RgfxTexture *)one rgfxObjId] && oneMade.offset == tileOffset &&
+	      oneMade.bytes_per_row == pitch && oneMade.desc.mipmap_level_count == 1 &&
+	      (oneMade.desc.options & MTLResourceStorageModeMask) == MTLResourceStorageModeShared);
+	CHECK(ringEmpty(fx.ring));
+	// Its didModifyData tells the host, and so does a replaceRegion: of its level 0, which writes
+	// the buffer's bytes; a getBytes: tells nothing.
+	[(id<RgfxMetalTextureInternals>)one didModifyData];
+	modified(one, RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA);
+	CHECK(ringEmpty(fx.ring));
+	const uint8_t in[8] = {0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7};
+	[one replaceRegion:MTLRegionMake2D(1, 1, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
+	CHECK(std::memcmp(&memory[tileOffset + pitch + 4], in, 8) == 0);
+	modified(one, RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION);
+	CHECK(ringEmpty(fx.ring));
+	uint8_t out[3 * 4 * 2] = {};
+	[one getBytes:out bytesPerRow:12 fromRegion:MTLRegionMake2D(0, 0, 3, 2) mipmapLevel:0];
+	CHECK(std::memcmp(&out[16], in, 8) == 0);
+	CHECK(ringEmpty(fx.ring));
+	// Where the host does not carry TEXTURE_DID_MODIFY_DATA, neither tells it.
+	fx.ser.setCarriesTextureDidModifyData(false);
+	[(id<RgfxMetalTextureInternals>)one didModifyData];
+	[one replaceRegion:MTLRegionMake2D(1, 1, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
+	CHECK(ringEmpty(fx.ring));
+	fx.ser.setCarriesTextureDidModifyData(true);
+
+	// A mipmapped one tells the host as without the record, now with the cause.
+	desc.mipmapLevelCount = 2;
+	id<MTLTexture> levels = [tiled newTiledTextureWithDescriptor:desc
+	                                                      offset:tileOffset
+	                                                 bytesPerRow:pitch];
+	CHECK(levels != nil && levels.mipmapLevelCount == 2);
+	CHECK(created(RGFX_TEXTURE_CREATOR_TILED, managed, 0).desc.mipmap_level_count == 2);
+	[(id<RgfxMetalTextureInternals>)levels didModifyData];
+	modified(levels, RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA);
+	[levels replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
+	modified(levels, RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION);
+	CHECK(ringEmpty(fx.ring));
+	desc.mipmapLevelCount = 1;
+
+	// The buffer's public form names its creator and the descriptor's own storage; its
+	// didModifyData and replaceRegion: tell nothing, as without the record.
+	desc.storageMode = MTLStorageModeShared;
+	RgfxTexture *plain = [RgfxTexture textureWithDescriptor:desc
+	                                                 buffer:buf
+	                                                 offset:tileOffset
+	                                            bytesPerRow:pitch
+	                                                 device:nil
+	                                             serializer:&fx.ser];
+	CHECK(plain != nil);
+	CHECK(created(RGFX_TEXTURE_CREATOR_PUBLIC, MTLStorageModeShared, 0).obj_id ==
+	      plain.rgfxObjId);
+	[(id<RgfxMetalTextureInternals>)plain didModifyData];
+	[plain replaceRegion:MTLRegionMake2D(1, 1, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
+	CHECK(ringEmpty(fx.ring));
+	}
+
+	// Over a heap's buffer, the record says so.
+	@autoreleasepool {
+		MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+		hd.size = 0x10000;
+		hd.type = MTLHeapTypePlacement;
+		RgfxHeap *heap = [RgfxHeap heapWithDescriptor:hd device:nil serializer:&fx.ser];
+		id<MTLBuffer> inHeap = [heap newBufferWithLength:4096
+		                                         options:MTLResourceStorageModePrivate
+		                                          offset:0];
+		CHECK(heap != nil && inHeap != nil && inHeap.heap == heap);
+		drainRing(fx.ring);
+		MTLTextureDescriptor *pd =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:4
+		                                                      height:4
+		                                                   mipmapped:NO];
+		pd.storageMode = MTLStorageModePrivate;
+		RgfxTexture *t = [RgfxTexture textureWithDescriptor:pd
+		                                             buffer:(RgfxBuffer *)inHeap
+		                                             offset:0
+		                                        bytesPerRow:256
+		                                             device:nil
+		                                         serializer:&fx.ser];
+		CHECK(t != nil);
+		CHECK(created(RGFX_TEXTURE_CREATOR_PUBLIC, MTLStorageModePrivate,
+		              RGFX_TEXTURE_CREATOR_IN_HEAP)
+		          .buffer_obj_id == [(RgfxBuffer *)inHeap rgfxObjId]);
+		CHECK(ringEmpty(fx.ring));
+	}
+}
+
 // This binary's path, which the death checks run again with --dies CASE (main).
 static const char *g_self = nullptr;
 
@@ -25164,6 +25312,7 @@ int main(int argc, char **argv)
 		test_texture_routing();
 		test_texture_cpu_copies();
 		test_tiled_texture_over_backing();
+		test_texture_over_buffer_names_its_creator();
 		test_mipmapped_buffer_texture_ends_the_process();
 		test_buffer_texture_types_end_the_process();
 		test_compressed_buffer_textures_answer_nil();

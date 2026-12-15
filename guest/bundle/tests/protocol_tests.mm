@@ -1150,7 +1150,8 @@ void test_commit_behind_an_untaken_write_fails()
 		kext.refuse = true;
 		const uint8_t texel[4] = {1, 2, 3, 4};
 		[tex replaceRegion:MTLRegionMake2D(1, 2, 1, 1) mipmapLevel:0 withBytes:texel bytesPerRow:4];
-		CHECK(!ser.textureDidModifyData(tex.rgfxObjId));
+		CHECK(!ser.textureDidModifyData(
+		    tex.rgfxObjId, {RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA, RGFX_TEXTURE_CREATOR_TILED}));
 		fails(commit(1));
 		kext.refuse = false;
 		id<MTLCommandBuffer> next = commit(2);
