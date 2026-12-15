@@ -8,7 +8,9 @@
 //!   held);
 //! - the answers waiting for an answer buffer, at most as many as the answer buffers it holds;
 //! - the completions waiting for room in their ring, at most as many as the ring's items, as the
-//!   driver described it.
+//!   driver described it, once the device has written into the ring what fits. A doorbell's walk
+//!   queues every completion it makes before that write, so for the walk's length the queue can
+//!   hold more, bounded by the rings the walk takes items from.
 //!
 //! Past its bound, a buffer, answer or completion is dropped and counted in the request log, as
 //! `answer buffer dropped`, `event buffer dropped`, `answer dropped` or `completion dropped on
@@ -557,20 +559,26 @@ impl Chip {
         }
     }
 
-    /// Queues a completion on `ring`, where fewer than the ring's items wait; [`Chip::flush`]
-    /// writes it.
+    /// Queues a completion on `ring`; [`Chip::flush`] writes it, and drops what still waits past
+    /// the ring's items.
     fn post(&mut self, ring: CommonRing, item: Vec<u8>) {
-        let room = usize::from(rings::common(&self.memory, ring).max_items);
         if let Some(i) = COMPLETIONS.iter().position(|r| *r == ring)
             && let Some(q) = self.waiting.get_mut(i)
         {
-            if q.len() < room {
-                q.push_back(item);
-            } else {
-                self.firmware
-                    .requests
-                    .note(&format!("completion dropped on the {} ring", ring.name()), 0);
-            }
+            q.push_back(item);
+        }
+    }
+
+    /// Drops what waits for completion ring `i`, `ring`, past `room` items, the newest first, and
+    /// counts each.
+    fn drop_waiting_past(&mut self, i: usize, ring: CommonRing, room: usize) {
+        let Some(q) = self.waiting.get_mut(i) else {
+            return;
+        };
+        let name = format!("completion dropped on the {} ring", ring.name());
+        while q.len() > room {
+            q.pop_back();
+            self.firmware.requests.note(&name, 0);
         }
     }
 
@@ -579,7 +587,7 @@ impl Chip {
     }
 
     /// Writes the waiting completions where their rings have room, and raises the interrupt's
-    /// ring bit where it wrote any.
+    /// ring bit where it wrote any; then drops what still waits past each ring's items.
     fn flush(&mut self, host: &dyn Host) {
         if !self.up {
             return;
@@ -588,6 +596,7 @@ impl Chip {
         for (i, which) in COMPLETIONS.iter().enumerate() {
             let ring = rings::common(&self.memory, *which);
             if !ring.ready() {
+                self.drop_waiting_past(i, *which, usize::from(ring.max_items));
                 continue;
             }
             let read_slot = rings::completion_slot(rings::COMPLETION_READ, *which);
@@ -613,6 +622,7 @@ impl Chip {
                     .area_put(write_slot, &u32::from(next).to_le_bytes());
                 wrote = true;
             }
+            self.drop_waiting_past(i, *which, usize::from(ring.max_items));
         }
         if wrote {
             self.backplane.raise(pcie::STATUS_RINGS);
