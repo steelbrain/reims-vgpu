@@ -25,8 +25,12 @@
 //!
 //! The model runs on the caller's thread, inside each call, under the device's one lock; it calls
 //! the host back ([`Host`]) synchronously, on that thread, inside the call.
+//!
+//! Beside the Wi-Fi chip, the crate models the Bluetooth controller a guest's own Bluetooth stack
+//! finds behind a serial port ([`bluetooth`]): a device of its own, with its own lock.
 
 pub mod backplane;
+pub mod bluetooth;
 mod bytes;
 mod device;
 pub mod firmware;
