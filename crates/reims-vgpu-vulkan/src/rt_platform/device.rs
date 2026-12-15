@@ -50,6 +50,12 @@
 //! back, that one command buffer records together between one pair of barriers
 //! (`Metrics::over_copy_batches`), and the counts line carries them as an amount,
 //! [`OVER_COPY_BATCHES_CODE`], so a boot's line says how many barrier pairs its over-copies took.
+//! Of the over-copies' bytes, rt counts those of a texture whose buffer's bytes are in Shared
+//! memory (an imported block's among them) and those in Private memory (an exported block's
+//! among them), the rest being over a Managed buffer's device copy
+//! (`Metrics::over_copy_bytes_shared`, `Metrics::over_copy_bytes_private`); the counts line
+//! carries both as amounts, [`OVER_COPY_BYTES_SHARED_CODE`] and [`OVER_COPY_BYTES_PRIVATE_CODE`],
+//! so a boot's line says which storage mode its copied bytes had.
 //!
 //! **Its textures copied over.** rt counts the images of textures over a buffer it makes in an
 //! image of their own, the images the over-copies copy, as each is made
@@ -617,6 +623,17 @@ pub const OVER_COPIES_IMPORTED_CODE: &str = "rt-over-copies-imported";
 
 /// The code of their bytes (`Metrics::over_copy_bytes_imported`).
 pub const OVER_COPY_BYTES_IMPORTED_CODE: &str = "rt-over-copy-bytes-imported";
+
+/// The code of the over-copies' bytes of a texture whose buffer's bytes are in Shared memory, an
+/// imported block's among them (`Metrics::over_copy_bytes_shared`), an amount on the counts line
+/// ([`fold_metrics`]; the module's docs, "Its over-copies").
+pub const OVER_COPY_BYTES_SHARED_CODE: &str = "rt-over-copy-bytes-shared";
+
+/// The code of the over-copies' bytes of a texture whose buffer's bytes are in Private memory,
+/// an exported block's among them (`Metrics::over_copy_bytes_private`), an amount on the counts
+/// line ([`fold_metrics`]): the rest of [`OVER_COPY_BYTES_CODE`]'s, past these and the Shared
+/// ones ([`OVER_COPY_BYTES_SHARED_CODE`]), are over a Managed buffer's device copy.
+pub const OVER_COPY_BYTES_PRIVATE_CODE: &str = "rt-over-copy-bytes-private";
 
 /// The code of the over-copies of a kind rt kept none of, its 256 kinds being full
 /// (`Metrics::over_copies_unkept_kind`), an amount on the counts line ([`fold_metrics`]): the
@@ -1224,9 +1241,10 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// their cause, the submit thread's barriers, the Managed overs' releases that owed a copy
 /// back and the copies back taken for them, the images' moves out of their home layout, the
 /// over-copies' batches, the textures copied over made and gone by their copies, the exported
-/// surfaces' release waits and merged release points, and the `VkPipeline`s linked from graphics
-/// pipeline libraries and the libraries made.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 92;
+/// surfaces' release waits and merged release points, the `VkPipeline`s linked from graphics
+/// pipeline libraries and the libraries made, and the over-copies' bytes over Shared memory and
+/// over Private memory.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 94;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1605,8 +1623,9 @@ fn over_copy_kind_line(
 /// textures copied over made ([`TEXTURES_COPIED_OVER_MADE_CODE`]) and gone, by their copies
 /// ([`TEXTURES_COPIED_OVER_GONE_CODES`]), the exported surfaces' release waits
 /// ([`SURFACE_RELEASE_WAITS_CODE`]) and merged release points ([`SURFACE_RELEASE_MERGES_CODE`]),
-/// and the `VkPipeline`s linked from graphics pipeline libraries ([`PIPELINES_LINKED_CODE`]) and
-/// the libraries made ([`LIBRARIES_MADE_CODE`]).
+/// the `VkPipeline`s linked from graphics pipeline libraries ([`PIPELINES_LINKED_CODE`]) and the
+/// libraries made ([`LIBRARIES_MADE_CODE`]), and the over-copies' bytes over Shared memory
+/// ([`OVER_COPY_BYTES_SHARED_CODE`]) and over Private memory ([`OVER_COPY_BYTES_PRIVATE_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -1772,6 +1791,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (SURFACE_RELEASE_MERGES_CODE, m.surface_release_merges),
         (PIPELINES_LINKED_CODE, m.pipelines_linked),
         (LIBRARIES_MADE_CODE, m.libraries_made),
+        (OVER_COPY_BYTES_SHARED_CODE, m.over_copy_bytes_shared),
+        (OVER_COPY_BYTES_PRIVATE_CODE, m.over_copy_bytes_private),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -4144,8 +4165,9 @@ mod tests {
     /// idle allocations freed by their cause, the submit thread's barriers, the Managed overs'
     /// releases that owed a copy back and the copies back taken for them, the images' moves out of
     /// their home layout, the over-copies' batches, the textures copied over made and gone by
-    /// their copies, the exported surfaces' release waits and merged release points, and the
-    /// `VkPipeline`s linked from graphics pipeline libraries and the libraries made.
+    /// their copies, the exported surfaces' release waits and merged release points, the
+    /// `VkPipeline`s linked from graphics pipeline libraries and the libraries made, and the
+    /// over-copies' bytes over Shared memory and over Private memory.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
         let codes = [
@@ -4262,6 +4284,8 @@ mod tests {
             SURFACE_RELEASE_MERGES_CODE,
             PIPELINES_LINKED_CODE,
             LIBRARIES_MADE_CODE,
+            OVER_COPY_BYTES_SHARED_CODE,
+            OVER_COPY_BYTES_PRIVATE_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -4357,6 +4381,7 @@ mod tests {
         m.surface_release_merges = 1;
         m.pipelines_linked = 3;
         m.libraries_made = 2;
+        m.over_copy_bytes_shared = 4096;
         let mut folded = [0; FOLDED_METRICS];
         fold(&mut folded, folded_counts(&m));
         m.over_copies = 3;
@@ -4459,6 +4484,8 @@ mod tests {
         m.surface_release_merges = 1;
         m.pipelines_linked = 3 + 5;
         m.libraries_made = 2 + 4;
+        m.over_copy_bytes_shared = 4096 + 4096;
+        m.over_copy_bytes_private = 4096;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let after = counts();
@@ -4472,7 +4499,7 @@ mod tests {
                 21, 17, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246,
                 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10, 20_480, 1, 5,
                 1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310,
-                20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6
+                20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6, 8192, 4096
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
