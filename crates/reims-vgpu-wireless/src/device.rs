@@ -1,5 +1,20 @@
 //! The device: the chip's registers, RAM and rings behind one lock, over the host's DMA and
 //! interrupt ([`Host`]).
+//!
+//! What the device holds for the driver is bounded by what it announces, so a driver that posts
+//! and never takes grows none of it past that:
+//! - the answer buffers and the event buffers the driver posts, at most
+//!   [`rings::MAX_RECEIVE_BUFFERS`] of each (no event is sent yet, so event buffers are only
+//!   held);
+//! - the answers waiting for an answer buffer, at most as many as the answer buffers it holds;
+//! - the completions waiting for room in their ring, at most as many as the ring's items, as the
+//!   driver described it.
+//!
+//! Past its bound, a buffer, answer or completion is dropped and counted in the request log, as
+//! `answer buffer dropped`, `event buffer dropped`, `answer dropped` or `completion dropped on
+//! the control complete ring` (and the other two rings' names): a dropped buffer is never
+//! written, a dropped answer's request is accepted and never answered, and a dropped completion
+//! is never written into its ring.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -212,10 +227,12 @@ struct Chip {
     waiting: [VecDeque<Vec<u8>>; 3],
     /// The flow rings, by ID.
     flows: BTreeMap<u16, Ring>,
+    /// The answer buffers the driver posted, at most [`rings::MAX_RECEIVE_BUFFERS`].
     answer_buffers: VecDeque<Posted>,
+    /// The event buffers the driver posted, at most [`rings::MAX_RECEIVE_BUFFERS`].
     event_buffers: VecDeque<Posted>,
     /// Answers waiting for an answer buffer: the request's interface, transaction and command,
-    /// and the answer.
+    /// and the answer; at most [`rings::MAX_RECEIVE_BUFFERS`].
     unanswered: VecDeque<(u8, u16, u32, crate::firmware::Answer)>,
     /// Host DMA refusals.
     dma_refusals: u64,
@@ -412,12 +429,20 @@ impl Chip {
             Kind::ControlRequest => self.control(interface, request, item, host),
             Kind::AnswerBuffer => {
                 self.firmware.requests.note(kind.name(), 0);
-                self.answer_buffers.push_back(posted(request, item));
-                self.answer(host);
+                if self.answer_buffers.len() < most_held() {
+                    self.answer_buffers.push_back(posted(request, item));
+                    self.answer(host);
+                } else {
+                    self.firmware.requests.note("answer buffer dropped", 0);
+                }
             }
             Kind::EventBuffer => {
                 self.firmware.requests.note(kind.name(), 0);
-                self.event_buffers.push_back(posted(request, item));
+                if self.event_buffers.len() < most_held() {
+                    self.event_buffers.push_back(posted(request, item));
+                } else {
+                    self.firmware.requests.note("event buffer dropped", 0);
+                }
             }
             Kind::ReceiveBuffer => self.firmware.requests.note(kind.name(), 0),
             Kind::FlowRingCreate => {
@@ -499,8 +524,12 @@ impl Chip {
         put_u32(&mut accepted, field::ANSWER_COMMAND, command);
         accepted.resize(24, 0);
         self.post(CommonRing::ControlComplete, accepted);
-        self.unanswered
-            .push_back((interface, transaction, command, answer));
+        if self.unanswered.len() < most_held() {
+            self.unanswered
+                .push_back((interface, transaction, command, answer));
+        } else {
+            self.firmware.requests.note("answer dropped", 0);
+        }
         self.answer(host);
     }
 
@@ -536,12 +565,20 @@ impl Chip {
         }
     }
 
-    /// Queues a completion on `ring`; [`Chip::flush`] writes it.
+    /// Queues a completion on `ring`, where fewer than the ring's items wait; [`Chip::flush`]
+    /// writes it.
     fn post(&mut self, ring: CommonRing, item: Vec<u8>) {
+        let room = usize::from(rings::common(&self.memory, ring).max_items);
         if let Some(i) = COMPLETIONS.iter().position(|r| *r == ring)
             && let Some(q) = self.waiting.get_mut(i)
         {
-            q.push_back(item);
+            if q.len() < room {
+                q.push_back(item);
+            } else {
+                self.firmware
+                    .requests
+                    .note(&format!("completion dropped on the {} ring", ring.name()), 0);
+            }
         }
     }
 
@@ -604,6 +641,12 @@ impl Chip {
         }
         self.dma_refusals = self.dma_refusals.saturating_add(1);
     }
+}
+
+/// The most answer buffers, event buffers and waiting answers the device holds: the most receive
+/// buffers it announces.
+fn most_held() -> usize {
+    usize::from(rings::MAX_RECEIVE_BUFFERS)
 }
 
 /// A buffer post's buffer.

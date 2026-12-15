@@ -135,6 +135,17 @@ impl CommonRing {
         CommonRing::ReceivedComplete,
     ];
 
+    /// Its name in the request log.
+    pub fn name(self) -> &'static str {
+        match self {
+            CommonRing::Control => "control",
+            CommonRing::ReceiveBuffers => "receive buffers",
+            CommonRing::ControlComplete => "control complete",
+            CommonRing::SentComplete => "sent complete",
+            CommonRing::ReceivedComplete => "received complete",
+        }
+    }
+
     fn index(self) -> u32 {
         match self {
             CommonRing::Control => 0,

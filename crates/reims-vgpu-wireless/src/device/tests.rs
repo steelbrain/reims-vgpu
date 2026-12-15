@@ -394,3 +394,87 @@ fn reset_keeps_the_counts() {
     assert!(!d.firmware_up());
     assert!(d.requests().contains(&("doorbell 1".to_owned(), 1)));
 }
+
+fn event_buffer_post(request: u32) -> Vec<u8> {
+    let mut item = answer_buffer_post(request);
+    item[0] = 0x0d;
+    item
+}
+
+/// Writes `items` into the control ring from slot `from` on, moves its write index past them and
+/// rings the doorbell; answers the slot after the last.
+fn submit_all(d: &Device, host: &FakeHost, from: u16, items: &[Vec<u8>]) -> u16 {
+    let mut slot = from;
+    for item in items {
+        submit(host, slot, item);
+        slot = (slot + 1) % ITEMS;
+    }
+    d.write(Bar::Memory, u64::from(SUBMISSION_WRITE), u64::from(slot), 4);
+    d.write(Bar::Registers, 0x2000 + 0x140, 1, 4);
+    slot
+}
+
+/// The device holds at most as many answer buffers, and as many event buffers, as the receive
+/// buffers it announces: a driver that posts more than it uses gets the rest dropped and counted
+#[test]
+fn posted_buffers_past_the_most_held_are_dropped() {
+    let (d, host) = device();
+    bring_up(&d, 64);
+    set_up_rings(&d);
+    let most = usize::from(rings::MAX_RECEIVE_BUFFERS);
+    let mut slot = 0;
+    for round in 0..40u32 {
+        let batch: Vec<Vec<u8>> = (0..15u32)
+            .map(|i| {
+                let n = round * 15 + i;
+                if n % 2 == 0 {
+                    answer_buffer_post(n)
+                } else {
+                    event_buffer_post(n)
+                }
+            })
+            .collect();
+        slot = submit_all(&d, &host, slot, &batch);
+    }
+    let chip = d.chip.lock();
+    assert_eq!(chip.answer_buffers.len(), most);
+    assert_eq!(chip.event_buffers.len(), most);
+    drop(chip);
+    let requests = d.requests();
+    let dropped = u64::try_from(300 - most).unwrap();
+    assert!(requests.contains(&("answer buffer dropped".to_owned(), dropped)));
+    assert!(requests.contains(&("event buffer dropped".to_owned(), dropped)));
+}
+
+/// Answers wait for answer buffers, at most as many as the buffers the device holds, and
+/// completions wait for room in their ring, at most as many as the ring holds: a driver that
+/// never posts an answer buffer nor reads its completions gets the rest dropped and counted
+#[test]
+fn answers_and_completions_past_their_bounds_are_dropped() {
+    let (d, host) = device();
+    bring_up(&d, 64);
+    set_up_rings(&d);
+    host.put(REQUEST_BUFFER, b"ver\0");
+    let most = usize::from(rings::MAX_RECEIVE_BUFFERS);
+    let mut slot = 0;
+    for round in 0..20u32 {
+        let batch: Vec<Vec<u8>> = (0..15u32)
+            .map(|i| control_request(round * 15 + i, 262, 0, b"ver\0"))
+            .collect();
+        slot = submit_all(&d, &host, slot, &batch);
+    }
+    let chip = d.chip.lock();
+    assert_eq!(chip.unanswered.len(), most);
+    // Fifteen accepted completions in the ring, sixteen waiting for room.
+    assert_eq!(chip.waiting[0].len(), usize::from(ITEMS));
+    drop(chip);
+    assert_eq!(
+        d.read(Bar::Memory, u64::from(rings::COMPLETION_WRITE), 2),
+        15
+    );
+    let requests = d.requests();
+    let dropped = u64::try_from(300 - most).unwrap();
+    assert!(requests.contains(&("answer dropped".to_owned(), dropped)));
+    let name = String::from("completion dropped on the control complete ring");
+    assert!(requests.contains(&(name, 300 - 15 - u64::from(ITEMS))));
+}
