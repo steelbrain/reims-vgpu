@@ -372,12 +372,12 @@ fn legacy_only_r_refuses_the_guests_advertising_with_one_line() {
 }
 
 /// The guest's commands of the host's state, LE's among them, are refused with Command
-/// Disallowed; its SCO and ISO data are dropped. The host's scan enable goes onto R's merged
-/// scan: its parameters, then its enable.
+/// Disallowed (its Reset, its own view's, is not one of them); its SCO and ISO data are
+/// dropped. The host's scan enable goes onto R's merged scan: its parameters, then its enable.
 #[test]
 fn guest_commands_of_the_hosts_state_are_refused() {
     let mut a = arbiter();
-    for op in [0x202e_u16, 0x0c03, 0x0c13, 0x0401] {
+    for op in [0x202e_u16, 0x0c13, 0x0401] {
         a.input(End::Guest, &command(op, &[0]));
         assert!(a.next_packet(End::Real).is_none(), "{op:#06x}");
         let got = drain(&mut a, End::Guest);

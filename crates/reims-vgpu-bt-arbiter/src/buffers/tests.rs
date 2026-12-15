@@ -129,3 +129,27 @@ fn creates_and_connectable_advertising_connect() {
     assert!(!connects(0x2036, &[1, 0x12, 0x00]));
     assert!(!connects(0x200c, &[1, 0]));
 }
+
+/// A link its stack's Reset ended stays, forgotten, until its end frees it: its Disconnect is
+/// given once, to that stack alone, and a link R makes again on its handle is a new one.
+#[test]
+fn a_forgotten_link_is_disconnected_once() {
+    let mut b = Buffers::new(Shares::split(8, 8), 16);
+    b.opened(1, true).unwrap();
+    b.opened(2, true).unwrap();
+    assert!(!b.forget(9, Stack::Guest), "no such link");
+    assert!(b.forget(1, Stack::Guest));
+    assert!(b.forgotten(1));
+    assert!(!b.forgotten(2));
+    assert_eq!(b.to_disconnect(Stack::Host), None);
+    assert_eq!(b.to_disconnect(Stack::Guest), Some(1));
+    assert_eq!(b.to_disconnect(Stack::Guest), None, "once");
+    assert!(b.forget(1, Stack::Guest));
+    assert_eq!(b.to_disconnect(Stack::Guest), None, "still once");
+    b.opened(1, true).unwrap();
+    assert!(!b.forgotten(1), "a new link on its handle");
+    assert!(b.forget(1, Stack::Guest));
+    b.closed(1);
+    assert!(!b.forgotten(1));
+    assert_eq!(b.handles().collect::<Vec<_>>(), vec![2]);
+}

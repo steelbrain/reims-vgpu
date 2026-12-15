@@ -18,6 +18,8 @@
 //!   another stack's handle never reaches R, and R's events and data for a handle go to its
 //!   owner alone;
 //! - the host owns R's single-valued state and all of BR/EDR; the guest gets LE alone;
+//! - each stack's Reset resets that stack's view alone, and R never sees one: the stack's links
+//!   end, and what else it has on R is undone, while the other stack's stays as it was;
 //! - the LE state both stacks use is shared: R has one create at a time, the host's first and
 //!   the guest's cancelled for it after a second; R's advertising sets are split between the
 //!   stacks ([`adv`]), and R's peripheral connections go to the set's owner; each stack gets

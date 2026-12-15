@@ -369,6 +369,7 @@ impl Arbiter {
             on_r: false,
             cancelling: false,
             dropped: false,
+            reset: false,
         });
         if !self.script(stack, steps) {
             self.create_failed(stack, hci::COMMAND_DISALLOWED);
@@ -607,6 +608,7 @@ impl Arbiter {
     pub(super) fn effects(&mut self, step: &Step, failed: bool) {
         self.scan_effects(step, failed);
         self.list_effects(step, failed);
+        self.classic_effects(step, failed);
         let c = &step.command;
         let p = &c.params;
         let on = u8_at(p, 0) != 0;
@@ -660,10 +662,14 @@ impl Arbiter {
         }
     }
 
-    /// Gives `handle` to `stack`, counting a handle that cannot be given.
+    /// Gives `handle` to `stack`, counting a handle that cannot be given; a link made for a
+    /// stack that resets is forgotten ([`super::reset`]).
     fn give(&mut self, handle: u16, stack: Stack) {
         if self.owners.give(handle, stack).is_err() {
             self.counts.note(HANDLE_NOT_GIVEN);
+        }
+        if self.resetting(stack) {
+            self.forget(handle, stack);
         }
     }
 
@@ -684,8 +690,9 @@ impl Arbiter {
                     params,
                 };
                 let handle = super::handle_of(&event);
-                let to = handle.map_or(Stack::Host, |h| self.owners.owner(h));
-                self.deliver_le(to, &event.params);
+                if let Some(to) = handle.map_or(Some(Stack::Host), |h| self.to_of(h)) {
+                    self.deliver_le(to, &event.params);
+                }
             }
         }
     }
@@ -708,6 +715,15 @@ impl Arbiter {
             self.opened(handle, true);
         }
         if let Some(k) = self.ends_create(status, central) {
+            if k.reset {
+                // Its stack's Reset cancelled it: the stack hears nothing of it, and a link it
+                // made ends ([`super::reset`]).
+                if status == hci::SUCCESS {
+                    self.give(handle, k.stack);
+                    self.forget(handle, k.stack);
+                }
+                return self.finish_create();
+            }
             if k.cancelling && status == hci::UNKNOWN_CONNECTION {
                 // The arbiter's cancel: the stack's create waits again, unless the stack
                 // cancelled it meanwhile.

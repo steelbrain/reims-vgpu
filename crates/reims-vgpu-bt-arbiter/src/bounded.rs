@@ -198,6 +198,11 @@ impl<K: Ord, V> Table<K, V> {
         self.map.iter()
     }
 
+    /// Its entries, by key, each value to change.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
+        self.map.iter_mut()
+    }
+
     /// Keeps only the entries `keep` says yes to.
     pub fn retain(&mut self, keep: impl FnMut(&K, &mut V) -> bool) {
         self.map.retain(keep);

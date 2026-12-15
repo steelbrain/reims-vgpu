@@ -17,6 +17,9 @@
 //! A stack's packet past its share, or on a handle with no link, never reaches R: a stack that
 //! counts as a host does sends none. The links table holds at most one entry for each valid
 //! handle ([`crate::owners::MAX_OWNED`]), and each link's count at most its stack's share.
+//!
+//! A link its stack's Reset ended is kept, forgotten, until R's Disconnection Complete frees
+//! it: its packets on R still count against its stack's share, as R frees them only then.
 
 use crate::arbiter::Stack;
 use crate::bounded::{Full, Table};
@@ -109,11 +112,13 @@ pub fn connects(opcode: u16, params: &[u8]) -> bool {
     }
 }
 
-/// A link: whether it is LE's, and the packets its stack has on R for it.
+/// A link: whether it is LE's, the packets its stack has on R for it, and, where its stack's
+/// Reset ended it, that stack and whether the link's Disconnect went to R.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Link {
     le: bool,
     on_r: u16,
+    forgotten: Option<(Stack, bool)>,
 }
 
 /// Why a stack's packet did not go to R.
@@ -147,9 +152,15 @@ impl Buffers {
         self.shares
     }
 
-    /// R made a link on `handle`, LE's where `le` says, with no packet on R.
+    /// R made a link on `handle`, LE's where `le` says, with no packet on R. R gives a handle
+    /// again only once its link ended, so a link it held is gone.
     pub fn opened(&mut self, handle: u16, le: bool) -> Result<(), Full> {
-        self.links.insert(handle, Link { le, on_r: 0 })?;
+        let link = Link {
+            le,
+            on_r: 0,
+            forgotten: None,
+        };
+        self.links.insert(handle, link)?;
         Ok(())
     }
 
@@ -180,6 +191,37 @@ impl Buffers {
         let link = self.links.get_mut(&handle).ok_or(Refusal::NoLink)?;
         link.on_r = link.on_r.saturating_add(1);
         Ok(())
+    }
+
+    /// The handles of R's links.
+    pub fn handles(&self) -> impl Iterator<Item = u16> + '_ {
+        self.links.iter().map(|(h, _)| *h)
+    }
+
+    /// `stack`'s Reset ended `handle`'s link: false where R has no such link.
+    pub fn forget(&mut self, handle: u16, stack: Stack) -> bool {
+        let Some(l) = self.links.get_mut(&handle) else {
+            return false;
+        };
+        if l.forgotten.is_none() {
+            l.forgotten = Some((stack, false));
+        }
+        true
+    }
+
+    /// Whether `handle`'s link was forgotten.
+    pub fn forgotten(&self, handle: u16) -> bool {
+        self.links
+            .get(&handle)
+            .is_some_and(|l| l.forgotten.is_some())
+    }
+
+    /// A link `stack` forgot whose Disconnect has not gone to R, marked as gone.
+    pub fn to_disconnect(&mut self, stack: Stack) -> Option<u16> {
+        let mut links = self.links.iter_mut();
+        let (handle, link) = links.find(|(_, l)| l.forgotten == Some((stack, false)))?;
+        link.forgotten = Some((stack, true));
+        Some(*handle)
     }
 
     /// R completed `n` of `handle`'s packets.

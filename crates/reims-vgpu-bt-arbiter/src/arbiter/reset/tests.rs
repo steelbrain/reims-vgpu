@@ -1,0 +1,366 @@
+use super::POWER_OFF;
+use crate::arbiter::{Arbiter, Config, End, Stack};
+use crate::conn::DEFAULT_MASK;
+use crate::hci;
+use crate::rig::Rig;
+use crate::virt::{Caps, Peer};
+
+/// The guest's identity: a static random address.
+const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
+/// Peers on the air, over LE.
+const KEYBOARD: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xc6];
+const PHONE: [u8; 6] = [0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6];
+const WATCH: [u8; 6] = [0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6];
+const BEACON: [u8; 6] = [0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6];
+/// Peers over BR/EDR.
+const HEADSET: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
+const SPEAKER: [u8; 6] = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26];
+
+/// The arbiter with the guest's identity over R with the default capabilities, its init ended,
+/// both stacks asking for every LE event.
+fn rig() -> Rig {
+    let config = Config {
+        guest_address: Some(GUEST),
+        ..Config::default()
+    };
+    let mut rig = Rig::with(config, Caps::default());
+    rig.settle();
+    assert_eq!(rig.host(0x2001, &[0xff; 8]), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2001, &[0xff; 8]), vec![0]);
+    rig
+}
+
+/// LE Extended Create Connection's parameters: one PHY, the rest the specification's typical.
+fn ext_create(policy: u8, own: u8, kind: u8, peer: [u8; 6]) -> Vec<u8> {
+    let mut p = vec![policy, own, kind];
+    p.extend_from_slice(&peer);
+    p.push(0x01);
+    p.extend_from_slice(&[
+        0x60, 0, 0x60, 0, 0x18, 0, 0x28, 0, 0, 0, 0x48, 0, 0, 0, 0, 0,
+    ]);
+    p
+}
+
+/// LE Set Extended Scan Parameters' for a passive scan on LE 1M, filter policy 0.
+fn ext_scan() -> Vec<u8> {
+    vec![0, 0, 0x01, 0, 0x60, 0, 0x30, 0]
+}
+
+/// LE Set Extended Advertising Parameters' for connectable set 0, no filter.
+fn set_params() -> Vec<u8> {
+    let mut p = vec![0, 0x13, 0x00];
+    p.extend_from_slice(&[0xa0, 0, 0, 0xa0, 0, 0, 0x07, 0, 0]);
+    p.extend_from_slice(&[0; 6]);
+    p.extend_from_slice(&[0, 0x7f, 1, 0, 1, 0, 0]);
+    p
+}
+
+/// An accept list command's parameters for public address `address`.
+fn entry(address: [u8; 6]) -> Vec<u8> {
+    let mut p = vec![0x00];
+    p.extend_from_slice(&address);
+    p
+}
+
+/// [`rig`] where each stack has a link of its own, made by its create (the host's to its
+/// keyboard, the guest's to its phone), with their handles.
+fn linked() -> (Rig, u16, u16) {
+    let mut rig = rig();
+    rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    let toward_keyboard = ext_create(0, 0, 0, KEYBOARD);
+    assert_eq!(rig.host(0x2043, &toward_keyboard), vec![0]);
+    rig.tick();
+    let host = rig.le_events(Stack::Host);
+    assert_eq!((host[0][0], host[0][1]), (0x29, 0), "{host:02x?}");
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    rig.tick();
+    let guest = rig.le_events(Stack::Guest);
+    assert_eq!((guest[0][0], guest[0][1]), (0x29, 0), "{guest:02x?}");
+    let (h, g) = (hci::handle_at(&host[0], 2), hci::handle_at(&guest[0], 2));
+    (rig, h, g)
+}
+
+/// `stack` scans passively and advertises on a set of its own.
+fn scan_and_advertise(rig: &mut Rig, stack: Stack) {
+    assert_eq!(rig.send(stack, 0x2041, &ext_scan()), vec![0]);
+    assert_eq!(rig.send(stack, 0x2042, &[1, 0, 0, 0, 0, 0]), vec![0]);
+    assert_eq!(rig.send(stack, 0x2036, &set_params())[0], 0);
+    assert_eq!(rig.send(stack, 0x2039, &[1, 1, 0, 0, 0, 0]), vec![0]);
+}
+
+/// R7: the guest's Reset resets its own view alone, and R never sees it. The guest's link ends,
+/// its scan stops, its set goes from R, the entry it alone held leaves R's accept list, its
+/// address resolution goes off and its LE event mask is the default again; the guest hears
+/// only its Reset's answer, and nothing of its link after. The host's link, scan, set and
+/// entry stay as they were, and the host goes on hearing its reports.
+#[test]
+fn r7_a_guest_reset_leaves_the_hosts_link_and_scan() {
+    let (mut rig, host, guest) = linked();
+    assert_eq!(rig.send(Stack::Guest, 0x202d, &[1]), vec![0]);
+    for stack in [Stack::Host, Stack::Guest] {
+        assert_eq!(rig.send(stack, 0x2011, &entry(WATCH)), vec![0]);
+        scan_and_advertise(&mut rig, stack);
+    }
+    assert_eq!(rig.send(Stack::Guest, 0x2011, &entry(PHONE)), vec![0]);
+    let before = rig.r.commands.len();
+    rig.take_all(Stack::Host);
+    rig.take_all(Stack::Guest);
+    assert_eq!(rig.send(Stack::Guest, hci::RESET, &[]), vec![0]);
+    let heard = rig.take_all(Stack::Guest);
+    assert!(heard.is_empty(), "its Reset's answer alone: {heard:02x?}");
+    let sent = rig.r.commands[before..].to_vec();
+    assert!(!sent.contains(&hci::RESET), "{sent:04x?}");
+    assert!(!rig.r.links.contains_key(&guest));
+    assert!(rig.r.links.contains_key(&host));
+    assert!(rig.a.sets.of(Stack::Guest).is_empty());
+    assert!(rig.a.sets.any_enabled(Stack::Host));
+    assert_eq!(rig.a.accept.held_by(Stack::Guest), 0);
+    assert_eq!(rig.a.accept.held_by(Stack::Host), 1);
+    let removes = sent.iter().filter(|&&op| op == 0x2012).count();
+    assert_eq!(removes, 1, "the phone's entry alone: {sent:04x?}");
+    assert!(!*rig.a.resolution.get(Stack::Guest));
+    assert_eq!(*rig.a.masks.get(Stack::Guest), DEFAULT_MASK);
+    assert!(rig.r.scanning());
+    let beacon = Peer::beacon(0, BEACON, &[0x02, 0x01, 0x04]);
+    rig.r.air.peers.push(beacon);
+    rig.tick();
+    // The host's scan goes on; nothing of the guest's link reaches it.
+    let codes: Vec<u8> = rig.events(Stack::Host).iter().map(|e| e.code).collect();
+    assert!(codes.contains(&hci::LE_META), "{codes:02x?}");
+    assert!(!codes.contains(&hci::DISCONNECTION_COMPLETE));
+    let heard = rig.take_all(Stack::Guest);
+    assert!(heard.is_empty(), "nothing of its link: {heard:02x?}");
+    assert_eq!(rig.a.owners.given(guest), None, "its link's end freed it");
+    assert!(!rig.a.buffers.forgotten(guest));
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// The host's Reset resets the host's view alone, as the guest's does, and R never sees it:
+/// the host's link ends, its scan and set go, page and inquiry scan go off, the event filter is
+/// cleared and an inquiry ends; the guest's link, scan and set stay, and the guest goes on
+/// hearing its reports.
+#[test]
+fn a_host_reset_leaves_the_guests_link_and_scan() {
+    let (mut rig, host, guest) = linked();
+    for stack in [Stack::Host, Stack::Guest] {
+        scan_and_advertise(&mut rig, stack);
+    }
+    let before = rig.r.commands.len();
+    rig.take_all(Stack::Host);
+    rig.take_all(Stack::Guest);
+    assert_eq!(rig.host(hci::RESET, &[]), vec![0]);
+    let heard = rig.take_all(Stack::Host);
+    assert!(heard.is_empty(), "its Reset's answer alone: {heard:02x?}");
+    let sent = rig.r.commands[before..].to_vec();
+    assert!(!sent.contains(&hci::RESET), "{sent:04x?}");
+    for op in [0x0406, 0x0c1a, 0x0c05, 0x0402, 0x0404] {
+        assert!(sent.contains(&op), "{op:#06x}: {sent:04x?}");
+    }
+    assert!(!rig.r.links.contains_key(&host));
+    assert!(rig.r.links.contains_key(&guest));
+    assert!(rig.a.sets.of(Stack::Host).is_empty());
+    assert!(rig.a.sets.any_enabled(Stack::Guest));
+    let beacon = Peer::beacon(0, BEACON, &[0x02, 0x01, 0x04]);
+    rig.r.air.peers.push(beacon);
+    rig.tick();
+    let reports = rig.le_events(Stack::Guest);
+    assert!(!reports.is_empty(), "the guest's scan goes on");
+    let heard = rig.take_all(Stack::Host);
+    assert!(heard.is_empty(), "nothing of its link: {heard:02x?}");
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// The guest's create on R is cancelled at its Reset, and its completion goes to neither stack;
+/// R is free for the host's create after.
+#[test]
+fn a_guest_reset_cancels_its_create_on_r() {
+    let mut rig = rig();
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    assert!(rig.r.creating());
+    rig.take_all(Stack::Guest);
+    assert_eq!(rig.send(Stack::Guest, hci::RESET, &[]), vec![0]);
+    rig.tick();
+    assert!(!rig.r.creating());
+    let heard = rig.take_all(Stack::Guest);
+    assert!(heard.is_empty(), "{heard:02x?}");
+    assert!(rig.take_all(Stack::Host).is_empty());
+    rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
+    let toward_keyboard = ext_create(0, 0, 0, KEYBOARD);
+    assert_eq!(rig.host(0x2043, &toward_keyboard), vec![0]);
+    rig.tick();
+    let host = rig.le_events(Stack::Host);
+    assert_eq!((host[0][0], host[0][1]), (0x29, 0), "{host:02x?}");
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// An arbiter whose init of R ended, R scripted by the test.
+fn raw() -> Arbiter {
+    let mut rig = Rig::new(Caps::default());
+    rig.settle();
+    assert!(rig.a.ready());
+    rig.a
+}
+
+/// The H4 bytes of a command.
+fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
+    hci::Command {
+        opcode,
+        params: params.to_vec(),
+    }
+    .h4()
+}
+
+/// The H4 bytes of an event.
+fn event(code: u8, params: &[u8]) -> Vec<u8> {
+    hci::Event {
+        code,
+        params: params.to_vec(),
+    }
+    .h4()
+}
+
+/// The H4 bytes of an ACL packet on `handle` carrying `data`.
+fn acl(handle: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![hci::ACL];
+    out.extend_from_slice(&(handle | 0x2000).to_le_bytes());
+    out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// Every packet waiting for `end`.
+fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
+    std::iter::from_fn(|| a.next_packet(end)).collect()
+}
+
+/// The opcode of an H4 command packet.
+fn opcode(packet: &[u8]) -> u16 {
+    assert_eq!(packet[0], hci::COMMAND, "a command: {packet:02x?}");
+    u16::from_le_bytes([packet[1], packet[2]])
+}
+
+/// The opcodes of the commands in `sent`, in order.
+fn opcodes(sent: &[Vec<u8>]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for p in sent {
+        out.push(opcode(p));
+    }
+    out
+}
+
+/// R, scripted: answers each command waiting for it with success, by Command Status where a
+/// controller answers it so, and gives back the commands in order.
+fn answer_r(a: &mut Arbiter) -> Vec<Vec<u8>> {
+    let mut sent = Vec::new();
+    while let Some(p) = a.next_packet(End::Real) {
+        let op = opcode(&p);
+        let [lo, hi] = op.to_le_bytes();
+        let answer = if hci::answered_by_status(op) {
+            event(hci::COMMAND_STATUS, &[0, 1, lo, hi])
+        } else {
+            event(hci::COMMAND_COMPLETE, &[1, lo, hi, 0])
+        };
+        a.input(End::Real, &answer);
+        sent.push(p);
+    }
+    sent
+}
+
+/// Create Connection's parameters toward `peer`.
+fn create_connection(peer: [u8; 6]) -> Vec<u8> {
+    let mut p = peer.to_vec();
+    p.extend_from_slice(&[0x18, 0xcc, 0x01, 0x00, 0x00, 0x00, 0x01]);
+    p
+}
+
+/// The H4 bytes of R's Connection Complete with `status` for an ACL link to `peer` on
+/// `handle`.
+fn connection_complete(status: u8, handle: u16, peer: [u8; 6]) -> Vec<u8> {
+    let mut p = vec![status];
+    p.extend_from_slice(&handle.to_le_bytes());
+    p.extend_from_slice(&peer);
+    p.extend_from_slice(&[0x01, 0x00]);
+    event(hci::CONNECTION_COMPLETE, &p)
+}
+
+/// The H4 bytes of the arbiter's answer to a stack's Reset.
+fn reset_done() -> Vec<u8> {
+    event(hci::COMMAND_COMPLETE, &[1, 0x03, 0x0c, 0])
+}
+
+/// The host's Reset ends its classic link with reason 0x15 and cancels the classic Create
+/// Connection R took, before its BR/EDR state goes back; the host hears only its Reset's
+/// answer. The cancelled create's completion (Unknown Connection Identifier, as R ends a
+/// cancelled one) and the link's Disconnection Complete go to neither stack.
+#[test]
+fn the_hosts_reset_ends_its_link_and_cancels_its_classic_create() {
+    let mut a = raw();
+    a.input(End::Real, &connection_complete(0x00, 0x0040, SPEAKER));
+    a.input(End::Host, &command(0x0405, &create_connection(HEADSET)));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    a.input(End::Host, &command(hci::RESET, &[]));
+    let sent = answer_r(&mut a);
+    let ops = opcodes(&sent);
+    assert_eq!(ops, vec![0x0406, 0x0408, 0x0c1a, 0x0c05, 0x0402, 0x0404]);
+    assert_eq!(sent[0], command(0x0406, &[0x40, 0x00, POWER_OFF]));
+    assert_eq!(sent[1], command(0x0408, &HEADSET));
+    assert_eq!(drain(&mut a, End::Host), vec![reset_done()]);
+    a.input(End::Real, &connection_complete(0x02, 0x0000, HEADSET));
+    let ended = event(hci::DISCONNECTION_COMPLETE, &[0, 0x40, 0x00, 0x16]);
+    a.input(End::Real, &ended);
+    assert!(drain(&mut a, End::Host).is_empty());
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(a.buffers.len(), 0, "its end freed the link");
+}
+
+/// A link the host's cancelled classic create made, in the race with the cancel, goes to
+/// neither stack: it is disconnected with reason 0x15, R's events and data for it go nowhere,
+/// the host's data on it never reaches R, and its Disconnection Complete frees it.
+#[test]
+fn a_cancelled_classic_creates_late_link_reaches_neither_stack() {
+    let mut a = raw();
+    a.input(End::Host, &command(0x0405, &create_connection(HEADSET)));
+    answer_r(&mut a);
+    a.input(End::Host, &command(hci::RESET, &[]));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    a.input(End::Real, &connection_complete(0x00, 0x0041, HEADSET));
+    let sent = answer_r(&mut a);
+    assert_eq!(sent, vec![command(0x0406, &[0x41, 0x00, POWER_OFF])]);
+    let change = event(hci::ENCRYPTION_CHANGE, &[0, 0x41, 0x00, 1]);
+    a.input(End::Real, &change);
+    a.input(End::Real, &acl(0x0041, &[1]));
+    a.input(End::Host, &acl(0x0041, &[2]));
+    assert!(a.next_packet(End::Real).is_none());
+    let ended = event(hci::DISCONNECTION_COMPLETE, &[0, 0x41, 0x00, 0x16]);
+    a.input(End::Real, &ended);
+    assert!(drain(&mut a, End::Host).is_empty());
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert_eq!(a.buffers.len(), 0, "its end freed the link");
+}
+
+/// The host's classic create kept is one at most: a second that R took takes the first's
+/// place, so the host's Reset cancels the second alone, and the first's completion is the
+/// host's.
+#[test]
+fn the_hosts_second_classic_create_takes_the_firsts_place() {
+    let mut a = raw();
+    for peer in [SPEAKER, HEADSET] {
+        a.input(End::Host, &command(0x0405, &create_connection(peer)));
+        answer_r(&mut a);
+    }
+    a.input(End::Host, &command(hci::RESET, &[]));
+    let sent = answer_r(&mut a);
+    let ops = opcodes(&sent);
+    assert_eq!(ops, vec![0x0408, 0x0c1a, 0x0c05, 0x0402, 0x0404]);
+    assert_eq!(sent[0], command(0x0408, &HEADSET));
+    drain(&mut a, End::Host);
+    let first = connection_complete(0x00, 0x0040, SPEAKER);
+    a.input(End::Real, &first);
+    assert_eq!(drain(&mut a, End::Host), vec![first]);
+}

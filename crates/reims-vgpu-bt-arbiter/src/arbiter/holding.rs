@@ -95,12 +95,19 @@ impl Arbiter {
         }
     }
 
+    /// Whether `stack`'s write of what `u` names is refused as its own controller refuses it:
+    /// its own scanning, advertising or create uses it. A stack's Reset ends those uses, so its
+    /// writes while it resets are never refused for them ([`super::reset`]).
+    fn refuses_own_use(&self, stack: Stack, u: Use) -> bool {
+        !self.resetting(stack) && self.own_view_uses(stack, u)
+    }
+
     /// A stack's write of a list: refused here where its own use holds the list; else its
     /// entries' holders change, and R is written where it must be, in a hold of what the other
     /// stack has R do with the list.
     fn list_write(&mut self, stack: Stack, c: &Command, u: Use) {
         let op = c.opcode;
-        if self.own_view_uses(stack, u) {
+        if self.refuses_own_use(stack, u) {
             return self.reply(stack, op, hci::COMMAND_DISALLOWED);
         }
         // The plan's room first, so that a write refused for it leaves the lists as they were:
@@ -199,7 +206,7 @@ impl Arbiter {
         if c.params.is_empty() || on > 1 {
             return self.reply(stack, op, hci::INVALID_PARAMETERS);
         }
-        if self.own_view_uses(stack, Use::Resolution) {
+        if self.refuses_own_use(stack, Use::Resolution) {
             return self.reply(stack, op, hci::COMMAND_DISALLOWED);
         }
         *self.resolution.get_mut(stack) = on == 1;

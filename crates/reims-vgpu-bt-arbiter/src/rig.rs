@@ -150,6 +150,11 @@ impl Rig {
             .collect()
     }
 
+    /// Takes every packet `stack` received, answers and events alike, in order.
+    pub fn take_all(&mut self, stack: Stack) -> Vec<Vec<u8>> {
+        std::mem::take(self.inbox(stack))
+    }
+
     fn inbox(&mut self, stack: Stack) -> &mut Vec<Vec<u8>> {
         match stack {
             Stack::Host => &mut self.host,

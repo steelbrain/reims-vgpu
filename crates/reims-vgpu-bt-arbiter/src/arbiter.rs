@@ -54,6 +54,7 @@ use crate::scan;
 
 mod holding;
 mod le;
+mod reset;
 mod scanning;
 
 /// One of the arbiter's three ends.
@@ -414,6 +415,8 @@ struct Creating {
     cancelling: bool,
     /// Whether the stack cancelled it while the arbiter's cancel ran.
     dropped: bool,
+    /// Whether its stack's Reset cancelled it: its completion goes to neither stack.
+    reset: bool,
 }
 
 /// The arbiter.
@@ -502,6 +505,14 @@ pub struct Arbiter {
     /// Peripheral connections' completions without a set, each held until R's Advertising Set
     /// Terminated names its handle: at most one for each of R's sets.
     held: Table<u16, Vec<u8>>,
+    /// Each stack's Reset while it runs: its next phase ([`reset`]).
+    resets: PerStack<Option<usize>>,
+    /// The peer of the host's classic Create Connection that R took and has not completed: one
+    /// at most, a later one taking its place ([`reset`]).
+    classic_create: Option<[u8; 6]>,
+    /// The peer of the host's classic create its Reset cancelled, whose completion goes to
+    /// neither stack: one at most.
+    classic_cancelled: Option<[u8; 6]>,
     /// Advertising Set Terminated's that came before their connection's completion, by
     /// handle: at most one for each of R's sets.
     ended_first: Table<u16, (Stack, u8)>,
@@ -566,6 +577,9 @@ impl Arbiter {
             real_resolution: false,
             held: Table::new(0),
             ended_first: Table::new(0),
+            resets: PerStack::both(None),
+            classic_create: None,
+            classic_cancelled: None,
         };
         if !a.send(End::Real, ask) {
             a.refuse_r("R's queue had no room for the arbiter's init");
@@ -663,9 +677,15 @@ impl Arbiter {
         }
     }
 
-    /// Queues `packet` for `end`, or drops it whole and counts it where it does not fit.
+    /// Queues `packet` for `end`, or drops it whole and counts it where it does not fit. A
+    /// stack that resets hears nothing until its Reset is answered ([`reset`]).
     fn send(&mut self, end: End, packet: Vec<u8>) -> bool {
-        if self.out.get_mut(end).push(packet).is_ok() {
+        let resetting = match end {
+            End::Real => false,
+            End::Host => self.resetting(Stack::Host),
+            End::Guest => self.resetting(Stack::Guest),
+        };
+        if resetting || self.out.get_mut(end).push(packet).is_ok() {
             return true;
         }
         self.counts.note(match end {
@@ -704,7 +724,7 @@ impl Arbiter {
     /// ACL data from a stack: to R on a link of its own, within its share of R's buffers.
     fn stack_data(&mut self, stack: Stack, bytes: &[u8]) {
         let handle = hci::handle_at(bytes, 0);
-        if !self.owners.may_name(stack, handle) {
+        if !self.may_name(stack, handle) {
             return self.counts.note(match stack {
                 Stack::Host => "ACL data from H on a handle not its own, dropped",
                 Stack::Guest => "ACL data from G on a handle not its own, dropped",
@@ -742,9 +762,11 @@ impl Arbiter {
             )),
             _ if self.refused.is_some() => Some((hci::COMMAND_DISALLOWED, NOT_SHARED)),
             _ if Claims::reads(stack, opcode) => None,
+            // Each stack's Reset is its own view's ([`reset`]).
+            _ if opcode == hci::RESET => None,
             Class::Handle(at) => {
                 let handle = hci::handle_at(&command.params, at);
-                (!self.owners.may_name(stack, handle)).then_some((
+                (!self.may_name(stack, handle)).then_some((
                     hci::UNKNOWN_CONNECTION,
                     match stack {
                         Stack::Host => "a command from H on a handle not its own, refused",
@@ -906,6 +928,13 @@ impl Arbiter {
             if busy {
                 continue;
             }
+            if self.disconnect_forgotten(stack) {
+                return true;
+            }
+            if self.resetting(stack) {
+                self.reset_step(stack);
+                return true;
+            }
             if let Some(c) = self.queued.get_mut(stack).pop() {
                 self.plan(stack, c);
                 return true;
@@ -919,6 +948,9 @@ impl Arbiter {
         if let Some(reply) = self.own_answer(stack, &command) {
             self.send(stack.end(), reply);
             return;
+        }
+        if command.opcode == hci::RESET {
+            return self.start_reset(stack);
         }
         if hci::group(command.opcode) == hci::LE_GROUP && self.plan_le(stack, &command) {
             return;
@@ -1110,8 +1142,9 @@ impl Arbiter {
         match kind {
             hci::EVENT => self.event(Event::parse(bytes)),
             hci::ACL => {
-                let owner = self.owners.owner(hci::handle_at(bytes, 0));
-                self.send(owner.end(), h4::packet(kind, bytes));
+                if let Some(to) = self.to_of(hci::handle_at(bytes, 0)) {
+                    self.send(to.end(), h4::packet(kind, bytes));
+                }
             }
             hci::SCO | hci::ISO => {
                 self.send(End::Host, h4::packet(kind, bytes));
@@ -1136,12 +1169,12 @@ impl Arbiter {
             hci::COMMAND_STATUS => self.answered(event, 1, 2),
             hci::LE_META => self.le_event(event.params),
             hci::NUMBER_OF_COMPLETED_PACKETS => self.completed(&event.params),
+            hci::CONNECTION_COMPLETE => self.classic_completed(event),
             _ => {
                 let handle = handle_of(&event);
-                let to = handle.map_or(Stack::Host, |h| self.owners.owner(h));
-                let success = hci::u8_at(&event.params, 0) == hci::SUCCESS;
+                let to = handle.map_or(Some(Stack::Host), |h| self.to_of(h));
                 if event.code == hci::DISCONNECTION_COMPLETE
-                    && success
+                    && hci::u8_at(&event.params, 0) == hci::SUCCESS
                     && let Some(h) = handle
                 {
                     self.owners.free(h);
@@ -1149,15 +1182,9 @@ impl Arbiter {
                     self.held.remove(&h);
                     self.ended_first.remove(&h);
                 }
-                // A BR/EDR ACL link's Connection Complete: the status, the handle, the peer's
-                // address, then the link type, 0x01 for ACL (volume 4, part E, 7.7.3).
-                if event.code == hci::CONNECTION_COMPLETE
-                    && success
-                    && hci::u8_at(&event.params, 9) == 0x01
-                {
-                    self.opened(hci::handle_at(&event.params, 1), false);
+                if let Some(to) = to {
+                    self.send(to.end(), event.h4());
                 }
-                self.send(to.end(), event.h4());
             }
         }
     }
@@ -1181,9 +1208,10 @@ impl Arbiter {
         for pair in pairs.iter().take(n) {
             let handle = hci::handle_at(pair, 0);
             self.buffers.completed(handle, hci::u16_at(pair, 2));
-            let to = match self.owners.owner(handle) {
-                Stack::Host => &mut host,
-                Stack::Guest => &mut guest,
+            let to = match self.to_of(handle) {
+                Some(Stack::Host) => &mut host,
+                Some(Stack::Guest) => &mut guest,
+                None => continue,
             };
             to.extend_from_slice(pair);
             if let Some(k) = to.first_mut() {
