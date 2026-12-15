@@ -1778,7 +1778,10 @@ void test_texture_cpu_copies()
 // WindowServer's MetalTiledBacking makes one: a tile of a Shared backing buffer at the backing's
 // pitch, from a Managed descriptor. It is a texture over the buffer's bytes with the buffer's
 // storage (TEXTURE_FROM_BUFFER), whose CPU copies read and write the tile's bytes in the
-// buffer. What Metal's validation asserts at answers nil and posts nothing.
+// buffer. A Shared or a Private descriptor makes the same texture, as the AMD 5300M and the Intel
+// 630 under macOS 26.7.1 make it without Metal's validation layer. A buffer other than Shared,
+// of any of the three descriptors, and a tile past the buffer's bytes answer nil and post
+// nothing.
 void test_tiled_texture_over_backing()
 {
 	Fixture fx;
@@ -1836,14 +1839,33 @@ void test_tiled_texture_over_backing()
 	CHECK(memory[tileOffset + pitch] == static_cast<uint8_t>(tileOffset + pitch)); // beside it
 	CHECK(memory[tileOffset + pitch + 12] == static_cast<uint8_t>(tileOffset + pitch + 12));
 
-	// Metal's validation's rules: a descriptor other than Managed, and a tile past the
-	// buffer's bytes (offset + pitch x (height - 1) + the row's bytes), answer nil.
-	desc.storageMode = MTLStorageModeShared;
-	CHECK([tiled newTiledTextureWithDescriptor:desc offset:tileOffset bytesPerRow:pitch] == nil);
+	// A Shared or a Private descriptor makes the same texture, of the buffer's storage. (Kept
+	// alive, so no destroy is posted before the messages below.)
+	NSMutableArray<id<MTLTexture>> *kept = [NSMutableArray array];
+	for (MTLStorageMode asked : {MTLStorageModeShared, MTLStorageModePrivate}) {
+		desc.storageMode = asked;
+		id<MTLTexture> other = [tiled newTiledTextureWithDescriptor:desc
+		                                                     offset:tileOffset
+		                                                bytesPerRow:pitch];
+		CHECK(other != nil && other.storageMode == MTLStorageModeShared && other.buffer == buf &&
+		      other.bufferOffset == tileOffset && other.bufferBytesPerRow == pitch);
+		if (other != nil)
+			[kept addObject:other];
+		auto otherMade =
+		    expectMessage<RgfxTextureFromBuffer>(fx.ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+		CHECK(otherMade.buffer_obj_id == buf.rgfxObjId && otherMade.offset == tileOffset &&
+		      otherMade.bytes_per_row == pitch &&
+		      (otherMade.desc.options & MTLResourceStorageModeMask) ==
+		          MTLResourceStorageModeShared);
+		CHECK(ringEmpty(fx.ring));
+	}
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	desc.storageMode = MTLStorageModeManaged;
 #pragma clang diagnostic pop
+
+	// A tile past the buffer's bytes (offset + pitch x (height - 1) + the row's bytes), which
+	// Metal's validation asserts at, answers nil.
 	const NSUInteger last = memory.size() - (pitch + 3 * 4); // the last offset that fits
 	id<MTLTexture> atLast = [tiled newTiledTextureWithDescriptor:desc
 	                                                       offset:last
@@ -1929,11 +1951,27 @@ void test_tiled_texture_over_backing()
 	                                                        serializer:&fx.ser];
 #pragma clang diagnostic pop
 	CHECK(managed != nil);
+	RgfxBuffer *priv = [RgfxBuffer bufferWithLength:other.size()
+	                                        options:MTLResourceStorageModePrivate
+	                                         device:nil
+	                                     serializer:&fx.ser];
+	CHECK(priv != nil);
 	while (fx.ring.next(&h, &bytes)) {
 	}
-	CHECK([(id<RgfxMetalBufferInternals>)managed newTiledTextureWithDescriptor:desc
-	                                                                    offset:0
-	                                                               bytesPerRow:pitch] == nil);
+	// Of each descriptor that makes one over a Shared buffer.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	for (MTLStorageMode asked :
+	     {MTLStorageModeShared, MTLStorageModeManaged, MTLStorageModePrivate}) {
+#pragma clang diagnostic pop
+		desc.storageMode = asked;
+		for (RgfxBuffer *notShared : {managed, priv}) {
+			CHECK([(id<RgfxMetalBufferInternals>)notShared newTiledTextureWithDescriptor:desc
+			                                                                      offset:0
+			                                                                 bytesPerRow:pitch] ==
+			      nil);
+		}
+	}
 	CHECK(ringEmpty(fx.ring));
 	}
 }
@@ -2017,6 +2055,26 @@ void test_texture_over_buffer_names_its_creator()
 	[one getBytes:out bytesPerRow:12 fromRegion:MTLRegionMake2D(0, 0, 3, 2) mipmapLevel:0];
 	CHECK(std::memcmp(&out[16], in, 8) == 0);
 	CHECK(ringEmpty(fx.ring));
+	// A Shared or a Private descriptor's texture names the storage it asked, of the buffer's
+	// storage too.
+	NSMutableArray<id<MTLTexture>> *kept = [NSMutableArray array];
+	for (MTLStorageMode asked : {MTLStorageModeShared, MTLStorageModePrivate}) {
+		desc.storageMode = asked;
+		id<MTLTexture> other = [tiled newTiledTextureWithDescriptor:desc
+		                                                     offset:tileOffset
+		                                                bytesPerRow:pitch];
+		CHECK(other != nil && other.storageMode == MTLStorageModeShared);
+		if (other != nil)
+			[kept addObject:other];
+		auto otherMade = created(RGFX_TEXTURE_CREATOR_TILED, static_cast<uint16_t>(asked), 0);
+		CHECK((otherMade.desc.options & MTLResourceStorageModeMask) ==
+		      MTLResourceStorageModeShared);
+		CHECK(ringEmpty(fx.ring));
+	}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	desc.storageMode = MTLStorageModeManaged;
+#pragma clang diagnostic pop
 	// Where the host does not carry TEXTURE_DID_MODIFY_DATA, neither tells it.
 	fx.ser.setCarriesTextureDidModifyData(false);
 	[(id<RgfxMetalTextureInternals>)one didModifyData];

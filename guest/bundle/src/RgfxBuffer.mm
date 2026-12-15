@@ -1168,13 +1168,17 @@ RGFX_RESOURCE_SPI
 // no such texture. The validation asserts that the descriptor's storage is Managed, that the
 // buffer's is Shared, and that offset + bytesPerRow x (height - 1) + the row's bytes fit in the
 // buffer (a 1024 x 1024 RGBA32Float tile at a pitch of 61440 needs 62869504 bytes); any offset
-// and pitch past that pass (an offset of 4, a pitch of 4100). WindowServer's arguments pass. Not
-// measured: what the driver of a GPU with Managed storage answers, as no such GPU is on hand, nor
-// how Metal refuses what its validation asserts at: the bundle answers nil, logged once for each
-// rule, as it does for the linear form's. A descriptor of more than one level the AMD and the
-// Intel GPU make as a copy of the buffer's bytes with every level made from them, taken at its
-// first use and again at the first use after its didModifyData (RgfxTexture.mm), which no other
-// CPU write reaches and from which no GPU write reaches the buffer
+// and pitch past that pass (an offset of 4, a pitch of 4100). WindowServer's arguments pass.
+// Without the validation layer, the AMD 5300M and the Intel 630 under macOS 26.7.1 make one over
+// a Shared buffer from a Shared, a Managed or a Private descriptor, each answering storage Shared,
+// and none over a buffer of another storage. So does the bundle: it makes one from those three,
+// of the buffer's storage, and the message names the storage the descriptor asked where the kext
+// took TEXTURE_CREATOR. Not measured: a Memoryless descriptor, nor what Metal does with a tile
+// past the buffer's bytes without the validation layer: the bundle answers nil for each, logged
+// once for each rule, as it does for the linear form's. A descriptor of more than one level the
+// AMD and the Intel GPU make as a copy of the buffer's bytes with every level made from them,
+// taken at its first use and again at the first use after its didModifyData (RgfxTexture.mm),
+// which no other CPU write reaches and from which no GPU write reaches the buffer
 // (docs/graphics-kext/dgpu-oracle.md, Q11), as WindowServer asks under their feature profile (54 x
 // 54 and 64 x 60 BGRA8Unorm of 6 and 7 levels, over a 16384-byte Shared buffer at 256 bytes a
 // row) and Safari's CoreGraphics for its pictures, and so does the device: TEXTURE_FROM_BUFFER
@@ -1192,11 +1196,15 @@ RGFX_RESOURCE_SPI
 	}
 	// The descriptor's validation first, as by every form (Q11).
 	rgfxEndAtInvalidTextureDescriptor(descriptor, self.device);
-	if (descriptor.storageMode != MTLStorageModeManaged) {
+	const bool madeFromDescriptor = descriptor.storageMode == MTLStorageModeShared ||
+	                                descriptor.storageMode == MTLStorageModeManaged ||
+	                                descriptor.storageMode == MTLStorageModePrivate;
+	if (!madeFromDescriptor) {
 		static std::atomic<bool> logged{false};
 		if (!logged.exchange(true)) {
 			rgfxLogLine(@"RGFX: a tiled texture over buffer 0x%llx with descriptor storage %lu, not "
-			            @"Managed, which Metal's validation asserts at: answered nil",
+			            @"Shared, Managed or Private, which the x86 Macs were not seen to make: "
+			            @"answered nil",
 			            (unsigned long long)[self rgfxObjId], (unsigned long)descriptor.storageMode);
 		}
 		return nil;
