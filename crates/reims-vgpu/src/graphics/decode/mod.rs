@@ -16413,20 +16413,20 @@ lacks {part}"
     fn an_asked_pitch_names_its_form_size_row_and_offset_past_256() {
         let desc = RgfxTextureDescriptor {
             pixel_format: 80,
-            width: 2448,
-            height: 3264,
+            width: 1000,
+            height: 600,
             mipmap_level_count: 1,
             ..Default::default()
         };
-        let asked = asked_pitch("one level", &desc, 0x1_0040, 9984);
-        assert_eq!(asked, ("one level", 80, 2448, 3264, 9984, 0x40));
-        assert_eq!(asked, asked_pitch("one level", &desc, 0x40, 9984));
-        assert_ne!(asked, asked_pitch("linear", &desc, 0x40, 9984));
-        assert_ne!(asked, asked_pitch("one level", &desc, 0x40, 9792));
+        let asked = asked_pitch("one level", &desc, 0x1_0040, 4096);
+        assert_eq!(asked, ("one level", 80, 1000, 600, 4096, 0x40));
+        assert_eq!(asked, asked_pitch("one level", &desc, 0x40, 4096));
+        assert_ne!(asked, asked_pitch("linear", &desc, 0x40, 4096));
+        assert_ne!(asked, asked_pitch("one level", &desc, 0x40, 4000));
         assert_eq!(
             asked_pitch_line(asked),
             "a texture over a buffer asked, the first of its kind: form one level, pixel format \
-             80, 2448 by 3264, 9984 bytes a row, its offset 64 past a multiple of 256"
+             80, 1000 by 600, 4096 bytes a row, its offset 64 past a multiple of 256"
         );
     }
 }
