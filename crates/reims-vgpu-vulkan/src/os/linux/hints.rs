@@ -455,7 +455,11 @@ mod tests {
     /// started from one, run with the kernel's own slice
     #[test]
     fn a_thread_started_from_a_wake_path_thread_runs_with_the_kernels_slice() {
-        let kernels = std::thread::spawn(read_back).join().unwrap().sched_runtime;
+        let kernels = (std::thread::Builder::new().spawn(read_back))
+            .unwrap()
+            .join()
+            .unwrap()
+            .sched_runtime;
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("reims-vgpu.graphics-queue-0x2b".into())
@@ -494,11 +498,13 @@ mod tests {
     fn a_slice_the_host_gave_stays_on_a_thread_off_the_wake_path() {
         let host = 3 * WAKE_SLICE_NS;
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let given = set_slice(host).unwrap();
-            keep_kernel_slice();
-            tx.send((given, read_back())).unwrap();
-        });
+        std::thread::Builder::new()
+            .spawn(move || {
+                let given = set_slice(host).unwrap();
+                keep_kernel_slice();
+                tx.send((given, read_back())).unwrap();
+            })
+            .unwrap();
         let (given, kept) = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(given, host);
         assert_eq!(kept.sched_runtime, host);
