@@ -439,6 +439,7 @@ dependencies = [
  "reims-vgpu",
  "reims-vgpu-graphics",
  "reims-vgpu-vulkan",
+ "reims-vgpu-wireless",
  "tikv-jemallocator",
  "windows-sys",
 ]
@@ -511,6 +512,14 @@ dependencies = [
  "sdl3-sys",
  "sha2 0.10.9",
  "windows-sys",
+]
+
+[[package]]
+name = "reims-vgpu-wireless"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "parking_lot",
 ]
 
 [[package]]

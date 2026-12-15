@@ -11,7 +11,7 @@ AGENTS.md                   the rules for working on the repository
 Cargo.toml                  the Cargo workspace, with Cargo.lock,
                             rust-toolchain.toml, clippy.toml and
                             .cargo/config.toml
-crates/                     its seven crates (below), and reims-ctl, a
+crates/                     its eight crates (below), and reims-ctl, a
                             workspace of its own that links none of them
 xtask/                      cargo xtask (below)
 firmware/                   the reims-graphics device's option ROM: its UEFI
@@ -337,6 +337,7 @@ doc holds its area's ordering contracts and the measured platform facts it relie
 | `reims-vgpu-video` | `crates/reims-vgpu-video` | the reims-graphics device's video on the host, independent of the library and QEMU: `core` (what the video arms share), `codec` (the codecs above the hardware, in plain Rust), and on Linux `vaapi` (VA-API through libva) and `nvidia` (NVDEC and NVENC over the CUDA driver API), their libraries loaded at run time |
 | `reims-vgpu-video-conformance` | `crates/reims-vgpu-video/conformance` | the test streams' readers and writers the video examples use: MP4 in and out, and frames hashed as ffmpeg's `framemd5` does |
 | `reims-vgpu-graphics` | `crates/reims-vgpu-graphics` | the reims-graphics device (1234:5247, `docs/graphics-kext/design.md`): its wire format, whose C header (`include/reims_graphics_wire.h`) the guest's kext and option ROM include, and its host side |
+| `reims-vgpu-wireless` | `crates/reims-vgpu-wireless` | the Wi-Fi chip model the guest's own Wi-Fi driver drives (`rvg_wireless_device_*`, QEMU's `reims-wlan-pci`): its registers, its RAM and the firmware download into it, the rings it shares with the driver, and its firmware side's answers, counting every request by name; no threads, and nothing of the platform |
 | `xtask` | `xtask` | `cargo xtask`, below |
 
 ### Build and test
