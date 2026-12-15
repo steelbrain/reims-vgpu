@@ -3,8 +3,13 @@
 //! docs/graphics-kext/design.md, "Negotiated features"). A `TEXTURE_FROM_BUFFER` then carries an
 //! [`RgfxTextureFromBufferCreator`], and a `TEXTURE_DID_MODIFY_DATA` an
 //! [`RgfxTextureDidModifyDataCause`], each read by the message's size ([`creator_record`],
-//! [`modified_cause`]). The host makes each texture and carries out each message as it would
-//! without them: the records name what the guest did, and the counts line counts it.
+//! [`modified_cause`]). The record's creator picks the platform's form a texture is made by
+//! ([`Form::tiled`]): a tiled texture, of any level count, the tiled form, a copy of the buffer's
+//! rows taken at its first use and again after each `TEXTURE_DID_MODIFY_DATA`, as the x86 Macs
+//! make it; any other the public form. With no record, a texture of more than one level is
+//! tiled, which the tiled creator alone makes, and one of one level public. The cause changes
+//! nothing of how a message is carried out: the records name what the guest did, and the counts
+//! line counts it.
 //!
 //! **What is counted.** At each texture the platform makes over a buffer, by its [`Form`]:
 //! the make ([`FormCodes::made`]), whether it is of more than one level
@@ -45,9 +50,10 @@ pub(super) struct FormCodes {
     /// each an image of its own, which takes the buffer's bytes at its first use.
     pub(super) mipmapped: &'static str,
     /// Those of one level the platform laid in place over the buffer's bytes, which read and
-    /// write the bytes as they lie, `texture-over-buffer-in-place-<form>`; the others it copies
-    /// the bytes into and back at each command buffer that uses them (metal2vulkan-runtime's
-    /// `rt-over-copies`).
+    /// write the bytes as they lie, `texture-over-buffer-in-place-<form>`; the others of its
+    /// public form it copies the bytes into and back at each command buffer that uses them
+    /// (metal2vulkan-runtime's `rt-over-copies`). A tiled texture is never in place: its image
+    /// takes the bytes at its first use and after each `TEXTURE_DID_MODIFY_DATA`.
     pub(super) in_place: &'static str,
     /// The bytes of the buffer those in place lie over, an amount,
     /// `texture-over-buffer-in-place-bytes-<form>`.
@@ -389,6 +395,17 @@ impl Form {
             Some(Creator::Tiled) => Form::Tiled,
             Some(Creator::Surface) => Form::Surface,
             None => Form::Unnamed,
+        }
+    }
+
+    /// Whether a texture of this form and `levels` levels is made by the platform's tiled form:
+    /// a tiled one of any level count, and one with no record of more than one level, which the
+    /// tiled creator alone makes (`creator_record` refuses a public or surface one of more).
+    pub(super) fn tiled(self, levels: u32) -> bool {
+        match self {
+            Form::Tiled => true,
+            Form::Unnamed => levels > 1,
+            Form::Public | Form::Surface => false,
         }
     }
 

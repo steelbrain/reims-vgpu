@@ -1623,14 +1623,15 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         u64::from(self.rt().descriptor().depth)
     }
 
-    /// A tiled texture's, or a view's of one, next use takes the buffer's bytes again
-    /// (`super::tiled`). Nothing for any other: a texture over a buffer reads the buffer's bytes,
-    /// whose changes a Managed buffer's `didModifyRange:` names to rt.
+    /// rt's `Texture::did_modify_data`: a tiled texture's (rt's tiled form) next use committed
+    /// after the call takes the buffer's bytes again, its levels past the first made from them;
+    /// of a texture over a Managed buffer, rt's `did_modify_range` of its rows; nothing for any
+    /// other. A refusal of rt's is counted under its kind, and changes nothing.
     fn did_modify_data(&self) {
         let recorded_call = crate::recorder::rec_call!("didModifyData", self);
         crate::recorder::run(|| {
-            if let Some(tiled) = self.tiled() {
-                tiled.modified();
+            if let Err(error) = self.rt().did_modify_data() {
+                super::unbuilt::rt_refused("didModifyData", &error);
             }
         });
         crate::recorder::rec_done!(recorded_call, ());

@@ -205,9 +205,13 @@
 //! a two-plane surface of four of the five YCbCr formats rt holds as their planes, which rt makes
 //! over both planes ([`ycbcr_conversion`], which says where they stay unbuilt).
 //!
-//! **Tiled textures** (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): of a 2D texture of
-//! more than one level, a copy of the bytes, taken at its first use (`super::tiled`); of any other,
-//! the texture over the bytes `newTextureWithDescriptor:offset:bytesPerRow:` makes.
+//! **Tiled textures** (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): rt's tiled form
+//! (`Buffer::new_tiled_texture`), of one level or more, an image of its own that takes the
+//! buffer's rows at its first use and again at the first use after each `didModifyData` or
+//! `replaceRegion:` of its first level, its other levels made from the first at each take, as the
+//! x86 Macs' tiled texture is. A GPU write into it stays in the image. rt makes one over a Shared
+//! buffer and over a Managed one with no device copy, and refuses one over any other, as Metal
+//! answers nil there; nil, counted under rt's kind, where rt refuses it.
 //!
 //! **Linear textures** (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`): the
 //! texture over the bytes `newTextureWithDescriptor:offset:bytesPerRow:` makes, of a shape rt makes
@@ -267,7 +271,6 @@ use super::descriptor::rt_texture_descriptor;
 use super::device::RtDevice;
 use super::diag::{Call, ImportPath, InBuffer, Made, Shape};
 use super::texture::{self, RtTexture, refused_metal};
-use super::tiled::{self, Tiled};
 use super::unbuilt::{Unbuilt, refuse_create, rt_refused, rt_refused_create, rt_refused_nil};
 use super::{RtObj, RtPlatform, TextureFields};
 
@@ -529,9 +532,6 @@ pub(super) const READ_ONLY: u64 = 1 << 24;
 
 /// `MTLStorageModeManaged`, in the resource options' bits 4 to 7.
 const MANAGED: u64 = 1;
-
-/// `MTLTextureType2D`.
-const TEXTURE_TYPE_2D: u64 = 2;
 
 /// `id<MTLBuffer>` on metal2vulkan-runtime: rt's buffer and what the platform answers of it.
 pub struct RtBuffer {
@@ -3261,12 +3261,10 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         recorded_answer
     }
 
-    /// A 2D texture of more than one level: rt's texture of the descriptor, at an index as
-    /// `newTextureWithDescriptor:`'s, of the buffer's storage mode, which takes the bytes from
-    /// `offset`, rows `bytes_per_row` apart, at its first use and every level from them
-    /// (`super::tiled`); nil, counted, for rows Metal's validation stops (`tiled::bad_layout`).
-    /// Any other is the texture `newTextureWithDescriptor:offset:bytesPerRow:` makes, which rt
-    /// refuses for more than one level. Nil where rt refuses it, counted.
+    /// rt's tiled texture over the buffer's bytes from `offset`, rows `bytes_per_row` apart (rt's
+    /// `Buffer::new_tiled_texture`, the module's docs, "Tiled textures"), of any level count, at
+    /// an index as `newTextureWithDescriptor:`'s, of the buffer's storage mode. Nil where rt
+    /// refuses it, counted under rt's kind.
     fn new_tiled_texture(
         &self,
         descriptor: &RtObj<TextureFields>,
@@ -3282,31 +3280,20 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         );
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
-            let desc = descriptor.desc();
-            if desc.mipmap_level_count <= 1 || desc.texture_type != TEXTURE_TYPE_2D {
-                return Ok(self.texture(sel, descriptor, offset, bytes_per_row));
-            }
-            let (rt_device, length) = (self.device.rt(), self.length());
-            if let Some(why) = tiled::bad_layout(rt_device, &desc, length, offset, bytes_per_row) {
-                return Ok(refused_metal(sel, &why));
-            }
-            // A deferred buffer's memory first, which the take reads: nil where rt refuses it,
+            // A deferred buffer's memory first, which the takes read: nil where rt refuses it,
             // counted.
-            if self.made(Some(MemoryFor::Texture)).is_none() {
+            let Some(made) = self.made(Some(MemoryFor::Texture)) else {
                 return Ok(None);
-            }
-            let own =
-                |d: &rt::TextureDescriptor, index: Option<u32>| rt_device.new_texture(d, index);
+            };
+            let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
+                made.new_tiled_texture(d, index, offset, bytes_per_row)
+            };
             let held = (self.options, texture::STORAGE_BITS);
             let diag = |shape: &Shape| Made::new(Call::Tiled, shape);
-            let copied = self.copied.as_ref();
-            let made = texture::make_over(&self.device, sel, &desc, held, own, diag, copied);
-            if let Some(texture) = &made {
-                let tiled = Tiled::new(rt_device, texture.rt(), self, offset, bytes_per_row);
-                texture.set_tiled(tiled);
-            }
-            self.lies_under(made.as_ref(), &desc, offset, bytes_per_row);
-            Ok(made)
+            let (desc, copied) = (descriptor.desc(), self.copied.as_ref());
+            let texture = texture::make_over(&self.device, sel, &desc, held, over, diag, copied);
+            self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
+            Ok(texture)
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer

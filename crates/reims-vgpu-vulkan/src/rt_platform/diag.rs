@@ -217,8 +217,8 @@ pub enum Call {
     View,
     /// Over a buffer's bytes (`newTextureWithDescriptor:offset:bytesPerRow:`).
     OverBuffer,
-    /// A tiled texture of more than one level, which takes a buffer's bytes
-    /// (`newTiledTextureWithDescriptor:offset:bytesPerRow:`, `super::tiled`).
+    /// A tiled texture, rt's image of its own that takes a buffer's bytes at its first use and
+    /// after each announcement (`newTiledTextureWithDescriptor:offset:bytesPerRow:`).
     Tiled,
     /// In a heap (`newTextureWithDescriptor:offset:`).
     InHeap,

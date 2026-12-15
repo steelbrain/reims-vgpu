@@ -2537,9 +2537,13 @@ only where no negotiation can carry it.
   `replaceRegion:`; the texture's creator u32). Each record is read by the
   message's size: a message of its struct alone carries none, one past it by
   less than the record is malformed, as is a creator or cause the host does
-  not know, or a public or surface texture of more than one level. The host
-  makes each texture and carries out each message as it would without them;
-  it names the creator in the line of what a texture over a buffer asked
+  not know, or a public or surface texture of more than one level. The
+  record's creator picks the platform's form: a texture the tiled creator
+  made, of one level too, is the platform's tiled form (below); a public or
+  surface one is its public form; one with no record is tiled where it has
+  more than one level, which the tiled creator alone makes, and public
+  otherwise. A cause changes nothing of how its message is carried out. The
+  host names the creator in the line of what a texture over a buffer asked
   (`reims_vgpu::graphics::asked_pitch`) and counts each creator's textures,
   their asked storage modes, those over a heap's buffer, those the platform
   lays in place with their bytes, and their `TEXTURE_DID_MODIFY_DATA`s by
@@ -2902,10 +2906,13 @@ only where no negotiation can carry it.
 - Bit 36, `FEATURES_HI`'s bit 4, is `TEXTURE_DID_MODIFY_DATA`: ring 0 carries
   `TEXTURE_DID_MODIFY_DATA` (0x232, `RgfxTextureDidModifyData`, the texture's
   `ObjId`), the bundle's post of a mipmapped texture over a buffer's
-  `didModifyData` (SPI). Such a texture (`TEXTURE_FROM_BUFFER` of more than
-  one level) is a copy of the buffer's bytes with every level made from them,
-  taken at its first use, as the x86 Macs' (dgpu-oracle.md, Q11), and the
-  platform's `didModifyData` makes it take them again at its next use. The
+  `didModifyData` (SPI). A tiled texture (the platform's tiled form, above:
+  a `TEXTURE_FROM_BUFFER` the tiled creator made, or one of more than one
+  level with no record) is a copy of the buffer's bytes with every level made
+  from them, taken at its first use, as the x86 Macs' (dgpu-oracle.md, Q11):
+  a CPU write of the bytes with no call reaches none of it, and a GPU write
+  into it stays in it. The platform's `didModifyData` makes it take them
+  again at its next use. The
   host carries it out as a range message ("Range messages", below), so a
   command buffer of the process begun after it takes the bytes, a CPU write
   made after the call among them. Every host offers it, and the kext takes
@@ -2913,8 +2920,9 @@ only where no negotiation can carry it.
   took. Where the guest also took `TEXTURE_CREATOR` (bit 71, above), the
   bundle posts it for every texture the tiled creator made, of one level too,
   and for a level-0 `replaceRegion:` of one; the host carries it out alike,
-  and a texture of one level, which reads the bytes as they lie, takes
-  nothing.
+  each such texture taking the bytes again. A guest's tiled texture of one
+  level with no record is the public form's, which reads the bytes as they
+  lie, and its driver posts no message for it.
 - Bit 37, `FEATURES_HI`'s bit 5, is `DISPLAY_POWER`: ring 0 carries
   `SET_DISPLAY_POWER` (8, `RgfxSetDisplayPower`: display u32, on u32),
   answered by `COMPLETE`, which turns the display's panel off while the

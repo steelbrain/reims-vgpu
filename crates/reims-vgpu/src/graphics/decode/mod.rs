@@ -5903,8 +5903,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     return Ok(Err(DecodeError::Malformed));
                 };
                 // The creator, where the guest took `TEXTURE_CREATOR`: named in the line of what
-                // the texture asked and counted, the texture made as it would be without it
-                // (`creator`).
+                // the texture asked, counted, and the form the platform makes it by (`creator`).
                 let levels = m.desc.mipmap_level_count;
                 let named = match creator::creator_record(&m.header, message, levels) {
                     Ok(named) => named,
@@ -5934,12 +5933,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
                         return Ok(Err(DecodeError::BadReference));
                     };
-                    // A shape of more than one level is made by the platform's tiled form, the
-                    // one creator over a buffer that makes one (the guest sends it from
-                    // newTiledTextureWithDescriptor:offset:bytesPerRow: alone); one of one level
-                    // by the public form, which the tiled form makes alike, whichever creator
-                    // the record names.
-                    let made = match levels > 1 {
+                    // A tiled texture, of any level count, is made by the platform's tiled form,
+                    // a copy of the buffer's rows taken at its first use and again after each
+                    // `TEXTURE_DID_MODIFY_DATA`, as the x86 Macs make it: the one the record
+                    // names (`newTiledTextureWithDescriptor:offset:bytesPerRow:`), or, with no
+                    // record (a guest that did not take `TEXTURE_CREATOR`), one of more than one
+                    // level, which the tiled creator alone makes. Any other by the public form.
+                    let tiled = form.tiled(levels);
+                    let made = match tiled {
                         true => buffer.new_tiled_texture(&descriptor, m.offset, m.bytes_per_row)?,
                         false => buffer.new_texture(
                             OnFault::Return,
@@ -5949,9 +5950,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                         )?,
                     };
                     if made.is_some() {
-                        // Of one level, its rows' bytes where the platform laid it in place over
-                        // them.
-                        let in_place = levels <= 1
+                        // Of the public form, its rows' bytes where the platform laid it in place
+                        // over them; a tiled texture is an image of its own, never in place.
+                        let in_place = !tiled
                             && buffer.texture_lies_in_place(&descriptor, m.offset, m.bytes_per_row)
                                 == Some(true);
                         let bytes = texture_bytes(&m.desc, m.bytes_per_row, None);
@@ -6362,13 +6363,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// `TEXTURE_DID_MODIFY_DATA`: the platform's `didModifyData` of the texture, which a
-    /// mipmapped texture over a buffer's bytes takes its copy of them again from at its next use,
-    /// after the context's buffers answered before it are committed and before every command
-    /// buffer of the context begun after it ([`Self::after_submitted`], which `drain` is held
-    /// through), as a `Managed` range is carried out; a texture of one level reads the bytes as
-    /// they lie, and takes nothing. Its cause, where the message carries one, is counted alone
-    /// ([`creator`]). A bad reference for an object that is no texture.
+    /// `TEXTURE_DID_MODIFY_DATA`: the platform's `didModifyData` of the texture, which a tiled
+    /// texture (the platform's tiled form, of any level count) takes its copy of the buffer's
+    /// bytes again from at its next use, after the context's buffers answered before it are
+    /// committed and before every command buffer of the context begun after it
+    /// ([`Self::after_submitted`], which `drain` is held through), as a `Managed` range is
+    /// carried out; a texture of the public form reads the bytes as they lie, and takes nothing.
+    /// Its cause, where the message carries one, is counted alone ([`creator`]). A bad reference
+    /// for an object that is no texture.
     fn texture_did_modify_data(
         &self,
         message: &[u8],
@@ -15888,20 +15890,20 @@ lacks {part}"
     }
 
     /// On the rt platform, a tiled texture of one level that a guest which took `TEXTURE_CREATOR`
-    /// names (its record, and its `didModifyData` forwarded with a cause) reads the buffer's bytes
-    /// as they lie, as one the record does not name, before the message and after it: the message
-    /// takes no copy, so a CPU write after it with no call is read at the next use. This fails
-    /// where a one-level texture's message reaches a take
+    /// names (its record, and its `didModifyData` forwarded with a cause) is the platform's tiled
+    /// form, as the x86 Macs' is: a copy of the buffer's rows taken at its first use, which a CPU
+    /// write with no call reaches not, taken again at its first use after the message, the CPU's
+    /// writes before it among them (docs/graphics-kext/dgpu-oracle.md, Q11)
     #[test]
-    fn on_vulkan_rt_s_one_level_tiled_texture_reads_its_bytes_as_they_lie_through_its_message() {
-        one_level_tiled_reads_its_bytes_as_they_lie::<reims_vgpu_vulkan::RtPlatform>();
+    fn on_vulkan_rt_s_one_level_tiled_texture_takes_its_rows_at_first_use_and_after_its_message() {
+        one_level_tiled_takes_its_rows::<reims_vgpu_vulkan::RtPlatform>();
     }
 
-    /// On `P`, [`TILED_SIZE`]'s tiled texture of one level with [`TILED_RECORD`] reads the
-    /// buffer's rows as they lie at each use: after the CPU's write of seed 0x5a, after a
-    /// `TEXTURE_DID_MODIFY_DATA` with [`TILED_DID_MODIFY_DATA`], and after a CPU write of seed
-    /// 0xa5 with no call.
-    fn one_level_tiled_reads_its_bytes_as_they_lie<P: crate::platform::ApiPlatform>() {
+    /// On `P`, [`TILED_SIZE`]'s tiled texture of one level with [`TILED_RECORD`], read at each
+    /// use: after the CPU's write of seed 0x5a, the rows of seed 0x5a; after a CPU write of seed
+    /// 0xa5 with no call, still those of 0x5a; after a `TEXTURE_DID_MODIFY_DATA` with
+    /// [`TILED_DID_MODIFY_DATA`], those of 0xa5.
+    fn one_level_tiled_takes_its_rows<P: crate::platform::ApiPlatform>() {
         let (mut dec, device, made) = tiled_made_as::<P>((0, TILED_ROW), 1, Some(TILED_RECORD));
         assert_eq!(made, Ok(()));
         let queue = device.new_command_queue().unwrap();
@@ -15916,11 +15918,110 @@ lacks {part}"
         };
         tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0x5a));
         assert_eq!(read(&dec), rows(0x5a), "at the first use");
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0xa5));
+        assert_eq!(read(&dec), rows(0x5a), "after a write with no call");
         let modified = modified_message(11, Some(TILED_DID_MODIFY_DATA));
         assert_eq!(dec.decode(&device, &modified).unwrap(), Ok(()));
-        assert_eq!(read(&dec), rows(0x5a), "after the message");
+        assert_eq!(read(&dec), rows(0xa5), "after the message");
+    }
+
+    /// On the rt platform, a texture of one level with no record (a guest that did not take
+    /// `TEXTURE_CREATOR`) is the public form's, which reads the buffer's bytes as they lie at
+    /// each use: a CPU write with no call is read at the next use
+    #[test]
+    fn on_vulkan_rt_s_one_level_texture_of_no_record_reads_its_bytes_as_they_lie() {
+        one_level_unnamed_reads_its_bytes_as_they_lie::<reims_vgpu_vulkan::RtPlatform>();
+    }
+
+    /// On `P`, [`TILED_SIZE`]'s texture of one level with no record reads the buffer's rows as
+    /// they lie at each use: after the CPU's write of seed 0x5a, and after a CPU write of seed
+    /// 0xa5 with no call.
+    fn one_level_unnamed_reads_its_bytes_as_they_lie<P: crate::platform::ApiPlatform>() {
+        let (dec, device, made) = tiled_made_as::<P>((0, TILED_ROW), 1, None);
+        assert_eq!(made, Ok(()));
+        let queue = device.new_command_queue().unwrap();
+        let rows = |seed: u8| -> Vec<u8> {
+            (0..TILED_SIZE * TILED_SIZE)
+                .flat_map(|i| tiled_texel(i % TILED_SIZE, i / TILED_SIZE, seed))
+                .collect()
+        };
+        let read = |dec: &GraphicsDecoder<P>| {
+            let [first] = tiled_read(dec, &device, &queue, [0]);
+            first
+        };
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0x5a));
+        assert_eq!(read(&dec), rows(0x5a), "at the first use");
         tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0xa5));
         assert_eq!(read(&dec), rows(0xa5), "after a write with no call");
+    }
+
+    /// On the rt platform, a blit's write of a one-level tiled texture stays in the texture,
+    /// which a blit reads back, and reaches none of the buffer's bytes, which keep the rows the
+    /// CPU wrote and the bytes between them. The guest's driver answers `getBytes:` of a texture
+    /// over a buffer's level 0 from those bytes, as Metal's `getBytes:` of a tiled texture reads
+    /// its buffer (the conformance crate's probe `linear_texture_pitches.m`): a GPU write into a
+    /// one-level tiled texture is not in what `getBytes:` gives, as on the x86 Macs
+    #[test]
+    fn on_vulkan_rt_s_gpu_write_of_a_one_level_tiled_texture_is_not_in_its_bytes() {
+        one_level_tiled_gpu_write_is_not_in_its_bytes::<reims_vgpu_vulkan::RtPlatform>();
+    }
+
+    /// On `P`, [`TILED_SIZE`]'s tiled texture of one level with [`TILED_RECORD`]: the CPU writes
+    /// the rows of seed 0x5a, a blit writes [`TILED_COLOUR`] into the whole level, which a blit
+    /// reads back; the buffer then holds the rows of 0x5a and its padding.
+    fn one_level_tiled_gpu_write_is_not_in_its_bytes<P: crate::platform::ApiPlatform>() {
+        use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+        use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+        use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
+        let (dec, device, made) = tiled_made_as::<P>((0, TILED_ROW), 1, Some(TILED_RECORD));
+        assert_eq!(made, Ok(()));
+        let queue = device.new_command_queue().unwrap();
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0x5a));
+        let Some(ObjHandle::Texture(t)) = dec.object(context_obj(11)) else {
+            panic!("no texture");
+        };
+        let colour: Vec<u8> = (0..TILED_SIZE * TILED_SIZE)
+            .flat_map(|_| TILED_COLOUR)
+            .collect();
+        let source = device
+            .new_buffer_of_length(OnFault::Return, colour.len() as u64, 0)
+            .unwrap()
+            .unwrap();
+        // SAFETY: a Shared buffer of `colour.len()` bytes, which no command uses yet.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                colour.as_ptr(),
+                source.contents().as_ptr::<u8>(),
+                colour.len(),
+            )
+        };
+        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+        let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let write = BlitCmd::CopyBufferToTexture {
+            source_buffer: &source,
+            source_offset: 0,
+            source_bytes_per_row: TILED_SIZE * 4,
+            source_bytes_per_image: TILED_SIZE * TILED_SIZE * 4,
+            source_size: MtlSize::new(TILED_SIZE, TILED_SIZE, 1),
+            destination_texture: t,
+            destination_slice: 0,
+            destination_level: 0,
+            destination_origin: MtlOrigin::new(0, 0, 0),
+        };
+        e.encode(OnFault::Return, write).unwrap().go_on();
+        e.encode(OnFault::Return, BlitCmd::EndEncoding)
+            .unwrap()
+            .go_on();
+        cb.commit(OnFault::Return).unwrap();
+        cb.wait_until_completed(OnFault::Return).unwrap();
+        assert!(cb.error().is_none(), "{:?}", cb.error());
+        let [read] = tiled_read(&dec, &device, &queue, [0]);
+        for (i, texel) in read.chunks(4).enumerate() {
+            assert_eq!(texel, TILED_COLOUR, "texel {i} read back");
+        }
+        let written = |x, y| tiled_texel(x, y, 0x5a);
+        tiled_buffer_holds(&tiled_buffer_bytes(&dec), written).unwrap();
     }
 
     /// The region of level 0 [`tiled_replaced_levels`] replaces: 20 x 10 texels from (6, 3).
@@ -16011,7 +16112,7 @@ lacks {part}"
     }
 
     /// The offsets and rows
-    /// [`on_vulkan_rt_s_tiled_texture_over_rows_metal_stops_is_refused_and_counted`] makes a
+    /// [`on_vulkan_rt_s_tiled_texture_over_rows_rt_refuses_is_refused_and_counted`] makes a
     /// texture of, and
     /// whether each is made: rows 4 bytes short of a row of texels; rows 258 bytes apart, no whole
     /// number of texels; an offset 2 bytes into a texel; rows from 4096 bytes in, whose last ends
@@ -16024,28 +16125,28 @@ lacks {part}"
         (0x400, TILED_ROW, true),
     ];
 
-    /// On the rt platform, a tiled texture over rows Metal's validation stops is not made, which
-    /// the decoder answers as a refusal, counted as Metal's (`rt-refused-metal`): rows closer than
-    /// a row of texels or apart by no whole number of texels, an offset into a texel, and rows
-    /// past the buffer; a texture over rows within the buffer at an offset is made. (The Vulkan
-    /// platform ends the process on the first: its runtime refuses such a texture as an invalid
-    /// use.)
+    /// On the rt platform, a tiled texture over rows Metal's validation stops is not made, as rt's
+    /// tiled form refuses it (`Refusal::BufferTextureLayout`), which the decoder answers as a
+    /// refusal, counted under rt's kind: rows closer than a row of texels or apart by no whole
+    /// number of texels, an offset into a texel, and rows past the buffer; a texture over rows
+    /// within the buffer at an offset is made
     #[test]
-    fn on_vulkan_rt_s_tiled_texture_over_rows_metal_stops_is_refused_and_counted() {
+    fn on_vulkan_rt_s_tiled_texture_over_rows_rt_refuses_is_refused_and_counted() {
         let refused = || {
             (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
-                .find(|(code, _)| code == "rt-refused-metal")
-                .map_or(0, |(_, n)| n)
+                .filter(|(code, _)| code.starts_with("rt-refused-"))
+                .map(|(_, n)| n)
+                .sum::<u64>()
         };
         let before = refused();
-        tiled_over_rows_metal_stops_is_refused::<reims_vgpu_vulkan::RtPlatform>();
+        tiled_over_rows_rt_refuses_is_refused::<reims_vgpu_vulkan::RtPlatform>();
         let stopped = TILED_LAYOUTS.iter().filter(|&&(_, _, made)| !made).count();
         assert_eq!(refused() - before, stopped as u64);
     }
 
     /// On `P`, each of [`TILED_LAYOUTS`]'s textures through the decoder: refused where it is not
     /// made, and holding [`TILED_LEVELS`] levels where it is.
-    fn tiled_over_rows_metal_stops_is_refused<P: crate::platform::ApiPlatform>() {
+    fn tiled_over_rows_rt_refuses_is_refused<P: crate::platform::ApiPlatform>() {
         use reims_vgpu_vulkan::core::platform::resource::Texture as _;
         for (offset, bytes_per_row, made) in TILED_LAYOUTS {
             let (dec, _device, answer) = tiled_made::<P>(offset, bytes_per_row);
@@ -16731,15 +16832,17 @@ lacks {part}"
         (p, device, dec)
     }
 
-    /// A `TEXTURE_FROM_BUFFER` is made by its levels whatever creator its record names, as one of
-    /// its struct alone (104 bytes, a guest that did not take `TEXTURE_CREATOR`) is: of one level
-    /// by the platform's public form, of more by its tiled form. One past its struct by less
-    /// than the record (105 to 111 bytes), and a public texture of more than one level, are
-    /// malformed and make nothing. Each texture made counts under its creator: made, mipmapped,
-    /// its descriptor's storage mode and its buffer a heap's. The buffer, one the device made, is
-    /// the host's memory ([`creator::Under::Host`]), as is an object the context does not hold.
+    /// A `TEXTURE_FROM_BUFFER` whose record names the tiled creator is made by the platform's
+    /// tiled form, of one level too, and one whose record names the public creator by its public
+    /// form; one of its struct alone (104 bytes, a guest that did not take `TEXTURE_CREATOR`) by
+    /// its levels: of one level by the public form, of more by the tiled form. One past its struct
+    /// by less than the record (105 to 111 bytes), and a public texture of more than one level,
+    /// are malformed and make nothing. Each texture made counts under its creator: made,
+    /// mipmapped, its descriptor's storage mode and its buffer a heap's. The buffer, one the
+    /// device made, is the host's memory ([`creator::Under::Host`]), as is an object the context
+    /// does not hold.
     #[test]
-    fn a_texture_over_a_buffer_is_made_by_its_levels_whatever_creator_it_names() {
+    fn a_texture_over_a_buffer_is_made_by_the_form_of_the_creator_it_names() {
         let (p, device, mut dec) = creator_decoder();
         assert_eq!(dec.under_of(context_obj(10)), creator::Under::Host);
         assert_eq!(dec.under_of(context_obj(99)), creator::Under::Host);
@@ -16790,8 +16893,10 @@ lacks {part}"
             "newTextureWithDescriptor:offset:bytesPerRow:",
             "newTiledTextureWithDescriptor:offset:bytesPerRow:",
         );
-        assert_eq!(log.calls_to(one).len(), 3);
-        assert_eq!(log.calls_to(tiled).len(), 2);
+        // The public form: the one of one level with no record, and the public one; the tiled
+        // form: the one of 3 levels with no record, and both tiled ones.
+        assert_eq!(log.calls_to(one).len(), 2);
+        assert_eq!(log.calls_to(tiled).len(), 3);
 
         // Malformed, with nothing made: a record cut short, and a public texture of 3 levels.
         for size in 105..112 {
@@ -16806,8 +16911,8 @@ lacks {part}"
         }
         let public_three = from_buffer_message(17, over, desc(3), Some(public));
         assert_eq!(made(&mut dec, &public_three), Err(DecodeError::Malformed));
-        assert_eq!(log.calls_to(one).len(), 3);
-        assert_eq!(log.calls_to(tiled).len(), 2);
+        assert_eq!(log.calls_to(one).len(), 2);
+        assert_eq!(log.calls_to(tiled).len(), 3);
         assert!(dec.object(context_obj(16)).is_none());
         assert!(dec.object(context_obj(17)).is_none());
 
