@@ -4899,6 +4899,7 @@ mod tests {
             id: "fffe:0001".into(),
             port: None,
             name: "Gadget Away".into(),
+            serial: None,
         }];
         vm.save().unwrap();
         let mut reg = Registry::default();

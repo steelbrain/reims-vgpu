@@ -2383,6 +2383,31 @@ drawn in its first rows):
   Metal support, its viewfinder stayed black while the camera sent 589
   frames (m3-max-31926).
 
+Apple's iOS devices on a Linux host, read from reims-ctl's code (usb.rs)
+and usbmuxd's udev rule; no x86-64 guest has been given one:
+- usbmuxd's rule, `39-usbmuxd.rules`, unconfigures each one as it arrives
+  and starts usbmuxd, which claims its interface through usbfs, so the
+  guest lists it and can't use it (measured on an arm64 guest, "arm64
+  guests: USB passthrough"). reims-ctl says so in one line at `usb --add`
+  and at a start (`usb::kept_from_guest`).
+- The install's rule file, `70-reims-ctl-usb.rules`, has a second line
+  (`usb::UDEV_HOLD_RULE`) that takes back what usbmuxd's rule set,
+  `SYSTEMD_WANTS` and `USBMUX_SUPPORTED`, for a device whose serial number
+  names a marker in a user's runtime directory,
+  `/run/user/<uid>/reims-ctl/usb-hold/<serial>`. reims-ctl writes the
+  markers of a VM's iOS devices as it starts the VM or gives it one, and
+  removes them as it stops the VM or takes one back; every other run of
+  reims-ctl removes those of VMs that no longer run, once a minute old
+  (`usb::hold_ios`). A device's `[[usb]]` table keeps its serial number
+  for this. A usbmuxd that runs for another Apple device still takes it;
+  one that holds it alone gives it up as it is unplugged (`usbmuxd -x`),
+  and the line keeps usbmuxd off it as it comes back.
+  `scripts/install-ctl.sh --remove-usb-rule` removes the file and the
+  user's markers.
+- None of this has run on a device. The line takes back the two keys that
+  a rule for an iPhone's serial number took back on the arm64 guest's
+  host, where usbmuxd then never started.
+
 **Unknown**: a guest's view of a device on a USB 3 port, on any
 controller; whether macOS 12 to 15 guests drive a controller with 14 ports
 as 11.7.11 and 26.7.2 do (above); a guest's boot with more than two
@@ -2492,6 +2517,14 @@ built and run alternately in one run with the host to itself:
   with it (10 runs each).
 - The enclosure's disk was mounted at `C:\`, read from the volume's extents;
   no mounted volume was one whose disks Windows does not say.
+
+Apple's iOS devices, read from libusb's source: macOS sets one to a
+configuration other than its first (5 on the arm64 guest's iPhone), and
+QEMU's libusb sets none on Windows. Under UsbDk its `set_configuration`
+does nothing and reports the first configuration as active; under WinUSB
+and libusbK it refuses any but the active one. reims-ctl says at
+`usb --add` and at a start that such a device won't work in the guest
+(`usb::windows_ios_line`).
 
 **Unknown**: a device in a guest through `usb-host` on a Windows host of
 ours, through WinUSB or UsbDk: none has been given one here, and UsbDk has

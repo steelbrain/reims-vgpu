@@ -4,6 +4,7 @@
 # GPU device on this checkout's reims-vgpu.
 #
 #   scripts/install-ctl.sh [--yes] [--update] [--skip-qemu]
+#   scripts/install-ctl.sh --remove-usb-rule [--yes]
 #
 # The library runs on Vulkan everywhere (on a Mac on Mesa's KosmicKrisp, which
 # Homebrew's mesa has on macOS 26 and later), and VMs run on QEMU built on it:
@@ -57,6 +58,12 @@
 # --skip-qemu install reims-ctl alone, keeping the installed QEMU, which it
 #             needs; it warns where the QEMU or library this checkout builds
 #             changed since that QEMU's build
+# --remove-usb-rule
+#             on Linux, remove the udev rule an install wrote for USB
+#             passthrough, /etc/udev/rules.d/70-reims-ctl-usb.rules, with sudo,
+#             and reload udev's rules, then your markers that keep usbmuxd off
+#             an iPhone or iPad a running VM has; build and install nothing. A
+#             rule file holding lines an install did not write is left as it is
 #
 # Environment: CARGO_TARGET_DIR, the library's build (default the checkout's
 # target/); XDG_DATA_HOME and XDG_CACHE_HOME move the install, with reims-ctl's
@@ -78,12 +85,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The PATH this ran with, which the user's shell has; the build's own puts rustup's first.
 START_PATH="$PATH"
-YES=0 UPDATE=0 SKIP_QEMU=0
+YES=0 UPDATE=0 SKIP_QEMU=0 REMOVE_USB_RULE=0
 for arg in "$@"; do
   case "$arg" in
     --yes | -y) YES=1 ;;
     --update) UPDATE=1 ;;
     --skip-qemu) SKIP_QEMU=1 ;;
+    --remove-usb-rule) REMOVE_USB_RULE=1 ;;
     -h | --help)
       sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
       exit 0
@@ -137,6 +145,56 @@ pacman_tries() {
 }
 
 OS="$(uname -s)" ARCH="$(uname -m)"
+# The udev rule file USB passthrough takes on Linux, which the host's checks
+# below write. Its first line lets QEMU, running as the user, open USB devices;
+# its second keeps usbmuxd off an iPhone or iPad while a VM given it runs.
+# reims-ctl's usb::UDEV_RULE_FILE, usb::UDEV_RULE and usb::UDEV_HOLD_RULE are
+# the same, which its tests check.
+usb_rule_file=/etc/udev/rules.d/70-reims-ctl-usb.rules
+usb_rule='SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}!="09", GROUP="kvm", MODE="0664", TAG+="uaccess"'
+usb_hold_rule='SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{USBMUX_SUPPORTED}=="1", ATTR{serial}=="?*", TEST=="/run/user/*/reims-ctl/usb-hold/$attr{serial}", ENV{SYSTEMD_WANTS}="", ENV{USBMUX_SUPPORTED}=""'
+usb_rule_header='# reims-ctl: USB devices for VMs (reims-ctl usb --help)'
+# usb_rule_foreign FILE: the lines of FILE an install did not write, one a line;
+# none where it holds only an install's: the header and the first line (an
+# older install's), or the header and both.
+usb_rule_foreign() {
+  grep -vxF -e "$usb_rule_header" -e "$usb_rule" -e "$usb_hold_rule" "$1" || true
+}
+# --remove-usb-rule: the rule file goes, where it holds only an install's lines,
+# and then the markers in the user's runtime directory, which reims-ctl writes
+# while a VM given an iPhone or iPad runs (reims-ctl's usb::hold_ios); another
+# user's do nothing once the file is gone, and go as their runtime directory
+# does. Nothing is built or installed.
+if [[ $REMOVE_USB_RULE == 1 ]]; then
+  if [[ $OS != Linux ]]; then
+    say "There's no udev rule to remove: an install writes one on Linux alone"
+    exit 0
+  fi
+  if [[ -e $usb_rule_file ]]; then
+    foreign="$(usb_rule_foreign "$usb_rule_file")"
+    if [[ -n $foreign ]]; then
+      warn "$usb_rule_file holds lines an install did not write, so it stays as it is: remove reims-ctl's own lines from it yourself, the comment that names reims-ctl and the lines that start SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\". The other lines:"
+      printf '%s\n' "$foreign" >&2
+      exit 1
+    fi
+    if ! ask "Remove the udev rule $usb_rule_file, which lets VMs have this host's USB devices, with sudo?"; then
+      say "Kept $usb_rule_file"
+      exit 0
+    fi
+    sudo rm -f -- "$usb_rule_file"
+    sudo udevadm control --reload ||
+      warn "udev did not reload its rules: the removed rule applies to devices plugged in until it does, or until a restart"
+    say "Removed $usb_rule_file: USB devices keep the access it gave them until they're plugged in again"
+  else
+    say "There's no $usb_rule_file to remove"
+  fi
+  hold_dir="/run/user/$(id -u)/reims-ctl/usb-hold"
+  if [[ -d $hold_dir ]]; then
+    rm -rf -- "$hold_dir"
+    say "Removed your markers in $hold_dir"
+  fi
+  exit 0
+fi
 # QEMU_TARGETS: QEMU's targets for this host's VMs, x86_64-softmmu for x86-64
 # VMs and aarch64-softmmu for arm64 VMs, each built into a binary of its own,
 # QEMU_BINARIES (qemu-system-x86_64 and qemu-system-aarch64, .exe on Windows),
@@ -584,20 +642,33 @@ if [[ $OS == Linux && $SKIP_HOST_CHECKS == 0 ]]; then
   # otherwise.
   # This one gives USB devices other than hubs to the kvm group, over SSH too,
   # and to the user at the host's screen (uaccess, which a file sorting before
-  # systemd's 73-seat-late.rules sets). reims-ctl's usb::UDEV_RULE is the same
-  # line, which its tests check.
-  usb_rule_file=/etc/udev/rules.d/70-reims-ctl-usb.rules
-  usb_rule='SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}!="09", GROUP="kvm", MODE="0664", TAG+="uaccess"'
-  if ! grep -qsxF "$usb_rule" "$usb_rule_file"; then
-    say "A VM can be given this host's USB devices once QEMU, running as you, may open them"
-    if ask "Add the udev rule $usb_rule_file, giving USB devices other than hubs to the kvm group and to you at this host's screen, with sudo?"; then
-      printf '# reims-ctl: USB devices for VMs (reims-ctl usb --help)\n%s\n' "$usb_rule" |
+  # systemd's 73-seat-late.rules sets), and its second keeps usbmuxd off an
+  # iPhone or iPad while a VM given it runs (usb_rule_file, above). A file an
+  # older install wrote, with the first line alone, is written again; one with
+  # lines an install did not write is left as it is.
+  if [[ -e $usb_rule_file && -n "$(usb_rule_foreign "$usb_rule_file")" ]]; then
+    for line in "$usb_rule" "$usb_hold_rule"; do
+      grep -qsxF "$line" "$usb_rule_file" ||
+        warn "$usb_rule_file holds lines an install did not write, so it stays as it is: add this line to it yourself (reims-ctl usb --help says what it does): $line"
+    done
+  elif ! grep -qsxF "$usb_rule" "$usb_rule_file" || ! grep -qsxF "$usb_hold_rule" "$usb_rule_file"; then
+    if grep -qsxF "$usb_rule" "$usb_rule_file"; then
+      say "The udev rule $usb_rule_file is an older install's: its new line keeps usbmuxd off an iPhone or iPad while a VM given it runs, so the guest can use it"
+      question="Write the udev rule $usb_rule_file again, with that line, with sudo?"
+      without="without the rule's new line, usbmuxd takes an iPhone or iPad a VM is given, and the guest can't use it; reims-ctl usb --help shows it"
+    else
+      say "A VM can be given this host's USB devices once QEMU, running as you, may open them"
+      question="Add the udev rule $usb_rule_file, giving USB devices other than hubs to the kvm group and to you at this host's screen, and keeping usbmuxd off an iPhone or iPad while a VM given it runs, with sudo?"
+      without="without the rule, a VM can be given only the USB devices you may open; reims-ctl usb --help shows it"
+    fi
+    if ask "$question"; then
+      printf '%s\n%s\n%s\n' "$usb_rule_header" "$usb_rule" "$usb_hold_rule" |
         sudo tee "$usb_rule_file" >/dev/null
       # Applied to the devices plugged in now, as to those plugged in later.
       sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=usb ||
         warn "udev did not reload its rules: unplug a USB device and plug it in again, or restart, before giving it to a VM"
     else
-      warn "without the rule, a VM can be given only the USB devices you may open; reims-ctl usb --help shows it"
+      warn "$without"
     fi
   fi
   # Unless /dev/udmabuf's group, kvm, was the one named above.

@@ -1132,6 +1132,11 @@ pub struct UsbDevice {
     /// Its name when it was chosen, shown while it is not plugged in.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// For one of Apple's iOS devices chosen on a Linux host, its serial number: the name of the
+    /// marker that keeps the host's usbmuxd off it while the VM runs (usb.rs, `UDEV_HOLD_RULE`),
+    /// which must be there before the device is plugged in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
 }
 
 impl UsbDevice {
@@ -2405,6 +2410,7 @@ pub(crate) mod tests {
             id: "1050:0407".into(),
             port: Some("3-2.1".into()),
             name: "Yubico YubiKey".into(),
+            serial: None,
         }];
         assert!(c.check().is_ok());
         let text = toml::to_string_pretty(&c).unwrap();
@@ -2419,6 +2425,7 @@ pub(crate) mod tests {
             id: id.into(),
             port: port.map(String::from),
             name: String::new(),
+            serial: None,
         };
         // Saved without a port or a name, it reads back so.
         c.usb = vec![u("0403:6001", None)];
@@ -2749,6 +2756,7 @@ pub(crate) mod tests {
             id: id.into(),
             port: None,
             name: name.into(),
+            serial: None,
         };
         let mut c = x86_64_config();
         c.usb = vec![usb("1050:0407", "key"), usb("046d:c52b", "receiver")];

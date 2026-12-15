@@ -31,6 +31,10 @@
 //!   use it. `reims-ctl usb --add` and a start say so ([`kept_from_guest`]). On Windows, an iOS
 //!   device won't work at all, which they say too: macOS switches it to another configuration,
 //!   which QEMU's libusb can't do there.
+//! - On Linux, the install's udev rule keeps usbmuxd off an iOS device while a VM given it runs
+//!   ([`UDEV_HOLD_RULE`]): reims-ctl marks the device by its serial number in the user's runtime
+//!   directory while the VM runs ([`hold_ios`]), and the rule, as the device arrives, finds the
+//!   mark and takes back what usbmuxd's own rule asked for it.
 //! - QEMU opens the device's file, `/dev/bus/usb/BBB/DDD`, which only root may write unless a
 //!   udev rule says otherwise: scripts/install-ctl.sh adds one ([`UDEV_RULE`]), which gives USB
 //!   devices other than hubs to the kvm group and to the user at the host's screen.
@@ -61,6 +65,20 @@ pub use windows::listing;
 pub const UDEV_RULE_FILE: &str = "/etc/udev/rules.d/70-reims-ctl-usb.rules";
 pub const UDEV_RULE: &str = r#"SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}!="09", GROUP="kvm", MODE="0664", TAG+="uaccess""#;
 
+/// The rule file's second line, which keeps a Linux host's usbmuxd off an Apple iOS device while
+/// a VM given it runs. usbmuxd's own rule, `39-usbmuxd.rules`, which sorts before this file,
+/// marks each such device `USBMUX_SUPPORTED` and asks systemd for usbmuxd.service
+/// (`SYSTEMD_WANTS`); this line takes both back where a user's runtime directory, one of
+/// `/run/user`'s, holds a marker named by the device's serial number ([`hold_ios`]). udev, as
+/// root, puts the device's serial number in place of `$attr{serial}`, then, in place of the `*`,
+/// the first entry of `/run/user` for which the whole path exists (systemd's udev-rules.c,
+/// `TK_M_TEST` and `attr_subst_subdir`). A device with no serial number, and every remove event,
+/// whose device has no attributes left to read, never matches (`ATTR{serial}=="?*"`): an empty
+/// serial number would name the markers' directory itself. Measured on a Linux host, an arm64
+/// guest given an iPhone: with a rule for its serial number that takes back both, usbmuxd never
+/// started, and the guest drove the iPhone (docs/qemu.md, "arm64 guests: USB passthrough").
+pub const UDEV_HOLD_RULE: &str = r#"SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{USBMUX_SUPPORTED}=="1", ATTR{serial}=="?*", TEST=="/run/user/*/reims-ctl/usb-hold/$attr{serial}", ENV{SYSTEMD_WANTS}="", ENV{USBMUX_SUPPORTED}="""#;
+
 /// Where Linux lists the host's USB devices, and lsusb's names for them.
 #[cfg(not(windows))]
 const SYSFS: &str = "/sys/bus/usb/devices";
@@ -73,6 +91,25 @@ const USB_IDS: &str = "/usr/share/hwdata/usb.ids";
 /// Linux's list of processes, each a directory named by its pid holding its name, `comm`.
 #[cfg(not(windows))]
 const PROC: &str = "/proc";
+/// Where usbmuxd's udev rule is, by distribution: `/usr/lib` on Arch and Fedora, `/lib` on
+/// Debian before its merge of `/usr`, `/etc` where it was put by hand.
+#[cfg(not(windows))]
+const USBMUXD_RULES: [&str; 3] = [
+    "/usr/lib/udev/rules.d/39-usbmuxd.rules",
+    "/lib/udev/rules.d/39-usbmuxd.rules",
+    "/etc/udev/rules.d/39-usbmuxd.rules",
+];
+/// The users' runtime directories, `/run/user/<uid>`, which systemd-logind makes as a user logs
+/// in and removes as their last session ends, and which [`UDEV_HOLD_RULE`] looks in.
+#[cfg(not(windows))]
+const RUN_USER: &str = "/run/user";
+/// The markers' directory in the user's runtime directory, as [`UDEV_HOLD_RULE`] names it.
+#[cfg(not(windows))]
+const HOLD_DIR: &str = "reims-ctl/usb-hold";
+/// How long a marker no running VM names is kept: a start in another reims-ctl writes its VM's
+/// before its QEMU runs ([`hold_ios`]).
+#[cfg(not(windows))]
+const HOLD_YOUNG: Duration = Duration::from_secs(60);
 
 /// A USB device plugged into the host, other than a hub.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +130,9 @@ pub struct HostDevice {
     /// driver in sysfs is `usbfs`.
     #[cfg(not(windows))]
     pub held: bool,
+    /// On Linux, its serial number, where it gives one.
+    #[cfg(not(windows))]
+    pub serial: Option<String>,
     /// On Windows, whether QEMU's libusb can open it, decided with the listing
     /// ([`windows::listing`]).
     #[cfg(windows)]
@@ -284,6 +324,7 @@ fn read_devices<'a>(sysfs: &Path, usb_ids: impl Fn() -> &'a str) -> Vec<HostDevi
             name,
             kinds,
             held,
+            serial: read("serial"),
         });
     }
     out.sort_by_key(|d| port_order(&d.port));
@@ -465,7 +506,24 @@ pub fn choice_of(d: &HostDevice, devices: &[HostDevice]) -> UsbDevice {
         id: d.id(),
         port: twin.then(|| d.port.clone()),
         name: d.name.clone(),
+        serial: ios_serial(d),
     }
+}
+
+/// `d`'s serial number where it is one of Apple's iOS devices ([`UsbDevice::serial`]).
+#[cfg(not(windows))]
+fn ios_serial(d: &HostDevice) -> Option<String> {
+    if never_reset(d.vendor, d.product) {
+        d.serial.clone()
+    } else {
+        None
+    }
+}
+
+/// None on Windows, which keeps no iOS device off another program (`windows_ios_line`).
+#[cfg(windows)]
+fn ios_serial(_: &HostDevice) -> Option<String> {
+    None
 }
 
 /// `chosen` with `row` turned over: a device given to the VM is taken back, and one not given
@@ -492,6 +550,7 @@ pub fn toggle(chosen: &[UsbDevice], devices: &[HostDevice], row: &Row) -> Vec<Us
                     id: o.id(),
                     port: Some(o.port.clone()),
                     name: o.name.clone(),
+                    serial: ios_serial(o),
                 });
             }
         }
@@ -702,18 +761,208 @@ fn shown(u: &UsbDevice) -> String {
 /// `usb_host_set_config`, `usb_host_claim_interfaces`): the guest lists the device and can't use
 /// it. usbmuxd, which a Linux host starts for Apple's iOS devices, claims each one it finds
 /// (docs/qemu.md, "arm64 guests: USB passthrough"), and is named where `ios` and `usbmuxd`, that
-/// a process of that name runs.
+/// a process of that name runs. Where `hold` too, that the install's [`UDEV_HOLD_RULE`] is on
+/// the host, the line says to plug the device in again while the VM runs: usbmuxd's rule runs
+/// `usbmuxd -x` as it leaves, which ends a usbmuxd that has no other device, and the rule then
+/// keeps it off the device as it comes back. A usbmuxd that runs on for another device takes it
+/// again.
 #[cfg(not(windows))]
-fn held_line(shown: &str, ios: bool, usbmuxd: bool) -> String {
+fn held_line(shown: &str, ios: bool, usbmuxd: bool, hold: bool) -> String {
     let who = if ios && usbmuxd {
         "this host's usbmuxd, which takes Apple's iOS devices"
     } else {
         "another program on this host"
     };
+    let again = if ios && usbmuxd && hold {
+        " Unplug it and plug it in again while the VM runs: usbmuxd then leaves it to the guest."
+    } else {
+        ""
+    };
     format!(
         "USB device {shown} is held by {who}: QEMU can't take it over, so the guest sees it but \
-         can't use it."
+         can't use it.{again}"
     )
+}
+
+/// Whether the install's rule file holds [`UDEV_HOLD_RULE`]: one an older install wrote has
+/// [`UDEV_RULE`] alone.
+#[cfg(not(windows))]
+fn hold_rule_in(file: &Path) -> bool {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().any(|l| l == UDEV_HOLD_RULE)
+}
+
+/// The line that tells, of an iOS device of `chosen` on a Linux host whose usbmuxd takes such
+/// devices (`muxd`), what the VM given it does to this host's own tools for it, where no other
+/// program holds it now ([`held_line`] says that). With the install's [`UDEV_HOLD_RULE`]
+/// (`hold`), the host's tools lose it while the VM runs, and get it back only as it is plugged
+/// in again: its marker goes as the VM stops, but nothing tells udev of the device again until
+/// it comes back. Without it, usbmuxd takes the device and the guest can't use it, which an
+/// update of the install's rule ends.
+#[cfg(not(windows))]
+fn host_notes(
+    chosen: &[&UsbDevice],
+    devices: &[HostDevice],
+    muxd: bool,
+    hold: bool,
+) -> Vec<String> {
+    if !muxd {
+        return Vec::new();
+    }
+    let free = |u: &UsbDevice| !devices.iter().any(|d| d.is(u) && d.held);
+    let line = |u: &UsbDevice| {
+        let shown = shown(u);
+        if hold {
+            format!(
+                "While the VM runs, this host's usbmuxd leaves USB device {shown} to the guest, \
+                 so this host's own tools for it don't see it until you plug it in again after \
+                 the VM stops."
+            )
+        } else {
+            format!(
+                "This host's usbmuxd takes USB device {shown} as it's plugged in, and the guest \
+                 then can't use it: run reims-ctl update, whose install adds the udev rule that \
+                 keeps usbmuxd off it while the VM runs."
+            )
+        }
+    };
+    let mut out = Vec::new();
+    for u in chosen.iter().filter(|u| is_ios(u) && free(u)) {
+        out.push(line(u));
+    }
+    out
+}
+
+/// [`host_notes`] on this host: whether it has usbmuxd's rule, and the install's.
+#[cfg(not(windows))]
+fn host_notes_here(chosen: &[&UsbDevice], devices: &[HostDevice]) -> Vec<String> {
+    if !chosen.iter().any(|u| is_ios(u)) {
+        return Vec::new();
+    }
+    let muxd = USBMUXD_RULES.iter().any(|f| Path::new(f).exists());
+    let hold = hold_rule_in(Path::new(UDEV_RULE_FILE));
+    host_notes(chosen, devices, muxd, hold)
+}
+
+/// Whether `u` is one of Apple's iOS devices ([`never_reset`]).
+fn is_ios(u: &UsbDevice) -> bool {
+    u.ids().is_ok_and(|(v, p)| never_reset(v, p))
+}
+
+/// Whether `s` can name a marker: letters, digits and `-`, as the serial numbers of Apple's iOS
+/// devices are. Any other, as one with a `/`, is left to usbmuxd.
+#[cfg(not(windows))]
+fn markable(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The serial numbers of `chosen`'s iOS devices that can name a marker: each one's own, kept with
+/// it, or, for one chosen before reims-ctl kept them, those of `devices`, the host's, it names.
+#[cfg(not(windows))]
+fn ios_serials(chosen: &[UsbDevice], devices: &[HostDevice]) -> Vec<String> {
+    let mut out = Vec::new();
+    for u in chosen.iter().filter(|u| is_ios(u)) {
+        if let Some(s) = &u.serial {
+            out.push(s.clone());
+            continue;
+        }
+        for d in devices.iter().filter(|d| d.is(u)) {
+            out.extend(d.serial.clone());
+        }
+    }
+    out.retain(|s| markable(s));
+    out
+}
+
+/// Keeps the user's markers ([`UDEV_HOLD_RULE`]) to the iOS devices of the VMs that run now and
+/// of `running`, a VM about to run or one that runs with the devices it was just given: writes
+/// those missing, and removes the rest: at once those of `ended`, the devices of a VM that
+/// stopped or that a VM was just taken back, and the others once a minute old (`HOLD_YOUNG`). A
+/// start marks its VM's devices before QEMU runs, a stop and a taking back remove theirs, and
+/// every other run of reims-ctl removes those a VM left as it ended without one, as when its
+/// guest shut down. A marker that stays, as after a crash, goes with the runtime directory at
+/// reboot, or as the user's last session ends where systemd-logind keeps no lingering user's.
+/// Where the user has no runtime directory, nothing is marked, and usbmuxd takes the device as
+/// before.
+pub fn hold_ios(running: Option<&Vm>, ended: &[UsbDevice]) {
+    #[cfg(windows)]
+    let _ = (running, ended);
+    #[cfg(not(windows))]
+    {
+        let Some(dir) = hold_dir() else { return };
+        let ios = |vm: &Vm| vm.config.usb.iter().any(is_ios);
+        // Nothing to write or remove: a host given no iOS device.
+        if !dir.exists() && !running.is_some_and(ios) {
+            return;
+        }
+        let mut vms: Vec<Vm> = running.into_iter().cloned().collect();
+        for e in crate::vm::Registry::load().unwrap_or_default().vms {
+            let Ok(v) = Vm::load(&e.dir) else { continue };
+            if running.is_none_or(|r| r.dir != v.dir) && runtime::running(&v) {
+                vms.push(v);
+            }
+        }
+        let now = std::time::SystemTime::now();
+        hold_in(&dir, &vms, ended, host_devices, now);
+    }
+}
+
+/// The user's markers' directory, where the user has a runtime directory; none in the tests,
+/// which mark in their own ([`hold_in`]).
+#[cfg(not(windows))]
+fn hold_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let run = Path::new(RUN_USER).join(crate::os::uid().to_string());
+    run.is_dir().then(|| run.join(HOLD_DIR))
+}
+
+/// [`hold_ios`]'s markers in `dir` for `vms`, those that run, and `ended`, at `now`. `devices`
+/// lists the host's, only for a device chosen before reims-ctl kept serial numbers.
+#[cfg(not(windows))]
+fn hold_in(
+    dir: &Path,
+    vms: &[Vm],
+    ended: &[UsbDevice],
+    devices: impl FnOnce() -> Vec<HostDevice>,
+    now: std::time::SystemTime,
+) {
+    let unkept = |u: &UsbDevice| is_ios(u) && u.serial.is_none();
+    let chosen = vms.iter().flat_map(|v| &v.config.usb);
+    let need = chosen.chain(ended).any(unkept);
+    let devices = if need { devices() } else { Vec::new() };
+    let wanted: Vec<String> = vms
+        .iter()
+        .flat_map(|v| ios_serials(&v.config.usb, &devices))
+        .collect();
+    let ended = ios_serials(ended, &devices);
+    if !wanted.is_empty() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    for w in &wanted {
+        let f = dir.join(w);
+        if !f.exists() {
+            let _ = std::fs::File::create(f);
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let named = |list: &[String]| list.iter().any(|s| name == s.as_str());
+        if named(&wanted) {
+            continue;
+        }
+        let modified = e.metadata().and_then(|m| m.modified());
+        let since = |t| now.duration_since(t).unwrap_or_default();
+        let young = modified.map(since).is_ok_and(|a| a <= HOLD_YOUNG);
+        if young && !named(&ended) {
+            continue;
+        }
+        let _ = std::fs::remove_file(e.path());
+    }
 }
 
 /// The line that says an Apple iOS device ([`never_reset`]) won't work in a guest on a Windows
@@ -724,8 +973,7 @@ fn held_line(shown: &str, ios: bool, usbmuxd: bool) -> String {
 /// (`LIBUSB_ERROR_NOT_SUPPORTED`). None for every other device.
 #[cfg(any(windows, test))]
 fn windows_ios_line(u: &UsbDevice) -> Option<String> {
-    let (v, p) = u.ids().ok()?;
-    never_reset(v, p).then(|| {
+    is_ios(u).then(|| {
         format!(
             "USB device {} won't work in the guest on a Windows host: macOS switches an iOS \
              device to another USB configuration, which QEMU's libusb can't do on Windows.",
@@ -768,20 +1016,28 @@ fn kept_from_guest(chosen: &[&UsbDevice], devices: &[HostDevice], qemu_holds: bo
         if qemu_holds {
             return Vec::new();
         }
-        held_lines(chosen, devices, || runs(Path::new(PROC), "usbmuxd"))
+        held_lines(
+            chosen,
+            devices,
+            || runs(Path::new(PROC), "usbmuxd"),
+            || hold_rule_in(Path::new(UDEV_RULE_FILE)),
+        )
     }
 }
 
 /// [`held_line`] of each of `chosen` that one of `devices` another program holds
 /// (`HostDevice::held`), naming usbmuxd where it is one of Apple's iOS devices and `usbmuxd`, asked
-/// once and only for such a device, says a usbmuxd runs.
+/// once and only for such a device, says a usbmuxd runs, and saying to plug it in again where
+/// `hold`, asked once and only then, says the host has the install's [`UDEV_HOLD_RULE`].
 #[cfg(not(windows))]
 fn held_lines(
     chosen: &[&UsbDevice],
     devices: &[HostDevice],
     usbmuxd: impl Fn() -> bool,
+    hold: impl Fn() -> bool,
 ) -> Vec<String> {
     let mut asked = None;
+    let mut held_by_rule = None;
     let mut out = Vec::new();
     for u in chosen {
         let Some(d) = devices.iter().find(|d| d.is(u) && d.held) else {
@@ -789,7 +1045,8 @@ fn held_lines(
         };
         let ios = never_reset(d.vendor, d.product);
         let muxd = ios && *asked.get_or_insert_with(&usbmuxd);
-        out.push(held_line(&shown(u), ios, muxd));
+        let rule = muxd && *held_by_rule.get_or_insert_with(&hold);
+        out.push(held_line(&shown(u), ios, muxd, rule));
     }
     out
 }
@@ -857,7 +1114,13 @@ pub fn apply(
     let devices = host_devices();
     // Read before QEMU takes the new ones, whether the VM runs or not.
     let kept = kept_from_guest(&new, &devices, false);
-    if !runtime::running(&now) {
+    #[cfg(not(windows))]
+    let kept = [kept, host_notes_here(&new, &devices)].concat();
+    let running = runtime::running(&now);
+    // Marked before QEMU takes the new ones, and the markers of those taken back removed.
+    let taken_back: Vec<UsbDevice> = gone.iter().map(|u| (*u).clone()).collect();
+    hold_ios(running.then_some(&now), &taken_back);
+    if !running {
         let mut said: Vec<String> = gone
             .iter()
             .map(|u| format!("{name}: {} is no longer chosen", label(u)))
@@ -1076,7 +1339,8 @@ pub fn fix() -> String {
 
 /// What keeps the VM's chosen USB devices from its guest, a sentence each: one not plugged in,
 /// which joins when it is, one this user can't open, or one QEMU attaches that the guest still
-/// can't use ([`kept_from_guest`]).
+/// can't use ([`kept_from_guest`]); and on Linux, what a VM given an iOS device does to the
+/// host's own tools for it (`host_notes`).
 pub fn problems(vm: &Vm) -> Vec<String> {
     if vm.config.usb.is_empty() {
         return Vec::new();
@@ -1102,6 +1366,8 @@ pub fn problems(vm: &Vm) -> Vec<String> {
     }
     let chosen: Vec<&UsbDevice> = vm.config.usb.iter().collect();
     p.extend(kept_from_guest(&chosen, &devices, runtime::running(vm)));
+    #[cfg(not(windows))]
+    p.extend(host_notes_here(&chosen, &devices));
     p
 }
 
@@ -1272,6 +1538,7 @@ mod tests {
             name: "SanDisk Ultra Fit".into(),
             kinds: vec!["storage"],
             held: false,
+            serial: None,
         };
         let devices = [
             device("2-1", 0x5583),
@@ -1297,6 +1564,7 @@ mod tests {
             id: "1234:5678".into(),
             port: None,
             name: String::new(),
+            serial: None,
         };
         refuse_in_use(&[&absent], &devices, &sys, &disks).unwrap();
         // The host's NVMe disk, mounted at /, is on none. The disk behind the hub is on the
@@ -1356,6 +1624,7 @@ mod tests {
             &[
                 ("manufacturer", "Yubico"),
                 ("product", "YubiKey OTP+FIDO+CCID"),
+                ("serial", "0012345678"),
             ],
         )
         .device(
@@ -1412,6 +1681,8 @@ mod tests {
         );
         assert_eq!(d[2].file(), Path::new("/dev/bus/usb/001/004"));
         assert_eq!((d[2].bus, d[2].address), (1, 4));
+        assert_eq!(d[0].serial.as_deref(), Some("0012345678"));
+        assert_eq!(d[1].serial, None);
         // No sysfs, as on macOS: no devices.
         assert!(read_devices(&s.0.join("none"), || USB_IDS_TEXT).is_empty());
     }
@@ -1489,6 +1760,8 @@ mod tests {
             kinds: vec![],
             #[cfg(not(windows))]
             held: false,
+            #[cfg(not(windows))]
+            serial: None,
             #[cfg(windows)]
             openable: true,
             #[cfg(windows)]
@@ -1501,6 +1774,7 @@ mod tests {
             id: id.into(),
             port: port.map(String::from),
             name: name.into(),
+            serial: None,
         }
     }
 
@@ -1817,10 +2091,23 @@ mod tests {
         let absent = choice("05ac:12ab", None, "iPad");
         let chosen = [&iphone, &key, &ftdi, &absent];
         let asked = std::cell::Cell::new(0);
-        let lines = held_lines(&chosen, &devices, || {
-            asked.set(asked.get() + 1);
-            true
-        });
+        let ruled = std::cell::Cell::new(0);
+        let hold = |answer: bool| {
+            let ruled = &ruled;
+            move || {
+                ruled.set(ruled.get() + 1);
+                answer
+            }
+        };
+        let lines = held_lines(
+            &chosen,
+            &devices,
+            || {
+                asked.set(asked.get() + 1);
+                true
+            },
+            hold(false),
+        );
         assert_eq!(
             lines,
             [
@@ -1830,17 +2117,36 @@ mod tests {
                  can't take it over, so the guest sees it but can't use it.",
             ]
         );
-        assert_eq!(asked.get(), 1);
-        // No usbmuxd runs: the iPhone's holder is another program.
-        let lines = held_lines(&[&iphone], &devices, || false);
+        assert_eq!((asked.get(), ruled.get()), (1, 1));
+        // With the install's line, the iPhone's says to plug it in again.
+        let lines = held_lines(&[&iphone], &devices, || true, hold(true));
+        assert_eq!(
+            lines,
+            [
+                "USB device iPhone (05ac:12a8) is held by this host's usbmuxd, which takes Apple's \
+                 iOS devices: QEMU can't take it over, so the guest sees it but can't use it. \
+                 Unplug it and plug it in again while the VM runs: usbmuxd then leaves it to the \
+                 guest."
+            ]
+        );
+        // No usbmuxd runs: the iPhone's holder is another program, and the rule is not asked.
+        ruled.set(0);
+        let lines = held_lines(&[&iphone], &devices, || false, hold(true));
         assert!(lines[0].contains("held by another program"), "{lines:?}");
+        assert!(!lines[0].contains("plug it in again"), "{lines:?}");
+        assert_eq!(ruled.get(), 0);
         // No held iOS device: usbmuxd is not asked.
         asked.set(0);
-        let lines = held_lines(&[&key, &ftdi], &devices, || {
-            asked.set(asked.get() + 1);
-            true
-        });
-        assert_eq!((lines.len(), asked.get()), (1, 0));
+        let lines = held_lines(
+            &[&key, &ftdi],
+            &devices,
+            || {
+                asked.set(asked.get() + 1);
+                true
+            },
+            hold(true),
+        );
+        assert_eq!((lines.len(), asked.get(), ruled.get()), (1, 0, 0));
         // The VM runs: its QEMU holds them.
         assert!(kept_from_guest(&chosen, &devices, true).is_empty());
     }
@@ -1928,12 +2234,328 @@ mod tests {
     }
 
     /// The rule `usb --help` shows and the fix names is the one scripts/install-ctl.sh writes,
-    /// where it writes it.
+    /// where it writes it, with the line that keeps usbmuxd off an iOS device; and the markers'
+    /// directory its `--remove-usb-rule` removes is the one that line looks in.
     #[test]
     fn the_install_writes_the_udev_rule_reims_ctl_names() {
         let script = include_str!("../../../scripts/install-ctl.sh");
         assert!(script.contains(&format!("usb_rule='{UDEV_RULE}'\n")));
+        assert!(script.contains(&format!("usb_hold_rule='{UDEV_HOLD_RULE}'\n")));
         assert!(script.contains(&format!("usb_rule_file={UDEV_RULE_FILE}\n")));
+        #[cfg(not(windows))]
+        {
+            let test = format!("TEST==\"{RUN_USER}/*/{HOLD_DIR}/$attr{{serial}}\"");
+            assert!(UDEV_HOLD_RULE.contains(&test), "{UDEV_HOLD_RULE}");
+            let hold_dir = format!("hold_dir=\"{RUN_USER}/$(id -u)/{HOLD_DIR}\"\n");
+            assert!(script.contains(&hold_dir), "{hold_dir}");
+        }
+    }
+
+    /// `--remove-usb-rule` removes the rule file only where it holds an install's lines alone, an
+    /// older install's or this one's: one the user added lines to stays as it is, the script
+    /// naming those lines and ending before its `sudo rm`. scripts/install-ctl.sh's
+    /// `usb_rule_foreign`, which tells them, run by bash with the script's own rule lines.
+    #[cfg(unix)]
+    #[test]
+    fn the_rule_file_is_removed_only_where_it_holds_an_installs_lines_alone() {
+        let script = include_str!("../../../scripts/install-ctl.sh");
+        let start = script.find("usb_rule_file=").unwrap();
+        let end = start + script[start..].find("\n}\n").unwrap() + 3;
+        let defined = &script[start..end];
+        assert!(defined.contains("usb_rule_foreign() {"), "{defined}");
+        let s = Sysfs::new("rule-file");
+        let file = s.0.join("70-reims-ctl-usb.rules");
+        let header = "# reims-ctl: USB devices for VMs (reims-ctl usb --help)";
+        let foreign = |lines: &[&str]| {
+            std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("{defined}usb_rule_foreign \"$1\""))
+                .arg("bash")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(foreign(&[header, UDEV_RULE, UDEV_HOLD_RULE]), "");
+        assert_eq!(foreign(&[header, UDEV_RULE]), "");
+        let mine = r#"KERNEL=="udmabuf", GROUP="kvm", MODE="0660""#;
+        let edited = foreign(&[header, UDEV_RULE, mine, UDEV_HOLD_RULE]);
+        assert_eq!(edited, format!("{mine}\n"));
+        // The removal ends on such lines before it removes anything.
+        let remove = &script[script.find("if [[ $REMOVE_USB_RULE == 1 ]]").unwrap()..];
+        let at = |text: &str| remove.find(text).unwrap();
+        assert!(at("if [[ -n $foreign ]]") < at("exit 1"), "{remove}");
+        let rm = at("sudo rm -f -- \"$usb_rule_file\"");
+        assert!(at("exit 1") < rm, "{remove}");
+    }
+
+    /// The line that keeps usbmuxd off a device, read as udev reads it (`rule_matches`): it
+    /// matches a device usbmuxd's rule marked (`USBMUX_SUPPORTED`) whose serial number names a
+    /// marker in any user's runtime directory, and takes back what usbmuxd's rule set. It matches
+    /// nothing else: not a device with no serial number or an empty one, which would name the
+    /// markers' directory itself, nor a remove event, whose device has no attributes left to
+    /// read, nor an interface, nor a device no marker names or usbmuxd's rule did not mark.
+    #[cfg(unix)]
+    #[test]
+    fn the_hold_rule_matches_a_marked_ios_device_and_nothing_else() {
+        let run = Sysfs::new("hold-rule");
+        // User 1001's runtime directory holds no markers, and user 1000's one.
+        std::fs::create_dir_all(run.0.join("1001")).unwrap();
+        let markers = run.0.join("1000").join(HOLD_DIR);
+        std::fs::create_dir_all(&markers).unwrap();
+        let serial = "00008030-0011223344556677";
+        std::fs::write(markers.join(serial), "").unwrap();
+        let set: Vec<&str> = UDEV_HOLD_RULE
+            .split(", ")
+            .filter(|t| !t.contains("=="))
+            .collect();
+        let takes_back = [r#"ENV{SYSTEMD_WANTS}="""#, r#"ENV{USBMUX_SUPPORTED}="""#];
+        assert_eq!(set, takes_back);
+        let marked = [("DEVTYPE", "usb_device"), ("USBMUX_SUPPORTED", "1")];
+        let phone = [("idVendor", "05ac"), ("serial", serial)];
+        let matches = |env: &[(&str, &str)], attrs: Option<&[(&str, &str)]>| {
+            rule_matches(UDEV_HOLD_RULE, env, attrs, &run.0)
+        };
+        assert!(matches(&marked, Some(&phone)));
+        // Not marked by usbmuxd's rule, or an interface.
+        assert!(!matches(&[("DEVTYPE", "usb_device")], Some(&phone)));
+        let interface = [("DEVTYPE", "usb_interface"), ("USBMUX_SUPPORTED", "1")];
+        assert!(!matches(&interface, Some(&phone)));
+        // No marker names it.
+        assert!(!matches(&marked, Some(&[("serial", "00008030-AAAA")])));
+        // No serial number, or an empty one: TEST alone would find the markers' directory.
+        assert!(test_path(&format!("{RUN_USER}/*/{HOLD_DIR}/"), &run.0));
+        assert!(!matches(&marked, Some(&[("idVendor", "05ac")])));
+        assert!(!matches(&marked, Some(&[("serial", "")])));
+        // A remove event.
+        assert!(!matches(&marked, None));
+        // Its marker gone.
+        std::fs::remove_file(markers.join(serial)).unwrap();
+        assert!(!matches(&marked, Some(&phone)));
+    }
+
+    /// Whether `rule`'s match keys match an event's device, read as udev reads them: `env`, its
+    /// properties, and `attrs`, its sysfs attributes, none on a remove event, whose device is
+    /// gone; an attribute or property it lacks reads as empty, and `?*` matches any but an empty
+    /// value. `run_user` stands for `/run/user` ([`test_path`]). A key this reader does not know
+    /// fails the test.
+    #[cfg(unix)]
+    fn rule_matches(
+        rule: &str,
+        env: &[(&str, &str)],
+        attrs: Option<&[(&str, &str)]>,
+        run_user: &Path,
+    ) -> bool {
+        let read = |list: Option<&[(&str, &str)]>, key: &str| {
+            let found = list.unwrap_or_default().iter().find(|(k, _)| *k == key);
+            found.map_or("", |(_, v)| *v).to_string()
+        };
+        let is = |pattern: &str, value: &str| match pattern {
+            "?*" => !value.is_empty(),
+            p => {
+                let plain = !p.contains(['*', '?', '[']);
+                assert!(plain, "this reader takes no pattern {p}");
+                p == value
+            }
+        };
+        for token in rule.split(", ") {
+            // Assignments, which match nothing.
+            let Some((key, value)) = token.split_once("==") else {
+                continue;
+            };
+            let value = value.trim_matches('"');
+            let braced = |prefix: &str| key.strip_prefix(prefix)?.strip_suffix('}');
+            let ok = if key == "SUBSYSTEM" {
+                // Every device's event this reader sees is a USB one.
+                value == "usb"
+            } else if key == "TEST" {
+                let serial = read(attrs, "serial");
+                test_path(&value.replace("$attr{serial}", &serial), run_user)
+            } else if let Some(k) = braced("ENV{") {
+                is(value, &read(Some(env), k))
+            } else if let Some(k) = braced("ATTR{") {
+                is(value, &read(attrs, k))
+            } else {
+                panic!("this reader does not know {key}");
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether TEST's `path`, its substitutions made, exists as udev finds it, with `run_user`
+    /// in place of `/run/user`: the first entry there, but a dot's, for which the rest exists in
+    /// place of `/*/` (systemd's udev-rules.c, `attr_subst_subdir`).
+    #[cfg(unix)]
+    fn test_path(path: &str, run_user: &Path) -> bool {
+        let rest = path.strip_prefix(RUN_USER).unwrap();
+        let rest = rest.strip_prefix("/*/").unwrap();
+        let entries = std::fs::read_dir(run_user).unwrap().flatten();
+        let shown = |e: &std::fs::DirEntry| !e.file_name().to_string_lossy().starts_with('.');
+        let found = |e: std::fs::DirEntry| e.path().join(rest).exists();
+        entries.filter(shown).any(found)
+    }
+
+    /// The markers in `dir`, by name.
+    #[cfg(unix)]
+    fn markers(dir: &Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The markers follow the running VMs' iOS devices ([`hold_ios`]): a start marks its VM's by
+    /// their serial numbers, and no other device; a stop and a taking back remove theirs at once,
+    /// young as they are, but for one another running VM has. One no running VM names, left as a
+    /// VM ended without reims-ctl, as at a crash, stays while no older than [`HOLD_YOUNG`], as a
+    /// start's in another reims-ctl is before its QEMU runs, and goes after. A device chosen
+    /// before reims-ctl kept serial numbers is marked by the plugged-in one's, and the host's
+    /// devices are read for it alone; a serial number that would name a file outside the
+    /// directory marks nothing.
+    #[cfg(unix)]
+    #[test]
+    fn markers_follow_the_running_vms_ios_devices() {
+        let s = Sysfs::new("holds");
+        let dir = s.0.join(HOLD_DIR);
+        let now = std::time::SystemTime::now();
+        let later = now + HOLD_YOUNG + Duration::from_secs(1);
+        let serial = "00008030-0011223344556677";
+        let phone = UsbDevice {
+            serial: Some(serial.into()),
+            ..choice("05ac:12a8", None, "iPhone")
+        };
+        let key = UsbDevice {
+            serial: Some("0012345678".into()),
+            ..choice("1050:0407", None, "YubiKey")
+        };
+        let vm = |name: &str, usb: &[&UsbDevice]| {
+            let mut config = crate::vm::tests::x86_64_config();
+            config.usb = usb.iter().map(|u| (*u).clone()).collect();
+            Vm {
+                dir: s.0.join(name),
+                config,
+            }
+        };
+        let unread = || -> Vec<HostDevice> { panic!("the host's devices are read") };
+        let a = vm("a", &[&phone, &key]);
+        hold_in(&dir, std::slice::from_ref(&a), &[], unread, now);
+        assert_eq!(markers(&dir), [serial]);
+        // a stops.
+        hold_in(&dir, &[], &a.config.usb, unread, now);
+        assert!(markers(&dir).is_empty());
+        // a and b run with it, and a stops: b keeps it.
+        let b = vm("b", &[&phone]);
+        hold_in(&dir, &[a.clone(), b.clone()], &[], unread, now);
+        hold_in(&dir, std::slice::from_ref(&b), &a.config.usb, unread, now);
+        assert_eq!(markers(&dir), [serial]);
+        // It is taken back from b, which runs on.
+        let b = vm("b", &[&key]);
+        hold_in(&dir, &[b], std::slice::from_ref(&phone), unread, now);
+        assert!(markers(&dir).is_empty());
+        // a ends without reims-ctl.
+        hold_in(&dir, &[a], &[], unread, now);
+        hold_in(&dir, &[], &[], unread, now);
+        assert_eq!(markers(&dir), [serial]);
+        hold_in(&dir, &[], &[], unread, later);
+        assert!(markers(&dir).is_empty());
+        // Chosen before reims-ctl kept serial numbers.
+        let old = choice("05ac:12a8", None, "iPhone");
+        let mut plugged = dev("1-2", "05ac:12a8", "iPhone");
+        plugged.serial = Some("00008110-000A".into());
+        let host = || vec![plugged.clone()];
+        hold_in(&dir, &[vm("c", &[&old])], &[], host, now);
+        assert_eq!(markers(&dir), ["00008110-000A"]);
+        hold_in(&dir, &[], std::slice::from_ref(&old), host, now);
+        assert!(markers(&dir).is_empty());
+        // A serial number that leaves the directory.
+        let odd = UsbDevice {
+            serial: Some("../../escaped".into()),
+            ..choice("05ac:12a8", None, "iPhone")
+        };
+        hold_in(&dir, &[vm("d", &[&odd])], &[], unread, now);
+        assert!(markers(&dir).is_empty());
+        assert!(!s.0.join("escaped").exists());
+    }
+
+    /// An iOS device chosen on Linux keeps its serial number with it, in its `[[usb]]` table, and
+    /// any other device none; whether the install's rule file has the line that keeps usbmuxd off
+    /// it is read from the file.
+    #[cfg(unix)]
+    #[test]
+    fn an_ios_device_is_chosen_with_its_serial_number() {
+        let serial = "00008030-0011223344556677";
+        let mut phone = dev("1-2", "05ac:12a8", "iPhone");
+        phone.serial = Some(serial.into());
+        let mut key = dev("1-3", "1050:0407", "YubiKey");
+        key.serial = Some("0012345678".into());
+        let devices = [phone.clone(), key.clone()];
+        let chosen = choice_of(&phone, &devices);
+        assert_eq!(chosen.serial.as_deref(), Some(serial));
+        assert_eq!(choice_of(&key, &devices).serial, None);
+        let mut c = crate::vm::tests::x86_64_config();
+        c.usb = vec![chosen];
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(
+            text.ends_with(
+                "\n[[usb]]\nid = \"05ac:12a8\"\nname = \"iPhone\"\n\
+                 serial = \"00008030-0011223344556677\"\n"
+            ),
+            "{text}"
+        );
+        let s = Sysfs::new("rule-lines");
+        let file = s.0.join("70-reims-ctl-usb.rules");
+        assert!(!hold_rule_in(&file));
+        std::fs::write(&file, format!("# reims-ctl\n{UDEV_RULE}\n")).unwrap();
+        assert!(!hold_rule_in(&file));
+        let both = format!("# reims-ctl\n{UDEV_RULE}\n{UDEV_HOLD_RULE}\n");
+        std::fs::write(&file, both).unwrap();
+        assert!(hold_rule_in(&file));
+    }
+
+    /// On a host whose usbmuxd takes Apple's iOS devices, a VM given one is told what that does
+    /// to the host's own tools for it, where nothing holds it now: with the install's line, that
+    /// they lose it while the VM runs; without it, that usbmuxd takes it, which an update ends.
+    /// A host without usbmuxd, a held device, which `held_line` speaks for, and every other
+    /// device get nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_given_an_ios_device_is_told_what_the_host_keeps_of_it() {
+        let iphone = choice("05ac:12a8", None, "iPhone");
+        let key = choice("1050:0407", None, "YubiKey");
+        let chosen = [&iphone, &key];
+        let mut devices = vec![
+            dev("1-2", "05ac:12a8", "iPhone"),
+            dev("1-3", "1050:0407", "YubiKey"),
+        ];
+        assert_eq!(
+            host_notes(&chosen, &devices, true, true),
+            [
+                "While the VM runs, this host's usbmuxd leaves USB device iPhone (05ac:12a8) to \
+                 the guest, so this host's own tools for it don't see it until you plug it in \
+                 again after the VM stops."
+            ]
+        );
+        assert_eq!(
+            host_notes(&chosen, &devices, true, false),
+            [
+                "This host's usbmuxd takes USB device iPhone (05ac:12a8) as it's plugged in, and \
+                 the guest then can't use it: run reims-ctl update, whose install adds the udev \
+                 rule that keeps usbmuxd off it while the VM runs."
+            ]
+        );
+        assert!(host_notes(&chosen, &devices, false, true).is_empty());
+        devices[0].held = true;
+        assert!(host_notes(&chosen, &devices, true, true).is_empty());
     }
 
     #[test]

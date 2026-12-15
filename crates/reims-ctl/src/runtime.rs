@@ -2067,6 +2067,8 @@ pub fn start(
     }
     let note = launch_note(vm.name(), &launch);
     let sock = prepare_run(vm)?;
+    // The markers that keep the host's usbmuxd off the VM's iOS devices, before QEMU takes them.
+    crate::usb::hold_ios(Some(vm), &[]);
     let started = |pid, progress: &mut dyn FnMut(&str)| Started {
         pid,
         note: note.clone(),
@@ -2253,7 +2255,22 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// with an error naming the disk and the ways out where QEMU paused it. A stop with a `timeout`
 /// waits it out as for any guest that does not shut down, then powers the VM off, saying what
 /// that loses.
+///
+/// Stopped or not, the markers that keep the host's usbmuxd off the VM's iOS devices go where no
+/// running VM has them ([`crate::usb::hold_ios`]).
 pub fn stop(
+    vm: &Vm,
+    force: bool,
+    timeout: Option<Duration>,
+    progress: impl FnMut(&str),
+) -> Result<()> {
+    let stopped = stop_qemu(vm, force, timeout, progress);
+    crate::usb::hold_ios(None, &vm.config.usb);
+    stopped
+}
+
+/// [`stop`]'s work on QEMU.
+fn stop_qemu(
     vm: &Vm,
     force: bool,
     timeout: Option<Duration>,

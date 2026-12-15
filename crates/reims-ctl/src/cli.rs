@@ -432,12 +432,22 @@ USB devices other than hubs to the kvm group and to the user at this host's scre
   {rule}
 
 Over SSH, without a session at the screen, you need to be in the kvm group (sudo usermod -aG \
-kvm $USER, then log in again).",
+kvm $USER, then log in again).
+
+On Linux, usbmuxd takes an iPhone or iPad as it's plugged in, and the guest can't use one usbmuxd \
+holds. The file's second line keeps usbmuxd off one while a VM given it runs; plug it in again \
+where usbmuxd took it before the VM started. This host's own tools for it don't see it then, \
+until you plug it in again after the VM stops:
+
+  {hold}
+
+scripts/install-ctl.sh --remove-usb-rule removes the file.",
         x86 = crate::usb::devices_max(Profile::Q35X86_64),
         arm = crate::usb::devices_max(Profile::VmappleArm64),
         free = crate::usb::FREE_AT_START,
         file = crate::usb::UDEV_RULE_FILE,
         rule = crate::usb::UDEV_RULE,
+        hold = crate::usb::UDEV_HOLD_RULE,
     )
 }
 
@@ -1020,6 +1030,11 @@ pub fn main(cli: Cli) -> Result<i32> {
     // installer records its install, between its set-aside of reims-util and the put-back.
     if !matches!(cli.command, Some(Cmd::RecordInstall { .. })) {
         crate::os::remove_set_aside_programs();
+    }
+    // On Linux, the markers that keep the host's usbmuxd off the iOS devices of VMs that no
+    // longer run go, as when a guest shut down: reims-ctl's own commands leave them to the user's.
+    if !matches!(cli.command, Some(Cmd::VulkanProbe | Cmd::RecordInstall { .. })) {
+        crate::usb::hold_ios(None, &[]);
     }
     let cmd = match cli.command {
         None | Some(Cmd::Tui) => return crate::tui::run().map(|_| 0),
@@ -2309,6 +2324,7 @@ fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String]) -> Res
                 id: arg.trim().to_ascii_lowercase(),
                 port: None,
                 name: String::new(),
+                serial: None,
             };
             let r = match found {
                 Ok(i) => &rows[i],

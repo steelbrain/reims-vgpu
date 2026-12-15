@@ -1423,6 +1423,7 @@ pub(crate) mod tests {
             id: "1234:5678".into(),
             port: None,
             name: String::new(),
+            serial: None,
         }];
         let e = invocation(&usb, &arm64_ctx(mac())).unwrap_err();
         assert_eq!(e.to_string(), crate::usb::ONLY);
@@ -1443,11 +1444,13 @@ pub(crate) mod tests {
                 id: "1050:0407".into(),
                 port: None,
                 name: "Yubico YubiKey".into(),
+                serial: None,
             },
             UsbDevice {
                 id: "0403:6001".into(),
                 port: Some("3-2.1".into()),
                 name: "FTDI FT232R".into(),
+                serial: None,
             },
         ];
         for host in [arm_linux, linux()] {
@@ -1762,11 +1765,13 @@ pub(crate) mod tests {
                 id: "1050:0407".into(),
                 port: None,
                 name: "Yubico YubiKey".into(),
+                serial: None,
             },
             UsbDevice {
                 id: "0403:6001".into(),
                 port: Some("3-2.1".into()),
                 name: "FTDI FT232R".into(),
+                serial: None,
             },
         ];
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
@@ -1844,6 +1849,7 @@ pub(crate) mod tests {
             id: format!("1050:{i:04x}"),
             port: None,
             name: String::new(),
+            serial: None,
         };
         let max = crate::usb::devices_max(Profile::Q35X86_64);
         for n in [5, 7, 11, 13, max] {
