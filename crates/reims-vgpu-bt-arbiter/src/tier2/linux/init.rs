@@ -57,6 +57,9 @@ const SECOND_MS: u64 = 1000;
 const AUTO_OFF_MS: u64 = 2500;
 /// The longest a reconnect is waited for in R1, in milliseconds.
 const CONNECT_MS: u64 = 5000;
+/// The longest A's user channel may take to close on the monitor once A is killed (R8), in
+/// nanoseconds: 1 s, where H's removal came 37 to 52 ms after the kill in the smoke runs.
+const CLOSE_BOUND_NS: u64 = 1_000_000_000;
 
 /// How many rounds each timed item runs.
 #[derive(Clone, Copy, Debug)]
@@ -919,6 +922,16 @@ fn global(v: &mut Vhci, b: &mut Base) -> (Verdict, String) {
 
 /// R8: A killed; H goes, R comes back to the kernel unchanged, the guest's stream ends, A sends
 /// R nothing more, and the kernel's own init of R (Reset first) leaves no link.
+///
+/// A's user channel closing on the monitor ([`Kind::Close`] on R) parts A's packets from the
+/// kernel's: the kernel reports the close, then closes R itself (net/bluetooth/hci_sock.c,
+/// hci_sock_release). A packet on R between the kill and the close is A's; the kernel's first
+/// command after the close is its Reset, sent at the close where the transport resets on close
+/// (HCI_QUIRK_RESET_ON_CLOSE, as hci_uart's R does) and opening its power-on where not (vhci's).
+/// The close must come within [`CLOSE_BOUND_NS`] of the kill. The only senders on R are the
+/// kernel's stack and sockets bound to R, each of which the monitor reports opening
+/// ([`Kind::Open`]); the kernel holds no link on R before its power-on. So a socket opened on R
+/// after the kill, or ACL data sent R after it, is a sender other than the kernel, and fails.
 fn r8(
     b: &mut Base,
     arbiter: &mut Child,
@@ -952,6 +965,15 @@ fn r8(
         .is_some_and(|i| i.address == peers::R_PUBLIC);
     let ended = g.ends_within(5_000);
     let back = r_back.unwrap_or(u64::MAX);
+    let closed = b
+        .watch
+        .since(seen_from)
+        .iter()
+        .find(|s| s.packet.index == r && s.packet.kind == Kind::Close && s.stamp > killed)
+        .map(|s| s.stamp);
+    let closed_in = closed.map(|t| t.saturating_sub(killed));
+    let in_bound = closed_in.is_some_and(|t| t <= CLOSE_BOUND_NS);
+    let parted = closed.unwrap_or(back);
     let late = b
         .watch
         .since(seen_from)
@@ -959,18 +981,33 @@ fn r8(
         .filter(|s| {
             s.packet.index == r
                 && s.stamp > killed
-                && s.stamp < back
+                && s.stamp < parted
                 && matches!(s.packet.kind, Kind::Command | Kind::AclTx)
         })
         .count();
-    let power_from = b.watch.mark();
     let powered = b.control.call(Op::SetPowered, r, &[1], 60_000);
-    let first = b
-        .watch
-        .since(power_from)
+    let seen = b.watch.since(seen_from);
+    let first_seen = seen
         .iter()
-        .find(|s| s.packet.index == r && s.packet.kind == Kind::Command)
-        .and_then(|s| s.packet.command());
+        .find(|s| s.packet.index == r && s.packet.kind == Kind::Command && s.stamp > parted);
+    let first = first_seen.and_then(|s| s.packet.command());
+    let since_kill: Vec<&Seen> = seen
+        .iter()
+        .filter(|s| s.packet.index == r && s.stamp > killed)
+        .collect();
+    let opened = since_kill
+        .iter()
+        .filter(|s| s.packet.kind == Kind::Open)
+        .count();
+    let acl = since_kill
+        .iter()
+        .filter(|s| s.packet.kind == Kind::AclTx)
+        .count();
+    let when = match first_seen {
+        Some(s) if s.stamp < back => "at R's close",
+        Some(_) => "opening its power-on",
+        None => "none",
+    };
     let conns = b
         .control
         .call(Op::GetConnections, r, &[], ANSWER_MS)
@@ -978,21 +1015,26 @@ fn r8(
     let links = radio.and_then(Radio::snapshot).map(|s| s.links.len());
     let a = h_gone.is_some();
     let bb = r_back.is_some() && address;
-    let d = late == 0;
+    let d = in_bound && late == 0;
     let e =
         powered.is_ok() && first == Some(hci::RESET) && conns == Ok(0) && links.unwrap_or(0) == 0;
-    let pass = a && bb && ended && d && e;
+    let f = opened == 0 && acl == 0;
+    let pass = a && bb && ended && d && e && f;
     (
         if pass { Verdict::Pass } else { Verdict::Fail },
         format!(
             "(a) H removed {} ; (b) R back {} with its address {address}; (c) G's stream ended \
-             {ended}; (d) A's packets on R after the kill {late}; (e) Set Powered on R {}, first \
-             command {}, connections {}, radio links {}",
+             {ended}; (d) A's channel closed {} (bound {}us), A's packets on R between the kill \
+             and it {late}; (e) Set Powered on R {}, the kernel's first command after the close \
+             {} ({when}), connections {}, radio links {}; (f) after the kill, sockets opened on \
+             R {opened}, ACL sent R {acl}",
             h_gone.map_or("never (5 s)".to_owned(), |t| format!("{}us after", us(t))),
             r_back.map_or("never (5 s)".to_owned(), |t| format!(
                 "{}us after",
                 us(t.saturating_sub(killed))
             )),
+            closed_in.map_or("never seen".to_owned(), |t| format!("{}us after", us(t))),
+            us(CLOSE_BOUND_NS),
             powered
                 .as_ref()
                 .map_or_else(|e| e.clone(), |_| "0".to_owned()),

@@ -225,6 +225,16 @@ fn monitor_packets_are_read_with_their_index_and_kind() {
     assert_eq!(p.le_connected(), Some((0x02, 0x0040)));
     let command = [2, 0, 2, 0, 3, 0, 0x43, 0x20, 0];
     assert_eq!(monitor::parse(&command).unwrap().command(), Some(0x2043));
+
+    // A user channel on index 0 closing: its socket's cookie alone; a socket opening, and
+    // anything else the monitor tells, have their own kinds.
+    let close = [15, 0, 0, 0, 4, 0, 7, 0, 0, 0];
+    assert_eq!(
+        monitor::parse(&close).map(|p| (p.kind, p.index)),
+        Some((Kind::Close, 0))
+    );
+    assert_eq!(Kind::of(14), Kind::Open);
+    assert_eq!(Kind::of(16), Kind::Other(16));
 }
 
 #[test]

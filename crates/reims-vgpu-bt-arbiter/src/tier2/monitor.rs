@@ -22,6 +22,13 @@ pub enum Kind {
     AclTx,
     /// ACL data the controller gave.
     AclRx,
+    /// A socket bound to the index opened (HCI_MON_CTRL_OPEN): one that can send the controller
+    /// packets beside the kernel's own stack (net/bluetooth/hci_sock.c, hci_sock_bind).
+    Open,
+    /// A socket bound to the index closed (HCI_MON_CTRL_CLOSE): for R, an arbiter's user
+    /// channel let go, which the kernel reports before it closes R itself
+    /// (net/bluetooth/hci_sock.c, hci_sock_release).
+    Close,
     /// Anything else, by its opcode.
     Other(u16),
 }
@@ -36,6 +43,8 @@ impl Kind {
             3 => Kind::Event,
             4 => Kind::AclTx,
             5 => Kind::AclRx,
+            14 => Kind::Open,
+            15 => Kind::Close,
             other => Kind::Other(other),
         }
     }
