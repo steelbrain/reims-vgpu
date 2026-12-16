@@ -1284,9 +1284,16 @@ pub fn trim_aux(vm: &Vm) -> Result<()> {
 /// `aux.img` can't be trimmed still has its command, as one whose QEMU isn't installed does; its
 /// start says why.
 pub fn invocation_for_print(vm: &Vm, host: Host, headless: bool) -> Result<Invocation> {
+    started_for_print(vm, host, headless).map(|(inv, _)| inv)
+}
+
+/// [`invocation_for_print`], with `vm` as the start runs it ([`as_started`]), which a script of
+/// `reims-ctl command` is written from with the command ([`script_inputs`]).
+pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocation, Vm)> {
     crate::update::refuse_replaced()?;
     let _ = trim_aux(vm);
-    let vm = &as_started(vm, host, &crate::gpu::probes);
+    let started = as_started(vm, host, &crate::gpu::probes);
+    let vm = &started;
     let ctx = context(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let whpx_nested_virt_off = whpx_nested_virt_off(vm, host, &qemu);
@@ -1332,7 +1339,8 @@ pub fn invocation_for_print(vm: &Vm, host: Host, headless: bool) -> Result<Invoc
         avx512_xstate,
         ..ctx
     };
-    qemu::invocation(vm, &ctx)
+    let inv = qemu::invocation(vm, &ctx)?;
+    Ok((inv, started))
 }
 
 /// `vm` as its start runs it, with what the start changes first, which only the start saves in
@@ -2273,29 +2281,29 @@ struct Ready {
 
 /// What a script of `reims-ctl command` runs before its QEMU, through `reims-ctl
 /// __prepare-start`, after the [`prepare`] a start runs first: what a start does before it runs
-/// QEMU ([`ready_to_run`]), and its QEMU log begun as a start begins it, with `command`, the
-/// script's QEMU command and its environment ([`begin_script_log`]). The script then runs QEMU
-/// in its own process, its output going to that log: so QEMU runs in no systemd user scope of
-/// its own, which a start gives it ([`launch`]), and nothing waits on an arm64 VM's first boot.
+/// QEMU ([`ready_to_run`]), with `extras`, the `--extra-args` and `--env` the script was written
+/// with; the stop where the command the start would run now is not the one the script was
+/// written from, `written_from` ([`script_is_current`]); and its QEMU log begun as a start begins
+/// it, with `command`, the script's QEMU command and its environment ([`begin_script_log`]). The
+/// script then runs QEMU in its own process, its output going to that log: so QEMU runs in no
+/// systemd user scope of its own, which a start gives it ([`launch`]), and nothing waits on an
+/// arm64 VM's first boot.
 pub fn prepare_start(
     vm: &Vm,
     host: Host,
     headless: bool,
+    extras: &StartExtras,
+    written_from: &str,
     command: &Invocation,
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let ready = ready_to_run(
-        vm,
-        host,
-        &StartExtras::default(),
-        &mut |_, _| Ok(()),
-        progress,
-    )?;
+    let ready = ready_to_run(vm, host, extras, &mut |_, _| Ok(()), progress)?;
     let vm = &ready.vm;
     let ctx = Ctx {
         headless,
         ..context(vm, host)?
     };
+    script_is_current(vm, &qemu::invocation(vm, &ctx)?, written_from, headless)?;
     // A VM asking for more vCPUs than this host has gets the host's count, said as a start says
     // it.
     if let Some(note) = crate::create::cpus_note(vm.config.cpus, ctx.host_cpus) {
@@ -2304,6 +2312,111 @@ pub fn prepare_start(
     // The markers that keep the host's usbmuxd off the VM's iOS devices, before QEMU takes them.
     crate::usb::hold_ios(Some(vm), &[]);
     begin_script_log(vm, qemu::headless(vm, &ctx), command)
+}
+
+/// What a script of `reims-ctl command` is written from, which its `__prepare-start` sets against
+/// the same taken then ([`script_is_current`]): the form of `command`, the command a start of `vm`
+/// runs ([`command_form`]); then each of `vm`'s settings by its key in vm.toml, a table's as
+/// `table.key`, with the first 8 hex digits of its value's SHA-256. KEY=VALUE, comma-separated.
+pub fn script_inputs(vm: &Vm, command: &Invocation) -> String {
+    let mut inputs = vec![format!("command={}", command_form(command))];
+    let table = toml::to_string(&vm.config)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    for (key, value) in &table {
+        match value {
+            toml::Value::Table(t) => {
+                for (k, v) in t {
+                    inputs.push(format!("{key}.{k}={}", sha256_hex(&v.to_string(), 8)));
+                }
+            }
+            v => inputs.push(format!("{key}={}", sha256_hex(&v.to_string(), 8))),
+        }
+    }
+    inputs.join(",")
+}
+
+/// The form of `command`, the command a start runs, in a script's inputs ([`script_inputs`]):
+/// the first 16 hex digits of the SHA-256 of its program, its arguments, and the variables it
+/// sets and removes. reims-ctl's version is no part of it: an update that changes nothing of
+/// the command leaves a script's form as it was.
+fn command_form(command: &Invocation) -> String {
+    let env = command.env.iter().map(|(k, v)| format!("{k}={v}"));
+    let env: Vec<String> = env.collect();
+    let form = format!(
+        "{}\x01{}\x01{}\x01{}",
+        command.program.to_string_lossy(),
+        command.args.join("\0"),
+        env.join("\0"),
+        command.unset.join("\0")
+    );
+    sha256_hex(&form, 16)
+}
+
+/// The first `n` hex digits of `s`'s SHA-256.
+fn sha256_hex(s: &str, n: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let hex: String = Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    hex[..n].to_string()
+}
+
+/// Whether a script of `reims-ctl command` written from `written_from` ([`script_inputs`]) still
+/// runs what a start of `vm` runs now, `now`: Ok where the command's form is the one it was
+/// written from, whatever else changed, so a script whose QEMU command its user changed runs as
+/// changed, for that command is never read here; else the stop, naming each of the VM's settings
+/// that changed since ([`stale_script`]), as a headless start's where `headless`.
+pub fn script_is_current(
+    vm: &Vm,
+    now: &Invocation,
+    written_from: &str,
+    headless: bool,
+) -> Result<()> {
+    let (then, current) = (inputs(written_from), inputs(&script_inputs(vm, now)));
+    if then.get("command") == current.get("command") {
+        return Ok(());
+    }
+    let keys: std::collections::BTreeSet<&String> = then.keys().chain(current.keys()).collect();
+    let changed: Vec<&str> = keys
+        .into_iter()
+        .filter(|k| *k != "command" && then.get(*k) != current.get(*k))
+        .map(String::as_str)
+        .collect();
+    bail!("{}", stale_script(vm.name(), headless, &changed))
+}
+
+/// A script's inputs ([`script_inputs`]), by name.
+fn inputs(written: &str) -> std::collections::BTreeMap<String, String> {
+    let pairs = written.split(',').filter_map(|kv| kv.split_once('='));
+    pairs.map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+/// Why a script of `reims-ctl command` doesn't start the VM `name`: the command a start runs has
+/// changed since the script was written, with the settings `changed` since, by key, its OpenCore
+/// image's named as such; and how to get a new one, headless where `headless`.
+fn stale_script(name: &str, headless: bool, changed: &[&str]) -> String {
+    let settings: Vec<String> = changed
+        .iter()
+        .map(|k| match *k {
+            "q35.opencore" => format!("{k} (its OpenCore image)"),
+            _ => k.to_string(),
+        })
+        .collect();
+    let settings = settings.join(", ");
+    let these = if settings.is_empty() {
+        String::new()
+    } else {
+        format!(" These settings of {name}'s changed: {settings}.")
+    };
+    let headless = if headless { " --headless" } else { "" };
+    format!(
+        "this script was not run: the command reims-ctl start runs for {name} has changed since \
+         the script was printed.{these} Run `reims-ctl command {name}{headless}` to print a new \
+         script, then make your own edits to it again."
+    )
 }
 
 /// The line a script of `reims-ctl command` writes into the VM's QEMU log after the start line
@@ -5104,6 +5217,60 @@ mod tests {
         );
         assert_eq!(head, written);
         assert!(started_headless(&vm));
+    }
+
+    /// A script of reims-ctl command runs while the command a start runs is the one it was
+    /// written from, whatever else of the VM's settings changed; where that command changed, it
+    /// stops, naming the settings that changed since by key, its OpenCore image's as such, or
+    /// none where only the command did, as an update can change it.
+    #[test]
+    fn a_script_stops_where_the_command_start_runs_changed_naming_the_settings() {
+        let config = "name = \"t\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 8192\n\
+                      disk = \"disk.img\"\n[q35]\nopencore = \"opencore.img\"\n\
+                      opencore_format = \"raw\"\nfirmware_code = \"OVMF_CODE.fd\"\n\
+                      firmware_vars = \"OVMF_VARS.fd\"\n";
+        let vm = Vm {
+            dir: "/v/t".into(),
+            config: toml::from_str(config).unwrap(),
+        };
+        let command = |args: &str| Invocation {
+            program: "/q/qemu".into(),
+            args: args.split(' ').map(String::from).collect(),
+            env: vec![],
+            unset: vec![],
+            dirs: vec![],
+        };
+        let then = command("-m 8G -drive file=opencore.img");
+        let written = script_inputs(&vm, &then);
+        assert!(script_is_current(&vm, &then, &written, false).is_ok());
+        // A setting its command does not take.
+        let mut timeout = vm.clone();
+        timeout.config.stop_timeout_secs = 30;
+        assert!(script_is_current(&timeout, &then, &written, false).is_ok());
+        // Its memory, and its OpenCore image made new.
+        let mut renewed = vm.clone();
+        renewed.config.memory_mib = 4096;
+        let q = renewed.config.q35.as_mut().unwrap();
+        q.opencore = "opencore.qcow2".into();
+        q.opencore_format = ImageFormat::Qcow2;
+        let now = command("-m 4G -drive file=opencore.qcow2");
+        let stop = script_is_current(&renewed, &now, &written, true).unwrap_err();
+        assert_eq!(
+            stop.to_string(),
+            "this script was not run: the command reims-ctl start runs for t has changed since \
+             the script was printed. These settings of t's changed: memory_mib, q35.opencore \
+             (its OpenCore image), q35.opencore_format. Run `reims-ctl command t --headless` to \
+             print a new script, then make your own edits to it again."
+        );
+        // A flag an update adds, with the same settings.
+        let updated = command("-m 8G -drive file=opencore.img -S");
+        let stop = script_is_current(&vm, &updated, &written, false).unwrap_err();
+        assert_eq!(
+            stop.to_string(),
+            "this script was not run: the command reims-ctl start runs for t has changed since \
+             the script was printed. Run `reims-ctl command t` to print a new script, then make \
+             your own edits to it again."
+        );
     }
 
     /// A VM that QEMU paused because the host's disk is full says so in its state, with the

@@ -2152,7 +2152,7 @@ impl App {
         if self.offer_restart() {
             return;
         }
-        match cli::start_script(&vm, self.host, false) {
+        match cli::start_script(&vm, self.host, false, None, &[]) {
             Ok(script) => {
                 self.overlay = Some(Overlay::Text {
                     title: format!(

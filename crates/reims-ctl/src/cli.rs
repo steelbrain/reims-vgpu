@@ -137,9 +137,11 @@ pub enum Cmd {
     },
     /// Print a shell script that starts a VM as reims-ctl start does: it has reims-ctl ready the
     /// VM first, as a start does (its OpenCore image's drivers, its logs), then runs the QEMU
-    /// command start runs, its output going to the VM's logs/qemu.log. It first writes the files
-    /// that command reads and only a start would make: the graphics option ROM, and an arm64 VM's
-    /// boot bundle and trimmed auxiliary storage
+    /// command start runs, its output going to the VM's logs/qemu.log. Where the command start
+    /// runs has changed since the script was printed, as after a change of the VM's settings,
+    /// the script is not run and says so; your own edits to its QEMU command are never judged.
+    /// It first writes the files that command reads and only a start would make: the graphics
+    /// option ROM, and an arm64 VM's boot bundle and trimmed auxiliary storage
     Command {
         name: String,
         /// Write it to this file (executable) instead
@@ -251,6 +253,16 @@ pub enum Cmd {
         /// As a headless start (start --headless)
         #[arg(long)]
         headless: bool,
+        /// What the script was written from: the form of the command start ran then, and the
+        /// VM's settings
+        #[arg(long)]
+        written_from: String,
+        /// The --extra-args the script was written with
+        #[arg(long, allow_hyphen_values = true)]
+        extra_args: Option<String>,
+        /// The --env the script was written with (repeatable)
+        #[arg(long = "env")]
+        env: Vec<String>,
         /// KEY=VALUE the script sets in QEMU's environment (repeatable)
         #[arg(long)]
         set: Vec<String>,
@@ -1148,10 +1160,17 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::PrepareStart {
             name,
             headless,
+            written_from,
+            extra_args,
+            env,
             set,
             unset,
             command,
-        } => prepare_start(&name, headless, &set, &unset, &command, host)?,
+        } => {
+            let extras = runtime::StartExtras::parse(extra_args.as_deref(), &env)?;
+            let command = script_command(&set, &unset, &command)?;
+            prepare_start(&name, headless, &extras, &written_from, &command, host)?;
+        }
         Cmd::Insert { name, path } => {
             let mut vm = Registry::load()?.open(&name)?;
             let path = paths::absolute(&path.to_string_lossy());
@@ -1290,7 +1309,7 @@ fn command(
     let extras = runtime::StartExtras::parse(extra_args, env)?;
     let mut vm = Registry::load()?.open(name)?;
     extras.apply(&mut vm.config);
-    let script = start_script(&vm, host, headless)?;
+    let script = start_script(&vm, host, headless, extra_args, env)?;
     match output {
         Some(p) => {
             std::fs::write(p, script)?;
@@ -1306,9 +1325,18 @@ fn command(
 /// starts the VM as `reims-ctl start` does, having this reims-ctl ready it first
 /// (`__prepare-start`, [`prepare_start`]), with the QEMU command the start runs
 /// ([`runtime::invocation_for_print`]); with `headless`, as `start --headless` does
-/// ([`qemu::Invocation::start_script`]).
-pub fn start_script(vm: &Vm, host: Host, headless: bool) -> Result<String> {
-    let inv = runtime::invocation_for_print(vm, host, headless)?;
+/// ([`qemu::Invocation::start_script`]). It hands the readying what it is written from
+/// ([`runtime::script_inputs`]), which stops it where the command a start runs has changed since,
+/// and `extra_args` and `env`, the `--extra-args` and `--env` `vm` was given in memory, for the
+/// readying to give the start too.
+pub fn start_script(
+    vm: &Vm,
+    host: Host,
+    headless: bool,
+    extra_args: Option<&str>,
+    env: &[String],
+) -> Result<String> {
+    let (inv, started) = runtime::started_for_print(vm, host, headless)?;
     let ctl = update::restart_path(std::env::current_exe()?);
     let mut ready = vec![
         ctl.to_string_lossy().into_owned(),
@@ -1318,24 +1346,44 @@ pub fn start_script(vm: &Vm, host: Host, headless: bool) -> Result<String> {
     if headless {
         ready.push("--headless".to_string());
     }
+    let written = runtime::script_inputs(&started, &inv);
+    ready.extend(["--written-from".to_string(), written]);
+    if let Some(x) = extra_args {
+        ready.extend(["--extra-args".to_string(), x.to_string()]);
+    }
+    for kv in env {
+        ready.extend(["--env".to_string(), kv.clone()]);
+    }
     let comment = script_comment(vm, headless);
     Ok(inv.start_script(&comment, &ready, &vm.dir, &vm.qemu_log()))
 }
 
 /// What a script of `reims-ctl command` runs before its QEMU ([`runtime::prepare_start`]): what a
 /// start runs first, with its notes and warnings ([`prepare_and_warn`]), then the readying of
-/// the VM `name` and the head of its QEMU log, for `command`, QEMU's program and arguments, with
-/// the environment `set` (KEY=VALUE) and `unset`; as a headless start where `headless`.
+/// the VM `name` with `extras`, the stop where the command a start would run is not the one the
+/// script was written from, `written_from`, and the head of its QEMU log, with `command`, the
+/// script's QEMU command; as a headless start where `headless`.
 fn prepare_start(
     name: &str,
     headless: bool,
-    set: &[String],
-    unset: &[String],
-    command: &[String],
+    extras: &runtime::StartExtras,
+    written_from: &str,
+    command: &qemu::Invocation,
     host: Host,
 ) -> Result<()> {
     let mut vm = Registry::load()?.open(name)?;
     prepare_and_warn(&mut vm, host);
+    let mut p = |s: &str| println!("{name}: {s}");
+    runtime::prepare_start(&vm, host, headless, extras, written_from, command, &mut p)
+}
+
+/// The QEMU command a script of `reims-ctl command` gives `__prepare-start`: `command`, its
+/// program and arguments, with the environment it sets, `set` (KEY=VALUE), and removes, `unset`.
+fn script_command(
+    set: &[String],
+    unset: &[String],
+    command: &[String],
+) -> Result<qemu::Invocation> {
     let Some((program, args)) = command.split_first() else {
         bail!("no QEMU command follows --");
     };
@@ -1346,15 +1394,13 @@ fn prepare_start(
             .with_context(|| format!("--set takes KEY=VALUE, not {kv:?}"))?;
         env.push((k.to_string(), v.to_string()));
     }
-    let command = qemu::Invocation {
+    Ok(qemu::Invocation {
         program: program.into(),
         args: args.to_vec(),
         env,
         unset: unset.to_vec(),
         dirs: Vec::new(),
-    };
-    let mut say = |p: &str| println!("{name}: {p}");
-    runtime::prepare_start(&vm, host, headless, &command, &mut say)
+    })
 }
 
 /// What a start from the command line does first ([`runtime::prepare`]), its notes printed, and
@@ -1400,7 +1446,9 @@ pub fn script_comment(vm: &Vm, headless: bool) -> String {
     format!(
         "{}: starts it as reims-ctl {} start does. reims-ctl readies it first, as a start does \
          (its OpenCore image's drivers, its logs), then this runs the QEMU command start runs, \
-         its output going to logs/qemu.log.\n{screen}; QMP is at the -qmp socket.{moved}{cpus}",
+         its output going to logs/qemu.log. Where the command start runs has changed since this \
+         was printed, reims-ctl does not run it and says so; your own edits to the QEMU command \
+         are never judged.\n{screen}; QMP is at the -qmp socket.{moved}{cpus}",
         vm.name(),
         env!("REIMS_CTL_VERSION")
     )
@@ -3703,25 +3751,101 @@ mod tests {
     }
 
     /// `__prepare-start` takes a script's QEMU command after `--`, with the environment the
-    /// script gives QEMU and whether its start is headless.
+    /// script gives QEMU, whether its start is headless, what the script was written from, and
+    /// the `--extra-args` and `--env` it was written with.
     #[test]
     fn prepare_start_takes_the_script_s_command() {
-        let args = "reims-ctl __prepare-start t --headless --set X=1 --unset Y -- /q/qemu -name t";
+        let args = "reims-ctl __prepare-start t --headless --written-from command=ab,cpus=cd \
+                    --extra-args -S --env A=1 --set X=1 --unset Y -- /q/qemu -name t";
         match Cli::try_parse_from(args.split(' ')).unwrap().command {
             Some(Cmd::PrepareStart {
                 name,
                 headless,
+                written_from,
+                extra_args,
+                env,
                 set,
                 unset,
                 command,
             }) => {
                 assert_eq!((name.as_str(), headless), ("t", true));
+                assert_eq!(written_from, "command=ab,cpus=cd");
+                assert_eq!(extra_args.as_deref(), Some("-S"));
+                assert_eq!(env, ["A=1"]);
                 assert_eq!(set, ["X=1"]);
                 assert_eq!(unset, ["Y"]);
                 assert_eq!(command, ["/q/qemu", "-name", "t"]);
             }
             _ => unreachable!(),
         }
+    }
+
+    /// A VM, `t`, the command a start of it runs, and a script of it as `reims-ctl command` writes
+    /// one ([`qemu::Invocation::start_script`]), with `comment` at its head.
+    fn written_script(comment: &str) -> (Vm, qemu::Invocation, String) {
+        let config = "name = \"t\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 8192\n\
+                      disk = \"disk.img\"\n[q35]\nopencore = \"opencore.qcow2\"\n\
+                      firmware_code = \"OVMF_CODE.fd\"\nfirmware_vars = \"OVMF_VARS.fd\"\n";
+        let vm = Vm {
+            dir: "/v/t".into(),
+            config: toml::from_str(config).unwrap(),
+        };
+        let now = qemu::Invocation {
+            program: "/q/qemu".into(),
+            args: ["-m", "8G", "-S"].map(String::from).to_vec(),
+            env: vec![("A".into(), "1".into())],
+            unset: vec![],
+            dirs: vec![],
+        };
+        let written = runtime::script_inputs(&vm, &now);
+        let ready = ["/bin/reims-ctl", "__prepare-start", "t", "--written-from"].map(String::from);
+        let ready = [ready.to_vec(), vec![written]].concat();
+        let script = now.start_script(comment, &ready, &vm.dir, &vm.qemu_log());
+        (vm, now, script)
+    }
+
+    /// What `__prepare-start` gets from `script`, a script of `reims-ctl command`, as its shell
+    /// runs it: what it was written from, and the QEMU command of its `set --` line, after `--`.
+    fn prepare_start_args(script: &str) -> (String, Vec<String>) {
+        let joined = script.replace("\\\n", " ");
+        let line = |has: &str| joined.lines().find(|l| l.contains(has)).unwrap();
+        let set = shlex::split(line("set -- ")).unwrap();
+        let ready = shlex::split(line("__prepare-start")).unwrap();
+        let end = ready.iter().position(|a| a == "--").unwrap();
+        let args = [&ready[..=end], &set[2..]].concat();
+        match Cli::try_parse_from(args).unwrap().command {
+            Some(Cmd::PrepareStart {
+                written_from,
+                command,
+                ..
+            }) => (written_from, command),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A script whose QEMU command its user changed, here with a flag of their own, starts where
+    /// the command a start of the VM runs is the one it was written from: the readying never
+    /// reads the script's QEMU command, which runs as changed.
+    #[test]
+    fn an_edited_script_starts_where_the_command_start_runs_is_the_same() {
+        let (vm, now, script) = written_script("t: a script of reims-ctl command");
+        let (line, flag) = ("set -- /q/qemu \\\n", "  -msg timestamp=off \\\n");
+        let edited = script.replacen(line, &format!("{line}{flag}"), 1);
+        assert_ne!(edited, script);
+        let (written_from, command) = prepare_start_args(&edited);
+        assert!(command.contains(&"timestamp=off".to_string()));
+        runtime::script_is_current(&vm, &now, &written_from, false).unwrap();
+    }
+
+    /// A script another reims-ctl wrote, as its head says, starts where the command a start of
+    /// the VM runs is the one it was written from: reims-ctl's version is no part of what a
+    /// script is written from.
+    #[test]
+    fn a_script_another_reims_ctl_wrote_starts_where_the_command_is_the_same() {
+        let (vm, now, script) = written_script("written by reims-ctl 2026-12-06.d6d41e8");
+        let (written_from, _) = prepare_start_args(&script);
+        assert!(!written_from.contains(env!("REIMS_CTL_VERSION")));
+        runtime::script_is_current(&vm, &now, &written_from, false).unwrap();
     }
 
     /// `command` takes `--headless`, for the command of a headless start.
