@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
 use reims_vgpu_wireless::bluetooth::sharing;
 
-use super::{Death, Ends, GUEST_CLOSED, GUEST_REFUSED, run};
+use super::{Death, Ends, GUEST_CLOSED, GUEST_REFUSED, RANDOM_UNREAD, run};
 use crate::arbiter::{Arbiter, Config};
 use crate::hci::{self, Command, Event};
 use crate::virt::{Caps, Peer, Virt};
@@ -409,4 +409,18 @@ fn a_guests_model_names_its_identity_first_unanswered() {
     drop(t.stop);
     let (death, _a) = t.runner.join().unwrap();
     assert_eq!(death.unwrap(), Death::Stopped);
+}
+
+/// The runner gives the arbiter the random bytes it wants, from the kernel's random source, at
+/// its start and after each turn: the key bridge's stand-ins are made of them.
+#[test]
+fn the_runner_feeds_the_arbiter_random_bytes() {
+    let mut t = start(r());
+    t.host.send(0x1001, &[]);
+    t.host.answer(0x1001);
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.random_wanted(), 0);
+    assert_eq!(a.count(RANDOM_UNREAD), 0);
 }

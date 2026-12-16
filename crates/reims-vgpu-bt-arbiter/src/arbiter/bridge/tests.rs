@@ -4,6 +4,8 @@ use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci;
 use crate::records::{LinkKey, Records};
 use crate::rig::Rig;
+#[cfg(unix)]
+use crate::runner::feed_random;
 use crate::virt::Caps;
 
 /// The guest's identity: a static random address.
@@ -557,4 +559,28 @@ fn with_too_few_random_bytes_no_bridge_is_made() {
     assert_eq!(answer_r(&mut a), vec![negative(HEADSET)]);
     assert_eq!(a.count(RANDOM_SHORT), 1);
     assert_eq!(a.records().shared_peer(HEADSET), None);
+}
+
+/// The runner's feed makes the stand-ins: fed the bytes the arbiter wants, a bridge takes its
+/// stand-in from the first 16, and the next feed tops them up. A source that cannot give them
+/// all gives none.
+#[cfg(unix)]
+#[test]
+fn the_runners_random_bytes_make_the_stand_in() {
+    let mut a = under_mgmt();
+    a.bridge.random.clear();
+    let fed: Vec<u8> = (0..=255).collect();
+    let mut source = fed.as_slice();
+    feed_random(&mut a, &mut source).unwrap();
+    assert_eq!(a.random_wanted(), 0);
+    let heard = bridged(&mut a, HEADSET, 0x0042);
+    let first: [u8; 16] = fed[..16].try_into().unwrap();
+    assert_eq!(heard[0], key_notification(HEADSET, first, 0x04));
+    assert_eq!(a.random_wanted(), 16);
+    feed_random(&mut a, &mut source).unwrap();
+    assert_eq!(a.random_wanted(), 0);
+    a.bridge.random.clear();
+    let mut short: &[u8] = &[1; 4];
+    assert!(feed_random(&mut a, &mut short).is_err());
+    assert_eq!(a.random_wanted(), RANDOM_BYTES);
 }

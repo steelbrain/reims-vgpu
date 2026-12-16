@@ -2,6 +2,10 @@
 //! waits in poll(2) on R's end, H's, G's, the guests' listening socket and a stop end, as long
 //! as the arbiter's next deadline ([`Arbiter::deadline`]) lets it; it gives the arbiter each
 //! end's bytes as they come and the time, and writes each end's packets as the end takes them.
+//! At its start and after each turn it also gives the arbiter the random bytes it wants for the
+//! key bridge's stand-ins ([`Arbiter::random_wanted`]), from the kernel's random source,
+//! [`RANDOM_SOURCE`]. Where that source cannot be read, counted ([`RANDOM_UNREAD`]), the runner
+//! reads it no more, and the arbiter makes no bridge, as its own count says.
 //!
 //! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
 //! as the guest's controller model connects ([`Ends::guests`]), its model's first command
@@ -54,6 +58,13 @@ pub const GUEST_CLOSED: &str = "G's end closed: its guest went, and its view res
 
 /// The kind counted for each guest that connects while another is attached, its stream closed.
 pub const GUEST_REFUSED: &str = "a guest past the one attached, refused: its stream closed";
+
+/// The kernel's random source, which the runner reads the arbiter's random bytes from.
+pub const RANDOM_SOURCE: &str = "/dev/urandom";
+
+/// The kind counted where the random source could not be opened or read: the runner reads it
+/// no more.
+pub const RANDOM_UNREAD: &str = "the random source could not be read: no random bytes after";
 
 /// Why the runner ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,9 +188,19 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
         Port::new(End::Guest, None)?,
     ];
     let mut buf = vec![0u8; READ_BYTES];
+    let mut random = File::open(RANDOM_SOURCE).ok();
+    if random.is_none() {
+        a.note(RANDOM_UNREAD);
+    }
     loop {
         if let Some(why) = a.refused() {
             return Ok(Death::Refused(why));
+        }
+        if let Some(source) = random.as_mut()
+            && feed_random(a, source).is_err()
+        {
+            a.note(RANDOM_UNREAD);
+            random = None;
         }
         for port in &mut ports {
             if port.flush(a).is_err() {
@@ -226,6 +247,19 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
         }
         a.at(millis(start));
     }
+}
+
+/// Gives `a` the random bytes it wants ([`Arbiter::random_wanted`]) from `source`: Err where
+/// the source could not give them all.
+pub(crate) fn feed_random(a: &mut Arbiter, source: &mut impl Read) -> io::Result<()> {
+    let wanted = a.random_wanted();
+    if wanted == 0 {
+        return Ok(());
+    }
+    let mut bytes = vec![0; wanted];
+    source.read_exact(&mut bytes)?;
+    a.give_random(&bytes);
+    Ok(())
 }
 
 /// A guest connected: its stream is G's end where no guest is attached, else it closes,
