@@ -981,6 +981,23 @@ fn virt_opens_a_call_on_the_hosts_setup_and_carries_its_data() {
     assert_eq!(r.violations.len(), 2, "{:?}", r.violations);
 }
 
+/// A peer sends no ACL data on a synchronous link's handle, as the host may send it none; the
+/// classic link under it carries the peer's ACL data as before.
+#[test]
+fn virt_carries_no_peer_acl_on_a_synchronous_link() {
+    let mut r = virt(vec![Classic::sink(SINK)]);
+    let acl = connect(&mut r, SINK);
+    assert_eq!(ask(&mut r, 0x0428, &setup(acl, 0x0060, 0x003f)), vec![0]);
+    let sco = round(&mut r);
+    let handle = hci::handle_at(&sco[0].params, 1);
+    assert!(!r.peer_sends(handle, &[1, 2]));
+    assert_eq!(r.next_packet(), None);
+    assert!(r.peer_sends(acl, &[1, 2]));
+    let [lo, hi] = (acl | 0x2000).to_le_bytes();
+    let packet = h4::packet(hci::ACL, &[lo, hi, 2, 0, 1, 2]);
+    assert_eq!(r.next_packet(), Some(packet));
+}
+
 /// A classic link's Disconnect ends its synchronous links first, each with its Disconnection
 /// Complete before the link's, as the peer's leaving does.
 #[test]

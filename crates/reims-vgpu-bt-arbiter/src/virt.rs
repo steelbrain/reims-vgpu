@@ -499,13 +499,14 @@ impl Virt {
     }
 
     /// The peer on link `handle` sends `payload`, an L2CAP frame, in one ACL packet that starts
-    /// it (packet boundary 0b10, first automatically flushable): false where no link has the
-    /// handle or the payload is longer than a packet's length field.
+    /// it (packet boundary 0b10, first automatically flushable): false where no ACL link has the
+    /// handle (a synchronous link's carries no ACL data) or the payload is longer than a packet's
+    /// length field.
     pub fn peer_sends(&mut self, handle: u16, payload: &[u8]) -> bool {
         let Ok(len) = u16::try_from(payload.len()) else {
             return false;
         };
-        if !self.links.contains_key(&handle) {
+        if !self.links.contains_key(&handle) || self.bredr.is_sync(handle) {
             return false;
         }
         let mut p = Vec::with_capacity(payload.len().saturating_add(4));
