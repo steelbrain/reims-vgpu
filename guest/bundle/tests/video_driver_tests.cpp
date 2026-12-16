@@ -34,7 +34,6 @@
 #include <vector>
 
 #include <sys/mman.h>
-#include <sys/sysctl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -264,6 +263,12 @@ uint32_t g_hevcEncodeProfiles = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10;
 // The stand-in host's encoders' flags (RgfxVideoEncodeCaps::flags): frames coded in place, as the
 // hosts' arms code them, where a check does not change them.
 uint32_t g_encodeFlags = RGFX_VIDEO_ENCODE_CAP_IN_PLACE | RGFX_VIDEO_ENCODE_CAP_INTERACTIVE;
+#if defined(__x86_64__)
+// The Darwin release the stand-in answers the driver (rgfx::video::darwinRelease, x86-64 alone):
+// 25, macOS 26, the release the low-latency H.264 pair is offered on, where a check does not
+// change it.
+int g_darwin = 25;
+#endif
 // Each encode the driver sends, as it sent it.
 struct SentEncode {
 	FakeSession *session;
@@ -341,6 +346,10 @@ RgfxVideoDecodeCaps decodeCaps(uint32_t codec)
 {
 	return codec == RGFX_VIDEO_CODEC_HEVC && g_hostDecodes ? g_decodeCaps : RgfxVideoDecodeCaps{};
 }
+
+#if defined(__x86_64__)
+int darwinRelease() { return g_darwin; }
+#endif
 
 RgfxVideoEncodeCaps encodeCaps(uint32_t codec)
 {
@@ -1659,17 +1668,20 @@ const char *g_self;
 // encoder of `hevcProfiles`.
 void checkListedOn(bool encodes, uint32_t rates, int want, int wantHevc, const char *what,
                    uint32_t hevcProfiles = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10,
-                   uint32_t flags = RGFX_VIDEO_ENCODE_CAP_IN_PLACE)
+                   uint32_t flags = RGFX_VIDEO_ENCODE_CAP_IN_PLACE, int darwin = 25)
 {
-	char encodesArg[4], ratesArg[16], wantArg[4], wantHevcArg[4], profilesArg[16], flagsArg[16];
+	char encodesArg[4], ratesArg[16], wantArg[4], wantHevcArg[4], profilesArg[16], flagsArg[16],
+	    darwinArg[8];
 	std::snprintf(encodesArg, sizeof encodesArg, "%d", encodes ? 1 : 0);
 	std::snprintf(ratesArg, sizeof ratesArg, "%u", rates);
 	std::snprintf(wantArg, sizeof wantArg, "%d", want);
 	std::snprintf(wantHevcArg, sizeof wantHevcArg, "%d", wantHevc);
 	std::snprintf(profilesArg, sizeof profilesArg, "%u", hevcProfiles);
 	std::snprintf(flagsArg, sizeof flagsArg, "%u", flags);
+	std::snprintf(darwinArg, sizeof darwinArg, "%d", darwin);
 	char *const argv[] = {const_cast<char *>(g_self), const_cast<char *>("listed"), encodesArg,
-	                      ratesArg, wantArg, wantHevcArg, profilesArg, flagsArg, nullptr};
+	                      ratesArg, wantArg, wantHevcArg, profilesArg, flagsArg, darwinArg,
+	                      nullptr};
 	pid_t pid = 0;
 	CHECK(posix_spawn(&pid, g_self, nullptr, nullptr, argv, environ) == 0, "%s: no child", what);
 	int status = 0;
@@ -1685,6 +1697,9 @@ int listedChild(char **argv)
 	g_encodeRates = (uint32_t)std::strtoul(argv[3], nullptr, 10);
 	g_hevcEncodeProfiles = (uint32_t)std::strtoul(argv[6], nullptr, 10);
 	g_encodeFlags = (uint32_t)std::strtoul(argv[7], nullptr, 10);
+#if defined(__x86_64__)
+	g_darwin = std::atoi(argv[8]);
+#endif
 	void *table = nullptr;
 	uint8_t params[64] = {}, identity[64] = {};
 	if (AVD_CreateAVDAccelerator(&table, params, identity) != 0 || !table)
@@ -1695,13 +1710,11 @@ int listedChild(char **argv)
 	if (listed(kFunctionEncode, kEncodeHevc) != wantHevc ||
 	    listed(kFunctionProcess, kProcessFrameStatistics) != wantHevc)
 		return 3;
+	// The low-latency pair: on an x86-64 guest of macOS 26 or later (Darwin 25), where the host
+	// encodes H.264 at a constant QP with guest-chosen references.
 	bool split = false;
 #if defined(__x86_64__)
-	char build[64] = {};
-	size_t length = sizeof build;
-	split = sysctlbyname("kern.osversion", build, &length, nullptr, 0) == 0 &&
-	        !std::strcmp(build, "25G342") && g_hostEncodes &&
-	        (g_encodeRates & (1u << RGFX_VIDEO_RATE_CQP)) &&
+	split = g_darwin >= 25 && g_hostEncodes && (g_encodeRates & (1u << RGFX_VIDEO_RATE_CQP)) &&
 	        (g_encodeFlags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
 #endif
 	if (listed(kFunctionEncode, 0x40) != split || listed(kFunctionEncode, 0x80) != split ||
@@ -1731,6 +1744,11 @@ void checkEncodeListedApart()
 	              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
 	checkListedOn(true, 1u << RGFX_VIDEO_RATE_VBR, 1, 0, "interactive H.264 without CQP",
 	              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
+	// The low-latency pair is keyed by the guest's release, Darwin 25 (macOS 26) on, never by a
+	// build: listed on 25 and 26 (x86-64), not on 24.
+	for (int darwin : {24, 25, 26})
+		checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 0, "interactive H.264 by release",
+		              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, darwin);
 	checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 0, "HEVC encode listed of Main alone",
 	              RGFX_VIDEO_HEVC_MAIN);
 	checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 0, "HEVC encode listed of Main 10 alone",
@@ -2229,8 +2247,28 @@ void checkInteractiveProfile(uint32_t idc, uint32_t profile, bool cabac)
 	CHECK(schedule(0x80, final) == kOk && ring[3] == 0x21 &&
 	          g_encodes.back().settings.flags == RGFX_VIDEO_ENCODE_INTERACTIVE &&
 	          g_encodes.back().frameIndex == base.frameIndex + 2, "next reference picture");
+	// A block not of the layout measured is refused and nothing is written into it: not its length,
+	// not the ring, and nothing goes to the host.
+	const size_t sent = g_encodes.size();
+	length = 777;
+	ring[0] = 42;
+	const uint32_t noPool = 7;
+	std::memcpy(parameters + 0x20, &noPool, sizeof noPool);
+	CHECK(schedule(0x80, final) == kNotSent && length == 777 && ring[0] == 42 &&
+	          g_encodes.size() == sent, "a block naming no buffer of the driver's written into");
+	const uint32_t pool0 = 0;
+	std::memcpy(parameters + 0x20, &pool0, sizeof pool0);
+	nal[3] = 7;
+	CHECK(schedule(0x80, final) == kNotSent && length == 777 && ring[0] == 42 &&
+	          g_encodes.size() == sent, "a NAL record of no coded slice taken");
+	nal[3] = 1;
+	nal[2] = 4;
+	CHECK(schedule(0x80, final) == kNotSent && length == 777 && g_encodes.size() == sent,
+	      "a nal_ref_idc above 3 taken");
+	nal[2] = 1;
 	point(0x478, nullptr);
-	CHECK(schedule(0x80, final) == kNotSent && !length, "missing slice table");
+	CHECK(schedule(0x80, final) == kNotSent && length == 777 && g_encodes.size() == sent,
+	      "missing slice table");
 	CHECK(untouched == 0x123456789abcdef0ull, "field_50 overwritten");
 	for (void *c : {analysis, final}) {
 		ContextDelete del = {1, 0, &c};
@@ -2908,7 +2946,7 @@ void checkHevcEncodeInCodingOrder()
 
 int main(int argc, char **argv)
 {
-	if (argc == 8 && std::strcmp(argv[1], "listed") == 0)
+	if (argc == 9 && std::strcmp(argv[1], "listed") == 0)
 		return listedChild(argv);
 	g_self = argv[0];
 	RUN(checkEncodeListedApart);
