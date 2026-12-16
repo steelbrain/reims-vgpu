@@ -73,7 +73,7 @@ use super::keymap;
 use super::render::Target;
 use crate::beyond::Hold;
 use crate::close::{self, Answer};
-use crate::geometry::{Insets, Lead, Shape};
+use crate::geometry::{Insets, Lead, Rect, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
 use crate::screens;
@@ -700,19 +700,53 @@ pub(crate) fn screens_changed(_shell: &mut Shell) {}
 
 /// What the window knows for an event at `point` (SDL's, in points).
 fn at(shell: &Shell, point: (f32, f32)) -> At {
+    let at = at_no_point(shell);
+    let point = pointer_point(point, cfg!(target_os = "windows"), at.image);
     At {
-        point: Some(pointer_point(point, cfg!(target_os = "windows"))),
-        ..at_no_point(shell)
+        point: Some(point),
+        ..at
     }
 }
 
-/// SDL's `point` as the window's point the pointer is at. On Windows, whose sizes are pixels,
-/// SDL reports the pointer as a whole pixel, the top-left corner of the pixel under it: its
-/// centre (`whole_pixels`) is the point, so on an image smaller than the guest's mode the
-/// window's last row and column reach the guest's last, which their corner stops short of.
-fn pointer_point(point: (f32, f32), whole_pixels: bool) -> (f64, f64) {
-    let half = if whole_pixels { 0.5 } else { 0.0 };
-    (f64::from(point.0) + half, f64::from(point.1) + half)
+/// SDL's `point` as the window's point the pointer is at, over `image`. On Windows, whose sizes
+/// are pixels, SDL reports the pointer as a whole pixel, the top-left corner of the pixel under
+/// it, and a warp as the point it was given (`WIN_WarpMouse`), which is inside the pixel the
+/// pointer goes to: either names the pixel the point is in (`whole_pixels`), and the point is
+/// that pixel's centre, but for the image's first and last row and column
+/// ([`whole_pixel_point`]). Elsewhere SDL's point is the window's.
+fn pointer_point(point: (f32, f32), whole_pixels: bool, image: Rect) -> (f64, f64) {
+    let point = (f64::from(point.0), f64::from(point.1));
+    if !whole_pixels {
+        return point;
+    }
+    (
+        whole_pixel_point(point.0, image.x, image.width),
+        whole_pixel_point(point.1, image.y, image.height),
+    )
+}
+
+/// How far inside the image's far edge the point of its last row or column is: less than a
+/// guest pixel of any mode, which is at least 1/65535 of the image across (a mode is at most
+/// 65535 pixels), the image being a pixel or more, so the point is on the guest's last pixel and
+/// still on the image.
+const INSIDE_THE_FAR_EDGE: f64 = 1.0 / 65536.0;
+
+/// Along one axis, the point that stands for the pixel `at` is in, for an image from `origin`,
+/// `extent` long: the pixel's centre, but on the image's first pixel the image's near edge, and
+/// on its last [`INSIDE_THE_FAR_EDGE`] inside its far edge, so the person reaches the guest's
+/// first and last pixel by the image's first and last at any scale. On an image smaller than the
+/// guest's mode a pixel shows more than one guest pixel, and the centre misses them: the first
+/// pixel's from two guest pixels a pixel up, the last's above two.
+fn whole_pixel_point(at: f64, origin: f64, extent: f64) -> f64 {
+    let pixel = at.floor();
+    let end = origin + extent;
+    if pixel == origin.floor() {
+        origin
+    } else if pixel == end.ceil() - 1.0 {
+        end - INSIDE_THE_FAR_EDGE
+    } else {
+        pixel + 0.5
+    }
 }
 
 /// What the window knows, with no pointer event.
@@ -1303,8 +1337,12 @@ pub(crate) fn destroy(shell: Shell) {
 mod tests {
     use super::input::ToHost;
     use super::*;
-    use crate::geometry::Rect;
     use crate::keys::KeyEvent;
+
+    /// The guest pixel of a Windows pointer SDL reports at `point`, over `image` showing `mode`.
+    fn windows_pointer_at(point: (f32, f32), image: Rect, mode: (u16, u16)) -> (u16, u16) {
+        crate::geometry::pointer_to_guest(pointer_point(point, true, image), image, mode)
+    }
 
     /// A Windows pointer at the window's last row and column of a 2560 x 1440 image showing a
     /// 4096 x 2304 mode is at the guest's last, and at its first at the first; elsewhere SDL's
@@ -1318,12 +1356,107 @@ mod tests {
             height: 1440.0,
         };
         let mode = (4096, 2304);
-        let to_guest =
-            |point| crate::geometry::pointer_to_guest(pointer_point(point, true), image, mode);
+        let to_guest = |point| windows_pointer_at(point, image, mode);
         assert_eq!(to_guest((2559.0, 1439.0)), (4095, 2303));
         assert_eq!(to_guest((0.0, 0.0)), (0, 0));
         assert_eq!(to_guest((1280.0, 720.0)), (2048, 1152));
-        assert_eq!(pointer_point((10.25, 3.5), false), (10.25, 3.5));
+        assert_eq!(pointer_point((10.25, 3.5), false, image), (10.25, 3.5));
+    }
+
+    /// A Windows pointer at the image's first row and column reaches the guest's first, and at
+    /// its last row and column the guest's last, at every downscale of a 4096 x 2304 mode: 1.6x
+    /// (2560 x 1440), 2x (2048 x 1152), 2.13x (1920 x 1080) and 3.2x (1280 x 720)
+    #[test]
+    fn a_whole_pixel_pointer_reaches_the_guest_s_edges_at_every_downscale() {
+        let mode = (4096, 2304);
+        let sizes = [
+            (2560_u16, 1440_u16),
+            (2048, 1152),
+            (1920, 1080),
+            (1280, 720),
+        ];
+        let ends = |(width, height): (u16, u16)| {
+            let image = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(width),
+                height: f64::from(height),
+            };
+            let to_guest = |point| windows_pointer_at(point, image, mode);
+            let last = (f32::from(width - 1), f32::from(height - 1));
+            ((width, height), to_guest((0.0, 0.0)), to_guest(last))
+        };
+        let got: Vec<_> = sizes.into_iter().map(ends).collect();
+        let want: Vec<_> = sizes
+            .into_iter()
+            .map(|size| (size, (0, 0), (4095, 2303)))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    /// On an image between bars, 1280 x 720 at (128, 36) showing 4096 x 2304, a Windows pointer
+    /// on the image's first and last row and column reaches the guest's first and last and is
+    /// on the image, and one a pixel outside it is not
+    #[test]
+    fn a_whole_pixel_pointer_at_the_edges_of_an_image_between_bars_stays_on_it() {
+        let image = Rect {
+            x: 128.0,
+            y: 36.0,
+            width: 1280.0,
+            height: 720.0,
+        };
+        let mode = (4096, 2304);
+        assert_eq!(windows_pointer_at((128.0, 36.0), image, mode), (0, 0));
+        assert_eq!(
+            windows_pointer_at((1407.0, 755.0), image, mode),
+            (4095, 2303)
+        );
+        let on = |point| crate::geometry::contains(image, pointer_point(point, true, image));
+        assert!(on((128.0, 36.0)));
+        assert!(on((1407.0, 755.0)));
+        assert!(!on((127.0, 36.0)));
+        assert!(!on((128.0, 35.0)));
+        assert!(!on((1408.0, 755.0)));
+        assert!(!on((1407.0, 756.0)));
+    }
+
+    /// Where a drop puts the host's pointer, the centre of the guest's pixel
+    /// (`crate::beyond::point_of`), as SDL's warp on Windows reports it, the very point it was
+    /// given (`WIN_WarpMouse`), maps back to that guest pixel: at the image's corners on an image
+    /// a pixel a guest pixel, 2x up, and 1.6x, 2x, 2.13x and 3.2x down, and inside it too where
+    /// the image has a pixel or more a guest pixel
+    #[test]
+    fn a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel() {
+        let cases = [
+            ((1920_u16, 1080_u16), (1920_u16, 1080_u16)),
+            ((3840, 2160), (1920, 1080)),
+            ((2560, 1440), (4096, 2304)),
+            ((2048, 1152), (4096, 2304)),
+            ((1920, 1080), (4096, 2304)),
+            ((1280, 720), (4096, 2304)),
+        ];
+        let mut missed = Vec::new();
+        for (size, mode) in cases {
+            let image = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(size.0),
+                height: f64::from(size.1),
+            };
+            let (w, h) = (mode.0 - 1, mode.1 - 1);
+            let mut ats = vec![(0, 0), (w, 0), (0, h), (w, h)];
+            if size.0 >= mode.0 {
+                ats.extend([(1, 1), (w / 2, h / 3), (w - 1, h - 1)]);
+            }
+            for at in ats {
+                let point = crate::beyond::point_of(at, image, mode);
+                let back = windows_pointer_at((point.0 as f32, point.1 as f32), image, mode);
+                if back != at {
+                    missed.push((size, mode, at, back));
+                }
+            }
+        }
+        assert_eq!(missed, Vec::new());
     }
 
     /// The person's close lets the input go before the shell tells the host
