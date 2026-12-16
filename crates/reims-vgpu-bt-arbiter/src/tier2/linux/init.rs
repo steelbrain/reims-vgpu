@@ -303,6 +303,9 @@ fn setup() -> Result<Base, String> {
         return Err(format!("controllers before R: {indexes:?}"));
     }
     let holder = att::hold().map_err(|e| format!("the listening ATT channel: {e}"))?;
+    // The guests' sockets' directory, for both phases: the arbiter binds its socket there and
+    // makes no directory, and S1 runs whether or not the vhci phase got as far as its own.
+    fs::create_dir_all("/run/t2").map_err(|e| format!("/run/t2: {e}"))?;
     Ok(Base {
         control,
         watch,
@@ -326,7 +329,6 @@ fn p0(b: &mut Base) -> Result<(Vhci, String), String> {
         .ok_or("R's Index Added: none within 10 s (the kernel's own init of R failed)")?;
     say(format!("P0: R is hci{r}, inited by the kernel"));
     sleep_ms(AUTO_OFF_MS);
-    fs::create_dir_all("/run/t2").map_err(|e| format!("/run/t2: {e}"))?;
     let from = b.control.mark();
     let arbiter = Command::new(SELF)
         .args(["arbiter", "--index", &r.to_string(), "--guests", GUESTS])
