@@ -971,6 +971,29 @@ fn isc_holds(disk: &Path, path: &str) -> Result<bool> {
     }
 }
 
+/// The builds whose first boot's EACS fails every time, its template migration asking for
+/// recoveryOS: 27.0.1 (26A434), in 5 of 5 first boots **[measured]** (docs/design.md, "The Data
+/// volume, by EACS"). [`start_again`]'s give-up asks for another release for them.
+const ALWAYS_FAILS: &[&str] = &["26A434"];
+
+/// The macOS the restore in `dir` restored, as its copy of the iBoot system container
+/// ([`EACS_ISC`]) records it in iSCPreboot's `SFR/current/SystemVersion.plist`, the IPSW's: its
+/// version and build. `None` where it can't be read.
+fn restored_release(dir: &Path) -> Option<(String, String)> {
+    use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
+    let f = File::open(dir.join(EACS_ISC)).ok()?;
+    let len = f.metadata().ok()?.len();
+    let dev = reims_apfs::dev::Partition::new(Arc::new(f), 0, len);
+    let c = reims_apfs::Container::open(dev).ok()?;
+    let volumes = c.volumes().ok()?;
+    let preboot = volumes.iter().find(|v| v.role() == ROLE_PREBOOT)?;
+    let bytes = preboot.read_file("SFR/current/SystemVersion.plist").ok()?;
+    let v = Value::from_reader(std::io::Cursor::new(bytes)).ok()?;
+    let d = v.as_dictionary()?;
+    let text = |k: &str| d.get(k).and_then(Value::as_string).map(str::to_owned);
+    Some((text("ProductVersion")?, text("ProductBuildVersion")?))
+}
+
 /// Why [`start_again`] puts the VM back as the restore left it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Again {
@@ -1000,6 +1023,19 @@ fn start_again(dir: &Path, why: Again) -> Result<Finish> {
         Again::Failed => "failed to make its Data volume (its installer asked for recoveryOS)",
         Again::CutShort => "was cut short before it made its Data volume",
     };
+    if failed >= EACS_MAX_TRIES
+        && why == Again::Failed
+        && let Some((version, build)) = restored_release(dir)
+        && ALWAYS_FAILS.contains(&build.as_str())
+    {
+        return Err(GiveUp(format!(
+            "macOS {version} ({build})'s first boot did not make its Data volume in \
+             {EACS_MAX_TRIES} tries: its installer asks for recoveryOS at that boot every time, so \
+             a restore of {version} again fails the same way: restore the VM from the current \
+             release instead"
+        ))
+        .into());
+    }
     if failed >= EACS_MAX_TRIES {
         return Err(GiveUp(format!(
             "macOS's first boot did not make its Data volume in {EACS_MAX_TRIES} tries (the last \

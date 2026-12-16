@@ -405,7 +405,10 @@ Data out and has the first boot make it, by EACS:
   by `fdesetup authrestart` with FileVault still on and its keychain item kept **[measured]**.
   27.0.1 (26A434) never completes it: its template migration failed in 5 of 5 first boots, 3 of
   them `finish_eacs`'s retries, with network access and without, from volumes laid out as
-  27.2.1's are but for their release's names **[measured]**. Its cause is not known.
+  27.2.1's are but for their release's names **[measured]**. Its cause is not known. So
+  `finish_eacs`'s give-up after the third failed boot of such a build (`ALWAYS_FAILS`, read from
+  `SFR/current/SystemVersion.plist` in `isc.pre-eacs`) asks for the current release, not for the
+  same one restored again.
 
 So every VM takes one boot of the guest before it is ready (`pipeline::finish_eacs` after it).
 reims-ctl runs both (crates/reims-ctl/src/first_boot.rs): `reims-ctl start` of a VM holding
