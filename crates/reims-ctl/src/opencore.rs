@@ -580,6 +580,19 @@ pub fn holds_guest_kexts(vm: &Vm) -> bool {
         && matches!(image_guest_kexts(vm), Some(Ok(GuestKexts::Held)))
 }
 
+/// Whether `vm`'s OpenCore image holds the guest's kexts this reims-ctl carries
+/// ([`holds_guest_kexts`]) once a start's [`crate::runtime::prepare`] has renewed it: yes where
+/// it holds other builds of them or an older set ([`older_guest_kexts`]), which prepare replaces
+/// with this reims-ctl's; no where the VM is on another device ([`holds_unused_guest_kexts`]); and
+/// where neither, as it does now. A command printed before the start (`reims-ctl command`, whose
+/// script readies the VM as a start does) is then the one the start runs.
+pub fn holds_guest_kexts_once_prepared(vm: &Vm) -> bool {
+    if older_guest_kexts(vm).is_some() {
+        return true;
+    }
+    holds_guest_kexts(vm)
+}
+
 /// What a VM on reims-vgpu's own GPU device has in an OpenCore image an older reims-ctl made,
 /// which a start makes again ([`crate::runtime::prepare`]) so the guest runs the kexts that came
 /// with this reims-ctl: each of the guest's kexts, but other builds of some than this reims-ctl
@@ -5057,6 +5070,24 @@ pub(crate) mod tests {
         crate::prebuilt::set().unwrap()[0]
             .executable_bytes()
             .unwrap()
+    }
+
+    /// The kexts an image holds once a start's prepare has renewed it: this reims-ctl's where it
+    /// holds them already, and where it holds other builds of them, which prepare replaces; none
+    /// where it loads none of them, which prepare leaves as it is.
+    #[test]
+    fn the_kexts_held_after_a_start_s_prepare_are_foreseen() {
+        let env = crate::testenv::Env::new("kexts-once-prepared");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = |image: Vec<u8>| {
+            let v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+            (holds_guest_kexts(&v), holds_guest_kexts_once_prepared(&v))
+        };
+        assert_eq!(held(image_with_set(carried_a(), &[])), (true, true));
+        let older = image_with_set(b"\xcf\xfa\xed\xfe an older a", &[]);
+        assert_eq!(held(older), (false, true));
+        assert_eq!(held(image_loading("", carried_a(), &[])), (false, false));
     }
 
     /// An image reims-util made with the guest's kexts this reims-ctl carries holds them, read

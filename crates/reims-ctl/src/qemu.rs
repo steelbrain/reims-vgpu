@@ -1072,11 +1072,54 @@ impl Invocation {
         s.push('\n');
         s
     }
+
+    /// A shell script that starts the VM as `reims-ctl start` does with this command, which
+    /// `reims-ctl command` prints: `comment` at its head; then `ready`, the reims-ctl command that
+    /// readies the VM as a start does and writes the head of its QEMU log, given this command's
+    /// environment and the command itself as its last arguments, which ends the script where it
+    /// fails; then QEMU, in `dir`, with this environment, its output going to `log`. That
+    /// readying makes the run directories, as a start does.
+    pub fn start_script(&self, comment: &str, ready: &[String], dir: &Path, log: &Path) -> String {
+        let mut s = String::from("#!/bin/sh\n");
+        for line in comment.lines() {
+            s.push_str("# ");
+            s.push_str(line);
+            s.push('\n');
+        }
+        s.push_str("set -- ");
+        s.push_str(&quote(&self.program.to_string_lossy()));
+        for flag in flags(&self.args) {
+            s.push_str(" \\\n  ");
+            s.push_str(&flag);
+        }
+        s.push('\n');
+        let mut readies: Vec<String> = ready.iter().map(|a| quote(a)).collect();
+        for (k, v) in &self.env {
+            readies.push("--set".into());
+            readies.push(quote(&format!("{k}={v}")));
+        }
+        for k in &self.unset {
+            readies.push("--unset".into());
+            readies.push(quote(k));
+        }
+        s.push_str(&format!("{} -- \"$@\" || exit\n", readies.join(" ")));
+        for k in &self.unset {
+            s.push_str(&format!("unset {k}\n"));
+        }
+        for (k, v) in &self.env {
+            s.push_str(&format!("export {k}={}\n", quote(v)));
+        }
+        let dir = quote(&dir.to_string_lossy());
+        s.push_str(&format!("cd {dir} || exit\n"));
+        let log = quote(&log.to_string_lossy());
+        s.push_str(&format!("exec \"$@\" >> {log} 2>&1\n"));
+        s
+    }
 }
 
 /// `args` as flags, quoted for a shell ([`quote`]): each option with the value after it, where
-/// one follows that does not start with `-`, and any other argument alone. The printed script
-/// writes them one a line ([`Invocation::shell_script`]).
+/// one follows that does not start with `-`, and any other argument alone. The printed scripts
+/// write them one a line ([`Invocation::shell_script`], [`Invocation::start_script`]).
 pub fn flags(args: &[String]) -> Vec<String> {
     let mut flags = Vec::new();
     let mut i = 0;
@@ -3451,6 +3494,35 @@ pub(crate) mod tests {
         assert!(vm.config.check().is_ok());
         let script = invocation(&vm, &ctx).unwrap().shell_script("");
         assert!(script.contains("\nexport _Ab_9='1 2'\n"), "{script}");
+    }
+
+    /// The script reims-ctl command prints starts the VM as a start does: it sets the command as
+    /// its arguments, has reims-ctl ready the VM with the command and its environment, ending
+    /// where that fails, then runs QEMU in the VM's directory with that environment, its output
+    /// going to the VM's QEMU log. The readying makes the run directories, so the script makes
+    /// none.
+    #[test]
+    fn a_start_script_readies_the_vm_through_reims_ctl_then_runs_qemu_into_its_log() {
+        let inv = Invocation {
+            program: "/q/qemu".into(),
+            args: vec!["-name".into(), "a b".into(), "-S".into()],
+            env: vec![("X".into(), "1 2".into())],
+            unset: vec!["Y".into()],
+            dirs: vec![RunDir {
+                path: "/v/a b/logs".into(),
+                private: false,
+            }],
+        };
+        let ready = ["/bin/reims-ctl", "__prepare-start", "t"];
+        let ready = ready.map(String::from);
+        let (dir, log) = (Path::new("/v/a b"), Path::new("/v/a b/logs/qemu.log"));
+        assert_eq!(
+            inv.start_script("hello", &ready, dir, log),
+            "#!/bin/sh\n# hello\nset -- /q/qemu \\\n  -name 'a b' \\\n  -S\n\
+             /bin/reims-ctl __prepare-start t --set 'X=1 2' --unset Y -- \"$@\" || exit\n\
+             unset Y\nexport X='1 2'\ncd '/v/a b' || exit\n\
+             exec \"$@\" >> '/v/a b/logs/qemu.log' 2>&1\n"
+        );
     }
 
     #[test]

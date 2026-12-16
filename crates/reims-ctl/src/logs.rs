@@ -4,14 +4,14 @@
 //! twice, [`PACING_SPAN`] apart, before anything else of the report runs on the host
 //! ([`ask_pacing`]), so its QEMU log in the zip ends with them, its build, and its pacing line over
 //! those 10 s: what limits a slow app (docs/conventions.md, "The pacing line"). state.txt says
-//! so only where those lines are in the log after the asks. A running VM whose QEMU reims-ctl
-//! start did not start, as a script of reims-ctl command or a QEMU run by hand starts one, has the
-//! log of an earlier start, and its library writes its lines to that QEMU's output: state.txt and
-//! system.txt say so ([`run`]). A stopped VM's state.txt says why it stopped, and whether the
-//! counts its log holds are as of the run's end ([`stopped_state`]): a QEMU killed or crashed
-//! wrote none at its end. system.txt's head names reims-ctl's build, the VM's library's (as its
-//! QEMU log names it, or the running QEMU's program where reims-ctl start did not start it), and
-//! the install's, and says so where they differ ([`builds`]), and its guest section the macOS
+//! so only where those lines are in the log after the asks. A running VM whose QEMU reims-ctl start
+//! did not start, as a script an older reims-ctl command wrote or a QEMU run by hand starts one,
+//! has the log of an earlier start, and its library writes its lines to that QEMU's output:
+//! state.txt and system.txt say so ([`run`]). A stopped VM's state.txt says why it stopped, and
+//! whether the counts its log holds are as of the run's end ([`stopped_state`]): a QEMU killed or
+//! crashed wrote none at its end. system.txt's head names reims-ctl's build, the VM's library's (as
+//! its QEMU log names it, or the running QEMU's program where reims-ctl start did not start it),
+//! and the install's, and says so where they differ ([`builds`]), and its guest section the macOS
 //! version the VM's disk names ([`guest_macos`]). On a Linux host, system.txt sets a running VM's
 //! QEMU command line against what reims-ctl start would run now, flag by flag
 //! ([`command_section`]). On a Windows host, display-resets.txt holds Windows' own record of
@@ -1350,11 +1350,12 @@ mod tests {
         vm
     }
 
-    /// A running QEMU that reims-ctl start did not start, as a script of reims-ctl command or a
-    /// QEMU run by hand starts one: its pid file is newer than logs/qemu.log's last start, which
-    /// names an older build, and its output goes elsewhere, so an ask's lines never reach the log.
-    /// The report says it was not started by reims-ctl start, names the log's start and its build
-    /// as the last start's, and does not say the library wrote its counts into the log.
+    /// A running QEMU that reims-ctl start did not start, as a script an older reims-ctl command
+    /// wrote or a QEMU run by hand starts one: its pid file is newer than logs/qemu.log's last
+    /// start, which names an older build, and its output goes elsewhere, so an ask's lines never
+    /// reach the log. The report says it was not started by reims-ctl start, names the log's start
+    /// and its build as the last start's, and does not say the library wrote its counts into the
+    /// log.
     #[test]
     fn a_qemu_reims_ctl_start_did_not_start_is_said_to_be_so() {
         let env = crate::testenv::Env::new("report-not-started");

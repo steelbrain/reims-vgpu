@@ -2,9 +2,10 @@
 //! reims-ctl start wrote logs/qemu.log for, or one reims-ctl start did not start. A start rotates
 //! the log, writes its start line and the command at its head, and gives the file to QEMU as its
 //! output (`runtime::start`); QEMU itself writes the VM's pid file, its serial log and its QMP
-//! socket. So a QEMU started otherwise, by a script of reims-ctl command or by hand, runs as the
-//! VM beside the log of an earlier start, and its library writes its lines wherever its starter
-//! sent its output.
+//! socket. A script of reims-ctl command has reims-ctl begin the log so too
+//! (`runtime::prepare_start`). So a QEMU started otherwise, by a script an older reims-ctl
+//! command wrote or by hand, runs as the VM beside the log of an earlier start, and its library
+//! writes its lines wherever its starter sent its output.
 //!
 //! On every host, the pid file's time, which QEMU writes as it starts, is set against the time of
 //! the log's last start line; on Linux, also the file QEMU's stderr is open on against the log's
@@ -89,8 +90,8 @@ impl Running {
         };
         let mut s = format!(
             "this QEMU, pid {}, {started}, was not started by reims-ctl start; {log}{because}. A \
-             script of reims-ctl command, or a QEMU run by hand, starts it so, and its library \
-             writes its lines to that QEMU's output",
+             script an older reims-ctl command wrote, or a QEMU run by hand, starts it so, and its \
+             library writes its lines to that QEMU's output",
             self.pid
         );
         if let Some(exe) = &self.exe {
@@ -354,9 +355,9 @@ mod tests {
             running(Some(NotLast::PidFile(days))).says().unwrap(),
             "this QEMU, pid 30873, started at 2026-12-15 22:00:21 +0000 (its pid file's time), \
              was not started by reims-ctl start; logs/qemu.log is the start of 2026-12-06 \
-             22:00:21 +0000: its pid file was written 9 days after that start. A script of \
-             reims-ctl command, or a QEMU run by hand, starts it so, and its library writes its \
-             lines to that QEMU's output\n\
+             22:00:21 +0000: its pid file was written 9 days after that start. A script an \
+             older reims-ctl command wrote, or a QEMU run by hand, starts it so, and its library \
+             writes its lines to that QEMU's output\n\
              its program: /q/20261215-101010-abc1234/bin/qemu-system-x86_64"
         );
         let out = running(Some(NotLast::Output("/dev/pts/3".into())));

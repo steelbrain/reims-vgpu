@@ -2152,9 +2152,8 @@ impl App {
         if self.offer_restart() {
             return;
         }
-        match runtime::invocation_for_print(&vm, self.host, false) {
-            Ok(inv) => {
-                let script = inv.shell_script(&cli::script_comment(&vm, false));
+        match cli::start_script(&vm, self.host, false) {
+            Ok(script) => {
                 self.overlay = Some(Overlay::Text {
                     title: format!(
                         "{}: the QEMU command  (w write launch.sh · y copy · Esc close)",
@@ -3693,8 +3692,8 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               you want to keep it. A restore cut off part way (a power cut, say) holds
               the VM until Enter on that snapshot finishes it. More in reims-ctl
               snapshot --help
-  c           show the QEMU command it runs, to write as launch.sh (w) or copy (y):
-              run it yourself, without reims-ctl
+  c           show a script that starts it as start does, with the QEMU command it
+              runs, to write as launch.sh (w) or copy (y)
   v           show a running VM's screen here, in the terminal, and use its keyboard and
               mouse from here: for a host with no screen or a VM started headless, over SSH
               too. Ctrl-] comes back
