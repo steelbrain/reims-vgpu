@@ -4154,8 +4154,8 @@ mod tests {
     /// or more, and counts the code of rt's own class of its refusal of the format
     /// (`Refusal::BufferTextureFormat`), which [`tiled_refused_code`] gives, format by format:
     /// `BC1_RGBA` compressed, `Depth16Unorm`, `Depth32Float` and `Depth32Float_Stencil8` depth,
-    /// `Stencil8` and `X32_Stencil8` stencil. A colour format's (`RGBA8Unorm`) has none, and rt
-    /// makes its tiled texture.
+    /// `Stencil8` and `X32_Stencil8` stencil. A colour format (`RGBA8Unorm`) has none, and the
+    /// platform makes its tiled texture.
     #[test]
     fn a_tiled_texture_metal_refuses_counts_rt_s_class_of_its_refusal_on_vulkan() {
         const RGBA8_UNORM: u64 = 70;
@@ -4170,20 +4170,21 @@ mod tests {
             mipmap_level_count,
             ..TextureDesc::default()
         };
-        // rt's class of its refusal of the format's tiled texture of one level, as its code.
+        // rt's class of its refusal of the format's tiled texture of one level, as its code: rt
+        // refuses the format before it asks for the index none is given here.
         let rt_s = |pixel_format: u64| {
             let d = rt_texture_descriptor(&desc(pixel_format, 1)).expect("a descriptor rt takes");
             let class = match buffer.rt().new_tiled_texture(&d, None, 0, 512) {
-                Ok(_) => return None,
                 Err(rt::Error::Refused(rt::Refusal::BufferTextureFormat { class, .. })) => class,
+                Ok(_) => panic!("{pixel_format}: made"),
                 Err(error) => panic!("{pixel_format}: {error}"),
             };
-            Some(match class {
+            match class {
                 rt::BufferTextureClass::Compressed => TILED_REFUSED_COMPRESSED_CODE,
                 rt::BufferTextureClass::Depth => TILED_REFUSED_DEPTH_CODE,
                 rt::BufferTextureClass::Stencil => TILED_REFUSED_STENCIL_CODE,
                 other => panic!("{pixel_format}: a class of no code, {other:?}"),
-            })
+            }
         };
         let ours = |pixel_format: u64| {
             let format = crate::gpu::runtime_pixel_format(pixel_format).expect("a format rt names");
@@ -4197,7 +4198,7 @@ mod tests {
         let counts = || codes.map(counted);
         let mut want = counts();
         for pixel_format in [130, 250, 252, 260, 253, 261] {
-            let code = rt_s(pixel_format).expect("rt refuses it as Metal's");
+            let code = rt_s(pixel_format);
             assert_eq!(ours(pixel_format), Some(code), "{pixel_format}");
             let at = codes.iter().position(|c| *c == code);
             let at = at.expect("one of the codes");
@@ -4210,7 +4211,7 @@ mod tests {
                 assert_eq!(counts(), want, "{what}");
             }
         }
-        assert_eq!((rt_s(RGBA8_UNORM), ours(RGBA8_UNORM)), (None, None));
+        assert_eq!(ours(RGBA8_UNORM), None);
         let descriptor = platform.texture_descriptor(&desc(RGBA8_UNORM, 7));
         let made = buffer.new_tiled_texture(&descriptor, 0, 512);
         assert!(made.expect("never a raise").is_some(), "a colour format's");
