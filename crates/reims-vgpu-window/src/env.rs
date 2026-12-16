@@ -127,11 +127,7 @@ fn host_drop_url(value: Option<&str>) -> Option<String> {
 /// holds whitespace or a control (no such token can ride in a header).
 fn host_drop_token(value: Option<&str>) -> Option<String> {
     let token = value?.trim();
-    if token.is_empty()
-        || token
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
+    if token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
         None
     } else {
         Some(token.to_owned())
@@ -256,7 +252,10 @@ mod tests {
             host_drop_url(Some(" http://127.0.0.1:7311/host-drop ")),
             Some("http://127.0.0.1:7311/host-drop".to_owned())
         );
-        assert_eq!(host_drop_url(Some("https://127.0.0.1:7311/host-drop")), None);
+        assert_eq!(
+            host_drop_url(Some("https://127.0.0.1:7311/host-drop")),
+            None
+        );
         assert_eq!(host_drop_url(Some("http://localhost:7311/host-drop")), None);
     }
 
@@ -266,10 +265,7 @@ mod tests {
         assert_eq!(host_drop_token(None), None);
         assert_eq!(host_drop_token(Some("")), None);
         assert_eq!(host_drop_token(Some("  ")), None);
-        assert_eq!(
-            host_drop_token(Some(" sekrit ")),
-            Some("sekrit".to_owned())
-        );
+        assert_eq!(host_drop_token(Some(" sekrit ")), Some("sekrit".to_owned()));
         assert_eq!(host_drop_token(Some("sek rit")), None);
         assert_eq!(host_drop_token(Some("sek\trit")), None);
     }

@@ -58,7 +58,11 @@ impl DropBatch {
     /// batch is empty again.
     pub(crate) fn complete(&mut self, x: f64, y: f64) -> Option<CompletedDrop> {
         let paths = std::mem::take(&mut self.paths);
-        let points = if (x, y) != (0.0, 0.0) { (x, y) } else { self.points };
+        let points = if (x, y) != (0.0, 0.0) {
+            (x, y)
+        } else {
+            self.points
+        };
         self.points = (0.0, 0.0);
         (!paths.is_empty()).then_some(CompletedDrop {
             display_index: self.display_index,
@@ -227,7 +231,11 @@ fn status_code(status_line: &str) -> Result<u32, String> {
 /// connected to 127.0.0.1 with [`TIMEOUT`] on the connect, the write and the read, and answered
 /// where the status line is 2xx. An error names the status or the I/O fault alone: never the
 /// token, never a path, never the body.
-pub(crate) fn send(url: &HostDropUrl, token: Option<&str>, payload: &DropPayload) -> Result<(), String> {
+pub(crate) fn send(
+    url: &HostDropUrl,
+    token: Option<&str>,
+    payload: &DropPayload,
+) -> Result<(), String> {
     let request = build_request(url, token, &payload_json(payload));
     let at = SocketAddr::from(([127, 0, 0, 1], url.port));
     let mut stream = TcpStream::connect_timeout(&at, TIMEOUT)
@@ -421,6 +429,53 @@ mod tests {
         );
     }
 
+    /// A drop outside the image is clamped to its edge, and says it fell off it
+    #[test]
+    fn a_drop_outside_the_image_is_clamped_and_says_so() {
+        let image = Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 960.0,
+            height: 600.0,
+        };
+        let payload = DropPayload::at(
+            CompletedDrop {
+                display_index: 1,
+                points: (10.0, 700.0),
+                paths: vec!["/x".to_owned()],
+            },
+            &image,
+        );
+        assert_eq!(payload.norm_x, 0.0);
+        assert_eq!(payload.norm_y, 1.0);
+        assert!(!payload.in_image);
+        assert!(payload_json(&payload).contains("\"in_image\":false"));
+    }
+
+    /// A fraction that is not a finite number is written as 0; one that is, as itself
+    #[test]
+    fn a_non_finite_fraction_is_written_as_zero() {
+        assert_eq!(json_number(f64::NAN), "0");
+        assert_eq!(json_number(f64::INFINITY), "0");
+        assert_eq!(json_number(0.25), "0.25");
+    }
+
+    /// A refused connection names the port alone: never the token, never a path
+    #[test]
+    fn a_refused_connection_names_the_port_alone() {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let url = HostDropUrl {
+            port,
+            path: "/host-drop".to_owned(),
+        };
+        let error = send(&url, Some("tok123"), &payload()).unwrap_err();
+        assert!(error.contains(&port.to_string()), "{error}");
+        assert!(!error.contains("tok123"), "{error}");
+        assert!(!error.contains("/tmp/a.txt"), "{error}");
+    }
+
     /// The post, byte for byte: request line, host, bearer token, type, length, close, body
     #[test]
     fn a_request_is_the_post_byte_for_byte() {
@@ -433,15 +488,13 @@ mod tests {
             body,
             r#"{"display_index":0,"norm_x":0.5,"norm_y":0.25,"in_image":true,"paths":["/tmp/a.txt"]}"#
         );
-        let mut expected = (
-            "POST /host-drop HTTP/1.1\r\n\
+        let mut expected = ("POST /host-drop HTTP/1.1\r\n\
              Host: 127.0.0.1:7311\r\n\
              Authorization: Bearer tok123\r\n\
              Content-Type: application/json\r\n\
              Content-Length: 85\r\n\
              Connection: close\r\n\
-             \r\n"
-        )
+             \r\n")
             .to_owned();
         expected.push_str(&body);
         assert_eq!(
@@ -462,9 +515,7 @@ mod tests {
     }
 
     /// One answered post on a loopback listener, and the request it was sent: `(port, received)`.
-    fn serve_once(
-        status_line: &'static str,
-    ) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    fn serve_once(status_line: &'static str) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
         use std::io::Read as _;
 
         use reims_vgpu_vulkan::core::rt::spawn_named;
@@ -490,14 +541,11 @@ mod tests {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
                             request.extend_from_slice(&chunk[..n]);
-                            let Some(head_at) = request
-                                .windows(4)
-                                .position(|w| w == b"\r\n\r\n")
+                            let Some(head_at) = request.windows(4).position(|w| w == b"\r\n\r\n")
                             else {
                                 continue;
                             };
-                            let head =
-                                String::from_utf8_lossy(&request[..head_at]).into_owned();
+                            let head = String::from_utf8_lossy(&request[..head_at]).into_owned();
                             let len = head
                                 .lines()
                                 .find_map(|line| {
@@ -523,23 +571,19 @@ mod tests {
     /// answers it, and a 500 refuses it — with neither the token nor a path in the error
     #[test]
     fn a_post_is_sent_and_only_its_status_answered() {
-        let (port, received) =
-            serve_once("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+        let (port, received) = serve_once("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
         let url = HostDropUrl {
             port,
             path: "/host-drop".to_owned(),
         };
         send(&url, Some("tok123"), &payload()).unwrap();
-        let request = received
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap();
+        let request = received.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(
             request,
             build_request(&url, Some("tok123"), &payload_json(&payload()))
         );
 
-        let (port, _received) =
-            serve_once("HTTP/1.1 500 Nope\r\nContent-Length: 0\r\n\r\n");
+        let (port, _received) = serve_once("HTTP/1.1 500 Nope\r\nContent-Length: 0\r\n\r\n");
         let url = HostDropUrl {
             port,
             path: "/host-drop".to_owned(),

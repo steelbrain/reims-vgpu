@@ -61,6 +61,13 @@ pub mod game;
 pub mod geometry;
 pub mod grab;
 pub mod handle;
+// Its post is made by the SDL shell alone: on a build without SDL (macOS
+// without `macos-sdl`) only the endpoint parsing stays reachable, through
+// `env`, and the rest is dead by design rather than by mistake.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows", feature = "macos-sdl")),
+    allow(dead_code)
+)]
 pub(crate) mod host_drop;
 mod icon;
 pub mod keymap;
