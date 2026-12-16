@@ -14,12 +14,12 @@
 //!   place of AppKit's, in a build with the `macos-sdl` feature, on by default (one without it
 //!   logs that, and opens AppKit's). Default: AppKit's. Linux has SDL3's alone, and reads no
 //!   value.
-//! - `REIMS_HOST_DROP_URL`: `http://127.0.0.1:<port>/<path>` and nothing else (the literal
-//!   loopback address, a port in 1..=65535): files dropped on a guest window are posted there
-//!   (`crate::host_drop`). Any other value leaves host-drop off, logged once without the value.
-//!   Default: off.
-//! - `REIMS_HOST_DROP_TOKEN`: the bearer token such a post carries; empty is none. Default:
-//!   none.
+//! - `REIMS_VGPU_WINDOW_HOST_DROP_URL`: `http://127.0.0.1:<port>/<path>` and nothing else (the
+//!   literal loopback address, a port in 1..=65535): files dropped on a guest window are posted
+//!   there (`crate::host_drop`). Any other value leaves host-drop off, logged once without the
+//!   value. Default: off.
+//! - `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN`: the bearer token such a post carries; empty is none.
+//!   Default: none.
 
 use std::sync::OnceLock;
 
@@ -34,9 +34,9 @@ pub const REFRESH_RATE_VAR: &str = "REIMS_VGPU_WINDOW_REFRESH_RATE";
 /// The highest refresh rate the variable takes, in hertz.
 pub const REFRESH_RATE_MAX_HZ: f64 = 1000.0;
 /// The host-drop endpoint's variable.
-pub const HOST_DROP_URL_VAR: &str = "REIMS_HOST_DROP_URL";
+pub const HOST_DROP_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_URL";
 /// The host-drop post's bearer token's variable.
-pub const HOST_DROP_TOKEN_VAR: &str = "REIMS_HOST_DROP_TOKEN";
+pub const HOST_DROP_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN";
 /// What the variables say.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -49,10 +49,11 @@ pub struct Settings {
     /// The one refresh rate each display offers, in thousandths of a hertz; `None` when unset.
     pub refresh_mhz: Option<u32>,
     /// Where files dropped on a guest window are posted, the loopback URL of
-    /// `REIMS_HOST_DROP_URL`; `None` (host-drop off) when unset, empty, or not that URL.
+    /// `REIMS_VGPU_WINDOW_HOST_DROP_URL`; `None` (host-drop off) when unset, empty, or not that
+    /// URL.
     pub host_drop_url: Option<String>,
-    /// The bearer token such a post carries (`REIMS_HOST_DROP_TOKEN`); `None` when unset or
-    /// empty. Its `Debug` writes nothing ([`HostDropToken`]).
+    /// The bearer token such a post carries (`REIMS_VGPU_WINDOW_HOST_DROP_TOKEN`); `None` when
+    /// unset or empty. Its `Debug` writes nothing ([`HostDropToken`]).
     pub host_drop_token: Option<HostDropToken>,
 }
 
@@ -290,6 +291,23 @@ mod tests {
         );
         assert_eq!(host_drop_token(Some("sek rit")), None);
         assert_eq!(host_drop_token(Some("sek\trit")), None);
+    }
+
+    /// Every variable the window reads is named for the window: `REIMS_VGPU_WINDOW_*`
+    #[test]
+    fn every_variable_is_named_for_the_window() {
+        for name in [
+            BORDERLESS_VAR,
+            SCREENS_VAR,
+            IMPL_VAR,
+            REFRESH_RATE_VAR,
+            HOST_DROP_URL_VAR,
+            HOST_DROP_TOKEN_VAR,
+        ] {
+            assert!(name.starts_with("REIMS_VGPU_WINDOW_"), "{name}");
+        }
+        assert_eq!(HOST_DROP_URL_VAR, "REIMS_VGPU_WINDOW_HOST_DROP_URL");
+        assert_eq!(HOST_DROP_TOKEN_VAR, "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN");
     }
 
     /// The token never shows in a `{:?}` of the settings, nor of itself

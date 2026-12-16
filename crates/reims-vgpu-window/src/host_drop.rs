@@ -7,9 +7,9 @@
 //! ([`geometry::normalized`]), and hands it to [`post`], which queues it, without waiting, for
 //! the one worker thread that sends every post ([`Queue`]: at most [`QUEUE`] wait; a drop that
 //! finds the queue full is not posted, and counted). The worker posts each to the loopback URL
-//! the environment names (`REIMS_HOST_DROP_URL`, `crate::env`): a plain HTTP/1.1 POST
-//! ([`build_request`], [`payload_json`]) whose only answer read is its status line, from the
-//! answer's first [`STATUS_LINE_MAX`] bytes, the whole post within [`DEADLINE`] ([`send`]).
+//! the environment names (`REIMS_VGPU_WINDOW_HOST_DROP_URL`, `crate::env`): a plain HTTP/1.1
+//! POST ([`build_request`], [`payload_json`]) whose only answer read is its status line, from
+//! the answer's first [`STATUS_LINE_MAX`] bytes, the whole post within [`DEADLINE`] ([`send`]).
 //! A failure is logged with the status or the I/O error alone: never the token, never a path.
 
 use std::io::{ErrorKind, Read, Write};
