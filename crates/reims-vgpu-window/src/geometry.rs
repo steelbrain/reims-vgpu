@@ -1149,7 +1149,10 @@ mod tests {
             height: 600.0,
         };
         assert_eq!(normalized((10.0, 320.0), &flat), (0.0, 0.5, false));
-        assert_eq!(normalized((10.0, 20.0), &Rect::default()), (0.0, 0.0, false));
+        assert_eq!(
+            normalized((10.0, 20.0), &Rect::default()),
+            (0.0, 0.0, false)
+        );
     }
 
     /// A point outside the image holds at its nearest edge, on all four sides

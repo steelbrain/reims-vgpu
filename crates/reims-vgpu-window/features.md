@@ -30,6 +30,8 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
 | `connected=1` | the displays plugged in, display i at bit i, on a device whose displays have a connected state (x86-64 guests; QEMU's reims-graphics-pci property, also set while the VM runs; 0, no connected state, by default): a window each only while plugged in ("Opening") |
 | `REIMS_VGPU_WINDOW_IMPL=sdl` | macOS, built with the `macos-sdl` feature (on by default): SDL3's window in place of AppKit's ("On macOS through SDL3" below) |
+| `REIMS_HOST_DROP_URL=http://127.0.0.1:7311/host-drop` | files dropped on a window are posted there, the launcher's bridge ("On Linux" below); the literal loopback URL and nothing else, off when unset |
+| `REIMS_HOST_DROP_TOKEN=…` | the bearer token such a post carries; none when unset or empty |
 
 Unset or unparsable values give the defaults below.
 `test: env::unset_or_unparsable_values_are_the_defaults`,
@@ -973,6 +975,21 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::render::an_expose_of_a_shown_window_asks_a_draw`,
   `manual` (X11 with no compositing manager: cover part of the window with
   another during a boot's still screen and uncover it)
+- Files dragged from the host's file manager onto a window are posted, as
+  JSON, to the launcher bridge the environment names: the loopback endpoint
+  `REIMS_HOST_DROP_URL` (`http://127.0.0.1:<port>/<path>`), with
+  `REIMS_HOST_DROP_TOKEN` as the post's bearer token. Each post carries the
+  display dropped on, the drop's place over that window's image as
+  fractions (clamped to it, with whether it fell on the image at all) and
+  the dropped paths. A failed post is logged with the endpoint's status or
+  the I/O fault alone: never the token, never a path. With no endpoint set,
+  SDL's file-drop events are turned off and nothing is gathered.
+  `test: host_drop::a_completed_drop_carries_its_files_at_the_complete_point`,
+  `test: host_drop::only_a_literal_loopback_http_url_is_an_endpoint`,
+  `test: host_drop::a_request_is_the_post_byte_for_byte`,
+  `test: host_drop::a_post_is_sent_and_only_its_status_answered`,
+  `test: env::the_host_drop_url_is_the_loopback_url_or_off`,
+  `test: env::the_host_drop_token_is_the_trimmed_value_or_none`
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the

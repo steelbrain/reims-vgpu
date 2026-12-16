@@ -367,9 +367,7 @@ pub(crate) fn event(event: &SDL_Event) {
         k if k == SDL_EVENT_DROP_BEGIN.0
             || k == SDL_EVENT_DROP_FILE.0
             || k == SDL_EVENT_DROP_COMPLETE.0 =>
-        {
-            unsafe { event.drop.windowID.0 }
-        }
+        unsafe { event.drop.windowID.0 },
         _ => return,
     };
     let Some(id) = window_of(sdl_id) else {
@@ -492,7 +490,9 @@ impl Shell {
             return;
         }
         // SAFETY: `data` is SDL's NUL-terminated path for this event, copied out at once.
-        let path = unsafe { CStr::from_ptr(data) }.to_string_lossy().into_owned();
+        let path = unsafe { CStr::from_ptr(data) }
+            .to_string_lossy()
+            .into_owned();
         self.batch.file(x, y, path);
     }
 
