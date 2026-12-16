@@ -192,7 +192,11 @@ pub fn run() -> ! {
     results.print();
     for line in sys::kernel_lines()
         .iter()
-        .filter(|l| l.contains("Bluetooth") || l.contains("hci"))
+        .filter(|l| {
+            l.contains("Bluetooth")
+                || l.split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|w| w.starts_with("hci") || w.starts_with("vhci"))
+        })
         .take(300)
     {
         println!("T2-KMSG {line}");

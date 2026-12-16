@@ -330,8 +330,15 @@ pub fn kernel_lines() -> Vec<String> {
             Ok(n) => {
                 let Some(record) = buf.get(..n) else { break };
                 let line = String::from_utf8_lossy(record);
-                let text = line.split_once(';').map_or(&*line, |(_, t)| t).trim_end();
-                out.push(text.to_owned());
+                // The message, without the record's dictionary lines (" SUBSYSTEM=...").
+                let text = line.split_once(';').map_or(&*line, |(_, t)| t);
+                out.push(
+                    text.lines()
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end()
+                        .to_owned(),
+                );
             }
             Err(e) if e.raw_os_error() == Some(libc::EPIPE) => {}
             Err(_) => break,
