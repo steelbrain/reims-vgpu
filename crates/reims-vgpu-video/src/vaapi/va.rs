@@ -43,6 +43,8 @@ mod libva;
 #[cfg(any(windows, test))]
 mod lifecycle;
 mod readback;
+#[cfg(windows)]
+mod removed;
 #[cfg(test)]
 #[cfg(unix)]
 mod spin;
@@ -84,6 +86,8 @@ pub use hevc::{HevcDecoder, main_decoder as hevc_main_decoder, range_extensions_
 pub use import_check::{ImportWrite, ImportWrites};
 pub use libva::LoadError;
 pub use readback::{ReadbackTimes, ReadbackWay, read_back_by};
+#[cfg(windows)]
+pub use removed::removed_reasons;
 pub use target::{Target, TargetFor, TargetFormat, TargetPlane, TargetShape, TargetTiling};
 pub use target_check::{ALIGNMENT as TARGET_ALIGNMENT, TargetChecks, TargetCodec};
 pub use vp9::{Vp9Decoder, vp9_decoder};

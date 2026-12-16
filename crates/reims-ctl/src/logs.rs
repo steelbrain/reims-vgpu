@@ -7,7 +7,10 @@
 //! state.txt says why it stopped, and whether the counts its log holds are as of the run's end
 //! ([`stopped_state`]): a QEMU killed or crashed wrote none at its end. system.txt's head
 //! names reims-ctl's build, the library's as the VM's QEMU log names it, and the install's, and
-//! says so where they differ ([`builds`]).
+//! says so where they differ ([`builds`]). On a Windows host, display-resets.txt holds Windows'
+//! own record of display driver resets around the VM's last run ([`resets`]).
+
+mod resets;
 
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os};
@@ -56,6 +59,12 @@ const COUNTS_PROPERTY: &str = "x-write-counts";
 /// covers, which it writes at the second.
 pub const PACING_SPAN: Duration = Duration::from_secs(10);
 
+/// launch.sh's comment ([`bundle`]): the command is the one the VM's settings give, to which a
+/// start's one-off `--extra-args` and `--env` add, and the start writes its own into its log.
+const LAUNCH_COMMENT: &str = "the QEMU command reims-ctl start runs from the VM's settings.\n\
+     The last start's own command, with any --extra-args and --env it was given, is at the head \
+     of its QEMU log, logs/qemu.log.";
+
 pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
     let out = crate::paths::downloads_dir().join(format!("reims-ctl-{}-{stamp}.zip", vm.name()));
@@ -63,7 +72,8 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let prefix = format!("reims-ctl-{}-{stamp}", vm.name());
     // First, before vulkaninfo loads the host's GPU, and so before the logs are read: the
     // counts, the build and the pacing line of the 10 s between the two asks.
-    let state = match runtime::pid(vm) {
+    let running = runtime::pid(vm);
+    let state = match running {
         Some(p) => format!(
             "running, pid {p}\n{}\n",
             ask_pacing(&vm.qmp_socket(), PACING_SPAN, COUNTS_WAIT)
@@ -88,14 +98,17 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     if let Ok(t) = std::fs::read(vm.dir.join(crate::vm::CONFIG_FILE)) {
         zip.add(&format!("{prefix}/vm.toml"), &t)?;
     }
-    if let Ok(inv) = runtime::invocation_for_print(vm, host) {
+    if let Ok(inv) = runtime::invocation_for_print(vm, host, false) {
         zip.add(
             &format!("{prefix}/launch.sh"),
-            inv.shell_script("the QEMU command reims-ctl runs")
-                .as_bytes(),
+            inv.shell_script(LAUNCH_COMMENT).as_bytes(),
         )?;
     }
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
+    if host.os == Os::Windows {
+        let record = resets::report(vm, running.is_some());
+        zip.add(&format!("{prefix}/display-resets.txt"), record.as_bytes())?;
+    }
     if let Ok(rd) = std::fs::read_dir(vm.logs_dir()) {
         let mut files: Vec<PathBuf> = rd
             .flatten()

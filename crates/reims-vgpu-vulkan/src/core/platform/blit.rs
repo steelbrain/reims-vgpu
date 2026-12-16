@@ -50,6 +50,13 @@ impl<P: Platform> Copy for ResourceRef<'_, P> {}
 #[derive(Debug)]
 #[allow(missing_docs)] // the fields are the selector's arguments
 pub enum BlitCmd<'a, P: Platform> {
+    /// `barrierAfterQueueStages:beforeStages:` (`MTLCommandEncoder`): the encoder's later
+    /// commands, in `before_stages`, run after the queue's work encoded before it, in
+    /// `after_queue_stages`. Raw `MTLStages`.
+    BarrierAfterQueueStages {
+        after_queue_stages: u64,
+        before_stages: u64,
+    },
     /// `copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:`
     /// nil: `source_buffer`, `destination_texture` —
     /// never nil: sends `_transferBuffer` after `-ensurePhysical` threw on nil, and `_textures[i]`
@@ -283,6 +290,7 @@ impl<P: Platform> BlitCmd<'_, P> {
     /// The selector this sends.
     pub fn selector(&self) -> &'static str {
         match self {
+            Self::BarrierAfterQueueStages { .. } => "barrierAfterQueueStages:beforeStages:",
             Self::CopyBufferToTexture { .. } => {
                 "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"
             }

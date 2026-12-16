@@ -37,19 +37,26 @@ pick there.
 On an Intel Mac guest, About This Mac names your host's processor the way Apple names the
 processors of Intel Macs: its family, with the number of cores in front, such as "Quad-Core Intel
 Core i7". It counts your VM's CPUs rounded up to a power of two, so a VM with 3 CPUs shows
-"Quad-Core" and one with 5, 6 or 7 shows "8-Core". System Information's "Total Number of Cores"
-still shows how many CPUs the VM has. macOS only has names for the core counts Apple's Macs had,
-so where none of them had that many cores in your processor's family, About This Mac says
-"Unknown" instead. It shows a name for:
+"Quad-Core", one with 5, 6 or 7 shows "8-Core", and one with 10 or 12 shows "16-Core". System
+Information's "Total Number of Cores" and `sysctl hw.ncpu` in the guest still show how many CPUs
+the VM has. macOS only has names for the core counts Apple's Macs had, so where none of them had
+that many cores in your processor's family, About This Mac says "Unknown" instead. It shows a name
+for:
 
 - Core i3 with 2 to 4 CPUs;
 - Core i5 and Core i7 with 2 to 8 CPUs;
 - Core i9 with 5 to 8 CPUs;
-- Xeon with 1 to 16 CPUs: Xeon up to 4, and Xeon W from 5.
+- Xeon with 1 to 8 CPUs: Xeon up to 4, and Xeon W from 5;
+- any processor with 9 to 16 CPUs, as "16-Core Intel Xeon W".
 
-So a VM with 10 CPUs on a Core i7 host, or 4 CPUs on a Core i9 host, shows "Unknown". To see the
-name, give the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half
-your host's CPUs, at least 2 and at most 8.
+Apple named only its Xeon W processors with 16 cores, so a VM with 9 to 16 CPUs shows an Intel
+Xeon W whatever your processor is. With more than 16 CPUs, About This Mac says "Unknown". So does a
+VM with 4 CPUs on a Core i9 host, or 6 on a Core i3 host. To see your processor's own family, give
+the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half your host's
+CPUs, at least 2 and at most 8. On a Linux host with an Intel processor that has performance and
+efficiency cores, a new VM gets all the performance cores and half the efficiency cores instead,
+at most 16: 16 on a Core Ultra 9 275HX, for example, which About This Mac shows as "16-Core Intel
+Xeon W".
 
 macOS has names for Intel processors only. On an AMD host, About This Mac shows the Intel family
 of the same rank: a Ryzen 7 shows as a Core i7, and a Threadripper or an EPYC as a Xeon. A newer
@@ -83,19 +90,17 @@ and the window still doesn't open.
 ## On an NVIDIA GTX 10-series GPU on Windows, a VM's window could freeze while it starts
 
 People with a GTX 1050 and a GTX 1070 Max-Q on Windows reported that the VM's window stopped
-changing partway through the VM's start. The GPU stopped working ("device lost") while
-reims-vgpu wrote the guest's screen into the window, and the window couldn't draw again until the
-VM was stopped and started again.
+changing about 2 seconds after it opened. The GPU stopped working ("device lost"), and the window
+couldn't draw again until the VM was stopped and started again.
 
-reims-vgpu used to copy the guest's screen into the window. It now draws it into the window instead,
-on every GPU. We don't know yet whether that fixes it. On December 9, a person with a GTX 1070 Max-Q
-and NVIDIA's driver 581.29 reported that the device was still lost about 2 seconds after the window
-opened, while the guest's screen was being drawn into the window. Their build was made by another
-project from our code of December 7, which has this change, with changes of its own to the drawing
-code. Nobody has told us yet how our own build does on one of these GPUs.
+As far as their logs show, the device was lost while the window's frames were presented on a
+second queue of the GPU, apart from the queue the guest's graphics ran on. Builds from December 10
+on send the guest's graphics, the window's drawing and the window's presents all to one queue, on
+every GPU. On December 10, a person with a GTX 1070 Max-Q built our code of that day and reported
+that the device is no longer lost.
 
-We don't have one of these GPUs to test on. If you have one and run our build, please tell us what
-happens, with the log.
+We don't have one of these GPUs to test on. If yours still loses the device with a build from
+December 10 on, please tell us what happens, with the log.
 
 `REIMS_VGPU_READBACK_PRESENT` and `REIMS_VGPU_FORCE_SCANOUT_DRAW` are gone, and setting them does
 nothing. Before they went, setting both kept the GPU from writing into the window at all: each
@@ -263,13 +268,28 @@ macOS gets that 2 ms from its own driver for the VM's sound device, which report
 whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we
 don't have yet. We don't know of a workaround.
 
-## Deleting files in macOS doesn't make the VM's disk file smaller
+## On a Windows host, deleting files in macOS doesn't make the VM's disk file smaller
 
-A VM's disk file grows as macOS writes to it, and keeps its size when you delete files in the
-guest: we don't pass macOS's TRIM requests on to the file, because on one of our Linux test hosts
-they held the guest's disk still for seconds at a time. macOS writes new files over the space it
-freed, so the file grows to about the most the guest has held at once, and no further. In our
-test, a new 4 GiB file took only 0.1 GiB more on the host, written over space macOS had freed.
+A VM's disk file grows as macOS writes to it. On a Linux host, space you free in an Intel Mac VM
+goes back to the host: in our test, a 4 GiB file deleted in macOS gave the host back 4 GiB. The
+file's size as listed stays the same; what it takes on your disk (`du`) shrinks.
+
+On a Windows host the file keeps the space: QEMU on Windows can't give a file's space back while
+the VM runs, and we haven't tested the option that marks freed space on a Windows host yet.
+macOS writes new files over the space it freed, so the file grows to about the most the guest
+has held at once, and no further. In our test, a new 4 GiB file took only 0.1 GiB more on the
+host, written over space macOS had freed. The same holds on a Linux host for a disk image in
+qcow2's older version 2 format, which reims-ctl never makes but you may have brought in.
+
+When you start a VM, reims-ctl checks whether its disk file takes at least twice the space its
+data needs. If it does, the start copies the disk into a new, smaller file and puts it in place
+of the old one before macOS boots. While it copies, the start says so and shows how far it has
+got; then it tells you how much space that gave back and starts the VM. It copies only where the
+drive with the VM has twice the disk's data free, so the drive never fills while it copies; with
+less, the start says how much it needs and goes on without copying. A disk with snapshots is left
+as it is, since the copy would lose them, and the start tells you that too. We haven't run this
+on a Windows host yet. There it can give back the space macOS freed on a disk on virtio, but not
+yet on one on NVMe, the default.
 
 ## VMs made before NVMe became the default move their disk to NVMe
 
@@ -342,10 +362,17 @@ screen. In our tests on a 120 Hz screen, a fresh guest disk started at 60 Hz in 
 and the next start of one of those disks ran at 120 Hz; that second part rests on one pair of
 boots. Switching the guest's display to 120 Hz takes effect at once. To have it start at your
 screen's rate, set the VM's refresh rate to it (`reims-ctl set NAME --refresh-rate 120`), and
-the guest is offered that one rate alone. macOS may then start at a smaller size. In our tests on
-a 3840x2400 screen at 120 Hz, a fresh guest disk started at 1680x1050, scaled up to fill the
-window, in all three boots, and macOS didn't list the full 3840x2400 size at 120 Hz. You can
-pick another size, such as 1920x1200, in Displays settings.
+the guest is offered that one rate alone.
+
+On a screen 3840 pixels or more wide or tall, offering only rates above 119 Hz also changes the
+size the guest starts at, since macOS picks the starting size. The first time such a guest's disk
+starts, macOS starts it one size down, in HiDPI, and doesn't list the screen's full size at 1:1.
+In our tests with a macOS 26 guest on a 3840x2400 screen, with the VM's refresh rate set to 120,
+a fresh guest disk started at 1680x1050 HiDPI (drawn at 3360x2100 pixels and scaled up to fill
+the window) in all three boots, and 3840x2400 at 1:1 wasn't listed. You can still pick 1920x1200
+HiDPI at 120 Hz in Displays settings, which draws with all of the screen's 3840x2400 pixels. With
+the refresh rate set to 60 on the same screen, a fresh guest disk started at 1920x1200 HiDPI, and
+3840x2400 at 1:1 was listed.
 
 A rate that doesn't divide your screen's rate evenly also judders a little: at 50 Hz on a 120 Hz
 screen, each frame stays up for two or three of the screen's refreshes in turn. Rates that divide

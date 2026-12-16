@@ -1,0 +1,494 @@
+use super::*;
+use crate::testenv::{Env, qemu_img_for, run_qemu_img};
+use std::cell::Cell;
+use std::ffi::OsStr;
+
+thread_local! {
+    /// The step at which a test has a compaction fail ([`failing`]).
+    pub(super) static FAIL: Cell<Option<Step>> = const { Cell::new(None) };
+    /// A stand-in for the file system's count of a file's unshared bytes ([`private_bytes`]).
+    pub(super) static PRIVATE: Cell<Option<Unshared>> = const { Cell::new(None) };
+    /// How many times [`PRIVATE`]'s stand-in was asked.
+    static CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// What tells a file's unshared bytes, as `crate::os::private_bytes` does.
+pub(super) type Unshared = fn(&Path) -> Option<u64>;
+
+const MIB: usize = 1 << 20;
+const GIB: u64 = 1 << 30;
+
+/// Runs the qemu-img at `img` with the words of `line`, each `@` in it the next of `paths`.
+fn qi(img: &Path, line: &str, paths: &[&Path]) {
+    let mut paths = paths.iter();
+    let args: Vec<&OsStr> = line
+        .split(' ')
+        .map(|w| match w {
+            "@" => paths.next().expect("a path for each @").as_os_str(),
+            w => OsStr::new(w),
+        })
+        .collect();
+    run_qemu_img(img, &args);
+}
+
+/// Writes `fill` over the whole of the 8 MiB qcow2 disk `disk`, through qemu-img.
+fn write(img: &Path, disk: &Path, fill: u8) {
+    let src = disk.with_extension(format!("fill-{fill}"));
+    std::fs::write(&src, vec![fill; 8 * MIB]).unwrap();
+    qi(img, "convert -n -f raw -O qcow2 @ @", &[&src, disk]);
+    std::fs::remove_file(src).unwrap();
+}
+
+/// The guest's bytes of the qcow2 disk `disk`.
+fn guest_bytes(img: &Path, disk: &Path) -> Vec<u8> {
+    let out = disk.with_extension("read");
+    qi(img, "convert -f qcow2 -O raw @ @", &[disk, &out]);
+    let b = std::fs::read(&out).unwrap();
+    std::fs::remove_file(out).unwrap();
+    b
+}
+
+/// An x86-64 VM `t` on a qcow2 disk of 8 MiB of `compat` ("1.1" or "0.10") that reads `c`,
+/// written over two earlier writes, `a` and `b`, each held by a snapshot. Unless `keep`, the
+/// snapshots are deleted with the image's discards to its file off, so that the file keeps the
+/// clusters they freed, as a disk's file does on a host whose QEMU punches no holes for the
+/// guest's TRIMs: the disk then holds about three times what it needs.
+fn vm_with_freed_clusters(env: &Env, img: &Path, compat: &str, keep: bool) -> Vm {
+    let dir = env.root.join("vms").join("t");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = crate::vm::tests::x86_64_config();
+    assert_eq!(config.disk_format, ImageFormat::Qcow2);
+    let vm = Vm { dir, config };
+    let disk = vm.disk();
+    let create = format!("create -q -f qcow2 -o compat={compat} @ 8M");
+    qi(img, &create, &[&disk]);
+    write(img, &disk, b'a');
+    qi(img, "snapshot -c s1 @", &[&disk]);
+    write(img, &disk, b'b');
+    qi(img, "snapshot -c s2 @", &[&disk]);
+    write(img, &disk, b'c');
+    if !keep {
+        let opts = format!(
+            "driver=qcow2,pass-discard-snapshot=off,file.filename={}",
+            disk.display()
+        );
+        for s in ["s1", "s2"] {
+            let delete = format!("snapshot --image-opts -d {s} @");
+            qi(img, &delete, &[Path::new(&opts)]);
+        }
+    }
+    vm
+}
+
+/// [`compact`] of `vm`'s disk, not stopped, and what it told.
+fn compacting(vm: &Vm) -> (Result<bool>, Vec<String>) {
+    let mut said = Vec::new();
+    let go = AtomicBool::new(false);
+    let r = compact(vm, &mut |s| said.push(s.to_string()), &go);
+    (r, said)
+}
+
+/// Fails the test where no line of `said` starts with `start`.
+fn told(said: &[String], start: &str) {
+    assert!(said.iter().any(|s| s.starts_with(start)), "{said:?}");
+}
+
+/// Three times the file's bytes on disk, as a file system that counts an extent more than once
+/// sums them, counted.
+fn tripled(p: &Path) -> Option<u64> {
+    CALLS.with(|c| c.set(c.get() + 1));
+    Some(crate::os::bytes_on_disk(p).ok()? * 3)
+}
+
+/// What the file system tells of the file's unshared bytes, counted.
+fn counted(p: &Path) -> Option<u64> {
+    CALLS.with(|c| c.set(c.get() + 1));
+    crate::os::private_bytes(p)
+}
+
+/// What `f` returns with `fake` standing in for the file system's count of a file's unshared
+/// bytes, and how many times `fake` was asked.
+fn faking<T>(fake: Unshared, f: impl FnOnce() -> T) -> (T, usize) {
+    CALLS.with(|c| c.set(0));
+    PRIVATE.with(|p| p.set(Some(fake)));
+    let r = f();
+    PRIVATE.with(|p| p.set(None));
+    (r, CALLS.with(|c| c.get()))
+}
+
+/// A file holds no more than it takes on its file system, whatever the file system sums as its
+/// unshared bytes: a two-device bcachefs, mounted degraded, summed twice a golden's bytes on
+/// disk over FIEMAP, which would have had a disk with no space to give back copied at a start.
+#[test]
+fn held_bytes_are_at_most_the_files_bytes_on_disk() {
+    let env = Env::new("compact-held");
+    let file = env.root.join("disk.qcow2");
+    std::fs::write(&file, vec![b'a'; MIB]).unwrap();
+    let on_disk = crate::os::bytes_on_disk(&file).unwrap();
+    let ((bytes, told), asked) = faking(tripled, || held(&file).unwrap());
+    assert_eq!(asked, 1);
+    assert!(told);
+    assert!(
+        bytes <= on_disk,
+        "held {bytes} is more than the file's bytes on disk, {on_disk}"
+    );
+}
+
+/// The look walks the file's extents (FIEMAP: 0.8 s for the 586,649 of a 57.9 GB golden, warm)
+/// only where its bytes on disk alone pass the rule: what it holds is at most those, so a disk
+/// whose bytes on disk fail the rule needs no walk, and one whose bytes pass it is walked.
+#[test]
+fn a_disk_whose_bytes_on_disk_fail_the_rule_walks_no_extents() {
+    let env = Env::new("compact-no-walk");
+    let Some(img) = qemu_img_for(&env, "a_disk_whose_bytes_on_disk_fail") else {
+        return;
+    };
+    let dir = env.root.join("vms").join("t");
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = crate::vm::tests::x86_64_config();
+    let vm = Vm { dir, config };
+    let disk = vm.disk();
+    qi(&img, "create -q -f qcow2 @ 8M", &[&disk]);
+    write(&img, &disk, b'a');
+    let ((compacted, said), walks) = faking(counted, || compacting(&vm));
+    assert!(!compacted.unwrap() && said.is_empty(), "{said:?}");
+    assert_eq!(
+        walks, 0,
+        "FIEMAP ran {walks} times for a disk whose bytes on disk fail the rule"
+    );
+    let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+    let ((compacted, said), walks) = faking(counted, || compacting(&vm));
+    assert!(compacted.unwrap(), "{said:?}");
+    assert!(walks > 0);
+}
+
+/// The rule: a disk is compacted where what it holds beyond what it needs is at least what it
+/// needs, so the copy gives back at least what it writes, and only where the VM's directory has
+/// room for the copy twice over, so that as much as the copy writes stays free while it is
+/// written.
+#[test]
+fn a_disk_is_compacted_where_that_frees_at_least_what_it_writes() {
+    let s = |held, required, free| Sizes {
+        held,
+        private: true,
+        required,
+        free,
+    };
+    assert!(s(20, 10, 10).worth());
+    assert!(s(31, 10, 10).worth());
+    assert!(!s(19, 10, 10).worth());
+    assert!(!s(10, 10, 10).worth());
+    // A disk that holds less than it needs, as a sparse file can, frees nothing.
+    assert!(!s(5, 10, 10).worth());
+    assert!(!s(0, 0, 100).worth());
+    assert_eq!(s(30, 10, 0).freed(), 20);
+    assert_eq!(s(5, 10, 0).freed(), 0);
+    assert!(s(30, 10, 20).room());
+    assert!(!s(30, 10, 19).room());
+    assert!(!s(30, 10, 10).room());
+    assert_eq!(s(30, 10, 0).need(), 20);
+    assert_eq!(s(30, u64::MAX, 0).need(), u64::MAX);
+}
+
+/// An image with nothing that keeps it from being compacted.
+fn plain() -> Info {
+    Info {
+        options: "compat=1.1".into(),
+        ..Info::default()
+    }
+}
+
+/// [`plain`] as `f` changes it.
+fn with(f: impl FnOnce(&mut Info)) -> Info {
+    let mut i = plain();
+    f(&mut i);
+    i
+}
+
+/// A disk at `/vms/t/disk.qcow2`, on the file system `fs`.
+fn at(own: bool, link: bool, fs: &str, private: bool) -> Place {
+    Place {
+        path: PathBuf::from("/vms/t/disk.qcow2"),
+        own,
+        link,
+        file_system: Some(fs.into()),
+        private,
+    }
+}
+
+/// Why the rule leaves the disk as it is, which the test expects it to.
+fn why(info: &Info, place: &Place, sizes: Sizes) -> String {
+    let s = skip(info, place, sizes).expect("a reason to leave it");
+    s.to_string()
+}
+
+/// A disk the rule picks is left as it is where a copy would not be the same disk, or the disk
+/// is not the VM's own, or a copy could take space, or there is no room, saying why: the first
+/// reason that holds.
+#[test]
+fn a_disk_the_rule_picks_is_left_as_it_is_saying_why() {
+    let sizes = Sizes {
+        held: 30 * GIB,
+        private: false,
+        required: 10 * GIB,
+        free: 100 * GIB,
+    };
+    let home = at(true, false, "ext4", true);
+    assert_eq!(skip(&plain(), &home, sizes), None);
+    assert_eq!(
+        why(&with(|i| i.snapshots = 1), &home, sizes),
+        "it has 1 snapshot, which a compacted copy would not keep"
+    );
+    assert_eq!(
+        why(&with(|i| i.snapshots = 2), &home, sizes),
+        "it has 2 snapshots, which a compacted copy would not keep"
+    );
+    assert_eq!(
+        why(&with(|i| i.backing = true), &home, sizes),
+        "it reads beneath a backing file, which a compacted copy would merge into it"
+    );
+    assert_eq!(
+        why(&with(|i| i.encrypted = true), &home, sizes),
+        "it is encrypted, and reims-ctl takes no image's key"
+    );
+    assert_eq!(
+        why(&with(|i| i.data_file = true), &home, sizes),
+        "its data is in an external data file of its own"
+    );
+    assert_eq!(
+        why(&with(|i| i.bitmaps = true), &home, sizes),
+        "it holds persistent bitmaps, which a compacted copy would not keep"
+    );
+    assert_eq!(
+        why(&with(|i| i.corrupt = true), &home, sizes),
+        "qemu-img marks it corrupt"
+    );
+    let outside = why(&plain(), &at(false, false, "ext4", true), sizes);
+    assert!(outside.starts_with("it is used in place"), "{outside}");
+    assert_eq!(
+        why(&plain(), &at(true, true, "ext4", true), sizes),
+        "it is a link, and reims-ctl compacts only a disk file in the VM's own directory"
+    );
+    // ReFS, where what the file shares with a clone is not told; where it is told, or on a file
+    // system that makes no clones, that is no reason.
+    let refs = why(&plain(), &at(true, false, "ReFS", false), sizes);
+    assert!(refs.starts_with("it is on ReFS, where "), "{refs}");
+    let refs_told = at(true, false, "ReFS", true);
+    assert_eq!(skip(&plain(), &refs_told, sizes), None);
+    let ntfs = at(true, false, "NTFS", false);
+    assert_eq!(skip(&plain(), &ntfs, sizes), None);
+    let short = Sizes {
+        free: 5 * GIB,
+        ..sizes
+    };
+    let room = why(&plain(), &home, short);
+    let needs = "compacting it needs 21.5 GB free in ";
+    assert!(room.starts_with(needs), "{room}");
+    let has = ", twice what its copy takes so that the drive never fills, and it has 5.4 GB";
+    assert!(room.ends_with(has), "{room}");
+    // Room for the copy once, not twice, is short too.
+    let once = Sizes {
+        free: 10 * GIB,
+        ..sizes
+    };
+    assert!(why(&plain(), &home, once).starts_with(needs));
+    // The first reason that holds is the one told.
+    let both = with(|i| {
+        i.snapshots = 1;
+        i.backing = true;
+    });
+    let anywhere = at(false, true, "ReFS", false);
+    assert_eq!(skip(&both, &anywhere, short), Some(Skip::Snapshots(1)));
+}
+
+/// The copy is made with the image's own format options, as `qemu-img info` gives them, so a
+/// version 2 image stays version 2.
+#[test]
+fn a_copy_takes_the_images_format_options() {
+    let v3 = serde_json::json!({
+        "cluster-size": 65536,
+        "snapshots": [{"name": "s1"}],
+        "format-specific": {"type": "qcow2", "data": {
+            "compat": "1.1", "compression-type": "zlib", "lazy-refcounts": false,
+            "bitmaps": [{"name": "b"}], "refcount-bits": 16, "corrupt": false,
+            "extended-l2": false
+        }}
+    });
+    let i = Info::of(&v3).unwrap();
+    assert_eq!(
+        i.options,
+        "compat=1.1,cluster_size=65536,refcount_bits=16,lazy_refcounts=off,extended_l2=off,\
+         compression_type=zlib"
+    );
+    assert_eq!((i.snapshots, i.bitmaps, i.corrupt), (1, true, false));
+    assert!(!i.backing && !i.encrypted && !i.data_file);
+    let v2 = serde_json::json!({
+        "cluster-size": 65536,
+        "backing-filename": "base.qcow2",
+        "encrypted": true,
+        "format-specific": {"type": "qcow2", "data": {
+            "compat": "0.10", "compression-type": "zlib", "refcount-bits": 16,
+            "data-file": "data.raw"
+        }}
+    });
+    let i = Info::of(&v2).unwrap();
+    assert_eq!(
+        i.options,
+        "compat=0.10,cluster_size=65536,refcount_bits=16,compression_type=zlib"
+    );
+    assert!(i.backing && i.encrypted && i.data_file && !i.bitmaps);
+    let none = serde_json::json!({"cluster-size": 65536});
+    assert!(Info::of(&none).is_err());
+}
+
+/// A disk whose file holds freed clusters is compacted: what it holds on the host shrinks, and
+/// it reads as it did, byte for byte, in its own qcow2 version, with no copy left beside it.
+#[test]
+fn a_compaction_gives_space_back_and_keeps_the_disk_as_it_reads() {
+    let env = Env::new("compact-gives-back");
+    let Some(img) = qemu_img_for(&env, "a_compaction_gives_space_back") else {
+        return;
+    };
+    for (compat, version) in [("1.1", 3), ("0.10", 2)] {
+        let vm = vm_with_freed_clusters(&env, &img, compat, false);
+        let disk = vm.disk();
+        let reads = guest_bytes(&img, &disk);
+        assert!(reads == vec![b'c'; 8 * MIB]);
+        let (before, _) = held(&disk).unwrap();
+        let (compacted, said) = compacting(&vm);
+        assert!(compacted.unwrap(), "v{version}: {said:?}");
+        let (after, _) = held(&disk).unwrap();
+        assert!(after * 2 <= before, "v{version}: {after} of {before}");
+        assert!(guest_bytes(&img, &disk) == reads, "v{version}");
+        assert_eq!(crate::vm::qcow2_version(&disk), Some(version));
+        let i = answer(&img, &["info", "--output=json"], &disk).unwrap();
+        assert_eq!(i["format-specific"]["data"]["compat"], compat);
+        assert_eq!(i["cluster-size"], 65536);
+        assert!(!copy_of(&disk).exists());
+        told(&said, "compacting its disk, which takes ");
+        // The start says it goes on once the copy is done.
+        let first = said
+            .iter()
+            .find(|s| s.starts_with("compacting its disk, which takes "));
+        let then = ", into a copy beside it; the VM starts once it is done";
+        assert!(first.is_some_and(|s| s.ends_with(then)), "{said:?}");
+        told(&said, "compacting its disk: ");
+        told(&said, "compacted its disk in ");
+        // Compacted, it is left alone, saying nothing.
+        let (again, said) = compacting(&vm);
+        assert!(!again.unwrap(), "v{version}");
+        assert!(said.is_empty(), "v{version}: {said:?}");
+    }
+}
+
+/// A compaction that fails at any step after qemu-img wrote its copy leaves the disk's file
+/// byte for byte as it was and no copy beside it, says why, and the start goes on.
+#[test]
+fn a_failed_compaction_leaves_the_disk_byte_identical_and_no_copy() {
+    let env = Env::new("compact-fails");
+    let Some(img) = qemu_img_for(&env, "a_failed_compaction_leaves") else {
+        return;
+    };
+    for step in [Step::Converted, Step::Synced, Step::Renaming] {
+        let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+        let disk = vm.disk();
+        let file = std::fs::read(&disk).unwrap();
+        FAIL.with(|f| f.set(Some(step)));
+        let (compacted, said) = compacting(&vm);
+        FAIL.with(|f| f.set(None));
+        assert!(!compacted.unwrap(), "{step:?}");
+        let now = std::fs::read(&disk).unwrap();
+        assert!(now == file, "{step:?}: the disk changed");
+        assert!(!copy_of(&disk).exists(), "{step:?}: a copy is left");
+        assert_eq!(
+            said.last().unwrap(),
+            "its disk was not compacted (failed here, as the test asked); it starts on its disk \
+             as it was",
+            "{step:?}"
+        );
+    }
+}
+
+/// A compaction stopped (Ctrl-C, SIGTERM, the interface quitting), before qemu-img starts or
+/// once it has written the whole copy, leaves the disk's file byte for byte as it was and no copy
+/// beside it, and stops the start.
+#[test]
+fn a_stopped_compaction_leaves_the_disk_byte_identical_and_no_copy() {
+    let env = Env::new("compact-stops");
+    let Some(img) = qemu_img_for(&env, "a_stopped_compaction_leaves") else {
+        return;
+    };
+    for at_once in [true, false] {
+        let vm = vm_with_freed_clusters(&env, &img, "1.1", false);
+        let disk = vm.disk();
+        let file = std::fs::read(&disk).unwrap();
+        let cancel = AtomicBool::new(at_once);
+        let mut said = Vec::new();
+        let mut tell = |s: &str| {
+            // Stopped as qemu-img tells it has written the whole copy.
+            if s == "compacting its disk: 100%" {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            said.push(s.to_string());
+        };
+        let stopped =
+            compact(&vm, &mut tell, &cancel).expect_err("a stopped compaction stops the start");
+        let s = stopped.downcast_ref::<Stopped>();
+        assert!(s.is_some_and(|s| !s.compacted), "{stopped:#}");
+        assert_eq!(
+            stopped.to_string(),
+            "stopped before the VM started; its disk is as it was"
+        );
+        let now = std::fs::read(&disk).unwrap();
+        assert!(now == file, "{said:?}: the disk changed");
+        assert!(!copy_of(&disk).exists(), "{said:?}: a copy is left");
+    }
+}
+
+/// A copy an earlier start left, as a crash or a power cut leaves it, is removed at the next
+/// start, which says so; a disk the rule doesn't pick, written once, is left saying nothing
+/// more.
+#[test]
+fn a_start_removes_an_unfinished_compaction() {
+    let env = Env::new("compact-left-copy");
+    let Some(img) = qemu_img_for(&env, "a_start_removes_an_unfinished") else {
+        return;
+    };
+    let dir = env.root.join("vms").join("t");
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = crate::vm::tests::x86_64_config();
+    let vm = Vm { dir, config };
+    let disk = vm.disk();
+    qi(&img, "create -q -f qcow2 @ 8M", &[&disk]);
+    write(&img, &disk, b'a');
+    let file = std::fs::read(&disk).unwrap();
+    std::fs::write(copy_of(&disk), vec![b'x'; MIB]).unwrap();
+    let (compacted, said) = compacting(&vm);
+    assert!(!compacted.unwrap());
+    assert!(!copy_of(&disk).exists());
+    assert_eq!(said.len(), 1, "{said:?}");
+    told(&said, "removed disk.qcow2.compacting, an unfinished");
+    assert!(std::fs::read(&disk).unwrap() == file);
+}
+
+/// A disk whose freed clusters the rule would give back, but which has snapshots that a copy
+/// would drop, is left byte for byte as it was, saying why.
+#[test]
+fn a_disk_with_snapshots_is_left_as_it_is_saying_why() {
+    let env = Env::new("compact-snapshots");
+    let Some(img) = qemu_img_for(&env, "a_disk_with_snapshots_is_left") else {
+        return;
+    };
+    let vm = vm_with_freed_clusters(&env, &img, "1.1", true);
+    let disk = vm.disk();
+    let file = std::fs::read(&disk).unwrap();
+    let (compacted, said) = compacting(&vm);
+    assert!(!compacted.unwrap());
+    assert_eq!(said.len(), 1, "{said:?}");
+    told(&said, "its disk takes ");
+    let reason = ", but it has 2 snapshots, which a compacted copy would not keep";
+    assert!(said[0].ends_with(reason), "{said:?}");
+    assert!(std::fs::read(&disk).unwrap() == file);
+    assert!(!copy_of(&disk).exists());
+}

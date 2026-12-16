@@ -24,8 +24,8 @@
 //! - **A texture on any other GPU**: two copies, as Metal keeps a discrete GPU's `Managed`
 //!   resources. The object the command buffers use is the platform's own `Managed` texture, and
 //!   its CPU copy is the guest's bytes, through the `Shared` buffer over them. A
-//!   `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from the bytes, which is done
-//!   before the call returns, and `synchronizeTexture:slice:level:` and `synchronizeResource:`
+//!   `TEXTURE_REPLACE_REGION` is the platform's `replaceRegion:` from the bytes, carried out as a
+//!   range message (below), and `synchronizeTexture:slice:level:` and `synchronizeResource:`
 //!   copy the GPU's copy to the bytes where the blit encoder runs them
 //!   ([`GraphicsDecoder::synchronize_managed`]), so the CPU sees it once the command buffer
 //!   completes.
@@ -114,7 +114,8 @@ use super::{
 
 /// The degradation code of a `MANAGED_BUFFER_CREATE` at its CPU copy's address, where the guest
 /// took `MANAGED_AT_COPY`, that the platform made at another (the module doc, "At the copy's
-/// address"): kept there, as the create makes it without the bit, and counted per create.
+/// address"): kept there, as the create makes it without the bit, and counted per create. The
+/// protocol's side: docs/graphics-kext/design.md, "Managed buffers at their copies".
 pub(crate) const MANAGED_AT_COPY_UNKEPT: &str = "managed-at-copy-unkept";
 
 /// Whether a create counted as [`MANAGED_AT_COPY_UNKEPT`] was logged: its line is logged the
@@ -417,6 +418,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
+            pin_block: self.pin_block(pin, length),
             contents: Some(bytes),
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| drop(keep))),
@@ -658,6 +660,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
+            pin_block: self.pin_block(pin, length),
             contents: Some(range),
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| drop((keep, region)))),
@@ -1373,6 +1376,7 @@ mod tests {
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
+            pin_block: None,
             contents: Some(bytes),
             no_copy: true,
             deallocator: Some(Box::new(|_, _| {})),
@@ -2248,6 +2252,7 @@ mod tests {
                         length: 0x300,
                         options: vec![OptionSet::ResourceOptions(MANAGED.into())],
                         pinned_gpu_address: Some(pin),
+                        pin_block: None,
                         contents: Some(bytes),
                         no_copy: true,
                         deallocator: Some(Box::new(|_, _| {})),
@@ -2842,6 +2847,7 @@ mod tests {
                         length: 0x300,
                         options: vec![OptionSet::ResourceOptions(MANAGED.into())],
                         pinned_gpu_address: Some(0x1_0000_0000 + obj_id * 0x10_0000),
+                        pin_block: None,
                         contents: Some(bytes),
                         no_copy: true,
                         deallocator: Some(Box::new(|_, _| {})),

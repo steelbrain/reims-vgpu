@@ -1,0 +1,439 @@
+//! An arm64 VM's first boot, which reims-ctl runs and finishes itself.
+//!
+//! A restore leaves the VM for one boot of its guest before it is ready
+//! (crates/reims-restore/docs/design.md, "The Data volume, by EACS"). At that boot macOS makes its
+//! Data volume by EACS, which deletes the LocalPolicy the VM boots with and NVRAM's policy nonces,
+//! and resets the VM; booted again as it is, the VM stops in Ambrosia (`can't read the boot
+//! objects`). reims-restore's finish ([`finish_eacs`]) puts back what EACS deleted, or, where the
+//! boot failed or was cut short, puts the VM back as the restore left it for one more first boot.
+//! The restore's copies in the VM's directory, `isc.pre-eacs` and `aux.pre-eacs`, mark a VM whose
+//! first boot is left ([`left`]); the finish removes them once the VM is ready.
+//!
+//! A start of such a VM finishes first ([`finish`], which [`runtime::start`] runs before QEMU
+//! does, and which tells a boot still to run from one that ended). Its QEMU then ends at the
+//! guest's reset (`-no-reboot`) and serves a second QMP socket ([`socket`]), on which the command
+//! that started it waits ([`wait`]) for QEMU's SHUTDOWN event, whose reason is QAPI's
+//! ShutdownCause (QEMU's qapi/run-state.json). A reset by the guest (`guest-reset`), or its panic
+//! (`guest-panic`), ends the boot, and the waiter says which, with that reason, and starts the VM
+//! again, which finishes it first; any other end, as a stop's power off (`host-qmp-quit`), a
+//! signal or the window's close, ends the wait. Where the command ends first (Ctrl-C, a closed
+//! terminal), nothing waits, and the VM's next start finishes what the boot did. A VM that resets
+//! [`EARLY_MAX`] times in a row before EACS began is not started again.
+//!
+//! [`finish_eacs`]: reims_restore::pipeline::finish_eacs
+
+use crate::host::Host;
+use crate::paths;
+use crate::qmp;
+use crate::runtime::{self, StartExtras, Started};
+use crate::vm::Vm;
+use anyhow::{Result, bail};
+use reims_restore::pipeline::{Finish, GiveUp};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// Whether `vm` is an arm64 VM whose first boot is left: the restore's copies of the iBoot
+/// system container's partition and of the auxiliary storage are in its directory, as
+/// reims-restore's finish looks for them, until the finish readies the VM.
+pub fn left(vm: &Vm) -> bool {
+    use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+    [EACS_ISC, EACS_AUX]
+        .iter()
+        .all(|f| vm.dir.join(f).is_file())
+}
+
+/// The QMP socket a first boot's QEMU serves beside the VM's own, for [`wait`]: the VM's
+/// ([`Vm::qmp_socket_made`]) with the extension `fb`, so its path is never longer.
+pub fn socket(vm: &Vm) -> PathBuf {
+    vm.qmp_socket_made().with_extension("fb")
+}
+
+/// Whether a QEMU of `vm` serves [`socket`]: one that a start of this reims-ctl ran for its
+/// first boot, which ends at the guest's reset, unlike an older reims-ctl's.
+pub fn waited_on(vm: &Vm) -> bool {
+    std::fs::symlink_metadata(socket(vm)).is_ok()
+}
+
+/// What a start says where the finish made the VM ready.
+pub const FINISHED: &str =
+    "macOS's first boot made its Data volume: the VM is finished, and starts again on its own";
+
+/// What hears the finish's outcome before QEMU starts, with the start's `progress`: its error
+/// ends the start there.
+pub type Go<'a> = dyn FnMut(&Finish, &mut dyn FnMut(&str)) -> Result<()> + 'a;
+
+/// Finishes `vm`'s first boot where it is left ([`left`]), before its QEMU starts:
+/// reims-restore's finish, saying what it did where the boot ended; `go` then hears the outcome.
+/// A give-up of the finish says how to restore the VM again.
+pub fn finish(vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    if !left(vm) {
+        return Ok(());
+    }
+    let done = match reims_restore::pipeline::finish_eacs(&vm.dir) {
+        Ok(done) => done,
+        Err(e) if e.downcast_ref::<GiveUp>().is_some() => {
+            let name = vm.name();
+            bail!("{e} (reims-ctl delete {name}, then reims-ctl create {name} --ipsw)")
+        }
+        Err(e) => return Err(e.context(format!("finish {}'s first boot", vm.name()))),
+    };
+    match &done {
+        Finish::Ready => progress(FINISHED),
+        Finish::FirstBootLeft => {}
+        Finish::BootAgain(why) => progress(why),
+    }
+    go(&done, progress)
+}
+
+/// How many boots in a row may end with the guest's reset before EACS began (the finish found
+/// the first boot still to run) before [`wait`] stops starting the VM again.
+pub const EARLY_MAX: u32 = 3;
+
+/// What [`wait`] needs of the VM's QEMU, apart so its tests run without one.
+pub trait Boots {
+    /// Waits for the running first boot's end: QEMU's SHUTDOWN reason, or `None` where QEMU
+    /// ended without one.
+    fn end(&mut self, vm: &Vm) -> Result<Option<String>>;
+    /// Waits for the QEMU whose boot ended to exit.
+    fn gone(&mut self, vm: &Vm) -> Result<()>;
+    /// Starts the VM again ([`runtime::start_after`]), the finish's outcome told to `go`.
+    fn start(&mut self, vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<Started>;
+}
+
+/// Waits on `vm`'s first boot, which a start just started with `headless` and `extras`, and
+/// starts the VM again each time such a boot ends with the guest's reset, until a start runs it
+/// finished: that start, or `None` where a boot ended otherwise. Each wait says, in one line,
+/// what the boot does and that `reims-ctl start` finishes the VM where the wait ends first; a
+/// boot that the guest's reset or panic ended says so, with the reason QEMU gave, before the
+/// finish.
+pub fn wait(
+    vm: &Vm,
+    host: Host,
+    headless: bool,
+    extras: &StartExtras,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Option<Started>> {
+    let mut qemu = Qemu {
+        host,
+        headless,
+        extras,
+    };
+    wait_on(vm, &mut qemu, progress)
+}
+
+/// [`wait`], on `boots`.
+pub fn wait_on(
+    vm: &Vm,
+    boots: &mut dyn Boots,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Option<Started>> {
+    let name = vm.name();
+    let mut early = 0;
+    loop {
+        progress(&waiting(name));
+        let end = match boots.end(vm) {
+            Ok(end) => end,
+            Err(e) => bail!(
+                "{e:#}: its first boot can't be waited on; once it ends, reims-ctl start {name} \
+                 finishes the VM"
+            ),
+        };
+        match end.as_deref() {
+            Some(reason @ ("guest-reset" | "guest-panic")) => progress(&ended_with(reason)),
+            Some(reason) => {
+                progress(&format!(
+                    "its first boot ended before it finished ({}): reims-ctl start {name} \
+                     finishes it",
+                    ended_by(reason)
+                ));
+                return Ok(None);
+            }
+            None => bail!(
+                "QEMU ended without shutting the VM down, as it does when it is killed or crashes \
+                 (its log is {}): reims-ctl start {name} finishes the VM",
+                paths::tilde(&vm.qemu_log())
+            ),
+        }
+        boots.gone(vm)?;
+        let started = boots.start(
+            vm,
+            &mut |done, progress| {
+                if !matches!(done, Finish::FirstBootLeft) {
+                    early = 0;
+                    return Ok(());
+                }
+                early += 1;
+                if early >= EARLY_MAX {
+                    bail!(
+                        "{name} reset {EARLY_MAX} times in a row before macOS began making its \
+                         Data volume, so it was not started again: its log, {}, has what QEMU \
+                         saw of the last boot. reims-ctl start {name} tries again; a VM restored \
+                         again (reims-ctl delete {name}, then reims-ctl create {name} --ipsw) \
+                         starts over",
+                        paths::tilde(&vm.qemu_log())
+                    );
+                }
+                progress(&format!(
+                    "it reset before macOS began making its Data volume ({early} of {EARLY_MAX} \
+                     such resets in a row): starting its first boot again"
+                ));
+                Ok(())
+            },
+            progress,
+        )?;
+        if !started.first_boot {
+            return Ok(Some(started));
+        }
+        progress(&format!("started again (pid {})", started.pid));
+    }
+}
+
+/// The one line said while a first boot of the VM `name` runs: what it does, and that
+/// `reims-ctl start` finishes the VM where the wait ends first.
+fn waiting(name: &str) -> String {
+    format!(
+        "its first boot runs: macOS makes its Data volume and then resets the VM on its own, \
+         after which this command finishes the VM and starts it again; emulated, as on an x86-64 \
+         host, that boot takes far longer. If this command ends first, reims-ctl start {name} \
+         finishes the VM"
+    )
+}
+
+/// What a wait says where the guest's reset or panic ended the first boot, by its SHUTDOWN
+/// event's `reason`, before the finish.
+fn ended_with(reason: &str) -> String {
+    let by = reason.trim_start_matches("guest-");
+    format!("its first boot ended with the guest's {by} ({reason}): finishing the VM")
+}
+
+/// What ended a first boot, by its SHUTDOWN event's `reason` other than the guest's reset or
+/// panic.
+fn ended_by(reason: &str) -> String {
+    match reason {
+        "host-qmp-quit" => "QEMU was told to quit, as reims-ctl stop's power off tells it".into(),
+        "host-signal" => "QEMU ended on a signal".into(),
+        "host-ui" => "its window was closed".into(),
+        "guest-shutdown" => "its guest shut down".into(),
+        "host-error" => "QEMU ended it on an error of the host's".into(),
+        r => format!("QEMU shut it down: {r}"),
+    }
+}
+
+/// How long [`Qemu`] waits for QEMU's QMP greeting on [`socket`].
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// How long [`Qemu`] waits for QEMU to exit after the guest reset the VM.
+const GONE_WAIT: Duration = Duration::from_secs(60);
+
+/// [`Boots`] on the VM's QEMU.
+struct Qemu<'a> {
+    host: Host,
+    headless: bool,
+    extras: &'a StartExtras,
+}
+
+impl Boots for Qemu<'_> {
+    fn end(&mut self, vm: &Vm) -> Result<Option<String>> {
+        qmp::Qmp::connect(&socket(vm), CONNECT_WAIT)?.shutdown_reason()
+    }
+
+    fn gone(&mut self, vm: &Vm) -> Result<()> {
+        let since = Instant::now();
+        while runtime::pid(vm).is_some() {
+            if since.elapsed() > GONE_WAIT {
+                let name = vm.name();
+                bail!(
+                    "QEMU still runs {} s after the guest reset the VM: reims-ctl stop {name} \
+                     --force powers it off, and reims-ctl start {name} then finishes the VM",
+                    GONE_WAIT.as_secs()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<Started> {
+        runtime::start_after(vm, self.host, self.headless, self.extras, go, progress)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::StartWindow;
+
+    /// Boots that end as `ends` says, each start's finish as `finishes` says, in order.
+    struct Fake {
+        ends: Vec<Option<&'static str>>,
+        finishes: Vec<Finish>,
+        started: Vec<i32>,
+    }
+
+    impl Boots for Fake {
+        fn end(&mut self, _: &Vm) -> Result<Option<String>> {
+            Ok(self.ends.remove(0).map(String::from))
+        }
+
+        fn gone(&mut self, _: &Vm) -> Result<()> {
+            Ok(())
+        }
+
+        fn start(
+            &mut self,
+            _: &Vm,
+            go: &mut Go,
+            progress: &mut dyn FnMut(&str),
+        ) -> Result<Started> {
+            let done = self.finishes.remove(0);
+            if let Finish::BootAgain(why) = &done {
+                progress(why);
+            }
+            go(&done, progress)?;
+            let pid = 100 + self.started.len() as i32;
+            self.started.push(pid);
+            Ok(Started {
+                pid,
+                note: None,
+                window: StartWindow::Headless,
+                first_boot: !matches!(done, Finish::Ready),
+            })
+        }
+    }
+
+    fn vm() -> Vm {
+        let config = "name = \"t\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
+                      disk = \"disk.img\"\ndisk_format = \"raw\"\n\n[vmapple]\naux = \"aux.img\"\n\
+                      ecid = \"0x7\"\n";
+        Vm {
+            dir: PathBuf::from("/vms/t"),
+            config: toml::from_str(config).unwrap(),
+        }
+    }
+
+    fn run(fake: &mut Fake) -> (Result<Option<Started>, String>, Vec<String>) {
+        let mut said = Vec::new();
+        let r = wait_on(&vm(), fake, &mut |s| said.push(s.to_string()));
+        (r.map_err(|e| format!("{e:#}")), said)
+    }
+
+    /// A first boot that resets the VM is started again, its finish first; once a finish readies
+    /// the VM, the wait ends with that start. Each wait says the one line that names
+    /// `reims-ctl start`, which the last thing said before the wait always is, and each boot's end
+    /// by the guest is said with QEMU's reason before the finish.
+    #[test]
+    fn a_first_boot_that_resets_is_started_again_until_it_is_finished() {
+        let again = "macOS's first boot was cut short: one more first boot (try 1 of 3)";
+        let mut fake = Fake {
+            ends: vec![Some("guest-reset"), Some("guest-panic")],
+            finishes: vec![Finish::BootAgain(again.into()), Finish::Ready],
+            started: Vec::new(),
+        };
+        let (r, said) = run(&mut fake);
+        let started = r.unwrap().expect("a start of the finished VM");
+        assert_eq!(started.pid, 101);
+        assert!(!started.first_boot);
+        assert_eq!(fake.started, [100, 101]);
+        assert_eq!(
+            said,
+            [
+                waiting("t"),
+                ended_with("guest-reset"),
+                again.into(),
+                "started again (pid 100)".into(),
+                waiting("t"),
+                ended_with("guest-panic")
+            ]
+        );
+        assert!(waiting("t").ends_with("reims-ctl start t finishes the VM"));
+        assert_eq!(
+            ended_with("guest-reset"),
+            "its first boot ended with the guest's reset (guest-reset): finishing the VM"
+        );
+    }
+
+    /// A first boot that ends otherwise than with the guest's reset or panic (a stop's power
+    /// off, a signal, the window closed, the guest's shutdown) ends the wait, with no start, and
+    /// says why and that `reims-ctl start` finishes the VM; QEMU that ended with no SHUTDOWN
+    /// event is an error saying the same.
+    #[test]
+    fn a_first_boot_ended_by_the_host_ends_the_wait() {
+        for (reason, why) in [
+            (
+                "host-qmp-quit",
+                "QEMU was told to quit, as reims-ctl stop's power off tells it",
+            ),
+            ("host-signal", "QEMU ended on a signal"),
+            ("host-ui", "its window was closed"),
+            ("guest-shutdown", "its guest shut down"),
+        ] {
+            let mut fake = Fake {
+                ends: vec![Some(reason)],
+                finishes: Vec::new(),
+                started: Vec::new(),
+            };
+            let (r, said) = run(&mut fake);
+            assert!(r.unwrap().is_none(), "{reason}");
+            assert_eq!(
+                said,
+                [
+                    waiting("t"),
+                    format!(
+                        "its first boot ended before it finished ({why}): reims-ctl start t \
+                         finishes it"
+                    )
+                ],
+                "{reason}"
+            );
+            assert!(fake.started.is_empty());
+        }
+        let mut fake = Fake {
+            ends: vec![None],
+            finishes: Vec::new(),
+            started: Vec::new(),
+        };
+        let (r, _) = run(&mut fake);
+        let e = r.unwrap_err();
+        assert!(
+            e.starts_with("QEMU ended without shutting the VM down"),
+            "{e}"
+        );
+        assert!(e.ends_with("reims-ctl start t finishes the VM"), "{e}");
+    }
+
+    /// Boots that reset before EACS began are started again up to [`EARLY_MAX`] in a row, each
+    /// saying so; the last is not started, and the wait ends with an error that says what to do.
+    /// A boot that got further starts the count again.
+    #[test]
+    fn early_resets_stop_after_three_in_a_row() {
+        let mut fake = Fake {
+            ends: vec![Some("guest-reset"); 5],
+            finishes: vec![
+                Finish::FirstBootLeft,
+                Finish::BootAgain("again".into()),
+                Finish::FirstBootLeft,
+                Finish::FirstBootLeft,
+                Finish::FirstBootLeft,
+            ],
+            started: Vec::new(),
+        };
+        let (r, said) = run(&mut fake);
+        let e = r.unwrap_err();
+        assert!(
+            e.starts_with(
+                "t reset 3 times in a row before macOS began making its Data volume, so it was \
+                 not started again"
+            ),
+            "{e}"
+        );
+        assert!(e.contains("reims-ctl start t tries again"), "{e}");
+        assert_eq!(fake.started.len(), 4);
+        let early: Vec<&String> = said
+            .iter()
+            .filter(|s| s.starts_with("it reset before"))
+            .collect();
+        assert_eq!(early.len(), 3, "{said:?}");
+        assert!(early[0].contains("(1 of 3 such resets in a row)"));
+        assert!(early[2].contains("(2 of 3 such resets in a row)"));
+    }
+}

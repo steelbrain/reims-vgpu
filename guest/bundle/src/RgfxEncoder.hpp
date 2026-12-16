@@ -198,6 +198,10 @@ public:
 	/// The buffer's later work waits until `event` reaches `value`
 	/// (`encodeWaitForEvent:value:`), between encoders.
 	void waitEvent(RgfxObjId event, uint64_t value);
+	/// The open encoder's later commands, in `before`, run after the queue's work encoded before
+	/// it, in `after` (`barrierAfterQueueStages:beforeStages:`, RGFX_OP_QUEUE_BARRIER, where the
+	/// device took RGFX_FEATURE_QUEUE_BARRIER): raw `MTLStages`, at the op's place.
+	void queueBarrier(uint64_t after, uint64_t before);
 
 	// --- video ops (RGFX_OP_VIDEO_*, group 4) ----------------------------------
 
@@ -635,6 +639,9 @@ public:
 	/// RGFX_FEATURE_CB_SUBMITTED): it posts RGFX_EVT_CB_SUBMITTED ahead of the buffer's other
 	/// records.
 	void appendSubmitted() { appendOp(RGFX_OP_SUBMITTED); }
+	/// Asks the host to raise the buffer's CB_SCHEDULED on its quiet queue
+	/// (`RGFX_OP_SCHEDULED_WANTED`, RgfxCommandQueue's quiet).
+	void appendScheduledWanted() { appendOp(RGFX_OP_SCHEDULED_WANTED); }
 	/// Puts the `count` `RGFX_OP_SURFACE_USE` ops of bodies `uses` at the op stream's start,
 	/// before its first encoder, where the host reads them before the buffer's work.
 	void prependSurfaceUses(const RgfxOpSurfaceUse *uses, size_t count);
@@ -663,22 +670,24 @@ public:
 	/// The commit was entered at `committedNs`, the guest's clock.
 	void noteCommitted(uint64_t committedNs) { m_times.committed_ns = committedNs; }
 	/// Where the command buffer keeps the objects its encoders name, as Metal's command buffer
-	/// with retained references keeps what it encodes: `keep(context, object)` for each one
-	/// (once for a run of the same object), from the encode until the buffer completes or goes.
-	/// A parallel pass's segments keep there too, each on its own thread, so `keep` is locked.
-	/// None set: nothing is kept.
-	void setKeeper(void (*keep)(void *context, const void *object), void *context)
+	/// with retained references keeps what it encodes: `keep(context, object, resource)` for
+	/// each one (once for a run of the same object), from the encode until the buffer completes
+	/// or goes. A parallel pass's segments keep there too, each on its own thread, so `keep` is
+	/// locked. None set: nothing is kept.
+	void setKeeper(void (*keep)(void *context, const void *object, bool resource), void *context)
 	{
 		m_keep = keep;
 		m_keepContext = context;
 	}
-	/// Keeps `object` where the command buffer keeps what it encodes (setKeeper).
-	void keep(const void *object)
+	/// Keeps `object` where the command buffer keeps what it encodes (setKeeper). `resource`
+	/// says whether it is one of the Metal shell's resources (RgfxResource), as its naming
+	/// found: the keeper counts those in flight with no class lookup of its own.
+	void keep(const void *object, bool resource)
 	{
 		if (m_keep == nullptr || object == nullptr || object == m_lastKept)
 			return;
 		m_lastKept = object; // kept, so no other object takes its address meanwhile
-		m_keep(m_keepContext, object);
+		m_keep(m_keepContext, object, resource);
 	}
 	/// The command buffer's own stamp, which no other command buffer's builder has, and which
 	/// its segments share: an object that records the stamp of the last builder to keep it
@@ -844,7 +853,7 @@ private:
 	std::vector<std::shared_ptr<void>> m_surfaceSyncs;
 	std::vector<RgfxShadowUse> m_shadowUses;
 	bool m_indirectTextureWrites = false;
-	void (*m_keep)(void *, const void *) = nullptr;
+	void (*m_keep)(void *, const void *, bool) = nullptr;
 	void *m_keepContext = nullptr;
 	const void *m_lastKept = nullptr;
 	Named m_named[kNamedSlots] = {};

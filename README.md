@@ -23,6 +23,10 @@ and runs macOS VMs for you.
 
 *x86_64 macOS 26 Tahoe guest on a Linux host.*
 
+![reims-vgpu running an x86_64 macOS 27 guest desktop, with About This Mac open, on a Windows host](assets/readme/reims-vgpu-macos-27-x86-desktop-about-this-mac.png)
+
+*x86_64 macOS 27 guest on a Windows host with a Radeon 780M, from a contributor's run.*
+
 ![reims-vgpu running an arm64 macOS 26 Tahoe guest desktop on an Apple Silicon host](assets/readme/reims-vgpu-macos-arm64-desktop.png)
 
 *arm64 macOS 26 Tahoe guest on an Apple Silicon host.*
@@ -34,7 +38,8 @@ from Apple and sets the VM up for you, or uses a disk that already has macOS on 
 
 x86-64 macOS needs an x86-64 Linux host or an x86-64 Windows PC. Our drivers load on macOS 26.4
 and later for now; we've tested macOS 26 on an RTX 5080 laptop GPU and a Radeon 780M on Linux, and
-on an Intel UHD 630 on Windows 11.
+on an Intel UHD 630 on Windows 11. A contributor has also booted x86-64 macOS 27 to its desktop on a
+Windows host with a Radeon 780M; we haven't run it ourselves yet.
 
 On Linux, a VM on our virtual GPU needs Linux 7.2 or later. Before 7.2, the kernel hands an AMD
 GPU the wrong pages of the guest's memory, which can overwrite it. `reims-ctl` won't start one on
@@ -155,11 +160,10 @@ but building from source with `scripts/install-ctl.sh` is still the supported wa
    ```
 
    Apple offers only the current macOS to download, so an older one needs an IPSW you have. The
-   download is kept for your next VM. The VM's first boot makes macOS's Data volume and then
-   resets the VM, which won't start again until you finish it: stop it and run
-   `reims-restore finish-eacs` with the VM's folder. If it says the VM needs one more first boot,
-   start it, and after that boot stop it and finish again. Once it finishes, the next start goes
-   to Setup Assistant.
+   download is kept for your next VM. The VM's first start makes macOS's Data volume (about two
+   minutes on an Apple silicon Mac, far longer on an x86-64 host), then restarts the VM on its
+   own to finish it. Keep `reims-ctl start` (or the interface) open until then;
+   if it's closed first, `reims-ctl start` finishes the VM the next time.
 
 ### Day to day
 

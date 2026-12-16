@@ -54,25 +54,35 @@
 //!   MiB and 134,927 mappings. Two others sent again views of 38 to 113 MiB, each 20 to 21 times,
 //!   which a bound of 32 MiB a view at the release let go of every time: 15 and 6 views kept would
 //!   have served them, at most 603 MiB and 306 MiB.
-//! - **Room.** A view costs a kernel mapping a run where the platform counts them, so the cached
-//!   views no block holds (a video session's outputs once it ends) leave free the room the
-//!   platform answers for them ([`HostVm::idle_views_leave`]; on Linux the views' budget's
-//!   headroom, below the room [`HostVm::view_room`] answers): as a view is cached where the room
-//!   is less, the oldest of them go until the mappings they hold ([`HostVm::view_mappings`])
-//!   cover what it lacks, or none is left. Where the room is plenty they stay however many
-//!   mappings they hold, within the other bounds, so a block over the same pages takes its view
-//!   again: a fixed number of their mappings let go of a guest's views over and over though the
-//!   budget had room for them. **Measured** 2026-11-23 on an RTX 3090 host (Linux 7.3.3,
-//!   `vm.max_map_count` 1,048,576), an 8 GiB x86-64 macOS 26 guest scrolling a browser's page on
-//!   its own: blocks took the pages of scattered 10,000 KiB surfaces (2,151 to 2,500 runs) in
-//!   turn about every 1.2 s, each such view made in 4.5 to 10.8 ms, and each of the step's 7
-//!   such makes in its 595 presents put the present after it 1.96 to 2.07 times the step's
-//!   median interval late; 3 of the 7 were of runs whose views a fixed bound of 8,192 mappings
-//!   had let go of 2.1 to 2.3 s before, while the process held 24,772 mappings at most.
-//!   **Measured** 2026-11-07 on an RTX 5080 Laptop (`vm.max_map_count` 65,530), an 8 GiB x86-64
-//!   macOS 26 guest decoding 1080p H.264, 4K HEVC and 1080p H.264 into views: 31 views made and
-//!   none taken from the cache, which kept every one, ended sessions' among them, so the
-//!   process's mappings only grew, from 3,220 at the desktop to 43,949, past the headroom.
+//! - **Room.** A view costs a kernel mapping a run where the platform counts them, and the views
+//!   no block holds keep theirs within the other bounds, however many they are: none is let go of
+//!   at a release for room. Room is made only for a view being made that lacks it (below), of
+//!   views that give back no fewer mappings for their bytes than the view takes for its own, so a
+//!   view that guests take again in turn is not let go of for one that the room holds no better.
+//!   Where the room is plenty, a block over the same pages takes its view again: a fixed number of
+//!   their mappings let go of a guest's views over and over though the budget had room for them.
+//!   **Measured** 2026-11-23 on an RTX 3090 host (Linux 7.3.3, `vm.max_map_count` 1,048,576), an
+//!   8 GiB x86-64 macOS 26 guest scrolling a browser's page on its own: blocks took the pages of
+//!   scattered 10,000 KiB surfaces (2,151 to 2,500 runs) in turn about every 1.2 s, each such view
+//!   made in 4.5 to 10.8 ms, and each of the step's 7 such makes in its 595 presents put the
+//!   present after it 1.96 to 2.07 times the step's median interval late; 3 of the 7 were of runs
+//!   whose views a fixed bound of 8,192 mappings had let go of 2.1 to 2.3 s before, while the
+//!   process held 24,772 mappings at most. **Measured** 2026-12-13 on an RTX 5080 Laptop host
+//!   (Linux 7.2.8, `vm.max_map_count` 65,530, NVIDIA 615.71.09), an x86-64 macOS 26.7.2 guest
+//!   running a recorded compute pass, with the unheld views kept to leave the budget's headroom
+//!   free at each release (as the cache did before): at the budget every release let go of the
+//!   view just released (4,499 such let-gos, each at its release), and a block took the same pages
+//!   again 0.12 to 0.40 s later (10th to 90th percentile), so 159 views were made 9 to 60 times
+//!   each, 156 of them 20 or 21 times, 2,807 of those 3,231 makes through dma-bufs and copied,
+//!   which took 0.91 s making room, 10.38 s mapping and 21.11 s importing. Its requests and
+//!   releases replayed under this policy (sizes and run counts alone) made 2,047 views, against
+//!   5,082, none of them more than twice
+//!   (`a_recorded_compute_pass_makes_no_view_more_than_twice_at_the_budget`). The pass run again
+//!   under this policy on the same host and guest made 2,060 views over 2,037 sets of runs, against
+//!   5,112, none of them more than three times: the views of the 2 sets made three times were let
+//!   go of for room before each make after the first. Its makes took 1.16 s making room, 1.98 s
+//!   mapping and 4.66 s importing, against 1.29 s, 12.15 s and 24.48 s for all 5,112 before
+//!   (**measured** 2026-12-13).
 //! - **Age.** A view no block holds goes once it stayed so for [`CACHED_IDLE_FOR`], so a guest
 //!   that makes no new view, which no other bound acts on, still gives back the imports and
 //!   mappings of the views it no longer takes. A thread of its own looks at the cache every
@@ -81,28 +91,49 @@
 //!   (a take clears it too), and lets go of those marked [`CACHED_IDLE_FOR`] or longer before,
 //!   on the views' let-go worker ([`AGED`]), as a released block's views go. So a view goes no
 //!   sooner than [`CACHED_IDLE_FOR`] after it went unheld, which is no sooner than its last block's
-//!   release, and two looks later at most.
+//!   release, and two looks later at most, then within the pieces' time: the look hands its
+//!   views over a piece at a time, each taken out of the cache only as it goes, the next once the
+//!   piece before it is gone and the worker's bound has room for it, so the host's age never
+//!   fills the bound a guest's release meets (`views_let_go`, "The age's pieces", which gives the
+//!   worst case: 494 views of 514.5 MiB in about 0.1 to 0.2 s with the guest quiet, and longer
+//!   only while the guest's own let-gos keep that bound within a piece of full). The views not yet
+//!   handed over wait in the cache meanwhile, within its bound, and a block may take one again.
 //!   **Measured** 2026-11-23 on the RTX 3090 host and guest above, the desktop walked (app grid,
 //!   apps, window overview, window drag, browser scroll, autoscroll and video): of the 29 blocks
 //!   that took a pages block's view from the cache, the longest-waiting took one its last block
 //!   had released 7.95 s before, and every other one released 2.8 s before at most; the bound is
 //!   that and 2.05 s more.
 //!
-//! That bound holds once a view is cached, and the views of a session that just ended keep their
-//! mappings until then, so before a view is made, where the platform's room for views' mappings
-//! ([`HostVm::view_room`]; on Linux the views' budget's room short of its headroom, past which
-//! a view is mapped through dma-bufs that a device pinning its pages cannot import) is less than
-//! the view adds, a mapping a run and one at each end, cached views no block holds go first, until
-//! the mappings they hold ([`HostVm::view_mappings`]: a mapping a run, fewer where the platform
-//! mapped the view another way) cover what it lacks: those whose mapping nothing else holds
-//! first, then those a host's video device holds too, the oldest first among each; and none where
-//! all of them would not cover it, as the view is then mapped another way whatever goes. Their
-//! mappings are torn down where their last holds go ([`Cached::let_go_now`]): on the surface
+//! So before a view is made, where the platform's room for views' mappings ([`HostVm::view_room`];
+//! on Linux the views' budget's room short of its headroom, past which a view is mapped through
+//! dma-bufs that a device pinning its pages cannot import) is less than the view adds, a mapping a
+//! run and one at each end, cached views no block holds go first, until the mappings they hold
+//! ([`HostVm::view_mappings`]: a mapping a run, fewer where the platform mapped the view another
+//! way) cover what it lacks. Only views that hold a mapping a run at least go so, each with no more
+//! bytes a mapping than the view being made has for the mappings it adds: the fewest bytes a
+//! mapping first, then among equals those whose mapping nothing else holds, then those a host's
+//! video device holds too, the oldest first among each; and none where they would not cover it,
+//! as the view is then mapped another way whatever goes. So a view mapped another way (on Linux
+//! through dma-bufs, a mapping per 1,024 runs, and imported as a copy where the device's imports
+//! need its pages' files) goes only by its age or the bytes, and is taken again as it is, not made
+//! again; and the room goes to the views with the most bytes a mapping. A video session's views,
+//! which no block holds once it ends, go so for the next view made, or by their age. Each view of
+//! the guest's pages is made after this; the maps of a view's pages from their files for an import
+//! by its pointer or a video device's registration (`reims_vgpu_vulkan::os::map_for_pointer`)
+//! make no room so, and where the budget has none they fold the views no import holds into
+//! dma-bufs first, then copy (the runtime's import) or leave the picture to the CPU's copy (the
+//! video device's). The let-go views' mappings are torn down where their last holds go
+//! ([`Cached::let_go_now`]): on the surface
 //! worker where nothing else holds them, else on the runtime's thread that frees their import or
 //! the thread that drops a device's import of them, and the view waits for that room,
 //! [`ROOM_WAIT_STEPS`] steps of [`ROOM_WAIT_STEP`] at most, before it is mapped; a pages block's
-//! view alike. So a view a block needs is not mapped another way while an unheld one holds the
-//! room. **Measured** 2026-11-08 on the same host and
+//! view alike. So a view a block needs is not mapped another way while an unheld one that the room
+//! holds no better holds the room. **Measured** 2026-11-07 on an RTX 5080 Laptop
+//! (`vm.max_map_count` 65,530), an 8 GiB x86-64 macOS 26 guest decoding 1080p H.264, 4K HEVC and
+//! 1080p H.264 into views, before views were let go of for room: 31 views made and none taken from
+//! the cache, which kept every one, ended sessions' among them, so the process's mappings only
+//! grew, from 3,220 at the desktop to 43,949, past the headroom. **Measured** 2026-11-08 on the
+//! same host and
 //! guest, at 3648 x 2052, with NVDEC's pictures made to land in their pages (a diagnostic build:
 //! they land in device caches, which take no view): a 4K HEVC session's views took about 19,000
 //! mappings at once (6 to 7 NV12 surfaces of about 3,041 runs), and the views it left kept about
@@ -120,16 +151,14 @@
 //! had been mapped through dma-bufs and gave back 0 to 3 mappings, and the view being made waited
 //! out the 20 ms for room that could not come.
 //!
-//! [`HostVm::idle_views_leave`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::idle_views_leave
 //! [`HostVm::view_room`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::view_room
 //! [`HostVm::view_mappings`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::view_mappings
 //!
 //! **The cache's debug lines** (target `reims_vgpu::graphics::surface_pages`, a diagnostic). Each
 //! pages block's view is logged as taken from the cache or made anew, and as kept in the cache or
 //! let go of at its block's release. Each view the cache lets go of is logged with what chose it
-//! (past [`CACHED_BYTES`], the room the unheld views leave free, room for a view being made, or
-//! the age) and the cache's load after it, and each import dropped past [`KEPT_IMPORTS`]. Every
-//! line names the view's
+//! (past [`CACHED_BYTES`], room for a view being made, or the age) and the cache's load after it,
+//! and each import dropped past [`KEPT_IMPORTS`]. Every line names the view's
 //! runs by one hash of them ([`runs_hash`]), so a view made anew that matches a view let go of
 //! before shows which bound made the guest's block over the same pages pay for its view again.
 //! A pages block's view made anew is logged once more when made, with its make's steps, each
@@ -178,20 +207,20 @@
 //! 0.65 to 0.77 ms (medians), at most 22.7 ms. A larger view goes at the release, as the cache
 //! could not keep it; so does a view at its context's close, its process gone. Either goes once
 //! the buffers over it have let it go. So the cache keeps pages blocks' views of at most
-//! [`CACHED_BYTES`] in all, the latest [`KEPT_IMPORTS`] of those no block holds with their
-//! import, each for [`CACHED_IDLE_FOR`] and two looks of the age at most after no block holds it
-//! (above, "The cache"'s bounds): their imports keep that much of the guest's RAM pinned for the
-//! GPU, and on a device that lists every live import in every submission (RADV) each costs every
-//! submission while it lives. Where the platform knows a view's import as a block, the cache keeps
-//! it forgotten for now ("Addresses the host gives" below). **Measured** 2026-12-04 on an Iris
-//! Xe (job m3-max-87539, a guest scrolling Safari, four boots of each form and one more each with
-//! the views' debug lines on): with no pages block's view kept, the 41 views of 4 MiB or more a
-//! boot made took 293 ms in all, 280 ms of it mapping their runs (one view of 7,261 one-page runs
-//! mapped in 10.1 ms) and 12.8 ms importing; with the views kept with their imports, 19 such makes
-//! took 105.6 ms and 22 views a boot were taken from the cache, and the pages' p99 frame time came
-//! back from 27.25 to 21.75 ms (scroll) and from 30.0 to 22.5 ms (autoscroll), at the same frame
-//! rate. Frees overlapped 11 and 10 of about 14,800 submissions in the two forms, so on the Iris
-//! what keeping the views saves is their mapping, not the imports' frees.
+//! [`CACHED_BYTES`] in all, the latest [`KEPT_IMPORTS`] of those no block holds with their import,
+//! each for [`CACHED_IDLE_FOR`] and two looks of the age at most after no block holds it, and the
+//! age's pieces' time (above, "The cache"'s bounds): their imports keep that much of the guest's
+//! RAM pinned for the GPU, and on a device that lists every live import in every submission (RADV)
+//! each costs every submission while it lives. Where the platform knows a view's import as a block,
+//! the cache keeps it forgotten for now ("Addresses the host gives" below). **Measured** 2026-12-04
+//! on an Iris Xe (job m3-max-87539, a guest scrolling Safari, four boots of each form and one more
+//! each with the views' debug lines on): with no pages block's view kept, the 41 views of 4 MiB or
+//! more a boot made took 293 ms in all, 280 ms of it mapping their runs (one view of 7,261 one-page
+//! runs mapped in 10.1 ms) and 12.8 ms importing; with the views kept with their imports, 19 such
+//! makes took 105.6 ms and 22 views a boot were taken from the cache, and the pages' p99 frame time
+//! came back from 27.25 to 21.75 ms (scroll) and from 30.0 to 22.5 ms (autoscroll), at the same
+//! frame rate. Frees overlapped 11 and 10 of about 14,800 submissions in the two forms, so on the
+//! Iris what keeping the views saves is their mapping, not the imports' frees.
 //!
 //! Two pages blocks over some of the same guest pages are two views, with two imports, which the
 //! runtime's hazard tracking does not tie together, and no tie between them is built: Metal does
@@ -525,16 +554,24 @@ pub(super) const AGED: u64 = u64::MAX - 1;
 /// The target of the views' debug lines (the module doc, "The cache's debug lines").
 const VIEWS_TARGET: &str = "reims_vgpu::graphics::surface_pages";
 
+/// The code of a host's view of a surface's memory for a video device that pins its pages
+/// (`ViewMemory`'s `host_view`, for a CUDA registration) whose pages lie in a view mapped through
+/// dma-bufs and whose map from their files the views' budget had no room for, after a fold of the
+/// views no import holds (`reims_vgpu_vulkan::os::map_for_pointer`): the device's registration of
+/// it is refused, and its pictures copied by the CPU. No view's room is made for it (the module
+/// doc, "Room"). Counted per view asked, its KiB as [`UNFOLD_SHORT_KIB`].
+#[cfg(target_os = "linux")]
+pub(crate) const UNFOLD_SHORT: &str = "views-host-view-unfold-short";
+
+/// The code whose count is the KiB of the views counted as [`UNFOLD_SHORT`].
+#[cfg(target_os = "linux")]
+pub(crate) const UNFOLD_SHORT_KIB: &str = "views-host-view-unfold-short-kib";
+
 /// What let go of a view the cache kept, as the views' debug lines name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LetGo {
     /// Past [`CACHED_BYTES`], the oldest first.
     Bytes,
-    /// The platform's room for views' mappings short of what the views no block holds leave
-    /// free ([`HostVm::idle_views_leave`]), the oldest of them first.
-    ///
-    /// [`HostVm::idle_views_leave`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::idle_views_leave
-    Leave,
     /// A view being made lacked the platform's room for its mappings
     /// ([`SurfaceViews::make_room_for`]).
     Room,
@@ -548,7 +585,6 @@ impl LetGo {
     fn name(self) -> &'static str {
         match self {
             Self::Bytes => "bytes",
-            Self::Leave => "room left",
             Self::Room => "room",
             Self::Age => "age",
         }
@@ -767,6 +803,9 @@ struct MappingHold<P: Platform> {
     held: Option<(Arc<Mapping<P>>, Lease)>,
     /// The bytes it maps, which the views' let-go worker counts it by while it waits there.
     length: u64,
+    /// The runs of guest pages it maps, which the views' let-go worker's timing of its teardown
+    /// names (`views_let_go`, "Teardowns timed").
+    runs: u64,
     /// Where `held` is let go of; `None` where it goes where the hold does (the costs' runs).
     teardown: Option<Arc<ViewsLetGo>>,
     /// Whether `held` goes where the last hold does, whatever `teardown` says: a view the cache
@@ -782,7 +821,7 @@ impl<P: Platform> Drop for MappingHold<P> {
         };
         match self.teardown.take() {
             Some(worker) if !self.here.load(Ordering::Acquire) => {
-                worker.drop_from_release(TEARDOWN, 0, self.length, held);
+                worker.drop_from_release(TEARDOWN, 0, (self.length, self.runs), held);
             }
             _ => drop(held),
         }
@@ -831,9 +870,15 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
         #[cfg(target_os = "linux")]
         let held = reims_vgpu_vulkan::os::hold_mappings(first, self.length.to_u64());
         // Past the views' budget the pages stay where they are, and the registration is refused
-        // as it is there.
+        // as it is there, counted ([`UNFOLD_SHORT`]).
         #[cfg(target_os = "linux")]
-        let _ = reims_vgpu_vulkan::os::map_for_pointer(first, self.length.to_u64());
+        {
+            let length = self.length.to_u64();
+            if !reims_vgpu_vulkan::os::map_for_pointer(first, length) {
+                reims_vgpu_vulkan::answer::count_kind(UNFOLD_SHORT);
+                reims_vgpu_vulkan::answer::count_kind_by(UNFOLD_SHORT_KIB, length.div_ceil(1024));
+            }
+        }
         #[cfg(target_os = "linux")]
         let hold: Box<dyn Send + Sync> = Box::new((Arc::clone(&self.held), held));
         #[cfg(not(target_os = "linux"))]
@@ -851,9 +896,11 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
 pub(crate) type Lease = Arc<dyn Any + Send + Sync>;
 
 impl<P: Platform> SurfaceView<P> {
-    /// The view of `mapping`, which holds `lease` until it goes, let go of on `teardown`.
+    /// The view of `mapping`, of `runs` runs of guest pages, which holds `lease` until it goes,
+    /// let go of on `teardown`.
     pub(crate) fn new(
         mapping: Arc<Mapping<P>>,
+        runs: usize,
         lease: Lease,
         teardown: Option<Arc<ViewsLetGo>>,
     ) -> Self {
@@ -864,6 +911,7 @@ impl<P: Platform> SurfaceView<P> {
             held: Arc::new(MappingHold {
                 held: Some((mapping, lease)),
                 length,
+                runs: runs.to_u64(),
                 teardown,
                 here: AtomicBool::new(false),
             }),
@@ -1705,14 +1753,15 @@ impl<P: Platform> SurfaceViews<P> {
                 key,
                 import,
             } => {
-                Self::make_room_for(views, platform, key.len());
+                let bytes = (key.iter()).map(|&(_, length)| length).sum();
+                Self::make_room_for(views, platform, key.len(), bytes);
                 if ask && !Self::room_for(platform, key.len()) {
                     return Ok(Some(Err(PagesRefusal::NoRoom)));
                 }
                 let on = (&*memory, lease, teardown);
                 match make_view(platform, device, pages, runs, on, &key, import)? {
                     Ok((view, import)) => {
-                        let evicted = views.lock().keep(key, &view, import, platform.vm());
+                        let evicted = views.lock().keep(key, &view, import);
                         drop(evicted);
                         Ok(view)
                     }
@@ -1822,7 +1871,7 @@ impl<P: Platform> SurfaceViews<P> {
             if !in_ram {
                 return Some(false);
             }
-            let old = v.released(pages.block_offset, platform.vm());
+            let old = v.released(pages.block_offset);
             v.asked(Asked::Cache);
             v.laid_out(pages.block_offset, planes.to_vec());
             old
@@ -2085,11 +2134,10 @@ impl<P: Platform> SurfaceViews<P> {
         key: Vec<(u64, u64)>,
         view: &Arc<SurfaceView<P>>,
         import: Option<P::Buffer>,
-        vm: &dyn reims_vgpu_vulkan::core::platform::os::vm::HostVm,
     ) -> Vec<Cached<P>> {
         self.counts.made += 1;
         let kinds = (false, PagesAccess::Writable, None);
-        let evicted = self.cache_view(key, Arc::clone(view), import, kinds, vm);
+        let evicted = self.cache_view(key, Arc::clone(view), import, kinds);
         self.cache.rise();
         evicted
     }
@@ -2097,23 +2145,16 @@ impl<P: Platform> SurfaceViews<P> {
     /// Caches `view` of the runs `key`, with `import` over it where it has one, a block the
     /// platform knows where `known` ([`ViewImports`]), asked as `access`, switched by `switch`
     /// where it is one ([`KnownSwitch`]), at the back; what leaves the cache past
-    /// [`CACHED_BYTES`], the oldest first, and the oldest views no block holds while `vm`'s room
-    /// for views' mappings ([`HostVm::view_room`]) is short of what they leave free
-    /// ([`HostVm::idle_views_leave`]), until the mappings they hold ([`HostVm::view_mappings`])
-    /// cover what it lacks (the module doc), is returned, for the caller to let go of with no
-    /// lock held. The caller raises the cache's gauges once it is done with the bounds
-    /// ([`cache::Cache::rise`]).
-    ///
-    /// [`HostVm::view_room`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::view_room
-    /// [`HostVm::idle_views_leave`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::idle_views_leave
-    /// [`HostVm::view_mappings`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::view_mappings
+    /// [`CACHED_BYTES`], the oldest first, is returned, for the caller to let go of with no lock
+    /// held. No view leaves it for room here: room is made only for a view being made
+    /// ([`Self::make_room_for`]; the module doc, "Room"). The caller raises the cache's gauges
+    /// once it is done with the bounds ([`cache::Cache::rise`]).
     fn cache_view(
         &mut self,
         key: Vec<(u64, u64)>,
         view: Arc<SurfaceView<P>>,
         import: Option<P::Buffer>,
         (known, access, switch): (bool, PagesAccess, Option<KnownSwitch>),
-        vm: &dyn reims_vgpu_vulkan::core::platform::os::vm::HostVm,
     ) -> Vec<Cached<P>> {
         let hash = runs_hash(&key);
         self.cache.push(Cached {
@@ -2142,39 +2183,25 @@ impl<P: Platform> SurfaceViews<P> {
             self.log_let_go(&old, (LetGo::Bytes, bounds.bytes));
             evicted.push(old);
         }
-        let short = match (vm.idle_views_leave(), vm.view_room()) {
-            (Some(leave), Some(room)) => leave.saturating_sub(room),
-            _ => 0,
-        };
-        let mut freed: u64 = 0;
-        while freed < short {
-            let Some(old) = self.cache.pop_oldest(Cached::idle) else {
-                break;
-            };
-            let held = vm.view_mappings(old.view.base, old.view.length);
-            freed = freed.saturating_add(held.unwrap_or(0));
-            self.counts.idle_returned += 1;
-            self.log_let_go(&old, (LetGo::Leave, short));
-            evicted.push(old);
-        }
         evicted
     }
 
-    /// Room in `platform`'s mappings for a view of `runs` runs, made before the view is (the
-    /// module doc): where the room the platform answers is less than the most the view adds, a
-    /// mapping a run and one at each end, cached views no block holds let go of on this thread, a
-    /// surface worker's, until the mappings they hold ([`HostVm::view_mappings`]) cover what it
-    /// lacks; none where all of them would not.
+    /// Room in `platform`'s mappings for a view of `runs` runs of `bytes` bytes, made before the
+    /// view is (the module doc): where the room the platform answers is less than the most the
+    /// view adds, a mapping a run and one at each end, cached views no block holds that the room
+    /// holds no better ([`Self::make_room`]) let go of on this thread, a surface worker's, until
+    /// the mappings they hold ([`HostVm::view_mappings`]) cover what it lacks; none where they
+    /// would not.
     ///
     /// [`HostVm::view_mappings`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::view_mappings
-    fn make_room_for(views: &ViewsLock<P>, platform: &P, runs: usize) {
+    fn make_room_for(views: &ViewsLock<P>, platform: &P, runs: usize, bytes: u64) {
         let needed = runs.to_u64().saturating_add(2);
         let vm = platform.vm();
         let Some(room) = vm.view_room().filter(|&room| room < needed) else {
             return;
         };
         let held = |view: &SurfaceView<P>| vm.view_mappings(view.base, view.length).unwrap_or(0);
-        let evicted = views.lock().make_room(needed - room, held);
+        let evicted = views.lock().make_room(needed - room, (bytes, needed), held);
         if evicted.is_empty() {
             return;
         }
@@ -2198,27 +2225,46 @@ impl<P: Platform> SurfaceViews<P> {
     }
 
     /// Views no block holds, out of the cache, until the mappings each holds (`held`) add up to
-    /// `short`: first those whose mapping nothing but the view holds, which goes at once, then
-    /// those a host's video device holds too ([`SurfaceView::memory`]), which goes once the device
-    /// lets go of it, the oldest first among each; none where all of them hold fewer, as the view
-    /// is then mapped another way whatever goes (the module doc). Counted as let go of for their
-    /// mappings; for the caller to let go of with no lock held ([`Cached::let_go_now`]).
-    fn make_room(&mut self, short: u64, held: impl Fn(&SurfaceView<P>) -> u64) -> Vec<Cached<P>> {
-        let mut idle: Vec<(cache::Turn, u64, bool)> = (self.cache.iter())
+    /// `short`, for a view of `made`'s bytes that adds its mappings (the module doc, "Room"): of
+    /// those that hold a mapping a run at least, each with no more bytes a mapping than that
+    /// view, the fewest bytes a mapping first, then among equals first those whose mapping nothing
+    /// but the view holds, which goes at once, then those a host's video device holds too
+    /// ([`SurfaceView::memory`]), which goes once the device lets go of it, the oldest first among
+    /// each; none where they hold fewer, as the view is then mapped another way whatever goes.
+    /// Counted as let go of for their mappings; for the caller to let go of with no lock held
+    /// ([`Cached::let_go_now`]).
+    fn make_room(
+        &mut self,
+        short: u64,
+        made: (u64, u64),
+        held: impl Fn(&SurfaceView<P>) -> u64,
+    ) -> Vec<Cached<P>> {
+        // A's bytes a mapping against B's, each (bytes, mappings), by their cross products.
+        let per_mapping = |(a_bytes, a_maps): (u64, u64), (b_bytes, b_maps): (u64, u64)| {
+            let a = u128::from(a_bytes) * u128::from(b_maps);
+            a.cmp(&(u128::from(b_bytes) * u128::from(a_maps)))
+        };
+        let mut idle: Vec<(cache::Turn, (u64, u64), bool)> = (self.cache.iter())
             .filter(|(_, c)| c.idle())
-            .map(|(turn, c)| {
-                (
-                    turn,
-                    held(c.view.as_ref()),
-                    Arc::strong_count(&c.view.held) > 1,
-                )
+            .filter_map(|(turn, c)| {
+                let mappings = held(c.view.as_ref());
+                // Mapped a mapping a run at least: a view the platform mapped another way holds
+                // a mapping per many runs, and goes by the other bounds alone.
+                if mappings == 0 || mappings < c.runs.len().to_u64() {
+                    return None;
+                }
+                let weight = (c.view.length, mappings);
+                let shared = Arc::strong_count(&c.view.held) > 1;
+                per_mapping(weight, made)
+                    .is_le()
+                    .then_some((turn, weight, shared))
             })
             .collect();
-        // Stable: the oldest first among each.
-        idle.sort_by_key(|&(_, _, shared)| shared);
+        // Stable: the oldest first among equals.
+        idle.sort_by(|a, b| per_mapping(a.1, b.1).then(a.2.cmp(&b.2)));
         let mut chosen = Vec::new();
         let mut freed: u64 = 0;
-        for (turn, mappings, _) in idle {
+        for (turn, (_, mappings), _) in idle {
             if freed >= short {
                 break;
             }
@@ -2241,12 +2287,16 @@ impl<P: Platform> SurfaceViews<P> {
     /// The age's look at the cache at `now`, in the platform clock's nanoseconds (the module doc,
     /// "The cache", Age): each view no block holds is marked unheld from `now` where it is not
     /// marked, each a block holds has its mark cleared, and those marked [`CACHED_IDLE_FOR`] or
-    /// longer before go, the oldest first, counted and logged; the imports of the views no block
-    /// holds past the latest [`KEPT_IMPORTS`] are dropped ([`Self::imports_past_kept`]), as those
-    /// views' release's last holds went since. Both are handed to the views' let-go worker to let
-    /// go of there ([`AGED`]), waiting for room at its bound and for the releases deferred there
-    /// before it, with no lock held. Whether the cache still keeps a view, for which the next look
-    /// is due.
+    /// longer before go, the oldest first, counted and logged, a piece at a time
+    /// ([`Self::aged_piece`]); with the last piece, the imports of the views no block holds past
+    /// the latest [`KEPT_IMPORTS`] are dropped ([`Self::imports_past_kept`]), as those views'
+    /// release's last holds went since. Each piece is taken out of the cache only as it is handed
+    /// to the views' let-go worker to let go of there ([`AGED`]), with no lock held, and the next
+    /// only once its turn came there ([`ViewsLetGo::age_turn`]): the piece before it gone, with
+    /// the teardowns it handed over, and room at the worker's bound (`views_let_go`, "The age's
+    /// pieces"). So the views not yet handed over wait in the cache, within its bound, where a
+    /// block may take one again, which then no longer ages. Whether the cache still keeps a view,
+    /// for which the next look is due.
     pub(crate) fn age(views: &ViewsLock<P>, now: u64) -> bool {
         let mut v = views.lock();
         for cached in v.cache.marks() {
@@ -2256,35 +2306,72 @@ impl<P: Platform> SurfaceViews<P> {
                 cached.unheld_since = None;
             }
         }
-        let past = |c: &Cached<P>| {
-            (c.unheld_since).is_some_and(|at| now.saturating_sub(at) >= CACHED_IDLE_FOR)
+        let teardown = v.teardown.clone();
+        let most = match &teardown {
+            Some(worker) => worker.piece(),
+            None => super::views_let_go::piece_of(
+                super::views_let_go::MOST_WAITING,
+                super::views_let_go::MOST_BYTES,
+            ),
         };
-        let mut aged = Vec::new();
-        let due: Vec<cache::Turn> = (v.cache.iter())
-            .filter(|(_, c)| past(c))
-            .map(|(turn, _)| turn)
-            .collect();
-        for turn in due {
-            let Some(old) = v.cache.remove(turn) else {
+        loop {
+            let (piece, rest) = v.aged_piece(now, most);
+            // The views no block held at their release, which have been let go of since.
+            let imports = match rest {
+                true => Vec::new(),
+                false => v.imports_past_kept(),
+            };
+            let more = !v.cache.is_empty();
+            drop(v);
+            if !piece.is_empty() || !imports.is_empty() {
+                let views_bytes = (piece.len(), piece.iter().map(|c| c.view.length()).sum());
+                match &teardown {
+                    Some(worker) => worker.drop_later(AGED, 0, views_bytes, (piece, imports)),
+                    None => super::drop_refused(0, (piece, imports)),
+                }
+            }
+            if !rest {
+                return more;
+            }
+            if let Some(worker) = &teardown {
+                worker.age_turn();
+            }
+            v = views.lock();
+        }
+    }
+
+    /// The next piece of the views the age's look at `now` finds past their age, a mark of
+    /// [`CACHED_IDLE_FOR`] or longer before and no block holding them, the oldest first, out of
+    /// the cache, counted and logged: `most`'s views and bytes at most, one view at least, the
+    /// piece of the views' let-go worker's bound (`views_let_go`, "The age's pieces"); and
+    /// whether more are past it.
+    fn aged_piece(&mut self, now: u64, most: (usize, u64)) -> (Vec<Cached<P>>, bool) {
+        let past = |c: &Cached<P>| {
+            c.idle() && (c.unheld_since).is_some_and(|at| now.saturating_sub(at) >= CACHED_IDLE_FOR)
+        };
+        let mut turns: Vec<cache::Turn> = Vec::new();
+        let mut bytes: u64 = 0;
+        let mut rest = false;
+        for (turn, c) in (self.cache.iter()).filter(|(_, c)| past(c)) {
+            let length = c.view.length();
+            let full = turns.len() >= most.0 || bytes.saturating_add(length) > most.1;
+            if !turns.is_empty() && full {
+                rest = true;
+                break;
+            }
+            bytes = bytes.saturating_add(length);
+            turns.push(turn);
+        }
+        let mut piece = Vec::with_capacity(turns.len());
+        for turn in turns {
+            let Some(old) = self.cache.remove(turn) else {
                 continue;
             };
-            v.counts.aged += 1;
-            v.log_let_go(&old, (LetGo::Age, CACHED_IDLE_FOR / 1_000_000));
-            aged.push(old);
+            self.counts.aged += 1;
+            self.log_let_go(&old, (LetGo::Age, CACHED_IDLE_FOR / 1_000_000));
+            piece.push(old);
         }
-        // The views no block held at their release, which have been let go of since.
-        let imports = v.imports_past_kept();
-        let more = !v.cache.is_empty();
-        let teardown = v.teardown.clone();
-        drop(v);
-        if !aged.is_empty() || !imports.is_empty() {
-            let bytes = aged.iter().map(|c| c.view.length()).sum();
-            match teardown {
-                Some(worker) => worker.drop_later(AGED, 0, bytes, (aged, imports)),
-                None => super::drop_refused(0, (aged, imports)),
-            }
-        }
-        more
+        (piece, rest)
     }
 
     /// The cache's views, the bytes they map, and the mappings of those no block holds, a
@@ -2471,7 +2558,7 @@ impl<P: Platform> SurfaceViews<P> {
         // The make's steps are timed only where the views' lines are on: no clock is read else.
         let now = || load.is_some().then(|| clock.now_mono());
         let begun = now();
-        Self::make_room_for(views, platform, runs.len());
+        Self::make_room_for(views, platform, runs.len(), length);
         let roomed = now();
         let mut mapped = None;
         let made = match Self::map_runs(views, &runs, length) {
@@ -2958,14 +3045,10 @@ impl<P: Platform> SurfaceViews<P> {
 
     /// The block at `offset` went (its `BLOCK_RELEASE`): its view goes once the buffers over it
     /// and the cache have let it go, a pages block's view of at most [`CACHED_BYTES`] into the
-    /// cache where it is not there already (the module doc), its bounds kept with `vm`'s
-    /// room as at a view's making ([`Self::cache_view`]); what the block held of its view, and
-    /// what left the cache, is returned, for the caller to let go of with no lock held.
-    pub(crate) fn released(
-        &mut self,
-        offset: u64,
-        vm: &dyn reims_vgpu_vulkan::core::platform::os::vm::HostVm,
-    ) -> Option<Released<P>> {
+    /// cache where it is not there already (the module doc), its bounds kept as at a view's
+    /// making ([`Self::cache_view`]); what the block held of its view, and what left the cache,
+    /// is returned, for the caller to let go of with no lock held.
+    pub(crate) fn released(&mut self, offset: u64) -> Option<Released<P>> {
         let view = self.by_block.remove(&offset).map(|(view, _)| view);
         let mut private = self.private.remove(&offset);
         let by_runs = self.by_runs.remove(&offset);
@@ -3013,7 +3096,7 @@ impl<P: Platform> SurfaceViews<P> {
                     false => PagesAccess::Writable,
                 };
                 let kinds = (p.known, access, p.switch.clone());
-                evicted = self.cache_view(p.runs.clone(), made, import, kinds, vm);
+                evicted = self.cache_view(p.runs.clone(), made, import, kinds);
             }
         }
         let bytes = (evicted.iter()).fold(bytes, |b, c| b.saturating_add(c.view.length()));
@@ -3170,7 +3253,12 @@ fn map_view<P: Platform>(
     let Some(mapping) = memory.new_range_mapping(&ranges, length, 0) else {
         return Err(PagesRefusal::NotMapped);
     };
-    Ok(Arc::new(SurfaceView::new(mapping, lease, teardown)))
+    Ok(Arc::new(SurfaceView::new(
+        mapping,
+        key.len(),
+        lease,
+        teardown,
+    )))
 }
 
 /// The view of the runs `key` of the block `pages` names, through `on`'s memory, which holds its
@@ -3229,11 +3317,13 @@ pub(crate) const READ_ONLY_OPTION: u32 = 1 << 24;
 /// (`reims_vgpu_vulkan::answer::degradation_counts`, docs/conventions.md; the module doc,
 /// "Read-only pages blocks"). It is counted on every host: on Linux and Windows the platform
 /// makes each such buffer over a copy of its pages, and on macOS it imports them in place,
-/// where the buffer is no degradation.
+/// where the buffer is no degradation. Why a copy: reims-vgpu-vulkan's `rt_platform/buffer.rs`,
+/// "Read-only memory".
 pub(crate) const READ_ONLY_PAGES_BUFFERS: &str = "read-only-pages-buffers";
 
 /// The kind the bytes of the buffers counted as [`READ_ONLY_PAGES_BUFFERS`] are counted as, in
-/// KiB: their sum's, rounded up.
+/// KiB: their sum's, rounded up. Why a copy: reims-vgpu-vulkan's `rt_platform/buffer.rs`,
+/// "Read-only memory".
 pub(crate) const READ_ONLY_PAGES_KIB: &str = "read-only-pages-kib";
 
 /// The bytes of the buffers this process counted as [`READ_ONLY_PAGES_BUFFERS`], whose KiB
@@ -3356,6 +3446,7 @@ fn over<P: Platform>(
             length,
             options: vec![OptionSet::ResourceOptions(options)],
             pinned_gpu_address: pin,
+            pin_block: None,
             contents: Some(bytes),
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| {
@@ -3405,6 +3496,7 @@ fn known_import_over<P: Platform>(
             length,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: Some(at),
+            pin_block: None,
             contents: Some(bytes),
             no_copy: true,
             deallocator: Some(Box::new(move |_, _| {
@@ -3834,6 +3926,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             heap_type: super::host_heap_type(m.heap_type),
             options: vec![OptionSet::ResourceOptions(m.options.into())],
             pinned_gpu_address: (m.gpu_address != 0).then_some(m.gpu_address),
+            pin_block: None,
         };
         let kind = super::unkept::Kind::Pages;
         let made = kind.making(|| {
@@ -3967,11 +4060,20 @@ impl<P: Platform> OwnPages<P> {
 pub(crate) const CREATES_ANSWERED: &str = "rt-pages-texture-creates-answered";
 pub(crate) const CREATES_ANSWERED_NS: &str = "rt-pages-texture-creates-answered-ns";
 
-/// A create of a texture over a pages buffer answered `ns` nanoseconds after its take: counted
-/// ([`CREATES_ANSWERED`], [`CREATES_ANSWERED_NS`]).
-pub(crate) fn count_create_answered(ns: u64) {
+/// The count's code of those creates answered `RGFX_STATUS_REFUSED`, as the host did not carry
+/// them out (the platform refused the texture, or the message was malformed or faulted): the
+/// guest's driver answers nil for each, as Metal answers a texture it does not make.
+pub(crate) const CREATES_ANSWERED_REFUSED: &str = "rt-pages-texture-creates-answered-refused";
+
+/// A create of a texture over a pages buffer answered `ns` nanoseconds after its take, `made` or
+/// refused: counted ([`CREATES_ANSWERED`], [`CREATES_ANSWERED_NS`], and
+/// [`CREATES_ANSWERED_REFUSED`] where not `made`).
+pub(crate) fn count_create_answered(ns: u64, made: bool) {
     reims_vgpu_vulkan::answer::count_kind(CREATES_ANSWERED);
     reims_vgpu_vulkan::answer::count_kind_by(CREATES_ANSWERED_NS, ns);
+    if !made {
+        reims_vgpu_vulkan::answer::count_kind(CREATES_ANSWERED_REFUSED);
+    }
 }
 
 pub(crate) mod age;
@@ -4002,6 +4104,7 @@ pub(super) mod tests {
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, GuestRam};
     use zerocopy::IntoBytes;
 
+    use super::super::views_let_go::{MOST_BYTES, MOST_WAITING};
     use super::super::{DecodeError, GraphicsDecoder, no_raise};
     use super::*;
 
@@ -4031,12 +4134,30 @@ pub(super) mod tests {
 
     /// [`rig`], the decoder's guest memory held by `lease`.
     fn rig_leased(pages: u64, lease: Lease) -> Rig {
+        let bound = (MOST_WAITING, MOST_BYTES);
+        rig_with(pages, lease, bound)
+    }
+
+    /// [`rig`], the decoder's views' let-go worker bounded at `bound`'s jobs and bytes.
+    fn rig_bounded(pages: u64, bound: (usize, u64)) -> Rig {
+        rig_with(pages, Arc::new(()), bound)
+    }
+
+    /// [`rig`], the decoder's guest memory held by `lease`, its views' let-go worker bounded at
+    /// `bound`'s jobs and bytes.
+    fn rig_with(pages: u64, lease: Lease, bound: (usize, u64)) -> Rig {
+        rig_of_blocks(pages, lease, bound, 0x10_0000)
+    }
+
+    /// [`rig_with`], over a region with `blocks` bytes of blocks.
+    fn rig_of_blocks(pages: u64, lease: Lease, bound: (usize, u64), blocks: u64) -> Rig {
         let p = Arc::new(FakePlatform::new());
         let device = p.device();
         let page = p.vm().page_size();
-        let size = BLOCK + 0x10_0000 + RGFX_CURSOR_SPAN;
+        let size = BLOCK + blocks + RGFX_CURSOR_SPAN;
         let region = Arc::new(Region::new(size as usize).unwrap());
-        let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
+        let mut dec =
+            GraphicsDecoder::<FakePlatform>::with_views_let_go_bound(Arc::clone(&p), region, bound);
         let ram = GuestRam::with_range(RAM, pages * page).unwrap();
         p.fake_vm().adopt(&ram);
         let mut desc = MemoryMapDescriptor::new();
@@ -4450,24 +4571,15 @@ pub(super) mod tests {
         );
     }
 
-    /// The cached views no block holds leave free the room for views' mappings the platform
-    /// answers for them: while the room is not less they all stay, and as a view is cached where
-    /// it is, the oldest of them go until the mappings they hold cover what it lacks; a view its
-    /// block holds stays, however old
+    /// No cached view is let go of at a release for room, whatever room the platform answers for
+    /// views' mappings: the views no block holds stay, with their mappings, until a view being
+    /// made lacks the room, their age or the cache's bytes
     #[test]
-    fn the_unheld_cached_views_leave_the_platform_s_room() {
+    fn no_cached_view_is_let_go_of_at_a_release_for_room() {
         let mut r = rig(64);
         let page = r.page;
-        r.p.fake_vm().set_idle_views_leave(Some(7));
-        r.p.fake_vm().set_view_room(Some(64));
+        r.p.fake_vm().set_view_room(Some(0));
         let block = |i: u64| BLOCK + i * 0x8000;
-        // The oldest, of three runs, its block held throughout.
-        assert_eq!(
-            r.pages(block(0), &[(0, 1), (2, 1), (4, 1)], 3 * page),
-            RGFX_STATUS_OK
-        );
-        let held = Arc::downgrade(&r.view(block(0)));
-        // Three more, of two, two and one runs, whose blocks go.
         let sets: [&[(u64, u64)]; 3] = [&[(6, 1), (8, 1)], &[(10, 1), (12, 1)], &[(14, 1)]];
         let mut unheld = Vec::new();
         for (at, runs) in (1u64..).map(block).zip(sets) {
@@ -4479,39 +4591,18 @@ pub(super) mod tests {
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
         }
-        // The blocks' holds go on the views' let-go worker.
         r.dec.flush_surfaces();
-        assert!(unheld.iter().all(|v| v.upgrade().is_some()), "cached");
-        // Room to spare: the next view cached lets none go.
-        assert_eq!(
-            r.pages(block(4), &[(16, 1), (18, 1)], 2 * page),
-            RGFX_STATUS_OK
-        );
         assert!(unheld.iter().all(|v| v.upgrade().is_some()), "all stay");
-        // Room for the next view, three short of the seven left free: the next view cached lets
-        // go of the two oldest unheld views, four mappings.
-        r.p.fake_vm().set_view_room(Some(4));
-        assert_eq!(
-            r.pages(block(5), &[(20, 1), (22, 1)], 2 * page),
-            RGFX_STATUS_OK
-        );
-        assert!(held.upgrade().is_some(), "the view its block holds stays");
-        assert!(
-            unheld[..2].iter().all(|v| v.upgrade().is_none()),
-            "the two oldest unheld views went"
-        );
-        assert!(unheld[2].upgrade().is_some(), "the rest stays");
         let views = r.dec.views_of_surfaces();
-        assert_eq!(views.counts().idle_returned, 2);
-        assert_eq!(views.len(), (3, 4));
+        assert_eq!(views.counts().idle_returned, 0);
+        assert_eq!(views.len(), (0, 3));
     }
 
     /// Under a budget of views' mappings with room to spare, the cached views no block holds
     /// stay, however many mappings they hold, and a block over the same pages takes its view
     /// again with nothing mapped; once views fill the budget, a view made for a block lets the
     /// unheld ones go first, the oldest first, torn down before it is mapped in the room they
-    /// gave back, then those past what they leave free as it is cached; the view a block holds
-    /// stays
+    /// gave back, and none more as it is cached; the view a block holds stays
     #[test]
     fn unheld_cached_views_give_way_to_a_block_s_view_at_the_budget() {
         use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
@@ -4522,9 +4613,8 @@ pub(super) mod tests {
         // The rig's own remaps, which the budget counts as Linux's counts every view's.
         vm.set_view_budget(Some(1 << 20));
         let base = (1 << 20) - vm.view_room().expect("a budget");
-        // Sixteen mappings for the views; the unheld ones leave four of them free.
+        // Sixteen mappings for the views.
         vm.set_view_budget(Some(base + 16));
-        vm.set_idle_views_leave(Some(4));
         let block = |i: u64| BLOCK + i * 0x8000;
         // A view its block holds throughout, of two runs.
         assert_eq!(
@@ -4558,12 +4648,12 @@ pub(super) mod tests {
         assert!(Arc::ptr_eq(&again, &r.view(block(6))));
         drop(again);
 
-        // A view of five runs adds up to seven mappings, three past the budget: the two oldest
-        // unheld views go, four mappings, torn down before it is mapped; cached with three of
-        // the four the unheld ones leave free, the next oldest goes too.
+        // A view of five runs of two pages adds up to seven mappings, three past the budget, at
+        // ten pages for seven, more than the unheld views' page a mapping: the two oldest unheld
+        // views go, four mappings, torn down before it is mapped; none more as it is cached.
         let mark = r.p.call_log().mark();
-        let five = [(40, 1), (42, 1), (44, 1), (46, 1), (48, 1)];
-        assert_eq!(r.pages(block(7), &five, 5 * page), RGFX_STATUS_OK);
+        let five = [(40, 2), (43, 2), (46, 2), (49, 2), (52, 2)];
+        assert_eq!(r.pages(block(7), &five, 10 * page), RGFX_STATUS_OK);
         r.dec.flush_surfaces();
         let sels = r.p.call_log().sels_since(mark);
         let made_at = sels.iter().position(|&s| s == "mach_vm_allocate");
@@ -4571,16 +4661,109 @@ pub(super) mod tests {
             .filter(|&(_, &s)| s == "mach_vm_deallocate")
             .map(|(i, _)| Some(i) < made_at)
             .collect();
-        assert_eq!(torn_down, [true, true, false], "two before, one after");
+        assert_eq!(torn_down, [true, true], "two before, none after");
         assert!(held.upgrade().is_some(), "the view its block holds stays");
         assert!(unheld[0].upgrade().is_some(), "the view taken again stays");
         assert!(
-            unheld[1..4].iter().all(|v| v.upgrade().is_none()),
-            "the three oldest unheld views went"
+            unheld[1..3].iter().all(|v| v.upgrade().is_none()),
+            "the two oldest unheld views went"
         );
-        assert!(unheld[4].upgrade().is_some(), "the newest stays");
-        assert_eq!(vm.view_room(), Some(5));
-        assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 3);
+        assert!(
+            unheld[3..].iter().all(|v| v.upgrade().is_some()),
+            "the newer ones stay"
+        );
+        assert_eq!(vm.view_room(), Some(3));
+        assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 2);
+    }
+
+    /// A view being made that lacks the room lets go only of unheld views with no more bytes a
+    /// mapping than its own, the fewest first, whatever their age; one with fewer bytes a mapping
+    /// than all of them lets none go, and is mapped another way
+    #[test]
+    fn room_is_made_only_of_views_with_no_more_bytes_a_mapping() {
+        use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
+        let mut r = rig(64);
+        let page = r.page;
+        let vm = r.p.fake_vm().clone();
+        vm.set_view_budget(Some(1 << 20));
+        let base = (1 << 20) - vm.view_room().expect("a budget");
+        vm.set_view_budget(Some(base + 6));
+        let block = |i: u64| BLOCK + i * 0x8000;
+        // Two unheld views of two runs each: the older of four pages a run, the newer of one.
+        let wide = [(0, 4), (5, 4)];
+        let narrow = [(10, 1), (12, 1)];
+        let mut unheld = Vec::new();
+        for (i, runs) in [&wide[..], &narrow[..]].into_iter().enumerate() {
+            let at = block(i.to_u64());
+            let length = runs.iter().map(|&(_, pages)| pages).sum::<u64>() * page;
+            assert_eq!(r.pages(at, runs, length), RGFX_STATUS_OK);
+            unheld.push(Arc::downgrade(&r.view(at)));
+            r.dec
+                .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
+        }
+        r.dec.flush_surfaces();
+        assert_eq!(vm.view_room(), Some(2));
+
+        // Three runs of a page, five mappings for three pages: fewer bytes a mapping than either
+        // view's, so none goes. Its block keeps it.
+        let thin = [(20, 1), (22, 1), (24, 1)];
+        assert_eq!(r.pages(block(2), &thin, 3 * page), RGFX_STATUS_OK);
+        assert!(unheld.iter().all(|v| v.upgrade().is_some()), "none went");
+        assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 0);
+
+        // Three runs of two pages, five mappings for six pages, two short: more bytes a mapping
+        // than the newer view's page, fewer than the older's four, so the newer goes, whatever
+        // their age.
+        vm.set_view_budget(Some(base + 10));
+        assert_eq!(vm.view_room(), Some(3));
+        let mid = [(30, 2), (33, 2), (36, 2)];
+        assert_eq!(r.pages(block(3), &mid, 6 * page), RGFX_STATUS_OK);
+        assert!(unheld[0].upgrade().is_some(), "the older, wider view stays");
+        assert!(
+            unheld[1].upgrade().is_none(),
+            "the newer, narrower view went"
+        );
+        assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 1);
+    }
+
+    /// A view the platform mapped through dma-bufs, past the room, holds a mapping per many runs:
+    /// no view being made lets it go for room, whatever its bytes a mapping, and a block over the
+    /// same pages takes it again as it is
+    #[test]
+    fn a_view_through_dma_bufs_is_never_let_go_of_for_room() {
+        use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
+        let mut r = rig(64);
+        let page = r.page;
+        let vm = r.p.fake_vm().clone();
+        vm.set_view_budget(Some(1 << 20));
+        let base = (1 << 20) - vm.view_room().expect("a budget");
+        // Room for three mappings; a dma-buf holds two runs.
+        vm.set_view_budget(Some(base + 3));
+        vm.set_views_through(Some(2));
+        let block = |i: u64| BLOCK + i * 0x8000;
+        // Four runs of a page, six mappings past the room of three: through dma-bufs, two
+        // mappings, then unheld.
+        let through = [(0, 1), (2, 1), (4, 1), (6, 1)];
+        assert_eq!(r.pages(block(0), &through, 4 * page), RGFX_STATUS_OK);
+        let first = Arc::downgrade(&r.view(block(0)));
+        r.dec
+            .block_released(&r.device, block(0), 0, || (), Box::new(|| ()), no_raise());
+        r.dec.flush_surfaces();
+        assert_eq!(vm.view_room(), Some(1));
+        // Two runs of eight pages, four mappings: eight times its bytes a mapping, yet it stays.
+        let wide = [(10, 8), (20, 8)];
+        assert_eq!(r.pages(block(1), &wide, 16 * page), RGFX_STATUS_OK);
+        assert!(first.upgrade().is_some(), "the view through dma-bufs stays");
+        assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 0);
+        // Taken again, nothing mapped.
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.pages(block(2), &through, 4 * page), RGFX_STATUS_OK);
+        assert!(
+            !(r.p.call_log().sels_since(mark)).contains(&"mach_vm_allocate"),
+            "nothing mapped"
+        );
+        let again = first.upgrade().expect("cached");
+        assert!(Arc::ptr_eq(&again, &r.view(block(2))));
     }
 
     /// The views of the cache's bytes, set to [`FILL`] pages while it fills: the views of `FILL`
@@ -4678,6 +4861,216 @@ pub(super) mod tests {
         let views = r.dec.views_of_surfaces();
         assert_eq!((views.counts().aged, views.counts().idle_returned), (2, 0));
         assert_eq!(views.len(), (0, 0));
+    }
+
+    /// A view's mapping torn down on the views' let-go worker is timed there, from before its
+    /// unmap to after, on the platform's clock: the counts carry the teardown, its nanoseconds,
+    /// and, as the longest, its time with its view's bytes and runs, so a walk tells whether a
+    /// long unmap of a large cached view of many runs held the host's makes and imports up
+    /// (`views_let_go`, "Teardowns timed")
+    #[test]
+    fn a_view_s_teardown_on_the_let_go_worker_is_timed_with_its_bytes_and_runs() {
+        use reims_vgpu_vulkan::core::testkit::{HeldCall, Step};
+        // On an RTX 3090 a cached view of 79,248 runs was let go of 38 ms before a Private make
+        // of 175.8 ms, which waited beside an import: here the unmap takes as long as that make.
+        const TOOK: std::time::Duration = std::time::Duration::from_micros(175_832);
+        const CODES: [&str; 5] = [
+            "views-let-go-teardowns",
+            "views-let-go-teardown-ns",
+            "views-let-go-teardown-ns-most",
+            "views-let-go-teardown-ns-most-bytes",
+            "views-let-go-teardown-ns-most-runs",
+        ];
+        let mut r = rig(64);
+        let page = r.page;
+        let view = pages_cycle(&mut r, BLOCK, &[(1, 1), (3, 2), (6, 1)], 10);
+        let unmap = HeldCall::new();
+        r.p.script()
+            .push("mach_vm_deallocate", Step::Hold(unmap.clone()));
+        let before = CODES.map(crate::platform::counted);
+        let at = 1_000_000_000;
+        assert!(age_at(&r, at), "unheld from here");
+        assert!(!age_at(&r, at + CACHED_IDLE_FOR), "past its age, it goes");
+        assert!(
+            unmap.reached(std::time::Duration::from_secs(10)),
+            "its mapping's unmap began on the worker"
+        );
+        r.p.virtual_clock().advance(TOOK);
+        unmap.open();
+        r.dec.flush_surfaces();
+        assert!(view.upgrade().is_none(), "the view went");
+        let after = CODES.map(crate::platform::counted);
+        let ns = u64::try_from(TOOK.as_nanos()).unwrap();
+        assert_eq!(
+            (after[0] - before[0], after[1] - before[1]),
+            (1, ns),
+            "one teardown, of the unmap's time"
+        );
+        assert_eq!(
+            [after[2], after[3], after[4]],
+            [ns, 4 * page, 3],
+            "the longest, its view's bytes and runs"
+        );
+    }
+
+    /// The age lets go of the views past their age a piece at a time, each piece taken out of
+    /// the cache as it is handed over to the views' let-go worker, and the next only once the
+    /// teardowns the one before it handed over there have gone, so what the age puts in flight
+    /// never fills the worker's bound by itself: a guest's release made right after an age of
+    /// more unheld views than the bound takes, as the 494 of an RTX 3090's burst were past its 256
+    /// jobs (`views_let_go`, "The age's pieces"), is not deferred, and its answer comes while the
+    /// age's teardowns still wait. Meanwhile the views not yet handed over stay in the cache, where
+    /// a block takes one again and it no longer ages, and the cache's bytes and the worker's
+    /// together stay within the cache's bound. At a bound of 16 jobs and pieces of 2 views, so
+    /// that the testkit's VM, whose every call goes over every view mapped, makes the views in
+    /// well under a second
+    #[test]
+    fn a_release_right_after_an_age_past_the_bound_is_not_deferred_behind_it() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use reims_vgpu_vulkan::core::testkit::{HeldCall, Step};
+
+        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS, piece_of};
+        use crate::platform::counted;
+
+        /// The views' let-go worker's bound: 16 jobs, and 16 pages of views.
+        const BOUND: (usize, u64) = (16, 16 * MAPPING_PAGE);
+        /// The most views and bytes of one piece of the age's: an eighth of that, 2 views of 2
+        /// pages.
+        const PIECE: (usize, u64) = piece_of(BOUND.0, BOUND.1);
+        /// The views the age lets go of: over twice the jobs the bound takes, as the 494 views of
+        /// the RTX 3090's burst were past its 256.
+        const VIEWS: u64 = 40;
+        /// The cache's views no block holds that keep their import: the latest 4, so the oldest,
+        /// which the age hands over first, keep their mapping alone, as the 494's oldest did past
+        /// the cache's `KEPT_IMPORTS`.
+        const KEPT: u64 = 4;
+
+        /// What a job or a release's answer holds: told as it goes.
+        struct Told(mpsc::Sender<()>);
+        impl Drop for Told {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
+        assert_eq!(PIECE, (2, 2 * MAPPING_PAGE));
+        let mut r = rig_bounded(VIEWS + 16, BOUND);
+        let page = r.page;
+        assert_eq!(page, MAPPING_PAGE);
+        assert_eq!(r.dec.views_let_go_bound().piece(), PIECE);
+        let bound = (VIEWS + 1) * page;
+        r.dec.views_of_surfaces().set_cache_bounds(bound, KEPT);
+        // A block the guest releases once the age began: its view is in the cache, held.
+        let released = BLOCK + 0x8000;
+        assert_eq!(r.pages(released, &[(VIEWS + 1, 1)], page), RGFX_STATUS_OK);
+        // The views the age lets go of: each the block's in turn, none held once it is released.
+        let mut aged = Vec::new();
+        for i in 0..VIEWS {
+            assert_eq!(r.pages(BLOCK, &[(i, 1)], page), RGFX_STATUS_OK);
+            aged.push(Arc::downgrade(&r.view(BLOCK)));
+        }
+        r.dec
+            .block_released(&r.device, BLOCK, 0, || (), Box::new(|| ()), no_raise());
+        r.dec.flush_surfaces();
+        assert_eq!(r.dec.views_of_surfaces().len().1, (VIEWS + 1) as usize);
+        let at = 1_000_000_000;
+        assert!(age_at(&r, at), "every view unheld from here");
+        // The imports it dropped past the latest kept go first.
+        r.dec.flush_surfaces();
+
+        // The first teardown's unmap waits, as the teardowns behind it go one at a time.
+        let unmap = HeldCall::new();
+        r.p.script()
+            .push("mach_vm_deallocate", Step::Hold(unmap.clone()));
+        let codes = [DEFERRED_JOBS, DEFERRED_BYTES];
+        let before = codes.map(counted);
+        let reused = r.dec.views_of_surfaces().counts().reused;
+        let shared = Arc::clone(&r.dec.shared);
+        let (looked, look) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("views-age-test".into())
+            .spawn(move || {
+                let more = SurfaceViews::age(&shared.surface_views, at + CACHED_IDLE_FOR);
+                let _ = looked.send(more);
+            })
+            .expect("the age's thread");
+        assert!(
+            unmap.reached(Duration::from_secs(10)),
+            "the age's first teardown began"
+        );
+        // A job behind the age's under its key: every teardown the age's job handed over is in.
+        let (tx, behind) = mpsc::channel();
+        r.dec.views_let_go().drop_later(AGED, 0, Told(tx));
+        (behind.recv_timeout(Duration::from_secs(10))).expect("the age's job was let go of");
+
+        // While the age paces: what it put in flight, and what stays in the cache.
+        let (jobs, bytes) = r.dec.views_let_go_bound().held();
+        let (cached, cached_bytes) = {
+            let views = r.dec.views_of_surfaces();
+            (views.cache.len(), views.cache.kept().bytes)
+        };
+        // At once a guest's release.
+        let (tx, answered) = mpsc::channel();
+        r.dec.block_released_keeping(
+            &r.device,
+            released,
+            0,
+            || (),
+            Box::new(|| ()),
+            no_raise(),
+            Box::new(Told(tx)),
+        );
+        let deferred = r.dec.views_let_go_bound().deferred();
+        let answer = answered.recv_timeout(Duration::from_secs(5));
+        // A block over the newest aged view's runs, which the age has not handed over yet.
+        let newest = VIEWS - 1;
+        assert_eq!(
+            r.pages(BLOCK + 0x10000, &[(newest, 1)], page),
+            RGFX_STATUS_OK
+        );
+        let taken = r.dec.views_of_surfaces().counts().reused - reused;
+
+        unmap.open();
+        let more = look.recv_timeout(Duration::from_secs(30));
+        r.dec.flush_surfaces();
+        let after = codes.map(counted);
+        assert_eq!(
+            (deferred, after[0] - before[0], after[1] - before[1]),
+            (0, 0, 0),
+            "the release is not deferred, at either bound"
+        );
+        assert_eq!(
+            answer,
+            Ok(()),
+            "its answer came while the age's teardowns wait"
+        );
+        assert!(
+            jobs <= PIECE.0 && bytes <= PIECE.1,
+            "one piece's teardowns in flight: {jobs} jobs, {bytes:#x} bytes"
+        );
+        assert_eq!(
+            (cached, cached_bytes + bytes),
+            ((VIEWS + 1) as usize - jobs, bound),
+            "the views not yet handed over stay in the cache, within its bound"
+        );
+        assert_eq!(taken, 1, "a block took one of them again");
+        assert_eq!(
+            more,
+            Ok(true),
+            "the age's look ended, the views held cached"
+        );
+        let views = r.dec.views_of_surfaces();
+        assert_eq!(
+            views.counts().aged,
+            VIEWS - 1,
+            "every view but the one taken"
+        );
+        assert!(
+            (aged.iter().zip(0..)).all(|(view, i)| view.upgrade().is_some() == (i == newest)),
+            "every aged view went but the one taken"
+        );
     }
 
     /// A cached view a block holds never ages, however long it is held; its age starts at the
@@ -4812,13 +5205,14 @@ pub(super) mod tests {
     }
 
     /// Where the platform has too little room for a new view's mappings, cached views no block
-    /// holds go before it is made, until the mappings they hold cover what it lacks: first those
-    /// whose mapping no device's import holds, the oldest first, torn down at once; then one a
-    /// device's import holds, torn down on that device's thread before the new view is mapped. A
-    /// view its block holds stays, however old. Where the unheld views hold too few mappings to
-    /// cover it (a view the platform mapped another way holds fewer than its runs), none goes,
-    /// and the view is made all the same, as the platform maps it. A pages block's view makes
-    /// room alike
+    /// holds, each with no more bytes a mapping than the new view, go before it is made, until
+    /// the mappings they hold cover what it lacks: the fewest bytes a mapping first, then among
+    /// equals those whose mapping no device's import holds, the oldest first, torn down at once;
+    /// then one a device's import holds, torn down on that device's thread before the new view is
+    /// mapped. A view its block holds stays, however old. Where the unheld views hold too few
+    /// mappings to cover it (a view the platform mapped another way holds fewer than its runs),
+    /// none goes, and the view is made all the same, as the platform maps it. A pages block's view
+    /// makes room alike
     #[test]
     fn a_view_short_of_room_lets_unheld_cached_views_go_by_the_mappings_they_hold() {
         let mut r = rig(64);
@@ -4830,12 +5224,14 @@ pub(super) mod tests {
             RGFX_STATUS_OK
         );
         let held = Arc::downgrade(&r.view(block(0)));
-        // Three more, of two runs each, whose blocks go.
+        // Three more, of two runs each, whose blocks go: the first two pages a mapping, the
+        // others one.
         let sets: [&[(u64, u64)]; 3] =
-            [&[(6, 1), (8, 1)], &[(10, 1), (12, 1)], &[(14, 1), (16, 1)]];
+            [&[(6, 2), (9, 2)], &[(12, 1), (14, 1)], &[(16, 1), (18, 1)]];
         let mut unheld = Vec::new();
         for (at, runs) in (1u64..).map(block).zip(sets) {
-            assert_eq!(r.pages(at, runs, 2 * page), RGFX_STATUS_OK);
+            let pages: u64 = runs.iter().map(|&(_, n)| n).sum();
+            assert_eq!(r.pages(at, runs, pages * page), RGFX_STATUS_OK);
             unheld.push(Arc::downgrade(&r.view(at)));
             r.dec
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
@@ -4872,13 +5268,14 @@ pub(super) mod tests {
                 .collect::<Vec<_>>()
         };
 
-        // A view of three runs adds up to five mappings, with room for two: the two unheld views
-        // no device holds go, four mappings, torn down before the view is mapped; the oldest,
-        // whose mapping a device holds, stays.
+        // A view of three runs of two pages adds up to five mappings, 1.2 pages each, with room
+        // for two: the two unheld views no device holds, a page a mapping, go, four mappings,
+        // torn down before the view is mapped; the oldest, whose mapping a device holds, two
+        // pages a mapping, stays.
         r.p.fake_vm().set_view_room(Some(2));
         let mark = r.p.call_log().mark();
         assert_eq!(
-            r.pages(block(4), &[(20, 1), (22, 1), (24, 1)], 3 * page),
+            r.pages(block(4), &[(20, 2), (23, 2), (26, 2)], 6 * page),
             RGFX_STATUS_OK
         );
         assert!(held.upgrade().is_some(), "the view its block holds stays");
@@ -4893,14 +5290,15 @@ pub(super) mod tests {
         assert_eq!(torn_down(&r, mark), [true, true]);
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 2);
 
-        // No room at all, three mappings short: the view of block 4, unheld since and no
-        // device's, covers it alone.
+        // No room at all, a view of one run of six pages three mappings short, two pages each:
+        // the view of block 4, unheld since, two pages a mapping like the one a device holds,
+        // goes first, as nothing else holds it, and covers it alone.
         r.dec
             .block_released(&r.device, block(4), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         r.p.fake_vm().set_view_room(Some(0));
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages(block(5), &[(30, 1)], page), RGFX_STATUS_OK);
+        assert_eq!(r.pages(block(5), &[(30, 6)], 6 * page), RGFX_STATUS_OK);
         assert!(held.upgrade().is_some(), "the view its block holds stays");
         assert!(
             unheld[0].upgrade().is_some(),
@@ -4909,20 +5307,24 @@ pub(super) mod tests {
         assert_eq!(torn_down(&r, mark), [true]);
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 3);
 
-        // A pages block's view of one run, three short again: the view of block 5, one mapping,
-        // and the one a device holds, two, go, its mapping torn down on the device's thread
-        // before the view is mapped.
+        // A pages block's view of one run of 18 pages, three short again, six pages a mapping:
+        // the one a device holds, two mappings of two pages, and the view of block 5, one of
+        // six, go, the first's mapping torn down on the device's thread before the view is
+        // mapped.
         let last = Arc::downgrade(&r.view(block(5)));
         r.dec
             .block_released(&r.device, block(5), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         let pages = block(6);
         assert_eq!(
-            r.pages_flagged(pages, 0, &[(40, 1)], page, RGFX_SURFACE_PAGES_PRIVATE),
+            r.pages_flagged(pages, 0, &[(40, 18)], 18 * page, RGFX_SURFACE_PAGES_PRIVATE),
             RGFX_STATUS_OK
         );
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages_buffer(10, 0x1_0000_0000, pages, 0, page), Ok(()));
+        assert_eq!(
+            r.pages_buffer(10, 0x1_0000_0000, pages, 0, 18 * page),
+            Ok(())
+        );
         assert!(r.has_private_view(pages));
         assert!(last.upgrade().is_none(), "the unheld view went");
         assert!(unheld[0].upgrade().is_none(), "the one a device held went");
@@ -4933,7 +5335,7 @@ pub(super) mod tests {
         // An unheld view of three runs mapped another way, holding one mapping: too few for
         // the three a view of one run lacks, so it stays, and the view is made.
         assert_eq!(
-            r.pages(block(7), &[(50, 1), (52, 1), (54, 1)], 3 * page),
+            r.pages(block(7), &[(58, 1), (60, 1), (62, 1)], 3 * page),
             RGFX_STATUS_OK
         );
         let other = r.view(block(7));
@@ -4943,7 +5345,7 @@ pub(super) mod tests {
             .block_released(&r.device, block(7), 0, || (), Box::new(|| ()), no_raise());
         r.dec.flush_surfaces();
         let mark = r.p.call_log().mark();
-        assert_eq!(r.pages(block(8), &[(60, 1)], page), RGFX_STATUS_OK);
+        assert_eq!(r.pages(block(8), &[(63, 1)], page), RGFX_STATUS_OK);
         assert!(
             other.upgrade().is_some(),
             "the view mapped another way stays"
@@ -5286,7 +5688,7 @@ pub(super) mod tests {
     fn at_the_let_go_bound_a_release_is_deferred_and_later_messages_are_carried_out() {
         use std::sync::mpsc;
 
-        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS, MOST_WAITING};
+        use super::super::views_let_go::{DEFERRED_BYTES, DEFERRED_JOBS};
         use crate::platform::counted;
 
         /// The release's answer's hold: told as it goes.
@@ -5303,7 +5705,7 @@ pub(super) mod tests {
         let before = [DEFERRED_JOBS, DEFERRED_BYTES].map(counted);
         r.dec.views_let_go().hold();
         for i in 0..MOST_WAITING as u64 {
-            (r.dec.views_let_go_bound()).drop_from_release(TEARDOWN, i, 0, ());
+            (r.dec.views_let_go_bound()).drop_from_release(TEARDOWN, i, (0, 0), ());
         }
         let (tx, answered) = mpsc::channel();
         r.dec.block_released_keeping(
@@ -6331,10 +6733,10 @@ pub(super) mod tests {
     }
 
     /// The cache filled past each of its bounds lets the oldest go by each, counted: past its
-    /// bytes the oldest views, and where the views' mappings budget leaves less room than the
-    /// unheld views must leave free, the oldest unheld views until their mappings cover it; past
-    /// the imports the unheld views keep, the oldest of those drop theirs and stay, counted; the
-    /// gauges count the most it kept, as the bounds left it
+    /// bytes the oldest views, and where the views' mappings budget leaves less room than a view
+    /// being made adds, the oldest unheld views until their mappings cover it; past the imports
+    /// the unheld views keep, the oldest of those drop theirs and stay, counted; the gauges count
+    /// the most it kept, as the bounds left it
     #[test]
     fn the_cache_filled_past_its_bytes_kept_imports_and_mappings_budget_lets_the_oldest_go() {
         use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
@@ -6381,26 +6783,30 @@ pub(super) mod tests {
         );
         assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 0);
 
-        // Past the mappings budget: 15 mappings for the views, of which the cached views' 9 and
-        // the next's 3 leave room for 3, two short of the 5 the unheld views leave free: the
-        // oldest goes, its 3 mappings covering them. The rig's own remaps, which the budget
-        // counts as Linux's counts every view's, come on top.
+        // Past the mappings budget: 10 mappings for the views, of which the cached views' 9 leave
+        // room for 1, two short of the 3 a view of one run of three pages adds, at a page a
+        // mapping, as many as the cached views': the oldest goes, its 3 mappings covering them.
+        // The rig's own remaps, which the budget counts as Linux's counts every view's, come on
+        // top.
         r.dec
             .views_of_surfaces()
             .set_cache_bounds(CACHED_BYTES, KEPT_IMPORTS);
         vm.set_view_budget(Some(1 << 20));
         let base = (1 << 20) - vm.view_room().expect("a budget") - 9;
-        vm.set_view_budget(Some(base + 15));
-        vm.set_idle_views_leave(Some(5));
-        assert_eq!(vm.view_room(), Some(6), "the cached views' 9 taken");
-        let e = pages_cycle(&mut r, BLOCK + 0x1_0000, &backwards(12), 14);
+        vm.set_view_budget(Some(base + 10));
+        assert_eq!(vm.view_room(), Some(1), "the cached views' 9 taken");
+        let e = pages_cycle(&mut r, BLOCK + 0x1_0000, &[(12, 3)], 14);
         assert_eq!(past(&mut r), (1, 3, 1), "one let go of for the room");
         assert!(b.upgrade().is_none(), "the oldest went");
         assert!(
             [&c, &d, &e].iter().all(|v| v.upgrade().is_some()),
             "the rest stay"
         );
-        assert_eq!(vm.view_room(), Some(6), "its mappings gone");
+        assert_eq!(
+            vm.view_room(),
+            Some(3),
+            "its mappings gone, the new view's one taken"
+        );
 
         // The most it kept at once: three views, nine pages and nine mappings, two imports.
         let gauges = GAUGES.map(crate::platform::counted);
@@ -6475,10 +6881,116 @@ pub(super) mod tests {
         assert!(first.ptr_eq(&again), "the released block's view");
     }
 
+    /// The pages blocks of a recorded compute pass, at 1/64 of their runs and pages, replayed at
+    /// 1/64 of the views' budget at a stock `vm.max_map_count` (65,530) on a GPU whose imports need
+    /// the pages' files: a view the room does not hold is mapped through dma-bufs, a mapping per
+    /// 1,024 runs (16 here), and the cache keeps 1 GiB of views (16 MiB here). The pass
+    /// (`surface_pages/recorded_pass.txt`) is each block's runs and pages and the order the guest
+    /// sent and released them, sizes and counts alone. When the cache let go of the views no block
+    /// held to leave the budget's headroom free at each release, a block over the same runs soon
+    /// made its view again, 9 to 60 times each in the whole pass (156 of them 20 or 21 times); now
+    /// no view is made more than twice in the replay
+    #[test]
+    fn a_recorded_compute_pass_makes_no_view_more_than_twice_at_the_budget() {
+        use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
+        /// The most blocks the pass holds at once, and more.
+        const SLOTS: u64 = 512;
+        const SCALE: u64 = 64;
+        let pass = include_str!("surface_pages/recorded_pass.txt");
+        // Each block's runs and pages, and the pass's sends (true) and releases of them.
+        let mut sets: Vec<(u64, u64)> = Vec::new();
+        let mut steps: Vec<(bool, usize)> = Vec::new();
+        for line in pass.lines().filter(|line| !line.starts_with('#')) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let [runs, pages] = words[..]
+                && !runs.starts_with(['+', '-'])
+            {
+                sets.push((runs.parse().unwrap(), pages.parse().unwrap()));
+                continue;
+            }
+            for word in words {
+                let (sign, set) = word.split_at(1);
+                steps.push((sign == "+", set.parse().unwrap()));
+            }
+        }
+        // Each block's runs laid out in turn, a page apart, its pages spread over them.
+        let mut next = 0;
+        let runs: Vec<Vec<(u64, u64)>> = (sets.iter())
+            .map(|&(runs, pages)| {
+                (0..runs)
+                    .map(|i| {
+                        let run = (next, pages / runs + u64::from(i < pages % runs));
+                        next += run.1 + 1;
+                        run
+                    })
+                    .collect()
+            })
+            .collect();
+        let bound = (MOST_WAITING, MOST_BYTES);
+        let mut r = rig_of_blocks(next + 1, Arc::new(()), bound, SLOTS * 0x4000);
+        let page = r.page;
+        let vm = r.p.fake_vm().clone();
+        vm.set_mappings_alone(true);
+        // The rig's own remaps, which the budget counts as Linux's counts every view's.
+        vm.set_view_budget(Some(1 << 20));
+        let base = (1 << 20) - vm.view_room().expect("a budget");
+        // The views' room short of the headroom at 65,530: 65,530 less the reserve (16,384) and
+        // the headroom (8,192).
+        vm.set_view_budget(Some(base + 40_954 / SCALE));
+        vm.set_views_through(Some(1024 / SCALE));
+        let cached = CACHED_BYTES / SCALE / 0x1000 * page;
+        (r.dec.views_of_surfaces()).set_cache_bounds(cached, KEPT_IMPORTS);
+
+        let mut free: Vec<u64> = (0..SLOTS).rev().map(|i| BLOCK + i * 0x4000).collect();
+        let mut live: Vec<Vec<u64>> = vec![Vec::new(); sets.len()];
+        let mut made = vec![0u64; sets.len()];
+        let mut short = 0;
+        for (i, &(sent, set)) in steps.iter().enumerate() {
+            if !sent {
+                let block = live[set].pop().expect("sent before");
+                r.dec
+                    .block_released(&r.device, block, 0, || (), Box::new(|| ()), no_raise());
+                r.dec.flush_surfaces();
+                free.push(block);
+                continue;
+            }
+            let block = free.pop().expect("a free block");
+            let needed = runs[set].len().to_u64() + 2;
+            short += usize::from(vm.view_room().is_some_and(|room| room < needed));
+            let before = r.dec.views_of_surfaces().counts().private;
+            let (length, flags) = (sets[set].1 * page, RGFX_SURFACE_PAGES_PRIVATE);
+            assert_eq!(
+                r.pages_flagged(block, 0, &runs[set], length, flags),
+                RGFX_STATUS_OK
+            );
+            let obj_id = 10 + i.to_u64();
+            assert_eq!(r.pages_buffer(obj_id, 0, block, 0, page), Ok(()));
+            let m = RgfxObjectDestroy {
+                header: header(RGFX_CMD_OBJECT_DESTROY),
+                obj_id,
+            };
+            assert_eq!(r.dec.decode(&r.device, m.as_bytes()).unwrap(), Ok(()));
+            // A block over runs another block holds makes a view of its own; only a make where
+            // none holds them is the view's made again.
+            if live[set].is_empty() {
+                made[set] += r.dec.views_of_surfaces().counts().private - before;
+            }
+            live[set].push(block);
+        }
+        assert!(short > 0, "the views filled the budget");
+        let again: Vec<u64> = made.iter().copied().filter(|&n| n > 2).collect();
+        assert!(
+            again.is_empty(),
+            "{} views made more than twice, up to {} times",
+            again.len(),
+            again.iter().max().unwrap_or(&0)
+        );
+    }
+
     /// The views' debug lines name a pages block's runs by one hash: its view made anew, kept in
     /// the cache at its block's release, taken from the cache by a block over the same runs, and
-    /// let go of for the room the unheld views leave free, with that bound named; blocks over
-    /// other runs have other hashes
+    /// let go of for room for a view being made, with that bound named; blocks over other runs
+    /// have other hashes
     #[test]
     fn the_views_debug_lines_name_a_view_s_runs_by_one_hash() {
         let mut r = rig(64);
@@ -6504,11 +7016,11 @@ pub(super) mod tests {
         cycle(&mut r, BLOCK, &[(5, 1), (1, 1)], 10);
         cycle(&mut r, BLOCK + 0x8000, &[(5, 1), (1, 1)], 11);
         cycle(&mut r, BLOCK + 0x10000, &[(8, 1), (10, 1)], 12);
-        // Room for a view of one run, two short of the five the unheld views leave free: the
-        // next view cached lets go of the oldest, its two mappings.
-        r.p.fake_vm().set_view_room(Some(3));
-        r.p.fake_vm().set_idle_views_leave(Some(5));
-        cycle(&mut r, BLOCK + 0x18000, &[(12, 1)], 13);
+        // Room for one mapping, two short of the three a view of one run of three pages adds, at
+        // a page a mapping, as many as the cached views': its make lets go of the oldest, its two
+        // mappings.
+        r.p.fake_vm().set_view_room(Some(1));
+        cycle(&mut r, BLOCK + 0x18000, &[(12, 3)], 13);
 
         // Each views' line: what it says of the view, and the hash it names.
         let lines: Vec<(&str, String)> = (logs.take().into_iter())
@@ -6518,7 +7030,7 @@ pub(super) mod tests {
                     "taken from the cache",
                     "not in the cache, made anew",
                     "kept in the cache",
-                    "let go of (room left, unheld)",
+                    "let go of (room, unheld)",
                 ]
                 .into_iter()
                 .find(|what| line.contains(what))?;
@@ -6542,8 +7054,8 @@ pub(super) mod tests {
                 ("not in the cache, made anew", second.clone()),
                 ("kept in the cache", second),
                 ("not in the cache, made anew", third.clone()),
+                ("let go of (room, unheld)", first),
                 ("kept in the cache", third),
-                ("let go of (room left, unheld)", first),
             ]
         );
         assert_eq!(r.dec.views_of_surfaces().counts().idle_returned, 1);

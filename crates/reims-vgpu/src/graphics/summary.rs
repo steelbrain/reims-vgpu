@@ -1,5 +1,5 @@
 //! The host's summary of each ten seconds in its log, for the walks that time a guest's frames.
-//! Every [`PERIOD`], while the log names [`TARGET`] at debug, the summary writes up to eight
+//! Every [`PERIOD`], while the log names [`TARGET`] at debug, the summary writes up to nine
 //! lines of what the period held. Each line starts with its stamp: the host's wall time
 //! (`CLOCK_REALTIME`, seconds since the Unix epoch to the millisecond) and the trace's clock in
 //! nanoseconds (`reims_vgpu_vulkan::core::trace::now`, rt's host clock, which `cbdone` and the
@@ -11,6 +11,13 @@
 //!   90th and 99th percentiles by nearest rank ([`answered`], which `present`'s
 //!   `PresentAnswers::refreshed` calls, and `PresentAnswers::answered_at_show` for a display with
 //!   no window to draw it).
+//! - **Draws**: the presents the window drew, each counted at its first draw, the first of the
+//!   window's draws that read its surface to complete: how many, then the time from the
+//!   present's take to that draw's end, and from its show to that draw's end, at the same
+//!   percentiles ([`DrawStamps`]). A draw's end is its completed handler's entry, on the
+//!   platform's monotonic clock, as a present's take and show are; a present whose surface no
+//!   draw read, as one the window passed over for a later one, is not counted. A show to a
+//!   draw's end is signed: a draw may end before the show of the present it read.
 //! - **Window**: the window's own times (`reims_vgpu_vulkan::rt_platform::window_times`): the CPU
 //!   time inside its swapchain's `vkAcquireNextImageKHR` and `vkQueuePresentKHR` calls, its
 //!   presents' waits for rt's lock of the presenting queue, its frames' command buffers' GPU
@@ -65,9 +72,87 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// show to its answer, and from its take to its answer.
 static PRESENTS: Mutex<Vec<[Duration; 3]>> = Mutex::new(Vec::new());
 
+/// The presents drawn since the last line, each counted at its first draw ([`DrawStamps`]): the
+/// time from its take to that draw's end, and from its show to that draw's end, in nanoseconds,
+/// the second signed.
+static DRAWS: Mutex<Vec<[i64; 2]>> = Mutex::new(Vec::new());
+
 /// Whether the summary is on.
 pub(crate) fn on() -> bool {
     ON.load(Ordering::Relaxed)
+}
+
+/// What a present's first draw is timed by, for the summary's draws ([`DRAWS`]): when the present
+/// was taken and shown, and when the first window draw that read its surface ended, on the
+/// platform's monotonic clock. Each present's display hold keeps it (`DisplayHold`), so the
+/// present's show and every draw of its surface reach it. The present is counted once, when the
+/// last of the three is stamped, whichever it is; while the summary is off nothing is stamped,
+/// and each stamp costs one relaxed load.
+#[derive(Default)]
+pub(crate) struct DrawStamps(Mutex<Stamps>);
+
+/// [`DrawStamps`]' stamps, and whether the present was counted.
+#[derive(Default)]
+struct Stamps {
+    taken: Option<MonoTime>,
+    shown: Option<MonoTime>,
+    drawn: Option<MonoTime>,
+    counted: bool,
+}
+
+impl DrawStamps {
+    /// The present, taken at `taken`, was shown at `shown`.
+    pub(crate) fn shown(&self, taken: MonoTime, shown: MonoTime) {
+        if !on() {
+            return;
+        }
+        let mut stamps = self.0.lock();
+        stamps.taken.get_or_insert(taken);
+        stamps.shown.get_or_insert(shown);
+        stamps.count();
+    }
+
+    /// A window draw that read the present's surface completed at `end`: the first such end
+    /// stands.
+    pub(crate) fn drawn(&self, end: MonoTime) {
+        if !on() {
+            return;
+        }
+        let mut stamps = self.0.lock();
+        stamps.drawn.get_or_insert(end);
+        stamps.count();
+    }
+}
+
+impl Stamps {
+    /// Counts the present in the next line, once, where its three stamps are in.
+    fn count(&mut self) {
+        let (Some(taken), Some(shown), Some(drawn)) = (self.taken, self.shown, self.drawn) else {
+            return;
+        };
+        if std::mem::replace(&mut self.counted, true) {
+            return;
+        }
+        DRAWS
+            .lock()
+            .push([signed_ns(taken, drawn), signed_ns(shown, drawn)]);
+    }
+}
+
+/// The time from `from` to `to` in nanoseconds, negative where `to` came first.
+fn signed_ns(from: MonoTime, to: MonoTime) -> i64 {
+    let ns = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
+    if to >= from {
+        ns(to.saturating_duration_since(from))
+    } else {
+        -ns(from.saturating_duration_since(to))
+    }
+}
+
+/// The presents' first draws counted since the last take (for the tests).
+#[cfg(test)]
+pub(crate) fn take_draws() -> Vec<[i64; 2]> {
+    std::mem::take(&mut *DRAWS.lock())
 }
 
 /// A present taken at `taken` and shown at `shown` is answered at `answered`, on the platform's
@@ -122,10 +207,12 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
                     since = now;
                     let stamp = stamp(clock.now_wall(), reims_vgpu_vulkan::core::trace::now());
                     let mut presents = std::mem::take(&mut *PRESENTS.lock());
+                    let mut draws = std::mem::take(&mut *DRAWS.lock());
                     let rt_live = rt_platform::summary::live_textures_and_buffers();
                     let [kept_part, largest_part] = kept::take(rt_live);
                     let parts = [
                         Some(presents_part(over, &mut presents)),
+                        Some(draws_part(&mut draws)),
                         Some(window_times::line(&window_times::take())),
                         rt.take(),
                         Some(rt.copied()),
@@ -178,6 +265,34 @@ fn presents_part(over: Duration, presents: &mut [[Duration; 3]]) -> String {
     {
         presents.sort_unstable_by_key(|times| times[i]);
         let at = |p: usize| ms(presents[rank(p)][i]);
+        let _ = write!(
+            part,
+            "; {name} p50 {:.1} p90 {:.1} p99 {:.1} ms",
+            at(50),
+            at(90),
+            at(99)
+        );
+    }
+    part
+}
+
+/// The draws' part of a line, of `draws`, each present's times as [`DRAWS`] keeps them (sorted
+/// here).
+fn draws_part(draws: &mut [[i64; 2]]) -> String {
+    let n = draws.len();
+    let mut part = format!("draws: {n} presents drawn");
+    if n == 0 {
+        return part;
+    }
+    let ms = |ns: i64| ns as f64 / 1e6;
+    // The nearest rank of percentile `p` of `n`, as the presents' part takes it.
+    let rank = |p: usize| (p * n).div_ceil(100).max(1) - 1;
+    for (i, name) in ["take to draw end", "show to draw end"]
+        .into_iter()
+        .enumerate()
+    {
+        draws.sort_unstable_by_key(|times| times[i]);
+        let at = |p: usize| ms(draws[rank(p)][i]);
         let _ = write!(
             part,
             "; {name} p50 {:.1} p90 {:.1} p99 {:.1} ms",
@@ -248,6 +363,51 @@ mod tests {
             "presents: 1 answered, 0.1 a second; take to show p50 4.0 p90 4.0 p99 4.0 ms; show \
              to answer p50 8.0 p90 8.0 p99 8.0 ms; take to answer p50 12.0 p90 12.0 p99 12.0 ms"
         );
+    }
+
+    /// The draws' part counts the presents drawn and gives each time's percentiles by nearest
+    /// rank, a show to a draw's end below 0 where the draw ended first; with none, it says so
+    /// alone.
+    #[test]
+    fn the_draws_part_gives_each_times_percentiles_by_nearest_rank() {
+        let ms = |ms: i64| ms * 1_000_000;
+        assert_eq!(draws_part(&mut []), "draws: 0 presents drawn");
+        // Takes to draw ends of 1 to 100 ms, shows to draw ends of 50 down to -49 ms.
+        let mut draws: Vec<[i64; 2]> = (1..=100).map(|i| [ms(i), ms(51 - i)]).collect();
+        assert_eq!(
+            draws_part(&mut draws),
+            "draws: 100 presents drawn; take to draw end p50 50.0 p90 90.0 p99 99.0 ms; show to \
+             draw end p50 0.0 p90 40.0 p99 49.0 ms"
+        );
+        let mut one = [[ms(12), -1_500_000]];
+        assert_eq!(
+            draws_part(&mut one),
+            "draws: 1 presents drawn; take to draw end p50 12.0 p90 12.0 p99 12.0 ms; show to \
+             draw end p50 -1.5 p90 -1.5 p99 -1.5 ms"
+        );
+    }
+
+    /// A present is counted once, at its first draw's end, whichever stamp comes last: the take
+    /// and show to that end, the second negative where the draw ended before the show; a later
+    /// draw's end, or a second show, changes nothing.
+    #[test]
+    fn a_present_is_counted_once_at_its_first_draw_s_end() {
+        count_presents();
+        drop(take_draws());
+        let at = |ms: u64| MonoTime::from_nanos(ms * 1_000_000);
+        let shown_first = DrawStamps::default();
+        shown_first.shown(at(10), at(13));
+        assert!(take_draws().is_empty(), "counted before a draw ended");
+        shown_first.drawn(at(20));
+        shown_first.drawn(at(30));
+        shown_first.shown(at(11), at(14));
+        assert_eq!(take_draws(), [[10_000_000, 7_000_000]]);
+
+        let drawn_first = DrawStamps::default();
+        drawn_first.drawn(at(15));
+        assert!(take_draws().is_empty(), "counted before its show");
+        drawn_first.shown(at(10), at(16));
+        assert_eq!(take_draws(), [[5_000_000, -1_000_000]]);
     }
 
     /// The waits' part names each wait with its count, time and longest, or says there were none.

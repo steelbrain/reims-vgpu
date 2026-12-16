@@ -43,8 +43,9 @@ impl ApiPlatform for RtPlatform {
     /// ([`ApiPlatform::placed_shape_image`]).
     const PLACED_SHAPE_IMAGES: bool = true;
 
-    /// rt places a pinned buffer or heap at its pin only inside a block it knows, and counts
-    /// each other one (`rt-gpu-address-unpinned`), which the decoder counts again by kind.
+    /// rt places a pinned buffer or heap at its pin only inside a block it knows that the make
+    /// names (`reims_vgpu_vulkan::rt_platform::buffer`, "A pinned address"), and counts each other
+    /// one (`rt-gpu-address-unpinned`), which the decoder counts again by kind.
     const PINS_IN_BLOCKS: bool = true;
 
     /// Each of rt's imports of the host's memory is a Vulkan allocation of its own while it lives
@@ -59,6 +60,12 @@ impl ApiPlatform for RtPlatform {
 
     fn process() -> Arc<RtPlatform> {
         crate::singleton::platform()
+    }
+
+    /// The process's platform is the one [`crate::singleton::platform`] made: a platform of a
+    /// test's own (`rt_test_end::platform`) is another instance. Asking makes none.
+    fn is_process(platform: &Arc<RtPlatform>) -> bool {
+        crate::singleton::made().is_some_and(|made| Arc::ptr_eq(made, platform))
     }
 
     /// The files behind the map's ranges, registered while the device lives

@@ -45,6 +45,21 @@
 //! the rt platform's make ahead answers nothing of how much of it was the runtime's translation
 //! and how much the driver's pipeline create (`ComputePipeline::prepare_dispatch`).
 //!
+//! **A make's parts.** Where the end lines are on, a pipeline's compile reads the rt platform's
+//! render makes' parts as it begins and as it ends
+//! ([`reims_vgpu_vulkan::rt_platform::device::render_make_parts`]), and its end line gives what
+//! rose between the two: the render contents made, the fronts and backs made and found, the
+//! links, each with its time and the longest since the device was made, and the render
+//! translation's and fragment lowerings' time; so the line splits a render make's whole time,
+//! its finish's among it, into the runtime's parts. rt counts every thread's makes together, so
+//! the line also says how many other pipeline compiles of the pool's ran beside it (in flight as
+//! it began, or begun before it ended): the split is the make's own where that is 0 and no
+//! command buffer's encode made a render content meanwhile, which a content count above one
+//! shows. What a make held of the guest's work is a line of its own: each command buffer that
+//! waited on its lane for pipelines still pending as it was begun ([`Pending::wait_on_lane`])
+//! logs how long it waited and for which ([`lane_waited`]), so a reader puts a make's line
+//! beside the waits it caused.
+//!
 //! **Order.** A compile's thread settles it in two steps (`GraphicsControl::settle`). The
 //! reply: the platform's make of the state (the device's pipeline creator) made every answer the
 //! reply carries, and the reply is posted. The store, after it: the make's second step, the
@@ -118,7 +133,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::icb::{
@@ -142,6 +157,7 @@ use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::exit_gate;
+use reims_vgpu_vulkan::rt_platform;
 use zerocopy::FromBytes;
 
 /// The most compile threads a device runs.
@@ -409,11 +425,45 @@ impl PoolState {
     }
 }
 
-/// The pool's state, the condition its threads wait on for a compile, and its clock.
+/// The pool's state, the condition its threads wait on for a compile, its clock, and the
+/// pipeline compiles running and begun ([`Overlap`]).
 struct Shared {
     state: Mutex<PoolState>,
     waiting: Condvar,
     now: Now,
+    pipelines: Overlap,
+}
+
+/// The pool's pipeline compiles running and begun, which tell a compile's end line how many
+/// others ran beside it (the module docs, "A make's parts").
+#[derive(Default)]
+struct Overlap {
+    /// The pipeline compiles running now.
+    running: AtomicUsize,
+    /// The pipeline compiles begun since the pool was made.
+    begun: AtomicU64,
+}
+
+impl Overlap {
+    /// A pipeline compile begins: the compiles running and begun before it.
+    fn begin(&self) -> (usize, u64) {
+        let running = self.running.fetch_add(1, Ordering::AcqRel);
+        (running, self.begun.fetch_add(1, Ordering::AcqRel))
+    }
+
+    /// A pipeline compile that [`Self::begin`] answered `(running, begun)` ends: how many other
+    /// pipeline compiles ran beside it ([`beside`]).
+    fn end(&self, (running, begun): (usize, u64)) -> u64 {
+        self.running.fetch_sub(1, Ordering::AcqRel);
+        beside(running, begun, self.begun.load(Ordering::Acquire))
+    }
+}
+
+/// How many other compiles ran beside one that began with `running` others running and `begun`
+/// begun before it, and ended with `begun_at_end` begun in all: those running as it began, and
+/// those begun after it before it ended.
+fn beside(running: usize, begun: u64, begun_at_end: u64) -> u64 {
+    running as u64 + begun_at_end.saturating_sub(begun + 1)
 }
 
 /// The device's compile threads, which serve the contexts in turns (the module doc, "Turns").
@@ -451,6 +501,7 @@ impl CompilePool {
             state: Mutex::new(PoolState::default()),
             waiting: Condvar::new(),
             now,
+            pipelines: Overlap::default(),
         });
         #[cfg(test)]
         let gate = Arc::new(Gate::default());
@@ -463,6 +514,8 @@ impl CompilePool {
                 .name(format!("{THREAD_PREFIX}{i}"))
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
+                    // Long work, off the guest's wake path, maybe started from a thread on it.
+                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     while let Some(queued) = next_compile(&shared) {
                         #[cfg(test)]
                         gate.pass();
@@ -689,8 +742,9 @@ fn in_flight_text(of: CompileOf, what: &str) -> String {
 }
 
 /// Runs a compile the pool took: logs its begin and keeps its record while it runs (the module
-/// docs, "The compile in flight"), logs its wait and its run time, and hands its run time to the
-/// OS layer (the module docs, "After a heavy make").
+/// docs, "The compile in flight"), logs its wait and its run time, a pipeline's with its make's
+/// parts (the module docs, "A make's parts"), and hands its run time to the OS layer (the module
+/// docs, "After a heavy make").
 fn run(shared: &Shared, queued: Queued) {
     let Queued {
         of,
@@ -709,27 +763,64 @@ fn run(shared: &Shared, queued: Queued) {
         if what.is_empty() { "" } else { ": " },
     );
     let text = in_flight_text(of, &what);
+    let pipeline = (of.kind == CompileKind::Pipeline).then(|| shared.pipelines.begin());
+    let parts_before = pipeline
+        .filter(|_| made_line_on())
+        .and_then(|_| rt_platform::device::render_make_parts());
     trace::event("cmpstart", &[of.obj_id]);
     let in_flight = InFlight::set(&text);
     let made = job();
     drop(in_flight);
     trace::event("cmpend", &[of.obj_id]);
+    let others = pipeline.map(|begun| shared.pipelines.end(begun));
+    let parts = parts_before.and_then(|before| {
+        let after = rt_platform::device::render_make_parts()?;
+        Some(parts_note(
+            &after.since(&before).line(),
+            others.unwrap_or(0),
+        ))
+    });
     let ended = (shared.now)();
     log::debug!(
         target: LOG_TARGET,
         "context {}'s {} {:#x}: waited {:.1} ms, {ahead} compiles waiting when handed over; \
-         compiled in {:.1} ms{}",
+         compiled in {:.1} ms{}{}",
         of.context(),
         kind_name(of.kind),
         of.obj_id,
         ms(started.saturating_duration_since(handed)),
         ms(ended.saturating_duration_since(started)),
         made.map_or_else(String::new, |made| format!("; {made}")),
+        parts.unwrap_or_default(),
     );
     shared.state.lock().ended(of.context(), of.kind);
     // Wake waiters (pre-pass limit or snapshot quiesce wait_idle).
     shared.waiting.notify_all();
     reims_vgpu_vulkan::os::make_ended(ended.saturating_duration_since(started));
+}
+
+/// Logs, where the compile lines are on ([`made_line_on`]), a command buffer's wait on its lane
+/// for the pipelines `named` that were pending as it was begun ([`Pending::wait_on_lane`]): how
+/// long it waited, `waited`, and for which (the module docs, "A make's parts").
+pub(crate) fn lane_waited(named: &[u64], waited: Duration) {
+    log::debug!(target: LOG_TARGET, "{}", lane_wait_line(named, waited));
+}
+
+/// The line of a command buffer's wait on its lane ([`lane_waited`]): its milliseconds to a
+/// tenth, then the pipelines it waited for by their ids.
+fn lane_wait_line(named: &[u64], waited: Duration) -> String {
+    let ids: Vec<String> = named.iter().map(|id| format!("{id:#x}")).collect();
+    format!(
+        "a command buffer waited {:.1} ms on its lane for pipelines {}",
+        waited.as_secs_f64() * 1e3,
+        ids.join(", ")
+    )
+}
+
+/// The end line's note of a make's parts (the module docs, "A make's parts"): `parts`, the
+/// rt platform's words for them, and the `beside` other pipeline compiles that ran beside it.
+fn parts_note(parts: &str, beside: u64) -> String {
+    format!("; rt's render parts: {parts}; {beside} other pipeline compiles beside it")
 }
 
 /// A gate the tests shut to hold every compile.
@@ -1423,6 +1514,48 @@ mod tests {
         assert_eq!(n, IN_FLIGHT_BYTES - 1);
         assert_eq!(std::str::from_utf8(&out[..n]).unwrap(), &long[..n]);
         drop(held);
+    }
+
+    /// A pipeline compile's end line counts the others that ran beside it ([`Overlap`],
+    /// [`beside`]): those running as it began and those begun before it ended, never itself.
+    #[test]
+    fn a_pipeline_compile_counts_the_others_beside_it() {
+        assert_eq!(beside(0, 5, 6), 0, "alone");
+        assert_eq!(beside(1, 5, 6), 1, "one running as it began");
+        assert_eq!(beside(0, 5, 8), 2, "two begun before it ended");
+        assert_eq!(beside(2, 5, 7), 3);
+        let o = Overlap::default();
+        let a = o.begin();
+        let b = o.begin();
+        assert_eq!((a, b), ((0, 0), (1, 1)));
+        assert_eq!(o.end(b), 1, "a ran as b began");
+        let c = o.begin();
+        assert_eq!(c, (1, 2));
+        assert_eq!(o.end(a), 2, "b and c began while a ran");
+        assert_eq!(o.end(c), 1, "a ran as c began");
+        assert_eq!(o.running.load(Ordering::Acquire), 0);
+    }
+
+    /// The end line's note of a make's parts names them as the rt platform words them, then
+    /// the other pipeline compiles beside it ([`parts_note`]).
+    #[test]
+    fn a_make_s_parts_note_names_the_compiles_beside_it() {
+        assert_eq!(
+            parts_note("contents 1 made in 646.6 ms (longest 646.6 ms)", 0),
+            "; rt's render parts: contents 1 made in 646.6 ms (longest 646.6 ms); 0 other \
+             pipeline compiles beside it"
+        );
+    }
+
+    /// A command buffer's wait on its lane names its milliseconds and the pipelines it waited
+    /// for ([`lane_wait_line`]).
+    #[test]
+    fn a_lane_wait_s_line_names_its_time_and_pipelines() {
+        let waited = Duration::from_micros(362_140);
+        assert_eq!(
+            lane_wait_line(&[0x1_0000_0326, 0x1_0000_0327], waited),
+            "a command buffer waited 362.1 ms on its lane for pipelines 0x100000326, 0x100000327"
+        );
     }
 
     /// A compile reads, on its thread, its context, kind and object, and the description it was

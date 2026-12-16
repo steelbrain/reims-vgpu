@@ -50,13 +50,20 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // (RgfxDisplayTable.hpp, rgfxDisplayRoom); the arm64e kext never takes it, as an arm64 guest's
 // processes count its displays once (design.md, "Multiple displays"); and, the x86-64 kext
 // alone, STOP_REQUEST (bit 5, kRgfxStopRequestTaken), by which the host asks the guest to shut
-// down (RgfxStopRequest.hpp). Bit 1, the hold with its word in the block's header, which hosts
+// down (RgfxStopRequest.hpp); QUEUE_COUNT (bit 6), both kexts, with which each queue's
+// QUEUE_CREATE carries the count of command buffers the bundle holds it to (rgfxQueueTail,
+// RgfxFeatures.hpp); and TEXTURE_CREATOR (bit 7), both kexts, with which the bundle names each
+// texture over a buffer's creator and tells the host every tiled texture's changes
+// (rgfxCreatorKextWord). Bit 1, the hold with its word in the block's header, which hosts
 // built before the word moved offer, is never taken, so such a host gives this kext no hold. A
-// host that offers no DISPLAY_RATE lists its screen's rate alone, and is told none.
+// host that offers no DISPLAY_RATE lists its screen's rate alone, and is told none; one that
+// offers no QUEUE_COUNT is sent no count, and makes each queue as it did before the bit; one that
+// offers no TEXTURE_CREATOR is sent the messages as before the bit.
 inline uint32_t rgfxDriverFeaturesExt(uint32_t offered, uint64_t scanoutsBar = 0)
 {
-	uint32_t carried =
-	    RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE | kRgfxStopRequestTaken;
+	uint32_t carried = RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
+	                   kRgfxStopRequestTaken | RGFX_FEATURE_EXT_QUEUE_COUNT |
+	                   RGFX_FEATURE_EXT_TEXTURE_CREATOR;
 	if (!RGFX_GUEST_ARM64 && scanoutsBar >= RGFX_SCANOUTS_SPAN)
 		carried |= RGFX_FEATURE_EXT_DISPLAY_CONNECT;
 	return offered & carried;
@@ -70,6 +77,18 @@ inline uint64_t rgfxHoldKextWord(uint64_t kext, uint32_t takenExt)
 	return (takenExt & RGFX_FEATURE_EXT_SURFACE_HOLD) != 0
 	           ? kext | kRgfxKextFeatureAnsweredCreates
 	           : kext & ~static_cast<uint64_t>(kRgfxKextFeatureAnsweredCreates);
+}
+
+// The kext's word the Features call answers (`kext`) with kRgfxKextFeatureTextureCreator where
+// the kext took TEXTURE_CREATOR (`takenExt`, DRIVER_FEATURES_EXT as it reads), and without it
+// otherwise: the bundle then sends each TEXTURE_FROM_BUFFER with its creator, and a
+// TEXTURE_DID_MODIFY_DATA with its cause for every tiled texture, of one level too; a host that
+// does not offer it is sent neither, as before the bit.
+inline uint64_t rgfxCreatorKextWord(uint64_t kext, uint32_t takenExt)
+{
+	return (takenExt & RGFX_FEATURE_EXT_TEXTURE_CREATOR) != 0
+	           ? kext | kRgfxKextFeatureTextureCreator
+	           : kext & ~static_cast<uint64_t>(kRgfxKextFeatureTextureCreator);
 }
 
 // Whether a Submit (kRgfxAccelMethodSubmit) of message type `type` with kRgfxSubmitAnswered may

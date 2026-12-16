@@ -3,7 +3,9 @@
 //! refusals.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use reims_apfs::dev::Source;
 use reims_apfs::ondisk::apfs;
 use reims_apfs::{Error, open};
 
@@ -150,4 +152,60 @@ fn refuses_what_is_not_there_or_does_not_check() {
         "{:?}",
         v.lookup(BOOTER)
     );
+}
+
+/// A source that counts the reads made after `stopped` is set.
+struct Counting {
+    inner: Arc<dyn Source>,
+    stopped: Arc<AtomicBool>,
+    after: Arc<AtomicUsize>,
+}
+
+impl Source for Counting {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if self.stopped.load(Ordering::SeqCst) {
+            self.after.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.read_at(off, buf)
+    }
+
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+}
+
+/// The seal's read of a system volume stops once it is asked to, as a restore's Ctrl-C or
+/// SIGTERM asks: it asks before each file's content and between the pieces of each read, and
+/// once the answer is yes it reads nothing more and fails as interrupted.
+#[test]
+fn a_sealed_set_read_stops_when_asked() {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let after = Arc::new(AtomicUsize::new(0));
+    let src = Counting {
+        inner: source(container()),
+        stopped: stopped.clone(),
+        after: after.clone(),
+    };
+    let c = open(Arc::new(src)).unwrap();
+    let v = c.system_volume().unwrap();
+    let asked = AtomicUsize::new(0);
+    let stop = || {
+        let n = asked.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == 3 {
+            stopped.store(true, Ordering::SeqCst);
+        }
+        n >= 3
+    };
+    let r = reims_apfs::canon::sealed_set_until(&v, 0, &stop);
+    match r {
+        Err(Error::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "{e}"),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("a stopped read made its set"),
+    }
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        3,
+        "asked again after the stop"
+    );
+    assert_eq!(after.load(Ordering::SeqCst), 0, "read after the stop");
 }

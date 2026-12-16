@@ -96,16 +96,16 @@ enum {
 	// Posts the client's messages no one waits for that name no block, of its own objects, on
 	// the control ring in one call (kRgfxKextFeatureSubmitBatch): struct in, inline, messages
 	// back to back of the types RgfxSubmitGate's rgfxSubmitBatchSize names (OBJECT_DESTROY,
-	// BUFFER_AT_OFFSET, TEXTURE_CREATE, TEXTURE_VIEW, MANAGED_TEXTURE_CREATE,
-	// MANAGED_BUFFER_CREATE and BUFFER_DID_MODIFY_RANGE), each whole (its header's type and size
-	// set, the size its type's; the kext stamps its seqno) and of an object in the client's
-	// context, at most kRgfxSubmitBatchBytes in all; out: how many were posted, in their order,
-	// each as kRgfxAccelMethodSubmit posts it (a destroy of one of the client's command queues
-	// ends the queue as Submit's does, after the messages before it; an object made for a context
-	// closed since is destroyed behind it). None is posted where any is not such a message
-	// (kIOReturnBadArgument). Succeeds with fewer than all only where the control ring stayed full
-	// or the device stopped: the rest were not posted, and go in a later call, before anything
-	// else of the client's.
+	// BUFFER_CREATE, BUFFER_AT_OFFSET, TEXTURE_CREATE, TEXTURE_VIEW, MANAGED_TEXTURE_CREATE,
+	// MANAGED_BUFFER_CREATE, BUFFER_DID_MODIFY_RANGE and BUFFER_ESCAPED), each whole (its
+	// header's type and size set, the size its type's; the kext stamps its seqno) and of an
+	// object in the client's context, at most kRgfxSubmitBatchBytes in all; out: how many were
+	// posted, in their order, each as kRgfxAccelMethodSubmit posts it (a destroy of one of the
+	// client's command queues ends the queue as Submit's does, after the messages before it; an
+	// object made for a context closed since is destroyed behind it). None is posted where any is
+	// not such a message (kIOReturnBadArgument). Succeeds with fewer than all only where the
+	// control ring stayed full or the device stopped: the rest were not posted, and go in a later
+	// call, before anything else of the client's.
 	// With three scalars in and two out (kRgfxKextFeatureQueuePublish): one of the client's
 	// queues, its submission ring's new producer and the publish's flags (RgfxQueuePublish.hpp's
 	// kRgfxPublish*): once every message is posted, the kext publishes the producer on the queue's
@@ -261,7 +261,10 @@ enum {
 	// rings when it returns. A seventh input, the RGFX_QUEUE_* flags the process wants, asks for
 	// a second output, the flags granted: those whose feature the feature word holds
 	// (kRgfxAccelMethodFeatures, the kext's RgfxFeatures.hpp), which the QUEUE_CREATE carries in
-	// its tail where there are any.
+	// its tail where there are any. An eighth after it, where the kext's word holds
+	// kRgfxKextFeatureQueueCount, is the queue's maxCommandBufferCount, 1 to UINT32_MAX, which
+	// the QUEUE_CREATE carries where the device took QUEUE_COUNT (RgfxFeatures.hpp,
+	// rgfxQueueTail).
 	kRgfxAccelMethodQueueCreate = 0x103,
 	// Closes the client's queue scalarInput[0].
 	kRgfxAccelMethodQueueDestroy = 0x104,
@@ -533,6 +536,15 @@ enum {
 	// command buffers completed since its last call, which the kext charges to the process
 	// (RgfxGpuTime.hpp); set only on macOS 26 (Darwin 25) and later; the x86-64 and arm64e kexts.
 	kRgfxKextFeatureGpuTime = 1 << 23,
+	// QueueCreate's (0x103) eighth input, the queue's maxCommandBufferCount, which the bundle
+	// sends for each queue it makes; the x86-64 and arm64e kexts.
+	kRgfxKextFeatureQueueCount = 1 << 24,
+	// Submit's TEXTURE_FROM_BUFFER with its RgfxTextureFromBufferCreator, and its
+	// TEXTURE_DID_MODIFY_DATA with its RgfxTextureDidModifyDataCause, for every tiled texture,
+	// which the bundle sends where the word holds it; set only where the kext took
+	// RGFX_FEATURE_EXT_TEXTURE_CREATOR in DRIVER_FEATURES_EXT (rgfxCreatorKextWord,
+	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
+	kRgfxKextFeatureTextureCreator = 1 << 25,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

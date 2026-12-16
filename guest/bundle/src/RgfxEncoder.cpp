@@ -404,6 +404,14 @@ void RgfxEncoder::waitEvent(RgfxObjId event, uint64_t value)
 	appendOp(RGFX_OP_WAIT_EVENT, &b, sizeof(b));
 }
 
+void RgfxEncoder::queueBarrier(uint64_t after, uint64_t before)
+{
+	RgfxOpQueueBarrier b = {};
+	b.after_stages = after;
+	b.before_stages = before;
+	appendOp(RGFX_OP_QUEUE_BARRIER, &b, sizeof(b));
+}
+
 // --- render ops -------------------------------------------------------------
 
 void RgfxEncoder::renderSetRenderPipelineState(RgfxObjId pipeline)

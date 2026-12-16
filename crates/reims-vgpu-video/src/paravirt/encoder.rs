@@ -368,7 +368,7 @@ impl Worker {
             };
             if let Err(error) = handled {
                 self.counts.unread += 1;
-                self.shared.count(MESSAGE_UNREAD);
+                self.shared.count_on_link(MESSAGE_UNREAD);
                 log::warn!(
                     kind:% = error;
                     "hardware video: a VideoToolbox message the host cannot read: {error} \
@@ -531,7 +531,7 @@ impl Worker {
         };
         if let Some(status) = refused {
             self.counts.properties_refused.note(status);
-            self.shared.count(ENCODER_PROPERTY_REFUSED);
+            self.shared.count_on_link(ENCODER_PROPERTY_REFUSED);
             log::warn!(
                 kind:% = key;
                 "hardware video: the encoder cannot take {key} now ({status}) \

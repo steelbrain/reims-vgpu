@@ -20,9 +20,12 @@
 //! **Scanout.** `SET_SCANOUT` names the pixels the display shows, in the scanout's room of the
 //! region (`RGFX_SCANOUT_SPAN` bytes at `RGFX_ALLOCATIONS_OFFSET`, before the processes' blocks,
 //! so the display never shows a process's memory); the screen reads them in place. It shows them
-//! again at each refresh while the guest has a scanout ([`Screen::present`], which `refresh`
-//! calls), as the guest may have written them since. A reset of the device keeps the scanout
-//! (`device`'s module doc); only `SET_SCANOUT` changes it.
+//! again at a refresh while it shows the scanout ([`Screen::shows_scanout`]) where the host's dirty
+//! log of the scanout's pages says the guest wrote them since they last showed
+//! (`device::Host::scanout_written`; a host with no log says so at every refresh), at most 60
+//! times a second whatever the display's rate (`device::SCANOUT_REDRAWS_A_SECOND`), through
+//! [`Screen::present`], which `refresh` calls. A reset of the device keeps the scanout (`device`'s
+//! module doc); only `SET_SCANOUT` changes it.
 //!
 //! **Cursor.** `SET_CURSOR` copies the guest's image, premultiplied BGRA8, out of the region,
 //! and hands the screen straight-alpha RGBA ([`straight_rgba`]); `MOVE_CURSOR` tells it where the
@@ -52,6 +55,7 @@
 
 pub(crate) mod cursor_color;
 
+use crate::device::ScreenWake;
 use crate::wire::{
     RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_BYTES_PER_PIXEL, RGFX_SCANOUT_ROOM_ALIGN,
     RGFX_SCANOUT_SPAN, RGFX_SCANOUT_STRIDE_ALIGN, RGFX_SCANOUTS_OFFSET, RGFX_SCANOUTS_ROOM,
@@ -524,14 +528,34 @@ pub trait Screen: Send + Sync + 'static {
         None
     }
 
+    /// The device's handle to wake the display's refresh thread ([`ScreenWake`]), given once,
+    /// as the device is made, before the thread asks anything. A screen whose answers to
+    /// [`Screen::mode`], [`Screen::rates`], [`Screen::fixed_rate`], [`Screen::shape_step`] or
+    /// [`Screen::shows_scanout`] change on their own, not at a call of the device's (a window
+    /// resized or moved to another host screen), wakes it at each such change: a display with
+    /// nothing to refresh waits for no timer, and is told the change within a refresh of its
+    /// wake. The default drops it, for a screen whose answers change only at the device's calls.
+    fn watch(&self, wake: ScreenWake) {
+        drop(wake);
+    }
+
     /// The guest set the pixels the display shows, or blanked it (`None`). The screen shows
-    /// them at once, and then at each refresh ([`Screen::present`]), across the device's resets,
-    /// until the guest sets others.
+    /// them at once, and then at each refresh that finds them written ([`Screen::present`]),
+    /// across the device's resets, until the guest sets others.
     fn scanout(&self, scanout: Option<Scanout>);
 
-    /// A refresh while the guest has a scanout: the screen shows its pixels again, as the guest
-    /// may have written them since, where it shows the scanout and not something of the host's
-    /// in its place.
+    /// Whether a refresh would show the scanout again: the screen shows the guest's scanout, not
+    /// something of the host's in its place (a presented surface), and its panel is on. Asked at
+    /// each refresh while the guest has a scanout; only while it answers true does the device ask
+    /// the host whether the guest wrote the scanout (`device::Host::scanout_written`), so a screen
+    /// that shows something else costs the host no dirty log. True by default.
+    fn shows_scanout(&self) -> bool {
+        true
+    }
+
+    /// A refresh while the screen shows the scanout ([`Screen::shows_scanout`]) and the host's log
+    /// says the guest wrote it since it last showed, at most 60 times a second
+    /// (`device::SCANOUT_REDRAWS_A_SECOND`): the screen shows its pixels again.
     fn present(&self);
 
     /// The guest set its cursor image, or removed it (`None`).
@@ -558,6 +582,11 @@ impl Screen for FixedScreen {
     }
 
     fn scanout(&self, _scanout: Option<Scanout>) {}
+
+    /// It shows nothing, so the device keeps no watch of its scanout.
+    fn shows_scanout(&self) -> bool {
+        false
+    }
 
     fn present(&self) {}
 

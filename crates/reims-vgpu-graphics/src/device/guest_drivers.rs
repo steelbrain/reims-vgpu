@@ -41,11 +41,20 @@ pub(crate) struct VersionWatch {
 
 impl VersionWatch {
     /// A read of `VERSION` at `now`, the device `started` (`STATUS` 1) or not: one while started
-    /// begins the watch, unless a leave was told since the last reset (`epoch`).
-    pub(crate) fn version_read(&self, started: bool, epoch: u64, now: u64) {
-        if started && self.told.load(Ordering::Acquire) != epoch + 1 {
+    /// begins the watch, unless a leave was told since the last reset (`epoch`). Whether it began
+    /// one.
+    pub(crate) fn version_read(&self, started: bool, epoch: u64, now: u64) -> bool {
+        let watched = started && self.told.load(Ordering::Acquire) != epoch + 1;
+        if watched {
             self.read_at.store(now.max(1), Ordering::Release);
         }
+        watched
+    }
+
+    /// Whether a read of `VERSION` is watched: display 0's refreshes look at it
+    /// ([`Self::left`]).
+    pub(crate) fn watching(&self) -> bool {
+        self.read_at.load(Ordering::Acquire) != 0
     }
 
     /// Any other register access, a read but of `MAGIC` and `VERSION`, or any write, at `now()`,

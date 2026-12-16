@@ -21,6 +21,10 @@ path = "src/lib.rs"
 name = "reims-restore"
 path = "src/main.rs"
 
+[features]
+# A restored VM of the tests' own containers (pipeline::testkit), for reims-ctl's tests.
+testkit = []
+
 [dependencies]
 # The disk side: APFS containers and the GPT (apfs/, lane R2).
 reims-apfs = { path = "apfs" }

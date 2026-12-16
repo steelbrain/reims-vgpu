@@ -714,7 +714,7 @@ void test_resource_id_chunks()
 	}
 	RgfxCreated none = ser.createTexture(desc);
 	CHECK(!none.posted && none.obj_id == 0 && none.resource_id == 0 && none.gpu_address == 0);
-	RgfxCreated noneFromBuffer = ser.createTextureFromBuffer(1, 0, 4, desc);
+	RgfxCreated noneFromBuffer = ser.createTextureFromBuffer(1, 0, 4, desc, {});
 	CHECK(!noneFromBuffer.posted && noneFromBuffer.resource_id == 0);
 	RgfxCreated noneFromSurface = ser.createTextureFromIOSurface(1, 0, 4, 0x55, 0, desc, 0, RgfxSurfaceFacts{});
 	CHECK(!noneFromSurface.posted && noneFromSurface.resource_id == 0);
@@ -1416,6 +1416,50 @@ void test_creates_with_no_address_post_nothing()
 	      pm.gpu_address == 0);
 }
 
+// A TEXTURE_DID_MODIFY_DATA is its struct alone, 24 bytes, as before the cause record, where the
+// kext did not take TEXTURE_CREATOR: so a host that offers no such bit (one built before it)
+// reads every such message the bundle sends as it always did, the texture's id after the header,
+// and the cause the caller gives goes nowhere. Where the kext took it, the cause follows at byte
+// 24 (RgfxModifiedTextureMessage). Where the host does not carry the message, nothing is posted.
+void test_texture_did_modify_data_names_its_cause_only_where_taken()
+{
+	TestRing ring(0x8000);
+	ring.setConsumerIdle(1); // the host is idle, so each post rings the doorbell
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	const RgfxTextureDidModifyDataCause cause = {RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION,
+	                                             RGFX_TEXTURE_CREATOR_TILED};
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+
+	CHECK(!ser.textureDidModifyData(0x41, cause));
+	CHECK(!ring.next(&h, &bytes));
+
+	ser.setCarriesTextureDidModifyData(true);
+	CHECK(ser.textureDidModifyData(0x41, cause));
+	auto plain = expectMessage<RgfxTextureDidModifyData>(ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
+	CHECK(plain.header.size == RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET && plain.obj_id == 0x41);
+	CHECK(!ring.next(&h, &bytes));
+
+	ser.setCarriesTextureCreator(true);
+	CHECK(ser.textureDidModifyData(0x42, cause));
+	auto named = expectMessage<RgfxModifiedTextureMessage>(ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
+	CHECK(named.modified.header.size ==
+	      RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET + sizeof(RgfxTextureDidModifyDataCause));
+	CHECK(named.modified.obj_id == 0x42);
+	CHECK(named.cause.cause == RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION &&
+	      named.cause.creator == RGFX_TEXTURE_CREATOR_TILED);
+	CHECK(!ring.next(&h, &bytes));
+
+	ser.setCarriesTextureCreator(false);
+	CHECK(ser.textureDidModifyData(0x43, cause));
+	CHECK(expectMessage<RgfxTextureDidModifyData>(ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA).obj_id ==
+	      0x43);
+	CHECK(!ring.next(&h, &bytes));
+}
+
 void test_lifecycle_messages()
 {
 	TestRing ring(0x8000);
@@ -1427,7 +1471,7 @@ void test_lifecycle_messages()
 	RgfxSerializer ser(writer, ids);
 
 	// Queue.
-	RgfxCreated q = ser.createQueue(0x20000, 0x30000, 0x1000, 0x1000, 2, 1);
+	RgfxCreated q = ser.createQueue(0x20000, 0x30000, 0x1000, 0x1000, 2, 1, 64);
 	CHECK(q.posted);
 	CHECK(q.obj_id == 1);
 	CHECK(q.seqno == 1); // the first message on the ring
@@ -1542,11 +1586,29 @@ void test_lifecycle_messages()
 	auto thm = expectMessage<RgfxTextureCreate>(ring, RGFX_CMD_TEXTURE_CREATE);
 	CHECK(thm.heap_obj_id == h.obj_id && thm.heap_offset == 0x400);
 
-	RgfxCreated tb = ser.createTextureFromBuffer(b.obj_id, 0x10, 7680, desc);
+	RgfxTextureFromBufferCreator tiled = {};
+	tiled.creator = RGFX_TEXTURE_CREATOR_TILED;
+	tiled.descriptor_storage_mode = 1; // Managed
+	tiled.flags = RGFX_TEXTURE_CREATOR_IN_HEAP;
+	RgfxCreated tb = ser.createTextureFromBuffer(b.obj_id, 0x10, 7680, desc, tiled);
 	CHECK(tb.posted);
 	auto tbm = expectMessage<RgfxTextureFromBuffer>(ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+	CHECK(tbm.header.size == sizeof(RgfxTextureFromBuffer)); // no creator: the kext took none
 	CHECK(tbm.buffer_obj_id == b.obj_id && tbm.offset == 0x10 && tbm.bytes_per_row == 7680);
 	CHECK(tbm.resource_id == tb.resource_id && tbm.desc.width == 1920);
+
+	// Where the kext took TEXTURE_CREATOR, the creator follows the struct, as given.
+	ser.setCarriesTextureCreator(true);
+	RgfxCreated tc = ser.createTextureFromBuffer(b.obj_id, 0x10, 7680, desc, tiled);
+	CHECK(tc.posted);
+	auto tcm = expectMessage<RgfxCreatorTextureMessage>(ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+	CHECK(tcm.texture.header.size == RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET + 8);
+	CHECK(tcm.texture.obj_id == tc.obj_id && tcm.texture.resource_id == tc.resource_id);
+	CHECK(tcm.texture.buffer_obj_id == b.obj_id && tcm.texture.bytes_per_row == 7680);
+	CHECK(tcm.creator.creator == RGFX_TEXTURE_CREATOR_TILED);
+	CHECK(tcm.creator.descriptor_storage_mode == 1);
+	CHECK(tcm.creator.flags == RGFX_TEXTURE_CREATOR_IN_HEAP);
+	ser.setCarriesTextureCreator(false);
 
 	// A view: the parent and shape as given, the ids picked.
 	RgfxTextureView v = {};
@@ -3636,9 +3698,10 @@ void test_held_buffers()
 	CHECK(pser.postHeldCreates());
 }
 
-// The other creates no one waits for that name no block, a Managed buffer's modified range, and
-// a no-copy buffer's escape note (posted only where the device takes it), held as a heap-placed
-// buffer is (RgfxSerializer::postUnwaited): each answered as made and held,
+// The other creates no one waits for that name no block (a device buffer, a texture, a view, a
+// Managed texture and buffer), a Managed buffer's modified range, and a no-copy buffer's escape
+// note (posted only where the device takes it), held as a heap-placed buffer is
+// (RgfxSerializer::postUnwaited): each answered as made and held,
 // in their order with the destroys, before anything posted after them; a commit's
 // postHeldCreates() answers false while any of them stays held, each on its own; a texture over
 // an IOSurface, which a present waits for, goes at once, behind the held; a writer that does not
@@ -3681,6 +3744,11 @@ void test_held_creates()
 			std::fprintf(stderr, "held alone: %s\n", what);
 		CHECK(alone);
 	};
+	heldAlone("device buffer", RGFX_CMD_BUFFER_CREATE, [&] {
+		RgfxCreated c = ser.createBuffer(0x1000, 0);
+		CHECK(c.posted && c.obj_id != 0 && c.gpu_address != 0 && c.seqno == 0);
+		return c.obj_id;
+	});
 	heldAlone("texture", RGFX_CMD_TEXTURE_CREATE, [&] {
 		RgfxCreated c = ser.createTexture(desc, RGFX_OBJ_NONE, 0, 256, 1024);
 		CHECK(c.posted && c.obj_id != 0 && c.resource_id != 0 && c.gpu_address != 0 && c.seqno == 0);
@@ -3724,19 +3792,21 @@ void test_held_creates()
 	CHECK(ser.bufferDidModifyRange(0x7a, 0, 16));
 	RgfxCreated m = ser.createManagedBuffer(a.obj_id, 256, 0x10, 0);
 	CHECK(ser.bufferEscaped(0x7d, RGFX_BUFFER_ESCAPED_ARGUMENT_ENCODER));
-	CHECK(t.posted && t.gpu_address == 0 && a.posted && v.posted && m.posted);
+	RgfxCreated d = ser.createBuffer(0x1000, 0);
+	CHECK(t.posted && t.gpu_address == 0 && a.posted && v.posted && m.posted && d.posted);
 	CHECK(log.calls.empty());
 	CHECK(ser.postHeldCreates());
 	CHECK(log.calls.size() == 1 && log.calls[0].batch);
-	CHECK(log.calls[0].objs ==
-	      std::vector<RgfxObjId>({0x101, t.obj_id, a.obj_id, v.obj_id, 0x7a, m.obj_id, 0x7d}));
+	CHECK(log.calls[0].objs == std::vector<RgfxObjId>({0x101, t.obj_id, a.obj_id, v.obj_id, 0x7a,
+	                                                   m.obj_id, 0x7d, d.obj_id}));
 	CHECK(log.calls[0].types == std::vector<uint32_t>({RGFX_CMD_OBJECT_DESTROY,
 	                                                   RGFX_CMD_TEXTURE_CREATE,
 	                                                   RGFX_CMD_BUFFER_AT_OFFSET,
 	                                                   RGFX_CMD_TEXTURE_VIEW,
 	                                                   RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
 	                                                   RGFX_CMD_MANAGED_BUFFER_CREATE,
-	                                                   RGFX_CMD_BUFFER_ESCAPED}));
+	                                                   RGFX_CMD_BUFFER_ESCAPED,
+	                                                   RGFX_CMD_BUFFER_CREATE}));
 
 	// A texture over an IOSurface goes at once, behind what is held.
 	log.calls.clear();
@@ -3761,7 +3831,82 @@ void test_held_creates()
 	CHECK(plain.calls.size() == 4 && !plain.calls[0].batch && !plain.calls[1].batch &&
 	      !plain.calls[2].batch && !plain.calls[3].batch);
 	CHECK(plain.calls[3].types == std::vector<uint32_t>({RGFX_CMD_BUFFER_ESCAPED}));
+	RgfxCreated pd = pser.createBuffer(0x1000, 0);
+	CHECK(pd.posted && pd.seqno != 0);
+	CHECK(plain.calls.size() == 5 && !plain.calls[4].batch &&
+	      plain.calls[4].types == std::vector<uint32_t>({RGFX_CMD_BUFFER_CREATE}));
 	CHECK(pser.postHeldCreates());
+}
+
+// Device buffers (RgfxSerializer::createBuffer), held as a heap-placed buffer is: N made take
+// a kext call for each 85 (48 bytes each, a call at most 4096), each the next 85 in their order,
+// where a writer that does not batch makes a call for each; one with no GPU address left is no
+// object, holding and posting nothing, and one that fits is made after it; with the kext taking
+// none, one is answered as made, held, the commit's answer false until the kext takes it, and
+// the one that needs the held gone to make room is refused at once, holding nothing more, its
+// address for the caller to give back (refused).
+void test_held_device_buffers()
+{
+	constexpr uint64_t kNever = 600ull * 1000000000;
+	static_assert(sizeof(RgfxBufferCreate) == 48, "a device buffer's create is 48 bytes");
+	KextLog log;
+	RgfxRingWriter writer(&kextSubmit, &log, 4096);
+	writer.setBatch(&kextSubmitBatch, 4096, kNever);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+
+	// 255 made: the 86th and the 171st post the 85 before them, a call each, and the commit
+	// posts the last 85.
+	std::vector<RgfxObjId> made;
+	for (int i = 0; i < 255; i++) {
+		RgfxCreated c = ser.createBuffer(0x1000, 0);
+		CHECK(c.posted && c.obj_id != 0 && c.gpu_address != 0 && c.seqno == 0);
+		made.push_back(c.obj_id);
+	}
+	CHECK(log.calls.size() == 2);
+	CHECK(ser.postHeldCreates());
+	CHECK(log.calls.size() == 3);
+	for (const KextLog::Call &call : log.calls)
+		CHECK(call.batch && call.objs.size() == 85 &&
+		      call.types == std::vector<uint32_t>(85, RGFX_CMD_BUFFER_CREATE));
+	CHECK(log.ring() == made);
+
+	// A writer that does not batch: a call each.
+	KextLog plain;
+	RgfxRingWriter direct(&kextSubmit, &plain, 4096);
+	RgfxSerializer pser(direct, ids);
+	for (int i = 0; i < 255; i++)
+		CHECK(pser.createBuffer(0x1000, 0).posted);
+	CHECK(plain.calls.size() == 255);
+
+	// No GPU address left: no object, nothing held or posted; one that fits is made after it.
+	log.calls.clear();
+	const RgfxCreated none = ser.createBuffer(RGFX_CONTEXT_VA_SPAN, 0);
+	CHECK(!none.posted && none.obj_id == 0 && none.gpu_address == 0);
+	CHECK(ser.postHeldCreates() && log.calls.empty());
+	const RgfxCreated fits = ser.createBuffer(0x1000, 0);
+	CHECK(fits.posted && fits.obj_id != 0 && fits.gpu_address != 0 && log.calls.empty());
+	CHECK(ser.postHeldCreates());
+	CHECK(log.calls.size() == 1 && log.calls[0].objs == std::vector<RgfxObjId>({fits.obj_id}));
+
+	// The kext takes none: made and held, the commit's answer false; 84 more fill the call, and
+	// the next, which needs them gone first, is refused at once; once the kext takes them, the
+	// 85 go in one call, the first made first.
+	log.calls.clear();
+	log.batchTakes = 0;
+	const RgfxCreated first = ser.createBuffer(0x1000, 0);
+	CHECK(first.posted && first.obj_id != 0 && log.calls.empty());
+	CHECK(!ser.postHeldCreates());
+	for (int i = 0; i < 84; i++)
+		CHECK(ser.createBuffer(0x1000, 0).posted);
+	const RgfxCreated past = ser.createBuffer(0x1000, 0);
+	CHECK(!past.posted && past.obj_id != 0 && past.gpu_address != 0);
+	CHECK(ser.refused(past));
+	CHECK(log.calls.empty());
+	log.batchTakes = UINT32_MAX;
+	CHECK(ser.postHeldCreates());
+	CHECK(log.calls.size() == 1 && log.calls[0].objs.size() == 85 &&
+	      log.calls[0].objs[0] == first.obj_id);
 }
 
 // A commit's postHeldCreates() counts only what the route refused of the held it posted: a
@@ -5949,6 +6094,7 @@ int main(int argc, char **argv)
 	test_feature_profile_for_guest();
 	test_archive_file();
 	test_lifecycle_messages();
+	test_texture_did_modify_data_names_its_cause_only_where_taken();
 	test_managed_buffers_at_their_copies();
 	test_creates_with_no_address_post_nothing();
 	test_library_message();
@@ -5979,6 +6125,7 @@ int main(int argc, char **argv)
 	test_give_backs_wait_for_the_buffers_committed_before();
 	test_the_context_s_end_runs_the_give_backs_held();
 	test_held_buffers();
+	test_held_device_buffers();
 	test_held_creates();
 	rgfxRunFairShare(argv[0], "--fair-share", "held-since-the-post-is-not-counted");
 	test_library_key();

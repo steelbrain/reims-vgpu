@@ -60,13 +60,6 @@ enum Command {
         #[arg(long, value_parser = parse_hex)]
         ecid: Option<u64>,
     },
-    /// After a VM's first boot: macOS makes its Data volume at that boot and resets the VM, which
-    /// then doesn't start; this makes it bootable again, for Setup Assistant, or, where that boot
-    /// failed or left its request for the Data volume behind, ready for one more first boot.
-    FinishEacs {
-        /// The VM's directory.
-        dir: PathBuf,
-    },
     /// Download the IPSW of the current macOS from Apple, or find it downloaded, and print its
     /// path. Apple offers only the current release: another is restored from an IPSW you have.
     /// A download that stops is continued by the next.
@@ -101,14 +94,6 @@ fn main() -> Result<()> {
             disk_gib,
             ecid,
         } => restore(ipsw, dir, disk_gib, ecid),
-        Command::FinishEacs { dir } => {
-            reims_restore::pipeline::finish_eacs(&dir)?;
-            println!(
-                "{} is ready for its next boot, to Setup Assistant",
-                dir.display()
-            );
-            Ok(())
-        }
         Command::Download { version, cache } => download(&version, cache),
         Command::List { cache } => list(cache),
     }
@@ -156,12 +141,11 @@ fn restore(ipsw: PathBuf, dir: PathBuf, disk_gib: u64, ecid: Option<u64>) -> Res
         done.ecid
     );
     println!(
-        "macOS {} makes its Data volume at the VM's first boot, then resets the VM, which \
-         then doesn't start. Once it has, run `reims-restore finish-eacs {}`. Where it says the \
-         VM needs one more first boot, boot it again and finish again; once it finishes, the \
-         next boot goes to Setup Assistant.",
-        done.version,
-        job.dir.display()
+        "macOS {} makes its Data volume at the VM's first boot, then resets the VM, which then \
+         doesn't start until that boot is finished (pipeline::finish_eacs). reims-ctl runs and \
+         finishes that boot as it starts a VM it made: `reims-ctl create NAME --ipsw IPSW` \
+         makes one.",
+        done.version
     );
     Ok(())
 }

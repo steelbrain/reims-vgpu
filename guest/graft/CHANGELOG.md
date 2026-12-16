@@ -5,6 +5,26 @@ Each release of Graft, newest first. A version is the kext's
 that lists `ai.aneesiqbal.graft` 0.1.0 in its `OSBundleLibraries` loads with
 each later release that keeps it.
 
+## 0.4.1
+
+**Upgrading**
+
+- An arm64 synthesized display rebuilds against this release's SDK to bind on
+  macOS 27.3. A display built against an earlier SDK still binds where it did
+  before, and Graft refuses it by name on 27.3. The kexts do not change, and
+  Graft still declares `OSBundleCompatibleVersion` 0.1.0.
+- The arm64 boot firmware hands over nothing new.
+
+**The SDK**
+
+- The `IOMobileFramebufferLegacy` stand-in reserves twice the room for the live
+  class's fields. On macOS 27.3 the live class outgrew the old reserve, so Graft
+  refused a synthesized display's bind by name, as it does wherever the live
+  class is larger than the reserve. The reserve now covers 27.3 with room for
+  several releases of growth. Every other count and table Graft checks at bind
+  is unchanged from macOS 27.2.1, and the stand-in's symbols are the same on
+  macOS 13.6 to 27.3.
+
 ## 0.4.0
 
 **Upgrading**

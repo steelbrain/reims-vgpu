@@ -64,6 +64,14 @@ int main()
 	check(rgfxLatencyPercentile(m, 500) <= 20000 + 20000 / 8, "p50 is the fast ones'");
 	check(rgfxLatencyPercentile(m, 999) == 4000000, "the slow one is past p99");
 
+	// A timed count: how many, the time in all and the longest.
+	RgfxTimedCount c = {};
+	rgfxTimedNote(c, 300);
+	rgfxTimedNote(c, 5000000);
+	rgfxTimedNote(c, 0);
+	rgfxTimedNote(c, 700);
+	check(c.count == 4 && c.ns == 5001000 && c.maxNs == 5000000, "a timed count's sum and most");
+
 	std::printf("latency_test: OK (%d checks)\n", checks);
 	return 0;
 }

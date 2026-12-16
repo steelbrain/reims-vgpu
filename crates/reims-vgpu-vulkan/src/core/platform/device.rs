@@ -90,6 +90,9 @@ pub struct Settled {
     pub quiet: std::time::Duration,
 }
 
+/// Metal's `maxCommandBufferCount` of a queue made by `newCommandQueue`: 64.
+pub const METAL_MAX_COMMAND_BUFFER_COUNT: u32 = 64;
+
 /// `id<MTLDevice>` (`id<MTLDeviceSPI>`).
 pub trait GpuDevice<P: Platform>: Handle {
     /// sel: allowLibrariesFromOtherPlatforms SPI
@@ -316,6 +319,28 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// queue between command queues answers `new_command_queue`'s queue. Never nil-checked; a raise
     /// inside it dies at the call, as one inside `newCommandQueue` does.
     fn new_command_queue_unshared(&self) -> Option<P::CommandQueue>;
+    /// sel: newCommandQueueWithMaxCommandBufferCount:
+    /// A queue that holds `max_command_buffer_count` command buffers made and not completed, where
+    /// [`new_command_queue`](GpuDevice::new_command_queue)'s holds
+    /// [`METAL_MAX_COMMAND_BUFFER_COUNT`]: its `commandBuffer` waits while it holds that many. Nil
+    /// where the platform refuses the count, as the Vulkan platform's runtime refuses 0. Made so:
+    /// each of the guest's queues, which holds the count the guest's queue holds and room for the
+    /// host's own command buffers on it besides. Never nil-checked; a raise inside it dies at the
+    /// call, as one inside `newCommandQueue` does.
+    fn new_command_queue_with_max_command_buffer_count(
+        &self,
+        max_command_buffer_count: u32,
+    ) -> Option<P::CommandQueue>;
+    /// No Metal counterpart: a queue as
+    /// [`new_command_queue_unshared`](GpuDevice::new_command_queue_unshared)'s, which holds
+    /// `max_command_buffer_count` command buffers as
+    /// [`new_command_queue_with_max_command_buffer_count`](GpuDevice::new_command_queue_with_max_command_buffer_count)'s
+    /// does. Made so: WindowServer's in the graphics lane (`RGFX_QUEUE_UNSHARED`). Never
+    /// nil-checked; a raise inside it dies at the call.
+    fn new_command_queue_unshared_with_max_command_buffer_count(
+        &self,
+        max_command_buffer_count: u32,
+    ) -> Option<P::CommandQueue>;
     /// No Metal counterpart: how many times the platform recovered the device's GPU so far, its
     /// lost device made again behind the same device object (the Vulkan platform's runtime makes
     /// a new `VkDevice`, `device-recovered`). The textures, pipelines and pooled buffers made

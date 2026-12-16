@@ -24,60 +24,62 @@ use sdl3_sys::everything::{
 };
 
 /// How many round trips of the queue the feedback's `done` is waited for.
-const ROUND_TRIPS: usize = 4;
+pub(super) const ROUND_TRIPS: usize = 4;
 
 /// The lowest version of `zwp_linux_dmabuf_v1` that gives a surface's feedback.
-const FEEDBACK_VERSION: u32 = 4;
+pub(super) const FEEDBACK_VERSION: u32 = 4;
 
 /// `wl_message`.
 #[repr(C)]
-struct Message {
-    name: *const c_char,
-    signature: *const c_char,
-    types: *const *const Interface,
+pub(super) struct Message {
+    pub(super) name: *const c_char,
+    pub(super) signature: *const c_char,
+    pub(super) types: *const *const Interface,
 }
 
 /// `wl_interface`.
 #[repr(C)]
-struct Interface {
-    name: *const c_char,
-    version: c_int,
-    method_count: c_int,
-    methods: *const Message,
-    event_count: c_int,
-    events: *const Message,
+pub(super) struct Interface {
+    pub(super) name: *const c_char,
+    pub(super) version: c_int,
+    pub(super) method_count: c_int,
+    pub(super) methods: *const Message,
+    pub(super) event_count: c_int,
+    pub(super) events: *const Message,
 }
 
 /// `wl_array`.
 #[repr(C)]
-struct Array {
-    size: usize,
-    alloc: usize,
-    data: *mut c_void,
+pub(super) struct Array {
+    pub(super) size: usize,
+    pub(super) alloc: usize,
+    pub(super) data: *mut c_void,
 }
 
 /// `union wl_argument`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) union Argument {
+    pub(super) i: i32,
     pub(super) u: u32,
     pub(super) s: *const c_char,
     pub(super) o: *mut c_void,
+    pub(super) h: i32,
 }
 
 /// A table of the protocol's own, which libwayland-client reads only: shared between threads as
 /// it is.
 #[repr(transparent)]
-struct Table<T>(T);
+pub(super) struct Table<T>(pub(super) T);
 
 // SAFETY: the tables hold pointers to static strings and to other tables, never written.
 unsafe impl<T> Sync for Table<T> {}
 
 /// Types for the arguments of a message that names no interface of its own.
-static NO_TYPES: Table<[*const Interface; 4]> = Table([std::ptr::null(); 4]);
+pub(super) static NO_TYPES: Table<[*const Interface; 4]> = Table([std::ptr::null(); 4]);
 
 /// `zwp_linux_dmabuf_v1`'s requests (only `destroy` and `get_surface_feedback` are made).
-static DMABUF_METHODS: Table<[Message; 4]> = Table([
+pub(super) static DMABUF_METHODS: Table<[Message; 4]> = Table([
     Message {
         name: c"destroy".as_ptr(),
         signature: c"".as_ptr(),
@@ -115,7 +117,7 @@ static DMABUF_EVENTS: Table<[Message; 2]> = Table([
 ]);
 
 /// `zwp_linux_dmabuf_v1`.
-static DMABUF: Table<Interface> = Table(Interface {
+pub(super) static DMABUF: Table<Interface> = Table(Interface {
     name: c"zwp_linux_dmabuf_v1".as_ptr(),
     version: FEEDBACK_VERSION as c_int,
     method_count: 4,
@@ -175,7 +177,7 @@ static FEEDBACK_EVENTS: Table<[Message; 7]> = Table([
 ]);
 
 /// `zwp_linux_dmabuf_feedback_v1`.
-static FEEDBACK: Table<Interface> = Table(Interface {
+pub(super) static FEEDBACK: Table<Interface> = Table(Interface {
     name: c"zwp_linux_dmabuf_feedback_v1".as_ptr(),
     version: FEEDBACK_VERSION as c_int,
     method_count: 1,
@@ -184,29 +186,30 @@ static FEEDBACK: Table<Interface> = Table(Interface {
     events: FEEDBACK_EVENTS.0.as_ptr(),
 });
 
-/// The calls of libwayland-client this module makes.
-struct Client {
-    create_queue: ProxyToProxy,
-    queue_destroy: OfProxy,
-    create_wrapper: ProxyToProxy,
-    wrapper_destroy: OfProxy,
-    set_queue: SetQueue,
-    marshal: Marshal,
-    add_listener: AddListener,
-    roundtrip_queue: RoundtripQueue,
-    proxy_destroy: OfProxy,
-    proxy_version: ProxyVersion,
-    registry: *const Interface,
+/// The calls of libwayland-client this module makes, and `wl_registry`'s interface, the
+/// library's own; the window's plane (`super::plane`) looks up the rest of what it makes itself.
+pub(super) struct Client {
+    pub(super) create_queue: ProxyToProxy,
+    pub(super) queue_destroy: OfProxy,
+    pub(super) create_wrapper: ProxyToProxy,
+    pub(super) wrapper_destroy: OfProxy,
+    pub(super) set_queue: SetQueue,
+    pub(super) marshal: Marshal,
+    pub(super) add_listener: AddListener,
+    pub(super) roundtrip_queue: RoundtripQueue,
+    pub(super) proxy_destroy: OfProxy,
+    pub(super) proxy_version: ProxyVersion,
+    pub(super) registry: *const Interface,
 }
 
 /// `wl_display_create_queue` and `wl_proxy_create_wrapper`.
-type ProxyToProxy = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+pub(super) type ProxyToProxy = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 /// `wl_event_queue_destroy`, `wl_proxy_wrapper_destroy` and `wl_proxy_destroy`.
-type OfProxy = unsafe extern "C" fn(*mut c_void);
+pub(super) type OfProxy = unsafe extern "C" fn(*mut c_void);
 /// `wl_proxy_set_queue`.
-type SetQueue = unsafe extern "C" fn(*mut c_void, *mut c_void);
+pub(super) type SetQueue = unsafe extern "C" fn(*mut c_void, *mut c_void);
 /// `wl_proxy_marshal_array_flags`.
-type Marshal = unsafe extern "C" fn(
+pub(super) type Marshal = unsafe extern "C" fn(
     *mut c_void,
     u32,
     *const Interface,
@@ -215,49 +218,62 @@ type Marshal = unsafe extern "C" fn(
     *mut Argument,
 ) -> *mut c_void;
 /// `wl_proxy_add_listener`.
-type AddListener = unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> c_int;
+pub(super) type AddListener =
+    unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> c_int;
 /// `wl_display_roundtrip_queue`.
-type RoundtripQueue = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+pub(super) type RoundtripQueue = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
 /// `wl_proxy_get_version`.
-type ProxyVersion = unsafe extern "C" fn(*mut c_void) -> u32;
+pub(super) type ProxyVersion = unsafe extern "C" fn(*mut c_void) -> u32;
 
-// SAFETY: function pointers and the library's own `wl_registry_interface`, never written.
+// SAFETY: function pointers and the library's own interfaces, never written.
 unsafe impl Send for Client {}
 // SAFETY: as above.
 unsafe impl Sync for Client {}
 
 /// `wl_display.get_registry`'s opcode.
-const GET_REGISTRY: u32 = 1;
+pub(super) const GET_REGISTRY: u32 = 1;
 /// `wl_registry.bind`'s opcode.
-const BIND: u32 = 0;
+pub(super) const BIND: u32 = 0;
 /// `zwp_linux_dmabuf_v1.get_surface_feedback`'s opcode.
-const GET_SURFACE_FEEDBACK: u32 = 3;
+pub(super) const GET_SURFACE_FEEDBACK: u32 = 3;
 /// The `destroy` requests' opcode, of both interfaces.
-const DESTROY: u32 = 0;
+pub(super) const DESTROY: u32 = 0;
 /// `WL_MARSHAL_FLAG_DESTROY`.
-const MARSHAL_DESTROY: u32 = 1;
+pub(super) const MARSHAL_DESTROY: u32 = 1;
+
+/// libwayland-client, the library SDL opened for Wayland, opened again by its name, which answers
+/// the same library: `None` where it is not loaded and cannot be. It stays loaded for the process,
+/// as SDL's own opening keeps it.
+pub(super) fn library() -> Option<Library> {
+    // SAFETY: a library name; the handle is never closed.
+    let lib = unsafe {
+        libc::dlopen(
+            c"libwayland-client.so.0".as_ptr(),
+            libc::RTLD_NOW | libc::RTLD_LOCAL,
+        )
+    };
+    (!lib.is_null()).then_some(Library(lib))
+}
+
+/// An open handle of libwayland-client ([`library`]).
+pub(super) struct Library(*mut c_void);
+
+impl Library {
+    /// The library's symbol `name`; `None` where it has none.
+    pub(super) fn symbol(&self, name: &CStr) -> Option<*mut c_void> {
+        // SAFETY: a live handle and a symbol name.
+        let p = unsafe { libc::dlsym(self.0, name.as_ptr()) };
+        (!p.is_null()).then_some(p)
+    }
+}
 
 /// libwayland-client's calls, looked up once: `None` where the library or any call is missing.
-fn client() -> Option<&'static Client> {
+pub(super) fn client() -> Option<&'static Client> {
     static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            // SAFETY: the library SDL opened for Wayland, opened again by its name; it stays
-            // loaded for the process, as SDL's own opening keeps it.
-            let lib = unsafe {
-                libc::dlopen(
-                    c"libwayland-client.so.0".as_ptr(),
-                    libc::RTLD_NOW | libc::RTLD_LOCAL,
-                )
-            };
-            if lib.is_null() {
-                return None;
-            }
-            let sym = |name: &CStr| {
-                // SAFETY: a live handle and a symbol name.
-                let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
-                (!p.is_null()).then_some(p)
-            };
+            let lib = library()?;
+            let sym = |name: &CStr| lib.symbol(name);
             // SAFETY: each symbol is libwayland-client's call of that name, of the C type it is
             // read as here (wayland-client-core.h).
             unsafe {

@@ -170,6 +170,7 @@ use super::d3d12::{
     Guid, Handle, Hresult, IID_ID3D12_COMMAND_QUEUE, IID_ID3D12_FENCE, LetGo, QUEUE_SIGNAL,
     SharedTexture, WAIT_OBJECT_0, WaitForSingleObject, adapter_of, check, guid, system_function,
 };
+use super::removed::{Kind, Listed};
 
 const IID_ID3D11_ON12_DEVICE: Guid = guid(
     0x8561_1e73,
@@ -532,6 +533,10 @@ enum Submitted {
 
 /// A [`PlaneDraw`]'s objects.
 struct State {
+    /// The places of its Direct3D 11 devices, the one over Direct3D 12 and the native one,
+    /// among the devices a Vulkan device's loss asks why they were removed (`super::removed`):
+    /// first, so that they leave before the devices' references go.
+    _listed: [Listed; 2],
     /// The Direct3D 12 device the draws run on, which opens the pool textures.
     d3d12: Device,
     /// Its direct queue, which the Direct3D 11 device records onto, and which signals nothing
@@ -799,6 +804,10 @@ impl PlaneDraw {
         let queue = direct_queue(&d3d12.device)?;
         let (device, context, on12) = on12_device(&d3d12.device, &queue)?;
         let (native, native_context) = native_device(luid)?;
+        let listed = [
+            Listed::new(Kind::D3d11On12, luid, &device),
+            Listed::new(Kind::D3d11, luid, &native),
+        ];
         for (name, device) in [
             ("the D3D11On12 device", &device),
             ("the native one", &native),
@@ -837,6 +846,7 @@ impl PlaneDraw {
             device: device.query(&IID_ID3D11_DEVICE1, "ID3D11Device1")?,
         };
         let mut state = State {
+            _listed: listed,
             d3d12,
             queue,
             device,
@@ -1065,21 +1075,18 @@ impl PlaneDraw {
     /// was not removed, for a test's failure to name.
     #[cfg(test)]
     fn removed_reasons(&self) -> String {
-        const DEVICE_GET_DEVICE_REMOVED_REASON: usize = 39;
         let state = self.state.lock();
-        let d3d11 = |device: &Com| {
-            // SAFETY: the method is ID3D11Device's `GetDeviceRemovedReason`.
-            unsafe {
-                let reason: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                    device.method(DEVICE_GET_DEVICE_REMOVED_REASON);
-                reason(device.raw()).cast_unsigned()
-            }
+        let d3d11 = |kind, device: &Com| {
+            // SAFETY: the device is the draws', alive while their state is held, an
+            // `ID3D11Device` of `kind`.
+            let reason = unsafe { super::removed::removed_reason(kind, device.raw()) };
+            reason.cast_unsigned()
         };
         format!(
             "removed reasons: Direct3D 12 {:#010x}, D3D11On12 {:#010x}, native {:#010x}",
             state.d3d12.removed_reason().cast_unsigned(),
-            d3d11(&state.device),
-            d3d11(&state.native)
+            d3d11(Kind::D3d11On12, &state.device),
+            d3d11(Kind::D3d11, &state.native)
         )
     }
 

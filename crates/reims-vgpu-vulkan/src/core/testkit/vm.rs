@@ -95,18 +95,35 @@ struct Alias {
     dst_off: u64,
     src: Arc<RawRegion>,
     src_off: u64,
+    /// Its bytes.
+    len: u64,
+    /// Its bytes as last synced; none for an alias of mappings alone
+    /// ([`FakeVm::set_mappings_alone`]), whose two sides are never copied.
     shadow: Vec<u8>,
+    /// It lies in a view through dma-bufs ([`Through`]), whose mappings count for it.
+    through: bool,
 }
 
 impl Alias {
     fn len(&self) -> u64 {
-        self.shadow.len().to_u64()
+        self.len
+    }
+
+    /// Whether it lies inside the view through dma-bufs `through`.
+    fn inside(&self, through: &Through) -> bool {
+        let end = through.dst_off.saturating_add(through.len);
+        Arc::ptr_eq(&self.dst, &through.dst)
+            && through.dst_off <= self.dst_off
+            && self.dst_off.saturating_add(self.len) <= end
     }
 
     /// Copies each byte changed on one side since the last sync to the other (the destination
-    /// wins when both changed).
+    /// wins when both changed); nothing for an alias of mappings alone.
     fn sync(&mut self) {
         let n = self.len();
+        if self.shadow.len().to_u64() != n {
+            return;
+        }
         let (Some(d), Some(s)) = (
             self.dst.read_vec(self.dst_off, n),
             self.src.read_vec(self.src_off, n),
@@ -137,12 +154,30 @@ impl Alias {
     }
 }
 
+/// A view mapped as Linux maps one through dma-bufs ([`FakeVm::set_views_through`]): its `len`
+/// bytes at `dst_off` of `dst`, whose remaps count as `mappings` in all.
+#[derive(Debug)]
+struct Through {
+    dst: Arc<RawRegion>,
+    dst_off: u64,
+    len: u64,
+    mappings: u64,
+}
+
+impl Through {
+    fn overlaps_dst(&self, region: &Arc<RawRegion>, off: u64, len: u64) -> bool {
+        Arc::ptr_eq(&self.dst, region)
+            && off < self.dst_off.saturating_add(self.len)
+            && self.dst_off < off.saturating_add(len)
+    }
+}
+
 #[derive(Debug, Default)]
 struct VmState {
     areas: Vec<Area>,
     aliases: Vec<Alias>,
-    /// What [`HostVm::idle_views_leave`] answers ([`FakeVm::set_idle_views_leave`]).
-    idle_views_leave: Option<u64>,
+    /// The views mapped through dma-bufs ([`FakeVm::set_views_through`]).
+    throughs: Vec<Through>,
     /// What [`HostVm::view_room`] answers ([`FakeVm::set_view_room`]).
     view_room: Option<u64>,
     /// The budget [`HostVm::view_room`] answers the room under, less the remaps live, where no
@@ -151,6 +186,10 @@ struct VmState {
     /// What [`HostVm::view_mappings`] answers for the view at each first byte, in place of its
     /// remaps ([`FakeVm::set_view_mappings`]).
     view_mappings: std::collections::BTreeMap<u64, u64>,
+    /// The runs a dma-buf holds, for views the room does not hold ([`FakeVm::set_views_through`]).
+    views_through: Option<u64>,
+    /// Remaps map nothing but their mappings ([`FakeVm::set_mappings_alone`]).
+    mappings_alone: bool,
 }
 
 impl VmState {
@@ -165,6 +204,34 @@ impl VmState {
         for a in &mut self.aliases {
             a.sync();
         }
+    }
+
+    /// Forgets the remaps and the views through dma-bufs whose destination meets the `len` bytes
+    /// at `off` of `region`, which a map over them or their unmap ends.
+    fn unmap_dst(&mut self, region: &Arc<RawRegion>, off: u64, len: u64) {
+        self.aliases.retain(|al| !al.overlaps_dst(region, off, len));
+        self.throughs.retain(|t| !t.overlaps_dst(region, off, len));
+    }
+
+    /// The mappings of the remaps `meets` takes, a mapping each, those of a view through
+    /// dma-bufs counted as that view's ([`Through`]), which `meets` takes by its destination.
+    fn mappings(&self, meets: impl Fn(&Arc<RawRegion>, u64, u64) -> bool) -> u64 {
+        let alone = (self.aliases.iter())
+            .filter(|a| !a.through && meets(&a.dst, a.dst_off, a.len()))
+            .count()
+            .to_u64();
+        let through: u64 = (self.throughs.iter())
+            .filter(|t| meets(&t.dst, t.dst_off, t.len))
+            .map(|t| t.mappings)
+            .sum();
+        alone.saturating_add(through)
+    }
+
+    /// [`HostVm::view_room`]'s answer.
+    fn room(&self) -> Option<u64> {
+        let live = || self.mappings(|_, _, _| true);
+        self.view_room
+            .or_else(|| self.view_budget.map(|budget| budget.saturating_sub(live())))
     }
 }
 
@@ -190,12 +257,6 @@ impl FakeVm {
         }
     }
 
-    /// Has [`HostVm::idle_views_leave`] answer `mappings` from now on (`None` at first, as
-    /// Mach's).
-    pub fn set_idle_views_leave(&self, mappings: Option<u64>) {
-        self.state.lock().idle_views_leave = mappings;
-    }
-
     /// Has [`HostVm::view_room`] answer `mappings` from now on (`None` at first, as Mach's).
     pub fn set_view_room(&self, mappings: Option<u64>) {
         self.state.lock().view_room = mappings;
@@ -206,6 +267,24 @@ impl FakeVm {
     /// Linux's budget counts views' runs (`None` at first, as Mach's).
     pub fn set_view_budget(&self, mappings: Option<u64>) {
         self.state.lock().view_budget = mappings;
+    }
+
+    /// From now on, has each view of more than one run that the room does not hold, less than
+    /// its runs and one mapping at each end ([`HostVm::view_room`], as Linux's budget weighs a
+    /// view), mapped as Linux maps such a view through dma-bufs of its pages where a device's
+    /// imports need its pages mapped from their files: its remaps count as a mapping per `runs` of
+    /// them, as each dma-buf holds that many runs ([`HostVm::view_mappings`]). `None`, the
+    /// default, counts a mapping a run whatever the room.
+    pub fn set_views_through(&self, runs: Option<u64>) {
+        self.state.lock().views_through = runs;
+    }
+
+    /// From now on, `true` has each remap map nothing but its mapping: its two sides are neither
+    /// copied nor kept coherent ([`FakeVm::sync`]), for a test that counts the mappings of many
+    /// views, whose every call would otherwise read each remap whole. `false`, the default, keeps
+    /// them coherent.
+    pub fn set_mappings_alone(&self, alone: bool) {
+        self.state.lock().mappings_alone = alone;
     }
 
     /// Has [`HostVm::view_mappings`] answer `mappings` for the view whose first byte is `at`, as
@@ -362,7 +441,7 @@ impl HostVm for FakeVm {
             Some(a) => a.region.clone(),
             None => return Err(KERN_INVALID_ADDRESS),
         };
-        g.aliases.retain(|al| !al.overlaps_dst(&region, off, len));
+        g.unmap_dst(&region, off, len);
         if let Some(a) = g.areas.get_mut(i) {
             let _ = a.region.zero(off, len);
             for p in a.pages(off, len) {
@@ -408,12 +487,15 @@ impl HostVm for FakeVm {
             Some(a) => a.region.clone(),
             None => return Err(KERN_INVALID_ADDRESS),
         };
-        g.aliases
-            .retain(|al| !al.overlaps_dst(&dst_region, doff, len));
-        if !copy_between(&src_region, soff, &dst_region, doff, len) {
-            return Err(KERN_INVALID_ADDRESS);
-        }
-        let shadow = src_region.read_vec(soff, len).ok_or(KERN_INVALID_ADDRESS)?;
+        g.unmap_dst(&dst_region, doff, len);
+        let shadow = if g.mappings_alone {
+            Vec::new()
+        } else {
+            if !copy_between(&src_region, soff, &dst_region, doff, len) {
+                return Err(KERN_INVALID_ADDRESS);
+            }
+            src_region.read_vec(soff, len).ok_or(KERN_INVALID_ADDRESS)?
+        };
         if let Some(a) = g.areas.get_mut(di) {
             for p in a.pages(doff, len) {
                 if let (Some(m), Some(pr)) = (a.mapped.get_mut(p), a.prot.get_mut(p)) {
@@ -427,9 +509,53 @@ impl HostVm for FakeVm {
             dst_off: doff,
             src: src_region,
             src_off: soff,
+            len,
             shadow,
+            through: false,
         });
         Ok(dst)
+    }
+
+    /// The remaps one at a time, as Mach's; where views through dma-bufs are set
+    /// ([`FakeVm::set_views_through`]) and the room does not hold a view of more than one run, its
+    /// remaps then count as that view's mappings, a mapping per the runs a dma-buf holds.
+    fn remap_runs_shared_overwrite(
+        &self,
+        dst: HostAddr,
+        runs: &[(HostAddr, u64)],
+    ) -> Result<(), (usize, KernReturn)> {
+        let through = {
+            let g = self.state.lock();
+            let needed = runs.len().to_u64().saturating_add(2);
+            (g.views_through)
+                .filter(|_| runs.len() > 1)
+                .filter(|_| g.room().is_some_and(|room| room < needed))
+        };
+        let mut at = dst;
+        for (i, &(src, len)) in runs.iter().enumerate() {
+            self.remap_shared_overwrite(at, src, len)
+                .map_err(|kr| (i, kr))?;
+            at = at.wrapping_add(len);
+        }
+        if let Some(per) = through {
+            let len = (at.addr() - dst.addr()).to_u64();
+            let mut g = self.state.lock();
+            let found =
+                (g.find(dst, len)).and_then(|(i, off)| Some((g.areas.get(i)?.region.clone(), off)));
+            if let Some((region, dst_off)) = found {
+                let through = Through {
+                    dst: region,
+                    dst_off,
+                    len,
+                    mappings: runs.len().to_u64().div_ceil(per.max(1)),
+                };
+                for alias in &mut g.aliases {
+                    alias.through |= alias.inside(&through);
+                }
+                g.throughs.push(through);
+            }
+        }
+        Ok(())
     }
 
     fn protect_max(&self, addr: HostAddr, len: u64, prot: VmProt) -> Result<(), KernReturn> {
@@ -477,7 +603,7 @@ impl HostVm for FakeVm {
             Some(a) => a.region.clone(),
             None => return KernReturn::SUCCESS,
         };
-        g.aliases.retain(|al| !al.overlaps_dst(&region, off, len));
+        g.unmap_dst(&region, off, len);
         if let Some(a) = g.areas.get_mut(i) {
             for p in a.pages(off, len) {
                 if let Some(m) = a.mapped.get_mut(p) {
@@ -488,24 +614,18 @@ impl HostVm for FakeVm {
         KernReturn::SUCCESS
     }
 
-    /// As set ([`FakeVm::set_idle_views_leave`]); unlogged, as no Mach call answers it.
-    fn idle_views_leave(&self) -> Option<u64> {
-        self.state.lock().idle_views_leave
-    }
-
     /// As set ([`FakeVm::set_view_room`]), else the room under the budget set
-    /// ([`FakeVm::set_view_budget`]); unlogged, as no Mach call answers it.
+    /// ([`FakeVm::set_view_budget`]), less the remaps live, a view through dma-bufs counted as its
+    /// mappings ([`FakeVm::set_views_through`]); unlogged, as no Mach call answers it.
     fn view_room(&self) -> Option<u64> {
-        let g = self.state.lock();
-        let live = || g.aliases.len().to_u64();
-        g.view_room
-            .or_else(|| g.view_budget.map(|budget| budget.saturating_sub(live())))
+        self.state.lock().room()
     }
 
     /// Where a view room or a budget is set ([`FakeVm::set_view_room`],
     /// [`FakeVm::set_view_budget`]), as views' mappings are counted there: what
     /// [`FakeVm::set_view_mappings`] set for a view at `at`, else the remaps whose destination
-    /// meets its `len` bytes, a mapping each; unlogged, as no Mach call answers it.
+    /// meets its `len` bytes, a mapping each, a view through dma-bufs counted as its mappings
+    /// ([`FakeVm::set_views_through`]); unlogged, as no Mach call answers it.
     fn view_mappings(&self, at: HostAddr, len: u64) -> Option<u64> {
         let g = self.state.lock();
         g.view_room.or(g.view_budget)?;
@@ -517,12 +637,10 @@ impl HostVm for FakeVm {
         };
         let region = &g.areas.get(i)?.region;
         let end = off.saturating_add(len);
-        let meets = |a: &&Alias| {
-            Arc::ptr_eq(&a.dst, region)
-                && a.dst_off < end
-                && off < a.dst_off.saturating_add(a.len())
+        let meets = |dst: &Arc<RawRegion>, dst_off: u64, dst_len: u64| {
+            Arc::ptr_eq(dst, region) && dst_off < end && off < dst_off.saturating_add(dst_len)
         };
-        Some(g.aliases.iter().filter(meets).count().to_u64())
+        Some(g.mappings(meets))
     }
 }
 
@@ -629,6 +747,41 @@ mod tests {
             Err((1, KERN_INVALID_ADDRESS))
         );
         assert_eq!(vm.read(dst, 4).unwrap(), 0xau32.to_le_bytes());
+    }
+
+    /// With views through dma-bufs set, a view of runs the room holds counts a mapping a run, and
+    /// one it does not hold a mapping per the runs a dma-buf holds, which its unmap gives back;
+    /// with mappings alone, a remap's two sides are not copied
+    #[test]
+    fn a_view_the_room_does_not_hold_counts_as_through_dma_bufs() {
+        let (vm, _, _) = vm();
+        let ram = GuestRam::with_range(0x1000_0000, 16 * PAGE_SIZE).unwrap();
+        vm.adopt(&ram);
+        ram.write_u32(0x1000_0000, 0xa);
+        let host = |page: u64| ram.host_addr(0x1000_0000 + page * PAGE_SIZE).unwrap();
+        // Five runs, apart.
+        let runs: Vec<_> = (0..5).map(|i| (host(2 * i), PAGE_SIZE)).collect();
+        vm.set_view_budget(Some(10));
+        vm.set_views_through(Some(2));
+        vm.set_mappings_alone(true);
+        // Seven mappings asked of ten: a mapping a run.
+        let held = vm.allocate_anywhere(5 * PAGE_SIZE).unwrap();
+        assert_eq!(vm.remap_runs_shared_overwrite(held, &runs), Ok(()));
+        assert_eq!(vm.view_room(), Some(5));
+        assert_eq!(vm.view_mappings(held, 5 * PAGE_SIZE), Some(5));
+        assert_eq!(vm.read(held, 4).unwrap(), [0; 4], "mappings alone");
+        // Seven asked of five: through dma-bufs of two runs each, three mappings.
+        let through = vm.allocate_anywhere(5 * PAGE_SIZE).unwrap();
+        assert_eq!(vm.remap_runs_shared_overwrite(through, &runs), Ok(()));
+        assert_eq!(vm.view_mappings(through, 5 * PAGE_SIZE), Some(3));
+        assert_eq!(vm.view_room(), Some(2));
+        assert_eq!(vm.deallocate(through, 5 * PAGE_SIZE), KernReturn::SUCCESS);
+        assert_eq!(vm.view_room(), Some(5));
+        // One run is never through dma-bufs.
+        vm.set_view_budget(Some(6));
+        let one = vm.allocate_anywhere(PAGE_SIZE).unwrap();
+        assert_eq!(vm.remap_runs_shared_overwrite(one, &runs[..1]), Ok(()));
+        assert_eq!(vm.view_room(), Some(0));
     }
 
     /// Maximum protection; a write to a read-only page is the SIGBUS marker

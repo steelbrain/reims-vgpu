@@ -999,6 +999,224 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
     });
 }
 
+/// A picture written by the driver's video processing in place into a tile right of the first
+/// column in the bottom row of a dma-buf device cache's surface lands there, though its chroma
+/// plane's whole last row runs past the surface's last byte, since the cache's buffer holds a row
+/// past the surface ([`video_cache_length`]): the tile's rows are the CPU's copy of the same
+/// picture, and every other byte of the surface is as the runtime's fill left it. The bytes past
+/// the surface are not looked at. Each picture is its own tile, at column 512 and below a tile's
+/// rows, of a surface whose rows are a power of two bytes apart, at least 2048 samples, and whose
+/// chroma plane follows its luma's rows, so that the surface ends on 64 KiB as a 2048x1536 one
+/// does, the buffer's memory then no longer. The first [`PICTURES`] pictures of each H.264 and
+/// HEVC stream in `RVG_VA_STREAMS`'s directories, 8 and 10 bits; a stream the decoder refuses is
+/// left at its refusal, and a picture the driver's video processing declines is counted and
+/// named.
+#[test]
+#[ignore = "needs a VA-API GPU and the conformance suite's streams: run on the VA-API host"]
+fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_video_cache() {
+    use reims_vgpu_video::core::device_memory::MemoryLife;
+    use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+    use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+    use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+    use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+    use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
+    use reims_vgpu_vulkan::core::platform::values::PagesPlane;
+    use reims_vgpu_vulkan::core::raise::OnFault;
+
+    use crate::graphics::decode::video_cache_length;
+
+    // The tile's first column.
+    const COLUMN: u64 = 512;
+    let streams = va_streams();
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
+        let gpu = device.host_gpu();
+        let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
+        let node = node.expect("a render node");
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let display = Display::open(&node, runtime).expect("a VA display on the device's GPU");
+        let writes = GuestWrites::new(&display);
+        let queue = device.new_command_queue().expect("a queue");
+        let blit_and_wait = |cmd: BlitCmd<'_, reims_vgpu_vulkan::RtPlatform>, what: &str| {
+            let cb = (queue.command_buffer(OnFault::Return))
+                .expect("no raise")
+                .expect("a command buffer");
+            let blit = (cb.blit_encoder(OnFault::Return))
+                .expect("no raise")
+                .expect("a blit encoder");
+            blit.encode(OnFault::Return, cmd).expect(what).go_on();
+            blit.encode(OnFault::Return, BlitCmd::EndEncoding)
+                .expect("its end")
+                .go_on();
+            cb.commit(OnFault::Return).expect("the commit");
+            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
+        };
+        let (mut pictures, mut declined) = (0usize, Vec::new());
+        let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
+            let at = format!("{} picture {id}", stream.display());
+            let sample: u64 = if frame.bit_depth() > 8 { 2 } else { 1 };
+            let (width, height) = (u64::from(frame.width()), u64::from(frame.height()));
+            let even_w = width.next_multiple_of(2);
+            let (luma_bytes, chroma_bytes) = (width * sample, width.div_ceil(2) * 2 * sample);
+            // The tile's rows: the coded picture's, below the crop's.
+            let held = height.next_multiple_of(16);
+            let columns = (COLUMN + even_w).next_power_of_two().max(2048);
+            let pitch = columns * sample;
+            let rows = (2 * held).next_multiple_of(64);
+            let chroma_at = pitch * rows;
+            let surface = chroma_at + pitch * rows / 2;
+            let planes = [
+                PagesPlane {
+                    offset: 0,
+                    bytes_per_row: pitch,
+                    row_bytes: pitch,
+                    rows,
+                },
+                PagesPlane {
+                    offset: chroma_at,
+                    bytes_per_row: pitch,
+                    row_bytes: pitch,
+                    rows: rows / 2,
+                },
+            ];
+            let len = video_cache_length(surface, &planes, None);
+            let cache = (device.new_dma_buf_buffer_of_length_padding_unobserved(
+                OnFault::Return,
+                len,
+                STORAGE_PRIVATE,
+                Some(0),
+            ))
+            .expect("no raise")
+            .expect("a dma-buf cache");
+            blit_and_wait(
+                BlitCmd::FillBuffer {
+                    buffer: &cache,
+                    range: NsRange {
+                        location: 0,
+                        length: len,
+                    },
+                    value: UNTOUCHED,
+                },
+                "the cache's fill",
+            );
+            let exported = cache.export_dma_buf().expect("the cache's dma-buf");
+            let life = MemoryLife::new();
+            let bytes = CacheBytes::<reims_vgpu_vulkan::RtPlatform> {
+                memory: Arc::new(CacheMemory {
+                    dma_buf: exported.fd,
+                    size: exported.allocation_size,
+                    offset: exported.offset,
+                    cache: CacheOf::Buffer(cache.clone_ref()),
+                    last: Mutex::new(None),
+                }),
+                identity: life.identity(),
+            };
+            // The tile, its last rows the surface's.
+            let luma_at = (rows - held) * pitch + COLUMN * sample;
+            let tile_chroma_at = chroma_at + (rows - held) / 2 * pitch + COLUMN * sample;
+            assert!(
+                tile_chroma_at + pitch * held / 2 > surface,
+                "{at}: the chroma's whole last row ends past the surface"
+            );
+            let place = |offset: u64, w: u64, (h, rows_held): (u64, u64)| {
+                Place {
+                    offset,
+                    bytes_per_row: pitch,
+                    row_bytes: even_w * sample,
+                    width: w,
+                    height: h,
+                    rows_held,
+                }
+                .coded()
+            };
+            let layout = in_place_layout(
+                place(luma_at, width, (height, held)),
+                place(
+                    tile_chroma_at,
+                    width.div_ceil(2),
+                    (height.div_ceil(2), held / 2),
+                ),
+                frame.bit_depth(),
+            )
+            .expect("a layout");
+            let target = GuestTarget::new(&layout, &bytes);
+            let target = target.unwrap_or_else(|why| panic!("{at}: no target: {why}"));
+            match frame.write_to_guest(&target, &writes).expect("the write") {
+                DeviceWrite::Written => {}
+                DeviceWrite::Declined(why) => {
+                    declined.push(format!("{at}: {why}"));
+                    return false;
+                }
+            }
+            cache.external_write_done().expect("the acquire");
+            let back = (device.new_buffer_of_length(OnFault::Return, len, 0))
+                .expect("no raise")
+                .expect("a buffer to read the cache back into");
+            blit_and_wait(
+                BlitCmd::CopyBufferToBuffer {
+                    source_buffer: Some(&cache),
+                    source_offset: 0,
+                    destination_buffer: Some(&back),
+                    destination_offset: 0,
+                    size: len,
+                },
+                "the copy back",
+            );
+            let mut cpu = vec![UNTOUCHED; usize_of(len)];
+            let (y, uv) = cpu.split_at_mut(usize_of(tile_chroma_at));
+            (frame.read_back().expect("the read back"))
+                .copy_coded_into(
+                    plane_rows(&mut y[usize_of(luma_at)..], pitch, held, luma_bytes),
+                    plane_rows(uv, pitch, held / 2, chroma_bytes),
+                )
+                .expect("the CPU's copy");
+            // SAFETY: the read-back buffer's `len` bytes, which the blit finished writing
+            // before its command buffer completed, and which nothing writes meanwhile.
+            let gpu = unsafe {
+                std::slice::from_raw_parts(back.contents().as_ptr::<u8>(), usize_of(len))
+            };
+            // The bytes the run may write past the CPU's copy: each luma row's samples past the
+            // crop's to the even width (a chroma row's crop is its even width already), in the
+            // tile's rows.
+            let luma_even = even_w * sample;
+            let past_crop = |i: u64| {
+                let Some(from) = i.checked_sub(luma_at).filter(|_| i < chroma_at) else {
+                    return false;
+                };
+                let (row, column) = (from / pitch, from % pitch);
+                row < held && column >= luma_bytes && column < luma_even
+            };
+            let first =
+                (0..usize_of(surface)).find(|&i| gpu[i] != cpu[i] && !past_crop(i.to_u64()));
+            if let Some(first) = first {
+                panic!(
+                    "{at} written into a tile at ({COLUMN}, {}) of a cache's surface of {} \
+                     bytes, {width}x{height} at {sample}-byte samples, rows of {pitch}: byte \
+                     {first} is {:#x} by the driver's video processing and {:#x} by the CPU's \
+                     copy (tile's luma at {luma_at}, its chroma at {tile_chroma_at})",
+                    rows - held,
+                    surface,
+                    gpu[first],
+                    cpu[first]
+                );
+            }
+            drop((bytes, life, cache, back));
+            pictures += 1;
+            true
+        };
+        let refused = each_picture(&display, &streams, PICTURES, false, &mut each);
+        eprintln!(
+            "{pictures} pictures of {} streams written into bottom-row tiles of dma-buf caches as \
+             by the CPU; declined: {declined:?}; refused: {refused:?}",
+            streams.len()
+        );
+        assert!(pictures > 0, "no picture written: {declined:?}");
+    });
+}
+
 /// A picture the driver decoded into a surface of its own, written by its video processing into a
 /// surface the platform exported as a dma-buf, laid out as the device asks a dma-buf cache's
 /// surface of the platform (`surface_cache/exported.rs`: each plane an image of `R8Unorm` and
@@ -1420,4 +1638,94 @@ fn a_missing_reference_of_each_codec_is_one_and_other_stream_errors_are_bad_data
         let said = error.to_string();
         assert_eq!(kind(video_error(error)), expected, "{said}");
     }
+}
+
+/// A 4:4:4 picture the GPU's gather writes lands in a tile right of the surface's first column in
+/// its bottom row, though its chroma's whole last row runs past the surface: the gather's target
+/// ends each plane with its last row's samples ([`gather_target`]), where a driver's write, of
+/// whole rows, takes no such tile. A 2048x1536 `444v` surface's 512x512 tile at (512, 1024), as a
+/// tile session places it; in memory a byte shorter than its chroma's last samples, refused.
+#[test]
+fn a_bottom_row_tile_right_of_the_first_column_is_a_gather_target() {
+    use crate::graphics::vt::region_layout;
+    use reims_vgpu_video::core::device_memory::{MemoryIdentity, MemoryLife};
+    use reims_vgpu_video::paravirt::TileRegion;
+
+    /// Memory of a length, with no dma-buf or view.
+    struct Length(MemoryLife, usize);
+
+    impl DeviceMemory for Length {
+        fn identity(&self) -> MemoryIdentity {
+            self.0.identity()
+        }
+
+        fn length(&self) -> usize {
+            self.1
+        }
+    }
+
+    let (luma_pitch, chroma_pitch) = (2048, 4096);
+    let chroma_at = luma_pitch * 1536;
+    let length = chroma_at + chroma_pitch * 1536;
+    let surface = SurfaceLayout {
+        pixel_format: FourCc::new(*b"444v"),
+        width: 2048,
+        height: 1536,
+        planes: vec![
+            PlaneLayout {
+                offset: 0,
+                bytes_per_row: luma_pitch,
+                width: 2048,
+                height: 1536,
+            },
+            PlaneLayout {
+                offset: chroma_at,
+                bytes_per_row: chroma_pitch,
+                width: 2048,
+                height: 1536,
+            },
+        ],
+        bytes_per_row: 0,
+    };
+    let region = TileRegion {
+        source_x: 0,
+        source_y: 0,
+        width: 512,
+        height: 512,
+        x: 512,
+        y: 1024,
+    };
+    let tile = region_layout(&surface, region).expect("the tile's part");
+    let chroma = tile.planes[1].offset;
+    assert_eq!(chroma, chroma_at + 1024 * chroma_pitch + 1024);
+    let memory = Length(MemoryLife::new(), length);
+    let rows_end = chroma + 512 * chroma_pitch;
+    assert_eq!(
+        GuestTarget::new(&tile, &memory).err(),
+        Some(format!(
+            "chroma: ends at {rows_end}, past the surface's {length} bytes"
+        )),
+        "a driver's target"
+    );
+    let target = gather_target(&tile, &memory).expect("the gather's target");
+    let planes = target
+        .planes()
+        .map(|p| (p.offset, p.bytes_per_row, p.row_bytes, p.rows));
+    let luma = 1024 * luma_pitch + 512;
+    assert_eq!(
+        planes,
+        [
+            (luma, luma_pitch, 512, 512),
+            (chroma, chroma_pitch, 1024, 512),
+        ]
+    );
+    let last = chroma + 511 * chroma_pitch + 1024;
+    let short = Length(MemoryLife::new(), last - 1);
+    assert_eq!(
+        gather_target(&tile, &short).err(),
+        Some(format!(
+            "chroma: ends at {last}, past the surface's {} bytes",
+            last - 1
+        ))
+    );
 }

@@ -114,6 +114,30 @@ pub fn memory_mib() -> Option<u64> {
         .map(|kib| kib / 1024)
 }
 
+/// The host's hybrid cores, where Linux's sysfs lists efficiency cores
+/// ([`crate::create::HybridCores::of_sysfs`]); None on a CPU of one kind, where sysfs cannot be
+/// read, and on a Mac.
+#[cfg(target_os = "linux")]
+pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let online = read("/sys/devices/system/cpu/online")?;
+    let atom = read("/sys/devices/cpu_atom/cpus");
+    crate::create::HybridCores::of_sysfs(&online, atom.as_deref(), |cpu| {
+        let dir = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
+        Some((
+            read(&format!("{dir}/physical_package_id"))?,
+            read(&format!("{dir}/core_id"))?,
+        ))
+    })
+}
+
+/// The host's hybrid cores: a Mac's are not read, so its VMs take the default of a CPU of one
+/// kind.
+#[cfg(not(target_os = "linux"))]
+pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
+    None
+}
+
 /// The memory a new process can take now, in MiB, where the host says: `MemAvailable` in Linux's
 /// `/proc/meminfo`. A Mac says nothing.
 pub fn memory_room_mib() -> Option<u64> {
@@ -278,28 +302,79 @@ pub fn may_be_qemu(_pid: i32) -> bool {
 /// Runs `cmd` detached, its standard input empty and its output and errors into `log`, and
 /// returns once it runs: in a session of its own, so closing the terminal does not end it, and
 /// reparented away from this process by a double fork, so a process that stays open never holds
-/// it as a zombie once it exits.
-pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<()> {
+/// it as a zombie once it exits. The first fork's child sends this process the pid of the second,
+/// which runs `cmd`, before it exits, so the [`Detached`] it returns tells when `cmd` ends.
+pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<Detached> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     cmd.stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    // SAFETY: only async-signal-safe calls between fork and exec: setsid, fork, _exit.
+    // Both ends close on exec, so `cmd` holds neither.
+    let (mut pids, tell) = std::io::pipe()?;
+    let fd = tell.as_raw_fd();
+    // SAFETY: only async-signal-safe calls between fork and exec: setsid, fork, write, _exit.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
             match libc::fork() {
                 -1 => Err(io::Error::last_os_error()),
                 0 => Ok(()),
-                _ => libc::_exit(0),
+                pid => {
+                    let b = pid.to_ne_bytes();
+                    libc::write(fd, b.as_ptr().cast(), b.len());
+                    libc::_exit(0)
+                }
             }
         });
     }
     let mut child = cmd.spawn()?;
     let _ = child.wait();
-    Ok(())
+    // Its pid is in the pipe once the first child has exited; with this end closed, a pipe it
+    // wrote nothing to reads empty.
+    drop(tell);
+    let mut b = [0; 4];
+    let pid = pids.read_exact(&mut b).ok().map(|_| i32::from_ne_bytes(b));
+    Ok(Detached { pid })
+}
+
+/// A process [`spawn_detached`] ran.
+pub struct Detached {
+    /// Its pid, where the first fork's child sent it.
+    pid: Option<i32>,
+}
+
+impl Detached {
+    /// Whether it has ended: no process has its pid, or, on Linux, the process is a zombie its
+    /// new parent has not collected yet. Never where its pid did not come.
+    ///
+    /// A pid that the process's new parent has collected, and that the system has given to
+    /// another process since, reads as not ended: a start then waits for QEMU's pid file as long
+    /// as it did before it watched the process (`PID_FILE_WAIT`, in `crate::runtime`), and never
+    /// takes a QEMU that runs for one that exited.
+    pub fn ended(&self) -> bool {
+        self.pid.is_some_and(|p| gone(p) || zombie(p))
+    }
+}
+
+/// Whether process `pid` has ended and waits, a zombie, for its parent to collect it: its state
+/// in `/proc/PID/stat`, the field after its name in parentheses, is `Z`.
+#[cfg(target_os = "linux")]
+fn zombie(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+    })
+}
+
+/// Whether process `pid` is a zombie: not told here, where a process that ended counts as ended
+/// once its parent has collected it ([`gone`]).
+#[cfg(not(target_os = "linux"))]
+fn zombie(_pid: i32) -> bool {
+    false
 }
 
 /// How long a stop waits for QEMU to end after QMP's `quit` before it ends it (`ENDS`): QEMU's
@@ -467,6 +542,17 @@ pub fn allocated(m: &std::fs::Metadata) -> u64 {
     m.blocks() * 512
 }
 
+/// The space the file at `p` takes on its file system, its holes left out ([`allocated`]).
+pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
+    std::fs::metadata(p).map(|m| allocated(&m))
+}
+
+/// Writes the directory `d`'s entries to its disk (`fsync` of the directory), so a rename in it
+/// lasts past a crash.
+pub fn sync_dir(d: &Path) -> io::Result<()> {
+    std::fs::File::open(d)?.sync_all()
+}
+
 /// The bytes of the file at `p` that no other file shares, as the file system counts its
 /// reflinks: the extents FIEMAP does not mark shared, as btrfs and XFS mark them (on a file
 /// system that makes no reflinks, all of them); None where it answers no FIEMAP (tmpfs).
@@ -603,6 +689,33 @@ pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
     unsafe {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
+    }
+}
+
+/// Ctrl-C (SIGINT) and SIGTERM set `flag` while the guard lives ([`set_at_interrupt`]), and
+/// then do what they did before: set the flag an earlier [`set_at_interrupt`] gave, or end the
+/// process.
+pub fn at_interrupt_while(flag: &'static std::sync::atomic::AtomicBool) -> AtInterrupt {
+    let before = INTERRUPT_FLAG.load(std::sync::atomic::Ordering::SeqCst);
+    set_at_interrupt(flag);
+    AtInterrupt { before }
+}
+
+/// What [`at_interrupt_while`] puts back as it drops.
+pub struct AtInterrupt {
+    before: *mut std::sync::atomic::AtomicBool,
+}
+
+impl Drop for AtInterrupt {
+    fn drop(&mut self) {
+        INTERRUPT_FLAG.store(self.before, std::sync::atomic::Ordering::SeqCst);
+        if self.before.is_null() {
+            // SAFETY: SIG_DFL is always a valid disposition.
+            unsafe {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            }
+        }
     }
 }
 

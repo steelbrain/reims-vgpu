@@ -56,7 +56,7 @@ pub trait Link: Send + Sync {
     /// `super::ENCODER_PROPERTY_REFUSED`), in the device's degradation counts
     /// (docs/conventions.md, "Each degradation is logged once per boot, then counted"). Nothing
     /// by default.
-    fn count(&self, _code: &'static str) {}
+    fn count_degradation(&self, _code: &'static str) {}
 
     /// Writes one event of the host's profiling trace, `kind` and its `values`, timed as it is
     /// called: a diagnostic, which changes nothing the session does. The sessions' events: a
@@ -163,11 +163,12 @@ impl Shared {
         link.is_some_and(|link| link.send(message))
     }
 
-    /// Counts one more of `code` on the last link, where there is one ([`Link::count`]).
-    pub(crate) fn count(&self, code: &'static str) {
+    /// Counts one more of `code` on the last link, where there is one
+    /// ([`Link::count_degradation`]).
+    pub(crate) fn count_on_link(&self, code: &'static str) {
         let link = self.link.lock().clone();
         if let Some(link) = link {
-            link.count(code);
+            link.count_degradation(code);
         }
     }
 

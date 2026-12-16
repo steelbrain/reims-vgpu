@@ -353,7 +353,11 @@ impl PrivateBlocks {
         drop(st);
         let spawned = std::thread::Builder::new()
             .name("reims-vgpu.graphics-private-take".into())
-            .spawn(move || hold.run(context));
+            .spawn(move || {
+                // Off the guest's wake path, maybe started from a thread on it.
+                reims_vgpu_vulkan::os::keep_kernel_slice();
+                hold.run(context);
+            });
         if spawned.is_err() {
             // The hold went with the thread's closure.
             log::warn!("private blocks: no thread for context {context}'s takes: they are refused");
@@ -396,6 +400,22 @@ impl PrivateBlocks {
             at: gpu_address,
             serial: held.serial,
         })
+    }
+
+    /// The number of the source's block that context `context` holds, going or not, and that the
+    /// `length` bytes at GPU address `at` lie in (a pin of the context's there is a range of it);
+    /// `None` where it holds none that does (another context's, or a range of no block), or where
+    /// the block is the host's pick, which has no number (a ledger with no source). With `None`
+    /// for the context, a block any context holds.
+    pub(crate) fn block_of(&self, context: Option<u32>, at: u64, length: u64) -> Option<BlockId> {
+        let state = self.inner.state.lock();
+        let (&start, held) = state.held.range(..=at).next_back()?;
+        let inside = at
+            .checked_sub(start)
+            .and_then(|offset| offset.checked_add(length))
+            .is_some_and(|end| end <= held.len);
+        let holder = context.is_none_or(|context| held.context == context);
+        held.block.filter(|_| inside && holder)
     }
 
     /// Context `context` closed: its takes not yet answered end unanswered, and every block it
@@ -909,7 +929,6 @@ fn micros(d: Duration) -> u64 {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use std::sync::LazyLock;
-    use std::sync::atomic::AtomicU32;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::Instant;
 
@@ -929,7 +948,7 @@ mod tests {
     /// given back; a take of [`GATED`] bytes waits while its gate is shut.
     #[derive(Default)]
     struct Source {
-        next: AtomicU32,
+        next: std::sync::atomic::AtomicU64,
         out: Mutex<Vec<BlockId>>,
         back: Mutex<Vec<BlockId>>,
         refuse: std::sync::atomic::AtomicBool,
@@ -1001,7 +1020,7 @@ mod tests {
                 id,
                 class,
                 len: len.next_multiple_of(1 << 20) + 0x400,
-                gpu_address: (1 << 40) + u64::from(n) * (1 << 30),
+                gpu_address: (1 << 40) + n * (1 << 30),
                 contents: None,
             })
         }
@@ -1414,6 +1433,43 @@ mod tests {
             drop(blocks);
             assert!(weak.upgrade().is_none(), "the source outlived the ledger");
         }
+    }
+
+    /// A range names the source's block a context holds that it lies in ([`PrivateBlocks::block_of`]),
+    /// for that context alone: not for another, not past the block's end or before its start, for
+    /// any context where none is asked; and a block of the host's pick has no number to name.
+    #[test]
+    fn a_range_names_its_holder_s_block_alone() {
+        let blocks = ledger(Some(Arc::new(Source::default())));
+        let (a, len) = answered(&take(&blocks, 3, 0x1_0000)).unwrap();
+        let id = blocks
+            .block_of(Some(3), a, 0x100)
+            .expect("context 3's block");
+        assert_eq!(blocks.block_of(Some(3), a + len - 0x100, 0x100), Some(id));
+        assert_eq!(blocks.block_of(None, a, 0x100), Some(id), "any context's");
+        assert_eq!(
+            blocks.block_of(Some(4), a, 0x100),
+            None,
+            "another context's"
+        );
+        let past = blocks.block_of(Some(3), a + len - 0x100, 0x200);
+        assert_eq!(past, None, "past its end");
+        assert_eq!(
+            blocks.block_of(Some(3), a - 0x100, 0x100),
+            None,
+            "before it"
+        );
+        blocks.close();
+        let picks = ledger(None);
+        let (taken, _) = (take(&picks, 3, 0x1_0000).recv_timeout(Duration::from_secs(10)))
+            .expect("answered at once");
+        let (b, _) = taken.expect("the host's pick");
+        assert_eq!(
+            picks.block_of(Some(3), b, 0x100),
+            None,
+            "a pick has no number"
+        );
+        picks.close();
     }
 
     /// A set of known blocks that keeps none.

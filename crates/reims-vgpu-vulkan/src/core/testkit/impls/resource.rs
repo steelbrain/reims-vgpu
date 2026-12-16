@@ -56,12 +56,16 @@ impl Fk<kind::Buffer> {
 
     /// Whether the Vulkan platform refuses a texture of `d` over the buffer's bytes from
     /// `offset`, rows `bytes_per_row` apart (metal2vulkan-runtime's `check_over` and
-    /// `over_texel`; over more than one level, where `tiled`, the platform's
-    /// `tiled::bad_layout`), its texels sized as the runtime sizes them ([`texel_unit`]): a shape
-    /// or format it makes none over a buffer of (other than 2D of one level, sample and slice, or
-    /// a texture buffer; one level of a format of other than one colour texel a block), rows or
-    /// an offset off its texels, rows closer than a row, or texels past the buffer. False for a
-    /// buffer of no model or a format the fake does not size.
+    /// `over_texel`, and where `tiled` its `Buffer::new_tiled_texture`; over more than one level,
+    /// where `tiled`, the platform's `tiled::bad_layout`, as it makes a format the runtime makes
+    /// no such levels of by its own take), its texels sized as the runtime sizes them
+    /// ([`texel_unit`]): a shape or format it makes none over a buffer of (other than 2D of one
+    /// level, sample and slice, or of more than one level where `tiled`, or a texture buffer; a
+    /// block-compressed, depth or stencil format at any level count, the runtime's
+    /// `Refusal::BufferTextureFormat`), rows or an offset off its texels, rows closer than a row,
+    /// or texels past the buffer. False for a buffer of no model or a format the fake does not
+    /// size. One refusal of the tiled form is not modelled: a buffer other than Shared or Managed
+    /// with unified memory.
     fn over_refused(&self, d: &TexDesc, offset: u64, bytes_per_row: u64, tiled: bool) -> bool {
         let (Some(length), Some((texel, block, color))) =
             (self.modelled_length(), texel_unit(d.pixel_format))
@@ -81,10 +85,7 @@ impl Fk<kind::Buffer> {
         }
         let one = d.mipmap_level_count == 1 && d.sample_count == 1 && d.array_length == 1;
         let levels = tiled && d.mipmap_level_count > 1;
-        if d.texture_type != TEXTURE_TYPE_2D
-            || !(one || levels)
-            || (one && (!color || block != [1, 1]))
-        {
+        if d.texture_type != TEXTURE_TYPE_2D || !(one || levels) || !color || block != [1, 1] {
             return true;
         }
         let row = d.width.div_ceil(block[0]).saturating_mul(texel);

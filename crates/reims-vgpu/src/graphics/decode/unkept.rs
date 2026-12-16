@@ -115,7 +115,8 @@ pub(crate) struct Codes {
     pub(crate) refused: &'static str,
     /// The kind's objects at the platform's own address whose `OBJECT_DESTROY` dropped them while
     /// a command buffer of their context was posted or running,
-    /// `destroys-at-rt-address-in-flight-<kind>`: a diagnostic, no degradation.
+    /// `destroys-at-rt-address-in-flight-<kind>`: a diagnostic, no degradation. More in the module
+    /// doc, "Destroys in flight".
     pub(crate) destroyed_in_flight: &'static str,
 }
 

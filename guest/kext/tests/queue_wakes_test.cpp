@@ -3,7 +3,10 @@
 // filter's as it arrives, the work loop's pass after it) and the client's completion thread (it
 // returns from its wait with the count, then drains the ring, then waits with that count) ends
 // with every record taken; one completion's interrupt wakes its client once; and a completion
-// posted between an interrupt's two looks is woken for by the work loop's.
+// posted between an interrupt's two looks is woken for by the work loop's. With the work loop's
+// look left out, as where the vector's filter runs no pass for a queue's completion alone
+// (RgfxPassWanted.hpp), every interleaving still ends with every record taken: the filter's look
+// at each raised vector is enough.
 //
 // The model raises the vector at every post, as the host does while the ring is armed; the arm
 // itself is the completion thread's (completion_arm_test.cpp tests ring 0's).
@@ -43,6 +46,9 @@ struct Model {
 	// Whether the work loop's look skips what the filter looked at (the rule), or not (the
 	// control).
 	bool dedupe = true;
+	// Whether an interrupt runs the work loop's pass, as for every interrupt before the filter
+	// answered, or not, as for a queue's completion with nothing else owed.
+	bool loopRuns = true;
 
 	void post()
 	{
@@ -53,7 +59,7 @@ struct Model {
 	void filter()
 	{
 		raised = false;
-		loopOwed = true;
+		loopOwed = loopRuns;
 		if (rgfxFilterWakes(&filterSeen, producer, [this] { return consumer; }))
 			count++;
 	}
@@ -189,6 +195,9 @@ int main()
 	Model control;
 	control.dedupe = false;
 	explore(control);
+	Model filterAlone;
+	filterAlone.loopRuns = false;
+	explore(filterAlone);
 	testOneCompletionWakesOnce(true, 1);
 	testOneCompletionWakesOnce(false, 2);
 	testPostBetweenTheLooks();

@@ -454,6 +454,8 @@ impl<P: Platform> HostEncodeSession<P> {
                 .name("reims-vgpu.graphics-video-encode".into())
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
+                    // Off the guest's wake path, maybe started from a thread on it.
+                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     finish_frames(&taken, stage, &event, &counts, name)
                 })
         };

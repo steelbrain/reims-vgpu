@@ -1,0 +1,17 @@
+[package]
+name = "reims-vgpu-wireless"
+description = "The Wi-Fi chip model for a VM's own Wi-Fi driver, which binds it but does not yet start it (its registers, its memory, the firmware download and the firmware side of its message rings), and the Bluetooth controller model its own Bluetooth stack drives over a serial port"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The chip's state behind the device's one lock.
+parking_lot.workspace = true
+# The chip's lines: the download's sizes, firmware up, and the requests by name and count.
+log.workspace = true

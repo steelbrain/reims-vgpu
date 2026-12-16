@@ -29,12 +29,14 @@ libc.workspace = true
 # The shell's full-screen mark of a borderless window (`native/windows.rs`): COM, and the taskbar
 # list's class ID; user32's IsWindowArranged, looked up at run time (LibraryLoader); the window
 # messages SDL's message hook reads, and the close's question, a message box with a CBT hook of its
-# thread's own (WindowsAndMessaging, Threading).
+# thread's own (WindowsAndMessaging, Threading); the host's input method turned off in each window
+# (Input_Ime).
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_UI_Input_Ime",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -51,6 +53,9 @@ sdl-no-link = ["sdl3-sys?/no-link"]
 # are AppKit's: `reims-vgpu` and `reims-vgpu-c` forward it as their default, so
 # `cargo build -p reims-vgpu-c --no-default-features` builds the library without SDL.
 macos-sdl = ["dep:sdl3-sys"]
+# The compositor that stands in for the host's behind the window's plane (`direct::stand_in`), for
+# `reims-vgpu`'s tests of its sink's direct route.
+testkit = []
 
 # The window's AppKit side (`native/macos.rs`): AppKit, Core Animation, CoreGraphics and Carbon.
 [target.'cfg(target_os = "macos")'.dependencies]

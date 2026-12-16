@@ -11,7 +11,7 @@ AGENTS.md                   the rules for working on the repository
 Cargo.toml                  the Cargo workspace, with Cargo.lock,
                             rust-toolchain.toml, clippy.toml and
                             .cargo/config.toml
-crates/                     its seven crates (below), and reims-ctl, a
+crates/                     its nine crates (below), and reims-ctl, a
                             workspace of its own that links none of them
 xtask/                      cargo xtask (below)
 firmware/                   the reims-graphics device's option ROM: its UEFI
@@ -53,9 +53,13 @@ docs/
   qemu.md                   QEMU on the library: its build, VM boots and
                             what they measured
   lessons.md                traps that tests, reviews and boots found
+  orchestration.md          how several agents' work lands: the merge
+                            pipeline and the shared machines' queues
   accuracy-ledger.md        where the Vulkan platform's answers can
                             differ from Metal's, and what it has not
                             built or rt refuses
+  degradation-codes.md      every degradation code the library counts,
+                            which cargo xtask codes writes
   graphics-kext/            the reims-graphics device: its design, the dGPU
                             oracle and the benchmark
   video/                    the device's host video: what it answers, its
@@ -114,7 +118,7 @@ in progress; on `development` and `master` a new run waits for the one in progre
 | Linux, cargo xtask check | `cargo xtask check`, its tests under nextest's `ci` profile (below) |
 | Linux, make check-ctl | `make check-ctl`, with Ubuntu's MinGW for the Windows clippy |
 | Linux, rustdoc | `cargo doc --document-private-items` with `-D warnings`, for Linux and for `x86_64-pc-windows-gnullvm` |
-| Linux, QEMU and its unit tests | `make qemu`, then the fork's unit tests and qtests the lab runs for it (`test-cutils`, `test-dsound-ring`, `test-audio-rate`, `test-whpx-mmio`, `test-reims-pointer`, `virtio-pci-caps-test`, `usb-hcd-xhci-test`) in that build |
+| Linux, QEMU and its unit tests | `make qemu`, then the fork's unit tests and qtests the lab runs for it (`test-cutils`, `test-dsound-ring`, `test-audio-rate`, `test-whpx-mmio`, `test-reims-pointer`, `virtio-pci-caps-test`, `usb-hcd-xhci-test`, `audio-pipewire-test`, `reims-wlan-pci-test`, `reims-bt-uart-test`) in that build, with the `pipewire` package installed and a skip of that test's cases failing the job |
 | Linux, device tests on lavapipe | the tests the `ci` profile leaves out, on Mesa's lavapipe in metal2vulkan's lavapipe image at the commit `Cargo.toml` pins, to which the job adds gcc and git from the image's own Arch Linux Archive date: every one but the tests `.github/lavapipe-expected-failures` names, each under its reason, must pass, and each of those must fail |
 | macOS, cargo xtask check --lints | every step of `cargo xtask check` but the tests, clippy for Linux among them |
 | macOS, cargo xtask check --tests | the check's tests, core's tests as `x86_64-apple-darwin` under Rosetta among them |
@@ -333,6 +337,8 @@ doc holds its area's ordering contracts and the measured platform facts it relie
 | `reims-vgpu-video` | `crates/reims-vgpu-video` | the reims-graphics device's video on the host, independent of the library and QEMU: `core` (what the video arms share), `codec` (the codecs above the hardware, in plain Rust), and on Linux `vaapi` (VA-API through libva) and `nvidia` (NVDEC and NVENC over the CUDA driver API), their libraries loaded at run time |
 | `reims-vgpu-video-conformance` | `crates/reims-vgpu-video/conformance` | the test streams' readers and writers the video examples use: MP4 in and out, and frames hashed as ffmpeg's `framemd5` does |
 | `reims-vgpu-graphics` | `crates/reims-vgpu-graphics` | the reims-graphics device (1234:5247, `docs/graphics-kext/design.md`): its wire format, whose C header (`include/reims_graphics_wire.h`) the guest's kext and option ROM include, and its host side |
+| `reims-vgpu-wireless` | `crates/reims-vgpu-wireless` | the Wi-Fi chip model for the guest's own Wi-Fi driver, which binds it but does not yet start it (`rvg_wireless_device_*`, QEMU's `reims-wlan-pci`): its registers, its RAM and the firmware download into it, the rings it shares with the driver, and its firmware side's answers, counting every request by name; no threads, and nothing of the platform |
+| `reims-vgpu-bt-arbiter` | `crates/reims-vgpu-bt-arbiter` | the Bluetooth sharing arbiter: one host adapter (R) shared between the host's stack (H) and a guest's (G), each answered as a controller of its own; commands onto R one at a time, the host's first, each stack given one credit; every connection handle owned by one stack; vendor commands and stored-key writes never reach R; every queue and table bounded; the arbiter itself plain state over HCI bytes, with no threads and no clock, which its runner (Unix) drives over file descriptors in one thread, a guest's stream at a time from a UNIX socket; and its binary, `reims-vgpu-bt-arbiter`, which on a Linux host opens R's user channel and H on /dev/vhci and runs it |
 | `xtask` | `xtask` | `cargo xtask`, below |
 
 ### Build and test
@@ -343,7 +349,7 @@ Run from the repository root. `cargo xtask` is an alias for `cargo run --package
 ```sh
 cargo build --workspace
 cargo nextest run --workspace
-cargo xtask check          # the lints, rustfmt, clippy and every test; run it once before a merge
+cargo xtask check          # the lints, rustfmt, clippy and every test (AGENTS.md says when)
 make check-ctl             # reims-ctl's and reims-restore's checks, in their own workspaces
 cargo xtask dist           # target/dist-vulkan: the library, its header and reims-vgpu.pc,
                            # for a host that links it through pkg-config
@@ -354,14 +360,16 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 |---|---|
 | `testkit` | core's `testkit` module is gated, and only dev-dependencies turn its feature on (D50) |
 | `header [--check]` | `include/reims_vgpu.h` from cbindgen; `--check` fails when the committed header drifts from cbindgen's output |
+| `codes [--check]` | [degradation-codes.md](degradation-codes.md), the register of every degradation code, from the library's sources; `--check` fails when the committed register differs from them, or when a count names its code in a shape the scanner does not read |
 | `dist` | the library as a plain library, below |
 | `metallibs` | the Vulkan platform's metallibs and their record, `metallibs.toml`, compiled on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which a build elsewhere takes them from |
-| `check` | `testkit`, `header --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--no-cargo` skips the cargo steps, `--lints` runs every step but the tests, and `--tests` the tests alone |
+| `check` | `testkit`, `header --check`, `codes --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--no-cargo` skips the cargo steps, `--lints` runs every step but the tests, and `--tests` the tests alone |
 
 `cargo xtask check` tests with every feature but `reims-vgpu-c/vulkan`, which puts the C API on the
 Vulkan platform, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
 and, where Rosetta is installed, runs core's tests (the Vulkan crate's unit tests below `core::`)
-as `x86_64-apple-darwin`. On the Mac and on Linux it clippy-checks the Windows target,
+as `x86_64-apple-darwin`, for the x86-64 guest's 4 KiB pages and instructions; it skips them,
+saying so, where Rosetta is not. On the Mac and on Linux it clippy-checks the Windows target,
 `x86_64-pc-windows-gnullvm`, too. Its cargo steps run in the environment it was started in,
 incremental as cargo's dev and test profiles are, so a check run again after a fix rebuilds what
 the fix changed.

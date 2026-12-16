@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use reims_vgpu::{
     GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GuestArch, PoolAddFn,
-    PoolConfig, PoolRemoveFn, RawDoorbell,
+    PoolConfig, PoolRemoveFn, RawDoorbell, ScanoutWrittenFn,
 };
 #[cfg(not(windows))]
 use reims_vgpu::{GraphicsRouteDoorbellFn, GraphicsRouteDoorbellPageFn};
@@ -183,15 +183,22 @@ pub type RvgGraphicsRaiseFn = Option<unsafe extern "C-unwind" fn(ctx: *mut c_voi
 /// route; at most RVG_GRAPHICS_DOORBELL_ROUTES at once; and it drops none at its end: the host
 /// drops those it holds as it releases the device.
 ///
-/// Thread: one of ring 0's threads (`reims-vgpu.graphics-ring0-<i>`) or the control thread
-/// (`reims-vgpu.graphics-control`) as a queue is made, destroyed or its process closed, where it
-/// may wait for a lock the host holds while it calls the device (QEMU's BQL): no function of this
-/// header the host calls under that lock waits for a thread inside it, but the release of the
-/// process's last device, at most 5 s; with `bell` -1 also the host's own inside rvg_graphics_device_mmio_write_taking
-/// (a write of 0 to STATUS) or rvg_graphics_device_reset, where it must not wait for a lock the
-/// host holds around that call. The library holds no lock around it that a function of this
-/// header waits for, and it may call nothing of the library's. Without it every doorbell write
-/// comes through rvg_graphics_device_mmio_write_taking.
+/// Thread: to route a queue, the queue's own thread (`reims-vgpu.graphics-queue-<id>`), once the
+/// host has the queue's create, before or after the guest has the create's answer; to drop a
+/// route, one of ring 0's threads (`reims-vgpu.graphics-ring0-<i>`) or the control thread
+/// (`reims-vgpu.graphics-control`) as a queue is made, destroyed or its process closed, or the
+/// queue's own thread, for the route it asked for where the queue ended meanwhile, which it
+/// drops once the host has taken it, after the reset that ended the queue has returned. On each
+/// it may wait for a lock the host holds while it calls the device (QEMU's BQL): no function of
+/// this header the host calls under that lock waits for a thread inside it, but the release of
+/// the process's last device, rvg_graphics_device_quiesce and rvg_graphics_device_snapshot_save,
+/// each at most 5 s, the quiesce and the save then refused. With `bell` -1 also the host's own
+/// inside rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS) or
+/// rvg_graphics_device_reset, where it must not wait for a lock the host holds around that call;
+/// and, to route the queues it makes again, the host's own inside
+/// rvg_graphics_device_snapshot_load. The library holds no lock around it that a function of
+/// this header waits for, and it may call nothing of the library's. Without it every doorbell
+/// write comes through rvg_graphics_device_mmio_write_taking.
 pub type RvgGraphicsRouteDoorbellFn = Option<
     unsafe extern "C-unwind" fn(ctx: *mut c_void, route: u64, ring_id: u32, bell: i32) -> bool,
 >;
@@ -207,11 +214,14 @@ pub type RvgGraphicsRouteDoorbellFn = Option<
 /// (RvgGraphicsDeviceConfig's `doorbell_pages`), and routes a queue on its page only where the
 /// host gives this function; it counts these routes among RVG_GRAPHICS_DOORBELL_ROUTES.
 ///
-/// Thread: as route_doorbell's, with `bell` -1 also inside rvg_graphics_device_mmio_write_taking
-/// (a write of 0 to STATUS) or rvg_graphics_device_reset; never inside
-/// rvg_graphics_device_doorbell_write. The library holds no lock around it that a function of
-/// this header waits for, and it may call nothing of the library's. Without it the writes of a
-/// queue whose process has a page all come through rvg_graphics_device_doorbell_write.
+/// Thread: as route_doorbell's, the queue's own thread also dropping the route it asked for where
+/// the page was bound to another context meanwhile; with `bell` -1 also inside
+/// rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS, or a DOORBELL_PAGE_BIND write
+/// that binds the page to another context) or rvg_graphics_device_reset; never inside
+/// rvg_graphics_device_doorbell_write. The library holds no lock around it that a
+/// function of this header waits for, and it may call nothing of the library's. Without it the
+/// writes of a queue whose process has a page all come through
+/// rvg_graphics_device_doorbell_write.
 pub type RvgGraphicsRouteDoorbellPageFn = Option<
     unsafe extern "C-unwind" fn(
         ctx: *mut c_void,
@@ -266,6 +276,40 @@ pub type RvgGraphicsPoolAddFn = Option<
 /// device. May call: nothing of the library's. Needed with a pool.
 pub type RvgGraphicsPoolRemoveFn =
     Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, physical_address: u64, length: u64)>;
+
+/// `scanout_written(ctx, display, bar, offset, length)`: whether the guest may have written any of
+/// the `length` bytes at `offset` in BAR `bar` (display `display`'s scanout: in
+/// RVG_GRAPHICS_PCI_BAR_REGION, or for display 1 and up on a device whose displays have a
+/// connected state in RVG_GRAPHICS_PCI_BAR_SCANOUTS) since the display's last call, from the
+/// host's dirty log of those pages (QEMU: DIRTY_MEMORY_VGA over the BAR's memory, as its VGA keeps
+/// one). The display's window draws the scanout again at a refresh only where it answered true
+/// since the scanout last drew, and at most 60 times a second whatever the refresh rate. The
+/// first call of a watch starts the host's log and answers true; so does a call the host cannot
+/// tell (QEMU under WHPX, whose log marks every page written), and false is only a log that saw no
+/// write. With `length` 0 (`bar` and `offset` 0) the display's watch ends and the host stops its
+/// log; the answer is not read. The device ends a watch once the display's window shows a
+/// presented surface, its panel goes off or the guest blanks the scanout, so an accelerated
+/// desktop keeps no log, and starts a new one once the window shows the scanout again; the host
+/// ends every watch as it releases the device, which ends none. A display with no window keeps
+/// no watch.
+///
+/// Thread: the display's refresh thread (`reims-vgpu.graphics-refresh`, and
+/// `reims-vgpu.graphics-refresh-<i>` for display i from 1), with no lock of the library's held,
+/// never inside a call of the host's. It must not block: the display's `VBLANK` follows it, so a
+/// host whose log is read under a lock it holds while it calls the device (QEMU's BQL) takes the
+/// log on its own loop, and answers with what the log held as of its last take there (one refresh
+/// behind the guest's writes). May call: nothing of the library's. Without it, the window draws
+/// the scanout again at every refresh while it shows it, at most 60 times a second, as for a host
+/// built before it.
+pub type RvgGraphicsScanoutWrittenFn = Option<
+    unsafe extern "C-unwind" fn(
+        ctx: *mut c_void,
+        display: u32,
+        bar: u32,
+        offset: u64,
+        length: u64,
+    ) -> bool,
+>;
 
 /// The graphics device's callbacks.
 ///
@@ -322,6 +366,10 @@ pub struct RvgGraphicsCallbacks {
     pub pool_add: RvgGraphicsPoolAddFn,
     /// Unmaps a piece of the guest's Shared pool. A host built before it gives none.
     pub pool_remove: RvgGraphicsPoolRemoveFn,
+    /// Whether the guest wrote a display's scanout since the last call, from the host's dirty
+    /// log. A host built before it, whose `struct_size` ends before it, gives none: every refresh
+    /// draws the scanout again while the window shows it.
+    pub scanout_written: RvgGraphicsScanoutWrittenFn,
 }
 
 // SAFETY: repr(C), a u32 first; a pointer and optional function pointers.
@@ -709,6 +757,7 @@ unsafe fn create(
             route_doorbell_page,
             pool_add: pool_add(&table, callbacks.pool_add),
             pool_remove: pool_remove(&table, callbacks.pool_remove),
+            scanout_written: scanout_written(&table, callbacks.scanout_written),
         },
         window: window.is_some().then(|| window_configs.next()).flatten(),
         display_count: c.display_count,
@@ -760,6 +809,35 @@ fn pool_remove(table: &Arc<Table>, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRem
         });
     });
     Some(remove)
+}
+
+/// The host's scanout_written, called with the table's ctx: a span at a region offset from
+/// `RGFX_SCANOUTS_OFFSET` lies in BAR 5 (RVG_GRAPHICS_PCI_BAR_SCANOUTS), named by its offset
+/// there; any other in BAR 2 (RVG_GRAPHICS_PCI_BAR_REGION). A watch's end is BAR 0, offset 0 and
+/// length 0.
+fn scanout_written(table: &Arc<Table>, f: RvgGraphicsScanoutWrittenFn) -> Option<ScanoutWrittenFn> {
+    let f = f?;
+    let t = table.clone();
+    let written: ScanoutWrittenFn = Arc::new(move |display, span| {
+        let (bar, offset, length) = scanout_bar(span);
+        // SAFETY: the host's function over its ctx.
+        ffi::host_call("scanout_written", || unsafe {
+            f(t.ctx(), display, bar, offset, length)
+        })
+    });
+    Some(written)
+}
+
+/// The BAR, the offset in it and the length scanout_written names a span at a region offset by,
+/// as [`scanout_written`] says; `None`, a watch's end, as `(0, 0, 0)`.
+fn scanout_bar(span: Option<(u64, u64)>) -> (u32, u64, u64) {
+    let Some((offset, length)) = span else {
+        return (0, 0, 0);
+    };
+    match offset.checked_sub(reims_vgpu_graphics::wire::RGFX_SCANOUTS_OFFSET) {
+        Some(in_bar) => (RVG_GRAPHICS_PCI_BAR_SCANOUTS, in_bar, length),
+        None => (RVG_GRAPHICS_PCI_BAR_REGION, offset, length),
+    }
 }
 
 /// The host mapped the pool's piece at `physical_address` that pool_add asked for: the guest's
@@ -1544,11 +1622,15 @@ pub unsafe extern "C" fn rvg_graphics_snapshot_free(data: *mut u8, len: usize) {
 /// Loads a snapshot [`rvg_graphics_device_snapshot_save`] wrote into a device made for it in a
 /// new process, before the guest runs: the device's state, the Shared pool's pieces and the
 /// Private blocks, each block taken again at its GPU address and given its bytes. It calls
-/// `pool_add` on the calling thread for each pool piece, at its guest address, and waits for
-/// the GPU's work. A load that succeeds leaves the device running. Bytes that are not a
-/// snapshot are refused with the device as it was, and any later refusal leaves it stopped.
+/// `pool_add` on the calling thread for each pool piece, at its guest address, and
+/// `route_doorbell` or `route_doorbell_page` there for each command queue it makes again where
+/// the guest took DOORBELL_ASKS, and waits for the GPU's work. A load that succeeds leaves the
+/// device running. Bytes that are not a snapshot, and a snapshot whose guest took a device
+/// feature this device does not offer, are refused with the device as it was, and any later
+/// refusal leaves it stopped.
 /// Refusals: RVG_ERR_INVALID_ARGUMENT for NULL `data` with a length, bytes that are not a
-/// snapshot or not one of this device's form, and a pool piece with no capture of its block;
+/// snapshot or not one of this device's form, a snapshot whose guest took a device feature
+/// this device does not offer, and a pool piece with no capture of its block;
 /// RVG_ERR_HOST_RESOURCES where the device has no pool and the snapshot has pieces, or a block,
 /// object or shown surface cannot be made again.
 ///

@@ -67,9 +67,9 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
         bytes_per_row: u64,
     ) -> RaiseResult<Option<P::Texture>>;
     /// sel: newTiledTextureWithDescriptor:offset:bytesPerRow: SPI
-    /// As `newTextureWithDescriptor:offset:bytesPerRow:`, and also a 2D texture of more than one
-    /// level: a copy of the buffer's bytes from `offset`, rows `bytes_per_row` apart, its other
-    /// levels made from them, taken at its first use.
+    /// A 2D texture of one level or more over the buffer's bytes from `offset`, rows
+    /// `bytes_per_row` apart: a copy of them, its other levels made from them, taken at its first
+    /// use and again at the first after a `didModifyData` or a `replaceRegion:` of level 0.
     fn new_tiled_texture(
         &self,
         descriptor: &P::TextureDescriptor,
@@ -136,6 +136,21 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// naming it brings up to date ([`EscapedCopies`](super::command::EscapedCopies)). `None` by
     /// default, where the platform keeps no copy.
     fn escaped_copy(&self) -> Option<super::command::EscapedCopy> {
+        None
+    }
+    /// No Metal counterpart: whether a texture of `descriptor`, of one level, over the buffer's
+    /// bytes from `offset`, rows `bytes_per_row` apart, as [`Buffer::new_texture`] makes one,
+    /// lies in place over them, reading and writing them as they lie: `Some(false)` where the
+    /// platform makes it an image of its own, which it copies the bytes into and back. It makes
+    /// nothing. `None` where the platform cannot tell, as by default. Asked after such a make, for
+    /// the counts of textures over buffers (reims-vgpu's `graphics::decode::creator`).
+    fn texture_lies_in_place(
+        &self,
+        descriptor: &P::TextureDescriptor,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<bool> {
+        let _ = (descriptor, offset, bytes_per_row);
         None
     }
 }
@@ -331,16 +346,14 @@ pub struct ImportedSurface<P: Platform> {
 }
 
 /// `MTLTexture` (with `MTLTextureSPI`).
-///
-/// `didModifyData` (SPI) is not declared: only the tiled EFI path, which nothing reaches, would
-/// send it (D33).
 pub trait Texture<P: Platform>: GpuResource<P> {
     /// sel: arrayLength
     fn array_length(&self) -> u64;
     /// sel: depth
     fn depth(&self) -> u64;
     /// sel: didModifyData SPI
-    /// The bytes a texture over a buffer lies over changed; side effect only, raising nothing.
+    /// The bytes a texture over a buffer lies over changed: a tiled texture's next use takes them
+    /// again. Side effect only, raising nothing.
     fn did_modify_data(&self);
     /// sel: gpuResourceID
     /// `MTLResourceID._impl` (runtime `{MTLResourceID=Q}`).

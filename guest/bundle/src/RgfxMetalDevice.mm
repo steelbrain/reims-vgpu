@@ -81,6 +81,12 @@ struct RgfxKextLink {
 	// Whether the kext takes the process's GPU time with the completion thread's wait
 	// (kRgfxKextFeatureGpuTime, which it offers on macOS 26 and later alone).
 	bool gpuTime = false;
+	// Whether the kext takes a queue's count with its create (kRgfxKextFeatureQueueCount).
+	bool queueCount = false;
+	// Whether each queue asks to be quiet (RGFX_QUEUE_QUIET_SCHEDULED): where the device's word
+	// holds QUIET_SCHEDULED, and SCHEDULED_ASK, by which a thread that waits for a quiet record
+	// has it raise.
+	bool quiet = false;
 };
 
 // The connection of the link at `context`, for a call into the kext, once the destroys the
@@ -467,6 +473,22 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
 	return RgfxCompletionThread::kStop;
 }
 
+// A waiting thread's wait in the kext (RgfxReplyReader::setKextWait), for a command buffer's
+// submission: as the completion thread's, but it hands over no GPU time, which the completion
+// thread's wait charges to the thread that makes it, and does none of the stop's work, which the
+// completion thread does as its own wait ends the same way.
+RgfxCompletionThread::WaitResult rgfxKextWaitCompletionsAsWaiter(void *context, uint64_t last,
+                                                                 uint64_t *now)
+{
+	io_connect_t conn = rgfxKextConn(context);
+	uint32_t outCount = 1;
+	kern_return_t kr =
+	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodWaitCompletions, &last, 1, now, &outCount);
+	if (kr == KERN_SUCCESS)
+		return RgfxCompletionThread::kWoke;
+	return kr == kIOReturnAborted ? RgfxCompletionThread::kRetry : RgfxCompletionThread::kStop;
+}
+
 void rgfxKextRelease(void *context, uint64_t offset)
 {
 	io_connect_t conn = rgfxKextConn(context);
@@ -801,17 +823,27 @@ void rgfxKextQueueCloser(void *context, RgfxObjId objId)
 }
 
 // The serializer's queue opener: the kext posts the queue's create on the control ring and
-// returns once the device has its rings.
-bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q)
+// returns once the device has its rings. The flags wanted, RGFX_QUEUE_QUIET_SCHEDULED where the
+// link's queues are quiet, go as the seventh input, and the kext answers a second output, the
+// flags granted, written to `granted`; where the kext takes it (kRgfxKextFeatureQueueCount), the
+// queue's count goes as the eighth, which it carries where the device took QUEUE_COUNT. With
+// neither, six inputs, as a kext before the flags takes them.
+bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q, uint32_t maxCommandBufferCount,
+                         uint32_t *granted)
 {
 	io_connect_t conn = rgfxKextConn(context);
-	uint64_t in[6] = {q.obj_id, q.submit_offset, q.complete_offset, q.submit_data_size,
-	                  q.complete_data_size, q.priority};
-	uint64_t status = ~0ull;
-	uint32_t outCount = 1;
-	kern_return_t kr =
-	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodQueueCreate, in, 6, &status, &outCount);
-	return kr == KERN_SUCCESS && status == RGFX_STATUS_OK;
+	const auto *link = static_cast<RgfxKextLink *>(context);
+	const bool counted = link->queueCount;
+	const uint32_t wanted = link->quiet ? RGFX_QUEUE_QUIET_SCHEDULED : 0;
+	const bool flagged = counted || wanted != 0;
+	uint64_t in[8] = {q.obj_id, q.submit_offset, q.complete_offset, q.submit_data_size,
+	                  q.complete_data_size, q.priority, wanted, maxCommandBufferCount};
+	uint64_t out[2] = {~0ull, 0};
+	uint32_t outCount = flagged ? 2 : 1;
+	kern_return_t kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodQueueCreate, in,
+	                                             counted ? 8 : flagged ? 7 : 6, out, &outCount);
+	*granted = flagged && kr == KERN_SUCCESS ? static_cast<uint32_t>(out[1]) : 0;
+	return kr == KERN_SUCCESS && out[0] == RGFX_STATUS_OK;
 }
 } // namespace
 
@@ -1344,6 +1376,9 @@ RGFX_LOG_UNRECOGNIZED
 		_controlRing->setAnswered(&rgfxKextSubmitAnswered);
 	_serializer = new RgfxSerializer(*_controlRing, _ids);
 	_link.serializer = _serializer;
+	_link.queueCount = (_caps.kextFeatures() & kRgfxKextFeatureQueueCount) != 0;
+	_link.quiet = (_caps.features() & RGFX_FEATURE_QUIET_SCHEDULED) != 0 &&
+	              (_caps.features() & RGFX_FEATURE_SCHEDULED_ASK) != 0;
 	_serializer->setQueueOpener(&rgfxKextQueueOpener, connContext);
 	_serializer->setQueueCloser(&rgfxKextQueueCloser, connContext);
 	_serializer->setAsker(&rgfxKextAsk, connContext);
@@ -1351,6 +1386,10 @@ RGFX_LOG_UNRECOGNIZED
 	                                          0);
 	_serializer->setCarriesTextureDidModifyData(
 	    (_caps.features() & RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA) != 0);
+	// Textures over buffers name their creator, and every tiled one's changes are told, where the
+	// kext took TEXTURE_CREATOR (RgfxSerializer::carriesTextureCreator).
+	_serializer->setCarriesTextureCreator((_caps.kextFeatures() & kRgfxKextFeatureTextureCreator) !=
+	                                      0);
 	_serializer->setCarriesBufferEscaped((_caps.features() & RGFX_FEATURE_BUFFER_ESCAPED) != 0);
 	_serializer->setCarriesRateMaps((_caps.features() & RGFX_FEATURE_RATE_MAPS) != 0);
 	_serializer->setSharesPipelines(_controlRing->shares());
@@ -1438,7 +1477,8 @@ RGFX_LOG_UNRECOGNIZED
 	// The queues' completions, taken as the kext wakes the thread for them; the GPU time goes with
 	// each wait where the kext takes it (kRgfxKextFeatureGpuTime).
 	_link.gpuTime = (_caps.kextFeatures() & kRgfxKextFeatureGpuTime) != 0;
-	_completions = std::make_unique<RgfxCompletionThread>(&rgfxKextWaitCompletions, connContext);
+	_completions = std::make_unique<RgfxCompletionThread>(&rgfxKextWaitCompletions, connContext,
+	                                                      &rgfxKextWaitCompletionsAsWaiter);
 	if (!_completions->start()) {
 		os_log_error(rgfxLog(), "RGFX: no completion thread; waiters take the rings");
 		RgfxResourceWaitsStop();
@@ -1595,6 +1635,8 @@ RGFX_LOG_UNRECOGNIZED
 	                                   buffer:span
 	                                   offset:0
 	                              bytesPerRow:rowBytes
+	                                  creator:RGFX_TEXTURE_CREATOR_SURFACE
+	                             askedStorage:d.storageMode
 	                                   device:self
 	                               serializer:[self serializer]];
 }
@@ -2318,6 +2360,13 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 - (BOOL)rgfxMakesMeshPipelines
 {
 	return (_caps.features() & RGFX_FEATURE_MESH_PIPELINES) != 0;
+}
+
+// Whether the host carries out queue barriers as their op (RgfxQueueBarrierDevice): its
+// QUEUE_BARRIER feature taken.
+- (BOOL)rgfxTakesQueueBarriers
+{
+	return (_caps.features() & RGFX_FEATURE_QUEUE_BARRIER) != 0;
 }
 
 - (BOOL)rgfxMakesOpenCLModePipelines

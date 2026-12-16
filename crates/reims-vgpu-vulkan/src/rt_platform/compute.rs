@@ -254,6 +254,9 @@ impl RtComputeEncoder {
                 return Err(Stop::Unbuilt(Unbuilt::Predication));
             }
             ComputeCmd::EndEncoding | ComputeCmd::CompressedTextureReinterpretationFlush => {}
+            // rt's, which records nothing: rt runs the encoder's commands after the queue's work
+            // encoded before them, all stages after all stages (render.rs's arm says how).
+            ComputeCmd::BarrierAfterQueueStages { .. } => e.barrier_after_queue_stages(),
             ComputeCmd::ExecuteCommandsIndirect { .. }
             | ComputeCmd::ExecuteCommandsInBuffer { .. } => {
                 return Err(Stop::Metal(
@@ -348,7 +351,7 @@ impl RtComputeEncoder {
             ComputeCmd::SetTexture { texture, index } => {
                 e.set_texture(texture.map(|t| t.rt()), small(index)?)?;
                 if let Some(texture) = texture {
-                    self.kept.used(texture, Use::Sampled);
+                    self.kept.used(texture, Use::DispatchSlot);
                 }
             }
             ComputeCmd::SetTextures { textures, range } => {
@@ -356,7 +359,7 @@ impl RtComputeEncoder {
                 for (texture, index) in textures.iter().zip(at) {
                     e.set_texture(texture.map(|t| t.rt()), index)?;
                     if let Some(texture) = texture {
-                        self.kept.used(texture, Use::Sampled);
+                        self.kept.used(texture, Use::DispatchSlot);
                     }
                 }
             }
@@ -805,6 +808,7 @@ mod tests {
             heap_type: 0,
             options: vec![OptionSet::ResourceOptions(0)],
             pinned_gpu_address: None,
+            pin_block: None,
         });
         let heap = heap.expect("never a raise").heap.expect("a heap");
         let (input, once, twice) = (holding(&[7, 8, 9, 10]), buffer(16), buffer(16));
@@ -1517,6 +1521,7 @@ mod tests {
             heap_type: 1,
             options: vec![OptionSet::ResourceOptions(0x200)],
             pinned_gpu_address: None,
+            pin_block: None,
         });
         let heap = heap.expect("never a raise").heap.expect("a placement heap");
         let placed = |offset| {

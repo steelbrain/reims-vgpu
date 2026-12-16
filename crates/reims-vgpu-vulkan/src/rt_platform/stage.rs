@@ -258,7 +258,7 @@ pub fn helper_main() -> ExitCode {
     let no_core_files = crate::os::compile_helper::no_core_files();
     let hook: crate::core::logging::Hook = Box::new(|level, target, message| {
         let line = crate::core::logging::stderr_line(level, target, message);
-        let _ = std::io::stderr().write_all(line.as_bytes());
+        crate::core::logging::write_stderr(&line);
     });
     let _ = crate::core::logging::set_hook(log::LevelFilter::Warn, hook);
     if let Err(e) = no_core_files {

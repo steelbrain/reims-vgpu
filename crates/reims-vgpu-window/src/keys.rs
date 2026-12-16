@@ -162,6 +162,11 @@ impl KeyState {
         self.held.contains(&usage)
     }
 
+    /// The keys the guest was told are down, in the order they went down.
+    pub fn held(&self) -> &[u16] {
+        &self.held
+    }
+
     /// Which modifiers the guest was told are down.
     pub fn held_modifiers(&self) -> Modifiers {
         let either =

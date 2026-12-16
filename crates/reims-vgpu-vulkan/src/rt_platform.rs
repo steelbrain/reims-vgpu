@@ -8,8 +8,9 @@
 //! the reservation of resource indices, buffers and the textures over them ([`buffer`]), with the
 //! copies of host pages rt imports no other way ([`copied`]), on Unix the buffers whose memory
 //! another API imports (`export`), heaps but sparse ones ([`heap`]),
-//! textures made of a descriptor, with their views ([`texture`]), tiled textures, which take a
-//! buffer's bytes at their first use ([`tiled`]),
+//! textures made of a descriptor, with their views ([`texture`]), the platform's own take of the
+//! tiled textures rt's tiled form makes no levels of, which take a buffer's bytes at their first
+//! use ([`tiled`]),
 //! command buffers ([`command`]) with their blit, compute and render encoders ([`blit`],
 //! [`compute`], [`mod@render`]), render pass descriptors ([`descriptor`]), sampler and
 //! depth-stencil states ([`state`]), libraries and their functions ([`library`]), argument

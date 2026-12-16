@@ -76,14 +76,15 @@ use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::overlap::{self, PoolMake};
 
-/// The code of the slow answers during which a make of rt's pool ran.
+/// The code of the slow answers during which a make of rt's pool ran. No degradation.
 pub(crate) const OVER_MAKE_CODE: &str = "slow-answer-over-make";
 
-/// The code of the longest of them, in nanoseconds, which its count rises to.
+/// The code of the longest of them, in nanoseconds, which its count rises to. No degradation.
 pub(crate) const OVER_MAKE_MAX_NS_CODE: &str = "slow-answer-over-make-max-ns";
 
 /// The code of the compute dispatches' first-use waits that met a slow answer: their waits for a
-/// variant and for a state's main pipeline (`reims_vgpu_vulkan`'s `rt_platform::overlap`).
+/// variant and for a state's main pipeline (`reims_vgpu_vulkan`'s `rt_platform::overlap`). No
+/// degradation.
 pub(crate) const FIRST_USE_WAITS_CODE: &str = "slow-answer-first-use-waits";
 
 /// The longest slow answer over a make so far, which [`OVER_MAKE_MAX_NS_CODE`] rises to.

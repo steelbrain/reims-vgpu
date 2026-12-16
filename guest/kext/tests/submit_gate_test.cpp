@@ -81,6 +81,7 @@ int main()
 	};
 	const Taken taken[] = {
 		{RGFX_CMD_OBJECT_DESTROY, sizeof(RgfxObjectDestroy), false},
+		{RGFX_CMD_BUFFER_CREATE, sizeof(RgfxBufferCreate), true},
 		{RGFX_CMD_BUFFER_AT_OFFSET, sizeof(RgfxBufferAtOffset), true},
 		{RGFX_CMD_TEXTURE_CREATE, sizeof(RgfxTextureCreate), true},
 		{RGFX_CMD_TEXTURE_VIEW, sizeof(RgfxTextureView), true},

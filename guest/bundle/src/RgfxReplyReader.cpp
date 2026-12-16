@@ -223,9 +223,32 @@ bool RgfxReplyReader::armAndCheck()
 
 bool RgfxReplyReader::holdsSubmitted(uint64_t seqno)
 {
+	return holds(seqno, true);
+}
+
+bool RgfxReplyReader::holdsScheduled(uint64_t seqno)
+{
+	return holds(seqno, false);
+}
+
+bool RgfxReplyReader::holds(uint64_t seqno, bool submitted)
+{
 	if (m_header == nullptr)
 		return false;
 	std::lock_guard<std::mutex> guard(m_lock);
+	return holdsLocked(seqno, submitted);
+}
+
+RgfxReplyReader::SubmittedLook RgfxReplyReader::lookSubmitted(uint64_t seqno)
+{
+	std::lock_guard<std::mutex> guard(m_lock);
+	if (m_submitted.find(seqno) == m_submitted.end())
+		return kSubmittedTaken;
+	return m_header != nullptr && holdsLocked(seqno, true) ? kSubmittedOnRing : kSubmittedToCome;
+}
+
+bool RgfxReplyReader::holdsLocked(uint64_t seqno, bool submitted)
+{
 	if (m_closed)
 		return false;
 	// The records from the consumer count to `producer` are the guest's until it takes them,
@@ -244,7 +267,7 @@ bool RgfxReplyReader::holdsSubmitted(uint64_t seqno)
 		const uint32_t least = type == RGFX_MSG_PAD ? kPadBytes : kHeaderBytes;
 		if (size % kMsgAlign != 0 || size < least || size > m_dataSize)
 			return false;
-		if (type == RGFX_EVT_CB_SUBMITTED || type == RGFX_EVT_CB_SCHEDULED ||
+		if ((submitted && type == RGFX_EVT_CB_SUBMITTED) || type == RGFX_EVT_CB_SCHEDULED ||
 		    type == RGFX_EVT_CB_COMPLETE) {
 			RgfxMsgHeader header = {};
 			readBytes(m_data, offset, &header, sizeof(header));

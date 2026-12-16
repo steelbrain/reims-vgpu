@@ -409,10 +409,10 @@ fn an_unplugged_display_carries_out_its_commands_and_raises_no_vblank() {
     );
 }
 
-/// A display unplugged has no refresh: its refresh thread wakes for nothing, where display 0's
-/// wakes at each `REFRESH_SLEEP_PART` of its sleep, until the plug wakes it; its refreshes then
-/// tell the guest of the plug, and once one has told it of the unplug the thread waits again,
-/// with no timer
+/// A display unplugged has no refresh: its refresh thread wakes for nothing, where display 0's,
+/// its `VBLANK` on, wakes at each `REFRESH_SLEEP_PART` of its sleep, until the plug wakes it; its
+/// refreshes then tell the guest of the plug and, with a scanout its screen shows, run on its
+/// timer, and once one has told it of the unplug the thread waits again, with no timer
 #[test]
 fn an_unplugged_display_s_refresh_thread_waits_for_its_plug_with_no_timer() {
     let mut rig = connected_rig(0b0001);
@@ -421,6 +421,13 @@ fn an_unplugged_display_s_refresh_thread_waits_for_its_plug_with_no_timer() {
     take_multi_display(&rig);
     take_ext(&rig);
     rig.start();
+    // A display plugged in with nothing to refresh waits with no timer too (`idle`'s tests):
+    // display 0 sends `VBLANK`s, at none of its refreshes in the test, and display 1's screen
+    // shows its scanout, which its refreshes watch.
+    let s = rig.send(vblank_on(0, 1));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    let s = rig.send(scanout_on(1, 16, 128, RGFX_SCANOUTS_OFFSET));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
     let shared = Arc::clone(&rig.device.shared);
     let wakes = |i: usize| shared.displays[i].wakes.load(Ordering::SeqCst);
     let waits = || shared.displays[1].waiting.load(Ordering::SeqCst);
@@ -468,7 +475,7 @@ impl Host for AnswersAtRefresh {
     ) {
         self.held.lock().push((display, answer));
     }
-    fn refreshed(&self, display: u32) {
+    fn refreshed(&self, display: u32, _period_ns: u64) {
         self.refreshes.lock()[display as usize] += 1;
         let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *self.held.lock())
             .into_iter()

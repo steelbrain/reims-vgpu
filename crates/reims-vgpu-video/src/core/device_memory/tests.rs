@@ -290,3 +290,47 @@ fn a_target_past_its_memory_or_out_of_shape_is_refused() -> Result<(), String> {
     assert!(GuestTarget::new(&huge, &memory).is_err());
     Ok(())
 }
+
+/// A target of the host's own copies ends each plane with its last row's samples, where a
+/// device's ends it with its whole last row: a tile of a surface's bottom row right of its first
+/// column (a 512x512 tile at (512, 1024) of a 2048x1536 surface, of 8-bit samples and of 16-bit
+/// ones), whose chroma's whole last row runs past the surface by its column's bytes while its
+/// samples end inside it, is a target of copies and no device's; in memory one byte short of its
+/// chroma's last samples, it is neither.
+#[test]
+fn a_copies_target_ends_with_its_last_rows_samples() {
+    for (format, sample) in [(*b"420v", 1usize), (*b"x420", 2)] {
+        let pitch = 2048 * sample;
+        let chroma_at = pitch * 1536;
+        let surface = chroma_at + pitch * 768;
+        let luma = 1024 * pitch + 512 * sample;
+        let chroma = chroma_at + 512 * pitch + 512 * sample;
+        let mut layout = nv12(512, 512, [pitch, pitch], [luma, chroma]);
+        layout.pixel_format = FourCc::new(format);
+        let memory = Memory::new(surface);
+        let whole = chroma + 256 * pitch;
+        assert_eq!(
+            GuestTarget::new(&layout, &memory).err(),
+            Some(format!(
+                "chroma: ends at {whole}, past the surface's {surface} bytes"
+            )),
+            "{sample}-byte samples: a device's"
+        );
+        let target = GuestTarget::of_copies(&layout, &memory);
+        let target = target.unwrap_or_else(|why| panic!("{sample}-byte samples: {why}"));
+        let [l, c] = target.planes();
+        assert_eq!([l.offset, c.offset], [luma, chroma]);
+        assert_eq!([l.rows, c.rows], [512, 256]);
+        assert_eq!([l.row_bytes, c.row_bytes], [512 * sample; 2]);
+        let last = chroma + 255 * pitch + 512 * sample;
+        assert!(GuestTarget::of_copies(&layout, &Memory::new(last)).is_ok());
+        let short = last - 1;
+        assert_eq!(
+            GuestTarget::of_copies(&layout, &Memory::new(short)).err(),
+            Some(format!(
+                "chroma: ends at {last}, past the surface's {short} bytes"
+            )),
+            "{sample}-byte samples: one byte short"
+        );
+    }
+}

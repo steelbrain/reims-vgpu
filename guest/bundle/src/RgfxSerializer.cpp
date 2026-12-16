@@ -148,7 +148,8 @@ RgfxSerializer::~RgfxSerializer()
 
 RgfxCreated RgfxSerializer::createQueue(uint64_t submit_offset, uint64_t complete_offset,
                                         uint32_t submit_data_size, uint32_t complete_data_size,
-                                        uint32_t priority, uint32_t vector)
+                                        uint32_t priority, uint32_t vector,
+                                        uint32_t max_command_buffer_count)
 {
 	RgfxCreated out = {};
 	out.obj_id = m_ids.allocObjId();
@@ -162,7 +163,9 @@ RgfxCreated RgfxSerializer::createQueue(uint64_t submit_offset, uint64_t complet
 	msg.priority = priority;
 	msg.vector = vector;
 	if (m_queueOpen != nullptr) {
-		out.posted = m_queueOpen(m_queueOpenContext, msg);
+		uint32_t granted = 0;
+		out.posted = m_queueOpen(m_queueOpenContext, msg, max_command_buffer_count, &granted);
+		out.queueFlags = out.posted ? granted : 0;
 		return out;
 	}
 	out.posted = m_control.tryPost(RGFX_CMD_QUEUE_CREATE, &msg, sizeof(msg), &out.seqno);
@@ -457,12 +460,14 @@ RgfxCreated RgfxSerializer::createBuffer(uint64_t length, uint32_t options, uint
 		return out;
 	out.obj_id = m_ids.allocObjId();
 
+	// No one waits for it, and it names no block: held where the route batches, as a heap-placed
+	// buffer is (postUnwaited).
 	RgfxBufferCreate msg = {};
 	msg.obj_id = out.obj_id;
 	msg.gpu_address = out.gpu_address;
 	msg.length = length;
 	msg.options = RgfxHostResourceOptions(options);
-	out.posted = m_control.tryPost(RGFX_CMD_BUFFER_CREATE, &msg, sizeof(msg), &out.seqno);
+	out.posted = postUnwaited(RGFX_CMD_BUFFER_CREATE, &msg, sizeof(msg), &out.seqno);
 	return out;
 }
 
@@ -743,12 +748,17 @@ bool RgfxSerializer::bufferDidModifyRange(RgfxObjId buffer, uint64_t location, u
 	return postWrite(buffer, RGFX_CMD_BUFFER_DID_MODIFY_RANGE, &msg, sizeof(msg), true);
 }
 
-bool RgfxSerializer::textureDidModifyData(RgfxObjId texture)
+bool RgfxSerializer::textureDidModifyData(RgfxObjId texture,
+                                          const RgfxTextureDidModifyDataCause &cause)
 {
 	if (!m_textureDidModifyData)
 		return false;
-	RgfxTextureDidModifyData msg = {};
-	msg.obj_id = texture;
+	RgfxModifiedTextureMessage msg = {};
+	msg.modified.obj_id = texture;
+	if (!m_textureCreator)
+		return postWrite(texture, RGFX_CMD_TEXTURE_DID_MODIFY_DATA, &msg.modified,
+		                 sizeof(msg.modified));
+	msg.cause = cause;
 	return postWrite(texture, RGFX_CMD_TEXTURE_DID_MODIFY_DATA, &msg, sizeof(msg));
 }
 
@@ -972,6 +982,7 @@ bool RgfxSerializer::textureReplaceRegion(RgfxObjId texture, uint32_t level, uin
 RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t offset,
                                                     uint64_t bytes_per_row,
                                                     const RgfxTextureDescriptor &desc,
+                                                    const RgfxTextureFromBufferCreator &creator,
                                                     bool answered)
 {
 	RgfxCreated out = {};
@@ -980,17 +991,19 @@ RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t o
 		return out;
 	out.obj_id = m_ids.allocObjId();
 
-	RgfxTextureFromBuffer msg = {};
-	msg.obj_id = out.obj_id;
-	msg.resource_id = out.resource_id;
-	msg.buffer_obj_id = buffer;
-	msg.offset = offset;
-	msg.bytes_per_row = bytes_per_row;
-	msg.desc = desc;
-	out.posted =
-	    answered
-	        ? m_control.tryPostAnswered(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, sizeof(msg), &out.seqno)
-	        : m_control.tryPost(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, sizeof(msg), &out.seqno);
+	RgfxCreatorTextureMessage msg = {};
+	msg.texture.obj_id = out.obj_id;
+	msg.texture.resource_id = out.resource_id;
+	msg.texture.buffer_obj_id = buffer;
+	msg.texture.offset = offset;
+	msg.texture.bytes_per_row = bytes_per_row;
+	msg.texture.desc = desc;
+	msg.creator = creator;
+	// The creator where the kext took TEXTURE_CREATOR; the struct alone otherwise, as before it.
+	const uint32_t size = m_textureCreator ? sizeof(msg) : sizeof(msg.texture);
+	out.posted = answered ? m_control.tryPostAnswered(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size,
+	                                                  &out.seqno, &out.status)
+	                      : m_control.tryPost(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, size, &out.seqno);
 	return out;
 }
 
@@ -1039,7 +1052,7 @@ RgfxCreated RgfxSerializer::createLinearTextureFromBuffer(RgfxObjId buffer, uint
 	msg.bytes_per_image = bytes_per_image;
 	msg.desc = desc;
 	out.posted = answered ? m_control.tryPostAnswered(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, &msg,
-	                                                  sizeof(msg), &out.seqno)
+	                                                  sizeof(msg), &out.seqno, &out.status)
 	                      : m_control.tryPost(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, &msg,
 	                                          sizeof(msg), &out.seqno);
 	return out;

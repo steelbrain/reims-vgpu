@@ -699,6 +699,10 @@ pub(crate) struct PresentAnswers<A> {
 struct AnswersState<A> {
     /// The device's refreshes so far.
     refreshes: u64,
+    /// The device's grid's period as of its last refresh, once there was one: the window's
+    /// direct route's refresh (`super::direct`), Linux's alone.
+    #[cfg(target_os = "linux")]
+    refresh_period: Option<Duration>,
     /// When the host was told of the last of them.
     last_refresh: Option<MonoTime>,
     /// The number the next present shown takes.
@@ -1112,6 +1116,13 @@ pub(crate) struct Taken {
     since_refresh: Option<Duration>,
 }
 
+impl Taken {
+    /// When the present was taken, on the platform's monotonic clock.
+    pub(crate) fn at(&self) -> MonoTime {
+        self.at
+    }
+}
+
 /// What an answer's timing line says ([`PresentAnswers::refreshed`],
 /// [`PresentAnswers::answered_at_show`]).
 struct Timing {
@@ -1196,6 +1207,8 @@ impl<A> PresentAnswers<A> {
             state: Mutex::new(AnswersState {
                 refreshes: 0,
                 last_refresh: None,
+                #[cfg(target_os = "linux")]
+                refresh_period: None,
                 next: 0,
                 owed: VecDeque::new(),
                 reading: Vec::new(),
@@ -1230,8 +1243,9 @@ impl<A: Answer> PresentAnswers<A> {
         }
     }
 
-    /// A present `taken` then is shown; the window will draw it.
-    pub(crate) fn shown(&self, answer: A, taken: Taken) {
+    /// A present `taken` then is shown; the window will draw it. When it is shown, as its timing
+    /// line reads it.
+    pub(crate) fn shown(&self, answer: A, taken: Taken) -> MonoTime {
         let shown = (self.now)();
         let mut state = self.state.lock();
         state.next += 1;
@@ -1242,6 +1256,7 @@ impl<A: Answer> PresentAnswers<A> {
             shown,
             drawn: None,
         });
+        shown
     }
 
     /// A present `taken` then is shown on a display with no window to draw it (a headless
@@ -1265,6 +1280,14 @@ impl<A: Answer> PresentAnswers<A> {
             timing.log();
         }
         super::summary::answered(taken.at, at, at);
+    }
+
+    /// A refresh's length, once the device refreshed: the period of the device's grid at its last
+    /// refresh, the rate the guest's mode runs at, never one measured gap between two refreshes,
+    /// which a refresh thread woken late for one tick and on time for the next makes short.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn refresh_period(&self) -> Option<Duration> {
+        self.state.lock().refresh_period
     }
 
     /// The window draws the latest present: it takes every present shown so far that no draw
@@ -1321,8 +1344,12 @@ impl<A: Answer> PresentAnswers<A> {
     /// first, but those after one whose surface a window draw that holds answers may read. The
     /// guest completes its transactions oldest first, and an answer frees the surfaces of the
     /// presents before it for the guest to draw into, never its own: none is given while a write
-    /// of one of those surfaces could still run before a window draw that reads it.
-    pub(crate) fn refreshed(&self) {
+    /// of one of those surfaces could still run before a window draw that reads it. `period` is
+    /// the device's grid's (`reims_vgpu_graphics`'s `Host::refreshed`): a refresh's length, on
+    /// Linux (`refresh_period`).
+    pub(crate) fn refreshed(&self, period: Duration) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = period;
         let at = (self.now)();
         let timed = log::log_enabled!(target: TIMING, log::Level::Debug);
         let summed = super::summary::on();
@@ -1331,6 +1358,10 @@ impl<A: Answer> PresentAnswers<A> {
         let answers: Vec<A> = {
             let mut state = self.state.lock();
             state.refreshes += 1;
+            #[cfg(target_os = "linux")]
+            {
+                state.refresh_period = Some(period);
+            }
             state.last_refresh = Some(at);
             let now = state.refreshes;
             // The latest present a draw that holds may read: those after it wait for the draw.
@@ -1389,6 +1420,9 @@ mod tests {
         PresentAnswers, Ran, TIMING, Taken, handled, with_handled,
     };
 
+    /// The device's grid's period, a refresh's length.
+    const PERIOD: Duration = Duration::from_nanos(16_666_667);
+
     /// An answer that records the refresh it was given at.
     struct Recorded {
         frame: usize,
@@ -1401,6 +1435,30 @@ mod tests {
             let at = *self.refresh.lock();
             self.log.lock().push((self.frame, at));
         }
+    }
+
+    /// A refresh's length is the period of the device's grid that the refresh thread stepped
+    /// by, known from the first refresh, however close two refreshes come on the host's clock
+    /// (a refresh thread woken late for one tick and on time for the next)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_refresh_s_length_is_the_grid_s_period_not_the_gap_between_two() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let answers = PresentAnswers::<Recorded>::new(Box::new({
+            let clock = Arc::clone(&clock);
+            move || MonoTime::from_nanos(clock.load(Ordering::SeqCst))
+        }));
+        assert_eq!(answers.refresh_period(), None);
+        clock.store(1_000_000_000, Ordering::SeqCst);
+        answers.refreshed(PERIOD);
+        assert_eq!(
+            answers.refresh_period(),
+            Some(PERIOD),
+            "known from the first"
+        );
+        clock.store(1_000_001_000, Ordering::SeqCst);
+        answers.refreshed(PERIOD);
+        assert_eq!(answers.refresh_period(), Some(PERIOD), "not the gap");
     }
 
     /// How the window treats each frame in [`guest_at_the_limit`].
@@ -1427,7 +1485,7 @@ mod tests {
         let mut late = Drawing::default();
         for r in 1..=refreshes {
             *refresh.lock() = r;
-            answers.refreshed();
+            answers.refreshed(PERIOD);
             // The draw of the frame before lets go only now, just after this refresh.
             answers.let_go(std::mem::take(&mut late), LetGo::Finished);
             let unanswered = shown_at.len() - log.lock().len();
@@ -1557,7 +1615,7 @@ mod tests {
             }
             if tick % TICKS == 0 {
                 *refresh.lock() = tick / TICKS;
-                answers.refreshed();
+                answers.refreshed(PERIOD);
             }
             // Frame f draws into surface f % SURFACES, which frame f - SURFACES showed last: free
             // once a present after that one is answered, with at most two unanswered.
@@ -1649,7 +1707,7 @@ mod tests {
         answers.shown(rec(1), answers.taken());
         for r in 1..=3 {
             *refresh.lock() = r;
-            answers.refreshed();
+            answers.refreshed(PERIOD);
         }
         assert_eq!(
             *log.lock(),
@@ -1658,7 +1716,7 @@ mod tests {
         );
         answers.let_go(drawing, LetGo::Scheduled);
         *refresh.lock() = 4;
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         assert_eq!(*log.lock(), [(0, 1), (1, 4)]);
     }
 
@@ -1682,7 +1740,7 @@ mod tests {
         answers.let_go(second, LetGo::Scheduled);
         for r in 1..=3 {
             *refresh.lock() = r;
-            answers.refreshed();
+            answers.refreshed(PERIOD);
         }
         assert_eq!(
             *log.lock(),
@@ -1691,7 +1749,7 @@ mod tests {
         );
         answers.let_go(first, LetGo::Finished);
         *refresh.lock() = 4;
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         assert_eq!(*log.lock(), [(0, 1), (1, 4), (2, 4)]);
     }
 
@@ -1712,7 +1770,7 @@ mod tests {
             answers.taken(),
         );
         *refresh.lock() = 1;
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         assert_eq!(*log.lock(), [(0, 1)]);
         answers.let_go(drawing, LetGo::Finished);
     }
@@ -1739,21 +1797,21 @@ mod tests {
         answers.shown(rec(0), answers.taken());
         let drawing = answers.drawn();
         answers.let_go(drawing, LetGo::Scheduled);
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         // Taken after refresh 1, never drawn: answered at the next refresh.
         answers.shown(rec(1), answers.taken());
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         // Taken after refresh 2, its draw not yet let go at the next.
         answers.shown(rec(2), answers.taken());
         let drawing = answers.drawn();
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         answers.let_go(drawing, LetGo::Scheduled);
         // Taken after refresh 3, its draw finished at once (a surface a write may reach around
         // the platform's queue).
         answers.shown(rec(3), answers.taken());
         let drawing = answers.drawn();
         answers.let_go(drawing, LetGo::Finished);
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         let lines: Vec<String> = (logs.take().into_iter())
             .filter(|(level, target, _)| *level == log::Level::Debug && target == TIMING)
             .map(|(_, _, line)| line)
@@ -1802,10 +1860,10 @@ mod tests {
         assert_eq!(*log.lock(), [(0, 0)]);
         // Taken after refresh 1, shown after refresh 2: answered at its show, no refresh later.
         *refresh.lock() = 1;
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         let taken = answers.taken();
         *refresh.lock() = 2;
-        answers.refreshed();
+        answers.refreshed(PERIOD);
         answers.answered_at_show(rec(1), taken);
         assert_eq!(*log.lock(), [(0, 0), (1, 2)]);
         let lines: Vec<String> = (logs.take().into_iter())

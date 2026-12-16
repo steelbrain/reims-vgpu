@@ -20,6 +20,35 @@ pub struct SoundDevices {
     pub input: bool,
 }
 
+/// Where a start looks for the host's sound servers and devices, to choose the audio backend of a
+/// VM that names none (`crate::install::default_audio_backend`).
+#[derive(Clone, Debug)]
+pub struct SoundHost {
+    /// `XDG_RUNTIME_DIR`, which holds PipeWire's socket, `pipewire-0`, and PulseAudio's,
+    /// `pulse/native`, beside its `pulse/pid`; none where it is not set.
+    pub runtime_dir: Option<std::path::PathBuf>,
+    /// ALSA's device nodes, `/dev/snd`.
+    pub alsa_dir: std::path::PathBuf,
+    /// Whether this user may open an ALSA device node to read and write it: on Linux,
+    /// `access(2)`'s answer by the node's mode, owner, group and ACL, the node not opened
+    /// ([`may_read_write`]). macOS and Windows have no `/dev/snd`, so no node is listed there and
+    /// this is never asked.
+    pub may_open: fn(&std::path::Path) -> bool,
+}
+
+impl SoundHost {
+    /// This host's, as a QEMU started now from this process finds them.
+    pub fn current() -> SoundHost {
+        SoundHost {
+            runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(Into::into),
+            alsa_dir: "/dev/snd".into(),
+            may_open: may_read_write,
+        }
+    }
+}
+
 /// A way to end a process, by its pid (`ENDS`).
 pub struct End {
     /// Sends it to the process.

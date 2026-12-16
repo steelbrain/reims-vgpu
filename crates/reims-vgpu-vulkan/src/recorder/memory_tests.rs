@@ -163,6 +163,7 @@ where
             heap_type: 1,
             options: vec![OptionSet::StorageMode(0), OptionSet::HazardTrackingMode(0)],
             pinned_gpu_address: None,
+            pin_block: None,
         },
         None,
     );
@@ -425,6 +426,7 @@ where
         length: pool_len,
         options: vec![OptionSet::StorageMode(1)],
         pinned_gpu_address: None,
+        pin_block: None,
         contents: Some(pages),
         no_copy: true,
         deallocator: None,

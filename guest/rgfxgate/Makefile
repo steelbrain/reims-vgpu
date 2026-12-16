@@ -8,7 +8,8 @@
 #   make test                                            native tests of the matching and preference logic,
 #                                                        the tree removal, the install's order of steps,
 #                                                        the HEVC driver link, the pass's decisions, the AVX-512
-#                                                        state copy, the GPU-time look-up's kept state, the stop
+#                                                        state copy, the GPU-time look-up's kept state, the
+#                                                        free-page order route's reversal and link check, the stop
 #                                                        request's launchd job, and when the payload is made again
 #   make sigproof                                        build/xstate_sigproof-x86_64, the guest's own proof
 #                                                        of what a thread keeps across signals and thread
@@ -55,7 +56,7 @@ CXXFLAGS = $(FLAGS) -MMD -MP -std=c++17 -fapple-kext -fno-rtti -fno-exceptions \
 
 OBJS = $(BUILD)/obj/RgfxGate.o $(BUILD)/obj/RgfxGateHooks.o \
 	$(BUILD)/obj/RgfxGateInstall.o $(BUILD)/obj/RgfxGatePrefs.o $(BUILD)/obj/RgfxGateStop.o \
-	$(BUILD)/obj/RgfxGateXstate.o \
+	$(BUILD)/obj/RgfxGateXstate.o $(BUILD)/obj/RgfxGateFreeOrder.o \
 	$(BUILD)/obj/GraftStart.o
 
 .PHONY: all clean test sigproof FORCE
@@ -106,6 +107,10 @@ $(BUILD)/obj/RgfxGateXstate.o: src/RgfxGateXstate.cpp src/RgfxGate.hpp src/rgfx_
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 
+$(BUILD)/obj/RgfxGateFreeOrder.o: src/RgfxGateFreeOrder.cpp src/RgfxGate.hpp src/rgfx_free_order.h src/rgfx_gpu_stat.h
+	@mkdir -p $(BUILD)/obj
+	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
+
 $(BUILD)/obj/GraftStart.o: $(GRAFT)/sdk/Start.cpp
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
@@ -146,6 +151,8 @@ test: sigproof
 	$(BUILD)/obj/pass_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/xstate_test.cpp -o $(BUILD)/obj/xstate_test
 	$(BUILD)/obj/xstate_test
+	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/free_order_test.cpp -o $(BUILD)/obj/free_order_test
+	$(BUILD)/obj/free_order_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/gpu_stat_test.cpp -o $(BUILD)/obj/gpu_stat_test
 	$(BUILD)/obj/gpu_stat_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc -I../kext/src -I../../crates/reims-vgpu-graphics/include tests/stop_daemon_test.cpp -framework CoreFoundation -o $(BUILD)/obj/stop_daemon_test

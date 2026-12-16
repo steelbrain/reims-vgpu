@@ -434,6 +434,77 @@ mod tests {
         drop(surface.take_layer());
     }
 
+    /// A surface visible, laid out with `layout` and drawn once, with no draw left to make.
+    fn drawn_with(layout: Layout) -> Surface {
+        let surface = Surface::new();
+        surface.set_layer(a_layer());
+        surface.set_layout(layout);
+        surface.set_visible(true);
+        assert!(surface.state.lock().take(false).is_some(), "the first draw");
+        assert!(surface.state.lock().take(false).is_none(), "nothing left");
+        surface
+    }
+
+    /// A window resized while the guest presents nothing is drawn at its new size: the new
+    /// layout alone asks for the draw, with no new frame, as the device asks for none while the
+    /// guest's scanout shows and the host's dirty log saw no write
+    #[test]
+    fn a_resized_layout_asks_a_draw_with_no_new_frame() {
+        let surface = drawn_with(a_layout());
+        let resized = geometry::layout((200.0, 120.0), 2.0, Insets::default(), Some((1920, 1080)));
+        assert_ne!(resized, a_layout());
+        surface.set_layout(resized);
+        let work = surface.state.lock().take(false);
+        assert_eq!(
+            work.map(|w| w.layout),
+            Some(resized),
+            "drawn at the new size"
+        );
+        assert!(surface.state.lock().take(false).is_none(), "once");
+        drop(surface.take_layer());
+    }
+
+    /// A window moved to a screen of another backing scale while the guest presents nothing is
+    /// drawn at that scale: the layout at the new scale alone asks for the draw, with no new
+    /// frame
+    #[test]
+    fn a_layout_at_another_scale_asks_a_draw_with_no_new_frame() {
+        let surface = drawn_with(a_layout());
+        let rescaled = geometry::layout((100.0, 50.0), 1.0, Insets::default(), Some((1920, 1080)));
+        assert_ne!(rescaled, a_layout());
+        surface.set_layout(rescaled);
+        let work = surface.state.lock().take(false);
+        assert_eq!(
+            work.map(|w| w.layout),
+            Some(rescaled),
+            "drawn at the new scale"
+        );
+        assert!(surface.state.lock().take(false).is_none(), "once");
+        drop(surface.take_layer());
+    }
+
+    /// A window uncovered while the guest presents nothing is drawn again with no new frame. The
+    /// window server composites every window and keeps its layer's contents, so a window partly
+    /// covered and uncovered needs no draw, and AppKit tells only a change of its occlusion state
+    /// (the view's `occlusion_changed`): a window fully covered and then uncovered is told it
+    /// shows, and that alone asks for the draw
+    #[test]
+    fn an_uncovered_window_asks_a_draw_with_no_new_frame() {
+        let surface = drawn_with(a_layout());
+        surface.set_visible(false);
+        assert!(
+            surface.state.lock().take(false).is_none(),
+            "nothing while covered"
+        );
+        surface.set_visible(true);
+        assert!(
+            surface.state.lock().take(false).is_some(),
+            "an uncovered window was not drawn"
+        );
+        assert!(surface.state.lock().take(false).is_none(), "once");
+        drop(surface.take_layer());
+    }
+
     /// The guest's cursor moved on its own several times inside one refresh of the window's
     /// screen (60 Hz, where the window is told no other rate), where the window draws it: one
     /// draw, at the last place, not one a move. A run whose moves took more than half a

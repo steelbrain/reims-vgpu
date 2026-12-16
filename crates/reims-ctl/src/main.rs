@@ -9,10 +9,12 @@ mod build_stamp;
 #[cfg(test)]
 mod build_version;
 mod cli;
+mod compact;
 mod copy;
 mod create;
 mod disks;
 mod downloads;
+mod first_boot;
 mod form;
 mod gpu;
 mod host;

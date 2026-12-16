@@ -573,6 +573,7 @@ mod tests {
                 length: 0x200,
                 options: vec![OptionSet::ResourceOptions(0)],
                 pinned_gpu_address: None,
+                pin_block: None,
                 contents: None,
                 no_copy: false,
                 deallocator: None,

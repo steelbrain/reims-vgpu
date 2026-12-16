@@ -63,16 +63,22 @@ struct RgfxLegacySwapLayout {
 	uint32_t cursorPosition;
 };
 
-// macOS 14.6 (Darwin 23.6), 15.6 (24.6), 26.6 (25.6), 27.0 and 27.0.1 (27.0), and 27.2.1
-// (27.2): the arm64 releases Ambrosia boots from 14 on, where the arm64e kext loads (its MinKernel
-// is 23). 27.2's class is 8 bytes longer than 27.0's: its fields from 0x1ce8 on lie 8 bytes further
-// in, and of the offsets here only the held halfword is one of them.
+// macOS 14.6 (Darwin 23.6), 15.6 (24.6), 26.6 (25.6), 27.0 and 27.0.1 (27.0), 27.2.1 (27.2) and
+// 27.3 (27.3): the arm64 releases Ambrosia boots from 14 on, where the arm64e kext loads (its
+// MinKernel is 23). 27.2's class is 8 bytes longer than 27.0's: its fields from 0x1ce8 on lie 8
+// bytes further in, and of the offsets here only the held halfword is one of them. 27.3's class is
+// 0x5c0 bytes longer than 27.2's, and its swaps are longer too: the swap being shown, the display's
+// size and the held halfword lie 0x5c0 bytes further in; in a swap, the state, layers, field_00
+// copy and flags words lie 0xa0 bytes further in, the surfaces 0x188 and the link 0x290. The vblank
+// time and the cursor's place stay where they were (read from 26C62's AppleParavirtGPU and
+// IOMobileGraphicsFamily).
 constexpr RgfxLegacySwapLayout kRgfxLegacySwapLayouts[] = {
     {"14", 0x18a0, 0x1560, 0xb90, 0x32c, 0x318, 0xa40, 0x16b0, 0x108, 0x2d0, 0x310, 0x189e, 0x61},
     {"15", 0x19c0, 0x1668, 0xc00, 0x32c, 0x318, 0xa48, 0x17c8, 0x108, 0x2d0, 0x310, 0x19be, 0x61},
     {"26", 0x1af8, 0x1790, 0xc78, 0x34c, 0x338, 0xac0, 0x1900, 0x108, 0x2f0, 0x330, 0x1af6, 0x61},
     {"27", 0x1dd8, 0x1a40, 0xd38, 0x3ec, 0x3d8, 0xb80, 0x1bf0, 0x108, 0x390, 0x3d0, 0x1dd2, 0x61},
     {"27.2", 0x1de0, 0x1a40, 0xd38, 0x3ec, 0x3d8, 0xb80, 0x1bf0, 0x108, 0x390, 0x3d0, 0x1dda, 0x61},
+    {"27.3", 0x23a0, 0x2000, 0xfc8, 0x48c, 0x478, 0xd08, 0x21b0, 0x108, 0x430, 0x470, 0x239a, 0x61},
 };
 
 // The layout of the release whose IOMobileFramebufferLegacy is `classSize` bytes, or null for a

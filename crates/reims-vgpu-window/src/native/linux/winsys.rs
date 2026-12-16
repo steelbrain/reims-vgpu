@@ -54,6 +54,7 @@ pub(crate) fn window_system(sink: Option<&dyn FrameSink>) -> Choice {
             Choice::Sdls => "SDL's own pick",
             Choice::X11 => "X11",
             Choice::Neither => "neither, so no window opens",
+            Choice::NoWindowSystem => "none, as there is no window system, so no window opens",
         }
     );
     choice

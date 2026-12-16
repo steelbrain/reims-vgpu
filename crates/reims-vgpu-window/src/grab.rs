@@ -24,6 +24,15 @@
 //! Ctrl+Alt+Win on Windows: [`chord_name`]), gives the shell its keys back until the window next
 //! gains the keyboard ([`Grab::release`]), and ends a game's pointer lock. The title names it
 //! while the grab or a lock holds ([`Grab::title_suffix`]).
+//!
+//! Each SDL window logs at info each gain and loss of the keyboard, with whether SDL then holds
+//! its keyboard grab, and each ask for the grab and each letting go, with what that left and,
+//! where the release chord let it go, the chord's keys as they went down ([`keyboard_line`]).
+//! Each line names the window by its id and title, and the time on the monotonic clock, so the
+//! lines of several windows show how the keyboard passed between them, and which keys made each
+//! release chord.
+
+use reims_vgpu_vulkan::core::platform::os::MonoTime;
 
 use crate::keys::Modifiers;
 
@@ -86,6 +95,68 @@ pub fn held_suffix(host: HostOs, keyboard: bool, pointer: bool) -> &'static str 
             " - press Ctrl+Alt+Win to release the keyboard and pointer"
         }
     }
+}
+
+/// A change of a window's keyboard that its info line tells ([`keyboard_line`], the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardChange<'a> {
+    /// The window gained the keyboard, or lost it. SDL takes the keyboard grab as a window that
+    /// asks for it gains the keyboard, and lets it go as it loses it.
+    Focus {
+        /// Gained (`true`) or lost.
+        gained: bool,
+        /// Whether SDL holds the window's keyboard grab after the change.
+        grabbed: bool,
+    },
+    /// The window asked for the keyboard grab, or let it go.
+    Grab {
+        /// What that left, as the window says it.
+        outcome: &'a str,
+        /// Where the release chord let the grab go, the keys held then, by USB usage (page 0x07)
+        /// in the order they went down; empty otherwise.
+        chord: &'a [u16],
+    },
+}
+
+/// The info line of `change` to the keyboard of window `id`, titled `title`, at `at` on the
+/// monotonic clock (the module doc): `window <id> "<title>" at <seconds> s: ` and the change.
+/// The time is in seconds to the microsecond; a release chord's keys are named by
+/// [`key_name`].
+pub fn keyboard_line(id: u64, title: &str, at: MonoTime, change: KeyboardChange<'_>) -> String {
+    let nanos = at.as_nanos();
+    let (seconds, micros) = (nanos / 1_000_000_000, nanos % 1_000_000_000 / 1_000);
+    let head = format!("window {id} {title:?} at {seconds}.{micros:06} s");
+    match change {
+        KeyboardChange::Focus { gained, grabbed } => {
+            let gained = if gained { "gained" } else { "lost" };
+            let held = if grabbed { "its" } else { "no" };
+            format!("{head}: {gained} the keyboard; SDL holds {held} keyboard grab")
+        }
+        KeyboardChange::Grab { outcome, chord: [] } => format!("{head}: {outcome}"),
+        KeyboardChange::Grab { outcome, chord } => {
+            let keys: Vec<String> = chord.iter().map(|&usage| key_name(usage)).collect();
+            let keys = keys.join(", ");
+            format!("{head}: {outcome}; by the release chord, its keys as they went down: {keys}")
+        }
+    }
+}
+
+/// A key for a line, by its USB usage (page 0x07): the usage in hex, and for a modifier its name
+/// in the HID usage tables, `0xE0 LeftControl`; the GUI keys are the Windows keys on Windows and
+/// Super on Linux.
+pub fn key_name(usage: u16) -> String {
+    let name = match usage {
+        0xE0 => " LeftControl",
+        0xE1 => " LeftShift",
+        0xE2 => " LeftAlt",
+        0xE3 => " LeftGUI",
+        0xE4 => " RightControl",
+        0xE5 => " RightShift",
+        0xE6 => " RightAlt",
+        0xE7 => " RightGUI",
+        _ => "",
+    };
+    format!("{usage:#04X}{name}")
 }
 
 /// Whether the pointer outside the image goes to the guest, held at the image's nearest edge,
@@ -268,6 +339,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A window's keyboard line names the window by id and title, the time on the monotonic clock
+    /// to the microsecond, and the change: a gain or loss of the keyboard with whether SDL then
+    /// holds the keyboard grab, or an ask for the grab or its letting go with what that left, and
+    /// where the release chord let it go, the chord's keys as they went down, each by its usage
+    /// and a modifier by its name too
+    #[test]
+    fn a_keyboard_line_names_the_window_the_change_the_chord_and_the_time() {
+        fn focus(gained: bool, grabbed: bool) -> String {
+            let at = MonoTime::from_nanos(12_345_678_901);
+            keyboard_line(
+                2,
+                "Reims vGPU (port 1)",
+                at,
+                KeyboardChange::Focus { gained, grabbed },
+            )
+        }
+        fn grab(outcome: &str, chord: &[u16]) -> String {
+            let at = MonoTime::from_nanos(3_000_001_999);
+            keyboard_line(1, "Reims vGPU", at, KeyboardChange::Grab { outcome, chord })
+        }
+        assert_eq!(
+            focus(true, true),
+            "window 2 \"Reims vGPU (port 1)\" at 12.345678 s: gained the keyboard; SDL holds its \
+             keyboard grab"
+        );
+        assert_eq!(
+            focus(true, false),
+            "window 2 \"Reims vGPU (port 1)\" at 12.345678 s: gained the keyboard; SDL holds no \
+             keyboard grab"
+        );
+        assert_eq!(
+            focus(false, false),
+            "window 2 \"Reims vGPU (port 1)\" at 12.345678 s: lost the keyboard; SDL holds no \
+             keyboard grab"
+        );
+        assert_eq!(
+            grab("keyboard grab let go: the shell's", &[0xE0, 0xE2, 0xE3]),
+            "window 1 \"Reims vGPU\" at 3.000001 s: keyboard grab let go: the shell's; by the \
+             release chord, its keys as they went down: 0xE0 LeftControl, 0xE2 LeftAlt, 0xE3 \
+             LeftGUI"
+        );
+        assert_eq!(
+            grab("let go", &[0xE7, 0xE5, 0x04, 0xE6, 0xE4, 0xE1]),
+            "window 1 \"Reims vGPU\" at 3.000001 s: let go; by the release chord, its keys as \
+             they went down: 0xE7 RightGUI, 0xE5 RightShift, 0x04, 0xE6 RightAlt, 0xE4 \
+             RightControl, 0xE1 LeftShift"
+        );
+        assert_eq!(
+            grab("keyboard grabbed: SDL holds the keyboard grab", &[]),
+            "window 1 \"Reims vGPU\" at 3.000001 s: keyboard grabbed: SDL holds the keyboard grab"
+        );
+        let change = KeyboardChange::Grab {
+            outcome: "x",
+            chord: &[],
+        };
+        assert_eq!(
+            keyboard_line(7, "", MonoTime::from_nanos(0), change),
+            "window 7 \"\" at 0.000000 s: x"
+        );
     }
 
     /// The pointer outside the image reaches the guest only in a drag

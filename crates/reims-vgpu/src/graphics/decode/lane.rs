@@ -19,8 +19,9 @@
 //!   order, the buffers its `COMMIT_ORDER` names, a split of its context), or for its dispatch's
 //!   stage's fill (`reims_vgpu_vulkan::core::platform::stage`), waits in [`Lane::waiting`], and is
 //!   not among those meanwhile: the lane starts its next job on another thread, so a long walk
-//!   starts as its buffer comes, not once the buffers before it commit, up to [`LANE_MOST`]
-//!   threads a lane. Counted while they waited, the four threads of Valley's GL
+//!   starts as its buffer comes, not once the buffers before it commit, up to as many threads a
+//!   lane as its queue holds command buffers ([`Lane::holding`]). Counted while they waited, the
+//!   four threads of Valley's GL
 //!   queue each held a job 79% of the run, at 92% of its buffers' arrivals all four did and 23
 //!   buffers waited behind them (the median), 65.5% of its jobs ended within 1 ms of the job
 //!   before them, waiting for their turns, and a walk started 177 ms after the host took its
@@ -89,6 +90,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_vulkan::core::platform::device::METAL_MAX_COMMAND_BUFFER_COUNT;
 use reims_vgpu_vulkan::core::platform::os::Threads;
 use reims_vgpu_vulkan::core::platform::stage::{Holder, Holding};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
@@ -104,15 +106,11 @@ use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 /// with 127 and 140 gaps of 100 ms or more between frames, 9% fewer at eight (measured).
 pub(crate) const LANE_THREADS: usize = 8;
 
-/// The most threads a lane has, those whose jobs wait among them; a job past it waits to start,
-/// as one past [`LANE_THREADS`] does. 64, as many command buffers as the host's queue holds not
-/// yet completed, whatever count the guest's queue was made with: `QUEUE_CREATE` carries none
-/// (the bundle keeps the guest's `maxCommandBufferCount` as its queue's slots), every queue is
-/// the platform's plain `newCommandQueue`, and its `commandBuffer` waits while the queue holds 64,
-/// as Metal's default. So every buffer the host's queue may hold can be walked ahead of its turn.
-/// It bounds the lane by itself too: a buffer whose begin failed holds no command buffer, and its
-/// job still waits for its turn to post its failure.
-pub(crate) const LANE_MOST: usize = 64;
+/// The most threads the lane of a queue whose create carried no count has ([`Lane::holding`]):
+/// 64, the `maxCommandBufferCount` of Metal's `newCommandQueue`, which the bundle holds such a
+/// queue's command buffers to where its kext did not take `QUEUE_COUNT`, its count's own
+/// otherwise. The device's budget holds as many threads besides its cores' ([`Budget::of_host`]).
+pub(crate) const DEFAULT_LANE_MOST: usize = METAL_MAX_COMMAND_BUFFER_COUNT as usize;
 
 /// How long a lane's thread woken for a job about to come ([`Lane::expect`]) spins for it before
 /// it waits for a job as an idle thread does. 50 µs, above the whole begin's 99th percentile
@@ -155,13 +153,13 @@ impl std::fmt::Debug for Budget {
 
 impl Budget {
     /// A budget of twice the host's cores, as many as can run a walk each with as many committing,
-    /// and [`LANE_MOST`] more, for a busy queue's buffers walked ahead that wait for their turns
-    /// ([`Lane::waiting`]), which take no core; its lanes' threads give themselves `threads`'
+    /// and [`DEFAULT_LANE_MOST`] more, for a busy queue's buffers walked ahead that wait for their
+    /// turns ([`Lane::waiting`]), which take no core; its lanes' threads give themselves `threads`'
     /// walk hints. So a device holds a thread of each lane with work and the budget's at most,
     /// whatever its processes do.
     pub(crate) fn of_host(threads: Arc<dyn Threads>) -> Arc<Budget> {
         let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-        Budget::with_hints(2 * cores + LANE_MOST, Some(threads))
+        Budget::with_hints(2 * cores + DEFAULT_LANE_MOST, Some(threads))
     }
 
     /// A budget of `limit` threads, whose lanes' threads give themselves no hints (for the tests).
@@ -256,6 +254,14 @@ struct Idler {
 pub(crate) struct Lane {
     /// The queue's id, for its threads' names.
     queue: u64,
+    /// The most threads it has, those whose jobs wait among them; a job past it waits to start, as
+    /// one past [`LANE_THREADS`] does: the count of command buffers the guest's queue holds made
+    /// and not completed ([`Lane::holding`]). So every buffer the guest's queue may hold can be
+    /// walked ahead of its turn, and its begin, on a host's queue that holds that many and room for
+    /// the host's own buffers besides, waits for none. It bounds the lane by itself too: a buffer
+    /// whose begin failed holds no command buffer, and its job still waits for its turn to post its
+    /// failure.
+    most: usize,
     /// The device's budget of extra threads.
     budget: Arc<Budget>,
     /// How long a thread of the lane's stays with no job before it goes:
@@ -274,28 +280,38 @@ impl std::fmt::Debug for Lane {
 }
 
 impl Lane {
-    /// The lane of queue `queue`, with no thread yet, its extra threads from `budget`.
-    pub(crate) fn new(queue: u64, budget: Arc<Budget>) -> Arc<Lane> {
-        Lane::with_idle(queue, budget, reims_vgpu_graphics::keep::KEEP)
-    }
-
-    /// The lane of queue `queue`, whose threads go after `idle_for` with no job.
-    fn with_idle(queue: u64, budget: Arc<Budget>, idle_for: Duration) -> Arc<Lane> {
+    /// The lane of queue `queue`, which holds `count` command buffers made and not completed (its
+    /// `maxCommandBufferCount`, [`Lane::most`]), with no thread yet, its extra threads from
+    /// `budget`.
+    pub(crate) fn holding(queue: u64, count: u32, budget: Arc<Budget>) -> Arc<Lane> {
+        let keep = reims_vgpu_graphics::keep::Keep::new(reims_vgpu_graphics::keep::KEEP);
         Lane::with_keep(
             queue,
+            usize::try_from(count).unwrap_or(usize::MAX),
             budget,
-            reims_vgpu_graphics::keep::Keep::new(idle_for),
+            keep,
         )
     }
 
-    /// The lane of queue `queue`, whose threads go once they have waited `keep` with no job.
+    /// The lane of queue `queue`, of a queue whose create carried no count
+    /// ([`DEFAULT_LANE_MOST`]), with no thread yet, its extra threads from `budget`.
+    #[cfg(test)]
+    pub(crate) fn new(queue: u64, budget: Arc<Budget>) -> Arc<Lane> {
+        let keep = reims_vgpu_graphics::keep::Keep::new(reims_vgpu_graphics::keep::KEEP);
+        Lane::with_keep(queue, DEFAULT_LANE_MOST, budget, keep)
+    }
+
+    /// The lane of queue `queue`, of `most` threads at most, whose threads go once they have
+    /// waited `keep` with no job.
     fn with_keep(
         queue: u64,
+        most: usize,
         budget: Arc<Budget>,
         keep: reims_vgpu_graphics::keep::Keep,
     ) -> Arc<Lane> {
         Arc::new(Lane {
             queue,
+            most,
             budget,
             idle_for: keep,
             spin: reims_vgpu_graphics::keep::Keep::new(EXPECT_SPIN),
@@ -308,6 +324,7 @@ impl Lane {
     fn with_spin(queue: u64, budget: Arc<Budget>, spin: Duration) -> Arc<Lane> {
         Arc::new(Lane {
             queue,
+            most: DEFAULT_LANE_MOST,
             budget,
             idle_for: reims_vgpu_graphics::keep::Keep::new(reims_vgpu_graphics::keep::KEEP),
             spin: reims_vgpu_graphics::keep::Keep::new(spin),
@@ -416,7 +433,7 @@ impl Lane {
     /// [`LANE_THREADS`] of the lane's threads walk or are woken to: one woken before takes the
     /// one before. Each goes to the idle thread that went idle last, else to a thread made for it:
     /// the lane's own where it has none, else one of the budget's where the lane has fewer than
-    /// [`LANE_MOST`] and the budget has one to spare. Else it starts once one of the lane's
+    /// [`Lane::most`] and the budget has one to spare. Else it starts once one of the lane's
     /// threads is free. Where the lane's own thread cannot be made, the lane's jobs are carried
     /// out on the calling thread, which runs no job of the lane's then: the lane has no thread.
     fn start<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) {
@@ -434,7 +451,7 @@ impl Lane {
             let own = !state.own;
             if own {
                 state.own = true;
-            } else if 1 + state.extra < LANE_MOST && self.budget.take() {
+            } else if 1 + state.extra < self.most && self.budget.take() {
                 state.extra += 1;
             } else {
                 break;
@@ -450,6 +467,8 @@ impl Lane {
                 .name(format!("reims-vgpu.graphics-lane-{:#x}", self.queue))
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
+                    // Long work, off the guest's wake path, started from a thread on it.
+                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     lane.serve()
                 });
             state = self.state.lock();
@@ -1020,7 +1039,7 @@ mod tests {
     /// none walks.
     #[test]
     fn a_lane_starts_its_next_jobs_while_its_jobs_wait() {
-        let budget = Budget::new(LANE_MOST);
+        let budget = Budget::new(DEFAULT_LANE_MOST);
         let lane = Lane::new(8, Arc::clone(&budget));
         let (waits, walks) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
         let (waiting, walking) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -1074,47 +1093,49 @@ mod tests {
         assert_eq!(budget.taken(), 0);
     }
 
-    /// A lane holds [`LANE_MOST`] threads at most, its jobs all waiting: those past it start in
-    /// the order they came, as the waits end.
+    /// A lane holds as many threads at most as its queue holds command buffers, its jobs all
+    /// waiting: [`DEFAULT_LANE_MOST`] for a queue whose create carried no count, and 8 or 100 for
+    /// one that carried that count. Those past it start in the order they came, as the waits end.
     #[test]
-    fn a_lane_of_waiting_jobs_holds_lane_most_threads_at_most() {
-        const JOBS: usize = LANE_MOST + 8;
-        let budget = Budget::new(JOBS);
-        let lane = Lane::new(9, Arc::clone(&budget));
-        let gate = Arc::new(Gate::default());
-        let started = Arc::new(Mutex::new(Vec::new()));
-        for n in 0..JOBS {
-            let (job_lane, gate, started) =
-                (Arc::clone(&lane), Arc::clone(&gate), Arc::clone(&started));
-            lane.run(Box::new(move || {
-                started.lock().push(n);
-                job_lane.waiting(|| gate.pass());
-            }));
+    fn a_lane_of_waiting_jobs_holds_its_queue_s_count_of_threads_at_most() {
+        for (count, most) in [(None, DEFAULT_LANE_MOST), (Some(8), 8), (Some(100), 100)] {
+            let jobs = most + 8;
+            let budget = Budget::new(jobs);
+            let lane = match count {
+                Some(count) => Lane::holding(9, count, Arc::clone(&budget)),
+                None => Lane::new(9, Arc::clone(&budget)),
+            };
+            let gate = Arc::new(Gate::default());
+            let started = Arc::new(Mutex::new(Vec::new()));
+            for n in 0..jobs {
+                let (job_lane, gate, started) =
+                    (Arc::clone(&lane), Arc::clone(&gate), Arc::clone(&started));
+                lane.run(Box::new(move || {
+                    started.lock().push(n);
+                    job_lane.waiting(|| gate.pass());
+                }));
+            }
+            assert!(
+                until(|| started.lock().len() == most),
+                "{} of the waiting jobs started, of {most}",
+                started.lock().len()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(started.lock().len(), most, "past the lane's most threads");
+            assert_eq!(lane.threads(), most);
+            let mut first = started.lock().clone();
+            first.sort_unstable();
+            assert_eq!(
+                first,
+                (0..most).collect::<Vec<_>>(),
+                "not the first to come"
+            );
+            gate.open();
+            assert!(until(|| started.lock().len() == jobs));
+            lane.close();
+            assert!(until(|| lane.threads() == 0));
+            assert_eq!(budget.taken(), 0);
         }
-        assert!(
-            until(|| started.lock().len() == LANE_MOST),
-            "{} of the waiting jobs started",
-            started.lock().len()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            started.lock().len(),
-            LANE_MOST,
-            "past the lane's most threads"
-        );
-        assert_eq!(lane.threads(), LANE_MOST);
-        let mut first = started.lock().clone();
-        first.sort_unstable();
-        assert_eq!(
-            first,
-            (0..LANE_MOST).collect::<Vec<_>>(),
-            "not the first to come"
-        );
-        gate.open();
-        assert!(until(|| started.lock().len() == JOBS));
-        lane.close();
-        assert!(until(|| lane.threads() == 0));
-        assert_eq!(budget.taken(), 0);
     }
 
     /// A wait off the lane's threads, or inside another wait of a job's, is the wait alone: it
@@ -1402,7 +1423,12 @@ mod tests {
 
         /// A lane of `budget` whose threads wait [`KEEP`] of `clock`'s time for a job.
         fn lane_on(clock: &Arc<TestClock>, budget: &Arc<Budget>) -> Arc<Lane> {
-            Lane::with_keep(10, Arc::clone(budget), Keep::on(clock, KEEP))
+            Lane::with_keep(
+                10,
+                DEFAULT_LANE_MOST,
+                Arc::clone(budget),
+                Keep::on(clock, KEEP),
+            )
         }
 
         /// Runs a job on `lane`, and waits until it has run and `idle` of the lane's threads wait

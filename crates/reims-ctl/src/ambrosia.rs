@@ -49,6 +49,12 @@ pub fn image() -> Result<PathBuf> {
     if std::fs::read(&file).is_ok_and(|b| sha256(&b) == IMAGE_SHA256) {
         return Ok(file);
     }
+    // The tests reach no network: a start a test runs ends here.
+    ensure!(
+        !cfg!(test),
+        "the tests download nothing: Ambrosia {VERSION} is not at {}",
+        file.display()
+    );
     let zip = download().with_context(|| format!("download Ambrosia {VERSION} from {}", url()))?;
     let image = image_from_zip(&zip)?;
     write(&file, &image)?;

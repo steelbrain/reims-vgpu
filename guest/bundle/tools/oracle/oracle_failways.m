@@ -26,7 +26,8 @@
 // Each encoder is labelled e0, e1, ... in order, and is followed by the signal of an event of
 // its own (to 1), so which signals fired shows where.
 //
-// After the command buffer: its status, its error (domain, code, description), each encoder's
+// After the command buffer: its status, its GPUStartTime and GPUEndTime (raw doubles, in decimal
+// and in hex, and their span), its error (domain, code, description), each encoder's
 // state from the error's encoder infos (Completed, Affected, Pending, Faulted, Unknown;
 // `MTLCommandBufferErrorOptionEncoderExecutionStatus`), each marker encoder's mark (whether it
 // ran), each event's signalled value, and the bytes of the buffer's pages that changed (whether
@@ -95,6 +96,10 @@ static void sayBuffer(const char *prefix, id<MTLCommandBuffer> cb) {
   char key[128];
   snprintf(key, sizeof key, "%s.status", prefix);
   say(key, statusName(cb.status));
+  snprintf(key, sizeof key, "%s.gpu_times", prefix);
+  CFTimeInterval start = cb.GPUStartTime, end = cb.GPUEndTime;
+  say(key, [NSString stringWithFormat:@"start %.9f end %.9f (%a %a) span %.6f ms", start, end,
+                                      start, end, (end - start) * 1e3]);
   snprintf(key, sizeof key, "%s.error", prefix);
   NSError *e = cb.error;
   say(key, e == nil ? @"none"

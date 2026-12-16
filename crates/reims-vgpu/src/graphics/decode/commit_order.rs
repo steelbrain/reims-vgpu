@@ -824,7 +824,7 @@ mod tests {
     fn an_answer_at_the_doorbell_waits_for_no_buffer_named() {
         let r = rig();
         let asking = message(A2, 3, &ops(&[(A, 5)], true));
-        let answer = || (r.dec.decoders()).answer_at_doorbell(1, &asking, |_| true);
+        let answer = || (r.dec.decoders()).answer_at_doorbell_unwanted(1, &asking, |_| true);
         assert!(!answer(), "answered before the buffer it names was begun");
         assert_eq!(r.state(A2), (0, 0));
         r.dec.shared.surface_order.lock().marks(A).commit.begin(5);

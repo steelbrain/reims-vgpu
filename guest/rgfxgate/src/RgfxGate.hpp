@@ -14,6 +14,8 @@
 
 #include <graft/Graft.h>
 
+class OSDictionary;
+
 
 namespace rgfxgate {
 
@@ -44,12 +46,24 @@ bool cdhashIsOurs(void *fg, uint64_t offset);
 // Install all six kernel hooks atomically, or leave the gate disabled.
 bool installHooks();
 
+// The client's state as Graft last published it (GraftClient.<id> on the registry root, "<state>:
+// <reason>") into `out`, cut to `size`; empty where there is none.
+void publishedClientState(char *out, size_t size);
+
 #if !defined(__arm64e__)
 // Where XNU took AVX-512 state from CPUID leaf 0xD while leaf 7 says the CPU
 // has none, promote every user thread to AVX-512 state at its first FP use,
 // and copy that state at CPUID's offsets where they are not Intel's
 // (RgfxGateXstate.cpp). Logs what it installed, or why nothing, to Graft's log.
 void installXstate();
+
+// Routes vm_page_free_queue_grab so its lists come out in the order it took the pages, where the
+// kernel has it, in a request of its own that leaves the client's published state as it was
+// (RgfxGateFreeOrder.cpp). Logs what it routed, or why nothing, to Graft's log.
+void installFreeOrder();
+
+// Adds RgfxFreeOrder, the route's state and counters, to `props` (RgfxGate::serializeProperties).
+void addFreeOrder(OSDictionary *props);
 #endif
 
 // Run once at boot: wait for the Data volume, then install/replace the bundle

@@ -348,7 +348,8 @@ NS_ASSUME_NONNULL_BEGIN
                                              bytesPerRow:(NSUInteger)bytesPerRow
                                            bytesPerImage:(NSUInteger)bytesPerImage;
 // `@40@0:8@16Q24Q32` (Metal's validation layer's MTLDebugBuffer): a texture over a Shared
-// buffer's bytes from a Managed descriptor, rows `bytesPerRow` apart (RgfxBuffer.mm).
+// buffer's bytes from a Shared, Managed or Private descriptor, rows `bytesPerRow` apart
+// (RgfxBuffer.mm).
 - (nullable id<MTLTexture>)newTiledTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
                                                  offset:(NSUInteger)offset
                                             bytesPerRow:(NSUInteger)bytesPerRow;
@@ -445,7 +446,8 @@ NS_ASSUME_NONNULL_BEGIN
 // measured: its private `isDrawable` (`setIsDrawable:` sets it; NO in a new descriptor), which a
 // CAMetalLayer sets on its drawables' descriptors (macOS 26.7.2 guest; the pair is in macOS 27's
 // Metal.framework too). Metal's textures answer it as isDrawable: YES for a CAMetalLayer
-// drawable's texture, NO for the textures an app makes (AMD 5300M and Intel UHD 630, 26.7.1).
+// drawable's texture, NO for the textures an app makes, and their views answer their texture's
+// (AMD 5300M and Intel UHD 630, 26.7.1).
 @protocol RgfxMetalTextureDescriptor <NSObject>
 - (BOOL)framebufferOnly;
 - (BOOL)isDrawable;

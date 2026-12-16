@@ -1,9 +1,9 @@
 //! The threads and the clock the video crates run on: [`Runtime`], which their host gives them.
 //!
 //! This crate is independent of the library's crates and of QEMU, so it does not link the library's
-//! platform: it is handed a runtime of three calls instead, a thread's start, the monotonic
-//! clock's time and one timed wait, which each backend that starts a thread, waits or times a
-//! call keeps from its making.
+//! platform: it is handed a runtime of four calls instead, a thread's start, the monotonic
+//! clock's time, one timed wait and one sleep, which each backend that starts a thread, waits or
+//! times a call keeps from its making.
 //! - **The library's** is its platform's (reims-vgpu's `video/runtime.rs`): a backend's thread
 //!   is the platform's, named, with the scheduling hints the platform gives a queue's worker,
 //!   and marked as the library's, so that a panic on it ends the process at once
@@ -14,8 +14,9 @@
 //!
 //! What the guest observes of a bound is its length on the monotonic clock, the same on either.
 //! The waits a bound ends are [`Bell::wait_until`]'s, and [`answer`]'s on it: a [`Bell`] is the
-//! one place a video crate waits on a condition variable with a deadline. Locks are
-//! [`crate::core::sync`]'s.
+//! one place a video crate waits on a condition variable with a deadline. A poll's pause between
+//! two of its questions ([`crate::core::device_wait::poll_until`]), which nothing ends sooner, is
+//! a sleep ([`Runtime::sleep_until`]). Locks are [`crate::core::sync`]'s.
 
 use std::fmt;
 use std::panic::Location;
@@ -94,6 +95,14 @@ pub trait Runtime: Send + Sync {
         rings: &mut MutexGuard<'_, Rings>,
         deadline: MonoTime,
     ) -> TimedOut;
+
+    /// Sleeps until `deadline` on [`Runtime::now`]'s clock has passed: at once where it has, and
+    /// nothing ends it sooner. A poll's pause is its caller
+    /// ([`crate::core::device_wait::poll_until`]): a sleep rather than a timed wait on a condition
+    /// variable no one notifies, as `parking_lot`'s timed wait on Windows rounds its timeout up
+    /// to whole milliseconds (its `WaitOnAddress` parker, read at parking_lot_core 0.9.12), so a
+    /// pause of 100 µs there asked Windows for a millisecond.
+    fn sleep_until(&self, deadline: MonoTime);
 
     /// How long since `start`, a time of this runtime's.
     fn elapsed_since(&self, start: MonoTime) -> Duration {
@@ -378,6 +387,17 @@ impl Runtime for StdRuntime {
         let _ = cv.wait_for(rings, left);
         TimedOut(self.now() >= deadline)
     }
+
+    /// std's sleep, again until the deadline has passed on its clock.
+    fn sleep_until(&self, deadline: MonoTime) {
+        loop {
+            let left = deadline.saturating_duration_since(self.now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left);
+        }
+    }
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -431,12 +451,13 @@ mod counted {
             }
         }
 
-        /// How many waits `thread` has made on the runtime so far ([`Runtime::wait_until`]):
-        /// each [`Bell`] wait's and each poll's pause. Each is counted while the thread holds
-        /// the bell's lock, which its wait releases as it parks, so a ring made once the count
-        /// is seen to grow reaches the waiting thread: a test waits for it to grow
-        /// ([`Self::wait_for_looks`]) to know that thread waits, its question asked and
-        /// unanswered.
+        /// How many waits `thread` has made on the runtime so far: each [`Bell`] wait's
+        /// ([`Runtime::wait_until`]) and each poll's pause ([`Runtime::sleep_until`]). A wait is
+        /// counted while the thread holds the bell's lock, which its wait releases as it parks,
+        /// so a ring made once the count is seen to grow reaches the waiting thread; a pause is
+        /// counted before it sleeps, and its poll asks its question again after it: a test waits
+        /// for the count to grow ([`Self::wait_for_looks`]) to know that thread waits, its
+        /// question asked and unanswered.
         pub fn looks(&self, thread: ThreadId) -> u64 {
             self.looks.lock().get(&thread).copied().unwrap_or(0)
         }
@@ -470,12 +491,13 @@ mod counted {
             rings: &mut MutexGuard<'_, Rings>,
             deadline: MonoTime,
         ) -> TimedOut {
-            {
-                let mut looks = self.looks.lock();
-                let n = looks.entry(std::thread::current().id()).or_default();
-                *n = n.wrapping_add(1);
-            }
+            self.look();
             self.runtime.wait_until(cv, rings, deadline)
+        }
+
+        fn sleep_until(&self, deadline: MonoTime) {
+            self.look();
+            self.runtime.sleep_until(deadline);
         }
 
         fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
@@ -484,6 +506,15 @@ mod counted {
 
         fn arm_exit(&self) {
             self.runtime.arm_exit();
+        }
+    }
+
+    impl<R> Counted<R> {
+        /// Counts a wait of this thread's ([`Counted::looks`]).
+        fn look(&self) {
+            let mut looks = self.looks.lock();
+            let n = looks.entry(std::thread::current().id()).or_default();
+            *n = n.wrapping_add(1);
         }
     }
 }
@@ -500,27 +531,33 @@ pub(crate) mod virtual_time {
     /// How long a wait on virtual time blocks in real time before it looks at the clock again.
     const SLICE: Duration = Duration::from_millis(1);
 
-    /// std's threads, and virtual time: a wait ends at its deadline only once a test has
-    /// advanced the clock past it.
+    /// std's threads, and virtual time: a wait or a sleep ends at its deadline only once a test
+    /// has advanced the clock past it.
     #[derive(Debug, Default)]
     pub(crate) struct VirtualRuntime {
         now: Mutex<u64>,
-        /// The looks at the clock its waits have made ([`VirtualRuntime::looks`]).
+        /// Wakes the sleeps ([`Runtime::sleep_until`]) as the clock moves.
+        tick: Condvar,
+        /// The looks at the clock its waits and sleeps have made ([`VirtualRuntime::looks`]).
         looks: AtomicU64,
     }
 
     impl VirtualRuntime {
         /// Moves the clock `d` on.
         pub(crate) fn advance(&self, d: Duration) {
-            let mut now = self.now.lock();
-            *now = now.saturating_add(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+            {
+                let mut now = self.now.lock();
+                *now = now.saturating_add(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+            }
+            self.tick.notify_all();
         }
 
-        /// How many times its waits have looked at the clock so far: one each
-        /// [`Runtime::wait_until`], which blocks a slice and then answers. A wait that looks
-        /// twice has found its deadline not passed and waits on: a test waits for the count
-        /// ([`Self::wait_for_looks`]) to know a thread waits on the runtime, where a real sleep
-        /// only hopes it does.
+        /// How many times its waits and sleeps have looked at the clock so far: one each
+        /// [`Runtime::wait_until`], which blocks a slice and then answers, and one each time a
+        /// [`Runtime::sleep_until`] finds its deadline not passed and sleeps on, counted before
+        /// the clock's lock is let go. A wait that looks twice has found its deadline not passed
+        /// and waits on: a test waits for the count ([`Self::wait_for_looks`]) to know a thread
+        /// waits on the runtime, where a real sleep only hopes it does.
         pub(crate) fn looks(&self) -> u64 {
             self.looks.load(Ordering::SeqCst)
         }
@@ -561,6 +598,15 @@ pub(crate) mod virtual_time {
             }
             let _ = cv.wait_for(rings, SLICE);
             TimedOut(self.now() >= deadline)
+        }
+
+        /// Parked until an advance takes the clock past `deadline`.
+        fn sleep_until(&self, deadline: MonoTime) {
+            let mut now = self.now.lock();
+            while *now < deadline.as_nanos() {
+                self.looks.fetch_add(1, Ordering::SeqCst);
+                self.tick.wait(&mut now);
+            }
         }
     }
 }

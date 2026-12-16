@@ -354,16 +354,17 @@ pub(super) fn host_of(
     Host::with_backend(decoders, backend, runtime)
 }
 
-/// A runtime over another's virtual clock that knows when its threads' timed waits last began or
-/// ended, and the deadlines they wait for, for a rig to move the clock only while nothing moves
-/// on it ([`QuietClock::step`]). Every timed wait of the video crates and of the device's backend
-/// is a [`Runtime::wait_until`] of their runtime's.
+/// A runtime over another's virtual clock that knows when its threads' timed waits and sleeps
+/// last began or ended, and the deadlines they wait for, for a rig to move the clock only while
+/// nothing moves on it ([`QuietClock::step`]). Every timed wait of the video crates and of the
+/// device's backend is a [`Runtime::wait_until`] of their runtime's, and every poll's pause a
+/// [`Runtime::sleep_until`].
 pub(super) struct QuietClock {
     inner: Arc<dyn Runtime>,
     waits: Mutex<Waits>,
 }
 
-/// The waits in progress on a [`QuietClock`], and a count of each wait's start and end.
+/// The waits and sleeps in progress on a [`QuietClock`], and a count of each one's start and end.
 #[derive(Default)]
 struct Waits {
     moves: u64,
@@ -406,6 +407,22 @@ impl QuietClock {
             .min()?;
         Some(target.saturating_duration_since(now).max(STEP))
     }
+
+    /// A wait or a sleep until `deadline` begins: a move, and its deadline waited for.
+    fn begins(&self, deadline: MonoTime) {
+        let mut waits = self.waits.lock();
+        waits.moves += 1;
+        waits.deadlines.push(deadline);
+    }
+
+    /// A wait or a sleep until `deadline` ends: a move, and its deadline no longer waited for.
+    fn ends(&self, deadline: MonoTime) {
+        let mut waits = self.waits.lock();
+        waits.moves += 1;
+        if let Some(at) = waits.deadlines.iter().position(|&d| d == deadline) {
+            waits.deadlines.swap_remove(at);
+        }
+    }
 }
 
 impl Runtime for QuietClock {
@@ -423,18 +440,16 @@ impl Runtime for QuietClock {
         rings: &mut reims_vgpu_video::core::sync::MutexGuard<'_, Rings>,
         deadline: MonoTime,
     ) -> TimedOut {
-        {
-            let mut waits = self.waits.lock();
-            waits.moves += 1;
-            waits.deadlines.push(deadline);
-        }
+        self.begins(deadline);
         let timed_out = self.inner.wait_until(cv, rings, deadline);
-        let mut waits = self.waits.lock();
-        waits.moves += 1;
-        if let Some(at) = waits.deadlines.iter().position(|&d| d == deadline) {
-            waits.deadlines.swap_remove(at);
-        }
+        self.ends(deadline);
         timed_out
+    }
+
+    fn sleep_until(&self, deadline: MonoTime) {
+        self.begins(deadline);
+        self.inner.sleep_until(deadline);
+        self.ends(deadline);
     }
 
     fn exit_step_at(&self, site: &'static std::panic::Location<'static>) -> Option<ExitStep> {

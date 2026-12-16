@@ -15,7 +15,8 @@
 //! 145 ms of GPU a second on a Radeon 780M (RADV) and an Iris Xe (ANV).
 //!
 //! The refresh is the window's screen's ([`Window::screen_refresh`](crate::handle::Window)): the
-//! screen a borderless window fills, else the one the display was told at its make, else 60 Hz.
+//! screen the OS's side last found the window on, titled or borderless, else the one the display
+//! was told at its make, else 60 Hz.
 //! The window's own pointer moves draw nothing of the cursor: over the image the host's cursor
 //! shows the guest's glyph, and the guest follows it.
 

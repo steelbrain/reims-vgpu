@@ -26,8 +26,9 @@ parse_deps = false
 prefix = ""
 item_types = ["constants", "structs"]
 # The host side's constants, which the guest reads from the registers instead or never sees (SLOW_ANSWER_NS, the
-# host's mark for a slow answer). One line: tests/header.rs reads the list from it.
-exclude = ["MAX_DOORBELL_ROUTES", "REGION_SIZE", "RgfxOpSetDepthCleared", "RgfxOpSetStencilCleared", "SLOW_ANSWER_NS"]
+# host's mark for a slow answer; DEVICE_SNAPSHOT_VERSION, the host's snapshots' version). One line: tests/header.rs
+# reads the list from it.
+exclude = ["DEVICE_SNAPSHOT_VERSION", "MAX_DOORBELL_ROUTES", "REGION_SIZE", "RgfxOpSetDepthCleared", "RgfxOpSetStencilCleared", "SLOW_ANSWER_NS"]
 # The records, which no function names, listed so that cbindgen writes them.
 include = [
     "RgfxArgumentDescriptor",
@@ -359,7 +360,9 @@ include = [
     "RgfxTextureCreate",
     "RgfxTextureDescriptor",
     "RgfxTextureDidModifyData",
+    "RgfxTextureDidModifyDataCause",
     "RgfxTextureFromBuffer",
+    "RgfxTextureFromBufferCreator",
     "RgfxTextureFromIOSurface",
     "RgfxTextureReplaceRegion",
     "RgfxTextureView",

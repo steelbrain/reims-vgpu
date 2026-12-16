@@ -17,6 +17,14 @@
  * waitUntilCompleted blocks until the buffer's record has run on its queue's completion
  * queue, and pumps the ring itself only once the thread was destroyed.
  *
+ * The thread says where it sleeps (asleepAt: the wake count it sleeps in the kext with, from
+ * after its pass until its wait returns; kAwake otherwise). A thread that waits for a buffer's
+ * submission sleeps in the kext beside it only at that count (RgfxReplyReader::KextWait): every
+ * ring is armed then and holds nothing untaken, so any record from there on raises the vector
+ * and wakes both, and none is taken by this thread unseen by the other. The kext's one wake is
+ * of the count, for every thread asleep at it (kRgfxAccelMethodWaitCompletions); a signal that
+ * breaks this thread's wait alone sends it back to the wait at the same count, with no pass.
+ *
  * Where its wait ends because the kext closed the process's completions (the device's stop, or
  * the context's release: kStop), no record comes any more, and the kext takes the rings out of
  * the process with the context's window. The thread then stops every reader it drives, and each
@@ -45,8 +53,15 @@ public:
 	/// count differs and stores the new count in `*now` (kWoke). Called with `context`.
 	typedef WaitResult (*WaitFn)(void *context, uint64_t last, uint64_t *now);
 
-	/// A thread that waits with `wait`; it runs once start() is called.
-	RgfxCompletionThread(WaitFn wait, void *context);
+	/// asleepAt's value while the thread is not asleep in the kext: on its pass over the rings,
+	/// before its first wait and after its end.
+	static constexpr uint64_t kAwake = UINT64_MAX;
+
+	/// A thread that waits with `wait`; it runs once start() is called. Each reader it drives is
+	/// given `waiterWait` (`wait` where null), with `context` and the count the thread sleeps
+	/// at, for the threads that wait for one of its buffers' submission to sleep in
+	/// (RgfxReplyReader::setKextWait).
+	RgfxCompletionThread(WaitFn wait, void *context, WaitFn waiterWait = nullptr);
 
 	/// Lets the readers go undriven, so their waiters pump them; the thread ends at its
 	/// next wake.

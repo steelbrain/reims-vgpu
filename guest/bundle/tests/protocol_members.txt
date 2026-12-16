@@ -1927,7 +1927,7 @@ gpuAddress implemented
 gpuHandle implemented
 isComplete implemented %in-flight (the M3 Max answers the same, macOS 27)
 isCompressed implemented
-isDrawable metal NO for every texture an app makes; the descriptor's answer for a drawable's
+isDrawable metal NO for every texture an app makes; the descriptor's answer for a drawable's; a view answers its texture's (measured: the AMD 5300M and the Intel 630, macOS 26.7.1)
 isPurgeable implemented
 isWriteComplete gap %in-flight (the M3 Max answers YES for a buffer that only reads it, macOS 27, which arm64 guests do not get: they see NO, as isComplete answers)
 newCompressedTextureViewWithPixelFormat:textureType:level:slice: absent %spi-neither

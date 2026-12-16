@@ -795,3 +795,73 @@ fn a_make_ahead_the_walk_never_reaches_ends_before_its_views_close() {
         "the wait was not counted"
     );
 }
+
+/// A command buffer its queue's service thread never walks (longer than
+/// [`INLINE_WALK_ALONE_MAX`](crate::graphics::INLINE_WALK_ALONE_MAX), with no video encoder) has
+/// its dispatches read on its lane, not on the service thread: while that read waits (here, at
+/// the platform's key of its first dispatch), the queue's next buffer is taken and its
+/// `CB_SUBMITTED` answered at its take. Read on the service thread, the read held up every take
+/// of the queue behind it: about 0.3 us a dispatch, 529 us at the median before a guest's
+/// `commitAndWaitUntilSubmitted` of the buffer after one of 1,623 dispatches (a GL benchmark's
+/// buffers, RTX 3090 host; measured). Both complete once the read goes on.
+#[test]
+fn a_long_buffer_s_pre_pass_holds_up_no_take_of_its_queue() {
+    let (device, platform, _guest, mut ring) = with_states(&[11]);
+    let world = platform.world();
+    // The first key asked waits until the test lets it go.
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let entered = parking_lot::Mutex::new(Some(entered));
+    let release = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
+    let held = Arc::clone(&release);
+    world.key_dispatches(move |_| {
+        if let Some(entered) = entered.lock().take() {
+            let _ = entered.send(());
+            let (gone, wake) = &*held;
+            let mut gone = gone.lock();
+            while !*gone {
+                wake.wait(&mut gone);
+            }
+        }
+        Some(1)
+    });
+    world.variants_made([1]);
+    let open = || {
+        let (gone, wake) = &*release;
+        *gone.lock() = true;
+        wake.notify_all();
+    };
+    // One shape, dispatched past the bytes the service thread walks alone.
+    let mut ops = vec![begin(), set_state(11)];
+    ops.extend((0..200).map(|_| threads([64, 1, 1], [32, 1, 1])));
+    ops.push(end());
+    let long = command_buffer_of(100, &ops);
+    assert!(long.len() > crate::graphics::INLINE_WALK_ALONE_MAX);
+    ring.send(&device, long);
+    if entered_rx.recv_timeout(Duration::from_secs(60)).is_err() {
+        open();
+        panic!("the buffer's pre-pass never asked a key");
+    }
+    ring.send(&device, asking(obj(CONTEXT, 1), 101));
+    let answered = (0..5_000).any(|_| {
+        let has = ring.has_event();
+        if !has {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        has
+    });
+    // Let go before any assertion: a test that panicked with the read held would wait for the
+    // device's threads at its drop.
+    open();
+    assert!(
+        answered,
+        "the next buffer's CB_SUBMITTED waited for the long buffer's pre-pass"
+    );
+    let bytes = ring.event().expect("a CB_SUBMITTED");
+    let posted = RgfxCbSubmitted::read_from_bytes(&bytes).unwrap();
+    assert_eq!(
+        (posted.header.r#type, posted.cb_obj_id),
+        (RGFX_EVT_CB_SUBMITTED, 101)
+    );
+    assert_eq!(completed(&platform, &mut ring, 100), RGFX_CB_OK);
+    assert_eq!(completed(&platform, &mut ring, 101), RGFX_CB_OK);
+}

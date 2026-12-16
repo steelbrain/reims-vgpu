@@ -220,7 +220,8 @@ mod cursor;
 
 /// The code of a draw of a presented surface that sampled nothing, the platform having refused
 /// the display's view of the surface's texture (the module doc, "The display's view"), counted
-/// per draw.
+/// per draw. It also counts a draw of the scanout whose texture over the scanout's pixels the
+/// platform refused (the module doc, "Sizes").
 pub(crate) const VIEW_REFUSED_CODE: &str = "display-view-refused";
 /// The code of a colour's table whose draw the platform refused at encode, kept for its colour,
 /// read and drawable format, whose draws take the colour's pass (the module doc, "The colour as
@@ -915,7 +916,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// point: the window's size, which the display offers the guest, and its screen's scale,
     /// which it tells the guest.
     pub(crate) fn drawn(&self, size: (u64, u64), scale: f64) {
-        *self.shown.drawable.lock() = Some(Drawable {
+        self.shown.drawn(Drawable {
             pixels: size,
             scale,
         });
@@ -2036,6 +2037,148 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 }
 
+/// A frame of the window as its direct route decides it ([`ScanoutDraw::on_plane`]).
+#[cfg(target_os = "linux")]
+pub(crate) struct PlaneFrame<'a> {
+    /// The drawable's size in pixels.
+    pub(crate) drawable: (u64, u64),
+    /// Its pixels a point.
+    pub(crate) scale: f64,
+    /// The image's place in it.
+    pub(crate) region: PixelRect,
+    /// The window draws the guest's cursor over the frame.
+    pub(crate) cursor: bool,
+    /// The window draws an overlay over the frame.
+    pub(crate) overlay: bool,
+    /// The window's own pass must draw this frame whatever it shows: its swapchain has presented
+    /// no frame yet, or none of this drawable's size, so the window's own surface has no buffer
+    /// of the window's size under the plane.
+    pub(crate) own_pass: bool,
+    /// Whether a DRM node is the runtime's GPU's.
+    pub(crate) here: &'a dyn Fn((u32, u32)) -> Option<bool>,
+}
+
+#[cfg(target_os = "linux")]
+impl<P: ApiPlatform> ScanoutDraw<P> {
+    /// Has `route` decide `frame` (`super::direct`): where it shows the presented surface on the
+    /// window's plane, the presents the frame took are let go of at once
+    /// ([`DrawnPresents::shown_on_plane`]), and the window's own pass is not to run. The surface
+    /// is a candidate only where the platform made it on exported memory
+    /// ([`ApiPlatform::exported_plane`]), the display's panel is on, and the device's display
+    /// has refreshed, so a refresh's length, its grid's period, is known.
+    pub(crate) fn on_plane(
+        &self,
+        route: &mut super::direct::DirectRoute,
+        frame: &PlaneFrame<'_>,
+    ) -> super::direct::Took {
+        use super::direct::{Candidate, Frame, Reason, Took};
+        let answers = &self.presented.answers;
+        let Some(refresh) = answers.refresh_period() else {
+            return Took::Today(None);
+        };
+        let now = answers.now().as_nanos();
+        let refresh = u64::try_from(refresh.as_nanos()).unwrap_or(u64::MAX);
+        let shown = self.presented.shown().filter(|_| !self.shown.asleep());
+        let exported = (shown.as_ref())
+            .and_then(|(surface, _, _)| P::exported_plane(surface).map(|e| (surface, e)));
+        let file = || (shown.as_ref()).and_then(|(surface, _, _)| P::exported_file(surface));
+        let candidate = match (&exported, &shown) {
+            (Some((_, plane)), Some((_, _, hold))) => Some(Candidate {
+                key: plane.key,
+                life: plane.life.clone(),
+                layout: plane.layout,
+                file: &file,
+                hold: Arc::clone(hold),
+            }),
+            _ => None,
+        };
+        #[expect(
+            clippy::as_conversions,
+            reason = "a window's size in points, from its drawable's pixels and scale: a cast saturates"
+        )]
+        let size = (
+            (frame.drawable.0 as f64 / frame.scale).round() as u32,
+            (frame.drawable.1 as f64 / frame.scale).round() as u32,
+        );
+        let blocked = exported.as_ref().and_then(|(surface, _)| {
+            let whole = PixelRect {
+                x: 0,
+                y: 0,
+                width: frame.drawable.0,
+                height: frame.drawable.1,
+            };
+            let sized = (surface.width(), surface.height()) == frame.drawable;
+            let (_, color) = self.presented.color();
+            let queued = (shown.as_ref()).is_some_and(|(_, _, hold)| hold.queued);
+            if frame.own_pass || !sized || frame.region != whole || size.0 == 0 || size.1 == 0 {
+                Some(Reason::Size)
+            } else if !color.is_identity() {
+                Some(Reason::Colour)
+            } else if frame.cursor {
+                Some(Reason::Cursor)
+            } else if frame.overlay {
+                Some(Reason::Overlay)
+            } else if !queued {
+                Some(Reason::CpuWritten)
+            } else if surface.pixel_format() != BGRA8_UNORM {
+                Some(Reason::Format)
+            } else {
+                None
+            }
+        });
+        let took = route.frame(Frame {
+            now,
+            refresh,
+            candidate,
+            blocked,
+            here: frame.here,
+            size,
+        });
+        if took == Took::Plane {
+            self.presented.drawn().shown_on_plane();
+        }
+        took
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<P: ApiPlatform> ScanoutDraw<P> {
+    /// Has `route` look with no frame drawn ([`super::direct::DirectRoute::look`]), at the
+    /// device's display's clock and refresh: when the window's render thread must look again,
+    /// and whether the window must draw a frame of its own. Nothing before a refresh's length is
+    /// known, as the route shows nothing before then, and nothing, with no clock read, where the
+    /// route waits on no release ([`super::direct::DirectRoute::waits`]).
+    pub(crate) fn look(&self, route: &mut super::direct::DirectRoute) -> reims_vgpu_window::Look {
+        if !route.waits() {
+            return reims_vgpu_window::Look::default();
+        }
+        let answers = &self.presented.answers;
+        let Some(refresh) = answers.refresh_period() else {
+            return reims_vgpu_window::Look::default();
+        };
+        let now = answers.now().as_nanos();
+        let refresh = u64::try_from(refresh.as_nanos()).unwrap_or(u64::MAX);
+        let (wake_in, redraw) = route.look(now, refresh);
+        reims_vgpu_window::Look {
+            wake_in: wake_in.map(std::time::Duration::from_nanos),
+            redraw,
+        }
+    }
+
+    /// Tells `route` the window presented a frame of its own now, which applies a detach of the
+    /// plane's (`super::direct`, "A release that never comes"): the clock is read only where a
+    /// detach waits for it ([`super::direct::DirectRoute::awaits_present`]).
+    pub(crate) fn presented_own(&self, route: &mut super::direct::DirectRoute) {
+        if route.awaits_present() {
+            route.presented(self.presented.answers.now().as_nanos());
+        }
+    }
+}
+
+/// `MTLPixelFormatBGRA8Unorm`, the one format the window's plane shows (`super::direct`).
+#[cfg(target_os = "linux")]
+const BGRA8_UNORM: u64 = 80;
+
 #[cfg(test)]
 mod tests {
     use reims_vgpu_vulkan::core::platform::ObjId;
@@ -2108,6 +2251,7 @@ mod tests {
             span: None,
             answers: Mutex::default(),
             queued,
+            stamps: Default::default(),
         });
         let weak = Arc::downgrade(&hold);
         *presented.texture.lock() = Some(ShownTexture {
@@ -2237,6 +2381,7 @@ mod tests {
                 span: None,
                 answers: Mutex::default(),
                 queued: false,
+                stamps: Default::default(),
             }),
         });
         let log = platform.call_log();
@@ -2972,6 +3117,7 @@ mod tests {
                 span: None,
                 answers: Mutex::default(),
                 queued: false,
+                stamps: Default::default(),
             }),
         });
         let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
@@ -3184,6 +3330,7 @@ mod tests {
                 span: None,
                 answers: Mutex::default(),
                 queued: false,
+                stamps: Default::default(),
             }),
         });
         let region = PixelRect {
@@ -3525,6 +3672,7 @@ mod tests {
                     span: None,
                     answers: Mutex::default(),
                     queued: false,
+                    stamps: Default::default(),
                 }),
             });
             view
@@ -3659,6 +3807,7 @@ mod tests {
                 span: None,
                 answers: Mutex::default(),
                 queued: false,
+                stamps: Default::default(),
             }),
         });
         let mark = log.mark();
@@ -3697,6 +3846,7 @@ mod tests {
                 span: None,
                 answers: Mutex::default(),
                 queued: false,
+                stamps: Default::default(),
             }),
         });
         let refused = || {
@@ -3739,6 +3889,255 @@ mod tests {
             .new_texture(OnFault::Die, &descriptor)
             .unwrap()
             .unwrap()
+    }
+
+    /// On Linux, a frame whose presented surface lies on an exported plane the compositor takes
+    /// is shown on the window's plane: the plane imports and shows it, and the window's draw
+    /// commits no command buffer of its own; a frame the window draws the guest's cursor over
+    /// takes the window's own pass, and the plane is detached first; a frame the swapchain has
+    /// not yet presented one of its size takes the pass, the plane not yet asked (`direct`)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_frame_the_plane_takes_commits_nothing_of_the_window_s_own() {
+        use reims_vgpu_window::direct::stand_in::{Request, StandIn};
+        use reims_vgpu_window::direct::{Feedback, PlaneLayout, Tranche, XRGB8888};
+
+        use super::super::direct::{DirectRoute, Reason, Took};
+        use crate::platform::fake_exported_plane;
+
+        let (platform, draw, presented, _drawable) = rig();
+        let surface = texture(&draw, BGRA8_UNORM);
+        let layout = PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 256));
+        let _life = fake_exported_plane(&surface, 1, layout);
+        let _hold = show_held(&presented, &surface, true);
+        // Two refreshes: a refresh's length is known.
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_nanos(16_666_667));
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_nanos(16_666_667));
+        let gpu = (226, 128);
+        let stand_in = StandIn::new(Feedback {
+            main_device: gpu,
+            tranches: vec![Tranche {
+                device: gpu,
+                formats: vec![(XRGB8888, 7)],
+                scanout: false,
+            }],
+            serial: 1,
+        });
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = move |node: (u32, u32)| Some(node == gpu);
+        /// A 64 × 32 frame over the whole drawable, with the cursor drawn over it where `cursor`.
+        fn plane_frame(
+            here: &dyn Fn((u32, u32)) -> Option<bool>,
+            cursor: bool,
+            own_pass: bool,
+        ) -> PlaneFrame<'_> {
+            PlaneFrame {
+                drawable: (64, 32),
+                scale: 1.0,
+                region: WHOLE,
+                cursor,
+                overlay: false,
+                own_pass,
+                here,
+            }
+        }
+        assert_eq!(
+            draw.on_plane(&mut route, &plane_frame(&here, false, true)),
+            Took::Today(Some(Reason::Size)),
+            "no buffer of the window's size under the plane yet"
+        );
+        assert!(stand_in.requests().is_empty());
+        assert_eq!(
+            draw.on_plane(&mut route, &plane_frame(&here, false, false)),
+            Took::Plane
+        );
+        assert!(
+            platform.world().committed().is_empty(),
+            "nothing of the window's own"
+        );
+        assert!(
+            matches!(
+                stand_in.requests()[..],
+                [Request::Import(_, _), Request::Show { .. }]
+            ),
+            "{:?}",
+            stand_in.requests()
+        );
+        assert_eq!(
+            draw.on_plane(&mut route, &plane_frame(&here, true, false)),
+            Took::Today(Some(Reason::Cursor))
+        );
+        assert_eq!(stand_in.requests().last(), Some(&Request::Detach));
+    }
+
+    /// On Linux, a frame whose presented surface the platform did not make on exported memory,
+    /// as every surface on the Vulkan platform today: the route makes no call of the plane at all,
+    /// not even its readiness or feedback, the frame takes today's path with no reason, and no
+    /// count of the route's moves; the route's look asks no wake and no frame, so the window's
+    /// render thread waits as it did before looks
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_frame_of_a_surface_not_exported_makes_no_plane_call_and_counts_nothing() {
+        use reims_vgpu_window::direct::stand_in::StandIn;
+        use reims_vgpu_window::direct::{Feedback, Tranche, XRGB8888};
+
+        use super::super::direct::{DirectRoute, Took};
+
+        let counts = || {
+            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+                .filter(|(code, _)| code.starts_with("window-direct"))
+                .collect::<Vec<_>>()
+        };
+        let (_platform, draw, presented, _drawable) = rig();
+        let surface = texture(&draw, BGRA8_UNORM);
+        let _hold = show_held(&presented, &surface, true);
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_nanos(16_666_667));
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_nanos(16_666_667));
+        let gpu = (226, 128);
+        let stand_in = StandIn::new(Feedback {
+            main_device: gpu,
+            tranches: vec![Tranche {
+                device: gpu,
+                formats: vec![(XRGB8888, 7)],
+                scanout: false,
+            }],
+            serial: 1,
+        });
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = move |node: (u32, u32)| Some(node == gpu);
+        let before = counts();
+        for _ in 0..3 {
+            let frame = PlaneFrame {
+                drawable: (64, 32),
+                scale: 1.0,
+                region: WHOLE,
+                cursor: false,
+                overlay: false,
+                own_pass: false,
+                here: &here,
+            };
+            assert_eq!(draw.on_plane(&mut route, &frame), Took::Today(None));
+        }
+        assert_eq!(
+            draw.look(&mut route),
+            reims_vgpu_window::Look::default(),
+            "no look deadline, no frame asked: the render thread waits as before"
+        );
+        assert_eq!(stand_in.state().calls, 0, "no call of the plane");
+        assert!(stand_in.requests().is_empty());
+        assert_eq!(counts(), before, "nothing counted");
+    }
+
+    /// On Linux, a window whose route holds nothing on the plane, as every window's that shows no
+    /// exported surface: its look and its own present read no clock and make no call of the
+    /// plane, so each drawn frame costs what it did before the route
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_route_that_holds_nothing_reads_no_clock_at_a_look_or_an_own_present() {
+        use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
+        use reims_vgpu_window::direct::stand_in::StandIn;
+        use reims_vgpu_window::direct::{Feedback, Tranche, XRGB8888};
+
+        use super::super::direct::DirectRoute;
+
+        let reads = Arc::new(AtomicU64::new(0));
+        let clock = {
+            let reads = Arc::clone(&reads);
+            move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                MonoTime::default()
+            }
+        };
+        let platform = Arc::new(FakePlatform::new());
+        let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
+        let shown = Arc::new(Shown::default());
+        *shown.scanout.lock() = Some(SCANOUT);
+        let presented = Arc::new(Presented::<FakePlatform>::new(Box::new(clock)));
+        let draw = ScanoutDraw::new(Arc::clone(&platform), &region, &shown, &presented).unwrap();
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_nanos(16_666_667));
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_nanos(16_666_667));
+        let gpu = (226, 128);
+        let stand_in = StandIn::new(Feedback {
+            main_device: gpu,
+            tranches: vec![Tranche {
+                device: gpu,
+                formats: vec![(XRGB8888, 7)],
+                scanout: false,
+            }],
+            serial: 1,
+        });
+        let mut route = DirectRoute::new(stand_in.plane());
+        let before = reads.load(Ordering::SeqCst);
+        assert_eq!(draw.look(&mut route), reims_vgpu_window::Look::default());
+        draw.presented_own(&mut route);
+        assert_eq!(reads.load(Ordering::SeqCst), before, "no clock read");
+        assert_eq!(stand_in.state().calls, 0, "no call of the plane");
+    }
+
+    /// On Linux, a frame whose drawable is under a point at the window's scale takes today's
+    /// path for its size: the plane's viewport takes no destination of zero points (viewporter's
+    /// `bad_value`), and the plane is not asked
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_frame_of_no_points_takes_today_s_path_for_its_size() {
+        use reims_vgpu_window::direct::stand_in::StandIn;
+        use reims_vgpu_window::direct::{Feedback, PlaneLayout, Tranche, XRGB8888};
+
+        use super::super::direct::{DirectRoute, Reason, Took};
+        use crate::platform::fake_exported_plane;
+
+        let (_platform, draw, presented, _drawable) = rig();
+        let surface = texture(&draw, BGRA8_UNORM);
+        let _life = fake_exported_plane(
+            &surface,
+            2,
+            PlaneLayout::single(XRGB8888, 7, (64, 32), (0, 256)),
+        );
+        let _hold = show_held(&presented, &surface, true);
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_nanos(16_666_667));
+        presented
+            .answers
+            .refreshed(std::time::Duration::from_nanos(16_666_667));
+        let gpu = (226, 128);
+        let stand_in = StandIn::new(Feedback {
+            main_device: gpu,
+            tranches: vec![Tranche {
+                device: gpu,
+                formats: vec![(XRGB8888, 7)],
+                scanout: false,
+            }],
+            serial: 1,
+        });
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = move |node: (u32, u32)| Some(node == gpu);
+        let frame = PlaneFrame {
+            drawable: (64, 32),
+            scale: 200.0,
+            region: WHOLE,
+            cursor: false,
+            overlay: false,
+            own_pass: false,
+            here: &here,
+        };
+        assert_eq!(
+            draw.on_plane(&mut route, &frame),
+            Took::Today(Some(Reason::Size))
+        );
+        assert!(stand_in.requests().is_empty(), "{:?}", stand_in.requests());
     }
 
     /// The calls since `mark` whose selector starts with `prefix`.
@@ -3804,6 +4203,7 @@ mod tests {
                     span: None,
                     answers: Mutex::default(),
                     queued: false,
+                    stamps: Default::default(),
                 }),
             });
             let mark = log.mark();
@@ -3891,6 +4291,7 @@ mod tests {
                 span: None,
                 answers: Mutex::default(),
                 queued: false,
+                stamps: Default::default(),
             }),
         });
         let mark = log.mark();
@@ -3939,6 +4340,7 @@ mod tests {
                 span: None,
                 answers: Mutex::default(),
                 queued: false,
+                stamps: Default::default(),
             }),
         });
         let mark = log.mark();
@@ -4056,6 +4458,7 @@ mod tests {
                     span: None,
                     answers: Mutex::default(),
                     queued: false,
+                    stamps: Default::default(),
                 }),
             });
         };
@@ -4272,6 +4675,7 @@ mod tests {
                         span: None,
                         answers: Mutex::default(),
                         queued: false,
+                        stamps: Default::default(),
                     }),
                 }
             });
@@ -4466,6 +4870,7 @@ mod tests {
                             span: None,
                             answers: Mutex::default(),
                             queued: false,
+                            stamps: Default::default(),
                         }),
                     });
                     changes += 1;
@@ -4611,6 +5016,7 @@ mod tests {
                     span: None,
                     answers: Mutex::default(),
                     queued: false,
+                    stamps: Default::default(),
                 }),
             });
             let target = new_texture(0x1 | 0x4, place as u64);
@@ -4749,6 +5155,7 @@ mod tests {
                     span: None,
                     answers: Mutex::default(),
                     queued: false,
+                    stamps: Default::default(),
                 }),
             });
             let target = new_texture(80, 0x1 | 0x4, DRAWABLE);

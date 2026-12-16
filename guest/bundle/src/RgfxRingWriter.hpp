@@ -218,8 +218,11 @@ public:
 
 	/// Posts a texture over a pages buffer as tryPost does, through the answered route where one
 	/// is set (setAnswered), which returns once the device made the texture, so the process
-	/// writes the buffer's bytes only after the make; else as tryPost.
-	bool tryPostAnswered(uint32_t type, const void *message, uint32_t size, uint64_t *out_seqno);
+	/// writes the buffer's bytes only after the make, `*out_status` (when not null) the status of
+	/// the device's COMPLETE: RGFX_STATUS_OK where it made the texture, RGFX_STATUS_REFUSED where
+	/// it did not, kRgfxNoAnswer where no COMPLETE came back. Else as tryPost.
+	bool tryPostAnswered(uint32_t type, const void *message, uint32_t size, uint64_t *out_seqno,
+	                     uint32_t *out_status = nullptr);
 
 	/// Where a forwarding writer posts a known pipeline create (RgfxForwardDeferred) and takes
 	/// its answer (RgfxAwaitAnswer), both called with `context`: the kext's deferred submit,

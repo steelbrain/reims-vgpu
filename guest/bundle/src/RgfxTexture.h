@@ -113,11 +113,27 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
 /// Creates a texture of shape `descriptor` over `buffer` from `offset`, each row `bytesPerRow`
 /// apart, serialising an `RGFX_CMD_TEXTURE_FROM_BUFFER`; the texture keeps `buffer`, which its
 /// `buffer`, `bufferOffset` and `bufferBytesPerRow` answer. Nil where textureWithDescriptor:
-/// answers nil.
+/// answers nil. Made by the buffer's public form (RGFX_TEXTURE_CREATOR_PUBLIC), from a descriptor
+/// that asked its own storage mode.
 + (nullable instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
                                         buffer:(RgfxResource<MTLBuffer> *)buffer
                                         offset:(uint64_t)offset
                                    bytesPerRow:(uint64_t)bytesPerRow
+                                        device:(nullable id<MTLDevice>)device
+                                    serializer:(nullable RgfxSerializer *)serializer;
+
+/// As textureWithDescriptor:buffer:offset:bytesPerRow:device:serializer:, made by the guest's
+/// creator `creator` (an `RGFX_TEXTURE_CREATOR_*`) from a descriptor that asked `askedStorage`,
+/// which the message names, with whether `buffer` is a heap's, where the kext took
+/// TEXTURE_CREATOR (RgfxSerializer::carriesTextureCreator). There, a texture the tiled creator
+/// made tells the host of each didModifyData and level-0 replaceRegion: of it, of one level too
+/// (TEXTURE_DID_MODIFY_DATA).
++ (nullable instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+                                        buffer:(RgfxResource<MTLBuffer> *)buffer
+                                        offset:(uint64_t)offset
+                                   bytesPerRow:(uint64_t)bytesPerRow
+                                       creator:(uint32_t)creator
+                                  askedStorage:(MTLStorageMode)askedStorage
                                         device:(nullable id<MTLDevice>)device
                                     serializer:(nullable RgfxSerializer *)serializer;
 

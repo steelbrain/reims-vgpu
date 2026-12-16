@@ -254,6 +254,11 @@ pub struct Window {
     /// The host screen a borderless window fills, as the OS's side last found it
     /// ([`Window::filled_screen`]); `None` for a titled window.
     filled: Mutex<Option<HostScreen>>,
+    /// The host screen the window is on, titled or borderless, as the OS's side last found it
+    /// ([`Window::screen`]); `None` before it has found one.
+    on: Mutex<Option<HostScreen>>,
+    /// Called at each tell of the window's screen ([`Window::watch_screen`]).
+    screen_told: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// What draws the display's frames, once the display exists.
     sink: Mutex<Option<Arc<dyn FrameSink>>>,
     /// Set at the window's end.
@@ -309,6 +314,8 @@ impl Window {
             guest: Mutex::new(GuestState::default()),
             offered: Mutex::new(None),
             filled: Mutex::new(None),
+            on: Mutex::new(None),
+            screen_told: Mutex::new(None),
             sink: Mutex::new(None),
             closed: AtomicBool::new(false),
             attached: AtomicBool::new(false),
@@ -548,30 +555,65 @@ impl Window {
     }
 
     /// The host screen the window fills where it is borderless, as the OS's side last found it:
-    /// at its opening, and each time the screens change or it moves to another screen. Its rate
-    /// and the other rates it lists are those the display offers its guest; `None` for a titled
-    /// window, whose display offers the rate of the screen it opened on alone, and before a
-    /// borderless one opens.
+    /// at its opening, and each time the screens change or it moves to another screen. The
+    /// other rates it lists are those the display offers its guest below its own; `None` for a
+    /// titled window, whose display offers the rate of its screen ([`Window::screen`]) alone,
+    /// and before a borderless one opens.
     pub fn filled_screen(&self) -> Option<HostScreen> {
         self.filled.lock().clone()
     }
 
+    /// The host screen the window is on, titled or borderless, as the OS's side last found it
+    /// ([`Window::is_on`]): its rate is the one the display offers its guest first. `None`
+    /// before the OS's side has told one, or where it found none it knows: the display then
+    /// offers the rate of the screen it opens on, which it was told at its make
+    /// ([`Window::screen_refresh`]).
+    pub fn screen(&self) -> Option<HostScreen> {
+        self.on.lock().clone()
+    }
+
     /// The OS's side found the borderless window filling `screen` (or no screen it knows), as it
     /// tells at the window's opening and when the window fills another screen; a test of the
-    /// display stands in for it. The guest's cursor's changes are drawn at most once a refresh
-    /// of that screen (`crate::pace`).
+    /// display stands in for it. The window is on that screen ([`Window::is_on`]).
     pub fn fills(&self, screen: Option<HostScreen>) {
+        *self.filled.lock() = screen.clone();
+        self.is_on(screen);
+    }
+
+    /// The OS's side found the window on `screen` (or on no screen it knows), titled or
+    /// borderless, as it tells where the window system says the window is on another screen and
+    /// where the screens change, and for a borderless window at its opening too; at no other
+    /// time, and from no place of the window's it works out. A test of the display stands in for
+    /// it. The display offers its guest that screen's rate from then on, and the guest's
+    /// cursor's changes are drawn at most once a refresh of it (`crate::pace`).
+    pub fn is_on(&self, screen: Option<HostScreen>) {
+        let mut on = self.on.lock();
         if let Some(s) = &screen {
             self.surface.set_refresh(pace::refresh_of(s.refresh_hz));
         }
-        *self.filled.lock() = screen;
+        *on = screen;
+        drop(on);
+        let told = self.screen_told.lock().clone();
+        if let Some(told) = told {
+            told();
+        }
+    }
+
+    /// Has `told` called at each tell of the window's screen by the OS's side
+    /// ([`Window::is_on`], [`Window::fills`]), once the screen is stored: what the display offers
+    /// its guest follows that screen ([`Window::screen`], [`Window::filled_screen`]), so the
+    /// display looks again. In place of one given before.
+    pub fn watch_screen(&self, told: Arc<dyn Fn() + Send + Sync>) {
+        *self.screen_told.lock() = Some(told);
     }
 
     /// The display was told the window's screen runs at `mhz` thousandths of a hertz (the screen
     /// it opens on): the guest's cursor's changes are drawn at most once a refresh of it
-    /// (`crate::pace`), until the window fills a screen ([`Window::fills`]), whose rate it takes.
+    /// (`crate::pace`), until the OS's side finds the window on a screen ([`Window::is_on`]),
+    /// whose rate it takes; where it has found one already, that screen's rate stays.
     pub fn screen_refresh(&self, mhz: u32) {
-        if self.filled.lock().is_none() {
+        let on = self.on.lock();
+        if on.is_none() {
             self.surface
                 .set_refresh(pace::refresh_of(f64::from(mhz) / 1000.0));
         }
@@ -688,6 +730,34 @@ mod tests {
         assert_eq!(title(0), "Reims vGPU");
         assert_eq!(title(1), "Reims vGPU (port 1)");
         assert_eq!(title(7), "Reims vGPU (port 7)");
+    }
+
+    /// The screen a window is on is the one the OS's side last told, titled or borderless: a
+    /// titled window's ([`Window::is_on`]) is no screen it fills, a borderless one's
+    /// ([`Window::fills`]) is both, and no screen found leaves it on none
+    #[test]
+    fn a_window_is_on_the_screen_its_os_last_told() {
+        let screen = |id, refresh_hz| HostScreen {
+            id,
+            pixels: (3840, 2160),
+            scale: 2.0,
+            refresh_hz,
+            rates_hz: vec![refresh_hz],
+        };
+        let window = Window::new(WindowConfig::default(), 0, title(0));
+        assert_eq!((window.screen(), window.filled_screen()), (None, None));
+        window.screen_refresh(60_000);
+        assert_eq!(window.screen(), None, "the make's rate is no screen found");
+        window.is_on(Some(screen(1, 120.0)));
+        assert_eq!(window.screen(), Some(screen(1, 120.0)));
+        assert_eq!(window.filled_screen(), None, "a titled window fills none");
+        window.is_on(Some(screen(2, 60.0)));
+        assert_eq!(window.screen(), Some(screen(2, 60.0)));
+        window.fills(Some(screen(1, 120.0)));
+        assert_eq!(window.screen(), Some(screen(1, 120.0)));
+        assert_eq!(window.filled_screen(), Some(screen(1, 120.0)));
+        window.fills(None);
+        assert_eq!((window.screen(), window.filled_screen()), (None, None));
     }
 
     /// Events go to the host's callbacks in order while the window lives; its end, inside the
