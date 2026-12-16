@@ -23,10 +23,13 @@
 //! - a Remote Name Request pages a peer it has no link to, and times out as a page does;
 //! - the host's role switch and sniff mode are refused toward the role or mode the link has, and
 //!   a peer's own requests for them are taken only where the link's policy enables them;
-//! - encryption goes on only on an authenticated link.
+//! - encryption goes on only on an authenticated link;
+//! - a synchronous (SCO or eSCO) link opens only on a classic link to a peer that takes calls,
+//!   carries SCO data on its own handle alone, and ends before the classic link it rides on.
 //!
-//! Its peers ([`Classic`]): an audio sink, a classic keyboard, and a game controller that pairs
-//! only in its pairing mode and clears its keys on entering it. Every page on the air, the
+//! Its peers ([`Classic`]): an audio sink that takes calls and takes ACL data at a set rate, a
+//! classic keyboard, and a game controller that pairs only in its pairing mode and clears its keys
+//! on entering it. Every page on the air, the
 //! controller's and a peer's to it, is logged with the addresses it carried
 //! ([`super::Frame::Page`]).
 //!
@@ -92,6 +95,8 @@ pub const ALREADY_EXISTS: u8 = 0x0b;
 pub const ACCEPT_TIMEOUT: u8 = 0x10;
 /// Pairing Not Allowed.
 pub const PAIRING_NOT_ALLOWED: u8 = 0x18;
+/// Unsupported Remote Feature.
+pub const UNSUPPORTED_REMOTE: u8 = 0x1a;
 
 /// An ACL link's type, in Connection Request and Connection Complete.
 const ACL: u8 = 0x01;
@@ -107,6 +112,12 @@ const SWITCH_POLICY: u16 = 0x0001;
 const SNIFF_POLICY: u16 = 0x0004;
 /// A remote name's field in Remote Name Request Complete.
 const NAME_FIELD: usize = 248;
+/// A SCO link's type, in Connection Request and Synchronous Connection Complete.
+const SCO_LINK: u8 = 0x00;
+/// An eSCO link's type, in Connection Request and Synchronous Connection Complete.
+const ESCO_LINK: u8 = 0x02;
+/// The eSCO packet types' bits (EV3, EV4 and EV5) in a synchronous link's packet types.
+const ESCO_TYPES: u16 = 0x0038;
 
 /// The general inquiry access code's LAP, 0x9E8B33, in HCI's byte order.
 pub const GIAC: [u8; 3] = [0x33, 0x8b, 0x9e];
@@ -156,6 +167,10 @@ pub struct Classic {
     pub rssi: u8,
     /// Whether it supports secure connections (P-256 pairing and AES-CCM encryption).
     pub secure_connections: bool,
+    /// Whether it takes calls: SCO and eSCO links.
+    pub takes_calls: bool,
+    /// The ACL packets it takes a round, where it takes a set number; every packet held else.
+    pub rate: Option<u16>,
 }
 
 impl Classic {
@@ -175,14 +190,19 @@ impl Classic {
             keys: BTreeMap::new(),
             rssi: 0xc4,
             secure_connections: false,
+            takes_calls: false,
+            rate: None,
         }
     }
 
     /// An audio sink, a headset: class 0x240404 (audio and rendering; audio and video, a
-    /// wearable headset), with no input or output, and secure connections.
+    /// wearable headset), with no input or output, and secure connections; it takes calls, and
+    /// takes two ACL packets a round.
     pub fn sink(address: [u8; 6]) -> Classic {
         let mut c = Classic::new(address, [0x04, 0x04, 0x24], b"sink", 0x03);
         c.secure_connections = true;
+        c.takes_calls = true;
+        c.rate = Some(2);
         c
     }
 
@@ -332,6 +352,13 @@ struct ClassicLink {
     policy: u16,
 }
 
+/// A synchronous (SCO or eSCO) link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SyncLink {
+    /// The classic link it rides on.
+    acl: u16,
+}
+
 /// The page under way: the peer, and the rounds it has paged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Page {
@@ -382,6 +409,11 @@ pub(super) struct Bredr {
     names: BTreeMap<[u8; 6], u32>,
     /// The default link policy settings, which new links take.
     default_policy: u16,
+    /// The synchronous links, by handle.
+    sync: BTreeMap<u16, SyncLink>,
+    /// The calls peers offered the host and it has not answered, by peer: whether each is
+    /// eSCO, and the rounds it waited.
+    calls: BTreeMap<[u8; 6], (bool, u32)>,
 }
 
 impl Bredr {
@@ -389,10 +421,15 @@ impl Bredr {
     pub(super) fn has(&self, handle: u16) -> bool {
         self.links.contains_key(&handle)
     }
+
+    /// Whether `handle` is a synchronous link's.
+    pub(super) fn is_sync(&self, handle: u16) -> bool {
+        self.sync.contains_key(&handle)
+    }
 }
 
 /// The BR/EDR commands the controller answers ([`Virt::classic_command`]).
-const COMMANDS: [u16; 37] = [
+const COMMANDS: [u16; 41] = [
     0x0401, // Inquiry
     0x0402, // Inquiry Cancel
     0x0405, // Create Connection
@@ -407,12 +444,16 @@ const COMMANDS: [u16; 37] = [
     0x0413, // Set Connection Encryption
     0x0419, // Remote Name Request
     0x041a, // Remote Name Request Cancel
+    0x0428, // Setup Synchronous Connection
+    0x0429, // Accept Synchronous Connection Request
+    0x042a, // Reject Synchronous Connection Request
     0x042b, // IO Capability Request Reply
     0x042c, // User Confirmation Request Reply
     0x042d, // User Confirmation Request Negative Reply
     0x042e, // User Passkey Request Reply
     0x042f, // User Passkey Request Negative Reply
     0x0434, // IO Capability Request Negative Reply
+    0x043d, // Enhanced Setup Synchronous Connection
     0x0803, // Sniff Mode
     0x0804, // Exit Sniff Mode
     0x0809, // Role Discovery
@@ -546,8 +587,82 @@ impl Virt {
         true
     }
 
+    /// The peer at `peer` calls over its classic link, as a headset taking a call does: an eSCO
+    /// call (SCO where not `esco`) offered to the host (Connection Request), where the peer takes
+    /// calls, a classic link to it stands and no call of its does. Whether it was offered.
+    pub fn classic_calls(&mut self, peer: [u8; 6], esco: bool) -> bool {
+        self.prune_classic();
+        let Some(class) = self.peer(peer).filter(|c| c.takes_calls).map(|c| c.class) else {
+            return false;
+        };
+        if self.classic_link(peer).is_none() || self.bredr.calls.contains_key(&peer) {
+            return false;
+        }
+        self.bredr.calls.insert(peer, (esco, 0));
+        let mut p = peer.to_vec();
+        p.extend_from_slice(&class);
+        p.push(if esco { ESCO_LINK } else { SCO_LINK });
+        self.event(CONNECTION_REQUEST, &p);
+        true
+    }
+
+    /// The peer on the synchronous link `handle` sends `payload` in one SCO packet: false where
+    /// no synchronous link has the handle or the payload is longer than a packet's length field.
+    pub fn peer_sends_sco(&mut self, handle: u16, payload: &[u8]) -> bool {
+        let Ok(len) = u8::try_from(payload.len()) else {
+            return false;
+        };
+        if !self.bredr.is_sync(handle) || !self.links.contains_key(&handle) {
+            return false;
+        }
+        let mut p = handle.to_le_bytes().to_vec();
+        p.push(len);
+        p.extend_from_slice(payload);
+        self.out.push_back(h4::packet(hci::SCO, &p));
+        true
+    }
+
+    /// SCO data from the host: kept as the peer's ([`Virt::sco_data`]) where its handle is a
+    /// synchronous link's, a violation else.
+    pub(super) fn sco(&mut self, bytes: &[u8]) {
+        let handle = hci::handle_at(bytes, 0);
+        if !self.bredr.is_sync(handle) || !self.links.contains_key(&handle) {
+            let v = format!("SCO to R on no synchronous link {handle:#06x}");
+            self.violations.push(v);
+            return;
+        }
+        let payload = bytes.get(3..).unwrap_or(&[]).to_vec();
+        self.sco_data.push_back((handle, payload));
+    }
+
+    /// The synchronous links on the classic link `acl`, which end before it: each forgotten, and
+    /// its Disconnection Complete with `reason` sent now where `now`, at the next round else.
+    pub(super) fn syncs_end(&mut self, acl: u16, reason: u8, now: bool) {
+        let on = |(h, s): (&u16, &SyncLink)| (s.acl == acl).then_some(*h);
+        let ended: Vec<u16> = self.bredr.sync.iter().filter_map(on).collect();
+        for handle in ended {
+            self.bredr.sync.remove(&handle);
+            self.links.remove(&handle);
+            let [lo, hi] = handle.to_le_bytes();
+            let e = [0, lo, hi, reason];
+            if now {
+                self.event(hci::DISCONNECTION_COMPLETE, &e);
+            } else {
+                self.soon(hci::DISCONNECTION_COMPLETE, &e);
+            }
+        }
+    }
+
+    /// The ACL packets a round the peer on the classic link `handle` takes, where it takes a set
+    /// number.
+    pub(super) fn classic_rate(&self, handle: u16) -> Option<u16> {
+        let peer = self.bredr.links.get(&handle)?.peer;
+        self.peer(peer)?.rate
+    }
+
     /// One round of the BR/EDR radio ([`Virt::tick`]): the page goes on, offered connections
-    /// wait, the inquiry reports, name requests go on, and peers type the passkeys the host shows.
+    /// wait, the inquiry reports, name requests go on, peers type the passkeys the host shows, and
+    /// offered calls wait.
     pub(super) fn classic_round(&mut self) {
         self.prune_classic();
         self.page_round();
@@ -555,6 +670,7 @@ impl Virt {
         self.inquiry_round();
         self.name_round();
         self.typing_round();
+        self.call_round();
     }
 
     /// A BR/EDR command ([`takes`]).
@@ -592,6 +708,8 @@ impl Virt {
                 self.complete(op, &[0]);
             }
             0x0c05 => self.set_event_filter(p),
+            0x0428 | 0x043d => self.setup_sync(op, p),
+            0x0429 | 0x042a => self.answer_call(op, p),
             0x0c19 => self.complete(op, &[0, self.bredr.scan]),
             0x0c1a => {
                 self.bredr.scan = u8_at(p, 0);
@@ -622,10 +740,14 @@ impl Virt {
         }
     }
 
-    /// Forgets the classic state of links that ended (Disconnect, the peer's leaving, a Reset).
+    /// Forgets the classic state of links that ended (Disconnect, the peer's leaving, a Reset):
+    /// their synchronous links, and the calls of peers left with no classic link.
     fn prune_classic(&mut self) {
         let links = &self.links;
         self.bredr.links.retain(|h, _| links.contains_key(h));
+        self.bredr.sync.retain(|h, _| links.contains_key(h));
+        let peers: BTreeSet<[u8; 6]> = self.bredr.links.values().map(|l| l.peer).collect();
+        self.bredr.calls.retain(|p, _| peers.contains(p));
     }
 
     /// The classic peer at `address`, where it is on the air.
@@ -1233,6 +1355,86 @@ impl Virt {
         self.soon(hci::ENCRYPTION_CHANGE, &[0, lo, hi, kind]);
     }
 
+    /// The calls offered wait: one the host has not answered in [`ACCEPT_ROUNDS`] ends in
+    /// Connection Accept Timeout Exceeded.
+    fn call_round(&mut self) {
+        let mut ended = Vec::new();
+        for (peer, (esco, rounds)) in &mut self.bredr.calls {
+            *rounds = rounds.saturating_add(1);
+            if *rounds >= ACCEPT_ROUNDS {
+                ended.push((*peer, *esco));
+            }
+        }
+        for (peer, esco) in ended {
+            self.bredr.calls.remove(&peer);
+            let e = sync_complete(ACCEPT_TIMEOUT, 0, peer, esco, 0);
+            self.event(hci::SYNC_CONNECTION_COMPLETE, &e);
+        }
+    }
+
+    /// Setup Synchronous Connection and its enhanced form: on a classic link, a synchronous link
+    /// opens at the next round where the peer takes calls ([`Virt::sync_opens`]), eSCO where the
+    /// packet types name an eSCO type, with the air mode the voice setting or the transmit coding
+    /// format names.
+    fn setup_sync(&mut self, op: u16, p: &[u8]) {
+        let acl = hci::handle_at(p, 0);
+        let Some(peer) = self.bredr.links.get(&acl).map(|l| l.peer) else {
+            self.status(op, hci::UNKNOWN_CONNECTION);
+            return;
+        };
+        self.status(op, 0);
+        let (types, air) = if op == 0x0428 {
+            (hci::u16_at(p, 15), air_of_voice(hci::u16_at(p, 12)))
+        } else {
+            (hci::u16_at(p, 56), air_of_format(u8_at(p, 10)))
+        };
+        self.sync_opens(acl, peer, types & ESCO_TYPES != 0, air);
+    }
+
+    /// A synchronous link to `peer` on the classic link `acl` opens at the next round, with its
+    /// Synchronous Connection Complete; a peer that takes no call ends it with Unsupported Remote
+    /// Feature.
+    fn sync_opens(&mut self, acl: u16, peer: [u8; 6], esco: bool, air: u8) {
+        let takes = self.peer(peer).is_some_and(|c| c.takes_calls);
+        if !takes {
+            let e = sync_complete(UNSUPPORTED_REMOTE, 0, peer, esco, air);
+            self.soon(hci::SYNC_CONNECTION_COMPLETE, &e);
+            return;
+        }
+        let central = self.links.get(&acl).is_some_and(|l| l.central);
+        let handle = self.new_link(peer, central);
+        self.bredr.sync.insert(handle, SyncLink { acl });
+        let e = sync_complete(0, handle, peer, esco, air);
+        self.soon(hci::SYNC_CONNECTION_COMPLETE, &e);
+    }
+
+    /// Accept or Reject Synchronous Connection Request: for a peer's call offered and not
+    /// answered, the synchronous link opens with the air mode of the host's voice setting, or
+    /// fails with the host's reason, at the next round.
+    fn answer_call(&mut self, op: u16, p: &[u8]) {
+        let peer = addr_at(p, 0);
+        let Some((esco, _)) = self.bredr.calls.remove(&peer) else {
+            self.status(op, hci::UNKNOWN_CONNECTION);
+            return;
+        };
+        self.status(op, 0);
+        match self.classic_link(peer) {
+            Some(acl) if op == 0x0429 => {
+                let air = air_of_voice(hci::u16_at(p, 16));
+                self.sync_opens(acl, peer, esco, air);
+            }
+            _ => {
+                let reason = if op == 0x042a {
+                    u8_at(p, 6)
+                } else {
+                    hci::UNKNOWN_CONNECTION
+                };
+                let e = sync_complete(reason, 0, peer, esco, 0);
+                self.soon(hci::SYNC_CONNECTION_COMPLETE, &e);
+            }
+        }
+    }
+
     /// An inquiry's result for the peer `c`, in the form Write Inquiry Mode asked for: its code
     /// and parameters, one response each.
     fn inquiry_result(&self, c: &Classic) -> (u8, Vec<u8>) {
@@ -1266,6 +1468,44 @@ fn connection_complete(status: u8, handle: u16, peer: [u8; 6]) -> Vec<u8> {
     p.extend_from_slice(&peer);
     p.extend_from_slice(&[ACL, 0x00]);
     p
+}
+
+/// The parameters of a Synchronous Connection Complete for an eSCO link (SCO where not
+/// `esco`) to `peer`: an opened eSCO link's timing and packet lengths, zeros else.
+fn sync_complete(status: u8, handle: u16, peer: [u8; 6], esco: bool, air: u8) -> Vec<u8> {
+    let [lo, hi] = handle.to_le_bytes();
+    let mut p = vec![status, lo, hi];
+    p.extend_from_slice(&peer);
+    p.push(if esco { ESCO_LINK } else { SCO_LINK });
+    let timing = if status == 0 && esco {
+        [0x0c, 0x06, 0x3c, 0x00, 0x3c, 0x00]
+    } else {
+        [0; 6]
+    };
+    p.extend_from_slice(&timing);
+    p.push(air);
+    p
+}
+
+/// The air mode a voice setting's air coding format names: CVSD, u-law, A-law or transparent.
+fn air_of_voice(voice: u16) -> u8 {
+    match voice & 0x0003 {
+        0 => 0x02,
+        1 => 0x00,
+        2 => 0x01,
+        _ => 0x03,
+    }
+}
+
+/// The air mode a coding format names: u-law, A-law and CVSD their own, and transparent for the
+/// rest (transparent data, mSBC and the others the controller sends as they come).
+fn air_of_format(format: u8) -> u8 {
+    match format {
+        0x00 => 0x00,
+        0x01 => 0x01,
+        0x02 => 0x02,
+        _ => 0x03,
+    }
 }
 
 /// The parameters of a Remote Name Request Complete: the name, then zeros to its field's end.

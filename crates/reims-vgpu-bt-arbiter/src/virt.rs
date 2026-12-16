@@ -33,7 +33,7 @@
 //!
 //! Time is the test's: each [`Virt::tick`] is one round of the radio, in which scans report,
 //! pending creates connect to present peers, pages and inquiries go on, and held ACL packets
-//! complete.
+//! complete (a classic peer that takes a set number a round leaves the rest held).
 //!
 //! Tier 2 runs the same controller as the radio behind a real kernel's controller, under the
 //! kernel's own stack ([`crate::tier2`]): with [`Caps::kernel`] it also answers the commands that
@@ -332,6 +332,9 @@ pub struct Virt {
     pub data: VecDeque<(u16, Vec<u8>)>,
     /// Its BR/EDR state ([`bredr`]).
     bredr: bredr::Bredr,
+    /// The SCO data its peers received, oldest first, each with its synchronous link's handle
+    /// and the payload: its caller takes them as they come.
+    pub sco_data: VecDeque<(u16, Vec<u8>)>,
 }
 
 impl Virt {
@@ -371,6 +374,7 @@ impl Virt {
             unknown: BTreeSet::new(),
             data: VecDeque::new(),
             bredr: bredr::Bredr::default(),
+            sco_data: VecDeque::new(),
         }
     }
 
@@ -386,6 +390,7 @@ impl Virt {
                 Split::Packet { kind, bytes } => match kind {
                     hci::COMMAND => self.command(Command::parse(&bytes)),
                     hci::ACL => self.acl(&bytes),
+                    hci::SCO => self.sco(&bytes),
                     h4::DRV => self.driver(&bytes),
                     k => self
                         .violations
@@ -417,13 +422,26 @@ impl Virt {
             self.try_connect(create);
         }
         if !self.held.is_empty() {
+            // A classic peer that takes a set number of packets a round leaves the rest held.
             let held = std::mem::take(&mut self.held);
-            let mut params = vec![u8::try_from(held.len()).unwrap_or(u8::MAX)];
+            let mut completed = Vec::new();
             for (handle, n) in held {
-                params.extend_from_slice(&handle.to_le_bytes());
-                params.extend_from_slice(&n.to_le_bytes());
+                let now = self.classic_rate(handle).map_or(n, |rate| n.min(rate));
+                if n > now {
+                    self.held.insert(handle, n.saturating_sub(now));
+                }
+                if now > 0 {
+                    completed.push((handle, now));
+                }
             }
-            self.event(hci::NUMBER_OF_COMPLETED_PACKETS, &params);
+            if !completed.is_empty() {
+                let mut params = vec![u8::try_from(completed.len()).unwrap_or(u8::MAX)];
+                for (handle, n) in completed {
+                    params.extend_from_slice(&handle.to_le_bytes());
+                    params.extend_from_slice(&n.to_le_bytes());
+                }
+                self.event(hci::NUMBER_OF_COMPLETED_PACKETS, &params);
+            }
         }
     }
 
@@ -503,8 +521,9 @@ impl Virt {
         self.held.get(&handle).copied().unwrap_or(0)
     }
 
-    /// The link `handle` ends from the peer's side.
+    /// The link `handle` ends from the peer's side, after its synchronous links.
     pub fn peer_disconnects(&mut self, handle: u16) {
+        self.syncs_end(handle, 0x13, true);
         if self.links.remove(&handle).is_some() {
             let [lo, hi] = handle.to_le_bytes();
             self.event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x13]);
@@ -674,6 +693,11 @@ impl Virt {
         if !self.links.contains_key(&handle) {
             self.violations
                 .push(format!("ACL to R on no link {handle:#06x}"));
+            return;
+        }
+        if self.bredr.is_sync(handle) {
+            let v = format!("ACL to R on synchronous link {handle:#06x}");
+            self.violations.push(v);
             return;
         }
         let n = self.held.entry(handle).or_insert(0);
@@ -1105,6 +1129,7 @@ impl Virt {
                     return;
                 }
                 self.status(op, 0);
+                self.syncs_end(handle, 0x16, false);
                 let [lo, hi] = handle.to_le_bytes();
                 self.later
                     .push(h4::event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x16]));

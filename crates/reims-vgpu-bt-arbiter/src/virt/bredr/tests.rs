@@ -8,8 +8,8 @@ use super::{
     INQUIRY_RESULT_RSSI, IO_CAPABILITY_REQUEST, IO_CAPABILITY_RESPONSE, KEY_MISSING, LIAC,
     LINK_KEY_NOTIFICATION, LINK_KEY_REQUEST, MODE_CHANGE, NUMERIC, PAGE_ROUNDS, PAGE_TIMEOUT,
     PAIRING_NOT_ALLOWED, PASSKEY, PIN_CODE_REQUEST, REMOTE_NAME_COMPLETE, ROLE_CHANGE,
-    SIMPLE_PAIRING_COMPLETE, USER_CONFIRMATION_REQUEST, USER_PASSKEY_NOTIFICATION,
-    USER_PASSKEY_REQUEST,
+    SIMPLE_PAIRING_COMPLETE, UNSUPPORTED_REMOTE, USER_CONFIRMATION_REQUEST,
+    USER_PASSKEY_NOTIFICATION, USER_PASSKEY_REQUEST,
 };
 use crate::arbiter::Stack;
 use crate::hci::{self, Command, Event};
@@ -906,4 +906,181 @@ fn virt_pairs_by_passkey_as_the_io_capabilities_ask() {
     assert_eq!(events[2], authenticated(0, handle));
     let sink = connect(&mut r, SINK);
     pair(&mut r, sink, SINK, 0x04);
+}
+
+/// Setup Synchronous Connection's parameters on link `handle`: voice setting `voice`, packet
+/// types `types`.
+fn setup(handle: u16, voice: u16, types: u16) -> Vec<u8> {
+    let mut p = handle.to_le_bytes().to_vec();
+    p.extend_from_slice(&[0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 0x0d, 0x00]);
+    p.extend_from_slice(&voice.to_le_bytes());
+    p.push(0x02);
+    p.extend_from_slice(&types.to_le_bytes());
+    p
+}
+
+/// R's Synchronous Connection Complete for an opened eSCO link on `handle` to `peer`, with the
+/// air mode `air`.
+fn call(handle: u16, peer: [u8; 6], air: u8) -> Event {
+    let [lo, hi] = handle.to_le_bytes();
+    let mut p = vec![0, lo, hi];
+    p.extend_from_slice(&peer);
+    p.extend_from_slice(&[0x02, 0x0c, 0x06, 0x3c, 0x00, 0x3c, 0x00, air]);
+    ev(hci::SYNC_CONNECTION_COMPLETE, &p)
+}
+
+/// R's Synchronous Connection Complete for a call to `peer` that failed with `status`.
+fn no_call(status: u8, peer: [u8; 6], air: u8) -> Event {
+    let mut p = vec![status, 0, 0];
+    p.extend_from_slice(&peer);
+    p.extend_from_slice(&[0x02, 0, 0, 0, 0, 0, 0, air]);
+    ev(hci::SYNC_CONNECTION_COMPLETE, &p)
+}
+
+/// The host's Setup Synchronous Connection, and its enhanced form, open an eSCO link to a peer
+/// that takes calls at the next round, with the air mode the voice setting or the coding format
+/// names; the link carries SCO data both ways and no ACL data. A peer that takes no call ends
+/// the setup with Unsupported Remote Feature, and SCO data on a handle that is not a synchronous
+/// link's is a violation.
+#[test]
+fn virt_opens_a_call_on_the_hosts_setup_and_carries_its_data() {
+    let mut r = virt(vec![Classic::sink(SINK), Classic::keyboard(KEYBOARD)]);
+    let acl = connect(&mut r, SINK);
+    assert_eq!(ask(&mut r, 0x0428, &setup(acl, 0x0060, 0x003f)), vec![0]);
+    assert_eq!(round(&mut r), vec![call(0x0041, SINK, 0x02)]);
+    let sco = |handle: u16, payload: &[u8]| {
+        let mut p = handle.to_le_bytes().to_vec();
+        p.push(u8::try_from(payload.len()).unwrap());
+        p.extend_from_slice(payload);
+        h4::packet(hci::SCO, &p)
+    };
+    r.input(&sco(0x0041, &[1, 2, 3]));
+    assert_eq!(r.sco_data.pop_front(), Some((0x0041, vec![1, 2, 3])));
+    assert!(r.peer_sends_sco(0x0041, &[4, 5]));
+    assert_eq!(r.next_packet(), Some(sco(0x0041, &[4, 5])));
+    assert!(!r.peer_sends_sco(acl, &[4, 5]), "not a synchronous link");
+    assert!(r.violations.is_empty(), "{:?}", r.violations);
+    let mut enhanced = acl.to_le_bytes().to_vec();
+    enhanced.resize(59, 0);
+    enhanced[10] = 0x05;
+    enhanced[56] = 0x38;
+    assert_eq!(ask(&mut r, 0x043d, &enhanced), vec![0]);
+    assert_eq!(round(&mut r), vec![call(0x0042, SINK, 0x03)]);
+    let keyboard = connect(&mut r, KEYBOARD);
+    let to_keyboard = setup(keyboard, 0x0060, 0x003f);
+    assert_eq!(ask(&mut r, 0x0428, &to_keyboard), vec![0]);
+    let refused = no_call(UNSUPPORTED_REMOTE, KEYBOARD, 0x02);
+    assert_eq!(round(&mut r), vec![refused]);
+    let unknown = vec![hci::UNKNOWN_CONNECTION];
+    let to_none = setup(0x0050, 0x0060, 0x003f);
+    assert_eq!(ask(&mut r, 0x0428, &to_none), unknown);
+    r.input(&sco(keyboard, &[1]));
+    assert_eq!(r.violations.len(), 1, "{:?}", r.violations);
+    let acl_on_sco = h4::packet(hci::ACL, &[0x41, 0x20, 1, 0, 0xab]);
+    r.input(&acl_on_sco);
+    assert_eq!(r.violations.len(), 2, "{:?}", r.violations);
+}
+
+/// A classic link's Disconnect ends its synchronous links first, each with its Disconnection
+/// Complete before the link's, as the peer's leaving does.
+#[test]
+fn virt_ends_its_calls_before_the_link_they_ride_on() {
+    let mut r = virt(vec![Classic::sink(SINK)]);
+    let acl = connect(&mut r, SINK);
+    for _ in 0..2 {
+        assert_eq!(ask(&mut r, 0x0428, &setup(acl, 0x0060, 0x003f)), vec![0]);
+        round(&mut r);
+    }
+    let [lo, hi] = acl.to_le_bytes();
+    assert_eq!(ask(&mut r, 0x0406, &[lo, hi, 0x13]), vec![0]);
+    let ended = |handle: u16, reason: u8| {
+        let [lo, hi] = handle.to_le_bytes();
+        ev(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, reason])
+    };
+    let events = vec![ended(0x0041, 0x16), ended(0x0042, 0x16), ended(acl, 0x16)];
+    assert_eq!(round(&mut r), events);
+    assert!(r.links.is_empty());
+    let acl = connect(&mut r, SINK);
+    assert_eq!(ask(&mut r, 0x0428, &setup(acl, 0x0060, 0x003f)), vec![0]);
+    let sco = round(&mut r);
+    let handle = hci::handle_at(&sco[0].params, 1);
+    r.peer_disconnects(acl);
+    let events = vec![ended(handle, 0x13), ended(acl, 0x13)];
+    assert_eq!(drain(&mut r), events);
+    assert!(!r.peer_sends_sco(handle, &[1]));
+}
+
+/// A peer's call reaches the host as a Connection Request for an eSCO link, once while it
+/// stands; the host's Accept Synchronous Connection Request opens it at the next round with the
+/// air mode of its voice setting, and its Reject ends it with its reason; a call the host leaves
+/// ends in Connection Accept Timeout Exceeded. A peer with no classic link, or one that takes no
+/// call, does not call.
+#[test]
+fn virt_offers_a_peers_call_and_the_host_answers_it() {
+    let mut r = virt(vec![Classic::sink(SINK), Classic::keyboard(KEYBOARD)]);
+    assert!(!r.classic_calls(SINK, true), "no classic link");
+    connect(&mut r, SINK);
+    connect(&mut r, KEYBOARD);
+    assert!(!r.classic_calls(KEYBOARD, true), "it takes no call");
+    assert!(r.classic_calls(SINK, true));
+    let mut request = SINK.to_vec();
+    request.extend_from_slice(&[0x04, 0x04, 0x24, 0x02]);
+    assert_eq!(drain(&mut r), vec![ev(CONNECTION_REQUEST, &request)]);
+    assert!(!r.classic_calls(SINK, true), "its call stands");
+    let answer = |voice: u16| {
+        let mut p = SINK.to_vec();
+        p.extend_from_slice(&[0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 0x0d, 0x00]);
+        p.extend_from_slice(&voice.to_le_bytes());
+        p.extend_from_slice(&[0x02, 0x3f, 0x00]);
+        p
+    };
+    assert_eq!(ask(&mut r, 0x0429, &answer(0x0063)), vec![0]);
+    assert_eq!(round(&mut r), vec![call(0x0042, SINK, 0x03)]);
+    let unknown = vec![hci::UNKNOWN_CONNECTION];
+    assert_eq!(ask(&mut r, 0x0429, &answer(0x0063)), unknown);
+    assert!(r.classic_calls(SINK, true));
+    drain(&mut r);
+    assert_eq!(ask(&mut r, 0x042a, &respond(SINK, 0x0d)), vec![0]);
+    assert_eq!(round(&mut r), vec![no_call(0x0d, SINK, 0)]);
+    assert!(r.classic_calls(SINK, true));
+    drain(&mut r);
+    for _ in 1..ACCEPT_ROUNDS {
+        assert!(round(&mut r).is_empty());
+    }
+    assert_eq!(round(&mut r), vec![no_call(ACCEPT_TIMEOUT, SINK, 0)]);
+}
+
+/// R holds a classic peer's ACL packets past the number it takes a round, the sink's two, and
+/// completes the rest in the rounds after; a peer with no set number takes every packet held.
+#[test]
+fn virt_completes_a_sinks_acl_at_its_rate() {
+    let mut r = virt(vec![Classic::sink(SINK), Classic::keyboard(KEYBOARD)]);
+    let sink = connect(&mut r, SINK);
+    let keyboard = connect(&mut r, KEYBOARD);
+    let acl = |handle: u16| {
+        let mut p = (handle | 0x2000).to_le_bytes().to_vec();
+        p.extend_from_slice(&[1, 0, 0xab]);
+        h4::packet(hci::ACL, &p)
+    };
+    let completed = |pairs: &[(u16, u16)]| {
+        let mut p = vec![u8::try_from(pairs.len()).unwrap()];
+        for (handle, n) in pairs {
+            p.extend_from_slice(&handle.to_le_bytes());
+            p.extend_from_slice(&n.to_le_bytes());
+        }
+        ev(hci::NUMBER_OF_COMPLETED_PACKETS, &p)
+    };
+    for _ in 0..5 {
+        r.input(&acl(sink));
+    }
+    for _ in 0..3 {
+        r.input(&acl(keyboard));
+    }
+    let both = completed(&[(sink, 2), (keyboard, 3)]);
+    assert_eq!(round(&mut r), vec![both]);
+    assert_eq!(r.held_on(sink), 3);
+    assert_eq!(round(&mut r), vec![completed(&[(sink, 2)])]);
+    assert_eq!(round(&mut r), vec![completed(&[(sink, 1)])]);
+    assert!(round(&mut r).is_empty());
+    assert_eq!(r.held_on(sink), 0);
 }
