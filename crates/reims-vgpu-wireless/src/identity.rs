@@ -35,9 +35,13 @@ pub struct Identity {
     pub chip_revision: u8,
 }
 
-/// The OTP's contents: one vendor record holding [`OTP_CODES`], then an end record. A record is
-/// a type byte, a length byte and that many bytes; the vendor record's first four bytes are a
-/// header of zeros, ahead of the codes.
+/// The byte that ends the OTP's list of records. A 0x00 byte where a record's type would be is
+/// padding, with no length byte, and a reader of the list skips it.
+const OTP_END: u8 = 0xff;
+
+/// The OTP's contents: one vendor record holding [`OTP_CODES`], then the end of the list,
+/// [`OTP_END`]. The OTP is a list of records, each a type byte, a length byte and that many bytes;
+/// the vendor record's first four bytes are a header of zeros, ahead of the codes.
 pub fn otp_image() -> Vec<u8> {
     /// The type byte of the vendor record that carries the codes.
     const VENDOR_RECORD: u8 = 0x15;
@@ -47,8 +51,7 @@ pub fn otp_image() -> Vec<u8> {
     out.extend_from_slice(codes);
     let len = u8::try_from(out.len() - 2).unwrap_or(u8::MAX);
     out[1] = len;
-    // The end: a record of type 0.
-    out.extend_from_slice(&[0, 0]);
+    out.push(OTP_END);
     out
 }
 
@@ -56,13 +59,54 @@ pub fn otp_image() -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// The vendor record's length covers its header and the codes, and an end record follows
+    /// The vendor record's length covers its header and the codes, and the end of the list
+    /// follows it
     #[test]
     fn otp_image_holds_the_codes_in_one_record() {
         let otp = otp_image();
         assert_eq!(otp[0], 0x15);
         assert_eq!(usize::from(otp[1]), 4 + OTP_CODES.len());
         assert_eq!(&otp[6..6 + OTP_CODES.len()], OTP_CODES.as_bytes());
-        assert_eq!(&otp[otp.len() - 2..], &[0, 0]);
+        assert_eq!(&otp[6 + OTP_CODES.len()..], &[OTP_END]);
+    }
+
+    /// A reader that walks the list, skipping a 0x00 byte where a type would be, stopping at
+    /// [`OTP_END`] and reading any other byte as a record's type ahead of its length byte, finds
+    /// the vendor record alone and stops at the image's last byte, short of the zeros that reads
+    /// past the image answer
+    #[test]
+    fn otp_image_walks_to_its_end_through_one_record() {
+        /// The padding byte a reader skips.
+        const PAD: u8 = 0x00;
+        let otp = otp_image();
+        let mut records = Vec::new();
+        let mut at = 0;
+        let end = loop {
+            let Some(&kind) = otp.get(at) else {
+                break None;
+            };
+            match kind {
+                PAD => at += 1,
+                OTP_END => break Some(at),
+                _ => {
+                    let len = usize::from(otp[at + 1]);
+                    let body = otp
+                        .get(at + 2..at + 2 + len)
+                        .expect("the record fits in the image");
+                    records.push((kind, body.to_vec()));
+                    at += 2 + len;
+                }
+            }
+        };
+        assert_eq!(
+            end,
+            Some(otp.len() - 1),
+            "the end of the list is the image's last byte"
+        );
+        assert_eq!(records.len(), 1, "one record");
+        let (kind, body) = &records[0];
+        assert_eq!(*kind, 0x15, "the vendor record");
+        assert_eq!(&body[..4], &[0, 0, 0, 0], "its header");
+        assert_eq!(&body[4..], OTP_CODES.as_bytes(), "its codes");
     }
 }
