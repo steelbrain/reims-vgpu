@@ -35,7 +35,7 @@
 //   Type3  y = (a x + b)^g            where x >= d, else c x
 //   Type4  y = (a x + b)^g + e        where x >= d, else c x + f
 // IOMobileFramebufferLegacy's own set_block answers every block kIOReturnUnsupported
-// (0xe00002c7) on 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1, and
+// (0xe00002c7) on 14.6.1, 15.6.1, 26.6.2, 27.0.1, 27.2.1 and 27.3, and
 // WindowServer logs "Failed to set ICC matrix" or "Failed to set ICC
 // curve" at each refused block of the four colour-space locations (Src2XYZ, XYZ2Blend, Blend2XYZ,
 // XYZ2Device), and nothing at the others' (27.0.1: 12 lines a burst, one for each of those
@@ -167,7 +167,11 @@ struct RgfxICCRelease {
 // three sent the matrices at 0 to 5. The curve block is 0x248 bytes on 14.6.1, 0x258 on 15.6.1 and
 // 0x290 on 26.6.2 and 27, with the same fields where the display reads them. 27's locations are
 // those of 27.0.1's QuartzCore; 27.2.1's kernel is Darwin 27 too and sends the
-// same numbers (measured, m3-max-36378).
+// same numbers (measured, m3-max-36378). 27.3's kernel is Darwin 27 as well, and takes 27.0.1's
+// numbers here unmeasured: inferred from its IOMobileFramebufferUserClient, whose set_block lets
+// WindowServer set only the blocks of a list that holds 27.0.1's numbers, 0x33 for the matrix,
+// 0x34 for the curve and 0x6c, where 14.6.1 to 26.6.2 send 0x32, 0x33 and 0x6b (read from 26C62's
+// IOMobileGraphicsFamily); its bursts are not yet captured.
 inline bool rgfxICCReleaseOf(int kernelMajor, RgfxICCRelease *release)
 {
 	constexpr uint32_t toneMap = (1u << 3) | (1u << 6) | (1u << 7);
