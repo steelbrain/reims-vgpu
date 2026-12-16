@@ -1326,6 +1326,45 @@ pub mod testkit {
         write_main(&disk, t, n.group, false, true);
         guest_aux(d, n, 3);
     }
+
+    /// The restore's copy of the iBoot system container in `d` (`isc.pre-eacs`), as a container of
+    /// the tests' own whose iSCPreboot holds the IPSW's `SFR/current/SystemVersion.plist` of macOS
+    /// `version` (`build`), as the restore writes it.
+    pub fn write_isc_copy(d: &Path, version: &str, build: &str) {
+        use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
+        let mut v = Dictionary::new();
+        v.insert("ProductBuildVersion".into(), Value::String(build.into()));
+        v.insert("ProductName".into(), Value::String("macOS".into()));
+        v.insert("ProductVersion".into(), Value::String(version.into()));
+        let mut plist = Vec::new();
+        Value::Dictionary(v).to_writer_xml(&mut plist).unwrap();
+        let copy = d.join(EACS_ISC);
+        let _ = std::fs::remove_file(&copy);
+        let len: u64 = 128 << 20;
+        File::create(&copy).unwrap().set_len(len).unwrap();
+        let part = crate::gpt::Partition {
+            kind: Uuid::nil(),
+            guid: Uuid::nil(),
+            name: "iSC",
+            first: 0,
+            last: len / crate::gpt::SECTOR - 1,
+        };
+        write_container(
+            &copy,
+            &part,
+            vec![Vol {
+                name: "iSCPreboot",
+                role: ROLE_PREBOOT,
+                group: Uuid::nil(),
+                system: false,
+                items: vec![
+                    ("SFR".into(), None),
+                    ("SFR/current".into(), None),
+                    ("SFR/current/SystemVersion.plist".into(), Some(plist)),
+                ],
+            }],
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1753,6 +1792,35 @@ mod tests {
             b"the guest's disk",
             "left as it is"
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A release whose first boot fails every time, as 27.0.1 (26A434)'s template migration did
+    /// in 5 of 5 first boots, gives up after its third failed boot saying so, and asks for the
+    /// current release rather than for a restore of the same one, which would fail the same way;
+    /// another release's give-up asks for a restore again, as before. The release is the one the
+    /// restore's copy of the iBoot system container records.
+    #[test]
+    fn finishing_eacs_gives_up_on_a_release_that_always_fails_naming_another() {
+        let (d, _) = failed_first_boot();
+        std::fs::write(d.join(EACS_TRIES), format!("{}\n", EACS_MAX_TRIES - 1)).unwrap();
+        write_isc_copy(&d, "27.0.1", "26A434");
+        let e = finish_eacs(&d).unwrap_err();
+        assert!(e.downcast_ref::<GiveUp>().is_some(), "{e:#}");
+        let e = e.to_string();
+        assert!(
+            e.starts_with(
+                "macOS 27.0.1 (26A434)'s first boot did not make its Data volume in 3 tries"
+            ),
+            "{e}"
+        );
+        assert!(
+            e.ends_with("restore the VM from the current release instead"),
+            "{e}"
+        );
+        write_isc_copy(&d, "27.2.1", "26B131");
+        let e = finish_eacs(&d).unwrap_err().to_string();
+        assert!(e.ends_with("restore the VM again"), "{e}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
