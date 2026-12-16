@@ -1047,7 +1047,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   a new drop is not posted, and the count of drops not posted is logged,
   with no path. With no endpoint set,
   SDL's drop events are left as SDL has them and the window ignores every
-  drop, as it did before host drops.
+  drop, as it did before host drops. Whatever listens on that port on the
+  host receives each post: the dropped files' full paths, the display
+  dropped on, the drop's place and the token. A loopback address cannot
+  prove who is listening: any program on the host, another user's among
+  them, that takes the port before the intended one gets the same posts.
   `test: host_drop::with_no_endpoint_sdls_drop_events_are_left_alone`,
   `test: host_drop::a_completed_drop_carries_its_files_at_the_complete_point`,
   `test: host_drop::only_a_literal_loopback_http_url_is_an_endpoint`,
