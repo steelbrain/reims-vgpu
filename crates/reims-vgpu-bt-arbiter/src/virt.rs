@@ -27,8 +27,13 @@
 //! requests'), so a test sees which identity went out. Resolvable private addresses are made by a
 //! stand-in for the specification's hash (enough to tell identities apart, not to resolve them).
 //!
+//! Beside its LE, it is a BR/EDR controller ([`bredr`]): classic peers on the air, which it
+//! pages and which page it, which answer its inquiries and pair with it, each keeping one link
+//! key per remote address.
+//!
 //! Time is the test's: each [`Virt::tick`] is one round of the radio, in which scans report,
-//! pending creates connect to present peers, and held ACL packets complete.
+//! pending creates connect to present peers, pages and inquiries go on, and held ACL packets
+//! complete.
 //!
 //! Tier 2 runs the same controller as the radio behind a real kernel's controller, under the
 //! kernel's own stack ([`crate::tier2`]): with [`Caps::kernel`] it also answers the commands that
@@ -162,6 +167,13 @@ pub enum Frame {
         /// The peer's address.
         peer: [u8; 6],
     },
+    /// A BR/EDR page to `to`, from `from`: the controller's own, or a classic peer's to it.
+    Page {
+        /// The pager's address.
+        from: [u8; 6],
+        /// The paged device's address.
+        to: [u8; 6],
+    },
 }
 
 /// A virtual peer on the air.
@@ -220,6 +232,8 @@ impl Peer {
 pub struct Air {
     /// The peers.
     pub peers: Vec<Peer>,
+    /// The classic (BR/EDR) peers.
+    pub classic: Vec<bredr::Classic>,
     /// The controller's frames, oldest first.
     pub log: Vec<Frame>,
 }
@@ -316,6 +330,8 @@ pub struct Virt {
     /// payload (the L2CAP frame), where it answers a kernel's stack ([`Caps::kernel`]): its
     /// caller takes them as they come.
     pub data: VecDeque<(u16, Vec<u8>)>,
+    /// Its BR/EDR state ([`bredr`]).
+    bredr: bredr::Bredr,
 }
 
 impl Virt {
@@ -354,6 +370,7 @@ impl Virt {
             later: Vec::new(),
             unknown: BTreeSet::new(),
             data: VecDeque::new(),
+            bredr: bredr::Bredr::default(),
         }
     }
 
@@ -387,10 +404,12 @@ impl Virt {
     }
 
     /// One round of the radio: what was answered for later comes now, scans report, a pending
-    /// create connects to a present peer, and held ACL packets complete.
+    /// create connects to a present peer, a page and an inquiry go on, and held ACL packets
+    /// complete.
     pub fn tick(&mut self) {
         let later = std::mem::take(&mut self.later);
         self.out.extend(later);
+        self.classic_round();
         if self.scanning {
             self.scan_round();
         }
@@ -659,9 +678,19 @@ impl Virt {
         }
         let n = self.held.entry(handle).or_insert(0);
         *n = n.saturating_add(1);
-        let held: usize = self.held.values().map(|n| usize::from(*n)).sum();
+        // LE's own pool, where it has one, holds its LE links' packets; the BR/EDR pool holds
+        // its classic links', and its LE links' too where LE shares it.
+        let shared = self.caps.le_buffers.1 == 0;
+        let classic = self.is_classic(handle);
+        let bredr = &self.bredr;
+        let held: usize = self
+            .held
+            .iter()
+            .filter(|(h, _)| shared || bredr.has(**h) == classic)
+            .map(|(_, n)| usize::from(*n))
+            .sum();
         self.most_held = self.most_held.max(held);
-        let buffers = if self.caps.le_buffers.1 == 0 {
+        let buffers = if shared || classic {
             usize::from(self.caps.acl_buffers.1)
         } else {
             usize::from(self.caps.le_buffers.1)
@@ -712,7 +741,8 @@ impl Virt {
                 self.out = out;
                 self.complete(op, &[0]);
             }
-            0x0c01 | 0x0c63 | 0x0c6d | 0x0c7a | 0x0c56 | 0x202e | 0x204e | 0x2024 | 0x2031 => {
+            _ if bredr::takes(op) => self.classic_command(op, p),
+            0x0c01 | 0x0c63 | 0x0c6d | 0x202e | 0x204e | 0x2024 | 0x2031 => {
                 self.complete(op, &[0]);
             }
             0x1001 => {
@@ -1394,6 +1424,7 @@ pub fn rpa(irk: &[u8; 16]) -> [u8; 6] {
     a
 }
 
+pub mod bredr;
 pub mod kernel;
 
 #[cfg(test)]
