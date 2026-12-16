@@ -4,19 +4,38 @@
 //! `COMPLETE` ([`DropBatch`]: a `begin` resets it, a `file` without one starts it afresh, a
 //! `complete` hands it over where it holds files). The shell (`sdl::shell`) turns a completed
 //! batch into a [`DropPayload`] at the drop's place over the guest's image
-//! ([`geometry::normalized`]), and posts it on a thread of its own to the loopback URL the
-//! environment names (`REIMS_HOST_DROP_URL`, `crate::env`): a plain HTTP/1.1 POST
-//! ([`build_request`], [`payload_json`]) whose only answer read is its status line ([`send`]).
+//! ([`geometry::normalized`]), and hands it to [`post`], which queues it, without waiting, for
+//! the one worker thread that sends every post ([`Queue`]: at most [`QUEUE`] wait; a drop that
+//! finds the queue full is not posted, and counted). The worker posts each to the loopback URL
+//! the environment names (`REIMS_HOST_DROP_URL`, `crate::env`): a plain HTTP/1.1 POST
+//! ([`build_request`], [`payload_json`]) whose only answer read is its status line, from the
+//! answer's first [`STATUS_LINE_MAX`] bytes, the whole post within [`DEADLINE`] ([`send`]).
 //! A failure is logged with the status or the I/O error alone: never the token, never a path.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
+
+use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
+use reims_vgpu_vulkan::core::rt::spawn_named;
+use reims_vgpu_vulkan::os::{OsClock, OsThreads};
 
 use crate::geometry::{self, Rect};
 
-/// How long a post waits to connect, to send, and to be answered.
-const TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a post may take in all, from its connect to its answer's status line.
+const DEADLINE: Duration = Duration::from_secs(5);
+
+/// The most of an answer read for its status line, in bytes.
+const STATUS_LINE_MAX: usize = 256;
+
+/// The posts that may wait for the worker; a drop past them is not posted.
+const QUEUE: usize = 8;
+
+/// The worker thread's stack.
+const STACK: usize = 1024 * 1024;
 
 /// One drop being gathered, for one display: the last point a file fell at, and the files so
 /// far, in the order they fell.
@@ -234,37 +253,181 @@ fn status_code(status_line: &str) -> Result<u32, String> {
         .map_err(|_| "the host-drop endpoint gave an unreadable status".to_owned())
 }
 
-/// Posts `payload` to `url` (a [`build_request`] of its [`payload_json`], with `token`):
-/// connected to 127.0.0.1 with [`TIMEOUT`] on the connect, the write and the read, and answered
-/// where the status line is 2xx. An error names the status or the I/O fault alone: never the
-/// token, never a path, never the body.
+/// Posts `payload` to `url` (a [`build_request`] of its [`payload_json`], with `token`) within
+/// [`DEADLINE`] ([`send_within`]).
 pub(crate) fn send(
     url: &HostDropUrl,
     token: Option<&str>,
     payload: &DropPayload,
 ) -> Result<(), String> {
+    send_within(url, token, payload, DEADLINE)
+}
+
+/// Posts `payload` to `url` (a [`build_request`] of its [`payload_json`], with `token`):
+/// connected to 127.0.0.1, sent and answered within `within` of its start, each connect, write
+/// and read waiting at most the time left; answered where the status line, read from the
+/// answer's first [`STATUS_LINE_MAX`] bytes ([`status_line`]), is 2xx. An error names the
+/// status or the I/O fault alone: never the token, never a path, never the body.
+fn send_within(
+    url: &HostDropUrl,
+    token: Option<&str>,
+    payload: &DropPayload,
+    within: Duration,
+) -> Result<(), String> {
+    let deadline = now().saturating_add(within);
     let request = build_request(url, token, &payload_json(payload));
     let at = SocketAddr::from(([127, 0, 0, 1], url.port));
-    let mut stream = TcpStream::connect_timeout(&at, TIMEOUT)
+    let mut stream = TcpStream::connect_timeout(&at, left(deadline)?)
         .map_err(|e| format!("connecting to 127.0.0.1:{}: {e}", url.port))?;
-    stream
-        .set_write_timeout(Some(TIMEOUT))
-        .map_err(|e| format!("timing the host-drop post's write: {e}"))?;
-    stream
-        .set_read_timeout(Some(TIMEOUT))
-        .map_err(|e| format!("timing the host-drop post's read: {e}"))?;
-    stream
-        .write_all(&request)
-        .map_err(|e| format!("sending the host-drop post: {e}"))?;
-    let mut status_line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut status_line)
-        .map_err(|e| format!("reading the host-drop answer: {e}"))?;
-    let status = status_code(&status_line)?;
+    let mut sent = 0;
+    while sent < request.len() {
+        stream
+            .set_write_timeout(Some(left(deadline)?))
+            .map_err(|e| format!("timing the host-drop post's write: {e}"))?;
+        match stream.write(&request[sent..]) {
+            Ok(0) => {
+                return Err("the host-drop endpoint closed before the post was sent".to_owned());
+            }
+            Ok(n) => sent += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("sending the host-drop post: {e}")),
+        }
+    }
+    let status = status_code(&status_line(&mut stream, deadline)?)?;
     if (200..300).contains(&status) {
         Ok(())
     } else {
         Err(format!("the host-drop endpoint answered {status}"))
+    }
+}
+
+/// Now, on the monotonic clock the library's platform reads (`OsClock`).
+fn now() -> MonoTime {
+    OsClock::new().now_mono()
+}
+
+/// The time left before `deadline`, or why there is none.
+fn left(deadline: MonoTime) -> Result<Duration, String> {
+    Some(deadline.saturating_duration_since(now()))
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| "the host-drop post ran out of time".to_owned())
+}
+
+/// The answer's first line on `stream`, its line end left out, read by `deadline` (each read
+/// waiting at most the time left) from the answer's first [`STATUS_LINE_MAX`] bytes; the whole
+/// answer where it ends before a line end. An error where no line end comes in those bytes, the
+/// time runs out, or a read fails.
+fn status_line(stream: &mut TcpStream, deadline: MonoTime) -> Result<String, String> {
+    let mut line = Vec::new();
+    let mut chunk = [0u8; 64];
+    loop {
+        stream
+            .set_read_timeout(Some(left(deadline)?))
+            .map_err(|e| format!("timing the host-drop answer's read: {e}"))?;
+        let n = match stream.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("reading the host-drop answer: {e}")),
+        };
+        if n == 0 {
+            break;
+        }
+        line.extend_from_slice(&chunk[..n]);
+        if let Some(end) = line.iter().position(|&b| b == b'\n') {
+            line.truncate(end);
+            break;
+        }
+        if line.len() > STATUS_LINE_MAX {
+            return Err(format!(
+                "the host-drop endpoint's answer has no line end in its first {STATUS_LINE_MAX} bytes"
+            ));
+        }
+    }
+    Ok(String::from_utf8_lossy(&line).into_owned())
+}
+
+/// A completed drop waiting for the worker: where it goes, the token it carries, and what it
+/// says.
+#[derive(Clone, Debug, PartialEq)]
+struct Post {
+    /// The endpoint.
+    url: HostDropUrl,
+    /// The bearer token, where there is one.
+    token: Option<String>,
+    /// The drop.
+    payload: DropPayload,
+}
+
+/// The posts waiting for the one worker that sends them, at most its capacity; a drop that finds
+/// it full, or its worker gone, is not posted, and counted.
+struct Queue {
+    /// Where posts go to the worker.
+    sender: SyncSender<Post>,
+    /// The drops not posted so far.
+    dropped: AtomicU64,
+}
+
+impl Queue {
+    /// A queue of at most `capacity` posts, and the worker's end of it.
+    fn new(capacity: usize) -> (Queue, Receiver<Post>) {
+        let (sender, posts) = sync_channel(capacity);
+        (
+            Queue {
+                sender,
+                dropped: AtomicU64::new(0),
+            },
+            posts,
+        )
+    }
+
+    /// Queues `post` without waiting: `Err` with the count of drops not posted so far, this one
+    /// among them, where the queue is full or its worker is gone.
+    fn offer(&self, post: Post) -> Result<(), u64> {
+        match self.sender.try_send(post) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                Err(self.dropped.fetch_add(1, Ordering::Relaxed) + 1)
+            }
+        }
+    }
+}
+
+/// Hands a completed drop's post to the worker, which the first post starts
+/// ("reims-vgpu.host-drop", [`send`] of each in turn), without waiting: from SDL's thread, which
+/// so neither connects nor writes. Where [`QUEUE`] posts already wait, the drop is not posted,
+/// and the count of drops not posted is logged, with no path and no token.
+pub(crate) fn post(url: HostDropUrl, token: Option<String>, payload: DropPayload) {
+    static WORKER: OnceLock<Queue> = OnceLock::new();
+    let queue = WORKER.get_or_init(|| {
+        let (queue, posts) = Queue::new(QUEUE);
+        spawn_named(
+            &OsThreads::new(),
+            "reims-vgpu.host-drop",
+            STACK,
+            Box::new(()),
+            move || {
+                for post in posts {
+                    if let Err(error) = send(&post.url, post.token.as_deref(), &post.payload) {
+                        log::warn!(
+                            target: "reims_vgpu_window", kind:% = "host-drop";
+                            "host-drop to 127.0.0.1:{} failed: {error}",
+                            post.url.port
+                        );
+                    }
+                }
+            },
+        );
+        queue
+    });
+    if let Err(dropped) = queue.offer(Post {
+        url,
+        token,
+        payload,
+    }) {
+        log::warn!(
+            target: "reims_vgpu_window", kind:% = "host-drop queue full";
+            "host-drop: {QUEUE} posts already wait, so a drop was not posted ({dropped} so far)"
+        );
     }
 }
 
@@ -520,6 +683,63 @@ mod tests {
         assert!(!anonymous.contains("Authorization"), "{anonymous}");
     }
 
+    /// A full queue drops the newest drop and counts it; the queued ones keep their order
+    #[test]
+    fn a_full_queue_drops_the_newest_and_counts_it() {
+        let (queue, posts) = Queue::new(2);
+        let post = |display_index: u32| Post {
+            url: HostDropUrl {
+                port: 7311,
+                path: "/host-drop".to_owned(),
+            },
+            token: None,
+            payload: DropPayload {
+                display_index,
+                ..payload()
+            },
+        };
+        assert_eq!(queue.offer(post(0)), Ok(()));
+        assert_eq!(queue.offer(post(1)), Ok(()));
+        assert_eq!(queue.offer(post(2)), Err(1));
+        assert_eq!(queue.offer(post(3)), Err(2));
+        let sent: Vec<u32> = posts.try_iter().map(|p| p.payload.display_index).collect();
+        assert_eq!(sent, [0, 1]);
+        // Once the worker is gone, a drop is not posted either, and counted.
+        drop(posts);
+        assert_eq!(queue.offer(post(4)), Err(3));
+    }
+
+    /// An answer with no line end in its first bytes is refused, without reading on
+    #[test]
+    fn an_answer_with_no_line_end_is_refused() {
+        let (port, _received) = serve_answer(vec![b'x'; 4096], None);
+        let error = send_within(
+            &url_at(port),
+            Some("tok123"),
+            &payload(),
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
+        assert!(error.contains("256"), "{error}");
+        assert!(!error.contains("tok123"), "{error}");
+        assert!(!error.contains("/tmp/a.txt"), "{error}");
+    }
+
+    /// A trickled answer ends at the post's deadline, however often a byte comes
+    #[test]
+    fn a_trickled_answer_ends_at_the_deadline() {
+        let (port, _received) = serve_answer(
+            b"HTTP/1.1 204 No Content\r\n\r\n".to_vec(),
+            Some(Duration::from_millis(200)),
+        );
+        let started = now();
+        let error =
+            send_within(&url_at(port), None, &payload(), Duration::from_millis(600)).unwrap_err();
+        let took = now().saturating_duration_since(started);
+        assert!(took < Duration::from_secs(3), "{took:?}");
+        assert!(!error.contains("/tmp/a.txt"), "{error}");
+    }
+
     /// A status line's code, or no code where it has none
     #[test]
     fn a_status_line_gives_its_code() {
@@ -528,13 +748,25 @@ mod tests {
         assert!(status_code("HTTP/1.1 ok\r\n").is_err());
     }
 
+    /// The endpoint at `port`, as the posts below name it.
+    fn url_at(port: u16) -> HostDropUrl {
+        HostDropUrl {
+            port,
+            path: "/host-drop".to_owned(),
+        }
+    }
+
     /// One answered post on a loopback listener, and the request it was sent: `(port, received)`.
     fn serve_once(status_line: &'static str) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
-        use std::io::Read as _;
+        serve_answer(status_line.as_bytes().to_vec(), None)
+    }
 
-        use reims_vgpu_vulkan::core::rt::spawn_named;
-        use reims_vgpu_vulkan::os::OsThreads;
-
+    /// One post on a loopback listener, answered with `answer`, at once or a byte each `pace`
+    /// (until the poster hangs up), and the request it was sent: `(port, received)`.
+    fn serve_answer(
+        answer: Vec<u8>,
+        pace: Option<Duration>,
+    ) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (sent, received) = std::sync::mpsc::channel();
@@ -574,8 +806,20 @@ mod tests {
                         }
                     }
                 }
-                let _ = stream.write_all(status_line.as_bytes());
                 let _ = sent.send(request);
+                match pace {
+                    None => {
+                        let _ = stream.write_all(&answer);
+                    }
+                    Some(pace) => {
+                        for byte in answer {
+                            std::thread::sleep(pace);
+                            if stream.write_all(&[byte]).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
             },
         );
         (port, received)

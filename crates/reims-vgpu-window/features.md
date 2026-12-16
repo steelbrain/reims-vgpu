@@ -1039,7 +1039,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   display dropped on, the drop's place over that window's image as
   fractions (clamped to it, with whether it fell on the image at all) and
   the dropped paths. A failed post is logged with the endpoint's status or
-  the I/O fault alone: never the token, never a path. With no endpoint set,
+  the I/O fault alone: never the token, never a path. One worker thread
+  posts the drops in turn, each within 5 s, reading no more of an answer
+  than its first 256 bytes for the status line; where 8 drops already wait,
+  a new drop is not posted, and the count of drops not posted is logged,
+  with no path. With no endpoint set,
   SDL's drop events are left as SDL has them and the window ignores every
   drop, as it did before host drops.
   `test: host_drop::with_no_endpoint_sdls_drop_events_are_left_alone`,
@@ -1047,6 +1051,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: host_drop::only_a_literal_loopback_http_url_is_an_endpoint`,
   `test: host_drop::a_request_is_the_post_byte_for_byte`,
   `test: host_drop::a_post_is_sent_and_only_its_status_answered`,
+  `test: host_drop::a_full_queue_drops_the_newest_and_counts_it`,
+  `test: host_drop::an_answer_with_no_line_end_is_refused`,
+  `test: host_drop::a_trickled_answer_ends_at_the_deadline`,
   `test: env::the_host_drop_url_is_the_loopback_url_or_off`,
   `test: env::the_host_drop_token_is_the_trimmed_value_or_none`
 - Nothing is presented while the compositor suspends the window (Wayland's

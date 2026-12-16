@@ -55,8 +55,6 @@ use std::cell::RefCell;
 use std::ffi::CStr;
 use std::sync::Arc;
 
-use reims_vgpu_vulkan::core::rt::spawn_named;
-use reims_vgpu_vulkan::os::OsThreads;
 use sdl3_sys::everything::*;
 
 use super::cursor::CursorCache;
@@ -73,9 +71,6 @@ pub(crate) const DEFAULT_MODE: (u16, u16) = (1920, 1080);
 
 /// The smallest a windowed window's content may be made, in points.
 pub(crate) const MIN_CONTENT: (i32, i32) = (320, 200);
-
-/// The host-drop post thread's stack.
-const HOST_DROP_STACK: usize = 1024 * 1024;
 
 /// A window open on SDL's thread.
 pub(crate) struct Shell {
@@ -527,9 +522,10 @@ impl Shell {
     }
 
     /// A drop of files onto this window completed at the event's point: where the batch holds
-    /// files and host-drop has an endpoint, they are posted to it from a thread of their own
-    /// (`crate::host_drop::send`), at their place over this window's image now. A failed post
-    /// is logged with the endpoint's status or I/O fault alone: no token, no path.
+    /// files and host-drop has an endpoint, they are queued for host-drop's one worker to post
+    /// (`crate::host_drop::post`, which neither connects nor writes here), at their place over
+    /// this window's image now. A failed post is logged with the endpoint's status or I/O fault
+    /// alone: no token, no path.
     fn drop_complete(&mut self, event: &SDL_Event) {
         let settings = crate::env::settings();
         let Some(url) = settings.host_drop_url.clone() else {
@@ -544,22 +540,7 @@ impl Shell {
             return;
         };
         let payload = DropPayload::at(completed, &self.layout.image);
-        let token = settings.host_drop_token.clone();
-        spawn_named(
-            &OsThreads::new(),
-            "reims-vgpu.host-drop",
-            HOST_DROP_STACK,
-            Box::new(()),
-            move || {
-                if let Err(error) = crate::host_drop::send(&url, token.as_deref(), &payload) {
-                    log::warn!(
-                        target: "reims_vgpu_window", kind:% = "host-drop";
-                        "host-drop to 127.0.0.1:{} failed: {error}",
-                        url.port
-                    );
-                }
-            },
-        );
+        crate::host_drop::post(url, settings.host_drop_token.clone(), payload);
     }
 
     /// The person closed the window: the input lets go ([`os::Input::close_requested`]), and the
