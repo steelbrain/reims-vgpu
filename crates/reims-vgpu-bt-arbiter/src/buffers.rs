@@ -331,6 +331,11 @@ impl Buffers {
         self.links.iter().map(|(h, _)| *h)
     }
 
+    /// Whether `handle`'s link is LE's: none where R has no such link.
+    pub fn is_le(&self, handle: u16) -> Option<bool> {
+        self.links.get(&handle).map(|l| l.le)
+    }
+
     /// `stack`'s Reset ended `handle`'s link: false where R has no such link.
     pub fn forget(&mut self, handle: u16, stack: Stack) -> bool {
         let Some(l) = self.links.get_mut(&handle) else {

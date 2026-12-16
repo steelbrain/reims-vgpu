@@ -36,6 +36,14 @@
 //! a plan of its that R has a step of runs to its end, its answers going nowhere, and the
 //! Reset follows. No guest attaches until that Reset ends ([`Arbiter::guest_may_attach`]), so
 //! the next guest finds the view as at power-on and hears nothing of the last.
+//!
+//! The host's sleep entry ends the guest's classic links too ([`Arbiter::classic_sleep_entry`]):
+//! each is disconnected with reason 0x15, its synchronous links before the ACL links they ride
+//! on, by a command of the guest's own whose answer it never hears. Unlike at its Reset, the
+//! guest's view stays live: R's Disconnection Complete for each link goes to the guest, so that
+//! its links read as gone when the host resumes. Until the host resumes, a link R makes for the
+//! guest is ended so too, and the guest's classic creates and accepts are refused with Command
+//! Disallowed ([`super::bredr_state`]). The host's classic links are its own stack's to end.
 
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Splitter};
 
@@ -44,6 +52,7 @@ use super::scanning::StackScan;
 use super::{Arbiter, End, Stack, Step, Then};
 use crate::conn::DEFAULT_MASK;
 use crate::hci::{self, Command};
+use crate::owners::MAX_OWNED;
 
 /// Disconnect.
 const DISCONNECT: u16 = 0x0406;
@@ -80,6 +89,10 @@ pub(super) const DISCONNECT_REFUSED: &str = "R refused the Disconnect of a link 
 /// The kind counted where a stack's Reset could not end a link of its own: R's links table had
 /// no room for it ([`crate::buffers`]).
 pub(super) const LINK_NOT_ENDED: &str = "a link past R's links table, not ended by its Reset";
+
+/// The kind counted where R refused the Disconnect of a guest's link the sleep entry ended.
+pub(super) const SLEEP_DISCONNECT_REFUSED: &str =
+    "R refused the Disconnect of a link of G's the sleep entry ended";
 
 /// What a stack's Reset undoes, each part where the stack has it, in order: what holds a list
 /// or address resolution goes first.
@@ -265,6 +278,54 @@ impl Arbiter {
         let c = command(DISCONNECT, vec![lo, hi, POWER_OFF]);
         self.script(stack, vec![Step::new(c, Then::Quiet(DISCONNECT_REFUSED))]);
         true
+    }
+
+    /// The sleep entry's classic part, as the host is about to sleep: each of the guest's
+    /// classic links ends, its synchronous links before the ACL links they ride on, R's
+    /// Disconnection Complete for each going to the guest; until the host resumes
+    /// ([`Arbiter::classic_resumed`]), a link R makes for the guest ends so too, and the guest's
+    /// classic creates and accepts are refused.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the sleep entry is to call it"))]
+    pub(super) fn classic_sleep_entry(&mut self) {
+        self.bredr.asleep = true;
+        let mut ending = self.sco.of(Stack::Guest);
+        for h in self.buffers.handles() {
+            let classic = self.buffers.is_le(h) == Some(false);
+            if classic && self.owners.given(h) == Some(Stack::Guest) && !self.buffers.forgotten(h) {
+                ending.push(h);
+            }
+        }
+        for handle in ending {
+            self.sleep_end(handle);
+        }
+    }
+
+    /// Ends `handle`, a link of the guest's, for the sleep entry: its Disconnect goes as a
+    /// command of the guest's own whose answer the guest never hears, and the sleep entry waits
+    /// for R to close it ([`Arbiter::classic_sleep_ready`]).
+    pub(super) fn sleep_end(&mut self, handle: u16) {
+        let ending = &mut self.bredr.sleep_ending;
+        if !ending.contains(&handle) && ending.len() < MAX_OWNED {
+            ending.push(handle);
+        }
+        let [lo, hi] = handle.to_le_bytes();
+        let c = command(DISCONNECT, vec![lo, hi, POWER_OFF]);
+        let step = Step::new(c, Then::Quiet(SLEEP_DISCONNECT_REFUSED));
+        self.script(Stack::Guest, vec![step]);
+    }
+
+    /// Whether the sleep entry's classic part is done: R closed each link of the guest's it
+    /// ended.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the sleep entry is to call it"))]
+    pub(super) fn classic_sleep_ready(&self) -> bool {
+        self.bredr.sleep_ending.is_empty()
+    }
+
+    /// The host resumed: the guest's classic creates and accepts go as before.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the sleep entry is to call it"))]
+    pub(super) fn classic_resumed(&mut self) {
+        self.bredr.asleep = false;
+        self.bredr.sleep_ending.clear();
     }
 
     /// `stack`'s Reset ended `handle`'s link, or a link R made for it as it reset: forgotten,

@@ -115,6 +115,9 @@ pub(super) const POLICY_REFUSED: &str = "R refused G's link policy on a link of 
 /// module keeps ([`LINKING_MOST`]): its window, or its link's policy, not kept.
 pub(super) const LINKING_FULL: &str =
     "a classic link of G's past the ones kept, its window or policy not kept";
+/// The kind counted for each classic create or accept of the guest's refused while the host
+/// sleeps.
+pub(super) const ASLEEP: &str = "a classic create or accept of G's while the host sleeps, refused";
 
 /// A controller-wide setting of BR/EDR's that the module keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -348,6 +351,11 @@ pub(super) struct BredrState {
     policies: Vec<(u16, u16)>,
     /// R's default link policy: the host's last write R took, every mode off before one.
     host_policy: u16,
+    /// Whether the host sleeps: from the sleep entry's classic part until the host resumes
+    /// ([`super::reset`]).
+    pub(super) asleep: bool,
+    /// The guest's links the sleep entry ended that R has not closed.
+    pub(super) sleep_ending: Vec<u16>,
 }
 
 /// A step of the module's own.
@@ -371,6 +379,8 @@ impl Default for BredrState {
             window_until: None,
             policies: Vec::new(),
             host_policy: 0,
+            asleep: false,
+            sleep_ending: Vec::new(),
         }
     }
 }
@@ -800,6 +810,9 @@ impl Arbiter {
         let (Some(Stack::Guest), Some(handle)) = (stack, handle) else {
             return;
         };
+        if self.bredr.asleep {
+            self.sleep_end(handle);
+        }
         if was {
             self.bredr.window_until = Some(self.now.saturating_add(WINDOW_MS));
         }
@@ -818,21 +831,26 @@ impl Arbiter {
     }
 
     /// R's link on `handle` ended (its Disconnection Complete of success), whichever kind it
-    /// was: its policy, if still waiting, goes with it.
+    /// was: its policy, if still waiting, goes with it, and so does the sleep entry's wait for
+    /// it.
     pub(super) fn bredr_state_link_closed(&mut self, handle: u16) {
         self.bredr.policies.retain(|&(h, _)| h != handle);
+        self.bredr.sleep_ending.retain(|&h| h != handle);
     }
 
     /// Why `stack`'s classic create or accept, `opcode`, is refused before it is queued, where
     /// R has no room for its link: the status it is answered with and the kind counted. The
     /// guest's is refused with Command Disallowed where its share of R's BR/EDR buffers is none
-    /// (R has fewer than 4, [`crate::buffers`]), as its LE creates are where its LE share is;
-    /// the host's never.
+    /// (R has fewer than 4, [`crate::buffers`]), as its LE creates are where its LE share is,
+    /// and while the host sleeps ([`super::reset`]); the host's never.
     pub(super) fn bredr_state_link_refusal(
         &self,
         stack: Stack,
         opcode: u16,
     ) -> Option<(u8, &'static str)> {
+        if stack == Stack::Guest && self.bredr.asleep && buffers::classic_connects(opcode) {
+            return Some((hci::COMMAND_DISALLOWED, ASLEEP));
+        }
         let refused = stack == Stack::Guest
             && buffers::classic_connects(opcode)
             && self

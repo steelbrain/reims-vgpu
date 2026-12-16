@@ -1,6 +1,7 @@
 use reims_vgpu_wireless::bluetooth::sharing;
 
 use super::POWER_OFF;
+use crate::arbiter::bredr_state::ASLEEP;
 use crate::arbiter::{Arbiter, Config, End, GUEST_GONE, HELD_LINK_ENDED, NO_IDENTITY, Stack};
 use crate::conn::DEFAULT_MASK;
 use crate::hci::{self, Command};
@@ -733,4 +734,106 @@ fn the_guests_classic_links_are_untouched_by_the_hosts_reset() {
     assert_eq!(drain(&mut a, End::Guest), vec![audio(0x0101)]);
     a.input(End::Guest, &audio(0x0101));
     assert_eq!(drain(&mut a, End::Real), vec![audio(0x0101)]);
+}
+
+/// The guest's Reset leaves the host's classic link and the call on it: neither is
+/// disconnected, and the call's data flows both ways.
+#[test]
+fn the_hosts_classic_links_are_untouched_by_the_guests_reset() {
+    let mut a = both_calling();
+    a.input(End::Guest, &command(hci::RESET, &[]));
+    let sent = answer_r(&mut a);
+    assert!(
+        sent.contains(&command(0x0406, &[0x01, 0x01, POWER_OFF])),
+        "{sent:02x?}"
+    );
+    for handle in [0x0041_u16, 0x0102] {
+        let [lo, hi] = handle.to_le_bytes();
+        assert!(
+            !sent.contains(&command(0x0406, &[lo, hi, POWER_OFF])),
+            "{handle:#06x}"
+        );
+    }
+    assert!(drain(&mut a, End::Host).is_empty());
+    a.input(End::Real, &audio(0x0102));
+    assert_eq!(drain(&mut a, End::Host), vec![audio(0x0102)]);
+    a.input(End::Host, &audio(0x0102));
+    assert_eq!(drain(&mut a, End::Real), vec![audio(0x0102)]);
+}
+
+/// The sleep entry's classic part ends the guest's classic link and the call on it, the call
+/// first, each with reason 0x15, and leaves the host's: the guest hears neither Disconnect's
+/// answer but hears R's Disconnection Complete for each, and the part is done once R closed
+/// both.
+#[test]
+fn the_classic_sleep_entry_ends_the_guests_links_and_it_hears_them_end() {
+    let mut a = both_calling();
+    a.classic_sleep_entry();
+    a.at(0);
+    let sent = answer_r(&mut a);
+    assert_eq!(
+        sent,
+        vec![
+            command(0x0406, &[0x01, 0x01, POWER_OFF]),
+            command(0x0406, &[0x40, 0x00, POWER_OFF]),
+        ]
+    );
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert!(!a.classic_sleep_ready());
+    for handle in [0x0101_u16, 0x0040] {
+        let [lo, hi] = handle.to_le_bytes();
+        let ended = event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x16]);
+        a.input(End::Real, &ended);
+        assert_eq!(drain(&mut a, End::Guest), vec![ended]);
+    }
+    assert!(a.classic_sleep_ready());
+    assert!(drain(&mut a, End::Host).is_empty());
+    a.input(End::Real, &audio(0x0102));
+    assert_eq!(drain(&mut a, End::Host), vec![audio(0x0102)]);
+}
+
+/// A classic link R makes for the guest while the host sleeps, its create having gone before
+/// the sleep entry, ends too: the guest hears its Connection Complete and then R's
+/// Disconnection Complete, and the sleep entry's classic part waits for that end.
+#[test]
+fn a_guests_link_made_while_the_host_sleeps_ends_too() {
+    let mut a = raw();
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    answer_r(&mut a);
+    drain(&mut a, End::Guest);
+    a.classic_sleep_entry();
+    a.at(0);
+    assert!(answer_r(&mut a).is_empty());
+    assert!(a.classic_sleep_ready());
+    let made = connection_complete(0, 0x0040, HEADSET);
+    a.input(End::Real, &made);
+    assert_eq!(drain(&mut a, End::Guest), vec![made]);
+    assert_eq!(
+        answer_r(&mut a),
+        vec![command(0x0406, &[0x40, 0x00, POWER_OFF])]
+    );
+    assert!(!a.classic_sleep_ready());
+    let ended = event(hci::DISCONNECTION_COMPLETE, &[0, 0x40, 0x00, 0x16]);
+    a.input(End::Real, &ended);
+    assert_eq!(drain(&mut a, End::Guest), vec![ended]);
+    assert!(a.classic_sleep_ready());
+}
+
+/// While the host sleeps, the guest's classic create is refused with Command Disallowed and
+/// counted, and never reaches R; once the host resumed, it reaches R again.
+#[test]
+fn a_guests_classic_create_while_the_host_sleeps_is_refused() {
+    let mut a = raw();
+    a.classic_sleep_entry();
+    let create = command(0x0405, &create_connection(HEADSET));
+    a.input(End::Guest, &create);
+    assert_eq!(
+        drain(&mut a, End::Guest),
+        vec![hci::command_status(0x0405, hci::COMMAND_DISALLOWED)]
+    );
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(a.count(ASLEEP), 1);
+    a.classic_resumed();
+    a.input(End::Guest, &create);
+    assert_eq!(answer_r(&mut a), vec![create]);
 }

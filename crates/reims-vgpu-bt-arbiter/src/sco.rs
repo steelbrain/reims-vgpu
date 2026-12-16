@@ -233,6 +233,15 @@ impl Sco {
         Ok(())
     }
 
+    /// The handles of `stack`'s links that its Reset has not ended.
+    pub fn of(&self, stack: Stack) -> Vec<u16> {
+        self.links
+            .iter()
+            .filter(|(_, l)| l.stack == stack && l.forgotten.is_none())
+            .map(|(h, _)| *h)
+            .collect()
+    }
+
     /// Whether `handle` is one of R's synchronous links.
     pub fn contains(&self, handle: u16) -> bool {
         self.links.contains_key(&handle)

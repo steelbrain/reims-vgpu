@@ -198,6 +198,8 @@ impl Arbiter {
             self.sync_opened(handle, Air::of(u8_at(p, AIR_MODE_AT)), sixteen, stack);
             if self.resetting(stack) {
                 self.sco.forget(handle);
+            } else if stack == Stack::Guest && self.bredr.asleep {
+                self.sleep_end(handle);
             }
         }
         if !self.resetting(stack) {
