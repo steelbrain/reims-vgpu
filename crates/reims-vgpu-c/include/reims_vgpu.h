@@ -280,6 +280,33 @@ typedef struct RvgWirelessDevice RvgWirelessDevice;
 // A function's result: RVG_OK or one of RVG_ERR_*.
 typedef uint32_t RvgStatus;
 
+// `destroy(ctx)`: the last call of a callback table (see the preamble).
+typedef void (*RvgDestroyFn)(void *ctx);
+
+// `bytes_waiting(ctx)`: bytes for the guest came on their own, from the Bluetooth sharing
+// arbiter, and wait for rvg_bluetooth_device_read. Thread: the device's link thread,
+// `reims-vgpu.bluetooth-arbiter`, never inside a call of the host's, and with no lock of the
+// library's held that a function of the device takes. It calls none of the device's
+// functions, and waits for no lock the host holds while it calls them: the device's power-on
+// (rvg_bluetooth_device_reset, and the BTRS method's rvg_bluetooth_device_config_write) and
+// its release wait for the link's thread. QEMU's schedules a bottom half, which reads the
+// bytes on QEMU's main loop, and calls nothing else.
+typedef void (*RvgBluetoothBytesWaitingFn)(void *ctx);
+
+// The Bluetooth device's callbacks.
+typedef struct {
+  // sizeof(RvgBluetoothCallbacks) as the host was compiled.
+  uint32_t struct_size;
+  // The host's own pointer, which every callback, destroy's included, gets as its `ctx`.
+  void *ctx;
+  // Runs once, inside the device's release on the releasing thread, after the last
+  // bytes_waiting; or inside a refused create.
+  RvgDestroyFn destroy;
+  // Tells the host the arbiter's bytes wait (RvgBluetoothBytesWaitingFn); NULL leaves the
+  // device unlinked, answering alone.
+  RvgBluetoothBytesWaitingFn bytes_waiting;
+} RvgBluetoothCallbacks;
+
 // What a Bluetooth device is made with.
 typedef struct {
   // sizeof(RvgBluetoothDeviceConfig) as the host was compiled.
@@ -287,10 +314,18 @@ typedef struct {
   // The controller's address, which it answers until the guest writes another, and goes back
   // to at a restart; not all zero.
   uint8_t address[6];
+  // The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
+  // where the Bluetooth sharing arbiter runs: at its create and at each power-on (the BTRS
+  // method, rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
+  // guest's LE goes to the host's adapter through it; where none runs, or it takes another
+  // guest, the device answers alone, as without bytes_waiting.
+  const RvgBluetoothCallbacks *callbacks;
+  // The guest's LE identity, which the device names to the arbiter at each link: a static
+  // random address (the top two bits of its last byte set, and its other 46 bits neither all
+  // zeros nor all ones), in HCI's byte order, least significant first; or all zeros for none,
+  // where the guest goes on the air only under its random addresses.
+  uint8_t identity[6];
 } RvgBluetoothDeviceConfig;
-
-// `destroy(ctx)`: the last call of a callback table (see the preamble).
-typedef void (*RvgDestroyFn)(void *ctx);
 
 // `raise_interrupt(ctx, vector)`: raise the device's MSI-X vector `vector` (0).
 //
@@ -972,16 +1007,20 @@ extern "C" {
 // library does not define. Any thread, inside any callback.
 const char *rvg_status_message(RvgStatus status);
 
-// A new Bluetooth device, as the controller comes out of power-on. Refusals:
-// RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, an address of all zeros),
-// RVG_ERR_UNSUPPORTED. Calls back: never.
+// A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+// sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+// callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
+// and a later refusal runs it. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer,
+// an address of all zeros, an identity that is neither all zeros nor a static random address),
+// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
 //
 // # Safety
 // `config` is NULL or a live config; `device` is NULL or writable.
 RvgStatus rvg_bluetooth_device_create(const RvgBluetoothDeviceConfig *config,
                                       RvgBluetoothDevice **device);
 
-// Releases the device. NULL does nothing. Calls back: never.
+// Releases the device: its link to the arbiter goes, and its thread ends, before its table's
+// destroy runs, on the calling thread. NULL does nothing. Calls back: destroy alone.
 //
 // # Safety
 // `device` is NULL or a live Bluetooth device handle, not used again.

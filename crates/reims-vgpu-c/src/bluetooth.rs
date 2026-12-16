@@ -3,10 +3,19 @@
 //! port (its registers, interrupt and lines, and its ACPI node) and passes on each byte the
 //! guest's driver sends; the library answers as the controller (`reims-vgpu-wireless`'s
 //! `bluetooth`), and the host takes the controller's bytes back as the port can hold them.
+//!
+//! A host that gives `bytes_waiting` lets the device share the host's own adapter where the
+//! Bluetooth sharing arbiter runs: the device links to it, and its bytes then also come on their
+//! own, from the link's thread, which tells the host.
 
+use std::ffi::c_void;
+use std::sync::Arc;
+
+use reims_vgpu_wireless::bluetooth::sharing::{self, Host, Sharing};
 use reims_vgpu_wireless::bluetooth::{Config, Device, identity};
 
 use crate::status::{RVG_ERR_INVALID_ARGUMENT, RVG_OK, RvgStatus};
+use crate::table::{RvgDestroyFn, Table, WithTable};
 use crate::{ffi, handle, null_handle, sized};
 
 /// The PCI vendor ID the controller's serial port presents.
@@ -57,6 +66,35 @@ const _: () = {
     assert!(RVG_BLUETOOTH_MAX_PENDING as usize == reims_vgpu_wireless::bluetooth::MAX_PENDING);
 };
 
+/// `bytes_waiting(ctx)`: bytes for the guest came on their own, from the Bluetooth sharing
+/// arbiter, and wait for rvg_bluetooth_device_read. Thread: the device's link thread,
+/// `reims-vgpu.bluetooth-arbiter`, never inside a call of the host's, and with no lock of the
+/// library's held that a function of the device takes. It calls none of the device's
+/// functions, and waits for no lock the host holds while it calls them: the device's power-on
+/// (rvg_bluetooth_device_reset, and the BTRS method's rvg_bluetooth_device_config_write) and
+/// its release wait for the link's thread. QEMU's schedules a bottom half, which reads the
+/// bytes on QEMU's main loop, and calls nothing else.
+pub type RvgBluetoothBytesWaitingFn = Option<unsafe extern "C-unwind" fn(ctx: *mut c_void)>;
+
+/// The Bluetooth device's callbacks.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RvgBluetoothCallbacks {
+    /// sizeof(RvgBluetoothCallbacks) as the host was compiled.
+    pub struct_size: u32,
+    /// The host's own pointer, which every callback, destroy's included, gets as its `ctx`.
+    pub ctx: *mut c_void,
+    /// Runs once, inside the device's release on the releasing thread, after the last
+    /// bytes_waiting; or inside a refused create.
+    pub destroy: RvgDestroyFn,
+    /// Tells the host the arbiter's bytes wait (RvgBluetoothBytesWaitingFn); NULL leaves the
+    /// device unlinked, answering alone.
+    pub bytes_waiting: RvgBluetoothBytesWaitingFn,
+}
+
+// SAFETY: repr(C), a u32 first, then a pointer and optional function pointers.
+unsafe impl sized::HostStruct for RvgBluetoothCallbacks {}
+
 /// What a Bluetooth device is made with.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -66,14 +104,39 @@ pub struct RvgBluetoothDeviceConfig {
     /// The controller's address, which it answers until the guest writes another, and goes back
     /// to at a restart; not all zero.
     pub address: [u8; 6],
+    /// The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
+    /// where the Bluetooth sharing arbiter runs: at its create and at each power-on (the BTRS
+    /// method, rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
+    /// guest's LE goes to the host's adapter through it; where none runs, or it takes another
+    /// guest, the device answers alone, as without bytes_waiting.
+    pub callbacks: *const RvgBluetoothCallbacks,
+    /// The guest's LE identity, which the device names to the arbiter at each link: a static
+    /// random address (the top two bits of its last byte set, and its other 46 bits neither all
+    /// zeros nor all ones), in HCI's byte order, least significant first; or all zeros for none,
+    /// where the guest goes on the air only under its random addresses.
+    pub identity: [u8; 6],
 }
 
-// SAFETY: repr(C), a u32 first, then bytes.
+// SAFETY: repr(C), a u32 first, then bytes, a pointer and bytes.
 unsafe impl sized::HostStruct for RvgBluetoothDeviceConfig {}
 
 /// The Bluetooth device.
 pub struct RvgBluetoothDevice {
-    device: Device,
+    device: WithTable<Device>,
+}
+
+/// The host's callbacks, as the device's [`Host`].
+struct Callbacks {
+    table: Arc<Table>,
+    bytes_waiting: unsafe extern "C-unwind" fn(ctx: *mut c_void),
+}
+
+impl Host for Callbacks {
+    fn bytes_waiting(&self) {
+        let (f, ctx) = (self.bytes_waiting, self.table.ctx());
+        // SAFETY: the host's function over its ctx.
+        ffi::host_call("bytes_waiting", || unsafe { f(ctx) });
+    }
 }
 
 /// The Bluetooth device behind a handle, or the process's end for NULL.
@@ -86,9 +149,12 @@ unsafe fn live<'a>(device: *const RvgBluetoothDevice, call: &'static str) -> &'a
     &d.device
 }
 
-/// A new Bluetooth device, as the controller comes out of power-on. Refusals:
-/// RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, an address of all zeros),
-/// RVG_ERR_UNSUPPORTED. Calls back: never.
+/// A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+/// sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+/// callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
+/// and a later refusal runs it. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer,
+/// an address of all zeros, an identity that is neither all zeros nor a static random address),
+/// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `device` is NULL or writable.
@@ -104,12 +170,35 @@ pub unsafe extern "C" fn rvg_bluetooth_device_create(
             Ok(None) => return RVG_ERR_INVALID_ARGUMENT,
             Err(s) => return s,
         };
-        if device.is_null() || c.address == [0; 6] {
+        // SAFETY: the config's contract: NULL or a live table.
+        let callbacks = match unsafe { sized::read_or_zero(c.callbacks) } {
+            Ok(t) => t,
+            Err(s) => return s,
+        };
+        let table = Table::new(callbacks.ctx, callbacks.destroy);
+        if device.is_null() || c.address == [0; 6] || !sharing::valid_identity(c.identity) {
+            table.end();
             return RVG_ERR_INVALID_ARGUMENT;
         }
         reims_vgpu_vulkan::core::logging::init();
+        let config = Config { address: c.address };
+        let made = match callbacks.bytes_waiting {
+            Some(bytes_waiting) => {
+                let host = Callbacks {
+                    table: Arc::clone(&table),
+                    bytes_waiting,
+                };
+                let sharing = Sharing {
+                    identity: c.identity,
+                    socket: sharing::SOCKET.into(),
+                    host: Arc::new(host),
+                };
+                Device::sharing(config, sharing)
+            }
+            None => Device::new(config),
+        };
         let made = RvgBluetoothDevice {
-            device: Device::new(Config { address: c.address }),
+            device: WithTable::new(made, table),
         };
         // SAFETY: the caller's contract: `device` is writable.
         unsafe { device.write(handle::new(made)) };
@@ -117,7 +206,8 @@ pub unsafe extern "C" fn rvg_bluetooth_device_create(
     })
 }
 
-/// Releases the device. NULL does nothing. Calls back: never.
+/// Releases the device: its link to the arbiter goes, and its thread ends, before its table's
+/// destroy runs, on the calling thread. NULL does nothing. Calls back: destroy alone.
 ///
 /// # Safety
 /// `device` is NULL or a live Bluetooth device handle, not used again.
@@ -239,6 +329,8 @@ pub unsafe extern "C" fn rvg_bluetooth_device_write_counts(device: *mut RvgBluet
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::status::RVG_ERR_UNSUPPORTED;
 
@@ -246,6 +338,8 @@ mod tests {
         RvgBluetoothDeviceConfig {
             struct_size: sized::size_u32::<RvgBluetoothDeviceConfig>(),
             address: [2, 0, 0, 0, 0, 1],
+            callbacks: std::ptr::null(),
+            identity: [0; 6],
         }
     }
 
@@ -315,5 +409,61 @@ mod tests {
             RVG_ERR_UNSUPPORTED
         );
         assert!(d.is_null());
+    }
+
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+    static DESTROYS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C-unwind" fn bytes_waiting(_ctx: *mut c_void) {
+        WAITING.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C-unwind" fn destroy(_ctx: *mut c_void) {
+        DESTROYS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn callbacks() -> RvgBluetoothCallbacks {
+        RvgBluetoothCallbacks {
+            struct_size: sized::size_u32::<RvgBluetoothCallbacks>(),
+            ctx: std::ptr::null_mut(),
+            destroy: Some(destroy),
+            bytes_waiting: Some(bytes_waiting),
+        }
+    }
+
+    /// A device that may share the host's adapter, where no arbiter listens, answers alone, and
+    /// its table's destroy runs once, in its release; an identity that is not a static random
+    /// address is refused, and its destroy runs in the refusal
+    #[test]
+    fn sharing_without_an_arbiter_answers_alone_and_destroys_once() {
+        let t = callbacks();
+        let mut c = config();
+        c.callbacks = &t;
+        c.identity = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
+        let mut d = std::ptr::null_mut();
+        let before = DESTROYS.load(Ordering::SeqCst);
+        // SAFETY: a live config and table and a writable out-pointer.
+        assert_eq!(unsafe { rvg_bluetooth_device_create(&c, &mut d) }, RVG_OK);
+        // SAFETY: `d` is live until its release; the buffers are as long as their lengths.
+        unsafe {
+            let le_read = [0x01u8, 0x02, 0x20, 0x00];
+            rvg_bluetooth_device_write(d, le_read.as_ptr(), le_read.len());
+            let mut buf = [0u8; 16];
+            let n = rvg_bluetooth_device_read(d, buf.as_mut_ptr(), buf.len());
+            assert_eq!(n, 10);
+            let answer = [0x04, 0x0e, 0x07, 0x01, 0x02, 0x20];
+            assert_eq!(buf[..6], answer, "answered alone");
+            assert_eq!(DESTROYS.load(Ordering::SeqCst), before);
+            rvg_bluetooth_device_release(d);
+        }
+        assert_eq!(DESTROYS.load(Ordering::SeqCst), before + 1);
+        assert_eq!(WAITING.load(Ordering::SeqCst), 0);
+        c.identity = [1, 2, 3, 4, 5, 6];
+        // SAFETY: a live config and table and a writable out-pointer.
+        assert_eq!(
+            unsafe { rvg_bluetooth_device_create(&c, &mut d) },
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(DESTROYS.load(Ordering::SeqCst), before + 2);
     }
 }
