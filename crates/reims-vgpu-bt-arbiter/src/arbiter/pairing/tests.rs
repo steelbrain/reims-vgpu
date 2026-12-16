@@ -211,6 +211,13 @@ fn host_link(a: &mut Arbiter, peer: [u8; 6], handle: u16) {
     assert_eq!(drain(a, End::Host).len(), 1);
 }
 
+/// The guest writes inquiry and page scan on: it is discoverable.
+fn guest_discoverable(a: &mut Arbiter) {
+    a.input(End::Guest, &command(0x0c1a, &[0x03]));
+    answer_r(a);
+    drain(a, End::Guest);
+}
+
 /// H's Reset is followed by the liveness probe, the all-zero address's Link Key Request, and
 /// H's Negative Reply to it, as each of H's replies to a probe, never reaches R: H is answered
 /// with a Command Complete of success, as R answers one. A probe for a peer the guest claims
@@ -613,4 +620,79 @@ fn a_probe_past_the_probes_kept_is_taken_as_unanswered() {
     assert_eq!(a.count(PROBES_FULL), 1);
     assert_eq!(answer_r(&mut a), vec![naming(0x040a, last, &[0x0d])]);
     assert_eq!(a.count(UNANSWERED), 1);
+}
+
+/// R's Connection Request from a peer whose key no stack holds goes to the discoverable stack:
+/// to the guest, once H says it holds no key, where the guest wants inquiry scan; to the host,
+/// with no probe, once the host turned inquiry scan on after the guest.
+#[test]
+fn an_inbound_from_an_unknown_peer_goes_to_the_discoverable_stack() {
+    let mut a = under_mgmt();
+    guest_discoverable(&mut a);
+    let request = connection_request(KEYBOARD);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Host), vec![key_request(KEYBOARD)]);
+    a.input(End::Host, &negative(KEYBOARD));
+    assert_eq!(drain(&mut a, End::Host), vec![replied(0x040c, KEYBOARD)]);
+    assert_eq!(drain(&mut a, End::Guest), vec![request]);
+    a.input(End::Host, &command(0x0c1a, &[0x03]));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    drain(&mut a, End::Guest);
+    let request = connection_request(PHONE);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Host), vec![request]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+}
+
+/// R's Connection Request decided for the guest is rejected where the guest wants no page
+/// scan, counted, and the guest hears nothing of it.
+#[test]
+fn a_guest_that_wants_no_page_scan_is_offered_no_connection() {
+    let mut a = under_mgmt();
+    a.input(End::Guest, &command(0x0c1a, &[0x00]));
+    answer_r(&mut a);
+    drain(&mut a, End::Guest);
+    claimed(&mut a, GUEST, HEADSET, None);
+    a.input(End::Real, &connection_request(HEADSET));
+    a.input(End::Host, &negative(HEADSET));
+    assert_eq!(answer_r(&mut a), vec![naming(0x040a, HEADSET, &[0x0d])]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert_eq!(a.count(super::NOT_CONNECTABLE), 1);
+}
+
+/// Where H, under mgmt, answers neither probe for a peer whose key no guest holds, R's request
+/// goes to the host, as where H holds a key, though the guest is discoverable: nothing is
+/// rejected.
+#[test]
+fn a_probe_timeout_on_an_unclaimed_inbound_peer_goes_to_the_host() {
+    let mut a = under_mgmt();
+    guest_discoverable(&mut a);
+    let request = connection_request(KEYBOARD);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Host), vec![key_request(KEYBOARD)]);
+    a.at(PROBE_MS);
+    assert_eq!(drain(&mut a, End::Host), vec![key_request(KEYBOARD)]);
+    a.at(2 * PROBE_MS);
+    assert_eq!(drain(&mut a, End::Host), vec![request]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(a.count(UNANSWERED), 0);
+}
+
+/// R's Connection Request from a peer H holds a key for, by its kernel's answer to the probe,
+/// goes to the host though the guest is discoverable, and the host's key is kept.
+#[test]
+fn an_inbound_from_a_host_bonded_peer_goes_to_the_host_by_the_kernels_answer() {
+    let mut a = under_mgmt();
+    guest_discoverable(&mut a);
+    let request = connection_request(SPEAKER);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Host), vec![key_request(SPEAKER)]);
+    a.input(End::Host, &key_reply(SPEAKER, HOST_KEY));
+    let heard = drain(&mut a, End::Host);
+    assert_eq!(heard, vec![replied(0x040b, SPEAKER), request]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    let held = a.records().hash(&HOST_KEY);
+    assert_eq!(a.records().host_key(SPEAKER), Some(held));
 }
