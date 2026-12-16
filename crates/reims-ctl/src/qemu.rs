@@ -1827,7 +1827,10 @@ pub(crate) mod tests {
             ..ctx(linux())
         };
         let a = invocation(&vm, &c).unwrap().args;
-        assert!(has(&a, &["-smp", "16,sockets=1,cores=16,threads=1"]), "{a:?}");
+        assert!(
+            has(&a, &["-smp", "16,sockets=1,cores=16,threads=1"]),
+            "{a:?}"
+        );
         let c = Ctx {
             host_cpus: 3,
             ..arm64_ctx(linux())

@@ -103,7 +103,8 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
         let cpus = crate::create::cpus_comment(vm.config.cpus, crate::create::host_cpus());
         zip.add(
             &format!("{prefix}/launch.sh"),
-            inv.shell_script(&format!("{LAUNCH_COMMENT}{cpus}")).as_bytes(),
+            inv.shell_script(&format!("{LAUNCH_COMMENT}{cpus}"))
+                .as_bytes(),
         )?;
     }
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
