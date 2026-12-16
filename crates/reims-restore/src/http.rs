@@ -66,7 +66,7 @@ impl Client {
     /// For Apple's hosts over HTTPS ([`check_url`]). A request ends when its connection, its
     /// answer's head or any read of its body stalls for a minute, however long the body is.
     pub fn apple() -> Client {
-        Client::with(check_url, true)
+        Client::with(check_url, true, Duration::from_secs(60))
     }
 
     /// For a server on this host, over HTTP: the tests'.
@@ -76,19 +76,40 @@ impl Client {
             ensure!(url.starts_with("http://127.0.0.1:"), "{url} is not local");
             Ok(())
         }
-        Client::with(allow, false)
+        Client::with(allow, false, Duration::from_secs(60))
     }
 
-    fn with(allow: fn(&str) -> Result<()>, https_only: bool) -> Client {
-        let minute = Some(Duration::from_secs(60));
+    /// [`Client::local`], whose requests end where they stall for `after`: the tests' of a
+    /// stalled answer.
+    #[cfg(test)]
+    pub fn local_timing_out(after: Duration) -> Client {
+        fn allow(url: &str) -> Result<()> {
+            ensure!(url.starts_with("http://127.0.0.1:"), "{url} is not local");
+            Ok(())
+        }
+        Client::with(allow, false, after)
+    }
+
+    /// For a server on this host, over HTTPS: the tests' of a TLS failure.
+    #[cfg(test)]
+    pub fn local_tls() -> Client {
+        fn allow(url: &str) -> Result<()> {
+            ensure!(url.starts_with("https://127.0.0.1:"), "{url} is not local");
+            Ok(())
+        }
+        Client::with(allow, true, Duration::from_secs(60))
+    }
+
+    fn with(allow: fn(&str) -> Result<()>, https_only: bool, stall: Duration) -> Client {
+        let stall = Some(stall);
         let agent = ureq::Agent::config_builder()
             .user_agent(crate::USER_AGENT)
             .https_only(https_only)
             .max_redirects(0)
             .http_status_as_error(false)
-            .timeout_connect(minute)
-            .timeout_recv_response(minute)
-            .timeout_per_read(minute)
+            .timeout_connect(stall)
+            .timeout_recv_response(stall)
+            .timeout_per_read(stall)
             .build()
             .into();
         Client { agent, allow }

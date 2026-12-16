@@ -78,6 +78,9 @@ windows-sys = { version = "0.61.2", features = [
 [dev-dependencies]
 # Writes the tests' synthetic IPSWs.
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2"] }
+# The download tests' HTTPS server, whose certificate no client trusts (download.rs), on the ring
+# provider ureq's rustls already builds.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 
 [profile.release]
 debug = "line-tables-only"
