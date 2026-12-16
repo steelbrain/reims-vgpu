@@ -5260,13 +5260,21 @@ mod tests {
     }
 
     /// An arm64 VM, `t`, of the tests' own restore (reims-restore's testkit) in `env`'s `vms/t`,
-    /// left for its first boot as a create leaves it; with its disk's table and its NVRAM.
+    /// left for its first boot as a create leaves it; with its disk's table and its NVRAM. The
+    /// restore's copy of its disk, which every restore keeps to start the VM again from and the
+    /// testkit's restore leaves out (its 32 GiB sparse disk is read whole where no clone is
+    /// made), is a stand-in holding `the restored disk`, as reims-restore's own tests write it.
     fn restored_vm(
         env: &crate::testenv::Env,
     ) -> (Vm, reims_restore::gpt::Table, reims_restore::aux::Nvram) {
         let dir = env.root.join("vms/t");
         std::fs::create_dir_all(&dir).unwrap();
         let (t, n, _) = reims_restore::pipeline::testkit::restore_for_eacs(&dir);
+        std::fs::write(
+            dir.join(reims_restore::pipeline::EACS_DISK),
+            b"the restored disk",
+        )
+        .unwrap();
         std::fs::write(
             dir.join(crate::vm::CONFIG_FILE),
             "name = \"t\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
@@ -5370,6 +5378,7 @@ mod tests {
             std::fs::read_to_string(vm.dir.join(EACS_TRIES)).unwrap(),
             "1\n"
         );
+        assert_eq!(std::fs::read(vm.disk()).unwrap(), b"the restored disk");
     }
 
     /// A start of an arm64 VM whose first boot runs, as an older reims-ctl's QEMU, which serves
