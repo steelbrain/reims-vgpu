@@ -80,6 +80,7 @@ pub mod hci;
 pub mod init;
 pub mod lists;
 pub mod owners;
+pub mod records;
 #[cfg(test)]
 mod rig;
 #[cfg(unix)]

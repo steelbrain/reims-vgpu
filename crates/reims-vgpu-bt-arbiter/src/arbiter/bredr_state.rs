@@ -787,6 +787,17 @@ impl Arbiter {
         refused.then_some((hci::COMMAND_DISALLOWED, NO_GUEST_BUFFERS))
     }
 
+    /// The stack that wants inquiry scan, the one that turned it on last where both do: none,
+    /// for now.
+    pub(super) fn bredr_state_discoverable(&self) -> Option<Stack> {
+        None
+    }
+
+    /// Whether `stack` wants page scan: each does, for now.
+    pub(super) fn bredr_state_connectable(&self, _stack: Stack) -> bool {
+        true
+    }
+
     /// Whether `stack` hears `packet`, which the arbiter sends it ([`Arbiter::send`]): an event
     /// its own masks let through, and anything else.
     pub(super) fn mask_allows(&self, stack: Stack, packet: &[u8]) -> bool {

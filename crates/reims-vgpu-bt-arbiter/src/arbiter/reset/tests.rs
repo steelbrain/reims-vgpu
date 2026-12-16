@@ -142,7 +142,7 @@ fn r7_a_guest_reset_leaves_the_hosts_link_and_scan() {
 /// The host's Reset resets the host's view alone, as the guest's does, and R never sees it:
 /// the host's link ends, its scan and set go, page and inquiry scan go off, the event filter is
 /// cleared and an inquiry ends; the guest's link, scan and set stay, and the guest goes on
-/// hearing its reports.
+/// hearing its reports. The host hears its Reset's answer and the liveness probe alone.
 #[test]
 fn a_host_reset_leaves_the_guests_link_and_scan() {
     let (mut rig, host, guest) = linked();
@@ -154,7 +154,8 @@ fn a_host_reset_leaves_the_guests_link_and_scan() {
     rig.take_all(Stack::Guest);
     assert_eq!(rig.host(hci::RESET, &[]), vec![0]);
     let heard = rig.take_all(Stack::Host);
-    assert!(heard.is_empty(), "its Reset's answer alone: {heard:02x?}");
+    let probe = event(hci::LINK_KEY_REQUEST, &[0; 6]);
+    assert_eq!(heard, vec![probe], "the liveness probe alone");
     let sent = rig.r.commands[before..].to_vec();
     assert!(!sent.contains(&hci::RESET), "{sent:04x?}");
     for op in [0x0406, 0x0c1a, 0x0c05, 0x0402, 0x0404] {
@@ -300,8 +301,9 @@ fn reset_done() -> Vec<u8> {
 
 /// The host's Reset ends its classic link with reason 0x15 and cancels the classic Create
 /// Connection R took, before its BR/EDR state goes back; the host hears only its Reset's
-/// answer. The cancelled create's completion (Unknown Connection Identifier, as R ends a
-/// cancelled one) and the link's Disconnection Complete go to neither stack.
+/// answer and the liveness probe. The cancelled create's completion (Unknown Connection
+/// Identifier, as R ends a cancelled one) and the link's Disconnection Complete go to neither
+/// stack.
 #[test]
 fn the_hosts_reset_ends_its_link_and_cancels_its_classic_create() {
     let mut a = raw();
@@ -315,7 +317,8 @@ fn the_hosts_reset_ends_its_link_and_cancels_its_classic_create() {
     assert_eq!(ops, vec![0x0406, 0x0408, 0x0c1a, 0x0c05, 0x0402, 0x0404]);
     assert_eq!(sent[0], command(0x0406, &[0x40, 0x00, POWER_OFF]));
     assert_eq!(sent[1], command(0x0408, &HEADSET));
-    assert_eq!(drain(&mut a, End::Host), vec![reset_done()]);
+    let probe = event(hci::LINK_KEY_REQUEST, &[0; 6]);
+    assert_eq!(drain(&mut a, End::Host), vec![reset_done(), probe]);
     a.input(End::Real, &connection_complete(0x02, 0x0000, HEADSET));
     let ended = event(hci::DISCONNECTION_COMPLETE, &[0, 0x40, 0x00, 0x16]);
     a.input(End::Real, &ended);

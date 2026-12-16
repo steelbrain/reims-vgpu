@@ -33,13 +33,14 @@
 //! write and its pause, a few steps, besides R's one in flight. A plan's last steps, which put
 //! back what it paused, go onto R even where an earlier step failed.
 //!
-//! BR/EDR is kept by modules of its own: whose each classic link is ([`classic`]), R's
-//! single-valued state ([`bredr_state`]), and inquiry and remote names ([`inquiry`]). The
-//! arbiter calls them at fixed points, the hooks: a guest's command of the host's state is
-//! refused unless one of them takes it ([`guest_may_bredr`]); a stack's command is planned by
-//! them before LE's ([`Arbiter::plan_bredr`]); they hear each step's answer, each event of R's
-//! routed no other way, the time, each classic create's or accept's start and end, and each
-//! link's end; and the packets for a stack pass its event masks ([`Arbiter::send`]).
+//! BR/EDR is kept by modules of its own: whose each classic link is ([`classic`]), who an
+//! inbound link is for and whose each peer's key is ([`pairing`]), R's single-valued state
+//! ([`bredr_state`]), and inquiry and remote names ([`inquiry`]). The arbiter calls them at
+//! fixed points, the hooks: a guest's command of the host's state is refused unless one of them
+//! takes it ([`guest_may_bredr`]); a stack's command is planned by them before LE's
+//! ([`Arbiter::plan_bredr`]); they hear each step's answer, each event of R's routed no other
+//! way, the time, each classic create's or accept's start and end, and each link's end; and the
+//! packets for a stack pass its event masks ([`Arbiter::send`]).
 //!
 //! Time is the caller's: [`Arbiter::at`] tells the arbiter the time, and
 //! [`Arbiter::deadline`] says when it next needs to be told.
@@ -67,6 +68,7 @@ mod classic;
 mod holding;
 mod inquiry;
 mod le;
+mod pairing;
 mod reset;
 mod scanning;
 mod sco;
@@ -186,10 +188,11 @@ pub const SCRIPT_STEPS: usize = MAX_LIST + 18;
 /// The most steps of the arbiter's own at once: R's LE event mask; the cancel of an LE create
 /// for the other stack, and of the guest's classic create for the host's ([`classic`]); after
 /// the guest's create, the host's random address, the hold's end and its legacy advertising put
-/// back; R's scan made again (three); and one for each of BR/EDR's state modules
-/// ([`bredr_state`], [`inquiry`]), which may each keep one queued. A step past them is dropped
-/// and counted, but for a hold's end, which is done at once.
-pub const OWN_STEPS: usize = 12;
+/// back; R's scan made again (three); one for each of BR/EDR's state modules ([`bredr_state`],
+/// [`inquiry`]), which may each keep one queued; and a reject of R's connection request and a
+/// negative reply for a refused pairing ([`pairing`]). A step past them is dropped and counted,
+/// but for a hold's end, which is done at once.
+pub const OWN_STEPS: usize = 14;
 
 /// How long the host's create waits behind the guest's before the arbiter cancels the guest's
 /// and makes it again after the host's: 1 second, which keeps the host's reconnection of a
@@ -548,6 +551,8 @@ pub struct Arbiter {
     bredr: bredr_state::BredrState,
     /// The stacks' inquiries and remote name requests ([`inquiry`]).
     inquiry: inquiry::Inquiry,
+    /// The probes of H's keys, the guests' pairings and whose each peer's key is ([`pairing`]).
+    pairing: pairing::Pairing,
     /// Advertising Set Terminated's that came before their connection's completion, by
     /// handle: at most one for each of R's sets.
     ended_first: Table<u16, (Stack, u8)>,
@@ -628,6 +633,7 @@ impl Arbiter {
             classic: classic::Classic::new(config.owners),
             bredr: bredr_state::BredrState::default(),
             inquiry: inquiry::Inquiry::default(),
+            pairing: pairing::Pairing::new(),
         };
         if !a.send(End::Real, ask) {
             a.refuse_r("R's queue had no room for the arbiter's init");
@@ -646,7 +652,8 @@ impl Arbiter {
     /// When the arbiter next needs [`Arbiter::at`], if it waits for a time: the guest's create
     /// yielding to the host's create or scan, the guest's create waiting for its next turn,
     /// the stacks' scan durations and periods, the guest's classic create yielding to the
-    /// host's, and BR/EDR's modules' times ([`Arbiter::state_deadline`]).
+    /// host's, the probes of H's keys, and BR/EDR's modules' times
+    /// ([`Arbiter::state_deadline`]).
     pub fn deadline(&self) -> Option<u64> {
         let turn = self
             .guest_after
@@ -656,6 +663,7 @@ impl Arbiter {
             turn,
             self.scan_deadline(),
             self.classic_deadline(),
+            self.pairing_deadline(),
             self.state_deadline(),
         ];
         times.into_iter().flatten().min()
@@ -852,6 +860,9 @@ impl Arbiter {
     /// A command from a stack: refused at once by its class, or queued for R or for the
     /// arbiter's own answer.
     fn command(&mut self, stack: Stack, command: Command) {
+        if stack == Stack::Host && self.probe_answered(&command) {
+            return;
+        }
         let opcode = command.opcode;
         let refusal = match classify::class(opcode) {
             Class::Never => Some((
@@ -911,6 +922,9 @@ impl Arbiter {
             self.counts.note(kind);
             self.send(stack.end(), hci::refusal_of(&command, status));
             return;
+        }
+        if stack == Stack::Guest {
+            self.guest_replied(&command);
         }
         if self.queued.get_mut(stack).push(command).is_err() {
             self.counts.note(match stack {
@@ -1014,7 +1028,7 @@ impl Arbiter {
             self.own_step(Step::new(cancel, Then::Preempt));
             return true;
         }
-        if self.scan_timers() || self.state_timers() || self.classic_due() {
+        if self.scan_timers() || self.state_timers() || self.classic_due() || self.pairing_due() {
             return true;
         }
         if self.creating.is_none() && self.holds == 0 && self.holding.is_none() {
@@ -1300,6 +1314,9 @@ impl Arbiter {
                     Some(peer) => self.peer_event_to(peer),
                     None => handle.map_or(Some(Stack::Host), |h| self.to_of(h)),
                 };
+                if self.pairing_event(&event, handle, to) {
+                    return;
+                }
                 if event.code == hci::DISCONNECTION_COMPLETE
                     && hci::u8_at(&event.params, 0) == hci::SUCCESS
                     && let Some(h) = handle
@@ -1483,6 +1500,17 @@ impl Arbiter {
     /// the caller counts and answers.
     fn link_refusal(&self, stack: Stack, opcode: u16) -> Option<(u8, &'static str)> {
         self.bredr_state_link_refusal(stack, opcode)
+    }
+
+    /// The stack that wants inquiry scan, the one that turned it on last where both do, for the
+    /// inbound decision ([`pairing`]): none where neither does.
+    fn discoverable(&self) -> Option<Stack> {
+        self.bredr_state_discoverable()
+    }
+
+    /// Whether `stack` wants page scan, for the inbound decision ([`pairing`]).
+    fn connectable(&self, stack: Stack) -> bool {
+        self.bredr_state_connectable(stack)
     }
 }
 
