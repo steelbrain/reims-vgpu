@@ -183,11 +183,13 @@ pub const OUT_BYTES: usize = 2 * (1 + 4 + 0xffff);
 /// refused with Command Disallowed, and a create's ends in a failed completion.
 pub const SCRIPT_STEPS: usize = MAX_LIST + 18;
 
-/// The most steps of the arbiter's own at once: R's LE event mask; the cancel of a create for
-/// the other stack; after the guest's create, the host's random address, the hold's end and
-/// its legacy advertising put back; and R's scan made again (three). A step past them is
-/// dropped and counted, but for a hold's end, which is done at once.
-pub const OWN_STEPS: usize = 9;
+/// The most steps of the arbiter's own at once: R's LE event mask; the cancel of an LE create
+/// for the other stack, and of the guest's classic create for the host's ([`classic`]); after
+/// the guest's create, the host's random address, the hold's end and its legacy advertising put
+/// back; R's scan made again (three); and one for each of BR/EDR's state modules
+/// ([`bredr_state`], [`inquiry`]), which may each keep one queued. A step past them is dropped
+/// and counted, but for a hold's end, which is done at once.
+pub const OWN_STEPS: usize = 12;
 
 /// How long the host's create waits behind the guest's before the arbiter cancels the guest's
 /// and makes it again after the host's: 1 second, which keeps the host's reconnection of a
