@@ -16425,6 +16425,40 @@ lacks {part}"
         assert_eq!(rose, [cases.len() as u64, 0, 0]);
     }
 
+    /// On the rt platform, a tiled texture of a format Metal makes no texture over a buffer of, of
+    /// one level or more, is nil, counted as Metal's refusal (`rt-refused-metal`) and under its
+    /// class's code, as Metal's validation ends its make (rt's `Refusal::BufferTextureFormat`):
+    /// a block-compressed one's (`BC1_RGBA`) `rt-tiled-refused-compressed`, a depth one's
+    /// (`Depth32Float`) `rt-tiled-refused-depth`, a stencil one's (`Stencil8`)
+    /// `rt-tiled-refused-stencil`
+    #[test]
+    fn on_vulkan_rt_s_tiled_texture_metal_refuses_counts_its_class() {
+        use reims_vgpu_vulkan::rt_platform::buffer::{
+            TILED_REFUSED_COMPRESSED_CODE, TILED_REFUSED_DEPTH_CODE, TILED_REFUSED_STENCIL_CODE,
+        };
+        const BC1_RGBA: u32 = 130;
+        const DEPTH32_FLOAT: u32 = 252;
+        const STENCIL8: u32 = 253;
+        let codes = [
+            "rt-refused-metal",
+            TILED_REFUSED_COMPRESSED_CODE,
+            TILED_REFUSED_DEPTH_CODE,
+            TILED_REFUSED_STENCIL_CODE,
+        ];
+        let counts = || codes.map(count_of);
+        let before = counts();
+        let cases = [
+            (BC1_RGBA, TILED_LEVELS),
+            (DEPTH32_FLOAT, TILED_LEVELS),
+            (DEPTH32_FLOAT, 1),
+            (STENCIL8, TILED_LEVELS),
+            (STENCIL8, 1),
+        ];
+        tiled_refused::<reims_vgpu_vulkan::RtPlatform>(&cases);
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [5, 1, 2, 2]);
+    }
+
     /// On `P`, through the decoder, a texture of each `(format, levels)` of `cases` with
     /// [`TILED_RECORD`] over a Shared buffer, rows [`TILED_ROW`] apart, each refused.
     fn tiled_refused<P: crate::platform::ApiPlatform>(cases: &[(u32, u32)]) {

@@ -217,7 +217,8 @@
 //! Shared buffer and over a Managed one with no device copy, and refuses one over any other, as
 //! Metal answers nil there; nil, counted under rt's kind, where rt refuses it. A block-compressed,
 //! depth or stencil format is Metal's refusal at any level count, as Metal's validation ends the
-//! make (rt's `Refusal::BufferTextureFormat`): nil, counted as Metal's refusal. rt makes no tiled
+//! make (rt's `Refusal::BufferTextureFormat`): nil, counted as Metal's refusal and under its
+//! class's code ([`tiled_refused_code`]), whatever refuses the make. rt makes no tiled
 //! texture of more than one level of a format whose levels its blits do not make on the device
 //! (`Gap::MipmapFilter`: an integer format whose blits the device does not take, a float one it
 //! does not filter, or one the image holds through a conversion) or of a shape it makes none over
@@ -343,6 +344,24 @@ pub const DEFERRED_ON_USE_CODE: &str = "rt-deferred-buffers-made-on-use";
 /// levels not made, where the x86 Macs make every level. The process's first such make logs a
 /// line with the format, its kind and the gap.
 pub const TILED_LEVELS_GAP_CODE: &str = "rt-tiled-levels-gap";
+
+/// The code of a tiled texture of a block-compressed format, which Metal makes no texture over a
+/// buffer of (rt's `Refusal::BufferTextureFormat` of the `Compressed` class; the module's docs,
+/// "Tiled textures"), counted per make, of any level count, whatever refuses it: the make is nil,
+/// counted as Metal's refusal too.
+pub const TILED_REFUSED_COMPRESSED_CODE: &str = "rt-tiled-refused-compressed";
+
+/// The code of a tiled texture of a format with a depth aspect, one with a stencil aspect too
+/// among them, which Metal makes no texture over a buffer of (rt's `Refusal::BufferTextureFormat`
+/// of the `Depth` class), counted per make, of any level count, whatever refuses it: the make is
+/// nil, counted as Metal's refusal too.
+pub const TILED_REFUSED_DEPTH_CODE: &str = "rt-tiled-refused-depth";
+
+/// The code of a tiled texture of a format with a stencil aspect alone, which Metal makes no
+/// texture over a buffer of (rt's `Refusal::BufferTextureFormat` of the `Stencil` class), counted
+/// per make, of any level count, whatever refuses it: the make is nil, counted as Metal's refusal
+/// too.
+pub const TILED_REFUSED_STENCIL_CODE: &str = "rt-tiled-refused-stencil";
 
 /// The code of a deferred buffer that went with its memory never made, counted per buffer.
 pub const DEFERRED_GONE_UNMADE_CODE: &str = "rt-deferred-buffers-released-unmade";
@@ -3156,26 +3175,36 @@ fn gpu_defined_levels(d: &rt::TextureDescriptor) -> bool {
 }
 
 /// The kind of `format` a tiled texture of more levels is made of level 0 alone of
-/// ([`tiled_levels_gap`]): `block-compressed`, `depth`, `stencil`, `integer`, or `unfilterable`
-/// for any other (one the device's blits do not filter, or held through a conversion).
+/// ([`tiled_levels_gap`]): `integer`, or `unfilterable` for any other (one the device's blits do
+/// not filter, or held through a conversion). A block-compressed, depth or stencil format is
+/// Metal's refusal before any gap ([`tiled_refused_code`]).
 fn tiled_levels_gap_kind(format: rt::PixelFormat) -> &'static str {
     use metal2vulkan::metal::format;
     use metal2vulkan::pipeline::SampledType;
-    use metal2vulkan::vk::ImageAspectFlags;
-    if format::block_extent(format).is_some() {
-        return "block-compressed";
-    }
-    if let Some(aspects) = format::aspects(format) {
-        if aspects.contains(ImageAspectFlags::DEPTH) {
-            return "depth";
-        }
-        if aspects.contains(ImageAspectFlags::STENCIL) {
-            return "stencil";
-        }
-    }
     match format::sampled_type(format) {
         Some(SampledType::Uint | SampledType::Sint | SampledType::Uint64) => "integer",
         _ => "unfilterable",
+    }
+}
+
+/// The code a tiled texture of `format` counts under as one Metal makes no texture over a buffer
+/// of, by rt's rule for its `Refusal::BufferTextureFormat`, which reads the format alone: of a
+/// format of a block extent [`TILED_REFUSED_COMPRESSED_CODE`]; else of one with a depth aspect,
+/// one with a stencil aspect too among them, [`TILED_REFUSED_DEPTH_CODE`]; else of one with a
+/// stencil aspect [`TILED_REFUSED_STENCIL_CODE`]. `None` for any other format.
+fn tiled_refused_code(format: rt::PixelFormat) -> Option<&'static str> {
+    use metal2vulkan::metal::format;
+    use metal2vulkan::vk::ImageAspectFlags;
+    let aspects = format::aspects(format);
+    let has = |aspect| aspects.is_some_and(|aspects| aspects.contains(aspect));
+    if format::block_extent(format).is_some() {
+        Some(TILED_REFUSED_COMPRESSED_CODE)
+    } else if has(ImageAspectFlags::DEPTH) {
+        Some(TILED_REFUSED_DEPTH_CODE)
+    } else if has(ImageAspectFlags::STENCIL) {
+        Some(TILED_REFUSED_STENCIL_CODE)
+    } else {
+        None
     }
 }
 
@@ -3362,7 +3391,8 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// (`super::tiled`), counted ([`tiled_levels_gap`]). Of more than one level, nil, counted as
     /// Metal's refusal, for rows Metal's validation stops (`tiled::bad_layout`). Each texture rt
     /// makes of levels no answer of Metal's makes for every GPU counts rt's note of them
-    /// ([`gpu_defined_levels`]).
+    /// ([`gpu_defined_levels`]). Each make of a format Metal makes no texture over a buffer of
+    /// counts its class's code ([`tiled_refused_code`]), whatever refuses it.
     fn new_tiled_texture(
         &self,
         descriptor: &RtObj<TextureFields>,
@@ -3379,6 +3409,13 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
             let (desc, rt_device) = (descriptor.desc(), self.device.rt());
+            // Of a format Metal makes no texture over a buffer of, its class counted, whatever
+            // refuses the make.
+            if let Some(format) = crate::gpu::runtime_pixel_format(desc.pixel_format)
+                && let Some(code) = tiled_refused_code(format)
+            {
+                crate::answer::count_kind(code);
+            }
             // Of more than one level, rows Metal takes alone (`tiled::bad_layout`).
             if desc.mipmap_level_count > 1
                 && let Some(why) =
@@ -4111,6 +4148,72 @@ mod tests {
             assert!(linear(&desc).is_none(), "{desc:?}");
         }
         assert_eq!(refusals(), before, "nothing counted");
+    }
+
+    /// A tiled texture of a format Metal makes no texture over a buffer of is nil, of one level
+    /// or more, and counts the code of rt's own class of its refusal of the format
+    /// (`Refusal::BufferTextureFormat`), which [`tiled_refused_code`] gives, format by format:
+    /// `BC1_RGBA` compressed, `Depth16Unorm`, `Depth32Float` and `Depth32Float_Stencil8` depth,
+    /// `Stencil8` and `X32_Stencil8` stencil. A colour format's (`RGBA8Unorm`) has none, and rt
+    /// makes its tiled texture.
+    #[test]
+    fn a_tiled_texture_metal_refuses_counts_rt_s_class_of_its_refusal_on_vulkan() {
+        const RGBA8_UNORM: u64 = 70;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let buffer = device.new_buffer_of_length(OnFault::Return, 64 * 512, 0);
+        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let desc = |pixel_format: u64, mipmap_level_count: u64| TextureDesc {
+            pixel_format,
+            width: 64,
+            height: 64,
+            mipmap_level_count,
+            ..TextureDesc::default()
+        };
+        // rt's class of its refusal of the format's tiled texture of one level, as its code.
+        let rt_s = |pixel_format: u64| {
+            let d = rt_texture_descriptor(&desc(pixel_format, 1)).expect("a descriptor rt takes");
+            let class = match buffer.rt().new_tiled_texture(&d, None, 0, 512) {
+                Ok(_) => return None,
+                Err(rt::Error::Refused(rt::Refusal::BufferTextureFormat { class, .. })) => class,
+                Err(error) => panic!("{pixel_format}: {error}"),
+            };
+            Some(match class {
+                rt::BufferTextureClass::Compressed => TILED_REFUSED_COMPRESSED_CODE,
+                rt::BufferTextureClass::Depth => TILED_REFUSED_DEPTH_CODE,
+                rt::BufferTextureClass::Stencil => TILED_REFUSED_STENCIL_CODE,
+                other => panic!("{pixel_format}: a class of no code, {other:?}"),
+            })
+        };
+        let ours = |pixel_format: u64| {
+            let format = crate::gpu::runtime_pixel_format(pixel_format).expect("a format rt names");
+            tiled_refused_code(format)
+        };
+        let codes = [
+            TILED_REFUSED_COMPRESSED_CODE,
+            TILED_REFUSED_DEPTH_CODE,
+            TILED_REFUSED_STENCIL_CODE,
+        ];
+        let counts = || codes.map(counted);
+        let mut want = counts();
+        for pixel_format in [130, 250, 252, 260, 253, 261] {
+            let code = rt_s(pixel_format).expect("rt refuses it as Metal's");
+            assert_eq!(ours(pixel_format), Some(code), "{pixel_format}");
+            let at = codes.iter().position(|c| *c == code).expect("one of the codes");
+            for levels in [1, 7] {
+                let descriptor = platform.texture_descriptor(&desc(pixel_format, levels));
+                let made = buffer.new_tiled_texture(&descriptor, 0, 512);
+                let what = format!("{pixel_format}, {levels} levels");
+                assert!(made.expect("never a raise").is_none(), "{what}");
+                want[at] += 1;
+                assert_eq!(counts(), want, "{what}");
+            }
+        }
+        assert_eq!((rt_s(RGBA8_UNORM), ours(RGBA8_UNORM)), (None, None));
+        let descriptor = platform.texture_descriptor(&desc(RGBA8_UNORM, 7));
+        let made = buffer.new_tiled_texture(&descriptor, 0, 512);
+        assert!(made.expect("never a raise").is_some(), "a colour format's");
+        assert_eq!(counts(), want, "nothing counted of a colour format");
     }
 
     /// A buffer descriptor of `length` bytes and `options`, over `contents` where given,
