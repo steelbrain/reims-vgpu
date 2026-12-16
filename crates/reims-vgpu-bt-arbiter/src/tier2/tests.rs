@@ -389,8 +389,11 @@ fn the_radio_answers_the_kernel_and_records_the_rest() {
     assert!(r.unknown.is_empty(), "{:?}", r.unknown);
     r.input(&guest::command(0x0c7f, &[]));
     r.input(&guest::command(0x2016, &[0x40, 0x00]));
+    r.input(&guest::command(0x0402, &[]));
+    r.input(&guest::command(0x0404, &[]));
     assert!(r.unknown.contains(&0x0c7f));
     assert!(!r.unknown.contains(&0x2016));
+    assert!(!r.unknown.contains(&0x0402) && !r.unknown.contains(&0x0404));
     let answers: Vec<Heard> = std::iter::from_fn(|| r.next_packet())
         .map(|p| guest::heard(p[0], &p[1..]))
         .collect();
@@ -399,6 +402,13 @@ fn the_radio_answers_the_kernel_and_records_the_rest() {
         status: hci::UNKNOWN_CONNECTION,
         returns: vec![]
     }));
+    for opcode in [0x0402, 0x0404] {
+        assert!(answers.contains(&Heard::Answer {
+            opcode,
+            status: hci::COMMAND_DISALLOWED,
+            returns: vec![]
+        }));
+    }
     assert!(!r.peer_sends(0x0040, &peers::report(0)));
     assert_eq!(r.held_on(0x0040), 0);
 }
