@@ -4199,7 +4199,8 @@ mod tests {
         for pixel_format in [130, 250, 252, 260, 253, 261] {
             let code = rt_s(pixel_format).expect("rt refuses it as Metal's");
             assert_eq!(ours(pixel_format), Some(code), "{pixel_format}");
-            let at = codes.iter().position(|c| *c == code).expect("one of the codes");
+            let at = codes.iter().position(|c| *c == code);
+            let at = at.expect("one of the codes");
             for levels in [1, 7] {
                 let descriptor = platform.texture_descriptor(&desc(pixel_format, levels));
                 let made = buffer.new_tiled_texture(&descriptor, 0, 512);
