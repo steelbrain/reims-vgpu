@@ -436,9 +436,19 @@ Unset or unparsable values give the defaults below.
 ## Pointer
 
 - Absolute: the guest's pointer is where the host's is over the image, and
-  it holds at the nearest edge outside the image.
+  it holds at the nearest edge outside the image. On Windows, where SDL
+  reports the pointer as a whole pixel and a warp as the point it was
+  given, the pointer is the centre of the pixel its point is in, but the
+  image's first and last row and column are the guest's first and last at
+  any scale: on an image smaller than the guest's mode a pixel shows more
+  than one guest pixel, and the image's edges still reach the guest's, and
+  a drop's point comes back to the guest pixel it was put over.
   `test: geometry::the_pointer_maps_to_the_guest_pixel_under_it`,
-  `test: geometry::the_pointer_holds_at_the_nearest_edge`
+  `test: geometry::the_pointer_holds_at_the_nearest_edge`,
+  `test: native::sdl_thread::sdl::a_windows_pointer_is_at_the_centre_of_its_pixel`,
+  `test: native::sdl_thread::sdl::a_whole_pixel_pointer_reaches_the_guest_s_edges_at_every_downscale`,
+  `test: native::sdl_thread::sdl::a_whole_pixel_pointer_at_the_edges_of_an_image_between_bars_stays_on_it`,
+  `test: native::sdl_thread::sdl::a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel`
 - Left, right, middle and both side buttons click and drag; a drag ends in
   the guest wherever its button comes up, held at the image's edge outside
   it. `test: geometry::buttons_map_to_the_five_bits`,
