@@ -1769,13 +1769,46 @@ mod tests {
     #[test]
     fn a_restore_needs_the_space_it_writes() {
         let d = temp_dir();
-        let need = space_needed(10 << 30, 8 << 30);
+        let need = space_needed(10 << 30, 8 << 30, false);
         assert_eq!(need, (20 << 30) + (64 << 20));
-        assert!(check_space(&d, need, need).is_ok());
-        let e = check_space(&d, need - 1, need).unwrap_err().to_string();
+        assert!(check_space(&d, need, need, false).is_ok());
+        let e = check_space(&d, need - 1, need, false)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("20.1 GiB"), "{e}");
         assert!(free_space(&d.join("not/made/yet")).unwrap() > 0);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Where the VM's file system makes no clone (ext4), the restore's check before it writes
+    /// anything counts the copy of the disk it keeps for a failed first boot, which takes what the
+    /// disk does, and says so: before, that space was checked only after the whole restore was
+    /// written, and its want ended the restore there. Where clones are made, the copy takes none.
+    /// Whether they are is probed in the directory, or the nearest one above it, leaving nothing.
+    #[test]
+    fn a_restore_where_no_clone_is_made_needs_room_for_its_copy_first() {
+        let d = temp_dir();
+        let alone = space_needed(10 << 30, 8 << 30, false);
+        assert_eq!(space_needed(10 << 30, 8 << 30, true), alone + (20 << 30));
+        let need = space_needed(10 << 30, 8 << 30, true);
+        let e = check_space(&d, need - 1, need, true)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("40.1 GiB"), "{e}");
+        assert!(
+            e.contains("with a copy of the disk it writes") && e.contains("makes no clones"),
+            "{e}"
+        );
+        // The probe answers as a clone of a file there does, and leaves nothing behind.
+        std::fs::write(d.join("a"), b"a file").unwrap();
+        let clones = clone_file(&d.join("a"), &d.join("b"));
+        for f in ["a", "b"] {
+            let _ = std::fs::remove_file(d.join(f));
+        }
+        assert_eq!(makes_clones(&d), clones);
+        assert_eq!(makes_clones(&d.join("not/made/yet")), clones);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        std::fs::remove_dir(&d).unwrap();
     }
 
     #[test]

@@ -396,8 +396,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A restore is estimated at its IPSW's size and a quarter more, and where the VM's file
+    /// system makes no clone, as much again for the copy of the disk the restore keeps.
     #[test]
     fn a_restore_is_estimated_at_the_ipsws_size_and_a_quarter() {
-        assert_eq!(space_needed(20 << 30), (25 << 30) + (64 << 20));
+        assert_eq!(space_needed(20 << 30, false), (25 << 30) + (64 << 20));
+        assert_eq!(space_needed(20 << 30, true), (50 << 30) + (64 << 20));
     }
 }
