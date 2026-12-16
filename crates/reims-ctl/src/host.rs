@@ -600,9 +600,6 @@ pub(crate) mod tests {
         out
     }
 
-    /// An x86-64 VM of macOS 13 or later is refused on a CPU without AVX2, naming AVX2, the CPU
-    /// and what needs it, the system libraries; macOS 12, a CPU with AVX2 and a host other than
-    /// x86-64 are not. Doctor's reason names every macOS from 13.
     /// A Linux host gives VMs AES where its /proc/cpuinfo's flags list `aes`, and none where they
     /// don't, `vaes` alone among them; where there is no cpuinfo, or no flags line in it, that
     /// can't be told.
@@ -618,6 +615,9 @@ pub(crate) mod tests {
         assert_eq!(aes_in_cpuinfo(None), None);
     }
 
+    /// An x86-64 VM of macOS 13 or later is refused on a CPU without AVX2, naming AVX2, the CPU
+    /// and what needs it, the system libraries; macOS 12, a CPU with AVX2 and a host other than
+    /// x86-64 are not. Doctor's reason names every macOS from 13.
     #[test]
     fn macos_13_and_later_is_refused_on_a_cpu_without_avx2() {
         let ivy = "Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz";
