@@ -2037,6 +2037,42 @@ pub(crate) mod tests {
         assert!(e.contains(crate::disks::ONLY), "{e}");
     }
 
+    /// An arm64 VM in its first boot, which the restore's copies in its directory mark
+    /// (`isc.pre-eacs` and `aux.pre-eacs`), ends at its guest's reset rather than booting again
+    /// (`-no-reboot`), and its QEMU serves a second QMP socket beside the VM's own, the one a
+    /// start waits on for that end; a VM past its first boot has neither.
+    #[test]
+    fn an_arm64_first_boot_ends_at_its_reset_with_a_socket_to_wait_on() {
+        use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+        let dir = crate::testenv::SocketDir::new("first-boot-args");
+        let mut vm = arm64_vm();
+        vm.dir = dir.0.clone();
+        let qmps = |args: &[String]| -> Vec<String> {
+            args.windows(2)
+                .filter(|w| w[0] == "-qmp")
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        let qmp = |s: &Path| format!("unix:{},server=on,wait=off", optp(s));
+        let finished = invocation(&vm, &arm64_ctx(mac())).unwrap();
+        assert!(!finished.args.iter().any(|a| a == "-no-reboot"));
+        assert_eq!(qmps(&finished.args), [qmp(&vm.qmp_socket_made())]);
+        for f in [EACS_ISC, EACS_AUX] {
+            std::fs::write(vm.dir.join(f), "").unwrap();
+        }
+        let first = invocation(&vm, &arm64_ctx(mac())).unwrap();
+        assert!(
+            first.args.iter().any(|a| a == "-no-reboot"),
+            "{:?}",
+            first.args
+        );
+        let waiter = vm.qmp_socket_made().with_extension("fb");
+        assert_eq!(
+            qmps(&first.args),
+            [qmp(&vm.qmp_socket_made()), qmp(&waiter)]
+        );
+    }
+
     #[test]
     fn arm64_vm_on_windows_uses_tcg_and_section_ram() {
         let win = Host {

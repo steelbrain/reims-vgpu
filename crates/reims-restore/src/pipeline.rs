@@ -1043,58 +1043,16 @@ fn machine_identifier(ecid: u64) -> Value {
     Value::Dictionary(d)
 }
 
-#[cfg(test)]
-mod tests {
+/// A restored VM of the tests' own small containers, at each point of its first boot that
+/// [`finish_eacs`] tells apart: for this crate's tests, and for reims-ctl's, which take it with
+/// the `testkit` feature.
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub mod testkit {
     use super::*;
 
-    fn temp_dir() -> PathBuf {
-        let mut b = [0u8; 6];
-        getrandom::fill(&mut b).unwrap();
-        let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        let p = std::env::temp_dir().join(format!("reims-restore-test-{hex}"));
-        std::fs::create_dir(&p).unwrap();
-        p
-    }
-
-    #[test]
-    fn a_finished_restore_leaves_vzs_files() {
-        let d = temp_dir();
-        let f = Files::new(&d);
-        f.make(1 << 20).unwrap();
-        std::fs::write(f.part(AUX_TRIMMED), b"nvram").unwrap();
-        std::fs::write(f.part(EACS_ISC), b"isc").unwrap();
-        std::fs::write(f.part(EACS_AUX), b"aux").unwrap();
-        std::fs::write(f.part(EACS_DISK), b"disk").unwrap();
-        f.finish(0x1234_5678_9abc_def0, b"070701 a bundle").unwrap();
-        assert_eq!(std::fs::read(d.join(CONFIG)).unwrap(), b"070701 a bundle");
-        for n in [
-            DISK,
-            AUX,
-            AUX_TRIMMED,
-            CONFIG,
-            EACS_ISC,
-            EACS_AUX,
-            EACS_DISK,
-            MACHINE_IDENTIFIER,
-        ] {
-            assert!(d.join(n).is_file(), "{n}");
-            assert!(!f.part(n).exists(), "{n}.part");
-        }
-        assert_eq!(std::fs::metadata(d.join(DISK)).unwrap().len(), 1 << 20);
-        let aux = std::fs::read(d.join(AUX)).unwrap();
-        assert_eq!(&aux[..aux::HEADER_LEN], &aux::vz_header()[..]);
-        assert_eq!(&aux[aux::HEADER_LEN..], b"nvram");
-        let id = Value::from_file(d.join(MACHINE_IDENTIFIER)).unwrap();
-        let ecid = id
-            .as_dictionary()
-            .and_then(|d| d.get("ECID"))
-            .and_then(Value::as_unsigned_integer);
-        assert_eq!(ecid, Some(0x1234_5678_9abc_def0));
-        assert!(check_dir(&d).is_err());
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    fn write_at(p: &Path, at: u64, b: &[u8]) {
+    /// Writes `b` at `at` in the file `p`.
+    pub fn write_at(p: &Path, at: u64, b: &[u8]) {
         use reims_apfs::file_at::FileAt as _;
         OpenOptions::new()
             .write(true)
@@ -1102,13 +1060,6 @@ mod tests {
             .unwrap()
             .write_all_at(b, at)
             .unwrap();
-    }
-
-    fn read_at(p: &Path, at: u64, n: usize) -> Vec<u8> {
-        use reims_apfs::file_at::FileAt as _;
-        let mut b = vec![0u8; n];
-        File::open(p).unwrap().read_exact_at(&mut b, at).unwrap();
-        b
     }
 
     /// A volume of a container the tests form: its name, role, volume group (zero for none) and
@@ -1184,7 +1135,7 @@ mod tests {
     }
 
     /// The restore's macOS LocalPolicy's path in iSCPreboot, for NVRAM `n`.
-    fn policy_path(n: &Nvram) -> String {
+    pub fn policy_path(n: &Nvram) -> String {
         format!(
             "{}/LocalPolicy/{}",
             n.group.to_string().to_uppercase(),
@@ -1196,7 +1147,7 @@ mod tests {
     /// iSCPreboot holds the volume group's macOS LocalPolicy for NVRAM `n`, as the restore writes
     /// it, where `policy`; where not, no directory of the group, as a 27.2.1 first boot's EACS
     /// leaves it **[measured]**.
-    fn write_isc(disk: &Path, t: &Table, n: &Nvram, policy: bool) {
+    pub fn write_isc(disk: &Path, t: &Table, n: &Nvram, policy: bool) {
         use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
         let g = n.group.to_string().to_uppercase();
         let items = if policy {
@@ -1224,7 +1175,7 @@ mod tests {
     /// A main container of the tests' own at `t`'s main partition of `disk`: a System volume in
     /// volume group `group`, a Preboot volume holding the group's `var/db`, with EACS's request in
     /// it where `request`, and the group's Data volume where `data`.
-    fn write_main(disk: &Path, t: &Table, group: Uuid, request: bool, data: bool) {
+    pub fn write_main(disk: &Path, t: &Table, group: Uuid, request: bool, data: bool) {
         use reims_apfs::ondisk::apfs::{ROLE_DATA, ROLE_PREBOOT, ROLE_SYSTEM};
         let g = group.to_string().to_uppercase();
         let mut preboot = vec![
@@ -1267,7 +1218,7 @@ mod tests {
     }
 
     /// The CRC-32 of `len` bytes of `p` at `at`.
-    fn crc_at(p: &Path, at: u64, len: u64) -> u32 {
+    pub fn crc_at(p: &Path, at: u64, len: u64) -> u32 {
         use reims_apfs::file_at::FileAt as _;
         let f = File::open(p).unwrap();
         let mut h = crc32fast::Hasher::new();
@@ -1285,17 +1236,18 @@ mod tests {
     }
 
     /// The CRC-32 of the disk's iBoot system container's partition in `d`.
-    fn isc_crc(d: &Path, t: &Table) -> u32 {
+    pub fn isc_crc(d: &Path, t: &Table) -> u32 {
         crc_at(&d.join(DISK), t.isc().offset(), t.isc().len())
     }
 
-    /// A finished restore for EACS, of the tests' own containers: the disk's table, an iBoot
-    /// system container holding the macOS LocalPolicy, a main container holding EACS's request,
-    /// and the auxiliary storage.
-    fn restored_for_eacs() -> (PathBuf, Table, Nvram, Vec<u8>) {
-        let d = temp_dir();
+    /// A finished restore for EACS in `d`, of the tests' own containers: the disk's table, an
+    /// iBoot system container holding the macOS LocalPolicy, a main container holding EACS's
+    /// request, the auxiliary storage, and the copies the restore keeps for finishing; with
+    /// `vm.toml`'s neighbours a restore writes. Returns the table, NVRAM and the trimmed
+    /// auxiliary storage.
+    pub fn restore_for_eacs(d: &Path) -> (Table, Nvram, Vec<u8>) {
         let table = Table::layout(MIN_DISK).unwrap();
-        let f = Files::new(&d);
+        let f = Files::new(d);
         f.make(MIN_DISK).unwrap();
         table
             .write(&mut OpenOptions::new().write(true).open(f.part(DISK)).unwrap())
@@ -1313,13 +1265,13 @@ mod tests {
         std::fs::write(f.part(AUX_TRIMMED), &a).unwrap();
         f.keep_for_eacs(&table).unwrap();
         f.finish(7, b"a bundle").unwrap();
-        (d, table, n, a)
+        (table, n, a)
     }
 
     /// The guest's auxiliary storage after a boot: NVRAM's policy nonces not the restore's, and
     /// `entries` entries counted in the ean storage (1, the restore's `aptk`, before the
     /// keystore makes its keys).
-    fn guest_aux(d: &Path, n: &Nvram, entries: u32) {
+    pub fn guest_aux(d: &Path, n: &Nvram, entries: u32) {
         let mut other = n.clone();
         other.policy_nonces[1] = [0x99; 16];
         let mut a = aux::trimmed(&other, b"a ticket of the tests' own").unwrap();
@@ -1334,11 +1286,78 @@ mod tests {
     /// without the group's directory, the main container with the group's Data volume and
     /// without EACS's request, the keystore's entries counted in the ean storage, and NVRAM's
     /// policy nonces not the restore's.
-    fn boot_by_eacs(d: &Path, t: &Table, n: &Nvram) {
+    pub fn boot_by_eacs(d: &Path, t: &Table, n: &Nvram) {
         let disk = d.join(DISK);
         write_isc(&disk, t, n, false);
         write_main(&disk, t, n.group, false, true);
         guest_aux(d, n, 3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::*;
+    use super::*;
+
+    fn temp_dir() -> PathBuf {
+        let mut b = [0u8; 6];
+        getrandom::fill(&mut b).unwrap();
+        let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let p = std::env::temp_dir().join(format!("reims-restore-test-{hex}"));
+        std::fs::create_dir(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_finished_restore_leaves_vzs_files() {
+        let d = temp_dir();
+        let f = Files::new(&d);
+        f.make(1 << 20).unwrap();
+        std::fs::write(f.part(AUX_TRIMMED), b"nvram").unwrap();
+        std::fs::write(f.part(EACS_ISC), b"isc").unwrap();
+        std::fs::write(f.part(EACS_AUX), b"aux").unwrap();
+        std::fs::write(f.part(EACS_DISK), b"disk").unwrap();
+        f.finish(0x1234_5678_9abc_def0, b"070701 a bundle").unwrap();
+        assert_eq!(std::fs::read(d.join(CONFIG)).unwrap(), b"070701 a bundle");
+        for n in [
+            DISK,
+            AUX,
+            AUX_TRIMMED,
+            CONFIG,
+            EACS_ISC,
+            EACS_AUX,
+            EACS_DISK,
+            MACHINE_IDENTIFIER,
+        ] {
+            assert!(d.join(n).is_file(), "{n}");
+            assert!(!f.part(n).exists(), "{n}.part");
+        }
+        assert_eq!(std::fs::metadata(d.join(DISK)).unwrap().len(), 1 << 20);
+        let aux = std::fs::read(d.join(AUX)).unwrap();
+        assert_eq!(&aux[..aux::HEADER_LEN], &aux::vz_header()[..]);
+        assert_eq!(&aux[aux::HEADER_LEN..], b"nvram");
+        let id = Value::from_file(d.join(MACHINE_IDENTIFIER)).unwrap();
+        let ecid = id
+            .as_dictionary()
+            .and_then(|d| d.get("ECID"))
+            .and_then(Value::as_unsigned_integer);
+        assert_eq!(ecid, Some(0x1234_5678_9abc_def0));
+        assert!(check_dir(&d).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn read_at(p: &Path, at: u64, n: usize) -> Vec<u8> {
+        use reims_apfs::file_at::FileAt as _;
+        let mut b = vec![0u8; n];
+        File::open(p).unwrap().read_exact_at(&mut b, at).unwrap();
+        b
+    }
+
+    /// [`restore_for_eacs`] in a new directory of its own, returned first.
+    fn restored_for_eacs() -> (PathBuf, Table, Nvram, Vec<u8>) {
+        let d = temp_dir();
+        let (t, n, a) = restore_for_eacs(&d);
+        (d, t, n, a)
     }
 
     #[test]

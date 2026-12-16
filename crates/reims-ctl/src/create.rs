@@ -3520,9 +3520,10 @@ esac
         assert!(!dir.exists());
     }
 
-    /// The create names the one step left: the VM's first boot, then reims-restore's finish.
+    /// The create names no step to run by hand after the restore: the VM's first start runs its
+    /// first boot, which makes macOS's Data volume, and finishes it.
     #[test]
-    fn an_arm64_create_names_the_step_left() {
+    fn an_arm64_create_names_no_step_by_hand() {
         let env = crate::testenv::Env::new("create-arm64-eacs");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut steps = Vec::new();
@@ -3534,25 +3535,15 @@ esac
             &cancel,
         )
         .unwrap();
-        let dir = paths::tilde(&env.root.join("vms/t"));
-        let left: Vec<&String> = steps
-            .iter()
-            .filter(|s| s.starts_with("the VM's first boot is left"))
-            .collect();
-        assert_eq!(left.len(), 1, "{steps:?}");
         assert!(
-            left[0].contains(&format!("run `reims-restore finish-eacs {dir}`")),
-            "{}",
-            left[0]
+            steps.contains(&"restored macOS 27.2.1 (26B131)".to_string()),
+            "{steps:?}"
         );
-        let at = steps
-            .iter()
-            .position(|s| s == "restored macOS 27.2.1 (26B131)");
-        assert_eq!(
-            at.map(|i| i + 1),
-            steps
+        assert!(
+            !steps
                 .iter()
-                .position(|s| s.starts_with("the VM's first boot is left"))
+                .any(|s| s.contains("first boot") || s.contains("reims-restore")),
+            "{steps:?}"
         );
         assert!(Registry::load().unwrap().open("t").is_ok());
     }

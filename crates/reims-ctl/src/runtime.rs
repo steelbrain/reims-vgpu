@@ -4718,6 +4718,16 @@ mod tests {
                 dir: d,
                 config: toml::from_str(&config).unwrap(),
             };
+            FakeQemu::of(vm, status, full, refused)
+        }
+
+        /// A test QEMU running `vm`, its fake QMP answering as [`FakeQemu::refusing`]'s does.
+        fn of(
+            vm: Vm,
+            status: &'static str,
+            full: bool,
+            refused: &'static [&'static str],
+        ) -> FakeQemu {
             std::fs::create_dir_all(vm.qmp_socket().parent().unwrap()).unwrap();
             let status = std::sync::Arc::new(std::sync::Mutex::new(status));
             let qemu = std::sync::Arc::new(std::sync::Mutex::new(None::<TestQemuOf>));
@@ -5124,12 +5134,12 @@ mod tests {
         assert_eq!(request_at(None), None);
     }
 
-    /// A stop of an arm64 VM in its first boot, which reims-restore's finish has not readied yet
-    /// (its copies `isc.pre-eacs` and `aux.pre-eacs` in the VM's directory), sends the guest
-    /// nothing and powers the VM off at once, saying why: that boot makes macOS's Data volume
-    /// and resets the VM, which then stops in Ambrosia with no guest to shut down, and a stop
-    /// there waited out its timeout and blamed a question in the guest ([`NO_SHUTDOWN`]). With
-    /// no timeout, which powers nothing off, it ends at once with an error saying the same.
+    /// A stop of an arm64 VM in its first boot, which its start has not finished yet (the
+    /// restore's copies `isc.pre-eacs` and `aux.pre-eacs` in the VM's directory), sends the guest
+    /// nothing and powers the VM off at once, saying so and that its next start finishes what
+    /// that boot did: a stop there once waited out its timeout and blamed a question in the guest
+    /// ([`NO_SHUTDOWN`]). With no timeout, which powers nothing off, it ends at once with an
+    /// error saying the same.
     #[test]
     fn a_stop_in_an_arm64_vms_first_boot_says_so_and_waits_for_no_guest() {
         use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
@@ -5139,11 +5149,9 @@ mod tests {
                 std::fs::write(f.vm.dir.join(c), "").unwrap();
             }
             let said = format!(
-                "{} is in its first boot: macOS makes its Data volume and then resets the VM, \
-                 which stops in its firmware with no guest running to shut down until \
-                 `reims-restore finish-eacs {}` readies it",
-                f.vm.name(),
-                crate::paths::tilde(&f.vm.dir)
+                "{} is in its first boot, in which macOS makes its Data volume and then resets \
+                 the VM",
+                f.vm.name()
             );
             (f, said)
         };
@@ -5159,7 +5167,10 @@ mod tests {
         assert_eq!(
             steps,
             [
-                format!("{said}. Powering off; the finish then says whether the boot got that far"),
+                format!(
+                    "{said}. Powering it off; reims-ctl start {} then finishes what that boot did",
+                    f.vm.name()
+                ),
                 "powered off".to_string(),
             ]
         );
@@ -5172,12 +5183,152 @@ mod tests {
         assert_eq!(
             e,
             format!(
-                "{said}. A forced stop powers it off; the finish then says whether the boot got \
-                 that far"
+                "{said}, and a stop with no timeout would wait for a shutdown that boot may never \
+                 make: a forced stop powers it off, and reims-ctl start {} then finishes what \
+                 that boot did",
+                f.vm.name()
             )
         );
         assert!(f.commands().is_empty(), "{:?}", f.commands());
         assert!(runs);
+    }
+
+    /// An arm64 VM, `t`, of the tests' own restore (reims-restore's testkit) in `env`'s `vms/t`,
+    /// left for its first boot as a create leaves it; with its disk's table and its NVRAM.
+    fn restored_vm(
+        env: &crate::testenv::Env,
+    ) -> (Vm, reims_restore::gpt::Table, reims_restore::aux::Nvram) {
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (t, n, _) = reims_restore::pipeline::testkit::restore_for_eacs(&dir);
+        std::fs::write(
+            dir.join(crate::vm::CONFIG_FILE),
+            "name = \"t\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
+             disk = \"disk.img\"\ndisk_format = \"raw\"\n\n[vmapple]\naux = \"aux.img\"\n\
+             ecid = \"0x7\"\n",
+        )
+        .unwrap();
+        let mut vm = Vm::load(&dir).unwrap();
+        vm.config.graphics = Some(Graphics::ReimsVgpu);
+        vm.config.audio.enabled = false;
+        (vm, t, n)
+    }
+
+    /// An arm64 Mac, where an arm64 VM's start refuses nothing of the host's.
+    fn arm64_mac() -> Host {
+        Host {
+            os: Os::Mac,
+            arch: crate::host::Arch::Aarch64,
+        }
+    }
+
+    /// An arm64 VM whose first boot made its Data volume and reset, which an older reims-ctl
+    /// left for `reims-restore finish-eacs` (its QEMU stopped in Ambrosia, then stopped), is
+    /// finished by its next start before QEMU runs: the restore's copies go, the start says so,
+    /// and it goes on to start the VM, here as far as Ambrosia's image, which the tests do not
+    /// download.
+    #[test]
+    fn a_start_finishes_a_first_boot_an_older_reims_ctl_left() {
+        use reims_restore::pipeline::{EACS_AUX, EACS_DISK, EACS_ISC, testkit};
+        let env = crate::testenv::Env::new("first-boot-older");
+        let (vm, t, n) = restored_vm(&env);
+        testkit::boot_by_eacs(&vm.dir, &t, &n);
+        let mut said = Vec::new();
+        let e = start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |s| {
+            said.push(s.to_string())
+        })
+        .unwrap_err();
+        assert_eq!(
+            said,
+            ["macOS's first boot made its Data volume: the VM is finished, and starts on to \
+              Setup Assistant"]
+        );
+        assert!(
+            format!("{e:#}").starts_with("the tests download nothing"),
+            "{e:#}"
+        );
+        for f in [EACS_ISC, EACS_AUX, EACS_DISK] {
+            assert!(!vm.dir.join(f).exists(), "{f}");
+        }
+    }
+
+    /// An arm64 VM's first boot that `stop` powers off before macOS made its Data volume (here
+    /// after EACS deleted the restore's LocalPolicy, and the guest wrote its NVRAM) says so in
+    /// the VM's state, and its next start puts the VM back as the restore left it before QEMU
+    /// runs, saying what that loses, for one more first boot.
+    #[test]
+    fn a_first_boot_stopped_by_stop_starts_again_from_the_restore() {
+        use reims_restore::pipeline::{AUX_TRIMMED, EACS_AUX, EACS_TRIES, testkit};
+        let env = crate::testenv::Env::new("first-boot-stopped");
+        let (vm, t, n) = restored_vm(&env);
+        let restored_aux = std::fs::read(vm.dir.join(EACS_AUX)).unwrap();
+        testkit::write_isc(&vm.disk(), &t, &n, false);
+        testkit::guest_aux(&vm.dir, &n, 1);
+        let f = FakeQemu::of(vm.clone(), "running", false, &[]);
+        let mut steps = Vec::new();
+        stop(&f.vm, false, Some(Duration::from_secs(20)), |s| {
+            steps.push(s.to_string())
+        })
+        .unwrap();
+        assert_eq!(steps.last().map(String::as_str), Some("powered off"));
+        assert_eq!(
+            state_line(&vm, pid(&vm), None),
+            "stopped, its first boot unfinished: reims-ctl start t finishes it"
+        );
+        let mut said = Vec::new();
+        let e = start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |s| {
+            said.push(s.to_string())
+        })
+        .unwrap_err();
+        assert!(
+            format!("{e:#}").starts_with("the tests download nothing"),
+            "{e:#}"
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with(
+                "macOS's first boot was cut short before it made its Data volume: the VM is back \
+                 as the restore left it for one more first boot (try 1 of 3), losing only what \
+                 that boot wrote"
+            ),
+            "{}",
+            said[0]
+        );
+        assert_eq!(
+            std::fs::read(vm.dir.join(AUX_TRIMMED)).unwrap(),
+            restored_aux
+        );
+        assert_eq!(
+            std::fs::read_to_string(vm.dir.join(EACS_TRIES)).unwrap(),
+            "1\n"
+        );
+    }
+
+    /// A start of an arm64 VM whose first boot runs, as an older reims-ctl's QEMU stays running
+    /// in Ambrosia after that boot, refuses before it finishes anything, naming the stop that
+    /// lets its next start finish that boot.
+    #[test]
+    fn a_start_of_a_first_boot_that_runs_finishes_nothing() {
+        use reims_restore::pipeline::{EACS_AGAIN, EACS_AUX, EACS_DISK, EACS_ISC, EACS_TRIES};
+        let env = crate::testenv::Env::new("first-boot-runs");
+        let (vm, t, n) = restored_vm(&env);
+        reims_restore::pipeline::testkit::boot_by_eacs(&vm.dir, &t, &n);
+        let f = FakeQemu::of(vm.clone(), "running", false, &[]);
+        let p = pid(&f.vm).expect("the test QEMU's pid");
+        let e = start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |_| {}).unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            format!(
+                "t already runs (pid {p}), in its first boot: stop it (reims-ctl stop t), and its \
+                 next start finishes that boot"
+            )
+        );
+        for c in [EACS_ISC, EACS_AUX, EACS_DISK] {
+            assert!(vm.dir.join(c).is_file(), "{c}");
+        }
+        for c in [EACS_TRIES, EACS_AGAIN] {
+            assert!(!vm.dir.join(c).exists(), "{c}");
+        }
     }
 
     /// A QMP socket's directory is made the user's alone, and one others may write into is
