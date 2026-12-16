@@ -358,7 +358,7 @@ fn gib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_server::{Reply, Server};
+    use crate::test_server::{Reply, Seen, Server};
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
@@ -424,6 +424,47 @@ mod tests {
             }
             r
         })
+    }
+
+    /// A CDN's answer to `req` for the file `data` whose ETag is `etag`: the range asked for
+    /// (206), with the ETag, unless the request's If-Range isn't that ETag, which gets the
+    /// whole file (200), as does a request with no range.
+    fn answer(data: &[u8], etag: Option<&str>, req: &Seen) -> Reply {
+        let len = data.len();
+        let mut h = Vec::new();
+        if let Some(t) = etag {
+            h.push(("ETag".to_owned(), t.to_owned()));
+        }
+        let stale = req.header("if-range").is_some_and(|v| Some(v) != etag);
+        let range = req
+            .header("range")
+            .and_then(|r| r.strip_prefix("bytes="))
+            .and_then(|r| r.split_once('-'));
+        match range {
+            Some((a, b)) if !stale => {
+                let a: usize = a.parse().unwrap();
+                let b: usize = b.parse().unwrap_or(len - 1);
+                h.push(("Content-Range".into(), format!("bytes {a}-{b}/{len}")));
+                Reply::from((206, h, data[a..=b].to_vec()))
+            }
+            _ => Reply::from((200, h, data.to_vec())),
+        }
+    }
+
+    /// The notes among a download's events.
+    fn notes(ev: &[Event]) -> Vec<&str> {
+        let mut v = Vec::new();
+        for e in ev {
+            if let Event::Note(n) = e {
+                v.push(n.as_str());
+            }
+        }
+        v
+    }
+
+    /// Another file of `data`'s length, every byte of it different.
+    fn other(data: &[u8]) -> Vec<u8> {
+        data.iter().map(|b| b ^ 0x5a).collect()
     }
 
     fn entry(s: &Server, sha1: Option<String>) -> Entry {
@@ -547,6 +588,142 @@ mod tests {
             assert_eq!(std::fs::read(&other).unwrap(), kept, "{ignore_range}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A file that changes on Apple's CDN while it downloads gets none of the new file's bytes
+    /// added to the old one's: each request that continues the part carries the validator its
+    /// bytes were fetched under (If-Range, the file's ETag), and the CDN's answer to a stale one,
+    /// the whole new file, starts the part over from that answer. Before, the part went on with
+    /// the new file's bytes, failed its SHA-1 and was removed, all of it.
+    #[test]
+    fn a_file_that_changes_mid_download_starts_its_part_over() {
+        let b = other(&data());
+        let (fa, fb) = (data(), b.clone());
+        let answers = AtomicUsize::new(0);
+        let s = Server::start(move |_, req| {
+            // the length's answer and the first ranged one, cut part way, are the old file's
+            match answers.fetch_add(1, Ordering::SeqCst) {
+                0 => answer(&fa, Some("\"a\""), req),
+                1 => Reply {
+                    cut: Some(1_000_000),
+                    ..answer(&fa, Some("\"a\""), req)
+                },
+                _ => answer(&fb, Some("\"b\""), req),
+            }
+        });
+        let dir = temp_dir("changed");
+        let (r, _) = run(
+            &entry(&s, Some(sha1_hex(&b))),
+            &dir,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(r.unwrap(), dir.join(NAME));
+        assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), b);
+        let q = s.requests();
+        assert_eq!(q.len(), 3);
+        assert_eq!(q[2].header("range"), Some("bytes=1000000-"));
+        assert_eq!(q[2].header("if-range"), Some("\"a\""));
+        assert!(!dir.join(format!(".{NAME}.validator")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A part an earlier download left of a file Apple's CDN no longer has (the validator kept
+    /// beside it is not the file's now) is started over, not continued with the new file's
+    /// bytes, and the download says why.
+    #[test]
+    fn a_part_of_a_file_the_cdn_no_longer_has_is_started_over() {
+        let (a, b) = (data(), other(&data()));
+        let fb = b.clone();
+        let s = Server::start(move |_, req| answer(&fb, Some("\"b\""), req));
+        let dir = temp_dir("stale-part");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{NAME}.part")), &a[..1_234_567]).unwrap();
+        std::fs::write(dir.join(format!(".{NAME}.validator")), "\"a\"\n").unwrap();
+        let (r, ev) = run(
+            &entry(&s, Some(sha1_hex(&b))),
+            &dir,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(r.unwrap(), dir.join(NAME));
+        assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), b);
+        let asked: Vec<_> = s
+            .requests()
+            .iter()
+            .map(|q| q.header("range").unwrap().to_owned())
+            .collect();
+        assert_eq!(asked, ["bytes=0-0", "bytes=0-"]);
+        let notes = notes(&ev);
+        assert!(
+            notes.iter().any(|n| n.contains("changed since its part")),
+            "{notes:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file whose length changes on Apple's CDN mid-download, with no validator to bind its
+    /// ranges, is refused at the first range that names the new length: its part is removed,
+    /// and the error says why. Before, each such range started the part over, and the next did
+    /// again, without end.
+    #[test]
+    fn a_file_whose_length_changes_mid_download_is_refused() {
+        let a = data();
+        let (fa, fb) = (a.clone(), a[..2_000_000].to_vec());
+        let answers = AtomicUsize::new(0);
+        let s = Server::start(move |_, req| match answers.fetch_add(1, Ordering::SeqCst) {
+            0 => answer(&fa, None, req),
+            1 => Reply {
+                cut: Some(1_000_000),
+                ..answer(&fa, None, req)
+            },
+            // past a few requests, a 404 ends a download that starts over without end
+            2..=9 => answer(&fb, None, req),
+            _ => Reply::from((404, vec![], vec![])),
+        });
+        let dir = temp_dir("length-changed");
+        let (r, _) = run(
+            &entry(&s, Some(sha1_hex(&a))),
+            &dir,
+            &AtomicBool::new(false),
+        );
+        let e = r.unwrap_err().to_string();
+        assert!(
+            e.contains("now answers") && e.contains("the file changed"),
+            "{e}"
+        );
+        assert!(!dir.join(format!("{NAME}.part")).exists());
+        assert_eq!(s.requests().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An outage longer than the tries a failing request gets (Apple's CDN answering 503 seven
+    /// times in a row) is waited out: the download goes on once the CDN answers again, and says
+    /// each wait. Before, the fifth failure in a row ended it.
+    #[test]
+    fn a_download_waits_out_an_outage() {
+        let d = data();
+        let fd = d.clone();
+        let answers = AtomicUsize::new(0);
+        let s = Server::start(move |_, req| {
+            if (1..=7).contains(&answers.fetch_add(1, Ordering::SeqCst)) {
+                return Reply::from((503, vec![], vec![]));
+            }
+            answer(&fd, None, req)
+        });
+        let dir = temp_dir("outage");
+        let (r, ev) = run(
+            &entry(&s, Some(sha1_hex(&d))),
+            &dir,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(r.unwrap(), dir.join(NAME));
+        assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), d);
+        let notes = notes(&ev);
+        let waits = notes
+            .iter()
+            .filter(|n| n.contains("trying again in"))
+            .count();
+        assert_eq!(waits, 7, "{notes:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A file whose SHA-1 isn't Apple's is removed, and the error says so.
