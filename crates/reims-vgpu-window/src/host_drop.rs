@@ -23,6 +23,7 @@ use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::rt::spawn_named;
 use reims_vgpu_vulkan::os::{OsClock, OsThreads};
 
+use crate::env::HostDropToken;
 use crate::geometry::{self, Rect};
 
 /// How long a post may take in all, from its connect to its answer's status line.
@@ -353,7 +354,7 @@ struct Post {
     /// The endpoint.
     url: HostDropUrl,
     /// The bearer token, where there is one.
-    token: Option<String>,
+    token: Option<HostDropToken>,
     /// The drop.
     payload: DropPayload,
 }
@@ -396,7 +397,7 @@ impl Queue {
 /// ("reims-vgpu.host-drop", [`send`] of each in turn), without waiting: from SDL's thread, which
 /// so neither connects nor writes. Where [`QUEUE`] posts already wait, the drop is not posted,
 /// and the count of drops not posted is logged, with no path and no token.
-pub(crate) fn post(url: HostDropUrl, token: Option<String>, payload: DropPayload) {
+pub(crate) fn post(url: HostDropUrl, token: Option<HostDropToken>, payload: DropPayload) {
     static WORKER: OnceLock<Queue> = OnceLock::new();
     let queue = WORKER.get_or_init(|| {
         let (queue, posts) = Queue::new(QUEUE);
@@ -407,7 +408,8 @@ pub(crate) fn post(url: HostDropUrl, token: Option<String>, payload: DropPayload
             Box::new(()),
             move || {
                 for post in posts {
-                    if let Err(error) = send(&post.url, post.token.as_deref(), &post.payload) {
+                    let token = post.token.as_ref().map(HostDropToken::as_str);
+                    if let Err(error) = send(&post.url, token, &post.payload) {
                         log::warn!(
                             target: "reims_vgpu_window", kind:% = "host-drop";
                             "host-drop to 127.0.0.1:{} failed: {error}",

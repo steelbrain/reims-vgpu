@@ -52,8 +52,27 @@ pub struct Settings {
     /// `REIMS_HOST_DROP_URL`; `None` (host-drop off) when unset, empty, or not that URL.
     pub host_drop_url: Option<String>,
     /// The bearer token such a post carries (`REIMS_HOST_DROP_TOKEN`); `None` when unset or
-    /// empty.
-    pub host_drop_token: Option<String>,
+    /// empty. Its `Debug` writes nothing ([`HostDropToken`]).
+    pub host_drop_token: Option<HostDropToken>,
+}
+
+/// A host-drop post's bearer token ([`HOST_DROP_TOKEN_VAR`]). Its `Debug` writes nothing, so no
+/// `{:?}` of the settings ever shows the token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HostDropToken(String);
+
+impl HostDropToken {
+    /// The token, as the post's `Authorization` header carries it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for HostDropToken {
+    /// Nothing: the token is never written by a `{:?}`.
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Ok(())
+    }
 }
 
 impl Default for Settings {
@@ -125,12 +144,12 @@ fn host_drop_url(value: Option<&str>) -> Option<String> {
 
 /// The bearer token a value gives, spaces aside: `None` where unset or empty, and where it
 /// holds whitespace or a control (no such token can ride in a header).
-fn host_drop_token(value: Option<&str>) -> Option<String> {
+fn host_drop_token(value: Option<&str>) -> Option<HostDropToken> {
     let token = value?.trim();
     if token.is_empty() || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
         None
     } else {
-        Some(token.to_owned())
+        Some(HostDropToken(token.to_owned()))
     }
 }
 
@@ -265,9 +284,29 @@ mod tests {
         assert_eq!(host_drop_token(None), None);
         assert_eq!(host_drop_token(Some("")), None);
         assert_eq!(host_drop_token(Some("  ")), None);
-        assert_eq!(host_drop_token(Some(" sekrit ")), Some("sekrit".to_owned()));
+        assert_eq!(
+            host_drop_token(Some(" sekrit ")),
+            Some(HostDropToken("sekrit".to_owned()))
+        );
         assert_eq!(host_drop_token(Some("sek rit")), None);
         assert_eq!(host_drop_token(Some("sek\trit")), None);
+    }
+
+    /// The token never shows in a `{:?}` of the settings, nor of itself
+    #[test]
+    fn the_token_never_shows_in_debug() {
+        let settings = Settings {
+            host_drop_url: Some("http://127.0.0.1:7311/host-drop".to_owned()),
+            host_drop_token: host_drop_token(Some("sekrit")),
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.host_drop_token.as_ref().map(HostDropToken::as_str),
+            Some("sekrit")
+        );
+        let printed = format!("{settings:?} {:?}", settings.host_drop_token);
+        assert!(!printed.contains("sekrit"), "{printed}");
+        assert!(printed.contains("host_drop_token"), "{printed}");
     }
 
     /// The settings are read once and kept
