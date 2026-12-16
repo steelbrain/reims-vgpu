@@ -327,3 +327,52 @@ pub fn write_container(
     disk.flush()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    /// A stream of `left` bytes that sets `cancel` as soon as it gives any: a Ctrl-C or SIGTERM
+    /// arriving while a file's bytes are copied into the disk.
+    struct CancelledMidway<'a> {
+        left: u64,
+        given: u64,
+        cancel: &'a AtomicBool,
+    }
+
+    impl Read for CancelledMidway<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = (buf.len() as u64).min(self.left) as usize;
+            buf[..n].fill(0x5a);
+            self.left -= n as u64;
+            self.given += n as u64;
+            self.cancel.store(true, Ordering::SeqCst);
+            Ok(n)
+        }
+    }
+
+    /// A stream's copy into the disk, which every file write_container writes goes through (the
+    /// sealed system volume's among them), stops at the chunk after a cancel: it fails as a
+    /// cancelled restore, with one chunk written and the rest of the stream left unread.
+    #[test]
+    fn a_streams_copy_stops_within_a_chunk_of_a_cancel() {
+        let cancel = AtomicBool::new(false);
+        let len = 64 * CHUNK as u64;
+        let mut r = CancelledMidway {
+            left: len,
+            given: 0,
+            cancel: &cancel,
+        };
+        let name = format!("reims-restore-copy-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let mut w = File::create(&path).unwrap();
+        let e = copy_exact(&mut r, &mut w, len, &cancel).unwrap_err();
+        let written = w.metadata().unwrap().len();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(format!("{e:#}"), "the restore was cancelled");
+        assert_eq!(r.given, CHUNK as u64, "one chunk read");
+        assert_eq!(written, CHUNK as u64, "one chunk written");
+    }
+}
