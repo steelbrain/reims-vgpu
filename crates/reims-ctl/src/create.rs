@@ -3826,4 +3826,99 @@ esac
         assert_eq!(e, crate::host::UNSUPPORTED);
         assert!(!dir.exists());
     }
+
+    /// On Linux the qemu-img a copy runs ([`convert_told`]) ends when reims-ctl is killed
+    /// (SIGKILL) while it copies: one left running would go on writing a copy no start takes,
+    /// holding its source's lock, so that the next start's QEMU could not lock the disk. The test
+    /// runs itself again as that reims-ctl, copying 32 MiB at the 1 MiB/s `-r` sets, kills it once
+    /// its qemu-img runs, and gives that qemu-img 10 s to end.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_s_qemu_img_ends_when_reims_ctl_is_killed() {
+        const DIR: &str = "REIMS_CTL_TEST_KILLED_COPY_DIR";
+        const IMG: &str = "REIMS_CTL_TEST_KILLED_COPY_IMG";
+        if let (Some(dir), Some(img)) = (std::env::var_os(DIR), std::env::var_os(IMG)) {
+            // The reims-ctl the test kills: it copies until then.
+            let dir = PathBuf::from(dir);
+            let args = ["convert", "-p", "-f", "raw", "-O", "qcow2", "-r", "1M"];
+            let (src, dst) = (dir.join("src.raw"), dir.join("copy.qcow2"));
+            let _ = convert_told(
+                Path::new(&img),
+                &args,
+                &src,
+                &dst,
+                "copying",
+                "",
+                &mut |_| {},
+                None,
+            );
+            return;
+        }
+        // A process's command, and its fields from the state on (state, parent, ..., the start
+        // time 19th), from /proc/PID/stat, whose command may hold spaces and parentheses.
+        fn stat(pid: u32) -> Option<(String, Vec<String>)> {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let (head, rest) = stat.rsplit_once(") ")?;
+            let comm = head.split_once(" (")?.1.to_string();
+            Some((comm, rest.split(' ').map(str::to_string).collect()))
+        }
+        let test = "a_copy_s_qemu_img_ends_when_reims_ctl_is_killed";
+        let env = crate::testenv::Env::new("killed-copy");
+        let Some(img) = crate::testenv::qemu_img_for(&env, test) else {
+            return;
+        };
+        // Not zeros, which a copy skips: half a minute at 1 MiB/s.
+        let bytes: Vec<u8> = (0..32u32 << 20).map(|i| (i % 251) as u8 | 1).collect();
+        std::fs::write(env.root.join("src.raw"), bytes).unwrap();
+        let name = format!("create::tests::{test}");
+        let mut reims_ctl = Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--test-threads=1"])
+            .env(DIR, &env.root)
+            .env(IMG, &img)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let me = reims_ctl.id().to_string();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = 'found: loop {
+            for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+                let pid: u32 = entry.file_name().to_string_lossy().parse().unwrap_or(0);
+                let Some((comm, fields)) = stat(pid) else {
+                    continue;
+                };
+                if comm == "qemu-img" && fields[1] == me {
+                    break 'found pid;
+                }
+            }
+            if let Some(status) = reims_ctl.try_wait().unwrap() {
+                panic!("the copying reims-ctl ended first, {status}");
+            }
+            if Instant::now() >= deadline {
+                let _ = reims_ctl.kill();
+                panic!("its qemu-img did not start in 10 s");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let started = stat(pid).expect("its qemu-img runs").1[19].clone();
+        // SIGKILL, as a crash or `kill -9` ends reims-ctl.
+        reims_ctl.kill().unwrap();
+        reims_ctl.wait().unwrap();
+        // It runs while its pid is still its own (the same start time) and it is no zombie.
+        let runs = || match stat(pid) {
+            Some((_, f)) => f[19] == started && f[0] != "Z" && f[0] != "X",
+            None => false,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runs() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let ran_on = runs();
+        if ran_on {
+            // SAFETY: kill(2) on the pid of the qemu-img this test started.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        assert!(!ran_on, "qemu-img {pid} ran on after reims-ctl was killed");
+    }
 }
