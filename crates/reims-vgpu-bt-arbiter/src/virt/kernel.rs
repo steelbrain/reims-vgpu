@@ -50,11 +50,12 @@ pub fn answer(
         // Write Authentication Enable, Write Class of Device, Write Voice Setting, Write Current
         // IAC LAP, Write Inquiry Scan Type, Write Inquiry Mode, Write Page Scan Type, Write
         // Extended Inquiry Response, Set Controller To Host Flow Control, Host Buffer Size, Write
-        // Default Link Policy Settings; and LE Set Host Feature.
+        // Default Link Policy Settings, Write Synchronous Flow Control Enable (which the kernel
+        // sends a controller on /dev/vhci, whose driver sets HCI_QUIRK_SYNC_FLOWCTL_SUPPORTED);
+        // and LE Set Host Feature.
         0x0c05 | 0x0c13 | 0x0c16 | 0x0c18 | 0x0c1a | 0x0c1c | 0x0c1e | 0x0c20 | 0x0c24 | 0x0c26
-        | 0x0c3a | 0x0c43 | 0x0c45 | 0x0c47 | 0x0c52 | 0x0c31 | 0x0c33 | 0x080f | 0x2074 => {
-            complete(&[0])
-        }
+        | 0x0c3a | 0x0c43 | 0x0c45 | 0x0c47 | 0x0c52 | 0x0c31 | 0x0c33 | 0x0c2f | 0x080f
+        | 0x2074 => complete(&[0]),
         // Read Local Name.
         0x0c14 => {
             let mut r = vec![0];

@@ -368,6 +368,7 @@ fn the_radio_answers_the_kernel_and_records_the_rest() {
         (0x2060, 7),   // hci_rp_le_read_buffer_size_v2
         (0x0c05, 1),
         (0x0c13, 1),
+        (0x0c2f, 1), // Write Synchronous Flow Control Enable: the kernel sends it to a vhci R
     ];
     for &(op, len) in cases {
         r.input(&guest::command(op, &[0]));
