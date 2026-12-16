@@ -16294,49 +16294,114 @@ lacks {part}"
         assert!(cb.error().is_none(), "{:?}", cb.error());
     }
 
-    /// On the rt platform, a tiled texture of more than one level of a format rt makes no such
-    /// levels of is made by the platform's own take and counted (`rt-tiled-levels-gap`), once a
-    /// make: an integer format (`RGBA8Uint`) and a block-compressed one (`BC1_RGBA`); of one
-    /// level, the integer one is made, and a filterable one (`BGRA8Unorm`) of more levels is made,
-    /// neither counted
+    /// On the rt platform, a tiled texture of more than one level of an integer format
+    /// (`RGBA8Uint`) is rt's tiled form, neither the platform's own take nor counted as a gap
+    /// (`rt-tiled-levels-gap`, `rt-tiled-takes`): level 0 reads the buffer's rows at its first
+    /// use, and each texel of a later level is the bottom-right one of the 2x2 of the level above
+    /// over it, as an AMD 5300M makes a tiled texture's integer levels (rt's
+    /// `Buffer::TILED_LEVELS_NOTE`; docs/graphics-kext/dgpu-oracle.md, Q11)
     #[test]
-    fn on_vulkan_rt_s_tiled_texture_of_levels_rt_makes_none_of_is_made_and_counted() {
-        use reims_vgpu_vulkan::rt_platform::buffer::TILED_LEVELS_GAP_CODE;
-        let before = count_of(TILED_LEVELS_GAP_CODE);
-        let gaps = tiled_levels_by_format::<reims_vgpu_vulkan::RtPlatform>();
-        assert_eq!(count_of(TILED_LEVELS_GAP_CODE) - before, gaps);
+    fn on_vulkan_rt_s_tiled_texture_of_integer_levels_takes_each_2x2_s_bottom_right_texel() {
+        const RGBA8_UINT: u32 = 73;
+        let before = tiled_gaps_and_takes();
+        let [first, second, third] = tiled_levels_read::<reims_vgpu_vulkan::RtPlatform>(RGBA8_UINT);
+        assert_eq!(tiled_gaps_and_takes(), before, "a gap or a take");
+        let rows = |x, y| tiled_texel(x, y, 0x5a);
+        assert_eq!(first, tiled_level(0, &rows), "level 0");
+        let picked = |x, y| rows(2 * x + 1, 2 * y + 1);
+        assert_eq!(second, tiled_level(1, &picked), "level 1");
+        let picked_twice = |x, y| rows(4 * x + 3, 4 * y + 3);
+        assert_eq!(third, tiled_level(2, &picked_twice), "level 2");
     }
 
-    /// On `P`, through the decoder, tiled textures of [`TILED_RECORD`] over a Shared buffer, each
-    /// made: of `RGBA8Uint` (73) and `BC1_RGBA` (130) of [`TILED_LEVELS`] levels, of levels rt makes
-    /// none of; of `RGBA8Uint` of one level and `BGRA8Unorm` (80) of [`TILED_LEVELS`]. Answers how
-    /// many were of levels rt makes none of.
-    fn tiled_levels_by_format<P: crate::platform::ApiPlatform>() -> u64 {
-        const RGBA8_UINT: u32 = 73;
-        const BC1_RGBA: u32 = 130;
-        const BGRA8_UNORM: u32 = 80;
-        let cases = [
-            (RGBA8_UINT, TILED_LEVELS, true),
-            (BC1_RGBA, TILED_LEVELS, true),
-            (RGBA8_UINT, 1, false),
-            (BGRA8_UNORM, TILED_LEVELS, false),
-        ];
+    /// On the rt platform, a tiled texture of more than one level of `RGB9E5Float` is rt's tiled
+    /// form, neither the platform's own take nor counted as a gap: level 0 reads the buffer's rows
+    /// at its first use, and every later level is zero, as an AMD 5300M leaves them (rt's
+    /// `Buffer::TILED_LEVELS_NOTE`)
+    #[test]
+    fn on_vulkan_rt_s_tiled_texture_of_rgb9e5_levels_is_zero_past_its_first() {
+        const RGB9E5_FLOAT: u32 = 93;
+        let before = tiled_gaps_and_takes();
+        let [first, second, third] =
+            tiled_levels_read::<reims_vgpu_vulkan::RtPlatform>(RGB9E5_FLOAT);
+        assert_eq!(tiled_gaps_and_takes(), before, "a gap or a take");
+        assert_eq!(first, tiled_level(0, &|x, y| tiled_texel(x, y, 0x5a)), "level 0");
+        assert_eq!(second, tiled_level(1, &|_, _| [0; 4]), "level 1");
+        assert_eq!(third, tiled_level(2, &|_, _| [0; 4]), "level 2");
+    }
+
+    /// The counts of `rt-tiled-levels-gap` and `rt-tiled-takes`.
+    fn tiled_gaps_and_takes() -> [u64; 2] {
+        use reims_vgpu_vulkan::rt_platform::buffer::TILED_LEVELS_GAP_CODE;
+        use reims_vgpu_vulkan::rt_platform::tiled::TAKES_CODE;
+        [count_of(TILED_LEVELS_GAP_CODE), count_of(TAKES_CODE)]
+    }
+
+    /// Level `level` of a texture of [`TILED_SIZE`] whose texel at (`x`, `y`) of that level is
+    /// `texel(x, y)`: packed rows of 4-byte texels.
+    fn tiled_level(level: u32, texel: &dyn Fn(u64, u64) -> [u8; 4]) -> Vec<u8> {
+        let side = (TILED_SIZE >> level).max(1);
+        (0..side * side)
+            .flat_map(|i| texel(i % side, i / side))
+            .collect()
+    }
+
+    /// On `P`, through the decoder, a texture of `format`, 4 bytes a texel, of [`TILED_LEVELS`]
+    /// levels with [`TILED_RECORD`], object 11, over object 10, a Shared buffer, rows
+    /// [`TILED_ROW`] apart, made; then the CPU writes the rows of [`tiled_texel`]'s seed 0x5a, and
+    /// blits read levels 0, 1 and 2. Answers the three reads, packed rows.
+    fn tiled_levels_read<P: crate::platform::ApiPlatform>(format: u32) -> [Vec<u8>; 3] {
         let (mut dec, device) = surface_decoder::<P>();
         buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
-        for (n, (format, levels, _)) in (20..).zip(cases) {
+        let desc = RgfxTextureDescriptor {
+            mipmap_level_count: TILED_LEVELS,
+            ..surface_desc(format, (TILED_SIZE, TILED_SIZE))
+        };
+        let m = from_buffer_message(11, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
+        assert_eq!(dec.decode(&device, &m).unwrap(), Ok(()), "format {format}");
+        tiled_write_rows(&dec, |x, y| tiled_texel(x, y, 0x5a));
+        let queue = device.new_command_queue().unwrap();
+        tiled_read(&dec, &device, &queue, [0, 1, 2])
+    }
+
+    /// On the rt platform, a tiled texture of a block-compressed format (`BC1_RGBA`), of one level
+    /// or more, is nil, counted as Metal's refusal (`rt-refused-metal`), as Metal's validation ends
+    /// its make (rt's `Refusal::BufferTextureFormat`), and never the platform's own take
+    #[test]
+    fn on_vulkan_rt_s_compressed_tiled_texture_is_refused_as_metal_s() {
+        const BC1_RGBA: u32 = 130;
+        let counts = || {
+            let [gaps, takes] = tiled_gaps_and_takes();
+            [count_of("rt-refused-metal"), gaps, takes]
+        };
+        let before = counts();
+        let cases = [(BC1_RGBA, TILED_LEVELS), (BC1_RGBA, 1)];
+        tiled_refused::<reims_vgpu_vulkan::RtPlatform>(&cases);
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [cases.len() as u64, 0, 0]);
+    }
+
+    /// On `P`, through the decoder, a texture of each `(format, levels)` of `cases` with
+    /// [`TILED_RECORD`] over a Shared buffer, rows [`TILED_ROW`] apart, each refused.
+    fn tiled_refused<P: crate::platform::ApiPlatform>(cases: &[(u32, u32)]) {
+        let (mut dec, device) = surface_decoder::<P>();
+        buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
+        for (n, &(format, levels)) in (20..).zip(cases) {
             let desc = RgfxTextureDescriptor {
                 mipmap_level_count: levels,
                 ..surface_desc(format, (TILED_SIZE, TILED_SIZE))
             };
             let m = from_buffer_message(n, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
             let answer = dec.decode(&device, &m).unwrap();
-            assert_eq!(answer, Ok(()), "format {format}, {levels} levels");
+            let what = format!("format {format}, {levels} levels");
+            assert_eq!(answer, Err(DecodeError::Refused), "{what}");
+            assert!(dec.object(context_obj(n)).is_none(), "{what}");
         }
-        cases.iter().filter(|&&(_, _, gap)| gap).count() as u64
     }
 
     /// On the rt platform, a tiled texture of more than one level of a format rt makes no such
-    /// levels of (`RGBA8Uint`), whose create is not answered (the guest's driver took no
+    /// levels of (`BGR10_XR`, which every device holds through a conversion its blits do not
+    /// filter: `Gap::MipmapFilter`), whose create is not answered (the guest's driver took no
     /// `SURFACE_HOLD`, as on every host whose GPU's memory is its own), is made by the platform's
     /// own take, counted (`rt-tiled-levels-gap`): its level 0 reads the buffer's rows at its
     /// first use, a CPU write with no call reaches it not, and it reads them again at its first
@@ -16358,7 +16423,7 @@ lacks {part}"
         assert_eq!(r[2], rows(0x3c), "level 0 after the message");
     }
 
-    /// On `P`, through a decoder whose guest's driver took no `SURFACE_HOLD`, an `RGBA8Uint`
+    /// On `P`, through a decoder whose guest's driver took no `SURFACE_HOLD`, a `BGR10_XR`
     /// texture of [`TILED_LEVELS`] levels with [`TILED_RECORD`], object 11, over object 10, a
     /// Shared buffer, rows [`TILED_ROW`] apart, its create not answered; then, in order: the CPU
     /// writes the rows of [`tiled_texel`]'s seed 0x5a, and a blit reads level 0; the CPU writes
@@ -16366,12 +16431,12 @@ lacks {part}"
     /// `TEXTURE_DID_MODIFY_DATA` of the texture, the CPU writes the rows of seed 0x3c, and a blit
     /// reads it once more. Answers the three reads, packed rows.
     fn tiled_gap_level_0<P: crate::platform::ApiPlatform>() -> [Vec<u8>; 3] {
-        const RGBA8_UINT: u32 = 73;
+        const BGR10_XR: u32 = 554;
         let (mut dec, device) = surface_decoder::<P>();
         buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
         let desc = RgfxTextureDescriptor {
             mipmap_level_count: TILED_LEVELS,
-            ..surface_desc(RGBA8_UINT, (TILED_SIZE, TILED_SIZE))
+            ..surface_desc(BGR10_XR, (TILED_SIZE, TILED_SIZE))
         };
         let m = from_buffer_message(11, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
         assert!(!dec.surface_hold_taken(), "the hold is taken");

@@ -209,16 +209,22 @@
 //! (`Buffer::new_tiled_texture`), of one level or more, an image of its own that takes the
 //! buffer's rows at its first use and again at the first use after each `didModifyData` or
 //! `replaceRegion:` of its first level, its other levels made from the first at each take, as the
-//! x86 Macs' tiled texture is. A GPU write into it stays in the image. rt makes one over a Shared
-//! buffer and over a Managed one with no device copy, and refuses one over any other, as Metal
-//! answers nil there; nil, counted under rt's kind, where rt refuses it. rt makes no tiled texture
-//! of more than one level of a format whose levels its blits do not make (`Gap::MipmapFilter`: an
-//! integer format, or one the device's blits do not filter) or of a format of other than one
-//! colour texel an element (`Gap::TextureOverBuffer`: a block-compressed, depth or stencil one
-//! among them), which the x86 Macs make: the platform makes each such one by its own take, of
-//! level 0 alone, its later levels not made (`super::tiled`), counted as [`TILED_LEVELS_GAP_CODE`]
-//! ([`tiled_levels_gap`]). A tiled texture of more than one level is made only of rows Metal
-//! takes (`tiled::bad_layout`): any other is nil, counted as Metal's refusal.
+//! x86 Macs' tiled texture is: a filterable format's by the device's linear filter, an integer
+//! format's each the bottom-right texel of the 2x2 above it, and `RGB9E5Float`'s zero, where
+//! Metal's GPUs make integer and `RGB9E5Float` levels each its own way (rt's
+//! `Buffer::TILED_LEVELS_NOTE`). A GPU write into it stays in the image. rt makes one over a
+//! Shared buffer and over a Managed one with no device copy, and refuses one over any other, as
+//! Metal answers nil there; nil, counted under rt's kind, where rt refuses it. A block-compressed,
+//! depth or stencil format is Metal's refusal at any level count, as Metal's validation ends the
+//! make (rt's `Refusal::BufferTextureFormat`): nil, counted as Metal's refusal. rt makes no tiled
+//! texture of more than one level of a format whose levels its blits do not make on the device
+//! (`Gap::MipmapFilter`: an integer format whose blits the device does not take, a float one it
+//! does not filter, or one the image holds through a conversion) or of a shape it makes none over
+//! a buffer of (`Gap::TextureOverBuffer`), which the x86 Macs make: the platform makes each such
+//! one by its own take, of level 0 alone, its later levels not made (`super::tiled`), counted as
+//! [`TILED_LEVELS_GAP_CODE`] ([`tiled_levels_gap`]). A tiled texture of more than one level is
+//! made only of rows Metal takes (`tiled::bad_layout`): any other is nil, counted as Metal's
+//! refusal.
 //!
 //! **Linear textures** (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`): the
 //! texture over the bytes `newTextureWithDescriptor:offset:bytesPerRow:` makes, of a shape rt makes
@@ -330,12 +336,11 @@ pub const DEFERRED_REFUSED_CODE: &str = "rt-deferred-buffers-refused";
 /// refusal ([`RtBuffer::rt`]), not ahead of it, counted per buffer.
 pub const DEFERRED_ON_USE_CODE: &str = "rt-deferred-buffers-made-on-use";
 
-/// The code of a tiled texture of more than one level that rt makes none of for its format
+/// The code of a tiled texture of more than one level that rt makes none of
 /// (`Gap::TextureOverBuffer`, `Gap::MipmapFilter`; the module's docs, "Tiled textures"), counted
-/// per make: an integer, unfilterable or block-compressed multi-level tiled make is the
-/// platform's own take of level 0 alone (`super::tiled`), its later levels not made, where the
-/// x86 Macs make every level, until the runtime makes such levels. The process's first such make
-/// logs a line with the format, its kind and the gap.
+/// per make: such a make is the platform's own take of level 0 alone (`super::tiled`), its later
+/// levels not made, where the x86 Macs make every level. The process's first such make logs a
+/// line with the format, its kind and the gap.
 pub const TILED_LEVELS_GAP_CODE: &str = "rt-tiled-levels-gap";
 
 /// The code of a deferred buffer that went with its memory never made, counted per buffer.
