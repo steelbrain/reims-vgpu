@@ -525,7 +525,10 @@ removed, all of it, and a changed length started the part over without end.
 
 An outage, the network down, the CDN out of reach, or the CDN answering 5xx or 429 (asking for
 fewer requests), is waited out: the next try comes after a wait that doubles from 2 s to 30 s,
-each wait said, until bytes come again or the download is stopped. What waiting doesn't end
+until bytes come again or the download is stopped. Each wait is said with what failed and how
+long the outage has lasted, from the start of its first failed try, so the log of a run no one
+watched reads plainly (`the download is waiting out an outage that has lasted 2 min 5 s (...):
+trying again in 30 s`). What waiting doesn't end
 ends the download at once: a refusal of the file (another 4xx, 403, 404 or 410 among them),
 with its status, and a TLS certificate the client doesn't trust, which a host answering in the
 CDN's place shows as well as a CDN whose certificate is wrong; before, a 429 ended the download

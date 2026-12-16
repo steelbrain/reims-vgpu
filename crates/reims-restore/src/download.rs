@@ -29,10 +29,10 @@
 //! the space the rest of the file takes: the length Apple's CDN answers, less what is there. It
 //! waits out an outage, the network down, the CDN out of reach, or the CDN answering 5xx or 429
 //! (asking for fewer requests): it tries again after a wait that doubles from 2 s to 30 s, saying
-//! each, until bytes come again or it is stopped (`OUTAGE`). What waiting doesn't end ends it at
-//! once: a refusal of the file (another 4xx, 403, 404 or 410 among them) with its status, and a
-//! certificate the client doesn't trust (`is_bad_certificate`). A request that fails otherwise
-//! ends it after `TRIES` in a row.
+//! each with what failed and how long the outage has lasted, until bytes come again or it is
+//! stopped (`OUTAGE`). What waiting doesn't end ends it at once: a refusal of the file (another
+//! 4xx, 403, 404 or 410 among them) with its status, and a certificate the client doesn't trust
+//! (`is_bad_certificate`). A request that fails otherwise ends it after `TRIES` in a row.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -120,8 +120,9 @@ fn download_with(
     let what = format!("Downloading macOS {} ({})", e.version, e.build);
     events(Event::Step(what.clone()));
 
-    let (total, mut validator) = length(client, &e.url, &mut |outages, err| {
-        wait_out(outages, err, events, cancel)
+    let mut at_length = Outage::default();
+    let (total, mut validator) = length(client, &e.url, &mut |began, err| {
+        wait_out(&mut at_length, began, err, events, cancel)
     })?;
     let mut part = match std::fs::metadata(&part_path) {
         Ok(m) if m.len() > total => {
@@ -162,22 +163,23 @@ fn download_with(
         );
     }
     let mut buf = vec![0u8; 1 << 20];
-    let (mut tries, mut outages) = (0, 0);
+    let (mut tries, mut outage) = (0, Outage::default());
     while have < total {
         ensure!(!cancel.load(Ordering::SeqCst), "the download was stopped");
         // A request that continues the part is bound to the file its bytes came from.
         let bound = validator.as_deref().filter(|_| have > 0);
+        let began = Instant::now();
         let answer = client.get_if(&e.url, Some(&format!("bytes={have}-")), bound);
         let mut r = match answer {
             Ok((_, r)) if is_outage_status(r.status().as_u16()) => {
                 let err = anyhow::anyhow!("Apple's CDN answered {}", r.status());
-                wait_out(&mut outages, err, events, cancel)?;
+                wait_out(&mut outage, began, err, events, cancel)?;
                 continue;
             }
             Ok((_, r)) => r,
             Err(err) if is_bad_certificate(&err) => return Err(err.context(BAD_CERTIFICATE)),
             Err(err) if is_outage(&err) => {
-                wait_out(&mut outages, err, events, cancel)?;
+                wait_out(&mut outage, began, err, events, cancel)?;
                 continue;
             }
             Err(err) if is_network(&err) => {
@@ -227,6 +229,8 @@ fn download_with(
         // ureq ends a body read at its limit with an error, not its end (ureq 3.5.1): the file
         // is whole when `have` reaches `total`, whichever the read answered.
         let mut body = r.body_mut().with_config().limit(total - have).reader();
+        // where an outage that cuts the body short began: at its last bytes
+        let mut last = began;
         let read = loop {
             if cancel.load(Ordering::SeqCst) {
                 part.flush()?;
@@ -241,7 +245,7 @@ fn download_with(
                 .with_context(|| format!("write {}", part_path.display()))?;
             hash.update(&buf[..n]);
             have += n as u64;
-            (tries, outages) = (0, 0);
+            (tries, outage, last) = (0, Outage::default(), Instant::now());
             events(Event::Progress {
                 what: what.clone(),
                 done: have,
@@ -256,7 +260,7 @@ fn download_with(
             Err(err) => anyhow::Error::from(err),
             Ok(()) => anyhow::anyhow!("Apple's CDN ended the IPSW at {have} of {total} bytes"),
         };
-        wait_out(&mut outages, err, events, cancel)?;
+        wait_out(&mut outage, last, err, events, cancel)?;
     }
     part.sync_all()?;
     drop(part);
@@ -286,19 +290,20 @@ fn download_with(
 
 /// The length of the file at `url`, from a request for its first byte, and its validator
 /// ([`validator_of`]). A try that meets an outage ([`is_outage`], or a 5xx or 429) goes to
-/// `outage`, with the count of such tries in a row, which waits or gives up.
+/// `outage`, with when the try began, which waits or gives up.
 fn length(
     client: &Client,
     url: &str,
-    outage: &mut dyn FnMut(&mut u32, anyhow::Error) -> Result<()>,
+    outage: &mut dyn FnMut(Instant, anyhow::Error) -> Result<()>,
 ) -> Result<(u64, Option<String>)> {
-    let (mut tries, mut outages) = (0, 0);
+    let mut tries = 0;
     loop {
+        let began = Instant::now();
         let (_, r) = match client.get(url, Some("bytes=0-0")) {
             Ok(a) => a,
             Err(err) if is_bad_certificate(&err) => return Err(err.context(BAD_CERTIFICATE)),
             Err(err) if is_outage(&err) => {
-                outage(&mut outages, err)?;
+                outage(began, err)?;
                 continue;
             }
             Err(err) if is_network(&err) => {
@@ -313,7 +318,7 @@ fn length(
                 .map(|c| c.2),
             200 => header(&r, "content-length").and_then(|v| v.parse().ok()),
             s if is_outage_status(s) => {
-                outage(&mut outages, anyhow::anyhow!("Apple's CDN answered {s}"))?;
+                outage(began, anyhow::anyhow!("Apple's CDN answered {s}"))?;
                 continue;
             }
             s => bail!("Apple's CDN answered {s} for {url}"),
@@ -404,7 +409,8 @@ pub fn remaining(client: &Client, e: &Entry, dir: &Path) -> Result<(u64, u64)> {
         return Ok((m.len(), m.len()));
     }
     let have = std::fs::metadata(dir.join(format!("{name}.part"))).map_or(0, |m| m.len());
-    let (total, now) = length(client, &e.url, &mut retry)?;
+    let mut tries = 0;
+    let (total, now) = length(client, &e.url, &mut |_, err| retry(&mut tries, err))?;
     let kept = kept_validator(&validator_path(dir, name));
     // a part longer than the file, or of another file, is started over
     let stale = have > total || another(kept.as_deref(), now.as_deref());
@@ -526,20 +532,32 @@ fn is_outage_error(e: &ureq::Error) -> bool {
     )
 }
 
-/// Waits out the outage `err` shows, the `outages`-th try in a row to meet one: [`OUTAGE`]'s
-/// first wait, doubled at each such try to its longest, said as a note. Ends the download where
-/// it is stopped meanwhile.
+/// An outage a download is waiting out: the tries in a row that met it, and when the first of
+/// them began.
+#[derive(Default)]
+struct Outage {
+    tries: u32,
+    since: Option<Instant>,
+}
+
+/// Waits out the outage `err` shows, met by a try that began at `began`: [`OUTAGE`]'s first
+/// wait, doubled at each try in a row that meets it to its longest, said as a note with what
+/// failed and how long the outage has lasted, from the start of its first try. Ends the
+/// download where it is stopped meanwhile.
 fn wait_out(
-    outages: &mut u32,
+    outage: &mut Outage,
+    began: Instant,
     err: anyhow::Error,
     events: &mut dyn FnMut(Event),
     cancel: &AtomicBool,
 ) -> Result<()> {
-    *outages += 1;
-    let doubled = OUTAGE.first.saturating_mul(1 << (*outages - 1).min(16));
+    outage.tries += 1;
+    let since = *outage.since.get_or_insert(began);
+    let doubled = OUTAGE.first.saturating_mul(1 << (outage.tries - 1).min(16));
     let wait = doubled.min(OUTAGE.longest);
     events(Event::Note(format!(
-        "the download is waiting out an outage ({err:#}): trying again in {} s",
+        "the download is waiting out an outage that has lasted {} ({err:#}): trying again in {} s",
+        lasted(since.elapsed()),
         wait.as_secs()
     )));
     let until = Instant::now() + wait;
@@ -550,6 +568,16 @@ fn wait_out(
             return Ok(());
         }
         std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
+}
+
+/// `d` as a log reads it plainly: seconds, then minutes and seconds, then hours and minutes.
+fn lasted(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min {} s", s / 60, s % 60),
+        _ => format!("{} h {} min", s / 3600, s / 60 % 60),
     }
 }
 
@@ -1394,6 +1422,17 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
             "\"a\"\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An outage's length reads plainly at each scale.
+    #[test]
+    fn an_outages_length_reads_plainly() {
+        let said = |s| lasted(Duration::from_secs(s));
+        assert_eq!(said(0), "0 s");
+        assert_eq!(said(59), "59 s");
+        assert_eq!(said(125), "2 min 5 s");
+        assert_eq!(said(3600), "1 h 0 min");
+        assert_eq!(said(7_380), "2 h 3 min");
     }
 
     /// A file whose SHA-1 isn't Apple's is removed, and the error says so.
