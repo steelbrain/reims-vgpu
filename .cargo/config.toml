@@ -21,3 +21,14 @@ rustflags = ["-Zthreads=0"]
 
 [profile.release]
 rustflags = ["-Zthreads=0"]
+
+# aes 0.8's ARMv8 backend on every aarch64 build: the CPU's AES instructions, chosen at run time,
+# with its software backend kept for a CPU without them. aea-tools decrypts an IPSW's encrypted
+# images with aes 0.8 (crates/reims-ctl's and crates/reims-restore's workspaces; this one links
+# no aes), which builds only its software backend on aarch64 without `--cfg aes_armv8`. aes 0.9,
+# which those workspaces also link, reads no such flag and takes the instructions by itself.
+# Cargo reads this file for those workspaces too, from a build in this checkout: install-ctl.sh's
+# `cargo install` runs at its root. Target rustflags give way to RUSTFLAGS and
+# CARGO_ENCODED_RUSTFLAGS in the environment, and the profile rustflags above add to them.
+[target.'cfg(target_arch = "aarch64")']
+rustflags = ["--cfg", "aes_armv8"]
