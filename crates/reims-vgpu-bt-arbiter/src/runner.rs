@@ -7,6 +7,18 @@
 //! [`RANDOM_SOURCE`]. Where that source cannot be read, counted ([`RANDOM_UNREAD`]), the runner
 //! reads it no more, and the arbiter makes no bridge, as its own count says.
 //!
+//! The arbiter's records of whose each peer's key is ([`crate::records`]) are kept in the file
+//! [`Ends::records`] names, where one is given, so that a guest's pairings outlive A. At its
+//! start the runner loads them from it. Where the file is absent, or could not be read as
+//! records, counted ([`RECORDS_REPLACED`]), new records, hashing under a key of 16 random bytes,
+//! take their place and are saved at once; where no random bytes came for them, counted
+//! ([`RECORDS_UNKEPT`]), the records are kept for this run alone, in no file. After each turn
+//! that changed them, and as A dies, the runner saves them whole: to a new file beside the old,
+//! which only the service's user may read or write, synced, renamed over the old, and its
+//! directory synced, so that a crash or a power cut leaves the old records or the new. A save
+//! that fails is counted ([`RECORDS_UNSAVED`]) and made again at their next change. The records
+//! hold the guests' and the shared link keys whole: none of the file's bytes is ever logged.
+//!
 //! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
 //! as the guest's controller model connects ([`Ends::guests`]), its model's first command
 //! naming the guest's identity ([`Arbiter::attach_guest`]):
@@ -45,13 +57,16 @@
 //! A write to an end whose peer closed fails with EPIPE where SIGPIPE is ignored, as the Rust
 //! runtime ignores it in every Rust program.
 
-use std::fs::File;
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::arbiter::{Arbiter, End};
+use crate::records::Records;
 
 /// The most bytes one read takes from an end: one of the longest H4 packets (an ACL packet's
 /// kind byte, 4-byte header and 65535-byte payload: volume 4, part E, 5.4.2).
@@ -77,6 +92,17 @@ pub const RANDOM_SOURCE: &str = "/dev/urandom";
 /// no more.
 pub const RANDOM_UNREAD: &str = "the random source could not be read: no random bytes after";
 
+/// The kind counted where the records' file could not be read as records: new records replace
+/// it.
+pub const RECORDS_REPLACED: &str = "the records' file could not be read as records: replaced";
+
+/// The kind counted where no random bytes came for new records: they are kept in no file.
+pub const RECORDS_UNKEPT: &str = "no random bytes for new records: kept for this run alone";
+
+/// The kind counted where the records could not be saved: they are saved again at their next
+/// change.
+pub const RECORDS_UNSAVED: &str = "the records could not be saved: tried again at the next change";
+
 /// Why the runner ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Death {
@@ -98,6 +124,9 @@ pub struct Ends {
     pub host: OwnedFd,
     /// The guests' listening socket: each guest's stream is G's end in turn.
     pub guests: UnixListener,
+    /// The file the arbiter's records are kept in from run to run, where one is given; else
+    /// they are kept for this run alone.
+    pub records: Option<PathBuf>,
 }
 
 /// One end: its file while it is open, and the packet being written to it, with how much of it
@@ -173,7 +202,29 @@ impl Port {
 
 /// Runs `a` over `ends` until A dies: see the module's documentation. Err where poll itself
 /// failed, or the guests' socket did.
-pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
+pub fn run(a: &mut Arbiter, mut ends: Ends, stop: OwnedFd) -> io::Result<Death> {
+    let mut random = File::open(RANDOM_SOURCE).ok();
+    if random.is_none() {
+        a.note(RANDOM_UNREAD);
+    }
+    let records = ends.records.take();
+    let records = records.filter(|path| load_records(a, path, random.as_mut()));
+    let death = turns(a, ends, stop, &mut random, records.as_deref());
+    if let Some(path) = records.as_deref() {
+        save_records(a, path);
+    }
+    death
+}
+
+/// The runner's turns over `ends` until A dies, `random` the random source while it can be
+/// read, and `records` the records' file where they are kept in one: see [`run`].
+fn turns(
+    a: &mut Arbiter,
+    ends: Ends,
+    stop: OwnedFd,
+    random: &mut Option<File>,
+    records: Option<&Path>,
+) -> io::Result<Death> {
     let start = origin();
     let guests = ends.guests;
     guests.set_nonblocking(true)?;
@@ -183,10 +234,6 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
         Port::new(End::Guest, None)?,
     ];
     let mut buf = vec![0u8; READ_BYTES];
-    let mut random = File::open(RANDOM_SOURCE).ok();
-    if random.is_none() {
-        a.note(RANDOM_UNREAD);
-    }
     loop {
         if let Some(why) = a.refused() {
             return Ok(Death::Refused(why));
@@ -195,7 +242,10 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
             && feed_random(a, source).is_err()
         {
             a.note(RANDOM_UNREAD);
-            random = None;
+            *random = None;
+        }
+        if let Some(path) = records {
+            save_records(a, path);
         }
         for port in &mut ports {
             if port.flush(a).is_err() {
@@ -290,6 +340,65 @@ pub(crate) fn feed_random(a: &mut Arbiter, source: &mut impl Read) -> io::Result
     source.read_exact(&mut bytes)?;
     a.give_random(&bytes);
     Ok(())
+}
+
+/// Loads `a`'s records from the file at `path`, at the runner's start. Where the file is absent,
+/// or could not be read as records (counted), new records made from 16 of `random`'s bytes take
+/// their place and are saved at once. False where no random bytes came for them, counted: the
+/// records are then kept for this run alone.
+fn load_records(a: &mut Arbiter, path: &Path, random: Option<&mut impl Read>) -> bool {
+    match fs::read(path) {
+        Ok(bytes) => {
+            if let Ok(records) = Records::from_bytes(&bytes) {
+                a.load_records(records);
+                return true;
+            }
+            a.note(RECORDS_REPLACED);
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) => a.note(RECORDS_REPLACED),
+    }
+    let mut seed = [0u8; 16];
+    if random.is_none_or(|source| source.read_exact(&mut seed).is_err()) {
+        a.note(RECORDS_UNKEPT);
+        return false;
+    }
+    a.load_records(Records::new(seed));
+    if write_records(path, &a.records().to_bytes()).is_err() {
+        a.note(RECORDS_UNSAVED);
+    }
+    true
+}
+
+/// Saves `a`'s records to the file at `path` where they changed since the last save. A save that
+/// fails is counted, and made again at their next change.
+fn save_records(a: &mut Arbiter, path: &Path) {
+    if let Some(bytes) = a.records_to_save()
+        && write_records(path, &bytes).is_err()
+    {
+        a.note(RECORDS_UNSAVED);
+    }
+}
+
+/// Writes `bytes` over the file at `path`, whole or not at all: to a new file beside it, which
+/// only its owner may read or write, synced, then renamed over it, and its directory synced.
+fn write_records(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".new");
+    let new = PathBuf::from(name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&new)?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&new, path)?;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    File::open(dir.unwrap_or(Path::new(".")))?.sync_all()
 }
 
 /// A guest connected: its stream is G's end where no guest is attached, else it closes,

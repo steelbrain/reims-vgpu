@@ -8,8 +8,11 @@
 //! (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`, whose directory must exist). It then runs
 //! until A dies (R8): R gone or refused, or a signal, whose default action ends the process and
 //! so closes its ends. It needs CAP_NET_ADMIN, for R's bind, and read and write on /dev/vhci.
-//! Its lines go to stderr: what it took, the first of each kind of degradation, and every count
-//! at its end. It runs on Linux hosts alone.
+//! It keeps the records of whose each classic peer's key is in the file `classic-keys` in its
+//! state directory, the first that STATE_DIRECTORY names (systemd's StateDirectory=), and
+//! where it is given none, for the run alone (`reims_vgpu_bt_arbiter::runner`). Its lines go to
+//! stderr: what it took, the first of each kind of degradation, and every count at its end. It
+//! runs on Linux hosts alone.
 
 #![cfg_attr(
     not(test),
@@ -49,6 +52,9 @@ mod linux {
 
     /// How the command line goes.
     const USAGE: &str = "usage: reims-vgpu-bt-arbiter --index N [--guests PATH]";
+
+    /// The records' file's name in the service's state directory.
+    const RECORDS: &str = "classic-keys";
 
     /// What the command line names: R's index and the guests' socket's path.
     struct Args {
@@ -132,11 +138,16 @@ mod linux {
         );
         // The stop end's other side lives as long as A runs: a signal or R ends it.
         let (stop, _held) = UnixStream::pair()?;
+        let records = records_file();
+        if records.is_none() {
+            log::info!("no state directory: key records kept for this run alone");
+        }
         let mut a = Arbiter::new(Config::default());
         let ends = Ends {
             real,
             host,
             guests: listener,
+            records,
         };
         let death = runner::run(&mut a, ends, stop.into());
         let _ = fs::remove_file(&args.guests);
@@ -144,6 +155,14 @@ mod linux {
             log::info!("{kind}: {n}");
         }
         death
+    }
+
+    /// The records' file in the service's state directory: the first directory of the list
+    /// STATE_DIRECTORY gives, where it gives one.
+    fn records_file() -> Option<PathBuf> {
+        let dirs = std::env::var_os("STATE_DIRECTORY")?;
+        let first = std::env::split_paths(&dirs).next()?;
+        (!first.as_os_str().is_empty()).then(|| first.join(RECORDS))
     }
 
     /// The guests' socket, listening at `path`, a stale socket there removed first.

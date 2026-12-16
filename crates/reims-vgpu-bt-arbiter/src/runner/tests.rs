@@ -8,6 +8,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,9 +19,13 @@ use std::time::{Duration, Instant};
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
 use reims_vgpu_wireless::bluetooth::sharing;
 
-use super::{Death, Ends, GUEST_CLOSED, GUEST_REFUSED, HOST_DOWN, RANDOM_UNREAD, run, write_out};
+use super::{
+    Death, Ends, GUEST_CLOSED, GUEST_REFUSED, HOST_DOWN, RANDOM_UNREAD, RECORDS_REPLACED,
+    RECORDS_UNSAVED, load_records, run, save_records, write_out,
+};
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci::{self, Command, Event};
+use crate::records::{LinkKey, Records, Shared};
 use crate::rig::Rig;
 use crate::virt::{Caps, Peer, Virt};
 
@@ -31,8 +36,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const KEYBOARD: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xc6];
 /// The guest's identity: a static random address.
 const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
-/// A peer over BR/EDR.
+/// Peers over BR/EDR.
 const HEADSET: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
+const SPEAKER: [u8; 6] = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26];
 
 /// A stack's side of its end: the stream, and the packets split from it.
 struct Side {
@@ -169,6 +175,35 @@ impl Drop for Socket {
     }
 }
 
+/// A directory of the test's own, removed with what it holds.
+struct Dir(PathBuf);
+
+/// The directories this process made.
+static DIRS: AtomicUsize = AtomicUsize::new(0);
+
+impl Dir {
+    /// A new, empty directory.
+    fn new() -> Dir {
+        let n = DIRS.fetch_add(1, Ordering::Relaxed);
+        let name = format!("rvg-bt-records-{}-{n}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
+        Dir(path)
+    }
+
+    /// The records' file's path in it.
+    fn records(&self) -> PathBuf {
+        self.0.join("classic-keys")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 impl Running {
     /// A guest connects.
     fn guest(&self) -> Side {
@@ -210,8 +245,13 @@ fn r_side(mut stream: UnixStream, mut virt: Virt, ended: mpsc::Sender<(usize, us
     let _ = ended.send((had, virt.links.len()));
 }
 
-/// A over R, `virt`, running.
+/// A over R, `virt`, running, its records kept for the run alone.
 fn start(virt: Virt) -> Running {
+    start_keeping(virt, None)
+}
+
+/// A over R, `virt`, running, its records kept in the file at `records` where one is given.
+fn start_keeping(virt: Virt, records: Option<PathBuf>) -> Running {
     let (a_real, r_real) = UnixStream::pair().unwrap();
     let (a_host, host) = UnixStream::pair().unwrap();
     let guests = Socket::new();
@@ -235,6 +275,7 @@ fn start(virt: Virt) -> Running {
                 real: a_real.into(),
                 host: a_host.into(),
                 guests: listener,
+                records,
             };
             let death = run(&mut a, ends, a_stop.into());
             (death, a)
@@ -484,4 +525,76 @@ fn a_packet_h_refuses_while_down_ends_its_probe_and_keeps_hs_end() {
     assert_eq!(rig.a.count(HOST_DOWN), 1);
     assert_eq!(rig.a.next_packet(End::Host), None);
     assert_eq!(rig.a.next_packet(End::Guest), Some(request));
+}
+
+/// The records' file is made at the runner's start where there is none, readable and writable
+/// by the service's user alone and holding the arbiter's new records, and the next run loads
+/// them from it.
+#[test]
+fn the_records_file_is_made_at_start_and_read_back_at_the_next() {
+    let dir = Dir::new();
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let t = start_keeping(r(), Some(dir.records()));
+        drop(t.stop);
+        let (death, a) = t.runner.join().unwrap();
+        assert_eq!(death.unwrap(), Death::Stopped);
+        assert_eq!(a.count(RECORDS_UNSAVED), 0);
+        held.push(a.records().clone());
+    }
+    let meta = std::fs::metadata(dir.records()).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let bytes = std::fs::read(dir.records()).unwrap();
+    assert_eq!(Records::from_bytes(&bytes).as_ref(), Ok(&held[0]));
+    assert_eq!(held[1], held[0], "the second run loaded them");
+}
+
+/// The guests' keys outlive A: a guest's claim with its key, and a key the guest and the host
+/// share with its stand-in, saved after the turn that made them, are what the next run loads,
+/// so that no one pairs again.
+#[test]
+fn the_guests_keys_survive_a_restart() {
+    let dir = Dir::new();
+    let mut a = Arbiter::new(Config::default());
+    let mut random: &[u8] = &[0x5c; 16];
+    assert!(load_records(&mut a, &dir.records(), Some(&mut random)));
+    let mut records = a.records().clone();
+    records.guest_paired(GUEST, HEADSET, None);
+    records.guest_key(GUEST, HEADSET, LinkKey([0x7c; 16]), Some(0x04));
+    let shared = Shared {
+        stand_in: Some(LinkKey([0x3e; 16])),
+        key: LinkKey([0x5a; 16]),
+        key_type: 0x04,
+        host_key: records.hash(&[0x6b; 16]),
+        last: Stack::Guest,
+        order: 0,
+    };
+    records.share(GUEST, SPEAKER, shared);
+    a.load_records(records);
+    save_records(&mut a, &dir.records());
+    assert_eq!(a.count(RECORDS_UNSAVED), 0);
+    let mut b = Arbiter::new(Config::default());
+    let mut none: &[u8] = &[];
+    assert!(load_records(&mut b, &dir.records(), Some(&mut none)));
+    let claim = b.records().claim(HEADSET).map(|(_, c)| c.key);
+    assert_eq!(claim, Some(Some(LinkKey([0x7c; 16]))));
+    let found = b.records().shared(GUEST, SPEAKER);
+    let kept = found.map(|s| (s.stand_in, s.key));
+    assert_eq!(kept, Some((Some(LinkKey([0x3e; 16])), LinkKey([0x5a; 16]))));
+    assert_eq!(b.records(), a.records());
+}
+
+/// A records' file that holds no records is counted and replaced by new records, saved at
+/// once.
+#[test]
+fn a_records_file_that_is_not_records_is_counted_and_replaced() {
+    let dir = Dir::new();
+    std::fs::write(dir.records(), b"not records").unwrap();
+    let mut a = Arbiter::new(Config::default());
+    let mut random: &[u8] = &[0x5c; 16];
+    assert!(load_records(&mut a, &dir.records(), Some(&mut random)));
+    assert_eq!(a.count(RECORDS_REPLACED), 1);
+    assert_eq!(a.records(), &Records::new([0x5c; 16]));
+    let bytes = std::fs::read(dir.records()).unwrap();
+    assert_eq!(Records::from_bytes(&bytes).as_ref(), Ok(a.records()));
 }
