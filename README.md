@@ -45,6 +45,10 @@ On Linux, a VM on our virtual GPU needs Linux 7.2 or later. Before 7.2, the kern
 GPU the wrong pages of the guest's memory, which can overwrite it. `reims-ctl` won't start one on
 an older kernel, and `reims-ctl doctor` shows the kernel it found.
 
+If your host's CPU gives VMs no AES instructions (AES-NI turned off in its firmware settings, or a
+host that is itself a VM), macOS does its encryption in software and uses more CPU; `reims-ctl`
+tells you at each start.
+
 arm64 macOS 14 to 27 runs on QEMU too, with Ambrosia, our own arm64 firmware, and the same virtual
 GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM. An
 x86-64 Linux host runs arm64 VMs as well, with QEMU emulating the CPU (TCG), which is much slower;

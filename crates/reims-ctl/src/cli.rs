@@ -1190,6 +1190,9 @@ pub fn main(cli: Cli) -> Result<i32> {
                     "logs were off for {name}: turn them on (reims-ctl set {name} --logs), reproduce, and report again for the library's log"
                 );
             }
+            if let Some(aes) = report_aes_line(&vm, crate::host::host_aes()) {
+                println!("{aes}");
+            }
         }
         Cmd::Update { channel } => {
             update::update(channel)?;
@@ -1240,6 +1243,13 @@ pub fn main(cli: Cli) -> Result<i32> {
     }
     let _ = bool_arg;
     Ok(0)
+}
+
+/// What `reims-ctl report` prints after the zip's path where this host gives VMs no AES
+/// instructions (`aes`, [`runtime::aes_note`]): the notice a start prints, so a report run alone
+/// tells it without the zip being opened. None where the start prints none.
+fn report_aes_line(vm: &Vm, aes: Option<bool>) -> Option<String> {
+    runtime::aes_note(vm, aes).map(|note| format!("warning: {note}"))
 }
 
 /// Print a VM's QEMU command (or write it to `output`), with a frontend's `--extra-args` and
@@ -3583,6 +3593,21 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// `reims-ctl report` prints the AES notice in the terminal for an x86-64 VM where this host
+    /// gives VMs no AES instructions, as a start prints it, and nothing where it gives them or
+    /// its CPU flags can't be read.
+    #[test]
+    fn the_report_tells_of_a_host_without_aes_in_the_terminal() {
+        let env = Env::new("report-aes");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let vm = Registry::load().unwrap().open("t").unwrap();
+        let told = format!("warning: {}", runtime::AES_NOTE);
+        assert_eq!(report_aes_line(&vm, Some(false)), Some(told));
+        assert_eq!(report_aes_line(&vm, Some(true)), None);
+        assert_eq!(report_aes_line(&vm, None), None);
     }
 
     /// `command` takes `--headless`, for the command of a headless start.

@@ -87,7 +87,8 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
         &vulkaninfo.end,
         &run.head,
     );
-    let state = run.state;
+    let mut state = run.state;
+    state.extend(aes_in_log(&runtime::tail(&vm.qemu_log(), usize::MAX)));
     zip.add(&format!("{prefix}/system.txt"), system.as_bytes())?;
     zip.add(
         &format!("{prefix}/vulkaninfo.txt"),
@@ -175,6 +176,23 @@ fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
     };
     let head = builds(env!("REIMS_CTL_STAMP"), &library, install);
     Run { state, head }
+}
+
+/// How QEMU's warning goes, in the VM's QEMU log, where the guest's CPU asks for AES instructions
+/// and the host gives KVM none for it: `host doesn't support requested feature:
+/// CPUID[eax=01h].ECX.aes [bit 25]`.
+const QEMU_NO_AES: &str = "host doesn't support requested feature: CPUID[eax=01h].ECX.aes";
+
+/// state.txt's line where `log`, the VM's QEMU log, holds QEMU's warning that the host gave the
+/// guest no AES instructions ([`QEMU_NO_AES`]); None where it holds none.
+fn aes_in_log(log: &str) -> Option<String> {
+    let warned = log.lines().any(|l| l.contains(QEMU_NO_AES));
+    warned.then(|| {
+        format!(
+            "logs/qemu.log: QEMU gave the guest no AES instructions (AES-NI), as this host's CPU \
+             gives VMs none (\"{QEMU_NO_AES}\"): the guest does its encryption in software\n"
+        )
+    })
 }
 
 /// Asks the VM on QMP's `socket` to write its library's degradation counts into its QEMU log now
@@ -1592,6 +1610,23 @@ mod tests {
             vulkan_summary(&run.end),
             "vulkaninfo is not installed on this host"
         );
+    }
+
+    /// state.txt says so where the VM's QEMU log holds QEMU's warning that the host gave the guest
+    /// no AES instructions, and says nothing of it where the log holds none.
+    #[test]
+    fn qemu_s_word_that_the_host_gave_no_aes_is_in_the_state() {
+        let warned = "qemu-system-x86_64: warning: host doesn't support requested feature: \
+                      CPUID[eax=01h].ECX.aes [bit 25]\n";
+        let log = format!("reims-ctl 0.1.0 started t at now\n----\n{warned}qemu: up\n");
+        assert_eq!(
+            aes_in_log(&log).unwrap_or_default(),
+            "logs/qemu.log: QEMU gave the guest no AES instructions (AES-NI), as this host's CPU \
+             gives VMs none (\"host doesn't support requested feature: CPUID[eax=01h].ECX.aes\"): \
+             the guest does its encryption in software\n"
+        );
+        let quiet = "reims-ctl 0.1.0 started t at now\n----\nqemu: up\n";
+        assert_eq!(aes_in_log(quiet), None);
     }
 
     #[test]

@@ -840,10 +840,37 @@ fn sata_disk(vm: &Vm, q: &Q35, installer: &Path) -> String {
     }
 }
 
-/// Warnings about the host, or the guest's last boot, for a start that would still work. Each is
-/// about the library, which a VM on VMware SVGA does not run.
+/// Warnings about the host, or the guest's last boot, for a start that would still work, which a
+/// start prints before it runs QEMU, the interface shows in the VM's view and a report lists
+/// (`reims-ctl report` prints the AES one in the terminal too):
+/// that this host gives VMs no AES instructions ([`aes_note`]), the sound's, and the rest, which
+/// are about the library, which a VM on VMware SVGA does not run.
 pub fn warnings(vm: &Vm, host: Host) -> Vec<String> {
+    warnings_on(vm, host, crate::host::host_aes())
+}
+
+/// What an x86-64 VM is told where this host gives VMs no AES instructions ([`aes_note`]):
+/// three sentences on one line, as the warnings list them.
+pub const AES_NOTE: &str = "This host's CPU does not give VMs its AES instructions (AES-NI). \
+                            macOS in the VM then does its encryption in software, so web pages \
+                            and disk encryption use more CPU. To fix it, turn on AES or AES-NI \
+                            in this host's firmware (BIOS/UEFI) settings; if this host is itself \
+                            a VM, turn it on in the machine it runs on.";
+
+/// [`AES_NOTE`] for an x86-64 VM on a host that gives VMs no AES instructions, as `aes` says
+/// ([`crate::host::host_aes`]): the guest then does its encryption in software. A notice, which
+/// never keeps the VM from starting. None where the host gives them, where that can't be told,
+/// and for an arm64 VM; and on a host that is not x86-64, a Mac or an arm64 Linux host, where it
+/// doesn't apply and `aes` is None.
+pub fn aes_note(vm: &Vm, aes: Option<bool>) -> Option<String> {
+    let x86 = vm.config.profile == Profile::Q35X86_64;
+    (x86 && aes == Some(false)).then(|| AES_NOTE.to_string())
+}
+
+/// [`warnings`], where whether this host gives VMs its CPU's AES instructions is `aes`.
+fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
     let mut w = Vec::new();
+    w.extend(aes_note(vm, aes));
     if vm.config.audio.enabled
         && let Ok(qemu) = crate::install::qemu_binary(vm.config.profile)
     {
@@ -4858,6 +4885,38 @@ mod tests {
             let _ = std::fs::remove_file(self.vm.qmp_socket());
             let _ = std::fs::remove_dir_all(&self.vm.dir);
         }
+    }
+
+    /// An x86-64 VM is told once among its warnings where this host gives VMs no AES
+    /// instructions, and not where it gives them, or where its CPU flags can't be read; an arm64
+    /// VM is never told.
+    #[test]
+    fn a_host_without_aes_is_told_once_among_the_warnings() {
+        let env = crate::testenv::Env::new("aes-note");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = "name = \"t\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 4096\n\
+                      disk = \"disk.img\"\n[q35]\nopencore = \"opencore.img\"\n\
+                      firmware_code = \"OVMF_CODE.fd\"\nfirmware_vars = \"OVMF_VARS.fd\"\n";
+        let vm = Vm {
+            dir,
+            config: toml::from_str(config).unwrap(),
+        };
+        let linux = Host {
+            os: Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let told = |aes| {
+            let w = warnings_on(&vm, linux, aes);
+            w.iter().filter(|w| w.as_str() == AES_NOTE).count()
+        };
+        assert_eq!(told(Some(false)), 1);
+        assert_eq!(told(Some(true)), 0);
+        assert_eq!(told(None), 0);
+        let mut arm64 = vm.clone();
+        arm64.config.profile = Profile::VmappleArm64;
+        assert_eq!(aes_note(&arm64, Some(false)), None);
+        assert_eq!(aes_note(&vm, Some(false)).as_deref(), Some(AES_NOTE));
     }
 
     /// A running VM whose start was headless says so in its state, with the command that shows
