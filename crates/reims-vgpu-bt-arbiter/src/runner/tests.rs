@@ -1,6 +1,6 @@
-//! The runner over socketpairs: R's side runs the virtual controller in a thread of its own, A
-//! runs in another, and the test plays H and G. Every wait has a deadline, which real time
-//! bounds.
+//! The runner over socketpairs and a listening socket: R's side runs the virtual controller in
+//! a thread of its own, A runs in another, and the test plays H and each guest. Every wait has
+//! a deadline, which real time bounds.
 #![expect(
     clippy::disallowed_methods,
     reason = "a wait's deadline is real time, which is what it bounds"
@@ -8,14 +8,16 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
 
-use super::{Death, Ends, GUEST_CLOSED, run};
+use super::{Death, Ends, GUEST_CLOSED, GUEST_REFUSED, run};
 use crate::arbiter::{Arbiter, Config};
 use crate::hci::{self, Command, Event};
 use crate::virt::{Caps, Peer, Virt};
@@ -25,6 +27,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A peer on the air, over LE.
 const KEYBOARD: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xc6];
+/// The guest's identity: a static random address.
+const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
 
 /// A stack's side of its end: the stream, and the packets split from it.
 struct Side {
@@ -91,6 +95,16 @@ impl Side {
         });
     }
 
+    /// The next event, failing with `what` where none comes in time.
+    fn next(&mut self, what: &str) -> Event {
+        let mut next = None;
+        self.until(what, |e| {
+            next = Some(e.clone());
+            true
+        });
+        next.unwrap()
+    }
+
     /// Reads until the end closes, failing with `what` where it does not in time.
     fn closes(&mut self, what: &str) {
         let deadline = Instant::now() + PATIENCE;
@@ -108,10 +122,10 @@ impl Side {
 }
 
 /// A running in a thread of its own over socketpairs, R's side the virtual controller in
-/// another, and the test's sides of H's, G's and the stop end.
+/// another, and the test's sides of H's end, the guests' socket and the stop end.
 struct Running {
     host: Side,
-    guest: Side,
+    guests: Socket,
     stop: UnixStream,
     /// R's side, to close it.
     r: UnixStream,
@@ -119,6 +133,51 @@ struct Running {
     /// Told, once R's side read its end's close, how many links R had then and how many once
     /// released.
     r_ended: mpsc::Receiver<(usize, usize)>,
+}
+
+/// The guests' socket's path, removed with it.
+struct Socket(PathBuf);
+
+/// The sockets this process made.
+static SOCKETS: AtomicUsize = AtomicUsize::new(0);
+
+impl Socket {
+    /// A new socket's path, the test's alone. A socket's path is at most 104 bytes on macOS
+    /// (108 on Linux), so a long temporary directory gives way to /tmp.
+    fn new() -> Socket {
+        let n = SOCKETS.fetch_add(1, Ordering::Relaxed);
+        let name = format!("rvg-bt-guests-{}-{n}", std::process::id());
+        let dir = std::env::temp_dir();
+        let dir = if dir.as_os_str().len() > 64 {
+            PathBuf::from("/tmp")
+        } else {
+            dir
+        };
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        Socket(path)
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl Running {
+    /// A guest connects.
+    fn guest(&self) -> Side {
+        Side::new(UnixStream::connect(&self.guests.0).unwrap())
+    }
+
+    /// A guest connects and is attached: its command is answered.
+    fn attached(&self) -> Side {
+        let mut guest = self.guest();
+        guest.send(0x1001, &[]);
+        guest.answer(0x1001);
+        guest
+    }
 }
 
 /// R's side: `virt` over `stream`, its radio a round each read's wait, until R's end closes;
@@ -151,7 +210,8 @@ fn r_side(mut stream: UnixStream, mut virt: Virt, ended: mpsc::Sender<(usize, us
 fn start(virt: Virt) -> Running {
     let (a_real, r_real) = UnixStream::pair().unwrap();
     let (a_host, host) = UnixStream::pair().unwrap();
-    let (a_guest, guest) = UnixStream::pair().unwrap();
+    let guests = Socket::new();
+    let listener = UnixListener::bind(&guests.0).unwrap();
     let (a_stop, stop) = UnixStream::pair().unwrap();
     let (ended, r_ended) = mpsc::channel();
     let r = r_real.try_clone().unwrap();
@@ -162,11 +222,15 @@ fn start(virt: Virt) -> Running {
     let runner = Builder::new()
         .name("a".into())
         .spawn(move || {
-            let mut a = Arbiter::new(Config::default());
+            let config = Config {
+                guest_address: Some(GUEST),
+                ..Config::default()
+            };
+            let mut a = Arbiter::new(config);
             let ends = Ends {
                 real: a_real.into(),
                 host: a_host.into(),
-                guest: a_guest.into(),
+                guests: listener,
             };
             let death = run(&mut a, ends, a_stop.into());
             (death, a)
@@ -174,7 +238,7 @@ fn start(virt: Virt) -> Running {
         .unwrap();
     Running {
         host: Side::new(host),
-        guest: Side::new(guest),
+        guests,
         stop,
         r,
         runner,
@@ -206,6 +270,7 @@ fn r8_when_a_dies_its_ends_close_and_rs_links_end() {
     let mut virt = r();
     virt.air.peers.push(Peer::connectable(0, KEYBOARD));
     let mut t = start(virt);
+    let mut guest = t.attached();
     t.host.send(0x2001, &[0xff; 8]);
     t.host.answer(0x2001);
     t.host.send(0x2043, &ext_create(KEYBOARD));
@@ -217,7 +282,7 @@ fn r8_when_a_dies_its_ends_close_and_rs_links_end() {
     let (death, _) = t.runner.join().unwrap();
     assert_eq!(death.unwrap(), Death::Stopped);
     t.host.closes("H's end");
-    t.guest.closes("G's end");
+    guest.closes("G's end");
     let links = t.r_ended.recv_timeout(PATIENCE);
     assert_eq!(links, Ok((1, 0)), "R's end closed, its link ended");
 }
@@ -226,13 +291,14 @@ fn r8_when_a_dies_its_ends_close_and_rs_links_end() {
 #[test]
 fn when_rs_end_closes_a_dies() {
     let mut t = start(r());
+    let mut guest = t.attached();
     t.host.send(0x1001, &[]);
     t.host.answer(0x1001);
     t.r.shutdown(Shutdown::Both).unwrap();
     let (death, _) = t.runner.join().unwrap();
     assert_eq!(death.unwrap(), Death::RealGone);
     t.host.closes("H's end");
-    t.guest.closes("G's end");
+    guest.closes("G's end");
 }
 
 /// A guest that stops reading never stalls the host: its end holds one packet partly
@@ -241,6 +307,7 @@ fn when_rs_end_closes_a_dies() {
 #[test]
 fn a_guest_that_stops_reading_never_stalls_the_host() {
     let mut t = start(r());
+    let guest = t.attached();
     t.host.send(0x1001, &[]);
     t.host.answer(0x1001);
     let version = Command {
@@ -248,7 +315,7 @@ fn a_guest_that_stops_reading_never_stalls_the_host() {
         params: Vec::new(),
     }
     .h4();
-    let mut writer = t.guest.stream.try_clone().unwrap();
+    let mut writer = guest.stream.try_clone().unwrap();
     let (wrote, written) = mpsc::channel();
     Builder::new()
         .name("g".into())
@@ -272,11 +339,57 @@ fn a_guest_that_stops_reading_never_stalls_the_host() {
 #[test]
 fn when_gs_end_closes_the_host_goes_on() {
     let mut t = start(r());
-    t.guest.stream.shutdown(Shutdown::Both).unwrap();
+    let guest = t.attached();
+    guest.stream.shutdown(Shutdown::Both).unwrap();
     t.host.send(0x1001, &[]);
     t.host.answer(0x1001);
     drop(t.stop);
     let (death, a) = t.runner.join().unwrap();
     assert_eq!(death.unwrap(), Death::Stopped);
     assert_eq!(a.count(GUEST_CLOSED), 1);
+}
+
+/// One guest at a time: a guest that connects while another is attached has its stream closed
+/// at once, counted, and the attached guest's commands go on being answered.
+#[test]
+fn a_second_guest_is_refused_while_one_is_attached() {
+    let t = start(r());
+    let mut first = t.attached();
+    let mut second = t.guest();
+    second.closes("the second guest's stream");
+    first.send(0x1001, &[]);
+    first.answer(0x1001);
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(GUEST_REFUSED), 1);
+}
+
+/// A guest that goes is detached and its link ends; the next guest attaches once its view
+/// reset, and hears nothing of the last: its command's answer is the first it hears.
+#[test]
+fn the_next_guest_attaches_once_the_last_ones_view_reset() {
+    let mut virt = r();
+    virt.air.peers.push(Peer::connectable(0, KEYBOARD));
+    let t = start(virt);
+    let mut first = t.attached();
+    first.send(0x2001, &[0xff; 8]);
+    first.answer(0x2001);
+    first.send(0x2043, &ext_create(KEYBOARD));
+    first.until("the guest's link", |e| {
+        let sub = hci::u8_at(&e.params, 0);
+        e.code == hci::LE_META && matches!(sub, 0x01 | 0x0a | 0x29) && e.params[1] == 0
+    });
+    drop(first);
+    let mut next = t.guest();
+    next.send(0x1001, &[]);
+    let heard = next.next("the next guest's first event");
+    assert_eq!(heard.code, hci::COMMAND_COMPLETE, "{heard:02x?}");
+    assert_eq!(hci::u16_at(&heard.params, 1), 0x1001, "{heard:02x?}");
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(GUEST_CLOSED), 1);
+    let links = t.r_ended.recv_timeout(PATIENCE);
+    assert_eq!(links, Ok((0, 0)), "the gone guest's link ended");
 }

@@ -23,6 +23,15 @@
 //! Nothing goes to the stack meanwhile, and its Reset is then answered with Command Complete. A
 //! link R makes for the stack while it resets is forgotten and disconnected too. The other
 //! stack's links, scan, advertising and entries stay as they were.
+//!
+//! A guest that goes (its end closed: its VM stopped, or its model let go) is detached
+//! ([`Arbiter::detach_guest`]): its view resets as at its Reset, which no one hears. Its
+//! packet partly read, its commands not yet planned and the packets waiting for it go at once;
+//! a plan of its that R has a step of runs to its end, its answers going nowhere, and the
+//! Reset follows. No guest attaches until that Reset ends ([`Arbiter::guest_may_attach`]), so
+//! the next guest finds the view as at power-on and hears nothing of the last.
+
+use reims_vgpu_wireless::bluetooth::h4::{Limits, Splitter};
 
 use super::le::{CREATE_CANCEL, SET_EVENT_MASK, command};
 use super::scanning::StackScan;
@@ -124,6 +133,21 @@ const PHASES: [Phase; 13] = [
 ];
 
 impl Arbiter {
+    /// The guest went: its view resets, and no one hears it (see the module's documentation).
+    pub fn detach_guest(&mut self) {
+        self.detached = true;
+        *self.splitters.get_mut(End::Guest) = Splitter::new(Limits::SPEC);
+        self.out.get_mut(End::Guest).clear();
+        self.queued.guest.clear();
+        self.waiting.guest = None;
+        self.pump();
+    }
+
+    /// Whether a guest may attach: no guest that went still has its view reset.
+    pub fn guest_may_attach(&self) -> bool {
+        !self.detached
+    }
+
     /// `stack` sent Reset: its links are forgotten, its creates that wait here end and its scan
     /// stops at once; the rest is undone a phase at a time while the stack is free
     /// ([`Arbiter::reset_step`]).
@@ -156,7 +180,7 @@ impl Arbiter {
     }
 
     /// The next phase of `stack`'s Reset with something to undo, planned as the stack's own
-    /// command; with none left, the Reset is answered.
+    /// command; with none left, the Reset is answered, but for a guest that went.
     pub(super) fn reset_step(&mut self, stack: Stack) {
         let mut at = self.resets.get(stack).unwrap_or(PHASES.len());
         while let Some(&phase) = PHASES.get(at) {
@@ -170,6 +194,10 @@ impl Arbiter {
         if stack == Stack::Guest {
             self.guest_random = None;
             self.guest_legacy_own = 0;
+            if std::mem::take(&mut self.detached) {
+                // Its guest went: no one hears its end.
+                return;
+            }
         }
         let done = hci::command_complete(hci::RESET, &[hci::SUCCESS]);
         self.send(stack.end(), done);

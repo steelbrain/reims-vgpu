@@ -1,7 +1,7 @@
 use super::POWER_OFF;
-use crate::arbiter::{Arbiter, Config, End, HELD_LINK_ENDED, Stack};
+use crate::arbiter::{Arbiter, Config, End, GUEST_GONE, HELD_LINK_ENDED, Stack};
 use crate::conn::DEFAULT_MASK;
-use crate::hci;
+use crate::hci::{self, Command};
 use crate::rig::Rig;
 use crate::virt::{Caps, Peer};
 
@@ -485,4 +485,84 @@ fn held_data_never_reaches_a_new_link_on_its_handle() {
         a.input(End::Host, &fresh);
         assert_eq!(drain(&mut a, End::Real), vec![fresh], "{with_end}");
     }
+}
+
+/// A guest that goes is detached: its view resets as at its Reset (its link ends, its scan
+/// stops, its set and its entry go from R), no one hears it, and R never sees a Reset; the
+/// host's link, scan and set stay. A guest may attach once the Reset ended, and the next guest
+/// hears nothing of the last: its first command's answer is all it hears.
+#[test]
+fn a_guest_that_goes_is_reset_unheard_and_the_next_hears_nothing_of_it() {
+    let (mut rig, host, guest) = linked();
+    for stack in [Stack::Host, Stack::Guest] {
+        scan_and_advertise(&mut rig, stack);
+    }
+    assert_eq!(rig.send(Stack::Guest, 0x2011, &entry(PHONE)), vec![0]);
+    rig.take_all(Stack::Host);
+    rig.take_all(Stack::Guest);
+    let before = rig.r.commands.len();
+    rig.a.detach_guest();
+    assert!(!rig.a.guest_may_attach());
+    rig.settle();
+    rig.tick();
+    assert!(rig.a.guest_may_attach());
+    let heard = rig.take_all(Stack::Guest);
+    assert!(
+        heard.is_empty(),
+        "no one hears a guest that went: {heard:02x?}"
+    );
+    let sent = rig.r.commands[before..].to_vec();
+    assert!(!sent.contains(&hci::RESET), "{sent:04x?}");
+    assert!(!rig.r.links.contains_key(&guest));
+    assert!(rig.r.links.contains_key(&host));
+    assert!(rig.a.sets.of(Stack::Guest).is_empty());
+    assert!(rig.a.sets.any_enabled(Stack::Host));
+    assert_eq!(rig.a.accept.held_by(Stack::Guest), 0);
+    assert!(rig.r.scanning());
+    assert_eq!(rig.send(Stack::Guest, 0x2011, &entry(WATCH)), vec![0]);
+    let heard = rig.take_all(Stack::Guest);
+    assert!(
+        heard.is_empty(),
+        "the next guest's answer alone: {heard:02x?}"
+    );
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// A guest that goes mid-command: R's answer to its command on R goes nowhere, its command
+/// queued behind it never reaches R, its packet partly read never joins the next guest's
+/// bytes, and G's bytes before its view reset are dropped and counted. The next guest's
+/// command is answered as from power-on.
+#[test]
+fn a_guest_that_goes_mid_command_takes_its_commands_and_bytes_with_it() {
+    let mut rig = rig();
+    let add = |address| Command {
+        opcode: 0x2011,
+        params: entry(address),
+    };
+    let version = Command {
+        opcode: 0x1001,
+        params: Vec::new(),
+    }
+    .h4();
+    let before = rig.r.commands.len();
+    rig.a.input(End::Guest, &add(PHONE).h4());
+    rig.a.input(End::Guest, &add(WATCH).h4());
+    rig.a.input(End::Guest, &version[..2]);
+    rig.a.detach_guest();
+    rig.a.input(End::Guest, &version);
+    assert_eq!(rig.a.count(GUEST_GONE), 1);
+    rig.settle();
+    assert!(rig.a.guest_may_attach());
+    let heard = rig.take_all(Stack::Guest);
+    assert!(heard.is_empty(), "{heard:02x?}");
+    let sent = rig.r.commands[before..].to_vec();
+    let adds = sent.iter().filter(|&&op| op == 0x2011).count();
+    assert_eq!(adds, 1, "the command on R alone: {sent:04x?}");
+    assert_eq!(rig.a.accept.held_by(Stack::Guest), 0);
+    assert_eq!(rig.send(Stack::Guest, 0x1001, &[])[0], 0);
+    let heard = rig.take_all(Stack::Guest);
+    assert!(
+        heard.is_empty(),
+        "the next guest's answer alone: {heard:02x?}"
+    );
 }

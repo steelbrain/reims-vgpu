@@ -241,6 +241,10 @@ pub const LINKS_FULL: &str = "a link of R's past the links table, not kept";
 /// before R had room for it: it went with its link.
 pub const HELD_LINK_ENDED: &str = "a held ACL packet whose link ended, dropped";
 
+/// The kind counted for each of G's inputs while the view of a guest that went still resets
+/// ([`Arbiter::detach_guest`]), dropped: no guest is attached then.
+pub const GUEST_GONE: &str = "bytes from G while a gone guest's view resets, dropped";
+
 /// The kind counted for each command of the guest's refused for being of the host's state.
 pub const HOST_STATE: &str = "a command from G of the host's state, refused";
 
@@ -525,6 +529,9 @@ pub struct Arbiter {
     /// Advertising Set Terminated's that came before their connection's completion, by
     /// handle: at most one for each of R's sets.
     ended_first: Table<u16, (Stack, u8)>,
+    /// Whether the guest went and its view still resets ([`reset`]): nothing goes to G, and no
+    /// guest attaches, until the Reset ends.
+    detached: bool,
 }
 
 impl Arbiter {
@@ -587,6 +594,7 @@ impl Arbiter {
             real_resolution: false,
             held: Table::new(0),
             ended_first: Table::new(0),
+            detached: false,
             resets: PerStack::both(None),
             classic_create: None,
             classic_cancelled: None,
@@ -638,6 +646,9 @@ impl Arbiter {
     /// another as if each came alone (R takes a command as soon as it can, before the next packet
     /// is read), and what they make waits for [`Arbiter::next_packet`].
     pub fn input(&mut self, end: End, bytes: &[u8]) {
+        if end == End::Guest && self.detached {
+            return self.counts.note(GUEST_GONE);
+        }
         let splits = self.splitters.get_mut(end).feed(bytes);
         for split in splits {
             self.split(end, split);
@@ -693,12 +704,13 @@ impl Arbiter {
     }
 
     /// Queues `packet` for `end`, or drops it whole and counts it where it does not fit. A
-    /// stack that resets hears nothing until its Reset is answered ([`reset`]).
+    /// stack that resets hears nothing until its Reset is answered, and a guest that went
+    /// nothing ever ([`reset`]).
     fn send(&mut self, end: End, packet: Vec<u8>) -> bool {
         let resetting = match end {
             End::Real => false,
             End::Host => self.resetting(Stack::Host),
-            End::Guest => self.resetting(Stack::Guest),
+            End::Guest => self.resetting(Stack::Guest) || self.detached,
         };
         if resetting || self.out.get_mut(end).push(packet).is_ok() {
             return true;
@@ -978,6 +990,10 @@ impl Arbiter {
             }
             if self.resetting(stack) {
                 self.reset_step(stack);
+                return true;
+            }
+            if stack == Stack::Guest && self.detached {
+                self.start_reset(stack);
                 return true;
             }
             if let Some(c) = self.queued.get_mut(stack).pop() {

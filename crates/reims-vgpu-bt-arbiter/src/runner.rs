@@ -1,7 +1,16 @@
-//! The arbiter over its three ends as file descriptors, in one thread, until A dies (R8). The
-//! thread waits in poll(2) on R's end, H's, G's and a stop end, as long as the arbiter's next
-//! deadline ([`Arbiter::deadline`]) lets it; it gives the arbiter each end's bytes as they come
-//! and the time, and writes each end's packets as the end takes them.
+//! The arbiter over its ends as file descriptors, in one thread, until A dies (R8). The thread
+//! waits in poll(2) on R's end, H's, G's, the guests' listening socket and a stop end, as long
+//! as the arbiter's next deadline ([`Arbiter::deadline`]) lets it; it gives the arbiter each
+//! end's bytes as they come and the time, and writes each end's packets as the end takes them.
+//!
+//! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
+//! as the guest's controller model connects ([`Ends::guests`]):
+//! - a guest that connects while another is attached is taken and its stream closed at once,
+//!   counted ([`GUEST_REFUSED`]);
+//! - a guest's stream closing detaches it: its view of R resets as at its Reset, which no one
+//!   hears ([`Arbiter::detach_guest`]), and the next guest is taken only once that Reset ended
+//!   ([`Arbiter::guest_may_attach`]), so it finds a controller as at power-on and hears nothing
+//!   of the last. It waits meanwhile in the socket's listen queue, which is the kernel's.
 //!
 //! Every end is non-blocking, so an end whose peer stops reading never holds the others: each
 //! end has at most one packet partly written, and the next is taken from the arbiter's queue for
@@ -18,15 +27,16 @@
 //! Its ends then close, as they do when A's process dies: H's and G's peers read their end's
 //! close, as a stack whose controller went away, and the kernel releases R's user channel,
 //! closing R and handing it back to its own stack, whose init resets R (its links end:
-//! net/bluetooth/hci_sock.c:934-952, hci_sync.c:3873). H's or G's end closing alone closes that
-//! end, and the arbiter goes on; the packets for it go nowhere.
+//! net/bluetooth/hci_sock.c:934-952, hci_sync.c:3873). H's end closing alone closes that end,
+//! counted, and the arbiter goes on, the packets for it going nowhere.
 //!
 //! A write to an end whose peer closed fails with EPIPE where SIGPIPE is ignored, as the Rust
 //! runtime ignores it in every Rust program.
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixListener;
 use std::time::Instant;
 
 use crate::arbiter::{Arbiter, End};
@@ -38,8 +48,11 @@ pub const READ_BYTES: usize = 1 + 4 + 0xffff;
 /// The kind counted when H's end closes while A lives.
 pub const HOST_CLOSED: &str = "H's end closed: the host's packets go nowhere";
 
-/// The kind counted when G's end closes while A lives.
-pub const GUEST_CLOSED: &str = "G's end closed: the guest's packets go nowhere";
+/// The kind counted when G's end closes while A lives: its guest is detached.
+pub const GUEST_CLOSED: &str = "G's end closed: its guest went, and its view resets for the next";
+
+/// The kind counted for each guest that connects while another is attached, its stream closed.
+pub const GUEST_REFUSED: &str = "a guest past the one attached, refused: its stream closed";
 
 /// Why the runner ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,39 +66,47 @@ pub enum Death {
     Refused(&'static str),
 }
 
-/// A's three ends: R's user channel, H's controller and G's stream.
+/// A's ends: R's user channel, H's controller, and the socket G's guests connect to.
 #[derive(Debug)]
 pub struct Ends {
     /// R's.
     pub real: OwnedFd,
     /// H's.
     pub host: OwnedFd,
-    /// G's.
-    pub guest: OwnedFd,
+    /// The guests' listening socket: each guest's stream is G's end in turn.
+    pub guests: UnixListener,
 }
 
-/// One end: its file, whether it is open, and the packet being written to it, with how much of
-/// it went.
+/// One end: its file while it is open, and the packet being written to it, with how much of it
+/// went.
 struct Port {
     end: End,
-    file: File,
-    open: bool,
+    file: Option<File>,
     pending: Vec<u8>,
     sent: usize,
 }
 
 impl Port {
-    /// `fd` as `end`, made non-blocking.
-    fn new(end: End, fd: OwnedFd) -> io::Result<Port> {
-        let file = File::from(fd);
-        nonblocking(&file)?;
-        Ok(Port {
+    /// `end`, open on `fd` where one is given.
+    fn new(end: End, fd: Option<OwnedFd>) -> io::Result<Port> {
+        let mut port = Port {
             end,
-            file,
-            open: true,
+            file: None,
             pending: Vec::new(),
             sent: 0,
-        })
+        };
+        if let Some(fd) = fd {
+            port.open(fd)?;
+        }
+        Ok(port)
+    }
+
+    /// The end opens on `fd`, made non-blocking.
+    fn open(&mut self, fd: OwnedFd) -> io::Result<()> {
+        let file = File::from(fd);
+        nonblocking(&file)?;
+        self.file = Some(file);
+        Ok(())
     }
 
     /// Whether a packet is partly written.
@@ -96,12 +117,12 @@ impl Port {
     /// Writes the end's packets until none waits or the end takes no more now: Err where the
     /// end failed.
     fn flush(&mut self, a: &mut Arbiter) -> io::Result<()> {
-        if !self.open {
+        let Some(file) = self.file.as_mut() else {
             while a.next_packet(self.end).is_some() {}
             return Ok(());
-        }
+        };
         loop {
-            if !self.writing() {
+            if self.sent >= self.pending.len() {
                 let Some(packet) = a.next_packet(self.end) else {
                     return Ok(());
                 };
@@ -109,7 +130,7 @@ impl Port {
                 self.sent = 0;
             }
             let rest = self.pending.get(self.sent..).unwrap_or(&[]);
-            match self.file.write(rest) {
+            match file.write(rest) {
                 Ok(0) => return Err(ErrorKind::WriteZero.into()),
                 Ok(n) => self.sent = self.sent.saturating_add(n),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
@@ -119,10 +140,13 @@ impl Port {
         }
     }
 
-    /// One read into `buf`: the bytes read, None where none came now, Err where the end closed
-    /// or failed.
+    /// One read into `buf`: the bytes read, None where none came now or the end is not open,
+    /// Err where the end closed or failed.
     fn read<'b>(&mut self, buf: &'b mut [u8]) -> io::Result<Option<&'b [u8]>> {
-        match self.file.read(buf) {
+        let Some(file) = self.file.as_mut() else {
+            return Ok(None);
+        };
+        match file.read(buf) {
             Ok(0) => Err(ErrorKind::UnexpectedEof.into()),
             Ok(n) => Ok(buf.get(..n)),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
@@ -132,22 +156,24 @@ impl Port {
         }
     }
 
-    /// The end closed while A lives: what it had partly written goes.
+    /// The end closed while A lives: its file closes, and what it had partly written goes.
     fn close(&mut self) {
-        self.open = false;
+        self.file = None;
         self.pending.clear();
         self.sent = 0;
     }
 }
 
 /// Runs `a` over `ends` until A dies: see the module's documentation. Err where poll itself
-/// failed.
+/// failed, or the guests' socket did.
 pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
     let start = origin();
+    let guests = ends.guests;
+    guests.set_nonblocking(true)?;
     let mut ports = [
-        Port::new(End::Real, ends.real)?,
-        Port::new(End::Host, ends.host)?,
-        Port::new(End::Guest, ends.guest)?,
+        Port::new(End::Real, Some(ends.real))?,
+        Port::new(End::Host, Some(ends.host))?,
+        Port::new(End::Guest, None)?,
     ];
     let mut buf = vec![0u8; READ_BYTES];
     loop {
@@ -167,20 +193,23 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
             let ms = at.saturating_sub(now);
             libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
         });
-        let told = libc::pollfd {
-            fd: stop.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
         let [r, h, g] = &ports;
-        let mut fds = [told, poll_fd(r), poll_fd(h), poll_fd(g)];
+        // A guest is taken where it may attach, or to be refused while another is attached.
+        let taking = g.file.is_some() || a.guest_may_attach();
+        let mut fds = [
+            readable(stop.as_raw_fd(), true),
+            poll_fd(r),
+            poll_fd(h),
+            poll_fd(g),
+            readable(guests.as_raw_fd(), taking),
+        ];
         wait(&mut fds, timeout)?;
-        let [stopped, ready @ ..] = fds.map(|f| f.revents != 0);
+        let [stopped, ready @ .., arrived] = fds.map(|f| f.revents != 0);
         if stopped {
             return Ok(Death::Stopped);
         }
         for (port, ready) in ports.iter_mut().zip(ready) {
-            if !ready || !port.open {
+            if !ready {
                 continue;
             }
             match port.read(&mut buf) {
@@ -190,17 +219,52 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
                 Err(_) => closed(a, port),
             }
         }
+        if arrived {
+            let [_, _, g] = &mut ports;
+            take(a, g, &guests)?;
+        }
         a.at(millis(start));
     }
 }
 
-/// H's or G's end closed while A lives: counted, and the end's packets go nowhere after.
+/// A guest connected: its stream is G's end where no guest is attached, else it closes,
+/// counted. Where the last guest went since the wait began and its view still resets, the guest
+/// is left in the listen queue until it may attach. Err where the guests' socket failed.
+fn take(a: &mut Arbiter, g: &mut Port, guests: &UnixListener) -> io::Result<()> {
+    if g.file.is_none() && !a.guest_may_attach() {
+        return Ok(());
+    }
+    let stream = match guests.accept() {
+        Ok((stream, _)) => stream,
+        Err(e) if none_waits(e.kind()) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if g.file.is_some() || g.open(stream.into()).is_err() {
+        a.note(GUEST_REFUSED);
+    }
+    Ok(())
+}
+
+/// Whether an accept that failed with `kind` found no guest waiting now: it went before it was
+/// taken, or a signal came.
+fn none_waits(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::WouldBlock | ErrorKind::ConnectionAborted | ErrorKind::Interrupted
+    )
+}
+
+/// H's or G's end closed while A lives: counted. H's packets go nowhere after; G's guest is
+/// detached, its view reset for the next ([`Arbiter::detach_guest`]).
 fn closed(a: &mut Arbiter, port: &mut Port) {
-    if port.open {
-        a.note(match port.end {
-            End::Host => HOST_CLOSED,
-            End::Real | End::Guest => GUEST_CLOSED,
-        });
+    if port.file.is_some() {
+        match port.end {
+            End::Host => a.note(HOST_CLOSED),
+            End::Real | End::Guest => {
+                a.note(GUEST_CLOSED);
+                a.detach_guest();
+            }
+        }
     }
     port.close();
 }
@@ -221,18 +285,27 @@ fn millis(start: Instant) -> u64 {
 }
 
 /// What poll waits for on `port`: its bytes, and room to write where a packet is partly
-/// written; nothing once it closed.
+/// written; nothing while it is not open.
 fn poll_fd(port: &Port) -> libc::pollfd {
-    let mut events = 0;
-    if port.open {
-        events |= libc::POLLIN;
-        if port.writing() {
-            events |= libc::POLLOUT;
-        }
+    let Some(file) = port.file.as_ref() else {
+        return readable(-1, false);
+    };
+    let mut events = libc::POLLIN;
+    if port.writing() {
+        events |= libc::POLLOUT;
     }
     libc::pollfd {
-        fd: if port.open { port.file.as_raw_fd() } else { -1 },
+        fd: file.as_raw_fd(),
         events,
+        revents: 0,
+    }
+}
+
+/// What poll waits for on `fd`: its bytes where `on`, else nothing.
+fn readable(fd: RawFd, on: bool) -> libc::pollfd {
+    libc::pollfd {
+        fd: if on { fd } else { -1 },
+        events: libc::POLLIN,
         revents: 0,
     }
 }

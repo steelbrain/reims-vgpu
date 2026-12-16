@@ -19,7 +19,8 @@
 //!   owner alone;
 //! - the host owns R's single-valued state and all of BR/EDR; the guest gets LE alone;
 //! - each stack's Reset resets that stack's view alone, and R never sees one: the stack's links
-//!   end, and what else it has on R is undone, while the other stack's stays as it was;
+//!   end, and what else it has on R is undone, while the other stack's stays as it was; a
+//!   guest that goes has its view reset so, with no one to hear it, before the next attaches;
 //! - the LE state both stacks use is shared: R has one create at a time, the host's first and
 //!   the guest's cancelled for it after a second; R's advertising sets are split between the
 //!   stacks ([`adv`]), and R's peripheral connections go to the set's owner; each stack gets
@@ -45,7 +46,9 @@
 //! The arbiter is plain state over bytes: it reads nothing, writes nothing and keeps no clock
 //! of its own. A caller passes in each end's bytes ([`Arbiter::input`]) and the time
 //! ([`Arbiter::at`]), and takes out the packets for each end ([`Arbiter::next_packet`]); on
-//! Unix, the runner does so over three file descriptors until A dies ([`runner`]).
+//! Unix, the runner does so over file descriptors until A dies, taking each guest's stream as
+//! G's end in turn ([`runner`]). On a Linux host, the crate's binary opens R and H (the
+//! module `ends`) and runs it.
 
 #![cfg_attr(
     not(test),
@@ -66,6 +69,8 @@ pub mod classify;
 pub mod conn;
 mod counts;
 pub mod drv;
+#[cfg(target_os = "linux")]
+pub mod ends;
 pub mod hci;
 pub mod init;
 pub mod lists;
