@@ -290,8 +290,8 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         .and_then(|()| files.keep_disk_for_eacs());
     if let Ok(Some(used)) = &written {
         events(Event::Note(format!(
-            "kept a copy of the restored disk, {}, for finish-eacs to start the VM again from \
-             if its first boot fails: this file system makes no clones",
+            "kept a copy of the restored disk, {}, to start the VM again from if its first boot \
+             fails: this file system makes no clones",
             gib(*used)
         )));
     }

@@ -104,7 +104,9 @@
 //! `vmapple-virtio-blk-pci` of its variant; virtio-net; reims-vgpu's own device,
 //! `reims-graphics-pci`, which has no option ROM there; and the configuration bundle reims-ctl
 //! carries ([`crate::prebuilt::ambrosia_bundle`]), loaded at 0x120000000, where Ambrosia reads
-//! it: its config.plist starts the device's driver module and adds the guest's kexts. The machine
+//! it: its config.plist starts the device's driver module and adds the guest's kexts. In the VM's
+//! first boot QEMU ends at the guest's reset (`-no-reboot`) and serves a second QMP socket, on
+//! which the start waits for that end ([`crate::first_boot`]). The machine
 //! has its own xHCI controller with a keyboard and a tablet, given on Linux the seven ports of an
 //! x86-64 VM's below by `-global` (the machine makes the controller itself), and its `uuid` is the
 //! VM's ECID, which the tickets of its macOS are bound to. It runs on HVF on a Mac, with the GIC in the kernel, on
@@ -1000,6 +1002,18 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-qmp",
         &format!("unix:{},server=on,wait=off", optp(&vm.qmp_socket_made())),
     ]);
+    // An arm64 VM's first boot ends at the guest's reset, which its start waits for on a socket
+    // of its own (crate::first_boot).
+    if c.profile == Profile::VmappleArm64 && crate::first_boot::left(vm) {
+        push(&[
+            "-qmp",
+            &format!(
+                "unix:{},server=on,wait=off",
+                optp(&crate::first_boot::socket(vm))
+            ),
+            "-no-reboot",
+        ]);
+    }
     push(&["-trace", SHUTDOWN_TRACE]);
     push(&["-pidfile", &vm.pidfile().to_string_lossy()]);
     Ok(())

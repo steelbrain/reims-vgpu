@@ -38,7 +38,7 @@
 #      with;
 #   4. installs reims-ctl with cargo install (into ~/.cargo/bin, or
 #      CARGO_INSTALL_ROOT's bin), and where arm64 VMs run reims-restore beside
-#      it, whose finish-eacs readies an arm64 VM after its first boot;
+#      it, the restore's own command line;
 #   5. installs reims-util beside it, which makes a new x86-64 VM's OpenCore
 #      image and downloads its macOS installer from Apple, where x86-64 VMs
 #      run, and downloads Ambrosia, the arm64 VMs' firmware, where they run.
@@ -1045,10 +1045,9 @@ fi
 }
 [[ -z $OLD_BIN ]] || put_back "$BIN" "$OLD_BIN"
 [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
-# reims-restore beside it, where arm64 VMs run: an arm64 VM's first boot
-# makes macOS's Data volume and resets the VM, and its finish-eacs makes the VM start again, as
-# reims-ctl create says. A step of its own, as QEMU's aarch64-softmmu target is one entry of
-# QEMU_TARGETS: neither needs the other, nor anything of an x86-64 VM's.
+# reims-restore beside it, where arm64 VMs run: the restore's own command line, which inspects
+# and downloads IPSWs and restores one by hand. A step of its own, as QEMU's aarch64-softmmu
+# target is one entry of QEMU_TARGETS: neither needs the other, nor anything of an x86-64 VM's.
 say "Installing reims-restore (cargo install)"
 RESTORE_BIN="$(dirname "$BIN")/reims-restore"
 OLD_RESTORE=""

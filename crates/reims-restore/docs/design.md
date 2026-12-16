@@ -355,7 +355,7 @@ Data out and has the first boot make it, by EACS:
   `boop-storage-misc` from NVRAM **[measured]**, and only the restore can sign the macOS
   LocalPolicy, so Ambrosia then stops ("LocalPolicy holds no single policy"). The first boot
   of 27.2.1 (26B131) under KVM left no `/<G>/` in iSCPreboot at all, and Ambrosia stopped at
-  `can't read the boot objects: APFS: no "<G>" in directory 0x2`; `finish-eacs` then readied
+  `can't read the boot objects: APFS: no "<G>" in directory 0x2`; `finish_eacs` then readied
   the VM as for the other **[measured, M1 Pro under KVM]**.
 - The restore keeps the iBoot system container's partition as it wrote it (`isc.pre-eacs`,
   sparse) and the auxiliary storage (`aux.pre-eacs`). `pipeline::finish_eacs`, after that boot,
@@ -406,10 +406,16 @@ Data out and has the first boot make it, by EACS:
   them `finish_eacs`'s retries, with network access and without, from volumes laid out as
   27.2.1's are but for their release's names **[measured]**. Its cause is not known.
 
-So every VM takes one boot of the guest before it is ready (`pipeline::finish_eacs` after it):
-reims-ctl's `create` and the CLI's `restore` end by naming that boot and the step after it,
-`reims-restore finish-eacs DIR`. That boot is `reims-ctl start`'s, on QEMU's `vmapple` with
-Ambrosia: under HVF on a Mac, KVM on arm64 Linux and TCG on x86-64 Linux.
+So every VM takes one boot of the guest before it is ready (`pipeline::finish_eacs` after it).
+reims-ctl runs both (crates/reims-ctl/src/first_boot.rs): `reims-ctl start` of a VM holding
+the copies runs `finish_eacs` before QEMU, which tells a first boot still to run from one that
+ended, and its QEMU then runs that boot on QEMU's `vmapple` with Ambrosia (under HVF on a Mac,
+KVM on arm64 Linux and TCG on x86-64 Linux and Windows) with `-no-reboot`, so it ends at the
+guest's reset rather than in Ambrosia. The start waits on a QMP socket of its own for QEMU's
+SHUTDOWN event: at the guest's reset or panic it starts the VM again, which finishes it first;
+at any other end (a stop, a signal, the window closed) the wait ends, and so it does where the
+command ends first, and the VM's next start finishes what that boot did. The CLI's `restore`
+names that boot, and leaves it to reims-ctl.
 
 ## The ECID and the result
 

@@ -14,6 +14,7 @@ mod copy;
 mod create;
 mod disks;
 mod downloads;
+mod first_boot;
 mod form;
 mod gpu;
 mod host;

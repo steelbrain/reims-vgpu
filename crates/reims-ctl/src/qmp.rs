@@ -1,5 +1,6 @@
-//! A QMP client: one command at a time over the VM's Unix socket, events skipped. On Windows the
-//! socket is Winsock's AF_UNIX ([`crate::os::UnixStream`]).
+//! A QMP client: one command at a time over the VM's Unix socket, events skipped, but for the
+//! wait for QEMU's SHUTDOWN ([`Qmp::shutdown_reason`]). On Windows the socket is Winsock's AF_UNIX
+//! ([`crate::os::UnixStream`]).
 //!
 //! QEMU answers one client at a time on a `-qmp` socket: while one is connected, its socket
 //! chardev accepts no other (`tcp_chr_new_client` in QEMU's `chardev/char-socket.c` takes the
@@ -67,6 +68,36 @@ impl Qmp {
                 self.timeout.as_secs_f64()
             ),
             _ => anyhow::Error::new(e).context(format!("QMP on {socket}")),
+        }
+    }
+
+    /// Reads QEMU's events, with no timeout, until its SHUTDOWN: that event's reason, QAPI's
+    /// ShutdownCause (qapi/run-state.json), such as `guest-reset` where QEMU runs with
+    /// `-no-reboot` and the guest resets; `None` where QEMU closes the connection first, as it
+    /// does when it is killed or crashes. QEMU sends each event to every client in command mode,
+    /// which [`Qmp::connect`] leaves this one in.
+    pub fn shutdown_reason(&mut self) -> Result<Option<String>> {
+        self.reader.get_ref().set_read_timeout(None)?;
+        loop {
+            let mut line = String::new();
+            match self.reader.read_line(&mut line) {
+                Ok(0) => return Ok(None),
+                Ok(_) => {
+                    let v: Value = serde_json::from_str(&line)?;
+                    if v["event"] == "SHUTDOWN" {
+                        let reason = v["data"]["reason"].as_str().unwrap_or_default();
+                        return Ok(Some(reason.to_string()));
+                    }
+                }
+                Err(e) if matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                ) =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(self.failed(e)),
+            }
         }
     }
 
@@ -233,6 +264,40 @@ mod tests {
         let _ = program.kill();
         let _ = program.wait();
         assert_eq!(after, Ok(()));
+    }
+
+    /// The wait for QEMU's SHUTDOWN skips other events and gives that event's reason, waiting
+    /// past the connection's timeout; where QEMU closes the connection first, it gives none.
+    #[test]
+    fn the_wait_for_shutdown_gives_its_reason() {
+        let dir = crate::testenv::SocketDir::new("qmp-shutdown");
+        let sock = dir.0.join("fb.sock");
+        let listener = crate::os::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            let events: [&[u8]; 2] = [
+                b"{\"event\": \"RESET\", \"data\": {\"guest\": true}}\n\
+                  {\"event\": \"SHUTDOWN\", \"data\": {\"guest\": true, \"reason\": \
+                  \"guest-reset\"}}\n",
+                b"",
+            ];
+            for (mut conn, last) in listener.incoming().map_while(Result::ok).zip(events) {
+                let _ = conn.write_all(b"{\"QMP\": {}}\n");
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let _ = conn.write_all(b"{\"return\": {}}\n");
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = conn.write_all(last);
+            }
+        });
+        let reset = Qmp::connect(&sock, Duration::from_millis(100))
+            .and_then(|mut q| q.shutdown_reason())
+            .map_err(|e| format!("{e:#}"));
+        let closed = Qmp::connect(&sock, Duration::from_millis(100))
+            .and_then(|mut q| q.shutdown_reason())
+            .map_err(|e| format!("{e:#}"));
+        assert_eq!(reset, Ok(Some("guest-reset".to_string())));
+        assert_eq!(closed, Ok(None));
     }
 
     /// The QEMU that `REIMS_CTL_TEST_QEMU` names answers this client on its `-qmp unix:` socket,

@@ -619,26 +619,10 @@ fn make_vmapple(
         "restored macOS {} ({})",
         restored.version, restored.build
     ));
-    first_boot(dir, progress);
     Ok(Vm {
         dir: dir.to_path_buf(),
         config: c,
     })
-}
-
-/// What the VM's first boot asks of the create after the restore: one boot, in which macOS makes
-/// its Data volume by EACS and resets the VM, and then reims-restore's finish step, which
-/// reims-ctl doesn't run, so it names the step left. The finish can ask for one more first boot,
-/// where that boot failed or left EACS's request behind (reims-restore's `finish_eacs`).
-fn first_boot(dir: &Path, progress: &mut dyn FnMut(&str)) {
-    progress(&format!(
-        "the VM's first boot is left: macOS makes its Data volume at it and then resets the VM, \
-         which doesn't boot again until it is finished; after that boot, stop the VM and run \
-         `reims-restore finish-eacs {}`. Where it says the VM needs one more first boot, start \
-         it again and finish again after that boot; once it finishes, the next start goes to \
-         Setup Assistant",
-        paths::tilde(dir)
-    ));
 }
 
 /// Marks a directory a VM is being made in, until its vm.toml is written. The create holds a

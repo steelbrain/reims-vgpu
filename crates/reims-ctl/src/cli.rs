@@ -261,6 +261,11 @@ With --headless, no window opens, and reims-ctl view NAME shows the VM's screen 
 reims-ctl show, reims-ctl list and the VM's pane in reims-ctl say it runs headless until it \
 stops.
 
+An arm64 VM's first start runs its first boot, in which macOS makes its Data volume and then \
+resets the VM. The start waits for that reset, finishes the VM and starts it again, on to Setup \
+Assistant; emulated, as on an x86-64 host, that boot takes far longer. Where the start ends \
+first (Ctrl-C, a closed terminal, a stop), the VM's next start finishes it.
+
 On Linux, the VM's QEMU runs in a systemd user unit of its own, reims-ctl-NAME.scope, so it gets \
 a share of the CPU of its own beside other work, a build in the terminal that started it among \
 it; systemctl --user status reims-ctl-NAME.scope shows it. Where no systemd user manager \
@@ -551,9 +556,8 @@ fn create_examples_on(host: Host) -> String {
     reims-ctl create mac --ipsw latest --start
 
     # An IPSW of your own, read where it is: Apple offers only the current macOS to download.
-    # macOS makes its Data volume at the VM's first boot and then resets the VM: after that
-    # boot, reims-restore finish-eacs DIR makes it ready for Setup Assistant, or asks for one
-    # more first boot
+    # The VM's first start runs its first boot, which makes macOS's Data volume and resets the
+    # VM, then finishes it and starts it again, on to Setup Assistant
     reims-ctl create mac --ipsw {ipsw}",
         installer = path("~/Downloads/BaseSystem.dmg"),
         old_disk = path("~/vms/old/disk.qcow2"),
@@ -849,8 +853,8 @@ pub struct CreateArgs {
     /// On an arm64 Mac, arm64 Linux or x86-64 Linux: the IPSW to restore an arm64 VM's macOS
     /// from: latest,
     /// the current macOS, downloaded from Apple once and kept (reims-ctl downloads lists it),
-    /// or an IPSW's path, read where it is. The VM needs one boot, which makes its Data volume,
-    /// and then `reims-restore finish-eacs DIR`
+    /// or an IPSW's path, read where it is. The VM's first start runs its first boot, which
+    /// makes its Data volume and resets the VM, and then finishes it
     #[arg(long, value_name = "latest|PATH", conflicts_with_all = ["macos", "installer", "disk", "opencore"])]
     pub ipsw: Option<String>,
     /// An OpenCore image of your own to copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it
@@ -930,6 +934,9 @@ pub struct CreateArgs {
     /// Start it once made
     #[arg(long)]
     pub start: bool,
+    /// With --start: open no window for that start, as `start --headless`
+    #[arg(long, requires = "start")]
+    pub headless: bool,
 }
 
 #[derive(Args)]
@@ -1073,16 +1080,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             {
                 eprintln!("warning: {w}");
             }
-            let started = runtime::start(&vm, host, headless, &extras, &mut |p| {
-                println!("{name}: {p}")
-            })?;
-            if let Some(n) = &started.note {
-                eprintln!("warning: {n}");
-            }
-            println!("{name}: running, pid {}", started.pid);
-            if let Some(w) = window_line(&name, &started.window) {
-                println!("{w}");
-            }
+            start_and_wait(&vm, host, headless, &extras)?;
         }
         Cmd::Stop {
             name,
@@ -1517,20 +1515,37 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         for w in runtime::prepare(&mut vm, &mut |p| println!("{name}: {p}")) {
             eprintln!("warning: {w}");
         }
-        let started = runtime::start(
-            &vm,
-            host,
-            false,
-            &runtime::StartExtras::default(),
-            &mut |p| println!("{name}: {p}"),
-        )?;
+        start_and_wait(&vm, host, a.headless, &runtime::StartExtras::default())?;
+    }
+    Ok(())
+}
+
+/// Starts `vm` from the command line, saying its pid and its window; where QEMU runs an arm64
+/// VM's first boot, then waits on that boot and starts the VM again until it runs finished
+/// ([`crate::first_boot::wait`]), saying the same of that start.
+fn start_and_wait(
+    vm: &Vm,
+    host: Host,
+    headless: bool,
+    extras: &runtime::StartExtras,
+) -> Result<()> {
+    let name = vm.name();
+    let mut say = |p: &str| println!("{name}: {p}");
+    let report = |started: &runtime::Started| {
         if let Some(n) = &started.note {
             eprintln!("warning: {n}");
         }
         println!("{name}: running, pid {}", started.pid);
-        if let Some(w) = window_line(&name, &started.window) {
+        if let Some(w) = window_line(name, &started.window) {
             println!("{w}");
         }
+    };
+    let started = runtime::start(vm, host, headless, extras, &mut say)?;
+    report(&started);
+    if started.first_boot
+        && let Some(finished) = crate::first_boot::wait(vm, host, headless, extras, &mut say)?
+    {
+        report(&finished);
     }
     Ok(())
 }

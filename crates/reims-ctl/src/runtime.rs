@@ -323,7 +323,7 @@ fn displays_line(name: &str, mask: u32) -> String {
 /// A VM's state, as its summary states it: running, with QEMU's pid `pid`, headless where its
 /// start was ([`started_headless`]), with the command that shows its screen; or paused because
 /// the host's disk is full (`full`); or stopped, with why where its QEMU log tells
-/// ([`stopped_why`]).
+/// ([`stopped_why`]), or, for an arm64 VM whose first boot is left, that its start finishes it.
 pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String {
     match (pid, full) {
         (Some(p), Some(f)) => format!("paused (pid {p}): {}", f.explain(vm)),
@@ -332,6 +332,12 @@ pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String 
             vm.name()
         ),
         (Some(p), None) => format!("running (pid {p})"),
+        // Its first boot ends at the guest's reset, which QEMU does not trace, so its log alone
+        // would say QEMU ended without shutting it down.
+        (None, _) if crate::first_boot::left(vm) => format!(
+            "stopped, its first boot unfinished: reims-ctl start {} finishes it",
+            vm.name()
+        ),
         (None, _) => match stopped_why(vm) {
             Some(why) => format!("stopped: {why}"),
             None => "stopped".into(),
@@ -1386,6 +1392,9 @@ pub fn other_using(
 fn prepare_run(vm: &Vm) -> Result<std::path::PathBuf> {
     let sock = vm.qmp_socket_made();
     crate::vm::check_socket_path(&sock)?;
+    if crate::first_boot::left(vm) {
+        crate::vm::check_socket_path(&crate::first_boot::socket(vm))?;
+    }
     std::fs::create_dir_all(vm.logs_dir())?;
     rotate(&vm.qemu_log());
     if vm.config.logs.enabled {
@@ -1885,6 +1894,9 @@ pub struct Started {
     pub note: Option<String>,
     /// Whether a window shows the VM's screen on the host ([`start_window`]).
     pub window: StartWindow,
+    /// Whether QEMU runs an arm64 VM's first boot, which ends at the guest's reset and which
+    /// [`crate::first_boot::wait`] waits on.
+    pub first_boot: bool,
 }
 
 /// Where `vm`'s GPU is named by its driver's manifest alone, and QEMU's loader is limited to it
@@ -2017,7 +2029,9 @@ impl StartExtras {
 
 /// Starts the VM, and returns QEMU's pid once QMP answers; headless, with no window, where
 /// `headless` ([`Ctx::headless`]). A start Windows refused the VM's RAM runs once more after a
-/// wait ([`retry_after`]), telling `progress`.
+/// wait ([`retry_after`]), telling `progress`. An arm64 VM whose first boot is left is finished
+/// first, before QEMU runs ([`crate::first_boot::finish`]), and its QEMU then runs that boot,
+/// which ends at the guest's reset ([`Started::first_boot`]).
 pub fn start(
     vm: &Vm,
     host: Host,
@@ -2025,10 +2039,27 @@ pub fn start(
     extras: &StartExtras,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
+    start_after(vm, host, headless, extras, &mut |_, _| Ok(()), progress)
+}
+
+/// [`start`], whose finish of an arm64 VM's first boot tells `go` how it went; an error of `go`
+/// ends the start there, before QEMU runs.
+pub fn start_after(
+    vm: &Vm,
+    host: Host,
+    headless: bool,
+    extras: &StartExtras,
+    go: &mut crate::first_boot::Go,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Started> {
     // An interface left open across an update would give the VM its own build's kexts and ROM,
     // and start the update's QEMU.
     crate::update::refuse_replaced()?;
+    let _starting = starting(vm)?;
     if let Some(p) = pid(vm) {
+        if crate::first_boot::left(vm) {
+            bail!("{}", first_boot_runs(vm, p));
+        }
         bail!("{} already runs (pid {p})", vm.name());
     }
     crate::snapshot::refuse_cut_off(vm)?;
@@ -2051,9 +2082,11 @@ pub fn start(
     extras.apply(&mut found.config);
     let vm = &found;
     if vm.config.profile == Profile::VmappleArm64 {
-        crate::ambrosia::image()?;
         trim_aux(vm)?;
+        crate::first_boot::finish(vm, go, progress)?;
+        crate::ambrosia::image()?;
     }
+    let first_boot = vm.config.profile == Profile::VmappleArm64 && crate::first_boot::left(vm);
     let ctx = Ctx {
         headless,
         ..context(vm, host)?
@@ -2078,6 +2111,7 @@ pub fn start(
         pid,
         note: note.clone(),
         window: start_window(vm, &ctx, progress),
+        first_boot,
     };
 
     let mut tries = 0;
@@ -2160,6 +2194,50 @@ pub fn start(
                 bail!("{}", exited_message(vm, &log, how, left_copy));
             }
         }
+    }
+}
+
+/// The lock a start of an arm64 VM whose first boot is left holds from before it reads the VM's
+/// state until its QEMU runs or the start ends, in [`STARTING`] in the VM's directory: a second
+/// start, as a user's beside the start a waiting command runs after the guest reset the VM
+/// ([`crate::first_boot::wait`]), waits for it and then finds QEMU running, so no boot's end is
+/// finished twice, which would count a try twice. `None` for another VM, and where the VM's file
+/// system takes no lock.
+fn starting(vm: &Vm) -> Result<Option<std::fs::File>> {
+    if !crate::first_boot::left(vm) {
+        return Ok(None);
+    }
+    let path = vm.dir.join(STARTING);
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    Ok(f.lock().is_ok().then_some(f))
+}
+
+/// The file [`starting`] locks.
+const STARTING: &str = ".reims-ctl-starting";
+
+/// What a start of an arm64 VM whose first boot is left says where QEMU `p` runs it: a QEMU of
+/// this reims-ctl's ends as that boot does, and the start that waits on it, or the next, finishes
+/// the VM; an older reims-ctl's stays in Ambrosia after that boot, until it is stopped.
+fn first_boot_runs(vm: &Vm, p: i32) -> String {
+    let name = vm.name();
+    if crate::first_boot::waited_on(vm) {
+        format!(
+            "{name} already runs (pid {p}), in its first boot, whose QEMU ends as that boot does: \
+             the start waiting on it finishes the VM then, and where none waits, reims-ctl start \
+             {name} does"
+        )
+    } else {
+        format!(
+            "{name} already runs (pid {p}), in its first boot: once that boot has reset it into \
+             its firmware (Ambrosia's \"can't read the boot objects\"), stop it (reims-ctl stop \
+             {name}), and its next start finishes that boot"
+        )
     }
 }
 
@@ -2250,9 +2328,11 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// anything up. A stop with no `timeout` sends no request: it waits for the guest, its save
 /// prompts among it, as long as that takes.
 ///
-/// An arm64 VM in its first boot ([`first_boot_left`]) gets neither: that boot ends with no guest
-/// running to shut down, so the stop powers the VM off at once, saying why, and with no
-/// `timeout`, which powers nothing off, ends at once with an error saying the same.
+/// An arm64 VM in its first boot ([`crate::first_boot::left`]) gets neither: the stop powers the
+/// VM off at once, saying that its next start finishes what that boot did, and with no
+/// `timeout`, which powers nothing off, ends at once with an error saying the same. A stop there
+/// once waited out its timeout in Ambrosia, where an older reims-ctl's QEMU stays after that
+/// boot's reset, and blamed a question in the guest ([`NO_SHUTDOWN`]).
 ///
 /// So does a stop with no `timeout` of a VM QEMU paused because the host's disk is full
 /// ([`DiskFull`]), whose guest does not run to shut down: it asks QMP first, sending no keys,
@@ -2286,11 +2366,13 @@ fn stop_qemu(
         return Ok(());
     };
     let sock = vm.qmp_socket();
-    let first_boot = !force && first_boot_left(vm);
+    let first_boot = !force && crate::first_boot::left(vm);
     if first_boot && timeout.is_none() {
         bail!(
-            "{}. A forced stop powers it off; the finish then says whether the boot got that far",
-            first_boot_stop(vm)
+            "{}, and a stop with no timeout would wait for a shutdown that boot may never make: a \
+             forced stop powers it off, and reims-ctl start {} then finishes what that boot did",
+            first_boot_stop(vm),
+            vm.name()
         );
     }
     // Whether neither the keys nor the button reached the guest.
@@ -2372,8 +2454,9 @@ fn stop_qemu(
     match disk_full(vm, PAUSE_WAIT) {
         Ok(Some(f)) => progress(&f.lost(vm)),
         _ if first_boot => progress(&format!(
-            "{}. Powering off; the finish then says whether the boot got that far",
-            first_boot_stop(vm)
+            "{}. Powering it off; reims-ctl start {} then finishes what that boot did",
+            first_boot_stop(vm),
+            vm.name()
         )),
         _ if unasked => progress(UNASKED),
         _ if !force => progress(NO_SHUTDOWN),
@@ -2411,29 +2494,12 @@ fn request_stop(sock: &Path) -> Result<()> {
     qmp::run(sock, "qom-set", Some(stop_request())).map(drop)
 }
 
-/// Whether `vm` is an arm64 VM whose first boot is left to finish: the restore keeps its copies
-/// of the iBoot system container's partition and of the auxiliary storage in the VM's directory
-/// until `reims-restore finish-eacs` readies the VM after that boot (reims-restore's
-/// `pipeline::finish_eacs`, which looks for the same two files), so until then each boot of it
-/// is a first boot. That boot makes macOS's Data volume by EACS, which deletes the macOS
-/// LocalPolicy, and resets the VM, which then stops in Ambrosia, its firmware, until the finish
-/// puts the policy back (crates/reims-restore/docs/design.md): no guest runs there to shut down.
-fn first_boot_left(vm: &Vm) -> bool {
-    use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
-    [EACS_ISC, EACS_AUX]
-        .iter()
-        .all(|f| vm.dir.join(f).is_file())
-}
-
-/// What a stop says of an arm64 VM in its first boot ([`first_boot_left`]): what that boot does,
-/// and the step that readies the VM after it.
+/// What a stop says of an arm64 VM in its first boot ([`crate::first_boot::left`]): what that
+/// boot does.
 fn first_boot_stop(vm: &Vm) -> String {
     format!(
-        "{} is in its first boot: macOS makes its Data volume and then resets the VM, which stops \
-         in its firmware with no guest running to shut down until `reims-restore finish-eacs {}` \
-         readies it",
-        vm.name(),
-        crate::paths::tilde(&vm.dir)
+        "{} is in its first boot, in which macOS makes its Data volume and then resets the VM",
+        vm.name()
     )
 }
 
@@ -5223,7 +5289,7 @@ mod tests {
     }
 
     /// An arm64 VM whose first boot made its Data volume and reset, which an older reims-ctl
-    /// left for `reims-restore finish-eacs` (its QEMU stopped in Ambrosia, then stopped), is
+    /// left for its finish by hand (its QEMU stopped in Ambrosia, then stopped), is
     /// finished by its next start before QEMU runs: the restore's copies go, the start says so,
     /// and it goes on to start the VM, here as far as Ambrosia's image, which the tests do not
     /// download.
@@ -5304,9 +5370,9 @@ mod tests {
         );
     }
 
-    /// A start of an arm64 VM whose first boot runs, as an older reims-ctl's QEMU stays running
-    /// in Ambrosia after that boot, refuses before it finishes anything, naming the stop that
-    /// lets its next start finish that boot.
+    /// A start of an arm64 VM whose first boot runs, as an older reims-ctl's QEMU, which serves
+    /// no socket for a waiter, stays running in Ambrosia after that boot, refuses before it
+    /// finishes anything, naming the stop that lets its next start finish that boot.
     #[test]
     fn a_start_of_a_first_boot_that_runs_finishes_nothing() {
         use reims_restore::pipeline::{EACS_AGAIN, EACS_AUX, EACS_DISK, EACS_ISC, EACS_TRIES};
@@ -5319,8 +5385,9 @@ mod tests {
         assert_eq!(
             format!("{e:#}"),
             format!(
-                "t already runs (pid {p}), in its first boot: stop it (reims-ctl stop t), and its \
-                 next start finishes that boot"
+                "t already runs (pid {p}), in its first boot: once that boot has reset it into its \
+                 firmware (Ambrosia's \"can't read the boot objects\"), stop it (reims-ctl stop \
+                 t), and its next start finishes that boot"
             )
         );
         for c in [EACS_ISC, EACS_AUX, EACS_DISK] {
