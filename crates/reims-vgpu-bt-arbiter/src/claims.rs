@@ -16,7 +16,8 @@
 //!   ([`crate::drv::narrowband`]);
 //! - the guest is told only of the commands it may send: the reads answered here, its share of
 //!   LE state, BR/EDR's settings that it keeps in a view of its own, its classic links' creates,
-//!   accepts and pairing replies, and the commands on a link of its own.
+//!   accepts and pairing replies, its inquiries and remote name requests, and the commands on a
+//!   link of its own.
 //!
 //! Everything here has a fixed size: three feature pages and the specification's 64 octets of
 //! supported commands.
@@ -313,6 +314,19 @@ pub(crate) const GUEST_CLASSIC: [u16; 49] = [
     0x1407, // Read Clock
 ];
 
+/// BR/EDR's inquiry and remote name commands, which the arbiter carries for both stacks
+/// (`arbiter/inquiry.rs`), and Read Inquiry Response Transmit Power Level, a read of R's own
+/// value. Every one's bit is known.
+pub(crate) const GUEST_INQUIRY: [u16; 7] = [
+    0x0401, // Inquiry
+    0x0402, // Inquiry Cancel
+    0x0403, // Periodic Inquiry Mode
+    0x0404, // Exit Periodic Inquiry Mode
+    0x0419, // Remote Name Request
+    0x041a, // Remote Name Request Cancel
+    0x0c58, // Read Inquiry Response Transmit Power Level
+];
+
 /// The advertising commands the guest is told R has where it shares R's advertising sets: the
 /// extended sets' own, and legacy advertising's, which the arbiter carries on a set of the
 /// guest's.
@@ -564,7 +578,10 @@ impl Claims {
                 } else {
                     &[]
                 };
-                let bredr = GUEST_BREDR.iter().chain(&GUEST_CLASSIC);
+                let bredr = GUEST_BREDR
+                    .iter()
+                    .chain(&GUEST_CLASSIC)
+                    .chain(&GUEST_INQUIRY);
                 for &op in GUEST_COMMANDS.iter().chain(bredr).chain(advertising) {
                     if self.has(op) {
                         bits::set(&mut out, op);

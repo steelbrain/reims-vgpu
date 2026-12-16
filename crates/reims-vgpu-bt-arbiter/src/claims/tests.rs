@@ -1,5 +1,6 @@
 use super::{
-    COMPANIES, Claims, ENHANCED_SETUP, GUEST_BREDR, GUEST_CLASSIC, advertising, company, csr_clone,
+    COMPANIES, Claims, ENHANCED_SETUP, GUEST_BREDR, GUEST_CLASSIC, GUEST_INQUIRY, advertising,
+    company, csr_clone,
 };
 use crate::arbiter::Stack;
 use crate::bits;
@@ -239,5 +240,24 @@ fn the_guest_is_told_its_classic_commands_where_r_has_them() {
     }
     for op in [0x0805_u16, 0x0806] {
         assert!(!bits::has(&guest, op), "{op:#06x}");
+    }
+}
+
+/// The guest is told of its inquiry and remote name commands where R has them, and of none R
+/// lacks.
+#[test]
+fn the_guest_is_told_its_inquiry_commands_where_r_has_them() {
+    let all = Claims {
+        commands: [0xff; 64],
+        ..Claims::default()
+    };
+    let guest = all.commands_for(Stack::Guest);
+    for op in GUEST_INQUIRY {
+        assert!(bits::position(op).is_some(), "{op:#06x}");
+        assert!(bits::has(&guest, op), "{op:#06x}");
+        let mut lacking = all.clone();
+        lacking.clear(op);
+        let told = lacking.commands_for(Stack::Guest);
+        assert!(!bits::has(&told, op), "{op:#06x}");
     }
 }

@@ -369,6 +369,12 @@ impl BredrState {
         self.wants.get(stack).get(&s)
     }
 
+    /// `stack`'s inquiry mode, where it wrote one since its Reset: the form it takes inquiry
+    /// results in ([`super::inquiry`]).
+    pub(super) fn inquiry_mode(&self, stack: Stack) -> Option<u8> {
+        self.want(stack, Setting::InquiryMode).map(|v| u8_at(v, 0))
+    }
+
     /// The scans `stack` wants ([`INQUIRY_SCAN`], [`PAGE_SCAN`]).
     fn scans(&self, stack: Stack) -> u8 {
         self.want(stack, Setting::ScanEnable)

@@ -100,9 +100,9 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
 /// the guest is told only of the commands it may send, where R has them: its event mask,
 /// random address, creates and advertising sets, legacy advertising, scanning, its entries in
 /// the accept and resolving lists with address resolution, its links' commands, BR/EDR's
-/// settings it keeps in a view of its own, and its classic links' creates, accepts, pairing
-/// replies and commands, where their bits are known; no periodic advertising, periodic
-/// advertiser list or host-owned command.
+/// settings it keeps in a view of its own, its classic links' creates, accepts, pairing
+/// replies and commands, and its inquiries and remote name requests, where their bits are
+/// known; no periodic advertising, periodic advertiser list or host-owned command.
 #[test]
 fn each_stack_is_told_only_what_it_may_send() {
     let mut rig = ready(Caps::default());
@@ -140,6 +140,10 @@ fn each_stack_is_told_only_what_it_may_send() {
         0x0811, 0x0c08, 0x0c27, 0x0c28, 0x0c36, 0x0c37, 0x0c53, 0x0c5f, 0x0c60, 0x1401, 0x1402,
         0x1403, 0x1406, 0x1407,
     ] {
+        bits::set(&mut want, op);
+    }
+    // Its inquiry and remote name commands.
+    for op in [0x0401, 0x0402, 0x0403, 0x0404, 0x0419, 0x041a, 0x0c58] {
         bits::set(&mut want, op);
     }
     assert_eq!(guest, want);
