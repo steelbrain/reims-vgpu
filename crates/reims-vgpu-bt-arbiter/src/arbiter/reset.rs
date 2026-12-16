@@ -11,9 +11,9 @@
 //!   order, and its packets held before go ([`crate::buffers`]);
 //! - its create that waits here ends; one on R is cancelled, and its completion goes to
 //!   neither stack, a link it made being forgotten;
-//! - the host's classic Create Connection that R took and has not completed is cancelled
-//!   ([`super::classic`]), and its completion goes to neither stack, a link it made being
-//!   forgotten;
+//! - its classic Create Connection still waiting here ends, and one R took and has not
+//!   completed is cancelled ([`super::classic`]), its completion going to neither stack, a link
+//!   it made being forgotten;
 //! - its scan stops; its advertising sets stop and are removed, and the host's legacy
 //!   advertising stops; its entries leave R's filter accept list and resolving list; its
 //!   address resolution goes off; its LE event mask is the default again;

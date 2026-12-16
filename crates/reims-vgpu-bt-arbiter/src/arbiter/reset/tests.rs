@@ -346,25 +346,28 @@ fn a_cancelled_classic_creates_late_link_reaches_neither_stack() {
     assert_eq!(a.buffers.len(), 0, "its end freed the link");
 }
 
-/// The host's classic create kept is one at most: a second that R took takes the first's
-/// place, so the host's Reset cancels the second alone, and the first's completion is the
-/// host's.
+/// A stack has one classic create at most, as R takes one: the host's second, while its first
+/// is on R, is refused with Command Disallowed and never reaches R; the host's Reset cancels
+/// the first, whose completion then goes to neither stack.
 #[test]
-fn the_hosts_second_classic_create_takes_the_firsts_place() {
+fn the_hosts_second_classic_create_is_refused_while_its_first_runs() {
     let mut a = raw();
-    for peer in [SPEAKER, HEADSET] {
-        a.input(End::Host, &command(0x0405, &create_connection(peer)));
-        answer_r(&mut a);
-    }
+    a.input(End::Host, &command(0x0405, &create_connection(SPEAKER)));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    a.input(End::Host, &command(0x0405, &create_connection(HEADSET)));
+    assert!(a.next_packet(End::Real).is_none());
+    let refused = event(hci::COMMAND_STATUS, &[0x0c, 1, 0x05, 0x04]);
+    assert_eq!(drain(&mut a, End::Host), vec![refused]);
     a.input(End::Host, &command(hci::RESET, &[]));
     let sent = answer_r(&mut a);
     let ops = opcodes(&sent);
     assert_eq!(ops, vec![0x0408, 0x0c1a, 0x0c05, 0x0402, 0x0404]);
-    assert_eq!(sent[0], command(0x0408, &HEADSET));
+    assert_eq!(sent[0], command(0x0408, &SPEAKER));
     drain(&mut a, End::Host);
-    let first = connection_complete(0x00, 0x0040, SPEAKER);
-    a.input(End::Real, &first);
-    assert_eq!(drain(&mut a, End::Host), vec![first]);
+    a.input(End::Real, &connection_complete(0x02, 0x0000, SPEAKER));
+    assert!(drain(&mut a, End::Host).is_empty());
+    assert!(drain(&mut a, End::Guest).is_empty());
 }
 
 /// The H4 bytes of R's Number Of Completed Packets: `n` of `handle`'s.

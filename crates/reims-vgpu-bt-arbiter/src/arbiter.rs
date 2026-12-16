@@ -282,7 +282,8 @@ pub const PUBLIC_ADDRESS: &str = "an address from G naming R's public address, r
 
 /// The kind counted for each create the arbiter cancelled on R for the other stack: the
 /// guest's after the host's create or scan waited [`Config::preempt_ms`] for it, or either's
-/// for the other's write of the resolving list. It is made again after.
+/// for the other's write of the resolving list, and the guest's classic create after the
+/// host's classic create waited as long ([`classic`]). It is made again after.
 pub const PREEMPTED: &str = "a create cancelled for the other stack, to be made again after";
 
 /// What becomes of R's answer to a step.
@@ -305,6 +306,9 @@ enum Then {
     Create(Stack),
     /// A step the stack's create needs: a failure drops the create and ends it as above.
     Prefix(Stack),
+    /// The stack's classic create, which it had Command Status for: a failure ends it with a
+    /// failed Connection Complete ([`classic`]).
+    Classic(Stack),
     /// The arbiter's cancel of a create on R, for the other stack.
     Preempt,
 }
@@ -619,7 +623,7 @@ impl Arbiter {
             hello_due: false,
             named: None,
             resets: PerStack::both(None),
-            classic: classic::Classic::default(),
+            classic: classic::Classic::new(config.owners),
             bredr: bredr_state::BredrState::default(),
             inquiry: inquiry::Inquiry::default(),
         };
@@ -639,8 +643,8 @@ impl Arbiter {
 
     /// When the arbiter next needs [`Arbiter::at`], if it waits for a time: the guest's create
     /// yielding to the host's create or scan, the guest's create waiting for its next turn,
-    /// the stacks' scan durations and periods, and BR/EDR's modules' times
-    /// ([`Arbiter::state_deadline`]).
+    /// the stacks' scan durations and periods, the guest's classic create yielding to the
+    /// host's, and BR/EDR's modules' times ([`Arbiter::state_deadline`]).
     pub fn deadline(&self) -> Option<u64> {
         let turn = self
             .guest_after
@@ -649,6 +653,7 @@ impl Arbiter {
             self.preempt_at(),
             turn,
             self.scan_deadline(),
+            self.classic_deadline(),
             self.state_deadline(),
         ];
         times.into_iter().flatten().min()
@@ -858,7 +863,10 @@ impl Arbiter {
             _ if Claims::reads(stack, opcode) => None,
             // Each stack's Reset is its own view's ([`reset`]).
             _ if opcode == hci::RESET => None,
-            Class::Handle(at) => {
+            Class::Link(_) if stack == Stack::Guest && !guest_may_bredr(opcode) => {
+                Some((hci::COMMAND_DISALLOWED, HOST_STATE))
+            }
+            Class::Handle(at) | Class::Link(at) => {
                 let handle = hci::handle_at(&command.params, at);
                 (!self.may_name(stack, handle)).then_some((
                     hci::UNKNOWN_CONNECTION,
@@ -890,12 +898,16 @@ impl Arbiter {
             }
             Class::Le => (stack == Stack::Guest && !le::guest_may(opcode))
                 .then_some((hci::COMMAND_DISALLOWED, HOST_STATE)),
+            Class::Peer(at) => {
+                let peer = hci::peer_at(&command.params, at);
+                self.peer_refusal(stack, opcode, peer)
+            }
             Class::HostOwned => (stack == Stack::Guest && !guest_may_bredr(opcode))
                 .then_some((hci::COMMAND_DISALLOWED, HOST_STATE)),
         };
         if let Some((status, kind)) = refusal {
             self.counts.note(kind);
-            self.send(stack.end(), hci::refusal(opcode, status));
+            self.send(stack.end(), hci::refusal_of(&command, status));
             return;
         }
         if self.queued.get_mut(stack).push(command).is_err() {
@@ -1000,7 +1012,7 @@ impl Arbiter {
             self.own_step(Step::new(cancel, Then::Preempt));
             return true;
         }
-        if self.scan_timers() || self.state_timers() {
+        if self.scan_timers() || self.state_timers() || self.classic_due() {
             return true;
         }
         if self.creating.is_none() && self.holds == 0 && self.holding.is_none() {
@@ -1200,6 +1212,7 @@ impl Arbiter {
                     self.create_failed(stack, status);
                 }
             }
+            Then::Classic(stack) => self.classic_answered(stack, status),
             Then::Preempt => {}
         }
     }
@@ -1292,6 +1305,7 @@ impl Arbiter {
                     if self.sco.closed(h) {
                         self.switch_setting();
                     }
+                    self.classic_closed(h);
                     self.link_closed(h);
                 }
                 if let Some(to) = to {
@@ -1387,9 +1401,10 @@ impl Arbiter {
 }
 
 /// Whether the guest may send `opcode`, a command of R's single-valued state or BR/EDR's
-/// ([`Class::HostOwned`]): where a BR/EDR module takes it from the guest.
+/// ([`Class::HostOwned`], [`Class::Link`], [`Class::Peer`]): where a BR/EDR module carries it
+/// for the guest.
 fn guest_may_bredr(opcode: u16) -> bool {
-    bredr_state::guest_may(opcode) || inquiry::guest_may(opcode)
+    classic::guest_may(opcode) || bredr_state::guest_may(opcode) || inquiry::guest_may(opcode)
 }
 
 /// The hooks by which the arbiter calls BR/EDR's modules ([`classic`], [`bredr_state`],
@@ -1453,8 +1468,7 @@ impl Arbiter {
 }
 
 /// The connection handle an event of R's is about, where it names one (volume 4, part E, 7.7:
-/// each event's parameters): the events of a link the guest may own, BR/EDR's own left to the
-/// host.
+/// each event's parameters): the events of a link either stack may own, LE's and BR/EDR's.
 fn handle_of(event: &Event) -> Option<u16> {
     let at = match event.code {
         hci::DISCONNECTION_COMPLETE
@@ -1462,8 +1476,24 @@ fn handle_of(event: &Event) -> Option<u16> {
         | hci::ENCRYPTION_CHANGE_V2
         | hci::READ_REMOTE_FEATURES_COMPLETE
         | hci::READ_REMOTE_VERSION_COMPLETE
-        | hci::ENCRYPTION_KEY_REFRESH_COMPLETE => 1,
-        hci::AUTHENTICATED_PAYLOAD_TIMEOUT_EXPIRED => 0,
+        | hci::ENCRYPTION_KEY_REFRESH_COMPLETE
+        | hci::AUTHENTICATION_COMPLETE
+        | hci::CHANGE_LINK_KEY_COMPLETE
+        | hci::LINK_KEY_TYPE_CHANGED
+        | hci::QOS_SETUP_COMPLETE
+        | hci::MODE_CHANGE
+        | hci::CLOCK_OFFSET_COMPLETE
+        | hci::PACKET_TYPE_CHANGED
+        | hci::FLOW_SPECIFICATION_COMPLETE
+        | hci::REMOTE_EXTENDED_FEATURES_COMPLETE
+        | hci::SYNC_CONNECTION_CHANGED
+        | hci::SNIFF_SUBRATING => 1,
+        hci::AUTHENTICATED_PAYLOAD_TIMEOUT_EXPIRED
+        | hci::FLUSH_OCCURRED
+        | hci::MAX_SLOTS_CHANGE
+        | hci::QOS_VIOLATION
+        | hci::SUPERVISION_TIMEOUT_CHANGED
+        | hci::ENHANCED_FLUSH_COMPLETE => 0,
         hci::LE_META => match hci::u8_at(&event.params, 0) {
             // Connection Update Complete, Read Remote Features Complete, PHY Update Complete,
             // Request Peer SCA Complete, Transmit Power Reporting, Subrate Change: a status,

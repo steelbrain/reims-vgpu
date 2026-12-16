@@ -1,0 +1,327 @@
+use super::{GUEST_CREATE_TO_HOSTS, GUEST_NAMES_NONE, HOST_CREATE_TO_GUESTS, PEERS_FULL};
+use crate::arbiter::{Arbiter, Config, End, PREEMPTED, Stack};
+use crate::hci;
+use crate::rig::Rig;
+use crate::virt::Caps;
+
+/// How long the host's create waits behind the guest's.
+const PREEMPT_MS: u64 = crate::arbiter::PREEMPT_MS;
+
+/// Peers over BR/EDR.
+const HEADSET: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
+const SPEAKER: [u8; 6] = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26];
+const KEYBOARD: [u8; 6] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36];
+
+/// The arbiter made with `config`, its init of R ended, R scripted by the test.
+fn raw_with(config: Config) -> Arbiter {
+    let mut rig = Rig::with(config, Caps::default());
+    rig.settle();
+    assert!(rig.a.ready());
+    rig.a
+}
+
+/// [`raw_with`] the default configuration.
+fn raw() -> Arbiter {
+    raw_with(Config::default())
+}
+
+/// The H4 bytes of a command.
+fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
+    hci::Command {
+        opcode,
+        params: params.to_vec(),
+    }
+    .h4()
+}
+
+/// The H4 bytes of an event.
+fn event(code: u8, params: &[u8]) -> Vec<u8> {
+    hci::Event {
+        code,
+        params: params.to_vec(),
+    }
+    .h4()
+}
+
+/// The H4 bytes of a Command Status for `opcode` with `status`, allowing one command.
+fn status(opcode: u16, status: u8) -> Vec<u8> {
+    hci::command_status(opcode, status)
+}
+
+/// Every packet waiting for `end`.
+fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
+    std::iter::from_fn(|| a.next_packet(end)).collect()
+}
+
+/// The opcode of an H4 command packet.
+fn opcode(packet: &[u8]) -> u16 {
+    assert_eq!(packet[0], hci::COMMAND, "a command: {packet:02x?}");
+    u16::from_le_bytes([packet[1], packet[2]])
+}
+
+/// The opcodes of the commands in `sent`, in order.
+fn opcodes(sent: &[Vec<u8>]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for p in sent {
+        out.push(opcode(p));
+    }
+    out
+}
+
+/// R, scripted: answers each command waiting for it with success, by Command Status where a
+/// controller answers it so, and gives back the commands in order.
+fn answer_r(a: &mut Arbiter) -> Vec<Vec<u8>> {
+    let mut sent = Vec::new();
+    while let Some(p) = a.next_packet(End::Real) {
+        let op = opcode(&p);
+        let [lo, hi] = op.to_le_bytes();
+        let answer = if hci::answered_by_status(op) {
+            event(hci::COMMAND_STATUS, &[0, 1, lo, hi])
+        } else {
+            event(hci::COMMAND_COMPLETE, &[1, lo, hi, 0])
+        };
+        a.input(End::Real, &answer);
+        sent.push(p);
+    }
+    sent
+}
+
+/// Create Connection's parameters toward `peer`.
+fn create_connection(peer: [u8; 6]) -> Vec<u8> {
+    let mut p = peer.to_vec();
+    p.extend_from_slice(&[0x18, 0xcc, 0x01, 0x00, 0x00, 0x00, 0x01]);
+    p
+}
+
+/// The H4 bytes of R's Connection Complete with `status` for an ACL link to `peer` on
+/// `handle`.
+fn connection_complete(status: u8, handle: u16, peer: [u8; 6]) -> Vec<u8> {
+    let mut p = vec![status];
+    p.extend_from_slice(&handle.to_le_bytes());
+    p.extend_from_slice(&peer);
+    p.extend_from_slice(&[0x01, 0x00]);
+    event(hci::CONNECTION_COMPLETE, &p)
+}
+
+/// [`raw`] where the guest's create made its link to `peer` on `handle`, every answer taken.
+fn guest_linked(peer: [u8; 6], handle: u16) -> Arbiter {
+    let mut a = raw();
+    a.input(End::Guest, &command(0x0405, &create_connection(peer)));
+    answer_r(&mut a);
+    a.input(End::Real, &connection_complete(0, handle, peer));
+    drain(&mut a, End::Guest);
+    a
+}
+
+/// The guest's Create Connection is answered at once and reaches R, and R's Connection Complete
+/// gives the guest the link: the guest hears it and the host does not, and the link's handle is
+/// the guest's to name, so the host's Disconnect of it never reaches R while the guest's does.
+#[test]
+fn a_guests_classic_create_gives_it_the_handle() {
+    let mut a = raw();
+    let create = command(0x0405, &create_connection(HEADSET));
+    a.input(End::Guest, &create);
+    assert_eq!(drain(&mut a, End::Guest), vec![status(0x0405, 0)]);
+    assert_eq!(answer_r(&mut a), vec![create]);
+    let done = connection_complete(0, 0x0041, HEADSET);
+    a.input(End::Real, &done);
+    assert_eq!(drain(&mut a, End::Guest), vec![done]);
+    assert!(drain(&mut a, End::Host).is_empty());
+    assert_eq!(a.owners.given(0x0041), Some(Stack::Guest));
+    let disconnect = command(0x0406, &[0x41, 0x00, 0x13]);
+    a.input(End::Host, &disconnect);
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(drain(&mut a, End::Host), vec![status(0x0406, 0x02)]);
+    a.input(End::Guest, &disconnect);
+    assert_eq!(answer_r(&mut a), vec![disconnect]);
+}
+
+/// A command on a classic link's handle reaches R only from the link's owner: the host's Sniff
+/// Mode on the guest's link, and the guest's on the host's, are answered Unknown Connection
+/// Identifier and never reach R; each on its own link reaches R. R's Mode Change for a link goes
+/// to the link's owner alone.
+#[test]
+fn a_command_on_a_classic_handle_not_its_own_is_refused() {
+    let mut a = guest_linked(HEADSET, 0x0041);
+    a.input(End::Real, &connection_complete(0, 0x0040, SPEAKER));
+    assert_eq!(
+        drain(&mut a, End::Host).len(),
+        1,
+        "a link no create made is the host's"
+    );
+    let sniff = |h: u16| {
+        let [lo, hi] = h.to_le_bytes();
+        command(0x0803, &[lo, hi, 0x20, 0, 0x10, 0, 4, 0, 1, 0])
+    };
+    a.input(End::Host, &sniff(0x0041));
+    a.input(End::Guest, &sniff(0x0040));
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(drain(&mut a, End::Host), vec![status(0x0803, 0x02)]);
+    assert_eq!(drain(&mut a, End::Guest), vec![status(0x0803, 0x02)]);
+    assert_eq!(
+        a.count("a command from H on a handle not its own, refused"),
+        1
+    );
+    assert_eq!(
+        a.count("a command from G on a handle not its own, refused"),
+        1
+    );
+    a.input(End::Guest, &sniff(0x0041));
+    a.input(End::Host, &sniff(0x0040));
+    assert_eq!(answer_r(&mut a), vec![sniff(0x0041), sniff(0x0040)]);
+    drain(&mut a, End::Host);
+    drain(&mut a, End::Guest);
+    let mode = |h: u16| {
+        let [lo, hi] = h.to_le_bytes();
+        event(hci::MODE_CHANGE, &[0, lo, hi, 0x02, 0x20, 0])
+    };
+    a.input(End::Real, &mode(0x0041));
+    a.input(End::Real, &mode(0x0040));
+    assert_eq!(drain(&mut a, End::Guest), vec![mode(0x0041)]);
+    assert_eq!(drain(&mut a, End::Host), vec![mode(0x0040)]);
+}
+
+/// A create toward a peer the other stack has a link or a pending create to is answered ACL
+/// Connection Already Exists and never reaches R: the host's toward the guest's headset, and
+/// the guest's toward the speaker the host pages.
+#[test]
+fn a_second_create_to_a_linked_peer_is_answered_already_exists() {
+    let mut a = guest_linked(HEADSET, 0x0041);
+    a.input(End::Host, &command(0x0405, &create_connection(HEADSET)));
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(
+        drain(&mut a, End::Host),
+        vec![status(0x0405, hci::ACL_EXISTS)]
+    );
+    a.input(End::Host, &command(0x0405, &create_connection(SPEAKER)));
+    assert_eq!(opcodes(&answer_r(&mut a)), vec![0x0405]);
+    assert_eq!(drain(&mut a, End::Host), vec![status(0x0405, 0)]);
+    a.input(End::Guest, &command(0x0405, &create_connection(SPEAKER)));
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(
+        drain(&mut a, End::Guest),
+        vec![status(0x0405, hci::ACL_EXISTS)]
+    );
+    assert_eq!(a.count(HOST_CREATE_TO_GUESTS), 1);
+    assert_eq!(a.count(GUEST_CREATE_TO_HOSTS), 1);
+}
+
+/// R has one classic create at a time, the host's first: the host's create waits behind the
+/// guest's page for PREEMPT_MS at most, then the arbiter cancels the guest's page, whose failed
+/// completion goes to no stack, makes the host's, and makes the guest's again once the host's
+/// completes. The guest hears its Command Status and its link alone.
+#[test]
+fn the_hosts_create_preempts_the_guests_page_after_preempt_ms() {
+    let mut a = raw();
+    let toward_headset = command(0x0405, &create_connection(HEADSET));
+    a.input(End::Guest, &toward_headset);
+    assert_eq!(answer_r(&mut a), vec![toward_headset.clone()]);
+    a.at(10);
+    let toward_speaker = command(0x0405, &create_connection(SPEAKER));
+    a.input(End::Host, &toward_speaker);
+    assert_eq!(
+        drain(&mut a, End::Host),
+        vec![status(0x0405, 0)],
+        "answered at once"
+    );
+    assert!(
+        a.next_packet(End::Real).is_none(),
+        "it waits behind the guest's"
+    );
+    assert_eq!(a.deadline(), Some(10 + PREEMPT_MS));
+    a.at(10 + PREEMPT_MS - 1);
+    assert!(a.next_packet(End::Real).is_none());
+    a.at(10 + PREEMPT_MS);
+    assert_eq!(answer_r(&mut a), vec![command(0x0408, &HEADSET)]);
+    a.input(End::Real, &connection_complete(0x02, 0, HEADSET));
+    assert_eq!(answer_r(&mut a), vec![toward_speaker]);
+    let host_link = connection_complete(0, 0x0040, SPEAKER);
+    a.input(End::Real, &host_link);
+    assert_eq!(drain(&mut a, End::Host), vec![host_link]);
+    assert_eq!(
+        answer_r(&mut a),
+        vec![toward_headset],
+        "the guest's, made again"
+    );
+    let guest_link = connection_complete(0, 0x0041, HEADSET);
+    a.input(End::Real, &guest_link);
+    assert_eq!(
+        drain(&mut a, End::Guest),
+        vec![status(0x0405, 0), guest_link]
+    );
+    assert_eq!(a.count(PREEMPTED), 1);
+}
+
+/// A stack's Create Connection Cancel of its create still waiting for R ends it here, as R
+/// would: a Command Complete, then a failed Connection Complete (Unknown Connection Identifier),
+/// and R never sees the create. The guest's cancel naming a peer it has no create or link to is
+/// refused.
+#[test]
+fn a_cancel_of_a_waiting_classic_create_ends_it_here() {
+    let mut a = raw();
+    a.input(End::Host, &command(0x0405, &create_connection(SPEAKER)));
+    assert_eq!(opcodes(&answer_r(&mut a)), vec![0x0405]);
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    assert!(
+        a.next_packet(End::Real).is_none(),
+        "it waits behind the host's"
+    );
+    a.input(End::Guest, &command(0x0408, &KEYBOARD));
+    a.input(End::Guest, &command(0x0408, &HEADSET));
+    assert!(a.next_packet(End::Real).is_none());
+    let mut unknown = vec![0x02];
+    unknown.extend_from_slice(&KEYBOARD);
+    let mut cancelled = vec![0];
+    cancelled.extend_from_slice(&HEADSET);
+    let heard = vec![
+        status(0x0405, 0),
+        hci::command_complete(0x0408, &unknown),
+        hci::command_complete(0x0408, &cancelled),
+        connection_complete(0x02, 0, HEADSET),
+    ];
+    assert_eq!(drain(&mut a, End::Guest), heard);
+    assert_eq!(a.count(GUEST_NAMES_NONE), 1);
+    a.input(End::Real, &connection_complete(0, 0x0040, SPEAKER));
+    assert!(
+        a.next_packet(End::Real).is_none(),
+        "the guest's create is gone"
+    );
+}
+
+/// The guest's Reset cancels its create on R, as the host's does its own: the cancel's failed
+/// completion goes to neither stack, and the host's create toward that peer then reaches R.
+#[test]
+fn a_guests_reset_cancels_its_classic_create_for_neither_stack() {
+    let mut a = raw();
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    answer_r(&mut a);
+    drain(&mut a, End::Guest);
+    a.input(End::Guest, &command(hci::RESET, &[]));
+    assert_eq!(answer_r(&mut a), vec![command(0x0408, &HEADSET)]);
+    let reset_done = event(hci::COMMAND_COMPLETE, &[1, 0x03, 0x0c, 0]);
+    assert_eq!(drain(&mut a, End::Guest), vec![reset_done]);
+    a.input(End::Real, &connection_complete(0x02, 0, HEADSET));
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert!(drain(&mut a, End::Host).is_empty());
+    a.input(End::Host, &command(0x0405, &create_connection(HEADSET)));
+    assert_eq!(opcodes(&answer_r(&mut a)), vec![0x0405]);
+}
+
+/// The peers table is bounded by the owners table's size: with it full of the host's links, the
+/// guest's create is refused with Command Disallowed and counted, and never reaches R.
+#[test]
+fn a_classic_create_past_the_peers_table_is_refused() {
+    let mut a = raw_with(Config {
+        owners: 2,
+        ..Config::default()
+    });
+    a.input(End::Real, &connection_complete(0, 0x0040, SPEAKER));
+    a.input(End::Real, &connection_complete(0, 0x0042, KEYBOARD));
+    assert_eq!(drain(&mut a, End::Host).len(), 2);
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    assert!(a.next_packet(End::Real).is_none());
+    let refused = status(0x0405, hci::COMMAND_DISALLOWED);
+    assert_eq!(drain(&mut a, End::Guest), vec![refused]);
+    assert_eq!(a.count(PEERS_FULL), 1);
+    assert_eq!(a.classic.peers.len(), 2);
+}
