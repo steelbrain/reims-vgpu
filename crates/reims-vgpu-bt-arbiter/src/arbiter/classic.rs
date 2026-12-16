@@ -15,8 +15,9 @@
 //!   stack's cancel of its create still waiting ends it here, as R would.
 //! - **Peers.** A command naming a peer reaches R only from the stack whose link or pending link
 //!   to the peer it is. A peer no stack has one to is the host's, and the guest may name it only
-//!   to create a link to it or to ask its name. The other stack's create toward the peer is
-//!   answered ACL Connection Already Exists, as R answers a create toward a peer it is linked to.
+//!   to create a link to it, or to ask its name or cancel that. The other stack's create toward
+//!   the peer is answered ACL Connection Already Exists, as R answers a create toward a peer it
+//!   is linked to.
 //! - **Pairing and roles.** R's events naming a peer by its address ([`peer_of`]: the pairing
 //!   requests and their results, Role Change, the remote host's features) go where an event
 //!   naming the peer's link's handle goes: to the stack whose link or pending link to the peer
@@ -57,6 +58,8 @@ const ACCEPT_CONNECTION: u16 = 0x0409;
 const REJECT_CONNECTION: u16 = 0x040a;
 /// Remote Name Request.
 const REMOTE_NAME_REQUEST: u16 = 0x0419;
+/// Remote Name Request Cancel.
+const REMOTE_NAME_REQUEST_CANCEL: u16 = 0x041a;
 
 /// Connection Complete's link type of an ACL link (volume 4, part E, 7.7.3).
 const ACL_LINK: u8 = 0x01;
@@ -88,7 +91,7 @@ const HOST_NAMES_GUESTS: &str = "a command from H naming a peer of G's, refused"
 /// or pending link to, refused with Unknown Connection Identifier.
 const GUEST_NAMES_HOSTS: &str = "a command from G naming a peer of H's, refused";
 /// The kind counted for each of the guest's commands naming a peer it has no link to, but a
-/// create or a name request, refused with Unknown Connection Identifier.
+/// create, a name request or its cancel, refused with Unknown Connection Identifier.
 const GUEST_NAMES_NONE: &str = "a command from G naming a peer it has no link to, refused";
 /// The kind counted for each Connection Request of R's past the offers kept, sent to the host
 /// untracked.
@@ -318,7 +321,10 @@ impl Arbiter {
             };
             return Some((hci::UNKNOWN_CONNECTION, kind));
         }
-        let anyones = matches!(opcode, CREATE_CONNECTION | REMOTE_NAME_REQUEST);
+        let anyones = matches!(
+            opcode,
+            CREATE_CONNECTION | REMOTE_NAME_REQUEST | REMOTE_NAME_REQUEST_CANCEL
+        );
         if stack == Stack::Host || anyones {
             return None;
         }
