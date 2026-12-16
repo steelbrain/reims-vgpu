@@ -17,8 +17,10 @@
 //! - its scan stops; its advertising sets stop and are removed, and the host's legacy
 //!   advertising stops; its entries leave R's filter accept list and resolving list; its
 //!   address resolution goes off; its LE event mask is the default again;
-//! - for the host alone, which owns BR/EDR: page and inquiry scan go off, the event filter is
-//!   cleared, and an inquiry or periodic inquiry ends.
+//! - what it wrote of BR/EDR's single-valued state goes, and R's is made again from the other
+//!   stack's ([`super::bredr_state`]);
+//! - for the host alone, which owns the rest of BR/EDR: page and inquiry scan go off, the event
+//!   filter is cleared, and an inquiry or periodic inquiry ends.
 //!
 //! Nothing goes to the stack meanwhile, and its Reset is then answered with Command Complete. A
 //! link R makes for the stack while it resets is forgotten and disconnected too. The other
@@ -156,9 +158,9 @@ impl Arbiter {
         !self.detached
     }
 
-    /// `stack` sent Reset: its links are forgotten, its creates that wait here end and its scan
-    /// stops at once; the rest is undone a phase at a time while the stack is free
-    /// ([`Arbiter::reset_step`]).
+    /// `stack` sent Reset: its links are forgotten, its creates that wait here end, its scan
+    /// stops and what it wrote of BR/EDR's single-valued state goes at once; the rest is undone
+    /// a phase at a time while the stack is free ([`Arbiter::reset_step`]).
     pub(super) fn start_reset(&mut self, stack: Stack) {
         let mut mine = Vec::new();
         for h in self.buffers.handles() {
@@ -179,6 +181,7 @@ impl Arbiter {
         }
         *self.scans.get_mut(stack) = StackScan::new(self.config.seen);
         self.rescan();
+        self.bredr_state_reset(stack);
         self.classic_reset(stack);
         *self.resets.get_mut(stack) = Some(0);
     }
