@@ -1167,7 +1167,7 @@ const UNDRAWN_SIZES: usize = 16;
 #[cfg(windows)]
 pub(super) type DrawnSpares<P> = Spares<(DrawnAsk, u64), (ImportedSurface<P>, DrawnPlanes)>;
 
-/// The kinds [`DrawnSpares`] count (the module doc).
+/// The kinds [`DrawnSpares`] count (the module doc). No degradation.
 #[cfg(windows)]
 static DRAWN_SPARE_CODES: SpareCodes = SpareCodes {
     used: "video-drawn-spares-used",

@@ -9,7 +9,8 @@
 //!   when the host asks (`reims-vgpu`'s `GraphicsDevice::write_counts`, the C API's
 //!   `rvg_write_counts`), and again every [`COUNTS_REWRITE`] where they changed
 //!   ([`write_changed_counts`]). It is the line a boot's degradations are read from
-//!   (docs/conventions.md). A kind's line is its caller's to log, once per kind.
+//!   (docs/conventions.md). A kind's line is its caller's to log, once per kind. A code counted at
+//!   each commit, completion or chunk of work is counted by its [`Counter`], with no lock.
 //! - **Out of host memory** (`out_of_host_memory`, on Linux and Windows): a map, a file or
 //!   memory the host refused for want of mappings, files, memory or commit charge where Metal's
 //!   call needs none is answered as Metal's call answers when memory runs out, counted, and logged
@@ -23,6 +24,7 @@
 //!   scope, refuses the op that met it.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 
@@ -122,7 +124,6 @@ static OUT_OF_HOST_MEMORY: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// `detail` is asked only for a line.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn out_of_host_memory(call: &'static str, detail: impl FnOnce() -> String) {
-    use std::sync::atomic::Ordering;
     if strict() {
         fatal_with_detail(
             DeathId::Platform {
@@ -149,121 +150,130 @@ pub fn out_of_host_memory_count() -> u64 {
     OUT_OF_HOST_MEMORY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times. The
-/// register of the codes and what each counts is docs/conventions.md ("Each degradation is logged
-/// once per boot, then counted"), and this list mirrors it:
-/// `reims-vgpu`'s, as its reims-graphics device tells it of its completion rings
-/// (`control-ring-full`, `control-ring-post-waited`, `vblank-dropped`, `queue-ring-full`,
-/// `queue-ring-post-waited`), as its decoder keeps a buffer dealt to two threads whole
-/// (`two-ranges-kept-whole`), as its command buffers' dispatch pre-pass hands their dispatches'
-/// pipelines to its compile threads (`dispatch-prepass-handed`), hands none for a dispatch the
-/// platform would make nothing for (`dispatch-prepass-no-variant`), leaves those past a buffer's
-/// most to its walk (`dispatch-prepass-past-most`), drops those no thread took by the walk's end
-/// (`dispatch-prepass-dropped`), makes on the walk those no thread took
-/// (`dispatch-prepass-made-on-walk`) and the walk's end waits for those being made
-/// (`dispatch-prepass-waited`, its nanoseconds waited, `dispatch-prepass-wait-ns`, and the longest
-/// wait, `dispatch-prepass-wait-max-ns`), as it makes a no-copy buffer over pages their process
-/// maps read-only (`read-only-pages-buffers`, and their bytes' KiB, `read-only-pages-kib`), and a
-/// copy or a fill writes such a buffer over the pages themselves (`read-only-pages-writes`), and as
-/// it makes a no-copy buffer (`no-copy-buffers`) and the guest notes that one's identity escaped,
-/// by the act that noted it (`buffer-escaped-gpu-address`, `-argument-encoder`, `-resource-id`,
-/// `-residency-set`), one over a copy of its pages counted too (`buffer-escaped-read-only-pages`),
-/// with each command buffer begun of a process that holds such a copy (`escaped-copy-commits`), and
-/// as its decoder drops what names an object whose posted create the host refused
-/// (`refused-object-named`) or an `UPLOADS_WRITTEN` record (`uploads-written-dropped`), makes a
-/// `Managed` 2D texture two copies on unified memory where the platform refused its texture over
-/// the CPU copy (`managed-texture-two-copies`) or a 2D array two copies there, as the platform
-/// makes no texture over a 2D array's CPU copy (`managed-2d-array-two-copies`), answers a dynamic
-/// library's create other than OK (`dynamic-library-create-failed`) and makes no function handle
-/// (`function-handle-unmade`), fails a pipeline create's finish (`pipeline-finish-failed`),
-/// answers refused a compute pipeline create held for its stage's fill (`stage-create-refused`)
-/// and carries out no message a raise kept it from (`decode-faulted`), and as the platform refuses
-/// a copy of the surfaces' device caches' own (`surface-copy-refused`) or a writers' fence update
-/// (`surface-fence-refused`) and the decoder a deferred block's `SURFACE_PAGES`
-/// (`surface-carry-refused`, and their bytes, `surface-carry-refused-bytes`), the platform refuses
-/// the display's view, colour table or frame (`display-view-refused`, `display-table-refused`,
-/// `display-frame-refused`), the decoder holds no live texture over a surface the guest presents,
-/// answered invalid (`present-surface-no-texture`), a ring-0 answer
-/// goes on its ring a frame or more late over a make (`slow-answer-over-make`, and the longest,
-/// `slow-answer-over-make-max-ns`) or meets the dispatches' first-use waits
-/// (`slow-answer-first-use-waits`, of `rt-first-use-variant-waits`), pipeline creates' replies
-/// are posted (`pipeline-create-replies`, with their nanoseconds, `pipeline-create-reply-ns`, the
-/// longest, `pipeline-create-reply-max-ns`, those of 16.7 ms or more,
-/// `pipeline-create-replies-over-16ms`, and the waits' union, `pipeline-create-waiting-ns`), the
-/// pool's host memory is refused (`pool-host-memory-refused`), a take finds no room in its range
-/// (`pool-full-refused-bytes`, by the byte) and its takes and zeroer work
-/// (`pool-take-*`, `pool-zero*`, `pool-zeroed-ahead-bytes`: `reims-vgpu`'s `pool`),
-/// and as its VA-API video on the rt platform on Windows lands a picture by the CPU's copy, the
-/// GPU's copy declined (`rt-video-gpu-copy-declined`), and draws a picture into a cache's planes
-/// over Direct3D 11 textures there (`video-pictures-drawn`, and their crops' KiB,
-/// `video-drawn-kib`) or fails to, the CPU's copy landing it instead (`video-pictures-undrawn`),
-/// and as a draw or a clear into such planes waits by polling its fence's value, the wait on the
-/// fence's event failed (`video-drawn-waits-polled`), or on an event query, its signal of the
-/// fence refused (`video-drawn-waits-queried`), or is answered only in the hold past the device's
-/// deadline (`video-drawn-waits-held`),
-/// and as such a cache's surface uses a spare made ahead
-/// (`video-drawn-spares-used`) or makes its own (`video-drawn-spares-missed`), waits for the
-/// spare being made for it (`video-drawn-spares-waited`, its nanoseconds waited,
-/// `video-drawn-spares-wait-ns`, and the longest wait, `video-drawn-spares-wait-max-ns`), with
-/// the spares made (`video-drawn-spares-made`) and dropped untaken (`video-drawn-spares-dropped`),
-/// and as its VA-API video on the rt platform on Linux copies a picture on the GPU into its
-/// output's device caches from a scratch the driver's video processing wrote
-/// (`video-pictures-gpu-copied`, and their crops' KiB, `video-gpu-copied-kib`), and as its
-/// NVDEC video on Linux writes a VideoToolbox decoder's 4:4:4 picture into its surface's two
-/// planes on the GPU (`video-pictures-gpu-gathered`) or such a pass ends in an error
-/// (`video-gpu-gathers-failed`), and as its video on Linux writes such a
-/// decoder's picture into its surface's two planes on the CPU from a host surface of another
-/// layout (`video-pictures-cpu-converted`), and as its VideoToolbox video on a Mac host copies a
-/// picture into the guest's lent surface on the GPU (`video-vt-pictures-gpu-copied`, and its
-/// planes' rows' KiB, `video-vt-gpu-copied-kib`) or on the CPU (`video-vt-pictures-cpu-copied`),
-/// with each import of an IOSurface's memory made for a copy or kept from an earlier picture
-/// (`video-vt-surface-imports-made`, `video-vt-surface-imports-reused`),
-/// and as its video session's picture does not land after its command buffer completed at its
-/// decode, the session's next decode failing in its stead
-/// (`video-landing-failure-carried`), or, at the session's last decode, never told
-/// (`video-landing-failure-untold`), or fails to land while the hardware's work ran past its
-/// deadline, held until the device is done with it (`video-landing-stall-held`), with the planes of
-/// a failed picture whose cache's acquire the platform refused (`video-cache-acquire-refused`),
-/// with each picture a decode handed the guest by its class (`video-pictures-handed-landed`,
-/// `video-pictures-handed-failed`, `video-pictures-handed-undecoded`), and
-/// as its video's GPU work ends at a second wait that failed, a session's staging
-/// (`video-staging-ended`), a VideoToolbox decoder's 4:4:4 writes (`video-nvdec-gathers-ended`,
-/// `video-xyuv-gathers-ended`) or a VA-API decode session's GPU copies (`video-gpu-copies-ended`),
-/// and as its NVDEC decodes copy by the CPU a picture whose plane ran past what CUDA's
-/// registration of its memory pinned (`video-pictures-past-registration`),
-/// and as its decoder counts where a decode op's picture lands in a device cache made for the
-/// host's video, and why (`video-landing-surface-*`, `video-landing-buffer-*`: `reims-vgpu`'s
-/// `surface_cache::exported`, "The landing record"), and as its NVENC encodes upload a frame whose
-/// GPU copy the platform refused (`video-nvenc-copy-refused`), its encodes read a frame from its
-/// source's plane images (`video-encode-fills-from-plane`) and a VA-API encode's driver refuses
-/// its quality level (`video-encode-quality-level-adjusted`), and as VideoToolbox's paravirtual
-/// path's host gives lends back (`vt-lends-given-back`) or drops them held
-/// (`vt-lends-dropped-held`), refuses a `VT_MESSAGE` (`vt-message-refused`), a session reads no
-/// message (`vt-message-unread`), a decode or an encode fails (`vt-decode-failed`,
-/// `vt-encode-failed`), a decode's picture predicts from a reference its decoder does not hold
-/// (`vt-decode-reference-missing`), such a failed decode's answer is held for a stalled write
-/// (`vt-decode-stall-held`), the arm makes no encoder (`vt-encoder-open-failed`) and a running
-/// encoder takes no property set (`vt-encoder-property-refused`); the rt platform's surfaces over
-/// Direct3D 11 textures on Windows, made (`rt-d3d11-surfaces`) and refused
-/// (`rt-refused-d3d11-surface`); its stages' refusals of a make and a dispatch whose stage's
-/// compile is not in its store (`stage-unfilled-make`, `stage-unfilled-dispatch`) and the
-/// dispatches skipped after a stage's fill failed or breached (`stage-skipped-failed`,
-/// `stage-skipped-breached`: `rt_platform::stage`); and the objects made, live at once and imported
-/// by the kind of make ([`MadeCodes`], [`count_made`]), and, on a platform that keeps a pin only in
-/// its known blocks, the pins not kept by the kind of object (`rt-gpu-address-unpinned-<kind>`) and
-/// the textures placed at the guest's own pick (`rt-texture-address-guest-pick`); and its contexts'
-/// Private takes by cause, those that waited behind their context's earlier take
-/// (`private-take-queued`) and those their worker took from the source (`private-take-sourced`,
-/// with the source's time in microseconds, `private-take-sourced-us`), those of them longer than
-/// the guest's 16 MiB block, an object's own span (`private-take-span`, with the source's time,
-/// `private-take-span-us`), with the longest a take held the thread that carried it out
-/// (`private-take-lane-us-most`); and the `Managed` buffers' creates at their CPU copies' addresses
-/// that the platform made at others, where they are kept (`managed-at-copy-unkept`); and, on Linux
-/// with glibc, the trims of the heap after heavy pipeline makes (`heap-trims`), their time in
-/// microseconds (`heap-trim-us`) and the resident KiB they handed back (`heap-trim-returned-kib`,
-/// `os/linux/heap_trim.rs`).
-static COUNTED: crate::core::sync::Mutex<Vec<(&'static str, u64)>> =
+/// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times. Every
+/// code and what it counts is docs/degradation-codes.md, which `cargo xtask codes` writes from the
+/// sources; the counts line's rules are docs/conventions.md ("Each degradation is logged once per
+/// boot, then counted").
+static COUNTED: crate::core::sync::Mutex<Vec<(&'static str, Count)>> =
     crate::core::sync::Mutex::new(Vec::new());
+
+/// A code's count in [`COUNTED`]: the table's own, counted under its lock, or a [`Counter`]'s,
+/// counted with no lock.
+enum Count {
+    /// Counted under the table's lock.
+    Own(u64),
+    /// The code's [`Counter`]'s.
+    Of(&'static AtomicU64),
+}
+
+impl Count {
+    /// The count.
+    fn get(&self) -> u64 {
+        match self {
+            Count::Own(n) => *n,
+            Count::Of(n) => n.load(Ordering::Relaxed),
+        }
+    }
+
+    /// `n` more, at most `u64::MAX`.
+    fn add(&mut self, n: u64) {
+        match self {
+            Count::Own(k) => *k = k.saturating_add(n),
+            Count::Of(k) => add_to(k, n),
+        }
+    }
+
+    /// The count set to `n`.
+    fn set(&mut self, n: u64) {
+        match self {
+            Count::Own(k) => *k = n,
+            Count::Of(k) => k.store(n, Ordering::Relaxed),
+        }
+    }
+}
+
+/// Adds `n` to `count`, at most to `u64::MAX`, as the table's own counts add.
+fn add_to(count: &AtomicU64, n: u64) {
+    let add = |k: u64| k.saturating_add(n);
+    count.update(Ordering::Relaxed, Ordering::Relaxed, add);
+}
+
+/// A code counted with no lock, for a count a commit, a completion or a chunk of work makes: the
+/// count is an atomic of its own, which its first count lists in the counts' table under the
+/// table's lock, at the code's place there (the count made under the code before, by
+/// [`count_kind_by`], carried into it); each later count is one atomic add. [`count_kind_by`] and
+/// [`count_kinds_as`] of the code reach the same count through the table, and the counts line
+/// reads it there under the table's lock, so the line is the one [`count_kind_by`] alone would
+/// give. One a code, declared beside it: `static X: Counter = Counter::new(CODE)`.
+pub struct Counter {
+    /// The code.
+    code: &'static str,
+    /// Its count since the process began.
+    total: AtomicU64,
+    /// Whether the table lists [`Self::total`] under the code.
+    listed: AtomicBool,
+}
+
+impl Counter {
+    /// The counter of `code`, none counted.
+    pub const fn new(code: &'static str) -> Counter {
+        Counter {
+            code,
+            total: AtomicU64::new(0),
+            listed: AtomicBool::new(false),
+        }
+    }
+
+    /// The counters of `codes`, in their order.
+    pub const fn each<const N: usize>(codes: [&'static str; N]) -> [Counter; N] {
+        let mut each = [const { Counter::new("") }; N];
+        let mut at = 0;
+        while at < N {
+            each[at] = Counter::new(codes[at]);
+            at += 1;
+        }
+        each
+    }
+
+    /// Counts one more ([`count_kind`]).
+    pub fn count(&'static self) {
+        self.count_by(1);
+    }
+
+    /// Counts `n` more ([`count_kind_by`]). None is nothing.
+    pub fn count_by(&'static self, n: u64) {
+        if n == 0 {
+            return;
+        }
+        if self.listed.load(Ordering::Acquire) {
+            add_to(&self.total, n);
+        } else {
+            self.list(n);
+        }
+    }
+
+    /// The first count, `n`: the count listed in the table under the code, where it takes the
+    /// place, and the count, of the code's entry counted by [`count_kind_by`]; then `n` added,
+    /// under the table's lock.
+    #[cold]
+    fn list(&'static self, n: u64) {
+        let mut counted = COUNTED.lock();
+        if !self.listed.load(Ordering::Relaxed) {
+            match counted.iter_mut().find(|(c, _)| *c == self.code) {
+                Some((_, own @ Count::Own(_))) => {
+                    add_to(&self.total, own.get());
+                    *own = Count::Of(&self.total);
+                }
+                // A second counter of the code is listed apart; the line sums the two.
+                Some((_, Count::Of(_))) | None => {
+                    counted.push((self.code, Count::Of(&self.total)));
+                }
+            }
+            self.listed.store(true, Ordering::Release);
+        }
+        add_to(&self.total, n);
+    }
+}
 
 /// Counts one more of the kind of code `code`, kept outside the runtime's and this crate's own
 /// tables, which [`degradation_counts`] gives with the rest. Its line is the caller's to log, once
@@ -280,8 +290,8 @@ pub fn count_kind_by(code: &'static str, n: u64) {
     }
     let mut counted = COUNTED.lock();
     match counted.iter_mut().find(|(c, _)| *c == code) {
-        Some((_, k)) => *k = k.saturating_add(n),
-        None => counted.push((code, n)),
+        Some((_, k)) => k.add(n),
+        None => counted.push((code, Count::Own(n))),
     }
 }
 
@@ -293,8 +303,8 @@ pub fn count_kinds_as(values: &[(&'static str, u64)]) {
     let mut counted = COUNTED.lock();
     for &(code, n) in values {
         match counted.iter_mut().find(|(c, _)| *c == code) {
-            Some((_, k)) => *k = n,
-            None => counted.push((code, n)),
+            Some((_, k)) => k.set(n),
+            None => counted.push((code, Count::Own(n))),
         }
     }
 }
@@ -418,7 +428,9 @@ pub fn refusing() -> Option<&'static str> {
 /// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times, in
 /// the order each was first counted: the recorder's stats file writes them.
 pub fn counted_kinds() -> Vec<(&'static str, u64)> {
-    COUNTED.lock().clone()
+    (COUNTED.lock().iter())
+        .map(|(c, n)| (*c, n.get()))
+        .collect()
 }
 
 /// Each kind this process counted, with how many times, by its code: the calls answered as when
@@ -427,7 +439,7 @@ pub fn counted_kinds() -> Vec<(&'static str, u64)> {
 pub fn degradation_counts() -> Vec<(String, u64)> {
     let mut all: Vec<(String, u64)> =
         std::iter::once(("out-of-host-memory".to_owned(), out_of_host_memory_count()))
-            .chain(COUNTED.lock().iter().map(|&(c, n)| (c.to_owned(), n)))
+            .chain(COUNTED.lock().iter().map(|(c, n)| (c.to_string(), n.get())))
             .filter(|&(_, n)| n > 0)
             .collect();
     all.sort();
@@ -492,8 +504,9 @@ pub fn write_changed_counts() {
     write_counts_line();
 }
 
-/// Writes the counts line where it changed since it was last written, in one write, so the line
-/// never interleaves with another thread's.
+/// Writes the counts line where it changed since it was last written, after its time, in one
+/// write, so the line never interleaves with another thread's
+/// (`crate::core::logging::write_stderr`).
 fn write_counts_line() {
     let Some(line) = counts_line(&degradation_counts()) else {
         return;
@@ -502,7 +515,7 @@ fn write_counts_line() {
     if *written == line {
         return;
     }
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    crate::core::logging::write_stderr(&line);
     *written = line;
 }
 
@@ -576,6 +589,141 @@ mod tests {
         assert_eq!(counted(code), Some((code.to_owned(), 10)));
         count_kind_by(none, 0);
         assert_eq!(counted(none), None);
+    }
+
+    /// The count of `code` on the counts line ([`degradation_counts`]), 0 where it is not there.
+    fn counted(code: &str) -> u64 {
+        (degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    }
+
+    /// A code counted by its [`Counter`] from many threads at once, and by [`count_kind_by`] of
+    /// its code beside it, sums every count exactly, the count made by code before the counter's
+    /// first carried into it, in the one entry the code had
+    #[test]
+    fn a_counter_sums_every_thread_s_counts_with_those_by_code() {
+        static COUNTER: Counter = Counter::new("test-counter-threads");
+        let code = COUNTER.code;
+        count_kind_by(code, 5);
+        let place = || (counted_kinds().iter()).position(|&(c, _)| c == code);
+        let before = place();
+        std::thread::scope(|s| {
+            for thread in 0..8 {
+                s.spawn(move || {
+                    for _ in 0..10_000 {
+                        match thread % 2 {
+                            0 => COUNTER.count_by(3),
+                            _ => count_kind_by(code, 3),
+                        }
+                    }
+                    COUNTER.count();
+                });
+            }
+        });
+        assert_eq!(counted(code), 5 + 8 * 10_000 * 3 + 8);
+        let entries = (counted_kinds().iter())
+            .filter(|&&(c, _)| c == code)
+            .count();
+        assert_eq!((entries, place()), (1, before));
+    }
+
+    /// A counter's first count carries the count made by code before it, and adds as the table's
+    /// own counts add, to `u64::MAX` at most
+    #[test]
+    fn a_counter_carries_the_count_by_code_before_its_first() {
+        static COUNTER: Counter = Counter::new("test-counter-carried");
+        count_kind_by(COUNTER.code, u64::MAX - 2);
+        assert!(!COUNTER.listed.load(Ordering::Relaxed));
+        COUNTER.count();
+        assert_eq!(counted(COUNTER.code), u64::MAX - 1);
+        COUNTER.count_by(5);
+        count_kind(COUNTER.code);
+        assert_eq!(counted(COUNTER.code), u64::MAX);
+    }
+
+    /// [`count_kinds_as`] sets a counter's code with the others of its set under one hold, so
+    /// every counts line read meanwhile carries all of the set's values or none, while another
+    /// counter counts beside it with no lock
+    #[test]
+    fn a_set_with_a_counter_s_code_is_on_the_line_whole() {
+        static SET: Counter = Counter::new("test-counter-set-b");
+        static BESIDE: Counter = Counter::new("test-counter-set-beside");
+        let a = "test-counter-set-a";
+        SET.count();
+        count_kinds_as(&[(a, 1), (SET.code, 1)]);
+        let done = AtomicBool::new(false);
+        let read = |all: &[(String, u64)], code: &str| {
+            (all.iter()).find(|(c, _)| c == code).map(|&(_, n)| n)
+        };
+        let reads = std::thread::scope(|s| {
+            s.spawn(|| {
+                for value in 2..=20_000 {
+                    count_kinds_as(&[(a, value), (SET.code, value)]);
+                }
+                done.store(true, Ordering::Release);
+            });
+            s.spawn(|| {
+                BESIDE.count();
+                while !done.load(Ordering::Acquire) {
+                    BESIDE.count();
+                }
+            });
+            let mut reads = 0_u64;
+            loop {
+                let all = degradation_counts();
+                assert_eq!(read(&all, a), read(&all, SET.code));
+                reads += 1;
+                if done.load(Ordering::Acquire) {
+                    break reads;
+                }
+            }
+        });
+        assert!(reads > 0 && counted(BESIDE.code) > 0);
+        assert_eq!((counted(a), counted(SET.code)), (20_000, 20_000));
+    }
+
+    /// The counts counted by [`Counter`]s give the counts line, and the kinds counted in their
+    /// order, the string-only path gives for the same counts in the same order
+    #[test]
+    fn counters_give_the_line_of_the_counts_by_code() {
+        static B: Counter = Counter::new("test-line-counter-b");
+        static EACH: [Counter; 2] = Counter::each(["test-line-counter-a", "test-line-counter-d"]);
+        let by_code = ["test-line-code-b", "test-line-code-a", "test-line-code-d"];
+        count_kind_by("test-line-code-c", 7);
+        count_kind_by("test-line-counter-c", 7);
+        count_kind_by(by_code[0], 2);
+        B.count_by(2);
+        count_kind(by_code[1]);
+        EACH[0].count();
+        count_kind_by(by_code[0], 9);
+        count_kind_by(B.code, 9);
+        count_kind_by(by_code[2], 4);
+        EACH[1].count_by(4);
+        count_kind(by_code[1]);
+        EACH[0].count();
+        count_kinds_as(&[(by_code[2], 3), ("test-line-code-c", 1)]);
+        count_kinds_as(&[(EACH[1].code, 3), ("test-line-counter-c", 1)]);
+        let of = |path: &str| {
+            let prefix = format!("test-line-{path}-");
+            let line = (degradation_counts().into_iter())
+                .filter_map(|(c, n)| Some((c.strip_prefix(&prefix)?.to_owned(), n)))
+                .collect::<Vec<_>>();
+            let kinds = (counted_kinds().into_iter())
+                .filter_map(|(c, n)| Some((c.strip_prefix(&prefix)?.to_owned(), n)))
+                .collect::<Vec<_>>();
+            (counts_line(&line), kinds)
+        };
+        let (line, kinds) = of("code");
+        assert_eq!(
+            line.as_deref(),
+            Some("reims-vgpu: degradation counts: a 2, b 11, c 1, d 3\n")
+        );
+        assert_eq!(
+            (kinds.iter().map(|(c, _)| c.as_str())).collect::<Vec<_>>(),
+            ["c", "b", "a", "d"]
+        );
+        assert_eq!(of("counter"), (line, kinds));
     }
 
     /// A test of this crate runs strict; [`relaxed`] runs its call under the default, on its

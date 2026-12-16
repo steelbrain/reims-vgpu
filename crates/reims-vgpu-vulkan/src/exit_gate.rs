@@ -57,7 +57,6 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::marker::PhantomData;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
@@ -427,25 +426,23 @@ fn wait_for_others() {
         };
         let waited = clock.now_mono().saturating_duration_since(start);
         if waited >= bound {
-            let _ = writeln!(
-                std::io::stderr(),
+            crate::core::logging::write_stderr(&format!(
                 "reims-vgpu: the exit goes on with {} of the library's GPU steps still in progress \
-                 after {} ms",
+                 after {} ms\n",
                 others(),
                 waited.as_millis()
-            );
+            ));
             return;
         }
         if !said && waited >= bound / 2 {
             said = true;
-            let _ = writeln!(
-                std::io::stderr(),
+            crate::core::logging::write_stderr(&format!(
                 "reims-vgpu: the exit waits for {} of the library's GPU steps in progress ({} \
-                 making), {} ms at most",
+                 making), {} ms at most\n",
                 others(),
                 MAKINGS.load(Ordering::SeqCst),
                 bound.as_millis()
-            );
+            ));
         }
         clock.sleep_until(Deadline::Mono(clock.now_mono().saturating_add(POLL)));
     }
@@ -459,6 +456,7 @@ fn others_in_progress() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
     use std::process::Command;
 
     use super::*;
@@ -701,8 +699,7 @@ mod tests {
         at("closed true");
         at("the closing thread's step passed");
         at("the step after the close was refused");
-        let counts = stderr
-            .lines()
+        let counts = (stderr.lines().map(crate::core::logging::untimed))
             .find(|l| l.starts_with("reims-vgpu: degradation counts:"));
         assert!(
             counts.is_some_and(|l| l.contains(&format!("{CODE} 1"))),

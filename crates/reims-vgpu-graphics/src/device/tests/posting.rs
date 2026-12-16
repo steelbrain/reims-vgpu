@@ -10,10 +10,12 @@ use parking_lot::Mutex;
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::{
-    QUEUE_COMPLETE, QUEUE_RING_DATA, Rig, eventually, object_message, present, send_queue_create,
-    vblank,
+    QUEUE_COMPLETE, QUEUE_RING_DATA, QUEUE_SUBMIT, Rig, Taking, TakingHost, eventually,
+    object_message, present, send_queue_create, vblank,
 };
-use crate::device::{CompletionPoster, Host, PresentAnswer, RingDegradation, Then};
+use crate::device::{
+    CompletionPoster, Host, MIN_QUEUE_RING_DATA, PresentAnswer, RingDegradation, Then,
+};
 use crate::wire::*;
 
 /// The queue the tests make, in context 5.
@@ -53,6 +55,18 @@ impl Host for PostingHost {
     fn times_posts_here(&self) -> bool {
         std::thread::current().name() == Some("platform-handler")
     }
+    /// `QUIET_SCHEDULED` and `SCHEDULED_ASK`, which no test's driver takes but the quiet queues'
+    /// ([`quiet_queue_rig`]).
+    fn features(&self) -> u64 {
+        u64::from(RGFX_FEATURE_QUIET_SCHEDULED) | RGFX_FEATURE_SCHEDULED_ASK
+    }
+    /// Wants the `CB_SCHEDULED` the ask names, before anything else of it, as the graphics host
+    /// does (`reims-vgpu`'s `GraphicsControl::scheduled_ask`).
+    fn scheduled_ask(&self, completion: &CompletionPoster, message: &[u8]) {
+        if let Ok((ask, _)) = RgfxScheduledAsk::read_from_prefix(message) {
+            completion.want_scheduled(ask.cb_seqno);
+        }
+    }
 }
 
 impl PostingHost {
@@ -78,6 +92,20 @@ fn queue_rig(host: &PostingHost) -> Rig {
     let seqno = send_queue_create(&mut rig, QUEUE);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
     rig
+}
+
+/// The `CB_SCHEDULED` of the command buffer at submission `seqno`.
+fn scheduled(seqno: u64) -> Vec<u8> {
+    RgfxCbScheduled {
+        header: RgfxMsgHeader {
+            r#type: RGFX_EVT_CB_SCHEDULED,
+            size: size_of::<RgfxCbScheduled>() as u32,
+            seqno,
+        },
+        cb_obj_id: 0x100_u64.wrapping_add(seqno),
+    }
+    .as_bytes()
+    .to_vec()
 }
 
 /// The `CB_COMPLETE` of command buffer `cb_obj_id`, 48 bytes: the tests' 64 KiB ring holds 1365.
@@ -130,6 +158,315 @@ fn take_all(rig: &Rig, consumed: u64) -> (Vec<u64>, u64) {
         .atomic_u64(QUEUE_COMPLETE + 0x40)
         .store(end, Ordering::SeqCst);
     (taken, end)
+}
+
+/// On a queue created with `RGFX_QUEUE_QUIET_SCHEDULED`, its driver having taken
+/// `QUIET_SCHEDULED`, a `CB_SCHEDULED` no one wants is posted with no raise and leaves the guest's
+/// arm as it is; one whose buffer is wanted before its post raises
+/// ([`CompletionPoster::want_scheduled`]); a want of a record posted quiet raises then, posting
+/// nothing; and the queue's `CB_COMPLETE` raises as on any queue
+#[test]
+fn a_quiet_queue_s_scheduled_record_raises_only_where_wanted() {
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let poster = host.poster();
+    let armed = rig.region().atomic_u32(QUEUE_COMPLETE + 0xc0);
+    let raised = || host.raised_on.lock().len();
+    let arm = || armed.store(1, Ordering::SeqCst);
+
+    arm();
+    poster.post(&scheduled(1));
+    assert_eq!(produced(&rig), size_of::<RgfxCbScheduled>() as u64);
+    assert_eq!(raised(), 0, "no one wants it");
+    assert_eq!(armed.load(Ordering::SeqCst), 1, "the arm stands");
+    poster.want_scheduled(1);
+    assert_eq!(raised(), 1, "wanted once posted");
+    assert_eq!(armed.load(Ordering::SeqCst), 0);
+
+    arm();
+    super::publish_queue_message(&rig, 0, 2, super::command_buffer(QUEUE, 0x102, 2));
+    assert!(
+        eventually(|| poster.quiet_kept() == Some((1, 0))),
+        "buffer 2 begun"
+    );
+    poster.want_scheduled(2);
+    assert_eq!(raised(), 1, "wanted before its post: nothing raised yet");
+    poster.post(&scheduled(2));
+    assert_eq!(raised(), 2, "wanted before its post");
+
+    arm();
+    poster.post(&record(3));
+    assert_eq!(raised(), 3, "a completion raises");
+}
+
+/// A started device whose driver took `QUIET_SCHEDULED` and `SCHEDULED_ASK`, its host `host`,
+/// with [`QUEUE`] made over the tests' rings with `RGFX_QUEUE_QUIET_SCHEDULED`, its completion
+/// ring the smallest a queue may have ([`QUIET_COMPLETE_DATA`]).
+fn quiet_queue_rig(host: &PostingHost) -> Rig {
+    quiet_rig(Box::new(host.clone()))
+}
+
+/// The size of a quiet queue's completion ring in the tests: the smallest a queue may have.
+const QUIET_COMPLETE_DATA: u32 = MIN_QUEUE_RING_DATA as u32;
+
+/// How many buffers begun a quiet queue's ring of the tests keeps at most: as many
+/// `CB_SCHEDULED` records as its completion ring holds (`ring`'s module doc).
+const KEPT_MOST: usize = QUIET_COMPLETE_DATA as usize / size_of::<RgfxCbScheduled>();
+
+/// [`quiet_queue_rig`] over `host`.
+fn quiet_rig(host: Box<dyn Host>) -> Rig {
+    let mut rig = Rig::with_host(host);
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_LO.into(),
+        RGFX_FEATURE_QUIET_SCHEDULED,
+    );
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_SCHEDULED_ASK >> 32) as u32,
+    );
+    rig.start();
+    let context = (QUEUE >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32;
+    let span = u64::from(RGFX_RING_HEADER_SIZE + QUEUE_RING_DATA);
+    for ring in [super::QUEUE_SUBMIT, QUEUE_COMPLETE] {
+        rig.send(super::block_message(
+            RGFX_CMD_BLOCK_GRANT,
+            context,
+            ring,
+            span,
+        ));
+    }
+    let made = super::queue_create(QUEUE);
+    let (mut create, _) = RgfxQueueCreate::read_from_prefix(&made).unwrap();
+    create.complete_data_size = QUIET_COMPLETE_DATA;
+    let mut create = create.as_bytes().to_vec();
+    create.extend_from_slice(
+        RgfxQueueCreateFlags {
+            flags: RGFX_QUEUE_QUIET_SCHEDULED,
+            max_command_buffer_count: 0,
+        }
+        .as_bytes(),
+    );
+    let seqno = rig.send(create);
+    assert_eq!(
+        rig.complete(),
+        (seqno, RGFX_STATUS_OK),
+        "the quiet queue is made"
+    );
+    rig
+}
+
+/// A guest's `SCHEDULED_ASK`s on a quiet queue's ring, a thousand of seqnos past every buffer the
+/// queue took, each wanted by the host as the graphics host wants it: the ring keeps none of
+/// them, and keeps the one buffer begun until its `CB_SCHEDULED`, which raises where an ask
+/// wanted it; and a `CB_SCHEDULED` of seqno `u64::MAX` posts after it, keeping nothing
+#[test]
+fn a_quiet_queue_keeps_no_want_of_a_seqno_no_buffer_holds() {
+    const ASKS: u64 = 1000;
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let poster = host.poster();
+    let ask = |cb_seqno: u64| {
+        RgfxScheduledAsk {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_SCHEDULED_ASK,
+                size: size_of::<RgfxScheduledAsk>() as u32,
+                seqno: 0,
+            },
+            cb_obj_id: 0x101,
+            cb_seqno,
+        }
+        .as_bytes()
+        .to_vec()
+    };
+    let taken = |at: u64| wait_taken(&rig, at);
+    let mut at = super::publish_queue_message(&rig, 0, 1, super::command_buffer(QUEUE, 0x101, 1));
+    for n in 0..ASKS {
+        at = super::publish_queue_message(&rig, at, 2 + n, ask(2 + n * 7_919));
+    }
+    at = super::publish_queue_message(&rig, at, ASKS + 2, ask(u64::MAX));
+    assert!(taken(at), "every ask taken");
+    assert_eq!(poster.quiet_kept(), Some((1, 0)), "buffer 1 alone is kept");
+
+    let armed = rig.region().atomic_u32(QUEUE_COMPLETE + 0xc0);
+    let raised = || host.raised_on.lock().len();
+    super::publish_queue_message(&rig, at, ASKS + 3, ask(1));
+    assert!(
+        eventually(|| poster.quiet_kept() == Some((1, 1))),
+        "buffer 1 wanted"
+    );
+    let before = raised();
+    armed.store(1, Ordering::SeqCst);
+    poster.post(&scheduled(1));
+    assert_eq!(raised(), before + 1, "wanted by its ask");
+    assert_eq!(poster.quiet_kept(), Some((0, 0)));
+    armed.store(1, Ordering::SeqCst);
+    poster.post(&scheduled(u64::MAX));
+    assert_eq!(poster.quiet_kept(), Some((0, 0)));
+}
+
+/// Waits, `PATIENCE` polls at most, for the queue's thread to take the tests' queue
+/// submission ring through count `at` and go to sleep: whether it did.
+fn wait_taken(rig: &Rig, at: u64) -> bool {
+    let ring =
+        |offset: u64| (rig.region().atomic_u64(QUEUE_SUBMIT + offset)).load(Ordering::SeqCst);
+    eventually(|| ring(0x40) == at && ring(0x80) == 1)
+}
+
+/// How many buffers begun the quiet queue [`QUEUE`]'s ring keeps, and how many of them are
+/// wanted.
+fn quiet_kept(rig: &Rig) -> (usize, usize) {
+    let queue = rig.device.shared.queues.lock().by_obj.get(&QUEUE).cloned();
+    let kept = queue.and_then(|queue| queue.complete.lock().quiet_kept());
+    kept.expect("the quiet queue lives")
+}
+
+/// Publishes `messages` on the tests' queue submission ring at count `at`, rings its doorbell
+/// and waits for the queue's thread to take them all: the count past them.
+fn publish_taken(rig: &Rig, at: u64, messages: &[Vec<u8>]) -> u64 {
+    let at = super::publish_unrung(rig, at, messages);
+    rig.device
+        .mmio_write(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
+    assert!(wait_taken(rig, at), "the queue's thread took them");
+    at
+}
+
+/// More messages than a quiet queue's ring of the tests keeps buffers begun.
+const PAST_KEPT: u64 = 2 * KEPT_MOST as u64 + 60;
+
+/// `COMMAND_BUFFER_IN_REGION`s that name no whole `COMMAND_BUFFER` on a quiet queue's ring, more
+/// than the ring keeps buffers begun: each begun at its take and refused there with nothing
+/// posted, so the ring keeps none of them
+#[test]
+fn a_quiet_queue_keeps_no_buffer_of_a_refused_reference() {
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let refused = |seqno| {
+        RgfxCommandBufferInRegion {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_COMMAND_BUFFER_IN_REGION,
+                size: size_of::<RgfxCommandBufferInRegion>() as u32,
+                seqno,
+            },
+            region_offset: 0,
+            byte_length: 0,
+        }
+        .as_bytes()
+        .to_vec()
+    };
+    let messages: Vec<_> = (1..=PAST_KEPT).map(refused).collect();
+    publish_taken(&rig, 0, &messages);
+    let (begun, wanted) = quiet_kept(&rig);
+    assert!(begun <= KEPT_MOST, "{begun} begun, past {KEPT_MOST}");
+    assert_eq!((begun, wanted), (0, 0), "each refused is forgotten");
+}
+
+/// `COMMAND_BUFFER`s of 16, 24 and 32 bytes on a quiet queue's ring, too short to name their
+/// buffer, more than the ring keeps buffers begun: the host can post no record of one, so the
+/// ring begins none
+#[test]
+fn a_quiet_queue_begins_no_command_buffer_too_short_to_name_its_buffer() {
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let short = |seqno: u64| {
+        let len = [16, 24, 32][(seqno % 3) as usize];
+        let mut message = vec![0; len];
+        let header = RgfxMsgHeader {
+            r#type: RGFX_CMD_COMMAND_BUFFER,
+            size: len as u32,
+            seqno,
+        };
+        message[..16].copy_from_slice(header.as_bytes());
+        message
+    };
+    let messages: Vec<_> = (1..=PAST_KEPT).map(short).collect();
+    publish_taken(&rig, 0, &messages);
+    let (begun, wanted) = quiet_kept(&rig);
+    assert!(begun <= KEPT_MOST, "{begun} begun, past {KEPT_MOST}");
+    assert_eq!((begun, wanted), (0, 0), "none begun");
+}
+
+/// Command buffers on a quiet queue's ring whose completion ring the guest broke, more than the
+/// ring keeps buffers begun: each buffer's `CB_SCHEDULED` or `CB_COMPLETE` is dropped, and the
+/// ring forgets the buffer there
+#[test]
+fn a_quiet_queue_forgets_a_buffer_whose_record_finds_its_ring_broken() {
+    const ROUND: u64 = 50;
+    let host = PostingHost::default();
+    let rig = quiet_queue_rig(&host);
+    let poster = host.poster();
+    rig.region()
+        .atomic_u64(QUEUE_COMPLETE + 0x40)
+        .store(u64::from(QUIET_COMPLETE_DATA) + 8, Ordering::SeqCst);
+    let mut at = 0;
+    for first in (1..=PAST_KEPT).step_by(ROUND as usize) {
+        let seqnos = first..first + ROUND;
+        let messages: Vec<_> = (seqnos.clone())
+            .map(|seqno| super::command_buffer(QUEUE, 0x100 + seqno, seqno))
+            .collect();
+        at = publish_taken(&rig, at, &messages);
+        for seqno in seqnos {
+            if seqno % 2 == 0 {
+                poster.post(&scheduled(seqno));
+            } else {
+                poster.post(&record(seqno));
+            }
+        }
+        let (begun, wanted) = quiet_kept(&rig);
+        assert!(begun <= KEPT_MOST, "{begun} begun, past {KEPT_MOST}");
+        assert_eq!(
+            (begun, wanted),
+            (0, 0),
+            "each dropped record's buffer forgotten"
+        );
+    }
+    assert_eq!(produced(&rig), 0, "nothing posted on the broken ring");
+}
+
+/// A doorbell's offer of a command buffer at one seqno, which the guest rewrites to another
+/// before the queue's thread takes it, on a quiet queue, round after round, more rounds than the
+/// ring keeps buffers begun: the offered seqno is begun at the doorbell and no record of it
+/// follows, the buffer's records naming the seqno taken; the ring keeps no more buffers than its
+/// bound
+#[test]
+fn a_quiet_queue_keeps_at_most_its_bound_of_buffers_rewritten_after_their_offer() {
+    const ROUNDS: u64 = KEPT_MOST as u64 + 30;
+    let taking = Arc::new(Taking::default());
+    taking.takes.store(true, Ordering::SeqCst);
+    taking.quiet.store(true, Ordering::SeqCst);
+    let rig = quiet_rig(Box::new(TakingHost(Arc::clone(&taking))));
+    super::wait_queue_idle(&rig);
+    let mut at = 0;
+    for round in 0..ROUNDS {
+        let (offered, taken) = (1_000_000 + round, round + 1);
+        super::wait_parked(&rig);
+        let message = super::command_buffer(QUEUE, 0x100 + round, offered);
+        let region = Arc::clone(&rig.device.shared.region);
+        let seqno_at = QUEUE_SUBMIT + 256 + at + 8;
+        *taking.on_answer.lock() = Some(Box::new(move || {
+            region.write(seqno_at, &taken.to_le_bytes());
+        }));
+        at = super::publish_unrung(&rig, at, &[message]);
+        rig.device
+            .mmio_write_taking(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
+        assert!(
+            taking.answered.lock().contains_key(&offered),
+            "round {round}: offered at the doorbell"
+        );
+        assert!(
+            eventually(|| taking.carried.lock().len() as u64 == round + 1),
+            "round {round}: carried out"
+        );
+        rig.region()
+            .atomic_u64(QUEUE_COMPLETE + 0x40)
+            .store(produced(&rig), Ordering::SeqCst);
+        let (begun, _) = quiet_kept(&rig);
+        assert!(
+            begun <= KEPT_MOST,
+            "round {round}: {begun} begun, past {KEPT_MOST}"
+        );
+    }
+    let seen = taking.carried.lock().len() as u64;
+    assert_eq!(seen, ROUNDS);
 }
 
 /// A command queue's completion ring's full spell is told to the host once, at its first post

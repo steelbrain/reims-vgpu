@@ -4,7 +4,7 @@
  * It drives the API end to end on the library's platform, as a C host does: a graphics device
  * with no window, its registers, region, doorbell, control ring, cursor and display read, its
  * refusals, the files behind its memory map's ranges, its state's save and load, and each table's
- * one destroy.
+ * one destroy; and the Wi-Fi chip model's device.
  *
  * Every rvg_ function the header declares is called at least once (tests/c_harness.rs checks
  * that). The device checks need a GPU the Vulkan platform runs on (over MoltenVK on a Mac).
@@ -553,6 +553,95 @@ static void check_memory_files(void) {
     ram_unmap(shared, length, ram_file);
 }
 
+/* The Wi-Fi chip model: refused without its DMA, made with it; its chip number read through its
+ * registers, a config write, a RAM write, its reset and counts, and one destroy at its release. */
+static _Atomic int wireless_destroyed;
+
+static void on_wireless_destroy(void *ctx) {
+    (void)ctx;
+    wireless_destroyed++;
+}
+
+static bool on_wireless_read(void *ctx, uint64_t address, uint8_t *buf, size_t len) {
+    (void)ctx;
+    (void)address;
+    memset(buf, 0, len);
+    return true;
+}
+
+static bool on_wireless_write(void *ctx, uint64_t address, const uint8_t *data, size_t len) {
+    (void)ctx;
+    (void)address;
+    (void)data;
+    (void)len;
+    return true;
+}
+
+static void check_wireless(void) {
+    RvgWirelessCallbacks cb = {sizeof cb, NULL, on_wireless_destroy, on_wireless_read, NULL, NULL};
+    RvgWirelessDeviceConfig c = {sizeof c, &cb, {2, 0, 0, 0, 0, 1}, 0x1234, 0, 0, 0x5678, 4};
+    RvgWirelessDevice *d = NULL;
+    CHECK_STATUS(rvg_wireless_device_create(NULL, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_wireless_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(wireless_destroyed == 1);
+    cb.dma_write = on_wireless_write;
+    CHECK_STATUS(rvg_wireless_device_create(&c, &d), RVG_OK);
+    CHECK((rvg_wireless_device_mmio_read(d, RVG_WIRELESS_PCI_BAR_REGISTERS, 0, 4) & 0xffff) ==
+          0x5678);
+    rvg_wireless_device_config_write(d, RVG_WIRELESS_CONFIG_WINDOW_A, 0x18000000u, 4);
+    rvg_wireless_device_mmio_write(d, RVG_WIRELESS_PCI_BAR_MEMORY, 0x160000, 1, 4);
+    rvg_wireless_device_reset(d);
+    rvg_wireless_device_write_counts(d);
+    rvg_wireless_device_release(d);
+    CHECK(wireless_destroyed == 2);
+    rvg_wireless_device_release(NULL);
+}
+
+/* The Bluetooth controller model: refused without a config, with an all-zero address or with an
+ * identity that is not a static random address, each refusal running its table's destroy once;
+ * made with an address and an identity, and without bytes_waiting, so that it answers alone; HCI
+ * Reset sent on the line answers its Command Complete, which waits for the guest until read; a
+ * BTRS call through the method registers, its reset and counts, and one destroy at its release. */
+static _Atomic int bluetooth_destroyed;
+
+static void on_bluetooth_destroy(void *ctx) {
+    (void)ctx;
+    bluetooth_destroyed++;
+}
+
+static void check_bluetooth(void) {
+    RvgBluetoothCallbacks cb = {sizeof cb, NULL, on_bluetooth_destroy, NULL};
+    RvgBluetoothDeviceConfig c = {sizeof c, {0, 0, 0, 0, 0, 0}, &cb, {0, 0, 0, 0, 0, 0}};
+    RvgBluetoothDevice *d = NULL;
+    static const uint8_t reset[] = {0x01, 0x03, 0x0c, 0x00};
+    static const uint8_t complete[] = {0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00};
+    uint8_t buf[16];
+    CHECK_STATUS(rvg_bluetooth_device_create(NULL, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(bluetooth_destroyed == 0);
+    CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(bluetooth_destroyed == 1);
+    c.address[0] = 2;
+    c.address[5] = 1;
+    /* The top two bits of its last byte clear: not a static random address. */
+    c.identity[0] = 1;
+    CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(bluetooth_destroyed == 2);
+    c.identity[5] = 0xc0;
+    CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_OK);
+    rvg_bluetooth_device_write(d, reset, sizeof reset);
+    CHECK(rvg_bluetooth_device_pending(d) == sizeof complete);
+    CHECK(rvg_bluetooth_device_read(d, buf, sizeof buf) == sizeof complete);
+    CHECK(memcmp(buf, complete, sizeof complete) == 0);
+    CHECK(rvg_bluetooth_device_pending(d) == 0);
+    rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_ARGC, 0, 4);
+    rvg_bluetooth_device_config_write(d, RVG_BLUETOOTH_CONFIG_METHOD_NAME, 0x53525442u, 4);
+    rvg_bluetooth_device_reset(d);
+    rvg_bluetooth_device_write_counts(d);
+    rvg_bluetooth_device_release(d);
+    CHECK(bluetooth_destroyed == 3);
+    rvg_bluetooth_device_release(NULL);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "die-null") == 0) {
         rvg_graphics_device_reset(NULL);
@@ -564,6 +653,8 @@ int main(int argc, char **argv) {
     check_memory_files();
     check_displays();
     check_snapshot();
+    check_wireless();
+    check_bluetooth();
     /* As QEMU does when reims-ctl's report asks for them while the guest runs: the degradation
      * counts on stderr now, where they changed since the library last wrote them. */
     rvg_write_counts();

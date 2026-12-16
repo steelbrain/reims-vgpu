@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 namespace {
 int checks = 0;
@@ -29,10 +30,94 @@ struct Table {
 const char kA = 0, kB = 0;
 const void *const a = &kA;
 const void *const b = &kB;
+// The walk rgfxBlockPin and rgfxBlockPinAny made before rgfxBlockHolding's binary search, kept
+// as the test's oracle: the first block from the first that holds the span, or -1 where a block
+// that starts past `offset` comes first.
+int64_t walkHolding(const RgfxBlockTable &t, uint64_t offset, uint64_t length)
+{
+	for (uint32_t i = 0; i < t.count; i++) {
+		const RgfxBlock &blk = t.blocks[i];
+		if (blk.offset > offset)
+			return -1;
+		if (offset - blk.offset <= blk.size && length <= blk.size - (offset - blk.offset))
+			return static_cast<int64_t>(i);
+	}
+	return -1;
+}
 } // namespace
+
+// rgfxBlockHolding finds, in a table of 4096 blocks of many sizes, with gaps between some and
+// none between others, the block the old walk found for every span: each block's whole span, a
+// byte inside it, the empty span at its end (the block's own, though the next starts there), a
+// span across its end, the gap after it; before the first block and past the last. And
+// rgfxBlockPin and rgfxBlockPinAny answer by it: the first block, the last, one in the middle,
+// another owner's, one not live, and a miss.
+void block_pin_finds_every_entry_of_a_large_table()
+{
+	constexpr uint32_t kBlocks = 4096;
+	constexpr uint64_t kPage = kRgfxBlockPage;
+	std::vector<RgfxBlock> blocks(kBlocks);
+	RgfxBlockTable t = {blocks.data(), 0, kBlocks, kStart, 0, 0, 0, 0, 0, 0, 0, 0};
+	uint64_t at = kStart;
+	for (uint32_t i = 0; i < kBlocks; i++) {
+		RgfxBlock &blk = blocks[i];
+		blk.offset = at;
+		blk.size = kPage * (1 + (i * 7) % 13);
+		blk.owner = i % 5 == 3 ? b : a;
+		blk.serial = i + 1;
+		blk.state = i % 11 == 6 ? kRgfxBlockFreed : kRgfxBlockLive;
+		at += blk.size + (i % 3 == 0 ? kPage * (i % 4) : 0);
+		t.count++;
+	}
+	t.end = at + kPage;
+	uint64_t spans = 0;
+	auto same = [&](uint64_t offset, uint64_t length) {
+		spans++;
+		return rgfxBlockHolding(t, offset, length) == walkHolding(t, offset, length);
+	};
+	bool all = same(0, 1) && same(kStart - 1, 1) && same(at, 0) && same(at + kPage, 1) &&
+	           same(UINT64_MAX, 1);
+	for (uint32_t i = 0; i < kBlocks && all; i++) {
+		const RgfxBlock &blk = blocks[i];
+		const uint64_t end = blk.offset + blk.size;
+		all = same(blk.offset, blk.size) && same(blk.offset, 0) &&
+		      same(blk.offset + blk.size / 2, 1) && same(end - 1, 1) && same(end, 0) &&
+		      same(end - 1, 2) && same(end, 1) && same(blk.offset, blk.size + 1);
+	}
+	check(all, "the binary search finds the block the walk found, for every span");
+	check(spans > 8 * kBlocks, "every span looked at");
+	check(rgfxBlockHolding(t, blocks[0].offset, 1) == 0, "the first block");
+	check(rgfxBlockHolding(t, blocks[kBlocks - 1].offset + 1, 1) == kBlocks - 1, "the last block");
+	check(rgfxBlockHolding(t, blocks[2048].offset + 5, 3) == 2048, "a block in the middle");
+	check(rgfxBlockHolding(t, blocks[3].offset + blocks[3].size, kPage) == -1,
+	      "a miss: the gap after a block");
+	check(rgfxBlockHolding(t, blocks[0].offset + blocks[0].size, 0) == 0,
+	      "an empty span at a block's end is that block's");
+
+	RgfxBlockPin pin = {};
+	check(rgfxBlockPin(t, a, blocks[0].offset, kPage, &pin) && pin.offset == blocks[0].offset &&
+	          pin.serial == 1 && blocks[0].pins == 1,
+	      "the first block pinned");
+	check(rgfxBlockPin(t, a, blocks[kBlocks - 1].offset, blocks[kBlocks - 1].size, &pin) &&
+	          pin.serial == kBlocks,
+	      "the last block pinned");
+	check(rgfxBlockPin(t, a, blocks[2047].offset + kPage / 2, 8, &pin) && pin.serial == 2048,
+	      "a block in the middle pinned");
+	check(!rgfxBlockPin(t, a, blocks[3].offset, kPage, &pin) && blocks[3].pins == 0,
+	      "another owner's block is not pinned");
+	check(rgfxBlockPinAny(t, blocks[3].offset, kPage, &pin) && blocks[3].pins == 1,
+	      "but pinned for anyone");
+	check(!rgfxBlockPin(t, a, blocks[6].offset, kPage, &pin) &&
+	          !rgfxBlockPinAny(t, blocks[6].offset, kPage, &pin) && blocks[6].pins == 0,
+	      "a block not live is pinned by neither");
+	check(!rgfxBlockPin(t, a, blocks[3].offset + blocks[3].size, kPage, &pin) &&
+	          !rgfxBlockPinAny(t, at, kPage, &pin),
+	      "a miss pins nothing");
+}
 
 int main()
 {
+	block_pin_finds_every_entry_of_a_large_table();
 	{
 		Table x;
 		uint64_t first = 0, second = 0, third = 0;

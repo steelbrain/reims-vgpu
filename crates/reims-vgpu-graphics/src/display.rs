@@ -21,8 +21,9 @@
 //! region (`RGFX_SCANOUT_SPAN` bytes at `RGFX_ALLOCATIONS_OFFSET`, before the processes' blocks,
 //! so the display never shows a process's memory); the screen reads them in place. It shows them
 //! again at a refresh while it shows the scanout ([`Screen::shows_scanout`]) where the host's dirty
-//! log of the scanout's pages says the guest wrote them since the refresh before
-//! (`device::Host::scanout_written`; a host with no log says so at every refresh), through
+//! log of the scanout's pages says the guest wrote them since they last showed
+//! (`device::Host::scanout_written`; a host with no log says so at every refresh), at most 60
+//! times a second whatever the display's rate (`device::SCANOUT_REDRAWS_A_SECOND`), through
 //! [`Screen::present`], which `refresh` calls. A reset of the device keeps the scanout (`device`'s
 //! module doc); only `SET_SCANOUT` changes it.
 //!
@@ -54,6 +55,7 @@
 
 pub(crate) mod cursor_color;
 
+use crate::device::ScreenWake;
 use crate::wire::{
     RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_BYTES_PER_PIXEL, RGFX_SCANOUT_ROOM_ALIGN,
     RGFX_SCANOUT_SPAN, RGFX_SCANOUT_STRIDE_ALIGN, RGFX_SCANOUTS_OFFSET, RGFX_SCANOUTS_ROOM,
@@ -526,6 +528,17 @@ pub trait Screen: Send + Sync + 'static {
         None
     }
 
+    /// The device's handle to wake the display's refresh thread ([`ScreenWake`]), given once,
+    /// as the device is made, before the thread asks anything. A screen whose answers to
+    /// [`Screen::mode`], [`Screen::rates`], [`Screen::fixed_rate`], [`Screen::shape_step`] or
+    /// [`Screen::shows_scanout`] change on their own, not at a call of the device's (a window
+    /// resized or moved to another host screen), wakes it at each such change: a display with
+    /// nothing to refresh waits for no timer, and is told the change within a refresh of its
+    /// wake. The default drops it, for a screen whose answers change only at the device's calls.
+    fn watch(&self, wake: ScreenWake) {
+        drop(wake);
+    }
+
     /// The guest set the pixels the display shows, or blanked it (`None`). The screen shows
     /// them at once, and then at each refresh that finds them written ([`Screen::present`]),
     /// across the device's resets, until the guest sets others.
@@ -541,7 +554,8 @@ pub trait Screen: Send + Sync + 'static {
     }
 
     /// A refresh while the screen shows the scanout ([`Screen::shows_scanout`]) and the host's log
-    /// says the guest wrote it since the refresh before: the screen shows its pixels again.
+    /// says the guest wrote it since it last showed, at most 60 times a second
+    /// (`device::SCANOUT_REDRAWS_A_SECOND`): the screen shows its pixels again.
     fn present(&self);
 
     /// The guest set its cursor image, or removed it (`None`).

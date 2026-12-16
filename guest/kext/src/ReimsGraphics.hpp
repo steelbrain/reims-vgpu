@@ -68,6 +68,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxHiddenCursor.hpp"
 #include "RgfxPipeClients.hpp"
 #include "RgfxPointerOver.hpp"
+#include "RgfxPassWanted.hpp"
 #include "RgfxRingRoom.hpp"
 #include "RgfxScanoutOwner.hpp"
 #include "RgfxSharedPipelines.hpp"
@@ -339,7 +340,7 @@ public:
 	void unlockCursorSlot() { IOLockUnlock((isHead() ? device : this)->cursorLock); }
 	// Room on the control ring for a post that found it full (RgfxRingRoom.hpp): roomMark, read
 	// before the post's look, is the work loop's passes so far; waitForRoom sleeps until a pass
-	// after `mark` (each device interrupt makes one: the host has moved on), its backstop or
+	// after `mark` (each device interrupt counts as one: the host has moved on), its backstop or
 	// `deadline` (mach_absolute_time), and answers false once `deadline` has passed or the
 	// device is not ready. Thread context only, never on the work loop.
 	UInt64 roomMark() const;
@@ -360,7 +361,8 @@ public:
 	// `filter`, which the vector's filter calls as each interrupt arrives, at primary interrupt
 	// context with interrupts disabled and queueFilterLock held, so it takes only spin locks
 	// taken with interrupts disabled elsewhere, and neither blocks nor allocates. So the
-	// accelerator looks at its queues' completion rings twice per interrupt (RgfxQueueWakes.hpp).
+	// accelerator looks at its queues' completion rings at every interrupt, and again in each pass
+	// the interrupt runs (RgfxQueueWakes.hpp, RgfxPassWanted.hpp).
 	// nullptr clears both; once it returns, no filter call holds the old target.
 	typedef void (*QueueInterruptHook)(OSObject *target);
 	void setQueueInterrupt(OSObject *target, QueueInterruptHook hook, QueueInterruptHook filter);
@@ -556,18 +558,24 @@ private:
 	                 UInt64 *waiterSeqno);
 	bool publishLocked();
 	void ringControl();
+	// Logs ring 0's count line where it is due (RgfxRingPosts.hpp): the work loop's.
+	void noteRingPosts();
 	IOReturn command(UInt32 type, const void *message, UInt32 size);
 	void kickWorkLoop();
 
 	// The work loop: the completion ring and what follows from it.
 	static void serviceAction(OSObject *owner, IOInterruptEventSource *sender, int count);
 	// The vector's filter, at primary interrupt context: the accelerator's look at its queues'
-	// completion rings (queueFilter), and then the work loop's pass, as for every interrupt.
+	// completion rings (queueFilter), then why the work loop's pass is wanted (RgfxPassWanted.hpp),
+	// counted (RgfxVectorCounts.hpp); the pass runs, as for every interrupt.
 	static bool filterAction(OSObject *owner, IOFilterInterruptEventSource *sender);
 	void service();
 	// What service() sends for one display's framebuffer `fb`: the connect interrupt a change
-	// waited with, its SET_VBLANK and its SET_DISPLAY_POWER.
-	void serviceDisplay(ReimsGraphics *fb);
+	// waited with, its SET_VBLANK and its SET_DISPLAY_POWER. Answers kServiceDid where it fired or
+	// tried to post anything, and kServiceNoRoom where a post found no room.
+	static constexpr UInt32 kServiceDid = 1u << 0;
+	static constexpr UInt32 kServiceNoRoom = 1u << 1;
+	UInt32 serviceDisplay(ReimsGraphics *fb);
 	// Display 0's framebuffer and the heads, each retained, into `out` (RGFX_DISPLAYS_MAX of room),
 	// by display: their count. releaseDisplays lets them go.
 	UInt32 copyDisplays(ReimsGraphics **out);
@@ -576,7 +584,7 @@ private:
 	// display 0 where one is, whatever id the device gives it.
 	UInt32 drivenIndex(UInt32 id) const { return displayCount > 1 ? id : 0; }
 	void takeCompletions();
-	static IOReturn takeAction(OSObject *owner, void *, void *, void *, void *);
+	static IOReturn takeAction(OSObject *owner, void *waiter, void *, void *, void *);
 	void lookForAnswer(const LifecycleWaiter *w);
 	// Takes the completion ring's records up to the producer `end`, and stores the consumer where
 	// it moved.
@@ -672,10 +680,16 @@ private:
 	// (RgfxCompletionArm.hpp): the work loop's alone.
 	UInt64 consumed;
 	UInt64 armedAt;
+	// The records the completion ring's takes handled (drainEvents), the work loop's gate's alone:
+	// a waiter's take reads how many it took (takeAction).
+	UInt64 eventsTaken;
 
 	// The control ring's room (roomMark, waitForRoom): the work loop's passes, which it moves
 	// at each, and the posts waiting for room, which a pass wakes under stateLock. Atomic.
 	RgfxRingRoom room;
+	// What the work loop's pass leaves for the vector's filter (RgfxPassWanted.hpp): the control
+	// completion ring's count its last take left, and whether a post of its own found no room.
+	RgfxPassWords passWords;
 	// The host took SUBMIT_ROOM (askForRoom), set before `ready`.
 	bool submitRoom;
 	// The host took DISPLAY_COLOR (displayColor), set before `ready`.

@@ -167,11 +167,13 @@
 //! each completion of a
 //! command buffer whose uses of it can write it, before its completed handlers run or a waiter
 //! returns, the bytes the GPU changed in the copy are written into the pages where the CPU did not
-//! change them since, a byte both changed keeping the CPU's. A blit syncs only the byte ranges it
-//! reads or writes, rounded out to 4 KiB chunks, up to 16 ranges a copy and command buffer; every
-//! other use syncs the whole of the copy (`super::copied`, "By the bytes a blit reaches"). A
-//! Managed buffer's `didModifyRange:` over a copy, on a GPU where rt keeps a device copy, copies
-//! the range in as it is named (`super::copied`, "Named to a device copy"). The import's
+//! change them since, a byte both changed keeping the CPU's. A command buffer syncs the bytes its
+//! uses reach alone, rounded out to 4 KiB chunks, up to 16 ranges a copy: a blit's, a buffer's
+//! and a texture's over a buffer; a heap, a texture over a heap or over a buffer that went, a
+//! range past 16 and an escaped copy sync the whole of the copy (`super::copied`, "By the bytes
+//! each use reaches"). A Managed buffer's `didModifyRange:` over a copy, on a GPU where rt keeps a
+//! device copy, copies the range in as it is named (`super::copied`, "Named to a device copy").
+//! The import's
 //! deallocator runs as the copy goes, after the objects over it and every command buffer that
 //! used it are gone (`super::copied`, "Released"); rt frees the block once no buffer over it and
 //! no command buffer that used it remains. Counted
@@ -200,12 +202,31 @@
 //! texture over a buffer of (below). A Private buffer of bytes, which a copy on the GPU
 //! fills, is unbuilt ([`Unbuilt::Buffer`]), and so is a texture over a surface's plane of a format
 //! that reads beside the plane ([`Unbuilt::IosurfaceTexture`]), but for a texture over plane 0 of
-//! a two-plane surface of the four YCbCr formats rt holds as their planes, which rt makes over
-//! both planes ([`ycbcr_conversion`], which says where they stay unbuilt).
+//! a two-plane surface of four of the five YCbCr formats rt holds as their planes, which rt makes
+//! over both planes ([`ycbcr_conversion`], which says where they stay unbuilt).
 //!
-//! **Tiled textures** (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): of a 2D texture of
-//! more than one level, a copy of the bytes, taken at its first use (`super::tiled`); of any other,
-//! the texture over the bytes `newTextureWithDescriptor:offset:bytesPerRow:` makes.
+//! **Tiled textures** (`newTiledTextureWithDescriptor:offset:bytesPerRow:`): rt's tiled form
+//! (`Buffer::new_tiled_texture`), of one level or more, an image of its own that takes the
+//! buffer's rows at its first use and again at the first use after each `didModifyData` or
+//! `replaceRegion:` of its first level, its other levels made from the first at each take, as the
+//! x86 Macs' tiled texture is: a filterable format's by the device's linear filter, an integer
+//! format's each the bottom-right texel of the 2x2 above it, and `RGB9E5Float`'s zero, where
+//! Metal's GPUs make integer and `RGB9E5Float` levels each its own way (rt's
+//! `Buffer::TILED_LEVELS_NOTE`, counted for each such texture of more than one level as rt's
+//! precision notes are, `super::precision`). A GPU write into it stays in the image. rt makes one over a
+//! Shared buffer and over a Managed one with no device copy, and refuses one over any other, as
+//! Metal answers nil there; nil, counted under rt's kind, where rt refuses it. A block-compressed,
+//! depth or stencil format is Metal's refusal at any level count, as Metal's validation ends the
+//! make (rt's `Refusal::BufferTextureFormat`): nil, counted as Metal's refusal and under its
+//! class's code ([`tiled_refused_code`]), whatever refuses the make. rt makes no tiled
+//! texture of more than one level of a format whose levels its blits do not make on the device
+//! (`Gap::MipmapFilter`: an integer format whose blits the device does not take, a float one it
+//! does not filter, or one the image holds through a conversion) or of a shape it makes none over
+//! a buffer of (`Gap::TextureOverBuffer`), which the x86 Macs make: the platform makes each such
+//! one by its own take, of level 0 alone, its later levels not made (`super::tiled`), counted as
+//! [`TILED_LEVELS_GAP_CODE`] ([`tiled_levels_gap`]). A tiled texture of more than one level is
+//! made only of rows Metal takes (`tiled::bad_layout`): any other is nil, counted as Metal's
+//! refusal.
 //!
 //! **Linear textures** (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`): the
 //! texture over the bytes `newTextureWithDescriptor:offset:bytesPerRow:` makes, of a shape rt makes
@@ -316,6 +337,31 @@ pub const DEFERRED_REFUSED_CODE: &str = "rt-deferred-buffers-refused";
 /// The code of a deferred buffer whose memory was made by the use itself, which answers no
 /// refusal ([`RtBuffer::rt`]), not ahead of it, counted per buffer.
 pub const DEFERRED_ON_USE_CODE: &str = "rt-deferred-buffers-made-on-use";
+
+/// The code of a tiled texture of more than one level that rt makes none of
+/// (`Gap::TextureOverBuffer`, `Gap::MipmapFilter`; the module's docs, "Tiled textures"), counted
+/// per make: such a make is the platform's own take of level 0 alone (`super::tiled`), its later
+/// levels not made, where the x86 Macs make every level. The process's first such make logs a
+/// line with the format, its kind and the gap.
+pub const TILED_LEVELS_GAP_CODE: &str = "rt-tiled-levels-gap";
+
+/// The code of a tiled texture of a block-compressed format, which Metal makes no texture over a
+/// buffer of (rt's `Refusal::BufferTextureFormat` of the `Compressed` class; the module's docs,
+/// "Tiled textures"), counted per make, of any level count, whatever refuses it: the make is nil,
+/// counted as Metal's refusal too.
+pub const TILED_REFUSED_COMPRESSED_CODE: &str = "rt-tiled-refused-compressed";
+
+/// The code of a tiled texture of a format with a depth aspect, one with a stencil aspect too
+/// among them, which Metal makes no texture over a buffer of (rt's `Refusal::BufferTextureFormat`
+/// of the `Depth` class), counted per make, of any level count, whatever refuses it: the make is
+/// nil, counted as Metal's refusal too.
+pub const TILED_REFUSED_DEPTH_CODE: &str = "rt-tiled-refused-depth";
+
+/// The code of a tiled texture of a format with a stencil aspect alone, which Metal makes no
+/// texture over a buffer of (rt's `Refusal::BufferTextureFormat` of the `Stencil` class), counted
+/// per make, of any level count, whatever refuses it: the make is nil, counted as Metal's refusal
+/// too.
+pub const TILED_REFUSED_STENCIL_CODE: &str = "rt-tiled-refused-stencil";
 
 /// The code of a deferred buffer that went with its memory never made, counted per buffer.
 pub const DEFERRED_GONE_UNMADE_CODE: &str = "rt-deferred-buffers-released-unmade";
@@ -485,6 +531,19 @@ pub const IMPORTS_REFUSED: &str = "rt-imports-refused";
 /// [`IMPORTS_REFUSED`] too.
 pub const IMPORTS_COPIED: &str = "rt-imports-copied";
 
+/// The code of an import of pages that lie in a view mapped through dma-bufs whose map from their
+/// files the views' budget had no room for, after a fold of the views no import holds
+/// (`crate::os`'s `map_for_pointer`), so the import goes on as refused, a copy where one is
+/// ([`IMPORTS_COPIED`]); counted per import, and its pages' KiB as
+/// [`IMPORTS_UNFOLD_SHORT_KIB`]. No view's room is made for it (`reims-vgpu`'s `surface_pages`,
+/// "Room").
+#[cfg(target_os = "linux")]
+pub const IMPORTS_UNFOLD_SHORT: &str = "rt-imports-unfold-short";
+
+/// The code whose count is the KiB of the imports counted as [`IMPORTS_UNFOLD_SHORT`].
+#[cfg(target_os = "linux")]
+pub const IMPORTS_UNFOLD_SHORT_KIB: &str = "rt-imports-unfold-short-kib";
+
 /// The code of an import of the host's memory whose pages rt refused both as a dma-buf of the
 /// files behind them and by their pointer, in either order (on Linux; the module's docs, "A copy
 /// at the refusal point"), counted per import asked, each counted as [`IMPORTS_REFUSED`] too.
@@ -515,9 +574,6 @@ pub(super) const READ_ONLY: u64 = 1 << 24;
 /// `MTLStorageModeManaged`, in the resource options' bits 4 to 7.
 const MANAGED: u64 = 1;
 
-/// `MTLTextureType2D`.
-const TEXTURE_TYPE_2D: u64 = 2;
-
 /// `id<MTLBuffer>` on metal2vulkan-runtime: rt's buffer and what the platform answers of it.
 pub struct RtBuffer {
     /// rt's buffer: a deferred one's from its first use (the module's docs, "Deferred memory").
@@ -541,6 +597,10 @@ pub struct RtBuffer {
     /// The copy of host pages it lies over (`super::copied`), which a command buffer that uses it
     /// syncs; `None` for any other.
     copied: Option<Arc<super::copied::Copied>>,
+    /// Over a copy, where rt keeps a device copy of it ([`RtBuffer::gpu_copy_apart`]): the ranges
+    /// `didModifyRange:` named and no commit that uses it took yet, its own, which go with it
+    /// (`super::copied`'s docs, "Named to a device copy"); `None` for any other.
+    pending: Option<Arc<super::copied::Pending>>,
     /// The guest's object id for it, which its release's entry in the device's history names
     /// (`super::fault`).
     named: super::fault::Named,
@@ -587,7 +647,7 @@ impl RtBuffer {
     /// own (`super::export`), for a lost device's walk (`super::fault`), which names it where rt's
     /// fault line names the block (`export block N`). `None` for any other, whose range
     /// [`fault_address`](Self::fault_address) states.
-    pub(super) fn exported_block(&self) -> Option<(u32, u64)> {
+    pub(super) fn exported_block(&self) -> Option<(u64, u64)> {
         let made = self.rt.get()?;
         let exported = self.exported.get().is_some();
         exported.then(|| (made.block().get(), made.offset()))
@@ -703,6 +763,12 @@ impl RtBuffer {
     /// The copy of host pages it lies over, where it lies over one (`super::copied`).
     pub(super) fn copied(&self) -> Option<&Arc<super::copied::Copied>> {
         self.copied.as_ref()
+    }
+
+    /// The ranges named to its device copy and not yet taken, where it lies over a copy and rt
+    /// keeps a device copy of it (`super::copied`'s docs, "Named to a device copy").
+    pub(super) fn pending(&self) -> Option<&Arc<super::copied::Pending>> {
+        self.pending.as_ref()
     }
 }
 
@@ -1110,7 +1176,7 @@ pub(super) fn pool_allocation_made_here() {
 /// ([`take`]) made is the rise across it, as rt makes an allocation in a take that no free range
 /// fits on the take's own thread and tells the device's `BlockMappings` of it there. Allocations
 /// of other threads beside the take, and rt's own outside the pool (a texture's image of its own,
-/// a copy's staging buffer), are not in it.
+/// a staging region), are not in it.
 fn pool_allocations_here() -> u64 {
     POOL_ALLOCATIONS_HERE.with(Cell::get)
 }
@@ -1230,6 +1296,7 @@ fn deferred_as(
         deallocator: None,
         exported: OnceLock::new(),
         copied: None,
+        pending: None,
     }))
 }
 
@@ -1326,6 +1393,10 @@ fn copy_in(sel: &'static str, buffer: &RtObj<RtBuffer>, bytes: HostRange<'_>) {
     let Some(contents) = buffer.rt().contents() else {
         return;
     };
+    // In a copy's block, where the device placed it at its pin, rt's mapping is the copy's: the
+    // chunks the buffer lies over take their bases first (`super::copied`'s docs, "Written on the
+    // CPU through rt").
+    super::copied::before_cpu_write_of_buffer(buffer);
     // SAFETY: `HostRange::new`'s contract keeps the `length` bytes at `first` mapped and readable
     // for the call; the buffer's contents are `length` bytes of a block the platform took for it
     // alone, mapped for the block's life, so the two do not overlap. The copy is made through raw
@@ -1389,6 +1460,15 @@ pub(super) fn buffer_of(
     (in_heap, copied): (bool, Option<Arc<super::copied::Copied>>),
     deallocator: Option<Slot>,
 ) -> RtObj<RtBuffer> {
+    let pending = (copied.as_ref())
+        .filter(|_| apart(device, options))
+        .map(|copied| {
+            Arc::new(super::copied::Pending::new(
+                copied,
+                rt.offset(),
+                rt.length(),
+            ))
+        });
     RtObj::new(RtBuffer {
         named: super::fault::Named::default(),
         rt: OnceLock::from(rt),
@@ -1400,7 +1480,15 @@ pub(super) fn buffer_of(
         deallocator,
         exported: OnceLock::new(),
         copied,
+        pending,
     })
+}
+
+/// Whether a buffer answering `options` on `device` has a copy the GPU's work writes apart from
+/// the CPU's: a `Managed` buffer of a device without unified memory, which rt gives a device copy
+/// ([`RtBuffer::gpu_copy_apart`]).
+fn apart(device: &RtObj<RtDevice>, options: u64) -> bool {
+    (options >> 4) & 0xf == MANAGED && !device.rt().has_unified_memory()
 }
 
 /// The handle of an exportable buffer (`super::export`), of rt's buffer `rt` answering `options`,
@@ -1422,6 +1510,7 @@ pub(super) fn with_export(
         deallocator: None,
         exported: OnceLock::from(exported),
         copied: None,
+        pending: None,
     })
 }
 
@@ -1441,7 +1530,7 @@ pub struct Pin {
     pub at: u64,
     /// The number of the block (rt's `BlockId::get`) the caller names the pin a range of; `None`
     /// for the guest's own pick.
-    pub block: Option<u32>,
+    pub block: Option<u64>,
 }
 
 /// What names the known block a pin is a range of (the module's docs, "A pinned address"): never
@@ -1449,7 +1538,7 @@ pub struct Pin {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Naming {
     /// The block's number, the caller's word that the pin lies in it ([`Pin::block`]).
-    Block(u32),
+    Block(u64),
     /// The bytes its mapping holds at the pin: rt's, or the host's of a dma-buf import
     /// (`KnownBlocks::contents_of`).
     Bytes(HostPtr),
@@ -1684,8 +1773,9 @@ fn no_copy(
         known_at(device, pin.at, length, private, named)
     });
     let at = |pin: Pin| known_at(device, pin.at, length, shared, Naming::Bytes(first));
-    let (block, offset, deallocator) = match pin.filter(|_| !two_copies).and_then(at) {
-        Some((block, offset)) => (block, offset, Some(Arc::clone(slot))),
+    // Whether the block was known before this make: not a copy made for it.
+    let (block, offset, deallocator, known) = match pin.filter(|_| !two_copies).and_then(at) {
+        Some((block, offset)) => (block, offset, Some(Arc::clone(slot)), true),
         None => {
             if let Some(pin) = pin
                 && copy.is_none()
@@ -1696,7 +1786,7 @@ fn no_copy(
             // GPU's writes ("Read-only memory").
             let mapping = (!o.read_only).then(|| device.known_blocks().mapping(first, length));
             match mapping.flatten() {
-                Some((block, offset)) => (block, offset, Some(Arc::clone(slot))),
+                Some((block, offset)) => (block, offset, Some(Arc::clone(slot)), true),
                 None => {
                     let held = Arc::clone(slot);
                     let then = move || run(&held);
@@ -1706,13 +1796,24 @@ fn no_copy(
                     };
                     let made = import_pages(device, sel, first, length, access, then);
                     let (block, offset) = made.ok_or(NilCause::Memory)?;
-                    (block, offset, None)
+                    (block, offset, None, false)
                 }
             }
         }
     };
     // A copy just made is the buffer's to hold from here (`super::copied::Fresh`).
     let _fresh = super::copied::Fresh(block.id);
+    // rt fills a device copy with the buffer's first bytes from the copy at the next commit of any
+    // command buffer: a copy made before the buffer may hold older bytes there, which are copied
+    // in from the pages first (`super::copied`'s docs, "Named to a device copy"); a copy made for
+    // it holds the pages' bytes as it is made.
+    if two_copies
+        && known
+        && let Some(copied) = super::copied::of(block.id)
+    {
+        let given = zero_from.map_or(length, |from| from.min(length));
+        super::copied::made(&copied, offset, given);
+    }
     let copy = copy.map(|(block, offset)| (block.id, offset));
     // In place in a known block whose writes are not dropped.
     let in_place = o.read_only && !super::copied::drops(block.id);
@@ -1953,7 +2054,12 @@ fn unpinnable(
     if let DmaBufNo::Rt(_) = no {
         crate::os::views_need_files(&no.why());
     }
-    if !crate::os::map_for_pointer(at, len) || crate::os::through_dma_bufs(at, len) {
+    if !crate::os::map_for_pointer(at, len) {
+        crate::answer::count_kind(IMPORTS_UNFOLD_SHORT);
+        crate::answer::count_kind_by(IMPORTS_UNFOLD_SHORT_KIB, len.div_ceil(1024));
+        return refused(device, sel, codes, (at, len), then, &no, None);
+    }
+    if crate::os::through_dma_bufs(at, len) {
         return refused(device, sel, codes, (at, len), then, &no, None);
     }
     let release = holding(released(codes, then, None, LivePath::Pointer), held);
@@ -2732,7 +2838,7 @@ impl RtBuffer {
     /// Whether the GPU's work writes a copy of it apart from the CPU's: a `Managed` buffer of a
     /// device without unified memory, which rt gives a device copy.
     pub(crate) fn gpu_copy_apart(&self) -> bool {
-        (self.options >> 4) & 0xf == MANAGED && !self.device.rt().has_unified_memory()
+        apart(&self.device, self.options)
     }
 
     /// Its length, as `length` answers it: a deferred buffer's own, whose memory is not made.
@@ -2788,7 +2894,8 @@ fn texel_bytes(desc: &TextureDesc, offset: u64, bytes_per_row: u64, length: u64)
 
 /// The name a texture not made in place counts its why under, of rt's cause `cause`
 /// (`OverCause`): rt's own counts' name for it (`rt-over-copies-<why>`, `super::device`'s
-/// `over_copy_counts`).
+/// `over_copy_counts`). A plane layout's is one name whichever check found it (rt's
+/// `PlaneLayoutCause`), as rt's counts are one.
 fn over_cause_why(cause: rt::OverCause) -> &'static str {
     match cause {
         rt::OverCause::HostMemory => "host-memory",
@@ -2805,6 +2912,8 @@ fn over_cause_why(cause: rt::OverCause) -> &'static str {
         rt::OverCause::Alignment => "alignment",
         rt::OverCause::ImageMemory => "image-memory",
         rt::OverCause::ViewStorage => "view-storage",
+        rt::OverCause::PlaneLayout(_) => "plane-layout",
+        rt::OverCause::Allocations => "allocations",
         _ => "other-cause",
     }
 }
@@ -2821,7 +2930,9 @@ pub use rt::RestoreFence;
 /// the kind of memory the buffer's bytes lie in: each holds for every buffer of that kind at every
 /// place, so a caller may keep it per descriptor and kind of memory and import no further buffer
 /// to ask (rt's `Buffer::texture_copy_cause`). Its other causes (spilled, pitch, alignment,
-/// render-reach, image-memory) depend on the buffer and its place.
+/// render-reach, image-memory, plane-layout) depend on the buffer and its place, and allocations
+/// on the device's allocations and textures' own imports of dma-bufs live when it is asked, and on
+/// the process's spare fds.
 const KIND_ONLY_WHYS: [&str; 8] = [
     "host-memory",
     "dma-buf",
@@ -2898,8 +3009,10 @@ impl RtObj<RtBuffer> {
     /// bytes per row apart, its chroma plane from `planes[1]`'s, read by the surface's range and
     /// matrix `conversion` (rt's `Buffer::new_ycbcr_texture`). Of `RGB10A8_2P_XR10`, its colour
     /// words from `planes[0]` and its alpha bytes from `planes[1]`, `conversion` unread
-    /// ([`ycbcr_conversion`]). It lies over the first plane's bytes ([`Self::lies_under`]). Nil
-    /// where rt refuses it, counted under rt's kind.
+    /// ([`ycbcr_conversion`]). It lies over the first plane's bytes ([`Self::lies_under`]),
+    /// noted as over both planes (`RtTexture::set_two_plane`), so a command buffer's use of it
+    /// syncs every byte of the buffer in a copy (`super::copied`). Nil where rt refuses it,
+    /// counted under rt's kind.
     fn ycbcr_texture(
         &self,
         sel: &'static str,
@@ -2910,7 +3023,11 @@ impl RtObj<RtBuffer> {
         let over = |made: &rt::Buffer, d: &rt::TextureDescriptor, index: Option<u32>| {
             made.new_ycbcr_texture(d, index, planes, conversion)
         };
-        self.texture_made(sel, descriptor, planes[0], texture::STORAGE_BITS, over)
+        let texture = self.texture_made(sel, descriptor, planes[0], texture::STORAGE_BITS, over);
+        if let Some(tex) = &texture {
+            tex.set_two_plane();
+        }
+        texture
     }
 
     /// The texture `over` makes of the buffer's rt buffer, rt's descriptor and its index, lying
@@ -3010,6 +3127,87 @@ impl RtObj<RtBuffer> {
     }
 }
 
+/// Whether rt's refusal `error` of a tiled texture of `d` for `sel` is one the platform makes by
+/// its own take (`super::tiled`): where `d` has more than one level and the refusal is
+/// `Gap::TextureOverBuffer` or `Gap::MipmapFilter`, counted as [`TILED_LEVELS_GAP_CODE`], the
+/// process's first such logging the format, its kind ([`tiled_levels_gap_kind`]) and the gap.
+/// Any other refusal is rt's kind's alone, the make nil.
+fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Error) -> bool {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let gap = match error {
+        rt::Error::Unsupported(rt::Gap::TextureOverBuffer { .. }) => "TextureOverBuffer",
+        rt::Error::Unsupported(rt::Gap::MipmapFilter { .. }) => "MipmapFilter",
+        _ => return false,
+    };
+    if d.mipmap_level_count <= 1 {
+        return false;
+    }
+    crate::answer::count_kind(TILED_LEVELS_GAP_CODE);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        log::warn!(
+            target: "reims_vgpu_vulkan::rt_platform",
+            "{sel}: a tiled texture of {} levels of {:?}, a {} format, {}x{}: level 0 alone, by \
+             the platform's own take, as the runtime makes no such levels (Gap::{gap}), where \
+             the x86 Macs make them ({TILED_LEVELS_GAP_CODE}), counted from here",
+            d.mipmap_level_count,
+            d.pixel_format,
+            tiled_levels_gap_kind(d.pixel_format),
+            d.width,
+            d.height,
+        );
+    }
+    true
+}
+
+/// Whether rt's tiled texture of `d` makes its levels past the first as no answer of Metal's makes
+/// for every GPU, under rt's static note of them (`Buffer::TILED_LEVELS_NOTE`, counted under its
+/// code by `super::precision`): of more than one level, of an integer format, each of whose texels
+/// rt picks from the 2x2 above it, or of `RGB9E5Float`, whose levels rt clears to zero, as rt
+/// decides by the pixel format alone (the module's docs, "Tiled textures").
+fn gpu_defined_levels(d: &rt::TextureDescriptor) -> bool {
+    use metal2vulkan::metal::format;
+    use metal2vulkan::pipeline::SampledType;
+    let integer = matches!(
+        format::sampled_type(d.pixel_format),
+        Some(SampledType::Uint | SampledType::Sint | SampledType::Uint64)
+    );
+    d.mipmap_level_count > 1 && (integer || d.pixel_format == rt::PixelFormat::RGB9E5Float)
+}
+
+/// The kind of `format` a tiled texture of more levels is made of level 0 alone of
+/// ([`tiled_levels_gap`]): `integer`, or `unfilterable` for any other (one the device's blits do
+/// not filter, or held through a conversion). A block-compressed, depth or stencil format is
+/// Metal's refusal before any gap ([`tiled_refused_code`]).
+fn tiled_levels_gap_kind(format: rt::PixelFormat) -> &'static str {
+    use metal2vulkan::metal::format;
+    use metal2vulkan::pipeline::SampledType;
+    match format::sampled_type(format) {
+        Some(SampledType::Uint | SampledType::Sint | SampledType::Uint64) => "integer",
+        _ => "unfilterable",
+    }
+}
+
+/// The code a tiled texture of `format` counts under as one Metal makes no texture over a buffer
+/// of, by rt's rule for its `Refusal::BufferTextureFormat`, which reads the format alone: of a
+/// format of a block extent [`TILED_REFUSED_COMPRESSED_CODE`]; else of one with a depth aspect,
+/// one with a stencil aspect too among them, [`TILED_REFUSED_DEPTH_CODE`]; else of one with a
+/// stencil aspect [`TILED_REFUSED_STENCIL_CODE`]. `None` for any other format.
+fn tiled_refused_code(format: rt::PixelFormat) -> Option<&'static str> {
+    use metal2vulkan::metal::format;
+    use metal2vulkan::vk::ImageAspectFlags;
+    let aspects = format::aspects(format);
+    let has = |aspect| aspects.is_some_and(|aspects| aspects.contains(aspect));
+    if format::block_extent(format).is_some() {
+        Some(TILED_REFUSED_COMPRESSED_CODE)
+    } else if has(ImageAspectFlags::DEPTH) {
+        Some(TILED_REFUSED_DEPTH_CODE)
+    } else if has(ImageAspectFlags::STENCIL) {
+        Some(TILED_REFUSED_STENCIL_CODE)
+    } else {
+        None
+    }
+}
+
 impl GpuResource<RtPlatform> for RtObj<RtBuffer> {
     fn device(&self) -> Option<RtObj<RtDevice>> {
         Some(self.device.clone_ref())
@@ -3070,18 +3268,26 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
             if self.storage_mode() != MANAGED {
                 return Ok(());
             }
-            // Over a copy, the bytes named are copied in before rt is told: rt fills its device
-            // copy from the copy at the first commit, on any queue, of a command buffer whose
-            // encoders name the buffer.
+            // Over a copy, the bytes named are copied in before rt is told, and pending once it
+            // was: rt fills its device copy from the copy at the first commit, on any queue, of a
+            // command buffer whose encoders name the buffer, which syncs them again
+            // (`super::copied`'s docs, "Named to a device copy").
+            let named = range.location..range.location.saturating_add(range.length);
+            let named = named.start.min(self.byte_length())..named.end.min(self.byte_length());
             if let Some(copied) = &self.copied
                 && self.gpu_copy_apart()
             {
-                let named = range.location..range.location.saturating_add(range.length);
-                let named = named.start.min(self.byte_length())..named.end.min(self.byte_length());
-                super::copied::modified(copied, self.rt().offset(), named);
+                super::copied::modified(copied, self.rt().offset(), named.clone());
             }
-            if let Err(error) = self.rt().did_modify_range(range.location, range.length) {
-                rt_refused("didModifyRange:", &error);
+            match self.rt().did_modify_range(range.location, range.length) {
+                Ok(()) => {
+                    if let Some(pending) = &self.pending {
+                        pending.name(named);
+                    }
+                }
+                Err(error) => {
+                    rt_refused("didModifyRange:", &error);
+                }
             }
             Ok(())
         });
@@ -3177,12 +3383,16 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         recorded_answer
     }
 
-    /// A 2D texture of more than one level: rt's texture of the descriptor, at an index as
-    /// `newTextureWithDescriptor:`'s, of the buffer's storage mode, which takes the bytes from
-    /// `offset`, rows `bytes_per_row` apart, at its first use and every level from them
-    /// (`super::tiled`); nil, counted, for rows Metal's validation stops (`tiled::bad_layout`).
-    /// Any other is the texture `newTextureWithDescriptor:offset:bytesPerRow:` makes, which rt
-    /// refuses for more than one level. Nil where rt refuses it, counted.
+    /// rt's tiled texture over the buffer's bytes from `offset`, rows `bytes_per_row` apart (rt's
+    /// `Buffer::new_tiled_texture`, the module's docs, "Tiled textures"), of any level count, at
+    /// an index as `newTextureWithDescriptor:`'s, of the buffer's storage mode. Nil where rt
+    /// refuses it, counted under rt's kind; but of more than one level of a format rt makes no
+    /// such levels of, rt's texture of the descriptor, whose level 0 the platform's own take fills
+    /// (`super::tiled`), counted ([`tiled_levels_gap`]). Of more than one level, nil, counted as
+    /// Metal's refusal, for rows Metal's validation stops (`tiled::bad_layout`). Each texture rt
+    /// makes of levels no answer of Metal's makes for every GPU counts rt's note of them
+    /// ([`gpu_defined_levels`]). Each make of a format Metal makes no texture over a buffer of
+    /// counts its class's code ([`tiled_refused_code`]), whatever refuses it.
     fn new_tiled_texture(
         &self,
         descriptor: &RtObj<TextureFields>,
@@ -3198,34 +3408,70 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         );
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
-            let desc = descriptor.desc();
-            if desc.mipmap_level_count <= 1 || desc.texture_type != TEXTURE_TYPE_2D {
-                return Ok(self.texture(sel, descriptor, offset, bytes_per_row));
+            let (desc, rt_device) = (descriptor.desc(), self.device.rt());
+            // Of a format Metal makes no texture over a buffer of, its class counted, whatever
+            // refuses the make.
+            if let Some(format) = crate::gpu::runtime_pixel_format(desc.pixel_format)
+                && let Some(code) = tiled_refused_code(format)
+            {
+                crate::answer::count_kind(code);
             }
-            let (rt_device, length) = (self.device.rt(), self.length());
-            if let Some(why) = tiled::bad_layout(rt_device, &desc, length, offset, bytes_per_row) {
+            // Of more than one level, rows Metal takes alone (`tiled::bad_layout`).
+            if desc.mipmap_level_count > 1
+                && let Some(why) =
+                    tiled::bad_layout(rt_device, &desc, self.length(), offset, bytes_per_row)
+            {
                 return Ok(refused_metal(sel, &why));
             }
-            // A deferred buffer's memory first, which the take reads: nil where rt refuses it,
+            // A deferred buffer's memory first, which the takes read: nil where rt refuses it,
             // counted.
-            if self.made(Some(MemoryFor::Texture)).is_none() {
+            let Some(made) = self.made(Some(MemoryFor::Texture)) else {
                 return Ok(None);
-            }
-            let own =
-                |d: &rt::TextureDescriptor, index: Option<u32>| rt_device.new_texture(d, index);
+            };
+            // Where rt makes no such levels of the format, the platform's own take; where rt
+            // makes them as each GPU of Metal's makes its own, rt's note of them.
+            let (own, noted) = (Cell::new(false), Cell::new(false));
+            let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
+                let texture = made.new_tiled_texture(d, index, offset, bytes_per_row);
+                if matches!(&texture, Err(error) if tiled_levels_gap(sel, d, error)) {
+                    own.set(true);
+                    return rt_device.new_texture(d, index);
+                }
+                noted.set(texture.is_ok() && gpu_defined_levels(d));
+                texture
+            };
             let held = (self.options, texture::STORAGE_BITS);
             let diag = |shape: &Shape| Made::new(Call::Tiled, shape);
             let copied = self.copied.as_ref();
-            let made = texture::make_over(&self.device, sel, &desc, held, own, diag, copied);
-            if let Some(texture) = &made {
-                let tiled = Tiled::new(rt_device, texture.rt(), self, offset, bytes_per_row);
-                texture.set_tiled(tiled);
+            let texture = texture::make_over(&self.device, sel, &desc, held, over, diag, copied);
+            if own.get()
+                && let Some(texture) = &texture
+            {
+                texture.set_tiled(Tiled::new(texture.rt(), self, offset, bytes_per_row));
             }
-            self.lies_under(made.as_ref(), &desc, offset, bytes_per_row);
-            Ok(made)
+            if noted.get() && texture.is_some() {
+                super::precision::noted(sel, [rt::Buffer::TILED_LEVELS_NOTE]);
+            }
+            self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
+            Ok(texture)
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
+    }
+
+    /// rt's answer for the buffer's bytes (rt's `Buffer::texture_copy_cause`, which makes
+    /// nothing, and which the make answers alike): `None` where the buffer holds no memory yet,
+    /// or rt cannot answer for the descriptor.
+    fn texture_lies_in_place(
+        &self,
+        descriptor: &RtObj<TextureFields>,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<bool> {
+        let made = self.rt.get()?;
+        let d = rt_texture_descriptor(&descriptor.desc()).ok()?;
+        let cause = made.texture_copy_cause(&d, offset, bytes_per_row).ok()?;
+        Some(cause.is_none())
     }
 
     /// An exportable buffer's memory as a new opaque handle (`super::export`), a deferred one's
@@ -3322,12 +3568,13 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 }
 
 /// The range and matrix of rt's texture of `pf` over plane 0 of a two-plane surface of `facts`
-/// (rt's `Buffer::new_ycbcr_texture`), for the four formats rt holds as their planes
+/// (rt's `Buffer::new_ycbcr_texture`), for four of the five formats rt holds as their planes
 /// (`metal2vulkan::metal::format::plane_formats`): `RGB8_420_2P` (540) and `RGB8_444_2P` (542),
 /// whose texels are their codes, and `YCBCR8_444_2P` (503) and `YCBCR10_420_2P` (505), whose
 /// texels are their codes converted by the range and matrix; and for `RGB10A8_2P_XR10` (550),
-/// whose texture reads neither. `None` for any other format, and for 503 or 505 over a surface
-/// whose OSType names no range here or whose matrix has no value here, which stays unbuilt.
+/// whose texture reads neither. `None` for any other format, `YCBCR8_420_2P` (500), the fifth,
+/// among them, and for 503 or 505 over a surface whose OSType names no range here or whose matrix
+/// has no value here, each of which stays unbuilt.
 ///
 /// `RGB10A8_2P_XR10` (550), a format with a second plane of its own
 /// (`metal2vulkan::metal::format::second_plane`), is rt's texture over both planes over a surface
@@ -3901,6 +4148,74 @@ mod tests {
             assert!(linear(&desc).is_none(), "{desc:?}");
         }
         assert_eq!(refusals(), before, "nothing counted");
+    }
+
+    /// A tiled texture of a format Metal makes no texture over a buffer of is nil, of one level
+    /// or more, and counts the code of rt's own class of its refusal of the format
+    /// (`Refusal::BufferTextureFormat`), which [`tiled_refused_code`] gives, format by format:
+    /// `BC1_RGBA` compressed, `Depth16Unorm`, `Depth32Float` and `Depth32Float_Stencil8` depth,
+    /// `Stencil8` and `X32_Stencil8` stencil. A colour format (`RGBA8Unorm`) has none, and the
+    /// platform makes its tiled texture.
+    #[test]
+    fn a_tiled_texture_metal_refuses_counts_rt_s_class_of_its_refusal_on_vulkan() {
+        const RGBA8_UNORM: u64 = 70;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let buffer = device.new_buffer_of_length(OnFault::Return, 64 * 512, 0);
+        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let desc = |pixel_format: u64, mipmap_level_count: u64| TextureDesc {
+            pixel_format,
+            width: 64,
+            height: 64,
+            mipmap_level_count,
+            ..TextureDesc::default()
+        };
+        // rt's class of its refusal of the format's tiled texture of one level, as its code: rt
+        // refuses the format before it asks for the index none is given here.
+        let rt_s = |pixel_format: u64| {
+            let d = rt_texture_descriptor(&desc(pixel_format, 1)).expect("a descriptor rt takes");
+            let class = match buffer.rt().new_tiled_texture(&d, None, 0, 512) {
+                Err(rt::Error::Refused(rt::Refusal::BufferTextureFormat { class, .. })) => class,
+                Ok(_) => panic!("{pixel_format}: made"),
+                Err(error) => panic!("{pixel_format}: {error}"),
+            };
+            match class {
+                rt::BufferTextureClass::Compressed => TILED_REFUSED_COMPRESSED_CODE,
+                rt::BufferTextureClass::Depth => TILED_REFUSED_DEPTH_CODE,
+                rt::BufferTextureClass::Stencil => TILED_REFUSED_STENCIL_CODE,
+                other => panic!("{pixel_format}: a class of no code, {other:?}"),
+            }
+        };
+        let ours = |pixel_format: u64| {
+            let format = crate::gpu::runtime_pixel_format(pixel_format).expect("a format rt names");
+            tiled_refused_code(format)
+        };
+        let codes = [
+            TILED_REFUSED_COMPRESSED_CODE,
+            TILED_REFUSED_DEPTH_CODE,
+            TILED_REFUSED_STENCIL_CODE,
+        ];
+        let counts = || codes.map(counted);
+        let mut want = counts();
+        for pixel_format in [130, 250, 252, 260, 253, 261] {
+            let code = rt_s(pixel_format);
+            assert_eq!(ours(pixel_format), Some(code), "{pixel_format}");
+            let at = codes.iter().position(|c| *c == code);
+            let at = at.expect("one of the codes");
+            for levels in [1, 7] {
+                let descriptor = platform.texture_descriptor(&desc(pixel_format, levels));
+                let made = buffer.new_tiled_texture(&descriptor, 0, 512);
+                let what = format!("{pixel_format}, {levels} levels");
+                assert!(made.expect("never a raise").is_none(), "{what}");
+                want[at] += 1;
+                assert_eq!(counts(), want, "{what}");
+            }
+        }
+        assert_eq!(ours(RGBA8_UNORM), None);
+        let descriptor = platform.texture_descriptor(&desc(RGBA8_UNORM, 7));
+        let made = buffer.new_tiled_texture(&descriptor, 0, 512);
+        assert!(made.expect("never a raise").is_some(), "a colour format's");
+        assert_eq!(counts(), want, "nothing counted of a colour format");
     }
 
     /// A buffer descriptor of `length` bytes and `options`, over `contents` where given,
@@ -4521,8 +4836,9 @@ mod tests {
     /// test holds: each reads its plane's texels at the plane's offset and rows, the CPU's writes
     /// after it was made among them. Of the surface's facts, Metal's answers: a plane past 0 of a
     /// surface without planes is Metal's refusal, counted, and a plane past the last nil; a
-    /// two-plane YCbCr format rt does not hold as its planes over plane 0 (`YCBCR8_420_2P`), and
-    /// one it does (`YCBCR10_420_2P`, `ycbcr_conversion`) over plane 1, are unbuilt, counted; over
+    /// two-plane YCbCr format the platform makes no texture of over its planes over plane 0
+    /// (`YCBCR8_420_2P`, which `ycbcr_conversion` leaves out), and one it makes
+    /// (`YCBCR10_420_2P`) over plane 1, are unbuilt, counted; over
     /// plane 0 of an `'x420'` surface with no matrix and of one of BT.709 that one is rt's texture
     /// over both planes, answering its descriptor, or on a device whose limits hold no
     /// second-plane array rt's gap, counted, and the test says so; without facts the texture is
@@ -6402,9 +6718,21 @@ mod tests {
     }
 
     impl OverACopy {
-        /// The CPU writes 0x22s at the pages' first 64 bytes, and 0x33s at the copy's 64 from
-        /// 128, as the GPU writes it.
-        fn mark(&self) {
+        /// Where the copy's GPU writes reach its pages, its chunks first take their bases at the
+        /// commit of a command buffer of `queue` that declares the buffer for writing
+        /// (`useResources:`), as an earlier writer's commit gives them (`super::super::copied`'s
+        /// docs, "The base"). Then the CPU writes 0x22s at the pages' first 64 bytes, and 0x33s at
+        /// the copy's 64 from 128, as the GPU of a command buffer in flight writes it.
+        fn mark(&self, queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue) {
+            use crate::core::platform::blit::ResourceRef;
+
+            if !self.drops {
+                let declare = ComputeCmd::UseResources {
+                    resources: &[Some(ResourceRef::Buffer(&self.buffer))],
+                    usage: 3,
+                };
+                compute_and_wait(queue, vec![declare]);
+            }
             // SAFETY: inside the test's pages and the copy, which no command buffer in flight
             // writes.
             unsafe {
@@ -6438,25 +6766,7 @@ mod tests {
         queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
         cmds: Vec<ComputeCmd<'_, RtPlatform>>,
     ) {
-        let on = OnFault::Return;
-        let commands = queue.command_buffer(on).expect("never a raise");
-        let commands = commands.expect("a command buffer");
-        let encoder = commands.compute_encoder(on).expect("never a raise");
-        let encoder = encoder.expect("a compute encoder");
-        for cmd in cmds {
-            assert_eq!(
-                encoder
-                    .encode(on, cmd)
-                    .map(crate::core::platform::Encoded::go_on),
-                Ok(())
-            );
-        }
-        assert_eq!(
-            encoder.encode(on, ComputeCmd::EndEncoding),
-            Ok(crate::core::platform::Encoded::RECORDED)
-        );
-        assert_eq!(commands.commit(on), Ok(()));
-        assert_eq!(commands.wait_until_completed(on), Ok(()));
+        compute_and_wait_of(queue, None, cmds);
     }
 
     /// On the GPU the test holds: a copy a compute encoder binds with `setBuffers:` is synced for
@@ -6636,14 +6946,82 @@ mod tests {
         }
     }
 
-    /// On the GPU the test holds: a Managed buffer over a copy of host pages, its pointer refused,
-    /// whose CPU bytes `didModifyRange:` names, reads them at the next commit of any command
-    /// buffer: where rt keeps a device copy (a GPU with memory of its own), the range was copied
-    /// in as it was named, so the empty command buffer committed first, which uses no copy and
-    /// takes the range into the device copy, takes the CPU's bytes, and a later blit out of the
-    /// buffer reads them; elsewhere the blit's commit syncs the range it reads.
+    /// On the GPU the test holds: the bytes of a buffer made with them, not no-copy, that the
+    /// device places at its pin in the block of a copy whose GPU writes reach the pages are
+    /// written into the copy, outside any command buffer, and stay there: the next command buffer
+    /// that reads the buffer reads them, the pages unwritten, and a command buffer that can write
+    /// the chunk they lie in writes them into the pages at its completion
+    /// (`super::super::copied`'s docs, "Written on the CPU through rt").
     #[test]
-    fn a_managed_copy_s_named_range_reaches_the_gpu_at_any_commit_on_vulkan() {
+    fn bytes_of_a_buffer_pinned_in_a_copy_s_block_stay_until_a_write_merges_them_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align((2 * page).to_usize(), page.to_usize());
+        let layout = layout.expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, never freed.
+        unsafe { memory.write_bytes(0x11, (2 * page).to_usize()) };
+        let pages = HostPtr::from_ptr(memory);
+        let access = PagesAccess::Writable;
+        POINTER_REFUSED.set(true);
+        let known = import_known(&device, "a test's view", pages, 2 * page, access, || {});
+        POINTER_REFUSED.set(false);
+        let (block, _, at) = known.expect("an import known to the device");
+        assert!(super::super::copied::of(block.id).is_some(), "a copy");
+        let given = [0x5a_u8; 64];
+        let desc = BufferDesc {
+            pin_block: Some(block.id.get()),
+            contents: Some(HostRange::of_slice(&given)),
+            ..pinned(at + 64, 0, None)
+        };
+        let made = device.new_buffer(desc).expect("never a raise");
+        let pinned = made.expect("a buffer pinned in the copy's block, made with bytes");
+        assert!(pinned.copied().is_some(), "it holds the copy");
+        let out = device.new_buffer_of_length(on, 64, 0);
+        let out = out.expect("never a raise").expect("a buffer");
+        let read_back = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&pinned),
+            source_offset: 0,
+            destination_buffer: Some(&out),
+            destination_offset: 0,
+            size: 64,
+        };
+        blit_and_wait(&queue, vec![read_back]);
+        let read_out = read(out.contents(), 64);
+        assert_eq!(read_out, given, "the bytes given, read by the GPU");
+        let the_pages = read(pages.wrapping_add(64), 64);
+        assert_eq!(the_pages, [0x11; 64], "the pages not written yet");
+        // The buffer's first 4 bytes, copied onto it from `out`: a write of the chunk they lie in.
+        let rewrite = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&out),
+            source_offset: 0,
+            destination_buffer: Some(&pinned),
+            destination_offset: 0,
+            size: 4,
+        };
+        blit_and_wait(&queue, vec![rewrite]);
+        let the_pages = read(pages.wrapping_add(64), 64);
+        assert_eq!(the_pages, given, "the bytes given in the pages");
+        drop(pinned);
+        drop(device.known_blocks().forget(block.id));
+    }
+
+    /// On the GPU the test holds: a Managed buffer over a copy of host pages, its pointer refused,
+    /// whose CPU bytes `didModifyRange:` names, reads them at the first commit of a command buffer
+    /// that names the buffer: where rt keeps a device copy (a GPU with memory of its own), the
+    /// empty command buffer committed first names no buffer and takes nothing, and the blit's
+    /// commit, which names it, takes the range, pending until then, into the device copy
+    /// (`super::copied`'s docs, "Named to a device copy"); elsewhere the blit's commit syncs the
+    /// range it reads.
+    #[test]
+    fn a_managed_copy_s_named_range_reaches_the_gpu_at_a_commit_that_names_it_on_vulkan() {
         use crate::core::num::ToUsize as _;
 
         let platform = RtPlatform::new();
@@ -6687,6 +7065,179 @@ mod tests {
         };
         blit_and_wait(&queue, vec![copy]);
         assert_eq!(read(out.contents(), 64), [0x22; 64]);
+    }
+
+    /// A Managed buffer over a copy of host pages for the tests: `length` bytes at `pages`, their
+    /// pointer refused, so over a copy made for it, or over the copy made before it of those pages.
+    fn managed_over(device: &RtObj<RtDevice>, pages: HostPtr, length: u64) -> RtObj<RtBuffer> {
+        // SAFETY: the callers' memory, never freed.
+        let bytes = unsafe { HostRange::new(pages, length) };
+        POINTER_REFUSED.set(true);
+        let made = device.new_buffer_over_host_memory(OnFault::Return, bytes, MANAGED << 4, None);
+        POINTER_REFUSED.set(false);
+        let managed = made.expect("never a raise");
+        let managed = managed.expect("a Managed buffer over a copy");
+        assert!(managed.copied().is_some(), "over a copy");
+        managed
+    }
+
+    /// The block of a known import of the `length` bytes at `pages`, their pointer refused, so a
+    /// copy of them (`import_known`, as a pages block's view is), which a no-copy buffer over them
+    /// then lies over. The test forgets it as it ends.
+    fn known_copy(device: &RtObj<RtDevice>, pages: HostPtr, length: u64) -> rt::Block {
+        let access = PagesAccess::Writable;
+        POINTER_REFUSED.set(true);
+        let known = import_known(device, "a test's view", pages, length, access, || {});
+        POINTER_REFUSED.set(false);
+        let (block, _, _) = known.expect("an import known to the device");
+        assert!(super::super::copied::of(block.id).is_some(), "a copy");
+        block
+    }
+
+    /// `pages` pages of 0x11 of the test's own, never freed, and the page size.
+    fn test_pages(device: &RtObj<RtDevice>, pages: u64) -> (HostPtr, u64) {
+        use crate::core::num::ToUsize as _;
+
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align((pages * page).to_usize(), page.to_usize());
+        let layout = layout.expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, never freed.
+        unsafe { memory.write_bytes(0x11, (pages * page).to_usize()) };
+        (HostPtr::from_ptr(memory), page)
+    }
+
+    /// The 64 bytes of `buffer` at `offset`, read by a blit into a Shared buffer of `device`'s on
+    /// `queue`.
+    fn blit_out(
+        device: &RtObj<RtDevice>,
+        queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
+        buffer: &RtObj<RtBuffer>,
+        offset: u64,
+    ) -> Vec<u8> {
+        let out = device.new_buffer_of_length(OnFault::Return, 64, 0);
+        let out = out.expect("never a raise").expect("a buffer");
+        let copy = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(buffer),
+            source_offset: offset,
+            destination_buffer: Some(&out),
+            destination_offset: 0,
+            size: 64,
+        };
+        blit_and_wait(queue, vec![copy]);
+        read(out.contents(), 64)
+    }
+
+    /// On the GPU the test holds: a Managed buffer made over a copy of host pages made before it
+    /// (a known import's, as a pages block's view is), the pages written since the copy last read
+    /// them, reads the pages' bytes at its make though it is first used two commits later: where
+    /// rt keeps a device copy, rt fills it from the copy at the next commit of any command buffer,
+    /// the first empty one here, so the bytes are copied in at the make (`super::copied`'s docs,
+    /// "Named to a device copy"); elsewhere the blit's commit syncs the bytes it reads.
+    #[test]
+    fn a_managed_buffer_over_an_older_copy_reads_its_bytes_at_the_make_two_commits_later_on_vulkan()
+    {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let (pages, page) = test_pages(&device, 1);
+        // A known import of the pages makes their copy, of their bytes then.
+        let block = known_copy(&device, pages, page);
+        let copy = super::super::copied::of(block.id).expect("a copy");
+        // SAFETY: the test's pages, which no command buffer in flight uses.
+        unsafe { pages.as_ptr::<u8>().write_bytes(0x44, 64) };
+        let managed = managed_over(&device, pages, page);
+        let over = managed.copied().expect("over a copy");
+        assert!(Arc::ptr_eq(over, &copy), "over the copy made before it");
+        println!("rt keeps a device copy: {}", managed.gpu_copy_apart());
+        for _ in 0..2 {
+            let empty = queue.command_buffer(on).expect("never a raise");
+            let empty = empty.expect("a command buffer");
+            assert_eq!(empty.commit(on), Ok(()));
+            assert_eq!(empty.wait_until_completed(on), Ok(()));
+        }
+        let made = blit_out(&device, &queue, &managed, 0);
+        assert_eq!(made, [0x44; 64], "the pages' bytes at the make");
+        drop(managed);
+        drop(device.known_blocks().forget(block.id));
+    }
+
+    /// On the GPU the test holds: a CPU write to a Managed buffer over a copy of host pages, inside
+    /// a range `didModifyRange:` named, made after the name and before the commit of the first
+    /// command buffer that names the buffer, reaches the GPU, as rt's copy of the range reads the
+    /// copy's bytes there (`super::copied`'s docs, "Named to a device copy"): where rt keeps a
+    /// device copy, the range is pending until that commit, which compares its chunk once, and a
+    /// later commit that names the buffer, nothing named since, compares nothing; elsewhere each
+    /// blit's commit compares the chunk it reads.
+    #[test]
+    fn a_write_after_a_name_reaches_the_device_copy_at_the_commit_that_takes_it_on_vulkan() {
+        use crate::core::num::ToU64 as _;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let (pages, page) = test_pages(&device, 1);
+        let managed = managed_over(&device, pages, page);
+        let apart = managed.gpu_copy_apart();
+        println!("rt keeps a device copy: {apart}");
+        let compared = super::super::copied::BYTES_CODES[0];
+        let chunk = super::super::copied::CHUNK.to_u64();
+        let at = pages.wrapping_add(256);
+        // SAFETY: the test's pages, which no command buffer in flight uses.
+        unsafe { at.as_ptr::<u8>().write_bytes(0x22, 64) };
+        assert_eq!(managed.did_modify_range(on, NsRange::new(256, 64)), Ok(()));
+        // SAFETY: as above.
+        unsafe { at.as_ptr::<u8>().write_bytes(0x33, 64) };
+        let before = counted(compared);
+        assert_eq!(blit_out(&device, &queue, &managed, 256), [0x33; 64]);
+        assert_eq!(counted(compared), before + chunk, "the range's chunk, once");
+        let before = counted(compared);
+        assert_eq!(blit_out(&device, &queue, &managed, 256), [0x33; 64]);
+        let again = if apart { 0 } else { chunk };
+        assert_eq!(counted(compared), before + again, "apart: {apart}");
+    }
+
+    /// On the GPU the test holds: the ranges named to a Managed buffer's device copy go with the
+    /// buffer (`super::copied`'s docs, "Named to a device copy"): a Managed buffer made again over
+    /// the same copy of host pages (a known import's), after one over them went with a range
+    /// named and never taken, holds none, so where rt keeps a device copy the commit of the first
+    /// command buffer that names the new one compares nothing; elsewhere it compares the chunk
+    /// the blit reads.
+    #[test]
+    fn a_managed_buffer_made_again_over_a_copy_holds_no_range_named_to_the_last_on_vulkan() {
+        use crate::core::num::ToU64 as _;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let (pages, page) = test_pages(&device, 2);
+        let block = known_copy(&device, pages, 2 * page);
+        let copy = super::super::copied::of(block.id).expect("a copy");
+        let first = managed_over(&device, pages, 2 * page);
+        let over = first.copied().expect("over a copy");
+        assert!(Arc::ptr_eq(over, &copy), "over the copy");
+        let apart = first.gpu_copy_apart();
+        println!("rt keeps a device copy: {apart}");
+        // SAFETY: the test's pages, which no command buffer in flight uses.
+        unsafe { (pages.wrapping_add(page).as_ptr::<u8>()).write_bytes(0x55, 64) };
+        assert_eq!(first.did_modify_range(on, NsRange::new(page, 64)), Ok(()));
+        drop(first);
+        let again = managed_over(&device, pages, page);
+        let over = again.copied().expect("over a copy");
+        assert!(Arc::ptr_eq(over, &copy), "over the same copy");
+        let compared = super::super::copied::BYTES_CODES[0];
+        let chunk = super::super::copied::CHUNK.to_u64();
+        let before = counted(compared);
+        assert_eq!(blit_out(&device, &queue, &again, 0), [0x11; 64]);
+        let compared_now = if apart { 0 } else { chunk };
+        assert_eq!(counted(compared), before + compared_now, "apart: {apart}");
+        drop(again);
+        drop(device.known_blocks().forget(block.id));
     }
 
     /// On the GPU the test holds: copies between a texture and buffers over copies of host
@@ -6790,7 +7341,7 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         for (drops, usage) in [(false, 1), (true, 1), (false, 3), (true, 3)] {
             let c = over_a_copy(&device, drops);
-            c.mark();
+            c.mark(&queue);
             let declare = ComputeCmd::UseResources {
                 resources: &[Some(ResourceRef::Buffer(&c.buffer))],
                 usage,
@@ -7046,6 +7597,60 @@ mod tests {
         }
     }
 
+    /// On the GPU the test holds: the completed handlers of a command buffer whose use of a copy
+    /// can write it, handed on off rt's completion thread (`super::super::command`'s docs,
+    /// "Handed on"), post the guest's completions and raise its interrupt, so they run with the
+    /// wake slice (`crate::os::ask_wake_slice`) on the platform's queue of handlers handed on,
+    /// whose thread the platform names with the first 15 bytes of `reims-vgpu.rt-handed-on`, all
+    /// Linux keeps (`os/linux/threads.rs`). A rename of the queue, or its handlers run before
+    /// the thread asked, shows here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn handlers_handed_on_run_with_the_wake_slice_on_vulkan() {
+        use crate::core::platform::command::{CompletedHandler, CompletedInfo};
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let source = device.new_buffer_of_length(on, 64, 0);
+        let source = source.expect("never a raise").expect("a buffer");
+        let c = over_a_copy(&device, false);
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let note = Arc::clone(&ran);
+        let handler: CompletedHandler = Box::new(move |_: CompletedInfo| {
+            let name = std::thread::current().name().map(str::to_owned);
+            note.lock().push((name, crate::os::own_slice()));
+        });
+        let commands = queue.command_buffer(on).expect("never a raise");
+        let commands = commands.expect("a command buffer");
+        assert_eq!(commands.add_completed_handler(on, handler), Ok(()));
+        let encoder = commands.blit_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a blit encoder");
+        let into = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&source),
+            source_offset: 0,
+            destination_buffer: Some(&c.buffer),
+            destination_offset: 128,
+            size: 64,
+        };
+        let recorded = Ok(crate::core::platform::Encoded::RECORDED);
+        assert_eq!(encoder.encode(on, into), recorded);
+        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), recorded);
+        assert_eq!(commands.commit(on), Ok(()));
+        assert_eq!(commands.wait_until_completed(on), Ok(()));
+        let ran = ran.lock();
+        let [(name, slice)] = ran.as_slice() else {
+            panic!("one handler run: {ran:?}")
+        };
+        let name = name.as_deref().unwrap_or("unnamed");
+        assert!(
+            name.len() == 15 && "reims-vgpu.rt-handed-on".starts_with(name),
+            "the handed-on queue's thread: {name}"
+        );
+        assert_eq!(*slice, crate::os::WAKE_SLICE_NS, "{name}");
+    }
+
     /// On the GPU the test holds: a command buffer that uses no copy, of a process none of whose
     /// copies escaped, syncs none, as the platform's own command buffers, its fills and
     /// write-backs, use none, though another process's copy escaped: a live copy keeps what it
@@ -7077,7 +7682,7 @@ mod tests {
             let c = over_a_copy(&device, drops);
             let (ours, others) = (EscapedCopies::default(), EscapedCopies::default());
             others.add(&c.buffer.escaped_copy().expect("the copy under the buffer"));
-            c.mark();
+            c.mark(&queue);
             let counts = codes.map(counted);
             let fill = BlitCmd::FillBuffer {
                 buffer: &other,
@@ -7091,16 +7696,305 @@ mod tests {
         }
     }
 
+    /// Runs `cmds` in a compute encoder of a new command buffer of `queue`, optionally carrying
+    /// `escapes`, and waits for it to complete.
+    fn compute_and_wait_of(
+        queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
+        escapes: Option<&crate::core::platform::command::EscapedCopies>,
+        cmds: Vec<ComputeCmd<'_, RtPlatform>>,
+    ) {
+        use crate::core::platform::types::CommandBufferStatus;
+
+        let on = OnFault::Return;
+        let commands = queue.command_buffer(on).expect("never a raise");
+        let commands = commands.expect("a command buffer");
+        if let Some(escapes) = escapes {
+            commands.reaches_escaped(escapes);
+        }
+        let encoder = commands.compute_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a compute encoder");
+        for cmd in cmds {
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+        }
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(commands.commit(on), Ok(()));
+        assert_eq!(commands.wait_until_completed(on), Ok(()));
+        assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
+    }
+
+    /// Runs `cmds` in a render pass of a new command buffer of `queue`, optionally carrying
+    /// `escapes`, and waits for it to complete.
+    fn render_and_wait_of(
+        queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
+        escapes: Option<&crate::core::platform::command::EscapedCopies>,
+        pass: &RtObj<super::super::descriptor::PassFields>,
+        cmds: Vec<crate::core::platform::render::RenderCmd<'_, RtPlatform>>,
+    ) {
+        use crate::core::platform::render::{RenderCmd, RenderEncoder as _};
+        use crate::core::platform::types::CommandBufferStatus;
+
+        let on = OnFault::Return;
+        let commands = queue.command_buffer(on).expect("never a raise");
+        let commands = commands.expect("a command buffer");
+        if let Some(escapes) = escapes {
+            commands.reaches_escaped(escapes);
+        }
+        let encoder = commands.render_encoder(on, pass).expect("never a raise");
+        let encoder = encoder.expect("a render encoder");
+        for cmd in cmds {
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+        }
+        assert_eq!(
+            encoder.encode(on, RenderCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(commands.commit(on), Ok(()));
+        assert_eq!(commands.wait_until_completed(on), Ok(()));
+        assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
+    }
+
+    /// Creates a `Private` buffer initialized with `bytes` via a separate staging blit (call
+    /// before sampling `coherence()` so the setup blit does not add Shared flushes to the window).
+    fn private_bytes(
+        device: &RtObj<RtDevice>,
+        queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
+        bytes: &[u8],
+    ) -> RtObj<RtBuffer> {
+        let on = OnFault::Return;
+        let len = bytes.len() as u64;
+        let staging = device
+            .new_buffer_of_length(on, len, 0)
+            .expect("never a raise")
+            .expect("staging");
+        let dst = device
+            .new_buffer_of_length(on, len, 0x20)
+            .expect("never a raise")
+            .expect("private buffer");
+        // SAFETY: `staging` is Shared and `bytes.len()` bytes long.
+        unsafe {
+            staging
+                .contents()
+                .as_ptr::<u8>()
+                .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        }
+        blit_and_wait(
+            queue,
+            vec![BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(&staging),
+                source_offset: 0,
+                destination_buffer: Some(&dst),
+                destination_offset: 0,
+                size: len,
+            }],
+        );
+        dst
+    }
+
+    /// Runs a read-only unbound compute dispatch (`sum_args`, `reads_unbound && !writes_unbound`)
+    /// using pre-populated `Private` `args` and `out` buffers, carrying `escapes` (zero bound
+    /// Shared memory).
+    fn dispatch_sum_args_private(
+        queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
+        sum_args: &RtObj<crate::rt_platform::RtComputePipeline>,
+        args: &RtObj<RtBuffer>,
+        out: &RtObj<RtBuffer>,
+        escapes: Option<&crate::core::platform::command::EscapedCopies>,
+    ) {
+        use crate::core::platform::types::{MtlSize, NsRange};
+
+        compute_and_wait_of(
+            queue,
+            escapes,
+            vec![
+                ComputeCmd::SetComputePipelineState {
+                    state: Some(sum_args),
+                },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(args), Some(out)],
+                    offsets: &[0, 0],
+                    range: NsRange::new(0, 2),
+                },
+                ComputeCmd::DispatchThreads {
+                    threads_per_grid: MtlSize::new(1, 1, 1),
+                    threads_per_threadgroup: MtlSize::new(1, 1, 1),
+                },
+            ],
+        );
+    }
+
+    /// Prepares `Private` target, written texture, argument buffer, and render pass for
+    /// [`draw_argwrite_private`] ahead of any `coherence()` window.
+    fn argwrite_private_setup(
+        platform: &RtPlatform,
+        device: &RtObj<RtDevice>,
+        queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
+    ) -> (
+        RtObj<super::super::texture::RtTexture>,
+        RtObj<RtBuffer>,
+        RtObj<super::super::descriptor::PassFields>,
+    ) {
+        use crate::core::platform::descriptor::RenderPassDescriptor as _;
+        use crate::core::platform::resource::Texture as _;
+        use crate::core::platform::types::ClearColor;
+        use crate::core::platform::values::ColorAttachmentSet;
+
+        let on = OnFault::Return;
+        let target = device
+            .new_texture(
+                on,
+                &platform.texture_descriptor(&TextureDesc {
+                    width: 1,
+                    height: 1,
+                    usage: 4,
+                    resource_options: Some(0x20),
+                    ..TextureDesc::default()
+                }),
+            )
+            .expect("never a raise")
+            .expect("private target");
+        let written = device
+            .new_texture(
+                on,
+                &platform.texture_descriptor(&TextureDesc {
+                    width: 1,
+                    height: 1,
+                    usage: 3,
+                    resource_options: Some(0x20),
+                    ..TextureDesc::default()
+                }),
+            )
+            .expect("never a raise")
+            .expect("private written");
+        let args = private_bytes(device, queue, &written.gpu_resource_id().to_le_bytes());
+        let pass = RtObj::new(super::super::descriptor::PassFields::default());
+        assert_eq!(
+            pass.set_color_attachment(
+                on,
+                0,
+                &ColorAttachmentSet {
+                    texture: Some(Some(&target)),
+                    load_action: Some(2),
+                    store_action: Some(0),
+                    clear_color: Some(ClearColor::default()),
+                    ..ColorAttachmentSet::default()
+                },
+            ),
+            Ok(())
+        );
+        (written, args, pass)
+    }
+
+    /// Runs a writing unbound render pass (`tri_vert` + `render_argwrite`, `writes_unbound`)
+    /// against pre-allocated `Private` resources alone, carrying `escapes` (zero bound Shared
+    /// memory).
+    fn draw_argwrite_private(
+        queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
+        argwrite: &RtObj<super::super::render_pipeline::RtRenderPipeline>,
+        written: &RtObj<super::super::texture::RtTexture>,
+        args: &RtObj<RtBuffer>,
+        pass: &RtObj<super::super::descriptor::PassFields>,
+        escapes: Option<&crate::core::platform::command::EscapedCopies>,
+    ) {
+        use crate::core::platform::blit::ResourceRef;
+        use crate::core::platform::render::RenderCmd;
+        use crate::core::platform::types::NsRange;
+
+        let declared = [Some(ResourceRef::Texture(written))];
+        render_and_wait_of(
+            queue,
+            escapes,
+            pass,
+            vec![
+                RenderCmd::UseResources {
+                    resources: &declared,
+                    usage: 2,
+                },
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(argwrite),
+                },
+                RenderCmd::SetFragmentBuffers {
+                    buffers: &[Some(args)],
+                    offsets: &[0],
+                    range: NsRange::new(0, 1),
+                },
+                RenderCmd::DrawPrimitives {
+                    primitive_type: 3,
+                    vertex_start: 0,
+                    vertex_count: 3,
+                },
+            ],
+        );
+    }
+
+    /// Compiles `sum_args` (`reads_unbound && !writes_unbound`) and `tri_vert` + `render_argwrite`
+    /// (`writes_unbound`) on `device`.
+    fn unbound_pipelines(
+        device: &RtObj<RtDevice>,
+    ) -> (
+        RtObj<crate::rt_platform::RtComputePipeline>,
+        RtObj<super::super::render_pipeline::RtRenderPipeline>,
+    ) {
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::values::{ColorAttachmentDesc, FullRenderPipelineDesc};
+
+        const ARGS: &[u8] = include_bytes!("../../../../tests/shaders/argument_buffers.metallib");
+        const VERT: &[u8] = include_bytes!("../../../../tests/shaders/vert.metallib");
+        const ARGWRITE: &[u8] =
+            include_bytes!("../../../../tests/shaders/render_argwrite.metallib");
+        let on = OnFault::Return;
+        let func = |bytes: &[u8], name: &str| {
+            let lib = device
+                .new_library(bytes)
+                .expect("never a raise")
+                .expect("metallib")
+                .expect("library");
+            lib.new_function(on, name)
+                .expect("never a raise")
+                .expect("function")
+        };
+        let sum = func(ARGS, "sum_args");
+        let sum_pipe = device
+            .new_compute_pipeline_state_for_function(Some(&sum))
+            .expect("sum_args state")
+            .expect("sum_args state");
+        let vert = func(VERT, "tri_vert");
+        let frag = func(ARGWRITE, "render_argwrite");
+        let mut desc = FullRenderPipelineDesc::new(&vert, Some(&frag));
+        desc.colors = vec![(
+            0,
+            ColorAttachmentDesc {
+                pixel_format: 70,
+                ..ColorAttachmentDesc::default()
+            },
+        )];
+        let write_pipe = device
+            .new_render_pipeline_state_full(&desc)
+            .expect("argwrite state")
+            .expect("argwrite state");
+        (sum_pipe, write_pipe)
+    }
+
     /// On the GPU the test holds: a copy whose identity escaped (`super::super::copied`'s docs,
     /// "And for every command buffer of its process once it escaped"), as an app's read of its
     /// buffer's `gpuAddress`, or of the `gpuResourceID` of a texture over it, makes it, is synced
-    /// at each commit of its process's command buffers though none of their encoders sets or
-    /// declares it: the CPU's bytes copied in at the commit, the copy's merged back, or put back,
-    /// at the completion. No kernel of ours shows it on rt: its translator lowers no address a
-    /// function loads (its README, "Known gaps of pipeline states"), and a storage read through a
-    /// resource ID no `use_resource` declared answers zeros. So the test reads the copy and the
-    /// pages, as its sibling of another process's escape does
-    /// ([`a_command_buffer_that_uses_no_copy_syncs_none_on_vulkan`]).
+    /// at the commits of its process's command buffers whose commands may reach memory outside
+    /// their bound slots, though none of their encoders sets or declares it: skipped by a commit
+    /// of a plain blit, which reaches none; synced as a read at a commit whose one kernel may
+    /// only read such memory (`sum_args`, rt's `reads_unbound` alone): the CPU's bytes copied in,
+    /// a copy whose GPU writes reach the pages not merged back, and one whose writes are dropped
+    /// put back by that copy-in; and synced as a write at a commit of a pass that may write such
+    /// memory (`render_argwrite`, rt's `writes_unbound`): copied in, and merged back or put back.
+    /// The test reads the copy and the pages (`OverACopy::synced`): the kernel's and the pass's
+    /// own outputs are Private and unread, their commits there for what rt finds of them.
     #[test]
     fn an_escaped_copy_no_encoder_names_is_synced_at_its_process_s_commits_on_vulkan() {
         use crate::core::platform::command::EscapedCopies;
@@ -7110,39 +8004,87 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
+        let (sum_args, argwrite) = unbound_pipelines(&device);
         let other = device.new_buffer_of_length(on, 64, 0);
         let other = other.expect("never a raise").expect("a buffer");
         for drops in [false, true] {
             let c = over_a_copy(&device, drops);
             let escapes = EscapedCopies::default();
             escapes.add(&c.buffer.escaped_copy().expect("the copy under the buffer"));
-            c.mark();
+            c.mark(&queue);
             let fill = BlitCmd::FillBuffer {
                 buffer: &other,
                 range: NsRange::new(0, 64),
                 value: 0x55,
             };
+            // 1. Plain blit (`!reads_unbound && !writes_unbound`): escaped copy is skipped.
             blit_and_wait_of(&queue, Some(&escapes), vec![fill]);
             assert_eq!(read(other.contents(), 64), [0x55; 64]);
-            assert_eq!(c.synced(), (true, true), "drops: {drops}");
+            assert_eq!(
+                c.synced(),
+                (false, false),
+                "drops: {drops}: plain blit skips escaped copy"
+            );
+
+            // 2. Unbound read alone (`reads_unbound && !writes_unbound`): copied in, no merge-back
+            //    on a merging copy (`copy_drops` still puts back offset 128 on `drops == true`).
+            let addr = c.buffer.gpu_address().to_le_bytes();
+            let args = private_bytes(&device, &queue, &[addr, addr].concat());
+            let private_out = device
+                .new_buffer_of_length(on, 16, 0x20)
+                .expect("never a raise")
+                .expect("private out");
+            dispatch_sum_args_private(&queue, &sum_args, &args, &private_out, Some(&escapes));
+            assert_eq!(
+                c.synced(),
+                (true, drops),
+                "drops: {drops}: unbound read copies in without merge-back"
+            );
+
+            // 3. Unbound write (`writes_unbound`): fresh copy verifies both copy-in and merge-back.
+            let cw = over_a_copy(&device, drops);
+            let escapes_w = EscapedCopies::default();
+            escapes_w.add(&cw.buffer.escaped_copy().expect("the copy under the buffer"));
+            cw.mark(&queue);
+            let (written_tex, write_args, write_pass) =
+                argwrite_private_setup(&platform, &device, &queue);
+            draw_argwrite_private(
+                &queue,
+                &argwrite,
+                &written_tex,
+                &write_args,
+                &write_pass,
+                Some(&escapes_w),
+            );
+            assert_eq!(
+                cw.synced(),
+                (true, true),
+                "drops: {drops}: unbound write syncs both ways"
+            );
         }
     }
 
     /// On the GPU the test holds: each copy whose identity escaped is declared to rt at each
-    /// commit of its process's command buffers that syncs it, as a use that can write it, though
-    /// no encoder binds or declares it, and nothing else is (`super::super::copied`'s docs,
-    /// "Declared to rt"): a copy listed as an app's read of its buffer's `gpuAddress` lists it,
-    /// and a residency set of three members lists the copy under the one that lies over a copy,
-    /// as the decoder lists at each member's note, and nothing for the other two, a Shared and a
-    /// Private buffer of rt's own; a live copy no object of which escaped is listed nowhere. The
-    /// command buffer's one blit fills a Private buffer. The commit syncs the two listed copies
-    /// and not the third, and counts a declaration for each of the two, so the declarations are
-    /// the copies it synced and not the set's members, and the commit once; a commit of another
-    /// process declares none. Where rt flushes
-    /// the Shared memory a command buffer binds (a fill of a Shared buffer shows it), it flushes
-    /// the copies' blocks before the escaped commit's submission and flushes then invalidates
-    /// them before its completion (rt's README, "Shared memory's coherence"), with no call
-    /// failing; where it does not, its counts stay as they were.
+    /// commit of its process's command buffers that syncs it, though no encoder binds or declares
+    /// it, and nothing else is (`super::super::copied`'s docs, "Declared to rt"): a copy listed as
+    /// an app's read of its buffer's `gpuAddress` lists it, and a residency set of three members
+    /// lists the copy under the one that lies over a copy, as the decoder lists at each member's
+    /// note, and nothing for the other two, a Shared and a Private buffer of rt's own; a live copy
+    /// no object of which escaped is listed nowhere. A commit of another process declares none,
+    /// and a commit of a plain blit, which reaches no memory outside its bound slots, syncs and
+    /// declares none. A commit whose one kernel may only read such memory (`sum_args`, rt's
+    /// `reads_unbound` alone) declares the two listed copies as reads (rt's
+    /// `declare_read_block`), and one of a pass that may write it (`render_argwrite`, rt's
+    /// `writes_unbound`) as writes (rt's `use_heap`): each counts a declaration for each of the
+    /// two copies it synced, not the set's members, and the commit once. Where rt flushes the
+    /// Shared memory a command buffer binds (a fill of a Shared buffer shows it), it flushes the
+    /// read declarations' blocks before the submission and invalidates none at the completion,
+    /// and flushes the write declarations' before the submission and flushes then invalidates
+    /// them before the completion (rt's README, "Shared memory's coherence"), with no call
+    /// failing; where it does not, its counts stay as they were. rt reads a host-coherent type as
+    /// not coherent only in its own tests (its `m2v_shared_view`, whose suite checks
+    /// `declare_read_block`'s flush), so on a device whose Shared memory is host-coherent the
+    /// flush arms here do not run.
     #[test]
     fn an_escaped_copy_is_declared_to_rt_at_the_commit_that_syncs_it_on_vulkan() {
         use super::super::copied::{DECLARATIONS_CODE, DECLARING_COMMITS_CODE};
@@ -7153,9 +8095,10 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
         let queue = device.new_command_queue().expect("a command queue");
+        let (sum_args, argwrite) = unbound_pipelines(&device);
         let of = |options| device.new_buffer_of_length(on, 64, options);
         let of = |options| of(options).expect("never a raise").expect("a buffer");
-        // `MTLResourceStorageModePrivate`: the escaped commit's fill reaches no Shared memory.
+        // `MTLResourceStorageModePrivate`: the escaped commits bind no Shared memory of their own.
         let (shared, private) = (of(0), of(0x20));
         let fill = |buffer| BlitCmd::FillBuffer {
             buffer,
@@ -7208,18 +8151,116 @@ mod tests {
                 blocks += copied.block().expect("rt's block of the copy").len;
             }
             for c in [&address, &residency, &resident] {
-                c.mark();
+                c.mark(&queue);
             }
+            let (written_tex, write_args, write_pass) =
+                argwrite_private_setup(&platform, &device, &queue);
             let counts = codes.map(counted);
-            blit_and_wait_of(&queue, Some(&others), vec![fill(&private)]);
+            // 1. Another process's unbound write declares none of our escaped copies.
+            draw_argwrite_private(
+                &queue,
+                &argwrite,
+                &written_tex,
+                &write_args,
+                &write_pass,
+                Some(&others),
+            );
             assert_eq!(
                 codes.map(counted),
                 counts,
                 "drops: {drops}: another process's"
             );
 
+            // 2. Plain blit on our process (`!reads_unbound && !writes_unbound`) declares none.
             let before = coherence();
             blit_and_wait_of(&queue, Some(&escapes), vec![fill(&private)]);
+            assert_eq!(
+                since(before),
+                [0; 5],
+                "drops: {drops}: plain blit makes no coherence calls"
+            );
+            assert_eq!(codes.map(counted), counts, "drops: {drops}: plain blit");
+            assert_eq!(address.synced(), (false, false), "drops: {drops}");
+            assert_eq!(residency.synced(), (false, false), "drops: {drops}");
+
+            // 3. Unbound read alone (`reads_unbound && !writes_unbound`): `declare_read_block`
+            //    flushes before submission with zero completion invalidates.
+            let read_args = private_bytes(
+                &device,
+                &queue,
+                &[
+                    address.buffer.gpu_address().to_le_bytes(),
+                    residency.buffer.gpu_address().to_le_bytes(),
+                ]
+                .concat(),
+            );
+            let read_out = of(0x20);
+            let before = coherence();
+            dispatch_sum_args_private(&queue, &sum_args, &read_args, &read_out, Some(&escapes));
+            let [
+                flushed,
+                flushed_bytes,
+                invalidated,
+                invalidated_bytes,
+                failed,
+            ] = since(before);
+            if flushes {
+                assert!(
+                    flushed >= 1 && flushed_bytes >= blocks,
+                    "drops: {drops}: declare_read_block flushed the escaped copies' blocks"
+                );
+                assert_eq!(
+                    (invalidated, invalidated_bytes),
+                    (0, 0),
+                    "drops: {drops}: declare_read_block does not invalidate on completion"
+                );
+            } else {
+                let calls = [flushed, flushed_bytes, invalidated, invalidated_bytes];
+                assert_eq!(calls, [0; 4], "drops: {drops}: no call where rt makes none");
+            }
+            assert_eq!(failed, 0, "drops: {drops}: no coherence call failed");
+            assert_eq!(address.synced(), (true, drops), "drops: {drops}");
+            assert_eq!(residency.synced(), (true, drops), "drops: {drops}");
+            assert_eq!(
+                resident.synced(),
+                (false, false),
+                "drops: {drops}: never escaped"
+            );
+            assert_eq!(
+                codes.map(counted),
+                [counts[0] + 2, counts[1] + 1],
+                "drops: {drops}: read-only unbound commit declared the two escaped copies once"
+            );
+
+            // 4. Unbound write (`writes_unbound`): fresh copies verify `use_heap` flushes and
+            //    invalidates both blocks and syncs both ways.
+            let (addr_w, res_w, resident_w) = (
+                over_a_copy(&device, drops),
+                over_a_copy(&device, drops),
+                over_a_copy(&device, drops),
+            );
+            let escapes_w = EscapedCopies::default();
+            for c in [&addr_w, &res_w] {
+                escapes_w.add(&c.buffer.escaped_copy().expect("the copy under the buffer"));
+            }
+            let mut blocks_w = 0;
+            for c in [&addr_w, &res_w] {
+                let copied = c.buffer.copied().expect("a copy under the buffer");
+                blocks_w += copied.block().expect("rt's block of the copy").len;
+            }
+            for c in [&addr_w, &res_w, &resident_w] {
+                c.mark(&queue);
+            }
+            let counts = codes.map(counted);
+            let before = coherence();
+            draw_argwrite_private(
+                &queue,
+                &argwrite,
+                &written_tex,
+                &write_args,
+                &write_pass,
+                Some(&escapes_w),
+            );
             let [
                 flushed,
                 flushed_bytes,
@@ -7229,18 +8270,18 @@ mod tests {
             ] = since(before);
             eprintln!(
                 "drops {drops}: rt flushes bound Shared memory: {flushes}; the escaped copies' \
-                 blocks: {blocks} bytes; at the escaped commit and its completion: \
+                 blocks: {blocks_w} bytes; at the escaped write commit and its completion: \
                  shared_flushes +{flushed}, shared_flushed_bytes +{flushed_bytes}, \
                  shared_invalidates +{invalidated}, shared_invalidated_bytes \
                  +{invalidated_bytes}, shared_coherence_failures +{failed}"
             );
             if flushes {
                 assert!(
-                    flushed >= 1 && flushed_bytes >= blocks,
+                    flushed >= 1 && flushed_bytes >= blocks_w,
                     "drops: {drops}: rt flushed the escaped copies' blocks"
                 );
                 assert!(
-                    invalidated >= 1 && invalidated_bytes >= blocks,
+                    invalidated >= 1 && invalidated_bytes >= blocks_w,
                     "drops: {drops}: rt invalidated the escaped copies' blocks"
                 );
             } else {
@@ -7248,10 +8289,10 @@ mod tests {
                 assert_eq!(calls, [0; 4], "drops: {drops}: no call where rt makes none");
             }
             assert_eq!(failed, 0, "drops: {drops}: no coherence call failed");
-            assert_eq!(address.synced(), (true, true), "drops: {drops}");
-            assert_eq!(residency.synced(), (true, true), "drops: {drops}");
+            assert_eq!(addr_w.synced(), (true, true), "drops: {drops}");
+            assert_eq!(res_w.synced(), (true, true), "drops: {drops}");
             assert_eq!(
-                resident.synced(),
+                resident_w.synced(),
                 (false, false),
                 "drops: {drops}: never escaped"
             );
@@ -7261,6 +8302,587 @@ mod tests {
                 "drops: {drops}: the two copies the commit synced declared at it, not the \
                  residency set's {} members nor the copy that never escaped",
                 set.len()
+            );
+        }
+    }
+
+    /// On the GPU the test holds: a buffer pinned over 256 bytes of the second page of a copy of
+    /// two pages, their pointer refused, bound through `setBuffers:` (`super::copied`'s
+    /// `Used::buffer`):
+    /// - bound to a read-only compute slot (`add_one`'s `in`), `refine_writes` demotes it to
+    ///   read-only: page 1 is copied in once (`compared + 4096`), `add_one` sees the CPU bytes,
+    ///   page 1's copy bytes at +128 are not merged back, and page 0 stays untouched;
+    /// - bound to a written compute slot (`add_one`'s `out`), `rt.wrote_block` keeps the write:
+    ///   page 1 is compared twice (`compared + 2 * 4096`), the GPU's write merges back to page 1,
+    ///   and page 0 stays untouched;
+    /// - synchronized alone (`synchronizeResource:`): rt records nothing for a buffer with no
+    ///   device copy (rt's `BlitCommandEncoder::synchronize_resource`), so no command writes the
+    ///   copy's block and its use reads it alone: page 1 is copied in once (`compared + 4096`),
+    ///   the copy's bytes there are not merged back, and page 0 stays untouched.
+    #[test]
+    fn a_pinned_sub_buffer_syncs_only_its_own_chunks_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+        use crate::core::platform::blit::ResourceRef;
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::{MtlSize, NsRange};
+
+        const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device
+            .new_library(ADD)
+            .expect("never a raise")
+            .expect("a metallib")
+            .expect("a library");
+        let function = library
+            .new_function(on, "add_one")
+            .expect("never a raise")
+            .expect("a function");
+        let add = device
+            .new_compute_pipeline_state_for_function(Some(&function))
+            .expect("a compute state")
+            .expect("a compute state");
+        let of = |length| {
+            device
+                .new_buffer_of_length(on, length, 0)
+                .expect("never a raise")
+                .expect("a buffer")
+        };
+        let (out, zeros) = (of(16), of(16));
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align((2 * page).to_usize(), page.to_usize())
+            .expect("a two-page layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, freed below once the copy's release ran.
+        unsafe { memory.write_bytes(0x11, (2 * page).to_usize()) };
+        let pages = HostPtr::from_ptr(memory);
+        let released = Arc::new(AtomicBool::new(false));
+        let release = Arc::clone(&released);
+        POINTER_REFUSED.set(true);
+        let known = import_known(
+            &device,
+            "sub-buffer scope test",
+            pages,
+            2 * page,
+            PagesAccess::Writable,
+            move || release.store(true, Ordering::Release),
+        );
+        POINTER_REFUSED.set(false);
+        let (block, _, at) = known.expect("an import known to the device");
+        let copy = block.contents.expect("rt's mapping of the copy");
+        let copy = HostPtr::from_ptr(copy.as_ptr());
+        let desc = BufferDesc {
+            length: 256,
+            pin_block: Some(block.id.get()),
+            ..pinned(at + page, 0, None)
+        };
+        let sub = device
+            .new_buffer(desc)
+            .expect("never a raise")
+            .expect("a sub-buffer pinned on page 1");
+        let threads = || ComputeCmd::DispatchThreads {
+            threads_per_grid: MtlSize::new(4, 1, 1),
+            threads_per_threadgroup: MtlSize::new(4, 1, 1),
+        };
+        let compared = super::super::copied::BYTES_CODES[0];
+
+        // 1. Read-only slot (`in`): `refine_writes` skips merge-back; only page 1 is copied in.
+        // SAFETY: offsets lie within the two-page allocations; no command buffer is in flight.
+        unsafe {
+            pages.as_ptr::<u8>().write_bytes(0x22, 64);
+            pages
+                .wrapping_add(page)
+                .as_ptr::<u8>()
+                .write_bytes(0x44, 16);
+            copy.wrapping_add(128).as_ptr::<u8>().write_bytes(0x33, 64);
+            copy.wrapping_add(page + 128)
+                .as_ptr::<u8>()
+                .write_bytes(0x55, 64);
+        }
+        let before = counted(compared);
+        compute_and_wait(
+            &queue,
+            vec![
+                ComputeCmd::SetComputePipelineState { state: Some(&add) },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&out), Some(&sub)],
+                    offsets: &[0, 0],
+                    range: NsRange::new(0, 2),
+                },
+                threads(),
+            ],
+        );
+        assert_eq!(counted(compared), before + 4096, "one chunk copied in once");
+        assert_eq!(read(out.contents(), 16), [0x45, 0x44, 0x44, 0x44].repeat(4));
+        assert_eq!(read(copy, 64), [0x11; 64], "page 0 not copied in");
+        assert_eq!(
+            read(pages.wrapping_add(128), 64),
+            [0x11; 64],
+            "page 0 not merged back"
+        );
+        assert_eq!(
+            read(pages.wrapping_add(page + 128), 64),
+            [0x11; 64],
+            "page 1 not merged back on read-only slot"
+        );
+
+        // 2. Written slot (`out`): `rt.wrote_block` keeps the write; page 1 merges back, page 0
+        //    stays untouched.
+        let before = counted(compared);
+        compute_and_wait(
+            &queue,
+            vec![
+                ComputeCmd::SetComputePipelineState { state: Some(&add) },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&sub), Some(&zeros)],
+                    offsets: &[128, 0],
+                    range: NsRange::new(0, 2),
+                },
+                threads(),
+            ],
+        );
+        assert_eq!(counted(compared), before + 2 * 4096, "one chunk, twice");
+        assert_eq!(read(copy, 64), [0x11; 64], "page 0 still not copied in");
+        assert_eq!(
+            read(pages.wrapping_add(128), 64),
+            [0x11; 64],
+            "page 0 still not merged back"
+        );
+        assert_eq!(
+            read(pages.wrapping_add(page + 128), 16),
+            [1, 0, 0, 0].repeat(4),
+            "page 1 merged back"
+        );
+
+        // 3. Synchronized alone: rt records nothing, so its use reads the copy alone; page 1 is
+        //    copied in once, the copy's bytes at +192 are not merged back, page 0 stays untouched.
+        // SAFETY: offsets lie within the two-page allocations; no command buffer is in flight.
+        unsafe {
+            pages
+                .wrapping_add(page + 16)
+                .as_ptr::<u8>()
+                .write_bytes(0x66, 16);
+            copy.wrapping_add(page + 192)
+                .as_ptr::<u8>()
+                .write_bytes(0x77, 64);
+        }
+        let before = counted(compared);
+        blit_and_wait(
+            &queue,
+            vec![BlitCmd::SynchronizeResource {
+                resource: Some(ResourceRef::Buffer(&sub)),
+            }],
+        );
+        assert_eq!(counted(compared), before + 4096, "one chunk copied in once");
+        assert_eq!(
+            read(copy.wrapping_add(page + 16), 16),
+            [0x66; 16],
+            "page 1 copied in"
+        );
+        assert_eq!(
+            read(pages.wrapping_add(page + 192), 64),
+            [0x11; 64],
+            "page 1 not merged back after a synchronize alone"
+        );
+        assert_eq!(read(copy, 64), [0x11; 64], "page 0 still not copied in");
+        assert_eq!(
+            read(pages.wrapping_add(128), 64),
+            [0x11; 64],
+            "page 0 still not merged back"
+        );
+        drop(sub);
+        drop(device.known_blocks().forget(block.id));
+        let ran = || released.load(Ordering::Acquire);
+        assert!(waits_for(ran), "the copy's release ran");
+        // SAFETY: the copy's release ran: nothing reads or writes the pages since.
+        unsafe { std::alloc::dealloc(memory, layout) };
+    }
+
+    /// On the GPU the test holds: a kernel's write of a Managed buffer over a copy of host pages,
+    /// their pointer refused, reaches the pages as Metal's Managed rule has it. Where rt keeps a
+    /// device copy (a GPU with memory of its own) the kernel writes that copy, and rt's
+    /// `wrote_block` names no write of the copy's block (`super::copied`'s docs, "Refined by what
+    /// rt's recorded commands actually write"): a command buffer that only dispatches leaves the
+    /// pages as they were, and its commit compares nothing, none of the buffer's bytes named to
+    /// the device copy (`super::copied`'s docs, "Named to a device copy"); a later
+    /// `synchronizeResource:` alone, rt's copy of the device copy into the block, is merged back
+    /// (the page compared twice); and a dispatch with a synchronize after it in one command
+    /// buffer is merged back at its completion. Where rt keeps none, the buffer's bytes are the
+    /// block's, as a Shared buffer's: the dispatch alone is merged back, and the synchronize alone
+    /// records nothing and merges nothing.
+    #[test]
+    fn a_managed_copy_s_kernel_write_reaches_its_pages_at_a_synchronize_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+        use crate::core::platform::blit::ResourceRef;
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
+
+        const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(ADD).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = library.new_function(on, "add_one").expect("never a raise");
+        let function = function.expect("a function");
+        let add = device.new_compute_pipeline_state_for_function(Some(&function));
+        let add = add.expect("a compute state").expect("a compute state");
+        let of = |length| device.new_buffer_of_length(on, length, 0);
+        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        let (zeros, twos) = (of(16), of(16));
+        let words = twos.contents().as_ptr::<[u32; 4]>();
+        // SAFETY: the Shared buffer's 16 bytes, mapped while it lives.
+        unsafe { words.write([2; 4]) };
+        let page = device.facts().page_size;
+        let layout = Layout::from_size_align(page.to_usize(), page.to_usize());
+        let layout = layout.expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the test's own memory, never freed.
+        unsafe { memory.write_bytes(0x11, page.to_usize()) };
+        let pages = HostPtr::from_ptr(memory);
+        // SAFETY: the memory is never freed.
+        let bytes = unsafe { HostRange::new(pages, page) };
+        POINTER_REFUSED.set(true);
+        let made = device.new_buffer_over_host_memory(on, bytes, MANAGED << 4, None);
+        POINTER_REFUSED.set(false);
+        let managed = made
+            .expect("never a raise")
+            .expect("a Managed buffer over a copy");
+        assert!(managed.copied().is_some(), "over a copy");
+        let apart = managed.gpu_copy_apart();
+        println!("rt keeps a device copy: {apart}");
+        let compared = super::super::copied::BYTES_CODES[0];
+        let threads = || ComputeCmd::DispatchThreads {
+            threads_per_grid: MtlSize::new(4, 1, 1),
+            threads_per_threadgroup: MtlSize::new(4, 1, 1),
+        };
+        let synchronize = || BlitCmd::SynchronizeResource {
+            resource: Some(ResourceRef::Buffer(&managed)),
+        };
+        let back = || read(pages.wrapping_add(128), 16);
+
+        // 1. The dispatch alone: `add_one`'s `out` is the buffer's 16 bytes from 128, `in` zeros.
+        let before = counted(compared);
+        compute_and_wait(
+            &queue,
+            vec![
+                ComputeCmd::SetComputePipelineState { state: Some(&add) },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&managed), Some(&zeros)],
+                    offsets: &[128, 0],
+                    range: NsRange::new(0, 2),
+                },
+                threads(),
+            ],
+        );
+        match apart {
+            true => {
+                assert_eq!(back(), [0x11; 16], "in the device copy alone");
+                assert_eq!(counted(compared), before, "compared 0 at the commit");
+            }
+            false => {
+                assert_eq!(back(), [1, 0, 0, 0].repeat(4), "merged back");
+                let twice = before + 2 * page;
+                assert_eq!(counted(compared), twice, "commit and completion");
+            }
+        }
+
+        // 2. The synchronize alone.
+        let before = counted(compared);
+        blit_and_wait(&queue, vec![synchronize()]);
+        assert_eq!(back(), [1, 0, 0, 0].repeat(4), "apart: {apart}");
+        let times = if apart { 2 } else { 1 };
+        assert_eq!(counted(compared), before + times * page, "apart: {apart}");
+
+        // 3. The dispatch, `in` twos, then the synchronize, in one command buffer.
+        let commands = queue.command_buffer(on).expect("never a raise");
+        let commands = commands.expect("a command buffer");
+        let encoder = commands.compute_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a compute encoder");
+        for cmd in [
+            ComputeCmd::SetComputePipelineState { state: Some(&add) },
+            ComputeCmd::SetBuffers {
+                buffers: &[Some(&managed), Some(&twos)],
+                offsets: &[128, 0],
+                range: NsRange::new(0, 2),
+            },
+            threads(),
+            ComputeCmd::EndEncoding,
+        ] {
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+        }
+        let encoder = commands.blit_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a blit encoder");
+        for cmd in [synchronize(), BlitCmd::EndEncoding] {
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+        }
+        assert_eq!(commands.commit(on), Ok(()));
+        assert_eq!(commands.wait_until_completed(on), Ok(()));
+        assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
+        assert_eq!(back(), [3, 0, 0, 0].repeat(4), "merged, apart: {apart}");
+    }
+
+    /// On the GPU the test holds: a copy rebound inside one command buffer, under one compute
+    /// state, from `add_one`'s read slot to its written one is merged back at the completion. rt
+    /// finds a kernel's written slots, and marks the Shared blocks bound there as written, once
+    /// for its facts, which a binding resets (rt's compute encoder, "once for the facts"): the
+    /// first dispatch writes only a Private buffer, so its facts name no Shared write, and the
+    /// second, the same state's, writes the copy, which `wrote_block` must name for the copy's
+    /// use to stay written (`super::super::copied`'s docs, "Refined by what rt's recorded
+    /// commands actually write").
+    #[test]
+    fn a_copy_rebound_from_a_read_slot_to_a_written_one_is_merged_back_on_vulkan() {
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::{MtlSize, NsRange};
+
+        const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(ADD).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = library.new_function(on, "add_one").expect("never a raise");
+        let function = function.expect("a function");
+        let add = device.new_compute_pipeline_state_for_function(Some(&function));
+        let add = add.expect("a compute state").expect("a compute state");
+        let of = |options| device.new_buffer_of_length(on, 16, options);
+        let of = |options| of(options).expect("never a raise").expect("a buffer");
+        // `MTLResourceStorageModePrivate`: the first dispatch writes no Shared memory.
+        let (private, zeros) = (of(0x20), of(0));
+        let c = over_a_copy(&device, false);
+        assert!(!c.drops, "a copy whose GPU writes reach the pages");
+        let threads = || ComputeCmd::DispatchThreads {
+            threads_per_grid: MtlSize::new(4, 1, 1),
+            threads_per_threadgroup: MtlSize::new(4, 1, 1),
+        };
+        compute_and_wait(
+            &queue,
+            vec![
+                ComputeCmd::SetComputePipelineState { state: Some(&add) },
+                // `out` the Private buffer, `in` the copy: read alone.
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&private), Some(&c.buffer)],
+                    offsets: &[0, 0],
+                    range: NsRange::new(0, 2),
+                },
+                threads(),
+                // `out` the copy's 16 bytes from 128, `in` zeros, slot by slot.
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&c.buffer)],
+                    offsets: &[128],
+                    range: NsRange::new(0, 1),
+                },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&zeros)],
+                    offsets: &[0],
+                    range: NsRange::new(1, 1),
+                },
+                threads(),
+            ],
+        );
+        let back = read(c.pages.wrapping_add(128), 16);
+        assert_eq!(back, [1, 0, 0, 0].repeat(4), "the second write merged back");
+        assert_eq!(read(c.pages, 16), [0x11; 16], "not written");
+    }
+
+    /// A texture of 64 by 2 RGBA8Unorm texels over the whole of `c`'s buffer, of `usage`, its
+    /// rows at rt's linear alignment apart, and that pitch.
+    fn rgba_over(
+        platform: &RtPlatform,
+        device: &RtObj<RtDevice>,
+        c: &OverACopy,
+        usage: u64,
+    ) -> (RtObj<RtTexture>, u64) {
+        let align = device
+            .rt()
+            .minimum_linear_texture_alignment(rt::PixelFormat::RGBA8Unorm);
+        let pitch = (4 * 64_u64).next_multiple_of(align.expect("RGBA8Unorm's alignment"));
+        assert!(
+            2 * pitch <= 2 * device.facts().page_size,
+            "two rows in the pages"
+        );
+        let descriptor = platform.texture_descriptor(&TextureDesc {
+            pixel_format: 70,
+            width: 64,
+            height: 2,
+            usage,
+            ..TextureDesc::default()
+        });
+        let on = OnFault::Return;
+        let texture = c.buffer.new_texture(on, &descriptor, 0, pitch);
+        let texture = texture
+            .expect("never a raise")
+            .expect("a texture over the buffer");
+        (texture, pitch)
+    }
+
+    /// On the GPU the test holds: `replaceRegion:` of a texture over a buffer over a copy whose
+    /// GPU writes reach the pages writes the copy, outside any command buffer, after commits that
+    /// only read it, and its bytes stay there: the next command buffer that reads the texture
+    /// reads them, the pages unwritten, and a command buffer that can write the chunk they lie in
+    /// writes them into the pages at its completion (`super::super::copied`'s docs, "Written on
+    /// the CPU through rt").
+    #[test]
+    fn a_replace_region_over_a_merging_copy_stays_until_a_write_merges_it_on_vulkan() {
+        use crate::core::platform::resource::Texture as _;
+        use crate::core::platform::types::{MtlOrigin, MtlRegion, MtlSize};
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let c = over_a_copy(&device, false);
+        assert!(!c.drops, "a copy whose GPU writes reach the pages");
+        let (texture, pitch) = rgba_over(&platform, &device, &c, 0x1);
+        assert!(
+            pitch + 4 <= 4096,
+            "row 1's start in the first 4 KiB, row 0's chunk"
+        );
+        let out = device.new_buffer_of_length(on, 512, 0);
+        let out = out.expect("never a raise").expect("a buffer");
+        let read_texture = || BlitCmd::CopyTextureToBuffer {
+            source_texture: &texture,
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::new(0, 0, 0),
+            source_size: MtlSize::new(64, 2, 1),
+            destination_buffer: &out,
+            destination_offset: 0,
+            destination_bytes_per_row: 256,
+            destination_bytes_per_image: 512,
+        };
+        blit_and_wait(&queue, vec![read_texture()]);
+        assert_eq!(read(out.contents(), 512), [0x11; 512], "the pages' bytes");
+        let row = [0x5a_u8; 256];
+        let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(64, 1, 1));
+        let replaced = texture.replace_region(region, 0, 0, HostRange::of_slice(&row), 256, 0);
+        assert_eq!(replaced, Ok(()));
+        blit_and_wait(&queue, vec![read_texture()]);
+        let rows = [[0x5a; 256], [0x11; 256]].concat();
+        assert_eq!(
+            read(out.contents(), 512),
+            rows,
+            "the replaced row, read by the GPU"
+        );
+        assert_eq!(read(c.pages, 256), [0x11; 256], "the pages not written yet");
+        // Row 1's first texel copied onto itself: a write of the chunk row 0 lies in.
+        let rewrite = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&out),
+            source_offset: 256,
+            destination_buffer: Some(&c.buffer),
+            destination_offset: pitch,
+            size: 4,
+        };
+        blit_and_wait(&queue, vec![rewrite]);
+        assert_eq!(
+            read(c.pages, 256),
+            [0x5a; 256],
+            "the replaced row in the pages"
+        );
+        assert_eq!(read(c.pages.wrapping_add(pitch), 256), [0x11; 256]);
+    }
+
+    /// On the GPU the test holds: a kernel's write of a texture over a buffer over a copy whose
+    /// GPU writes reach the pages is merged back at its completion: rt's `wrote_block` names the
+    /// write of a texture over a Shared buffer as one of the buffer's block (rt's
+    /// `TextureObject::shared_block`), so the copy's use stays written (`super::copied`'s docs,
+    /// "Refined by what rt's recorded commands actually write").
+    #[test]
+    fn a_kernel_s_texture_write_over_a_merging_copy_is_merged_back_on_vulkan() {
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::MtlSize;
+
+        const TEXWRITE: &[u8] =
+            include_bytes!("../../../../tests/shaders/compute_texwrite.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let library = device.new_library(TEXWRITE).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let function = library.new_function(on, "tex_write");
+        let function = function.expect("never a raise").expect("a function");
+        let write = device.new_compute_pipeline_state_for_function(Some(&function));
+        let write = write.expect("a compute state").expect("a compute state");
+        let c = over_a_copy(&device, false);
+        assert!(!c.drops, "a copy whose GPU writes reach the pages");
+        let (texture, pitch) = rgba_over(&platform, &device, &c, 0x2);
+        compute_and_wait(
+            &queue,
+            vec![
+                ComputeCmd::SetComputePipelineState {
+                    state: Some(&write),
+                },
+                ComputeCmd::SetTexture {
+                    texture: Some(&texture),
+                    index: 0,
+                },
+                ComputeCmd::DispatchThreads {
+                    threads_per_grid: MtlSize::new(64, 2, 1),
+                    threads_per_threadgroup: MtlSize::new(64, 1, 1),
+                },
+            ],
+        );
+        for y in 0..2_u8 {
+            let row: Vec<u8> = (0..64).flat_map(|x| [x, y, 0x80, 0xff]).collect();
+            let at = c.pages.wrapping_add(u64::from(y) * pitch);
+            assert_eq!(read(at, 256), row, "row {y} merged back");
+        }
+    }
+
+    /// On the GPU the test holds: a render pass's clear and store into a texture over a buffer
+    /// over a copy whose GPU writes reach the pages is merged back at its completion: rt's
+    /// `wrote_block` names a pass's attachment over a Shared buffer as a write of the buffer's
+    /// block, as it does a kernel's texture write
+    /// (`a_kernel_s_texture_write_over_a_merging_copy_is_merged_back_on_vulkan`).
+    #[test]
+    fn a_pass_s_store_into_a_texture_over_a_merging_copy_is_merged_back_on_vulkan() {
+        use crate::core::platform::descriptor::RenderPassDescriptor as _;
+        use crate::core::platform::types::ClearColor;
+        use crate::core::platform::values::ColorAttachmentSet;
+        use crate::rt_platform::PassFields;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let c = over_a_copy(&device, false);
+        assert!(!c.drops, "a copy whose GPU writes reach the pages");
+        let (texture, pitch) = rgba_over(&platform, &device, &c, 0x4);
+        let pass = RtObj::new(PassFields::default());
+        let set = ColorAttachmentSet {
+            texture: Some(Some(&texture)),
+            load_action: Some(2),
+            store_action: Some(1),
+            clear_color: Some(ClearColor {
+                red: 1.0,
+                alpha: 1.0,
+                ..ClearColor::default()
+            }),
+            ..ColorAttachmentSet::default()
+        };
+        assert_eq!(pass.set_color_attachment(on, 0, &set), Ok(()));
+        render_and_wait_of(&queue, None, &pass, vec![]);
+        for y in 0..2 {
+            let at = c.pages.wrapping_add(y * pitch);
+            assert_eq!(
+                read(at, 256),
+                [0xff, 0, 0, 0xff].repeat(64),
+                "row {y} merged back"
             );
         }
     }

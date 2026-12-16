@@ -23,6 +23,12 @@
 //! to its end. The sink makes no presenter on a lost device, nor the window's surface: a window
 //! made after the loss stays empty.
 //!
+//! **The window's plane.** On Linux under Wayland, a presenter keeps the window's direct route
+//! (`super::direct`), over the plane its window gives it: each draw first has the route decide
+//! the frame (`ScanoutDraw::on_plane`), and a frame shown on the plane takes no image of the
+//! swapchain and draws nothing. The plane shows frames only once the swapchain has presented one
+//! of the drawable's size, so the window's own surface has a buffer of its size under the plane.
+//!
 //! **A frame's GPU time** is counted for the host's summary where it counts the window's times
 //! (`reims_vgpu_vulkan::rt_platform::window_times`): a completed handler of the frame's command
 //! buffer, added after its presents' handler and before its commit, hands on its GPU start and
@@ -126,6 +132,10 @@ impl FrameSink for RtScanoutSink {
             Ok(swapchain) => Some(Box::new(RtPresenter {
                 draw: Arc::clone(&self.draw),
                 swapchain,
+                #[cfg(target_os = "linux")]
+                direct: target.direct_plane().map(super::direct::DirectRoute::new),
+                #[cfg(target_os = "linux")]
+                presented_size: None,
             })),
             Err(refused) => {
                 log::warn!(
@@ -164,15 +174,37 @@ fn swapchain_over(
 }
 
 /// A graphics window's presenter on the rt platform: the scanout's draw and the window's
-/// swapchain, on its render thread.
+/// swapchain, on its render thread, and on Linux the window's direct route, where its window
+/// system gives it a plane (`super::direct`).
 struct RtPresenter {
     /// The scanout's buffer, the queue and the scanout.
     draw: Arc<ScanoutDraw<RtPlatform>>,
     /// The swapchain.
     swapchain: RtSwapchain,
+    /// The window's direct route, over its plane, where the window system gives one: dropped
+    /// with the presenter, before the window goes, as the swapchain is.
+    #[cfg(target_os = "linux")]
+    direct: Option<super::direct::DirectRoute>,
+    /// The drawable's size the swapchain last presented: the plane shows frames only once the
+    /// window's own surface has a buffer of the window's size under it.
+    #[cfg(target_os = "linux")]
+    presented_size: Option<(u64, u64)>,
 }
 
 impl Presenter for RtPresenter {
+    /// The window's direct route's look, where the window has one and it waits on a release
+    /// (`super::direct`): nothing otherwise, with no runtime entry, as on every host without a
+    /// plane.
+    fn look(&mut self) -> reims_vgpu_window::Look {
+        #[cfg(target_os = "linux")]
+        if let Some(route) = self.direct.as_mut()
+            && route.waits()
+        {
+            return entry::run(|_| self.draw.look(route));
+        }
+        reims_vgpu_window::Look::default()
+    }
+
     /// The next image, the display drawn into it, with `cursor` drawn over it where the window
     /// draws the guest's cursor (`sink`'s module doc, "The guest's cursor") and `overlay` over all
     /// of it where the window shows one ("The window's overlay"), and its present once
@@ -188,6 +220,23 @@ impl Presenter for RtPresenter {
     ) -> Drawn {
         entry::run(|_| {
             self.draw.drawn(drawable, scale);
+            #[cfg(target_os = "linux")]
+            if let Some(route) = self.direct.as_mut() {
+                let device = &self.draw.device;
+                let here = |node: (u32, u32)| device.composited_here(node);
+                let frame = super::sink::PlaneFrame {
+                    drawable,
+                    scale,
+                    region,
+                    cursor: cursor.is_some(),
+                    overlay: overlay.is_some(),
+                    own_pass: self.presented_size != Some(drawable),
+                    here: &here,
+                };
+                if self.draw.on_plane(route, &frame) == super::direct::Took::Plane {
+                    return Drawn::Presented;
+                }
+            }
             let frame = match self.swapchain.acquire(drawable) {
                 Acquired::Image(frame) => frame,
                 Acquired::Retry => return Drawn::Retry,
@@ -221,7 +270,16 @@ impl Presenter for RtPresenter {
                 return Drawn::Nothing;
             };
             match self.swapchain.present(frame, &command_buffer) {
-                true => Drawn::Presented,
+                true => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.presented_size = Some(drawable);
+                        if let Some(route) = self.direct.as_mut() {
+                            self.draw.presented_own(route);
+                        }
+                    }
+                    Drawn::Presented
+                }
                 false => Drawn::Nothing,
             }
         })

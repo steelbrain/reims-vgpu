@@ -24,6 +24,13 @@ use crate::core::raise::{OnFault, RaiseResult};
 #[derive(Debug)]
 #[allow(missing_docs)] // the fields are the selector's arguments
 pub enum ComputeCmd<'a, P: Platform> {
+    /// `barrierAfterQueueStages:beforeStages:` (`MTLCommandEncoder`): the encoder's later
+    /// commands, in `before_stages`, run after the queue's work encoded before it, in
+    /// `after_queue_stages`. Raw `MTLStages`.
+    BarrierAfterQueueStages {
+        after_queue_stages: u64,
+        before_stages: u64,
+    },
     /// `dispatchThreadgroups:threadsPerThreadgroup:`
     DispatchThreadgroups {
         threadgroups_per_grid: MtlSize,
@@ -199,6 +206,7 @@ impl<P: Platform> ComputeCmd<'_, P> {
     /// The selector this sends.
     pub fn selector(&self) -> &'static str {
         match self {
+            Self::BarrierAfterQueueStages { .. } => "barrierAfterQueueStages:beforeStages:",
             Self::DispatchThreadgroups { .. } => "dispatchThreadgroups:threadsPerThreadgroup:",
             Self::DispatchThreadgroupsIndirect { .. } => {
                 "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:"

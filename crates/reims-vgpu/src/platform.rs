@@ -90,6 +90,19 @@ impl InPlaceRefused {
     }
 }
 
+/// The identity and layout of a texture the platform made on memory a host compositor can import
+/// ([`ApiPlatform::exported_plane`]).
+#[cfg(target_os = "linux")]
+pub struct ExportedPlane {
+    /// Its key, which no other texture takes while it lives; a later texture may take it again.
+    pub key: u64,
+    /// Its life: the texture holds the token's one strong reference, so a token of a key is the
+    /// texture's alone, and is gone with it.
+    pub life: std::sync::Weak<()>,
+    /// Its buffer's layout.
+    pub layout: reims_vgpu_window::direct::PlaneLayout,
+}
+
 /// What the API asks of a platform beyond core's: the process's instance, its GPU device, a
 /// texture's pixels, what it holds of the guest's RAM, a graphics device's region and its video.
 pub trait ApiPlatform: Platform {
@@ -129,6 +142,16 @@ pub trait ApiPlatform: Platform {
     /// The process's platform, made on first use.
     fn process() -> Arc<Self>;
 
+    /// Whether `platform` is the process's own ([`ApiPlatform::process`]) rather than one a test
+    /// made: a graphics device on the process's platform holds the process's degradation counts'
+    /// rewrite (`graphics::CountsRewrite`), and one on a test's starts no thread. It answers
+    /// without making the process's platform. False by default, which only the testkit's platform
+    /// keeps: `RtPlatform`, the one platform the C API builds on (`DefaultPlatform`), answers.
+    fn is_process(platform: &Arc<Self>) -> bool {
+        let _ = platform;
+        false
+    }
+
     /// The Metal device a config names: `None` is the system's default device, `Some(id)` the
     /// device whose registry ID is `id`. `None` when there is no such device.
     fn metal_device(&self, registry_id: Option<u64>) -> Option<Self::Device>;
@@ -147,6 +170,24 @@ pub trait ApiPlatform: Platform {
     /// Copies the whole of `texture` into `dst`: `height` rows of `width * 4` bytes, each
     /// `bytes_per_row` after the last. The caller has checked that `dst` holds them.
     fn read_pixels(&self, texture: &Self::Texture, dst: &mut [u8], bytes_per_row: usize);
+
+    /// The layout of the dma-buf `texture`'s pixels lie in, every memory plane of it, where the
+    /// platform made it on memory a host compositor can import, and its identity: what a window's
+    /// plane can show with no draw of the window's own (`graphics::direct`). `None` where it did
+    /// not, by default: every texture on the Vulkan platform today.
+    #[cfg(target_os = "linux")]
+    fn exported_plane(texture: &Self::Texture) -> Option<ExportedPlane> {
+        let _ = texture;
+        None
+    }
+
+    /// A file of the dma-buf [`Self::exported_plane`] names for `texture`; `None` where there is
+    /// none.
+    #[cfg(target_os = "linux")]
+    fn exported_file(texture: &Self::Texture) -> Option<std::os::fd::OwnedFd> {
+        let _ = texture;
+        None
+    }
 
     /// A texture of `desc` on `device` of the platform's own, for a helper the guest never
     /// reaches (the window's glyph of the guest's cursor, `graphics::sink`'s `cursor`), so that no
@@ -490,8 +531,61 @@ mod fake {
         ) {
             dst.fill(0);
         }
+
+        /// The plane a test gave the texture (`fake_exported_plane`, in tests).
+        #[cfg(all(test, target_os = "linux"))]
+        fn exported_plane(texture: &<Self as Platform>::Texture) -> Option<ExportedPlane> {
+            let id = reims_vgpu_vulkan::core::platform::Handle::id(texture);
+            (EXPORTED.lock().iter().rev()).find(|(t, _)| *t == id).map(
+                |(_, (key, life, layout))| ExportedPlane {
+                    key: *key,
+                    life: life.clone(),
+                    layout: *layout,
+                },
+            )
+        }
+
+        /// `/dev/null`, for a texture a test gave a plane.
+        #[cfg(all(test, target_os = "linux"))]
+        fn exported_file(texture: &<Self as Platform>::Texture) -> Option<std::os::fd::OwnedFd> {
+            Self::exported_plane(texture)?;
+            std::fs::File::open("/dev/null").ok().map(Into::into)
+        }
+    }
+
+    /// A texture's dma-buf plane, as `fake_exported_plane` gave it: its key, life and layout.
+    #[cfg(all(test, target_os = "linux"))]
+    type Exported = (
+        u64,
+        std::sync::Weak<()>,
+        reims_vgpu_window::direct::PlaneLayout,
+    );
+
+    /// The textures a test gave a dma-buf plane, as a platform that made them on exported memory
+    /// would, with their keys, lives and layouts (`fake_exported_plane`, in tests).
+    #[cfg(all(test, target_os = "linux"))]
+    static EXPORTED: Mutex<Vec<(reims_vgpu_vulkan::core::platform::ObjId, Exported)>> =
+        parking_lot::const_mutex(Vec::new());
+
+    /// Has the fake platform answer `texture` as lying on an exported dma-buf plane of `layout`,
+    /// under `key` ([`ApiPlatform::exported_plane`]): the texture's life token, which the test
+    /// holds as the texture would, and drops where the texture goes.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fake_exported_plane(
+        texture: &<FakePlatform as Platform>::Texture,
+        key: u64,
+        layout: reims_vgpu_window::direct::PlaneLayout,
+    ) -> std::sync::Arc<()> {
+        let life = std::sync::Arc::new(());
+        EXPORTED.lock().push((
+            reims_vgpu_vulkan::core::platform::Handle::id(texture),
+            (key, std::sync::Arc::downgrade(&life), layout),
+        ));
+        life
     }
 }
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use fake::fake_exported_plane;
 #[cfg(test)]
 pub(crate) use fake::{fake_host_memory_limits, fake_view_imports};
 

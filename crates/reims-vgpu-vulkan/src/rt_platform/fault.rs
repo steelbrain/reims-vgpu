@@ -47,8 +47,9 @@
 //!   only what lies around the address.
 //! - **rt's record of the last command buffers** (`DeviceFault::recent`), one line each
 //!   ([`Recent`]): each live queue's last 8 command buffers committed, in rt's order, each with
-//!   its queue's number, its commit's age as rt read the record, whether it had retired, how many
-//!   pipeline states its encoders set, and the first 4 states set and the last 4 after them.
+//!   its queue's number, its commit's age as rt read the record, whether it had retired and the
+//!   error it retired with where it has one, how many pipeline states its encoders set, and the
+//!   first 4 states set and the last 4 after them.
 //!   Where rt read no report, the watch reads the same record from rt's device
 //!   (`Device::recent_command_buffers`, [`FaultWatch::new`]), once, as the loss's lines are
 //!   written, and the lines name it alike; rt records no commit after the loss, so it names what
@@ -241,7 +242,7 @@ pub struct LiveObject {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportedObject {
     /// The exported block's number (rt's `BlockId::get`).
-    pub block: u32,
+    pub block: u64,
     /// Its context.
     pub context: u32,
     /// The guest's object id.
@@ -485,7 +486,7 @@ fn exported_text(object: &ExportedObject) -> String {
 
 /// The numbers of the exported blocks among `ranges`, ranges of rt's placement of an address
 /// (`FaultPlace`'s holders, then the nearest below and above), each once, in their order.
-fn export_blocks<'a>(ranges: impl IntoIterator<Item = &'a rt::FaultRange>) -> Vec<u32> {
+fn export_blocks<'a>(ranges: impl IntoIterator<Item = &'a rt::FaultRange>) -> Vec<u64> {
     let mut blocks = Vec::new();
     for range in ranges {
         if let rt::RangeKind::Export(block) = range.kind
@@ -499,7 +500,7 @@ fn export_blocks<'a>(ranges: impl IntoIterator<Item = &'a rt::FaultRange>) -> Ve
 
 /// What rt's placement's line adds of the exported blocks `blocks` it names: for each, the live
 /// objects of the tables that lie in it, of `exported`, or that none does.
-fn exports_text(blocks: &[u32], exported: &[ExportedObject]) -> String {
+fn exports_text(blocks: &[u64], exported: &[ExportedObject]) -> String {
     let mut text = String::new();
     for &block in blocks {
         let held = (exported.iter())
@@ -798,6 +799,8 @@ pub struct Recent {
     pub committed: u64,
     /// Whether it had retired as rt read the record.
     pub retired: bool,
+    /// The error it retired with, where it retired with one (rt's `error`).
+    pub error: Option<rt::CommandBufferError>,
     /// How many pipeline states its encoders set.
     pub binds: u64,
     /// The first states set, at most 4, by their tags.
@@ -815,6 +818,7 @@ impl From<&rt::RecentCommandBuffer> for Recent {
             tag: recent.tag,
             committed: recent.committed,
             retired: recent.retired,
+            error: recent.error,
             binds: recent.binds,
             first: recent.first.clone(),
             last: recent.last.clone(),
@@ -834,9 +838,10 @@ impl Recent {
                 context_of(cb)
             ),
         };
-        let retired = match self.retired {
-            true => "retired",
-            false => "not retired",
+        let retired = match (self.retired, self.error) {
+            (true, Some(error)) => format!("retired with {error:?}"),
+            (true, None) => "retired".to_owned(),
+            (false, _) => "not retired".to_owned(),
         };
         let mut text = format!(
             "rt's record of queue {}: {who}, committed {} s before rt read the record, {retired}, \
@@ -1983,7 +1988,7 @@ pub fn heap_parts(context: u32, id: u64, gone: bool, heap: &RtObj<RtHeap>) -> Pa
 /// length, storage mode and thread (`super::overlap::pool_made`), and forgets each, which rt tells
 /// it of before it frees it.
 #[derive(Default)]
-pub struct Allocations(Mutex<BTreeMap<u32, (rt::MemoryClass, u64, u64)>>);
+pub struct Allocations(Mutex<BTreeMap<u64, (rt::MemoryClass, u64, u64)>>);
 
 impl rt::BlockMappings for Allocations {
     fn map(&self, allocation: &rt::AllocationInfo) -> bool {
@@ -2290,7 +2295,7 @@ mod tests {
         }
     }
 
-    fn exported(block: u32, kind: ObjectKind, id: u64, offset: u64, len: u64) -> ExportedObject {
+    fn exported(block: u64, kind: ObjectKind, id: u64, offset: u64, len: u64) -> ExportedObject {
         ExportedObject {
             block,
             context: 3,
@@ -3223,10 +3228,11 @@ mod tests {
 
     /// rt's record of the last command buffers gives a line each, in rt's order: the command
     /// buffer by the guest's id that tags it, with its context, or as the host's own where its tag
-    /// is 0; its commit's age as rt read the record; whether it retired; how many pipeline states
-    /// its encoders set; and the first and the last of those states, each by the guest's id that
-    /// tags it, with its context, or as the host's own. One that set no state lists none, and an
-    /// empty record gives no line. The report is constructed: no fault is made.
+    /// is 0; its commit's age as rt read the record; whether it retired, and the error it retired
+    /// with where it has one; how many pipeline states its encoders set; and the first and the
+    /// last of those states, each by the guest's id that tags it, with its context, or as the
+    /// host's own. One that set no state lists none, and an empty record gives no line. The report
+    /// is constructed: no fault is made.
     #[test]
     fn rt_s_record_of_the_last_command_buffers_names_them_by_the_guest_s_ids() {
         let head = "reims-vgpu: the rt platform's device on GPU (10de:2204) faulted: ";
@@ -3237,6 +3243,7 @@ mod tests {
             tag: 0x300_0000_0010,
             committed: at - 40 * MS,
             retired: true,
+            error: Some(rt::CommandBufferError::DeviceLost { in_flight: true }),
             binds: 5,
             first: vec![
                 rt::BoundState::Render(0x300_0000_0050),
@@ -3252,6 +3259,7 @@ mod tests {
             tag: 0,
             committed: at - 2 * MS,
             retired: false,
+            error: None,
             binds: 0,
             first: Vec::new(),
             last: Vec::new(),
@@ -3262,8 +3270,9 @@ mod tests {
             [
                 "reims-vgpu: the rt platform's device on GPU (10de:2204) faulted: rt's record of \
                  queue 1: the guest's command buffer 0x30000000010 of context 3, committed \
-                 0.040000 s before rt read the record, retired, 5 pipeline states set; the \
-                 first: render pipeline state 0x30000000050 of context 3, compute pipeline state \
+                 0.040000 s before rt read the record, retired with DeviceLost { in_flight: true \
+                 }, 5 pipeline states set; the first: render pipeline state 0x30000000050 of \
+                 context 3, compute pipeline state \
                  0x30000000051 of context 3, a render pipeline state no guest id tags (the \
                  host's own), render pipeline state 0x30000000050 of context 3; the last after \
                  them: compute pipeline state 0x40000000052 of context 4\n",
@@ -3865,6 +3874,7 @@ mod tests {
                 tag: 0x200_0000_0031,
                 committed: at - 25 * MS,
                 retired: false,
+                error: None,
                 binds: 2,
                 first: vec![
                     rt::BoundState::Compute(0x200_0000_0041),
@@ -3878,6 +3888,7 @@ mod tests {
                 tag: 0,
                 committed: at - 3 * MS,
                 retired: true,
+                error: None,
                 binds: 0,
                 first: Vec::new(),
                 last: Vec::new(),

@@ -5,7 +5,7 @@
 // consumer overrides or calls: the class's own pure methods, the concrete
 // methods a consumer overrides, start/stop/free, and note_vbl_ISR.
 // Each carries the signature its symbol in the arm64 kernel collections of
-// macOS 13.6 to 27.0.1 names; the parameter types are named only to produce
+// macOS 13.6 to 27.3 names; the parameter types are named only to produce
 // those manglings and declared no further.
 //
 // No symbol encodes a return type, so where nothing says what a method returns
@@ -60,10 +60,11 @@ enum IOMFBParameterName : uint32_t;
 // A 64-bit method word: see the file comment.
 typedef uint64_t graft_iomfb_word;
 
-// The reserve covers the live class's own fields, with room to spare. Graft
-// measures the live class at bind and refuses it where it is larger than
-// IOService plus this reserve, rather than risk a field overlay.
-#define GRAFT_IOMFB_LEGACY_RESERVE 0x2000
+// The reserve covers the live class's own fields, with room for the class to
+// grow over several releases. Graft measures the live class at bind and refuses
+// it where it is larger than IOService plus this reserve, rather than risk a
+// field overlay.
+#define GRAFT_IOMFB_LEGACY_RESERVE 0x4000
 
 // GRAFT_IOMFB_VTABLE_RESERVE reserved virtual slots lengthen a consumer's vtable
 // so its compiled __ZTV is at least the live IOMobileFramebufferLegacy's word

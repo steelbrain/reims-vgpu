@@ -30,6 +30,11 @@ pub use va::{h264_decoder_profiles, hevc_main_decoder};
 #[cfg(windows)]
 pub use va::SharedTexture;
 
+/// On Windows, why each Direct3D device the video holds on an adapter was removed, which a Vulkan
+/// device's loss there asks.
+#[cfg(windows)]
+pub use va::removed_reasons;
+
 /// On Windows, a picture's planes drawn from its shared texture into two textures of one plane
 /// each, which another device imports (`PlaneDraw::draw`).
 #[cfg(windows)]

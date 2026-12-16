@@ -36,6 +36,10 @@ pub(crate) fn rt_graphics_video(
     device: &RtDevice,
     runtime: Arc<dyn Runtime>,
 ) -> Option<Arc<dyn GraphicsVideo<reims_vgpu_vulkan::RtPlatform>>> {
+    // A Vulkan device's loss asks the Direct3D devices the video holds on its adapter why they
+    // were removed, whichever arm takes the device, and says where it holds none.
+    #[cfg(windows)]
+    super::d3d_removed::set();
     #[cfg(any(target_os = "linux", windows))]
     if let Some(video) = super::nvidia::open::<reims_vgpu_vulkan::RtPlatform>(
         device,

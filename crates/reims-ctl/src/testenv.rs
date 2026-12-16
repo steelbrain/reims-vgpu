@@ -105,6 +105,58 @@ pub fn toml_path(p: &Path) -> String {
     p.display().to_string().replace('\\', "\\\\")
 }
 
+/// A qemu-img for the tests that run one: `REIMS_CTL_TEST_QEMU_IMG`, else one on the PATH, else
+/// the installed reims-ctl's; reims-ctl runs it as the one beside its QEMU (`REIMS_CTL_QEMU`).
+/// None where there is none, and the test says it is skipped.
+pub fn qemu_img_for(env: &Env, test: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) {
+        "qemu-img.exe"
+    } else {
+        "qemu-img"
+    };
+    let on_path = || {
+        std::env::var_os("PATH").and_then(|p| {
+            std::env::split_paths(&p)
+                .map(|d| d.join(exe))
+                .find(|p| p.is_file())
+        })
+    };
+    let installed = || {
+        Some(
+            crate::paths::home()
+                .join(".local/share/reims-ctl/qemu/current/bin")
+                .join(exe),
+        )
+        .filter(|p| p.is_file())
+    };
+    let found = std::env::var_os("REIMS_CTL_TEST_QEMU_IMG")
+        .map(PathBuf::from)
+        .or_else(on_path)
+        .or_else(installed);
+    let Some(img) = found else {
+        eprintln!("{test}: skipped: no qemu-img here (REIMS_CTL_TEST_QEMU_IMG names one)");
+        return None;
+    };
+    let qemu = if cfg!(windows) {
+        "qemu-system-x86_64.exe"
+    } else {
+        "qemu-system-x86_64"
+    };
+    env.set("REIMS_CTL_QEMU", img.with_file_name(qemu));
+    Some(img)
+}
+
+/// Runs the qemu-img at `img` with `args`, failing the test where it fails.
+pub fn run_qemu_img(img: &Path, args: &[&OsStr]) {
+    let mut cmd = std::process::Command::new(img);
+    let out = cmd.args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "qemu-img {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A stand-in program at `path` that runs `script`, a POSIX shell script, and the path to run it
 /// by: `path` itself, made executable. On Windows, which runs no script by its `#!` line, `path`
 /// holds the script and `path.cmd` runs it in MSYS2's or Git's `sh`, the path returned.

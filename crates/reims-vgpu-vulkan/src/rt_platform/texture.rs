@@ -2,10 +2,12 @@
 //! `newTextureWithDescriptor:` ([`make_or_cause`]) and by a texture's views, each an optimal
 //! image in device-local memory (or a view of one) that the guest's CPU reaches only through
 //! `replaceRegion:`; and textures over a buffer's bytes, made by the buffers' piece
-//! (`super::buffer`) through [`make_over`], of the buffer's storage mode, a tiled one of more
-//! levels among them, an image of the platform's own that takes the bytes at its first use
-//! (`super::tiled`). A texture buffer the device makes is rt's over a buffer of the platform's
-//! own, which it holds ([`make_texture_buffer`]): rt makes texture buffers only over buffers.
+//! (`super::buffer`) through [`make_over`], of the buffer's storage mode, rt's tiled form among
+//! them (`super::buffer`'s docs, "Tiled textures"), and a tiled one of more levels of a format
+//! that form makes none of, an image of the platform's own whose level 0 takes the bytes at its
+//! first use (`super::tiled`). A texture buffer the device makes is rt's over a buffer of the
+//! platform's own, which it holds ([`make_texture_buffer`]): rt makes texture buffers only over
+//! buffers.
 //! Textures in heaps and over IOSurfaces are their pieces'.
 //!
 //! **Images for views.** A shape's image of an IOSurface plane (`reims_vgpu`'s
@@ -100,11 +102,11 @@
 //!
 //! **The bytes.** `replaceRegion:`'s bytes are guest memory, which the guest writes while they are
 //! read, so no shared slice may cover them. rt reads them in place through their pointer
-//! (`crate::gpu::resource::guest_bytes`, rt's `HostBytes::from_raw`), as Metal does. Two kinds
-//! copy them into memory of their own first (`crate::gpu::resource::first_bytes`), a copy Metal
-//! does not make, counted per call ([`COPY_CODE`]) and by bytes ([`COPY_BYTES_CODE`]): a tiled
-//! texture's level 0, whose writer takes a slice, and a texture over a buffer, which may lie over
-//! the very bytes it is given, where rt's write into it is a nonoverlapping copy.
+//! (`crate::gpu::resource::guest_bytes`, rt's `HostBytes::from_raw`), as Metal does. A texture
+//! over a buffer, a tiled one among them, copies them into memory of its own first
+//! (`crate::gpu::resource::first_bytes`), a copy Metal does not make, counted per call
+//! ([`COPY_CODE`]) and by bytes ([`COPY_BYTES_CODE`]): it may lie over the very bytes it is
+//! given, where rt's write into it is a nonoverlapping copy.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -299,15 +301,22 @@ pub struct RtTexture {
     purgeable: AtomicU64,
     /// What it is, for the boot diagnostics (`super::diag`).
     made: Arc<Made>,
-    /// What a tiled texture takes its bytes from, and a view's of one (`super::tiled`); unset
-    /// for any other.
+    /// What a tiled texture the platform takes itself takes its bytes from, and a view's of one
+    /// (`super::tiled`); unset for any other, rt's tiled form among them.
     tiled: OnceLock<Arc<Tiled>>,
     /// The copy of host pages it lies over, a buffer's or a heap's, and a view's of one
     /// (`super::copied`); unset for any other.
     copied: OnceLock<Arc<Copied>>,
     /// The buffer it lies over and which bytes of it, and a view's of one: what the recorder
-    /// writes for it ([`crate::recorder`]); unset for any other.
+    /// writes for it ([`crate::recorder`]), what a lost device's tables give as its range
+    /// (`super::fault`), and the bytes of a copy a command buffer's use of it syncs
+    /// (`super::copied`'s `Used::texture`); unset for any other.
     over: OnceLock<(Weak<RtBuffer>, Range<u64>)>,
+    /// Set where it is rt's texture over both planes of the surface a buffer stands for
+    /// (`RtBuffer::ycbcr_texture`), and a view's of one: `over` names plane 0's bytes alone, and
+    /// a command buffer's use of it syncs every byte of the buffer in a copy (`super::copied`'s
+    /// `Used::texture`); unset for any other.
+    two_plane: OnceLock<()>,
     /// The buffer of the platform's own it lies over, a device-placed texture buffer's
     /// ([`make_texture_buffer`]), and a view's of one: held, so it goes with the last of them;
     /// unset for any other.
@@ -443,8 +452,8 @@ impl RtTexture {
         &self.made
     }
 
-    /// What it takes its bytes from, where it is a tiled texture or a view of one
-    /// (`super::tiled`).
+    /// What it takes its bytes from, where it is a tiled texture the platform takes itself or a
+    /// view of one (`super::tiled`).
     pub(super) fn tiled(&self) -> Option<&Arc<Tiled>> {
         self.tiled.get()
     }
@@ -462,14 +471,15 @@ impl RtTexture {
         self.usage & (USAGE_SHADER_WRITE | USAGE_SHADER_ATOMIC) != 0
     }
 
-    /// Makes it a tiled texture, taking its bytes as `tiled` says (`super::tiled`): once, as
-    /// the buffers' piece makes it.
+    /// Makes it a tiled texture the platform takes itself, taking its bytes as `tiled` says
+    /// (`super::tiled`): once, as the buffers' piece makes it.
     pub(super) fn set_tiled(&self, tiled: Arc<Tiled>) {
         let _ = self.tiled.set(tiled);
     }
 
     /// The buffer it lies over and which bytes of it, where it lies over one, a view's of one
-    /// among them: what the recorder writes for it ([`crate::recorder`]).
+    /// among them: what the recorder writes for it ([`crate::recorder`]), and what a lost
+    /// device's tables and a copy's syncs read (`super::fault`, `super::copied`).
     pub(crate) fn over(&self) -> Option<&(Weak<RtBuffer>, Range<u64>)> {
         self.over.get()
     }
@@ -482,6 +492,18 @@ impl RtTexture {
     /// Notes that it lies over `bytes` of `buffer`: once, as the buffers' piece makes it.
     pub(super) fn set_over(&self, buffer: Weak<RtBuffer>, bytes: Range<u64>) {
         let _ = self.over.set((buffer, bytes));
+    }
+
+    /// Notes that it is rt's texture over both planes of the surface a buffer stands for
+    /// (`RtBuffer::ycbcr_texture`): once, as the buffers' piece makes it.
+    pub(super) fn set_two_plane(&self) {
+        let _ = self.two_plane.set(());
+    }
+
+    /// Whether it is rt's texture over both planes of the surface a buffer stands for, or a view
+    /// of one.
+    pub(super) fn is_two_plane(&self) -> bool {
+        self.two_plane.get().is_some()
     }
 
     /// The host's read-back (`reims_vgpu`'s `ApiPlatform::read_pixels`): the whole of level 0 and
@@ -630,6 +652,7 @@ impl RtObj<RtTexture> {
             tiled: self.tiled.clone(),
             copied: self.copied.clone(),
             over: self.over.clone(),
+            two_plane: self.two_plane.clone(),
             held: match self.held.get() {
                 Some(buffer) => OnceLock::from(buffer.clone_ref()),
                 None => OnceLock::new(),
@@ -994,6 +1017,7 @@ fn answered(
         tiled: OnceLock::new(),
         copied: OnceLock::new(),
         over: OnceLock::new(),
+        two_plane: OnceLock::new(),
         held: OnceLock::new(),
     })
 }
@@ -1060,6 +1084,7 @@ pub(super) fn drawable(
         tiled: OnceLock::new(),
         copied: OnceLock::new(),
         over: OnceLock::new(),
+        two_plane: OnceLock::new(),
         held: OnceLock::new(),
     });
     super::fault::name_role_texture(&drawable, super::fault::Role::SwapchainImage);
@@ -1600,14 +1625,19 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         u64::from(self.rt().descriptor().depth)
     }
 
-    /// A tiled texture's, or a view's of one, next use takes the buffer's bytes again
-    /// (`super::tiled`). Nothing for any other: a texture over a buffer reads the buffer's bytes,
-    /// whose changes a Managed buffer's `didModifyRange:` names to rt.
+    /// rt's `Texture::did_modify_data`: a tiled texture's (rt's tiled form) next use committed
+    /// after the call takes the buffer's bytes again, its levels past the first made from them;
+    /// of a texture over a Managed buffer, rt's `did_modify_range` of its rows; nothing for any
+    /// other. A refusal of rt's is counted under its kind, and changes nothing. A tiled texture
+    /// the platform takes itself, or a view of one, takes its level 0 again at its next use
+    /// instead (`super::tiled`).
     fn did_modify_data(&self) {
         let recorded_call = crate::recorder::rec_call!("didModifyData", self);
         crate::recorder::run(|| {
             if let Some(tiled) = self.tiled() {
                 tiled.modified();
+            } else if let Err(error) = self.rt().did_modify_data() {
+                super::unbuilt::rt_refused("didModifyData", &error);
             }
         });
         crate::recorder::rec_done!(recorded_call, ());
@@ -1830,7 +1860,8 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     /// `first_bytes`). What rt refuses (a Private
     /// texture, a region outside the level or off its format's block grid, rows that do not cover
     /// it) changes nothing, counted, where Metal's validation aborts. Of a tiled texture's level 0
-    /// the bytes go into its buffer's bytes, which its next use takes (`super::tiled`).
+    /// rt writes its buffer's bytes, which its next use takes again whole (rt's tiled form); of one
+    /// the platform takes itself it writes the image, as at any level (`super::tiled`).
     fn replace_region(
         &self,
         region: MtlRegion,
@@ -1860,19 +1891,6 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 refused_as(REPLACE, RtRefusal::Refused, &why);
                 return Ok(());
             };
-            if level == 0
-                && let Some(tiled) = self.tiled()
-            {
-                // The tiled path takes a slice: its bytes are copied first (the module's docs).
-                let bytes = crate::gpu::resource::first_bytes(REPLACE, pixel_bytes, usize::MAX);
-                counted_copy(bytes.len());
-                if let Err((kind, why)) =
-                    tiled.replace(region, u64::from(slice), &bytes, bytes_per_row)
-                {
-                    refused_as(REPLACE, kind, &why);
-                }
-                return Ok(());
-            }
             // A texture over a buffer may lie over the very bytes it is given, and rt writes it
             // with a nonoverlapping copy: those bytes are copied first, as before (the module's
             // docs, "The bytes"); any other texture's rt reads in place.
@@ -1884,6 +1902,9 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
             } else {
                 crate::gpu::resource::guest_bytes(REPLACE, pixel_bytes)
             };
+            // Over a copy of host pages rt writes the copy: the chunks the texture lies over take
+            // their bases first (`super::copied`'s docs, "Written on the CPU through rt").
+            super::copied::before_cpu_write(self);
             if let Err(error) =
                 self.rt()
                     .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)

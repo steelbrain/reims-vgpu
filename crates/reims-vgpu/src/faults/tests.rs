@@ -1,6 +1,7 @@
 use std::process::Command;
 use std::sync::atomic::AtomicU64;
 
+use reims_vgpu_vulkan::core::logging::untimed;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
 };
@@ -25,9 +26,10 @@ fn offset_of(f: usize) -> usize {
     f - base.addr()
 }
 
-/// A fault writes its lines and the process ends as it would have: the faulting instruction's
-/// module and offset (`store_at`'s, in this binary), the access and its address, then callers
-/// that name this binary. In a child, which faults with the handler installed.
+/// A fault writes its lines and the process ends as it would have: each line after its time,
+/// the faulting instruction's module and offset (`store_at`'s, in this binary), the access and
+/// its address, then callers that name this binary. In a child, which faults with the handler
+/// installed.
 #[test]
 fn a_fault_writes_its_module_offset_and_callers() {
     const TEST: &str = "faults::tests::a_fault_writes_its_module_offset_and_callers";
@@ -53,8 +55,15 @@ fn a_fault_writes_its_module_offset_and_callers() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let file = exe.file_name().unwrap().to_string_lossy();
     let head = format!("reims-vgpu: exception 0xc0000005 at {file}+0x");
+    let timed = |l: &&str| untimed(l) != *l && untimed(l).starts_with(&head);
+    assert_eq!(
+        stderr.lines().filter(timed).count(),
+        stderr.lines().filter(|l| l.contains(&head)).count(),
+        "each line starts with its time: {stderr}"
+    );
     let firsts: Vec<&str> = stderr
         .lines()
+        .map(untimed)
         .filter(|l| {
             l.starts_with(&head) && l.ends_with("; the process ends unless a handler takes it")
         })
@@ -75,13 +84,14 @@ fn a_fault_writes_its_module_offset_and_callers() {
     );
     let callers = stderr
         .lines()
+        .map(untimed)
         .find(|l| l.starts_with(&head) && l.contains(": called from "))
         .unwrap_or_else(|| panic!("no callers' line: {stderr}"));
     let called_from = &callers[callers.find(": called from ").unwrap()..];
     assert!(called_from.contains(&format!(" {file}+0x")), "{callers}");
     // libtest runs the test on a thread it names for the test.
     assert!(
-        stderr.lines().any(|l| l.starts_with(&head)
+        stderr.lines().map(untimed).any(|l| l.starts_with(&head)
             && l.contains(": on thread ")
             && l.ends_with(&format!("\"{TEST}\""))),
         "{stderr}"
@@ -127,7 +137,11 @@ fn a_fault_on_a_compile_thread_names_the_compile_in_flight() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let file = exe.file_name().unwrap().to_string_lossy();
     let head = format!("reims-vgpu: exception 0xc0000005 at {file}+0x");
-    let lines: Vec<&str> = stderr.lines().filter(|l| l.starts_with(&head)).collect();
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(untimed)
+        .filter(|l| l.starts_with(&head))
+        .collect();
     let named = lines
         .iter()
         .position(|l| l.contains(": on thread "))

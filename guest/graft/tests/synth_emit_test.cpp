@@ -63,9 +63,9 @@ void oneSynthesizedClass(const Built &built, const Census &found) {
     CHECK(record.library == 0);
     // The compiled vtable runs past the stand-in's reserved slots
     // (GRAFT_IOMFB_VTABLE_RESERVE, 512), and the parent region past its reserved
-    // field (GRAFT_IOMFB_LEGACY_RESERVE, 0x2000).
+    // field (GRAFT_IOMFB_LEGACY_RESERVE, 0x4000).
     CHECK(record.vtableSlotCap > 512);
-    CHECK(record.parentRegion > 0x2000);
+    CHECK(record.parentRegion > 0x4000);
     // The cap counts the compiled vtable's words from word 0, as Graft compares
     // the live vtable's words with it: the method slots and the two leading words.
     CHECK(record.vtableSlotCap == built.layouts.synthesized.at(0).slots.size() + 2);
@@ -134,7 +134,7 @@ void packPartitionsTheRecords(const Built &built, const Census &found) {
     auto synth = view.row<manifest::SynthClass>(header.synthClasses, 0);
     CHECK(synth.firstOverride == 0 && synth.overrideCount == OverrideCount);
     CHECK(synth.vtableSlotCap == found.synth[0].vtableSlotCap);
-    CHECK(synth.parentRegion > 0x2000);
+    CHECK(synth.parentRegion > 0x4000);
     uint32_t cursor = 0;
     for (uint32_t i = 0; i < header.synthOverrides.count; ++i) {
         auto override = view.row<manifest::SynthOverride>(header.synthOverrides, i);

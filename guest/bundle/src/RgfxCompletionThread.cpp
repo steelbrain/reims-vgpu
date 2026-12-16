@@ -20,6 +20,10 @@ thread_local bool t_onCompletionThread = false;
 struct RgfxCompletionThread::Shared {
 	WaitFn wait;
 	void *context;
+	WaitFn waiterWait;
+	// The wake count the thread sleeps in the kext with, stored after its pass and before the
+	// wait; kAwake from the wait's return (RgfxCompletionThread.hpp).
+	std::atomic<uint64_t> asleepAt{kAwake};
 	std::mutex lock; // the readers
 	std::vector<std::weak_ptr<RgfxReplyReader>> readers;
 	std::atomic<bool> running{false};
@@ -45,11 +49,12 @@ struct RgfxCompletionThread::Shared {
 	}
 };
 
-RgfxCompletionThread::RgfxCompletionThread(WaitFn wait, void *context)
+RgfxCompletionThread::RgfxCompletionThread(WaitFn wait, void *context, WaitFn waiterWait)
     : m_shared(std::make_shared<Shared>())
 {
 	m_shared->wait = wait;
 	m_shared->context = context;
+	m_shared->waiterWait = waiterWait != nullptr ? waiterWait : wait;
 }
 
 RgfxCompletionThread::~RgfxCompletionThread()
@@ -78,6 +83,10 @@ void RgfxCompletionThread::add(const std::shared_ptr<RgfxReplyReader> &reader)
 {
 	if (reader == nullptr)
 		return;
+	// The waiters' wait, before the reader is marked driven, which a waiter reads first.
+	reader->setKextWait(RgfxReplyReader::KextWait{
+	    m_shared->waiterWait, m_shared->context,
+	    std::shared_ptr<const std::atomic<uint64_t>>(m_shared, &m_shared->asleepAt)});
 	{
 		std::lock_guard<std::mutex> hold(m_shared->lock);
 		m_shared->readers.push_back(reader);
@@ -120,7 +129,17 @@ void RgfxCompletionThread::run(std::shared_ptr<Shared> shared)
 		if (shared->stopping.load(std::memory_order_acquire))
 			break;
 		uint64_t now = seen;
-		WaitResult r = shared->wait(shared->context, seen, &now);
+		// Every ring armed and drained: a waiter may sleep beside the thread at `seen` from here.
+		// A wait a signal broke (kRetry) is the one return that wakes this thread alone: the
+		// count did not move, so no ring has a record the vector did not raise for, and the
+		// thread waits again at the same count with no pass, still asleep there for the waiters.
+		// So it takes records only after a move of the count, which wakes every waiter at it.
+		shared->asleepAt.store(seen, std::memory_order_seq_cst);
+		WaitResult r;
+		do {
+			r = shared->wait(shared->context, seen, &now);
+		} while (r == kRetry && !shared->stopping.load(std::memory_order_acquire));
+		shared->asleepAt.store(kAwake, std::memory_order_seq_cst);
 		if (r == kStop) {
 			// The kext closed the process's completions: none comes on any ring, which may be gone
 			// from the process already, so no ring is read again. Every reader stops, failing the

@@ -114,6 +114,30 @@ pub fn memory_mib() -> Option<u64> {
         .map(|kib| kib / 1024)
 }
 
+/// The host's hybrid cores, where Linux's sysfs lists efficiency cores
+/// ([`crate::create::HybridCores::of_sysfs`]); None on a CPU of one kind, where sysfs cannot be
+/// read, and on a Mac.
+#[cfg(target_os = "linux")]
+pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let online = read("/sys/devices/system/cpu/online")?;
+    let atom = read("/sys/devices/cpu_atom/cpus");
+    crate::create::HybridCores::of_sysfs(&online, atom.as_deref(), |cpu| {
+        let dir = format!("/sys/devices/system/cpu/cpu{cpu}/topology");
+        Some((
+            read(&format!("{dir}/physical_package_id"))?,
+            read(&format!("{dir}/core_id"))?,
+        ))
+    })
+}
+
+/// The host's hybrid cores: a Mac's are not read, so its VMs take the default of a CPU of one
+/// kind.
+#[cfg(not(target_os = "linux"))]
+pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
+    None
+}
+
 /// The memory a new process can take now, in MiB, where the host says: `MemAvailable` in Linux's
 /// `/proc/meminfo`. A Mac says nothing.
 pub fn memory_room_mib() -> Option<u64> {
@@ -518,6 +542,17 @@ pub fn allocated(m: &std::fs::Metadata) -> u64 {
     m.blocks() * 512
 }
 
+/// The space the file at `p` takes on its file system, its holes left out ([`allocated`]).
+pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
+    std::fs::metadata(p).map(|m| allocated(&m))
+}
+
+/// Writes the directory `d`'s entries to its disk (`fsync` of the directory), so a rename in it
+/// lasts past a crash.
+pub fn sync_dir(d: &Path) -> io::Result<()> {
+    std::fs::File::open(d)?.sync_all()
+}
+
 /// The bytes of the file at `p` that no other file shares, as the file system counts its
 /// reflinks: the extents FIEMAP does not mark shared, as btrfs and XFS mark them (on a file
 /// system that makes no reflinks, all of them); None where it answers no FIEMAP (tmpfs).
@@ -654,6 +689,33 @@ pub fn set_at_interrupt(flag: &'static std::sync::atomic::AtomicBool) {
     unsafe {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
+    }
+}
+
+/// Ctrl-C (SIGINT) and SIGTERM set `flag` while the guard lives ([`set_at_interrupt`]), and
+/// then do what they did before: set the flag an earlier [`set_at_interrupt`] gave, or end the
+/// process.
+pub fn at_interrupt_while(flag: &'static std::sync::atomic::AtomicBool) -> AtInterrupt {
+    let before = INTERRUPT_FLAG.load(std::sync::atomic::Ordering::SeqCst);
+    set_at_interrupt(flag);
+    AtInterrupt { before }
+}
+
+/// What [`at_interrupt_while`] puts back as it drops.
+pub struct AtInterrupt {
+    before: *mut std::sync::atomic::AtomicBool,
+}
+
+impl Drop for AtInterrupt {
+    fn drop(&mut self) {
+        INTERRUPT_FLAG.store(self.before, std::sync::atomic::Ordering::SeqCst);
+        if self.before.is_null() {
+            // SAFETY: SIG_DFL is always a valid disposition.
+            unsafe {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            }
+        }
     }
 }
 

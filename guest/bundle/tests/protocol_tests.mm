@@ -117,7 +117,9 @@ struct QueueFixture {
 	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
 	RgfxCommandQueue *queue;
 
-	explicit QueueFixture(id<MTLDevice> device = nil)
+	// `barrierOps`: the device took QUEUE_BARRIER (RgfxQueueBarrierDevice), so the queue makes
+	// no barrier fences.
+	explicit QueueFixture(id<MTLDevice> device = nil, bool barrierOps = false)
 	{
 		control.setConsumerIdle(1);
 		submit.setConsumerIdle(1);
@@ -136,7 +138,10 @@ struct QueueFixture {
 		CHECK(queue != nil);
 		queue.replyReader = &reader;
 		queue.region = &region;
-		(void)expectQueueCreate(control);
+		if (barrierOps)
+			(void)expectQueueCreateWithoutFences(control);
+		else
+			(void)expectQueueCreate(control);
 	}
 
 	// The ops of the next command buffer on the submission ring, and its seqno.
@@ -856,8 +861,10 @@ struct RefusingKext {
 // holds it to go with others) fails the next command buffer committed, unposted, with
 // MTLCommandBufferErrorInternal, as the buffer may name it, and the next post is refused, as a
 // full control ring refuses it; once the kext takes them again, the buffer goes before the next
-// command buffer, which goes on its ring. A texture held so does the same (serializer_tests'
-// test_held_creates checks each kind held).
+// command buffer, which goes on its ring. A texture held so does the same, and so does a device
+// buffer (RgfxSerializer::createBuffer), made all the same where the kext takes nothing, the
+// command buffer that may name it posted nowhere (serializer_tests' test_held_creates checks
+// each kind held).
 void test_commit_behind_an_untaken_buffer_fails()
 {
 	// Never freed (OUTLIVING QUEUES).
@@ -983,6 +990,48 @@ void test_commit_behind_an_untaken_buffer_fails()
 		CHECK(completion.postFromHost(&done, sizeof(done)));
 		[fourth waitUntilCompleted];
 		CHECK(fourth.status == MTLCommandBufferStatusCompleted);
+
+		// A device buffer made while the kext takes nothing: made all the same, held; the next
+		// commit, which names it, fails and is posted nowhere, and the next post is refused.
+		// Once the kext takes it again, it goes before the command buffer after it.
+		kext.refuse = true;
+		// One with no GPU address left is still nil at its make, holding nothing.
+		CHECK([RgfxBuffer bufferWithLength:static_cast<NSUInteger>(RGFX_CONTEXT_VA_SPAN)
+		                           options:MTLResourceStorageModePrivate
+		                            device:nil
+		                        serializer:&ser] == nil);
+		CHECK(!writer.holdsBut(RGFX_CMD_OBJECT_DESTROY));
+		RgfxBuffer *device = [RgfxBuffer bufferWithLength:256
+		                                          options:MTLResourceStorageModePrivate
+		                                           device:nil
+		                                       serializer:&ser];
+		CHECK(device != nil && device.gpuAddress != 0);
+		id<MTLCommandBuffer> fifth = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> blit5 = [fifth blitCommandEncoder];
+		[blit5 fillBuffer:device range:NSMakeRange(0, 256) value:4];
+		[blit5 endEncoding];
+		[fifth commit];
+		[fifth waitUntilCompleted];
+		CHECK(fifth.status == MTLCommandBufferStatusError);
+		CHECK(fifth.error != nil && fifth.error.code == MTLCommandBufferErrorInternal);
+		CHECK(!submit.next(&h, &bytes));
+		CHECK(!control.next(&h, &bytes));
+		CHECK(!ser.createEvent().posted);
+		kext.refuse = false;
+		id<MTLCommandBuffer> sixth = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> blit6 = [sixth blitCommandEncoder];
+		[blit6 fillBuffer:device range:NSMakeRange(0, 256) value:5];
+		[blit6 endEncoding];
+		[sixth commit];
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_CREATE);
+		std::memcpy(&obj, bytes.data() + sizeof(h), sizeof(obj));
+		CHECK(obj == [device rgfxObjId]);
+		CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+		done.header.seqno = h.seqno;
+		done.cb_obj_id = ((RgfxResource *)sixth).rgfxObjId;
+		CHECK(completion.postFromHost(&done, sizeof(done)));
+		[sixth waitUntilCompleted];
+		CHECK(sixth.status == MTLCommandBufferStatusCompleted);
 	}
 }
 
@@ -1101,7 +1150,8 @@ void test_commit_behind_an_untaken_write_fails()
 		kext.refuse = true;
 		const uint8_t texel[4] = {1, 2, 3, 4};
 		[tex replaceRegion:MTLRegionMake2D(1, 2, 1, 1) mipmapLevel:0 withBytes:texel bytesPerRow:4];
-		CHECK(!ser.textureDidModifyData(tex.rgfxObjId));
+		CHECK(!ser.textureDidModifyData(
+		    tex.rgfxObjId, {RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA, RGFX_TEXTURE_CREATOR_TILED}));
 		fails(commit(1));
 		kext.refuse = false;
 		id<MTLCommandBuffer> next = commit(2);
@@ -1459,6 +1509,103 @@ void test_commit_hands_its_publish_to_the_held()
 			kext.refuse = false;
 			CHECK(writer.flushLater());
 			CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_OBJECT_DESTROY);
+		}
+	}
+}
+
+// A device buffer one thread makes, its create held (RgfxSerializer::createBuffer), named by a
+// command buffer another thread commits: the commit posts what is held first, so the host reads
+// the create on the control ring before the buffer on its queue's ring. Where the kext takes the
+// publish (kRgfxKextFeatureQueuePublish), one call posts the create and then publishes the
+// buffer; without it, the held go in a call of their own, then the bundle publishes and rings.
+void test_a_buffer_held_on_one_thread_goes_before_a_commit_on_another()
+{
+	for (int withFeature = 0; withFeature < 2; withFeature++) {
+		// Never freed (OUTLIVING QUEUES).
+		TestRing &control = *new TestRing(0x8000);
+		RgfxRingWriter &direct = *new RgfxRingWriter(
+		    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+		TestRing &submit = *new TestRing(0x8000);
+		PublishingKext &kext = *new PublishingKext{&direct, &control, &submit, false, {}, 0, 0};
+		RgfxRingWriter &writer = *new RgfxRingWriter(&PublishingKext::submitOne, &kext, 0x4000);
+		writer.setBatch(&PublishingKext::batch, 4096, 600ull * 1000000000);
+		if (withFeature)
+			writer.setBatchPublish(&PublishingKext::batchPublish);
+		RgfxIdSpace &ids = *new RgfxIdSpace();
+		RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
+		RgfxRingWriter &submitWriter =
+		    *new RgfxRingWriter(submit.base(), submit.dataSize, PublishingKext::kQueueRing,
+		                        &PublishingKext::doorbell, &kext);
+		TestRing &completion = *new TestRing(0x8000);
+		RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+		std::vector<uint8_t> &mem = *new std::vector<uint8_t>(0x800000, 0);
+		RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
+		control.setConsumerIdle(1);
+		submit.setConsumerIdle(RGFX_CONSUMER_ASLEEP);
+		@autoreleasepool {
+			RgfxCommandQueue *queue = nil;
+			@autoreleasepool {
+				queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
+				                                 submitOffset:PublishingKext::kQueueRing
+				                               completeOffset:0
+				                             completeDataSize:0
+				                                          ids:&ids
+				                                     maxCount:0
+				                                       device:nil
+				                                   serializer:&ser];
+			}
+			CHECK(queue != nil);
+			queue.replyReader = &reader;
+			queue.region = &region;
+			(void)expectQueueCreate(control);
+			drainRing(control);
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			kext.calls.clear();
+
+			// Made on another thread, which ends with the create held.
+			id<MTLBuffer> made = nil;
+			std::thread maker([&] {
+				@autoreleasepool {
+					made = [RgfxBuffer bufferWithLength:256
+					                            options:MTLResourceStorageModePrivate
+					                             device:nil
+					                         serializer:&ser];
+				}
+			});
+			maker.join();
+			CHECK(made != nil);
+			CHECK(kext.calls.empty());
+			CHECK(!control.next(&h, &bytes));
+
+			// Committed here, naming it.
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			[blit fillBuffer:made range:NSMakeRange(0, 256) value:0];
+			[blit endEncoding];
+			[cb commit];
+			CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_CREATE);
+			uint64_t obj = 0;
+			std::memcpy(&obj, bytes.data() + sizeof(h), sizeof(obj));
+			CHECK(obj == [(RgfxResource *)made rgfxObjId]);
+			CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER && h.seqno == 1);
+			if (withFeature) {
+				// One call: the create, then the buffer's publish and its doorbell, by the kext.
+				CHECK(kext.calls == "PK");
+				CHECK(kext.heldAtPublish == control.consumed);
+			} else {
+				// The create in a call of its own, then the bundle's publish and doorbell.
+				CHECK(kext.calls == "BD");
+			}
+			RgfxCbComplete done = {};
+			done.header.type = RGFX_EVT_CB_COMPLETE;
+			done.header.size = sizeof(done);
+			done.header.seqno = h.seqno;
+			done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+			done.status = RGFX_CB_OK;
+			CHECK(completion.postFromHost(&done, sizeof(done)));
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusCompleted);
 		}
 	}
 }
@@ -2574,6 +2721,153 @@ void test_queue_barriers()
 		CHECK(e8[t].first == RGFX_OP_RENDER_WAIT_FOR_FENCE && e8[t].second == fences[t]);
 	}
 	CHECK(e8[8].first == RGFX_OP_RENDER_UPDATE_FENCE && e8[8].second == f0);
+	fx.complete(cb2, seqno);
+	} // @autoreleasepool
+}
+
+} // namespace
+
+// A device whose kext took QUEUE_BARRIER: its queues' barriers are their op.
+@interface RgfxQueueBarrierTestDevice : NSObject
+- (BOOL)rgfxTakesQueueBarriers;
+@end
+@implementation RgfxQueueBarrierTestDevice
+- (BOOL)rgfxTakesQueueBarriers
+{
+	return YES;
+}
+@end
+
+namespace {
+
+// Whether `tag` is a fence op of any encoder's.
+bool isFenceOp(uint16_t tag)
+{
+	return tag == RGFX_OP_RENDER_UPDATE_FENCE || tag == RGFX_OP_RENDER_WAIT_FOR_FENCE ||
+	       tag == RGFX_OP_COMPUTE_UPDATE_FENCE || tag == RGFX_OP_COMPUTE_WAIT_FOR_FENCE ||
+	       tag == RGFX_OP_BLIT_UPDATE_FENCE || tag == RGFX_OP_BLIT_WAIT_FOR_FENCE;
+}
+
+// A QUEUE_BARRIER of `ops`: the encoder it stands in (its begins counted from 0), its place in
+// `ops`, and its stages.
+struct QueueBarrierAt {
+	int encoder;
+	size_t at;
+	uint64_t after, before;
+};
+
+// The QUEUE_BARRIERs of `ops`, in order; encoder -1 for one outside every encoder.
+std::vector<QueueBarrierAt> queueBarriers(const std::vector<Op> &ops)
+{
+	std::vector<QueueBarrierAt> out;
+	int begins = -1;
+	bool in = false;
+	for (size_t i = 0; i < ops.size(); i++) {
+		const uint16_t tag = ops[i].tag;
+		if (tag == RGFX_OP_ENCODER_BEGIN_RENDER || tag == RGFX_OP_ENCODER_BEGIN_COMPUTE ||
+		    tag == RGFX_OP_ENCODER_BEGIN_BLIT) {
+			begins++;
+			in = true;
+		} else if (tag == RGFX_OP_ENCODER_END) {
+			in = false;
+		} else if (tag == RGFX_OP_QUEUE_BARRIER) {
+			const auto b = ops[i].as<RgfxOpQueueBarrier>();
+			out.push_back({in ? begins : -1, i, b.after_stages, b.before_stages});
+		}
+	}
+	return out;
+}
+
+// Where the device took QUEUE_BARRIER, a queue makes no barrier fences, and 16 encoders over two
+// command buffers, render, compute, blit and a parallel pass with a sub-encoder, write no fence op.
+// Each barrierAfterQueueStages:beforeStages: is one QUEUE_BARRIER with its stages as passed, at
+// every call, a second in one encoder too, in the encoder it was called on. A parallel pass's own
+// stands after its begin and before its sub-encoders' commands, whenever it was called, and a
+// sub-encoder's among its own commands, in its place.
+void test_queue_barrier_ops()
+{
+	RgfxQueueBarrierTestDevice *device = [RgfxQueueBarrierTestDevice new];
+	QueueFixture fx((id<MTLDevice>)device, /*barrierOps*/ true);
+	// Drained while fx lives: what the test lets go (a command buffer, the queue it holds)
+	// posts its destroy through fx.
+	@autoreleasepool {
+	RgfxTexture *target = shapeTexture(
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                       width:8
+	                                                      height:8
+	                                                   mipmapped:NO],
+	    0x42);
+	// Encoders 0..7: render, compute and blit, each with a barrier, then five blits.
+	id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
+	id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:onePass(target)];
+	[renc barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageVertex];
+	[renc endEncoding];
+	id<MTLComputeCommandEncoder> cenc = [cb computeCommandEncoder];
+	[cenc barrierAfterQueueStages:MTLStageDispatch beforeStages:MTLStageDispatch];
+	[cenc endEncoding];
+	id<MTLBlitCommandEncoder> benc = [cb blitCommandEncoder];
+	[benc barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit];
+	[benc barrierAfterQueueStages:MTLStageBlit beforeStages:MTLStageBlit];
+	[benc endEncoding];
+	for (int i = 3; i < 8; i++)
+		[[cb blitCommandEncoder] endEncoding];
+	[cb commit];
+	uint64_t seqno = 0;
+	std::vector<Op> ops = fx.nextOps(&seqno);
+	int fenceOps = 0;
+	for (const Op &op : ops)
+		fenceOps += isFenceOp(op.tag) ? 1 : 0;
+	CHECK(fenceOps == 0);
+	auto barriers = queueBarriers(ops);
+	CHECK(barriers.size() == 4);
+	if (barriers.size() == 4) {
+		CHECK(barriers[0].encoder == 0 && barriers[0].after == MTLStageFragment &&
+		      barriers[0].before == MTLStageVertex);
+		CHECK(barriers[1].encoder == 1 && barriers[1].after == MTLStageDispatch &&
+		      barriers[1].before == MTLStageDispatch);
+		CHECK(barriers[2].encoder == 2 && barriers[2].after == MTLStageAll &&
+		      barriers[2].before == MTLStageBlit);
+		CHECK(barriers[3].encoder == 2 && barriers[3].after == MTLStageBlit &&
+		      barriers[3].before == MTLStageBlit);
+	}
+	fx.complete(cb, seqno);
+
+	// Encoders 8..15: a render pass, a parallel pass whose sub-encoder calls its barrier before
+	// the pass calls its own, and six blits.
+	id<MTLCommandBuffer> cb2 = [fx.queue commandBuffer];
+	[[cb2 renderCommandEncoderWithDescriptor:onePass(target)] endEncoding];
+	id<MTLParallelRenderCommandEncoder> par =
+	    [cb2 parallelRenderCommandEncoderWithDescriptor:onePass(target)];
+	id<MTLRenderCommandEncoder> sub = [par renderCommandEncoder];
+	[sub setCullMode:MTLCullModeBack];
+	[sub barrierAfterQueueStages:MTLStageFragment beforeStages:MTLStageVertex];
+	[par barrierAfterQueueStages:MTLStageVertex beforeStages:MTLStageFragment];
+	[sub endEncoding];
+	[par endEncoding];
+	for (int i = 10; i < 16; i++)
+		[[cb2 blitCommandEncoder] endEncoding];
+	[cb2 commit];
+	ops = fx.nextOps(&seqno);
+	for (const Op &op : ops)
+		fenceOps += isFenceOp(op.tag) ? 1 : 0;
+	CHECK(fenceOps == 0);
+	int begins = 0;
+	for (const Op &op : ops)
+		begins += op.tag == RGFX_OP_ENCODER_BEGIN_RENDER || op.tag == RGFX_OP_ENCODER_BEGIN_BLIT;
+	CHECK(begins == 8);
+	barriers = queueBarriers(ops);
+	CHECK(barriers.size() == 2);
+	const Op *cull = findOp(ops, RGFX_OP_RENDER_SET_CULL_MODE);
+	CHECK(cull != nullptr);
+	if (barriers.size() == 2 && cull != nullptr) {
+		const size_t cullAt = static_cast<size_t>(cull - ops.data());
+		// The pass's own, first, then the sub-encoder's, after its cull mode: both in encoder 1.
+		CHECK(barriers[0].encoder == 1 && barriers[0].after == MTLStageVertex &&
+		      barriers[0].before == MTLStageFragment);
+		CHECK(barriers[1].encoder == 1 && barriers[1].after == MTLStageFragment &&
+		      barriers[1].before == MTLStageVertex);
+		CHECK(barriers[0].at < cullAt && cullAt < barriers[1].at);
+	}
 	fx.complete(cb2, seqno);
 	} // @autoreleasepool
 }
@@ -4216,6 +4510,7 @@ void rgfxProtocolTests(const char *self)
 	test_commit_behind_an_untaken_buffer_fails();
 	test_commit_behind_an_untaken_write_fails();
 	test_commit_hands_its_publish_to_the_held();
+	test_a_buffer_held_on_one_thread_goes_before_a_commit_on_another();
 	rgfxRunFairShare(self, "--protocol-fair-share", "commit-counts-only-the-held-it-posted");
 	test_doorbell_page_rings_at_its_first_byte();
 	test_render_barriers();
@@ -4247,6 +4542,7 @@ void rgfxProtocolTests(const char *self)
 	test_heap_sizes();
 	test_surface_texture_alloc_sizes();
 	test_queue_barriers();
+	test_queue_barrier_ops();
 	test_a_release_waits_for_the_buffers_committed_before_it();
 }
 

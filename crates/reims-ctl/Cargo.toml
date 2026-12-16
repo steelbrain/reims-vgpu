@@ -44,6 +44,10 @@ ureq = "3.5.1"
 # Reads the image out of the release's zip (ambrosia.rs), whose files are stored.
 zip = { version = "9.5.1", default-features = false }
 
+[dev-dependencies]
+# Its tests' restored arm64 VMs (reims-restore's pipeline::testkit).
+reims-restore = { path = "../reims-restore", features = ["testkit"] }
+
 [build-dependencies]
 # Reads guest/prebuilt/set.toml and guest/prebuilt-arm64e/set.toml, the guest's kexts build.rs
 # embeds.

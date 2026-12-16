@@ -149,7 +149,7 @@ struct Parts {
 
 /// `p`, a path of the VM's settings, relative to its directory, where it is in it: one of the
 /// VM's own files.
-fn own(vm: &Vm, p: &Path) -> Option<PathBuf> {
+pub(crate) fn own(vm: &Vm, p: &Path) -> Option<PathBuf> {
     let rel = vm.path(p).strip_prefix(&vm.dir).ok()?.to_path_buf();
     let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
     (plain && !rel.as_os_str().is_empty()).then_some(rel)

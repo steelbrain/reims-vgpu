@@ -316,6 +316,9 @@ impl Drop for Com {
 /// A Direct3D 12 device on the display's adapter, and its copy queue. While it lives, the device
 /// makes one video decode queue, which every ask for one gets (`super::decode_queue`).
 pub(crate) struct Device {
+    /// Its place among the devices a Vulkan device's loss asks why they were removed
+    /// (`super::removed`): first, so that it leaves before the device's reference goes.
+    _listed: super::removed::Listed,
     pub(super) device: Com,
     copies: Mutex<Option<Copies>>,
     _decode_queue: super::decode_queue::Hold,
@@ -508,7 +511,9 @@ impl Device {
             )
         };
         let device = Com::made("D3D12CreateDevice", result, device)?;
+        let listed = super::removed::Listed::new(super::removed::Kind::D3d12, luid, &device);
         Ok(Device {
+            _listed: listed,
             _decode_queue: super::decode_queue::Hold::new(&device)?,
             device,
             copies: Mutex::new(None),
@@ -1016,13 +1021,9 @@ impl Device {
     /// `S_OK` (0) where it was not.
     #[cfg(test)]
     pub(super) fn removed_reason(&self) -> Hresult {
-        const DEVICE_GET_DEVICE_REMOVED_REASON: usize = 37;
-        // SAFETY: the method is ID3D12Device's `GetDeviceRemovedReason`.
-        unsafe {
-            let reason: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                self.device.method(DEVICE_GET_DEVICE_REMOVED_REASON);
-            reason(self.device.raw())
-        }
+        use super::removed::{Kind, removed_reason};
+        // SAFETY: the device is this one's, alive while it is, an `ID3D12Device`.
+        unsafe { removed_reason(Kind::D3d12, self.device.raw()) }
     }
 }
 

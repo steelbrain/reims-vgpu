@@ -271,8 +271,10 @@ private:
 	UInt64 windowSize;
 	UInt64 grants;
 	UInt64 grantNs;
+	UInt64 grantMaxNs;
 	UInt64 revokes;
 	UInt64 revokeNs;
+	UInt64 revokeMaxNs;
 
 	task_t task;
 	// Whether the task is WindowServer (initWithTask), whose blocks may take the reserve the

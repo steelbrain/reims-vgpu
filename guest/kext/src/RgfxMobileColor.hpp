@@ -12,7 +12,7 @@
 //   0x00  field_00: three words
 //   0x18  the matrix's nine words, row by row: row i is output channel i's red, green and blue
 //   0x60  field_60: three words
-// (on macOS 14.6.1, 15.6.1, 26.6.2 and 27.0.1, which lay it out alike). WindowServer sets its
+// (on macOS 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.3, which lay it out alike). WindowServer sets its
 // accessibility matrix so at each swap until the call succeeds, with function 2, field 0, its
 // matrix's three rows at 0x18 and zeros in field_00 and field_60, and logs "IOMFB was not able to
 // set accessibility matrix." at each refusal (27.0.1). IOMobileFramebufferLegacy refuses the call
@@ -49,9 +49,10 @@ constexpr uint32_t kRgfxMobileAccessibilityMatrix = 2;
 // that call answers other than 0, the matrix kept as set (27.0.1). The user client calls the
 // display's set_parameter with them, outside the display's gate; IOMobileFramebufferLegacy's runs
 // parameter 3 with one value as its set_color_filter_scale_gated, which answers
-// kIOReturnUnsupported on each of 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1 where its subclass
-// does not take it. The display takes a scale of 1.0 alone: with the matrix shown, it shows what a
-// scale of 1.0 shows. What another scale does is not stated, so the display leaves it to the class.
+// kIOReturnUnsupported on each of 14.6.1, 15.6.1, 26.6.2, 27.0.1, 27.2.1 and 27.3 where its
+// subclass does not take it. The display takes a scale of 1.0 alone: with the matrix shown, it
+// shows what a scale of 1.0 shows. What another scale does is not stated, so the display leaves it
+// to the class.
 constexpr uint32_t kRgfxColorFilterScaleParameter = 3;
 constexpr uint64_t kRgfxColorFilterScaleOne = 0x10000;
 

@@ -91,6 +91,7 @@ constexpr Release kReleases[] = {
 	{"26.6.2", 0x1af8, 0x1890, {293, 290, 335, 336}},
 	{"27.0.1", 0x1dd8, 0x1b80, {294, 291, 343, 344}},
 	{"27.2.1", 0x1de0, 0x1b80, {294, 291, 343, 344}},
+	{"27.3", 0x23a0, 0x2140, {294, 291, 343, 344}},
 };
 
 // An override graft-arm64e.json does not require, and its vtable slot on each release, in
@@ -110,7 +111,7 @@ constexpr OptionalMethod kOptional[] = {
 	  "*scalars,\n"
 	  "\t                        uint32_t count, const uint8_t *data, size_t size) override;",
 	  "__ZN25IOMobileFramebufferLegacy9set_blockEP4taskjjPKyjPKhm"},
-	 {327, 330, 331, 332, 332}},
+	 {327, 330, 331, 332, 332, 332}},
 };
 
 // The SDK stand-in's virtual slots past its own: GRAFT_IOMFB_VTABLE_RESERVE.

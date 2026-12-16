@@ -3,7 +3,7 @@
 //! interrupts and a screen that records what it is told.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 use zerocopy::{FromBytes, FromZeros, IntoBytes};
@@ -14,8 +14,10 @@ use crate::display::CursorImage;
 mod connect;
 mod cursor_color;
 mod displays;
+mod idle;
 mod motion;
 mod posting;
+mod redraws;
 mod stop;
 mod vt;
 
@@ -44,6 +46,14 @@ pub(super) fn eventually(mut done: impl FnMut() -> bool) -> bool {
 /// ([`Shared::wait_unplugged`]), reads no rate until its wake: the rig hands it over once it
 /// waits.
 const NEVER_MHZ: u32 = 1;
+
+/// The time of a rig's first refresh ([`Rig::refresh`]), on the monotonic clock.
+const RIG_FIRST_REFRESH: u64 = 1234;
+
+/// The time from one of a rig's refreshes to the next ([`Rig::refresh`]): a 60 Hz panel's period,
+/// rounded up, so each refresh lies in a sixtieth of a second of its own, and the cap on the
+/// scanout's redraws (`SCANOUT_REDRAWS_A_SECOND`) holds none back.
+const RIG_REFRESH_STEP: u64 = 16_666_667;
 
 /// The prefix of the names of the device's refresh threads (`reims-vgpu.graphics-refresh` and
 /// `reims-vgpu.graphics-refresh-<i>`).
@@ -160,7 +170,7 @@ impl Host for TestHost {
         assert_eq!(vector, 0);
         self.interrupts.fetch_add(1, Ordering::SeqCst);
     }
-    fn refreshed(&self, display: u32) {
+    fn refreshed(&self, display: u32, _period_ns: u64) {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
         self.by_display.lock().push((display, None));
     }
@@ -236,6 +246,8 @@ struct Rig {
     shows: Arc<AtomicBool>,
     /// What the host was asked of the scanout's pages, and its log, which a test keeps.
     scanout_log: Arc<Mutex<ScanoutLog>>,
+    /// The time of its next refresh ([`Self::refresh`]).
+    clock: AtomicU64,
     /// The guest's count of the submission ring.
     produced: u64,
     /// The guest's count of the completion ring.
@@ -264,6 +276,25 @@ impl Rig {
     /// gives them one (`Device::with_connected_screens`), display `i` plugged in at the start
     /// where its bit `i` is set.
     fn of_displays_connected(count: usize, connected: Option<u32>) -> Rig {
+        Rig::of_mode(count, connected, MODE)
+    }
+
+    /// A rig of one display whose screen's mode is [`MODE`] at `refresh_mhz` from the device's
+    /// make: its refresh thread runs at that rate, not [`NEVER_MHZ`], beside the test's own
+    /// refreshes.
+    fn at_rate(refresh_mhz: u32) -> Rig {
+        Rig::of_mode(
+            1,
+            None,
+            Mode {
+                refresh_mhz,
+                ..MODE
+            },
+        )
+    }
+
+    /// [`Self::of_displays_connected`], each screen's mode `mode`.
+    fn of_mode(count: usize, connected: Option<u32>, mode: Mode) -> Rig {
         let interrupts = Arc::new(AtomicU32::new(0));
         let presented = Arc::new(Mutex::new(Vec::new()));
         let refreshes = Arc::new(AtomicU32::new(0));
@@ -280,7 +311,7 @@ impl Rig {
             by_display: Arc::clone(&by_display),
             scanout_log: Arc::clone(&scanout_log),
         };
-        let mut rig = Rig::made(Box::new(host), Lanes::default(), count, connected);
+        let mut rig = Rig::made_of(Box::new(host), Lanes::default(), count, connected, mode);
         rig.interrupts = interrupts;
         rig.presented = presented;
         rig.refreshes = refreshes;
@@ -311,8 +342,19 @@ impl Rig {
     /// [`Self::with_displays`], with a connected state where `connected` gives one: the region
     /// then has the scanouts' tail.
     fn made(host: Box<dyn Host>, lanes: Lanes, count: usize, connected: Option<u32>) -> Rig {
+        Rig::made_of(host, lanes, count, connected, MODE)
+    }
+
+    /// [`Self::made`], each screen's mode `mode`.
+    fn made_of(
+        host: Box<dyn Host>,
+        lanes: Lanes,
+        count: usize,
+        connected: Option<u32>,
+        mode: Mode,
+    ) -> Rig {
         let mut screens: Vec<ScreenRecord> = (0..count)
-            .map(|_| (Arc::new(Mutex::new(MODE)), Arc::new(Mutex::new(Vec::new()))))
+            .map(|_| (Arc::new(Mutex::new(mode)), Arc::new(Mutex::new(Vec::new()))))
             .collect();
         let paced: Vec<Arc<AtomicBool>> = (0..count).map(|_| Arc::default()).collect();
         let interrupts = Arc::new(AtomicU32::new(0));
@@ -375,6 +417,7 @@ impl Rig {
             by_display: Arc::new(Mutex::new(Vec::new())),
             shows,
             scanout_log: Arc::default(),
+            clock: AtomicU64::new(RIG_FIRST_REFRESH),
             produced: 0,
             consumed: 0,
             seqno: 0,
@@ -558,8 +601,11 @@ impl Rig {
         std::mem::take(&mut *self.told.lock())
     }
 
+    /// One refresh of display 0: the first at [`RIG_FIRST_REFRESH`], each later one
+    /// [`RIG_REFRESH_STEP`] after the one before.
     fn refresh(&self) {
-        self.device.shared.refresh(0, 1234);
+        let now = self.clock.fetch_add(RIG_REFRESH_STEP, Ordering::SeqCst);
+        self.device.shared.refresh(0, now);
     }
 }
 
@@ -1276,28 +1322,131 @@ fn unknown_and_short_commands_are_answered() {
 
 /// The refreshes' times keep to their grid, a period apart from the first, as a panel's vblanks
 /// do: a thread that wakes late for a tick still stamps the tick's time, and one held over
-/// periods skips to the grid's last tick before now, then goes on a period at a time
+/// periods skips to the grid's last tick not after now, then goes on a period at a time; the grid
+/// counts every tick it moves on by, skipped or not, as a panel's vblank counter counts them
 #[test]
 fn refresh_times_keep_to_their_grid_under_a_late_wake() {
     const PERIOD: u64 = 8_333_333;
     let start = 1_000_000_000;
     let mut grid = super::RefreshGrid::new(start);
     // On time: the thread asks before the tick, and sleeps to it.
-    assert_eq!(grid.next(PERIOD, start + 10), start + PERIOD);
+    assert_eq!(grid.advance(PERIOD, start + 10), (start + PERIOD, 1));
     // Asked 400 us after that tick (it woke late, and the refresh took its time): the next is
     // still a period after the tick, not after the wake.
     assert_eq!(
-        grid.next(PERIOD, start + PERIOD + 400_000),
-        start + 2 * PERIOD
+        grid.advance(PERIOD, start + PERIOD + 400_000),
+        (start + 2 * PERIOD, 1)
     );
-    // Held 2.5 periods past the tick it slept to: no burst, the grid's last tick before now.
+    // Held 2.5 periods past the tick it slept to: no burst, the grid's last tick before now,
+    // and the ticks at 3 and 4 periods both count.
     let now = start + 2 * PERIOD + 5 * PERIOD / 2;
-    assert_eq!(grid.next(PERIOD, now), start + 4 * PERIOD);
-    assert_eq!(grid.next(PERIOD, now + 1), start + 5 * PERIOD);
-    // A new mode's period runs from the last tick.
+    assert_eq!(grid.advance(PERIOD, now), (start + 4 * PERIOD, 2));
+    assert_eq!(grid.advance(PERIOD, now + 1), (start + 5 * PERIOD, 1));
+    // A new mode's period runs from the last tick, and its ticks count in that period.
     assert_eq!(
-        grid.next(2 * PERIOD, start + 5 * PERIOD),
-        start + 7 * PERIOD
+        grid.advance(2 * PERIOD, start + 5 * PERIOD),
+        (start + 7 * PERIOD, 1)
+    );
+    // Asked exactly on a tick past the next: that tick is the grid's, and both count.
+    assert_eq!(
+        grid.advance(2 * PERIOD, start + 11 * PERIOD),
+        (start + 11 * PERIOD, 2)
+    );
+}
+
+/// A refresh after skipped ticks moves `VBLANK`'s count on by every tick, so the guest's period
+/// (time over count between two `VBLANK`s) stays the display's, not a multiple of it
+#[test]
+fn a_vblank_after_skipped_ticks_counts_each() {
+    let mut rig = Rig::new();
+    rig.start();
+    rig.send(scanout(16, 4, 128, RGFX_ALLOCATIONS_OFFSET));
+    rig.complete();
+    let s = rig.send(vblank(1));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    rig.told();
+    rig.device.shared.refresh_ticks(0, 1000, 1, 16_666_667);
+    let first = RgfxVblank::read_from_bytes(&rig.event().unwrap())
+        .unwrap()
+        .count;
+    rig.device.shared.refresh_ticks(0, 4000, 3, 16_666_667);
+    let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!((v.count.wrapping_sub(first), v.host_time_ns), (3, 4000));
+}
+
+/// The host is told the grid's period at each refresh, the one the refresh thread stepped by,
+/// not the time since the refresh before: a refresh three and a half periods late, and one just
+/// after it, each tell the period
+#[test]
+fn a_refresh_tells_the_host_its_grid_s_period() {
+    const PERIOD: u64 = 16_666_667;
+    /// A host that records each refresh's display and period.
+    struct Periods(Arc<Mutex<Vec<(u32, u64)>>>);
+    impl Host for Periods {
+        fn raise_interrupt(&self, _vector: u32) {}
+        fn refreshed(&self, display: u32, period_ns: u64) {
+            self.0.lock().push((display, period_ns));
+        }
+    }
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let rig = Rig::with_host(Box::new(Periods(Arc::clone(&told))));
+    let shared = Arc::clone(&rig.device.shared);
+    let start = 1_000_000_000;
+    let mut grid = super::RefreshGrid::new(start);
+    for now in [
+        start + 10,
+        start + PERIOD + 7 * PERIOD / 2,
+        start + 5 * PERIOD - 10,
+    ] {
+        assert!(shared.refresh_on_grid(0, &mut grid, PERIOD, now, |_| true));
+    }
+    assert_eq!(*told.lock(), [(0, PERIOD); 3]);
+}
+
+/// The refresh thread's step (`Shared::refresh_on_grid`) hands its grid's ticks to the refresh:
+/// asked three and a half periods after the grid's last tick, it refreshes once, stamped with the
+/// grid's last tick not after the ask, and that one `VBLANK`'s count moves on by the three ticks
+/// the grid passed; asked before the next tick, it waits to it, and the count moves on by one
+#[test]
+fn a_refresh_three_periods_late_is_one_vblank_counting_three_ticks() {
+    const PERIOD: u64 = 16_666_667;
+    let mut rig = Rig::new();
+    rig.start();
+    rig.send(scanout(16, 4, 128, RGFX_ALLOCATIONS_OFFSET));
+    rig.complete();
+    let s = rig.send(vblank(1));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    rig.told();
+    let shared = Arc::clone(&rig.device.shared);
+    let start = 1_000_000_000;
+    let mut grid = super::RefreshGrid::new(start);
+    let mut waits = Vec::new();
+    let mut wait = |tick: u64| {
+        waits.push(tick);
+        true
+    };
+    let mut refresh = |now| shared.refresh_on_grid(0, &mut grid, PERIOD, now, &mut wait);
+    assert!(refresh(start + 10));
+    let first = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(first.host_time_ns, start + PERIOD);
+    // Three and a half periods after that tick: the ticks at 2, 3 and 4 periods have passed.
+    let late = start + PERIOD + 7 * PERIOD / 2;
+    assert!(refresh(late));
+    let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(
+        (v.count.wrapping_sub(first.count), v.host_time_ns),
+        (3, start + 4 * PERIOD)
+    );
+    assert!(rig.quiet_for(5), "one VBLANK for the three ticks");
+    assert!(refresh(late + 10));
+    let w = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(
+        (w.count.wrapping_sub(v.count), w.host_time_ns),
+        (1, start + 5 * PERIOD)
+    );
+    assert_eq!(
+        waits,
+        [start + PERIOD, start + 4 * PERIOD, start + 5 * PERIOD]
     );
 }
 
@@ -1325,7 +1474,7 @@ fn a_refresh_presents_the_scanout_and_sends_vblank() {
         (v.header.r#type, v.header.size, v.header.seqno, v.count),
         (RGFX_EVT_VBLANK, 40, 0, 3)
     );
-    assert_eq!(v.host_time_ns, 1234);
+    assert_eq!(v.host_time_ns, RIG_FIRST_REFRESH + 2 * RIG_REFRESH_STEP);
     rig.send(vblank(0));
     rig.complete();
     rig.refresh();
@@ -4185,6 +4334,8 @@ struct Taking {
     carried: Mutex<Vec<(u64, Option<String>)>>,
     /// Offer `DOORBELL_ASKS`.
     asks: AtomicBool,
+    /// Offer `QUIET_SCHEDULED`.
+    quiet: AtomicBool,
     /// Refuse every doorbell's route ([`Host::route_doorbell`]).
     refuses_routes: AtomicBool,
     /// Offer `DOORBELL_PAGES`, the host mapping BAR 4.
@@ -4205,6 +4356,18 @@ struct Taking {
     host_lock_owner: Mutex<Option<std::thread::ThreadId>>,
     /// The route calls waiting for `host_lock`.
     waiting_for_host_lock: AtomicU32,
+    /// While set, a route's drop ([`Host::unroute_doorbell`]) waits before it takes the host's
+    /// lock, the route still taken: KVM's `ioeventfd` still writes its bell.
+    hold_unroutes: AtomicBool,
+    /// The drops waiting on `hold_unroutes`.
+    unroutes_held: AtomicU32,
+    /// Each queue's route as told to the host ([`Host::queue_routed`]), in order: whether the
+    /// host took it, and the plain doorbells the device's write took for the queue before its
+    /// thread had the answer.
+    routed_told: Mutex<Vec<(bool, u64)>>,
+    /// The routes the host holds, each its ring, place and number: a route of a ring at a place
+    /// replaces the one there, as QEMU's does, and the drop of a route replaced does nothing.
+    live: Mutex<Vec<(u32, DoorbellAt, u64)>>,
 }
 
 impl Taking {
@@ -4285,7 +4448,12 @@ impl Host for TakingHost {
         } else {
             0
         };
-        asks | pages
+        let quiet = if self.0.quiet.load(Ordering::SeqCst) {
+            u64::from(RGFX_FEATURE_QUIET_SCHEDULED)
+        } else {
+            0
+        };
+        asks | pages | quiet
     }
     fn route_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32, bell: RawDoorbell) -> bool {
         let _host = self.0.host_locked();
@@ -4294,6 +4462,10 @@ impl Host for TakingHost {
         }
         let copy = wake::duplicate(bell).expect("the bell is open");
         self.0.routes.lock().push((route, ring_id, copy));
+        let mut live = self.0.live.lock();
+        live.retain(|held| (held.0, held.1) != (ring_id, at));
+        live.push((ring_id, at, route));
+        drop(live);
         self.0.routed_at.lock().push(at);
         true
     }
@@ -4301,12 +4473,21 @@ impl Host for TakingHost {
         self.0.routes_pages.load(Ordering::SeqCst)
     }
     fn unroute_doorbell(&self, route: u64, _at: DoorbellAt, ring_id: u32) {
+        self.0.unroutes_held.fetch_add(1, Ordering::SeqCst);
+        while self.0.hold_unroutes.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.0.unroutes_held.fetch_sub(1, Ordering::SeqCst);
         let _host = self.0.host_locked();
         assert!(
             ring_id == QUEUE_SUBMIT as u32 || ring_id == pages::OTHER_SUBMIT as u32,
             "the route's ring"
         );
         self.0.unrouted.lock().push(route);
+        self.0.live.lock().retain(|held| held.2 != route);
+    }
+    fn queue_routed(&self, routed: bool, bells_before: u64) {
+        self.0.routed_told.lock().push((routed, bells_before));
     }
     fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
@@ -4786,6 +4967,18 @@ fn a_guest_without_doorbell_asks_is_answered_at_any_doorbell_and_not_routed() {
     assert_eq!(*taking.answered.lock(), HashMap::from([(1, true)]));
 }
 
+/// Waits, [`PATIENCE`] polls at most, for queue `obj_id`'s service thread to have asked for its
+/// doorbell's route and had the host's answer, taken or not: the route is its thread's, after
+/// the create's answer.
+#[cfg(target_os = "linux")]
+fn wait_route_asked(rig: &Rig, obj_id: u64) {
+    assert!(
+        eventually(|| (rig.device.shared.queues.lock().by_obj.get(&obj_id))
+            .is_some_and(|queue| queue.route_asked.load(Ordering::Acquire))),
+        "queue {obj_id:#x}'s route was never asked for"
+    );
+}
+
 /// Writes `count` to the bell `fd` as KVM's `ioeventfd` does for that many doorbell writes: an
 /// eventfd's count, which one read takes whole.
 #[cfg(target_os = "linux")]
@@ -4895,6 +5088,7 @@ fn a_queue_past_the_routes_or_refused_keeps_its_doorbell_on_the_write() {
     routes.store(MAX_DOORBELL_ROUTES, Ordering::SeqCst);
     let seqno = send_queue_create(&mut rig, QUEUE);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    wait_route_asked(&rig, QUEUE);
     assert!(taking.routes.lock().is_empty(), "a route past the bound");
     assert_eq!(routes.load(Ordering::SeqCst), MAX_DOORBELL_ROUTES);
 
@@ -4902,6 +5096,7 @@ fn a_queue_past_the_routes_or_refused_keeps_its_doorbell_on_the_write() {
     routes.store(MAX_DOORBELL_ROUTES - 1, Ordering::SeqCst);
     let seqno = send_queue_create(&mut rig, QUEUE);
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    wait_route_asked(&rig, QUEUE);
     assert_eq!(taking.routes.lock().len(), 1);
     assert_eq!(routes.load(Ordering::SeqCst), MAX_DOORBELL_ROUTES);
     rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
@@ -4924,13 +5119,14 @@ fn a_reset_drops_the_queues_routes() {
 }
 
 /// The host's lock around its calls into the device (QEMU's BQL), which its route functions
-/// take: while a ring-0 thread waits for it inside `route_doorbell`, the thread that holds it
-/// reads and writes the registers, rings ring 0's and the queue's doorbells and resets the
-/// device, and each call returns. The device calls the route functions with no lock of its own
-/// held, and none of its functions a host calls under its lock waits for a thread inside one
-/// (the module doc, "Routed doorbells"). The route the create took meanwhile goes once the
-/// lock is let go, the reset having ended its queue. A deadlock ends the test process after 20 s
-/// rather than hanging it.
+/// take: while a queue's thread waits for it inside `route_doorbell`, holding the queue's
+/// `routing`, the thread that holds it reads and writes the registers, rings ring 0's and the
+/// queue's doorbells and resets the device, and each call returns: the reset takes no `routing`.
+/// The device calls the route functions with no lock of its own held but `routing`, and none of
+/// its functions a host calls under its lock waits for a thread inside one (the module doc,
+/// "Routed doorbells"). The route the queue took meanwhile goes once the lock is let go, the
+/// reset having ended its queue. A deadlock ends the test process after 20 s rather than hanging
+/// it.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_host_s_lock_held_around_its_calls_while_a_route_waits_for_it_holds_up_nothing() {
@@ -4960,7 +5156,7 @@ fn the_host_s_lock_held_around_its_calls_while_a_route_waits_for_it_holds_up_not
     send_queue_create(&mut rig, QUEUE);
     assert!(
         eventually(|| taking.waiting_for_host_lock.load(Ordering::SeqCst) == 1),
-        "the create's route waits for the host's lock"
+        "the queue's route waits for the host's lock"
     );
     // What a host calls holding its lock, each while the route waits for it.
     assert_eq!(
@@ -4996,10 +5192,10 @@ fn the_host_s_lock_held_around_its_calls_while_a_route_waits_for_it_holds_up_not
 }
 
 /// A guest that took `DOORBELL_ASKS` with its queue `QUEUE`'s create sent while the test holds
-/// the host's lock (QEMU's BQL), so the create's route waits for it inside `route_doorbell` on a
-/// ring-0 thread; the test thread is the lock's owner, as the BQL's holder is. A watchdog ends the
-/// test process where the calls under the lock have not returned within 20 s: a deadlock. The
-/// lock, the create's seqno, and the watchdog's word to stop.
+/// the host's lock (QEMU's BQL), so the queue's route waits for it inside `route_doorbell` on the
+/// queue's own thread; the test thread is the lock's owner, as the BQL's holder is. A watchdog
+/// ends the test process where the calls under the lock have not returned within 20 s: a
+/// deadlock. The lock, the create's seqno, and the watchdog's word to stop.
 #[cfg(target_os = "linux")]
 fn routing_under_the_host_s_lock<'a>(
     taking: &'a Arc<Taking>,
@@ -5026,18 +5222,236 @@ fn routing_under_the_host_s_lock<'a>(
     let seqno = send_queue_create(rig, queue);
     assert!(
         eventually(|| taking.waiting_for_host_lock.load(Ordering::SeqCst) == 1),
-        "the create's route waits for the host's lock"
+        "the queue's route waits for the host's lock"
     );
     (held, seqno, done, watchdog)
 }
 
-/// A quiesce the host calls under its lock (QEMU's migration notifier, under the BQL) while a
-/// lane's create waits for that lock inside `route_doorbell` would wait for ever for the lane:
-/// it waits within its bound and is refused, the device left running. Once the host lets its
-/// lock go the create is routed and answered, and a quiesce then stops the device.
+/// A queue's doorbell is routed on its own thread, which waits for the host's lock (QEMU's BQL)
+/// inside `route_doorbell`, not on the lane that made it: the create is answered while the route
+/// waits, and so is another context's control message. The route is taken once the host lets its
+/// lock go.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_quiesce_while_a_lane_waits_for_the_host_s_lock_is_refused_within_its_bound() {
+fn a_queue_s_create_is_answered_while_its_route_waits_for_the_host_s_lock() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let taking = Arc::new(Taking::default());
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
+    );
+    rig.start();
+    let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
+
+    assert_eq!(
+        rig.complete(),
+        (seqno, RGFX_STATUS_OK),
+        "the create's answer"
+    );
+    let close = rig.send(context_close(6));
+    assert_eq!(rig.complete(), (close, RGFX_STATUS_OK), "another context's");
+    assert_eq!(
+        taking.waiting_for_host_lock.load(Ordering::SeqCst),
+        1,
+        "the route still waits"
+    );
+    assert!(taking.routes.lock().is_empty());
+    *taking.host_lock_owner.lock() = None;
+    drop(held);
+    done.send(()).expect("the watchdog waits");
+    watchdog.join().expect("the watchdog ends");
+
+    assert!(
+        eventually(|| taking.routes.lock().len() == 1),
+        "the route is taken"
+    );
+    assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 1);
+}
+
+/// The plain doorbells the device's write takes for a queue before its thread has the host's
+/// answer to its route are counted, and the host is told them with the answer
+/// ([`Host::queue_routed`]): a walk reads from them how long each queue ran unrouted. A write that
+/// asks, which no route takes, is not counted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_queue_s_doorbells_before_its_route_are_told_to_the_host_with_the_route() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let taking = Arc::new(Taking::default());
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
+    );
+    rig.start();
+    let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
+    assert_eq!(
+        rig.complete(),
+        (seqno, RGFX_STATUS_OK),
+        "the create's answer"
+    );
+    for _ in 0..3 {
+        rig.device
+            .mmio_write(RGFX_REG_DOORBELL.into(), QUEUE_SUBMIT as u32);
+    }
+    rig.device.mmio_write(
+        RGFX_REG_DOORBELL.into(),
+        QUEUE_SUBMIT as u32 | RGFX_DOORBELL_ASKS,
+    );
+    assert!(
+        taking.routed_told.lock().is_empty(),
+        "nothing is told while the route waits"
+    );
+    *taking.host_lock_owner.lock() = None;
+    drop(held);
+    done.send(()).expect("the watchdog waits");
+    watchdog.join().expect("the watchdog ends");
+
+    assert!(
+        eventually(|| !taking.routed_told.lock().is_empty()),
+        "the route is told"
+    );
+    assert_eq!(*taking.routed_told.lock(), [(true, 3)]);
+}
+
+/// A queue destroyed while its thread's route waits for the host's lock: the destroy's lane waits
+/// for that route, and the route goes before the lane's job ends, so before the context's next
+/// message, which may make a queue over the same ring: that queue gets every write of its own.
+/// The lane waits for the host's lock through the queue's route alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_queue_destroyed_while_its_route_waits_loses_the_route_within_the_destroy() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let taking = Arc::new(Taking::default());
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
+    );
+    rig.start();
+    let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+
+    rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
+    assert!(
+        eventually(|| !(rig.device.shared.queues.lock().by_obj).contains_key(&QUEUE)),
+        "the destroy began"
+    );
+    assert!(rig.quiet_for(100));
+    assert!(
+        !rig.device.shared.lanes.idle(),
+        "the destroy waits for the route under way"
+    );
+    *taking.host_lock_owner.lock() = None;
+    drop(held);
+    done.send(()).expect("the watchdog waits");
+    watchdog.join().expect("the watchdog ends");
+
+    rig.lanes_done();
+    let routes: Vec<u64> = taking.routes.lock().iter().map(|r| r.0).collect();
+    assert_eq!(routes.len(), 1, "the route landed");
+    assert_eq!(
+        *taking.unrouted.lock(),
+        routes,
+        "and went within the destroy's job"
+    );
+    assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 0);
+}
+
+/// A reset while a queue's thread waits for the host's lock inside `route_doorbell` ends the
+/// queue on the thread that holds the lock, which drops no route the queue has yet to take. The
+/// route lands once the lock goes, with the guest's queue made again over the same ring: until
+/// the queue's thread drops it, a doorbell of the ring (KVM's write) reaches the ended queue's
+/// bell, and none is lost: the drop wakes the ring's new queue, which takes the buffer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_route_that_lands_after_a_reset_loses_no_doorbell_of_the_ring_s_new_queue() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let taking = Arc::new(Taking::default());
+    taking.takes.store(true, Ordering::SeqCst);
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
+    );
+    rig.start();
+    let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+
+    // The reset, on the thread that holds the host's lock, as QEMU's runs under the BQL; then
+    // the guest starts the device again and makes its queue over the same ring, zeroed.
+    rig.device.reset();
+    for ring in [QUEUE_SUBMIT, QUEUE_COMPLETE] {
+        rig.region()
+            .write(ring, &[0; RGFX_RING_HEADER_SIZE as usize]);
+    }
+    (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
+    );
+    rig.start();
+    let seqno = send_queue_create(&mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+
+    // The lock let go: the ended queue's route lands, and its drop is held, the route still
+    // taken; the new queue's lands too, and its thread sleeps.
+    taking.hold_unroutes.store(true, Ordering::SeqCst);
+    *taking.host_lock_owner.lock() = None;
+    drop(held);
+    done.send(()).expect("the watchdog waits");
+    watchdog.join().expect("the watchdog ends");
+    assert!(
+        eventually(|| taking.unroutes_held.load(Ordering::SeqCst) == 1),
+        "the ended queue's route landed, and its drop waits"
+    );
+    assert!(eventually(|| taking.routes.lock().len() == 2));
+    wait_queue_idle(&rig);
+    rig.region()
+        .atomic_u32(QUEUE_COMPLETE + 0xc0)
+        .store(1, Ordering::SeqCst);
+
+    // A buffer of the new queue, its doorbell taken by the ended queue's route (route 1).
+    publish_unrung(&rig, 0, &[command_buffer(QUEUE, 100, 1)]);
+    let old = (taking.routes.lock().iter())
+        .find(|r| r.0 == 1)
+        .map(|r| wake::duplicate(wake::raw(&r.2)).expect("the bell is open"))
+        .expect("the ended queue's route");
+    ring_bell(&old, 1);
+    taking.hold_unroutes.store(false, Ordering::SeqCst);
+    assert!(
+        eventually(|| taking.unrouted.lock().contains(&1)),
+        "the ended queue's route went"
+    );
+    assert_eq!(
+        queue_events(&rig, 2),
+        vec![
+            (RGFX_EVT_CB_SUBMITTED, 1, 100),
+            (RGFX_EVT_CB_COMPLETE, 1, 100),
+        ],
+        "the new queue took the buffer its doorbell rang for"
+    );
+    // The ended queue's route may have replaced the new queue's at the host before its drop: the
+    // new queue's route is asked for again (route 3), and the host holds it.
+    let again = (QUEUE_SUBMIT as u32, DoorbellAt::Register, 3);
+    assert!(
+        eventually(|| *taking.live.lock() == [again]),
+        "the ring's new queue holds a route at the host"
+    );
+    assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 1);
+}
+
+/// A quiesce the host calls under its lock (QEMU's migration notifier, under the BQL) while a
+/// queue's thread waits for that lock inside `route_doorbell` waits for no lane: the create was
+/// answered, and the quiesce stops the device. Once the host lets its lock go the route is
+/// taken, and the queue's thread sleeps with the device quiesced.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quiesce_while_a_queue_s_route_waits_for_the_host_s_lock_stops_the_device() {
     const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
     const WITHIN: Duration = Duration::from_millis(200);
     let taking = Arc::new(Taking::default());
@@ -5050,35 +5464,28 @@ fn a_quiesce_while_a_lane_waits_for_the_host_s_lock_is_refused_within_its_bound(
     rig.start();
     rig.device.set_quiesce_within(WITHIN);
     let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
 
-    let asked = now_ns();
-    assert_eq!(rig.device.quiesce(), Err(QuiesceRefused { within: WITHIN }));
-    let waited = Duration::from_nanos(now_ns() - asked);
-    assert!(waited >= WITHIN, "{waited:?}");
-    assert!(!rig.device.is_quiesced(), "left running");
+    assert_eq!(rig.device.quiesce(), Ok(()));
+    assert!(rig.device.is_quiesced());
     assert_eq!(taking.waiting_for_host_lock.load(Ordering::SeqCst), 1);
     *taking.host_lock_owner.lock() = None;
     drop(held);
     done.send(()).expect("the watchdog waits");
     watchdog.join().expect("the watchdog ends");
 
-    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
-    assert_eq!(taking.routes.lock().len(), 1);
-    assert_eq!(rig.device.quiesce(), Ok(()));
+    assert!(eventually(|| taking.routes.lock().len() == 1));
     assert!(rig.device.is_quiesced());
     rig.device.unquiesce();
     assert!(!rig.device.is_quiesced());
 }
 
-/// A reset that comes while a lane's create waits for the host's lock inside `route_doorbell` is
-/// told to the host only once the lane's job ends, with ring 0's take held meanwhile: a quiesce
-/// the host calls under that lock waits for the take, or for the lane where it tells the reset
-/// itself, within its bound, and is refused, the device left running. Once the host lets its
-/// lock go the ended queue's route goes, and a quiesce, which tells the reset where the control
-/// thread has not, then stops the device.
+/// A reset that comes while a queue's thread waits for the host's lock inside `route_doorbell`
+/// waits for no lane, and neither does a quiesce the host calls under that lock after it: the
+/// device stops. Once the host lets its lock go the ended queue's route lands and goes.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_quiesce_while_a_reset_waits_for_a_lane_that_waits_for_the_host_s_lock_is_refused() {
+fn a_quiesce_after_a_reset_while_a_queue_s_route_waits_stops_the_device() {
     const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
     const WITHIN: Duration = Duration::from_millis(200);
     let taking = Arc::new(Taking::default());
@@ -5093,11 +5500,8 @@ fn a_quiesce_while_a_reset_waits_for_a_lane_that_waits_for_the_host_s_lock_is_re
     let (held, _, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
     rig.device.reset();
 
-    let asked = now_ns();
-    assert_eq!(rig.device.quiesce(), Err(QuiesceRefused { within: WITHIN }));
-    let waited = Duration::from_nanos(now_ns() - asked);
-    assert!(waited >= WITHIN, "{waited:?}");
-    assert!(!rig.device.is_quiesced(), "left running");
+    assert_eq!(rig.device.quiesce(), Ok(()));
+    assert!(rig.device.is_quiesced());
     *taking.host_lock_owner.lock() = None;
     drop(held);
     done.send(()).expect("the watchdog waits");
@@ -5107,8 +5511,8 @@ fn a_quiesce_while_a_reset_waits_for_a_lane_that_waits_for_the_host_s_lock_is_re
         eventually(|| taking.unrouted.lock().len() == 1),
         "the route the ended queue took is dropped"
     );
-    assert_eq!(rig.device.quiesce(), Ok(()));
-    assert!(rig.device.is_quiesced());
+    assert_eq!(*taking.unrouted.lock(), vec![taking.routes.lock()[0].0]);
+    assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 0);
     rig.device.unquiesce();
 }
 

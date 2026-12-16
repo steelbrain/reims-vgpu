@@ -1,0 +1,422 @@
+//! The model's link to the arbiter, against a stand-in arbiter listening on a socket of the
+//! test's own. Every wait has a deadline, which real time bounds.
+#![cfg(unix)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a wait's deadline is real time, which is what it bounds"
+)]
+
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use super::{HELLO, Host, Sharing, merge, named, valid_identity};
+use crate::backplane::{CONFIG_METHOD_ARGC, CONFIG_METHOD_NAME};
+use crate::bluetooth::commands::{self, KNOWN, supported_commands};
+use crate::bluetooth::h4::{self, Limits, Split, Splitter};
+use crate::bluetooth::{Config, Device, MAX_PENDING, identity};
+
+/// The controller's address.
+const ADDRESS: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+/// The guest's identity: a static random address.
+const IDENTITY: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
+/// How long a test waits for what it waits on before it fails.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The host: how many times it was told bytes wait.
+#[derive(Default)]
+struct Told(AtomicUsize);
+
+impl Host for Told {
+    fn bytes_waiting(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A socket's path, the test's alone, removed with it. A socket's path is at most 104 bytes on
+/// macOS (108 on Linux), so a long temporary directory gives way to /tmp.
+struct Socket(PathBuf);
+
+/// The sockets this process made.
+static SOCKETS: AtomicUsize = AtomicUsize::new(0);
+
+impl Socket {
+    fn new() -> Socket {
+        let n = SOCKETS.fetch_add(1, Ordering::Relaxed);
+        let name = format!("rvg-bt-model-{}-{n}", std::process::id());
+        let dir = std::env::temp_dir();
+        let dir = if dir.as_os_str().len() > 64 {
+            PathBuf::from("/tmp")
+        } else {
+            dir
+        };
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        Socket(path)
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The stand-in arbiter: listening, or not, at its socket.
+struct Arbiter {
+    socket: Socket,
+    listener: Option<UnixListener>,
+}
+
+impl Arbiter {
+    /// An arbiter listening.
+    fn new() -> Arbiter {
+        let socket = Socket::new();
+        let listener = UnixListener::bind(&socket.0).unwrap();
+        Arbiter {
+            socket,
+            listener: Some(listener),
+        }
+    }
+
+    /// A socket nothing listens on.
+    fn absent() -> Arbiter {
+        Arbiter {
+            socket: Socket::new(),
+            listener: None,
+        }
+    }
+
+    /// The model's next link.
+    fn take(&self) -> Link {
+        let (stream, _) = self.listener.as_ref().unwrap().accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        Link {
+            stream,
+            split: Splitter::new(Limits::SPEC),
+            got: Vec::new(),
+        }
+    }
+
+    /// A device of the guest's sharing the host's adapter through this arbiter, telling `told`.
+    fn device(&self, told: &Arc<Told>) -> Device {
+        let host: Arc<dyn Host> = told.clone();
+        let sharing = Sharing {
+            identity: IDENTITY,
+            socket: self.socket.0.clone(),
+            host,
+        };
+        Device::sharing(Config { address: ADDRESS }, sharing)
+    }
+}
+
+/// The arbiter's side of a link.
+struct Link {
+    stream: UnixStream,
+    split: Splitter,
+    /// Packets split and not yet taken.
+    got: Vec<(u8, Vec<u8>)>,
+}
+
+impl Link {
+    /// The next packet the model sent: its kind, and its header and payload.
+    fn next(&mut self) -> (u8, Vec<u8>) {
+        let deadline = Instant::now() + PATIENCE;
+        let mut buf = [0u8; 4096];
+        while self.got.is_empty() {
+            assert!(Instant::now() < deadline, "no packet within {PATIENCE:?}");
+            let n = match self.stream.read(&mut buf) {
+                Ok(0) => panic!("the model's end closed"),
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    continue;
+                }
+                Err(e) => panic!("{e}"),
+            };
+            for split in self.split.feed(&buf[..n]) {
+                if let Split::Packet { kind, bytes } = split {
+                    self.got.push((kind, bytes));
+                }
+            }
+        }
+        self.got.remove(0)
+    }
+
+    /// The next packet, a command: its opcode and parameters.
+    fn command(&mut self) -> (u16, Vec<u8>) {
+        let (kind, bytes) = self.next();
+        assert_eq!(kind, h4::COMMAND, "{bytes:02x?}");
+        (
+            u16::from_le_bytes([bytes[0], bytes[1]]),
+            bytes[3..].to_vec(),
+        )
+    }
+
+    /// Sends `bytes` to the model.
+    fn send(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).unwrap();
+    }
+
+    /// Reads until the model's end closes.
+    fn closes(&mut self) {
+        let deadline = Instant::now() + PATIENCE;
+        let mut buf = [0u8; 4096];
+        while Instant::now() < deadline {
+            match self.stream.read(&mut buf) {
+                Ok(0) => return,
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(_) => return,
+            }
+        }
+        panic!("the model's end not closed within {PATIENCE:?}");
+    }
+}
+
+/// The H4 bytes of a command.
+fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
+    let mut out = vec![h4::COMMAND];
+    out.extend_from_slice(&opcode.to_le_bytes());
+    out.push(u8::try_from(params.len()).unwrap());
+    out.extend_from_slice(params);
+    out
+}
+
+/// Waits until the device holds `n` bytes for the guest, and takes them.
+fn take(d: &Device, n: usize) -> Vec<u8> {
+    let deadline = Instant::now() + PATIENCE;
+    while d.pending() < n {
+        assert!(Instant::now() < deadline, "{n} bytes not there in time");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut buf = vec![0u8; n];
+    assert_eq!(d.read(&mut buf), n);
+    buf
+}
+
+/// The return parameters of the Command Complete for `opcode` in `bytes`.
+fn returns(bytes: &[u8], opcode: u16) -> Vec<u8> {
+    let complete = [h4::EVENT, commands::COMMAND_COMPLETE];
+    assert_eq!(bytes[..2], complete, "{bytes:02x?}");
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), opcode);
+    bytes[6..].to_vec()
+}
+
+/// A device's count of `name` under `label`.
+fn count(d: &Device, label: &str, name: &str) -> u64 {
+    d.counts()
+        .into_iter()
+        .find(|(l, n, _, _)| *l == label && n == name)
+        .map_or(0, |(_, _, c, _)| c)
+}
+
+/// Waits until the device's count of `name` under `label` is at least `n`.
+fn counted(d: &Device, label: &str, name: &str, n: u64) {
+    let deadline = Instant::now() + PATIENCE;
+    while count(d, label, name) < n {
+        assert!(Instant::now() < deadline, "{label}: {name} not {n} in time");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A supported commands' map as an answer's return parameters: the status of success first.
+fn with_status(map: [u8; 64]) -> Vec<u8> {
+    let mut out = vec![0];
+    out.extend_from_slice(&map);
+    out
+}
+
+/// Whether bit `bit` of a supported commands' map (status first) is set.
+fn has(returns: &[u8], bit: u16) -> bool {
+    returns[1 + usize::from(bit / 8)] & (1 << (bit % 8)) != 0
+}
+
+/// The model names its guest's identity before anything else, sends the guest's LE commands
+/// to the arbiter, and hands the arbiter's answer on to the guest, telling the host.
+#[test]
+fn the_model_names_its_guests_identity_and_sends_le_to_the_arbiter() {
+    let a = Arbiter::new();
+    let told = Arc::new(Told::default());
+    let d = a.device(&told);
+    let mut link = a.take();
+    let (opcode, params) = link.command();
+    assert_eq!(opcode, HELLO);
+    assert_eq!(named(&params), Some(IDENTITY));
+    d.write(&command(0x2001, &[0xff; 8]));
+    assert_eq!(link.command(), (0x2001, vec![0xff; 8]));
+    assert_eq!(d.pending(), 0, "the arbiter answers it");
+    let answer = commands::complete(0x2001, &[0]);
+    link.send(&answer);
+    assert_eq!(take(&d, answer.len()), answer);
+    assert!(told.0.load(Ordering::Relaxed) >= 1);
+    assert_eq!(count(&d, "sharing", "linked"), 1);
+}
+
+/// While linked, the model answers its own commands at once and never sends them on: its
+/// identity's reads and its classic commands.
+#[test]
+fn the_model_answers_its_own_commands_while_linked() {
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    d.write(&command(0x1001, &[]));
+    let version = commands::complete(0x1001, &[0]).len() + 8;
+    assert_eq!(returns(&take(&d, version), 0x1001)[0], 0);
+    d.write(&command(0x2002, &[]));
+    assert_eq!(link.command().0, 0x2002, "the LE read alone went on");
+}
+
+/// The guest's reads of the model's claims go to the arbiter, and come back merged: the
+/// model's commands with the shared ones the arbiter's, and the features both have.
+#[test]
+fn the_guests_reads_of_claims_merge_the_models_and_the_arbiters() {
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    let le_mask = commands::lookup(0x2001).unwrap().bit.unwrap();
+    let local_name = commands::lookup(0x0c14).unwrap().bit.unwrap();
+    assert!(has(&with_status(supported_commands()), le_mask));
+    d.write(&command(0x1002, &[]));
+    assert_eq!(link.command().0, 0x1002);
+    let mut theirs = vec![0u8; 65];
+    // The arbiter's guest has an LE command the model's table lacks: LE Create Connection
+    // (octet 26, bit 4).
+    theirs[1 + 26] = 1 << 4;
+    link.send(&commands::complete(0x1002, &theirs));
+    let map = returns(&take(&d, 6 + 65), 0x1002);
+    assert!(!has(&map, le_mask), "a shared command the arbiter lacks");
+    assert!(has(&map, local_name), "a command the model answers");
+    assert!(has(&map, 26 * 8 + 4), "a shared command the arbiter has");
+    d.write(&command(0x1003, &[]));
+    assert_eq!(link.command().0, 0x1003);
+    let mut features = vec![0u8; 9];
+    features[1] = 0xff;
+    link.send(&commands::complete(0x1003, &features));
+    let got = returns(&take(&d, 6 + 9), 0x1003);
+    let mut want = vec![0u8; 9];
+    want[1] = identity::FEATURES[0];
+    assert_eq!(got, want, "the features both have");
+}
+
+/// The guest's ACL data goes to the arbiter, and the arbiter's comes back to the guest.
+#[test]
+fn the_guests_acl_data_goes_to_the_arbiter_and_its_comes_back() {
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    let acl = [h4::ACL, 0x40, 0x20, 0x03, 0x00, 7, 8, 9];
+    d.write(&acl);
+    assert_eq!(link.next(), (h4::ACL, acl[1..].to_vec()));
+    let back = [h4::ACL, 0x40, 0x20, 0x02, 0x00, 5, 6];
+    link.send(&back);
+    assert_eq!(take(&d, back.len()), back);
+}
+
+/// Where the arbiter closes the link (it took another guest, or it ended), the model answers
+/// alone, counted; and where nothing listens, it answers alone from the start.
+#[test]
+fn without_the_arbiter_the_model_answers_alone() {
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    drop(link);
+    counted(&d, "sharing", "link ended: the arbiter closed it", 1);
+    d.write(&command(0x2002, &[]));
+    assert_eq!(returns(&take(&d, 6 + 4), 0x2002)[0], 0);
+    let absent = Arbiter::absent();
+    let d = absent.device(&Arc::new(Told::default()));
+    assert_eq!(count(&d, "sharing", "no arbiter listening"), 1);
+    d.write(&command(0x2002, &[]));
+    assert_eq!(returns(&take(&d, 6 + 4), 0x2002)[0], 0);
+}
+
+/// The arbiter's bytes the guest does not read are bounded as the model's own answers are:
+/// past MAX_PENDING, an event is dropped whole and counted.
+#[test]
+fn the_arbiters_bytes_past_the_pending_bound_are_dropped_and_counted() {
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    let event = h4::event(0x3e, &[0x02; 255]);
+    let n = MAX_PENDING / event.len() + 2;
+    for _ in 0..n {
+        link.send(&event);
+    }
+    counted(&d, "other", "answer dropped: the guest did not read", 1);
+    assert!(d.pending() <= MAX_PENDING);
+    assert_eq!(d.pending() % event.len(), 0, "dropped whole");
+}
+
+/// A link the arbiter takes no more on, past the model's wait, is let go, and the model
+/// answers alone.
+#[test]
+fn a_link_the_arbiter_takes_nothing_on_is_let_go() {
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let _link = a.take();
+    let mut acl = vec![h4::ACL, 0x40, 0x20, 0xff, 0xff];
+    acl.resize(5 + 0xffff, 0);
+    let deadline = Instant::now() + PATIENCE;
+    while count(&d, "sharing", "link let go: the arbiter took no more") == 0 {
+        assert!(Instant::now() < deadline, "the link not let go in time");
+        d.write(&acl);
+    }
+    d.write(&command(0x2002, &[]));
+    assert_eq!(returns(&take(&d, 6 + 4), 0x2002)[0], 0);
+}
+
+/// A power-on (the BTRS method) lets the link go and links again, naming the identity again;
+/// the device's release waits for its links' threads, which let the host go with them.
+#[test]
+fn a_power_on_links_again_and_the_release_ends_the_links() {
+    let a = Arbiter::new();
+    let told = Arc::new(Told::default());
+    let d = a.device(&told);
+    let mut first = a.take();
+    assert_eq!(first.command().0, HELLO);
+    d.config_write(CONFIG_METHOD_ARGC, 0, 4);
+    d.config_write(CONFIG_METHOD_NAME, u32::from_le_bytes(*b"BTRS"), 4);
+    first.closes();
+    let mut second = a.take();
+    let (opcode, params) = second.command();
+    assert_eq!((opcode, named(&params)), (HELLO, Some(IDENTITY)));
+    assert_eq!(count(&d, "sharing", "linked"), 2);
+    drop(d);
+    second.closes();
+    assert_eq!(Arc::strong_count(&told), 1, "the release let the host go");
+}
+
+/// An identity is a static random address, or none: its two top bits set and its other 46
+/// neither all zeros nor all ones.
+#[test]
+fn an_identity_is_a_static_random_address_or_none() {
+    assert!(valid_identity([0; 6]));
+    assert!(valid_identity(IDENTITY));
+    assert!(!valid_identity([1, 2, 3, 4, 5, 0x06]), "a public address");
+    assert!(!valid_identity([0, 0, 0, 0, 0, 0xc0]));
+    assert!(!valid_identity([0xff; 6]));
+    assert_eq!(named(&[1, 0, 0, 0, 0, 0, 0]), None, "none named");
+    let other_form = [2, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
+    assert_eq!(named(&other_form), None, "another form");
+}
+
+/// The merge keeps the model's answer where the arbiter failed the read, and the arbiter's
+/// for any read it does not merge.
+#[test]
+fn a_failed_read_keeps_the_models_answer() {
+    let model = with_status(supported_commands());
+    assert_eq!(merge(0x1002, &model, &[0x01]), model);
+    assert_eq!(merge(0x1005, &[0, 1], &[0, 2]), vec![0, 2]);
+    let shared = KNOWN.iter().filter(|k| super::shared(k.opcode)).count();
+    assert!(shared > 0, "the model's table has shared commands");
+}

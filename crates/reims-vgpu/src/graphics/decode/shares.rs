@@ -493,6 +493,8 @@ impl Posts {
             .name("reims-vgpu.graphics-shared-events".into())
             .spawn(move || {
                 reims_vgpu_vulkan::pacing::name_this_thread();
+                // Off the guest's wake path, maybe started from a thread on it.
+                reims_vgpu_vulkan::os::keep_kernel_slice();
                 posts.run(epoch)
             });
         if spawned.is_err() {

@@ -30,13 +30,15 @@
 //! under `__try`) writes its lines too, so each site, a code at an address, writes them once per
 //! process ([`first_at`]). A stack overflow writes the first line alone, as little stack is left.
 //!
-//! Each line is one `WriteFile` to stderr, from a buffer on the faulting thread's stack, with no
-//! lock and no allocation of the library's: the module's name is the loader's
-//! (`GetModuleFileNameW`, under the loader lock), the thread's name is allocated by the system,
-//! and the compile in flight is copied from the thread's record of it, a thread local initialised
-//! by a constant and with no destructor, which the thread set before its compile. A fault inside
-//! the handler (a stack the unwind cannot read) is left to the process's other handlers, after
-//! the lines already written ([`Inside`]).
+//! Each line starts with its time and a space, as every line the library writes on stderr does
+//! (`reims_vgpu_vulkan::core::logging::write_stderr`), read from the wall clock with no lock and no
+//! allocation ([`Line::stamped`]). Each is one `WriteFile` to stderr, from a buffer on the faulting
+//! thread's stack, with no lock and no allocation of the library's: the module's name is the
+//! loader's (`GetModuleFileNameW`, under the loader lock), the thread's name is allocated by the
+//! system, and the compile in flight is copied from the thread's record of it, a thread local
+//! initialised by a constant and with no destructor, which the thread set before its compile. A
+//! fault inside the handler (a stack the unwind cannot read) is left to the process's other
+//! handlers, after the lines already written ([`Inside`]).
 //!
 //! The lines are diagnostics: the contract leaves crash messages free.
 
@@ -45,6 +47,7 @@ use std::fmt::Write as _;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use reims_vgpu_vulkan::core::logging::LineTime;
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
@@ -197,7 +200,7 @@ unsafe extern "system" fn on_exception(pointers: *mut EXCEPTION_POINTERS) -> i32
 /// The first line (module docs).
 #[inline(never)]
 fn write_first(code: u32, what: &str, record: &EXCEPTION_RECORD, tid: u32) {
-    let mut line = Line::new();
+    let mut line = Line::stamped();
     let _ = write!(line, "reims-vgpu: exception 0x{code:08x} at ");
     write_site(&mut line, record.ExceptionAddress.addr());
     let _ = write!(line, " ({what}");
@@ -213,7 +216,7 @@ fn write_first(code: u32, what: &str, record: &EXCEPTION_RECORD, tid: u32) {
 /// `code` at `at` in `context`.
 #[inline(never)]
 fn write_more(code: u32, at: usize, tid: u32, context: &CONTEXT) {
-    let mut line = Line::new();
+    let mut line = Line::stamped();
     let _ = write!(line, "reims-vgpu: exception 0x{code:08x} at ");
     write_site(&mut line, at);
     let _ = write!(line, ": called from");
@@ -222,7 +225,7 @@ fn write_more(code: u32, at: usize, tid: u32, context: &CONTEXT) {
     let mut name = [0u16; 128];
     let len = thread_name(&mut name);
     if len > 0 {
-        let mut line = Line::new();
+        let mut line = Line::stamped();
         let _ = write!(line, "reims-vgpu: exception 0x{code:08x} at ");
         write_site(&mut line, at);
         let _ = write!(line, ": on thread {tid} \"");
@@ -255,7 +258,7 @@ fn write_in_flight(code: u32, at: usize) {
     if len == 0 {
         return;
     }
-    let mut line = Line::new();
+    let mut line = Line::stamped();
     let _ = write!(line, "reims-vgpu: exception 0x{code:08x} at ");
     write_site(&mut line, at);
     let _ = write!(line, ": the compile in flight on this thread: ");
@@ -415,6 +418,14 @@ impl Line {
             buf: [0; LINE],
             len: 0,
         }
+    }
+
+    /// A line that starts with its time and a space (the module docs): the wall clock's, read
+    /// with no lock and no allocation.
+    fn stamped() -> Line {
+        let mut line = Line::new();
+        let _ = write!(line, "{} ", LineTime::now());
+        line
     }
 
     /// The line so far.

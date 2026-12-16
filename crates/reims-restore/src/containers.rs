@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use reims_apfs::write::{self as apfs_write, VolumeDef, copy, fsbuild, sealed, volume};
@@ -16,6 +17,7 @@ use crate::gpt::Partition;
 use crate::image;
 use crate::img4;
 use crate::ipsw::Ipsw;
+use crate::pipeline::cancelled;
 use crate::plan::{self, Content, Data, Node, Role};
 
 /// Where the writer reads what it writes.
@@ -31,7 +33,14 @@ pub struct Sources<'a> {
     /// The OS version every volume's meta-crypto state records: the restored build's
     /// ([`reims_apfs::write::key_os_version`]).
     pub key_os_version: u32,
+    /// The restore's cancel (Ctrl-C, SIGTERM, the interface quitting): the seal's read asks it
+    /// before each file and each 8 MiB of a file, and each stream's copy before each MiB
+    /// (`CHUNK`), so a container's write stops within one of them.
+    pub cancel: &'a AtomicBool,
 }
+
+/// The bytes a stream's copy moves at a time.
+const CHUNK: usize = 1 << 20;
 
 /// One file's bytes, ready to stream into its blocks: held, or read front to back, `len` bytes.
 enum Bytes {
@@ -92,9 +101,12 @@ fn system_volume<'a>(
         "{image_name}'s blocks are {block} bytes"
     );
     let sys = c.system_volume()?;
-    let set = reims_apfs::canon::sealed_set(&sys, t)
-        .with_context(|| format!("read {image_name}'s system volume"))?;
+    let cancel = src.cancel;
+    let set = reims_apfs::canon::sealed_set_until(&sys, t, &|| cancel.load(Ordering::SeqCst));
+    cancelled(cancel)?;
+    let set = set.with_context(|| format!("read {image_name}'s system volume"))?;
     let tree = reims_apfs::seal::build(&set.records, 0);
+    cancelled(cancel)?;
     let reims_apfs::canon::SealedSet {
         records,
         streams,
@@ -245,11 +257,13 @@ fn entries_volume<'a>(
     Ok((def, streams))
 }
 
-/// Copy exactly `len` bytes from `r` to `w`.
-fn copy_exact(r: &mut dyn Read, w: &mut File, len: u64) -> Result<()> {
-    let mut buf = vec![0u8; 1 << 20];
+/// Copy exactly `len` bytes from `r` to `w`, a [`CHUNK`] at a time, failing before the next once
+/// `cancel` is set.
+fn copy_exact(r: &mut dyn Read, w: &mut File, len: u64, cancel: &AtomicBool) -> Result<()> {
+    let mut buf = vec![0u8; CHUNK];
     let mut left = len;
     while left > 0 {
+        cancelled(cancel)?;
         let n = (buf.len() as u64).min(left) as usize;
         r.read_exact(&mut buf[..n])?;
         w.write_all(&buf[..n])?;
@@ -300,6 +314,7 @@ pub fn write_container(
             }
         }
     }
+    cancelled(src.cancel)?;
     let formed = apfs_write::container(
         block_count,
         *Uuid::new_v4().as_bytes(),
@@ -319,11 +334,60 @@ pub fn write_container(
             match b {
                 Bytes::Held(h) => disk.write_all(&h)?,
                 // A stream that gives other than the length the writer laid out fails here.
-                Bytes::Stream { len, mut r } => copy_exact(&mut r, disk, len)
+                Bytes::Stream { len, mut r } => copy_exact(&mut r, disk, len, src.cancel)
                     .with_context(|| format!("write {}'s files", v.name))?,
             }
         }
     }
     disk.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    /// A stream of `left` bytes that sets `cancel` as soon as it gives any: a Ctrl-C or SIGTERM
+    /// arriving while a file's bytes are copied into the disk.
+    struct CancelledMidway<'a> {
+        left: u64,
+        given: u64,
+        cancel: &'a AtomicBool,
+    }
+
+    impl Read for CancelledMidway<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = (buf.len() as u64).min(self.left) as usize;
+            buf[..n].fill(0x5a);
+            self.left -= n as u64;
+            self.given += n as u64;
+            self.cancel.store(true, Ordering::SeqCst);
+            Ok(n)
+        }
+    }
+
+    /// A stream's copy into the disk, which every file write_container writes goes through (the
+    /// sealed system volume's among them), stops at the chunk after a cancel: it fails as a
+    /// cancelled restore, with one chunk written and the rest of the stream left unread.
+    #[test]
+    fn a_streams_copy_stops_within_a_chunk_of_a_cancel() {
+        let cancel = AtomicBool::new(false);
+        let len = 64 * CHUNK as u64;
+        let mut r = CancelledMidway {
+            left: len,
+            given: 0,
+            cancel: &cancel,
+        };
+        let name = format!("reims-restore-copy-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let mut w = File::create(&path).unwrap();
+        let e = copy_exact(&mut r, &mut w, len, &cancel).unwrap_err();
+        let written = w.metadata().unwrap().len();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(format!("{e:#}"), "the restore was cancelled");
+        assert_eq!(r.given, CHUNK as u64, "one chunk read");
+        assert_eq!(written, CHUNK as u64, "one chunk written");
+    }
 }

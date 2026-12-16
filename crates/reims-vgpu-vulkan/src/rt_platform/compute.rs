@@ -254,6 +254,9 @@ impl RtComputeEncoder {
                 return Err(Stop::Unbuilt(Unbuilt::Predication));
             }
             ComputeCmd::EndEncoding | ComputeCmd::CompressedTextureReinterpretationFlush => {}
+            // rt's, which records nothing: rt runs the encoder's commands after the queue's work
+            // encoded before them, all stages after all stages (render.rs's arm says how).
+            ComputeCmd::BarrierAfterQueueStages { .. } => e.barrier_after_queue_stages(),
             ComputeCmd::ExecuteCommandsIndirect { .. }
             | ComputeCmd::ExecuteCommandsInBuffer { .. } => {
                 return Err(Stop::Metal(
@@ -348,7 +351,7 @@ impl RtComputeEncoder {
             ComputeCmd::SetTexture { texture, index } => {
                 e.set_texture(texture.map(|t| t.rt()), small(index)?)?;
                 if let Some(texture) = texture {
-                    self.kept.used(texture, Use::Sampled);
+                    self.kept.used(texture, Use::DispatchSlot);
                 }
             }
             ComputeCmd::SetTextures { textures, range } => {
@@ -356,7 +359,7 @@ impl RtComputeEncoder {
                 for (texture, index) in textures.iter().zip(at) {
                     e.set_texture(texture.map(|t| t.rt()), index)?;
                     if let Some(texture) = texture {
-                        self.kept.used(texture, Use::Sampled);
+                        self.kept.used(texture, Use::DispatchSlot);
                     }
                 }
             }

@@ -622,6 +622,11 @@ uint64_t RgfxAccelerator::featureWord() const
 	return rgfxFeatureWord(offered, taken);
 }
 
+uint32_t RgfxAccelerator::featureExtTaken() const
+{
+	return readRegister(RGFX_REG_DRIVER_FEATURES_EXT);
+}
+
 // MARK: - IOService
 
 namespace {

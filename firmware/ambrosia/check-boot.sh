@@ -106,8 +106,10 @@
 #              written in this run. Its detail is the host's last count of IOSurface device
 #              caches (made, deferred, carrying pages, refused) and the kext's own count lines
 #              this boot (counted, not counted). Zero deferred while caches were made, no count
-#              line, or no count that counted is printed as a finding under the verdict, not a
-#              failure.
+#              line while caches were made, or no count that counted is printed as a finding
+#              under the verdict, not a failure. Where the host's log has no count of its
+#              caches, which it logs only once one is made, the kext's lack of a count line is
+#              not applicable, and the detail says so.
 #   ax-matrix  WindowServer set the display's accessibility matrix: this boot's log has no "not able
 #              to set accessibility matrix" line (ReimsGraphics' colour filter, its set_parameter).
 #   icc        WindowServer's ICC chain took (ReimsGraphics' set_block, RgfxMobileICC.hpp): this
@@ -948,11 +950,15 @@ if [[ -n $ssh_s ]]; then
 
   # The page count: the host's last count of its IOSurface device caches (logged only once one
   # is made, at most once a minute, so up to a minute behind the boot's end), and the kext's count
-  # lines, read in the guest after its Metal work.
-  caches=$(grep -o 'IOSurface device caches: .*' "$out/qemu.log" | tail -1)
+  # lines, read in the guest after its Metal work. The count is told from the caches' budget,
+  # which the host logs as the device starts, by its "made;". With no count, or one of none made,
+  # no cache was made, and the kext's count lines are not applicable.
+  caches=$(grep -o 'IOSurface device caches: [0-9]* made;.*' "$out/qemu.log" | tail -1)
   cc=($(echo "$caches" | perl -ne 'my ($m) = /device caches: (\d+) made;/;
     print "$m $1 $2 $3 $4\n" if defined $m && /; (\d+) deferred \((\d+) carrying pages\), (\d+) refused, (\d+) refused as they might lie in place/'))
   made=${cc[0]:-0} deferred=${cc[1]:-0}
+  none_made=0
+  [[ -z $caches || ${cc[0]:-} == 0 ]] && none_made=1
   n_counted=$(echo "$kc" | grep -c ': counted,')
   n_not=$(echo "$kc" | grep -c ': not counted,')
   notes=$(echo "$kc" | grep -o -E 'an IOSurface.s memory (is a [A-Za-z0-9_]+, not a buffer the kernel allocated|could not be mapped to count its pages)' | sort -u | tr '\n' ';' | sed 's/;$//; s/;/; /g')
@@ -968,11 +974,13 @@ if [[ -n $ssh_s ]]; then
     pc+=("host: ${cc[0]} device caches made, ${cc[1]} deferred (${cc[2]} carrying pages), ${cc[3]} refused (${cc[4]} as they might lie in place)")
   elif [[ -n $caches ]]; then pc+=("host: a device caches line in an unknown form: ${caches:0:160}")
   else pc+=("host: no device cache made"); fi
-  if ((kc_read)); then pc+=("kext: $n_counted counts counted, $n_not not counted${notes:+; $notes} ($kc_ours lines of our kexts in dmesg)")
+  if ((kc_read && none_made && n_counted + n_not == 0)); then
+    pc+=("kext: no count line, not applicable: the host made no IOSurface device cache ($kc_ours lines of our kexts in dmesg)")
+  elif ((kc_read)); then pc+=("kext: $n_counted counts counted, $n_not not counted${notes:+; $notes} ($kc_ours lines of our kexts in dmesg)")
   else pc+=("kext: its count lines unread, the kernel's message buffer gave no line of our kexts"); fi
   verdict page-count "$( ((pok)) && echo PASS || echo FAIL)" "$(IFS='|'; echo "${pc[*]}" | sed 's/|/; /g')"
   ((made > 0 && deferred == 0)) && findings+=("page-count: zero deferred while the host made $made device caches")
-  ((kc_read && n_counted + n_not == 0)) && findings+=("page-count: the kext logged no count of an IOSurface's pages this boot: the count's path did not run")
+  ((kc_read && !none_made && n_counted + n_not == 0)) && findings+=("page-count: the kext logged no count of an IOSurface's pages this boot: the count's path did not run")
   ((n_counted == 0 && n_not > 0)) && findings+=("page-count: every count the kext logged was refused ($n_not not counted)")
   [[ -n $notes ]] && findings+=("page-count: the kext refused counts: $notes")
 fi

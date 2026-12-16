@@ -1,11 +1,13 @@
 // The native test of RgfxFeatures.hpp: what the framebuffer writes to DRIVER_FEATURES, the feature
-// word the accelerator answers the bundle, and the queue flags it grants; and the wire records of
-// the negotiation as the kext compiles them.
+// word the accelerator answers the bundle, the queue flags it grants and the tail a queue's create
+// carries; and the wire records of the negotiation as the kext compiles them.
 #include "RgfxFeatures.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 // The wire's layout as the kext reads it (design.md; wire.rs asserts the same).
 static_assert(RGFX_REG_DRIVER_FEATURES_LO == 0x024, "DRIVER_FEATURES_LO");
@@ -129,8 +131,8 @@ constexpr uint64_t kManagedAtCopy = RGFX_FEATURE_MANAGED_AT_COPY;
 // A bit the wire does not name: FEATURES_LO bit 10, which it keeps reserved.
 constexpr uint64_t kUnnamed = 1ull << 10;
 // Every bit the wire names from bit 3 that the kext does not carry out yet.
-constexpr uint64_t kNotCarried = RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_CONSUMED_DOORBELL |
-                                 RGFX_FEATURE_QUEUE_BARRIER | RGFX_FEATURE_CB_PARTS |
+constexpr uint64_t kNotCarried = RGFX_FEATURE_CONSUMED_DOORBELL |
+                                 RGFX_FEATURE_CB_PARTS |
                                  RGFX_FEATURE_QUEUE_VECTORS | (k16K & ~k16KCarried) |
                                  (kDisplayPower & ~kDisplayPowerCarried) |
                                  (kMultiDisplay & ~kMultiDisplayCarried) |
@@ -150,6 +152,12 @@ constexpr uint64_t kNotCarried = RGFX_FEATURE_QUIET_SCHEDULED | RGFX_FEATURE_CON
 // CPU copies in its slabs, which needs nothing of the kext; and it makes mesh render pipelines,
 // whose creates the kext admits as the other pipeline creates.
 constexpr uint64_t kPages = RGFX_FEATURE_PAGES_BUFFERS;
+// Its bundle writes its encoders' barrierAfterQueueStages:beforeStages: as ops, which needs
+// nothing of the kext.
+constexpr uint64_t kQueueBarrier = RGFX_FEATURE_QUEUE_BARRIER;
+// Its bundle makes its queues quiet, their CB_SCHEDULED raising only where a buffer wants it or a
+// thread asks for it, which needs nothing of the kext but the queue flag it grants.
+constexpr uint64_t kQuiet = RGFX_FEATURE_QUIET_SCHEDULED;
 constexpr uint64_t kOrder = RGFX_FEATURE_SURFACE_ORDER;
 constexpr uint64_t kIcb = RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS;
 constexpr uint64_t kUnshared = RGFX_FEATURE_UNSHARED_QUEUES;
@@ -211,7 +219,8 @@ constexpr uint64_t kPipelineAnswers = RGFX_FEATURE_PIPELINE_ANSWERS;
 constexpr uint64_t kBufferEscaped = RGFX_FEATURE_BUFFER_ESCAPED;
 // Its bundle asks the host to fill a cached surface's device cache again after a CPU's unlock.
 constexpr uint64_t kSurfaceRefill = RGFX_FEATURE_SURFACE_REFILL;
-constexpr uint64_t kCarried = kPages | kOrder | kIcb | kUnshared | kManaged | kHeaps | kRoom |
+constexpr uint64_t kCarried = kQuiet | kQueueBarrier | kPages | kOrder | kIcb | kUnshared | kManaged |
+                              kHeaps | kRoom |
                               kSlots | kCommits | kDeferred | kTime | kTextureSlabs |
                               kBufferSlabs | kSmallIds | kColor | kMesh | kShares | kOpenCL |
                               kPrivate | kCacheRefused | kDeferredAsk | kUnchangingPages |
@@ -232,7 +241,7 @@ constexpr uint64_t kNew = kNotCarried | kCarried;
 
 int main()
 {
-	// Of the bits from 3 the kext carries out PAGES_BUFFERS, SURFACE_ORDER,
+	// Of the bits from 3 the kext carries out QUEUE_BARRIER, PAGES_BUFFERS, SURFACE_ORDER,
 	// INDIRECT_COMMAND_BUFFERS, UNSHARED_QUEUES, MANAGED_AT_OFFSET, HEAP_OVER_PAGES, SUBMIT_ROOM,
 	// ICB_SLOTS, COMMIT_ORDER, SURFACE_DEFERRED, HOST_TIME, MANAGED_TEXTURE_SLABS,
 	// MANAGED_BUFFER_SLABS, SMALL_ID_CHUNKS, DISPLAY_COLOR, MESH_PIPELINES,
@@ -246,7 +255,8 @@ int main()
 	// VT_RING and, the x86-64 kext, DISPLAY_POWER, or, the arm64e kext, PAGES_16K and
 	// CURSOR_COLOR, and writes each only where offered.
 	check(kRgfxCarriedFeatures == kCarried,
-	      "the kext takes PAGES_BUFFERS, SURFACE_ORDER, ICBs, UNSHARED_QUEUES, MANAGED_AT_OFFSET, "
+	      "the kext takes QUEUE_BARRIER, PAGES_BUFFERS, SURFACE_ORDER, ICBs, UNSHARED_QUEUES, "
+	      "MANAGED_AT_OFFSET, "
 	      "HEAP_OVER_PAGES, SUBMIT_ROOM, ICB slots, COMMIT_ORDER, SURFACE_DEFERRED, HOST_TIME, "
 	      "MANAGED_TEXTURE_SLABS, MANAGED_BUFFER_SLABS, SMALL_ID_CHUNKS, DISPLAY_COLOR, "
 	      "MESH_PIPELINES, SHARED_EVENT_NAMES, OPENCL_MODE, PRIVATE_RENDER_STATE, "
@@ -259,6 +269,14 @@ int main()
 	      "PRIVATE_BLOCKS, IMPORT_ADDRESSES, IMPORT_ADDRESSES_LATER, SURFACE_CACHE_EVERY, "
 	      "MANAGED_AT_COPY, VT_MESSAGES, VT_RING and, on x86-64, "
 	      "DISPLAY_POWER, on arm64e PAGES_16K and CURSOR_COLOR, from bit 3");
+	check(RGFX_FEATURE_QUEUE_BARRIER == (1u << 5), "QUEUE_BARRIER is bit 5");
+	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kQueueBarrier) == kQueueBarrier,
+	      "QUEUE_BARRIER offered, written");
+	check(rgfxFeatureWord(kRgfxOfferedFeatures | kQueueBarrier, kQueueBarrier) ==
+	          (kRgfxOfferedFeatures | kQueueBarrier),
+	      "QUEUE_BARRIER taken is in the word");
+	check(rgfxFeatureWord(kRgfxOfferedFeatures | kQueueBarrier, 0) == kRgfxOfferedFeatures,
+	      "QUEUE_BARRIER offered but not taken (a host before it) is not in the word");
 	check(RGFX_FEATURE_PAGES_BUFFERS == (1u << 7), "PAGES_BUFFERS is bit 7");
 	check(RGFX_FEATURE_SURFACE_ORDER == (1u << 11), "SURFACE_ORDER is bit 11");
 	check(RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS == (1u << 12), "INDIRECT_COMMAND_BUFFERS is bit 12");
@@ -662,11 +680,14 @@ int main()
 	check(rgfxFeatureWord(0, kRgfxOfferedFeatures) == 0,
 	      "bits 0 to 2 come from the offer, not the read-back");
 
-	// Queue flags: granted only where the word holds their feature, so none: the kext takes
-	// neither queue feature.
+	// Queue flags: granted only where the word holds their feature, so QUIET_SCHEDULED alone: the
+	// kext takes it and not CONSUMED_DOORBELL.
 	const uint32_t both = RGFX_QUEUE_QUIET_SCHEDULED | RGFX_QUEUE_CONSUMED_DOORBELL;
-	check(rgfxQueueFlagsGranted(both, rgfxFeatureWord(kRgfxOfferedFeatures | kNew, kNew)) == 0,
-	      "no flag is granted while the kext takes no queue feature");
+	check(rgfxQueueFlagsGranted(both, rgfxFeatureWord(kRgfxOfferedFeatures | kNew, kNew)) ==
+	          RGFX_QUEUE_QUIET_SCHEDULED,
+	      "QUIET_SCHEDULED alone is granted: the kext takes no other queue feature");
+	check(rgfxQueueFlagsGranted(both, rgfxFeatureWord(kRgfxOfferedFeatures, 0)) == 0,
+	      "nothing on a host that offers neither");
 	check(rgfxQueueFlagsGranted(both, RGFX_FEATURE_QUIET_SCHEDULED) == RGFX_QUEUE_QUIET_SCHEDULED,
 	      "QUIET_SCHEDULED with its feature");
 	check(rgfxQueueFlagsGranted(both, RGFX_FEATURE_CONSUMED_DOORBELL) ==
@@ -703,6 +724,37 @@ int main()
 	check(rgfxQueueFlagsSent(RGFX_QUEUE_QUIET_SCHEDULED, false, taken) ==
 	          RGFX_QUEUE_QUIET_SCHEDULED,
 	      "the flags granted alone for another process");
+
+	// The queue's count: carried with RGFX_QUEUE_COUNT where the kext took QUEUE_COUNT and the
+	// bundle sent one, beside the flags sent; nothing where it did not take it, or where the
+	// bundle sent none, so a create of no flag still goes with no tail. A process cannot ask for
+	// RGFX_QUEUE_COUNT itself.
+	static_assert(RGFX_QUEUE_COUNT == (1u << 4), "RGFX_QUEUE_COUNT is flag 4");
+	static_assert(offsetof(RgfxQueueCreateFlags, max_command_buffer_count) == 4, "the count");
+	const uint32_t countTaken = RGFX_FEATURE_EXT_QUEUE_COUNT;
+	for (const uint32_t count : {1u, 8u, 64u, 100u, UINT32_MAX}) {
+		const RgfxQueueCreateFlags tail = rgfxQueueTail(0, countTaken, count);
+		check(tail.flags == RGFX_QUEUE_COUNT && tail.max_command_buffer_count == count,
+		      "the count carried where QUEUE_COUNT was taken");
+	}
+	{
+		const RgfxQueueCreateFlags tail = rgfxQueueTail(RGFX_QUEUE_UNSHARED, countTaken, 8);
+		check(tail.flags == (RGFX_QUEUE_UNSHARED | RGFX_QUEUE_COUNT) &&
+		          tail.max_command_buffer_count == 8,
+		      "beside WindowServer's flag");
+		const RgfxQueueCreateFlags none = rgfxQueueTail(0, 0, 8);
+		check(none.flags == 0 && none.max_command_buffer_count == 0,
+		      "no count where QUEUE_COUNT was not taken: no tail");
+		const RgfxQueueCreateFlags older = rgfxQueueTail(RGFX_QUEUE_UNSHARED,
+		                                                 RGFX_FEATURE_EXT_STOP_REQUEST, 8);
+		check(older.flags == RGFX_QUEUE_UNSHARED && older.max_command_buffer_count == 0,
+		      "the flags sent alone on a host that took no QUEUE_COUNT");
+		const RgfxQueueCreateFlags unsent = rgfxQueueTail(0, countTaken, 0);
+		check(unsent.flags == 0 && unsent.max_command_buffer_count == 0,
+		      "no count where the bundle sent none");
+	}
+	check(rgfxQueueFlagsGranted(RGFX_QUEUE_COUNT, ~0ull) == 0,
+	      "a process asking for RGFX_QUEUE_COUNT is not granted it");
 
 	std::printf("features_test: OK (%d checks)\n", checks);
 	return 0;

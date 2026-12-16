@@ -978,9 +978,10 @@ fn first(said: &[AtomicBool], at: usize) -> bool {
         .is_some_and(|said| !said.swap(true, Ordering::Relaxed))
 }
 
-/// Writes `line` on stderr in one write, so it never interleaves with another thread's.
+/// Writes `line` on stderr after its time, in one write, so it never interleaves with another
+/// thread's (`crate::core::logging::write_stderr`).
 pub(super) fn say(line: &str) {
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    crate::core::logging::write_stderr(line);
 }
 
 #[cfg(test)]
@@ -1278,7 +1279,10 @@ mod tests {
             assert_eq!(other_after, other, "{refusal:?}");
         }
         // A limit and a gap of rt's own basis stay under their own kinds.
-        let limit = rt::Error::Limit(rt::Limit::BlockIds);
+        let limit = rt::Error::Limit(rt::Limit::ObjectThreadgroups {
+            groups: [1, 1, 1],
+            max: 0,
+        });
         assert_eq!(limit.basis(), Some(Basis::Ours));
         assert_eq!(RtRefusal::of(&limit), RtRefusal::Limit);
         let gap = rt::Error::Unsupported(rt::Gap::ImageblockLength);

@@ -229,24 +229,43 @@ inline RgfxBlockResult rgfxBlockAlloc(RgfxBlockTable &t, const void *owner, uint
 	return kRgfxBlockNoSpace;
 }
 
+// The index of the first block, in offset order, that holds the `length` bytes at `offset` (an
+// empty span at a block's end among them), or -1: as a walk from the first block finds it, by a
+// binary search for the first block that ends at or past `offset`, the blocks before it ending
+// short of it, then a walk on while blocks start at or before it. The blocks never overlap, so
+// their ends rise with their offsets.
+inline int64_t rgfxBlockHolding(const RgfxBlockTable &t, uint64_t offset, uint64_t length)
+{
+	uint32_t lo = 0, hi = t.count;
+	while (lo < hi) {
+		const uint32_t mid = lo + (hi - lo) / 2;
+		if (t.blocks[mid].offset + t.blocks[mid].size < offset)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	for (uint32_t i = lo; i < t.count && t.blocks[i].offset <= offset; i++) {
+		const RgfxBlock &b = t.blocks[i];
+		if (offset - b.offset <= b.size && length <= b.size - (offset - b.offset))
+			return static_cast<int64_t>(i);
+	}
+	return -1;
+}
+
 // Pins the live block of `owner` that holds the `length` bytes at `offset`, for a create that
-// names them: false where no such block does.
+// names them: false where no such block does (rgfxBlockHolding's).
 inline bool rgfxBlockPin(RgfxBlockTable &t, const void *owner, uint64_t offset, uint64_t length,
                          RgfxBlockPin *pin)
 {
-	for (uint32_t i = 0; i < t.count; i++) {
-		RgfxBlock &b = t.blocks[i];
-		if (b.offset > offset)
-			return false;
-		if (offset - b.offset <= b.size && length <= b.size - (offset - b.offset)) {
-			if (b.owner != owner || b.state != kRgfxBlockLive)
-				return false;
-			b.pins++;
-			*pin = {b.offset, b.serial};
-			return true;
-		}
-	}
-	return false;
+	const int64_t at = rgfxBlockHolding(t, offset, length);
+	if (at < 0)
+		return false;
+	RgfxBlock &b = t.blocks[at];
+	if (b.owner != owner || b.state != kRgfxBlockLive)
+		return false;
+	b.pins++;
+	*pin = {b.offset, b.serial};
+	return true;
 }
 
 // Gives back a pin; nothing where its block has gone since.
@@ -256,19 +275,15 @@ inline bool rgfxBlockPin(RgfxBlockTable &t, const void *owner, uint64_t offset, 
 inline bool rgfxBlockPinAny(RgfxBlockTable &t, uint64_t offset, uint64_t length,
                             RgfxBlockPin *pin)
 {
-	for (uint32_t i = 0; i < t.count; i++) {
-		RgfxBlock &b = t.blocks[i];
-		if (b.offset > offset)
-			return false;
-		if (offset - b.offset <= b.size && length <= b.size - (offset - b.offset)) {
-			if (b.state != kRgfxBlockLive)
-				return false;
-			b.pins++;
-			*pin = {b.offset, b.serial};
-			return true;
-		}
-	}
-	return false;
+	const int64_t at = rgfxBlockHolding(t, offset, length);
+	if (at < 0)
+		return false;
+	RgfxBlock &b = t.blocks[at];
+	if (b.state != kRgfxBlockLive)
+		return false;
+	b.pins++;
+	*pin = {b.offset, b.serial};
+	return true;
 }
 
 // The context the BLOCK_RELEASE of the block at `offset` names: a shared block's last holder's.

@@ -8,7 +8,8 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::testkit::faults::Fault;
 use reims_vgpu_vulkan::core::testkit::impls::device::{
-    FAKE_LINEAR_ROW_ALIGNMENT, FAKE_MEMORY_HEAPS, FAKE_OWN_MEMORY,
+    COUNTED_QUEUE, FAKE_LINEAR_ROW_ALIGNMENT, FAKE_MEMORY_HEAPS, FAKE_OWN_MEMORY,
+    UNSHARED_QUEUE_WITH_COUNT,
 };
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, HeldCall};
@@ -259,6 +260,39 @@ fn on_vulkan_the_let_go_waits_for_a_callback_blocked_on_the_releasers_lock_only_
     );
     drop(held);
     assert_eq!(let_go(Duration::from_secs(20)), Ok(Ok(true)));
+}
+
+/// Every graphics device on the process's platform holds the rewrite of the degradation counts
+/// ([`CountsRewrite`]), the plain constructor's as the C API's ([`GraphicsDevice::with_platform`]):
+/// one thread while either of two lives, the second sharing the first's, and none once both
+/// dropped, the last drop waiting for its end; a device on a test's platform holds none. It
+/// counts the process's threads, so it holds only where no other test runs in its process:
+/// under nextest, which runs each test in a process of its own, not under `cargo test`
+#[test]
+fn on_vulkan_devices_on_the_process_s_platform_share_one_counts_rewrite_ended_by_the_last_drop() {
+    let config = || GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            raise_interrupt: Some(Arc::new(|_| {})),
+            ..GraphicsCallbacks::default()
+        },
+        window: None,
+        memory_map: None,
+        guest_arch: GuestArch::X86_64,
+        doorbell_pages: false,
+        ..GraphicsConfig::default()
+    };
+    assert_eq!(counts_rewrite_threads(), 0);
+    let tests = GraphicsDevice::with_platform(crate::rt_test_end::platform(), config()).unwrap();
+    assert_eq!(counts_rewrite_threads(), 0);
+    let first = GraphicsDevice::new(config()).unwrap();
+    assert_eq!(counts_rewrite_threads(), 1);
+    let second = GraphicsDevice::new(config()).unwrap();
+    assert_eq!(counts_rewrite_threads(), 1);
+    drop(first);
+    assert_eq!(counts_rewrite_threads(), 1);
+    drop(second);
+    assert_eq!(counts_rewrite_threads(), 0);
+    drop(tests);
 }
 
 /// The host screen's rate in thousandths of a hertz, rounded; 60 Hz for a rate that is none
@@ -3358,8 +3392,8 @@ fn a_reset_shows_the_scanout_in_place_of_the_surface_shown() {
 
 /// With a host that keeps no dirty log of the scanout (no `scanout_written`, as a host built
 /// before it gives none), each refresh while the window shows the guest's scanout asks it to draw
-/// the scanout again, as the guest may have written it since; before the guest sets one, a
-/// refresh asks for nothing
+/// the scanout again, as the guest may have written it since, at most 60 times a second (each
+/// refresh at the window's 60 Hz here); before the guest sets one, a refresh asks for nothing
 #[test]
 fn a_refresh_draws_the_scanout_again_while_no_surface_shows() {
     let (device, _platform) = windowed();
@@ -4496,22 +4530,21 @@ fn create_queue_flagged(
     let mut create = queue_create(context, n, rings.0, rings.1, data, 0);
     let tail = RgfxQueueCreateFlags {
         flags,
-        reserved_04: 0,
+        max_command_buffer_count: 0,
     };
     create.extend_from_slice(tail.as_bytes());
     answered(device, guest, create)
 }
 
-/// The platform's queue creators' calls, newest last, once `count` of them were made
-/// ([`PATIENCE`] polls at most): each queue's handle is made on its service thread, after its
-/// create is answered.
+/// The platform's queue creators' calls for the guest's queues, each made with its count, newest
+/// last, once `count` of them were made ([`PATIENCE`] polls at most): each queue's handle is made
+/// on its service thread, after its create is answered.
 fn queue_calls(platform: &FakePlatform, count: usize) -> Vec<&'static str> {
-    use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
     let made = || -> Vec<&'static str> {
         let calls = platform.call_log().calls();
         let creators = calls.iter().map(|c| c.sel);
         creators
-            .filter(|&sel| sel == "newCommandQueue" || sel == UNSHARED_QUEUE)
+            .filter(|&sel| sel == COUNTED_QUEUE || sel == UNSHARED_QUEUE_WITH_COUNT)
             .collect()
     };
     eventually(|| made().len() >= count);
@@ -4519,11 +4552,11 @@ fn queue_calls(platform: &FakePlatform, count: usize) -> Vec<&'static str> {
 }
 
 /// Where the kext took `UNSHARED_QUEUES`, a `QUEUE_CREATE` flagged `RGFX_QUEUE_UNSHARED` is made
-/// on the platform's unshared queue, and one with no flag on its plain `newCommandQueue`. Where it
-/// did not take the feature, a flagged create is refused and the platform makes no queue for it.
+/// on the platform's unshared queue, and one with no flag on its plain one, each with its count.
+/// Where it did not take the feature, a flagged create is refused and the platform makes no queue
+/// for it.
 #[test]
 fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
-    use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
     const RING_DATA: u32 = 0x1_0000;
     let rings = |n: u64| {
         let at = RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * 0x4_0000;
@@ -4544,18 +4577,13 @@ fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
         create_queue_flagged(&device, guest, (1, n), rings(n), RING_DATA, flags)
     };
     assert_eq!(flagged(&mut guest, 1, RGFX_QUEUE_UNSHARED), RGFX_STATUS_OK);
-    assert_eq!(queue_calls(&platform, 1), [UNSHARED_QUEUE]);
-    let plain = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
-    assert_eq!(plain, RGFX_STATUS_OK);
-    assert_eq!(
-        queue_calls(&platform, 2),
-        [UNSHARED_QUEUE, "newCommandQueue"]
-    );
+    let (apart, plain) = (UNSHARED_QUEUE_WITH_COUNT, COUNTED_QUEUE);
+    assert_eq!(queue_calls(&platform, 1), [apart]);
+    let made = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
+    assert_eq!(made, RGFX_STATUS_OK);
+    assert_eq!(queue_calls(&platform, 2), [apart, plain]);
     assert_eq!(flagged(&mut guest, 3, 0), RGFX_STATUS_OK);
-    assert_eq!(
-        queue_calls(&platform, 3),
-        [UNSHARED_QUEUE, "newCommandQueue", "newCommandQueue"]
-    );
+    assert_eq!(queue_calls(&platform, 3), [apart, plain, plain]);
 
     // A kext that did not take the feature.
     let (device, platform) = headless_on(&raised);
@@ -4570,9 +4598,9 @@ fn a_queue_the_kext_asks_unshared_is_the_platforms_unshared_queue() {
         RGFX_QUEUE_UNSHARED,
     );
     assert_eq!(refused, RGFX_STATUS_INVALID_ARGUMENT);
-    let plain = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
-    assert_eq!(plain, RGFX_STATUS_OK);
-    assert_eq!(queue_calls(&platform, 1), ["newCommandQueue"]);
+    let made = create_queue(&device, &mut guest, 1, 2, rings(2), RING_DATA, 0);
+    assert_eq!(made, RGFX_STATUS_OK);
+    assert_eq!(queue_calls(&platform, 1), [COUNTED_QUEUE]);
 }
 
 /// Ring 0 is carried out while a command buffer's walk is in flight on a queue: a sampler create
@@ -5621,7 +5649,7 @@ fn a_queue_s_buffers_are_waited_for_before_its_handle_is_made() {
 
     let sels = platform.call_log().sels_since(made);
     assert!(
-        !sels.contains(&"newCommandQueue"),
+        !sels.contains(&COUNTED_QUEUE),
         "the new queue's handle was made: {sels:?}"
     );
 
@@ -5787,13 +5815,13 @@ fn every_buffer_behind_a_held_walk_is_walked_beside_it_and_committed_in_turn() {
     }
 }
 
-/// A queue's lane holds [`decode::LANE_MOST`] threads at most, whatever count the guest's queue
-/// was made with (`QUEUE_CREATE` carries none): of the buffers sent behind a held walk, the
-/// first `LANE_MOST - 1` are walked beside it and the rest wait to start, and all are committed in
-/// the order they came, once the held one is
+/// A queue's lane holds as many threads at most as the guest's queue holds command buffers,
+/// [`decode::DEFAULT_LANE_MOST`] for a queue whose `QUEUE_CREATE` carries no count: of the buffers
+/// sent behind a held walk, the first `DEFAULT_LANE_MOST - 1` are walked beside it and the rest
+/// wait to start, and all are committed in the order they came, once the held one is
 #[test]
 fn a_queue_s_buffers_past_its_lane_s_most_threads_wait_to_start_and_commit_in_turn() {
-    const WALKED: u64 = decode::LANE_MOST as u64 - 1;
+    const WALKED: u64 = decode::DEFAULT_LANE_MOST as u64 - 1;
     const BEHIND: u64 = WALKED + 8;
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform, _guest, mut ring) = one_queue(&raised);
@@ -10274,6 +10302,56 @@ fn a_present_waits_for_the_command_buffer_that_wrote_its_surface() {
     assert_eq!(device.control.pool.favoured(), None);
 }
 
+/// The host's summary counts a present at the end of the window's first draw of its surface: the
+/// time from its take to that end, and from its show to it, on the platform's clock. A second
+/// draw of the surface counts nothing more
+#[test]
+fn the_summary_counts_a_present_at_its_first_draw_s_end() {
+    use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
+    summary::count_presents();
+    drop(summary::take_draws());
+    let (device, platform) = windowed();
+    let (draw, drawable) = windowed_draw(&device, &platform, 64, 32);
+    // The display's window draws its presents, as one with a sink does: the testkit's platform
+    // gives none, and a display with no window to draw a present answers it at its show.
+    *device.control.presented[0].window.lock() = Some(device.window_of(0).expect("a window"));
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    let world = platform.world();
+    let ms = Duration::from_millis;
+    // Taken now; its writer, buffer 5, finishes 3 ms on, and the surface shows.
+    ring.publish(command_buffer_at(obj(1, 1), 100, 4));
+    ring.publish(command_buffer_at(obj(1, 1), 101, 5));
+    write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 5)]);
+    guest.send(&device, present_surface(0x77));
+    presents_waiting(&device, 1);
+    device.mmio_write(RGFX_REG_DOORBELL.into(), SUBMIT as u32);
+    let ids = committed(&platform, 2);
+    world.clock.advance(ms(3));
+    let done = |id| world.complete(id, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller);
+    assert!(done(ids[0]) && done(ids[1]));
+    presents_waiting(&device, 0);
+    assert_eq!(shown_width(&device), Some(64));
+
+    // The window draws it, the draw ending 5 ms after the show, then draws it again.
+    let whole = reims_vgpu_window::PixelRect {
+        x: 0,
+        y: 0,
+        width: 64,
+        height: 32,
+    };
+    let draw_ending_in = |wait| {
+        let (command_buffer, presents) = draw.encode(&drawable, whole, None, None).unwrap();
+        presents.after(&command_buffer);
+        no_catch(command_buffer.commit(OnFault::Die));
+        world.clock.advance(wait);
+        assert!(done(command_buffer.id()));
+        summary::take_draws()
+    };
+    assert_eq!(draw_ending_in(ms(5)), [[8_000_000, 5_000_000]]);
+    let again = draw_ending_in(ms(2));
+    assert!(again.is_empty(), "a second draw counted {again:?}");
+}
+
 /// A present shown late logs, at debug on the presents' timing target, its writer that finished
 /// last after its take: the buffer's queue, context and seqno, when the host first saw it, when
 /// its walk began and its commit returned, when the GPU ran it, as the platform says, whole, when
@@ -10429,7 +10507,7 @@ fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
     // queue's handle made.
     carried_out_of(&device, &mut guest, 1);
     let log = platform.call_log();
-    assert!(eventually(|| log.count("newCommandQueue") == 1));
+    assert!(eventually(|| log.count(COUNTED_QUEUE) == 1));
 
     // Process 1's second queue, answered while its service thread waits for the process's no-copy
     // buffer before it hands the create to the host.
@@ -10457,7 +10535,7 @@ fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
     assert_eq!(device.control.presents.waiting(), 1);
     assert!(quiet(&guest), "answered before it was shown");
     assert_eq!(
-        log.count("newCommandQueue"),
+        log.count(COUNTED_QUEUE),
         1,
         "the new queue's handle was made"
     );
@@ -10466,7 +10544,7 @@ fn a_present_waits_for_a_writer_of_a_queue_whose_handle_is_not_yet_made() {
     // once the buffer finishes the surface shows and the present is answered.
     drop(held);
     let ids = committed(&platform, 1);
-    assert_eq!(log.count("newCommandQueue"), 2);
+    assert_eq!(log.count(COUNTED_QUEUE), 2);
     presents_waiting(&device, 1);
     assert!(world.complete(
         ids[0],
@@ -11030,12 +11108,14 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     let sixteen = page == 16384;
     let want = if sixteen { 0 } else { in_place };
     let base = RGFX_FEATURE_CB_SUBMITTED
+        | RGFX_FEATURE_QUIET_SCHEDULED
         | RGFX_FEATURE_SURFACE_ORDER
         | RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS
         | RGFX_FEATURE_UNSHARED_QUEUES
         | RGFX_FEATURE_SUBMIT_ROOM
         | RGFX_FEATURE_ICB_SLOTS
         | RGFX_FEATURE_COMMIT_ORDER
+        | RGFX_FEATURE_QUEUE_BARRIER
         | RGFX_FEATURE_HOST_TIME
         | RGFX_FEATURE_MANAGED_TEXTURE_SLABS
         | RGFX_FEATURE_MANAGED_BUFFER_SLABS
@@ -11047,12 +11127,14 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     assert_eq!(
         device.mmio_read(RGFX_REG_FEATURES_LO.into()),
         want | RGFX_FEATURE_CB_SUBMITTED
+            | RGFX_FEATURE_QUIET_SCHEDULED
             | RGFX_FEATURE_SURFACE_ORDER
             | RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS
             | RGFX_FEATURE_UNSHARED_QUEUES
             | RGFX_FEATURE_SUBMIT_ROOM
             | RGFX_FEATURE_ICB_SLOTS
             | RGFX_FEATURE_COMMIT_ORDER
+            | RGFX_FEATURE_QUEUE_BARRIER
             | RGFX_FEATURE_HOST_TIME
             | RGFX_FEATURE_MANAGED_TEXTURE_SLABS
             | RGFX_FEATURE_MANAGED_BUFFER_SLABS
@@ -11165,12 +11247,14 @@ fn a_memory_map_gives_the_surface_pages_feature_on_a_guest_sized_page() {
     assert_eq!(
         device.mmio_read(RGFX_REG_FEATURES_LO.into()),
         RGFX_FEATURE_CB_SUBMITTED
+            | RGFX_FEATURE_QUIET_SCHEDULED
             | RGFX_FEATURE_SURFACE_ORDER
             | RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS
             | RGFX_FEATURE_UNSHARED_QUEUES
             | RGFX_FEATURE_SUBMIT_ROOM
             | RGFX_FEATURE_ICB_SLOTS
             | RGFX_FEATURE_COMMIT_ORDER
+            | RGFX_FEATURE_QUEUE_BARRIER
             | RGFX_FEATURE_HOST_TIME
             | RGFX_FEATURE_MANAGED_TEXTURE_SLABS
             | RGFX_FEATURE_MANAGED_BUFFER_SLABS
@@ -13430,6 +13514,87 @@ fn creates_over_pages_after_take(take: impl FnOnce(u32) -> u32, hold: bool) -> (
     assert!(objects_become(&device, 5), "every object made");
     assert_eq!(counted(CREATES_ANSWERED) - was, if hold { 2 } else { 0 });
     (offered, taken)
+}
+
+/// Where the driver took the hold, a `TEXTURE_FROM_BUFFER` over a pages buffer whose texture the
+/// platform refuses (nil) is answered by a `COMPLETE` of `REFUSED`, counted, so the guest's create
+/// answers nil, as Metal answers a texture it does not make: never a copy or a death. The id stands
+/// refused until its destroy, and the next such create, made, is answered `OK`
+#[test]
+fn a_texture_over_a_pages_buffer_the_platform_refuses_is_answered_refused() {
+    use crate::graphics::decode::{CREATES_ANSWERED, CREATES_ANSWERED_REFUSED};
+    use decode::refused::Cause;
+    let counted = |code: &str| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let (device, platform, _ram, page) =
+        surface_device_taking_ext(8, 0, None, |_| RGFX_FEATURE_EXT_SURFACE_HOLD);
+    assert!(
+        device.control.decoder().surface_hold_taken(),
+        "the hold taken"
+    );
+    let mut guest = Guest::new(&device);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, resource_id_chunk(1, 0));
+    let mut pages = surface_pages(&device, page, &[(5, 2), (1, 1)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(&device, pages);
+    let pages_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
+    assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
+    device.control.decoder().flush_surfaces();
+    guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
+    let (answered, refused) = (counted(CREATES_ANSWERED), counted(CREATES_ANSWERED_REFUSED));
+
+    let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
+    let desc = RgfxTextureDescriptor {
+        width: 16,
+        height: 16,
+        ..create.desc
+    };
+    let over = |obj_id, resource_id| {
+        let mut over = RgfxTextureFromBuffer::read_from_bytes(&texture_from_buffer(
+            obj_id,
+            resource_id,
+            obj(1, 11),
+        ))
+        .unwrap();
+        over.desc = desc;
+        over.as_bytes().to_vec()
+    };
+    // The platform's first texture over a buffer is nil.
+    (platform.faults()).at(
+        "MTLBuffer",
+        "newTextureWithDescriptor:offset:bytesPerRow:",
+        0,
+        Fault::Nil,
+    );
+    guest.send(&device, over(obj(1, 12), 1));
+    let refused_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the refused create's answer"));
+    assert_eq!(answer, (refused_seqno, RGFX_STATUS_REFUSED));
+    assert_eq!(counted(CREATES_ANSWERED_REFUSED) - refused, 1);
+    assert_eq!(
+        device.decoder_refused_causes(),
+        [(obj(1, 12), Cause::Other)],
+        "the id stands refused"
+    );
+    // The next is made, and answered OK.
+    guest.send(&device, over(obj(1, 13), 2));
+    let made_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the made create's answer"));
+    assert_eq!(answer, (made_seqno, RGFX_STATUS_OK));
+    assert_eq!(counted(CREATES_ANSWERED) - answered, 2);
+    assert_eq!(counted(CREATES_ANSWERED_REFUSED) - refused, 1);
+    assert!(guest.quiet_for(50), "nothing more answered");
 }
 
 /// Two `BUFFER_OVER_PAGES` over one pages block, as the guest sends for two no-copy buffers over
@@ -17167,6 +17332,107 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
         .collect();
     assert_eq!(refused.len(), 1, "{lines:?}");
     assert!(refused[0].contains("1 GPU object"), "{lines:?}");
+}
+
+/// Every host offers `QUEUE_BARRIER` in `FEATURES_LO`, and the guest's driver takes it or not: a
+/// `DRIVER_FEATURES_LO` write of the offer reads back with it, and one of the offer without it, as
+/// a kext built before the feature writes, reads back without it.
+#[test]
+fn queue_barrier_is_offered_and_taken_only_where_written() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let device = headless(&raised);
+    let offered = device.mmio_read(RGFX_REG_FEATURES_LO.into());
+    assert_ne!(offered & RGFX_FEATURE_QUEUE_BARRIER, 0);
+    for wanted in [offered, offered & !RGFX_FEATURE_QUEUE_BARRIER] {
+        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+        device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), wanted);
+        let taken = device.mmio_read(RGFX_REG_DRIVER_FEATURES_LO.into());
+        assert_eq!(
+            taken & RGFX_FEATURE_QUEUE_BARRIER,
+            wanted & RGFX_FEATURE_QUEUE_BARRIER,
+            "{wanted:#x} written"
+        );
+    }
+}
+
+/// A snapshot's load takes the driver features the saving device's guest took: a device made as
+/// it was loads a snapshot whose guest took nothing, and one whose guest took every feature
+/// offered (`QUEUE_BARRIER` among them), and reads back what was taken. A snapshot whose guest
+/// took a feature the device does not offer (`MULTI_DISPLAY`, which a device of one display does
+/// not) is refused as not this device's, with one error line naming the bit and the device as it
+/// was: nothing taken, nothing quiesced.
+#[test]
+fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not_offer() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let raised = Arc::new(AtomicU32::new(0));
+    let taken = |device: &GraphicsDevice<FakePlatform>| {
+        let lo = device.mmio_read(RGFX_REG_DRIVER_FEATURES_LO.into());
+        let hi = device.mmio_read(RGFX_REG_DRIVER_FEATURES_HI.into());
+        let ext = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
+        (u64::from(lo) | (u64::from(hi) << 32), ext)
+    };
+    let saved = |take_all: bool| {
+        let saver = headless(&raised);
+        saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+        if take_all {
+            for (offer, take) in [
+                (RGFX_REG_FEATURES_LO, RGFX_REG_DRIVER_FEATURES_LO),
+                (RGFX_REG_FEATURES_HI, RGFX_REG_DRIVER_FEATURES_HI),
+                (RGFX_REG_FEATURES_EXT, RGFX_REG_DRIVER_FEATURES_EXT),
+            ] {
+                saver.mmio_write(take.into(), saver.mmio_read(offer.into()));
+            }
+        }
+        saver.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+        (saver.snapshot_save().unwrap(), taken(&saver))
+    };
+
+    let (none, none_taken) = saved(false);
+    assert_eq!(none_taken, (0, 0));
+    let loader = headless(&raised);
+    assert_eq!(loader.snapshot_load(&none), Ok(()));
+    assert_eq!(taken(&loader), (0, 0));
+
+    let (all, all_taken) = saved(true);
+    let loader = headless(&raised);
+    assert_eq!(loader.snapshot_load(&all), Ok(()));
+    assert_eq!(taken(&loader), all_taken);
+
+    let mut snap = snapshot::VgpuSnapshot::decode(&all).unwrap();
+    let mut dev_slice: &[u8] = &snap.device_snapshot;
+    let mut dev_snap =
+        reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice).unwrap();
+    dev_snap.driver_features |= RGFX_FEATURE_MULTI_DISPLAY;
+    snap.device_snapshot.clear();
+    dev_snap.encode(&mut snap.device_snapshot);
+    let loader = headless(&raised);
+    let offered_hi = loader.mmio_read(RGFX_REG_FEATURES_HI.into());
+    assert_eq!(
+        (u64::from(offered_hi) << 32) & RGFX_FEATURE_MULTI_DISPLAY,
+        0
+    );
+    let refused = loader.snapshot_load(&snap.encode());
+    logging::clear_hook();
+    assert_eq!(refused, Err(Error::InvalidArgument));
+    assert!(!loader.device.is_quiesced());
+    assert_eq!(taken(&loader), (0, 0));
+    let lines = lines.lock().clone();
+    let refusals: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains("snapshot load refused"))
+        .collect();
+    assert_eq!(refusals.len(), 1, "{lines:?}");
+    assert!(
+        refusals[0].contains(&format!("{RGFX_FEATURE_MULTI_DISPLAY:#x}")),
+        "{lines:?}"
+    );
+    assert_ne!(all_taken.0 & u64::from(RGFX_FEATURE_QUEUE_BARRIER), 0);
 }
 
 /// A snapshot's check gives the save's refusal of a device whose guest holds a GPU object, with

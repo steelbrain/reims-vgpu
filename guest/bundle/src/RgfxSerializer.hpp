@@ -246,6 +246,30 @@ static_assert(offsetof(RgfxSurfaceTextureMessage, facts) == RGFX_SURFACE_FACTS_O
               "the facts follow the struct, where the host reads them");
 static_assert(sizeof(RgfxSurfaceTextureMessage) % 8 == 0, "a ring message is whole words");
 
+/// A `TEXTURE_FROM_BUFFER` as the bundle sends it where the kext took TEXTURE_CREATOR: the
+/// struct, then the texture's creator at RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET.
+struct RgfxCreatorTextureMessage {
+	RgfxTextureFromBuffer texture;
+	RgfxTextureFromBufferCreator creator;
+};
+
+static_assert(offsetof(RgfxCreatorTextureMessage, creator) ==
+                  RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET,
+              "the creator follows the struct, where the host reads it");
+static_assert(sizeof(RgfxCreatorTextureMessage) % 8 == 0, "a ring message is whole words");
+
+/// A `TEXTURE_DID_MODIFY_DATA` as the bundle sends it where the kext took TEXTURE_CREATOR: the
+/// struct, then its cause at RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET.
+struct RgfxModifiedTextureMessage {
+	RgfxTextureDidModifyData modified;
+	RgfxTextureDidModifyDataCause cause;
+};
+
+static_assert(offsetof(RgfxModifiedTextureMessage, cause) ==
+                  RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET,
+              "the cause follows the struct, where the host reads it");
+static_assert(sizeof(RgfxModifiedTextureMessage) % 8 == 0, "a ring message is whole words");
+
 /// What one flushIcbWrites() posted: its ICB_WRITE messages, their bytes, and how long their
 /// posts took, in nanoseconds.
 struct RgfxIcbFlush {
@@ -265,6 +289,8 @@ struct RgfxCreated {
 	/// at its CPU copy's (createManagedBuffer, managedAtCopy), which goes back with the copy, never
 	/// through this answer (refused, releaseAddress).
 	bool sharesAddress = false;
+	/// A queue's (createQueue): the RGFX_QUEUE_* flags the kext granted it, 0 for none.
+	uint32_t queueFlags = 0;
 };
 
 /// A rasterization rate map's descriptor (MTLRasterizationRateMapDescriptor) as RATE_MAP_CREATE
@@ -354,15 +380,21 @@ public:
 
 	/// A command queue and its ring pair. The ring offsets, sizes, priority and
 	/// vector are the caller's (the region allocator that places the rings is a
-	/// later piece); the queue's own ObjId is picked here.
+	/// later piece); the queue's own ObjId is picked here. `max_command_buffer_count`
+	/// is the count of command buffers the queue holds made and not completed (its
+	/// maxCommandBufferCount, 1 or more), which the opener hands the kext.
 	RgfxCreated createQueue(uint64_t submit_offset, uint64_t complete_offset,
 	                        uint32_t submit_data_size, uint32_t complete_data_size,
-	                        uint32_t priority, uint32_t vector);
+	                        uint32_t priority, uint32_t vector, uint32_t max_command_buffer_count);
 
 	/// Where queues open: `open` hands the device the queue a createQueue() describes (the
-	/// accelerator kext's QUEUE_CREATE), and answers whether the device took it. With one
-	/// set, createQueue() posts nothing on the ring. Called with `context`.
-	typedef bool (*QueueOpenFn)(void *context, const RgfxQueueCreate &queue);
+	/// accelerator kext's QUEUE_CREATE), with its count, and answers whether the device took
+	/// it, writing the RGFX_QUEUE_* flags the kext granted the queue to `granted` (0 for none).
+	/// With one set, createQueue() posts nothing on the ring; with none, it posts the create
+	/// alone, with no count and no flag, as a kext that did not take QUEUE_COUNT does. Called
+	/// with `context`.
+	typedef bool (*QueueOpenFn)(void *context, const RgfxQueueCreate &queue,
+	                            uint32_t maxCommandBufferCount, uint32_t *granted);
 	void setQueueOpener(QueueOpenFn open, void *context);
 
 	/// Where queues close: `close` hands the device the end of the queue `obj_id` (the
@@ -404,6 +436,13 @@ public:
 	/// RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA. Set once, before the first texture; off by default.
 	void setCarriesTextureDidModifyData(bool carries) { m_textureDidModifyData = carries; }
 	bool carriesTextureDidModifyData() const { return m_textureDidModifyData; }
+	/// Whether a texture over a buffer names its creator (createTextureFromBuffer's
+	/// RgfxTextureFromBufferCreator), and a TEXTURE_DID_MODIFY_DATA its cause
+	/// (textureDidModifyData's RgfxTextureDidModifyDataCause), for every texture the tiled creator
+	/// made: the kext took RGFX_FEATURE_EXT_TEXTURE_CREATOR (kRgfxKextFeatureTextureCreator). Set
+	/// once, before the first texture; off by default, and then each message goes as before it.
+	void setCarriesTextureCreator(bool carries) { m_textureCreator = carries; }
+	bool carriesTextureCreator() const { return m_textureCreator; }
 	/// Whether the host hears of a no-copy buffer's identity leaving with no message
 	/// (bufferEscaped): the host took RGFX_FEATURE_BUFFER_ESCAPED. Set once, before the first
 	/// buffer; off by default, and then no buffer notes its escape (RgfxBuffer.h, RgfxNoteEscape).
@@ -513,7 +552,9 @@ public:
 	// --- buffers --------------------------------------------------------------
 
 	/// A device buffer of `length` bytes at a picked GPU address, in a Private block where the
-	/// process takes them (RgfxIdSpace::allocPrivateAddress).
+	/// process takes them (RgfxIdSpace::allocPrivateAddress). With no address left it is no
+	/// object, posting and holding nothing. No one waits for it: held where the control ring
+	/// batches, as createBufferAtOffset's buffer is, and `seqno` is 0.
 	RgfxCreated createBuffer(uint64_t length, uint32_t options,
 	                         uint64_t align = kDefaultAddressAlign);
 
@@ -606,12 +647,14 @@ public:
 	/// False where the message was neither held nor posted: it waits (postWaitingWrites).
 	bool bufferDidModifyRange(RgfxObjId buffer, uint64_t location, uint64_t length);
 
-	/// The process changed the bytes texture `texture` lies over (`didModifyData`, SPI): a
+	/// The process changed the bytes texture `texture` lies over (`didModifyData`, SPI, or a
+	/// `replaceRegion:` of its level 0, as `cause` says, with the texture's creator): a
 	/// mipmapped texture over a buffer takes them again at its next use in a command buffer
-	/// committed after it. False where the message was not posted, when it waits
-	/// (postWaitingWrites), and where the host does not carry it (carriesTextureDidModifyData),
-	/// which posts nothing.
-	bool textureDidModifyData(RgfxObjId texture);
+	/// committed after it. `cause` follows the message where the kext took TEXTURE_CREATOR
+	/// (carriesTextureCreator), and none otherwise. False where the message was not posted, when
+	/// it waits (postWaitingWrites), and where the host does not carry it
+	/// (carriesTextureDidModifyData), which posts nothing.
+	bool textureDidModifyData(RgfxObjId texture, const RgfxTextureDidModifyDataCause &cause);
 
 	/// The identity of buffer `buffer`, a no-copy buffer the host reads in place, leaves the
 	/// process's Metal with no message, by the act `kind` (RGFX_BUFFER_ESCAPED_*): a message no one
@@ -668,11 +711,18 @@ public:
 	RgfxCreated createTextureView(const RgfxTextureView &view);
 
 	/// A texture of shape `desc` over the buffer `buffer` from `offset`, each row
-	/// `bytes_per_row` apart. A resource id is picked. `answered` (a buffer over pages a
-	/// BUFFER_OVER_PAGES made) posts it through the control ring's answered route, which returns
-	/// once the device made it, where the route has one (RgfxRingWriter::tryPostAnswered).
+	/// `bytes_per_row` apart, made by the guest's creator `creator` names, which follows the
+	/// message where the kext took TEXTURE_CREATOR (carriesTextureCreator,
+	/// RgfxCreatorTextureMessage), and none otherwise. A resource id is picked. `answered` (a
+	/// buffer over pages a BUFFER_OVER_PAGES made) posts it through the control ring's answered
+	/// route, which returns once the device made it, where the route has one
+	/// (RgfxRingWriter::tryPostAnswered): `status` is then its COMPLETE's, RGFX_STATUS_OK where
+	/// the device made it and RGFX_STATUS_REFUSED where it did not, or kRgfxNoAnswer where none
+	/// came back. Posted unanswered, `status` stays RGFX_STATUS_OK.
 	RgfxCreated createTextureFromBuffer(RgfxObjId buffer, uint64_t offset, uint64_t bytes_per_row,
-	                                    const RgfxTextureDescriptor &desc, bool answered = false);
+	                                    const RgfxTextureDescriptor &desc,
+	                                    const RgfxTextureFromBufferCreator &creator,
+	                                    bool answered = false);
 
 	/// A texture of shape `desc` that other processes may open by its handle
 	/// (RGFX_CMD_SHARED_TEXTURE_CREATE, newSharedTextureWithDescriptor:): the host makes its
@@ -1013,6 +1063,7 @@ private:
 	EventTakeFn m_eventTake = nullptr;
 	bool m_privateRenderState = false;
 	bool m_textureDidModifyData = false;
+	bool m_textureCreator = false;
 	bool m_bufferEscaped = false;
 	bool m_rateMaps = false;
 	bool m_functionPointers = false;

@@ -88,9 +88,32 @@ int main()
 	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE) &
 	       RGFX_FEATURE_EXT_STOP_REQUEST) == 0,
 	      "an older host's offer: no stop request taken");
+	// The queue's count (bit 6), taken where offered by both kexts: each queue's create then
+	// carries the count of command buffers the bundle holds it to (RgfxFeatures.hpp,
+	// rgfxQueueTail). A host from before it offers no bit 6, so this kext sends it no count.
+	check(RGFX_FEATURE_EXT_QUEUE_COUNT == (1u << 6), "the queue's count is bit 6");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_QUEUE_COUNT) == RGFX_FEATURE_EXT_QUEUE_COUNT,
+	      "the queue's count taken where offered, by both kexts");
+	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
+	                             RGFX_FEATURE_EXT_STOP_REQUEST) &
+	       RGFX_FEATURE_EXT_QUEUE_COUNT) == 0,
+	      "an older host's offer: no queue count taken");
+	// The creator (bit 7), taken where offered by both kexts: the bundle then names each texture
+	// over a buffer's creator and tells the host every tiled texture's changes
+	// (rgfxCreatorKextWord). A host from before it offers no bit 7, so this kext sends what it
+	// sent before.
+	check(RGFX_FEATURE_EXT_TEXTURE_CREATOR == (1u << 7), "the creator is bit 7");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_TEXTURE_CREATOR) ==
+	          RGFX_FEATURE_EXT_TEXTURE_CREATOR,
+	      "the creator taken where offered, by both kexts");
+	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
+	                             RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT) &
+	       RGFX_FEATURE_EXT_TEXTURE_CREATOR) == 0,
+	      "an older host's offer: no creator taken");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
-	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST)),
+	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST) |
+	           RGFX_FEATURE_EXT_QUEUE_COUNT | RGFX_FEATURE_EXT_TEXTURE_CREATOR),
 	      "no unknown bit taken");
 	// Displays connected or not (bit 4): the x86-64 kext takes it only where BAR 5 maps the
 	// scanouts' whole span, where the displays after display 0 then scan out; the arm64e kext
@@ -138,6 +161,14 @@ int main()
 	check(rgfxHoldKextWord(0, RGFX_FEATURE_EXT_SURFACE_HOLD) == kRgfxKextFeatureAnsweredCreates,
 	      "taken: answered");
 	check(rgfxHoldKextWord(kRgfxKextFeatureAnsweredCreates, 0) == 0, "not taken: none");
+
+	// The kext's word: the creator only where TEXTURE_CREATOR was taken, the rest kept.
+	check(rgfxCreatorKextWord(kRgfxKextFeaturePagesBlock, RGFX_FEATURE_EXT_TEXTURE_CREATOR) ==
+	          (kRgfxKextFeaturePagesBlock | kRgfxKextFeatureTextureCreator),
+	      "taken: the creator");
+	check(rgfxCreatorKextWord(kRgfxKextFeaturePagesBlock | kRgfxKextFeatureTextureCreator,
+	                          RGFX_FEATURE_EXT_QUEUE_COUNT) == kRgfxKextFeaturePagesBlock,
+	      "not taken: no creator");
 
 	// The flag: a texture over a buffer, where the kext took the hold.
 	check(rgfxSubmitAnsweredAdmitted(RGFX_CMD_TEXTURE_FROM_BUFFER, true), "a texture over a buffer");

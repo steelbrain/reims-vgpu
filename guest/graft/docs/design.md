@@ -204,7 +204,7 @@ serialized. Graft refuses the routes when:
 
 - the named policy is not one Graft shadows, or one call's routes do not all
   name the same policy;
-- an operation is not one of the three, is named twice, or is already routed on
+- an operation is not one of the four, is named twice, or is already routed on
   that policy by an earlier client, which the refusal names. One operation of a
   policy belongs to one client for the boot, so every callable original Graft
   hands back is the policy's own function;

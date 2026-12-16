@@ -7,15 +7,17 @@ overview.
 
 ## The runtime and the locks
 
-- **`runtime`**: the threads and the clock the video code runs on, a `Runtime` of three calls
-  (a thread's start, the monotonic clock's time, one timed wait). The library's is its
+- **`runtime`**: the threads and the clock the video code runs on, a `Runtime` of four calls
+  (a thread's start, the monotonic clock's time, one timed wait, one sleep). The library's is its
   platform's (reims-vgpu's `video/runtime.rs`, `PlatformRuntime`): a thread is a worker of the
   platform's, named as the video code asks and marked as the library's, so that a panic on it ends
   the process at once, and every bound is kept on the platform's monotonic clock, which a test
   makes virtual. `StdRuntime` is std's threads and clock, for the examples; the hardware
   tests of both arms run on it with an exit gate of their own (`vaapi::gated`), as the host's
   runtime has one. A `Bell` is the one place the video code waits on a condition variable with a
-  deadline.
+  deadline. A poll's pause (`poll_until`, below) is the runtime's sleep (`sleep_until`), on the
+  library's runtime the platform clock's, not a timed wait: on Windows `parking_lot`'s timed wait
+  rounds its timeout up to whole milliseconds, and a poll's first 50 ms pause 100 µs at a time.
 - **`sync`**: the locks, `parking_lot`'s, the types `reims_vgpu_vulkan::core::sync` re-exports.
 
 ## A guest surface's memory

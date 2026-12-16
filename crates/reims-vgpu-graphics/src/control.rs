@@ -129,11 +129,11 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
     let seqno = message.header.seqno;
     match message.header.r#type {
         RGFX_CMD_QUEUE_CREATE => {
-            let flags = read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
-                .map_or(0, |tail| tail.flags);
+            let tail = read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
+                .unwrap_or_default();
             let status = read::<RgfxQueueCreate>(message)
                 .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
-                    shared.create_queue(&command, flags, epoch)
+                    shared.create_queue(&command, tail, epoch)
                 });
             Some(complete(seqno, status))
         }
@@ -481,6 +481,8 @@ fn set_scanout(shared: &Shared, command: &RgfxSetScanout) -> u32 {
     }
     display.state.lock().scanout = Some(scanout);
     display.screen.scanout(Some(scanout));
+    // Its refreshes show it now: its refresh thread may wait with no timer.
+    display.wake_idle();
     RGFX_STATUS_OK
 }
 
@@ -729,6 +731,8 @@ fn set_vblank(shared: &Shared, command: &RgfxSetVblank) -> u32 {
         return RGFX_STATUS_NO_DISPLAY;
     };
     display.state.lock().vblank = command.enabled != 0;
+    // Its refreshes send them now: its refresh thread may wait with no timer.
+    display.wake_idle();
     RGFX_STATUS_OK
 }
 
@@ -739,6 +743,7 @@ fn set_display_rate(shared: &Shared, command: &RgfxSetDisplayRate) -> u32 {
         return RGFX_STATUS_NO_DISPLAY;
     };
     display.state.lock().rate_mhz = Some(command.refresh_mhz);
+    display.wake_idle();
     RGFX_STATUS_OK
 }
 
@@ -771,6 +776,9 @@ fn set_display_power(shared: &Shared, command: &RgfxSetDisplayPower) -> u32 {
             );
         }
         display.screen.power(!asleep);
+        // Whether its screen shows its scanout may change: its refresh thread may wait with no
+        // timer.
+        display.wake_idle();
     }
     RGFX_STATUS_OK
 }

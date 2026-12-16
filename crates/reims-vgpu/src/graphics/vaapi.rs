@@ -1954,7 +1954,7 @@ impl<P: Platform> VaGuestDecoder<P> {
             Ok(route) => route,
             Err(why) => return Ok(Err(why.clone())),
         };
-        let planes = match GuestTarget::new(&output.layout, output.memory) {
+        let planes = match gather_target(&output.layout, output.memory) {
             Ok(target) => target.planes(),
             Err(why) => return Ok(Err(why)),
         };
@@ -1972,6 +1972,19 @@ impl<P: Platform> VaGuestDecoder<P> {
     ) -> Result<Result<(), String>, VideoError> {
         Ok(Err("this host makes no dma-buf".to_owned()))
     }
+}
+
+/// The target the GPU's gather writes a 4:4:4 picture into (`xyuv`): `layout` over `memory`, each
+/// plane bounded by its last row's samples ([`GuestTarget::of_copies`]), as the gather's kernel
+/// writes each row's samples alone, in whole words its own bound keeps inside the surface
+/// (`gather::gathers`). So a tile right of the surface's first column in its bottom row, whose
+/// chroma's whole last row runs past the surface, is gathered as any picture.
+#[cfg(unix)]
+fn gather_target<'a>(
+    layout: &SurfaceLayout,
+    memory: &'a dyn DeviceMemory,
+) -> Result<GuestTarget<'a>, String> {
+    GuestTarget::of_copies(layout, memory)
 }
 
 /// How the driver's work that `error` failed ended: stopped, for every error but a stall, whose

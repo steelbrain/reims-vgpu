@@ -553,6 +553,8 @@ impl Shared {
             .name(format!("{}-{index}", self.name))
             .spawn(move || {
                 reims_vgpu_vulkan::pacing::name_this_thread();
+                // Long work, off the guest's wake path, maybe started from a thread on it.
+                reims_vgpu_vulkan::os::keep_kernel_slice();
                 work(&shared, index)
             })
             .map(drop)

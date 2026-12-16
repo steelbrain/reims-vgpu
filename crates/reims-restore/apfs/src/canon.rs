@@ -257,6 +257,25 @@ pub struct SealedSet {
 ///
 /// The volume's records or a file's content fail their checks.
 pub fn sealed_set(vol: &crate::Volume, t: u64) -> crate::Result<SealedSet> {
+    sealed_set_until(vol, t, &|| false)
+}
+
+/// The most [`sealed_set_until`] reads of a file's content before it asks again whether to stop.
+const PIECE: usize = 8 << 20;
+
+/// [`sealed_set`], asking `stop` before each file's content is read and between the pieces of at
+/// most 8 MiB (`PIECE`) each read is made in: once it answers yes, nothing more is read, and the
+/// read fails as interrupted ([`std::io::ErrorKind::Interrupted`]). A restore stops its seal this
+/// way at Ctrl-C or SIGTERM.
+///
+/// # Errors
+///
+/// As [`sealed_set`]'s, and the stop.
+pub fn sealed_set_until(
+    vol: &crate::Volume,
+    t: u64,
+    stop: &dyn Fn() -> bool,
+) -> crate::Result<SealedSet> {
     use std::collections::HashMap;
 
     use crate::write::copy::SourceRun;
@@ -325,7 +344,15 @@ pub fn sealed_set(vol: &crate::Volume, t: u64) -> crate::Result<SealedSet> {
         for r in runs {
             let n = r.len as usize;
             if let Some(p) = r.phys {
-                c.read_bytes(p, 0, &mut out[at..at + n])?;
+                let mut done = 0;
+                while done < n {
+                    if stop() {
+                        return Err(stopped());
+                    }
+                    let m = (n - done).min(PIECE);
+                    c.read_bytes(p, done as u64, &mut out[at + done..at + done + m])?;
+                    done += m;
+                }
             }
             at += n;
         }
@@ -391,6 +418,9 @@ pub fn sealed_set(vol: &crate::Volume, t: u64) -> crate::Result<SealedSet> {
     let mut infos: Vec<Record> = Vec::new();
     let empty = Vec::new();
     for &(_, oid, i) in &files {
+        if stop() {
+            return Err(stopped());
+        }
         let ival = &source[i].1;
         let xs: Vec<(Vec<u8>, Vec<u8>)> = xattrs
             .get(&oid)
@@ -458,4 +488,10 @@ pub fn sealed_set(vol: &crate::Volume, t: u64) -> crate::Result<SealedSet> {
         next_doc_id: sb.next_doc_id,
         shared_streams,
     })
+}
+
+/// What a stopped [`sealed_set_until`] fails with.
+fn stopped() -> crate::Error {
+    let e = std::io::Error::new(std::io::ErrorKind::Interrupted, "the read was stopped");
+    crate::Error::Io(e)
 }

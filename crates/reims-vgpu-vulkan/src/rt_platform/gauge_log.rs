@@ -53,10 +53,10 @@
 //!   Private allocations made within a second after such a free of a Private one
 //!   (`private_remade_after_frees`), and the same frees by why each was freed
 //!   (`Metrics::idle_frees_by_cause`, each cause named for its counts line code,
-//!   `idle_frees_passed_over`, `idle_frees_quiet`, `idle_frees_short_of_memory` and
-//!   `idle_frees_spilled`). A VM's process makes one device, so a run's frees are the last line
-//!   of the run less the last line before it (`super::device`'s docs, "Its idle frees and the
-//!   Private memory made again").
+//!   `idle_frees_passed_over`, `idle_frees_quiet`, `idle_frees_short_of_memory`,
+//!   `idle_frees_spilled` and `idle_frees_over_bound`). A VM's process makes one device, so a
+//!   run's frees are the last line of the run less the last line before it (`super::device`'s
+//!   docs, "Its idle frees and the Private memory made again").
 //! - **The Private peak's line.** Each look that writes lines also writes `rt private peak: NAME
 //!   VALUE, ...` ([`peak_line`]) where it rose since the line before: the read of rt's
 //!   gauges that saw the most bytes of the pool's Private allocations over the process's devices
@@ -154,7 +154,13 @@ fn idle_line(m: &rt::Metrics) -> String {
     let remade = m.private_remade_after_frees;
     pairs.push(format!("private_remade_after_frees {remade}"));
     let by = m.idle_frees_by_cause;
-    let causes = [by.passed_over, by.quiet, by.short_of_memory, by.spilled];
+    let causes = [
+        by.passed_over,
+        by.quiet,
+        by.short_of_memory,
+        by.spilled,
+        by.over_bound,
+    ];
     let codes = super::device::IDLE_FREES_BY_CAUSE_CODES;
     pairs.extend(codes.into_iter().zip(causes).map(named));
     format!("rt idle frees: {}", pairs.join(", "))
@@ -415,12 +421,14 @@ mod tests {
         metrics.idle_frees_by_cause.quiet = 6;
         metrics.idle_frees_by_cause.short_of_memory = 3;
         metrics.idle_frees_by_cause.spilled = 1;
+        metrics.idle_frees_by_cause.over_bound = 2;
         assert_eq!(
             idle_line(&metrics),
             "rt idle frees: idle_frees_under_250ms 3, idle_frees_250_275ms 1612, \
              idle_frees_275_350ms 40, idle_frees_350_500ms 7, idle_frees_500ms_1s 2, \
              idle_frees_1s_up 1, private_remade_after_frees 1590, idle_frees_passed_over 1655, \
-             idle_frees_quiet 6, idle_frees_short_of_memory 3, idle_frees_spilled 1"
+             idle_frees_quiet 6, idle_frees_short_of_memory 3, idle_frees_spilled 1, \
+             idle_frees_over_bound 2"
         );
     }
 

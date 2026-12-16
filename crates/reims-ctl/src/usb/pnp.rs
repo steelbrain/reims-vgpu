@@ -372,6 +372,10 @@ mod tests {
             address: 2,
             name: name.into(),
             kinds: vec![],
+            #[cfg(not(windows))]
+            held: false,
+            #[cfg(not(windows))]
+            serial: None,
             #[cfg(windows)]
             openable: true,
             #[cfg(windows)]

@@ -32,6 +32,9 @@ pub struct QueueSnapshot {
     pub create_bytes: Vec<u8>,
     /// Accepted `RGFX_QUEUE_*` flags.
     pub flags: u32,
+    /// The queue's `maxCommandBufferCount` its create carried (`RGFX_QUEUE_COUNT`); 0 where it
+    /// carried none, and in a snapshot of version 2 or before.
+    pub max_command_buffer_count: u32,
     /// Highest message seqno taken off the queue's submission ring.
     pub taken_seqno: u64,
     /// Highest command-buffer seqno taken off the queue's submission ring.
@@ -140,10 +143,17 @@ fn read_vec<T>(
     Some(out)
 }
 
+/// The version [`DeviceSnapshot::encode`] writes. Version 4 is version 3's layout, written by a
+/// host whose guest may have taken `QUEUE_BARRIER` and whose load refuses a snapshot whose guest
+/// took a feature it does not offer
+/// ([`Device::snapshot_unoffered`](crate::Device::snapshot_unoffered)): a host built before it,
+/// which decodes versions 1 to 3 and loads the features as they stand, refuses it by its version.
+pub const DEVICE_SNAPSHOT_VERSION: u32 = 4;
+
 impl DeviceSnapshot {
     /// Encodes this device snapshot into `out`.
     pub fn encode(&self, o: &mut Vec<u8>) {
-        put_u32(o, 2);
+        put_u32(o, DEVICE_SNAPSHOT_VERSION);
         put_u32(o, self.status);
         put_u64(o, self.driver_features);
         put_u32(o, self.driver_features_ext);
@@ -212,6 +222,7 @@ impl DeviceSnapshot {
         for q in &self.queues {
             put_bytes(o, &q.create_bytes);
             put_u32(o, q.flags);
+            put_u32(o, q.max_command_buffer_count);
             put_u64(o, q.taken_seqno);
             put_u64(o, q.taken_buffer_seqno);
             put_u64(o, q.submit_count);
@@ -223,12 +234,12 @@ impl DeviceSnapshot {
     /// Decodes a device snapshot from `i`.
     pub fn decode(i: &mut &[u8]) -> Option<Self> {
         let version = get_u32(i)?;
-        if !matches!(version, 1 | 2) {
+        if !(1..=DEVICE_SNAPSHOT_VERSION).contains(&version) {
             return None;
         }
         let status = get_u32(i)?;
         let driver_features = get_u64(i)?;
-        let driver_features_ext = if version == 2 { get_u32(i)? } else { 0 };
+        let driver_features_ext = if version >= 2 { get_u32(i)? } else { 0 };
         let control_done = get_u64(i)?;
         let control_submit_count = get_u64(i)?;
         let control_submit_broken = get_u8(i)? != 0;
@@ -293,10 +304,11 @@ impl DeviceSnapshot {
                 shared,
             })
         })?;
-        let queues = read_vec(i, 45, |i| {
+        let queues = read_vec(i, if version >= 3 { 49 } else { 45 }, |i| {
             Some(QueueSnapshot {
                 create_bytes: get_bytes(i)?,
                 flags: get_u32(i)?,
+                max_command_buffer_count: if version >= 3 { get_u32(i)? } else { 0 },
                 taken_seqno: get_u64(i)?,
                 taken_buffer_seqno: get_u64(i)?,
                 submit_count: get_u64(i)?,
@@ -328,7 +340,7 @@ mod tests {
 
     #[test]
     fn decode_rejects_oversized_counts_without_allocating() {
-        // The fixed fields in version 2 occupy 53 bytes.
+        // The fixed fields in versions 2 to 4 occupy 53 bytes.
         let mut base = Vec::new();
         let empty = DeviceSnapshot {
             status: 1,
@@ -367,6 +379,84 @@ mod tests {
                 DeviceSnapshot::decode(&mut sl).is_none(),
                 "offset {offset} must fail"
             );
+        }
+    }
+
+    /// A queue's `maxCommandBufferCount` (`RGFX_QUEUE_COUNT`) goes through a snapshot of version
+    /// 3, and a queue of a snapshot of version 2, which carries none, decodes with 0, as a queue
+    /// whose create carried none
+    #[test]
+    fn a_queue_s_count_goes_through_a_snapshot_and_a_version_2_one_has_none() {
+        let queue = QueueSnapshot {
+            create_bytes: vec![7; 56],
+            flags: crate::wire::RGFX_QUEUE_COUNT,
+            max_command_buffer_count: 100,
+            taken_seqno: 9,
+            taken_buffer_seqno: 8,
+            submit_count: 7,
+            submit_broken: false,
+            complete_count: 6,
+        };
+        let device = DeviceSnapshot {
+            status: 1,
+            driver_features: 2,
+            driver_features_ext: crate::wire::RGFX_FEATURE_EXT_QUEUE_COUNT,
+            control_done: 3,
+            control_submit_count: 4,
+            control_submit_broken: false,
+            control_completion_count: 5,
+            vt_ring_count: 6,
+            pages: vec![],
+            displays: vec![],
+            region_blocks: vec![],
+            queues: vec![queue],
+        };
+        let mut bytes = Vec::new();
+        device.encode(&mut bytes);
+        let mut read = bytes.as_slice();
+        assert_eq!(DeviceSnapshot::decode(&mut read), Some(device.clone()));
+        assert!(read.is_empty());
+
+        // Version 2: the same bytes with no count after the queue's flags (the fixed fields' 53
+        // bytes, the four collections' counts, the create's 64-bit length and bytes, the flags).
+        let count_at = 53 + 16 + 8 + 56 + 4;
+        let mut older = bytes.clone();
+        older[..4].copy_from_slice(&2u32.to_le_bytes());
+        older.drain(count_at..count_at + 4);
+        let mut read = older.as_slice();
+        let mut none = device;
+        none.queues[0].max_command_buffer_count = 0;
+        assert_eq!(DeviceSnapshot::decode(&mut read), Some(none));
+        assert!(read.is_empty());
+    }
+
+    /// A snapshot is written as version 4, whose layout is version 3's, so a version 3 snapshot
+    /// decodes as the same device; a version past 4, and 0, are refused.
+    #[test]
+    fn a_snapshot_is_version_4_and_a_version_3_one_decodes_the_same() {
+        let device = DeviceSnapshot {
+            status: 1,
+            driver_features: u64::from(crate::wire::RGFX_FEATURE_QUEUE_BARRIER),
+            driver_features_ext: 0,
+            control_done: 3,
+            control_submit_count: 4,
+            control_submit_broken: false,
+            control_completion_count: 5,
+            vt_ring_count: 6,
+            pages: vec![],
+            displays: vec![],
+            region_blocks: vec![],
+            queues: vec![],
+        };
+        let mut bytes = Vec::new();
+        device.encode(&mut bytes);
+        assert_eq!(bytes[..4], 4u32.to_le_bytes());
+        for (version, decodes) in [(0, false), (3, true), (4, true), (5, false)] {
+            let mut written = bytes.clone();
+            written[..4].copy_from_slice(&u32::to_le_bytes(version));
+            let mut read = written.as_slice();
+            let want = decodes.then(|| device.clone());
+            assert_eq!(DeviceSnapshot::decode(&mut read), want, "version {version}");
         }
     }
 }

@@ -81,7 +81,7 @@ struct Blocks {
     /// The pooled blocks given back, oldest first.
     ready: VecDeque<Block>,
     /// The id the next new block takes.
-    next: u32,
+    next: u64,
 }
 
 /// Blocks of the process's own memory ([module doc](self)).

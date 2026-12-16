@@ -302,6 +302,136 @@ fn a_hide_whose_cursor_stays_put_under_the_tablet_is_no_games() {
     }
 }
 
+/// The next event, as a `POINTER_OVER`: its display.
+fn told(rig: &mut Rig) -> u32 {
+    let p = RgfxPointerOver::read_from_bytes(&rig.event().expect("a POINTER_OVER")).unwrap();
+    assert_eq!(p.header.r#type, RGFX_EVT_POINTER_OVER);
+    p.display
+}
+
+/// A rig of `count` displays whose guest took `POINTER_MOTION`, `MULTI_DISPLAY` and
+/// `POINTER_OVER`, reports where its hidden cursor goes, and showed its cursor on display 0, then
+/// hid it there: the hide of a recording of its screen, as no report has shown its hidden cursor
+/// following the tablet.
+fn recording_rig(count: usize) -> Rig {
+    let mut rig = motion_rig(count);
+    take_and_start(
+        &rig,
+        RGFX_FEATURE_POINTER_MOTION | RGFX_FEATURE_MULTI_DISPLAY | RGFX_FEATURE_POINTER_OVER,
+    );
+    hidden_places(&mut rig, true);
+    moved(&mut rig, cursor_of(0, 10, 10, true));
+    moved(&mut rig, cursor_of(0, 10, 10, false));
+    rig
+}
+
+/// macOS hides the cursor on every display for as long as it records or shares the screen, so
+/// no `MOVE_CURSOR` shows it on the display a `POINTER_OVER` takes it to. For a guest that
+/// reports where its hidden cursor goes, in a hide that is no game's, the `POINTER_OVER` posted
+/// is the crossing carried out: each display the pointer comes over is told, the one the cursor
+/// last showed on too, the crossing's own position is held as any crossing's, and the next goes
+/// on; where the cursor shows next is where it is
+#[test]
+fn a_recording_s_hidden_cursor_crosses_to_every_display() {
+    let mut rig = recording_rig(3);
+    let link = rig.device.pointer_link();
+    for display in [1, 0, 2, 0, 1] {
+        assert!(
+            !link.pointer_at(display, 5, 5, 0),
+            "the crossing's own position over display {display}"
+        );
+        assert_eq!(told(&mut rig), display);
+        assert!(
+            link.pointer_at(display, 6, 6, 0),
+            "the next position over display {display} goes on"
+        );
+        assert!(rig.quiet_for(20), "told once");
+    }
+    assert_eq!(
+        link.cursor_hidden_for(),
+        None,
+        "a recording's hide, no game's"
+    );
+    moved(&mut rig, cursor_of(2, 5, 5, true));
+    assert!(
+        link.pointer_at(2, 6, 6, 0),
+        "shown on display 2: the cursor is there"
+    );
+    assert!(rig.quiet_for(20), "nothing told");
+}
+
+/// A recording's crossing whose `POINTER_OVER` finds the control completion ring full is owed,
+/// and the pointer's positions over the new display are held until it goes at the next refresh,
+/// which carries the crossing out
+#[test]
+fn a_recording_s_owed_crossing_is_carried_out_once_posted() {
+    let mut rig = recording_rig(2);
+    // 24-byte answers: the 32 KiB ring holds 1365 of them.
+    let count = 1400;
+    for _ in 0..count {
+        rig.send(vblank(0));
+    }
+    assert!(
+        eventually(|| !rig.degraded.lock().is_empty()),
+        "the ring never filled"
+    );
+    let link = rig.device.pointer_link();
+    assert!(!link.pointer_at(1, 3, 4, 0), "the crossing's own position");
+    for _ in 0..count {
+        assert_eq!(rig.complete().1, RGFX_STATUS_OK);
+    }
+    assert!(rig.quiet_for(20), "owed until a refresh");
+    rig.refresh();
+    assert_eq!(told(&mut rig), 1);
+    assert!(link.pointer_at(1, 6, 6, 0), "posted: the next goes on");
+}
+
+/// A game's hide (its hidden cursor followed the tablet) keeps a crossing's hold: the positions
+/// over the new display are held until the cursor shows there, and the hide counts from a second
+/// after the `POINTER_OVER` at the earliest, as before
+#[test]
+fn a_game_s_hidden_cursor_keeps_the_crossing_s_hold() {
+    let mut rig = recording_rig(2);
+    let link = rig.device.pointer_link();
+    moved(&mut rig, cursor_of(0, 40, 30, false));
+    assert!(
+        link.cursor_hidden_for().is_some(),
+        "its hidden cursor followed the tablet: a game's"
+    );
+    assert!(!link.pointer_at(1, 5, 5, 0), "the crossing's own position");
+    assert_eq!(told(&mut rig), 1);
+    assert!(
+        !link.pointer_at(1, 6, 6, 0),
+        "held until the cursor shows there"
+    );
+    assert_eq!(link.cursor_hidden_for(), Some(0), "a crossing under way");
+    moved(&mut rig, cursor_of(1, 6, 6, true));
+    assert!(link.pointer_at(1, 7, 7, 0), "shown there: goes on");
+}
+
+/// A guest that reports no hidden places (the arm64e kext, or a kext built before
+/// `HIDDEN_PLACES`) keeps a crossing's hold while it hides its cursor on every display: nothing
+/// tells its hide from a game's, and the arm64e kext's crossing takes up to four posts
+#[test]
+fn a_guest_that_reports_no_hidden_places_keeps_the_crossing_s_hold() {
+    let mut rig = motion_rig(2);
+    take_and_start(
+        &rig,
+        RGFX_FEATURE_POINTER_MOTION | RGFX_FEATURE_MULTI_DISPLAY | RGFX_FEATURE_POINTER_OVER,
+    );
+    let link = rig.device.pointer_link();
+    moved(&mut rig, cursor_of(0, 10, 10, true));
+    moved(&mut rig, cursor_of(0, 10, 10, false));
+    assert!(!link.pointer_at(1, 5, 5, 0), "the crossing's own position");
+    assert_eq!(told(&mut rig), 1);
+    assert!(
+        !link.pointer_at(1, 6, 6, 0),
+        "held until the cursor shows there"
+    );
+    moved(&mut rig, cursor_of(1, 6, 6, true));
+    assert!(link.pointer_at(1, 7, 7, 0), "shown there: goes on");
+}
+
 /// A guest that reports no hidden places (a kext built before `HIDDEN_PLACES`, which sends none,
 /// or one that says 0) hides as before: its hide counts from the hide, and it is sent no
 /// `POINTER_LOOK`; a reset forgets a guest's report, until it sends another

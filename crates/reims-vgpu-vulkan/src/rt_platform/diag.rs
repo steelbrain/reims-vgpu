@@ -54,13 +54,13 @@
 //!   1 to 9, 10 to 99 and 100 or more.
 //! - **Memory allocations by site.** rt's `vkAllocateMemory` calls inside the platform's calls
 //!   into it (any thread but rt's own block maker), by the site in rt that made them (rt's
-//!   `SiteAllocations`, eight sites): for each, the calls, the bytes they asked for and the
+//!   `SiteAllocations`, seven sites): for each, the calls, the bytes they asked for and the
 //!   longest call since the device was made; the site of the longest call comes first.
 //! - **Consumer allocations and block-maker waits.** rt's `vkAllocateMemory` calls on the
 //!   platform's threads, inside its calls into rt (rt's `consumer_allocations`): their count,
 //!   their milliseconds in all and the longest call since the device was made; and the calls that
 //!   waited for rt's block-maker thread to make one of the fixed-size internals it makes ahead
-//!   (the zero source, a parameter ring block or the staging region; rt's `maker_waits`), with
+//!   (the zero source, a parameter ring block or a staging region; rt's `maker_waits`), with
 //!   the longest wait since the device was made ([`allocations_line`]).
 //! - **Memory.** The textures rt cleared at their make and the bytes it cleared (rt's
 //!   `texture_clears`, `texture_clear_bytes`), and the Private memory it holds now, allocated and
@@ -72,9 +72,14 @@
 //!   decoder's message the import was made under, the thread's name without its number, and
 //!   whether rt took the pages themselves or a copy of them, `pages` or `copy`: [`imported`]).
 //!   For each kind, the textures made, and their uses in submissions
-//!   ([`Uses::submitted`]): their bytes, and how many sampled, rendered or blitted it. Their bytes
-//!   are not read: the committing thread runs the guest's call, and a hash of them at each commit
-//!   held it in proportion to them.
+//!   ([`Uses::submitted`]): their bytes, how many sampled, rendered or blitted it, and the kinds
+//!   of encoder that used it: a compute encoder (a slot of its kernel), a render encoder (a slot
+//!   of a stage or an attachment of its pass) and a blit encoder, each counted once a submission
+//!   ([`OVER_TEXTURE_USES_DISPATCH_CODE`], [`OVER_TEXTURE_USES_DRAW_CODE`] and
+//!   [`OVER_TEXTURE_USES_BLIT_CODE`], also on the counts line, the three summed over the kinds).
+//!   A use is the texture's binding in the encoder, as the encoder's call names it: one bound and
+//!   reached by no dispatch or draw counts too. Their bytes are not read: the committing thread
+//!   runs the guest's call, and a hash of them at each commit held it in proportion to them.
 //! - **Imports by origin**, as the textures' kinds name it.
 //! - **Imports by path.** Each import of the host's pages a no-copy buffer or heap asked
 //!   (`super::buffer::import_pages`), by the kind of the make that asked it
@@ -123,7 +128,16 @@
 //!   `take_lock_waits`, `take_makes`, `take_maps`, `maker_makes`, `zero_writes`,
 //!   `long_take_zero_writes`): for each, its calls, those over 5 ms, its longest call with that
 //!   call's bytes and whether it made an allocation of its own, then the calls' milliseconds in
-//!   all and those over 1 ms and over 20 ms.
+//!   all and those over 1 ms and over 20 ms; then rt's `maker_allocation_nanos`, the milliseconds
+//!   of the allocations made ahead of need (the block-maker thread's, and each class's first in
+//!   the device's making), and `maker_yield_nanos`, those the block maker's memory calls waited
+//!   before they started for a `vkQueueSubmit2` call the previous one met; then the command
+//!   queues' doorbell routes, as each queue's service thread has the host's answer
+//!   (`reims_vgpu_graphics`' `Host::queue_routed`, [`queue_routed`]): the queues whose route the
+//!   host took, those whose route it did not (refused, past the device's bound, or a page the
+//!   host routes no doorbell on), and the plain doorbells the device's write took before each
+//!   queue's answer, in all and the most of one queue's, each an exit of the guest's vCPU to the
+//!   host that a route takes in the kernel.
 //! - **rt's pipeline makes.** rt's `VkPipeline`s created, and the main pipelines its states'
 //!   finishes made (rt's `finish_pipeline`, `super::pipeline`), with their milliseconds; its
 //!   first-use waits (encoding calls that waited while the pipeline they needed was made), with
@@ -208,8 +222,8 @@ pub enum Call {
     View,
     /// Over a buffer's bytes (`newTextureWithDescriptor:offset:bytesPerRow:`).
     OverBuffer,
-    /// A tiled texture of more than one level, which takes a buffer's bytes
-    /// (`newTiledTextureWithDescriptor:offset:bytesPerRow:`, `super::tiled`).
+    /// A tiled texture, rt's image of its own that takes a buffer's bytes at its first use and
+    /// after each announcement (`newTiledTextureWithDescriptor:offset:bytesPerRow:`).
     Tiled,
     /// In a heap (`newTextureWithDescriptor:offset:`).
     InHeap,
@@ -240,7 +254,7 @@ enum Image {
     /// buffer: by the buffer's block and its first byte's offset in the block, which name the
     /// bytes its address would without asking rt for one (`gpuAddress`, which hands out an
     /// address of the block, an exported one's among them).
-    Buffer { block: u32, offset: u64 },
+    Buffer { block: u64, offset: u64 },
 }
 
 /// What a texture is, kept as it is made (the module's docs).
@@ -265,6 +279,9 @@ pub struct Made {
     /// A view's first level and slice; 0 for any other.
     level: u32,
     slice: u32,
+    /// Where it is a tiled texture, its first level in it, 0; a view's of one, the view's first
+    /// level in that texture; `None` for any other ([`Made::tiled_level`]).
+    tiled_level: Option<u32>,
     /// Where it lies over an imported block: what of it rt copies.
     over: Option<Over>,
     /// The block of the buffer it lies over; a view's, its texture's; `None` for any other.
@@ -347,7 +364,7 @@ impl Made {
             storage: of.storage,
             usage: of.usage,
         };
-        let made = Made::of(
+        let mut made = Made::of(
             id,
             of.image,
             Call::View,
@@ -356,10 +373,20 @@ impl Made {
             (level, slice),
             (None, of.block, None),
         );
+        if let Some(view) = Arc::get_mut(&mut made) {
+            view.tiled_level = of.tiled_level.map(|first| first.saturating_add(level));
+        }
         if of.of_a_plane() {
             made.of_plane.store(true, Relaxed);
         }
         made
+    }
+
+    /// Where it is a tiled texture (`newTiledTextureWithDescriptor:offset:bytesPerRow:`), or a
+    /// view of one, of a view among them, its first level in that texture: 0 for the texture, a
+    /// view's first level for a view; `None` for any other.
+    pub fn tiled_level(&self) -> Option<u32> {
+        self.tiled_level
     }
 
     /// The block of the buffer it lies over, a view's its texture's: `None` for any other.
@@ -421,6 +448,7 @@ impl Made {
             declared: AtomicU64::new(NONE),
             level,
             slice,
+            tiled_level: (call == Call::Tiled).then_some(0),
             over,
             block,
             in_buffer,
@@ -899,6 +927,9 @@ struct OverTotals {
     sampled: AtomicU64,
     rendered: AtomicU64,
     blitted: AtomicU64,
+    /// Of its submissions, those whose command buffer used it in a compute encoder, a render
+    /// encoder and a blit encoder, in that order ([`How::encoders`]).
+    encoders: [AtomicU64; 3],
 }
 
 /// The kinds' totals.
@@ -926,13 +957,14 @@ impl Over {
         Some(Over { len, totals })
     }
 
-    /// A submission used it as `how` says: counts it under its kind.
+    /// A submission used it as `how` says: counts it under its kind, and each kind of encoder
+    /// that used it under its code ([`OVER_TEXTURE_USES`]).
     fn submitted(&self, how: How) {
         let t = &self.totals;
         t.submissions.fetch_add(1, Relaxed);
         t.bytes.fetch_add(self.len, Relaxed);
         for (used, count) in [
-            (how.sampled, &t.sampled),
+            (how.dispatched || how.drawn, &t.sampled),
             (how.rendered, &t.rendered),
             (how.blitted || how.blitted_into, &t.blitted),
         ] {
@@ -940,14 +972,46 @@ impl Over {
                 count.fetch_add(1, Relaxed);
             }
         }
+        let encoders = t.encoders.iter().zip(&OVER_TEXTURE_USES);
+        for (used, (count, code)) in how.encoders().into_iter().zip(encoders) {
+            if used {
+                count.fetch_add(1, Relaxed);
+                code.count();
+            }
+        }
     }
 }
+
+/// The code of the submissions that used a texture over an imported block in a compute encoder,
+/// bound to a slot of its kernel: one for each such texture a committed command buffer bound so
+/// ([`Uses::submitted`]). A diagnostic, no degradation: with [`OVER_TEXTURE_USES_DRAW_CODE`] and
+/// [`OVER_TEXTURE_USES_BLIT_CODE`] it says which kinds of encoder use the textures rt copies at
+/// each submission, a submission that used one in two kinds of encoder counted under both.
+pub const OVER_TEXTURE_USES_DISPATCH_CODE: &str = "rt-over-texture-uses-dispatch";
+
+/// The code of the submissions that used a texture over an imported block in a render encoder,
+/// bound to a slot of a stage or as an attachment of its pass, one for each such texture.
+pub const OVER_TEXTURE_USES_DRAW_CODE: &str = "rt-over-texture-uses-draw";
+
+/// The code of the submissions that used a texture over an imported block in a blit encoder, as
+/// a blit's source or its destination, one for each such texture.
+pub const OVER_TEXTURE_USES_BLIT_CODE: &str = "rt-over-texture-uses-blit";
+
+/// The counters of the three codes above, in [`How::encoders`]' order, counted at each commit
+/// with no lock (`crate::answer::Counter`).
+static OVER_TEXTURE_USES: [crate::answer::Counter; 3] = crate::answer::Counter::each([
+    OVER_TEXTURE_USES_DISPATCH_CODE,
+    OVER_TEXTURE_USES_DRAW_CODE,
+    OVER_TEXTURE_USES_BLIT_CODE,
+]);
 
 /// How a command buffer used a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
-    /// Bound to a shader's slot.
-    Sampled,
+    /// Bound to a slot of a compute encoder's kernel.
+    DispatchSlot,
+    /// Bound to a slot of a render encoder's stage.
+    DrawSlot,
     /// Rendered into, an attachment of a pass.
     Rendered,
     /// A blit's source.
@@ -959,10 +1023,23 @@ pub enum Use {
 /// A submission's uses of one texture.
 #[derive(Clone, Copy, Default)]
 struct How {
-    sampled: bool,
+    dispatched: bool,
+    drawn: bool,
     rendered: bool,
     blitted: bool,
     blitted_into: bool,
+}
+
+impl How {
+    /// Whether a compute encoder, a render encoder and a blit encoder used the texture, in that
+    /// order.
+    fn encoders(self) -> [bool; 3] {
+        [
+            self.dispatched,
+            self.drawn || self.rendered,
+            self.blitted || self.blitted_into,
+        ]
+    }
 }
 
 /// A texture a command buffer used, and how.
@@ -1000,7 +1077,8 @@ impl Uses {
                 .entry(made.id)
                 .or_insert_with(|| (Arc::clone(&made), How::default()));
             match used {
-                Use::Sampled => how.sampled = true,
+                Use::DispatchSlot => how.dispatched = true,
+                Use::DrawSlot => how.drawn = true,
                 Use::Rendered => how.rendered = true,
                 Use::Blitted => how.blitted = true,
                 Use::BlittedInto => how.blitted_into = true,
@@ -1016,8 +1094,8 @@ impl Uses {
                 }
             }
         }
-        crate::answer::count_kind_by(SURFACE_PLANE_COPIES_CODE, plane_copies);
-        crate::answer::count_kind_by(SURFACE_PLANE_COPY_BYTES_CODE, plane_bytes);
+        SURFACE_PLANE_COPIES.count_by(plane_copies);
+        SURFACE_PLANE_COPY_BYTES.count_by(plane_bytes);
     }
 }
 
@@ -1029,6 +1107,13 @@ pub const SURFACE_PLANE_COPIES_CODE: &str = "rt-surface-plane-copies";
 /// The code of those uses' bytes: the texture's rows in the buffer, its rows apart times its
 /// height, as far as the buffer goes.
 pub const SURFACE_PLANE_COPY_BYTES_CODE: &str = "rt-surface-plane-copy-bytes";
+
+/// The counters of [`SURFACE_PLANE_COPIES_CODE`] and [`SURFACE_PLANE_COPY_BYTES_CODE`], counted at
+/// each commit with no lock (`crate::answer::Counter`).
+static SURFACE_PLANE_COPIES: crate::answer::Counter =
+    crate::answer::Counter::new(SURFACE_PLANE_COPIES_CODE);
+static SURFACE_PLANE_COPY_BYTES: crate::answer::Counter =
+    crate::answer::Counter::new(SURFACE_PLANE_COPY_BYTES_CODE);
 
 // ----- Gaps.
 
@@ -1712,8 +1797,41 @@ fn export_makes_line(e: &ExportMakes) -> String {
     )
 }
 
-/// rt's timed take parts' line (the module's docs), from `m`.
-fn timed_parts_line(m: &rt::Metrics) -> String {
+/// The command queues' doorbell routes ([`queue_routed`]).
+struct QueueRoutes {
+    /// The queues whose route the host took.
+    routed: u64,
+    /// The queues whose route it did not take.
+    unrouted: u64,
+    /// The plain doorbells the device's write took before each queue's route was answered, in all.
+    bells_before: u64,
+    /// The most of one queue's.
+    most_before: u64,
+}
+
+static QUEUE_ROUTES: Mutex<QueueRoutes> = Mutex::new(QueueRoutes {
+    routed: 0,
+    unrouted: 0,
+    bells_before: 0,
+    most_before: 0,
+});
+
+/// Counts a command queue's doorbell route as its service thread has the host's answer: `routed`
+/// whether the host took it, `bells_before` the queue's plain doorbells the device's write took
+/// before then (the module's docs, "rt's timed take parts").
+pub fn queue_routed(routed: bool, bells_before: u64) {
+    let mut routes = QUEUE_ROUTES.lock();
+    if routed {
+        routes.routed += 1;
+    } else {
+        routes.unrouted += 1;
+    }
+    routes.bells_before += bells_before;
+    routes.most_before = routes.most_before.max(bells_before);
+}
+
+/// rt's timed take parts' line (the module's docs), from `m`, with the queues' routes `q`.
+fn timed_parts_line(m: &rt::Metrics, q: &QueueRoutes) -> String {
     let parts = [
         ("takes", m.takes),
         ("take-lock-waits", m.take_lock_waits),
@@ -1740,7 +1858,18 @@ fn timed_parts_line(m: &rt::Metrics) -> String {
             )
         })
         .collect();
-    format!("reims-vgpu: rt-diag timed take parts: {}", all.join(", "))
+    format!(
+        "reims-vgpu: rt-diag timed take parts: {}, maker allocations {:.3} ms, maker yields {:.3} \
+         ms, queue-routes {} routed {} unrouted, doorbells before a route {} in all, most {} of \
+         one queue",
+        all.join(", "),
+        m.maker_allocation_nanos as f64 / 1e6,
+        m.maker_yield_nanos as f64 / 1e6,
+        q.routed,
+        q.unrouted,
+        q.bells_before,
+        q.most_before
+    )
 }
 
 /// The line of rt's consumer allocations and block-maker waits in `m` (the module's docs).
@@ -2686,7 +2815,6 @@ pub fn write() {
             ("texture-block", m.texture_block_allocations),
             ("ring-block", m.ring_block_allocations),
             ("staging-region", m.staging_region_allocations),
-            ("staging-buffer", m.staging_buffer_allocations),
             ("zero-source", m.zero_source_allocations),
             ("shared-take", m.shared_take_allocations),
             ("private-take", m.private_take_allocations),
@@ -2713,7 +2841,7 @@ pub fn write() {
             all.join(", ")
         );
         let _ = writeln!(out, "{}", allocations_line(&m));
-        let _ = writeln!(out, "{}", timed_parts_line(&m));
+        let _ = writeln!(out, "{}", timed_parts_line(&m, &QUEUE_ROUTES.lock()));
         let _ = writeln!(out, "{}", pipelines_line(&m));
         // The textures rt cleared at their make, which placed images skip
         // (`texture::PLACED_IMAGES_CODE`), and the Private memory it holds now.
@@ -2736,25 +2864,7 @@ pub fn write() {
     let handlers = super::handler_times::line();
     let _ = writeln!(out, "reims-vgpu: rt-diag {handlers}");
     for (kind, t) in OVERS.lock().iter() {
-        let n = |a: &AtomicU64| a.load(Relaxed);
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag over-texture: format {} {}x{} rows {} usage {:#x} storage {} over \
-             {}: made {}, submissions {} ({} bytes), sampled {}, rendered {}, blitted {}",
-            kind.format,
-            kind.width,
-            kind.height,
-            kind.bytes_per_row,
-            kind.usage,
-            kind.storage,
-            origin_name(&kind.origin),
-            n(&t.made),
-            n(&t.submissions),
-            n(&t.bytes),
-            n(&t.sampled),
-            n(&t.rendered),
-            n(&t.blitted),
-        );
+        let _ = writeln!(out, "{}", over_texture_line(kind, t));
     }
     for (origin, n) in IMPORTS.lock().iter() {
         let _ = writeln!(
@@ -2847,14 +2957,141 @@ fn origin_name(origin: &Origin) -> String {
     )
 }
 
-/// Writes `line` on stderr in one write, so it never interleaves with another thread's.
+/// The over-texture line of `kind` with its totals `t` (the module's docs, "Textures over an
+/// imported block"): the kind's fields, the textures made, their submissions and bytes, the
+/// submissions that sampled, rendered and blitted them, and those that used them in each kind of
+/// encoder.
+fn over_texture_line(kind: &OverKind, t: &OverTotals) -> String {
+    let n = |a: &AtomicU64| a.load(Relaxed);
+    let [dispatch, draw, blit] = &t.encoders;
+    format!(
+        "reims-vgpu: rt-diag over-texture: format {} {}x{} rows {} usage {:#x} storage {} over {}: \
+         made {}, submissions {} ({} bytes), sampled {}, rendered {}, blitted {}, encoders: \
+         dispatch {}, draw {}, blit {}",
+        kind.format,
+        kind.width,
+        kind.height,
+        kind.bytes_per_row,
+        kind.usage,
+        kind.storage,
+        origin_name(&kind.origin),
+        n(&t.made),
+        n(&t.submissions),
+        n(&t.bytes),
+        n(&t.sampled),
+        n(&t.rendered),
+        n(&t.blitted),
+        n(dispatch),
+        n(draw),
+        n(blit),
+    )
+}
+
+/// Writes `line` on stderr after its time, in one write, so it never interleaves with another
+/// thread's (`crate::core::logging::write_stderr`).
 fn say(line: &str) {
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    crate::core::logging::write_stderr(line);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The count of `code` in the degradation counts' line.
+    fn counted(code: &str) -> u64 {
+        (crate::answer::degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    }
+
+    /// A kind of textures over an imported block, for the census tests.
+    fn over_kind() -> OverKind {
+        OverKind {
+            format: 70,
+            width: 64,
+            height: 32,
+            bytes_per_row: 256,
+            usage: 0x1,
+            storage: 0,
+            origin: Origin {
+                sel: "newBufferWithBytesNoCopy:length:options:deallocator:",
+                message: 0x10,
+                thread: "reims-vgpu.graphics-lane",
+                copy: false,
+            },
+        }
+    }
+
+    /// A submission's use of a texture over an imported block counts once under each kind of
+    /// encoder that used it, in the kind's totals and under the encoder's code: a compute
+    /// encoder's slot as a dispatch, a stage's slot or a pass's attachment as a draw, a blit's
+    /// source or destination as a blit; a submission that used it in two kinds of encoder counts
+    /// under both, and two uses in one kind count once.
+    #[test]
+    fn an_over_texture_use_counts_under_its_encoder_kind() {
+        let codes = [
+            OVER_TEXTURE_USES_DISPATCH_CODE,
+            OVER_TEXTURE_USES_DRAW_CODE,
+            OVER_TEXTURE_USES_BLIT_CODE,
+        ];
+        let before = codes.map(counted);
+        let over = Over {
+            len: 8192,
+            totals: Arc::default(),
+        };
+        let how = |uses: &[Use]| {
+            let mut how = How::default();
+            for used in uses {
+                match used {
+                    Use::DispatchSlot => how.dispatched = true,
+                    Use::DrawSlot => how.drawn = true,
+                    Use::Rendered => how.rendered = true,
+                    Use::Blitted => how.blitted = true,
+                    Use::BlittedInto => how.blitted_into = true,
+                }
+            }
+            how
+        };
+        over.submitted(how(&[Use::DispatchSlot]));
+        over.submitted(how(&[Use::DrawSlot, Use::Rendered]));
+        over.submitted(how(&[Use::Rendered, Use::BlittedInto]));
+        over.submitted(how(&[Use::Blitted, Use::BlittedInto, Use::DispatchSlot]));
+        let t = &over.totals;
+        let n = |a: &AtomicU64| a.load(Relaxed);
+        assert_eq!(t.encoders.each_ref().map(n), [2, 2, 2]);
+        assert_eq!((n(&t.submissions), n(&t.bytes)), (4, 4 * 8192));
+        assert_eq!((n(&t.sampled), n(&t.rendered), n(&t.blitted)), (3, 2, 2));
+        let after = codes.map(counted);
+        let rose: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [2, 2, 2]);
+    }
+
+    /// The over-texture line names the kind, its textures, submissions and bytes, the uses by how
+    /// they used it, and then by the kind of encoder that used it.
+    #[test]
+    fn over_texture_line_names_its_encoders() {
+        let t = OverTotals::default();
+        for (count, value) in [
+            (&t.made, 3),
+            (&t.submissions, 9),
+            (&t.bytes, 73728),
+            (&t.sampled, 7),
+            (&t.rendered, 1),
+            (&t.blitted, 2),
+        ] {
+            count.store(value, Relaxed);
+        }
+        for (count, value) in t.encoders.iter().zip([5, 3, 2]) {
+            count.store(value, Relaxed);
+        }
+        assert_eq!(
+            over_texture_line(&over_kind(), &t),
+            "reims-vgpu: rt-diag over-texture: format 70 64x32 rows 256 usage 0x1 storage 0 over \
+             newBufferWithBytesNoCopy:length:options:deallocator: message 0x10 thread \
+             reims-vgpu.graphics-lane, pages: made 3, submissions 9 (73728 bytes), sampled 7, \
+             rendered 1, blitted 2, encoders: dispatch 5, draw 3, blit 2"
+        );
+    }
 
     /// A thread's name loses the number that ends it, and keeps any other end.
     #[test]
@@ -3623,7 +3860,8 @@ mod tests {
 
     /// rt's timed take parts' line names each part with its longest call's bytes, and `made`
     /// where that call made an allocation of its own, then its calls' total and those over 1 ms
-    /// and over 20 ms.
+    /// and over 20 ms, then the block maker's allocations and yields in milliseconds, then the
+    /// queues' routes and the doorbells before them.
     #[test]
     fn the_timed_take_parts_line_names_each_longest_call() {
         let mut m = rt::Metrics::default();
@@ -3638,8 +3876,16 @@ mod tests {
         m.zero_writes.total_nanos = 2_000;
         m.zero_writes.longest_nanos = 1_000;
         m.zero_writes.longest_bytes = 4096;
+        m.maker_allocation_nanos = 31_250_000;
+        m.maker_yield_nanos = 1_500_000;
+        let q = QueueRoutes {
+            routed: 5,
+            unrouted: 1,
+            bells_before: 14,
+            most_before: 9,
+        };
         assert_eq!(
-            timed_parts_line(&m),
+            timed_parts_line(&m, &q),
             "reims-vgpu: rt-diag timed take parts: takes 9 calls 1 over 5 ms longest 7.250 ms \
              of 1048576 bytes made total 12.500 ms 3 over 1 ms 0 over 20 ms, take-lock-waits 0 \
              calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 \
@@ -3649,7 +3895,9 @@ mod tests {
              of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, zero-writes 2 calls 0 over 5 ms \
              longest 0.001 ms of 4096 bytes total 0.002 ms 0 over 1 ms 0 over 20 ms, \
              long-take-zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms \
-             0 over 1 ms 0 over 20 ms"
+             0 over 1 ms 0 over 20 ms, maker allocations 31.250 ms, maker yields 1.500 ms, \
+             queue-routes 5 routed 1 unrouted, doorbells before a route 14 in all, most 9 of one \
+             queue"
         );
     }
 

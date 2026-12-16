@@ -274,7 +274,7 @@ mod tests {
 
     /// A set of known blocks the test reads: each block's address and length, by its number.
     #[derive(Default, Clone)]
-    struct Known(Arc<Mutex<HashMap<u32, (u64, u64)>>>);
+    struct Known(Arc<Mutex<HashMap<u64, (u64, u64)>>>);
 
     impl Knowing for Known {
         fn know(&self, block: rt::Block) {
@@ -319,7 +319,7 @@ mod tests {
         assert!(!is_known(&shared) && is_known(&private));
         assert_eq!(blocks.release_block(shared.id), Err(BlockError::NotHeld));
         assert_eq!(
-            blocks.release_block(BlockId(u32::MAX)),
+            blocks.release_block(BlockId(u64::MAX)),
             Err(BlockError::NotHeld)
         );
         assert_eq!(blocks.release_block(private.id), Ok(()));

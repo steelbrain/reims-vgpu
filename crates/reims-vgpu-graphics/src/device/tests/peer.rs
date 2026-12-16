@@ -60,6 +60,8 @@ const EVERY_FEATURE: u64 = PEER_FEATURES
 struct PeerHost {
     raised: Arc<Raised>,
     features: u64,
+    /// The feature bits 64 to 95 it offers (`FEATURES_EXT`).
+    features_ext: u32,
     creates: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
@@ -70,6 +72,9 @@ impl Host for PeerHost {
     }
     fn features(&self) -> u64 {
         self.features
+    }
+    fn features_ext(&self) -> u32 {
+        self.features_ext
     }
     fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
@@ -218,11 +223,17 @@ impl FakeGuest {
 
     /// A guest of a device whose host offers `features`.
     fn offered(features: u64) -> FakeGuest {
+        FakeGuest::offered_ext(features, 0)
+    }
+
+    /// A guest of a device whose host offers `features`, and `features_ext` of bits 64 to 95.
+    fn offered_ext(features: u64, features_ext: u32) -> FakeGuest {
         let raised = Arc::new(Raised::default());
         let creates = Arc::default();
         let rig = Rig::with_host(Box::new(PeerHost {
             raised: Arc::clone(&raised),
             features,
+            features_ext,
             creates: Arc::clone(&creates),
         }));
         FakeGuest {
@@ -291,6 +302,12 @@ impl FakeGuest {
     /// before the driver is ready: the bits of `wanted` the host offers, read back as the ones it
     /// took. What it took, 0 where nothing was written.
     fn start_taking(&mut self, wanted: Option<u64>) -> u64 {
+        self.start_taking_ext(wanted, 0).0
+    }
+
+    /// [`Self::start_taking`], which also writes `DRIVER_FEATURES_EXT` with `wanted_ext`, where it
+    /// is not 0, after `DRIVER_FEATURES`: what it took of each, the bits 64 to 95 read back.
+    fn start_taking_ext(&mut self, wanted: Option<u64>, wanted_ext: u32) -> (u64, u32) {
         assert_eq!(self.read(RGFX_REG_MAGIC), RGFX_MAGIC);
         assert_eq!(self.read(RGFX_REG_VERSION), RGFX_VERSION);
         let size = (u64::from(self.read(RGFX_REG_REGION_SIZE_HI)) << 32)
@@ -300,6 +317,12 @@ impl FakeGuest {
             | (u64::from(self.read(RGFX_REG_FEATURES_HI)) << 32);
         self.write(RGFX_REG_STATUS, RGFX_STATUS_RESET);
         let taken = wanted.map_or(0, |wanted| self.write_driver_features(wanted & offered));
+        let taken_ext = if wanted_ext == 0 {
+            0
+        } else {
+            self.write(RGFX_REG_DRIVER_FEATURES_EXT, wanted_ext);
+            self.read(RGFX_REG_DRIVER_FEATURES_EXT)
+        };
         let region = self.rig.region();
         self.control.produced = region
             .atomic_u64(RGFX_CONTROL_SUBMIT_OFFSET)
@@ -309,7 +332,7 @@ impl FakeGuest {
             .load(Ordering::SeqCst);
         self.write(RGFX_REG_STATUS, RGFX_STATUS_DRIVER_READY);
         self.read(RGFX_REG_STATUS);
-        taken
+        (taken, taken_ext)
     }
 
     /// Writes both halves of `DRIVER_FEATURES` with `features`, then reads them back: what the
@@ -537,17 +560,23 @@ impl FakeGuest {
     /// flags tail with `flags`, as the kext sends it where its process asked for a flag. The
     /// status the host answers.
     fn create_queue_flagged(&mut self, obj_id: u64, flags: u32) -> u32 {
+        self.create_queue_tailed(
+            obj_id,
+            RgfxQueueCreateFlags {
+                flags,
+                max_command_buffer_count: 0,
+            },
+        )
+    }
+
+    /// [`Self::create_queue_flagged`], with the whole `tail` as the kext sends it: its flags and
+    /// the queue's count. The status the host answers.
+    fn create_queue_tailed(&mut self, obj_id: u64, tail: RgfxQueueCreateFlags) -> u32 {
         for at in [QUEUE_SUBMIT, QUEUE_COMPLETE] {
             self.region().write(at, &[0u8; 256]);
         }
         let mut create = queue_create(obj_id);
-        create.extend_from_slice(
-            RgfxQueueCreateFlags {
-                flags,
-                reserved_04: 0,
-            }
-            .as_bytes(),
-        );
+        create.extend_from_slice(tail.as_bytes());
         let answer = self.command(create);
         RgfxComplete::read_from_bytes(&answer).unwrap().status
     }
@@ -839,6 +868,54 @@ fn driver_features_take_what_is_written_offered_and_known() {
     assert_eq!(guest.start_taking(Some(wanted)), wanted);
 }
 
+/// A snapshot holds the driver features its guest took, and a device whose host offers what the
+/// saving host did loads it, whatever was taken: the offer holds everything a save of a device
+/// made so can hold. A device whose host does not offer a bit the guest took (`QUEUE_BARRIER` of
+/// the low word, `QUEUE_COUNT` of the extended one, as a host built before each) names it and
+/// refuses the snapshot, as it was: its features untaken and the device not quiesced.
+#[test]
+fn a_snapshot_loads_only_where_the_device_offers_every_feature_its_guest_took() {
+    let barrier = u64::from(RGFX_FEATURE_QUEUE_BARRIER);
+    let count = RGFX_FEATURE_EXT_QUEUE_COUNT;
+    let offered = EVERY_FEATURE | RGFX_FEATURE_UNCHANGING_PAGES;
+    for (wanted, wanted_ext) in [(0, 0), (barrier, 0), (u64::MAX, 0), (u64::MAX, u32::MAX)] {
+        let mut saver = FakeGuest::offered_ext(offered, count);
+        let (taken, taken_ext) = saver.start_taking_ext(Some(wanted), wanted_ext);
+        saver.rig.device.quiesce().unwrap();
+        let snap = saver.rig.device.export_snapshot();
+        let what = format!("taken {taken:#x}, extended {taken_ext:#x}");
+        assert_eq!(
+            (snap.driver_features, snap.driver_features_ext),
+            (taken, taken_ext),
+            "{what}"
+        );
+
+        let mut same = FakeGuest::offered_ext(offered, count);
+        assert_eq!(same.rig.device.snapshot_unoffered(&snap), None, "{what}");
+        assert_eq!(same.rig.device.import_snapshot(&snap), Ok(()), "{what}");
+        assert_eq!(same.driver_features(), taken, "{what}");
+        assert_eq!(same.read(RGFX_REG_DRIVER_FEATURES_EXT), taken_ext, "{what}");
+
+        let older_hosts = [
+            (offered & !barrier, count, (taken & barrier, 0)),
+            (offered, 0, (0, taken_ext & count)),
+        ];
+        for (offered, offered_ext, unoffered) in older_hosts {
+            let mut older = FakeGuest::offered_ext(offered, offered_ext);
+            if unoffered == (0, 0) {
+                assert_eq!(older.rig.device.import_snapshot(&snap), Ok(()), "{what}");
+                continue;
+            }
+            let device = &older.rig.device;
+            assert_eq!(device.snapshot_unoffered(&snap), Some(unoffered), "{what}");
+            assert!(device.import_snapshot(&snap).is_err(), "{what}");
+            assert!(!device.is_quiesced(), "{what}");
+            assert_eq!(older.driver_features(), 0, "{what}");
+            assert_eq!(older.read(RGFX_REG_DRIVER_FEATURES_EXT), 0, "{what}");
+        }
+    }
+}
+
 /// Once the driver is ready, `DRIVER_FEATURES` writes are ignored until a reset, which clears it:
 /// the guest's `STATUS` 0 and the host's own.
 #[test]
@@ -858,8 +935,9 @@ fn driver_features_are_fixed_while_ready_and_cleared_by_a_reset() {
 
 /// A `QUEUE_CREATE` whose tail asks for a flag the host does not carry out for the features the
 /// driver took is refused, making no rings, whether or not the driver took the flag's feature:
-/// the host carries out none of these flags yet. A tail of no flag makes the queue, as a create
-/// without one.
+/// the host carries out no `CONSUMED_DOORBELL`, and `RGFX_QUEUE_QUIET_SCHEDULED` only where the
+/// driver took `QUIET_SCHEDULED`, which then makes the queue. A tail of no flag makes the queue,
+/// as a create without one.
 #[test]
 fn a_queue_flag_the_host_does_not_carry_out_refuses_the_create() {
     const CONTEXT: u32 = 7;
@@ -871,7 +949,6 @@ fn a_queue_flag_the_host_does_not_carry_out_refuses_the_create() {
         guest.arm_control();
         guest.grant_queue_rings(CONTEXT);
         for flags in [
-            RGFX_QUEUE_QUIET_SCHEDULED,
             RGFX_QUEUE_CONSUMED_DOORBELL,
             RGFX_QUEUE_QUIET_SCHEDULED | RGFX_QUEUE_CONSUMED_DOORBELL,
             1 << 5,
@@ -883,6 +960,16 @@ fn a_queue_flag_the_host_does_not_carry_out_refuses_the_create() {
             );
             assert_eq!(guest.rig.device.queue_count(), 0);
         }
+        let quiet = if wanted.is_some() {
+            RGFX_STATUS_OK
+        } else {
+            RGFX_STATUS_INVALID_ARGUMENT
+        };
+        assert_eq!(
+            guest.create_queue_flagged(QUEUE, RGFX_QUEUE_QUIET_SCHEDULED),
+            quiet,
+            "a quiet queue with {wanted:?} taken"
+        );
         assert_eq!(guest.create_queue_flagged(QUEUE, 0), RGFX_STATUS_OK);
         assert_eq!(guest.rig.device.queue_count(), 1);
     }
@@ -968,6 +1055,86 @@ fn an_unshared_queue_the_driver_did_not_negotiate_is_refused() {
         );
         assert_eq!(guest.rig.device.queue_count(), 0);
         // The next queue is made, and is the first the host is handed.
+        guest.create_queue(QUEUE + 1, "plain");
+        assert_plain_create(&handed_create(&guest, 0), QUEUE + 1);
+        assert_eq!(guest.creates.lock().len(), 1);
+    }
+}
+
+/// Where the driver took `QUEUE_COUNT`, a `QUEUE_CREATE` whose tail carries `RGFX_QUEUE_COUNT`
+/// makes the queue, and the host is handed the create with the flag and the queue's
+/// `maxCommandBufferCount` in its tail, as the guest sent them: 8 and 100, either side of the 64
+/// a queue of no count holds, and the largest a tail carries, `u32::MAX`.
+#[test]
+fn a_queue_s_count_is_handed_to_the_host_in_its_create_s_tail() {
+    const CONTEXT: u32 = 7;
+    const QUEUE: u64 = ((CONTEXT as u64) << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let mut guest = FakeGuest::offered_ext(EVERY_FEATURE, RGFX_FEATURE_EXT_QUEUE_COUNT);
+    let (_, taken_ext) = guest.start_taking_ext(Some(0), RGFX_FEATURE_EXT_QUEUE_COUNT);
+    assert_eq!(taken_ext, RGFX_FEATURE_EXT_QUEUE_COUNT);
+    guest.arm_control();
+    guest.grant_queue_rings(CONTEXT);
+
+    let flags_at = RGFX_QUEUE_CREATE_FLAGS_OFFSET as usize;
+    for (n, count) in [8, 100, u32::MAX].into_iter().enumerate() {
+        let tail = RgfxQueueCreateFlags {
+            flags: RGFX_QUEUE_COUNT,
+            max_command_buffer_count: count,
+        };
+        assert_eq!(
+            guest.create_queue_tailed(QUEUE + n as u64, tail),
+            RGFX_STATUS_OK,
+            "a count of {count}"
+        );
+        let handed = handed_create(&guest, n);
+        assert_eq!(handed.len(), flags_at + size_of::<RgfxQueueCreateFlags>());
+        let handed_tail = RgfxQueueCreateFlags::read_from_bytes(&handed[flags_at..]).unwrap();
+        assert_eq!(handed_tail, tail);
+    }
+    assert_eq!(guest.rig.device.queue_count(), 1);
+}
+
+/// `TEXTURE_CREATOR` is taken where the host offers it, and is not where it does not (a host
+/// built before it), whatever the driver writes: a guest then sends neither of its records.
+#[test]
+fn texture_creator_is_taken_only_where_the_host_offers_it() {
+    let feature = RGFX_FEATURE_EXT_TEXTURE_CREATOR;
+    for offered in [0, feature] {
+        let mut guest = FakeGuest::offered_ext(EVERY_FEATURE, offered);
+        let (_, taken_ext) = guest.start_taking_ext(Some(0), feature);
+        assert_eq!(taken_ext, offered, "{offered:#x} offered");
+    }
+}
+
+/// `RGFX_QUEUE_COUNT` where the driver did not take `QUEUE_COUNT` refuses the create, as a host
+/// that does not offer the feature (one built before it) leaves it untaken whatever the driver
+/// writes; and so does a count of 0, a queue of no command buffer, where it took it. The host is
+/// handed none of them.
+#[test]
+fn a_queue_count_of_0_or_one_the_driver_did_not_take_is_refused() {
+    const CONTEXT: u32 = 7;
+    const QUEUE: u64 = ((CONTEXT as u64) << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let feature = RGFX_FEATURE_EXT_QUEUE_COUNT;
+    for (offered, wanted, carried) in [(0, feature, 64), (feature, 0, 64), (feature, feature, 0)] {
+        let mut guest = FakeGuest::offered_ext(EVERY_FEATURE, offered);
+        let (_, taken_ext) = guest.start_taking_ext(Some(0), wanted);
+        assert_eq!(
+            taken_ext,
+            offered & wanted,
+            "{offered:#x} offered, {wanted:#x} wanted"
+        );
+        guest.arm_control();
+        guest.grant_queue_rings(CONTEXT);
+        let tail = RgfxQueueCreateFlags {
+            flags: RGFX_QUEUE_COUNT,
+            max_command_buffer_count: carried,
+        };
+        assert_eq!(
+            guest.create_queue_tailed(QUEUE, tail),
+            RGFX_STATUS_INVALID_ARGUMENT,
+            "{offered:#x} offered, {wanted:#x} wanted, {carried} carried"
+        );
+        assert_eq!(guest.rig.device.queue_count(), 0);
         guest.create_queue(QUEUE + 1, "plain");
         assert_plain_create(&handed_create(&guest, 0), QUEUE + 1);
         assert_eq!(guest.creates.lock().len(), 1);

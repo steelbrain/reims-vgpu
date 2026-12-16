@@ -39,19 +39,23 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 
 use crate::graphics::compile::Now;
 
-/// The code of the pipeline creates' replies posted.
+/// The code of the pipeline creates' replies posted. No degradation.
 pub(crate) const REPLIES_CODE: &str = "pipeline-create-replies";
 
-/// The code of their waits' nanoseconds, from the create's take to its reply's post, summed.
+/// The code of their waits' nanoseconds, from the create's take to its reply's post, summed. No
+/// degradation.
 pub(crate) const REPLY_NS_CODE: &str = "pipeline-create-reply-ns";
 
-/// The code of the longest of those waits, in nanoseconds, which its count rises to.
+/// The code of the longest of those waits, in nanoseconds, which its count rises to. No
+/// degradation.
 pub(crate) const REPLY_MAX_NS_CODE: &str = "pipeline-create-reply-max-ns";
 
-/// The code of the replies posted [`SLOW_ANSWER_NS`] or more after their create's take.
+/// The code of the replies posted [`SLOW_ANSWER_NS`] or more after their create's take. No
+/// degradation.
 pub(crate) const REPLIES_OVER_16MS_CODE: &str = "pipeline-create-replies-over-16ms";
 
-/// The code of the nanoseconds during which at least one create waited for its reply.
+/// The code of the nanoseconds during which at least one create waited for its reply. No
+/// degradation.
 pub(crate) const WAITING_NS_CODE: &str = "pipeline-create-waiting-ns";
 
 /// The longest wait so far, which [`REPLY_MAX_NS_CODE`] rises to.

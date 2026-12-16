@@ -179,7 +179,7 @@ pub fn write_at_ask() {
         line
     };
     if let Some(line) = line {
-        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+        crate::core::logging::write_stderr(&line);
     }
 }
 

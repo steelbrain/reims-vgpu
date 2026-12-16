@@ -17,6 +17,11 @@ use reims_vgpu_vulkan::core::rt::is_our_thread;
 static PLATFORM: OnceLock<Arc<RtPlatform>> = OnceLock::new();
 static HOOK: Once = Once::new();
 
+/// The process's platform where [`platform`] has made it, without making it.
+pub(crate) fn made() -> Option<&'static Arc<RtPlatform>> {
+    PLATFORM.get()
+}
+
 /// The process's platform (D17), made on first use: the panic hook first, the logger, then one
 /// `RtPlatform`.
 pub fn platform() -> Arc<RtPlatform> {
@@ -24,9 +29,15 @@ pub fn platform() -> Arc<RtPlatform> {
         .get_or_init(|| {
             install_panic_hook();
             reims_vgpu_vulkan::core::logging::init();
-            // The device's threads keep their whole names for the pacing line
-            // (`reims_vgpu_vulkan::pacing`).
-            reims_vgpu_graphics::threads::on_start(reims_vgpu_vulkan::pacing::name_this_thread);
+            reims_vgpu_graphics::threads::on_start(device_thread_started);
+            #[cfg(target_os = "linux")]
+            log::info!(
+                "on the guest's wake path, QEMU's KVM vCPU threads and main loop and the device's \
+                 control, ring 0, queue and refresh threads and rt's submit and completion threads \
+                 ask the scheduler for a {} us CPU slice; the lane, compile, into-pages and decode \
+                 workers' threads, the UI thread and the device's other threads keep its own",
+                reims_vgpu_vulkan::os::WAKE_SLICE_NS / 1000
+            );
             Arc::new(RtPlatform::new())
         })
         .clone();
@@ -34,6 +45,15 @@ pub fn platform() -> Arc<RtPlatform> {
     #[cfg(all(test, unix))]
     crate::rt_test_end::process_platform(&platform);
     platform
+}
+
+/// What each thread the graphics device starts runs first (`reims_vgpu_graphics::threads`): its
+/// control, refresh, ring 0 and queue threads. It keeps its whole name for the pacing line
+/// (`reims_vgpu_vulkan::pacing`), and, on the guest's wake path, asks the scheduler for the
+/// shortest CPU slice it grants (`reims_vgpu_vulkan::os::ask_wake_slice`).
+fn device_thread_started() {
+    reims_vgpu_vulkan::pacing::name_this_thread();
+    reims_vgpu_vulkan::os::ask_wake_slice();
 }
 
 /// The line the hook writes before it aborts.
@@ -59,8 +79,7 @@ pub fn install_panic_hook() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if is_our_thread() {
-                use std::io::Write as _;
-                let _ = std::io::stderr().write_all(hook_message(info).as_bytes());
+                reims_vgpu_vulkan::core::logging::write_stderr(&hook_message(info));
                 if reims_vgpu_vulkan::core::raise::refusals::refuses_panics() {
                     return;
                 }

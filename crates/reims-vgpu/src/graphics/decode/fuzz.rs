@@ -3684,7 +3684,9 @@ const COMMAND_BUFFER_CASES: u64 = 768;
 /// Every command buffer a context sends is answered with a result, none panicking: one carried
 /// out gets exactly one completion from the decoder, and one not carried out none, which the
 /// device then posts; a stream holding an op no group decodes is not carried out; and each op the
-/// streams seed is carried out, in a stream of its group as the guest sends it
+/// streams seed is carried out, in a stream of its group as the guest sends it; and a
+/// `SCHEDULED_ASK` behind a buffer, of it or of none, at any seqno, ends nothing and completes no
+/// buffer
 #[test]
 fn no_command_buffer_ends_the_host_or_goes_unanswered() {
     let (seed, cases) = run("command buffers", COMMAND_BUFFER_CASES);
@@ -3720,6 +3722,8 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
         let mut rng = Rng(case_seed);
         let (p, mut dec, seen) = setup();
         let device = p.device();
+        // The case's scheduled asks, of a generator of their own, so the buffers are as before.
+        let mut asks = Rng(mix(!case_seed));
         for i in 0..1 + rng.below(4) {
             let cb_obj_id = OBJECTS + 1 + i;
             let ops = op_stream(&mut rng);
@@ -3779,6 +3783,40 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
             );
             if let Ok(Err(e)) = &outcome {
                 assert_ne!(*e, DecodeError::UnknownCommand, "{}", what());
+            }
+            // A thread's `SCHEDULED_ASK` behind the buffer, of it or of none, at any seqno, the
+            // greatest among them: it ends nothing and completes no buffer
+            // ([`GraphicsDecoder::ask_scheduled`]).
+            if asks.one_in(2) {
+                let seqno = match asks.below(3) {
+                    0 => word(&mut asks),
+                    1 => u64::MAX,
+                    _ => 0,
+                };
+                let asked = if asks.one_in(2) {
+                    cb_obj_id
+                } else {
+                    word(&mut asks)
+                };
+                let bytes = [seqno.to_le_bytes(), asked.to_le_bytes()].concat();
+                let input = Input {
+                    case,
+                    case_seed,
+                    what: "scheduled ask (seqno, buffer)",
+                    index: i,
+                    bytes: &bytes,
+                };
+                dec.ask_scheduled(1, seqno, asked);
+                drop(input);
+                let completes = (seen.lock().drain(..))
+                    .filter(|&(kind, _)| kind == "complete")
+                    .count();
+                assert_eq!(
+                    completes,
+                    0,
+                    "{}: a scheduled ask of {asked:#x} at {seqno:#x} completed {completes} buffers",
+                    what()
+                );
             }
         }
     }
@@ -3965,7 +4003,7 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                 let offered_at = &scheduled_offered;
                 let yes = dec
                     .decoders()
-                    .answer_at_doorbell(CONTEXT, &m, move |bytes| {
+                    .answer_at_doorbell_unwanted(CONTEXT, &m, move |bytes| {
                         let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
                         let scheduled = m.header.r#type == RGFX_EVT_CB_SCHEDULED;
                         offered_at.set(offered_at.get() || scheduled);
@@ -4157,22 +4195,22 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                     let refused_at = &refusal;
                     let scheduled_offered = std::cell::Cell::new(false);
                     let offered_at = &scheduled_offered;
-                    let yes = dec
-                        .decoders()
-                        .answer_at_doorbell(CONTEXT, &m, move |bytes| {
-                            // A CB_SUBMITTED or a CB_SCHEDULED, which share a layout.
-                            let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
-                            let (r#type, cb_obj_id) = (m.header.r#type, m.cb_obj_id);
-                            let scheduled = r#type == RGFX_EVT_CB_SCHEDULED;
-                            offered_at.set(offered_at.get() || scheduled);
-                            if !takes[usize::from(scheduled)] {
-                                refused_at.set(Some(usize::from(scheduled)));
-                                return false;
-                            }
-                            let kind = if scheduled { "scheduled" } else { "submitted" };
-                            posted.lock().push((kind, cb_obj_id));
-                            true
-                        });
+                    let yes =
+                        dec.decoders()
+                            .answer_at_doorbell_unwanted(CONTEXT, &m, move |bytes| {
+                                // A CB_SUBMITTED or a CB_SCHEDULED, which share a layout.
+                                let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
+                                let (r#type, cb_obj_id) = (m.header.r#type, m.cb_obj_id);
+                                let scheduled = r#type == RGFX_EVT_CB_SCHEDULED;
+                                offered_at.set(offered_at.get() || scheduled);
+                                if !takes[usize::from(scheduled)] {
+                                    refused_at.set(Some(usize::from(scheduled)));
+                                    return false;
+                                }
+                                let kind = if scheduled { "scheduled" } else { "submitted" };
+                                posted.lock().push((kind, cb_obj_id));
+                                true
+                            });
                     answered += u64::from(yes);
                     if let (true, Some(record)) = (yes, refusal.get()) {
                         refused[record] += 1;

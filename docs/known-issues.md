@@ -37,19 +37,26 @@ pick there.
 On an Intel Mac guest, About This Mac names your host's processor the way Apple names the
 processors of Intel Macs: its family, with the number of cores in front, such as "Quad-Core Intel
 Core i7". It counts your VM's CPUs rounded up to a power of two, so a VM with 3 CPUs shows
-"Quad-Core" and one with 5, 6 or 7 shows "8-Core". System Information's "Total Number of Cores"
-still shows how many CPUs the VM has. macOS only has names for the core counts Apple's Macs had,
-so where none of them had that many cores in your processor's family, About This Mac says
-"Unknown" instead. It shows a name for:
+"Quad-Core", one with 5, 6 or 7 shows "8-Core", and one with 10 or 12 shows "16-Core". System
+Information's "Total Number of Cores" and `sysctl hw.ncpu` in the guest still show how many CPUs
+the VM has. macOS only has names for the core counts Apple's Macs had, so where none of them had
+that many cores in your processor's family, About This Mac says "Unknown" instead. It shows a name
+for:
 
 - Core i3 with 2 to 4 CPUs;
 - Core i5 and Core i7 with 2 to 8 CPUs;
 - Core i9 with 5 to 8 CPUs;
-- Xeon with 1 to 16 CPUs: Xeon up to 4, and Xeon W from 5.
+- Xeon with 1 to 8 CPUs: Xeon up to 4, and Xeon W from 5;
+- any processor with 9 to 16 CPUs, as "16-Core Intel Xeon W".
 
-So a VM with 10 CPUs on a Core i7 host, or 4 CPUs on a Core i9 host, shows "Unknown". To see the
-name, give the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half
-your host's CPUs, at least 2 and at most 8.
+Apple named only its Xeon W processors with 16 cores, so a VM with 9 to 16 CPUs shows an Intel
+Xeon W whatever your processor is. With more than 16 CPUs, About This Mac says "Unknown". So does a
+VM with 4 CPUs on a Core i9 host, or 6 on a Core i3 host. To see your processor's own family, give
+the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half your host's
+CPUs, at least 2 and at most 8. On a Linux host with an Intel processor that has performance and
+efficiency cores, a new VM gets all the performance cores and half the efficiency cores instead,
+at most 16: 16 on a Core Ultra 9 275HX, for example, which About This Mac shows as "16-Core Intel
+Xeon W".
 
 macOS has names for Intel processors only. On an AMD host, About This Mac shows the Intel family
 of the same rank: a Ryzen 7 shows as a Core i7, and a Threadripper or an EPYC as a Xeon. A newer
@@ -261,13 +268,28 @@ macOS gets that 2 ms from its own driver for the VM's sound device, which report
 whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we
 don't have yet. We don't know of a workaround.
 
-## Deleting files in macOS doesn't make the VM's disk file smaller
+## On a Windows host, deleting files in macOS doesn't make the VM's disk file smaller
 
-A VM's disk file grows as macOS writes to it, and keeps its size when you delete files in the
-guest: we don't pass macOS's TRIM requests on to the file, because on one of our Linux test hosts
-they held the guest's disk still for seconds at a time. macOS writes new files over the space it
-freed, so the file grows to about the most the guest has held at once, and no further. In our
-test, a new 4 GiB file took only 0.1 GiB more on the host, written over space macOS had freed.
+A VM's disk file grows as macOS writes to it. On a Linux host, space you free in an Intel Mac VM
+goes back to the host: in our test, a 4 GiB file deleted in macOS gave the host back 4 GiB. The
+file's size as listed stays the same; what it takes on your disk (`du`) shrinks.
+
+On a Windows host the file keeps the space: QEMU on Windows can't give a file's space back while
+the VM runs, and we haven't tested the option that marks freed space on a Windows host yet.
+macOS writes new files over the space it freed, so the file grows to about the most the guest
+has held at once, and no further. In our test, a new 4 GiB file took only 0.1 GiB more on the
+host, written over space macOS had freed. The same holds on a Linux host for a disk image in
+qcow2's older version 2 format, which reims-ctl never makes but you may have brought in.
+
+When you start a VM, reims-ctl checks whether its disk file takes at least twice the space its
+data needs. If it does, the start copies the disk into a new, smaller file and puts it in place
+of the old one before macOS boots. While it copies, the start says so and shows how far it has
+got; then it tells you how much space that gave back and starts the VM. It copies only where the
+drive with the VM has twice the disk's data free, so the drive never fills while it copies; with
+less, the start says how much it needs and goes on without copying. A disk with snapshots is left
+as it is, since the copy would lose them, and the start tells you that too. We haven't run this
+on a Windows host yet. There it can give back the space macOS freed on a disk on virtio, but not
+yet on one on NVMe, the default.
 
 ## VMs made before NVMe became the default move their disk to NVMe
 

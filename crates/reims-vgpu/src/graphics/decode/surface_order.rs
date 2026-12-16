@@ -2407,7 +2407,7 @@ mod tests {
         let answered = r
             .dec
             .decoders()
-            .answer_at_doorbell(context(B), &next, move |bytes| {
+            .answer_at_doorbell_unwanted(context(B), &next, move |bytes| {
                 // A CB_SUBMITTED or a CB_SCHEDULED, which share a layout.
                 let m = <reims_vgpu_graphics::wire::RgfxCbScheduled as zerocopy::FromBytes>::read_from_bytes(
                     bytes,
@@ -2558,7 +2558,8 @@ mod tests {
             r.dec.surface_order_queue_made(queue, Arc::new(|| Some(1)));
         }
         let waiting = message(B, 1, &ops(Some(&[(A, 1)]), &asks()));
-        let answered = (r.dec.decoders()).answer_at_doorbell(context(B), &waiting, |_| true);
+        let answered =
+            (r.dec.decoders()).answer_at_doorbell_unwanted(context(B), &waiting, |_| true);
         assert!(!answered, "answered with the buffer it names not walked");
         let x = carry_out(&r, B, 1, &ops(Some(&[(A, 1)]), &asks()), (A, 1));
         let a = r.dec.shared.surface_order.lock().marks(A);

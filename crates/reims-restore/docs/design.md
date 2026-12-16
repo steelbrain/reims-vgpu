@@ -355,14 +355,26 @@ Data out and has the first boot make it, by EACS:
   `boop-storage-misc` from NVRAM **[measured]**, and only the restore can sign the macOS
   LocalPolicy, so Ambrosia then stops ("LocalPolicy holds no single policy"). The first boot
   of 27.2.1 (26B131) under KVM left no `/<G>/` in iSCPreboot at all, and Ambrosia stopped at
-  `can't read the boot objects: APFS: no "<G>" in directory 0x2`; `finish-eacs` then readied
+  `can't read the boot objects: APFS: no "<G>" in directory 0x2`; `finish_eacs` then readied
   the VM as for the other **[measured, M1 Pro under KVM]**.
 - The restore keeps the iBoot system container's partition as it wrote it (`isc.pre-eacs`,
   sparse) and the auxiliary storage (`aux.pre-eacs`). `pipeline::finish_eacs`, after that boot,
   writes the partition back and puts the two NVRAM entries back into each bank, keeping what the
-  guest wrote (the ean storage's keys among it), then removes the copies. It refuses while the
-  ean storage holds only `aptk`. The next boot unwraps the D-key, unlocks Data (boot mode
-  `_autounlock`) and goes to Setup Assistant **[measured]**.
+  guest wrote (the ean storage's keys among it), then removes the copies. The next boot unwraps
+  the D-key and unlocks Data (boot mode `_autounlock`). 27.2.1 (26B131)'s next boot went on to
+  Setup Assistant **[measured, M1 Pro under KVM]**; 27.3 (26C62)'s, under HVF on an M3 Max,
+  stays at the boot screen's bar with nothing drawn on the device, an open bug **[measured, two
+  runs]**.
+- While the ean storage holds only `aptk`, no boot has made the keys yet. Where EACS's request
+  is still on Preboot and the restore's macOS LocalPolicy in iSCPreboot (named for NVRAM's
+  second policy nonce in `aux.pre-eacs`), the first boot is still to run, and `finish_eacs`
+  changes nothing. Where either is gone, a first boot was cut short (a power-off or a crash
+  between EACS's deletions and its reset), and no boot could ready the VM: each would stop in
+  Ambrosia without the policy, or run no EACS without the request. So `finish_eacs` puts the VM
+  back as the restore left it, as after a failed first boot (below), and counts the boot in
+  `eacs-tries`; so it does after one that made the keys and deleted the request but left no Data
+  volume of the group. What goes is only what that boot wrote: its unfinished Data volume, its
+  NVRAM and ean storage writes and its logs, as the guest had not reached Setup Assistant.
 - `mobile_obliterator` clears `/<G>/` in Preboot item by item, the request's `var` among them,
   and stops at the first item it can't delete. A 27.2.1 (26B131) first boot under TCG on an
   x86-64 Linux host failed to delete `PreLoginData`, which that boot had made ("Operation not
@@ -370,7 +382,7 @@ Data out and has the first boot make it, by EACS:
   reset ("EACS completed with warnings"); the next boot ran EACS again from the request and
   deleted the LocalPolicy `finish_eacs` had put back. That second run's deletion of
   `PreLoginData` succeeded and it removed the request **[measured, 2026-12-02]**. So
-  `finish_eacs` first reads Preboot for the request (`pipeline::eacs_request_left`): where it is
+  `finish_eacs` first reads Preboot for the request (`pipeline::Main`): where it is
   left, it puts the partition and the nonces back as usual but keeps the copies, counts the boot
   in `eacs-again` and asks for one more first boot, then finishes after it; after 3 boots that
   leave it, it asks for a new restore.
@@ -384,8 +396,9 @@ Data out and has the first boot make it, by EACS:
   `system` partition and restarts the VM, Data left unfinished; a first boot whose EACS
   completes writes none (`aux::recovery_boot_mode`) **[measured]**. So the restore also keeps
   the disk as it wrote it (`disk.pre-eacs`): a clone, which takes no space, where the file system
-  makes one (APFS's `clonefile`, btrfs's and XFS's `FICLONE`), else a sparse copy, whose size the
-  restore reports after checking it is free. `finish_eacs` after such a boot puts the disk and
+  makes one (APFS's `clonefile`, btrfs's and XFS's `FICLONE`), else a sparse copy, whose space
+  the restore's check before it writes anything counts where a probe finds the file system makes
+  no clone (`pipeline::makes_clones`), and which it checks again and reports as it copies. `finish_eacs` after such a boot puts the disk and
   the auxiliary storage back as the restore left them, counts the failed boot in `eacs-tries`
   and asks for one more first boot; after 3 failed boots it leaves the VM as it is and asks for
   a new restore. Finishing removes both files.
@@ -395,12 +408,21 @@ Data out and has the first boot make it, by EACS:
   by `fdesetup authrestart` with FileVault still on and its keychain item kept **[measured]**.
   27.0.1 (26A434) never completes it: its template migration failed in 5 of 5 first boots, 3 of
   them `finish_eacs`'s retries, with network access and without, from volumes laid out as
-  27.2.1's are but for their release's names **[measured]**. Its cause is not known.
+  27.2.1's are but for their release's names **[measured]**. Its cause is not known. So
+  `finish_eacs`'s give-up after the third failed boot of such a build (`ALWAYS_FAILS`, read from
+  `SFR/current/SystemVersion.plist` in `isc.pre-eacs`) asks for the current release, not for the
+  same one restored again.
 
-So every VM takes one boot of the guest before it is ready (`pipeline::finish_eacs` after it):
-reims-ctl's `create` and the CLI's `restore` end by naming that boot and the step after it,
-`reims-restore finish-eacs DIR`. That boot is `reims-ctl start`'s, on QEMU's `vmapple` with
-Ambrosia: under HVF on a Mac, KVM on arm64 Linux and TCG on x86-64 Linux.
+So every VM takes one boot of the guest before it is ready (`pipeline::finish_eacs` after it).
+reims-ctl runs both (crates/reims-ctl/src/first_boot.rs): `reims-ctl start` of a VM holding
+the copies runs `finish_eacs` before QEMU, which tells a first boot still to run from one that
+ended, and its QEMU then runs that boot on QEMU's `vmapple` with Ambrosia (under HVF on a Mac,
+KVM on arm64 Linux and TCG on x86-64 Linux and Windows) with `-no-reboot`, so it ends at the
+guest's reset rather than in Ambrosia. The start waits on a QMP socket of its own for QEMU's
+SHUTDOWN event: at the guest's reset or panic it starts the VM again, which finishes it first;
+at any other end (a stop, a signal, the window closed) the wait ends, and so it does where the
+command ends first, and the VM's next start finishes what that boot did. The CLI's `restore`
+names that boot, and leaves it to reims-ctl.
 
 ## The ECID and the result
 
@@ -443,8 +465,11 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
   storage twice. Every file is written uncompressed, so this is more than a restore by
   Virtualization.framework takes, which compresses some (a 27.2.1 restore took 25.1 GiB from a
   23.8 GiB IPSW **[measured]**). The disk is at least 32 GiB.
-- SIGINT or SIGTERM cancels a restore from the CLI between steps, and the temporary files are
-  removed. A second signal ends the process at once.
+- SIGINT or SIGTERM cancels a restore from the CLI, and the temporary files are removed. The
+  restore stops between steps, and inside the containers' write, whose seal reads the whole
+  system volume and whose copies write every file: the seal's read asks before each file and
+  each 8 MiB of one, and each copy before each MiB, so the cancel ends the write within one of
+  them. A second signal ends the process at once.
 - A member that fails its CRC, an image that fails its manifest digest, or an archive segment
   that fails its HMAC or checksum stops the restore with what failed. A stored member read in
   place, such as the system image, has its CRC-32 checked as it is read front to back: the read

@@ -68,7 +68,13 @@ Unset or unparsable values give the defaults below.
   a screen comes on, the window's later work and every other display's with
   it, and at QEMU's exit the quiesce waits its 5 s for it, then the exit goes
   on (four X11 opens on a KWin session, its one screen off,
-  m3-max-87109 to m3-max-87130). Where the GPU the desktop is drawn on is
+  m3-max-87109 to m3-max-87130). Where SDL refuses to make a window, its line
+  says so as the opening returns ("could not open: SDL could not make it",
+  with SDL's error), and where SDL's video does not start, the process says
+  so once ("SDL's video did not start, so no window opens", with SDL's
+  error); neither is followed by the not-opened line, and where the process
+  told that no window opens at all, no window warns later that it has not
+  opened. Where the GPU the desktop is drawn on is
   known (the Wayland compositor's, from its dma-buf feedback, where the GPU
   does not present to its window), a no-window line ends naming its DRM
   node, and reims-ctl's start names that GPU's number in `reims-ctl gpus`
@@ -79,6 +85,9 @@ Unset or unparsable values give the defaults below.
   `test: present::the_host_is_told_once_whether_the_window_shows`,
   `test: told::the_window_s_lines_start_as_the_host_reads_them`,
   `test: told::a_no_window_line_names_the_desktop_s_gpu_where_it_is_known`,
+  `test: told::a_window_is_not_told_late_where_no_window_opens_at_all`,
+  `test: native::sdl_thread::ui::where_sdl_s_video_does_not_start_the_host_is_told_no_window_opens`,
+  `test: native::sdl_thread::ui::a_window_sdl_cannot_make_is_told_so_as_its_opening_returns`,
   `test: reims-ctl::runtime::a_no_window_reason_names_the_gpu_the_desktop_is_drawn_on`,
   `manual` (the not-opened line, on a session whose screens are off)
 - A new window shows its mode a guest pixel per host point, shrunk to fit
@@ -158,6 +167,12 @@ Unset or unparsable values give the defaults below.
   `manual`
 - Each guest frame is drawn as it arrives, up to the screen's refresh rate
   (120 Hz on ProMotion). `manual`
+- Until the guest's desktop first shows through its GPU driver, and after it
+  goes (the firmware's and the boot's screens), the guest's screen is drawn
+  again only once the guest has changed it, and at most 60 times a second
+  whatever the screen's refresh rate.
+  `test: reims-vgpu-graphics::device::tests::redraws::a_host_that_cannot_tell_has_the_scanout_redrawn_60_times_a_second`,
+  `test: reims-vgpu-graphics::device::tests::redraws::a_dirty_log_that_saw_no_write_has_no_redraw`
 - Colours are sRGB, not stretched over a P3 screen's gamut. `manual`
 - A window that keeps no shape resizes, its content by
   16 pixels wide and 2 high at a time (AppKit's content resize increments,
@@ -348,15 +363,29 @@ Unset or unparsable values give the defaults below.
 
 ## Matching the host's screen
 
-- The guest's mode runs at the refresh rate of the screen the window opens
-  on, the one the screen is set to (its current mode's): a ProMotion screen
+- The guest's mode runs at the refresh rate of the screen the window is on,
+  the one the screen is set to (its current mode's): a ProMotion screen
   set to 60 Hz gives the guest 60, not the 120 it offers; where the current
   mode gives no rate, the highest of the screen's modes of its size, else
   60 Hz. With no host screen (as for a VM started from an ssh shell, with no
   window system to reach), 60 Hz. A titled window offers that rate alone.
+  The screen is the one the window system says the window is on: the one it
+  opens on, then another each time the window system says the window moved
+  to another screen, or the screens change, and at no other time. So moving
+  a titled window to a screen of another rate reconfigures the guest's
+  display once, as moving a borderless one does: the guest is told its modes
+  changed, and runs at the new screen's rate from then on. A move to a screen
+  of the same rate changes nothing for the guest. A titled window the window
+  system shows on another screen than the one it opens for, and that is
+  never moved, can keep the rate of the screen it opens for: the rate follows
+  only what the window system says, and it may say nothing of a screen it
+  chose itself (on Wayland, where the compositor places windows).
   `test: screens::a_screen_runs_at_its_current_mode_s_rate`,
+  `test: handle::a_window_is_on_the_screen_its_os_last_told`,
   `test: reims-vgpu::graphics::tests::displays::a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills`,
-  `manual` (a VM boot from an ssh shell)
+  `test: reims-vgpu::graphics::tests::displays::a_titled_window_s_display_offers_the_rate_of_the_screen_it_is_on`,
+  `manual` (a VM boot from an ssh shell; a titled window dragged between two
+  screens of different rates)
 - Where a refresh rate is set (`REIMS_VGPU_WINDOW_REFRESH_RATE`, a VM's
   `reims-ctl set --refresh-rate`), every display offers the guest each of its
   sizes at that one rate and no other, titled or borderless, and its
@@ -409,9 +438,19 @@ Unset or unparsable values give the defaults below.
 ## Pointer
 
 - Absolute: the guest's pointer is where the host's is over the image, and
-  it holds at the nearest edge outside the image.
+  it holds at the nearest edge outside the image. On Windows, where SDL
+  reports the pointer as a whole pixel and a warp as the point it was
+  given, the pointer is the centre of the pixel its point is in, but the
+  image's first and last row and column are the guest's first and last at
+  any scale: on an image smaller than the guest's mode a pixel shows more
+  than one guest pixel, and the image's edges still reach the guest's, and
+  a drop's point comes back to the guest pixel it was put over.
   `test: geometry::the_pointer_maps_to_the_guest_pixel_under_it`,
-  `test: geometry::the_pointer_holds_at_the_nearest_edge`
+  `test: geometry::the_pointer_holds_at_the_nearest_edge`,
+  `test: native::sdl_thread::sdl::a_windows_pointer_is_at_the_centre_of_its_pixel`,
+  `test: native::sdl_thread::sdl::a_whole_pixel_pointer_reaches_the_guest_s_edges_at_every_downscale`,
+  `test: native::sdl_thread::sdl::a_whole_pixel_pointer_at_the_edges_of_an_image_between_bars_stays_on_it`,
+  `test: native::sdl_thread::sdl::a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel`
 - Left, right, middle and both side buttons click and drag; a drag ends in
   the guest wherever its button comes up, held at the image's edge outside
   it. `test: geometry::buttons_map_to_the_five_bits`,
@@ -431,7 +470,12 @@ Unset or unparsable values give the defaults below.
   docs/graphics-kext/design.md, "Multiple displays"), and holds the
   pointer's positions over the new display until the guest's cursor is
   there, for at most a second, so none lands on the display the cursor left; a
-  button going down or up is sent at once. The cursor is on the display that
+  button going down or up is sent at once. While an x86-64 guest records or
+  shares its screen, macOS hides its cursor on every display and shows it on
+  none, so once the guest is told of a crossing, the cursor is taken to be
+  on that display: the pointer reaches every display, the one the cursor
+  last showed on too, and its positions go on after the crossing's first.
+  The cursor is on the display that
   shows its hot spot: the part of its image another display shows over a
   shared edge (an arm64 guest's WindowServer gives each display its part)
   does not count. A drag goes on past an edge where the guest placed another
@@ -440,6 +484,8 @@ Unset or unparsable values give the defaults below.
   `test: reims-vgpu-graphics::device::tests::displays::the_pointer_over_another_display_tells_the_guest_once`,
   `test: reims-vgpu-graphics::device::tests::displays::a_crossing_holds_the_pointer_until_the_guest_s_cursor_is_there`,
   `test: reims-vgpu-graphics::device::tests::displays::the_image_over_the_edge_leaves_the_cursor_on_the_display_of_its_hot_spot`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_recording_s_hidden_cursor_crosses_to_every_display`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_recording_s_owed_crossing_is_carried_out_once_posted`,
   `manual` (a VM with two displays)
 - With several reims-graphics displays, a drag (a button held) moving toward
   an edge of the image where the guest placed another display (System
@@ -738,7 +784,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   run on that thread, one at a time. SDL installs no signal handlers, so
   Ctrl+C in QEMU's terminal ends QEMU as before. Without a Wayland
   compositor or an X server, no window opens, the guest runs headless, and
-  the reason is logged once. `manual`
+  the reason is logged once.
+  `test: winsys::a_session_with_no_window_system_opens_no_window`,
+  `test: native::sdl_thread::ui::sdl_s_video_does_not_start_where_the_session_has_no_window_system`,
+  `manual`
 - The window system: once, before the first window opens, its GPU is asked
   whether it presents to a window of the session's Wayland compositor, and
   where it does not, to one of its X server: a window made for the question
@@ -839,6 +888,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   each image presented crosses to the compositor's GPU through the window
   system, once a present (an RTX 3090 on PCIe 3.0 x4 spends 16.4 ms of its
   link on a 3648 × 2039 present; reims-vgpu-vulkan's `swapchain`). `manual`
+- Until the guest's desktop first shows through its GPU driver, and after it
+  goes (the firmware's and the boot's screens, and an x86-64 guest's
+  installer and Recovery, which macOS draws there without the GPU), the
+  guest's screen is drawn again only once the guest has changed it, and at
+  most 60 times a second whatever the screen's refresh rate, as on macOS
+  (The picture). On a Windows host, where QEMU cannot tell what the guest
+  changed, it is drawn that often whether or not the guest changed it.
+  `test: reims-vgpu-graphics::device::tests::redraws::a_host_that_cannot_tell_has_the_scanout_redrawn_60_times_a_second`
 - It never tears and never makes the guest wait: MAILBOX with at least four
   images where the compositor offers it, else FIFO; the render thread alone
   waits for an image, and a window the compositor stops showing slows only
@@ -1021,6 +1078,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu::graphics::tests::displays::a_window_s_pointer_tells_the_guest_its_display_and_waits_for_its_cursor`,
   `test: reims-vgpu-graphics::device::tests::displays::a_crossing_holds_the_pointer_until_the_guest_s_cursor_is_there`,
   `test: reims-vgpu-graphics::device::tests::displays::the_image_over_the_edge_leaves_the_cursor_on_the_display_of_its_hot_spot`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_recording_s_hidden_cursor_crosses_to_every_display`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_recording_s_owed_crossing_is_carried_out_once_posted`,
   `manual` (a VM with two displays)
 - With several reims-graphics displays, a drag (a button held) moving toward
   an edge of the image where the guest placed another display (System
@@ -1133,6 +1192,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::windows::the_hook_lets_sdl_handle_every_message`,
   `manual` (on a Windows host's guest boot: hold a key in the guest, then drag
   the title bar; the key's up reaches the guest as the drag starts)
+- On a Windows host, the host's input method is off in every window, the
+  second and later ones as the first: an input method that composes (a
+  Japanese, Chinese or Korean one) composes none of the keys typed in a
+  window, which reach the guest alone.
+  `test: native::windows::every_window_opens_with_the_host_input_method_off`
 - The keyboard grab: whenever the window has the keyboard, titled,
   borderless and full screen alike, with no click and no setting, the window
   holds the keyboard grab, so the compositor's own shortcuts reach the guest:

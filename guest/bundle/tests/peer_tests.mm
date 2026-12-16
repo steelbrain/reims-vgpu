@@ -446,9 +446,11 @@ public:
 	}
 
 	// The kext's QueueCreate: the queue's completion ring watched, then its create on the
-	// control ring with the device's one vector, answered.
-	static bool openQueue(void *context, const RgfxQueueCreate &q)
+	// control ring with the device's one vector, answered. With no tail and no count, as a kext
+	// that took no QUEUE_COUNT sends it: this one takes no feature of the device's.
+	static bool openQueue(void *context, const RgfxQueueCreate &q, uint32_t, uint32_t *granted)
 	{
+		*granted = 0;
 		Kext *k = static_cast<Kext *>(context);
 		RgfxQueueCreate open = q;
 		open.header.type = RGFX_CMD_QUEUE_CREATE;

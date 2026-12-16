@@ -191,10 +191,7 @@ pub(crate) fn die(id: DeathId, detail: Option<&str>) -> ! {
     if crate::core::testkit::capture::capture_enabled() {
         // A captured death unwinds quietly, before its line below is written: the line goes to
         // stderr first, so a test that dies where it should not shows what it died of.
-        let _ = std::io::Write::write_all(
-            &mut std::io::stderr(),
-            format!("{}\n", message(&id, detail)).as_bytes(),
-        );
+        crate::core::logging::write_stderr(&format!("{}\n", message(&id, detail)));
         crate::core::testkit::capture::capture(id.site())
     }
     let mut line = message(&id, detail);
@@ -209,9 +206,8 @@ pub(crate) fn die(id: DeathId, detail: Option<&str>) -> ! {
         line = format!("{line} [site {kind:?} {file}:{at}]");
     }
     line.push('\n');
-    use std::io::Write as _;
-    // One write, so the line never interleaves with another thread's.
-    let _ = std::io::stderr().write_all(line.as_bytes());
+    // One write after the line's time, so the line never interleaves with another thread's.
+    crate::core::logging::write_stderr(&line);
     // The trace's last lines, the events that led here (a diagnostic).
     crate::core::trace::flush_before_death();
     // The subprocess harness's mark of the death on the dying thread, on Windows, where the abort

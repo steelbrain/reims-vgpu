@@ -106,6 +106,7 @@
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
+#include "RgfxSubmittedWaits.hpp"
 #include "reims_graphics_wire.h"
 #include "rgfx_argument_reply.hpp"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing, expectMessage
@@ -128,6 +129,13 @@
                         constantValues:(MTLFunctionConstantValues *)constantValues
                        pipelineLibrary:(id)pipelineLibrary
                                  error:(NSError **)error;
+@end
+
+// The waits Metal's Swift overlay awaits (scheduled(), completed()), which the bundle's command
+// buffer answers (RgfxCommandObjects.mm).
+@protocol RgfxTestCommandBufferAsyncSPI
+- (void)__waitUntilScheduledAsync:(void (^)(id<MTLCommandBuffer>))block;
+- (void)__waitUntilCompletedAsync:(void (^)(id<MTLCommandBuffer>))block;
 @end
 
 // A drawable that records how it was presented: "now", "at T" or "after D", in order. It keeps
@@ -280,6 +288,19 @@ void syncAsCommitted(std::initializer_list<id> textures);
 {
 	(void)format;
 	return 16;
+}
+@end
+
+// A device whose hasUnifiedMemory answers `unified`, as the bundle's device answers the host's
+// (RgfxMetalDevice.mm): YES where the host's GPU memory is unified, NO by default.
+@interface RgfxUnifiedTestDevice : NSObject
+@property(nonatomic) BOOL unified;
+- (BOOL)hasUnifiedMemory;
+@end
+@implementation RgfxUnifiedTestDevice
+- (BOOL)hasUnifiedMemory
+{
+	return self.unified;
 }
 @end
 
@@ -1770,7 +1791,12 @@ void test_texture_cpu_copies()
 // WindowServer's MetalTiledBacking makes one: a tile of a Shared backing buffer at the backing's
 // pitch, from a Managed descriptor. It is a texture over the buffer's bytes with the buffer's
 // storage (TEXTURE_FROM_BUFFER), whose CPU copies read and write the tile's bytes in the
-// buffer. What Metal's validation asserts at answers nil and posts nothing.
+// buffer. A Shared or a Private descriptor makes the same texture, as the AMD 5300M and the Intel
+// 630 under macOS 26.7.1 make it without Metal's validation layer. A Managed buffer whose device
+// answers hasUnifiedMemory makes one of storage Managed, as the 630 does, of any of the three
+// descriptors. A Private buffer, a Managed one whose device answers no unified memory, as the
+// 5300M answers nil, or that has no device, and a tile past the buffer's bytes answer nil and
+// post nothing.
 void test_tiled_texture_over_backing()
 {
 	Fixture fx;
@@ -1828,14 +1854,33 @@ void test_tiled_texture_over_backing()
 	CHECK(memory[tileOffset + pitch] == static_cast<uint8_t>(tileOffset + pitch)); // beside it
 	CHECK(memory[tileOffset + pitch + 12] == static_cast<uint8_t>(tileOffset + pitch + 12));
 
-	// Metal's validation's rules: a descriptor other than Managed, and a tile past the
-	// buffer's bytes (offset + pitch x (height - 1) + the row's bytes), answer nil.
-	desc.storageMode = MTLStorageModeShared;
-	CHECK([tiled newTiledTextureWithDescriptor:desc offset:tileOffset bytesPerRow:pitch] == nil);
+	// A Shared or a Private descriptor makes the same texture, of the buffer's storage. (Kept
+	// alive, so no destroy is posted before the messages below.)
+	NSMutableArray<id<MTLTexture>> *kept = [NSMutableArray array];
+	for (MTLStorageMode asked : {MTLStorageModeShared, MTLStorageModePrivate}) {
+		desc.storageMode = asked;
+		id<MTLTexture> other = [tiled newTiledTextureWithDescriptor:desc
+		                                                     offset:tileOffset
+		                                                bytesPerRow:pitch];
+		CHECK(other != nil && other.storageMode == MTLStorageModeShared && other.buffer == buf &&
+		      other.bufferOffset == tileOffset && other.bufferBytesPerRow == pitch);
+		if (other != nil)
+			[kept addObject:other];
+		auto otherMade =
+		    expectMessage<RgfxTextureFromBuffer>(fx.ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+		CHECK(otherMade.buffer_obj_id == buf.rgfxObjId && otherMade.offset == tileOffset &&
+		      otherMade.bytes_per_row == pitch &&
+		      (otherMade.desc.options & MTLResourceStorageModeMask) ==
+		          MTLResourceStorageModeShared);
+		CHECK(ringEmpty(fx.ring));
+	}
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	desc.storageMode = MTLStorageModeManaged;
 #pragma clang diagnostic pop
+
+	// A tile past the buffer's bytes (offset + pitch x (height - 1) + the row's bytes), which
+	// Metal's validation asserts at, answers nil.
 	const NSUInteger last = memory.size() - (pitch + 3 * 4); // the last offset that fits
 	id<MTLTexture> atLast = [tiled newTiledTextureWithDescriptor:desc
 	                                                       offset:last
@@ -1908,25 +1953,240 @@ void test_tiled_texture_over_backing()
 	desc.textureType = MTLTextureType2D;
 	desc.height = 2;
 
-	// A buffer other than Shared answers nil.
-	std::vector<uint8_t> other(pitch * 6, 0);
+	// Over a buffer other than Shared. Each device is held: a buffer keeps its device weakly.
+	RgfxUnifiedTestDevice *unified = [RgfxUnifiedTestDevice new];
+	unified.unified = YES;
+	RgfxUnifiedTestDevice *separate = [RgfxUnifiedTestDevice new];
+	std::vector<uint8_t> other(pitch * 6, 0), separateBytes(pitch * 6, 0),
+	    unifiedBytes(pitch * 6, 0);
+	auto managedOver = [&](std::vector<uint8_t> &memory, uint64_t regionOffset, id device) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-	RgfxBuffer *managed = [RgfxBuffer bufferOverHostMemoryWithContents:other.data()
-	                                                      regionOffset:0x20000
-	                                                            length:other.size()
-	                                                           options:MTLResourceStorageModeManaged
-	                                                       deallocator:nil
-	                                                            device:nil
-	                                                        serializer:&fx.ser];
+		return [RgfxBuffer bufferOverHostMemoryWithContents:memory.data()
+		                                       regionOffset:regionOffset
+		                                             length:memory.size()
+		                                            options:MTLResourceStorageModeManaged
+		                                        deallocator:nil
+		                                             device:(id<MTLDevice>)device
+		                                         serializer:&fx.ser];
 #pragma clang diagnostic pop
-	CHECK(managed != nil);
+	};
+	RgfxBuffer *managed = managedOver(other, 0x20000, nil);
+	RgfxBuffer *managedSeparate = managedOver(separateBytes, 0x30000, separate);
+	RgfxBuffer *managedUnified = managedOver(unifiedBytes, 0x40000, unified);
+	CHECK(managed != nil && managedSeparate != nil && managedUnified != nil);
+	RgfxBuffer *priv = [RgfxBuffer bufferWithLength:other.size()
+	                                        options:MTLResourceStorageModePrivate
+	                                         device:(id<MTLDevice>)unified
+	                                     serializer:&fx.ser];
+	CHECK(priv != nil);
 	while (fx.ring.next(&h, &bytes)) {
 	}
-	CHECK([(id<RgfxMetalBufferInternals>)managed newTiledTextureWithDescriptor:desc
-	                                                                    offset:0
-	                                                               bytesPerRow:pitch] == nil);
+	// Of each descriptor that makes one over a Shared buffer: a Managed buffer whose device
+	// answers hasUnifiedMemory makes one of the buffer's storage, Managed, as the 630 does; a
+	// Private buffer, and a Managed one whose device answers no unified memory or that has no
+	// device, answer nil and post nothing.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	for (MTLStorageMode asked :
+	     {MTLStorageModeShared, MTLStorageModeManaged, MTLStorageModePrivate}) {
+#pragma clang diagnostic pop
+		desc.storageMode = asked;
+		for (RgfxBuffer *notMade : {managed, managedSeparate, priv}) {
+			CHECK([(id<RgfxMetalBufferInternals>)notMade newTiledTextureWithDescriptor:desc
+			                                                                    offset:0
+			                                                               bytesPerRow:pitch] ==
+			      nil);
+		}
+		CHECK(ringEmpty(fx.ring));
+		id<MTLTexture> made =
+		    [(id<RgfxMetalBufferInternals>)managedUnified newTiledTextureWithDescriptor:desc
+		                                                                         offset:pitch
+		                                                                    bytesPerRow:pitch];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		CHECK(made != nil && made.storageMode == MTLStorageModeManaged &&
+		      made.buffer == managedUnified && made.bufferOffset == pitch &&
+		      made.bufferBytesPerRow == pitch);
+		auto overManaged =
+		    expectMessage<RgfxTextureFromBuffer>(fx.ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+		CHECK(overManaged.buffer_obj_id == managedUnified.rgfxObjId &&
+		      overManaged.offset == pitch && overManaged.bytes_per_row == pitch &&
+		      (overManaged.desc.options & MTLResourceStorageModeMask) ==
+		          MTLResourceStorageModeManaged);
+#pragma clang diagnostic pop
+		if (made != nil)
+			[kept addObject:made];
+		CHECK(ringEmpty(fx.ring));
+	}
+	}
+}
+
+// Where the kext took TEXTURE_CREATOR (RgfxSerializer::carriesTextureCreator), a texture over a
+// buffer names its creator after its TEXTURE_FROM_BUFFER (RgfxCreatorTextureMessage): the tiled
+// creator, with the storage its descriptor asked where the texture takes the buffer's, or the
+// buffer's public form, with the descriptor's own, and whether the buffer is a heap's. Every tiled
+// texture's didModifyData and level-0 replaceRegion: then tell the host, each with its cause
+// (RgfxModifiedTextureMessage), of one level too, where the host carries TEXTURE_DID_MODIFY_DATA;
+// no other texture's do, and a CPU read tells nothing.
+void test_texture_over_buffer_names_its_creator()
+{
+	Fixture fx;
+	fx.ser.setCarriesTextureDidModifyData(true);
+	fx.ser.setCarriesTextureCreator(true);
+	auto created = [&](uint32_t creator, uint16_t asked, uint16_t flags) {
+		auto m = expectMessage<RgfxCreatorTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_BUFFER);
+		CHECK(m.texture.header.size ==
+		      RGFX_TEXTURE_FROM_BUFFER_CREATOR_OFFSET + sizeof(RgfxTextureFromBufferCreator));
+		CHECK(m.creator.creator == creator && m.creator.descriptor_storage_mode == asked &&
+		      m.creator.flags == flags);
+		return m.texture;
+	};
+	auto modified = [&](id<MTLTexture> t, uint32_t cause) {
+		auto m =
+		    expectMessage<RgfxModifiedTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
+		CHECK(m.modified.header.size ==
+		      RGFX_TEXTURE_DID_MODIFY_DATA_CAUSE_OFFSET + sizeof(RgfxTextureDidModifyDataCause));
+		CHECK(m.modified.obj_id == [(RgfxTexture *)t rgfxObjId]);
+		CHECK(m.cause.cause == cause && m.cause.creator == RGFX_TEXTURE_CREATOR_TILED);
+	};
+	@autoreleasepool {
+	// A backing of 8 x 6 BGRA8 pixels, 32 bytes a row, and a 3 x 2 tile of it at (2, 3).
+	const NSUInteger pitch = 32, tileOffset = 3 * pitch + 2 * 4;
+	std::vector<uint8_t> memory(pitch * 6, 0xee);
+	RgfxBuffer *buf = [RgfxBuffer bufferOverHostMemoryWithContents:memory.data()
+	                                                  regionOffset:0x10000
+	                                                        length:memory.size()
+	                                                       options:MTLResourceStorageModeShared
+	                                                   deallocator:nil
+	                                                        device:nil
+	                                                    serializer:&fx.ser];
+	CHECK(buf != nil);
+	drainRing(fx.ring);
+	MTLTextureDescriptor *desc =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                       width:3
+	                                                      height:2
+	                                                   mipmapped:NO];
+	desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	desc.storageMode = MTLStorageModeManaged;
+	const uint16_t managed = MTLStorageModeManaged;
+#pragma clang diagnostic pop
+	id<RgfxMetalBufferInternals> tiled = (id<RgfxMetalBufferInternals>)buf;
+
+	// A tiled texture of one level: the tiled creator, from a Managed descriptor, the texture of
+	// the buffer's storage, as without the record.
+	id<MTLTexture> one = [tiled newTiledTextureWithDescriptor:desc
+	                                                   offset:tileOffset
+	                                              bytesPerRow:pitch];
+	CHECK(one != nil && one.storageMode == MTLStorageModeShared);
+	auto oneMade = created(RGFX_TEXTURE_CREATOR_TILED, managed, 0);
+	CHECK(oneMade.obj_id == [(RgfxTexture *)one rgfxObjId] && oneMade.offset == tileOffset &&
+	      oneMade.bytes_per_row == pitch && oneMade.desc.mipmap_level_count == 1 &&
+	      (oneMade.desc.options & MTLResourceStorageModeMask) == MTLResourceStorageModeShared);
 	CHECK(ringEmpty(fx.ring));
+	// Its didModifyData tells the host, and so does a replaceRegion: of its level 0, which writes
+	// the buffer's bytes; a getBytes: tells nothing.
+	[(id<RgfxMetalTextureInternals>)one didModifyData];
+	modified(one, RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA);
+	CHECK(ringEmpty(fx.ring));
+	const uint8_t in[8] = {0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7};
+	[one replaceRegion:MTLRegionMake2D(1, 1, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
+	CHECK(std::memcmp(&memory[tileOffset + pitch + 4], in, 8) == 0);
+	modified(one, RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION);
+	CHECK(ringEmpty(fx.ring));
+	uint8_t out[3 * 4 * 2] = {};
+	[one getBytes:out bytesPerRow:12 fromRegion:MTLRegionMake2D(0, 0, 3, 2) mipmapLevel:0];
+	CHECK(std::memcmp(&out[16], in, 8) == 0);
+	CHECK(ringEmpty(fx.ring));
+	// A Shared or a Private descriptor's texture names the storage it asked, of the buffer's
+	// storage too.
+	NSMutableArray<id<MTLTexture>> *kept = [NSMutableArray array];
+	for (MTLStorageMode asked : {MTLStorageModeShared, MTLStorageModePrivate}) {
+		desc.storageMode = asked;
+		id<MTLTexture> other = [tiled newTiledTextureWithDescriptor:desc
+		                                                     offset:tileOffset
+		                                                bytesPerRow:pitch];
+		CHECK(other != nil && other.storageMode == MTLStorageModeShared);
+		if (other != nil)
+			[kept addObject:other];
+		auto otherMade = created(RGFX_TEXTURE_CREATOR_TILED, static_cast<uint16_t>(asked), 0);
+		CHECK((otherMade.desc.options & MTLResourceStorageModeMask) ==
+		      MTLResourceStorageModeShared);
+		CHECK(ringEmpty(fx.ring));
+	}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	desc.storageMode = MTLStorageModeManaged;
+#pragma clang diagnostic pop
+	// Where the host does not carry TEXTURE_DID_MODIFY_DATA, neither tells it.
+	fx.ser.setCarriesTextureDidModifyData(false);
+	[(id<RgfxMetalTextureInternals>)one didModifyData];
+	[one replaceRegion:MTLRegionMake2D(1, 1, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
+	CHECK(ringEmpty(fx.ring));
+	fx.ser.setCarriesTextureDidModifyData(true);
+
+	// A mipmapped one tells the host as without the record, now with the cause.
+	desc.mipmapLevelCount = 2;
+	id<MTLTexture> levels = [tiled newTiledTextureWithDescriptor:desc
+	                                                      offset:tileOffset
+	                                                 bytesPerRow:pitch];
+	CHECK(levels != nil && levels.mipmapLevelCount == 2);
+	CHECK(created(RGFX_TEXTURE_CREATOR_TILED, managed, 0).desc.mipmap_level_count == 2);
+	[(id<RgfxMetalTextureInternals>)levels didModifyData];
+	modified(levels, RGFX_TEXTURE_MODIFIED_BY_DID_MODIFY_DATA);
+	[levels replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
+	modified(levels, RGFX_TEXTURE_MODIFIED_BY_REPLACE_REGION);
+	CHECK(ringEmpty(fx.ring));
+	desc.mipmapLevelCount = 1;
+
+	// The buffer's public form names its creator and the descriptor's own storage; its
+	// didModifyData and replaceRegion: tell nothing, as without the record.
+	desc.storageMode = MTLStorageModeShared;
+	RgfxTexture *plain = [RgfxTexture textureWithDescriptor:desc
+	                                                 buffer:buf
+	                                                 offset:tileOffset
+	                                            bytesPerRow:pitch
+	                                                 device:nil
+	                                             serializer:&fx.ser];
+	CHECK(plain != nil);
+	CHECK(created(RGFX_TEXTURE_CREATOR_PUBLIC, MTLStorageModeShared, 0).obj_id ==
+	      plain.rgfxObjId);
+	[(id<RgfxMetalTextureInternals>)plain didModifyData];
+	[plain replaceRegion:MTLRegionMake2D(1, 1, 2, 1) mipmapLevel:0 withBytes:in bytesPerRow:8];
+	CHECK(ringEmpty(fx.ring));
+	}
+
+	// Over a heap's buffer, the record says so.
+	@autoreleasepool {
+		MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+		hd.size = 0x10000;
+		hd.type = MTLHeapTypePlacement;
+		RgfxHeap *heap = [RgfxHeap heapWithDescriptor:hd device:nil serializer:&fx.ser];
+		id<MTLBuffer> inHeap = [heap newBufferWithLength:4096
+		                                         options:MTLResourceStorageModePrivate
+		                                          offset:0];
+		CHECK(heap != nil && inHeap != nil && inHeap.heap == heap);
+		drainRing(fx.ring);
+		MTLTextureDescriptor *pd =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:4
+		                                                      height:4
+		                                                   mipmapped:NO];
+		pd.storageMode = MTLStorageModePrivate;
+		RgfxTexture *t = [RgfxTexture textureWithDescriptor:pd
+		                                             buffer:(RgfxBuffer *)inHeap
+		                                             offset:0
+		                                        bytesPerRow:256
+		                                             device:nil
+		                                         serializer:&fx.ser];
+		CHECK(t != nil);
+		CHECK(created(RGFX_TEXTURE_CREATOR_PUBLIC, MTLStorageModePrivate,
+		              RGFX_TEXTURE_CREATOR_IN_HEAP)
+		          .buffer_obj_id == [(RgfxBuffer *)inHeap rgfxObjId]);
+		CHECK(ringEmpty(fx.ring));
 	}
 }
 
@@ -12328,7 +12588,8 @@ void test_refused_queue_create_is_nil()
 	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
 	RgfxIdSpace &ids = *new RgfxIdSpace();
 	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
-	ser.setQueueOpener([](void *, const RgfxQueueCreate &) { return false; }, nullptr);
+	ser.setQueueOpener([](void *, const RgfxQueueCreate &, uint32_t, uint32_t *) { return false; },
+	                   nullptr);
 	TestRing submit(0x8000);
 	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
 
@@ -12795,6 +13056,41 @@ struct FakeKext {
 	uint64_t count = 0;
 	bool closed = false;
 	int waits = 0;
+	// While set, the completion thread's wait returns at no wake, only at the close: the thread
+	// stands for one busy elsewhere, taking no record, while other threads' waits go on.
+	bool holdThread = false;
+	// A signal for the completion thread alone (breakThread): its wait returns kRetry, the count
+	// unmoved and no other waiter woken, once the test lets it go (letBrokenGo).
+	bool breakAsked = false;
+	bool broken = false;
+	bool brokenGo = false;
+
+	void breakThread()
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		breakAsked = true;
+		changed.notify_all();
+	}
+
+	bool isBroken()
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		return broken;
+	}
+
+	void letBrokenGo()
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		brokenGo = true;
+		changed.notify_all();
+	}
+
+	void hold(bool held)
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		holdThread = held;
+		changed.notify_all();
+	}
 
 	void wake()
 	{
@@ -12816,12 +13112,32 @@ struct FakeKext {
 		return waits;
 	}
 
+	uint64_t current()
+	{
+		std::lock_guard<std::mutex> hold(lock);
+		return count;
+	}
+
 	static RgfxCompletionThread::WaitResult wait(void *context, uint64_t last, uint64_t *now)
 	{
 		FakeKext *k = static_cast<FakeKext *>(context);
 		std::unique_lock<std::mutex> hold(k->lock);
 		k->waits++;
-		k->changed.wait(hold, [&] { return k->count != last || k->closed; });
+		const bool thread = RgfxCompletionThread::onCurrentThread();
+		k->changed.wait(hold, [&] {
+			return (k->count != last && !(thread && k->holdThread)) || k->closed ||
+			       (thread && k->breakAsked);
+		});
+		if (thread && k->breakAsked && !k->closed) {
+			k->breakAsked = false;
+			k->broken = true;
+			k->changed.notify_all();
+			k->changed.wait(hold, [&] { return k->brokenGo || k->closed; });
+			k->brokenGo = false;
+			k->broken = false;
+			*now = k->count;
+			return RgfxCompletionThread::kRetry;
+		}
 		*now = k->count;
 		return k->closed ? RgfxCompletionThread::kStop : RgfxCompletionThread::kWoke;
 	}
@@ -12921,15 +13237,19 @@ struct QueueFixture {
 	RgfxCommandQueue *queue = nil;
 
 	// A queue whose submission ring has `submitData` bytes, made with `maxCount`, its doorbell
-	// `doorbell` (with `doorbellContext`).
+	// `doorbell` (with `doorbellContext`), opened by `open` (with `openContext`) where there is
+	// one, as the kext opens it, else posted on the control ring.
 	explicit QueueFixture(uint32_t submitData = 0x8000, NSUInteger maxCount = 0,
-	                      RgfxDoorbell doorbell = TestRing::doorbell, void *doorbellContext = nullptr)
+	                      RgfxDoorbell doorbell = TestRing::doorbell, void *doorbellContext = nullptr,
+	                      RgfxSerializer::QueueOpenFn open = nullptr, void *openContext = nullptr)
 	    : submit(*new TestRing(submitData)),
 	      submitWriter(*new RgfxRingWriter(submit.base(), submit.dataSize, 1, doorbell,
 	                                       doorbellContext))
 	{
 		control.setConsumerIdle(1);
 		submit.setConsumerIdle(1);
+		if (open != nullptr)
+			ser.setQueueOpener(open, openContext);
 		queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
 		                                 submitOffset:0
 		                               completeOffset:0
@@ -13978,6 +14298,263 @@ std::pair<uint64_t, int> postedAsks(QueueFixture &f, int ms)
 	return {0, -1};
 }
 
+// How many RGFX_OP_SCHEDULED_WANTED ops the command buffer message `bytes` holds, each before
+// any RGFX_OP_SUBMITTED; -1 where one comes after it, or the stream does not parse.
+int scheduledWantedOps(const std::vector<uint8_t> &bytes)
+{
+	int n = 0;
+	bool asked = false;
+	size_t at = RGFX_COMMAND_BUFFER_OPS_OFFSET;
+	while (at + sizeof(RgfxOpHeader) <= bytes.size()) {
+		RgfxOpHeader op = {};
+		std::memcpy(&op, bytes.data() + at, sizeof(op));
+		if (op.len < RGFX_OP_BODY_OFFSET || at + op.len > bytes.size())
+			return -1;
+		if (op.tag == RGFX_OP_SUBMITTED)
+			asked = true;
+		if (op.tag == RGFX_OP_SCHEDULED_WANTED) {
+			if (asked || op.len != RGFX_OP_BODY_OFFSET)
+				return -1;
+			n++;
+		}
+		at += op.len;
+	}
+	return n;
+}
+
+// The next command buffer message `f`'s queue posts, waiting up to `ms` for it: its seqno and
+// how many RGFX_OP_SCHEDULED_WANTED ops it holds (scheduledWantedOps); 0 and -2 where none comes.
+std::pair<uint64_t, int> postedWants(QueueFixture &f, int ms)
+{
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	for (int i = 0; i <= ms;) {
+		if (!f.submit.next(&h, &bytes)) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			i++;
+		} else if (h.type == RGFX_CMD_COMMAND_BUFFER) {
+			return {h.seqno, scheduledWantedOps(bytes)};
+		}
+	}
+	return {0, -2};
+}
+
+// The host's raise of `ring`'s vector where the guest armed it, posting nothing, as its answer
+// to a want of a record it posted quiet.
+void hostRaise(TestRing &ring, FakeKext &kext)
+{
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	uint32_t *armed = reinterpret_cast<uint32_t *>(ring.mem.data() +
+	                                               __builtin_offsetof(RgfxRingHeader, armed));
+	if (__atomic_exchange_n(armed, 0u, __ATOMIC_SEQ_CST) == 1)
+		kext.wake();
+}
+
+// A queue the kext granted RGFX_QUEUE_QUIET_SCHEDULED is quiet. Its buffer with no scheduled
+// handler or waiter at its commit asks nothing of its CB_SCHEDULED; one with a scheduled handler
+// asks once (RGFX_OP_SCHEDULED_WANTED), before its ask for its submission; a queue not granted the
+// flag asks nothing. A committed buffer of a quiet queue whose record is on its ring, posted with
+// no raise, reads Scheduled; a thread that waits for its scheduling posts its
+// RGFX_CMD_SCHEDULED_ASK, and returns once the host raises the ring's vector at the ask.
+void test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits()
+{
+	@autoreleasepool {
+	const RgfxSerializer::QueueOpenFn quietOpener = [](void *, const RgfxQueueCreate &, uint32_t,
+	                                                   uint32_t *granted) {
+		*granted = RGFX_QUEUE_QUIET_SCHEDULED;
+		return true;
+	};
+	for (int quiet = 0; quiet < 2; quiet++) {
+		QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quiet ? quietOpener : nullptr,
+		               nullptr);
+		CHECK(f.queue.quiet == (quiet == 1));
+		f.queue.asksScheduled = YES;
+		f.queue.asksSubmitted = YES;
+
+		id<MTLCommandBuffer> plain = [f.queue commandBuffer];
+		[plain commit];
+		std::pair<uint64_t, int> posted = postedWants(f, 1000);
+		CHECK(posted.first != 0 && posted.second == 0);
+
+		id<MTLCommandBuffer> handled = [f.queue commandBuffer];
+		[handled addScheduledHandler:^(id<MTLCommandBuffer>) {
+		}];
+		[handled commit];
+		posted = postedWants(f, 1000);
+		CHECK(posted.first != 0 && posted.second == quiet);
+	}
+
+	QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quietOpener, nullptr);
+	f.queue.asksScheduled = YES;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	thread.add([f.queue sharedReplyReader]);
+	// Asleep in the kext with the ring armed: a record posted with no raise stays on the ring.
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	[cb commit];
+	std::pair<uint64_t, int> posted = postedWants(f, 1000);
+	const uint64_t seqno = posted.first;
+	CHECK(seqno != 0 && posted.second == 0);
+	CHECK(cb.status == MTLCommandBufferStatusCommitted);
+	// Posted quiet: on the ring with no raise, so the completion thread sleeps on.
+	RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
+	CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+	CHECK(cb.status == MTLCommandBufferStatusScheduled);
+	// A thread waits: its ask goes on the ring, and the host raises the vector at it.
+	std::atomic<int> asks{0};
+	std::atomic<int> others{0};
+	std::thread host([&] {
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		for (int i = 0; i < 5000 && asks.load() == 0; i++) {
+			if (!f.submit.next(&h, &bytes)) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+			if (h.type != RGFX_CMD_SCHEDULED_ASK) {
+				std::fprintf(stderr, "quiet asks: message type 0x%x seqno %llu before the ask\n",
+				             h.type, (unsigned long long)h.seqno);
+				others.fetch_add(1);
+				continue;
+			}
+			RgfxScheduledAsk ask = {};
+			CHECK(bytes.size() == sizeof(ask));
+			memcpy(&ask, bytes.data(), sizeof(ask));
+			CHECK(ask.cb_obj_id == cbObjId && ask.cb_seqno == seqno);
+			CHECK(h.seqno > seqno);
+			asks.fetch_add(1);
+		}
+		hostRaise(f.completion, *kext);
+	});
+	[cb waitUntilScheduled];
+	host.join();
+	if (asks.load() != 1)
+		std::fprintf(stderr, "quiet asks: %d asks, %d other messages, status %d\n", asks.load(),
+		             others.load(), (int)cb.status);
+	CHECK(asks.load() == 1);
+	CHECK(cb.status == MTLCommandBufferStatusScheduled);
+	RgfxCbComplete done = cbComplete(seqno, cbObjId);
+	hostPost(f.completion, *kext, &done, sizeof(done));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
+// A block given after a quiet queue's buffer is committed, to run once the buffer is scheduled
+// (__waitUntilScheduledAsync:, which Metal's Swift overlay awaits), the buffer having had no
+// scheduled handler or waiter at its commit: it asks for the buffer's record as a waiting thread
+// asks, its RGFX_CMD_SCHEDULED_ASK on the ring after the buffer's message, and runs once the host
+// raises the ring's vector at the ask, before the buffer completes. Where the host raises nothing
+// at the ask, it runs at the buffer's CB_COMPLETE, which raises. Either way it runs before the
+// buffer's completed handlers and the blocks given to run at its completion, in Metal's order
+// (test_async_waits_run_after_their_handlers, queue_tests.mm).
+void test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion()
+{
+	@autoreleasepool {
+	const RgfxSerializer::QueueOpenFn quietOpener = [](void *, const RgfxQueueCreate &, uint32_t,
+	                                                   uint32_t *granted) {
+		*granted = RGFX_QUEUE_QUIET_SCHEDULED;
+		return true;
+	};
+	for (int raisesAtTheAsk = 1; raisesAtTheAsk >= 0; raisesAtTheAsk--) {
+		QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quietOpener, nullptr);
+		CHECK(f.queue.quiet);
+		f.queue.asksScheduled = YES;
+		f.queue.asksSubmitted = YES;
+		FakeKext *kext = new FakeKext();
+		RgfxCompletionThread thread(&FakeKext::wait, kext);
+		CHECK(thread.start());
+		thread.add([f.queue sharedReplyReader]);
+		// Asleep in the kext with the ring armed: a record posted with no raise stays on the ring.
+		CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+
+		std::mutex lock;
+		std::vector<std::string> log;
+		std::mutex *logLock = &lock;
+		std::vector<std::string> *logp = &log;
+		auto note = [logLock, logp](const char *what) {
+			std::lock_guard<std::mutex> hold(*logLock);
+			logp->push_back(what);
+		};
+		auto logged = [&] {
+			std::lock_guard<std::mutex> hold(lock);
+			return log;
+		};
+
+		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+		id<RgfxTestCommandBufferAsyncSPI> spi = (id<RgfxTestCommandBufferAsyncSPI>)cb;
+		const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+		[cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+			note("c");
+		}];
+		[cb commit];
+		std::pair<uint64_t, int> posted = postedWants(f, 1000);
+		const uint64_t seqno = posted.first;
+		CHECK(seqno != 0 && posted.second == 0);
+		RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
+		CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+		CHECK(cb.status == MTLCommandBufferStatusScheduled);
+		[spi __waitUntilScheduledAsync:^(id<MTLCommandBuffer> x) {
+			CHECK(x == cb);
+			note("ws");
+		}];
+		[spi __waitUntilCompletedAsync:^(id<MTLCommandBuffer>) {
+			note("wc");
+		}];
+
+		// The block's ask, on the ring after the buffer's message.
+		int asks = 0;
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		for (int i = 0; i < 2000 && asks == 0; i++) {
+			if (!f.submit.next(&h, &bytes)) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				continue;
+			}
+			if (h.type != RGFX_CMD_SCHEDULED_ASK)
+				continue;
+			RgfxScheduledAsk ask = {};
+			CHECK(bytes.size() == sizeof(ask));
+			memcpy(&ask, bytes.data(), sizeof(ask));
+			CHECK(ask.cb_obj_id == cbObjId && ask.cb_seqno == seqno);
+			CHECK(h.seqno > seqno);
+			asks++;
+		}
+		CHECK(asks == 1);
+		// Posted quiet, the record has woken no one.
+		CHECK(logged().empty());
+		if (raisesAtTheAsk) {
+			hostRaise(f.completion, *kext);
+			CHECK(eventually([&] { return !logged().empty(); }));
+			CHECK((logged() == std::vector<std::string>{"ws"}));
+			CHECK(cb.status == MTLCommandBufferStatusScheduled);
+		}
+		RgfxCbComplete done = cbComplete(seqno, cbObjId);
+		hostPost(f.completion, *kext, &done, sizeof(done));
+		[cb waitUntilCompleted];
+		CHECK(eventually([&] { return logged().size() >= 3; }));
+		const std::vector<std::string> ran = logged();
+		if (ran != std::vector<std::string>{"ws", "c", "wc"}) {
+			std::string seen;
+			for (const std::string &what : ran)
+				seen += " " + what;
+			std::fprintf(stderr, "quiet waiter after the commit (raise at the ask %d): ran%s\n",
+			             raisesAtTheAsk, seen.c_str());
+		}
+		CHECK((ran == std::vector<std::string>{"ws", "c", "wc"}));
+		kext->close();
+		CHECK(eventually([&] { return !thread.running(); }));
+	}
+	}
+}
+
 // Once a buffer of a queue presents a drawable, that buffer and every buffer the queue commits
 // after it ask for their submission (RGFX_OP_SUBMITTED, once each) where the device answers it,
 // so the host schedules them at their take where they wait for nothing, as Metal schedules such a
@@ -14090,14 +14667,20 @@ void test_submitted_before_scheduled()
 	    hostAnswers(&f.submit, &f.completion, kext, cbObjId, RGFX_EVT_CB_SUBMITTED, &taken, &asked);
 	auto start = std::chrono::steady_clock::now();
 	CHECK([(id<MTLCommandBufferSPI>)cb commitAndWaitUntilSubmitted]);
-	CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(25));
+	// Returned at the CB_SUBMITTED the host posts 30 ms after its take: not before it, and within
+	// 500 ms of it (no CB_SCHEDULED comes before the checks below).
+	const auto took = std::chrono::steady_clock::now() - start;
+	CHECK(took >= std::chrono::milliseconds(25) && took < std::chrono::milliseconds(530));
+	CHECK(cb.status == MTLCommandBufferStatusCommitted);
 	host.join();
 	uint64_t seqno = taken.load();
 	CHECK(seqno != 0);
 	CHECK(asked.load() == 1);
 	CHECK(cb.status == MTLCommandBufferStatusCommitted);
 	CHECK(scheduledRuns.load() == 0);
-	CHECK(![f.queue sharedReplyReader]->awaitingSubmitted(seqno));
+	// Taken by the completion thread, after the call returned where the waiting thread found the
+	// record on the ring first (rgfxWaitSubmittedInKext).
+	CHECK(eventually([&] { return ![f.queue sharedReplyReader]->awaitingSubmitted(seqno); }));
 	CHECK([f.queue sharedReplyReader]->awaitingScheduled(seqno));
 	RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
 	hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
@@ -14336,8 +14919,9 @@ void test_submitted_at_the_doorbell_wakes_no_thread()
 	[cb waitUntilCompleted];
 	CHECK(cb.status == MTLCommandBufferStatusCompleted);
 
-	// Not answered at its doorbell: the call returns at the CB_SUBMITTED the completion thread
-	// takes.
+	// Not answered at its doorbell: the call returns at the CB_SUBMITTED, which the waiting
+	// thread finds on the ring or the completion thread takes first; the thread takes it either
+	// way.
 	door->submit = nullptr;
 	id<MTLCommandBuffer> second = [f.queue commandBuffer];
 	uint64_t secondId = ((RgfxResource *)second).rgfxObjId;
@@ -14347,15 +14931,524 @@ void test_submitted_at_the_doorbell_wakes_no_thread()
 	                               &taken, &asked);
 	const auto start = std::chrono::steady_clock::now();
 	CHECK([(id<MTLCommandBufferSPI>)second commitAndWaitUntilSubmitted]);
-	CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(25));
+	// Returned at the CB_SUBMITTED the host posts 30 ms after its take: not before it, and within
+	// 500 ms of it, still Committed (no other record comes before the checks below).
+	const auto took = std::chrono::steady_clock::now() - start;
+	CHECK(took >= std::chrono::milliseconds(25) && took < std::chrono::milliseconds(530));
+	CHECK(second.status == MTLCommandBufferStatusCommitted);
 	host.join();
 	CHECK(asked.load() == 1);
-	CHECK(!reader->awaitingSubmitted(taken.load()));
+	CHECK(eventually([&] { return !reader->awaitingSubmitted(taken.load()); }));
 	RgfxCbComplete d2 = cbComplete(taken.load(), secondId);
 	hostPost(f.completion, *kext, &d2, sizeof(d2));
 	[second waitUntilCompleted];
 	kext->close();
 	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
+// commitAndWaitUntilSubmitted returns at its buffer's CB_SUBMITTED before the completion thread,
+// woken for it, runs: the waiting thread sleeps in the kext's wait beside the thread asleep there,
+// is woken with it by the vector the host raises for the record, finds the record on the ring and
+// returns, the buffer submitted and still Committed. The record stays on the ring for the thread,
+// which, let go, takes it and finds the buffer submitted; the buffer then schedules and completes
+// as before. Before, the wait went on until the thread's take of the record (about 249 us after
+// the host's answer at the mean, a GL benchmark's waits on an RTX 3090 host: inferred from the GL
+// thread's sampled wait less the host's post-to-answer).
+void test_a_submitted_wait_returns_before_the_completion_thread_runs()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread.add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	kext->hold(true); // asleep in the kext, the thread is not let run from here
+
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	std::atomic<uint64_t> taken{0};
+	std::atomic<int> asked{-1};
+	std::thread host = hostAnswers(&f.submit, &f.completion, kext, cbObjId, RGFX_EVT_CB_SUBMITTED,
+	                               &taken, &asked);
+	std::atomic<bool> returned{false};
+	std::atomic<bool> answer{false};
+	id<MTLCommandBuffer> waited = cb;
+	std::thread waiter([&returned, &answer, waited] {
+		answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+		returned.store(true);
+	});
+	bool inTime = false;
+	for (int i = 0; i < 1000 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	const bool statusAtReturn = cb.status == MTLCommandBufferStatusCommitted;
+	const bool recordLeft = taken.load() != 0 && reader->awaitingSubmitted(taken.load());
+	// Let go before any check, so a wait that did not return ends and the test does too.
+	kext->hold(false);
+	waiter.join();
+	host.join();
+	CHECK(inTime); // returned while the thread was held
+	CHECK(answer.load());
+	CHECK(asked.load() == 1);
+	CHECK(statusAtReturn);
+	CHECK(recordLeft); // found on the ring, not taken: the thread takes it in ring order
+	CHECK(eventually([&] { return !reader->awaitingSubmitted(taken.load()); }));
+	RgfxCbScheduled scheduled = cbScheduled(taken.load(), cbObjId);
+	hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
+	[cb waitUntilScheduled];
+	CHECK(cb.status == MTLCommandBufferStatusScheduled);
+	RgfxCbComplete done = cbComplete(taken.load(), cbObjId);
+	hostPost(f.completion, *kext, &done, sizeof(done));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
+// A submitted wait sleeps in the kext only beside the completion thread asleep there at the count
+// it knows (RgfxReplyReader::KextWait). With the thread awake, the ring is not armed, so the
+// buffer's record raises no vector and the thread takes it: the wait makes no kext wait and
+// returns at that take. A wait that slept beside the thread and woke with it, the thread awake
+// now, goes back to the thread's take too, sleeping no more. The test plays the thread: it marks
+// the reader driven, gives it the kext's wait and the thread's asleep count, and takes the ring.
+void test_a_submitted_wait_beside_an_awake_thread_waits_for_its_take()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext kext;
+	auto asleepAt = std::make_shared<std::atomic<uint64_t>>(RgfxCompletionThread::kAwake);
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	reader->setKextWait(RgfxReplyReader::KextWait{&FakeKext::wait, &kext, asleepAt});
+	reader->setDriven(true);
+	std::vector<id<MTLCommandBuffer>> buffers;
+	std::vector<uint64_t> seqnos;
+	for (int round = 0; round < 2; round++) {
+		// Round 0: the thread awake throughout. Round 1: asleep at the kext's count as the wait
+		// starts, then woken for another record and awake.
+		const bool asleepFirst = round == 1;
+		asleepAt->store(asleepFirst ? kext.current() : RgfxCompletionThread::kAwake);
+		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+		const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+		const int waitsBefore = kext.waitCount();
+		std::atomic<bool> returned{false};
+		std::atomic<bool> answer{false};
+		id<MTLCommandBuffer> waited = cb;
+		std::thread waiter([&returned, &answer, waited] {
+			answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+			returned.store(true);
+		});
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		for (int i = 0; i < 5000 && !f.submit.next(&h, &bytes); i++)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		CHECK(h.type == RGFX_CMD_COMMAND_BUFFER && submittedOps(bytes) == 1);
+		if (asleepFirst) {
+			CHECK(eventually([&] { return kext.waitCount() == waitsBefore + 1; }));
+			asleepAt->store(RgfxCompletionThread::kAwake);
+			kext.wake();
+		}
+		// Posted with the ring not armed: no vector, so no wake.
+		RgfxCbSubmitted submitted = cbSubmitted(h.seqno, cbObjId);
+		CHECK(f.completion.postFromHost(&submitted, sizeof(submitted)));
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		reader->pump(); // the thread's take
+		bool inTime = false;
+		for (int i = 0; i < 1000 && !inTime; i++) {
+			inTime = returned.load();
+			if (!inTime)
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		const int waits = kext.waitCount() - waitsBefore;
+		if (!inTime)
+			kext.close(); // a wait asleep in the kext ends, and the test does too
+		waiter.join();
+		CHECK(inTime);
+		CHECK(answer.load());
+		CHECK(waits == (asleepFirst ? 1 : 0));
+		CHECK(cb.status == MTLCommandBufferStatusCommitted);
+		CHECK(!reader->awaitingSubmitted(h.seqno));
+		buffers.push_back(cb);
+		seqnos.push_back(h.seqno);
+	}
+	// Undriven again: the waits below take the ring themselves.
+	reader->setDriven(false);
+	for (size_t i = 0; i < buffers.size(); i++) {
+		const uint64_t cbObjId = ((RgfxResource *)buffers[i]).rgfxObjId;
+		RgfxCbScheduled scheduled = cbScheduled(seqnos[i], cbObjId);
+		CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+		RgfxCbComplete done = cbComplete(seqnos[i], cbObjId);
+		CHECK(f.completion.postFromHost(&done, sizeof(done)));
+	}
+	for (id<MTLCommandBuffer> cb : buffers) {
+		[cb waitUntilCompleted];
+		CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	}
+	}
+}
+
+// The kext's vector filter wakes a ring's client only where the ring still holds records it has not
+// taken (RgfxAccelerator::queueFilter): a record the client's awake thread took first raises no
+// wake. The order: the completion thread asleep at a count, a submitted wait asleep beside it,
+// then a signal that breaks the thread's wait alone (kRetry, the count unmoved), and the buffer's
+// CB_SUBMITTED posted while the thread is out of its wait, the filter's look after the thread
+// has gone on. The thread waits again at the same count with no pass, so the record is still on
+// the ring at the filter's look, which wakes both, and the waiting thread returns at it, well
+// before the group's 1 s look. (A thread that took the record in a pass after the signal left
+// the waiter asleep in the kext with no wake to come.)
+void test_a_submitted_wait_returns_when_a_signal_wakes_the_thread_alone()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread.add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	const int waitsBefore = kext->waitCount();
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	std::atomic<bool> returned{false};
+	std::atomic<bool> answer{false};
+	id<MTLCommandBuffer> waited = cb;
+	std::thread waiter([&returned, &answer, waited] {
+		answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+		returned.store(true);
+	});
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	for (int i = 0; i < 5000 && !f.submit.next(&h, &bytes); i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	CHECK(h.type == RGFX_CMD_COMMAND_BUFFER && submittedOps(bytes) == 1);
+	CHECK(eventually([&] { return kext->waitCount() == waitsBefore + 1; })); // asleep beside it
+	kext->breakThread();
+	CHECK(eventually([&] { return kext->isBroken(); })); // out of its wait, the count unmoved
+	// The host's post: published, `armed` read and cleared; the vector is raised, and the
+	// filter's look comes after the thread has gone on.
+	RgfxCbSubmitted submitted = cbSubmitted(h.seqno, cbObjId);
+	CHECK(f.completion.postFromHost(&submitted, sizeof(submitted)));
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	uint32_t *armed = reinterpret_cast<uint32_t *>(f.completion.mem.data() +
+	                                               __builtin_offsetof(RgfxRingHeader, armed));
+	const bool raised = __atomic_exchange_n(armed, 0u, __ATOMIC_SEQ_CST) == 1;
+	CHECK(raised);
+	kext->letBrokenGo();
+	std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	const auto look = [&](size_t field) {
+		return __atomic_load_n(reinterpret_cast<uint64_t *>(f.completion.mem.data() + field),
+		                       __ATOMIC_SEQ_CST);
+	};
+	if (look(__builtin_offsetof(RgfxRingHeader, producer)) !=
+	    look(__builtin_offsetof(RgfxRingHeader, consumer)))
+		kext->wake(); // the filter: the record is still there
+	bool inTime = false;
+	for (int i = 0; i < 200 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!inTime)
+		kext->wake(); // a wait asleep in the kext ends, and the test does too
+	waiter.join();
+	CHECK(inTime); // well under the group's 1 s look
+	CHECK(answer.load());
+	CHECK(cb.status == MTLCommandBufferStatusCommitted);
+	CHECK(eventually([&] { return !reader->awaitingSubmitted(h.seqno); }));
+	RgfxCbScheduled scheduled = cbScheduled(h.seqno, cbObjId);
+	hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
+	RgfxCbComplete done = cbComplete(h.seqno, cbObjId);
+	hostPost(f.completion, *kext, &done, sizeof(done));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
+// A submitted wait for a buffer not yet on its ring, its post waiting for a buffer enqueued before
+// it, waits on its group, not in the kext: that post goes on the thread that commits the earlier
+// buffer, and where it fails (here no region and a ring too small for the buffer: out of memory)
+// the buffer is submitted and fails there with no record on its ring and no wake in the kext.
+// The wait returns at once (its answer is the status its failure's delivery may not have set
+// yet), no thread but the completion thread waited in the kext, and the buffer fails.
+void test_a_submitted_wait_for_a_buffer_not_yet_on_its_ring_waits_on_its_group()
+{
+	@autoreleasepool {
+	QueueFixture f(0x1000);
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread.add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	const int waitsBefore = kext->waitCount();
+	id<MTLCommandBuffer> first = [f.queue commandBuffer];
+	id<MTLCommandBuffer> large = [f.queue commandBuffer];
+	id<MTLBlitCommandEncoder> blit = [large blitCommandEncoder];
+	for (int i = 0; i < 200; i++)
+		[blit fillBuffer:handle(40) range:NSMakeRange(4 * i, 4) value:1];
+	[blit endEncoding];
+	[first enqueue];
+	std::atomic<bool> returned{false};
+	id<MTLCommandBuffer> waited = large;
+	std::thread waiter([&returned, waited] {
+		[(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted];
+		returned.store(true);
+	});
+	// Behind `first`, which is not committed: not on its ring, and the wait goes on.
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	CHECK(!returned.load());
+	[first commit]; // posts `first`, then `large`, which fails unposted on this thread
+	bool inTime = false;
+	for (int i = 0; i < 500 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!inTime)
+		kext->wake(); // a wait asleep in the kext ends, and the test does too
+	waiter.join();
+	CHECK(inTime);
+	CHECK(kext->waitCount() == waitsBefore); // the completion thread's wait alone
+	[large waitUntilCompleted];
+	CHECK(large.status == MTLCommandBufferStatusError);
+	CHECK(large.error.code == MTLCommandBufferErrorOutOfMemory);
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	CHECK(f.submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+	CHECK(!f.submit.next(&h, &bytes) || h.type != RGFX_CMD_COMMAND_BUFFER);
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
+	}
+}
+
+// A submitted wait asleep in the kext beside the completion thread at the device's stop: the
+// kext's close of the process's completions wakes every waiter at the count, the thread stops the
+// reader, which fails the buffers it awaits, and the wait returns at once, the buffer failed.
+void test_a_submitted_wait_in_the_kext_ends_at_the_device_stop()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread.add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	const int waitsBefore = kext->waitCount();
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	std::atomic<bool> returned{false};
+	id<MTLCommandBuffer> waited = cb;
+	std::thread waiter([&returned, waited] {
+		[(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted];
+		returned.store(true);
+	});
+	CHECK(eventually([&] { return kext->waitCount() == waitsBefore + 1; })); // asleep beside it
+	kext->close();
+	bool inTime = false;
+	for (int i = 0; i < 500 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	waiter.join();
+	CHECK(inTime);
+	CHECK(eventually([&] { return !thread.running(); }));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusError);
+	}
+}
+
+// A submitted wait asleep in the kext beside the completion thread as the thread is destroyed
+// wakes with it at the buffer's record, finds the reader undriven, and takes the ring itself, as a
+// wait of an undriven reader does: it returns at its record, with no look a second later.
+void test_a_submitted_wait_pumps_once_its_thread_ends()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	f.queue.asksSubmitted = YES;
+	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
+	auto thread = std::make_unique<RgfxCompletionThread>(&FakeKext::wait, kext);
+	CHECK(thread->start());
+	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
+	thread->add(reader);
+	CHECK(eventually([&] { return ringArmed(f.completion) == 1 && kext->waitCount() >= 1; }));
+	const int waitsBefore = kext->waitCount();
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	std::atomic<bool> returned{false};
+	std::atomic<bool> answer{false};
+	id<MTLCommandBuffer> waited = cb;
+	std::thread waiter([&returned, &answer, waited] {
+		answer.store([(id<MTLCommandBufferSPI>)waited commitAndWaitUntilSubmitted]);
+		returned.store(true);
+	});
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	for (int i = 0; i < 5000 && !f.submit.next(&h, &bytes); i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	CHECK(h.type == RGFX_CMD_COMMAND_BUFFER && submittedOps(bytes) == 1);
+	// Asleep in the kext beside the thread.
+	CHECK(eventually([&] { return kext->waitCount() == waitsBefore + 1; }));
+	thread.reset(); // the reader undriven; the thread ends at its next wake
+	CHECK(!reader->driven());
+	RgfxCbSubmitted submitted = cbSubmitted(h.seqno, cbObjId);
+	hostPost(f.completion, *kext, &submitted, sizeof(submitted));
+	bool inTime = false;
+	for (int i = 0; i < 500 && !inTime; i++) {
+		inTime = returned.load();
+		if (!inTime)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (!inTime)
+		kext->close(); // a wait asleep in the kext ends, and the test does too
+	waiter.join();
+	CHECK(inTime);
+	CHECK(answer.load());
+	CHECK(cb.status == MTLCommandBufferStatusCommitted);
+	CHECK(!reader->awaitingSubmitted(h.seqno)); // taken by the waiting thread's own pump
+	RgfxCbScheduled scheduled = cbScheduled(h.seqno, cbObjId);
+	CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+	RgfxCbComplete done = cbComplete(h.seqno, cbObjId);
+	CHECK(f.completion.postFromHost(&done, sizeof(done)));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	kext->close();
+	}
+}
+
+// The process's counts of its submitted waits (RgfxSubmittedWaits): every wait counted, its wakes
+// and whether it found its record summed, and a line due at the first wait, then once a minute
+// (kLogNs) has passed since the last, to one caller.
+void test_submitted_waits_count_and_say_so_once_a_minute()
+{
+	RgfxSubmittedWaits waits;
+	RgfxSubmittedWaitCounts c;
+	const uint64_t t0 = 5ull * 1000 * 1000 * 1000;
+	CHECK(waits.note(2, true, t0, &c));
+	CHECK(c.waits == 1 && c.wakes == 2 && c.found == 1);
+	c = RgfxSubmittedWaitCounts();
+	CHECK(!waits.note(1, false, t0 + 1, &c));
+	CHECK(c.waits == 0); // untouched where no line is due
+	CHECK(!waits.note(0, true, t0 + RgfxSubmittedWaits::kLogNs - 1, &c));
+	CHECK(waits.note(3, false, t0 + RgfxSubmittedWaits::kLogNs, &c));
+	CHECK(c.waits == 4 && c.wakes == 6 && c.found == 2);
+	CHECK(!waits.note(0, false, t0 + RgfxSubmittedWaits::kLogNs + 1, &c));
+	// From many threads at once: every wait counted, and one line among them.
+	RgfxSubmittedWaits shared;
+	std::atomic<int> lines{0};
+	std::vector<std::thread> threads;
+	for (int t = 0; t < 8; t++) {
+		threads.emplace_back([&shared, &lines] {
+			for (int i = 0; i < 1000; i++) {
+				RgfxSubmittedWaitCounts out;
+				if (shared.note(1, (i & 1) == 0, t0, &out))
+					lines.fetch_add(1);
+			}
+		});
+	}
+	for (std::thread &t : threads)
+		t.join();
+	CHECK(lines.load() == 1);
+	RgfxSubmittedWaitCounts last;
+	CHECK(shared.note(0, false, t0 + RgfxSubmittedWaits::kLogNs, &last));
+	CHECK(last.waits == 8001 && last.wakes == 8000 && last.found == 4000);
+}
+
+// A submitted wait reads where the completion thread sleeps before its look for the record, never
+// after it (rgfxWaitSubmitted), so it never sleeps in the kext with its buffer submitted. The
+// order such a sleep needs: the wait and the thread woken together at count M by another record,
+// the thread on its pass; the wait's look finds its record still to come; the host publishes the
+// record with the ring not yet armed, so no vector and the count stays M; the thread takes it,
+// the buffer submitted, then arms and sleeps at M. A wait that read the thread's count after its
+// look would read M, its own, and sleep until another record's vector, or for good. Here the
+// look's return plays that pass, and a sleep at M ends the test's wait (kStop) rather than
+// hanging it. Then the sleep the wait is for still comes: the thread asleep at M before the look,
+// the record not yet published, the wait sleeps at M and the record's vector wakes it to find the
+// record on the ring.
+void test_a_submitted_wait_reads_the_threads_count_before_its_look()
+{
+	constexpr uint64_t kAwake = UINT64_MAX;
+	constexpr uint64_t kC = 7;
+	constexpr uint64_t kM = 8;
+	constexpr uint64_t kNext = 9;
+	{
+		std::atomic<uint64_t> asleepAt{kC};
+		bool submitted = false; // the thread took the record: the buffer's handler ran
+		bool sleptSubmitted = false;
+		int looks = 0;
+		std::vector<uint64_t> waitsAt;
+		const RgfxSubmittedWaitEnd end = rgfxWaitSubmitted(
+		    asleepAt, kAwake, [&] { return submitted; },
+		    [&] {
+			    if (++looks == 2) {
+				    // Still to come as the look reads the ring; then, before the wait's next
+				    // step, the thread's pass takes the record and the thread sleeps at M.
+				    submitted = true;
+				    asleepAt.store(kM);
+			    }
+			    return RgfxSubmittedSeen::kToCome;
+		    },
+		    [&](uint64_t last, uint64_t *now) {
+			    waitsAt.push_back(last);
+			    if (last == kC) {
+				    // Another record's vector: the count moves to M, and the thread wakes too.
+				    asleepAt.store(kAwake);
+				    *now = kM;
+				    return RgfxSubmittedWoke::kWoke;
+			    }
+			    // Asleep at M: no vector comes for a record the thread took already.
+			    sleptSubmitted = submitted;
+			    return RgfxSubmittedWoke::kStop;
+		    });
+		CHECK(!sleptSubmitted);
+		CHECK(waitsAt.size() == 1 && waitsAt[0] == kC);
+		CHECK(looks == 2);
+		CHECK(end.wakes == 1 && !end.found);
+	}
+	{
+		std::atomic<uint64_t> asleepAt{kC};
+		bool published = false;
+		int looks = 0;
+		std::vector<uint64_t> waitsAt;
+		const RgfxSubmittedWaitEnd end = rgfxWaitSubmitted(
+		    asleepAt, kAwake, [] { return false; },
+		    [&] {
+			    looks++;
+			    return published ? RgfxSubmittedSeen::kOnRing : RgfxSubmittedSeen::kToCome;
+		    },
+		    [&](uint64_t last, uint64_t *now) {
+			    waitsAt.push_back(last);
+			    if (last == kC) {
+				    // Another record's vector; the thread's pass ends asleep at M before the
+				    // wait looks again.
+				    *now = kM;
+				    asleepAt.store(kM);
+				    return RgfxSubmittedWoke::kWoke;
+			    }
+			    if (last == kM) {
+				    // The record, published while the thread sleeps armed at M: its vector.
+				    published = true;
+				    *now = kNext;
+				    asleepAt.store(kAwake);
+				    return RgfxSubmittedWoke::kWoke;
+			    }
+			    return RgfxSubmittedWoke::kStop;
+		    });
+		CHECK(waitsAt.size() == 2 && waitsAt[0] == kC && waitsAt[1] == kM);
+		CHECK(looks == 3);
+		CHECK(end.wakes == 2 && end.found);
 	}
 }
 
@@ -14768,6 +15861,84 @@ void test_command_buffer_back_pressure()
 	CHECK(g.completion.postFromHost(&d1, sizeof(d1)));
 	[first waitUntilCompleted]; // pumps: the handler runs here, and gets its buffer
 	CHECK(next != nil);
+	}
+}
+
+// The count of command buffers a queue holds goes with its create to the kext, which carries it to
+// the host where the device took QUEUE_COUNT: 8 for a queue made with 8, 64 for one made with 0, as
+// Metal's newCommandQueue holds, and the largest count of 32 bits for one past it. A queue of 8,
+// below Metal's 64, holds 8 made and not completed: each of 8 commits returns with none completed,
+// the ninth -commandBuffer waits until one completes, and its commit returns too, as Metal's queue
+// waits in -commandBuffer alone, never in -commit (docs/graphics-kext/dgpu-oracle.md, Q49).
+void test_queue_count_goes_with_its_create_and_only_command_buffer_waits()
+{
+	@autoreleasepool {
+	static std::vector<uint32_t> handed;
+	handed.clear();
+	const RgfxSerializer::QueueOpenFn opener = [](void *, const RgfxQueueCreate &, uint32_t count,
+	                                              uint32_t *granted) {
+		*granted = 0;
+		handed.push_back(count);
+		return true;
+	};
+	QueueFixture f(0x8000, 8, TestRing::doorbell, nullptr, opener, nullptr);
+	CHECK(f.queue.maxCommandBufferCount == 8);
+	QueueFixture d(0x8000, 0, TestRing::doorbell, nullptr, opener, nullptr);
+	CHECK(d.queue.maxCommandBufferCount == 64);
+	const NSUInteger past = static_cast<NSUInteger>(UINT32_MAX) + 1;
+	QueueFixture e(0x8000, past, TestRing::doorbell, nullptr, opener, nullptr);
+	CHECK(e.queue.maxCommandBufferCount == past);
+	CHECK((handed == std::vector<uint32_t>{8, 64, UINT32_MAX}));
+
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	thread.add([f.queue sharedReplyReader]);
+
+	// Eight made and committed, none completed: every commit returned.
+	NSMutableArray<id<MTLCommandBuffer>> *held = [NSMutableArray array];
+	std::vector<uint64_t> seqnos;
+	for (int i = 0; i < 8; i++) {
+		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+		CHECK(cb != nil);
+		[cb commit];
+		seqnos.push_back(f.nextSeqno());
+		[held addObject:cb];
+	}
+
+	// The ninth waits for a completion, posted 50 ms from now.
+	RgfxCommandQueue *queue = f.queue;
+	std::atomic<bool> got{false};
+	std::atomic<bool> *gotp = &got;
+	id<MTLCommandBuffer> ninth = nil;
+	id<MTLCommandBuffer> __strong *ninthp = &ninth;
+	dispatch_semaphore_t made = dispatch_semaphore_create(0);
+	std::thread maker([queue, gotp, made, ninthp] {
+		@autoreleasepool {
+			*ninthp = [queue commandBuffer];
+			gotp->store(true);
+			dispatch_semaphore_signal(made);
+		}
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	CHECK(!got.load()); // still waiting: eight in flight
+	RgfxCbComplete first = cbComplete(seqnos[0], ((RgfxResource *)held[0]).rgfxObjId);
+	hostPost(f.completion, *kext, &first, sizeof(first));
+	CHECK(dispatch_semaphore_wait(made, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+	maker.join();
+	CHECK(got.load() && ninth != nil);
+	[ninth commit]; // returns, with eight in flight again
+	const uint64_t ninthSeqno = f.nextSeqno();
+
+	for (NSUInteger i = 1; i < 8; i++) {
+		RgfxCbComplete done = cbComplete(seqnos[i], ((RgfxResource *)held[i]).rgfxObjId);
+		hostPost(f.completion, *kext, &done, sizeof(done));
+	}
+	RgfxCbComplete last = cbComplete(ninthSeqno, ((RgfxResource *)ninth).rgfxObjId);
+	hostPost(f.completion, *kext, &last, sizeof(last));
+	[ninth waitUntilCompleted];
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
 	}
 }
 
@@ -16452,6 +17623,90 @@ void test_no_copy_buffers_in_place()
 	vm_deallocate(mach_task_self(), app, 0x40000);
 	}
 	CHECK(!RgfxMemoryShadow::anyLive());
+}
+
+// A texture over a buffer its BUFFER_OVER_PAGES made is posted through the answered route, where
+// the kext offers one (RgfxRingWriter::setAnswered), and the device's COMPLETE decides it: of
+// RGFX_STATUS_REFUSED, where the device did not make the texture, the create answers nil, as
+// Metal answers a texture it does not make, and posts the id's destroy, so the device keeps
+// nothing of it; of RGFX_STATUS_OK it answers the texture.
+void test_a_texture_over_pages_the_device_refuses_is_nil()
+{
+	vm_address_t app = 0;
+	CHECK(vm_allocate(mach_task_self(), &app, 0x40000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
+	@autoreleasepool {
+	Answering a;
+	a.control.setAnswered(&Answering::forward);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0xff);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	RgfxRegionSlabSource slabSource(region, a.ser, false, true);
+	RgfxSlabs slabs(slabSource);
+	struct Pages {
+		static bool block(void *, const void *, uint64_t, uint32_t, uint64_t *offset,
+		                  uint64_t *size, uint64_t *gpuAddress)
+		{
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x100000;
+			*size = 0x1000;
+			*gpuAddress = 0;
+			return true;
+		}
+	};
+	region.setPagesBlockSource(&Pages::block, nullptr);
+	// The buffer and its textures go before the region they lie in.
+	@autoreleasepool {
+	RgfxBuffer *b = [RgfxBuffer bufferWithBytesNoCopy:reinterpret_cast<void *>(app)
+	                                           length:0x10000
+	                                          options:MTLResourceStorageModeShared
+	                                      deallocator:nil
+	                                        maxLength:0
+	                                           region:&region
+	                                            slabs:&slabs
+	                                           device:nil
+	                                       serializer:&a.ser];
+	CHECK(b != nil && [b rgfxOverPagesItself]);
+	MTLTextureDescriptor *desc =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+	                                                       width:16
+	                                                      height:16
+	                                                   mipmapped:NO];
+	desc.storageMode = MTLStorageModeShared;
+	desc.usage = MTLTextureUsageShaderRead;
+	auto lastCreate = [&]() -> RgfxTextureFromBuffer {
+		std::vector<std::vector<uint8_t>> all = a.of(RGFX_CMD_TEXTURE_FROM_BUFFER);
+		RgfxTextureFromBuffer m = {};
+		if (!all.empty())
+			std::memcpy(&m, all.back().data(), sizeof(m));
+		return m;
+	};
+	const size_t creates = a.of(RGFX_CMD_TEXTURE_FROM_BUFFER).size();
+	const size_t destroys = a.of(RGFX_CMD_OBJECT_DESTROY).size();
+
+	// Refused by the device: nil, and the id's destroy follows.
+	a.answer = RGFX_STATUS_REFUSED;
+	id<MTLTexture> refused = [b newTextureWithDescriptor:desc offset:0 bytesPerRow:256];
+	a.answer = RGFX_STATUS_OK;
+	CHECK(refused == nil);
+	CHECK(a.of(RGFX_CMD_TEXTURE_FROM_BUFFER).size() == creates + 1);
+	const RgfxTextureFromBuffer asked = lastCreate();
+	CHECK(asked.buffer_obj_id == b.rgfxObjId);
+	std::vector<std::vector<uint8_t>> gone = a.of(RGFX_CMD_OBJECT_DESTROY);
+	CHECK(gone.size() == destroys + 1);
+	if (gone.size() == destroys + 1) {
+		RgfxObjectDestroy destroy = {};
+		std::memcpy(&destroy, gone.back().data(), sizeof(destroy));
+		CHECK(destroy.obj_id == asked.obj_id);
+	}
+
+	// Made: the texture, over the buffer, and no destroy.
+	id<MTLTexture> made = [b newTextureWithDescriptor:desc offset:0 bytesPerRow:256];
+	CHECK(made != nil && (id)made.buffer == (id)b);
+	CHECK(a.of(RGFX_CMD_TEXTURE_FROM_BUFFER).size() == creates + 2);
+	CHECK(a.of(RGFX_CMD_OBJECT_DESTROY).size() == destroys + 1);
+	}
+	}
+	vm_deallocate(mach_task_self(), app, 0x40000);
 }
 
 // Two no-copy buffers over the same writable bytes of the app's (Apple's OpenCL makes a Shared one
@@ -24245,6 +25500,7 @@ int main(int argc, char **argv)
 		test_texture_routing();
 		test_texture_cpu_copies();
 		test_tiled_texture_over_backing();
+		test_texture_over_buffer_names_its_creator();
 		test_mipmapped_buffer_texture_ends_the_process();
 		test_buffer_texture_types_end_the_process();
 		test_compressed_buffer_textures_answer_nil();
@@ -24352,9 +25608,19 @@ int main(int argc, char **argv)
 		test_present_drawable();
 		test_a_present_holds_the_queue_s_later_buffers_until_it_is_scheduled();
 		test_a_queue_that_presents_asks_for_its_buffers_submission();
+		test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits();
+		test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion();
 		test_submitted_before_scheduled();
 		test_waiting_asks_for_its_scheduling();
 		test_submitted_at_the_doorbell_wakes_no_thread();
+		test_a_submitted_wait_returns_before_the_completion_thread_runs();
+		test_a_submitted_wait_beside_an_awake_thread_waits_for_its_take();
+		test_a_submitted_wait_returns_when_a_signal_wakes_the_thread_alone();
+		test_a_submitted_wait_for_a_buffer_not_yet_on_its_ring_waits_on_its_group();
+		test_a_submitted_wait_in_the_kext_ends_at_the_device_stop();
+		test_a_submitted_wait_pumps_once_its_thread_ends();
+		test_submitted_waits_count_and_say_so_once_a_minute();
+		test_a_submitted_wait_reads_the_threads_count_before_its_look();
 		test_wait_until_scheduled_pumps();
 		test_completion_thread_stops();
 		test_uncompleted_buffer_releases();
@@ -24362,6 +25628,7 @@ int main(int argc, char **argv)
 		test_body_pool_keeps_every_block();
 		test_completion_expected_before_publish();
 		test_command_buffer_back_pressure();
+		test_queue_count_goes_with_its_create_and_only_command_buffer_waits();
 		test_texture_destroy_waits_for_buffers();
 		test_managed_layout();
 		test_managed_buffer_range();
@@ -24423,6 +25690,7 @@ int main(int argc, char **argv)
 		test_no_copy_buffers();
 		test_no_copy_buffers_past_max_buffer_length_are_nil();
 		test_no_copy_buffers_in_place();
+		test_a_texture_over_pages_the_device_refuses_is_nil();
 		test_no_copy_buffers_over_the_same_bytes_share_a_block();
 		test_no_copy_buffers_lie_at_the_host_s_address();
 		test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_first();

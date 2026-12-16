@@ -7,7 +7,16 @@
 //! against the installed headers and runs it; the program prints what C
 //! sees and the test compares that with what Rust declares, line for line.
 //! It is ignored by default, since it needs the headers and a C compiler:
-//! run it on the NVIDIA test host.
+//! run it on the NVIDIA test host. The compiler takes the headers from its
+//! include path, so `CPATH` names another set (`CPATH=DIR`, `DIR/ffnvcodec`).
+//!
+//! The headers are ffnvcodec-headers 13.1.15.0, whose NVENC API is 13.1,
+//! and NVENC sessions ask 13.0 (`nvenc::ffi`). The program keeps the
+//! header's `NVENCAPI_MINOR_VERSION`, which must equal the binding's
+//! `CHECKED_HEADER_NVENCAPI_MINOR_VERSION`, then defines it as the minor
+//! version sessions ask, so `NVENCAPI_VERSION` and every `NV_ENC_*_VER` are
+//! the header's own macros at the version the binding sends, compared
+//! exactly. 13.0.19.0's `NV_ENC_*_VER` macros are 13.1.15.0's, line for line.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -677,7 +686,12 @@ fn nvenc_checks(checks: &mut Checks) {
 
     for (name, value) in [
         ("NVENCAPI_MAJOR_VERSION", enc::NVENCAPI_MAJOR_VERSION),
-        ("NVENCAPI_MINOR_VERSION", enc::NVENCAPI_MINOR_VERSION),
+        // The header's own minor version, kept before the program defines
+        // `NVENCAPI_MINOR_VERSION` as the one sessions ask (`program`).
+        (
+            "header_nvencapi_minor_version",
+            enc::CHECKED_HEADER_NVENCAPI_MINOR_VERSION,
+        ),
         ("NVENCAPI_VERSION", enc::NVENCAPI_VERSION),
         ("NV_ENC_CAPS_PARAM_VER", enc::NV_ENC_CAPS_PARAM_VER),
         (
@@ -928,14 +942,24 @@ fn all_checks() -> Checks {
     checks
 }
 
-/// The C program: the headers, a byte dumper for bit-fields, and every
-/// check's statement.
+/// The C program: the headers, the header's NVENC minor version kept and
+/// the one sessions ask put in its place, a byte dumper for bit-fields, and
+/// every check's statement.
 fn program(checks: &Checks) -> String {
     let mut c = String::from(
         "#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n\
          #include <ffnvcodec/dynlink_cuda.h>\n#include <ffnvcodec/dynlink_cuviddec.h>\n\
          #include <ffnvcodec/nvEncodeAPI.h>\n\
-         static void dump(const char *name, const unsigned char *p, size_t n) {\n\
+         static const long long header_nvencapi_minor_version = NVENCAPI_MINOR_VERSION;\n\
+         #undef NVENCAPI_MINOR_VERSION\n",
+    );
+    let _ = writeln!(
+        c,
+        "#define NVENCAPI_MINOR_VERSION {}",
+        enc::NVENCAPI_MINOR_VERSION
+    );
+    c.push_str(
+        "static void dump(const char *name, const unsigned char *p, size_t n) {\n\
          \tprintf(\"%s\", name);\n\
          \tfor (size_t i = 0; i < n; i++) if (p[i]) printf(\" %zu=%02x\", i, p[i]);\n\
          \tprintf(\"\\n\");\n}\nint main(void) {\n",
@@ -962,6 +986,23 @@ fn every_check_has_a_c_statement() {
     let checks = all_checks();
     assert!(checks.0.len() > 500);
     assert!(program(&checks).contains("sizeof(CUVIDPICPARAMS)"));
+}
+
+/// The program keeps the header's NVENC minor version, then evaluates the
+/// struct versions at the minor version sessions ask.
+#[test]
+fn the_program_asks_the_struct_versions_at_the_binding_s_minor_version() {
+    let program = program(&all_checks());
+    let kept = program
+        .find("header_nvencapi_minor_version = NVENCAPI_MINOR_VERSION;")
+        .expect("the header's minor version kept");
+    let defined = program
+        .find("#define NVENCAPI_MINOR_VERSION 0\n")
+        .expect("the asked minor version defined");
+    let used = program
+        .find("(long long)(NV_ENC_PIC_PARAMS_VER)")
+        .expect("a struct version checked");
+    assert!(kept < defined && defined < used);
 }
 
 /// Compiles the checks against the installed headers (`CC`, `cc` by

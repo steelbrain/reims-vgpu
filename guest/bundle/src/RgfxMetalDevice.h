@@ -110,6 +110,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// RGFX_FEATURE_MESH_PIPELINES (RgfxMeshPipelineDevice, which the render encoders ask).
 - (BOOL)rgfxMakesMeshPipelines;
 
+/// Whether the host carries out barrierAfterQueueStages:beforeStages: as its op: the caps' features
+/// hold RGFX_FEATURE_QUEUE_BARRIER (RgfxQueueBarrierDevice, which the queues ask as they are made).
+- (BOOL)rgfxTakesQueueBarriers;
+
 /// Whether the host makes compute pipelines of OpenCL mode, of the GL renderer's OpenCL kernels:
 /// the caps' features hold RGFX_FEATURE_OPENCL_MODE (RgfxFunction's newFunctionWithPluginData:).
 - (BOOL)rgfxMakesOpenCLModePipelines;

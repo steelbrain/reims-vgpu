@@ -367,7 +367,8 @@
 //!   pieces reserved for the block lack some a copy of all of the bytes it may move would take
 //!   ([`SurfaceCaches::lacking`]), the kept pieces that serve it are taken into the block's
 //!   reserve under the lock, so no other copy takes them and no other block's reservation counts
-//!   them,
+//!   them; where the copies reserved for together lack more pieces than are idle, the longest
+//!   lengths take the idle ones ([`SurfaceCaches::reserve_pieces`]),
 //!   and the rest are made with no lock of the caches' held and reserved for the block
 //!   ([`SurfaceCaches::reserved`]): a fill's by the thread that begins the use's command
 //!   buffer, the lock let go of once for them ([`Caches::before_answering`]), or by the present's
@@ -2311,6 +2312,8 @@ impl<P: Platform> ReleasePace<P> {
                 .name(RELEASE_PACE_THREAD.into())
                 .spawn(move || {
                     reims_vgpu_vulkan::pacing::name_this_thread();
+                    // Off the guest's wake path, maybe started from a thread on it.
+                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     ReleasePace::drain(&caches)
                 })
         };
@@ -6049,19 +6052,16 @@ impl<P: Platform> SurfaceCaches<P> {
         }
     }
 
-    /// A new shape was not made in place over the pages, for `why` (the module doc of [`shapes`],
-    /// "In place"): counted by why ([`shapes::IN_PLACE_REFUSED`]), the first of each why logged.
-    fn refuse_in_place(&mut self, block: u64, why: &str) {
+    /// A new shape of the block at `block`'s cache, its image of `desc`, was not made in place
+    /// over the pages, for `why` (the module doc of [`shapes`], "In place"): counted by why
+    /// ([`shapes::IN_PLACE_REFUSED`]), the first of each kind, its why and the image's format, size
+    /// and usage, logged ([`note_refused_in_place`]).
+    fn refuse_in_place(&mut self, block: u64, desc: &TextureDesc, why: &'static str) {
         self.counts.shapes.in_place_refused += 1;
-        let (code, first) = in_place_refused_code(why);
+        let code = in_place_refused_code(why);
         reims_vgpu_vulkan::answer::count_kind(code);
-        if first {
-            log::info!(
-                target: "reims_vgpu::graphics", kind:% = code;
-                "the IOSurface block at {block:#x}: a shape not made in place over its pages \
-                 ({why}); it takes the platform's own image ({code}; the rest are counted)"
-            );
-        }
+        let kind = (desc.pixel_format, desc.width, desc.height, desc.usage);
+        note_refused_in_place(block, code, why, kind);
     }
 
     /// The why the platform refused an image of `desc` in place for over a buffer of the kind of
@@ -8074,9 +8074,9 @@ impl<P: Platform> SurfaceCaches<P> {
     /// [`Self::lacking`] of each staged copy of `wants`, by block and way, by block: the copies of
     /// one block taken together, as each takes what the one before it left of the pieces reserved
     /// for it ([`Self::left_over`]). None for a block whose copies would make none. Each piece is
-    /// served as the copy serves it ([`Spares::pieces_from`]): by the shortest piece reserved for
-    /// the block that holds it, else by an idle kept piece, which is taken into the block's
-    /// reserve ([`Self::reserved`]) now, counted as taken as a copy counts it ([`piece_taken`]).
+    /// served by the shortest piece reserved for the block that holds it ([`Spares::pieces_from`]).
+    /// Of the rest the longest that fit take the idle kept pieces into their blocks' reserves
+    /// ([`Self::reserved`]) now, counted as taken as a copy counts them ([`piece_taken`]).
     /// So the kept pieces counted for a copy are its own while the lock is let go of to make what
     /// they lack: no other copy takes them meanwhile, and no other block's reservation counts
     /// them.
@@ -8091,40 +8091,74 @@ impl<P: Platform> SurfaceCaches<P> {
                 None => by_block.push((block, lens, first)),
             }
         }
-        let mut lacking = Vec::new();
-        for (block, lens, first) in by_block {
-            let mut reserved: Vec<u64> = (self.reserved.get(&block).into_iter().flatten())
+        self.reserve_pieces(by_block)
+    }
+
+    /// The lengths of `by_block` left to make, by block, in their copies' order: those neither
+    /// a piece reserved for their block nor an idle kept piece serves. A block's reserve serves
+    /// its lengths first, each with its shortest piece that holds it. The idle kept pieces then
+    /// go to the longest of the rest that a kept piece holds, of equal ones the first in block
+    /// order, each reserved for its length's block and counted as taken ([`piece_taken`]): a
+    /// kept piece is whole whatever length it serves, where a scratch piece is made only as long
+    /// as its copy needs, so a kept piece spares the longest make where it serves the longest
+    /// length. No more are taken than there are such lengths, so each piece taken serves one.
+    fn reserve_pieces(
+        &mut self,
+        mut by_block: Vec<(u64, Vec<u64>, bool)>,
+    ) -> Vec<(u64, Vec<u64>, bool)> {
+        let mut fits = 0;
+        for (block, lens, _) in &mut by_block {
+            let mut reserved: Vec<u64> = (self.reserved.get(block).into_iter().flatten())
                 .map(|b| b.length())
                 .collect();
-            let (mut taken, mut short) = (Vec::new(), Vec::new());
-            for length in lens {
+            lens.retain(|&length| {
                 let at = (reserved.iter().enumerate())
                     .filter(|&(_, &l)| l >= length)
                     .min_by_key(|&(_, &l)| l)
                     .map(|(at, _)| at);
                 if let Some(at) = at {
                     reserved.swap_remove(at);
-                    continue;
+                    return false;
                 }
-                let at = self.staged.as_ref().map(|now| now());
-                match self.spares.take(length) {
-                    Some(piece) => {
-                        if let (Some(now), Some(at)) = (&self.staged, at) {
-                            piece_taken(true, now().saturating_duration_since(at));
-                        }
-                        taken.push(piece);
-                    }
-                    None => short.push(length),
-                }
+                fits += usize::from(length <= self.spares.piece);
+                true
+            });
+        }
+        // Take at most the two kept pieces. Only look for a longest fit where they fall short.
+        let mut idle = [const { None }; (SPARE_BYTES / PIECE) as usize];
+        let mut taken = 0;
+        for slot in idle.iter_mut().take(fits) {
+            let at = self.staged.as_ref().map(|now| now());
+            let Some(piece) = self.spares.take(self.spares.piece) else {
+                break;
+            };
+            if let (Some(now), Some(at)) = (&self.staged, at) {
+                piece_taken(true, now().saturating_duration_since(at));
             }
-            if !taken.is_empty() {
-                self.reserved.entry(block).or_default().extend(taken);
-            }
-            if !short.is_empty() {
-                lacking.push((block, short, first));
+            *slot = Some(piece);
+            taken += 1;
+        }
+        for piece in idle.into_iter().flatten() {
+            let mut lengths = by_block
+                .iter()
+                .enumerate()
+                .flat_map(|(i, (_, lens, _))| {
+                    lens.iter().enumerate().map(move |(j, &len)| (i, j, len))
+                })
+                .filter(|&(_, _, len)| len <= self.spares.piece);
+            let picked = if taken == fits {
+                lengths.next()
+            } else {
+                lengths.rev().max_by_key(|&(_, _, len)| len)
+            };
+            if let Some((i, j, _)) = picked {
+                let (block, lens, _) = &mut by_block[i];
+                lens.remove(j);
+                self.reserved.entry(*block).or_default().push(piece);
             }
         }
-        lacking
+        by_block.retain(|(_, lens, _)| !lens.is_empty());
+        by_block
     }
 
     /// The staged copies the finish of a command buffer whose counts are `counts` may make: those
@@ -8992,10 +9026,9 @@ pub(crate) struct Caches<P: Platform> {
 }
 
 /// The counts' code of a shape not made in place over its pages for `why`
-/// ([`shapes::IN_PLACE_REFUSED`]), and whether the why is met for the first time
-/// ([`why_code`]).
-fn in_place_refused_code(why: &str) -> (&'static str, bool) {
-    why_code(shapes::IN_PLACE_REFUSED, why)
+/// ([`shapes::IN_PLACE_REFUSED`], [`why_code`]).
+fn in_place_refused_code(why: &str) -> &'static str {
+    why_code(shapes::IN_PLACE_REFUSED, why).0
 }
 
 /// A descriptor whose refusal in place is kept ([`SurfaceCaches::keep_refusal`]): the image's
@@ -9031,21 +9064,22 @@ fn why_code(prefix: &'static str, why: &str) -> (&'static str, bool) {
     (code, true)
 }
 
-/// Logs at info, where it is the first of its kind for the process ([`first_move_kind`]), a move
-/// in place of a shape of the IOSurface block at `block` refused for `why` and counted under
+/// Logs at info, where it is the first of its kind for the process ([`first_refused_kind`]), a
+/// move in place of a shape of the IOSurface block at `block` refused for `why` and counted under
 /// `code`, of an image of `kind` (its pixel format, width, height and usage): one line a kind, of
-/// the first [`MOVE_KINDS_LOGGED`] kinds. The line names no `kind` for the library's logger,
+/// the first [`REFUSED_KINDS_LOGGED`] kinds. The line names no `kind` for the library's logger,
 /// which writes an info line that names one once per call site and class of that text, the text
 /// up to its first digit (`reims_vgpu_vulkan::core::logging`'s `class`): the code alone, so it
 /// would write the first kind of each why and drop the others at debug, each still spending one
-/// of the kinds [`first_move_kind`] keeps.
+/// of the kinds [`first_refused_kind`] keeps.
 fn note_refused_move(
     block: u64,
     code: &'static str,
     why: &'static str,
     kind: (u64, u64, u64, u64),
 ) {
-    if !first_move_kind(why, kind) {
+    static KINDS: Mutex<Vec<RefusedKind>> = Mutex::new(Vec::new());
+    if !first_refused_kind(&KINDS, why, kind) {
         return;
     }
     let (format, width, height, usage) = kind;
@@ -9054,27 +9088,58 @@ fn note_refused_move(
         "the IOSurface block at {block:#x}: a shape of pixel format {format}, {width} by \
          {height}, of usage {usage:#x} in all its textures, made before it could lie in place \
          over its pages, was not moved there ({why}); it keeps the platform's own image ({code}; \
-         each of the first {MOVE_KINDS_LOGGED} such kinds logged once, every move counted)"
+         each of the first {REFUSED_KINDS_LOGGED} such kinds logged once, every move counted)"
     );
 }
 
-/// Whether a move in place refused for `why`, of an image of `kind` (its pixel format, width,
-/// height and usage), is the first of its kind for the process: each kind is logged once, of
-/// the first [`MOVE_KINDS_LOGGED`] kinds (docs/conventions.md, [`note_refused_move`]).
-fn first_move_kind(why: &'static str, kind: (u64, u64, u64, u64)) -> bool {
-    /// A refused move's why, and its image's pixel format, width, height and usage.
-    type MoveKind = (&'static str, (u64, u64, u64, u64));
-    static KINDS: Mutex<Vec<MoveKind>> = Mutex::new(Vec::new());
-    let mut kinds = KINDS.lock();
-    if kinds.len() >= MOVE_KINDS_LOGGED || kinds.contains(&(why, kind)) {
+/// Logs at info, where it is the first of its kind for the process ([`first_refused_kind`]), a
+/// new shape of the IOSurface block at `block` not made in place over its pages for `why` and
+/// counted under `code`, of an image of `kind` (its pixel format, width, height and usage): one
+/// line a kind, of the first [`REFUSED_KINDS_LOGGED`] kinds, the kinds apart from the refused
+/// moves'. The line names no `kind` for the library's logger, as [`note_refused_move`]'s does not.
+fn note_refused_in_place(
+    block: u64,
+    code: &'static str,
+    why: &'static str,
+    kind: (u64, u64, u64, u64),
+) {
+    static KINDS: Mutex<Vec<RefusedKind>> = Mutex::new(Vec::new());
+    if !first_refused_kind(&KINDS, why, kind) {
+        return;
+    }
+    let (format, width, height, usage) = kind;
+    log::info!(
+        target: "reims_vgpu::graphics",
+        "the IOSurface block at {block:#x}: a shape of pixel format {format}, {width} by \
+         {height}, of usage {usage:#x}, was not made in place over its pages ({why}); it takes \
+         the platform's own image ({code}; each of the first {REFUSED_KINDS_LOGGED} such kinds \
+         logged once, every refusal counted)"
+    );
+}
+
+/// A refusal's why, and its image's pixel format, width, height and usage.
+type RefusedKind = (&'static str, (u64, u64, u64, u64));
+
+/// Whether a refusal for `why`, of an image of `kind` (its pixel format, width, height and
+/// usage), is the first of its kind in `kinds` for the process: each kind is logged once, of the
+/// first [`REFUSED_KINDS_LOGGED`] kinds (docs/conventions.md, [`note_refused_move`],
+/// [`note_refused_in_place`]).
+fn first_refused_kind(
+    kinds: &Mutex<Vec<RefusedKind>>,
+    why: &'static str,
+    kind: (u64, u64, u64, u64),
+) -> bool {
+    let mut kinds = kinds.lock();
+    if kinds.len() >= REFUSED_KINDS_LOGGED || kinds.contains(&(why, kind)) {
         return false;
     }
     kinds.push((why, kind));
     true
 }
 
-/// The kinds of refused move in place whose first is logged ([`first_move_kind`]).
-const MOVE_KINDS_LOGGED: usize = 64;
+/// The kinds of each refusal, of a make in place and of a move there, whose first is logged
+/// ([`first_refused_kind`]).
+const REFUSED_KINDS_LOGGED: usize = 64;
 
 /// Lets go of `gone`, shapes' images of the block at `block` that went, with no lock held, a
 /// refusal logged.
@@ -9318,6 +9383,18 @@ impl CacheMaker {
         };
         let length = repitched.map_or(length, Repitched::length);
         let two_planes = layout.is_some_and(|planes| planes.len() == 2);
+        // A cache of two planes made for the host's video holds a row of its last plane past its
+        // bytes, whichever maker makes it ([`video_cache_length`]).
+        #[cfg(windows)]
+        let drawn = self.drawn;
+        #[cfg(not(windows))]
+        let drawn = false;
+        let length = match layout {
+            Some(planes) if two_planes && (self.exportable || self.dma_buf || drawn) => {
+                video_cache_length(length, planes, repitched)
+            }
+            _ => length,
+        };
         let mut counts = MakerCounts::default();
         let life = || Some(MemoryLife::new());
         // In the per-shape form the guest's textures over a video cache are views of its shapes'
@@ -9389,6 +9466,41 @@ impl CacheMaker {
         }
         Ok(NewCache::new(made.map(|cache| (cache, None)), counts))
     }
+}
+
+/// The bytes of the buffer of a cache of two planes made for the host's video
+/// ([`CacheMaker::make_laid`]: exportable, a dma-buf, or on Windows drawn into): the cache's own
+/// `length` and a row of the plane that lies last in it, at its pitch there (`repitched`'s where
+/// the cache lays its planes out at the GPU's pitch, else `planes`'). A picture the driver writes
+/// in place into a tile of the surface is bounded by whole rows of its planes against the cache's
+/// memory (`reims_vgpu_video`'s `GuestTarget::new`, as radeonsi refuses an import whose planes
+/// run past its dma-buf), and a tile right of the first column in the bottom row ends past the
+/// surface's last byte by its column's bytes, less than a row: with the row the buffer holds past
+/// them, it lands in place, where it was copied by the GPU (measured on radeonsi in a walk: three
+/// of a 2048x1536 surface's twelve 512x512 tiles, copied in 1.3 ms each on average, 1.8 ms at
+/// most). The driver's run writes only the picture's samples, so nothing reaches the row:
+/// measured on radeonsi for a picture within the surface
+/// (`vaapi`'s `a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy`), and
+/// shown for a tile that ends past it by
+/// `a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_video_cache`.
+/// The caches' budget counts the cache's own bytes, without the row ([`SurfaceCache::bytes`]); the
+/// platform's gauges of the device's memory count the memory made, the row with it. NVDEC's arm
+/// and the Mac's write each row's samples alone, within the cache's own bytes, so the row is
+/// theirs too but unused.
+pub(crate) fn video_cache_length(
+    length: u64,
+    planes: &[PagesPlane],
+    repitched: Option<&Repitched>,
+) -> u64 {
+    // A cache laid out at the GPU's pitch lays its planes in order, each past the one before.
+    let pitch = match repitched {
+        Some(laid) => laid.planes.last().map(|plane| plane.bytes_per_row),
+        None => {
+            let last = planes.iter().max_by_key(|plane| plane.offset);
+            last.map(|plane| plane.bytes_per_row)
+        }
+    };
+    length.saturating_add(pitch.unwrap_or(0))
 }
 
 /// What a cache's make counts ([`CacheCounts`]'s `exportable`, `unexportable`, `dma_buf`,
@@ -10361,13 +10473,13 @@ impl<P: Platform> Caches<P> {
         let (source, pages) = {
             let mut st = self.lock();
             if let Some(why) = st.not_in_place(block, &key, ask.generation) {
-                st.refuse_in_place(block, why);
+                st.refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
             let cache = st.by_block.get(&block)?;
             let (source, pages) = (cache.in_place.source()?, cache.in_place.unmade.clone());
             if let Some(why) = st.known_refusal(&narrowed) {
-                st.refuse_in_place(block, why);
+                st.refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
             (source, pages)
@@ -10377,7 +10489,7 @@ impl<P: Platform> Caches<P> {
         {
             Ok(made) => made,
             Err(why) => {
-                self.lock().refuse_in_place(block, why);
+                self.lock().refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
         };
@@ -10409,7 +10521,7 @@ impl<P: Platform> Caches<P> {
             Some(None) => {}
         }
         if let Some(why) = st.not_in_place(block, &key, ask.generation) {
-            st.refuse_in_place(block, why);
+            st.refuse_in_place(block, &narrowed, why);
             st.let_go.push(import);
             drop(st);
             let_go_of_shapes(block, vec![image]);
@@ -16979,19 +17091,21 @@ pub(super) mod tests {
 
     /// The transfer queue is made with the first command queue, once, and unshared: a present of
     /// a surface waits for its fill. The read-back queue is made with it, plain, and the queue of
-    /// the long copies' later rounds, unshared. The fills make no queue
+    /// the long copies' later rounds, unshared, each of Metal's default count, where the guest's
+    /// queues are made with theirs. The fills make no queue
     #[test]
     fn the_transfer_queue_is_made_unshared_with_the_first_queue() {
-        use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
+        use reims_vgpu_vulkan::core::testkit::impls::device::{COUNTED_QUEUE, UNSHARED_QUEUE};
         let mut r = cached();
-        let (unshared, plain) = (
+        let (unshared, plain, guests) = (
             r.p.call_log().count(UNSHARED_QUEUE),
             r.p.call_log().count("newCommandQueue"),
+            r.p.call_log().count(COUNTED_QUEUE),
         );
         assert_eq!(
-            (unshared, plain),
-            (2, 3),
-            "made with queue 1, beside queues 1 and 2 and the read-back queue, with the rounds' queue"
+            (unshared, plain, guests),
+            (2, 1, 2),
+            "made with queue 1, the read-back queue, with the rounds' queue, beside queues 1 and 2"
         );
         let mark = r.p.call_log().mark();
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
@@ -17005,6 +17119,7 @@ pub(super) mod tests {
         );
         assert_eq!(r.p.call_log().count(UNSHARED_QUEUE), unshared);
         assert_eq!(r.p.call_log().count("newCommandQueue"), plain);
+        assert_eq!(r.p.call_log().count(COUNTED_QUEUE), guests);
     }
 
     /// A queue's end event is made with the queue, so its first command buffer that uses a cache
@@ -17419,7 +17534,7 @@ pub(super) mod tests {
     fn a_buffer_using_a_cache_is_answered_at_its_doorbell_where_it_waits_for_no_copy() {
         let mut r = cached();
         let answered = |r: &Rig, message: &[u8]| {
-            let yes = (r.dec.decoders()).answer_at_doorbell(0, message, |_| true);
+            let yes = (r.dec.decoders()).answer_at_doorbell_unwanted(0, message, |_| true);
             // What the answer took, let go of, as a begin would take it.
             let took = r
                 .dec
@@ -18463,13 +18578,98 @@ pub(super) mod tests {
         );
     }
 
+    /// A cache of two planes made for the host's video, a dma-buf as VA-API's or exportable as
+    /// NVDEC's, is made a row of its last plane longer than its bytes, at the plane's pitch, so
+    /// that a tile of its surface's bottom row right of the first column lands in it in place
+    /// ([`video_cache_length`]); the caches' budget counts the cache's own bytes, without the row.
+    #[cfg(unix)]
+    #[test]
+    fn a_two_plane_video_caches_buffer_holds_a_row_of_its_last_plane_past_its_bytes() {
+        use reims_vgpu_graphics::wire::RgfxSurfacePlaneLayout;
+        use reims_vgpu_vulkan::core::testkit::impls::device::{DMA_BUF_BUFFER, EXPORTABLE_BUFFER};
+        // Two planes as CoreVideo lays them from 0x20: `sample` bytes a texel, the chroma
+        // plane's rows after the luma's, interleaved and half as many.
+        let two_planes = |sample: u64| {
+            let mut layout = RgfxSurfacePagesLayout {
+                plane_count: 2,
+                ..Default::default()
+            };
+            layout.planes[0] = RgfxSurfacePlaneLayout {
+                offset: 0x20,
+                bytes_per_row: 256 * sample,
+                row_bytes: 240 * sample,
+                rows: 16,
+            };
+            layout.planes[1] = RgfxSurfacePlaneLayout {
+                offset: 0x20 + 16 * 256 * sample,
+                bytes_per_row: 256 * sample,
+                row_bytes: 240 * sample,
+                rows: 8,
+            };
+            layout
+        };
+        // The length the one buffer `sel` made since `mark` was asked for.
+        let asked = |r: &Rig, mark: u64, sel: &str| {
+            let calls = r.p.call_log().since(mark);
+            let made: Vec<&Call> = calls.iter().filter(|c| c.sel == sel).collect();
+            assert_eq!(made.len(), 1, "one cache made by {sel}");
+            made[0].args[0].clone()
+        };
+        for sample in [1, 2] {
+            let pitch = 256 * sample;
+            // VA-API's, of an asked layout on a GPU that shares the CPU's memory.
+            let mut r = rig(16);
+            let page = r.page;
+            r.dec.set_unified_memory(true);
+            r.dec.set_dma_buf_caches();
+            let world = Arc::clone(r.p.world());
+            world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
+            let mark = r.p.call_log().mark();
+            let layout = Some(two_planes(sample));
+            assert_eq!(
+                r.pages_asking(BLOCK, &[(1, 4)], 4 * page, layout),
+                RGFX_STATUS_CACHE
+            );
+            assert_eq!(
+                r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+                RGFX_STATUS_OK
+            );
+            assert_eq!(
+                asked(&r, mark, DMA_BUF_BUFFER),
+                Arg::U64(4 * page + pitch),
+                "a dma-buf cache of {sample}-byte samples"
+            );
+            assert_eq!(r.dec.caches().live().buffer_bytes, 4 * page, "its bytes");
+            // NVDEC's, of a cached block's pages that carry the layout on a GPU of its own
+            // memory.
+            let mut r = rig(16);
+            let page = r.page;
+            r.dec.set_exportable_caches();
+            let mark = r.p.call_log().mark();
+            let flags = RGFX_SURFACE_PAGES_CACHED;
+            assert_eq!(
+                r.pages_laid_out(BLOCK, 0, &[(1, 4)], 4 * page, flags, layout),
+                RGFX_STATUS_OK
+            );
+            assert_eq!(
+                asked(&r, mark, EXPORTABLE_BUFFER),
+                Arg::U64(4 * page + pitch),
+                "an exportable cache of {sample}-byte samples"
+            );
+            assert_eq!(r.dec.caches().live().buffer_bytes, 4 * page, "its bytes");
+        }
+    }
+
     /// On Windows, where the host's video draws its pictures into Direct3D 11 textures under a
     /// laid-out two-plane cache's planes (`graphics::drawn`), the cache's buffer is the
     /// platform's alone, as a plain laid-out cache's is, in the per-shape form or not: it is made
     /// by the same call as a plain cache's, whose bytes read zero before any write
-    /// (`on_vulkan_a_fresh_cache_reads_zero_before_its_first_write`), and its make zeroes nothing
-    /// on the transfer queue, so a decode's wait for the cache's fill waits for none of the
-    /// make's. The cache still gives the video its identity.
+    /// (`on_vulkan_a_fresh_cache_reads_zero_before_its_first_write`), with the same arguments but
+    /// its length, a row of its last plane longer at that plane's pitch, as a cache of two planes
+    /// made for the host's video is ([`video_cache_length`]) and a plain one, which the host's
+    /// video never writes, is not; and its make zeroes nothing on the transfer queue, so a decode's
+    /// wait for the cache's fill waits for none of the make's. The cache still gives the video its
+    /// identity.
     #[cfg(windows)]
     #[test]
     fn a_drawn_caches_make_zeroes_nothing_as_a_plain_caches() {
@@ -18550,7 +18750,21 @@ pub(super) mod tests {
         for shaped in [false, true] {
             let (plain, plain_zeroed, plain_given, plain_waited) = made(false, shaped);
             let (drawn, drawn_zeroed, drawn_given, drawn_waited) = made(true, shaped);
-            assert_eq!(drawn, plain, "shaped {shaped}: the plain cache's make");
+            // The plain cache's make, its length a row of the last plane longer, at its pitch.
+            let row = layout.planes[1].bytes_per_row;
+            let longer: Vec<(&str, Vec<Arg>)> = (plain.iter())
+                .map(|(sel, args)| {
+                    let mut args = args.clone();
+                    if let Some(Arg::U64(length)) = args.first_mut() {
+                        *length += row;
+                    }
+                    (*sel, args)
+                })
+                .collect();
+            assert_eq!(
+                drawn, longer,
+                "shaped {shaped}: the plain cache's make, a row longer"
+            );
             assert_eq!(
                 (drawn_zeroed, drawn_waited),
                 (0, true),
@@ -24068,6 +24282,218 @@ pub(super) mod tests {
         give_back(vec![aside]);
     }
 
+    /// A begin whose fills together need more pieces than are idle keeps the whole ones for
+    /// the longest fills, even where the shorter ones come first in block order.
+    #[test]
+    fn a_reservation_takes_the_idle_pieces_for_the_longest_fills() {
+        let mut r = rig(260);
+        r.dec.set_staged_surface_copies();
+        let page = r.page;
+        let piece = 8 * PIECE_GRANULE;
+        let pages = piece / page;
+        r.dec.surface_caches.set_staging_piece(piece);
+        queues(&mut r);
+        let spares = Arc::clone(&r.dec.caches().spares);
+        give_back(
+            spares
+                .pieces(&r.device, &[piece, piece], true, None)
+                .unwrap()
+                .unwrap(),
+        );
+        let mut uses = Vec::new();
+        for (block, start, pages) in [
+            (BLOCK, 1, 1),
+            (BLOCK + 0x10000, 2, 1),
+            (BLOCK + 0x20000, 3, pages),
+            (BLOCK + 0x30000, 3 + pages, pages),
+        ] {
+            assert_eq!(
+                r.pages_cached(block, &[(start, pages)], pages * page, true),
+                RGFX_STATUS_OK
+            );
+            uses.push((block, 0, true));
+        }
+        let locked = counted(PIECE_MAKES_LOCKED);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x100, &uses);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(
+            scratch_made(&calls),
+            vec![PIECE_GRANULE, PIECE_GRANULE],
+            "only the two short fills"
+        );
+        assert_eq!(
+            counted(PIECE_MAKES_LOCKED),
+            locked,
+            "none made under the lock"
+        );
+        complete_staged(&r);
+        assert_eq!(spares.held(), (vec![piece, piece], 2));
+    }
+
+    /// A length too long for a kept piece competes for none. Of a block's own pieces the
+    /// shorter that serves a length goes first, leaving the longer for a later length.
+    #[test]
+    fn a_reservation_uses_the_shortest_reserved_piece_before_an_idle_one() {
+        let r = rig(8);
+        r.dec.set_staged_surface_copies();
+        let page = r.page;
+        let piece = 4 * page;
+        r.dec.surface_caches.set_staging_piece(piece);
+        let spares = Arc::clone(&r.dec.caches().spares);
+        let mut pieces = spares
+            .pieces(&r.device, &[piece, piece, page], true, None)
+            .unwrap()
+            .unwrap();
+        give_back(vec![pieces.remove(0)]);
+        let mut state = r.dec.caches();
+        state.reserved.insert(BLOCK, pieces);
+        let lacking = state.reserve_pieces(vec![
+            (BLOCK, vec![page, piece], true),
+            (BLOCK + 1, vec![piece + page, page], false),
+            (BLOCK + 2, vec![piece], true),
+            (BLOCK + 3, vec![2 * page], true),
+        ]);
+        assert_eq!(
+            lacking,
+            vec![
+                (BLOCK + 1, vec![piece + page, page], false),
+                (BLOCK + 3, vec![2 * page], true)
+            ]
+        );
+        assert_eq!(state.reserved[&(BLOCK + 2)].len(), 1);
+    }
+
+    /// What a reservation of [`reserved_with_idle`] did, its lengths in pages.
+    #[derive(Debug, PartialEq)]
+    struct Reserved {
+        /// The lengths left to make, by block.
+        left: Vec<(u64, Vec<u64>)>,
+        /// The pieces reserved for each block that holds any: their lengths.
+        reserved: Vec<(u64, Vec<u64>)>,
+        /// The idle kept pieces' lengths, and how many are kept in all.
+        held: (Vec<u64>, usize),
+        /// How many pieces were counted as taken ([`PIECES_TAKEN`]), of them as kept ones
+        /// ([`PIECES_SPARED`]), and how many kept ones dropped ([`SPARES_DROPPED`]).
+        counted: [u64; 3],
+    }
+
+    /// [`SurfaceCaches::reserve_pieces`] of `wants`, by block, their lengths in pages, where the
+    /// copies are timed and pieces are 4 pages long: of the two kept pieces, `idle` are idle and
+    /// the rest held by a copy.
+    fn reserved_with_idle(idle: usize, wants: &[(u64, &[u64])]) -> Reserved {
+        let r = rig(8);
+        r.dec.set_staged_surface_copies();
+        let page = r.page;
+        r.dec.surface_caches.set_staging_piece(4 * page);
+        let spares = Arc::clone(&r.dec.caches().spares);
+        let mut kept = spares
+            .pieces(&r.device, &[4 * page; 2], true, None)
+            .unwrap()
+            .unwrap();
+        give_back(kept.split_off(2 - idle));
+        let codes = [PIECES_TAKEN, PIECES_SPARED, SPARES_DROPPED.0];
+        let counts = || codes.map(counted);
+        let was = counts();
+        let mut state = r.dec.caches();
+        let wants = (wants.iter())
+            .map(|&(block, lens)| (block, lens.iter().map(|l| l * page).collect(), true))
+            .collect();
+        let left = state.reserve_pieces(wants);
+        let now = counts();
+        let in_pages = |lens: Vec<u64>| lens.into_iter().map(|l| l / page).collect::<Vec<u64>>();
+        let mut reserved = Vec::new();
+        for (&block, pieces) in &state.reserved {
+            let lens = pieces.iter().map(|p| p.length()).collect();
+            reserved.push((block, in_pages(lens)));
+        }
+        reserved.sort_unstable();
+        let (lengths, all) = spares.held();
+        let taken = std::mem::take(&mut state.reserved);
+        drop(state);
+        give_back(taken.into_values().flatten().collect());
+        give_back(kept);
+        Reserved {
+            left: (left.into_iter())
+                .map(|(block, lens, _)| (block, in_pages(lens)))
+                .collect(),
+            reserved,
+            held: (in_pages(lengths), all),
+            counted: [0, 1, 2].map(|i| now[i] - was[i]),
+        }
+    }
+
+    /// A reservation takes an idle kept piece only for a length it serves, no more than there
+    /// are lengths a kept piece holds: each reserved whole for its length's block and counted
+    /// once as a kept piece taken, none dropped. Where they fall short the longest lengths take
+    /// them, of equal ones the first in block order, a length of the piece's own among them; a
+    /// length longer than the piece takes none.
+    #[test]
+    fn a_reservation_takes_an_idle_piece_only_for_a_length_it_serves() {
+        let (b0, b1, b2) = (BLOCK, BLOCK + 1, BLOCK + 2);
+        let held = |idle: usize| (vec![4; idle], 2);
+        // A length too long for a piece, with both idle: none taken.
+        assert_eq!(
+            reserved_with_idle(2, &[(b0, &[5])]),
+            Reserved {
+                left: vec![(b0, vec![5])],
+                reserved: vec![],
+                held: held(2),
+                counted: [0, 0, 0],
+            }
+        );
+        // One length for two idle pieces: one taken, one left idle.
+        assert_eq!(
+            reserved_with_idle(2, &[(b0, &[1])]),
+            Reserved {
+                left: vec![],
+                reserved: vec![(b0, vec![4])],
+                held: held(1),
+                counted: [1, 1, 0],
+            }
+        );
+        // As many lengths as idle pieces: each served, in its own block.
+        assert_eq!(
+            reserved_with_idle(2, &[(b0, &[1]), (b1, &[4])]),
+            Reserved {
+                left: vec![],
+                reserved: vec![(b0, vec![4]), (b1, vec![4])],
+                held: held(0),
+                counted: [2, 2, 0],
+            }
+        );
+        // One idle piece for two equal longest lengths: the first block's takes it.
+        assert_eq!(
+            reserved_with_idle(1, &[(b0, &[1, 2]), (b1, &[2]), (b2, &[5])]),
+            Reserved {
+                left: vec![(b0, vec![1]), (b1, vec![2]), (b2, vec![5])],
+                reserved: vec![(b0, vec![4])],
+                held: held(0),
+                counted: [1, 1, 0],
+            }
+        );
+        // Two idle pieces for five lengths: the two of the piece's own length take them.
+        assert_eq!(
+            reserved_with_idle(2, &[(b0, &[1, 4]), (b1, &[4, 1]), (b2, &[3])]),
+            Reserved {
+                left: vec![(b0, vec![1]), (b1, vec![1]), (b2, vec![3])],
+                reserved: vec![(b0, vec![4]), (b1, vec![4])],
+                held: held(0),
+                counted: [2, 2, 0],
+            }
+        );
+        // None idle: every length left to make.
+        assert_eq!(
+            reserved_with_idle(0, &[(b0, &[1]), (b1, &[2])]),
+            Reserved {
+                left: vec![(b0, vec![1]), (b1, vec![2])],
+                reserved: vec![],
+                held: held(0),
+                counted: [0, 0, 0],
+            }
+        );
+    }
+
     /// Where the caches' copies are staged, a download of a cache laid out at the GPU's pitch
     /// whose rows cross its pieces' ends moves each part of a row its piece holds into that
     /// row's own bytes of the pages: each row's texels, cut at the pieces' ends, land in the
@@ -24711,7 +25137,7 @@ pub(super) mod tests {
     /// A refused move in place logs one line a kind, its why with its image's pixel format, size
     /// and usage, through the library's logger, which writes each: two kinds of one why are two
     /// lines, the same kind again (another block's) none, and past the first
-    /// [`MOVE_KINDS_LOGGED`] kinds nothing more (docs/conventions.md); every move is counted
+    /// [`REFUSED_KINDS_LOGGED`] kinds nothing more (docs/conventions.md); every move is counted
     /// apart ([`SurfaceCaches::refuse_move`])
     #[test]
     fn a_refused_move_in_place_logs_each_kind_of_its_why_once() {
@@ -24729,7 +25155,7 @@ pub(super) mod tests {
         note_refused_move(0x2000, code, "dma-buf", (115, 48, 48, 0x5));
         let retarget = "rt-shape-moved-in-place-refused-retarget";
         note_refused_move(0x3000, retarget, "retarget", (53, 512, 512, 0x3));
-        for n in 0..MOVE_KINDS_LOGGED as u64 {
+        for n in 0..REFUSED_KINDS_LOGGED as u64 {
             note_refused_move(0x4000, code, "dma-buf", (80, 64 + n, 8, 0x1));
         }
         logging::clear_hook();
@@ -24737,7 +25163,7 @@ pub(super) mod tests {
             .filter(|line| line.contains("was not moved there"))
             .cloned()
             .collect();
-        assert_eq!(refused.len(), MOVE_KINDS_LOGGED, "{refused:?}");
+        assert_eq!(refused.len(), REFUSED_KINDS_LOGGED, "{refused:?}");
         let kinds = [
             "pixel format 115, 48 by 48, of usage 0x5",
             "pixel format 115, 35 by 35, of usage 0x5",
@@ -24750,11 +25176,53 @@ pub(super) mod tests {
         assert!(refused[2].contains("(retarget)") && refused[2].contains(retarget));
         let last = format!(
             "pixel format 80, {} by 8,",
-            64 + MOVE_KINDS_LOGGED as u64 - 4
+            64 + REFUSED_KINDS_LOGGED as u64 - 4
         );
         assert!(
-            refused[MOVE_KINDS_LOGGED - 1].contains(&last),
+            refused[REFUSED_KINDS_LOGGED - 1].contains(&last),
             "{refused:?}"
         );
+    }
+
+    /// A shape not made in place logs one line a kind, its why with its image's pixel format,
+    /// size and usage, as a refused move does: two kinds of one why are two lines, the same kind
+    /// again (another block's) none, and a move refused of a kind already logged in place is
+    /// still logged, the kinds of each kept apart ([`SurfaceCaches::refuse_in_place`])
+    #[test]
+    fn a_shape_not_made_in_place_logs_each_kind_of_its_why_once() {
+        use reims_vgpu_vulkan::core::logging;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Info,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let code = in_place_refused_code("host-memory");
+        note_refused_in_place(0x1000, code, "host-memory", (70, 18, 18, 0x7));
+        note_refused_in_place(0x1000, code, "host-memory", (70, 36, 18, 0x7));
+        note_refused_in_place(0x2000, code, "host-memory", (70, 18, 18, 0x7));
+        let dma_buf = in_place_refused_code("dma-buf");
+        note_refused_in_place(0x3000, dma_buf, "dma-buf", (115, 48, 48, 0x5));
+        let moved = "rt-shape-moved-in-place-refused-host-memory";
+        note_refused_move(0x1000, moved, "host-memory", (70, 18, 18, 0x7));
+        logging::clear_hook();
+        let lines = lines.lock();
+        let refused: Vec<&String> = (lines.iter())
+            .filter(|line| line.contains("was not made in place over its pages"))
+            .collect();
+        let kinds = [
+            "pixel format 70, 18 by 18, of usage 0x7",
+            "pixel format 70, 36 by 18, of usage 0x7",
+            "pixel format 115, 48 by 48, of usage 0x5",
+        ];
+        assert_eq!(refused.len(), kinds.len(), "{refused:?}");
+        for (line, kind) in refused.iter().zip(kinds) {
+            assert!(line.contains(kind), "{line} is not of {kind}");
+        }
+        assert!(refused[0].contains("(host-memory)") && refused[0].contains(code));
+        assert!(refused[2].contains("(dma-buf)") && refused[2].contains(dma_buf));
+        let moves = (lines.iter()).filter(|line| line.contains("was not moved there"));
+        assert_eq!(moves.count(), 1, "{lines:?}");
     }
 }

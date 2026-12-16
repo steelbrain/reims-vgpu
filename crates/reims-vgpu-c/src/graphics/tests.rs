@@ -371,7 +371,8 @@ unsafe extern "C-unwind" fn scanout_written_cb(
 
 /// A callback table whose `struct_size` ends before `scanout_written`, as a host built before the
 /// field writes it, is taken, and the function past its size is not read: the host keeps no dirty
-/// log, and each refresh draws the scanout again while the window shows it, as `reims-vgpu`'s
+/// log, and each refresh draws the scanout again while the window shows it, at most 60 times a
+/// second, as `reims-vgpu`'s
 /// `a_refresh_draws_the_scanout_again_while_no_surface_shows` holds for a device without one
 #[test]
 fn a_callback_table_without_scanout_written_is_taken_and_keeps_no_log() {
@@ -1101,9 +1102,11 @@ fn a_quiesce_ahead_of_the_exit_with_nothing_to_stop_answers_true() {
 /// The write of the counts takes no handle and writes the process's degradation counts on stderr
 /// before it returns, again only where they changed since, and the library's build line at each
 /// write; and the pacing line at a write from 2 to 60 s after the one before it, over the span
-/// between the two, none sooner: in a child, since the counts are the process's
+/// between the two, none sooner; each line after its time: in a child, since the counts are the
+/// process's
 #[test]
 fn a_write_of_the_counts_writes_their_line_before_it_returns() {
+    use reims_vgpu_vulkan::core::logging::untimed;
     const CODE: &str = "test-c-api-write-counts";
     const CHILD: &str = "RVG_WRITE_COUNTS_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -1128,7 +1131,14 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let seen: Vec<&str> = (stderr.lines())
+    let ours: Vec<&str> = (stderr.lines())
+        .filter(|l| untimed(l).starts_with("reims-vgpu: "))
+        .collect();
+    assert!(
+        ours.len() >= 7 && ours.iter().all(|l| untimed(l) != *l),
+        "each line after its time: {stderr}"
+    );
+    let seen: Vec<&str> = (stderr.lines().map(untimed))
         .filter(|l| l.starts_with("reims-vgpu: degradation counts:") || l.ends_with("returned"))
         .collect();
     let counted = |l: &str, n: u64| l.contains(&format!("{CODE} {n}"));
@@ -1141,11 +1151,11 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
         ),
         "{stderr}"
     );
-    let builds = (stderr.lines())
+    let builds = (stderr.lines().map(untimed))
         .filter(|l| l.starts_with("reims-vgpu: build "))
         .count();
     assert_eq!(builds, 4, "{stderr}");
-    let pacing: Vec<&str> = (stderr.lines())
+    let pacing: Vec<&str> = (stderr.lines().map(untimed))
         .filter(|l| l.starts_with("reims-vgpu: pacing") || l.ends_with("returned"))
         .collect();
     assert!(

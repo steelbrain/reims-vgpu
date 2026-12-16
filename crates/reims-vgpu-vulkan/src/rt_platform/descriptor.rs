@@ -573,7 +573,7 @@ impl PassFields {
         let attachments = (pass.colors.iter()).chain([&pass.depth, &pass.stencil]);
         for a in attachments {
             for texture in [&a.texture, &a.resolve_texture].into_iter().flatten() {
-                used.add(texture.copied(), true);
+                used.texture(texture, true);
             }
         }
         if let Some(buffer) = &pass.visibility_result_buffer {

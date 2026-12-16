@@ -49,7 +49,9 @@
 //! reach the guest in full, and KWin asks for no permission; without it KWin takes Super+V, Q, W,
 //! A and Tab, a bare Super, Alt+Tab and Alt+F4, and the guest gets the modifier alone. On Windows
 //! the grab is a low-level keyboard hook on this thread, which takes the system's shortcuts while
-//! the window has the keyboard (`super::super::windows`).
+//! the window has the keyboard (`super::super::windows`). Each gain and loss of the keyboard, and
+//! each ask for the grab and its letting go, is logged at info with the window's id and the time,
+//! the release chord's letting go with the chord's keys (`crate::grab::keyboard_line`).
 //!
 //! **The keyboard taken past the window's focus.** On X11 another client's grab of the keyboard
 //! reaches the window as `FocusOut` in `NotifyGrab` mode, which SDL 3.4.18 passes over as a global
@@ -71,12 +73,14 @@ use super::keymap;
 use super::render::Target;
 use crate::beyond::Hold;
 use crate::close::{self, Answer};
-use crate::geometry::{Insets, Lead, Shape};
+use crate::geometry::{Insets, Lead, Rect, Shape};
+use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
 use crate::screens;
 use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
 use crate::sdl::units::{self, Units};
 use crate::sdl::{c_string, sdl_error};
+use crate::told;
 
 /// Points of a screen's height kept for a window's title bar and a panel: Wayland gives a client
 /// no work area, nor the size of the compositor's decorations, and Windows's work area leaves out
@@ -265,10 +269,15 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
         | SDL_WINDOW_HIGH_PIXEL_DENSITY
         | SDL_WINDOW_RESIZABLE
         | SDL_WINDOW_HIDDEN;
-    // SAFETY: SDL's video runs on this thread; the title is copied.
-    let sdl = unsafe { SDL_CreateWindow(title.as_ptr(), size.0, size.1, flags) };
+    // SAFETY: SDL's video runs on this thread.
+    let sdl = unsafe { create_window(&title, window.title(), size, flags) };
     if sdl.is_null() {
+        let why = sdl_error();
         shell::refused("no window", window.title());
+        // The opening has returned, with no window: the host is told so now, and not later that
+        // the window has not opened (`super::render`).
+        window.surface().unmade();
+        told::unmade(window.port(), &why);
         return None;
     }
     set_icon(sdl);
@@ -339,6 +348,31 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
             warps,
         },
     })
+}
+
+/// Makes SDL's window titled `title` (`c_title`, the string SDL takes), its content `size` in
+/// SDL's sizes, with `flags`; on Windows with the host's input method off before it can show
+/// (`super::super::windows::input_method_off`). Null where SDL refuses.
+///
+/// # Safety
+///
+/// SDL's video runs on this thread.
+pub(crate) unsafe fn create_window(
+    c_title: &CStr,
+    title: &str,
+    size: (i32, i32),
+    flags: SDL_WindowFlags,
+) -> *mut SDL_Window {
+    // SAFETY: SDL's video runs on this thread (the caller's promise); the title is copied.
+    let sdl = unsafe { SDL_CreateWindow(c_title.as_ptr(), size.0, size.1, flags) };
+    #[cfg(target_os = "windows")]
+    if !sdl.is_null() {
+        // SAFETY: the window just made, on this thread, which made it.
+        unsafe { super::super::windows::input_method_off(sdl, title) };
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = title;
+    sdl
 }
 
 /// Has SDL's window `sdl`, windowed and hidden, keep `shape` as the person resizes it, on
@@ -541,17 +575,22 @@ fn take_steps(shell: &mut Shell, size: (i32, i32), shape: Shape) -> bool {
     true
 }
 
-/// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`): for a
-/// borderless window, the screen the compositor shows it full screen on, with its DRM connector's
-/// rates on Linux (`with_connector_rates`, Linux only). `None` where SDL names none or gives it no
-/// current mode.
-pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
+/// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`). `None`
+/// where SDL names none or gives it no current mode.
+pub(crate) fn screen_of(shell: &Shell) -> Option<screens::HostScreen> {
     // SAFETY: the window is SDL's, on this thread.
     let display = unsafe { SDL_GetDisplayForWindow(shell.sdl) };
     if display.0 == 0 {
         return None;
     }
-    let screen = super::ui::host_screen(display)?;
+    super::ui::host_screen(display)
+}
+
+/// The host screen a borderless `shell`'s window fills: the one it is on ([`screen_of`]), where
+/// the compositor shows it full screen, with its DRM connector's rates on Linux
+/// (`with_connector_rates`, Linux only).
+pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
+    let screen = screen_of(shell)?;
     #[cfg(target_os = "linux")]
     let screen = with_connector_rates(screen);
     Some(screen)
@@ -661,9 +700,51 @@ pub(crate) fn screens_changed(_shell: &mut Shell) {}
 
 /// What the window knows for an event at `point` (SDL's, in points).
 fn at(shell: &Shell, point: (f32, f32)) -> At {
+    let at = at_no_point(shell);
+    let point = pointer_point(point, cfg!(target_os = "windows"), at.image);
     At {
-        point: Some((f64::from(point.0), f64::from(point.1))),
-        ..at_no_point(shell)
+        point: Some(point),
+        ..at
+    }
+}
+
+/// SDL's `point` as the window's point the pointer is at, over `image`. On Windows, whose sizes
+/// are pixels, SDL reports the pointer as a whole pixel, the top-left corner of the pixel under
+/// it, and a warp as the very point it was given (`WIN_WarpMouse`): either names the pixel the
+/// point is in (`whole_pixels`), and the point is that pixel's centre, but for the image's first
+/// and last row and column ([`whole_pixel_point`]). Elsewhere SDL's point is the window's.
+fn pointer_point(point: (f32, f32), whole_pixels: bool, image: Rect) -> (f64, f64) {
+    let point = (f64::from(point.0), f64::from(point.1));
+    if !whole_pixels {
+        return point;
+    }
+    (
+        whole_pixel_point(point.0, image.x, image.width),
+        whole_pixel_point(point.1, image.y, image.height),
+    )
+}
+
+/// How far inside the image's far edge the point of its last row or column is: less than a
+/// guest pixel of any mode, which is at least 1/65535 of the image across (a mode is at most
+/// 65535 pixels), the image being a pixel or more, so the point is on the guest's last pixel and
+/// still on the image.
+const INSIDE_THE_FAR_EDGE: f64 = 1.0 / 65536.0;
+
+/// Along one axis, the point that stands for the pixel `at` is in, for an image from `origin`,
+/// `extent` long: the pixel's centre, but on the image's first pixel the image's near edge, and
+/// on its last [`INSIDE_THE_FAR_EDGE`] inside its far edge, so the person reaches the guest's
+/// first and last pixel by the image's first and last at any scale. On an image smaller than the
+/// guest's mode a pixel shows more than one guest pixel, and the centre misses them: the first
+/// pixel's from two guest pixels a pixel up, the last's above two.
+fn whole_pixel_point(at: f64, origin: f64, extent: f64) -> f64 {
+    let pixel = at.floor();
+    let end = origin + extent;
+    if pixel == origin.floor() {
+        origin
+    } else if pixel == end.ceil() - 1.0 {
+        end - INSIDE_THE_FAR_EDGE
+    } else {
+        pixel + 0.5
     }
 }
 
@@ -893,18 +974,24 @@ fn warp_moves_the_pointer(driver: &str, wayland_session: bool) -> bool {
 }
 
 /// Asks SDL for the keyboard grab (`wanted`), or lets it go (the module doc), logging what that
-/// left.
-pub(crate) fn grab_keyboard(shell: &Shell, wanted: bool) {
+/// left, and where the release chord let it go, the chord's keys (`crate::grab::keyboard_line`).
+pub(crate) fn grab_keyboard(shell: &mut Shell, wanted: bool) {
     // SAFETY: the window is SDL's, on this thread.
     let asked = unsafe { SDL_SetWindowKeyboardGrab(shell.sdl, wanted) };
     let refused = (!asked).then(crate::sdl::sdl_error);
     // SAFETY: as above.
     let held = unsafe { SDL_GetWindowKeyboardGrab(shell.sdl) };
+    let outcome = grab_outcome(wanted, held, refused.as_deref());
+    let chord = shell.input.0.take_chord();
+    let change = KeyboardChange::Grab {
+        outcome: &outcome,
+        chord: &chord,
+    };
+    let (id, title) = (shell.window.id(), shell.window.title());
     log::info!(
         target: "reims_vgpu_window",
-        "window {:?}: {}",
-        shell.window.title(),
-        grab_outcome(wanted, held, refused.as_deref())
+        "{}",
+        grab::keyboard_line(id, title, crate::native::now(), change)
     );
 }
 
@@ -1249,8 +1336,127 @@ pub(crate) fn destroy(shell: Shell) {
 mod tests {
     use super::input::ToHost;
     use super::*;
-    use crate::geometry::Rect;
     use crate::keys::KeyEvent;
+
+    /// The guest pixel of a Windows pointer SDL reports at `point`, over `image` showing `mode`.
+    fn windows_pointer_at(point: (f32, f32), image: Rect, mode: (u16, u16)) -> (u16, u16) {
+        crate::geometry::pointer_to_guest(pointer_point(point, true, image), image, mode)
+    }
+
+    /// A Windows pointer at the window's last row and column of a 2560 x 1440 image showing a
+    /// 4096 x 2304 mode is at the guest's last, and at its first at the first; elsewhere SDL's
+    /// point is the window's
+    #[test]
+    fn a_windows_pointer_is_at_the_centre_of_its_pixel() {
+        let image = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1440.0,
+        };
+        let mode = (4096, 2304);
+        let to_guest = |point| windows_pointer_at(point, image, mode);
+        assert_eq!(to_guest((2559.0, 1439.0)), (4095, 2303));
+        assert_eq!(to_guest((0.0, 0.0)), (0, 0));
+        assert_eq!(to_guest((1280.0, 720.0)), (2048, 1152));
+        assert_eq!(pointer_point((10.25, 3.5), false, image), (10.25, 3.5));
+    }
+
+    /// A Windows pointer at the image's first row and column reaches the guest's first, and at
+    /// its last row and column the guest's last, at every downscale of a 4096 x 2304 mode: 1.6x
+    /// (2560 x 1440), 2x (2048 x 1152), 2.13x (1920 x 1080) and 3.2x (1280 x 720)
+    #[test]
+    fn a_whole_pixel_pointer_reaches_the_guest_s_edges_at_every_downscale() {
+        let mode = (4096, 2304);
+        let sizes = [
+            (2560_u16, 1440_u16),
+            (2048, 1152),
+            (1920, 1080),
+            (1280, 720),
+        ];
+        let ends = |(width, height): (u16, u16)| {
+            let image = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(width),
+                height: f64::from(height),
+            };
+            let to_guest = |point| windows_pointer_at(point, image, mode);
+            let last = (f32::from(width - 1), f32::from(height - 1));
+            ((width, height), to_guest((0.0, 0.0)), to_guest(last))
+        };
+        let got: Vec<_> = sizes.into_iter().map(ends).collect();
+        let want: Vec<_> = sizes
+            .into_iter()
+            .map(|size| (size, (0, 0), (4095, 2303)))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    /// On an image between bars, 1280 x 720 at (128, 36) showing 4096 x 2304, a Windows pointer
+    /// on the image's first and last row and column reaches the guest's first and last and is
+    /// on the image, and one a pixel outside it is not
+    #[test]
+    fn a_whole_pixel_pointer_at_the_edges_of_an_image_between_bars_stays_on_it() {
+        let image = Rect {
+            x: 128.0,
+            y: 36.0,
+            width: 1280.0,
+            height: 720.0,
+        };
+        let mode = (4096, 2304);
+        assert_eq!(windows_pointer_at((128.0, 36.0), image, mode), (0, 0));
+        assert_eq!(
+            windows_pointer_at((1407.0, 755.0), image, mode),
+            (4095, 2303)
+        );
+        let on = |point| crate::geometry::contains(image, pointer_point(point, true, image));
+        assert!(on((128.0, 36.0)));
+        assert!(on((1407.0, 755.0)));
+        assert!(!on((127.0, 36.0)));
+        assert!(!on((128.0, 35.0)));
+        assert!(!on((1408.0, 755.0)));
+        assert!(!on((1407.0, 756.0)));
+    }
+
+    /// Where a drop puts the host's pointer, the centre of the guest's pixel
+    /// (`crate::beyond::point_of`), as SDL's warp on Windows reports it, the very point it was
+    /// given (`WIN_WarpMouse`), maps back to that guest pixel: at the image's corners on an image
+    /// a pixel a guest pixel, 2x up, and 1.6x, 2x, 2.13x and 3.2x down, and inside it too where
+    /// the image has a pixel or more a guest pixel
+    #[test]
+    fn a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel() {
+        let cases = [
+            ((1920_u16, 1080_u16), (1920_u16, 1080_u16)),
+            ((3840, 2160), (1920, 1080)),
+            ((2560, 1440), (4096, 2304)),
+            ((2048, 1152), (4096, 2304)),
+            ((1920, 1080), (4096, 2304)),
+            ((1280, 720), (4096, 2304)),
+        ];
+        let mut missed = Vec::new();
+        for (size, mode) in cases {
+            let image = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(size.0),
+                height: f64::from(size.1),
+            };
+            let (w, h) = (mode.0 - 1, mode.1 - 1);
+            let mut ats = vec![(0, 0), (w, 0), (0, h), (w, h)];
+            if size.0 >= mode.0 {
+                ats.extend([(1, 1), (w / 2, h / 3), (w - 1, h - 1)]);
+            }
+            for at in ats {
+                let point = crate::beyond::point_of(at, image, mode);
+                let back = windows_pointer_at((point.0 as f32, point.1 as f32), image, mode);
+                if back != at {
+                    missed.push((size, mode, at, back));
+                }
+            }
+        }
+        assert_eq!(missed, Vec::new());
+    }
 
     /// The person's close lets the input go before the shell tells the host
     /// (`shell::Shell::close_requested`): a held key and button go up, queued for the host, and

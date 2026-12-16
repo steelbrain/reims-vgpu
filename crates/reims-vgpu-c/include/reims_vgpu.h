@@ -113,6 +113,41 @@
 // Momentum scrolling stopped.
 #define RVG_WINDOW_SCROLL_MOMENTUM_ENDED 3
 
+// The PCI vendor ID the controller's serial port presents.
+#define RVG_BLUETOOTH_PCI_VENDOR_ID 32902
+
+// The PCI device ID the port presents, a low-power serial port's: the model's choice, since the
+// guest's serial driver matches the port by the name of its ACPI node.
+#define RVG_BLUETOOTH_PCI_DEVICE_ID 1704
+
+// The PCI class code the port presents (class, subclass and interface): a communication
+// controller of the "other" kind.
+#define RVG_BLUETOOTH_PCI_CLASS 491520
+
+// The PCI config registers through which the host's ACPI tables report each call the guest makes
+// to a method of the port's nodes, which the host passes on (rvg_bluetooth_device_config_write):
+// first the call's argument count, here. The layout is the Wi-Fi device's
+// (RVG_WIRELESS_CONFIG_METHOD_ARGC and on).
+#define RVG_BLUETOOTH_CONFIG_METHOD_ARGC 232
+
+// Then its arguments, one 32-bit register each from here, at most
+// RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS.
+#define RVG_BLUETOOTH_CONFIG_METHOD_ARGS 236
+
+// Then, for a method that returns a value, that value, here.
+#define RVG_BLUETOOTH_CONFIG_METHOD_RET 248
+
+// Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
+// call, and a call of BTRS resets the controller to its state at power-on.
+#define RVG_BLUETOOTH_CONFIG_METHOD_NAME 252
+
+// How many arguments a call reports (RVG_BLUETOOTH_CONFIG_METHOD_ARGS).
+#define RVG_BLUETOOTH_CONFIG_METHOD_MAX_ARGS 3
+
+// The most of the controller's bytes the library keeps waiting for the guest; past it, an
+// answer is dropped whole and counted.
+#define RVG_BLUETOOTH_MAX_PENDING 65536
+
 // The PCI vendor ID of the graphics device: a placeholder until its own is picked.
 #define RVG_GRAPHICS_PCI_VENDOR_ID 4660
 
@@ -186,14 +221,111 @@
 // An arm64 guest.
 #define RVG_GUEST_ARCH_ARM64 1
 
+// The PCI vendor ID the Wi-Fi device presents; the host gives its device ID
+// (RvgWirelessDeviceConfig).
+#define RVG_WIRELESS_PCI_VENDOR_ID 5348
+
+// The PCI class code the Wi-Fi device presents (class, subclass and interface): a network
+// controller of the "other" kind.
+#define RVG_WIRELESS_PCI_CLASS 163840
+
+// The BAR of the chip's registers.
+#define RVG_WIRELESS_PCI_BAR_REGISTERS 0
+
+// The size of RVG_WIRELESS_PCI_BAR_REGISTERS, a 64-bit memory BAR.
+#define RVG_WIRELESS_REGISTERS_SIZE 32768
+
+// The BAR of the chip's RAM.
+#define RVG_WIRELESS_PCI_BAR_MEMORY 2
+
+// The size of RVG_WIRELESS_PCI_BAR_MEMORY, a 64-bit memory BAR.
+#define RVG_WIRELESS_MEMORY_SIZE 4194304
+
+// The two PCI config registers the chip's driver writes its register windows' bases into: the
+// host makes them writable and passes their writes on (rvg_wireless_device_config_write).
+#define RVG_WIRELESS_CONFIG_WINDOW_A 128
+
+// The second of them (RVG_WIRELESS_CONFIG_WINDOW_A).
+#define RVG_WIRELESS_CONFIG_WINDOW_B 112
+
+// The PCI config registers through which the host's ACPI tables report each call the guest makes
+// to a method of the chip's node, which the host passes on (rvg_wireless_device_config_write):
+// first the call's argument count, here.
+#define RVG_WIRELESS_CONFIG_METHOD_ARGC 232
+
+// Then its arguments, one 32-bit register each from here, at most
+// RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS.
+#define RVG_WIRELESS_CONFIG_METHOD_ARGS 236
+
+// Then, for a method that returns a value, that value, here; a call that writes none here
+// returned none.
+#define RVG_WIRELESS_CONFIG_METHOD_RET 248
+
+// Then the method's name, four ASCII bytes with the first lowest, here: its write counts the
+// call by name, arguments and returned value.
+#define RVG_WIRELESS_CONFIG_METHOD_NAME 252
+
+// How many arguments a call reports (RVG_WIRELESS_CONFIG_METHOD_ARGS).
+#define RVG_WIRELESS_CONFIG_METHOD_MAX_ARGS 3
+
+// The Bluetooth device.
+typedef struct RvgBluetoothDevice RvgBluetoothDevice;
+
 // The graphics device.
 typedef struct RvgGraphicsDevice RvgGraphicsDevice;
+
+// The Wi-Fi device.
+typedef struct RvgWirelessDevice RvgWirelessDevice;
 
 // A function's result: RVG_OK or one of RVG_ERR_*.
 typedef uint32_t RvgStatus;
 
 // `destroy(ctx)`: the last call of a callback table (see the preamble).
 typedef void (*RvgDestroyFn)(void *ctx);
+
+// `bytes_waiting(ctx)`: bytes for the guest came on their own, from the Bluetooth sharing
+// arbiter, and wait for rvg_bluetooth_device_read. Thread: the device's link thread,
+// `reims-vgpu.bluetooth-arbiter`, never inside a call of the host's, and with no lock of the
+// library's held that a function of the device takes. It calls none of the device's
+// functions, and waits for no lock the host holds while it calls them: the device's power-on
+// (rvg_bluetooth_device_reset, and the BTRS method's rvg_bluetooth_device_config_write) and
+// its release wait for the link's thread. QEMU's schedules a bottom half, which reads the
+// bytes on QEMU's main loop, and calls nothing else.
+typedef void (*RvgBluetoothBytesWaitingFn)(void *ctx);
+
+// The Bluetooth device's callbacks.
+typedef struct {
+  // sizeof(RvgBluetoothCallbacks) as the host was compiled.
+  uint32_t struct_size;
+  // The host's own pointer, which every callback, destroy's included, gets as its `ctx`.
+  void *ctx;
+  // Runs once, inside the device's release on the releasing thread, after the last
+  // bytes_waiting; or inside a refused create.
+  RvgDestroyFn destroy;
+  // Tells the host the arbiter's bytes wait (RvgBluetoothBytesWaitingFn); NULL leaves the
+  // device unlinked, answering alone.
+  RvgBluetoothBytesWaitingFn bytes_waiting;
+} RvgBluetoothCallbacks;
+
+// What a Bluetooth device is made with.
+typedef struct {
+  // sizeof(RvgBluetoothDeviceConfig) as the host was compiled.
+  uint32_t struct_size;
+  // The controller's address, which it answers until the guest writes another, and goes back
+  // to at a restart; not all zero.
+  uint8_t address[6];
+  // The callbacks, or NULL. With bytes_waiting, the device shares the host's own adapter
+  // where the Bluetooth sharing arbiter runs: at its create and at each power-on (the BTRS
+  // method, rvg_bluetooth_device_reset) it links to the arbiter's socket for guests, and the
+  // guest's LE goes to the host's adapter through it; where none runs, or it takes another
+  // guest, the device answers alone, as without bytes_waiting.
+  const RvgBluetoothCallbacks *callbacks;
+  // The guest's LE identity, which the device names to the arbiter at each link: a static
+  // random address (the top two bits of its last byte set, and its other 46 bits neither all
+  // zeros nor all ones), in HCI's byte order, least significant first; or all zeros for none,
+  // where the guest goes on the air only under its random addresses.
+  uint8_t identity[6];
+} RvgBluetoothDeviceConfig;
 
 // `raise_interrupt(ctx, vector)`: raise the device's MSI-X vector `vector` (0).
 //
@@ -300,15 +432,22 @@ typedef void (*RvgCursorMoveFn)(void *ctx);
 // route; at most RVG_GRAPHICS_DOORBELL_ROUTES at once; and it drops none at its end: the host
 // drops those it holds as it releases the device.
 //
-// Thread: one of ring 0's threads (`reims-vgpu.graphics-ring0-<i>`) or the control thread
-// (`reims-vgpu.graphics-control`) as a queue is made, destroyed or its process closed, where it
-// may wait for a lock the host holds while it calls the device (QEMU's BQL): no function of this
-// header the host calls under that lock waits for a thread inside it, but the release of the
-// process's last device, at most 5 s; with `bell` -1 also the host's own inside rvg_graphics_device_mmio_write_taking
-// (a write of 0 to STATUS) or rvg_graphics_device_reset, where it must not wait for a lock the
-// host holds around that call. The library holds no lock around it that a function of this
-// header waits for, and it may call nothing of the library's. Without it every doorbell write
-// comes through rvg_graphics_device_mmio_write_taking.
+// Thread: to route a queue, the queue's own thread (`reims-vgpu.graphics-queue-<id>`), once the
+// host has the queue's create, before or after the guest has the create's answer; to drop a
+// route, one of ring 0's threads (`reims-vgpu.graphics-ring0-<i>`) or the control thread
+// (`reims-vgpu.graphics-control`) as a queue is made, destroyed or its process closed, or the
+// queue's own thread, for the route it asked for where the queue ended meanwhile, which it
+// drops once the host has taken it, after the reset that ended the queue has returned. On each
+// it may wait for a lock the host holds while it calls the device (QEMU's BQL): no function of
+// this header the host calls under that lock waits for a thread inside it, but the release of
+// the process's last device, rvg_graphics_device_quiesce and rvg_graphics_device_snapshot_save,
+// each at most 5 s, the quiesce and the save then refused. With `bell` -1 also the host's own
+// inside rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS) or
+// rvg_graphics_device_reset, where it must not wait for a lock the host holds around that call;
+// and, to route the queues it makes again, the host's own inside
+// rvg_graphics_device_snapshot_load. The library holds no lock around it that a function of
+// this header waits for, and it may call nothing of the library's. Without it every doorbell
+// write comes through rvg_graphics_device_mmio_write_taking.
 typedef bool (*RvgGraphicsRouteDoorbellFn)(void *ctx, uint64_t route, uint32_t ring_id, int32_t bell);
 
 // `route_doorbell_page(ctx, route, page, ring_id, bell)`: as route_doorbell, for a write of
@@ -322,11 +461,14 @@ typedef bool (*RvgGraphicsRouteDoorbellFn)(void *ctx, uint64_t route, uint32_t r
 // (RvgGraphicsDeviceConfig's `doorbell_pages`), and routes a queue on its page only where the
 // host gives this function; it counts these routes among RVG_GRAPHICS_DOORBELL_ROUTES.
 //
-// Thread: as route_doorbell's, with `bell` -1 also inside rvg_graphics_device_mmio_write_taking
-// (a write of 0 to STATUS) or rvg_graphics_device_reset; never inside
-// rvg_graphics_device_doorbell_write. The library holds no lock around it that a function of
-// this header waits for, and it may call nothing of the library's. Without it the writes of a
-// queue whose process has a page all come through rvg_graphics_device_doorbell_write.
+// Thread: as route_doorbell's, the queue's own thread also dropping the route it asked for where
+// the page was bound to another context meanwhile; with `bell` -1 also inside
+// rvg_graphics_device_mmio_write_taking (a write of 0 to STATUS, or a DOORBELL_PAGE_BIND write
+// that binds the page to another context) or rvg_graphics_device_reset; never inside
+// rvg_graphics_device_doorbell_write. The library holds no lock around it that a
+// function of this header waits for, and it may call nothing of the library's. Without it the
+// writes of a queue whose process has a page all come through
+// rvg_graphics_device_doorbell_write.
 typedef bool (*RvgGraphicsRouteDoorbellPageFn)(void *ctx,
                                                uint64_t route,
                                                uint32_t page,
@@ -396,7 +538,8 @@ typedef void (*RvgGraphicsPoolRemoveFn)(void *ctx, uint64_t physical_address, ui
 // RVG_GRAPHICS_PCI_BAR_REGION, or for display 1 and up on a device whose displays have a
 // connected state in RVG_GRAPHICS_PCI_BAR_SCANOUTS) since the display's last call, from the
 // host's dirty log of those pages (QEMU: DIRTY_MEMORY_VGA over the BAR's memory, as its VGA keeps
-// one). The display's window draws the scanout again at a refresh only where it answers true. The
+// one). The display's window draws the scanout again at a refresh only where it answered true
+// since the scanout last drew, and at most 60 times a second whatever the refresh rate. The
 // first call of a watch starts the host's log and answers true; so does a call the host cannot
 // tell (QEMU under WHPX, whose log marks every page written), and false is only a log that saw no
 // write. With `length` 0 (`bar` and `offset` 0) the display's watch ends and the host stops its
@@ -412,7 +555,8 @@ typedef void (*RvgGraphicsPoolRemoveFn)(void *ctx, uint64_t physical_address, ui
 // host whose log is read under a lock it holds while it calls the device (QEMU's BQL) takes the
 // log on its own loop, and answers with what the log held as of its last take there (one refresh
 // behind the guest's writes). May call: nothing of the library's. Without it, the window draws
-// the scanout again at every refresh while it shows it, as for a host built before it.
+// the scanout again at every refresh while it shows it, at most 60 times a second, as for a host
+// built before it.
 typedef bool (*RvgGraphicsScanoutWrittenFn)(void *ctx,
                                             uint32_t display,
                                             uint32_t bar,
@@ -798,6 +942,63 @@ typedef struct {
   uint32_t connected_displays;
 } RvgGraphicsDeviceConfig;
 
+// `dma_read(ctx, address, buf, len)`: read `len` bytes of guest memory at guest physical
+// `address` into `buf`, as the device's DMA (QEMU: pci_dma_read, which honours bus mastering).
+// Return false where the guest memory refused; the device then reads zeros there. Called on the
+// thread that called the device, inside rvg_wireless_device_mmio_write, with the device's lock
+// held: it may call no rvg_wireless_device_* function of the same device.
+typedef bool (*RvgWirelessDmaReadFn)(void *ctx, uint64_t address, uint8_t *buf, size_t len);
+
+// `dma_write(ctx, address, data, len)`: write `len` bytes of `data` into guest memory at guest
+// physical `address`, as the device's DMA (QEMU: pci_dma_write). Return false where the guest
+// memory refused. Called as dma_read is.
+typedef bool (*RvgWirelessDmaWriteFn)(void *ctx, uint64_t address, const uint8_t *data, size_t len);
+
+// `set_interrupt(ctx, asserted)`: the device's interrupt's new level, called only where it
+// changes; true while a status bit the guest's driver unmasked is raised. A host on MSI signals
+// at each rise; one on INTx follows the level. Called as dma_read is, and also inside
+// rvg_wireless_device_reset, on its calling thread with the device's lock held, to lower an
+// asserted interrupt. Without it the guest gets no interrupt.
+typedef void (*RvgWirelessSetInterruptFn)(void *ctx, bool asserted);
+
+// The Wi-Fi device's callbacks.
+typedef struct {
+  // sizeof(RvgWirelessCallbacks) as the host was compiled.
+  uint32_t struct_size;
+  // The host's own pointer, which every callback, destroy's included, gets as its `ctx`.
+  void *ctx;
+  // Runs once at the device's release, after its last callback.
+  RvgDestroyFn destroy;
+  // Reads guest memory as the device's DMA (RvgWirelessDmaReadFn); required.
+  RvgWirelessDmaReadFn dma_read;
+  // Writes guest memory as the device's DMA (RvgWirelessDmaWriteFn); required.
+  RvgWirelessDmaWriteFn dma_write;
+  // Sets the device's interrupt's level (RvgWirelessSetInterruptFn); NULL leaves the guest
+  // without an interrupt.
+  RvgWirelessSetInterruptFn set_interrupt;
+} RvgWirelessCallbacks;
+
+// What a Wi-Fi device is made with.
+typedef struct {
+  // sizeof(RvgWirelessDeviceConfig) as the host was compiled.
+  uint32_t struct_size;
+  // The callbacks; dma_read and dma_write are required.
+  const RvgWirelessCallbacks *callbacks;
+  // The MAC the chip's firmware answers: a unicast one (bit 0 of its first byte clear), not
+  // all zeros.
+  uint8_t mac[6];
+  // The PCI device ID the host presents, which the firmware answers too; not 0.
+  uint16_t pci_device_id;
+  // The PCI subsystem vendor ID the host presents.
+  uint16_t subsystem_vendor_id;
+  // The PCI subsystem ID the host presents.
+  uint16_t subsystem_id;
+  // The chip's number, which its registers answer; not 0.
+  uint16_t chip_id;
+  // The chip's revision, which its registers answer (0 to 15).
+  uint8_t chip_revision;
+} RvgWirelessDeviceConfig;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -805,6 +1006,74 @@ extern "C" {
 // A static, NUL-terminated description of `status`; "unknown status" for a value this
 // library does not define. Any thread, inside any callback.
 const char *rvg_status_message(RvgStatus status);
+
+// A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+// sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+// callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
+// and a later refusal runs it. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer,
+// an address of all zeros, an identity that is neither all zeros nor a static random address),
+// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
+//
+// # Safety
+// `config` is NULL or a live config; `device` is NULL or writable.
+RvgStatus rvg_bluetooth_device_create(const RvgBluetoothDeviceConfig *config,
+                                      RvgBluetoothDevice **device);
+
+// Releases the device: its link to the arbiter goes, and its thread ends, before its table's
+// destroy runs, on the calling thread. NULL does nothing. Calls back: destroy alone.
+//
+// # Safety
+// `device` is NULL or a live Bluetooth device handle, not used again.
+void rvg_bluetooth_device_release(RvgBluetoothDevice *device);
+
+// The `len` bytes at `data` that the guest's driver sent on the line, in order. The
+// controller's answers to the packets they end wait for rvg_bluetooth_device_read. On any
+// thread; the calls on one device take its lock in turn. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle; `data` is readable for `len` bytes, or `len` is 0.
+void rvg_bluetooth_device_write(RvgBluetoothDevice *device, const uint8_t *data, size_t len);
+
+// Takes up to `cap` of the controller's bytes for the guest into `buf`, oldest first, and
+// returns how many it took. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle; `buf` is writable for `cap` bytes, or `cap` is 0.
+size_t rvg_bluetooth_device_read(RvgBluetoothDevice *device, uint8_t *buf, size_t cap);
+
+// How many of the controller's bytes wait for the guest. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+size_t rvg_bluetooth_device_pending(RvgBluetoothDevice *device);
+
+// A write of `size` bytes of `value` at PCI config `offset` the guest made, which the host
+// passes on after taking it: the method registers (RVG_BLUETOOTH_CONFIG_METHOD_ARGC to _NAME)
+// among them. A call of BTRS drops the bytes waiting for the guest. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+void rvg_bluetooth_device_config_write(RvgBluetoothDevice *device,
+                                       uint32_t offset,
+                                       uint32_t value,
+                                       uint32_t size);
+
+// The machine's reset: the controller back to its state at power-on, the bytes waiting for the
+// guest dropped, its counts kept. Calls back: never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+void rvg_bluetooth_device_reset(RvgBluetoothDevice *device);
+
+// Writes the device's counts to the library's log, where any came since the last time: every
+// command by opcode, the vendor commands acknowledged without acting by opcode, the patch's
+// blocks and the controller's restarts, the ACPI methods' calls, and what the model dropped
+// (`wireless: bluetooth commands: …` and the like). QEMU calls it once a minute. Calls back:
+// never.
+//
+// # Safety
+// `device` is a live Bluetooth device handle.
+void rvg_bluetooth_device_write_counts(RvgBluetoothDevice *device);
 
 // A new graphics device, its region mapped and zeroed, its threads started, with a window for
 // each display where the config gives them. Its config and window configs are read, with their
@@ -1232,11 +1501,15 @@ void rvg_graphics_snapshot_free(uint8_t *data, size_t len);
 // Loads a snapshot [`rvg_graphics_device_snapshot_save`] wrote into a device made for it in a
 // new process, before the guest runs: the device's state, the Shared pool's pieces and the
 // Private blocks, each block taken again at its GPU address and given its bytes. It calls
-// `pool_add` on the calling thread for each pool piece, at its guest address, and waits for
-// the GPU's work. A load that succeeds leaves the device running. Bytes that are not a
-// snapshot are refused with the device as it was, and any later refusal leaves it stopped.
+// `pool_add` on the calling thread for each pool piece, at its guest address, and
+// `route_doorbell` or `route_doorbell_page` there for each command queue it makes again where
+// the guest took DOORBELL_ASKS, and waits for the GPU's work. A load that succeeds leaves the
+// device running. Bytes that are not a snapshot, and a snapshot whose guest took a device
+// feature this device does not offer, are refused with the device as it was, and any later
+// refusal leaves it stopped.
 // Refusals: RVG_ERR_INVALID_ARGUMENT for NULL `data` with a length, bytes that are not a
-// snapshot or not one of this device's form, and a pool piece with no capture of its block;
+// snapshot or not one of this device's form, a snapshot whose guest took a device feature
+// this device does not offer, and a pool piece with no capture of its block;
 // RVG_ERR_HOST_RESOURCES where the device has no pool and the snapshot has pieces, or a block,
 // object or shown surface cannot be made again.
 //
@@ -1245,6 +1518,75 @@ void rvg_graphics_snapshot_free(uint8_t *data, size_t len);
 RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
                                             const uint8_t *data,
                                             size_t len);
+
+// A new Wi-Fi device, as the chip comes out of reset. Its config and table are read before the
+// table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
+// Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
+// PCI device ID or chip number of 0, a chip revision past 15, a multicast MAC or one of all
+// zeros),
+// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
+//
+// # Safety
+// `config` is NULL or a live config; `device` is NULL or writable.
+RvgStatus rvg_wireless_device_create(const RvgWirelessDeviceConfig *config,
+                                     RvgWirelessDevice **device);
+
+// Releases the device; its table's destroy runs on the calling thread. NULL does nothing.
+// Calls back: destroy alone.
+//
+// # Safety
+// `device` is NULL or a live Wi-Fi device handle, not used again.
+void rvg_wireless_device_release(RvgWirelessDevice *device);
+
+// A read of `size` bytes (1, 2, 4 or 8) at `offset` of BAR `bar`
+// (RVG_WIRELESS_PCI_BAR_REGISTERS or RVG_WIRELESS_PCI_BAR_MEMORY); any other BAR reads 0. On any
+// thread, the vCPU's included; the calls on one device take its lock in turn. Calls back: never.
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+uint64_t rvg_wireless_device_mmio_read(RvgWirelessDevice *device,
+                                       uint32_t bar,
+                                       uint64_t offset,
+                                       uint32_t size);
+
+// A write of `size` bytes (1, 2, 4 or 8) of `value` at `offset` of BAR `bar`; any other BAR's
+// writes are dropped. On any thread, the vCPU's included. Calls back: dma_read, dma_write and
+// set_interrupt, on the calling thread, inside the call (a doorbell's ring work runs here).
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+void rvg_wireless_device_mmio_write(RvgWirelessDevice *device,
+                                    uint32_t bar,
+                                    uint64_t offset,
+                                    uint64_t value,
+                                    uint32_t size);
+
+// A write of `size` bytes of `value` at PCI config `offset` the guest made, which the host
+// passes on after taking it: the window registers (RVG_WIRELESS_CONFIG_WINDOW_A and _B) among
+// them. Calls back: never.
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+void rvg_wireless_device_config_write(RvgWirelessDevice *device,
+                                      uint32_t offset,
+                                      uint32_t value,
+                                      uint32_t size);
+
+// The chip's reset (the machine's): back to how it came out of reset, its request counts kept.
+// Calls back: set_interrupt where the interrupt was asserted.
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+void rvg_wireless_device_reset(RvgWirelessDevice *device);
+
+// Writes the device's counts to the library's log, where any came since the last time: every
+// request the guest's driver made of the chip's firmware side by name and count, and its
+// register accesses (`wireless: requests: …`, `wireless: registers: …`). QEMU calls it once a
+// minute. Calls back: never.
+//
+// # Safety
+// `device` is a live Wi-Fi device handle.
+void rvg_wireless_device_write_counts(RvgWirelessDevice *device);
 
 #ifdef __cplusplus
 }  // extern "C"

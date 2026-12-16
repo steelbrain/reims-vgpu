@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::RgfxBufferEscaped;
-use reims_vgpu_vulkan::answer::count_kind;
+use reims_vgpu_vulkan::answer::{Counter, count_kind};
 use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{EscapedCopies, EscapedCopy};
@@ -68,7 +68,8 @@ use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read};
 
 /// The kinds a buffer's escape is counted as, by the act that noted it, at its
 /// `RGFX_BUFFER_ESCAPED_*` value: the app's read of its `gpuAddress`, an argument encoder's write,
-/// the app's read of a texture's `gpuResourceID`, a residency set's add.
+/// the app's read of a texture's `gpuResourceID`, a residency set's add. No degradation
+/// (docs/graphics-kext/design.md, "A buffer's escaped identity").
 pub(crate) const ESCAPED_BY: [&str; 4] = [
     "buffer-escaped-gpu-address",
     "buffer-escaped-argument-encoder",
@@ -77,16 +78,22 @@ pub(crate) const ESCAPED_BY: [&str; 4] = [
 ];
 
 /// The kind an escaped buffer made over a copy of its pages ([`NoCopy::ReadOnlyPages`]) is
-/// counted as too, beside its act's.
+/// counted as too, beside its act's. No degradation (docs/graphics-kext/design.md, "A buffer's
+/// escaped identity").
 pub(crate) const ESCAPED_COPIES: &str = "buffer-escaped-read-only-pages";
 
 /// The kind each no-copy buffer made ([`Escape::made`]) is counted as: those the escapes are a
-/// share of.
+/// share of. No degradation (docs/graphics-kext/design.md, "A buffer's escaped identity").
 pub(crate) const NO_COPY_BUFFERS: &str = "no-copy-buffers";
 
 /// The kind each command buffer begun of a process that holds an escaped buffer over a copy of
-/// its pages is counted as ([`GraphicsDecoder::escaped_copy_commit`]).
+/// its pages is counted as ([`GraphicsDecoder::escaped_copy_commit`]). No degradation
+/// (docs/graphics-kext/design.md, "A buffer's escaped identity").
 pub(crate) const ESCAPED_COPY_COMMITS: &str = "escaped-copy-commits";
+
+/// The counter of [`ESCAPED_COPY_COMMITS`], counted at each command buffer begun with no lock
+/// (`reims_vgpu_vulkan::answer::Counter`).
+static ESCAPED_COPY_COMMITS_COUNTER: Counter = Counter::new(ESCAPED_COPY_COMMITS);
 
 /// Whether this process logged a command buffer of [`ESCAPED_COPY_COMMITS`]: the first is
 /// logged, the rest counted.
@@ -288,7 +295,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(held @ 1..) = held else {
             return;
         };
-        count_kind(ESCAPED_COPY_COMMITS);
+        ESCAPED_COPY_COMMITS_COUNTER.count();
         if !COMMIT_LOGGED.swap(true, Ordering::Relaxed) {
             log::info!(
                 target: "reims_vgpu::graphics",

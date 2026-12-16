@@ -1,0 +1,34 @@
+[package]
+name = "reims-vgpu-bt-arbiter"
+description = "The Bluetooth sharing arbiter: one host adapter shared between the host's own Bluetooth stack and a guest's, each seeing a controller of its own, with the host keeping every link it has"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The H4 framing, and the guests' socket and hello, shared with the guest's controller model.
+reims-vgpu-wireless.workspace = true
+# The arbiter's lines: each degradation's first, then its count.
+log.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# poll(2) and fcntl(2), which the runner waits on its ends and makes them non-blocking with; and,
+# for the tier-2 harness ([features] testkit), the Linux calls of its guest's init.
+libc.workspace = true
+
+[features]
+# Tier 2's harness: the virtual controller as a radio for a real kernel's stack, and the binary
+# `reims-vgpu-bt-tier2`, the test init of a throwaway Linux guest. Never a default: the arbiter's
+# own binary is built without it, so nothing of the harness reaches a host's build
+# (`tier2::product`'s test holds it).
+testkit = []
+
+[[bin]]
+name = "reims-vgpu-bt-tier2"
+path = "src/bin/reims-vgpu-bt-tier2.rs"
+required-features = ["testkit"]

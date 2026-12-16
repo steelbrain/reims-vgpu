@@ -13,7 +13,9 @@
 //! **Read at each make**, once the make succeeded ([`noted`]): a compute pipeline state
 //! (`super::pipeline`) and a render pipeline state (`super::render_pipeline`), each with every
 //! note of the modules made with it; a sampler state and a depth-stencil state
-//! (`super::state`); a texture, a view among them (`super::texture`); and a render encoder's pass,
+//! (`super::state`); a texture, a view among them (`super::texture`), and a tiled texture's
+//! levels past the first where rt makes them as each GPU of Metal's makes its own
+//! (`Buffer::TILED_LEVELS_NOTE`, `super::buffer`); and a render encoder's pass,
 //! at the encoder's make (`super::command`), the one make of the pass descriptor rt runs. Nothing
 //! is read at a draw, a dispatch or a blit, and rt's notes of commands are not counted: a draw's
 //! lines, its depth bias and its visibility counts, a blit's mipmaps and an upload of float depth.

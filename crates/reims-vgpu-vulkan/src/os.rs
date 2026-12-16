@@ -70,6 +70,23 @@ pub(crate) use host_os::keep_thread_name;
 /// more is followed by a trim of the heap on a thread of its own, which hands back to Linux the
 /// memory the make's translation left free (`os/linux/heap_trim.rs`); nothing on other hosts.
 pub use host_os::make_ended;
+/// The calling thread's CPU slice, for the tests of the threads that ask for the wake slice, on
+/// Linux (`os/linux/hints.rs`).
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use host_os::own_slice;
+/// The calling thread, one on the guest's wake path, asks the scheduler for the shortest CPU slice
+/// it grants, and one off it runs with the kernel's own slice in place of one it inherited, on
+/// Linux (`os/linux/hints.rs`, "The wake slice"); and the slice the first asks.
+#[cfg(target_os = "linux")]
+pub use host_os::{WAKE_SLICE_NS, ask_wake_slice, keep_kernel_slice};
+/// The calling thread, one on the guest's wake path, keeps its scheduling: macOS and Windows take
+/// no request for a thread's CPU slice.
+#[cfg(not(target_os = "linux"))]
+pub fn ask_wake_slice() {}
+/// The calling thread, one off the guest's wake path, keeps its scheduling: macOS and Windows take
+/// no request for a thread's CPU slice.
+#[cfg(not(target_os = "linux"))]
+pub fn keep_kernel_slice() {}
 /// Each live thread of the process, its OS ID, name and CPU time, read at a host's ask for the
 /// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
 /// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows

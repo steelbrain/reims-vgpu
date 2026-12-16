@@ -86,9 +86,13 @@ fn work_that_never_finishes_is_given_up_at_its_deadline() {
         })
         .expect("a thread")
     };
-    assert!(eventually(|| asked.load(Ordering::SeqCst) >= 1));
-    clock.advance(DEVICE_WAIT - Duration::from_millis(1));
+    // It sleeps on the clock, its question asked and unanswered: an advance made before then
+    // would have it sleep from the advanced time straight to the deadline.
+    let waits = clock.wait_for_looks(1, Duration::from_secs(5), || polled.is_finished());
+    assert!(waits, "no sleep on the clock");
+    // Counted before the advance, which the woken poll's next question may follow at once.
     let before = asked.load(Ordering::SeqCst);
+    clock.advance(DEVICE_WAIT - Duration::from_millis(1));
     assert!(eventually(|| asked.load(Ordering::SeqCst) > before));
     assert!(!polled.is_finished(), "given up before its deadline");
     clock.advance(Duration::from_millis(1));

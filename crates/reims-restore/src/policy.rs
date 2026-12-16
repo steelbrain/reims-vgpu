@@ -50,6 +50,19 @@ pub enum Kind {
     Recovery,
 }
 
+/// A policy's file name in `/<G>/LocalPolicy/`: its `lpnh`, the SHA-384 of the policy nonce
+/// `local_nonce` (NVRAM's second), in upper-case hex.
+pub fn file_name(local_nonce: &[u8; 16], kind: Kind) -> String {
+    let hex: String = img4::sha384(local_nonce)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    match kind {
+        Kind::MacOs => format!("{hex}.img4"),
+        Kind::Recovery => format!("{hex}.recovery.img4"),
+    }
+}
+
 impl Binding {
     /// `lpnh`: the policy's name, in upper-case hex.
     pub fn lpnh(&self) -> [u8; 48] {
@@ -58,11 +71,7 @@ impl Binding {
 
     /// The policy's file name in `/<G>/LocalPolicy/`.
     pub fn file_name(&self, kind: Kind) -> String {
-        let hex: String = self.lpnh().iter().map(|b| format!("{b:02X}")).collect();
-        match kind {
-            Kind::MacOs => format!("{hex}.img4"),
-            Kind::Recovery => format!("{hex}.recovery.img4"),
-        }
+        file_name(&self.local_nonce, kind)
     }
 
     /// The manifest's own properties (MANP) **[vz]**.

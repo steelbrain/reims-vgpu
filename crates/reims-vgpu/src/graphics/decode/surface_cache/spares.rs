@@ -219,7 +219,7 @@ where
         let codes = self.codes;
         (self.maker).submit(
             0,
-            Box::new(move || kept.make(&ask, need, make, &gate, codes)),
+            Box::new(move || kept.make_spares(&ask, need, make, &gate, codes)),
         );
     }
 
@@ -257,7 +257,7 @@ impl<K: PartialEq + Clone, T> Kept<K, T> {
     /// one's ask kept for the asks to wait for, and each kept and counted as it is made, the asks
     /// waiting woken, the oldest spare dropped past [`MOST_SPARES`] with the lock let go of. A
     /// make that makes none ends the rest.
-    fn make(
+    fn make_spares(
         &self,
         ask: &K,
         need: usize,

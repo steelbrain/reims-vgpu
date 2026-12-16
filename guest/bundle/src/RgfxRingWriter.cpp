@@ -372,13 +372,15 @@ bool RgfxRingWriter::forwardPost(RgfxForward forward, uint32_t type, const void 
 }
 
 bool RgfxRingWriter::tryPostAnswered(uint32_t type, const void *message, uint32_t size,
-                                     uint64_t *out_seqno)
+                                     uint64_t *out_seqno, uint32_t *out_status)
 {
 	if (!answers())
-		return tryPost(type, message, size, out_seqno);
+		return tryPost(type, message, size, out_seqno, out_status);
 	if (size < kHeaderBytes || size % kMsgAlign != 0 || size > m_dataSize)
 		return false;
-	return forwardPost(m_answeredPost, type, message, size, out_seqno, nullptr, {});
+	if (out_status)
+		*out_status = kRgfxNoAnswer;
+	return forwardPost(m_answeredPost, type, message, size, out_seqno, out_status, {});
 }
 
 bool RgfxRingWriter::tryPostKnown(uint32_t type, const void *message, uint32_t size,

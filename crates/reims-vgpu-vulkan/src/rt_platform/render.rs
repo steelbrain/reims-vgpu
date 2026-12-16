@@ -61,7 +61,8 @@
 //!   bind counts and the device's tokens (`super::icb::ExecutionDetail`).
 //! - **`useResources:`** in each form is rt's `use_resource` of each resource it names but nil, as
 //!   the compute encoder's is (`super::compute`): the command buffer keeps the resource until it
-//!   retires, and rt records nothing. A tiled texture it names is a use of it (`super::tiled`).
+//!   retires, and rt records nothing. A tiled texture the platform takes itself that it names is
+//!   a use of it (`super::tiled`).
 //!   Of usage 0 it declares nothing, and is no refusal, as the compute encoder's (its docs, "No
 //!   usage").
 //!   After a usage that writes a texture made for shader writes with no storage element, each
@@ -91,13 +92,14 @@
 //!   visibility result buffer as it ends; `Disabled`, at any offset, ends the count. Metal's
 //!   refusals, each encoding nothing, counted (`rt-refused-metal`): such a mode in a pass without
 //!   a visibility result buffer, at an offset that is not a multiple of 8 or whose 8 bytes run
-//!   past the buffer, or at an offset the encoder took before. rt's gaps, counted
-//!   (`rt-refused-gap`), each encoding nothing: while a count runs, a command that would end the
-//!   pass's rendering (`Gap::Draw` of `VisibilityResultInterrupt`), which rt's docs list. A pass
-//!   whose `visibilityResultType` is `Accumulate` writes each mode's result as a `Reset` pass does,
-//!   in place of the word at its offset, as Metal on a Radeon Pro 5300M and a UHD Graphics 630
-//!   writes it; Metal on an Apple M3 Max adds a `Counting` result into the word's low 32 bits and
-//!   ORs a `Boolean` one (rt's docs, measured there; docs/accuracy-ledger.md).
+//!   past the buffer, or at an offset the encoder took before. A command that ends the pass's
+//!   rendering while a count runs (rt's docs list them) splits the count, which rt sums into the
+//!   mode's word (rt's `Metrics::visibility_queries_split` and `visibility_results_summed`). A
+//!   pass whose `visibilityResultType` is `Accumulate` adds each `Counting` result into the
+//!   word's low 32 bits, its high 32 bits kept, and ORs each `Boolean` one into the word, as
+//!   Metal on an Apple M3 Max does; Metal on a Radeon Pro 5300M and a UHD Graphics 630 writes it
+//!   in place of the word, as a `Reset` pass does (rt's docs, measured there;
+//!   docs/accuracy-ledger.md).
 //! - **The alpha test's reference** (`setAlphaTestReferenceValue:`) is rt's, which a state of
 //!   rt's private alpha test reads at its draws. No state of the platform's has that test
 //!   (`super::render_pipeline`'s private state has none), so no draw reads the reference.
@@ -243,12 +245,13 @@ impl RtRenderEncoder {
     }
 
     /// Notes `texture` bound to slot `slot` of stage `stage` (0 vertex, 1 fragment) for the boot
-    /// diagnostics, and as a tiled texture's use (`super::tiled`).
+    /// diagnostics, and as a use of it ([`Kept::used`]), a tiled texture's take among them
+    /// (`super::tiled`).
     fn bound(&self, seen: &mut Seen, stage: usize, slot: u32, texture: Option<&RtObj<RtTexture>>) {
         let made = texture.map(|t| t.made());
         seen.bound.set(stage, slot, made, &self.targets);
         if let Some(t) = texture {
-            self.kept.used(t, Use::Sampled);
+            self.kept.used(t, Use::DrawSlot);
         }
     }
 
@@ -352,6 +355,17 @@ impl RtRenderEncoder {
             return Err(Stop::Metal("a command after endEncoding"));
         };
         match cmd {
+            // rt's `barrier_after_queue_stages`, on every encoder, which takes no stages and
+            // records nothing: rt runs each encoder's commands after the queue's work encoded
+            // before it, all stages after all stages, so a later command never waits for less
+            // than Metal's barrier asks. A pass's first barrier runs it after every earlier
+            // command; each blit command that reads or writes memory begins with a global barrier
+            // after every earlier command; a compute encoder that wrote owes one at its end,
+            // which the next command records; and each Vulkan command buffer ends with one, every
+            // queue's going to the device's one `VkQueue` (metal2vulkan-runtime's encoder docs).
+            // One pass holds a parallel pass's sub-encoders, so their barriers come after its
+            // first.
+            RenderCmd::BarrierAfterQueueStages { .. } => e.barrier_after_queue_stages(),
             RenderCmd::DrawPrimitives {
                 primitive_type,
                 vertex_start,
@@ -1674,6 +1688,122 @@ mod tests {
         made.status()
     }
 
+    /// `barrierAfterQueueStages:beforeStages:` on a compute, a render and a blit encoder is rt's
+    /// `barrier_after_queue_stages`, and each encoder after one sees what the encoders before it
+    /// in the command buffer wrote: a blit fill, a compute step of the filled words, a render
+    /// pass's clear, and a blit copy of the compute step's words, each encoder after the first
+    /// beginning with the call. rt's call records nothing, as rt runs every encoder after the
+    /// queue's work encoded before it, so the encoders run alike without it: no test of the
+    /// platform's tells the call from no call (rt's own test counts the same submissions,
+    /// passes, copies and barriers both ways). This one holds that each encoder takes it and
+    /// that the order stands.
+    #[test]
+    fn a_queue_barrier_on_each_encoder_keeps_the_encoders_in_order_on_vulkan() {
+        const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
+        // `MTLStageFragment`, `MTLStageDispatch` and `MTLStageBlit`.
+        const FRAGMENT: u64 = 1 << 1;
+        const DISPATCH: u64 = 1 << 27;
+        const BLIT: u64 = 1 << 28;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let buffer = || {
+            let made = device.new_buffer_of_length(on, 16, 0);
+            made.expect("never a raise").expect("a buffer")
+        };
+        let (filled, added, copied) = (buffer(), buffer(), buffer());
+        let add = {
+            let function = function(&device, ADD, "add_one");
+            let made = device.new_compute_pipeline_state_for_function(Some(&function));
+            made.expect("a compute state").expect("a compute state")
+        };
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a texture");
+        let made = queue.command_buffer(on).expect("never a raise");
+        let made = made.expect("a command buffer");
+        let blit = |cmds: Vec<BlitCmd<'_, RtPlatform>>| {
+            let encoder = made.blit_encoder(on).expect("never a raise");
+            let encoder = encoder.expect("a blit encoder");
+            for cmd in cmds {
+                assert_eq!(encoder.encode(on, cmd).map(Encoded::go_on), Ok(()));
+            }
+            let end = encoder.encode(on, BlitCmd::EndEncoding);
+            assert_eq!(end, Ok(Encoded::RECORDED));
+        };
+        blit(vec![BlitCmd::FillBuffer {
+            buffer: &filled,
+            range: NsRange::new(0, 16),
+            value: 0x21,
+        }]);
+        let encoder = made.compute_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a compute encoder");
+        let buffers = [Some(&added), Some(&filled)];
+        let cmds = [
+            ComputeCmd::BarrierAfterQueueStages {
+                after_queue_stages: BLIT,
+                before_stages: DISPATCH,
+            },
+            ComputeCmd::SetComputePipelineState { state: Some(&add) },
+            ComputeCmd::SetBuffers {
+                buffers: &buffers,
+                offsets: &[0, 0],
+                range: NsRange::new(0, 2),
+            },
+            ComputeCmd::DispatchThreads {
+                threads_per_grid: MtlSize::new(4, 1, 1),
+                threads_per_threadgroup: MtlSize::new(4, 1, 1),
+            },
+            ComputeCmd::EndEncoding,
+        ];
+        for cmd in cmds {
+            assert_eq!(encoder.encode(on, cmd).map(Encoded::go_on), Ok(()));
+        }
+        let encoder = made.render_encoder(on, &pass(&target, 2));
+        let encoder = encoder.expect("never a raise").expect("a render encoder");
+        let barrier = RenderCmd::BarrierAfterQueueStages {
+            after_queue_stages: DISPATCH,
+            before_stages: FRAGMENT,
+        };
+        assert_eq!(encoder.encode(on, barrier).map(Encoded::go_on), Ok(()));
+        let end = encoder.encode(on, RenderCmd::EndEncoding);
+        assert_eq!(end, Ok(Encoded::RECORDED));
+        blit(vec![
+            BlitCmd::BarrierAfterQueueStages {
+                after_queue_stages: DISPATCH | FRAGMENT,
+                before_stages: BLIT,
+            },
+            BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(&added),
+                source_offset: 0,
+                destination_buffer: Some(&copied),
+                destination_offset: 0,
+                size: 16,
+            },
+        ]);
+        assert_eq!(made.commit(on), Ok(()));
+        assert_eq!(made.wait_until_completed(on), Ok(()));
+        assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
+        // SAFETY: a Shared buffer of 16 bytes, read after the command buffer completed.
+        let words = unsafe { std::slice::from_raw_parts(copied.contents().as_ptr::<u32>(), 4) };
+        assert_eq!(
+            words, [0x2121_2122; 4],
+            "the copy read the compute step's words"
+        );
+        let mut texels = [0u8; 64];
+        target.read_pixels(&mut texels, 16);
+        let red: [u8; 64] = std::array::from_fn(|i| [255, 0, 0, 255][i % 4]);
+        assert_eq!(texels, red, "the pass cleared its target");
+    }
+
     /// The function `name` of the metallib `bytes`, made on `device`.
     fn function(device: &RtObj<RtDevice>, bytes: &[u8], name: &str) -> RtObj<RtFunction> {
         let library = device.new_library(bytes).expect("never a raise");
@@ -2488,10 +2618,12 @@ mod tests {
         assert_eq!(result(0), 16);
         assert_ne!(result(8), 0);
 
-        // A pass of `Accumulate` writes as a pass of `Reset` does, each mode's result in place of
-        // the word at its offset, with no gap counted; the draws draw.
-        // SAFETY: as above; no command buffer is in flight.
-        unsafe { results.contents().as_ptr::<u8>().write_bytes(0xa5, 16) };
+        // A pass of `Accumulate` adds the `Counting` result into the low 32 bits of the word at
+        // its offset, its high 32 bits kept, and ORs the `Boolean` one into its word, with no gap
+        // counted; the draws draw.
+        let held = [0x7_0000_0005_u64, 1 << 63];
+        // SAFETY: as above; no command buffer is in flight, and the buffer holds 16 bytes.
+        unsafe { (results.contents().as_ptr::<u64>()).copy_from_nonoverlapping(held.as_ptr(), 2) };
         let accumulated = pass(&target, 2);
         accumulated.set_pass(&PassSet {
             visibility_result_buffer: Some(Some(&results)),
@@ -2502,9 +2634,9 @@ mod tests {
         assert_eq!(run(&made(), &accumulated, draws()), done);
         assert_eq!(counted(RtRefusal::Gap.code()), gaps);
         assert_eq!(texels(), every(green));
-        assert_eq!(result(0), 16);
-        assert_ne!(result(8), 0);
-        assert_ne!(result(8), u64::from_le_bytes([0xa5; 8]));
+        assert_eq!(result(0), 0x7_0000_0005 + 16);
+        assert_eq!(result(8) >> 63, 1, "the Boolean word's bit 63 kept");
+        assert_ne!(result(8), 1 << 63, "the Boolean result ORed in");
 
         // A visibility result type Metal has none of: Metal's refusal at the encoder's creation,
         // nil, counted.
@@ -3683,19 +3815,20 @@ mod tests {
         Some(stored && made.is_ok())
     }
 
-    /// A render encoder's `useResources:` reaches rt: once it declares a write of a texture with
-    /// no storage element, a draw whose fragment function writes a texture beyond its slots
-    /// (through an argument buffer) is rt's refusal, which draws nothing and is counted under
-    /// `rt-refused-gap`, as the compute encoder's dispatch of a kernel that writes the same
-    /// texture at a slot is, wherever that dispatch is, and also for an 8-bit sRGB texture,
-    /// whose write beyond the slots has no storage element on any device. A kernel's write of
-    /// that texture at a slot is stored through its UNORM twin exactly where the device's own
+    /// A render encoder's `useResources:` reaches rt: once it declares a write of a texture with no
+    /// storage element, a draw whose fragment function writes a texture beyond its slots (through
+    /// an argument buffer) is rt's refusal, which draws nothing and is counted under
+    /// `rt-refused-gap`, as the compute encoder's dispatch of a kernel that writes the same texture
+    /// at a slot is, wherever that dispatch is, and also for an 8-bit sRGB texture and an `A8Unorm`
+    /// one, whose write beyond the slots has no storage element on any device (rt's storage
+    /// aliases, `StorageElementCase::SlotAlias`, where a slot's write is stored). A kernel's write
+    /// of that texture at a slot is stored through its UNORM twin exactly where the device's own
     /// answers say so ([`twin_stores`]), and is rt's refusal, counted, elsewhere: a driver that
-    /// makes no such extended image for an 8-bit sRGB texture made for shader writes leaves it
-    /// no storage element (rt's known gaps of textures; Intel's Windows driver on the UHD 630
-    /// answers no). The same draw before the declaration, after a declaration for reading
-    /// alone, and after a declared write of a texture with a storage element draws, and so does
-    /// a draw of a function that reaches no texture beyond its slots after the declared write.
+    /// makes no such extended image for an 8-bit sRGB texture made for shader writes leaves it no
+    /// storage element (rt's known gaps of textures; Intel's Windows driver on the UHD 630 answers
+    /// no). The same draw before the declaration, after a declaration for reading alone, and after
+    /// a declared write of a texture with a storage element draws, and so does a draw of a function
+    /// that reaches no texture beyond its slots after the declared write.
     #[test]
     fn a_draw_after_a_declared_write_of_a_texture_with_no_storage_element_is_refused_on_vulkan() {
         // `MTLResourceUsageRead`, `MTLResourceUsageWrite` and `MTLRenderStageFragment`.
@@ -3824,7 +3957,10 @@ mod tests {
                     "{format}: whether a slot's write is stored"
                 );
             }
-            let declared_refused = unstored || srgb8;
+            // An 8-bit sRGB texture and an `A8Unorm` one, which rt holds in red, have no storage
+            // element at their resource IDs on any device, whether or not a slot's write is
+            // stored (through rt's storage alias of the format, where the device has one).
+            let declared_refused = unstored || srgb8 || format == 1;
             let declared = [Some(ResourceRef::Texture(&candidate))];
 
             // A declared write, then the draw: rt's gap where the texture has no storage

@@ -74,6 +74,7 @@ pub fn run() -> Result<()> {
     ratatui::restore();
     stop_restores();
     stop_snapshots();
+    stop_compactions();
     result?;
     if app.update_requested {
         return run_update(app.update_channel);
@@ -109,6 +110,17 @@ fn stop_snapshots() {
         eprintln!(
             "warning: a snapshot being taken or restored did not stop within 2 minutes: check its \
              VM with reims-ctl snapshot list before you start it"
+        );
+    }
+}
+
+/// Stops the compactions of VMs' disks that starts run as the interface ends, and waits while
+/// each removes its copy, which leaves its disk as it was.
+fn stop_compactions() {
+    if !crate::compact::stop_all(Duration::from_secs(120)) {
+        eprintln!(
+            "warning: a compaction of a VM's disk did not stop within 2 minutes: its unfinished \
+             copy beside the disk is removed at the VM's next start"
         );
     }
 }
@@ -189,6 +201,9 @@ enum Msg {
     /// Whether QEMU has paused a running VM, by its name and QEMU's pid, because the host's disk
     /// is full, as its QMP socket answered, or why it did not answer (probe_paused).
     Paused(String, i32, Result<Option<runtime::DiskFull>, String>),
+    /// A line of the wait on an arm64 VM's first boot (watch_first_boot), which leaves the VM
+    /// free for other work, its stop among it.
+    FirstBoot(Level, String),
 }
 
 enum Overlay {
@@ -1024,6 +1039,11 @@ impl App {
                     r.paused = full;
                 }
             }
+            Msg::FirstBoot(level, line) => {
+                self.say(&line, level);
+                // Its QEMU ended, or runs again.
+                let _ = self.reload();
+            }
             Msg::Progress(vm, id, s) => {
                 self.say(&format!("{vm}: {s}"), Level::Info);
                 if let Some(Overlay::Form(_, f)) = &mut self.overlay
@@ -1580,6 +1600,7 @@ impl App {
         }
         // What runtime::warnings finds shows in the VM's details, not here.
         let host = self.host;
+        let tx = self.tx.clone();
         self.spawn(&vm.config.name.clone(), "starting", move |p| {
             // What the start did to its settings first, and why, follows the start's line.
             let mut vm = vm;
@@ -1587,11 +1608,15 @@ impl App {
             let warned = runtime::prepare(&mut vm, &mut |s| said.push(s.to_string()));
             // A start that fails still tells what was done to the VM first, as the move of its
             // disk to NVMe, which stays.
-            let started = match runtime::start(&vm, host, false, p) {
-                Ok(started) => started,
-                Err(e) if said.is_empty() => return Err(e),
-                Err(e) => bail!("{e:#}; before that, {}", said.join("; ")),
-            };
+            let started =
+                match runtime::start(&vm, host, false, &runtime::StartExtras::default(), p) {
+                    Ok(started) => started,
+                    Err(e) if said.is_empty() => return Err(e),
+                    Err(e) => bail!("{e:#}; before that, {}", said.join("; ")),
+                };
+            if started.first_boot {
+                watch_first_boot(vm.clone(), host, tx);
+            }
             let mut s = started_line(vm.name(), started.pid, &started.window);
             for n in said.iter().chain(&warned).chain(&started.note) {
                 s.push_str("; ");
@@ -2127,9 +2152,9 @@ impl App {
         if self.offer_restart() {
             return;
         }
-        match runtime::invocation_for_print(&vm, self.host) {
+        match runtime::invocation_for_print(&vm, self.host, false) {
             Ok(inv) => {
-                let script = inv.shell_script(&cli::script_comment(&vm));
+                let script = inv.shell_script(&cli::script_comment(&vm, false));
                 self.overlay = Some(Overlay::Text {
                     title: format!(
                         "{}: the QEMU command  (w write launch.sh · y copy · Esc close)",
@@ -2528,13 +2553,13 @@ impl App {
         let extra = c
             .extra_args
             .iter()
-            .map(|a| crate::qemu::quote(a))
+            .map(|a| crate::vm::quote_word(a))
             .collect::<Vec<_>>()
             .join(" ");
         let env = c
             .extra_env
             .iter()
-            .map(|(k, v)| format!("{k}={}", crate::qemu::quote(v)))
+            .map(|(k, v)| format!("{k}={}", crate::vm::quote_word(v)))
             .collect::<Vec<_>>()
             .join(" ");
         fields.extend([
@@ -2542,7 +2567,8 @@ impl App {
                 "extra_args",
                 "Extra QEMU args",
                 &extra,
-                "More arguments for QEMU, shell-quoted.",
+                "More arguments for QEMU, shell-quoted; one with a backslash, as a Windows path \
+                 has, in '...'.",
             )
             .placeholder("none"),
             Field::text(
@@ -2550,7 +2576,7 @@ impl App {
                 "Extra environment",
                 &env,
                 "KEY=VALUE pairs for QEMU's environment, shell-quoted; a KEY is letters, digits \
-                 and _, not starting with a digit.",
+                 and _, not starting with a digit; a VALUE with a backslash in '...'.",
             )
             .placeholder("none"),
         ]);
@@ -2598,11 +2624,9 @@ impl App {
                     let vm = create::create(spec, host, p)?;
                     if vm.config.profile == Profile::VmappleArm64 {
                         return Ok(format!(
-                            "created {} in {}: its macOS is restored · s starts it; after its \
-                             first boot, which makes its Data volume, stop it and run \
-                             reims-restore finish-eacs {}",
+                            "created {} in {}: its macOS is restored · s starts it, and its \
+                             first start makes its Data volume and starts it again",
                             vm.name(),
-                            paths::tilde(&vm.dir),
                             paths::tilde(&vm.dir)
                         ));
                     }
@@ -2664,7 +2688,7 @@ impl App {
                     self.spawn_for(f, name, first, move |p| {
                         let mut done = Vec::new();
                         if image {
-                            done.push(opencore::renew(&mut vm, picker, p)?);
+                            done.push(opencore::renew_keeping(&mut vm, picker, p)?);
                         }
                         if let Some(path) = installer {
                             done.push(set_installer(&mut vm, path, p)?);
@@ -3438,10 +3462,9 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
         .text("stop_timeout")
         .parse()
         .context("shutdown timeout: seconds")?;
-    c.extra_args =
-        shlex::split(&f.text("extra_args")).context("extra QEMU args: unbalanced quotes")?;
+    c.extra_args = crate::vm::split_args(&f.text("extra_args"), "extra QEMU args")?;
     c.extra_env.clear();
-    for kv in shlex::split(&f.text("extra_env")).context("extra environment: unbalanced quotes")? {
+    for kv in crate::vm::split_args(&f.text("extra_env"), "extra environment")? {
         let (k, v) = kv
             .split_once('=')
             .with_context(|| format!("extra environment takes KEY=VALUE, not {kv:?}"))?;
@@ -3465,6 +3488,28 @@ fn ssh_port_field(f: &Form) -> Result<Option<u16>> {
 /// on a host where no window can open, with why where reims-vgpu said (as for a GPU that presents
 /// to no window system of the desktop), or that its window has not shown yet, and the key that
 /// shows its screen in this terminal.
+/// Waits on the first boot of `vm`, which the interface's start just started, on a thread of its
+/// own, as the command line's start does ([`crate::first_boot::wait`]), telling the interface each
+/// line. The VM is not busy meanwhile, so it can be stopped; where the interface quits first, the
+/// VM's next start finishes it.
+fn watch_first_boot(vm: Vm, host: Host, tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        let name = vm.name().to_string();
+        let say = |level, line: String| {
+            let _ = tx.send(Msg::FirstBoot(level, line));
+        };
+        let extras = runtime::StartExtras::default();
+        let waited = crate::first_boot::wait(&vm, host, false, &extras, &mut |s| {
+            say(Level::Info, format!("{name}: {s}"))
+        });
+        match waited {
+            Ok(Some(started)) => say(Level::Ok, started_line(&name, started.pid, &started.window)),
+            Ok(None) => {}
+            Err(e) => say(Level::Error, format!("{name}: {e:#}")),
+        }
+    });
+}
+
 fn started_line(name: &str, pid: i32, window: &StartWindow) -> String {
     let view = VmCommand::View.key();
     match window {
@@ -4898,6 +4943,7 @@ mod tests {
             id: "fffe:0001".into(),
             port: None,
             name: "Gadget Away".into(),
+            serial: None,
         }];
         vm.save().unwrap();
         let mut reg = Registry::default();
@@ -5122,6 +5168,52 @@ mod tests {
         let mut vm = Registry::load().unwrap().open("t").unwrap();
         opencore::renew(&mut vm, None, &mut |_| {}).unwrap();
         assert!(draw_lacks(&mut terminal, &mut app).0);
+    }
+
+    /// The edit form's extra QEMU args and extra environment refuse a backslash typed outside
+    /// single quotes, which the shell's quoting would drop from a Windows path.
+    #[test]
+    fn the_edit_form_refuses_a_backslash_outside_single_quotes() {
+        for (key, typed) in [
+            ("extra_args", r"-qmp unix:D:\vms\fe.sock"),
+            ("extra_env", r"VK_DRIVER_FILES=C:\icd\a.json"),
+        ] {
+            let mut app = test_app(vec![vm_row("t")]);
+            app.open_edit();
+            for _ in 0..form(&app).fields.len() {
+                if form(&app).focused_key() == key {
+                    break;
+                }
+                press(&mut app, [KeyCode::Down]);
+            }
+            press(&mut app, typed.chars().map(KeyCode::Char));
+            assert_eq!(form(&app).text(key), typed);
+            let mut vm = vm_row("t").vm.unwrap();
+            let e = apply_edit(&mut vm, form(&app), None).unwrap_err();
+            assert!(
+                format!("{e:#}").contains("backslash outside single quotes"),
+                "{key}: {e:#}"
+            );
+        }
+    }
+
+    /// The edit form shows a VM's saved QEMU args and environment so that saving it unchanged
+    /// keeps them: a word with a backslash, or with quotes of both kinds, shows between single
+    /// quotes, which the form reads back as written.
+    #[test]
+    fn the_edit_form_keeps_saved_words_with_backslashes() {
+        let args = [r"unix:D:\vms\fe.sock", r#"it's "x""#, "a b", r"\\srv\share"];
+        let mut row = vm_row("t");
+        let c = &mut row.vm.as_mut().unwrap().config;
+        c.extra_args = args.map(String::from).to_vec();
+        c.extra_env = [("VK_DRIVER_FILES".to_string(), r"C:\icd\a.json".to_string())].into();
+        let mut app = test_app(vec![row]);
+        app.open_edit();
+        let mut vm = vm_row("t").vm.unwrap();
+        apply_edit(&mut vm, form(&app), None).unwrap();
+        assert_eq!(vm.config.extra_args, args);
+        let driver = vm.config.extra_env.get("VK_DRIVER_FILES");
+        assert_eq!(driver.map(String::as_str), Some(r"C:\icd\a.json"));
     }
 
     /// A VM's edit form offers its disk's controller as its next start has it, and saves the one
