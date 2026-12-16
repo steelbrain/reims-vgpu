@@ -1,10 +1,11 @@
 //! BR/EDR's ACL links: whose each is, from the create or accept that made it.
 //!
 //! - **The peers table.** For each peer with a link or a pending link, its owner: the stack
-//!   whose create made it or is making it, or the host for a link R made with no create (an
-//!   accept, or the host's suspend filter's own accept). The guest's links' handles are given
-//!   to it through [`crate::owners`], as its LE links' are, so every command, event and packet
-//!   naming one goes by its owner; a link's Disconnection Complete frees its peer's entry.
+//!   whose create or accept made it or is making it, or that R's request from the peer is
+//!   offered to, or the host for a link R made with neither (the host's suspend filter's own
+//!   accept). The guest's links' handles are given to it through [`crate::owners`], as its LE
+//!   links' are, so every command, event and packet naming one goes by its owner; a link's
+//!   Disconnection Complete frees its peer's entry.
 //! - **Creates.** A stack's Create Connection is answered with Command Status at once and waits
 //!   for R, which has one classic create at a time, the host's first. R's Connection Complete
 //!   for it goes to the stack that made it, the link then being that stack's; R's refusal of
@@ -22,8 +23,13 @@
 //!   it is ([`Arbiter::peer_event_to`]). So the stack making a link makes its key, and the
 //!   replies naming the peer are taken from that stack alone, as every command naming the
 //!   peer is.
-//! - **Accepts.** R's Connection Request goes to the host, and the link its accept makes is the
-//!   host's.
+//! - **Accepts.** R's Connection Request from a peer goes where an event about the peer goes,
+//!   to the stack whose link or pending link to it is, and else to the host, and it is offered
+//!   to that stack: the stack's accept or reject goes to R, the other stack's is refused, and
+//!   R's Connection Complete for it goes to that stack, the link its accept made then being
+//!   the stack's. An accept ends the stack's create toward the peer still waiting, whose
+//!   completion is the accept's. At most [`MAX_OFFERS`] requests are kept offered or accepted
+//!   at once; one past them goes to the host untracked, as every request did before.
 //!
 //! A create or accept goes onto R after the steps the BR/EDR state modules put ahead of it
 //! ([`Arbiter::before_link`]), and those modules hear of each create's or accept's end
@@ -47,6 +53,8 @@ const CREATE_CONNECTION: u16 = 0x0405;
 const CREATE_CONNECTION_CANCEL: u16 = 0x0408;
 /// Accept Connection Request.
 const ACCEPT_CONNECTION: u16 = 0x0409;
+/// Reject Connection Request.
+const REJECT_CONNECTION: u16 = 0x040a;
 /// Remote Name Request.
 const REMOTE_NAME_REQUEST: u16 = 0x0419;
 
@@ -54,6 +62,10 @@ const REMOTE_NAME_REQUEST: u16 = 0x0419;
 const ACL_LINK: u8 = 0x01;
 /// Connection Complete's link type of a SCO link.
 const SCO_LINK: u8 = 0x00;
+
+/// The most requests of R's kept offered or accepted at once (INFERRED: a peer pages R at most
+/// once at a time, and R's Connection Accept Timeout ends each within about 20 s).
+const MAX_OFFERS: usize = 8;
 
 /// The kind counted for each classic create refused because the peers table was full.
 const PEERS_FULL: &str = "a classic create past the peers table, refused";
@@ -78,15 +90,21 @@ const GUEST_NAMES_HOSTS: &str = "a command from G naming a peer of H's, refused"
 /// The kind counted for each of the guest's commands naming a peer it has no link to, but a
 /// create or a name request, refused with Unknown Connection Identifier.
 const GUEST_NAMES_NONE: &str = "a command from G naming a peer it has no link to, refused";
+/// The kind counted for each Connection Request of R's past the offers kept, sent to the host
+/// untracked.
+const OFFERS_FULL: &str = "a classic connection request past the offers kept, untracked";
 
 /// Whether the guest may send `opcode`, one of BR/EDR's naming a peer or a link's handle
-/// ([`crate::classify`]): its creates and their cancels, the commands on a link of its own
-/// that need no synchronous link, and its replies to the pairing on a link of its own.
+/// ([`crate::classify`]): its creates and their cancels, its answers to the requests offered
+/// to it, the commands on a link of its own that need no synchronous link, and its replies to
+/// the pairing on a link of its own.
 pub(super) fn guest_may(opcode: u16) -> bool {
     matches!(
         opcode,
         CREATE_CONNECTION
             | CREATE_CONNECTION_CANCEL
+            | ACCEPT_CONNECTION
+            | REJECT_CONNECTION
             | 0x040b // Link Key Request Reply
             | 0x040c // Link Key Request Negative Reply
             | 0x040d // PIN Code Request Reply
@@ -149,8 +167,19 @@ struct Peer {
 enum Link {
     /// Its owner's create, waiting for R or on R.
     Creating,
+    /// R's Connection Request from the peer, offered to its owner.
+    Offered,
+    /// Its owner's accept of that request, sent to R.
+    Accepting,
     /// R's ACL link, on this handle.
     Linked(u16),
+}
+
+impl Link {
+    /// Whether it is R's request from the peer, offered or accepted.
+    fn offer(self) -> bool {
+        matches!(self, Link::Offered | Link::Accepting)
+    }
 }
 
 /// The classic create R has or is about to have.
@@ -245,6 +274,7 @@ impl Arbiter {
         };
         match p.link {
             Link::Linked(handle) => self.to_of(handle),
+            Link::Offered | Link::Accepting => Some(p.owner),
             Link::Creating => {
                 let creating = self.classic.creating.as_ref();
                 let cancelled = creating.is_some_and(|k| k.peer == peer && k.reset);
@@ -303,6 +333,7 @@ impl Arbiter {
             CREATE_CONNECTION_CANCEL => return self.classic_cancel(stack, c),
             ACCEPT_CONNECTION => {
                 let peer = hci::peer_at(&c.params, 0);
+                self.classic_accept(stack, peer);
                 let mut steps = self.before_link(stack, c.opcode, peer);
                 steps.push(Step::new(c.clone(), Then::Answer(stack)));
                 self.steps(stack, c.opcode, steps);
@@ -358,7 +389,7 @@ impl Arbiter {
             if stack == Stack::Host {
                 self.classic.host_since = None;
             }
-            self.classic.peers.remove(&peer);
+            self.create_gone(peer, stack);
             self.cancel_answered(stack, peer);
             self.send(
                 stack.end(),
@@ -463,7 +494,7 @@ impl Arbiter {
         let Some(k) = self.classic.creating.take_if(|k| k.stack == stack) else {
             return;
         };
-        self.classic.peers.remove(&k.peer);
+        self.create_gone(k.peer, stack);
         if !k.reset {
             self.send(stack.end(), failed_completion(status, k.peer));
         }
@@ -471,7 +502,7 @@ impl Arbiter {
     }
 
     /// What `step`'s answer changed in the stacks' classic links: R refused an accept, which
-    /// ended without a link.
+    /// ended without a link, and its offer with it.
     pub(super) fn classic_effects(&mut self, step: &Step, failed: bool) {
         if step.command.opcode != ACCEPT_CONNECTION || !failed {
             return;
@@ -480,6 +511,7 @@ impl Arbiter {
             return;
         };
         let peer = hci::peer_at(&step.command.params, 0);
+        self.offer_gone(peer, stack);
         self.link_completed(Some(stack), peer, None);
     }
 
@@ -516,7 +548,7 @@ impl Arbiter {
             // The arbiter's cancel: the guest's create waits again, unless the guest cancelled
             // it meanwhile.
             if k.dropped {
-                self.classic.peers.remove(&peer);
+                self.create_gone(peer, of);
                 self.send(of.end(), event.h4());
             } else {
                 self.counts.note(PREEMPTED);
@@ -529,20 +561,27 @@ impl Arbiter {
         self.link_completed(Some(of), peer, made);
     }
 
-    /// R's Connection Complete for an ACL link no create made: the host's, as R's Connection
-    /// Requests are, or neither stack's where the host resets, a link it made then forgotten.
+    /// R's Connection Complete for an ACL link no create made: the stack's whose accept made
+    /// it or whose offered request it ends, or the host's where there was none, as the host's
+    /// suspend filter accepts a request itself; neither stack's where that stack resets, a link
+    /// it made then forgotten.
     fn link_without_create(&mut self, event: Event, peer: [u8; 6], made: Option<u16>) {
-        if let Some(h) = made {
-            self.peer_linked(peer, Stack::Host, h);
+        let owner = match self.classic.peers.get(&peer) {
+            Some(p) if p.link != Link::Creating => p.owner,
+            _ => Stack::Host,
+        };
+        match made {
+            Some(h) => self.peer_linked(peer, owner, h),
+            None => self.offer_gone(peer, owner),
         }
-        if self.resetting(Stack::Host) {
+        if self.resetting(owner) {
             if let Some(h) = made {
-                self.forget(h, Stack::Host);
+                self.forget(h, owner);
             }
             return self.link_completed(None, peer, made);
         }
-        self.send(End::Host, event.h4());
-        self.link_completed(Some(Stack::Host), peer, made);
+        self.send(owner.end(), event.h4());
+        self.link_completed(Some(owner), peer, made);
     }
 
     /// R's Connection Complete for a SCO link: one of its synchronous links where it succeeded
@@ -569,9 +608,7 @@ impl Arbiter {
     fn create_ended(&mut self, peer: [u8; 6], stack: Stack, made: Option<u16>) {
         match made {
             Some(handle) => self.peer_linked(peer, stack, handle),
-            None => {
-                self.classic.peers.remove(&peer);
-            }
+            None => self.create_gone(peer, stack),
         }
     }
 
@@ -590,6 +627,94 @@ impl Arbiter {
         }
     }
 
+    /// R's Connection Request (volume 4, part E, 7.7.4: the peer's address, its class of
+    /// device, then the link type). One for an ACL link goes where an event about the peer goes
+    /// ([`Arbiter::peer_event_to`]), and is offered to that stack; to no stack where that
+    /// stack's Reset cancelled its create, R's timeout then ending it. One for a synchronous
+    /// link goes to the host.
+    pub(super) fn classic_requested(&mut self, event: Event) {
+        let p = &event.params;
+        let peer = hci::peer_at(p, 0);
+        if hci::u8_at(p, 9) != ACL_LINK {
+            self.send(End::Host, event.h4());
+            return;
+        }
+        let Some(to) = self.peer_event_to(peer) else {
+            return;
+        };
+        match self.classic.peers.get_mut(&peer) {
+            Some(e) if e.link == Link::Creating => e.link = Link::Offered,
+            Some(_) => {}
+            None => self.offer(peer),
+        }
+        self.send(to.end(), event.h4());
+    }
+
+    /// R's Connection Request from `peer`, which no stack has a link or pending link to, offered
+    /// to the host: kept while the offers have room, else counted and left untracked, the
+    /// host's as before.
+    fn offer(&mut self, peer: [u8; 6]) {
+        let peers = self.classic.peers.iter();
+        let offers = peers.filter(|(_, p)| p.link.offer()).count();
+        let entry = Peer {
+            owner: Stack::Host,
+            link: Link::Offered,
+        };
+        if offers >= MAX_OFFERS || self.classic.peers.insert(peer, entry).is_err() {
+            self.counts.note(OFFERS_FULL);
+        }
+    }
+
+    /// `stack`'s Accept Connection Request toward `peer`, going to R: the request offered to
+    /// it is accepted, and its create toward the peer still waiting ends unheard, the accept's
+    /// completion being the one it hears.
+    fn classic_accept(&mut self, stack: Stack, peer: [u8; 6]) {
+        let waiting = self.classic.waiting.get(stack).as_ref();
+        if waiting.is_some_and(|w| hci::peer_at(&w.params, 0) == peer) {
+            *self.classic.waiting.get_mut(stack) = None;
+            if stack == Stack::Host {
+                self.classic.host_since = None;
+            }
+        }
+        if let Some(p) = self.classic.peers.get_mut(&peer)
+            && p.link.offer()
+        {
+            p.link = Link::Accepting;
+        }
+    }
+
+    /// `stack`'s create toward `peer` ended without a link: the peer's entry goes where it is
+    /// that create's, and stays where it is a link, or a request offered to the stack.
+    fn create_gone(&mut self, peer: [u8; 6], stack: Stack) {
+        let creating = Peer {
+            owner: stack,
+            link: Link::Creating,
+        };
+        if self.classic.peers.get(&peer) == Some(&creating) {
+            self.classic.peers.remove(&peer);
+        }
+    }
+
+    /// R's request from `peer` offered to `stack` ended without a link: the peer's entry goes,
+    /// unless the stack's create toward the peer still waits or runs, whose entry it is again.
+    fn offer_gone(&mut self, peer: [u8; 6], stack: Stack) {
+        let waiting = self.classic.waiting.get(stack).as_ref();
+        let waits = waiting.is_some_and(|w| hci::peer_at(&w.params, 0) == peer);
+        let creating = self.classic.creating.as_ref();
+        let runs = creating.is_some_and(|k| k.stack == stack && k.peer == peer);
+        let Some(p) = self.classic.peers.get_mut(&peer) else {
+            return;
+        };
+        if p.owner != stack || !p.link.offer() {
+            return;
+        }
+        if waits || runs {
+            p.link = Link::Creating;
+        } else {
+            self.classic.peers.remove(&peer);
+        }
+    }
+
     /// R's link on `handle` ended: its peer has no link.
     pub(super) fn classic_closed(&mut self, handle: u16) {
         let gone = Link::Linked(handle);
@@ -599,7 +724,7 @@ impl Arbiter {
     /// `stack`'s Reset, as it starts: its create still waiting ends, unheard.
     pub(super) fn classic_reset(&mut self, stack: Stack) {
         if let Some(c) = self.classic.waiting.get_mut(stack).take() {
-            self.classic.peers.remove(&hci::peer_at(&c.params, 0));
+            self.create_gone(hci::peer_at(&c.params, 0), stack);
         }
         if stack == Stack::Host {
             self.classic.host_since = None;

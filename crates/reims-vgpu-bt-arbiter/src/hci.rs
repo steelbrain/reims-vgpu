@@ -21,6 +21,8 @@ pub const INVALID_PARAMETERS: u8 = 0x12;
 pub const DISCONNECTION_COMPLETE: u8 = 0x05;
 /// The event Connection Complete (a BR/EDR link's).
 pub const CONNECTION_COMPLETE: u8 = 0x03;
+/// The event Connection Request (a BR/EDR peer's page of R).
+pub const CONNECTION_REQUEST: u8 = 0x04;
 /// The event Synchronous Connection Complete (a SCO or eSCO link's).
 pub const SYNC_CONNECTION_COMPLETE: u8 = 0x2c;
 /// The event Encryption Change (v1).

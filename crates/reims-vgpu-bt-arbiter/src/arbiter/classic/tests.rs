@@ -1,6 +1,6 @@
 use super::{
     GUEST_CREATE_TO_HOSTS, GUEST_NAMES_HOSTS, GUEST_NAMES_NONE, HOST_CREATE_TO_GUESTS,
-    HOST_NAMES_GUESTS, PEERS_FULL,
+    HOST_NAMES_GUESTS, MAX_OFFERS, OFFERS_FULL, PEERS_FULL,
 };
 use crate::arbiter::{Arbiter, Config, End, PREEMPTED, Stack};
 use crate::hci;
@@ -547,4 +547,135 @@ fn role_switch_sniff_and_mode_change_on_a_guest_link_go_to_the_guest() {
     }
     assert_eq!(drain(&mut a, End::Guest), vec![role, subrating, mode]);
     assert!(drain(&mut a, End::Host).is_empty());
+}
+
+/// The H4 bytes of R's Connection Request from `peer` for an ACL link.
+fn connection_request(peer: [u8; 6]) -> Vec<u8> {
+    about(hci::CONNECTION_REQUEST, peer, &[0x04, 0x04, 0x24, 0x01])
+}
+
+/// R's Connection Complete for a link no create made and no request offered, as the host's
+/// suspend filter accepts a request itself, is the host's: the host hears it, the guest's
+/// command on its handle is refused, and the guest's create toward its peer is answered ACL
+/// Connection Already Exists.
+#[test]
+fn an_auto_accepted_link_with_no_request_is_the_hosts() {
+    let mut a = raw();
+    let done = connection_complete(0, 0x0042, KEYBOARD);
+    a.input(End::Real, &done);
+    assert_eq!(drain(&mut a, End::Host), vec![done]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    a.input(End::Guest, &command(0x0809, &[0x42, 0x00]));
+    a.input(End::Guest, &command(0x0405, &create_connection(KEYBOARD)));
+    assert!(a.next_packet(End::Real).is_none());
+    let role = hci::command_complete(0x0809, &[hci::UNKNOWN_CONNECTION]);
+    let exists = status(0x0405, hci::ACL_EXISTS);
+    assert_eq!(drain(&mut a, End::Guest), vec![role, exists]);
+}
+
+/// R's Connection Request from a peer no stack has a link to goes to the host, as before, and
+/// is offered to it: the guest's accept of it is refused and the guest's create toward the
+/// peer is answered ACL Connection Already Exists, while the host's accept reaches R and R's
+/// Connection Complete gives the host the link.
+#[test]
+fn a_connection_request_goes_to_the_host_and_its_accept_gives_it_the_link() {
+    let mut a = raw();
+    let request = connection_request(KEYBOARD);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Host), vec![request]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    let accept = naming(0x0409, KEYBOARD, &[0x01]);
+    a.input(End::Guest, &accept);
+    a.input(End::Guest, &command(0x0405, &create_connection(KEYBOARD)));
+    assert!(a.next_packet(End::Real).is_none());
+    let refused = vec![status(0x0409, 0x02), status(0x0405, hci::ACL_EXISTS)];
+    assert_eq!(drain(&mut a, End::Guest), refused);
+    assert_eq!(a.count(GUEST_NAMES_HOSTS), 1);
+    assert_eq!(a.count(GUEST_CREATE_TO_HOSTS), 1);
+    a.input(End::Host, &accept);
+    assert_eq!(answer_r(&mut a), vec![accept]);
+    assert_eq!(drain(&mut a, End::Host), vec![status(0x0409, 0)]);
+    let done = connection_complete(0, 0x0042, KEYBOARD);
+    a.input(End::Real, &done);
+    assert_eq!(drain(&mut a, End::Host), vec![done]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+}
+
+/// R's Connection Request from a peer a stack has a pending create to goes to that stack: here
+/// the guest's, waiting behind the host's create. The host's accept of it is refused; the
+/// guest's reaches R and ends the guest's waiting create, and R's Connection Complete gives the
+/// guest the link and its handle.
+#[test]
+fn the_guests_accept_gives_it_the_handle_and_the_others_accept_is_refused() {
+    let mut a = raw();
+    a.input(End::Host, &command(0x0405, &create_connection(SPEAKER)));
+    assert_eq!(opcodes(&answer_r(&mut a)), vec![0x0405]);
+    drain(&mut a, End::Host);
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    assert_eq!(drain(&mut a, End::Guest), vec![status(0x0405, 0)]);
+    let request = connection_request(HEADSET);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Guest), vec![request]);
+    assert!(drain(&mut a, End::Host).is_empty());
+    let accept = naming(0x0409, HEADSET, &[0x01]);
+    a.input(End::Host, &accept);
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(drain(&mut a, End::Host), vec![status(0x0409, 0x02)]);
+    a.input(End::Guest, &accept);
+    assert_eq!(answer_r(&mut a), vec![accept]);
+    assert_eq!(drain(&mut a, End::Guest), vec![status(0x0409, 0)]);
+    let done = connection_complete(0, 0x0041, HEADSET);
+    a.input(End::Real, &done);
+    assert_eq!(drain(&mut a, End::Guest), vec![done]);
+    assert_eq!(a.owners.given(0x0041), Some(Stack::Guest));
+    a.input(End::Real, &connection_complete(0, 0x0040, SPEAKER));
+    assert_eq!(drain(&mut a, End::Host).len(), 1);
+    assert!(a.next_packet(End::Real).is_none(), "its create ended");
+}
+
+/// A stack's reject of the request offered to it reaches R, and R's failed Connection Complete
+/// goes to that stack, ending the offer: the guest's create toward the peer, still waiting, is
+/// then made once R is free.
+#[test]
+fn a_rejected_request_ends_for_the_stack_offered_it() {
+    let mut a = raw();
+    a.input(End::Host, &command(0x0405, &create_connection(SPEAKER)));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    let toward_headset = command(0x0405, &create_connection(HEADSET));
+    a.input(End::Guest, &toward_headset);
+    a.input(End::Real, &connection_request(HEADSET));
+    drain(&mut a, End::Guest);
+    let reject = naming(0x040a, HEADSET, &[0x0f]);
+    a.input(End::Guest, &reject);
+    assert_eq!(answer_r(&mut a), vec![reject]);
+    assert_eq!(drain(&mut a, End::Guest), vec![status(0x040a, 0)]);
+    let rejected = connection_complete(0x0f, 0, HEADSET);
+    a.input(End::Real, &rejected);
+    assert_eq!(drain(&mut a, End::Guest), vec![rejected]);
+    assert!(drain(&mut a, End::Host).is_empty());
+    a.input(End::Real, &connection_complete(0, 0x0040, SPEAKER));
+    assert_eq!(answer_r(&mut a), vec![toward_headset]);
+}
+
+/// The requests kept offered are bounded: R's Connection Request past them still goes to the
+/// host, untracked and counted, and the host's accept of it reaches R and makes the host's
+/// link, as every request did before.
+#[test]
+fn a_connection_request_past_the_offers_kept_is_the_hosts_untracked() {
+    let mut a = raw();
+    let mut last = [0u8; 6];
+    for i in 0..=MAX_OFFERS {
+        last = [0x40, 0x41, 0x42, 0x43, 0x44, u8::try_from(i).unwrap()];
+        let request = connection_request(last);
+        a.input(End::Real, &request);
+        assert_eq!(drain(&mut a, End::Host), vec![request]);
+    }
+    assert_eq!(a.count(OFFERS_FULL), 1);
+    let accept = naming(0x0409, last, &[0x01]);
+    a.input(End::Host, &accept);
+    assert_eq!(answer_r(&mut a), vec![accept]);
+    let done = connection_complete(0, 0x0042, last);
+    a.input(End::Real, &done);
+    assert_eq!(drain(&mut a, End::Host), vec![status(0x0409, 0), done]);
 }

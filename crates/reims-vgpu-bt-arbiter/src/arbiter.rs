@@ -1292,6 +1292,9 @@ impl Arbiter {
                 if self.state_event(&event) {
                     return;
                 }
+                if event.code == hci::CONNECTION_REQUEST {
+                    return self.classic_requested(event);
+                }
                 let handle = handle_of(&event);
                 let to = match classic::peer_of(&event) {
                     Some(peer) => self.peer_event_to(peer),
