@@ -409,6 +409,24 @@ fn the_guests_reads_of_claims_merge_the_models_and_the_arbiters() {
     assert_eq!(got, want, "the features both have");
 }
 
+/// The guest's SCO data goes to the arbiter, as its ACL data does, and the arbiter's comes back
+/// to the guest: a call on a synchronous link of the guest's own carries both ways.
+#[test]
+fn the_guests_sco_data_goes_to_the_arbiter_and_its_comes_back() {
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    let sco = [h4::SCO, 0x06, 0x00, 0x03, 0xaa, 0xbb, 0xcc];
+    d.write(&sco);
+    assert_eq!(link.next(), (h4::SCO, sco[1..].to_vec()));
+    assert_eq!(count(&d, "sharing", "SCO data to the arbiter"), 1);
+    assert_eq!(count(&d, "other", "SCO data from the host"), 0);
+    let back = [h4::SCO, 0x06, 0x00, 0x02, 0x11, 0x22];
+    link.send(&back);
+    assert_eq!(take(&d, back.len()), back);
+}
+
 /// The guest's ACL data goes to the arbiter, and the arbiter's comes back to the guest.
 #[test]
 fn the_guests_acl_data_goes_to_the_arbiter_and_its_comes_back() {

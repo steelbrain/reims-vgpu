@@ -27,7 +27,7 @@
 //!
 //! Where the host's own adapter is shared with the guest, the model is the sharing arbiter's
 //! guest end ([`sharing`]): it links to the arbiter, and the guest's commands, BR/EDR's and
-//! LE's, and its ACL data go to the host's adapter through it, while the model keeps its
+//! LE's, and its ACL and SCO data go to the host's adapter through it, while the model keeps its
 //! identity and answers the few commands it keeps ([`sharing::KEPT`]) and the vendor commands
 //! itself.
 //!

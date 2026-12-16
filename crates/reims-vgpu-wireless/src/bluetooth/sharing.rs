@@ -11,14 +11,14 @@
 //! power-on links again.
 //!
 //! While linked, the guest's commands that [`forwards`] names go to the arbiter, as do its ACL
-//! data, and the arbiter's answers, events and data come back to the guest as they arrive, on a
-//! thread of the link's own. That is every standard command, BR/EDR's as well as LE's, but the
-//! few the model keeps ([`KEPT`]): the reads of its identity, the stored link keys' commands,
-//! and the flow control and LE host support the guest sets toward its own controller. The model
-//! answers those itself, as without the arbiter, and the vendor commands of the guest's
-//! bring-up. Its claims are its own where it answers, the arbiter's where the arbiter does, and
-//! the features both have ([`merge`]): the guest's reads of them go to the arbiter, and its
-//! answer is merged with the model's on the way back.
+//! and SCO data, and the arbiter's answers, events and data come back to the guest as they
+//! arrive, on a thread of the link's own. That is every standard command, BR/EDR's as well as
+//! LE's, but the few the model keeps ([`KEPT`]): the reads of its identity, the stored link
+//! keys' commands, and the flow control and LE host support the guest sets toward its own
+//! controller. The model answers those itself, as without the arbiter, and the vendor commands
+//! of the guest's bring-up. Its claims are its own where it answers, the arbiter's where the
+//! arbiter does, and the features both have ([`merge`]): the guest's reads of them go to the
+//! arbiter, and its answer is merged with the model's on the way back.
 
 use std::path::PathBuf;
 use std::sync::Arc;
