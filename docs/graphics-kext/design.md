@@ -2916,13 +2916,18 @@ only where no negotiation can carry it.
   them again at its next use. The bundle makes one over a Shared buffer, and
   over a Managed one where its device answers `hasUnifiedMemory`, as the
   Intel 630 does, and the platform makes it over those buffers alone. The
-  runtime's tiled form makes no levels past the first of a format its blits
-  do not make them of, nor any texture over a buffer of a format of other
-  than one colour texel an element: an integer, unfilterable or
-  block-compressed multi-level tiled make is the platform's own take of
-  level 0 alone, taken at its first use and again after the message, its
-  later levels not made, where both x86 Macs make every level, counted
-  (`rt-tiled-levels-gap`). Its `getBytes:` of a
+  runtime's tiled form makes the levels past the first at each take: a
+  filterable format's by its blits' linear filter, an integer format's each
+  the bottom-right texel of the 2x2 above it and `RGB9E5Float`'s zero, where
+  the two x86 Macs make those their own ways (counted under rt's
+  `Buffer::TILED_LEVELS_NOTE`). A block-compressed, depth or stencil format
+  is nil at any level count, as Metal's validation ends the make (counted,
+  `rt-tiled-refused-compressed`, `rt-tiled-refused-depth` and
+  `rt-tiled-refused-stencil`). A format whose levels the runtime's blits do
+  not make on the host's GPU, or a shape it makes none over a buffer of, is
+  the platform's own take of level 0 alone, taken at its first use and again
+  after the message, its later levels not made, where both x86 Macs make
+  every level, counted (`rt-tiled-levels-gap`). Its `getBytes:` of a
   level past the first is a blit from the platform's level
   (`rt-tiled-level-reads` bounds how often), as the 630's reads its copy.
   The host carries it out as a range message ("Range messages", below), so a

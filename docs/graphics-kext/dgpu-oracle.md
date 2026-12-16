@@ -716,11 +716,23 @@ every texture the tiled SPI makes is the host's platform's tiled form, of one le
 (metal2vulkan's `Buffer::new_tiled_texture`), carried as above. The bundle makes one over a Managed
 buffer where its device answers `hasUnifiedMemory`, the host's own answer, as the 630 does, and
 answers nil elsewhere, as the 5300M does (RgfxBuffer.mm); the platform makes it over the same
-buffers. The runtime's tiled form makes levels past the first by its blits, and no texture over a
-buffer of a format of other than one colour texel an element: an integer, unfilterable or
-block-compressed multi-level tiled make is the platform's own take of level 0 alone, its later
-levels not made, where both x86 Macs make every level *(class 2)*, each such make counted
-(`rt-tiled-levels-gap`).
+buffers. The runtime's tiled form makes the levels past the first at each take: a filterable
+format's by its blits' linear filter, as `generateMipmaps` makes them; an integer format's each the
+bottom-right texel of the 2x2 above it, the AMD's answer, where the 630 takes their mean rounded
+half up; and `RGB9E5Float`'s zero, the AMD's answer, where the 630 makes texels that are neither
+zero nor a mean (metal2vulkan's conformance probe `linear_texture_pitches.m`, its `tiledint`
+records, the same GPUs and macOS) *(class 2)*, each such texture counted under rt's note of them
+(`Buffer::TILED_LEVELS_NOTE`). Metal's validation ends the make of a block-compressed, depth or
+stencil format over a buffer, at one level and more, on both GPUs (the same probe's `tiledfmt`
+records: `BC1_RGBA`, `Depth32Float`, `Depth16Unorm` and `Stencil8`), and Apple's page for the public
+form takes a colour format alone *(class 1)*: the device answers nil, each such make counted by its
+class (`rt-tiled-refused-compressed`, `rt-tiled-refused-depth`, `rt-tiled-refused-stencil`). With
+the validation layer off, Metal makes the `BC1_RGBA` texture, and the depth and stencil ones of a
+Private descriptor (the same records). A format whose levels the runtime's blits do not make on the
+host's GPU (an integer one whose blits the GPU does not take, a float one it does not filter, or one
+the image holds through a conversion), or of a shape the runtime makes none over a buffer of, is the
+platform's own take of level 0 alone, its later levels not made, where both x86 Macs make every
+level *(class 4)*, each such make counted (`rt-tiled-levels-gap`).
 
 *(class 2: the tiled forms are x86's alone.)* WindowServer's tiled backings use the buffer's SPI
 (RgfxBuffer.mm). Our stack: the public form ends the process at more than one level with

@@ -127,12 +127,19 @@ sample and slice, or a texture buffer (`Gap::TextureOverBuffer`), so a linear te
 (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) of any other shape, a 2D
 array among them, answers nil without asking rt, counted nowhere (`rt_platform/buffer.rs`,
 "Linear textures"): a `Managed` 2D array on unified memory is two copies there, logged once
-(`graphics/decode/managed.rs`). A tiled texture (`newTiledTextureWithDescriptor:offset:
-bytesPerRow:`, rt's `Buffer::new_tiled_texture`) of more than one level is made of a format of one
-colour texel an element whose levels rt's blits make (`Gap::TextureOverBuffer`,
-`Gap::MipmapFilter`): an integer, unfilterable or block-compressed multi-level tiled make is the
-platform's own take of level 0 alone (`rt_platform/tiled.rs`), its later levels not made, until
-the runtime makes such levels, where both x86 Macs make every level, counted `rt-tiled-levels-gap`
+(`graphics/decode/managed.rs`). A tiled texture
+(`newTiledTextureWithDescriptor:offset:bytesPerRow:`, rt's `Buffer::new_tiled_texture`) of more than
+one level is rt's tiled form, its levels past the first made at each take: a filterable format's by
+rt's linear blits, an integer format's each the bottom-right texel of the 2x2 above it and
+`RGB9E5Float`'s zero, where Metal's GPUs make those their own ways (rt's
+`Buffer::TILED_LEVELS_NOTE`, counted under its code). A block-compressed, depth or stencil format is
+nil at any level count, as Metal's validation ends the make (rt's `Refusal::BufferTextureFormat`),
+counted `rt-refused-metal` and by its class (`rt-tiled-refused-compressed`,
+`rt-tiled-refused-depth`, `rt-tiled-refused-stencil`). A format whose levels rt's blits do not make
+on the device (`Gap::MipmapFilter`: an integer format whose blits the device does not take, a float
+one it does not filter, or one held through a conversion), or a shape rt makes none over a buffer of
+(`Gap::TextureOverBuffer`), is the platform's own take of level 0 alone (`rt_platform/tiled.rs`),
+its later levels not made, where both x86 Macs make every level, counted `rt-tiled-levels-gap`
 (`rt_platform/buffer.rs`, "Tiled textures").
 One form of a kernel's `[[stage_in]]` is a gap too, named by
 its form in the boot diagnostics' gaps line (`reims-vgpu: rt-diag gaps:`, written beside every
