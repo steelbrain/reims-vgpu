@@ -1502,15 +1502,16 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
             }
         }
     }
-    // The processor About This Mac names, from this host's CPU (processor.rs): after any new
-    // image, which reims-util makes with OpenCore's own pick.
+    // The processor About This Mac names, from this host's CPU (processor.rs) and the vCPUs the
+    // VM gets on this host (crate::create::vm_cpus): after any new image, which reims-util makes
+    // with OpenCore's own pick.
     if vm.config.profile == Profile::Q35X86_64 {
         let brand = crate::host::cpu_brand();
-        let value = crate::processor::processor_type(brand.as_deref(), vm.config.cpus);
+        let cpus = crate::create::vm_cpus(vm.config.cpus, crate::create::host_cpus());
+        let value = crate::processor::processor_type(brand.as_deref(), cpus);
         match crate::opencore::match_processor_type(vm, value) {
             Ok(crate::opencore::ProcessorTypeChange::Written { .. }) => {
-                let own =
-                    crate::processor::names_the_hosts_family(brand.as_deref(), vm.config.cpus);
+                let own = crate::processor::names_the_hosts_family(brand.as_deref(), cpus);
                 progress(&match crate::processor::family_name(value) {
                     Some(family) if own => format!(
                         "its OpenCore image now names the processor {family}, this host's \
@@ -1518,8 +1519,7 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
                     ),
                     Some(family) => format!(
                         "its OpenCore image now names the processor {family} in About This \
-                         Mac, the one family Apple names at {} vCPUs",
-                        vm.config.cpus
+                         Mac, the one family Apple names at {cpus} vCPUs"
                     ),
                     None => "its OpenCore image now leaves the processor's name in About This \
                              Mac to OpenCore, as this host's CPU states no family Apple names"
@@ -2091,6 +2091,11 @@ pub fn start_after(
         headless,
         ..context(vm, host)?
     };
+    // A VM asking for more vCPUs than this host has gets the host's count, said once; its
+    // settings keep what it asks for.
+    if let Some(note) = crate::create::cpus_note(vm.config.cpus, ctx.host_cpus) {
+        progress(&format!("the VM {note}"));
+    }
     let inv = qemu::invocation(vm, &ctx)?;
     let manager = UserManager::current();
     let launch = launch(vm.name(), manager);

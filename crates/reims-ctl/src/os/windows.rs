@@ -163,6 +163,18 @@ pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
     None
 }
 
+/// The logical CPUs this process may run on: the CPUs of its affinity mask
+/// (`GetProcessAffinityMask`), which std's `available_parallelism` does not read on Windows
+/// ([`crate::create::host_cpus`]); None where the call fails or names no CPU.
+pub fn affinity_cpus() -> Option<u32> {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+    let (mut process, mut system) = (0usize, 0usize);
+    // SAFETY: both pointers are to locals, which the call writes; the current process's
+    // pseudo-handle needs no closing.
+    let ok = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system) };
+    (ok != 0 && process != 0).then(|| process.count_ones())
+}
+
 /// The host's RAM in MiB, where the host says.
 pub fn memory_mib() -> Option<u64> {
     memory_status().map(|m| m.ullTotalPhys / (1024 * 1024))

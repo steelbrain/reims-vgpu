@@ -138,6 +138,13 @@ pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
     None
 }
 
+/// The logical CPUs this process may run on, where std's count misses a limit
+/// ([`crate::create::host_cpus`]): none here, as std's count takes Linux's affinity mask and
+/// cgroup quota, and a Mac has neither.
+pub fn affinity_cpus() -> Option<u32> {
+    None
+}
+
 /// The memory a new process can take now, in MiB, where the host says: `MemAvailable` in Linux's
 /// `/proc/meminfo`. A Mac says nothing.
 pub fn memory_room_mib() -> Option<u64> {

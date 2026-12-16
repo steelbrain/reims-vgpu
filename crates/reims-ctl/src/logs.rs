@@ -99,9 +99,11 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
         zip.add(&format!("{prefix}/vm.toml"), &t)?;
     }
     if let Ok(inv) = runtime::invocation_for_print(vm, host, false) {
+        // With the vCPUs the command gives a VM asking for more than this host has.
+        let cpus = crate::create::cpus_comment(vm.config.cpus, crate::create::host_cpus());
         zip.add(
             &format!("{prefix}/launch.sh"),
-            inv.shell_script(LAUNCH_COMMENT).as_bytes(),
+            inv.shell_script(&format!("{LAUNCH_COMMENT}{cpus}")).as_bytes(),
         )?;
     }
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;

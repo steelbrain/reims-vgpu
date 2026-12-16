@@ -1292,9 +1292,11 @@ pub fn script_comment(vm: &Vm, headless: bool) -> String {
         }
         _ => "",
     };
+    // The vCPUs the command gives a VM asking for more than this host has.
+    let cpus = create::cpus_comment(vm.config.cpus, create::host_cpus());
     format!(
         "{}: the QEMU command reims-ctl {} runs for this VM.\n{screen}; QMP is at the -qmp \
-         socket.{moved}",
+         socket.{moved}{cpus}",
         vm.name(),
         env!("REIMS_CTL_VERSION")
     )
@@ -1744,7 +1746,7 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
     add("state", runtime::state_line(vm, runtime::pid(vm), full));
     add("kind", c.profile.describe(host).into());
     add("directory", paths::tilde(&vm.dir));
-    add("cpus", c.cpus.to_string());
+    add("cpus", create::cpus_line(c.cpus, create::host_cpus()));
     add("memory", format_mib(c.memory_mib));
     // A disk in the VM's directory by its file name: the directory is the line above.
     let disk = vm.disk();

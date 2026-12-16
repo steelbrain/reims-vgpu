@@ -263,4 +263,15 @@ mod tests {
             assert!(names_the_hosts_family(xeon, cpus), "{cpus}");
         }
     }
+
+    /// A VM asking for 16 vCPUs on a host whose process may run on 8 gets 8
+    /// (crate::create::vm_cpus), which a start names the processor for: a Core host's own family,
+    /// not the Xeon W of 16.
+    #[test]
+    fn a_vm_given_the_hosts_cpus_is_named_for_the_count_it_gets() {
+        let ultra9 = Some("Intel(R) Core(TM) Ultra 9 275HX");
+        let cpus = crate::create::vm_cpus(16, 8);
+        assert_eq!(processor_type(ultra9, cpus), 0x1009);
+        assert!(names_the_hosts_family(ultra9, cpus));
+    }
 }

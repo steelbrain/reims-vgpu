@@ -194,7 +194,8 @@ pub fn run_dirs(vm: &Vm) -> Vec<RunDir> {
 pub struct Ctx {
     pub host: Host,
     /// The CPUs this process may run on ([`crate::create::host_cpus`]): as many threads
-    /// preallocate a Linux VM's RAM as QEMU starts.
+    /// preallocate a Linux VM's RAM as QEMU starts, and the VM gets at most as many vCPUs
+    /// ([`crate::create::vm_cpus`]).
     pub host_cpus: u32,
     pub qemu: PathBuf,
     /// The audio backend for a VM that names none, decided at the start from what answers on the
@@ -496,10 +497,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         cpu.push_str(flag);
     }
     push(&["-cpu", &cpu]);
-    push(&[
-        "-smp",
-        &format!("{0},sockets=1,cores={0},threads=1", c.cpus),
-    ]);
+    // The vCPUs the VM gets on this host, each a core of one socket.
+    let cpus = crate::create::vm_cpus(c.cpus, ctx.host_cpus);
+    let smp = format!("{cpus},sockets=1,cores={cpus},threads=1");
+    push(&["-smp", &smp]);
     push(&[
         "-global",
         "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
@@ -785,7 +786,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("memory-backend-ram,id=ram,size={mem},share=on"),
         ]);
     }
-    push(&["-smp", &c.cpus.to_string()]);
+    let cpus = crate::create::vm_cpus(c.cpus, ctx.host_cpus);
+    push(&["-smp", &cpus.to_string()]);
     push(&["-bios", &boot.ambrosia.to_string_lossy()]);
     let aux = optp(&vm.aux_trimmed());
     let disk = optp(&vm.disk());
@@ -1805,6 +1807,33 @@ pub(crate) mod tests {
             "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=20";
         assert!(has(&a, &["-object", backend]), "{a:?}");
         assert!(has(&a, &["-smp", "6,sockets=1,cores=6,threads=1"]), "{a:?}");
+    }
+
+    /// A VM asking for more vCPUs than the host's process may run on gets the host's count, its
+    /// topology made for that count: an x86-64 VM of 16 on a host of 7 gets 7 cores of one
+    /// socket, and one on a host of 16 all 16; an arm64 VM of 4 on a host of 3 gets 3.
+    #[test]
+    fn a_vm_asking_above_the_hosts_cpus_gets_the_hosts_count() {
+        let mut vm = q35_vm();
+        vm.config.cpus = 16;
+        let c = Ctx {
+            host_cpus: 7,
+            ..ctx(linux())
+        };
+        let a = invocation(&vm, &c).unwrap().args;
+        assert!(has(&a, &["-smp", "7,sockets=1,cores=7,threads=1"]), "{a:?}");
+        let c = Ctx {
+            host_cpus: 16,
+            ..ctx(linux())
+        };
+        let a = invocation(&vm, &c).unwrap().args;
+        assert!(has(&a, &["-smp", "16,sockets=1,cores=16,threads=1"]), "{a:?}");
+        let c = Ctx {
+            host_cpus: 3,
+            ..arm64_ctx(linux())
+        };
+        let a = invocation(&arm64_vm(), &c).unwrap().args;
+        assert!(has(&a, &["-smp", "3"]), "{a:?}");
     }
 
     /// The host's USB devices a VM is given are on its xHCI controller after the keyboard and

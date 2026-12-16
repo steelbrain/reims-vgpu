@@ -171,7 +171,8 @@ but building from source with `scripts/install-ctl.sh` is still the supported wa
 displays opens in a window), stop it (the guest shuts down, or is powered off after a timeout),
 edit its CPUs, memory, displays (up to four), resolution, borderless windows, GPU, audio and
 logs, change its installer, print the exact QEMU command it runs, and zip its logs with the
-host's details into Downloads for a bug report.
+host's details into Downloads for a bug report. A VM asking for more vCPUs than the host has gets
+the host's count.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run

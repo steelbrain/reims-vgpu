@@ -3093,6 +3093,19 @@ as given.
   half its logical CPUs, at least 2 and at most 8. Windows and Mac hosts
   take this rule.
 
+Whatever its count, a VM gets at most as many vCPUs as there are CPUs
+reims-ctl may run on (`vm_cpus` and `host_cpus`, `create.rs`): on Linux
+those of its affinity mask, fewer where its cgroup's CPU quota allows
+fewer; on Windows those of its process's affinity mask; on a Mac the online
+CPUs. A VM asking for more gets that count in its `-smp`, made into its
+topology (16 asked on a host of 7 gives `-smp 7,sockets=1,cores=7,threads=1`,
+and an arm64 VM `-smp 7`), and an x86-64 VM's About This Mac names the
+processor for it. The start prints one line, `mac: the VM asks for 16
+vCPUs; this host has 7, so it gets 7`; `show` gives `16 (this host has 7:
+the VM gets 7)`, and `reims-ctl command` and a bug report's `launch.sh` say
+the same in their comment. Its `vm.toml` keeps the count it asks for, and
+the VM starts.
+
 On the Core Ultra 9 275HX below, a VM `reims-ctl create` made with no
 count has `cpus = 16` in its `vm.toml`, and QEMU runs it with `-smp
 16,sockets=1,cores=16,threads=1` (measured 2026-12-14, m3-max-100966). Its
