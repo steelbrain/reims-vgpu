@@ -47,8 +47,8 @@
 //! of its own. A caller passes in each end's bytes ([`Arbiter::input`]) and the time
 //! ([`Arbiter::at`]), and takes out the packets for each end ([`Arbiter::next_packet`]); on
 //! Unix, the runner does so over file descriptors until A dies, taking each guest's stream as
-//! G's end in turn ([`runner`]). On a Linux host, the crate's binary opens R and H (the
-//! module `ends`) and runs it.
+//! G's end in turn (the module `runner`). On a Linux host, the crate's binary opens R and H
+//! (the module `ends`) and runs it.
 
 #![cfg_attr(
     not(test),

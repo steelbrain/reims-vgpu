@@ -675,7 +675,7 @@ impl Arbiter {
         self.out.get(end).bytes()
     }
 
-    /// Counts `kind`, a degradation of what runs the arbiter ([`crate::runner`]).
+    /// Counts `kind`, a degradation of what runs the arbiter (the module `runner`, on Unix).
     pub fn note(&mut self, kind: &'static str) {
         self.counts.note(kind);
     }
