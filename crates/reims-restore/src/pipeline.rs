@@ -288,6 +288,7 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         t: nanos(SystemTime::now()),
         key_os_version: reims_apfs::write::key_os_version(&build)
             .with_context(|| format!("macOS {version}'s build {build} is not of the form 23G93"))?,
+        cancel,
     };
     let written = write(&files, &table, &aux, &the_plan, src, events, cancel)
         .and_then(|()| files.keep_for_eacs(&table))
@@ -388,8 +389,9 @@ fn nanos(t: SystemTime) -> u64 {
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
-/// Fails once `cancel` is set, between the steps that don't watch it themselves.
-fn cancelled(cancel: &AtomicBool) -> Result<()> {
+/// Fails once `cancel` is set: between the steps that don't watch it themselves, and inside the
+/// containers' write (containers.rs), which does.
+pub(crate) fn cancelled(cancel: &AtomicBool) -> Result<()> {
     ensure!(!cancel.load(Ordering::SeqCst), "the restore was cancelled");
     Ok(())
 }

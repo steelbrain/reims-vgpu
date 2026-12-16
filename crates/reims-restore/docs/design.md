@@ -462,8 +462,11 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
   storage twice. Every file is written uncompressed, so this is more than a restore by
   Virtualization.framework takes, which compresses some (a 27.2.1 restore took 25.1 GiB from a
   23.8 GiB IPSW **[measured]**). The disk is at least 32 GiB.
-- SIGINT or SIGTERM cancels a restore from the CLI between steps, and the temporary files are
-  removed. A second signal ends the process at once.
+- SIGINT or SIGTERM cancels a restore from the CLI, and the temporary files are removed. The
+  restore stops between steps, and inside the containers' write, whose seal reads the whole
+  system volume and whose copies write every file: the seal's read asks before each file and
+  each 8 MiB of one, and each copy before each MiB, so the cancel ends the write within one of
+  them. A second signal ends the process at once.
 - A member that fails its CRC, an image that fails its manifest digest, or an archive segment
   that fails its HMAC or checksum stops the restore with what failed. A stored member read in
   place, such as the system image, has its CRC-32 checked as it is read front to back: the read
