@@ -18,9 +18,10 @@ use std::time::{Duration, Instant};
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
 use reims_vgpu_wireless::bluetooth::sharing;
 
-use super::{Death, Ends, GUEST_CLOSED, GUEST_REFUSED, RANDOM_UNREAD, run};
-use crate::arbiter::{Arbiter, Config};
+use super::{Death, Ends, GUEST_CLOSED, GUEST_REFUSED, HOST_DOWN, RANDOM_UNREAD, run, write_out};
+use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci::{self, Command, Event};
+use crate::rig::Rig;
 use crate::virt::{Caps, Peer, Virt};
 
 /// How long a test waits for what it waits on before it fails.
@@ -30,6 +31,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const KEYBOARD: [u8; 6] = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xc6];
 /// The guest's identity: a static random address.
 const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
+/// A peer over BR/EDR.
+const HEADSET: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
 
 /// A stack's side of its end: the stream, and the packets split from it.
 struct Side {
@@ -423,4 +426,62 @@ fn the_runner_feeds_the_arbiter_random_bytes() {
     assert_eq!(death.unwrap(), Death::Stopped);
     assert_eq!(a.random_wanted(), 0);
     assert_eq!(a.count(RANDOM_UNREAD), 0);
+}
+
+/// H's end while H is down: each write fails with ENXIO, as vhci's does.
+struct Down;
+
+impl Write for Down {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from_raw_os_error(libc::ENXIO))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A write to H failing with ENXIO is H down, not H gone: the packet is dropped, counted, H's
+/// end stays open and the writes go on, and the arbiter is told, so the probe the packet was
+/// ends at once, and R's Connection Request it held goes to the guest that holds the peer's
+/// key.
+#[test]
+fn a_packet_h_refuses_while_down_ends_its_probe_and_keeps_hs_end() {
+    let config = Config {
+        guest_address: Some(GUEST),
+        ..Config::default()
+    };
+    let mut rig = Rig::with(config, Caps::default());
+    rig.settle();
+    rig.send(Stack::Guest, 0x0c1a, &[0x02]);
+    rig.host(hci::RESET, &[]);
+    let negative = Command {
+        opcode: 0x040c,
+        params: vec![0; 6],
+    };
+    rig.put(Stack::Host, &negative.h4());
+    rig.take_all(Stack::Host);
+    let mut records = rig.a.records().clone();
+    records.guest_paired(GUEST, HEADSET, None);
+    rig.a.load_records(records);
+    let mut params = HEADSET.to_vec();
+    params.extend_from_slice(&[0x04, 0x04, 0x24, 0x01]);
+    let request = Event {
+        code: hci::CONNECTION_REQUEST,
+        params,
+    }
+    .h4();
+    rig.a.input(End::Real, &request);
+    let (mut pending, mut sent) = (Vec::new(), 0);
+    let wrote = write_out(&mut rig.a, End::Host, &mut Down, &mut pending, &mut sent);
+    assert!(wrote.is_ok(), "{wrote:?}");
+    let probe = Event {
+        code: hci::LINK_KEY_REQUEST,
+        params: HEADSET.to_vec(),
+    };
+    assert_eq!(pending, probe.h4(), "the packet dropped was the probe");
+    assert_eq!(sent, pending.len());
+    assert_eq!(rig.a.count(HOST_DOWN), 1);
+    assert_eq!(rig.a.next_packet(End::Host), None);
+    assert_eq!(rig.a.next_packet(End::Guest), Some(request));
 }

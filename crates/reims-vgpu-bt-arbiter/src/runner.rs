@@ -35,6 +35,13 @@
 //! net/bluetooth/hci_sock.c:934-952, hci_sync.c:3873). H's end closing alone closes that end,
 //! counted, and the arbiter goes on, the packets for it going nowhere.
 //!
+//! A write to H failing with ENXIO is H down, not gone: the kernel takes no packet into a
+//! controller whose index is neither up nor initialising, as H's is while the host's stack has
+//! it powered off, and vhci's write returns that error (read-from-code: hci_core.c:2884-2888 in
+//! net/bluetooth, hci_vhci.c:518-530 and 555 in drivers/bluetooth). The packet is dropped,
+//! counted ([`HOST_DOWN`]), the arbiter is told ([`Arbiter::host_down`]), and H's end stays
+//! open, for the host's stack to power H on again.
+//!
 //! A write to an end whose peer closed fails with EPIPE where SIGPIPE is ignored, as the Rust
 //! runtime ignores it in every Rust program.
 
@@ -52,6 +59,10 @@ pub const READ_BYTES: usize = 1 + 4 + 0xffff;
 
 /// The kind counted when H's end closes while A lives.
 pub const HOST_CLOSED: &str = "H's end closed: the host's packets go nowhere";
+
+/// The kind counted for each packet for H dropped because H is down: its write failed with
+/// ENXIO.
+pub const HOST_DOWN: &str = "a packet for H dropped: H is down";
 
 /// The kind counted when G's end closes while A lives: its guest is detached.
 pub const GUEST_CLOSED: &str = "G's end closed: its guest went, and its view resets for the next";
@@ -126,30 +137,14 @@ impl Port {
         self.sent < self.pending.len()
     }
 
-    /// Writes the end's packets until none waits or the end takes no more now: Err where the
-    /// end failed.
+    /// Writes the end's packets until none waits or the end takes no more now ([`write_out`]):
+    /// Err where the end failed.
     fn flush(&mut self, a: &mut Arbiter) -> io::Result<()> {
         let Some(file) = self.file.as_mut() else {
             while a.next_packet(self.end).is_some() {}
             return Ok(());
         };
-        loop {
-            if self.sent >= self.pending.len() {
-                let Some(packet) = a.next_packet(self.end) else {
-                    return Ok(());
-                };
-                self.pending = packet;
-                self.sent = 0;
-            }
-            let rest = self.pending.get(self.sent..).unwrap_or(&[]);
-            match file.write(rest) {
-                Ok(0) => return Err(ErrorKind::WriteZero.into()),
-                Ok(n) => self.sent = self.sent.saturating_add(n),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
+        write_out(a, self.end, file, &mut self.pending, &mut self.sent)
     }
 
     /// One read into `buf`: the bytes read, None where none came now or the end is not open,
@@ -246,6 +241,41 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
             take(a, g, &guests)?;
         }
         a.at(millis(start));
+    }
+}
+
+/// Writes `end`'s packets to `out` until none waits or `out` takes no more now, `pending` the
+/// packet being written and `sent` how much of it went: Err where `out` failed. Where `end` is
+/// H and the write fails with ENXIO, H is down: the packet is dropped, counted, and the arbiter
+/// told, and the writes go on.
+fn write_out(
+    a: &mut Arbiter,
+    end: End,
+    out: &mut impl Write,
+    pending: &mut Vec<u8>,
+    sent: &mut usize,
+) -> io::Result<()> {
+    loop {
+        if *sent >= pending.len() {
+            let Some(packet) = a.next_packet(end) else {
+                return Ok(());
+            };
+            *pending = packet;
+            *sent = 0;
+        }
+        let rest = pending.get(*sent..).unwrap_or(&[]);
+        match out.write(rest) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => *sent = sent.saturating_add(n),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if end == End::Host && e.raw_os_error() == Some(libc::ENXIO) => {
+                *sent = pending.len();
+                a.note(HOST_DOWN);
+                a.host_down();
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
