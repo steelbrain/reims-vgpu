@@ -12,8 +12,8 @@
 //! - its create that waits here ends; one on R is cancelled, and its completion goes to
 //!   neither stack, a link it made being forgotten;
 //! - the host's classic Create Connection that R took and has not completed is cancelled
-//!   ([`Arbiter::classic_effects`]), and its completion goes to neither stack, a link it made
-//!   being forgotten;
+//!   ([`super::classic`]), and its completion goes to neither stack, a link it made being
+//!   forgotten;
 //! - its scan stops; its advertising sets stop and are removed, and the host's legacy
 //!   advertising stops; its entries leave R's filter accept list and resolving list; its
 //!   address resolution goes off; its LE event mask is the default again;
@@ -36,14 +36,11 @@ use reims_vgpu_wireless::bluetooth::h4::{Limits, Splitter};
 use super::le::{CREATE_CANCEL, SET_EVENT_MASK, command};
 use super::scanning::StackScan;
 use super::{Arbiter, End, Stack, Step, Then};
-use crate::claims::take;
 use crate::conn::DEFAULT_MASK;
-use crate::hci::{self, Command, Event};
+use crate::hci::{self, Command};
 
 /// Disconnect.
 const DISCONNECT: u16 = 0x0406;
-/// Create Connection, BR/EDR's.
-const CREATE_CONNECTION: u16 = 0x0405;
 /// Create Connection Cancel.
 const CREATE_CONNECTION_CANCEL: u16 = 0x0408;
 /// Inquiry Cancel.
@@ -70,11 +67,6 @@ const SET_CLEAR: u16 = 0x203d;
 /// The reason a link its stack's Reset ends is disconnected with: Remote Device Terminated
 /// Connection due to Power Off, what the peer of a device powering off hears.
 pub(super) const POWER_OFF: u8 = 0x15;
-
-/// Connection Complete's link type of an ACL link (volume 4, part E, 7.7.3).
-const ACL_LINK: u8 = 0x01;
-/// Connection Complete's link type of a SCO link.
-const SCO_LINK: u8 = 0x00;
 
 /// The kind counted where R refused the Disconnect of a link a stack's Reset ended.
 pub(super) const DISCONNECT_REFUSED: &str = "R refused the Disconnect of a link a Reset ended";
@@ -187,6 +179,7 @@ impl Arbiter {
         }
         *self.scans.get_mut(stack) = StackScan::new(self.config.seen);
         self.rescan();
+        self.classic_reset(stack);
         *self.resets.get_mut(stack) = Some(0);
     }
 
@@ -228,9 +221,8 @@ impl Arbiter {
                 k.reset = true;
                 (CREATE_CANCEL, Vec::new())
             }
-            Phase::Classic if host => {
-                let peer = self.classic_create.take()?;
-                self.classic_cancelled = Some(peer);
+            Phase::Classic => {
+                let peer = self.reset_classic_create(stack)?;
                 (CREATE_CONNECTION_CANCEL, peer.to_vec())
             }
             Phase::SetsOff if self.sets.any_enabled(stack) => (SET_ENABLE, vec![0, 0]),
@@ -287,53 +279,6 @@ impl Arbiter {
     pub(super) fn may_name(&self, stack: Stack, handle: u16) -> bool {
         let forgotten = self.buffers.forgotten(handle) || self.sco.forgotten(handle);
         self.owners.may_name(stack, handle) && !forgotten
-    }
-
-    /// What `step`'s answer changed in the host's classic create: R took the host's Create
-    /// Connection, whose peer is kept until its completion. One is kept at most, a later one
-    /// taking its place; the guest's never reaches R.
-    pub(super) fn classic_effects(&mut self, step: &Step, failed: bool) {
-        let host = step.then == Then::Answer(Stack::Host);
-        if host && !failed && step.command.opcode == CREATE_CONNECTION {
-            self.classic_create = Some(take(&step.command.params));
-        }
-    }
-
-    /// R's Connection Complete (volume 4, part E, 7.7.3: the status, the handle, the peer's
-    /// address, then the link type): an ACL link is one of R's, a SCO link one of its
-    /// synchronous links ([`crate::sco`]), and the host's classic create to the peer has ended.
-    /// Where the host's Reset cancelled that create, or the host resets now, it goes to neither
-    /// stack, and a link it made is forgotten; else it is the host's.
-    pub(super) fn classic_completed(&mut self, event: Event) {
-        let p = &event.params;
-        let success = hci::u8_at(p, 0) == hci::SUCCESS;
-        let handle = hci::handle_at(p, 1);
-        let peer: [u8; 6] = take(p.get(3..).unwrap_or(&[]));
-        let link = success && hci::u8_at(p, 9) == ACL_LINK;
-        let sco = success && hci::u8_at(p, 9) == SCO_LINK;
-        if link {
-            self.opened(handle, false);
-        }
-        if sco {
-            self.sco_opened(handle, self.sco.legacy_air());
-        }
-        if self.classic_create == Some(peer) {
-            self.classic_create = None;
-        }
-        let cancelled = self.classic_cancelled == Some(peer);
-        if cancelled {
-            self.classic_cancelled = None;
-        }
-        if cancelled || self.resetting(Stack::Host) {
-            if link {
-                self.forget(handle, Stack::Host);
-            }
-            if sco {
-                self.sco.forget(handle);
-            }
-            return;
-        }
-        self.send(End::Host, event.h4());
     }
 }
 

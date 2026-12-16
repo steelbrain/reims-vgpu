@@ -1,7 +1,10 @@
 //! The arbiter's part in R's synchronous links ([`crate::sco`]): it follows them from R's
-//! events, and asks R's driver for the USB alternate setting they want as they come and go.
+//! events, asks R's driver for the USB alternate setting they want as they come and go, and
+//! carries their SCO data, which is the host's alone.
 
-use super::{Arbiter, End, Stack};
+use reims_vgpu_wireless::bluetooth::h4;
+
+use super::{Arbiter, End, GUEST_SYNC_DATA, Stack};
 use crate::drv::{self, SWITCH_ALTSETTING};
 use crate::hci::{self, Event};
 use crate::sco::Air;
@@ -23,6 +26,28 @@ pub(super) const SCO_ENDED: &str = "SCO data from H on a link its Reset ended, d
 const AIR_MODE_AT: usize = 16;
 
 impl Arbiter {
+    /// SCO data from `stack`, its packet `bytes` (its kind byte left out): the host's goes to
+    /// R, but on a link its Reset ended; the guest's is dropped.
+    pub(super) fn stack_sco(&mut self, stack: Stack, bytes: &[u8]) {
+        match stack {
+            Stack::Host if self.sco.forgotten(hci::handle_at(bytes, 0)) => {
+                self.counts.note(SCO_ENDED);
+            }
+            Stack::Host => {
+                self.send(End::Real, h4::packet(hci::SCO, bytes));
+            }
+            Stack::Guest => self.counts.note(GUEST_SYNC_DATA),
+        }
+    }
+
+    /// SCO data from R, its packet `bytes`: to the host, but on a link the host's Reset ended,
+    /// which goes to neither stack.
+    pub(super) fn real_sco(&mut self, bytes: &[u8]) {
+        if !self.sco.forgotten(hci::handle_at(bytes, 0)) {
+            self.send(End::Host, h4::packet(hci::SCO, bytes));
+        }
+    }
+
     /// R's Synchronous Connection Complete: a link where it succeeded, the host's, or neither
     /// stack's where the host resets, the link then forgotten.
     pub(super) fn sync_completed(&mut self, event: Event) {
