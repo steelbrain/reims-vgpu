@@ -361,7 +361,10 @@ Data out and has the first boot make it, by EACS:
   sparse) and the auxiliary storage (`aux.pre-eacs`). `pipeline::finish_eacs`, after that boot,
   writes the partition back and puts the two NVRAM entries back into each bank, keeping what the
   guest wrote (the ean storage's keys among it), then removes the copies. The next boot unwraps
-  the D-key, unlocks Data (boot mode `_autounlock`) and goes to Setup Assistant **[measured]**.
+  the D-key and unlocks Data (boot mode `_autounlock`). 27.2.1 (26B131)'s next boot went on to
+  Setup Assistant **[measured, M1 Pro under KVM]**; 27.3 (26C62)'s, under HVF on an M3 Max,
+  stays at the boot screen's bar with nothing drawn on the device, an open bug **[measured, two
+  runs]**.
 - While the ean storage holds only `aptk`, no boot has made the keys yet. Where EACS's request
   is still on Preboot and the restore's macOS LocalPolicy in iSCPreboot (named for NVRAM's
   second policy nonce in `aux.pre-eacs`), the first boot is still to run, and `finish_eacs`

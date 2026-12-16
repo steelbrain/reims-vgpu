@@ -22,9 +22,9 @@ builds the `qemu-system-aarch64` it runs on each of those hosts, beside
 before it is ready: macOS makes its Data volume at its first boot and
 resets the VM. reims-ctl runs that boot with `-no-reboot` and a second QMP
 socket, waits there for QEMU's SHUTDOWN at the reset, and starts the VM
-again, which first makes it bootable for Setup Assistant, or, where that
-boot failed or left its request for the Data volume behind, readies it for
-one more first boot (`crates/reims-ctl/src/first_boot.rs`,
+again, which first finishes it so that its next boot unlocks the Data
+volume, or, where that boot failed or left its request for the Data volume
+behind, readies it for one more first boot (`crates/reims-ctl/src/first_boot.rs`,
 `crates/reims-restore/docs/design.md`, "The Data volume, by EACS").
 
 No test runs QEMU, so a VM boot is the only check of QEMU's side of the

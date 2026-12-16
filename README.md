@@ -162,7 +162,7 @@ but building from source with `scripts/install-ctl.sh` is still the supported wa
    Apple offers only the current macOS to download, so an older one needs an IPSW you have. The
    download is kept for your next VM. The VM's first start makes macOS's Data volume (about two
    minutes on an Apple silicon Mac, far longer on an x86-64 host), then restarts the VM on its
-   own and goes on to Setup Assistant. Keep `reims-ctl start` (or the interface) open until then;
+   own to finish it. Keep `reims-ctl start` (or the interface) open until then;
    if it's closed first, `reims-ctl start` finishes the VM the next time.
 
 ### Day to day
