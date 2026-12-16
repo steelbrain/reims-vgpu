@@ -281,6 +281,12 @@ pub fn put_back_policy_entries(aux: &mut [u8], restored: &[u8]) -> Result<()> {
 /// completed leaves none **[measured, 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1, M3 Max under
 /// HVF]**.
 pub fn recovery_boot_mode(aux: &[u8]) -> bool {
+    system_value(aux, "recovery-boot-mode").is_some()
+}
+
+/// The value of `key` in the `system` partition of the newest valid NVRAM bank of `aux`, unescaped;
+/// `None` where that bank has no such entry, or `aux` no valid bank.
+pub fn system_value(aux: &[u8], key: &str) -> Option<Vec<u8>> {
     (0..2)
         .filter_map(|i| {
             let b = aux.get(NVRAM_AT + i * BANK..NVRAM_AT + (i + 1) * BANK)?;
@@ -289,12 +295,13 @@ pub fn recovery_boot_mode(aux: &[u8]) -> bool {
                 read_bank(b)?,
             ))
         })
-        .max_by_key(|(g, _)| *g)
-        .is_some_and(|(_, parts)| {
-            parts
-                .iter()
-                .any(|(n, e)| n == "system" && e.iter().any(|(k, _)| k == "recovery-boot-mode"))
-        })
+        .max_by_key(|(g, _)| *g)?
+        .1
+        .into_iter()
+        .filter(|(n, _)| n == "system")
+        .flat_map(|(_, e)| e)
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
 }
 
 /// Adds `key=value` to the `system` partition of bank `i` (0 the newer of a restore's) of `aux`

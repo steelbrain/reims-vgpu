@@ -959,8 +959,185 @@ mod tests {
         b
     }
 
-    /// A finished restore for EACS, of the tests' own bytes: the disk's table, two marks in the
-    /// iBoot system container and one in the main container, and the auxiliary storage.
+    /// A volume of a container the tests form: its name, role, volume group (zero for none) and
+    /// whether it is the group's System volume, and its tree: each path with `None` for a
+    /// directory, or a file's bytes.
+    struct Vol {
+        name: &'static str,
+        role: u16,
+        group: Uuid,
+        system: bool,
+        items: Vec<(String, Option<Vec<u8>>)>,
+    }
+
+    /// Forms a container of `vols` over `part` of `disk`, and writes each file's bytes where the
+    /// container places them.
+    fn write_container(disk: &Path, part: &crate::gpt::Partition, vols: Vec<Vol>) {
+        use reims_apfs::write::{self as w, fsbuild};
+        let mut files = Vec::new();
+        let defs: Vec<_> = vols
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let items: Vec<fsbuild::Item> = v
+                    .items
+                    .iter()
+                    .map(|(path, bytes)| fsbuild::Item {
+                        path: path.clone(),
+                        kind: match bytes {
+                            None => fsbuild::Kind::Dir,
+                            Some(b) => fsbuild::Kind::File {
+                                len: b.len() as u64,
+                            },
+                        },
+                        mode: 0o755,
+                        uid: 0,
+                        gid: 0,
+                        bsd_flags: 0,
+                        xattrs: Vec::new(),
+                    })
+                    .collect();
+                let built = fsbuild::build(&items, true, w::FORMAT_TIME).unwrap();
+                files.push(
+                    built
+                        .stream_items
+                        .iter()
+                        .map(|k| v.items[*k].1.clone().unwrap())
+                        .collect::<Vec<_>>(),
+                );
+                let mut def = w::VolumeDef::of(v.name, [i as u8 + 1; 16], v.role, built);
+                def.system = v.system;
+                def.group = *v.group.as_bytes();
+                def
+            })
+            .collect();
+        let block = w::geometry::BLOCK_SIZE;
+        let formed = w::container(
+            part.len() / block,
+            [9; 16],
+            w::FORMAT_TIME,
+            w::key_os_version("26B131").unwrap(),
+            defs,
+        )
+        .unwrap();
+        let base = part.offset();
+        for (addr, b) in &formed.blocks {
+            write_at(disk, base + addr * block, b);
+        }
+        for (firsts, bytes) in formed.stream_blocks.iter().zip(&files) {
+            for (first, b) in firsts.iter().zip(bytes) {
+                write_at(disk, base + first * block, b);
+            }
+        }
+    }
+
+    /// The restore's macOS LocalPolicy's path in iSCPreboot, for NVRAM `n`.
+    fn policy_path(n: &Nvram) -> String {
+        format!(
+            "{}/LocalPolicy/{}",
+            n.group.to_string().to_uppercase(),
+            policy::file_name(n.local_policy_nonce(), policy::Kind::MacOs)
+        )
+    }
+
+    /// An iBoot system container of the tests' own at `t`'s first partition of `disk`: its
+    /// iSCPreboot holds the volume group's macOS LocalPolicy for NVRAM `n`, as the restore writes
+    /// it, where `policy`; where not, no directory of the group, as a 27.2.1 first boot's EACS
+    /// leaves it **[measured]**.
+    fn write_isc(disk: &Path, t: &Table, n: &Nvram, policy: bool) {
+        use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
+        let g = n.group.to_string().to_uppercase();
+        let items = if policy {
+            vec![
+                (g.clone(), None),
+                (format!("{g}/LocalPolicy"), None),
+                (policy_path(n), Some(b"the restore's policy".to_vec())),
+            ]
+        } else {
+            Vec::new()
+        };
+        write_container(
+            disk,
+            t.isc(),
+            vec![Vol {
+                name: "iSCPreboot",
+                role: ROLE_PREBOOT,
+                group: Uuid::nil(),
+                system: false,
+                items,
+            }],
+        );
+    }
+
+    /// A main container of the tests' own at `t`'s main partition of `disk`: a System volume in
+    /// volume group `group`, a Preboot volume holding the group's `var/db`, with EACS's request in
+    /// it where `request`, and the group's Data volume where `data`.
+    fn write_main(disk: &Path, t: &Table, group: Uuid, request: bool, data: bool) {
+        use reims_apfs::ondisk::apfs::{ROLE_DATA, ROLE_PREBOOT, ROLE_SYSTEM};
+        let g = group.to_string().to_uppercase();
+        let mut preboot = vec![
+            (g.clone(), None),
+            (format!("{g}/var"), None),
+            (format!("{g}/var/db"), None),
+        ];
+        if request {
+            preboot.push((
+                format!("{g}/{}", plan::EACS_COOKIE),
+                Some(plan::eacs_cookie(group, t.main().guid).to_vec()),
+            ));
+        }
+        let mut vols = vec![
+            Vol {
+                name: "Macintosh HD",
+                role: ROLE_SYSTEM,
+                group,
+                system: true,
+                items: Vec::new(),
+            },
+            Vol {
+                name: "Preboot",
+                role: ROLE_PREBOOT,
+                group: Uuid::nil(),
+                system: false,
+                items: preboot,
+            },
+        ];
+        if data {
+            vols.push(Vol {
+                name: "Macintosh HD - Data",
+                role: ROLE_DATA,
+                group,
+                system: false,
+                items: Vec::new(),
+            });
+        }
+        write_container(disk, t.main(), vols);
+    }
+
+    /// The CRC-32 of `len` bytes of `p` at `at`.
+    fn crc_at(p: &Path, at: u64, len: u64) -> u32 {
+        use reims_apfs::file_at::FileAt as _;
+        let f = File::open(p).unwrap();
+        let mut h = crc32fast::Hasher::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut done = 0;
+        while done < len {
+            let n = buf.len().min(usize::try_from(len - done).unwrap_or(usize::MAX));
+            f.read_exact_at(&mut buf[..n], at + done).unwrap();
+            h.update(&buf[..n]);
+            done += n as u64;
+        }
+        h.finalize()
+    }
+
+    /// The CRC-32 of the disk's iBoot system container's partition in `d`.
+    fn isc_crc(d: &Path, t: &Table) -> u32 {
+        crc_at(&d.join(DISK), t.isc().offset(), t.isc().len())
+    }
+
+    /// A finished restore for EACS, of the tests' own containers: the disk's table, an iBoot
+    /// system container holding the macOS LocalPolicy, a main container holding EACS's request,
+    /// and the auxiliary storage.
     fn restored_for_eacs() -> (PathBuf, Table, Nvram, Vec<u8>) {
         let d = temp_dir();
         let table = Table::layout(MIN_DISK).unwrap();
@@ -969,9 +1146,6 @@ mod tests {
         table
             .write(&mut OpenOptions::new().write(true).open(f.part(DISK)).unwrap())
             .unwrap();
-        let isc = table.isc();
-        write_at(&f.part(DISK), isc.offset() + 0x1000, b"the restore's iSC");
-        write_at(&f.part(DISK), isc.offset() + isc.len() - 0x1000, b"its end");
         let n = Nvram {
             policy_nonces: [
                 [0x11; 16], [0x22; 16], [3; 16], [4; 16], [5; 16], [6; 16], [7; 16],
@@ -979,7 +1153,8 @@ mod tests {
             container: table.main().guid,
             group: Uuid::from_u128(0xbf30_4653),
         };
-        write_main(&f.part(DISK), &table, n.group, true);
+        write_isc(&f.part(DISK), &table, &n, true);
+        write_main(&f.part(DISK), &table, n.group, true, false);
         let a = aux::trimmed(&n, b"a ticket of the tests' own").unwrap();
         std::fs::write(f.part(AUX_TRIMMED), &a).unwrap();
         f.keep_for_eacs(&table).unwrap();
@@ -987,85 +1162,29 @@ mod tests {
         (d, table, n, a)
     }
 
-    /// A main container of the tests' own at `t`'s main partition of `disk`: a System volume in
-    /// volume group `group`, and a Preboot volume holding the group's `var/db`, with EACS's
-    /// request in it where `request`.
-    fn write_main(disk: &Path, t: &Table, group: Uuid, request: bool) {
-        use reims_apfs::ondisk::apfs::{ROLE_PREBOOT, ROLE_SYSTEM};
-        use reims_apfs::write::{self as w, fsbuild};
-        let item = |path: String, kind| fsbuild::Item {
-            path,
-            kind,
-            mode: 0o755,
-            uid: 0,
-            gid: 0,
-            bsd_flags: 0,
-            xattrs: Vec::new(),
-        };
-        let g = group.to_string().to_uppercase();
-        let mut items = vec![
-            item(g.clone(), fsbuild::Kind::Dir),
-            item(format!("{g}/var"), fsbuild::Kind::Dir),
-            item(format!("{g}/var/db"), fsbuild::Kind::Dir),
-        ];
-        let cookie = plan::eacs_cookie(group, t.main().guid);
-        if request {
-            items.push(item(
-                format!("{g}/{}", plan::EACS_COOKIE),
-                fsbuild::Kind::File {
-                    len: cookie.len() as u64,
-                },
-            ));
-        }
-        let mut system = w::VolumeDef::of(
-            "Macintosh HD",
-            [1; 16],
-            ROLE_SYSTEM,
-            fsbuild::build(&[], true, w::FORMAT_TIME).unwrap(),
-        );
-        system.system = true;
-        system.group = *group.as_bytes();
-        let preboot = w::VolumeDef::of(
-            "Preboot",
-            [2; 16],
-            ROLE_PREBOOT,
-            fsbuild::build(&items, true, w::FORMAT_TIME).unwrap(),
-        );
-        let block = w::geometry::BLOCK_SIZE;
-        let formed = w::container(
-            t.main().len() / block,
-            [3; 16],
-            w::FORMAT_TIME,
-            w::key_os_version("26B131").unwrap(),
-            vec![system, preboot],
-        )
-        .unwrap();
-        let base = t.main().offset();
-        for (addr, b) in &formed.blocks {
-            write_at(disk, base + addr * block, b);
-        }
-        for first in &formed.stream_blocks[1] {
-            write_at(disk, base + first * block, &cookie);
-        }
-    }
-
-    /// What a guest's EACS boot leaves, as far as finishing reads it: other bytes in the iBoot
-    /// system container, the main container without EACS's request, the keystore's entries
-    /// counted in the ean storage, and NVRAM's policy nonces not the restore's.
-    fn boot_by_eacs(d: &Path, t: &Table, n: &Nvram) {
-        let isc = t.isc();
-        let disk = d.join(DISK);
-        write_at(&disk, isc.offset() + 0x1000, &[0; 17]);
-        write_at(&disk, isc.offset() + 0x20_0000, b"the guest's iSC");
-        write_main(&disk, t, n.group, false);
+    /// The guest's auxiliary storage after a boot: NVRAM's policy nonces not the restore's, and
+    /// `entries` entries counted in the ean storage (1, the restore's `aptk`, before the
+    /// keystore makes its keys).
+    fn guest_aux(d: &Path, n: &Nvram, entries: u32) {
         let mut other = n.clone();
         other.policy_nonces[1] = [0x99; 16];
         let mut a = aux::trimmed(&other, b"a ticket of the tests' own").unwrap();
         let e = &mut a[aux::EAN_AT..aux::EAN_AT + 0x1000];
-        e[8..12].copy_from_slice(&3u32.to_le_bytes());
+        e[8..12].copy_from_slice(&entries.to_le_bytes());
         let crc = crc32fast::hash(&e[..0xffc]);
         e[0xffc..].copy_from_slice(&crc.to_le_bytes());
         std::fs::write(d.join(AUX_TRIMMED), &a).unwrap();
+    }
+
+    /// What a guest's EACS boot leaves, as far as finishing reads it: the iBoot system container
+    /// without the group's directory, the main container with the group's Data volume and
+    /// without EACS's request, the keystore's entries counted in the ean storage, and NVRAM's
+    /// policy nonces not the restore's.
+    fn boot_by_eacs(d: &Path, t: &Table, n: &Nvram) {
+        let disk = d.join(DISK);
+        write_isc(&disk, t, n, false);
+        write_main(&disk, t, n.group, false, true);
+        guest_aux(d, n, 3);
     }
 
     #[test]
@@ -1083,7 +1202,7 @@ mod tests {
         }
         let isc = std::fs::metadata(d.join(EACS_ISC)).unwrap();
         assert_eq!(isc.len(), t.isc().len());
-        assert_eq!(read_at(&d.join(EACS_ISC), 0x1000, 17), b"the restore's iSC");
+        assert_eq!(crc_at(&d.join(EACS_ISC), 0, isc.len()), isc_crc(&d, &t));
         assert_eq!(std::fs::read(d.join(EACS_AUX)).unwrap(), a);
         assert!(check_dir(&d).is_err());
         std::fs::remove_dir_all(&d).unwrap();
@@ -1092,25 +1211,17 @@ mod tests {
     #[test]
     fn finishing_eacs_puts_the_restores_isc_and_nonces_back() {
         let (d, t, n, _) = restored_for_eacs();
+        let restored_isc = isc_crc(&d, &t);
         boot_by_eacs(&d, &t, &n);
+        assert_ne!(isc_crc(&d, &t), restored_isc);
         std::fs::write(d.join(EACS_DISK), b"the restored disk").unwrap();
         std::fs::write(d.join(EACS_TRIES), b"1\n").unwrap();
         std::fs::write(d.join(EACS_AGAIN), b"1\n").unwrap();
-        let main = read_at(&d.join(DISK), t.main().offset(), 0x1_0000);
+        let main = crc_at(&d.join(DISK), t.main().offset(), 0x100_0000);
         finish_eacs(&d).unwrap();
-        let disk = d.join(DISK);
-        let isc = t.isc();
+        assert_eq!(isc_crc(&d, &t), restored_isc);
         assert_eq!(
-            read_at(&disk, isc.offset() + 0x1000, 17),
-            b"the restore's iSC"
-        );
-        assert_eq!(read_at(&disk, isc.offset() + 0x20_0000, 15), [0; 15]);
-        assert_eq!(
-            read_at(&disk, isc.offset() + isc.len() - 0x1000, 7),
-            b"its end"
-        );
-        assert_eq!(
-            read_at(&disk, t.main().offset(), 0x1_0000),
+            crc_at(&d.join(DISK), t.main().offset(), 0x100_0000),
             main,
             "the main container stays as the guest left it"
         );
@@ -1144,13 +1255,11 @@ mod tests {
     #[test]
     fn finishing_eacs_waits_for_the_guests_keys() {
         let (d, t, _, a) = restored_for_eacs();
+        let restored_isc = isc_crc(&d, &t);
         let e = finish_eacs(&d).unwrap_err().to_string();
         assert!(e.contains("hasn't made its keys"), "{e}");
         assert_eq!(std::fs::read(d.join(AUX_TRIMMED)).unwrap(), a);
-        assert_eq!(
-            read_at(&d.join(DISK), t.isc().offset() + 0x1000, 17),
-            b"the restore's iSC"
-        );
+        assert_eq!(isc_crc(&d, &t), restored_isc);
         assert!(d.join(EACS_ISC).exists() && d.join(EACS_AUX).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -1162,7 +1271,7 @@ mod tests {
         let mut a = std::fs::read(d.join(AUX_TRIMMED)).unwrap();
         aux::add_system_entry(&mut a, 0, "recovery-boot-mode", b"the guest's");
         std::fs::write(d.join(AUX_TRIMMED), &a).unwrap();
-        let main = read_at(&d.join(DISK), t.main().offset(), 0x1_0000);
+        let main = crc_at(&d.join(DISK), t.main().offset(), 0x100_0000);
         let e = finish_eacs(&d).unwrap_err().to_string();
         assert!(e.contains("failed to make its Data volume"), "{e}");
         assert_eq!(
@@ -1170,7 +1279,7 @@ mod tests {
             a,
             "left as it is"
         );
-        assert_eq!(read_at(&d.join(DISK), t.main().offset(), 0x1_0000), main);
+        assert_eq!(crc_at(&d.join(DISK), t.main().offset(), 0x100_0000), main);
         assert!(d.join(EACS_ISC).exists() && d.join(EACS_AUX).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -1196,17 +1305,15 @@ mod tests {
     #[test]
     fn finishing_eacs_after_a_boot_that_left_its_request_readies_another() {
         let (d, t, n, _) = restored_for_eacs();
+        let restored_isc = isc_crc(&d, &t);
         std::fs::write(d.join(EACS_DISK), b"the restored disk").unwrap();
         for k in 1..EACS_MAX_TRIES {
             boot_by_eacs(&d, &t, &n);
-            write_main(&d.join(DISK), &t, n.group, true);
+            write_main(&d.join(DISK), &t, n.group, true, true);
             let e = finish_eacs(&d).unwrap_err().to_string();
             assert!(e.contains("left the request for it on Preboot"), "{e}");
             assert!(e.contains(&format!("try {k} of {EACS_MAX_TRIES}")), "{e}");
-            assert_eq!(
-                read_at(&d.join(DISK), t.isc().offset() + 0x1000, 17),
-                b"the restore's iSC"
-            );
+            assert_eq!(isc_crc(&d, &t), restored_isc);
             let a = std::fs::read(d.join(AUX_TRIMMED)).unwrap();
             assert_eq!(aux::ean_entries(&a[aux::EAN_AT..]), Some(3));
             let parts = aux::read_bank(&a[aux::NVRAM_AT..aux::NVRAM_AT + 0x8_0000]).unwrap();
@@ -1237,7 +1344,8 @@ mod tests {
     fn finishing_eacs_gives_up_when_every_boot_leaves_its_request() {
         let (d, t, n, _) = restored_for_eacs();
         boot_by_eacs(&d, &t, &n);
-        write_main(&d.join(DISK), &t, n.group, true);
+        write_main(&d.join(DISK), &t, n.group, true, true);
+        let guests_isc = isc_crc(&d, &t);
         let k = EACS_MAX_TRIES - 1;
         std::fs::write(d.join(EACS_AGAIN), format!("{k}\n")).unwrap();
         let a = std::fs::read(d.join(AUX_TRIMMED)).unwrap();
@@ -1248,9 +1356,58 @@ mod tests {
             a,
             "left as it is"
         );
+        assert_eq!(isc_crc(&d, &t), guests_isc, "left as it is");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A first boot cut short (a power-off, a crash) after EACS deleted the restore's macOS
+    /// LocalPolicy, or the group's directory on Preboot with its request, and before the
+    /// keystore made its keys: no boot can make them now, as each stops in Ambrosia without the
+    /// policy or doesn't run EACS without the request, so finishing puts the VM back as the
+    /// restore left it for one more first boot, and counts it.
+    #[test]
+    fn finishing_eacs_after_a_first_boot_cut_short_starts_the_vm_again() {
+        for policy_left in [false, true] {
+            let (d, t, n, a) = restored_for_eacs();
+            std::fs::write(d.join(EACS_DISK), b"the restored disk").unwrap();
+            if policy_left {
+                write_main(&d.join(DISK), &t, n.group, false, false);
+            } else {
+                write_isc(&d.join(DISK), &t, &n, false);
+            }
+            guest_aux(&d, &n, 1);
+            let _ = finish_eacs(&d);
+            assert_eq!(
+                std::fs::read(d.join(DISK)).unwrap(),
+                b"the restored disk",
+                "policy left: {policy_left}"
+            );
+            assert_eq!(std::fs::read(d.join(AUX_TRIMMED)).unwrap(), a);
+            assert_eq!(
+                std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(),
+                "1\n"
+            );
+            for f in [EACS_ISC, EACS_AUX, EACS_DISK] {
+                assert!(d.join(f).is_file(), "{f} is kept for the next boot");
+            }
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    /// A first boot cut short after the keystore made its keys and EACS deleted its request,
+    /// before it made the Data volume: the VM is not ready, and finishing puts it back as the
+    /// restore left it for one more first boot rather than readying a VM with no Data volume.
+    #[test]
+    fn finishing_eacs_needs_the_data_volume_the_boot_made() {
+        let (d, t, n, _) = restored_for_eacs();
+        std::fs::write(d.join(EACS_DISK), b"the restored disk").unwrap();
+        boot_by_eacs(&d, &t, &n);
+        write_main(&d.join(DISK), &t, n.group, false, false);
+        let _ = finish_eacs(&d);
+        assert_eq!(std::fs::read(d.join(DISK)).unwrap(), b"the restored disk");
         assert_eq!(
-            read_at(&d.join(DISK), t.isc().offset() + 0x1000, 17),
-            [0; 17]
+            std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(),
+            "1\n"
         );
         std::fs::remove_dir_all(&d).unwrap();
     }
