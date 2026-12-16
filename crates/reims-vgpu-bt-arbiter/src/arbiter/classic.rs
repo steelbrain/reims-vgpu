@@ -5,7 +5,9 @@
 //!   offered to, or the host for a link R made with neither (the host's suspend filter's own
 //!   accept). The guest's links' handles are given to it through [`crate::owners`], as its LE
 //!   links' are, so every command, event and packet naming one goes by its owner; a link's
-//!   Disconnection Complete frees its peer's entry.
+//!   Disconnection Complete frees its peer's entry. The entry also says whether the link came
+//!   from its owner's own create, and whether it uses a key the guest and the host share
+//!   ([`super::bridge`]).
 //! - **Creates.** A stack's Create Connection is answered with Command Status at once and waits
 //!   for R, which has one classic create at a time, the host's first. R's Connection Complete
 //!   for it goes to the stack that made it, the link then being that stack's; R's refusal of
@@ -173,6 +175,27 @@ struct Peer {
     owner: Stack,
     /// What it is.
     link: Link,
+    /// Whether its link came from its owner's own create.
+    created: bool,
+    /// Whether its link uses a key the guest and the host share ([`super::bridge`]).
+    bridged: bool,
+}
+
+impl Peer {
+    /// `owner`'s `link`, from no create of its own and on no shared key.
+    fn new(owner: Stack, link: Link) -> Peer {
+        Peer {
+            owner,
+            link,
+            created: false,
+            bridged: false,
+        }
+    }
+
+    /// Whether it is R's ACL link.
+    fn linked(self) -> bool {
+        matches!(self.link, Link::Linked(_))
+    }
 }
 
 /// A peer's link, or what makes it.
@@ -382,10 +405,7 @@ impl Arbiter {
         if self.peer_owner(peer).is_some() {
             return self.reply(stack, op, hci::ACL_EXISTS);
         }
-        let entry = Peer {
-            owner: stack,
-            link: Link::Creating,
-        };
+        let entry = Peer::new(stack, Link::Creating);
         if self.classic.peers.insert(peer, entry).is_err() {
             return self.refuse(stack, op, hci::COMMAND_DISALLOWED, PEERS_FULL);
         }
@@ -596,7 +616,7 @@ impl Arbiter {
             _ => Stack::Host,
         };
         match made {
-            Some(h) => self.peer_linked(peer, owner, h),
+            Some(h) => self.peer_linked(peer, owner, h, false),
             None => self.offer_gone(peer, owner),
         }
         if self.resetting(owner) {
@@ -629,26 +649,47 @@ impl Arbiter {
     }
 
     /// `stack`'s create toward `peer` ended, with a link on `made` where R made one: the link is
-    /// the stack's; else the peer has none.
+    /// the stack's, from its own create; else the peer has none.
     fn create_ended(&mut self, peer: [u8; 6], stack: Stack, made: Option<u16>) {
         match made {
-            Some(handle) => self.peer_linked(peer, stack, handle),
+            Some(handle) => self.peer_linked(peer, stack, handle, true),
             None => self.create_gone(peer, stack),
         }
     }
 
-    /// `peer`'s link on `handle` is `stack`'s, its handle given to the guest where it is the
-    /// guest's.
-    fn peer_linked(&mut self, peer: [u8; 6], stack: Stack, handle: u16) {
+    /// `peer`'s link on `handle` is `stack`'s, from its own create where `created` says, its
+    /// handle given to the guest where it is the guest's; `stack` holds a link to the peer
+    /// now, for the bridge ([`Arbiter::link_held`]).
+    fn peer_linked(&mut self, peer: [u8; 6], stack: Stack, handle: u16, created: bool) {
         if stack == Stack::Guest && self.owners.give(handle, stack).is_err() {
             self.counts.note(HANDLE_NOT_GIVEN);
         }
         let entry = Peer {
-            owner: stack,
-            link: Link::Linked(handle),
+            created,
+            ..Peer::new(stack, Link::Linked(handle))
         };
         if self.classic.peers.insert(peer, entry).is_err() {
             self.counts.note(LINK_NOT_KEPT);
+        }
+        self.link_held(peer, stack);
+    }
+
+    /// Whether the guest's link to `peer` came from its own create.
+    pub(super) fn guest_created(&self, peer: [u8; 6]) -> bool {
+        let entry = self.classic.peers.get(&peer);
+        entry.is_some_and(|p| p.owner == Stack::Guest && p.created && p.linked())
+    }
+
+    /// Whether `peer`'s link uses a key the guest and the host share.
+    pub(super) fn peer_bridged(&self, peer: [u8; 6]) -> bool {
+        self.classic.peers.get(&peer).is_some_and(|p| p.bridged)
+    }
+
+    /// The guest's link to `peer` uses a key the guest and the host share now.
+    pub(super) fn bridge_link(&mut self, peer: [u8; 6]) {
+        let entry = self.classic.peers.get_mut(&peer);
+        if let Some(p) = entry.filter(|p| p.owner == Stack::Guest && p.linked()) {
+            p.bridged = true;
         }
     }
 
@@ -686,10 +727,7 @@ impl Arbiter {
     pub(super) fn offer_to(&mut self, to: Stack, peer: [u8; 6], event: Event) {
         let peers = self.classic.peers.iter();
         let offers = peers.filter(|(_, p)| p.link.offer()).count();
-        let entry = Peer {
-            owner: to,
-            link: Link::Offered,
-        };
+        let entry = Peer::new(to, Link::Offered);
         let kept = offers < MAX_OFFERS && self.classic.peers.insert(peer, entry).is_ok();
         if !kept {
             match to {
@@ -704,10 +742,7 @@ impl Arbiter {
     /// R's Connection Complete for the reject, and no event about the peer goes to a stack
     /// meanwhile. Where the peers table has no room, the completion goes to the host.
     pub(super) fn refuse_peer(&mut self, peer: [u8; 6]) {
-        let entry = Peer {
-            owner: Stack::Host,
-            link: Link::Refused,
-        };
+        let entry = Peer::new(Stack::Host, Link::Refused);
         let _ = self.classic.peers.insert(peer, entry);
     }
 
@@ -739,11 +774,8 @@ impl Arbiter {
     /// `stack`'s create toward `peer` ended without a link: the peer's entry goes where it is
     /// that create's, and stays where it is a link, or a request offered to the stack.
     fn create_gone(&mut self, peer: [u8; 6], stack: Stack) {
-        let creating = Peer {
-            owner: stack,
-            link: Link::Creating,
-        };
-        if self.classic.peers.get(&peer) == Some(&creating) {
+        let entry = self.classic.peers.get(&peer);
+        if entry.is_some_and(|p| p.owner == stack && p.link == Link::Creating) {
             self.classic.peers.remove(&peer);
         }
     }

@@ -33,14 +33,14 @@
 //! write and its pause, a few steps, besides R's one in flight. A plan's last steps, which put
 //! back what it paused, go onto R even where an earlier step failed.
 //!
-//! BR/EDR is kept by modules of its own: whose each classic link is ([`classic`]), who an
-//! inbound link is for and whose each peer's key is ([`pairing`]), R's single-valued state
-//! ([`bredr_state`]), and inquiry and remote names ([`inquiry`]). The arbiter calls them at
-//! fixed points, the hooks: a guest's command of the host's state is refused unless one of them
-//! takes it ([`guest_may_bredr`]); a stack's command is planned by them before LE's
-//! ([`Arbiter::plan_bredr`]); they hear each step's answer, each event of R's routed no other
-//! way, the time, each classic create's or accept's start and end, and each link's end; and the
-//! packets for a stack pass its event masks ([`Arbiter::send`]).
+//! BR/EDR is kept by modules of its own: whose each classic link is ([`classic`]), who an inbound
+//! link is for and whose each peer's key is ([`pairing`]), the key the guest and the host share for
+//! a peer ([`bridge`]), R's single-valued state ([`bredr_state`]), and inquiry and remote names
+//! ([`inquiry`]). The arbiter calls them at fixed points, the hooks: a guest's command of the
+//! host's state is refused unless one of them takes it ([`guest_may_bredr`]); a stack's command is
+//! planned by them before LE's ([`Arbiter::plan_bredr`]); they hear each step's answer, each event
+//! of R's routed no other way, the time, each classic create's or accept's start and end, and each
+//! link's end; and the packets for a stack pass its event masks ([`Arbiter::send`]).
 //!
 //! Time is the caller's: [`Arbiter::at`] tells the arbiter the time, and
 //! [`Arbiter::deadline`] says when it next needs to be told.
@@ -64,6 +64,7 @@ use crate::scan;
 use crate::sco::Sco;
 
 mod bredr_state;
+mod bridge;
 mod classic;
 mod holding;
 mod inquiry;
@@ -189,10 +190,11 @@ pub const SCRIPT_STEPS: usize = MAX_LIST + 18;
 /// for the other stack, and of the guest's classic create for the host's ([`classic`]); after
 /// the guest's create, the host's random address, the hold's end and its legacy advertising put
 /// back; R's scan made again (three); one for each of BR/EDR's state modules ([`bredr_state`],
-/// [`inquiry`]), which may each keep one queued; and a reject of R's connection request and a
-/// negative reply for a refused pairing ([`pairing`]). A step past them is dropped and counted,
-/// but for a hold's end, which is done at once.
-pub const OWN_STEPS: usize = 14;
+/// [`inquiry`]), which may each keep one queued; a reject of R's connection request and a
+/// negative reply for a refused pairing ([`pairing`]); and the key bridge's link key reply and
+/// its authentication request after a refused key ([`bridge`]). A step past them is dropped
+/// and counted, but for a hold's end, which is done at once.
+pub const OWN_STEPS: usize = 16;
 
 /// How long the host's create waits behind the guest's before the arbiter cancels the guest's
 /// and makes it again after the host's: 1 second, which keeps the host's reconnection of a
@@ -553,6 +555,8 @@ pub struct Arbiter {
     inquiry: inquiry::Inquiry,
     /// The probes of H's keys, the guests' pairings and whose each peer's key is ([`pairing`]).
     pairing: pairing::Pairing,
+    /// The key bridge's random bytes ([`bridge`]).
+    bridge: bridge::Bridge,
     /// Advertising Set Terminated's that came before their connection's completion, by
     /// handle: at most one for each of R's sets.
     ended_first: Table<u16, (Stack, u8)>,
@@ -634,6 +638,7 @@ impl Arbiter {
             bredr: bredr_state::BredrState::default(),
             inquiry: inquiry::Inquiry::default(),
             pairing: pairing::Pairing::new(),
+            bridge: bridge::Bridge::new(),
         };
         if !a.send(End::Real, ask) {
             a.refuse_r("R's queue had no room for the arbiter's init");
@@ -857,8 +862,8 @@ impl Arbiter {
         }
     }
 
-    /// A command from a stack: refused at once by its class, or queued for R or for the
-    /// arbiter's own answer.
+    /// A command from a stack: refused at once by its class or by the key bridge, taken by the
+    /// key bridge, or queued for R or for the arbiter's own answer.
     fn command(&mut self, stack: Stack, command: Command) {
         if stack == Stack::Host && self.probe_answered(&command) {
             return;
@@ -918,14 +923,19 @@ impl Arbiter {
             Class::HostOwned => (stack == Stack::Guest && !guest_may_bredr(opcode))
                 .then_some((hci::COMMAND_DISALLOWED, HOST_STATE)),
         };
+        let refusal = refusal.or_else(|| self.bridge_refusal(stack, &command));
         if let Some((status, kind)) = refusal {
             self.counts.note(kind);
             self.send(stack.end(), hci::refusal_of(&command, status));
             return;
         }
-        if stack == Stack::Guest {
-            self.guest_replied(&command);
-        }
+        let command = match stack {
+            Stack::Host => command,
+            Stack::Guest => match self.guest_replied(command) {
+                Some(command) => command,
+                None => return,
+            },
+        };
         if self.queued.get_mut(stack).push(command).is_err() {
             self.counts.note(match stack {
                 Stack::Host => "a command from H past its credit, refused",

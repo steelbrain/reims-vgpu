@@ -3,9 +3,10 @@
 //! state file and saves there when it changes ([`Records::from_bytes`], [`Records::to_bytes`]);
 //! the arbiter reads and writes no file.
 //!
-//! It keeps no address and no key: every guest identity, peer and key is kept as a keyed 64-bit
-//! hash (SipHash-2-4, under a key made once from the runner's random bytes and kept with the
-//! records), which is enough to find a peer again and to see a key change.
+//! It keeps no address, and no key but the shared ones below: every guest identity, peer and
+//! key is kept as a keyed 64-bit hash (SipHash-2-4, under a key made once from the runner's
+//! random bytes and kept with the records), which is enough to find a peer again and to see a
+//! key change.
 //!
 //! - **The guests' claims.** For each guest identity (the address its controller model names,
 //!   [`HELLO`](reims_vgpu_wireless::bluetooth::sharing::HELLO)), the peers whose current key is
@@ -14,8 +15,15 @@
 //!   guest's forgetting the peer, another guest's pairing with it or the host's ends it.
 //! - **The host's keys.** For each peer the host was seen to hold a key for, by the probe or by
 //!   its own pairing, that key, so that a host pairing made where the arbiter did not see it
-//!   shows as a changed key.
+//!   shows as a changed key, and the key's type where its pairing showed it.
+//! - **The shared keys.** For each guest identity and peer whose one key the guest and the host
+//!   both use, the bridge's ([`crate::arbiter`]'s module `bridge`): the key itself, its type,
+//!   the stand-in the guest holds for it where the bridge gave it one, the host's key's hash
+//!   when the key was last the host's, and the side that last held a link to the peer. These
+//!   keys are the one part kept whole, as the bridge gives them to R: the runner keeps the
+//!   records' bytes in a file only the service reads.
 
+use crate::arbiter::Stack;
 use crate::bounded::Table;
 
 /// The most guest identities kept: one for each VM on the host that used classic Bluetooth
@@ -31,6 +39,10 @@ pub const MAX_PEERS: usize = 64;
 /// the toggle saw). Past it, the oldest is dropped.
 pub const MAX_HOST_KEYS: usize = 256;
 
+/// The most shared keys kept (INFERRED: as [`MAX_PEERS`]). Past it, the one made or used
+/// longest ago is dropped.
+pub const MAX_SHARED: usize = 64;
+
 /// The first bytes of the records' bytes, naming them and their layout.
 const MAGIC: [u8; 8] = *b"RVBTKEY1";
 
@@ -42,6 +54,36 @@ const TRUNCATED: &str = "BR/EDR key records cut short";
 const PAST_BOUNDS: &str = "BR/EDR key records past their bounds";
 /// Why bytes are no records: bytes follow their end.
 const TRAILING: &str = "BR/EDR key records with bytes past their end";
+/// Why bytes are no records: a value is out of its range.
+const OUT_OF_RANGE: &str = "BR/EDR key records with a value out of its range";
+
+/// A BR/EDR link key's 16 bytes. Its debug form shows none of them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LinkKey(pub [u8; 16]);
+
+impl std::fmt::Debug for LinkKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LinkKey(..)")
+    }
+}
+
+/// A peer's one key that a guest and the host both use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shared {
+    /// The stand-in the guest holds for the key, where the bridge gave it one.
+    pub stand_in: Option<LinkKey>,
+    /// The key, as the peer holds it.
+    pub key: LinkKey,
+    /// The key's type, as a Link Key Notification gives it.
+    pub key_type: u8,
+    /// The hash of the host's key for the peer when the key was last the host's: a probe's
+    /// other key is the host's new pairing.
+    pub host_key: u64,
+    /// The side that last held a link to the peer.
+    pub last: Stack,
+    /// When it was made or its key last changed, in the records' order.
+    pub order: u64,
+}
 
 /// A guest's claim on a peer's key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +101,8 @@ struct HostKey {
     key: u64,
     /// When it was seen, in the records' order.
     order: u64,
+    /// Its type, where the host's pairing showed it.
+    key_type: Option<u8>,
 }
 
 /// Whose each peer's current link key is: the guests' claims and the host's keys, all by hash.
@@ -75,6 +119,8 @@ pub struct Records {
     guests: Table<u64, Table<u64, Claim>>,
     /// The host's keys, by the peer's hash.
     host: Table<u64, HostKey>,
+    /// The shared keys, by the guest identity's hash and the peer's.
+    shared: Table<(u64, u64), Shared>,
     /// Whether they changed since the runner last took them to save.
     changed: bool,
 }
@@ -84,6 +130,7 @@ impl std::fmt::Debug for Records {
         f.debug_struct("Records")
             .field("guests", &self.guests.len())
             .field("host", &self.host.len())
+            .field("shared", &self.shared.len())
             .field("changed", &self.changed)
             .finish_non_exhaustive()
     }
@@ -101,6 +148,7 @@ impl Records {
             next: 0,
             guests: Table::new(MAX_IDENTITIES),
             host: Table::new(MAX_HOST_KEYS),
+            shared: Table::new(MAX_SHARED),
             changed: false,
         }
     }
@@ -133,6 +181,11 @@ impl Records {
         self.host.get(&self.hash(&peer)).map(|h| h.key)
     }
 
+    /// The type of the host's key for `peer`, where its pairing showed it.
+    pub(crate) fn host_key_type(&self, peer: [u8; 6]) -> Option<u8> {
+        self.host.get(&self.hash(&peer)).and_then(|h| h.key_type)
+    }
+
     /// The order a new claim or host key takes.
     fn order(&mut self) -> u64 {
         let order = self.next;
@@ -142,7 +195,7 @@ impl Records {
 
     /// The guest named `identity` holds `peer`'s current key, from its pairing with the peer or
     /// its own key's use: its claim is made, with `host_key`, the host's key then, and every
-    /// other guest's claim on the peer ends.
+    /// other guest's claim on the peer ends, and so does every shared key of the peer's.
     pub(crate) fn guest_paired(&mut self, identity: [u8; 6], peer: [u8; 6], host_key: Option<u64>) {
         let id = self.hash(&identity);
         let p = self.hash(&peer);
@@ -152,6 +205,7 @@ impl Records {
             }
         }
         self.guests.retain(|_, peers| !peers.is_empty());
+        self.shared.retain(|(_, of), _| *of != p);
         let claim = Claim {
             order: self.order(),
             host_key,
@@ -212,9 +266,32 @@ impl Records {
         let held = HostKey {
             key,
             order: self.order(),
+            key_type: None,
         };
         let _ = self.host.insert(p, held);
         self.changed = true;
+    }
+
+    /// The host paired `peer`, making `key` of `key_type` (its Link Key Notification): kept as
+    /// the host's key, as [`Records::host_keyed`] keeps it, with its type; every guest's claim
+    /// on the peer ends, and every shared key of the peer's is that key now, which the peer
+    /// holds.
+    pub(crate) fn host_paired(&mut self, peer: [u8; 6], key: LinkKey, key_type: u8) {
+        let hash = self.hash(&key.0);
+        self.host_keyed(peer, hash, true);
+        let p = self.hash(&peer);
+        if let Some(held) = self.host.get_mut(&p) {
+            held.key_type = Some(key_type);
+        }
+        let order = self.order();
+        for ((_, of), shared) in self.shared.iter_mut() {
+            if *of == p {
+                shared.key = key;
+                shared.key_type = key_type;
+                shared.host_key = hash;
+                shared.order = order;
+            }
+        }
     }
 
     /// The host holds no key for `peer` (the probe's Negative Reply).
@@ -223,11 +300,90 @@ impl Records {
         self.changed |= self.host.remove(&p).is_some();
     }
 
-    /// The guest named `identity` went for good (its VM deleted): its claims end, and its peers
-    /// are no longer kept for it.
+    /// The guest named `identity` went for good (its VM deleted): its claims and shared keys
+    /// end, and its peers are no longer kept for it.
     pub fn forget(&mut self, identity: [u8; 6]) {
         let id = self.hash(&identity);
-        self.changed |= self.guests.remove(&id).is_some();
+        let shared = self.shared.len();
+        self.shared.retain(|(of, _), _| *of != id);
+        self.changed |= self.guests.remove(&id).is_some() || self.shared.len() != shared;
+    }
+
+    /// The key the guest named `identity` and the host share for `peer`, where they share one.
+    pub(crate) fn shared(&self, identity: [u8; 6], peer: [u8; 6]) -> Option<Shared> {
+        let key = (self.hash(&identity), self.hash(&peer));
+        self.shared.get(&key).copied()
+    }
+
+    /// The newest key a guest and the host share for `peer`: the guest identity's hash, and
+    /// the shared key.
+    pub(crate) fn shared_peer(&self, peer: [u8; 6]) -> Option<(u64, Shared)> {
+        let p = self.hash(&peer);
+        let all = self.shared.iter().filter(|((_, of), _)| *of == p);
+        all.map(|((id, _), s)| (*id, *s))
+            .max_by_key(|(_, s)| s.order)
+    }
+
+    /// The guest named `identity` and the host share `peer`'s key, as `shared` says, made now:
+    /// every guest's claim on the peer ends, and so does another guest's shared key of the
+    /// peer's.
+    pub(crate) fn share(&mut self, identity: [u8; 6], peer: [u8; 6], shared: Shared) {
+        let id = self.hash(&identity);
+        let p = self.hash(&peer);
+        for (_, peers) in self.guests.iter_mut() {
+            peers.remove(&p);
+        }
+        self.guests.retain(|_, peers| !peers.is_empty());
+        self.shared.retain(|(_, of), _| *of != p);
+        if self.shared.len() >= self.shared.capacity() {
+            let all = self.shared.iter();
+            let oldest = all.min_by_key(|(_, s)| s.order).map(|(k, _)| *k);
+            if let Some(oldest) = oldest {
+                self.shared.remove(&oldest);
+            }
+        }
+        let shared = Shared {
+            order: self.order(),
+            ..shared
+        };
+        let _ = self.shared.insert((id, p), shared);
+        self.changed = true;
+    }
+
+    /// The key the guest named `identity` and the host share for `peer` is `key` now: the
+    /// peer's own key change, or the host's new pairing, `host_key` then being the hash of the
+    /// host's key.
+    pub(crate) fn rekey(
+        &mut self,
+        identity: [u8; 6],
+        peer: [u8; 6],
+        key: LinkKey,
+        host_key: Option<u64>,
+    ) {
+        let at = (self.hash(&identity), self.hash(&peer));
+        let order = self.order();
+        let Some(shared) = self.shared.get_mut(&at) else {
+            return;
+        };
+        let host_key = host_key.unwrap_or(shared.host_key);
+        if shared.key != key || shared.host_key != host_key {
+            shared.key = key;
+            shared.host_key = host_key;
+            shared.order = order;
+            self.changed = true;
+        }
+    }
+
+    /// `stack` holds a link to `peer`: the side that last held one, for each key shared for
+    /// the peer.
+    pub(crate) fn held(&mut self, peer: [u8; 6], stack: Stack) {
+        let p = self.hash(&peer);
+        for ((_, of), shared) in self.shared.iter_mut() {
+            if *of == p && shared.last != stack {
+                shared.last = stack;
+                self.changed = true;
+            }
+        }
     }
 
     /// Their bytes, for the runner to save: the layout [`Records::from_bytes`] reads.
@@ -252,14 +408,29 @@ impl Records {
             out.extend_from_slice(&p.to_le_bytes());
             out.extend_from_slice(&held.key.to_le_bytes());
             out.extend_from_slice(&held.order.to_le_bytes());
+            out.push(u8::from(held.key_type.is_some()));
+            out.push(held.key_type.unwrap_or(0));
+        }
+        put_count(&mut out, self.shared.len());
+        for ((id, p), shared) in self.shared.iter() {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&p.to_le_bytes());
+            out.push(u8::from(shared.stand_in.is_some()));
+            out.extend_from_slice(&shared.stand_in.map_or([0; 16], |s| s.0));
+            out.extend_from_slice(&shared.key.0);
+            out.push(shared.key_type);
+            out.extend_from_slice(&shared.host_key.to_le_bytes());
+            out.push(u8::from(shared.last == Stack::Guest));
+            out.extend_from_slice(&shared.order.to_le_bytes());
         }
         out
     }
 
     /// The records `bytes` hold, as [`Records::to_bytes`] wrote them: the magic, the hash's key
-    /// and the next order, then each identity with its claims, then the host's keys, every
-    /// number little-endian. Bytes that are not records, are cut short, hold more than the
-    /// records keep or run past their end are refused, with why.
+    /// and the next order, then each identity with its claims, then the host's keys, then the
+    /// shared keys, every number little-endian. Bytes that are not records, are cut short, hold
+    /// more than the records keep, hold a value out of its range or run past their end are
+    /// refused, with why.
     pub fn from_bytes(bytes: &[u8]) -> Result<Records, &'static str> {
         let mut r = Reader { bytes };
         if r.take::<8>()? != MAGIC {
@@ -271,6 +442,7 @@ impl Records {
             next: r.u64()?,
             guests: Table::new(MAX_IDENTITIES),
             host: Table::new(MAX_HOST_KEYS),
+            shared: Table::new(MAX_SHARED),
             changed: false,
         };
         for _ in 0..r.count(MAX_IDENTITIES)? {
@@ -291,11 +463,33 @@ impl Records {
         }
         for _ in 0..r.count(MAX_HOST_KEYS)? {
             let p = r.u64()?;
+            let key = r.u64()?;
+            let order = r.u64()?;
+            let [has, key_type] = r.take::<2>()?;
             let held = HostKey {
-                key: r.u64()?,
-                order: r.u64()?,
+                key,
+                order,
+                key_type: flag(has)?.then_some(key_type),
             };
             records.host.insert(p, held).map_err(|_| PAST_BOUNDS)?;
+        }
+        for _ in 0..r.count(MAX_SHARED)? {
+            let at = (r.u64()?, r.u64()?);
+            let [has] = r.take::<1>()?;
+            let stand_in = LinkKey(r.take::<16>()?);
+            let key = LinkKey(r.take::<16>()?);
+            let [key_type] = r.take::<1>()?;
+            let host_key = r.u64()?;
+            let [guest] = r.take::<1>()?;
+            let shared = Shared {
+                stand_in: flag(has)?.then_some(stand_in),
+                key,
+                key_type,
+                host_key,
+                last: side(guest)?,
+                order: r.u64()?,
+            };
+            records.shared.insert(at, shared).map_err(|_| PAST_BOUNDS)?;
         }
         if !r.bytes.is_empty() {
             return Err(TRAILING);
@@ -313,6 +507,24 @@ fn newest(peers: &Table<u64, Claim>) -> u64 {
 fn put_count(out: &mut Vec<u8>, n: usize) {
     let n = u32::try_from(n).unwrap_or(u32::MAX);
     out.extend_from_slice(&n.to_le_bytes());
+}
+
+/// `byte` as a flag: 0 or 1, else out of its range.
+fn flag(byte: u8) -> Result<bool, &'static str> {
+    match byte {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(OUT_OF_RANGE),
+    }
+}
+
+/// `byte` as a side: 0 the host, 1 a guest, else out of its range.
+fn side(byte: u8) -> Result<Stack, &'static str> {
+    match byte {
+        0 => Ok(Stack::Host),
+        1 => Ok(Stack::Guest),
+        _ => Err(OUT_OF_RANGE),
+    }
 }
 
 /// The records' bytes, read from the front.

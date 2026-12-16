@@ -1,7 +1,9 @@
 use super::{
-    MAGIC, MAX_HOST_KEYS, MAX_IDENTITIES, MAX_PEERS, NOT_RECORDS, PAST_BOUNDS, Records, TRAILING,
-    TRUNCATED, siphash,
+    MAGIC, MAX_HOST_KEYS, MAX_IDENTITIES, MAX_PEERS, MAX_SHARED, NOT_RECORDS, OUT_OF_RANGE,
+    PAST_BOUNDS, Records, TRAILING, TRUNCATED, siphash,
 };
+use crate::arbiter::Stack;
+use crate::records::{LinkKey, Shared};
 
 /// SipHash's reference key: the bytes 0 to 15, as two little-endian words.
 const K0: u64 = 0x0706_0504_0302_0100;
@@ -13,10 +15,28 @@ const OTHER: [u8; 6] = [0xc7, 0x08, 0x09, 0x0a, 0x0b, 0x0c];
 /// A peer.
 const HEADSET: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
 
+/// Link keys.
+const HOST_KEY: [u8; 16] = [0x5a; 16];
+const NEW_HOST_KEY: [u8; 16] = [0x6b; 16];
+const STAND_IN: [u8; 16] = [0xc3; 16];
+
 /// The peer numbered `i`.
 fn peer(i: usize) -> [u8; 6] {
     let [a, b, ..] = i.to_le_bytes();
     [0x50, 0x51, 0x52, 0x53, a, b]
+}
+
+/// [`HOST_KEY`] shared, with the guest holding [`STAND_IN`] for it, and `last` holding the
+/// peer's link last.
+fn shared(r: &Records, last: Stack) -> Shared {
+    Shared {
+        stand_in: Some(LinkKey(STAND_IN)),
+        key: LinkKey(HOST_KEY),
+        key_type: 0x04,
+        host_key: r.hash(&HOST_KEY),
+        last,
+        order: 0,
+    }
 }
 
 /// SipHash-2-4 gives the reference implementation's answers under its key: for no bytes, and
@@ -132,4 +152,74 @@ fn the_records_drop_their_oldest_past_their_bounds() {
         !r.guests.contains_key(&r.hash(&GUEST)),
         "the stalest identity went"
     );
+}
+
+/// A shared key ends every guest's claim on its peer and another guest's share of it; the side
+/// holding the peer's link is kept, the host's new pairing is the shared key, a guest's own
+/// pairing with the peer and its identity's end end the share, and the shares are bounded.
+#[test]
+fn sharing_a_key_ends_the_peers_claims_and_other_shares() {
+    let mut r = Records::new([7; 16]);
+    r.guest_paired(GUEST, HEADSET, None);
+    r.share(OTHER, HEADSET, shared(&r, Stack::Guest));
+    assert_eq!(r.claim(HEADSET), None, "the claim ended");
+    assert!(r.shared(OTHER, HEADSET).is_some());
+    r.share(GUEST, HEADSET, shared(&r, Stack::Host));
+    assert_eq!(r.shared(OTHER, HEADSET), None, "one guest per peer");
+    let (id, s) = r.shared_peer(HEADSET).unwrap();
+    assert_eq!((id, s.last), (r.hash(&GUEST), Stack::Host));
+    r.take_changed();
+    r.held(HEADSET, Stack::Guest);
+    assert!(r.take_changed());
+    assert_eq!(r.shared(GUEST, HEADSET).map(|s| s.last), Some(Stack::Guest));
+    r.host_paired(HEADSET, LinkKey(NEW_HOST_KEY), 0x05);
+    let s = r.shared(GUEST, HEADSET).unwrap();
+    assert_eq!((s.key, s.key_type), (LinkKey(NEW_HOST_KEY), 0x05));
+    assert_eq!(s.host_key, r.hash(&NEW_HOST_KEY));
+    assert_eq!(s.stand_in, Some(LinkKey(STAND_IN)));
+    r.guest_paired(OTHER, HEADSET, None);
+    assert_eq!(r.shared_peer(HEADSET), None, "a guest pairing ends it");
+    r.share(GUEST, HEADSET, shared(&r, Stack::Guest));
+    r.forget(GUEST);
+    assert_eq!(r.shared_peer(HEADSET), None, "so does its identity's end");
+    for i in 0..=MAX_SHARED {
+        r.share(GUEST, peer(i), shared(&r, Stack::Guest));
+    }
+    assert_eq!(r.shared.len(), MAX_SHARED);
+    assert_eq!(r.shared_peer(peer(0)), None, "the oldest share went");
+}
+
+/// The shared keys and the host's key types come back from the records' bytes as they were; a
+/// flag out of its range is refused.
+#[test]
+fn the_shared_keys_round_trip_through_the_bytes() {
+    let mut r = Records::new([3; 16]);
+    r.host_paired(HEADSET, LinkKey(HOST_KEY), 0x08);
+    r.host_keyed(peer(1), 4, false);
+    r.share(GUEST, HEADSET, shared(&r, Stack::Guest));
+    let held = Shared {
+        stand_in: None,
+        ..shared(&r, Stack::Host)
+    };
+    r.share(OTHER, peer(2), held);
+    r.take_changed();
+    let bytes = r.to_bytes();
+    let back = Records::from_bytes(&bytes).unwrap();
+    assert_eq!(back, r);
+    assert_eq!(back.host_key_type(HEADSET), Some(0x08));
+    assert_eq!(back.host_key_type(peer(1)), None);
+    let mut wrong = bytes.clone();
+    let at = wrong.len() - 9;
+    wrong[at] = 2;
+    assert_eq!(Records::from_bytes(&wrong), Err(OUT_OF_RANGE));
+}
+
+/// A link key's debug form shows none of its bytes.
+#[test]
+fn a_link_keys_debug_shows_no_bytes() {
+    let shown = format!("{:?}", LinkKey(HOST_KEY));
+    assert_eq!(shown, "LinkKey(..)");
+    let r = Records::new([3; 16]);
+    let shown = format!("{:?}", shared(&r, Stack::Guest));
+    assert!(!shown.contains("90, 90"), "{shown}");
 }
