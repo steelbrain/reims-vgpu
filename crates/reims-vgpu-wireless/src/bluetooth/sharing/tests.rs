@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{HELLO, Host, Sharing, merge, named, valid_identity};
+use super::{HELLO, Host, KEPT, Sharing, forwards, merge, named, valid_identity};
 use crate::backplane::{CONFIG_METHOD_ARGC, CONFIG_METHOD_NAME};
 use crate::bluetooth::commands::{self, KNOWN, supported_commands};
 use crate::bluetooth::h4::{self, Limits, Split, Splitter};
@@ -258,7 +258,7 @@ fn the_model_names_its_guests_identity_and_sends_le_to_the_arbiter() {
 }
 
 /// While linked, the model answers its own commands at once and never sends them on: its
-/// identity's reads and its classic commands.
+/// identity's reads, the stored keys' commands and the vendor commands.
 #[test]
 fn the_model_answers_its_own_commands_while_linked() {
     let a = Arbiter::new();
@@ -268,8 +268,106 @@ fn the_model_answers_its_own_commands_while_linked() {
     d.write(&command(0x1001, &[]));
     let version = commands::complete(0x1001, &[0]).len() + 8;
     assert_eq!(returns(&take(&d, version), 0x1001)[0], 0);
+    d.write(&command(0x1009, &[]));
+    let address = returns(&take(&d, 6 + 7), 0x1009);
+    assert_eq!(
+        address,
+        [&[0][..], &ADDRESS].concat(),
+        "the model's address"
+    );
+    d.write(&command(0x0c0d, &[0; 7]));
+    assert_eq!(
+        returns(&take(&d, 6 + 5), 0x0c0d),
+        vec![0; 5],
+        "no stored key"
+    );
+    d.write(&command(commands::VENDOR_READ_CONFIG, &[]));
+    let config = returns(&take(&d, 6 + 7), commands::VENDOR_READ_CONFIG);
+    assert_eq!(config, [&[0][..], &identity::VENDOR_CONFIG].concat());
     d.write(&command(0x2002, &[]));
     assert_eq!(link.command().0, 0x2002, "the LE read alone went on");
+}
+
+/// While linked, the guest's classic commands go to the arbiter, as its LE commands do: a
+/// connection's creation and acceptance, the pairing's replies, inquiry and names, the
+/// synchronous links and the writes of the adapter's single-valued state. The model keeps only
+/// the commands of its own controller ([`KEPT`]) and the vendor commands.
+#[test]
+fn a_linked_model_forwards_the_guests_classic_commands() {
+    for opcode in [
+        0x0401, // Inquiry
+        0x0405, // Create Connection
+        0x0409, // Accept Connection Request
+        0x040b, // Link Key Request Reply
+        0x0419, // Remote Name Request
+        0x0428, // Setup Synchronous Connection
+        0x043d, // Enhanced Setup Synchronous Connection
+        0x080b, // Switch Role
+        0x080f, // Write Default Link Policy Settings
+        0x0c01, // Set Event Mask
+        0x0c13, // Write Local Name
+        0x0c1a, // Write Scan Enable
+        0x0c24, // Write Class of Device
+        0x0c26, // Write Voice Setting
+        0x0c56, // Write Simple Pairing Mode
+        0x0c5b, // Write Default Erroneous Data Reporting
+        0x100b, // Read Local Supported Codecs
+    ] {
+        assert!(forwards(opcode), "{opcode:#06x} goes to the arbiter");
+        assert!(
+            super::shared(opcode),
+            "{opcode:#06x}: its bit is the arbiter's"
+        );
+    }
+    let vendor = [0xfc01, 0xfc4c, 0xfc79, commands::VENDOR_FCFE, HELLO];
+    for opcode in KEPT.into_iter().chain(vendor).chain([0x0000]) {
+        assert!(!forwards(opcode), "{opcode:#06x} is the model's");
+    }
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    let mut create = vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+    create.extend_from_slice(&[0x18, 0xcc, 0x01, 0x00, 0x00, 0x00, 0x01]);
+    d.write(&command(0x0405, &create));
+    assert_eq!(link.command(), (0x0405, create));
+    d.write(&command(0x0c13, &[0x61; 248]));
+    assert_eq!(link.command(), (0x0c13, vec![0x61; 248]));
+    assert_eq!(d.pending(), 0, "the arbiter answers them");
+    // The arbiter's Command Status for the create comes back to the guest as it is.
+    let status = h4::event(0x0f, &[0x00, 0x01, 0x05, 0x04]);
+    link.send(&status);
+    assert_eq!(take(&d, status.len()), status);
+    assert_eq!(count(&d, "commands", "command 0x0405"), 1);
+}
+
+/// The model's page 1 of the extended features answers the guest's own writes of secure simple
+/// pairing and secure connections, which go to the arbiter: the model keeps them too.
+#[test]
+fn page_one_answers_the_guests_forwarded_writes() {
+    let a = Arbiter::new();
+    let d = a.device(&Arc::new(Told::default()));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    for opcode in [0x0c56, 0x0c7a] {
+        d.write(&command(opcode, &[1]));
+        assert_eq!(link.command(), (opcode, vec![1]));
+        link.send(&commands::complete(opcode, &[0]));
+        assert_eq!(returns(&take(&d, 6 + 1), opcode), vec![0]);
+    }
+    d.write(&command(0x1004, &[1]));
+    assert_eq!(link.command(), (0x1004, vec![1]));
+    // The arbiter's page 1 is the host's: none of it reaches the guest.
+    let mut theirs = vec![0, 1, 2];
+    theirs.extend_from_slice(&[0xff; 8]);
+    link.send(&commands::complete(0x1004, &theirs));
+    let page = returns(&take(&d, 6 + 11), 0x1004);
+    let mut want = vec![0, 1, identity::MAX_FEATURE_PAGE, 0x01 | 0x08];
+    want.resize(11, 0);
+    assert_eq!(
+        page, want,
+        "secure simple pairing and secure connections, the guest's"
+    );
 }
 
 /// The guest's reads of the model's claims go to the arbiter, and come back merged: the
@@ -281,8 +379,10 @@ fn the_guests_reads_of_claims_merge_the_models_and_the_arbiters() {
     let mut link = a.take();
     assert_eq!(link.command().0, HELLO);
     let le_mask = commands::lookup(0x2001).unwrap().bit.unwrap();
+    let address = commands::lookup(0x1009).unwrap().bit.unwrap();
     let local_name = commands::lookup(0x0c14).unwrap().bit.unwrap();
     assert!(has(&with_status(supported_commands()), le_mask));
+    assert!(has(&with_status(supported_commands()), local_name));
     d.write(&command(0x1002, &[]));
     assert_eq!(link.command().0, 0x1002);
     let mut theirs = vec![0u8; 65];
@@ -292,7 +392,11 @@ fn the_guests_reads_of_claims_merge_the_models_and_the_arbiters() {
     link.send(&commands::complete(0x1002, &theirs));
     let map = returns(&take(&d, 6 + 65), 0x1002);
     assert!(!has(&map, le_mask), "a shared command the arbiter lacks");
-    assert!(has(&map, local_name), "a command the model answers");
+    assert!(
+        !has(&map, local_name),
+        "a classic command the arbiter lacks"
+    );
+    assert!(has(&map, address), "a command the model answers");
     assert!(has(&map, 26 * 8 + 4), "a shared command the arbiter has");
     d.write(&command(0x1003, &[]));
     assert_eq!(link.command().0, 0x1003);

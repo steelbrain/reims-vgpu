@@ -1,7 +1,7 @@
 //! The model's link to the Bluetooth sharing arbiter (the crate `reims-vgpu-bt-arbiter`), which
 //! shares the host's own adapter between the host's stack and a guest's. Where the arbiter runs,
-//! the model is its guest end: the guest's LE reaches the host's adapter through it, while the
-//! host keeps every link it has.
+//! the model is its guest end: the guest's Bluetooth, BR/EDR and LE, reaches the host's adapter
+//! through it, while the host keeps every link it has.
 //!
 //! The model links where its host can be told of bytes that come on their own ([`Host`]): at the
 //! device's creation and at each power-on (the BTRS method, the machine's reset), it connects to
@@ -12,11 +12,13 @@
 //!
 //! While linked, the guest's commands that [`forwards`] names go to the arbiter, as do its ACL
 //! data, and the arbiter's answers, events and data come back to the guest as they arrive, on a
-//! thread of the link's own. The model keeps its identity and answers the rest itself, as
-//! without the arbiter: its classic commands, the vendor commands of the guest's bring-up and
-//! the writes of its single-valued state. Its claims are its own where it answers, the
-//! arbiter's where the arbiter does, and the features both have ([`merge`]): the guest's reads
-//! of them go to the arbiter, and its answer is merged with the model's on the way back.
+//! thread of the link's own. That is every standard command, BR/EDR's as well as LE's, but the
+//! few the model keeps ([`KEPT`]): the reads of its identity, the stored link keys' commands,
+//! and the flow control and LE host support the guest sets toward its own controller. The model
+//! answers those itself, as without the arbiter, and the vendor commands of the guest's
+//! bring-up. Its claims are its own where it answers, the arbiter's where the arbiter does, and
+//! the features both have ([`merge`]): the guest's reads of them go to the arbiter, and its
+//! answer is merged with the model's on the way back.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -104,28 +106,68 @@ pub fn named(params: &[u8]) -> Option<[u8; 6]> {
     }
 }
 
-/// Whether `opcode` is one the arbiter answers in the guest's view of the host's adapter: an LE
-/// command, or a command on a link (Disconnect, Read Remote Version Information, Read Encryption
-/// Key Size), which are the guest's LE links'.
-pub fn shared(opcode: u16) -> bool {
-    opcode >> 10 == 0x08 || matches!(opcode, 0x0406 | 0x041d | 0x1408)
+/// The standard commands the model answers itself while linked, as without the arbiter; every
+/// other standard command goes to the arbiter ([`forwards`]).
+/// - The reads of its identity, Read Local Version Information and Read BD_ADDR: the guest's
+///   controller is the model, at the VM's own address, whatever adapter the host has. The
+///   guest's LE identity is made from that address, and is never the host adapter's.
+/// - The stored link keys' commands, which reach the host's adapter from neither stack: the
+///   model keeps no key, and answers that it has none.
+/// - The flow control the guest sets toward its controller (Set Controller To Host Flow Control,
+///   Host Buffer Size), which is the line's between the guest and the model, and the guest's LE
+///   host support, which the model's page 1 of the extended features answers back ([`merge`]):
+///   the host adapter's own are the host's.
+pub const KEPT: [u16; 9] = [
+    0x1001, // Read Local Version Information
+    0x1009, // Read BD_ADDR
+    0x0c0d, // Read Stored Link Key
+    0x0c11, // Write Stored Link Key
+    0x0c12, // Delete Stored Link Key
+    0x0c31, // Set Controller To Host Flow Control
+    0x0c33, // Host Buffer Size
+    0x0c6c, // Read LE Host Support
+    0x0c6d, // Write LE Host Support
+];
+
+/// Whether `opcode` is a standard command's: of groups 1 to 8 (volume 4, part E, 7), neither the
+/// vendor group (0x3f) nor group 0, the no-operation.
+fn standard(opcode: u16) -> bool {
+    (1..=8).contains(&(opcode >> 10))
 }
 
-/// Whether the model sends the guest's `opcode` to the arbiter while linked: the shared commands
-/// ([`shared`]); HCI Reset, which resets the guest's view there too and whose answer is the
-/// arbiter's; Read Buffer Size, whose ACL buffers are the guest's share of the adapter's; and the
-/// reads of the commands and features the model claims, which are merged with the arbiter's
-/// ([`merge`]).
+/// Whether `opcode` is one the arbiter answers in its own way in the guest's view of the host's
+/// adapter, and whose bit in the map of supported commands is the arbiter's to tell: every
+/// standard command, BR/EDR's and LE's, but the ones the model keeps ([`KEPT`]), HCI Reset and
+/// the reads of claims, which the arbiter answers for every guest and whose bits are the
+/// model's.
+pub fn shared(opcode: u16) -> bool {
+    standard(opcode) && !KEPT.contains(&opcode) && !matches!(opcode, RESET | 0x1002..=0x1005)
+}
+
+/// Whether the model sends the guest's `opcode` to the arbiter while linked: every standard
+/// command but the ones it keeps ([`KEPT`]). That is the shared commands ([`shared`]); HCI Reset,
+/// which resets the guest's view there too and whose answer is the arbiter's; Read Buffer Size,
+/// whose buffers are the guest's share of the adapter's; and the reads of the commands and
+/// features the model claims, which are merged with the arbiter's ([`merge`]).
 pub fn forwards(opcode: u16) -> bool {
     shared(opcode) || matches!(opcode, RESET | 0x1002 | 0x1003 | 0x1004 | 0x1005)
+}
+
+/// Whether the model keeps the guest's `opcode`, which it forwards, in its own state too: the
+/// writes its page 1 of the extended features is made from ([`merge`]) that the arbiter answers,
+/// Write Simple Pairing Mode and Write Secure Connections Host Support. The page's third, the LE
+/// host support, the model answers itself ([`KEPT`]).
+pub fn mirrored(opcode: u16) -> bool {
+    matches!(opcode, 0x0c56 | 0x0c7a)
 }
 
 /// The return parameters the guest gets for `opcode`, a read of claims the model merges: the
 /// model's own (`model`) where the arbiter failed it, else merged with the arbiter's (`theirs`).
 /// - Read Local Supported Commands: the model's bit for each command it answers, and the
 ///   arbiter's for the shared ones ([`shared`]), which are all its guest's map names: the
-///   model's table lacks LE commands the arbiter answers (LE Create Connection, the extended
-///   advertising commands), so the two are not intersected there.
+///   arbiter tells the guest only of the commands it takes from it, and the model's table lacks
+///   commands the arbiter answers (LE Create Connection, the extended advertising commands,
+///   BR/EDR's connections), so the two are not intersected there.
 /// - Read Local Supported Features, and page 0 of Read Local Extended Features: the features both
 ///   have. The extended features' other pages are the model's.
 ///

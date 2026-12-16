@@ -642,9 +642,10 @@ impl Inner {
     }
 
     /// The guest's command `opcode`, with `params` and its whole H4 bytes `raw`, to the
-    /// arbiter, counted as the model's are: its HCI Reset resets the model's own state too, and
-    /// its read of claims keeps the model's own answer to merge with the arbiter's. Whether it
-    /// went.
+    /// arbiter, counted as the model's are: its HCI Reset resets the model's own state too, its
+    /// writes of what the model's page 1 of the extended features is made from are kept by the
+    /// model too ([`sharing::mirrored`]), and its read of claims keeps the model's own answer to
+    /// merge with the arbiter's. Whether it went.
     fn forward(&mut self, opcode: u16, params: &[u8], raw: &[u8]) -> bool {
         let mut packet = vec![h4::COMMAND];
         packet.extend_from_slice(raw);
@@ -655,12 +656,15 @@ impl Inner {
             .commands
             .note(&format!("command 0x{opcode:04x}"), params.len());
         let merging = matches!(opcode, 0x1002..=0x1004);
-        if opcode == commands::RESET || merging {
+        let mirrored = sharing::mirrored(opcode);
+        if opcode == commands::RESET || merging || mirrored {
             let (returns, effect) = self.controller.command(opcode, params);
             if effect == Effect::Reset {
                 self.counts.patch.note("HCI Reset", 0);
             }
-            if let Some(shared) = self.shared.as_mut() {
+            if let Some(shared) = self.shared.as_mut()
+                && !mirrored
+            {
                 shared.merging = merging.then_some((opcode, returns));
             }
         }
