@@ -710,10 +710,9 @@ fn at(shell: &Shell, point: (f32, f32)) -> At {
 
 /// SDL's `point` as the window's point the pointer is at, over `image`. On Windows, whose sizes
 /// are pixels, SDL reports the pointer as a whole pixel, the top-left corner of the pixel under
-/// it, and a warp as the point it was given (`WIN_WarpMouse`), which is inside the pixel the
-/// pointer goes to: either names the pixel the point is in (`whole_pixels`), and the point is
-/// that pixel's centre, but for the image's first and last row and column
-/// ([`whole_pixel_point`]). Elsewhere SDL's point is the window's.
+/// it, and a warp as the very point it was given (`WIN_WarpMouse`): either names the pixel the
+/// point is in (`whole_pixels`), and the point is that pixel's centre, but for the image's first
+/// and last row and column ([`whole_pixel_point`]). Elsewhere SDL's point is the window's.
 fn pointer_point(point: (f32, f32), whole_pixels: bool, image: Rect) -> (f64, f64) {
     let point = (f64::from(point.0), f64::from(point.1));
     if !whole_pixels {
