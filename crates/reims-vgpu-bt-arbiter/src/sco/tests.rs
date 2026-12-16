@@ -1,4 +1,5 @@
 use super::{Air, Sco};
+use crate::arbiter::Stack;
 use crate::bounded::Full;
 
 /// R's settings 0 to 6.
@@ -103,16 +104,79 @@ fn the_sco_table_past_capacity_refuses() {
 #[test]
 fn forgotten_links_are_disconnected_once() {
     let mut s = with(2, Air::Cvsd, 0x0060);
-    s.forget_all();
+    s.forget_all(Stack::Host);
     s.opened(3, Air::Cvsd).unwrap();
     assert!(!s.forgotten(3));
     s.forget(3);
     let mut sent = Vec::new();
-    while let Some(h) = s.to_disconnect() {
+    while let Some(h) = s.to_disconnect(Stack::Host) {
         sent.push(h);
     }
     assert_eq!(sent, vec![1, 2, 3]);
     assert!(s.forgotten(1));
     assert!(s.closed(1));
     assert!(!s.forgotten(1));
+}
+
+/// Each link's sample size is its own: CVSD takes its 16-bit settings while any link has
+/// 16-bit samples, whichever stack's it is, and the count is both stacks' links.
+#[test]
+fn each_links_sample_size_is_its_own() {
+    let mut s = with(0, Air::Cvsd, 0x0060);
+    s.opened_as(1, Air::Cvsd, false, Stack::Host).unwrap();
+    assert_eq!(s.wanted(ALL), 1, "one 8-bit link");
+    s.opened_as(2, Air::Cvsd, true, Stack::Guest).unwrap();
+    assert_eq!(s.wanted(ALL), 4, "two links, one 16-bit");
+    assert!(s.closed(2));
+    assert_eq!(s.wanted(ALL), 1);
+    s.opened(3, Air::Cvsd).unwrap();
+    assert_eq!(
+        s.wanted(ALL),
+        4,
+        "the host's link of R's 16-bit voice setting"
+    );
+}
+
+/// A stack's Reset forgets its own links alone, and only its own are disconnected for it.
+#[test]
+fn a_stacks_reset_forgets_its_own_links_alone() {
+    let mut s = Sco::new(16);
+    s.opened_as(1, Air::Cvsd, true, Stack::Host).unwrap();
+    s.opened_as(2, Air::Cvsd, true, Stack::Guest).unwrap();
+    s.forget_all(Stack::Guest);
+    assert!(!s.forgotten(1));
+    assert!(s.forgotten(2));
+    assert_eq!(s.to_disconnect(Stack::Host), None);
+    assert_eq!(s.to_disconnect(Stack::Guest), Some(2));
+    assert_eq!(s.to_disconnect(Stack::Guest), None);
+}
+
+/// R's requests, and the stacks' setups and accepts, end with the link they make: an accept
+/// toward the peer names the link's sample size, else its stack's setup; a stack's Reset ends
+/// the requests that went to it and its setup. Past the ones kept, a request or accept is not
+/// kept.
+#[test]
+fn requests_setups_and_accepts_end_with_their_links() {
+    let peer = [1, 2, 3, 4, 5, 6];
+    let other = [9, 2, 3, 4, 5, 6];
+    let mut s = Sco::new(16);
+    assert!(s.offered(peer, Stack::Guest));
+    assert_eq!(s.offer_to(peer), Some(Stack::Guest));
+    assert!(s.accepting(peer, false));
+    s.setting_up(Stack::Guest, true);
+    assert_eq!(s.completed(peer, Stack::Guest), Some(false), "the accept's");
+    assert_eq!(s.offer_to(peer), None);
+    assert_eq!(s.completed(other, Stack::Guest), Some(true), "the setup's");
+    assert_eq!(s.completed(other, Stack::Guest), None);
+    assert!(s.offered(peer, Stack::Host));
+    s.setting_up(Stack::Host, true);
+    s.reset(Stack::Host);
+    assert_eq!(s.offer_to(peer), None);
+    assert_eq!(s.completed(other, Stack::Host), None);
+    for n in 0..4u8 {
+        assert!(s.offered([n, 0, 0, 0, 0, 0], Stack::Host));
+        assert!(s.accepting([n, 0, 0, 0, 0, 0], true));
+    }
+    assert!(!s.offered(peer, Stack::Host));
+    assert!(!s.accepting(peer, true));
 }

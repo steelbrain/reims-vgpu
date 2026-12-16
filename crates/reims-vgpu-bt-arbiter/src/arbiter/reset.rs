@@ -5,10 +5,11 @@
 //! hears:
 //! - its links end: each is disconnected with reason 0x15, as for a device powering off
 //!   (volume 1, part F), and is forgotten: R's events and data for it go to neither stack, and
-//!   its Disconnection Complete frees it; the host's synchronous links go so too, before the
-//!   ACL links they ride on ([`crate::sco`]). Its packets still on R count against the stack's
-//!   share until R frees them, so the stack's packets past its room meanwhile are held, in
-//!   order, and its packets held before go ([`crate::buffers`]);
+//!   its Disconnection Complete frees it; its synchronous links go so too, before the ACL
+//!   links they ride on, and R's synchronous requests that went to it end ([`crate::sco`]).
+//!   Its packets still on R count against the stack's share until R frees them, so the
+//!   stack's packets past its room meanwhile are held, in order, and its packets held before
+//!   go ([`crate::buffers`]);
 //! - its create that waits here ends; one on R is cancelled, and its completion goes to
 //!   neither stack, a link it made being forgotten;
 //! - its classic Create Connection still waiting here ends, and one R took and has not
@@ -181,8 +182,9 @@ impl Arbiter {
         *self.seeking.get_mut(stack) = None;
         if stack == Stack::Host {
             self.host_since = None;
-            self.sco.forget_all();
         }
+        self.sco.forget_all(stack);
+        self.sco.reset(stack);
         *self.scans.get_mut(stack) = StackScan::new(self.config.seen);
         self.rescan();
         self.bredr_state_reset(stack);
@@ -254,11 +256,8 @@ impl Arbiter {
     /// The Disconnect of the next link `stack` forgot whose Disconnect has not gone, put in
     /// its plans with no answer for it: true where there was one.
     pub(super) fn disconnect_forgotten(&mut self, stack: Stack) -> bool {
-        // The host's synchronous links go first, before the ACL links they ride on.
-        let sco = match stack {
-            Stack::Host => self.sco.to_disconnect(),
-            Stack::Guest => None,
-        };
+        // Its synchronous links go first, before the ACL links they ride on.
+        let sco = self.sco.to_disconnect(stack);
         let Some(handle) = sco.or_else(|| self.buffers.to_disconnect(stack)) else {
             return false;
         };

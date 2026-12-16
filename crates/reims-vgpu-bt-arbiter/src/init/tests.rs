@@ -76,10 +76,11 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
         vec![0, 1, 2, 0x0f, 0, 0, 0, 0, 0, 0, 0]
     );
     assert_eq!(rig.host(0x1009, &[]), with(&caps.public));
-    // Of R's eight BR/EDR buffers, the guest is told two and the host six.
+    // Of R's eight BR/EDR buffers, the guest is told two and the host six; of R's one SCO
+    // buffer, the host is told it.
     assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 6, 0, 1, 0]);
     let guest = rig.send(Stack::Guest, 0x1005, &[]);
-    assert_eq!(guest, vec![0, 0xfd, 0x03, 64, 2, 0, 1, 0]);
+    assert_eq!(guest, vec![0, 0xfd, 0x03, 64, 2, 0, 0, 0]);
     // Of R's eight LE buffers, each stack is told half.
     assert_eq!(rig.send(Stack::Guest, 0x2002, &[]), vec![0, 251, 0, 4]);
     assert_eq!(rig.host(0x2002, &[]), vec![0, 251, 0, 4]);

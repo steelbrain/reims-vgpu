@@ -375,6 +375,19 @@ impl BredrState {
         self.want(stack, Setting::InquiryMode).map(|v| u8_at(v, 0))
     }
 
+    /// `stack`'s voice setting, where it wrote one since its Reset: the guest's synchronous
+    /// links carry it ([`super::sco`]).
+    pub(super) fn voice(&self, stack: Stack) -> Option<u16> {
+        self.want(stack, Setting::Voice).map(|v| u16_at(v, 0))
+    }
+
+    /// Whether `stack` turned its erroneous data reporting on since its Reset: where not, the
+    /// packet status bits of its SCO data are cleared ([`super::sco`]).
+    pub(super) fn erroneous_reporting(&self, stack: Stack) -> bool {
+        self.want(stack, Setting::ErroneousData)
+            .is_some_and(|v| u8_at(v, 0) == 1)
+    }
+
     /// The scans `stack` wants ([`INQUIRY_SCAN`], [`PAGE_SCAN`]).
     fn scans(&self, stack: Stack) -> u8 {
         self.want(stack, Setting::ScanEnable)

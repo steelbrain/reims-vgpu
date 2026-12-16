@@ -1,6 +1,6 @@
 use super::{
-    COMPANIES, Claims, ENHANCED_SETUP, GUEST_BREDR, GUEST_CLASSIC, GUEST_INQUIRY, advertising,
-    company, csr_clone,
+    COMPANIES, Claims, ENHANCED_SETUP, GUEST_BREDR, GUEST_CLASSIC, GUEST_INQUIRY, GUEST_SCO,
+    advertising, company, csr_clone,
 };
 use crate::arbiter::Stack;
 use crate::bits;
@@ -182,7 +182,7 @@ fn the_guest_is_told_its_br_edr_settings_where_r_has_them() {
 
 /// Read Buffer Size tells each stack its own share of R's BR/EDR packets, in both layouts:
 /// with LE's own pool, the guest two of eight and the host six; with a shared pool, the same.
-/// Below four, the guest is told none.
+/// Below four, the guest is told none. Of R's one SCO packet, the host is told it.
 #[test]
 fn each_stack_is_told_its_own_br_edr_share() {
     for (le_buffers, acl, host, guest) in [
@@ -203,9 +203,10 @@ fn each_stack_is_told_its_own_br_edr_share() {
                 params: Vec::new(),
             };
             let answer = c.answer(stack, &read).unwrap();
+            let sco = u8::from(stack == Stack::Host);
             assert_eq!(
                 answer,
-                vec![0, 0xfd, 0x03, 64, n, 0, 1, 0],
+                vec![0, 0xfd, 0x03, 64, n, 0, sco, 0],
                 "{acl} {stack:?}"
             );
         }
@@ -259,5 +260,33 @@ fn the_guest_is_told_its_inquiry_commands_where_r_has_them() {
         lacking.clear(op);
         let told = lacking.commands_for(Stack::Guest);
         assert!(!bits::has(&told, op), "{op:#06x}");
+    }
+}
+
+/// Read Buffer Size tells each stack its own share of R's SCO packets: the guest half, rounded
+/// down, where R has two or more, and the host the rest; the guest is told its synchronous
+/// link commands only where its share is not 0.
+#[test]
+fn each_stack_is_told_its_own_sco_share() {
+    for (n, host, guest) in [(0u8, 0u8, 0u8), (1, 1, 0), (2, 1, 1), (3, 2, 1), (8, 4, 4)] {
+        let c = Claims {
+            commands: [0xff; 64],
+            buffers: [0xfd, 0x03, 64, 8, 0, n, 0],
+            ..Claims::default()
+        };
+        for (stack, want) in [(Stack::Host, host), (Stack::Guest, guest)] {
+            let read = hci::Command {
+                opcode: 0x1005,
+                params: Vec::new(),
+            };
+            let answer = c.answer(stack, &read).unwrap();
+            assert_eq!(answer[6..], [want, 0], "{n} {stack:?}");
+        }
+        assert_eq!(c.guest_sco(), guest > 0, "{n}");
+        let told = c.commands_for(Stack::Guest);
+        for op in GUEST_SCO {
+            assert!(bits::position(op).is_some(), "{op:#06x}");
+            assert_eq!(bits::has(&told, op), guest > 0, "{n} {op:#06x}");
+        }
     }
 }

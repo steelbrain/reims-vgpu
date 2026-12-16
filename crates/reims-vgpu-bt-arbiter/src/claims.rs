@@ -16,7 +16,8 @@
 //!   ([`crate::drv::narrowband`]);
 //! - the guest is told only of the commands it may send: the reads answered here, its share of
 //!   LE state, BR/EDR's settings that it keeps in a view of its own, its classic links' creates,
-//!   accepts and pairing replies, its inquiries and remote name requests, and the commands on a
+//!   accepts and pairing replies, its inquiries and remote name requests, its synchronous
+//!   links' setups and accepts where it has a share of R's SCO buffers, and the commands on a
 //!   link of its own.
 //!
 //! Everything here has a fixed size: three feature pages and the specification's 64 octets of
@@ -327,6 +328,17 @@ pub(crate) const GUEST_INQUIRY: [u16; 7] = [
     0x0c58, // Read Inquiry Response Transmit Power Level
 ];
 
+/// BR/EDR's synchronous link commands, which the arbiter carries for the guest on its own ACL
+/// links (`arbiter/sco.rs`): told where the guest has a share of R's SCO buffers. Every one's
+/// bit is known.
+pub(crate) const GUEST_SCO: [u16; 5] = [
+    0x0428, // Setup Synchronous Connection
+    0x0429, // Accept Synchronous Connection Request
+    0x042a, // Reject Synchronous Connection Request
+    0x043d, // Enhanced Setup Synchronous Connection
+    0x043e, // Enhanced Accept Synchronous Connection Request
+];
+
 /// The advertising commands the guest is told R has where it shares R's advertising sets: the
 /// extended sets' own, and legacy advertising's, which the arbiter carries on a set of the
 /// guest's.
@@ -527,16 +539,37 @@ impl Claims {
         Shares::split(u16_at(&self.buffers, 3), le)
     }
 
-    /// Read Buffer Size's return parameters for `stack`: R's, but for the ACL packets, which
-    /// are `stack`'s share of R's BR/EDR pool.
+    /// `stack`'s share of R's SCO packets (Read Buffer Size's count): the guest gets half,
+    /// rounded down, where R has two or more, and the host the rest, so that the host always
+    /// keeps one where R has one.
+    pub fn sco_share(&self, stack: Stack) -> u16 {
+        let n = u16_at(&self.buffers, 5);
+        let guest = if n >= 2 {
+            n.checked_div(2).unwrap_or(0)
+        } else {
+            0
+        };
+        match stack {
+            Stack::Host => n.saturating_sub(guest),
+            Stack::Guest => guest,
+        }
+    }
+
+    /// Whether the guest may have synchronous links: its share of R's SCO packets is not 0.
+    pub fn guest_sco(&self) -> bool {
+        self.sco_share(Stack::Guest) > 0
+    }
+
+    /// Read Buffer Size's return parameters for `stack`: R's, but for the ACL and SCO packets,
+    /// which are `stack`'s shares of R's BR/EDR pool and of its SCO packets.
     fn buffers_for(&self, stack: Stack) -> [u8; 7] {
         let mut out = self.buffers;
         let [lo, hi] = self.shares().of(stack).acl.to_le_bytes();
-        if let Some(o) = out.get_mut(3) {
-            *o = lo;
-        }
-        if let Some(o) = out.get_mut(4) {
-            *o = hi;
+        let [sco_lo, sco_hi] = self.sco_share(stack).to_le_bytes();
+        for (at, byte) in [(3, lo), (4, hi), (5, sco_lo), (6, sco_hi)] {
+            if let Some(o) = out.get_mut(at) {
+                *o = byte;
+            }
         }
         out
     }
@@ -578,10 +611,16 @@ impl Claims {
                 } else {
                     &[]
                 };
+                let sco: &[u16] = if self.guest_sco() {
+                    GUEST_SCO.as_slice()
+                } else {
+                    &[]
+                };
                 let bredr = GUEST_BREDR
                     .iter()
                     .chain(&GUEST_CLASSIC)
-                    .chain(&GUEST_INQUIRY);
+                    .chain(&GUEST_INQUIRY)
+                    .chain(sco);
                 for &op in GUEST_COMMANDS.iter().chain(bredr).chain(advertising) {
                     if self.has(op) {
                         bits::set(&mut out, op);
