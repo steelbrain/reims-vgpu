@@ -103,7 +103,8 @@ one. A new trap found the same way goes here.
   scheduling returns. Publishing both at token query leaves the latter's
   byte count at zero. If NVENC reports a complete access unit and the guest
   gets none, check the length at that return and the whole NAL header.
-  AppleGVA rejected an SPS starting with 0x67 and took 0x27.
+  AppleGVA rejected an SPS starting with 0x67 and took 0x27 (**cited**:
+  pull request 285, measured there).
 - NVENC's picture type on output need not be the type to request. For a
   disposable H.264 P picture, sending `NV_ENC_PIC_TYPE_NONREF_P` with
   `refPicFlag` clear gave a type 5 NAL with zero `nal_ref_idc` on an RTX

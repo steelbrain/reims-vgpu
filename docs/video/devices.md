@@ -394,7 +394,10 @@ the device info (`GraphicsDevice::with_platform`, in `graphics.rs`):
   controls (a bit each of CQP, CBR and VBR, as the arm's API lists them for the codec's
   profiles), the most consecutive B pictures, 0 on both arms, whose encoders make no B pictures
   of their own, and in `flags`: `RGFX_VIDEO_ENCODE_CAP_REORDERED` on both arms, which take
-  frames in the order a guest's encoder codes them ("An encode", below); and
+  frames in the order a guest's encoder codes them ("An encode", below);
+  `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE` on NVENC's H.264 entry alone, whose sessions take frames
+  in display order with the guest choosing which P pictures are references ("An encode",
+  below); and
   `RGFX_VIDEO_ENCODE_CAP_IN_PLACE` where the arm codes a frame in
   place of the last one: always on VA-API; on NVENC where NVENC says it
   codes a frame without advancing its state (`NV_ENC_CAPS_DISABLE_ENC_STATE_ADVANCE`) for every
@@ -570,17 +573,28 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
 
 ## An encode
 
-On x86-64 macOS 26.7.3 (25G342), VideoToolbox's H.264 low-latency rate
-controller selects a separate analysis and encode pair. The guest advertises
-the pair on that build when the host lists NV12, constant QP and
-`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE` (NVENC). Analysis needs no host encode.
-The second command supplies the QP, the profile and the PPS entropy mode.
-Baseline uses CAVLC. Main and High take CAVLC or CABAC.
+VideoToolbox's H.264 encoder with low-latency rate control
+(`EnableLowLatencyRateControl`) has AppleGVA code each frame as a pair of encode commands where
+the driver lists the pair: an analysis pass (sub-ID 0x40) and a final pass (0x80), whose
+access unit AppleGVA reads as the final pass's schedule returns, with no status query after it
+(**cited**: pull request 285, measured there on an x86-64 macOS 26.7.3 guest, 25G342). The
+guest's video driver lists the pair, with the process function beside it (0x800), on an x86-64
+guest of Darwin 25 or later (`kern.osrelease`; x86-64 macOS ends at 26), where the host's H.264
+entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`, which NVENC's alone
+sets. The analysis pass needs no host encode. The final pass is taken only where its block
+holds that build's layout, checked at each schedule: its bitstream buffer one of the driver's,
+an IOSurface source of a format and size the host encodes, a slice table, a NAL record of a
+coded slice (`nal_unit_type` 1 or 5, `nal_ref_idc` 0 to 3), a QP of 0 to 51 and an SPS of that
+surface's picture, of a profile the host encodes. A block that fails is logged once and left
+as AppleGVA wrote it, its length too, and nothing is sent (`encodeInteractive`,
+`guest/bundle/src/RgfxVideoDriver.cpp`). From a block that passes, the host takes the QP, the
+profile and the PPS's entropy mode: Baseline CAVLC, Main and High CAVLC or CABAC.
 
-`RGFX_VIDEO_ENCODE_INTERACTIVE` starts a sequence in display order with no
-B pictures. Within it, `RGFX_VIDEO_ENCODE_NON_REFERENCE` selects a P picture
-that uses the last reference without replacing it. This lets the receiver
-decode the base layer alone. Changing that bit or the QP keeps the session.
+`RGFX_VIDEO_ENCODE_INTERACTIVE` starts a sequence in display order with no B pictures, on
+NVENC's H.264 alone. Within it, `RGFX_VIDEO_ENCODE_NON_REFERENCE`, which the guest sets where
+the final pass's `nal_ref_idc` is 0, codes a P picture from the last reference without
+replacing it, so a receiver can decode the base layer alone. A change of that bit or of the QP
+keeps the session.
 
 An encode is an op (`ENCODE_H264` 0x4002, `ENCODE_H265` 0x4003) in a video encoder of a command
 buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.rs`):

@@ -18,6 +18,16 @@
 //! off, and each picture goes with its type, whether it is a reference and
 //! its order count in display order.
 //!
+//! An interactive session ([`NvencEncoder::new_interactive`]) is H.264 in
+//! display order with no B pictures, whose pictures this module plans too,
+//! NVENC's picture type decision off: the first frame and each forced key
+//! frame is an IDR picture, and each other frame a P picture, a reference
+//! unless the caller made the frames disposable
+//! ([`NvencEncoder::set_disposable`]), where it is a P picture no other
+//! predicts from (`NV_ENC_PIC_TYPE_NONREF_P`), coded from the last
+//! reference, which stays the reference. Its order count is twice its place
+//! since the last IDR picture.
+//!
 //! A session made to code frames in place ([`NvencEncoder::new_in_place`])
 //! codes each frame without advancing NVENC's state, which a state buffer
 //! keeps as it is after the frame, and advances it to that state
