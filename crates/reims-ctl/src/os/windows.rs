@@ -407,6 +407,22 @@ pub fn cmdline(pid: i32) -> Option<Vec<u8>> {
     Some(std::ffi::OsString::from_wide(line).into_encoded_bytes())
 }
 
+/// The file process `pid` holds open as its descriptor `fd`, which a report reads on Linux alone:
+/// None here.
+pub fn open_file(_pid: i32, _fd: u32) -> Option<super::OpenFile> {
+    None
+}
+
+/// The program process `pid` runs, which a report reads on Linux alone: None here.
+pub fn exe(_pid: i32) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// When process `pid` started, which a report reads on Linux alone: None here.
+pub fn started(_pid: i32) -> Option<std::time::SystemTime> {
+    None
+}
+
 /// Whether process `pid` may be a QEMU: its program's name starts `qemu-system`, as each of
 /// QEMU's system emulators' does (`qemu-system-x86_64.exe`). Windows gives a pid to a new process
 /// soon after its last owner ended, so a pid file a QEMU left can name another program.

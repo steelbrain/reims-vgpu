@@ -324,8 +324,10 @@ fn report_help() -> String {
          vulkan-tools package has it); vm.toml, the VM's settings; launch.sh, the QEMU command \
          reims-ctl start runs from those settings (the last start's own, with any --extra-args \
          and --env it was given, is at the head of logs/qemu.log); state.txt, whether the VM \
-         runs and, if it does, whether its GPU wrote what it counted so far into qemu.log for \
-         the report; on a Windows host, display-resets.txt, the display driver resets Windows \
+         runs and, if it does, whether reims-ctl start started it (a QEMU started otherwise, by \
+         a script or by hand, writes its output elsewhere, and logs/qemu.log is an earlier \
+         start's), and whether its GPU wrote what it counted so far into qemu.log for the \
+         report; on a Windows host, display-resets.txt, the display driver resets Windows \
          logged and the live kernel dumps it wrote around the VM's last run, with their times, \
          to set beside qemu.log's; and logs/, the end of each of its logs, where qemu.log says \
          which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
