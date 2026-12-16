@@ -1,5 +1,12 @@
 //! What reims-ctl reads of the macOS on an x86-64 VM's disk: AppleGVA's setting that
-//! reims-vgpu's kexts leave in the guest ([`gva_note`]).
+//! reims-vgpu's kexts leave in the guest ([`gva_note`]), and which macOS the disk holds
+//! ([`on_disk`]), for a report.
+//!
+//! The disk tells its macOS through its APFS container's Preboot volume, which holds for each
+//! install, in a directory named by its volume group's UUID (before volume groups, by its system
+//! volume's), `System/Library/CoreServices/SystemVersion.plist`, a copy of the system's. Read from
+//! an x86-64 macOS 26.7.2 (25G332) guest's disk: the file is 604 bytes, uncompressed, and its
+//! directory is named by the volume group's UUID.
 //!
 //! The reader follows Apple's File System Reference: the latest checkpoint's container
 //! superblock, the container's object map, each volume's superblock, and a volume's object map
@@ -11,6 +18,38 @@
 use crate::opencore::{Disk, le16, le32, le64};
 use crate::vm::{Graphics, Vm};
 use anyhow::{Context, Result, bail, ensure};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// A macOS release a disk holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Macos {
+    /// Its version, "26.7.2".
+    pub version: String,
+    /// Its build, "25G332", where its SystemVersion.plist names one.
+    pub build: Option<String>,
+}
+
+impl Macos {
+    /// What to call it: its version and build, "26.7.2 (25G332)".
+    pub fn describe(&self) -> String {
+        match &self.build {
+            Some(b) => format!("{} ({b})", self.version),
+            None => self.version.clone(),
+        }
+    }
+}
+
+/// Each macOS the disk image at `path` holds: none where it has no GPT, no APFS container, or no
+/// macOS installed on one yet.
+pub fn on_disk(path: &Path, format: crate::vm::ImageFormat) -> Result<Vec<Macos>> {
+    let disk = Disk::open(path, format)?;
+    let mut found = Vec::new();
+    for start in crate::opencore::partitions(&disk, &APFS_TYPE)? {
+        found.extend(Container::open(&disk, start)?.macos()?);
+    }
+    Ok(found)
+}
 
 /// AppleGVA's gvaForceAMDKE as a VM's macOS keeps it, in
 /// /Library/Preferences/com.apple.AppleGVA.plist on its Data volume. RgfxGate, a kext of the
@@ -108,6 +147,7 @@ const APFS_INCOMPAT_CASE_INSENSITIVE: u64 = 1;
 const APFS_INCOMPAT_NORMALIZATION_INSENSITIVE: u64 = 8;
 /// `apfs_fs_flags`.
 const APFS_FS_UNENCRYPTED: u64 = 1;
+const APFS_VOL_ROLE_PREBOOT: u16 = 0x10;
 const APFS_VOL_ROLE_DATA: u16 = 0x40;
 /// A file-system record's type, the top four bits of its key's first word.
 const APFS_TYPE_INODE: u8 = 3;
@@ -271,6 +311,61 @@ impl<'a> Container<'a> {
         }
         Ok(out)
     }
+
+    /// Each macOS its Preboot volumes hold, for an install whose volumes are in the container.
+    fn macos(&self) -> Result<Vec<Macos>> {
+        let volumes = self.volumes()?;
+        // The UUIDs an install's Preboot directory may be named by.
+        let ids: BTreeSet<String> = volumes
+            .iter()
+            .flat_map(|sb| [uuid(&sb[240..256]), uuid(&sb[1008..1024])])
+            .filter(|u| u != "00000000-0000-0000-0000-000000000000")
+            .collect();
+        let mut found = Vec::new();
+        for sb in volumes.iter().filter(|sb| {
+            le16(sb, 964) == APFS_VOL_ROLE_PREBOOT && le64(sb, 264) & APFS_FS_UNENCRYPTED != 0
+        }) {
+            let fs = Volume::open(self, sb)?;
+            for (name, dir) in fs.children(ROOT_DIR_INO_NUM)? {
+                if !ids.contains(&name.to_ascii_uppercase()) {
+                    continue;
+                }
+                if let Some(file) =
+                    fs.lookup(dir, "System/Library/CoreServices/SystemVersion.plist")?
+                {
+                    found.push(parse_version(&fs.read(file)?)?);
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// A UUID's 16 bytes as text, as a Preboot directory names it: upper case, in groups.
+fn uuid(b: &[u8]) -> String {
+    let hex: String = b.iter().map(|x| format!("{x:02X}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// SystemVersion.plist's ProductVersion and ProductBuildVersion.
+fn parse_version(bytes: &[u8]) -> Result<Macos> {
+    let v = plist::Value::from_reader(std::io::Cursor::new(bytes))
+        .context("read SystemVersion.plist")?;
+    let d = v
+        .as_dictionary()
+        .context("SystemVersion.plist holds no dictionary")?;
+    let text = |k: &str| d.get(k).and_then(plist::Value::as_string).map(String::from);
+    Ok(Macos {
+        version: text("ProductVersion").context("SystemVersion.plist has no ProductVersion")?,
+        build: text("ProductBuildVersion"),
+    })
 }
 
 /// A B-tree node: its entries' table of contents, keys and values.
@@ -570,7 +665,6 @@ fn checksum_ok(b: &[u8]) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::path::Path;
 
     const BS: usize = 4096;
 
@@ -808,6 +902,33 @@ pub(crate) mod tests {
         0xc1,
     ];
 
+    /// Where an install of the volume group [`GROUP`] keeps its SystemVersion.plist on the
+    /// Preboot volume.
+    const GROUP_VERSION: &str =
+        "D36E3C34-BDAF-44AA-BE65-17C5DD686BC1/System/Library/CoreServices/SystemVersion.plist";
+
+    /// The SystemVersion.plist of macOS `version`, build `build`.
+    fn system_version(version: &str, build: &str) -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>ProductBuildVersion</key><string>{build}</string>
+  <key>ProductName</key><string>macOS</string>
+  <key>ProductVersion</key><string>{version}</string>
+</dict></plist>"#
+        )
+        .into_bytes()
+    }
+
+    /// Writes at `path` a raw disk whose Preboot volume holds the SystemVersion.plist of macOS
+    /// `version`, build `build`, for the install of the volume group [`GROUP`].
+    pub(crate) fn macos_disk(path: &Path, version: &str, build: &str) {
+        let plist = system_version(version, build);
+        let mut pre = preboot();
+        pre.files = vec![(GROUP_VERSION, &plist[..])];
+        std::fs::write(path, disk(&[pre, data(Vec::new())])).unwrap();
+    }
+
     /// A guest whose Data volume's AppleGVA preferences set gvaForceAMDKE, as RgfxGate leaves
     /// them, is told, with the file's other keys counted; one without the key, or without the
     /// file, is not.
@@ -863,5 +984,40 @@ pub(crate) mod tests {
             None
         );
         assert_eq!(with(Vec::new()), None);
+    }
+
+    /// Where an install whose volume is no longer in the container left its SystemVersion.plist.
+    const REMOVED_VERSION: &str =
+        "00112233-4455-6677-8899-AABBCCDDEEFF/System/Library/CoreServices/SystemVersion.plist";
+
+    /// The macOS of an install whose Preboot directory names its volume group, read from its
+    /// SystemVersion.plist; a directory naming no volume of the container, as an install removed
+    /// leaves, is none. A damaged Preboot tree is an error, not a disk without macOS, and a disk
+    /// with no GPT, as a new one is, holds none.
+    #[test]
+    fn a_disk_tells_the_macos_its_preboot_volume_holds() {
+        let ours = system_version("26.7.2", "25G332");
+        let stale = system_version("15.6.1", "24G90");
+        let mut pre = preboot();
+        pre.files = vec![(GROUP_VERSION, &ours[..]), (REMOVED_VERSION, &stale[..])];
+        let img = disk(&[pre, data(Vec::new())]);
+        let env = crate::testenv::Env::new("macos-preboot");
+        let read = |img: &[u8], name: &str| {
+            let d = env.root.join(name);
+            std::fs::write(&d, img).unwrap();
+            on_disk(&d, crate::vm::ImageFormat::Raw)
+        };
+        let found = read(&img, "one").unwrap();
+        let macos = Macos {
+            version: "26.7.2".into(),
+            build: Some("25G332".into()),
+        };
+        assert_eq!(found, [macos]);
+        assert_eq!(found[0].describe(), "26.7.2 (25G332)");
+        // Block 6 is the Preboot volume's file-system tree.
+        let mut bad = img.clone();
+        bad[40 * 512 + 6 * BS + 100] ^= 1;
+        assert!(read(&bad, "bad").is_err());
+        assert_eq!(read(&vec![0u8; 1 << 16], "empty").unwrap(), []);
     }
 }

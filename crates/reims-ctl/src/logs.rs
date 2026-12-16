@@ -11,8 +11,9 @@
 //! counts its log holds are as of the run's end ([`stopped_state`]): a QEMU killed or crashed
 //! wrote none at its end. system.txt's head names reims-ctl's build, the VM's library's (as its
 //! QEMU log names it, or the running QEMU's program where reims-ctl start did not start it), and
-//! the install's, and says so where they differ ([`builds`]). On a Linux host, system.txt sets a
-//! running VM's QEMU command line against what reims-ctl start would run now, flag by flag
+//! the install's, and says so where they differ ([`builds`]), and its guest section the macOS
+//! version the VM's disk names ([`guest_macos`]). On a Linux host, system.txt sets a running VM's
+//! QEMU command line against what reims-ctl start would run now, flag by flag
 //! ([`command_section`]). On a Windows host, display-resets.txt holds Windows' own record of
 //! display driver resets around the VM's last run ([`resets`]).
 
@@ -91,6 +92,7 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
         &runtime::warnings(vm, host),
         &vulkaninfo.end,
         &run.head,
+        &guest_macos(vm),
         command.as_deref(),
     );
     let mut state = run.state;
@@ -219,6 +221,35 @@ fn aes_in_log(log: &str) -> Option<String> {
              gives VMs none (\"{QEMU_NO_AES}\"): the guest does its encryption in software\n"
         )
     })
+}
+
+/// How system.txt's guest line starts where no source names the guest's macOS ([`guest_macos`]).
+const UNKNOWN_MACOS: &str = "guest macOS version: unknown";
+
+/// system.txt's guest line: each macOS release `vm`'s disk holds, read from the copy of
+/// SystemVersion.plist an install keeps on the disk's Preboot volume ([`crate::macos::on_disk`]),
+/// with where it comes from and how old it can be: it is as of the disk's last write, whose time
+/// it names. [`UNKNOWN_MACOS`] where the disk names none, with why.
+fn guest_macos(vm: &Vm) -> String {
+    let disk = vm.disk();
+    let found = match crate::macos::on_disk(&disk, vm.config.disk_format) {
+        Ok(found) => found,
+        Err(e) => return format!("{UNKNOWN_MACOS}: reims-ctl can't read its disk: {e:#}"),
+    };
+    if found.is_empty() {
+        return format!("{UNKNOWN_MACOS}: reims-ctl finds no macOS on its disk");
+    }
+    let releases: Vec<String> = found.iter().map(crate::macos::Macos::describe).collect();
+    let written = std::fs::metadata(&disk).and_then(|m| m.modified());
+    let written = match written.ok().and_then(run::micros) {
+        Some(t) => format!(", as of the disk's last write, {}", run::utc(t)),
+        None => String::new(),
+    };
+    format!(
+        "guest macOS version: {}, from the copy of SystemVersion.plist on its disk's Preboot \
+         volume{written}",
+        releases.join(" and ")
+    )
 }
 
 /// Asks the VM on QMP's `socket` to write its library's degradation counts into its QEMU log now
@@ -738,13 +769,15 @@ fn vulkan_gpus(gpus: &[GpuInfo]) -> String {
 /// What the host is, and `warnings`, the ones reims-ctl gives the VM as the report is made: what
 /// its user was shown. `vulkaninfo` is how the run of vulkaninfo's whole report ended
 /// ([`vulkan_summary`]); `head` the builds, which the reims-ctl section starts with: it names
-/// them and says where they differ ([`builds`], [`the_run`]). `command` is the running QEMU's
-/// command line set against start's, on Linux ([`command_section`]).
+/// them and says where they differ ([`builds`], [`the_run`]). `guest` is the guest's macOS
+/// version ([`guest_macos`]); `command` the running QEMU's command line set against start's, on
+/// Linux ([`command_section`]).
 fn system_info(
     host: Host,
     warnings: &[String],
     vulkaninfo: &End,
     head: &str,
+    guest: &str,
     command: Option<&str>,
 ) -> String {
     let (install, unread) = match crate::install::Install::load() {
@@ -759,6 +792,7 @@ fn system_info(
         "reims-ctl",
         format!("version {}\n{head}host {host}", env!("REIMS_CTL_VERSION")),
     );
+    section("guest", guest.into());
     section("warnings", warnings_list(warnings));
     if let Some(why) = unread {
         section("install", why);
@@ -1663,6 +1697,32 @@ mod tests {
         );
         let quiet = "reims-ctl 0.1.0 started t at now\n----\nqemu: up\n";
         assert_eq!(aes_in_log(quiet), None);
+    }
+
+    /// system.txt's guest line names the macOS release the VM's disk holds, read from the copy
+    /// of SystemVersion.plist on its Preboot volume, and the time of the disk's last write it is
+    /// as of; a disk reims-ctl can't read, or one holding no macOS, gives "guest macOS version:
+    /// unknown" and why.
+    #[test]
+    fn the_report_names_the_guest_s_macos_version_and_its_source() {
+        let env = crate::testenv::Env::new("report-guest-macos");
+        let vm = vm_logging(&env, "");
+        let unread = guest_macos(&vm);
+        let cant = "guest macOS version: unknown: reims-ctl can't read its disk";
+        assert!(unread.starts_with(cant), "{unread}");
+        let disk = vm.disk();
+        crate::macos::tests::macos_disk(&disk, "26.7.2", "25G332");
+        let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_594_421);
+        let file = std::fs::File::options().write(true).open(&disk).unwrap();
+        file.set_modified(at).unwrap();
+        assert_eq!(
+            guest_macos(&vm),
+            "guest macOS version: 26.7.2 (25G332), from the copy of SystemVersion.plist on its \
+             disk's Preboot volume, as of the disk's last write, 2026-12-06 22:00:21 +0000"
+        );
+        std::fs::write(&disk, vec![0u8; 1 << 16]).unwrap();
+        let none = "guest macOS version: unknown: reims-ctl finds no macOS on its disk";
+        assert_eq!(guest_macos(&vm), none);
     }
 
     #[test]

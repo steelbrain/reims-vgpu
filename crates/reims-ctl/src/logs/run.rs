@@ -267,7 +267,7 @@ fn span(us: i64) -> String {
 }
 
 /// `t` in microseconds since 1970; None before it.
-fn micros(t: SystemTime) -> Option<i64> {
+pub(super) fn micros(t: SystemTime) -> Option<i64> {
     let since = t.duration_since(SystemTime::UNIX_EPOCH).ok()?;
     i64::try_from(since.as_micros()).ok()
 }
