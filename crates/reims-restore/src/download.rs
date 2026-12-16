@@ -11,20 +11,31 @@
 //! keeps what it holds. It learns the file's length first: a `.part` as long as the file is
 //! only checked, never fetched over.
 //!
+//! A part holds the bytes of one file. Each answer of the CDN carries a validator of the file,
+//! its ETag, else its Last-Modified date (`validator_of`), which the download keeps beside the
+//! part (`validator_path`) and sends with each request that continues it (If-Range): the CDN
+//! answers such a request for a file that has changed since with the whole new file, which
+//! starts the part over. A part whose kept validator isn't the file's now is started over before
+//! anything is fetched, and a range that names another length than the file's ends the
+//! download, removing its part. Without that, a part went on with another file's bytes and
+//! failed its SHA-1 at the end, all of it removed.
+//!
 //! One download of a file runs at a time: each holds a lock file beside it ([`lock_path`]), and
 //! looks for the finished file again once it holds the lock, which the download that finished it
 //! removes after the rename.
 //!
 //! A download reports its step and its progress, stops when its cancel flag is set (keeping
 //! what it has, which the next continues), and before it fetches checks that the file system has
-//! the space the rest of the file takes: the length Apple's CDN answers, less what is there. One
-//! download of a file runs at a time: each holds a lock on its `.<name>.lock` ([`lock_path`]).
+//! the space the rest of the file takes: the length Apple's CDN answers, less what is there. It
+//! waits out an outage, the network down or the CDN out of reach or answering 5xx: it tries again
+//! after a wait that doubles from 2 s to 30 s, saying each, until bytes come again or it is
+//! stopped (`OUTAGE`). A request that fails otherwise ends it after `TRIES` in a row.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use sha1::{Digest as _, Sha1};
@@ -33,8 +44,31 @@ use crate::catalog::{self, Entry};
 use crate::http::{Client, content_range};
 use crate::pipeline::Event;
 
-/// Tries of a request that fails or a body that stops, in a row, before the download gives up.
+/// Tries of a request that fails other than by an outage ([`is_outage`]), in a row, before the
+/// download gives up.
 const TRIES: u32 = 5;
+
+/// How long a download waits before it tries again after an outage ([`wait_out`]).
+#[derive(Clone, Copy)]
+struct Waits {
+    /// The first wait, doubled at each failed try in a row.
+    first: Duration,
+    /// The longest.
+    longest: Duration,
+}
+
+/// The waits after an outage, from 2 s to 30 s. The tests' are milliseconds, so a test of a long
+/// outage takes no time.
+#[cfg(not(test))]
+const OUTAGE: Waits = Waits {
+    first: Duration::from_secs(2),
+    longest: Duration::from_secs(30),
+};
+#[cfg(test)]
+const OUTAGE: Waits = Waits {
+    first: Duration::from_millis(1),
+    longest: Duration::from_millis(8),
+};
 
 /// Room left beyond the file, on top of its length.
 const MARGIN: u64 = 64 << 20;
@@ -76,23 +110,36 @@ fn download_with(
         return Ok(done);
     }
     let part_path = dir.join(format!("{name}.part"));
+    let kept_path = validator_path(dir, name);
     let what = format!("Downloading macOS {} ({})", e.version, e.build);
     events(Event::Step(what.clone()));
 
-    let total = length(client, &e.url)?;
+    let (total, mut validator) = length(client, &e.url, &mut |outages, err| {
+        wait_out(outages, err, events, cancel)
+    })?;
     let mut part = match std::fs::metadata(&part_path) {
-        Ok(m) if m.len() <= total => OpenOptions::new()
-            .append(true)
-            .open(&part_path)
-            .with_context(|| format!("open {}", part_path.display()))?,
-        Ok(_) => {
+        Ok(m) if m.len() > total => {
             // longer than the file: start over
             std::fs::remove_file(&part_path)
                 .with_context(|| format!("remove {}", part_path.display()))?;
             new_part(&part_path)?
         }
+        Ok(_) if another(kept_validator(&kept_path).as_deref(), validator.as_deref()) => {
+            events(Event::Note(format!(
+                "the IPSW on Apple's CDN changed since its part was downloaded: downloading {name} \
+                 from its start"
+            )));
+            std::fs::remove_file(&part_path)
+                .with_context(|| format!("remove {}", part_path.display()))?;
+            new_part(&part_path)?
+        }
+        Ok(_) => OpenOptions::new()
+            .append(true)
+            .open(&part_path)
+            .with_context(|| format!("open {}", part_path.display()))?,
         Err(_) => new_part(&part_path)?,
     };
+    keep_validator(&kept_path, validator.as_deref())?;
     let mut have = part.metadata()?.len();
     let mut hash = Sha1::new();
     if have > 0 {
@@ -109,19 +156,23 @@ fn download_with(
         );
     }
     let mut buf = vec![0u8; 1 << 20];
-    let mut tries = 0;
+    let (mut tries, mut outages) = (0, 0);
     while have < total {
         ensure!(!cancel.load(Ordering::SeqCst), "the download was stopped");
-        let answer = client.get(&e.url, Some(&format!("bytes={have}-")));
+        // A request that continues the part is bound to the file its bytes came from.
+        let bound = validator.as_deref().filter(|_| have > 0);
+        let answer = client.get_if(&e.url, Some(&format!("bytes={have}-")), bound);
         let mut r = match answer {
             Ok((_, r)) if r.status().is_server_error() => {
-                retry(
-                    &mut tries,
-                    anyhow::anyhow!("Apple's CDN answered {}", r.status()),
-                )?;
+                let err = anyhow::anyhow!("Apple's CDN answered {}", r.status());
+                wait_out(&mut outages, err, events, cancel)?;
                 continue;
             }
             Ok((_, r)) => r,
+            Err(err) if is_outage(&err) => {
+                wait_out(&mut outages, err, events, cancel)?;
+                continue;
+            }
             Err(err) if is_network(&err) => {
                 retry(&mut tries, err)?;
                 continue;
@@ -131,22 +182,38 @@ fn download_with(
         match r.status().as_u16() {
             206 => {
                 let cr = header(&r, "content-range").and_then(content_range);
+                if let Some((_, _, now)) = cr
+                    && now != total
+                {
+                    drop(part);
+                    return Err(changed(&part_path, &kept_path, name, now, total));
+                }
                 if cr != Some((have, total - 1, total)) {
-                    // another range, or the file changed: start over
+                    // another range: start over
                     part = start_over(&part_path, &mut have, &mut hash)?;
                     continue;
                 }
             }
             200 => {
-                // the whole file, not the rest: start over, from this answer
+                // the whole file, not the rest: a file changed since the part's validator, or a
+                // CDN that answers no range; start over, from this answer
                 let len: Option<u64> = header(&r, "content-length").and_then(|v| v.parse().ok());
+                if let Some(now) = len
+                    && now != total
+                {
+                    drop(part);
+                    return Err(changed(&part_path, &kept_path, name, now, total));
+                }
                 ensure!(
                     len == Some(total),
-                    "Apple's CDN answered the IPSW as {len:?} bytes, then as {total}"
+                    "Apple's CDN answered the IPSW without its length, then as {total} bytes"
                 );
                 if have > 0 {
                     part = start_over(&part_path, &mut have, &mut hash)?;
                 }
+                // the part holds this answer's file from here on
+                validator = validator_of(&r);
+                keep_validator(&kept_path, validator.as_deref())?;
             }
             s => bail!("Apple's CDN answered {s} for {}", e.url),
         }
@@ -167,7 +234,7 @@ fn download_with(
                 .with_context(|| format!("write {}", part_path.display()))?;
             hash.update(&buf[..n]);
             have += n as u64;
-            tries = 0;
+            (tries, outages) = (0, 0);
             events(Event::Progress {
                 what: what.clone(),
                 done: have,
@@ -177,12 +244,12 @@ fn download_with(
         if have == total {
             break;
         }
-        // the body stopped short: continue from where it stopped
+        // the body stopped short: continue from where it stopped, once the CDN answers again
         let err = match read {
             Err(err) => anyhow::Error::from(err),
             Ok(()) => anyhow::anyhow!("Apple's CDN ended the IPSW at {have} of {total} bytes"),
         };
-        retry(&mut tries, err)?;
+        wait_out(&mut outages, err, events, cancel)?;
     }
     part.sync_all()?;
     drop(part);
@@ -191,6 +258,7 @@ fn download_with(
     match &e.sha1 {
         Some(want) if *want != got => {
             let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(&kept_path);
             bail!(
                 "the downloaded {name} isn't the file Apple's catalog lists: its SHA-1 is {got}, \
                  and Apple's is {want}. It was removed: download it again"
@@ -203,17 +271,28 @@ fn download_with(
     }
     std::fs::rename(&part_path, &done)
         .with_context(|| format!("rename {} to {name}", part_path.display()))?;
+    let _ = std::fs::remove_file(&kept_path);
     // Held still, so a download that takes the lock after this finds the file.
     let _ = std::fs::remove_file(lock_path(dir, name));
     Ok(done)
 }
 
-/// The length of the file at `url`, from a request for its first byte.
-fn length(client: &Client, url: &str) -> Result<u64> {
-    let mut tries = 0;
+/// The length of the file at `url`, from a request for its first byte, and its validator
+/// ([`validator_of`]). A try that meets an outage ([`is_outage`], or a 5xx) goes to `outage`,
+/// with the count of such tries in a row, which waits or gives up.
+fn length(
+    client: &Client,
+    url: &str,
+    outage: &mut dyn FnMut(&mut u32, anyhow::Error) -> Result<()>,
+) -> Result<(u64, Option<String>)> {
+    let (mut tries, mut outages) = (0, 0);
     loop {
         let (_, r) = match client.get(url, Some("bytes=0-0")) {
             Ok(a) => a,
+            Err(err) if is_outage(&err) => {
+                outage(&mut outages, err)?;
+                continue;
+            }
             Err(err) if is_network(&err) => {
                 retry(&mut tries, err)?;
                 continue;
@@ -226,13 +305,68 @@ fn length(client: &Client, url: &str) -> Result<u64> {
                 .map(|c| c.2),
             200 => header(&r, "content-length").and_then(|v| v.parse().ok()),
             s if s >= 500 => {
-                retry(&mut tries, anyhow::anyhow!("Apple's CDN answered {s}"))?;
+                outage(&mut outages, anyhow::anyhow!("Apple's CDN answered {s}"))?;
                 continue;
             }
             s => bail!("Apple's CDN answered {s} for {url}"),
         };
-        return total.context("Apple's CDN answered the IPSW without its length");
+        let total = total.context("Apple's CDN answered the IPSW without its length")?;
+        return Ok((total, validator_of(&r)));
     }
+}
+
+/// What binds a request that continues a part to the file its bytes came from (RFC 9110's
+/// If-Range): the answer's ETag where it is a strong one, as If-Range takes, else its
+/// Last-Modified date; `None` where it gives neither.
+fn validator_of(r: &ureq::http::Response<ureq::Body>) -> Option<String> {
+    match header(r, "etag") {
+        Some(t) if !t.starts_with("W/") => Some(t.to_owned()),
+        _ => header(r, "last-modified").map(str::to_owned),
+    }
+}
+
+/// The file beside a download's part that keeps the validator its bytes were fetched under
+/// ([`validator_of`]): hidden, as the lock file is.
+fn validator_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(".{name}.validator"))
+}
+
+/// The validator kept beside a part ([`keep_validator`]), if any.
+fn kept_validator(path: &Path) -> Option<String> {
+    let v = std::fs::read_to_string(path).ok()?;
+    let v = v.trim();
+    (!v.is_empty()).then(|| v.to_owned())
+}
+
+/// Keeps `v` beside the part as the validator its bytes are fetched under, or none where the
+/// CDN gives none: written aside and renamed, so a stop leaves no half of one.
+fn keep_validator(path: &Path, v: Option<&str>) -> Result<()> {
+    let Some(v) = v else {
+        let _ = std::fs::remove_file(path);
+        return Ok(());
+    };
+    let tmp = path.with_extension("validator.new");
+    std::fs::write(&tmp, format!("{v}\n")).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("rename {}", tmp.display()))
+}
+
+/// Whether the validator `kept` with a part names another file than the one Apple's CDN has
+/// now, whose validator is `now`; a part kept without one, as an earlier reims-restore's, is
+/// taken for the same file.
+fn another(kept: Option<&str>, now: Option<&str>) -> bool {
+    matches!((kept, now), (Some(k), Some(n)) if k != n)
+}
+
+/// The error that ends a download whose file Apple's CDN now answers as `now` bytes, where it
+/// answered `was` as the download began: the file changed. The part and its validator, at
+/// `part` and `kept`, are removed, since they are of a file the CDN no longer has.
+fn changed(part: &Path, kept: &Path, name: &str, now: u64, was: u64) -> anyhow::Error {
+    let _ = std::fs::remove_file(part);
+    let _ = std::fs::remove_file(kept);
+    anyhow::anyhow!(
+        "Apple's CDN now answers {name} as {now} bytes, where it answered {was} as this \
+         download began: the file changed. Its part was removed: download it again"
+    )
 }
 
 /// A new, empty `.part`, made where none is.
@@ -254,16 +388,19 @@ fn start_over(path: &Path, have: &mut u64, hash: &mut Sha1) -> Result<File> {
 }
 
 /// What downloading `e`'s IPSW into `dir` still takes: the file's length on Apple's CDN, and how
-/// much of it `dir` holds (all of it where the file is there).
+/// much of it `dir` holds (all of it where the file is there; none of a part that the download
+/// starts over).
 pub fn remaining(client: &Client, e: &Entry, dir: &Path) -> Result<(u64, u64)> {
     let name = e.file_name();
     if let Ok(m) = std::fs::metadata(dir.join(name)) {
         return Ok((m.len(), m.len()));
     }
     let have = std::fs::metadata(dir.join(format!("{name}.part"))).map_or(0, |m| m.len());
-    let total = length(client, &e.url)?;
-    // a part longer than the file is started over
-    Ok((total, if have > total { 0 } else { have }))
+    let (total, now) = length(client, &e.url, &mut retry)?;
+    let kept = kept_validator(&validator_path(dir, name));
+    // a part longer than the file, or of another file, is started over
+    let stale = have > total || another(kept.as_deref(), now.as_deref());
+    Ok((total, if stale { 0 } else { have }))
 }
 
 /// The lock file a download of `name` holds in its directory: hidden, so a listing of the
@@ -326,7 +463,8 @@ fn hash_prefix(path: &Path, have: u64, hash: &mut Sha1, cancel: &AtomicBool) -> 
     }
 }
 
-/// Counts a failed try, waiting before the next, or ends the download with `err` after the last.
+/// Counts a try that failed other than by an outage, waiting before the next, or ends the
+/// download with `err` after the last ([`TRIES`]).
 fn retry(tries: &mut u32, err: anyhow::Error) -> Result<()> {
     *tries += 1;
     if *tries >= TRIES {
@@ -340,6 +478,50 @@ fn retry(tries: &mut u32, err: anyhow::Error) -> Result<()> {
 fn is_network(err: &anyhow::Error) -> bool {
     err.chain()
         .any(|c| c.downcast_ref::<ureq::Error>().is_some())
+}
+
+/// Whether `err` is an outage's, which waiting may end: the network down or Apple's CDN out of
+/// reach (a connection refused, reset or cut, a timeout, a name that doesn't resolve).
+fn is_outage(err: &anyhow::Error) -> bool {
+    err.chain()
+        .filter_map(|c| c.downcast_ref::<ureq::Error>())
+        .any(is_outage_error)
+}
+
+/// Whether ureq's `e` is an outage's ([`is_outage`]).
+fn is_outage_error(e: &ureq::Error) -> bool {
+    use ureq::Error as E;
+    matches!(
+        e,
+        E::Io(_) | E::Timeout(_) | E::HostNotFound | E::ConnectionFailed
+    )
+}
+
+/// Waits out the outage `err` shows, the `outages`-th try in a row to meet one: [`OUTAGE`]'s
+/// first wait, doubled at each such try to its longest, said as a note. Ends the download where
+/// it is stopped meanwhile.
+fn wait_out(
+    outages: &mut u32,
+    err: anyhow::Error,
+    events: &mut dyn FnMut(Event),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    *outages += 1;
+    let doubled = OUTAGE.first.saturating_mul(1 << (*outages - 1).min(16));
+    let wait = doubled.min(OUTAGE.longest);
+    events(Event::Note(format!(
+        "the download is waiting out an outage ({err:#}): trying again in {} s",
+        wait.as_secs()
+    )));
+    let until = Instant::now() + wait;
+    loop {
+        ensure!(!cancel.load(Ordering::SeqCst), "the download was stopped");
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
 }
 
 fn header<'a>(r: &'a ureq::http::Response<ureq::Body>, name: &str) -> Option<&'a str> {

@@ -102,12 +102,27 @@ impl Client {
         url: &str,
         range: Option<&str>,
     ) -> Result<(String, ureq::http::Response<ureq::Body>)> {
+        self.get_if(url, range, None)
+    }
+
+    /// [`Client::get`], with an `If-Range` header where `if_range` is given: the validator (an
+    /// ETag or a date) the server gave for the file whose range is asked for, so that a server
+    /// whose file is another now answers the whole file (200) rather than the range.
+    pub fn get_if(
+        &self,
+        url: &str,
+        range: Option<&str>,
+        if_range: Option<&str>,
+    ) -> Result<(String, ureq::http::Response<ureq::Body>)> {
         let mut url = url.to_owned();
         for _ in 0..=REDIRECTS {
             (self.allow)(&url)?;
             let mut req = self.agent.get(&url);
             if let Some(r) = range {
                 req = req.header("Range", r);
+            }
+            if let Some(v) = if_range {
+                req = req.header("If-Range", v);
             }
             let resp = req.call().with_context(|| format!("GET {url}"))?;
             if !resp.status().is_redirection() {

@@ -515,6 +515,19 @@ match is removed. Each download holds a lock (`.<name>.lock`), so one runs at a 
 for the finished file again once it holds it, and removes it after the rename. A cancel keeps
 the part for the next.
 
+A part holds the bytes of one file. The CDN's validator of the file, its ETag (else its
+Last-Modified date), is kept beside the part (`.<name>.validator`) and sent as `If-Range` with
+each request that continues it, so a file that changed since is answered whole, which starts
+the part over; a part whose kept validator isn't the file's now is started over before anything
+is fetched, and a range that names another length than the file's ends the download, its part
+removed. Before, a part went on with the new file's bytes, failed its SHA-1 at the end and was
+removed, all of it, and a changed length started the part over without end.
+
+An outage, the network down or the CDN out of reach or answering 5xx, is waited out: the next
+try comes after a wait that doubles from 2 s to 30 s, each wait said, until bytes come again or
+the download is stopped. A request that fails otherwise ends the download after five tries in
+a row, as every failure once did.
+
 ## Network
 
 The tool talks to Apple alone: TSS (`gs.apple.com`), the AEA key service
