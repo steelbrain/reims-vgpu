@@ -6,7 +6,7 @@ use reims_vgpu_wireless::bluetooth::h4;
 
 use super::{Arbiter, End, GUEST_SYNC_DATA, Stack};
 use crate::drv::{self, SWITCH_ALTSETTING};
-use crate::hci::{self, Event};
+use crate::hci::{self, Command, Event};
 use crate::sco::Air;
 
 /// The kind counted for each setting R's synchronous links want that R's driver did not tell
@@ -24,6 +24,12 @@ pub(super) const SCO_ENDED: &str = "SCO data from H on a link its Reset ended, d
 /// Synchronous Connection Complete's air mode, after the status, the handle, the peer's
 /// address, the link type, two intervals and two lengths (volume 4, part E, 7.7.35).
 const AIR_MODE_AT: usize = 16;
+
+/// Whether the guest may send `opcode`, one of BR/EDR's synchronous link commands
+/// ([`crate::classify`]): none.
+pub(super) fn guest_may(_opcode: u16) -> bool {
+    false
+}
 
 impl Arbiter {
     /// SCO data from `stack`, its packet `bytes` (its kind byte left out): the host's goes to
@@ -85,6 +91,18 @@ impl Arbiter {
             Some(Err(_)) => self.counts.note(NO_SETTING),
             None => {}
         }
+    }
+
+    /// An event of R's that the arbiter routes no other way, offered to the module: true where
+    /// it took it. It takes none.
+    pub(super) fn sco_event(&mut self, _event: &Event) -> bool {
+        false
+    }
+
+    /// Plans `stack`'s command `c` where the module answers it or makes its steps: true where
+    /// it did. It does for none.
+    pub(super) fn plan_sco(&mut self, _stack: Stack, _c: &Command) -> bool {
+        false
     }
 }
 

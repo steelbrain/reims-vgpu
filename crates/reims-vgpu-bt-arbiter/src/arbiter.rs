@@ -1412,17 +1412,21 @@ impl Arbiter {
 /// ([`Class::HostOwned`], [`Class::Link`], [`Class::Peer`]): where a BR/EDR module carries it
 /// for the guest.
 fn guest_may_bredr(opcode: u16) -> bool {
-    classic::guest_may(opcode) || bredr_state::guest_may(opcode) || inquiry::guest_may(opcode)
+    classic::guest_may(opcode)
+        || bredr_state::guest_may(opcode)
+        || inquiry::guest_may(opcode)
+        || sco::guest_may(opcode)
 }
 
 /// The hooks by which the arbiter calls BR/EDR's modules ([`classic`], [`bredr_state`],
-/// [`inquiry`]), each module's in turn.
+/// [`inquiry`], [`sco`]), each module's in turn.
 impl Arbiter {
     /// Plans `stack`'s command `c` where a BR/EDR module answers it or makes its steps: true
     /// where one did.
     fn plan_bredr(&mut self, stack: Stack, c: &Command) -> bool {
         self.plan_bredr_state(stack, c)
             || self.plan_inquiry(stack, c)
+            || self.plan_sco(stack, c)
             || self.plan_classic(stack, c)
     }
 
@@ -1435,7 +1439,7 @@ impl Arbiter {
     /// An event of R's that the arbiter routes no other way, offered to BR/EDR's state
     /// modules: true where one took it.
     fn state_event(&mut self, event: &Event) -> bool {
-        self.inquiry_event(event) || self.bredr_state_event(event)
+        self.inquiry_event(event) || self.sco_event(event) || self.bredr_state_event(event)
     }
 
     /// When BR/EDR's state modules next need [`Arbiter::at`].
