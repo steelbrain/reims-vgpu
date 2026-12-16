@@ -1,4 +1,9 @@
-use super::{COMPANIES, Claims, ENHANCED_SETUP, advertising, company, csr_clone};
+use super::{
+    COMPANIES, Claims, ENHANCED_SETUP, GUEST_BREDR, GUEST_CLASSIC, advertising, company, csr_clone,
+};
+use crate::arbiter::Stack;
+use crate::bits;
+use crate::hci;
 
 /// A version answer: HCI version, revision, LMP version (the HCI one again), company and LMP
 /// subversion.
@@ -134,4 +139,105 @@ fn narrowband_takes_out_transparent_sco_alone() {
     let mut want = [[0xffu8; 8]; 3];
     want[0][2] = 0xf7;
     assert_eq!(c.features, want);
+}
+
+/// The guest is told of BR/EDR's settings it keeps in a view of its own where R has them and
+/// their bits are known, all but the two the specification no longer has; the host is told
+/// R's.
+#[test]
+fn the_guest_is_told_its_br_edr_settings_where_r_has_them() {
+    let all = Claims {
+        commands: [0xff; 64],
+        ..Claims::default()
+    };
+    let guest = all.commands_for(Stack::Guest);
+    let mut known = 0;
+    for op in GUEST_BREDR {
+        assert_eq!(
+            bits::has(&guest, op),
+            bits::position(op).is_some(),
+            "{op:#06x}"
+        );
+        if bits::position(op).is_some() {
+            known += 1;
+        }
+    }
+    assert_eq!(known, 46);
+    for op in [0x0c21_u16, 0x0c22] {
+        assert!(!bits::has(&guest, op), "{op:#06x}");
+    }
+    for op in [
+        0x0c01_u16, 0x0c1a, 0x0c13, 0x0c24, 0x0c52, 0x0c56, 0x0c5b, 0x080f, 0x0c3a,
+    ] {
+        assert!(bits::has(&guest, op), "{op:#06x}");
+    }
+    assert_eq!(all.commands_for(Stack::Host), [0xff; 64]);
+    let mut lacking = all.clone();
+    lacking.clear(0x0c63);
+    assert!(!bits::has(&lacking.commands_for(Stack::Guest), 0x0c63));
+    let none = Claims::default().commands_for(Stack::Guest);
+    assert_eq!(none, [0; 64]);
+}
+
+/// Read Buffer Size tells each stack its own share of R's BR/EDR packets, in both layouts:
+/// with LE's own pool, the guest two of eight and the host six; with a shared pool, the same.
+/// Below four, the guest is told none.
+#[test]
+fn each_stack_is_told_its_own_br_edr_share() {
+    for (le_buffers, acl, host, guest) in [
+        ([0xfb, 0x00, 8], 8, 6, 2),
+        ([0x00, 0x00, 0], 8, 6, 2),
+        ([0xfb, 0x00, 8], 3, 3, 0),
+        ([0xfb, 0x00, 8], 7, 6, 1),
+    ] {
+        let [lo, hi] = u16::to_le_bytes(acl);
+        let c = Claims {
+            buffers: [0xfd, 0x03, 64, lo, hi, 1, 0],
+            le_buffers,
+            ..Claims::default()
+        };
+        for (stack, n) in [(Stack::Host, host), (Stack::Guest, guest)] {
+            let read = hci::Command {
+                opcode: 0x1005,
+                params: Vec::new(),
+            };
+            let answer = c.answer(stack, &read).unwrap();
+            assert_eq!(
+                answer,
+                vec![0, 0xfd, 0x03, 64, n, 0, 1, 0],
+                "{acl} {stack:?}"
+            );
+        }
+    }
+}
+
+/// The guest is told of its classic links' commands where R has them and their bits are known,
+/// all but Park State and Exit Park State, which the specification no longer has.
+#[test]
+fn the_guest_is_told_its_classic_commands_where_r_has_them() {
+    let all = Claims {
+        commands: [0xff; 64],
+        ..Claims::default()
+    };
+    let guest = all.commands_for(Stack::Guest);
+    let mut known = 0;
+    for op in GUEST_CLASSIC {
+        assert_eq!(
+            bits::has(&guest, op),
+            bits::position(op).is_some(),
+            "{op:#06x}"
+        );
+        if bits::position(op).is_some() {
+            known += 1;
+        }
+    }
+    assert_eq!(known, 47);
+    for op in [
+        0x0405_u16, 0x0409, 0x040b, 0x0411, 0x0413, 0x042c, 0x0803, 0x080b,
+    ] {
+        assert!(bits::has(&guest, op), "{op:#06x}");
+    }
+    for op in [0x0805_u16, 0x0806] {
+        assert!(!bits::has(&guest, op), "{op:#06x}");
+    }
 }

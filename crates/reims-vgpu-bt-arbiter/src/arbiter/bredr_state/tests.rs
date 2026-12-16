@@ -1,5 +1,10 @@
-use super::{FILTER_REFUSED, OOB_REFUSED, ROUTED, STATE_REFUSED, SYNC_FLOW_REFUSED, WINDOW_MS};
-use crate::arbiter::{Arbiter, End, HOST_STATE, Stack};
+use super::{
+    FILTER_REFUSED, OOB_REFUSED, READ_LOCAL_OOB, ROUTED, STATE_REFUSED, SYNC_FLOW_REFUSED,
+    WINDOW_MS, guest_may,
+};
+use crate::arbiter::classic;
+use crate::arbiter::{Arbiter, End, HOST_STATE, NO_GUEST_BUFFERS, Stack};
+use crate::claims::{GUEST_BREDR, GUEST_CLASSIC};
 use crate::hci;
 use crate::rig::Rig;
 use crate::virt::Caps;
@@ -582,4 +587,54 @@ fn rs_iacs_are_those_of_the_discoverable_stacks() {
         answer_r(&mut a),
         vec![command(WRITE_IAC_LAP, &[0x01, 0x33, 0x8b, 0x9e])]
     );
+}
+
+/// The guest's claims name every command the module keeps for it: each BR/EDR setting's write
+/// and read, and Set Event Filter, whose clearing it keeps; and no other command of BR/EDR's.
+/// They name every command of the guest's classic links that the arbiter takes from it too, and
+/// no other.
+#[test]
+fn the_guests_kept_commands_are_the_ones_its_claims_name() {
+    for op in 0x0800_u16..=0x0cff {
+        let kept = guest_may(op) && !READ_LOCAL_OOB.contains(&op);
+        assert_eq!(GUEST_BREDR.contains(&op), kept, "{op:#06x}");
+    }
+    for op in 0x0400_u16..=0x1fff {
+        assert_eq!(
+            GUEST_CLASSIC.contains(&op),
+            classic::guest_may(op),
+            "{op:#06x}"
+        );
+    }
+}
+
+/// Below four BR/EDR buffers on R, the guest's classic creates and accepts are refused for want
+/// of buffers, and the host's are not; with four, the guest's are not.
+#[test]
+fn a_guest_below_four_br_edr_buffers_is_refused_classic_links() {
+    let mut rig = Rig::new(Caps {
+        acl_buffers: (1021, 3),
+        ..Caps::default()
+    });
+    rig.settle();
+    for op in [0x0405, 0x0409] {
+        let refused = Some((hci::COMMAND_DISALLOWED, NO_GUEST_BUFFERS));
+        assert_eq!(
+            rig.a.bredr_state_link_refusal(Stack::Guest, op),
+            refused,
+            "{op:#06x}"
+        );
+        assert_eq!(
+            rig.a.bredr_state_link_refusal(Stack::Host, op),
+            None,
+            "{op:#06x}"
+        );
+    }
+    assert_eq!(rig.a.bredr_state_link_refusal(Stack::Guest, 0x0406), None);
+    let mut four = Rig::new(Caps {
+        acl_buffers: (1021, 4),
+        ..Caps::default()
+    });
+    four.settle();
+    assert_eq!(four.a.bredr_state_link_refusal(Stack::Guest, 0x0405), None);
 }

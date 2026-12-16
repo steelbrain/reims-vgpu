@@ -47,7 +47,8 @@
 
 use std::collections::BTreeMap;
 
-use super::{Arbiter, PerStack, Stack, Step, Then};
+use super::{Arbiter, NO_GUEST_BUFFERS, PerStack, Stack, Step, Then};
+use crate::buffers;
 use crate::claims::take;
 use crate::hci::{self, Command, Event, u8_at, u16_at};
 
@@ -768,14 +769,22 @@ impl Arbiter {
     }
 
     /// Why `stack`'s classic create or accept, `opcode`, is refused before it is queued, where
-    /// R has no room for its link: the status it is answered with and the kind counted. None
-    /// is refused.
+    /// R has no room for its link: the status it is answered with and the kind counted. The
+    /// guest's is refused with Command Disallowed where its share of R's BR/EDR buffers is none
+    /// (R has fewer than 4, [`crate::buffers`]), as its LE creates are where its LE share is;
+    /// the host's never.
     pub(super) fn bredr_state_link_refusal(
         &self,
-        _stack: Stack,
-        _opcode: u16,
+        stack: Stack,
+        opcode: u16,
     ) -> Option<(u8, &'static str)> {
-        None
+        let refused = stack == Stack::Guest
+            && buffers::classic_connects(opcode)
+            && self
+                .claims
+                .as_ref()
+                .is_some_and(|c| !c.shares().guest_classic());
+        refused.then_some((hci::COMMAND_DISALLOWED, NO_GUEST_BUFFERS))
     }
 
     /// Whether `stack` hears `packet`, which the arbiter sends it ([`Arbiter::send`]): an event

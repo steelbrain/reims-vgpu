@@ -4,15 +4,18 @@
 //! stack is told a share of R's buffers in its own buffer-size answers and counts against it,
 //! and the arbiter gives each completion to the handle's owner: R never holds more packets than
 //! it has buffers, and the arbiter holds none but a reset stack's, below.
+//! - The guest gets a quarter of R's BR/EDR pool, at most [`GUEST_BREDR_MOST`], and the host
+//!   the rest: the host's classic links and call audio live in that pool, and two packets in
+//!   flight carry the guest's classic data.
 //! - Where R's LE has a pool of its own (LE Read Buffer Size names its packets), the guest gets
-//!   half of it, rounded down, and the host the rest and every BR/EDR buffer.
-//! - Where LE shares the BR/EDR pool (LE Read Buffer Size answers 0), the host's classic links
-//!   and call audio live in that pool: the guest gets a quarter of it, at most
-//!   [`GUEST_SHARED_MOST`], and the host the rest.
+//!   half of it besides, rounded down, and the host the rest. Where LE shares the BR/EDR pool
+//!   (LE Read Buffer Size answers 0), the guest's share of that pool carries its LE links too.
 //!
-//! A guest share of 0 (an LE pool of one packet, or a shared pool of fewer than 4) is a typed
-//! refusal: the guest's creates and connectable advertising are refused ([`connects`]), so it
-//! has no link to send data on.
+//! A guest share of 0 is a typed refusal: where its LE data's share is 0 (an LE pool of one
+//! packet, or a shared pool of fewer than 4), the guest's LE creates and connectable
+//! advertising are refused ([`connects`]); where its BR/EDR share is 0 (a pool of fewer than
+//! 4), its classic creates and accepts are ([`classic_connects`]). Either way it has no link
+//! of that kind to send data on.
 //!
 //! A stack's packet past its share, or on a handle with no link, never reaches R: a stack that
 //! counts as a host does sends none. The links table holds at most one entry for each valid
@@ -37,9 +40,9 @@ use crate::bounded::{Fifo, Full, Table};
 use crate::hci::{handle_at, u8_at, u16_at};
 use crate::owners::Owners;
 
-/// The most of a shared pool's packets the guest gets: two packets in flight carry the guest's
-/// LE data, and the rest stay the host's, whose classic links and call audio use the same pool.
-pub const GUEST_SHARED_MOST: u16 = 2;
+/// The most of R's BR/EDR packets the guest gets: two packets in flight carry the guest's data
+/// on that pool, and the rest stay the host's, whose classic links and call audio use it.
+pub const GUEST_BREDR_MOST: u16 = 2;
 
 /// The packets a stack may have on R: in the BR/EDR pool, and in LE's own pool where R has one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,25 +68,18 @@ impl Shares {
     /// The split of R's `acl` BR/EDR packets and `le` LE packets; `le` 0 when LE shares the
     /// BR/EDR pool.
     pub fn split(acl: u16, le: u16) -> Shares {
-        if le == 0 {
-            let guest = acl.checked_div(4).unwrap_or(0).min(GUEST_SHARED_MOST);
-            return Shares {
-                own_le: false,
-                host: Share {
-                    acl: acl.saturating_sub(guest),
-                    le: 0,
-                },
-                guest: Share { acl: guest, le: 0 },
-            };
-        }
-        let guest = le.checked_div(2).unwrap_or(0);
+        let guest_acl = acl.checked_div(4).unwrap_or(0).min(GUEST_BREDR_MOST);
+        let guest_le = le.checked_div(2).unwrap_or(0);
         Shares {
-            own_le: true,
+            own_le: le != 0,
             host: Share {
-                acl,
-                le: le.saturating_sub(guest),
+                acl: acl.saturating_sub(guest_acl),
+                le: le.saturating_sub(guest_le),
             },
-            guest: Share { acl: 0, le: guest },
+            guest: Share {
+                acl: guest_acl,
+                le: guest_le,
+            },
         }
     }
 
@@ -109,6 +105,11 @@ impl Shares {
     pub fn guest_connects(&self) -> bool {
         self.for_links(Stack::Guest, true) > 0
     }
+
+    /// Whether the guest may have a classic link: its share of the BR/EDR pool is not 0.
+    pub fn guest_classic(&self) -> bool {
+        self.for_links(Stack::Guest, false) > 0
+    }
 }
 
 /// Whether the command `opcode` with `params` would give its stack an LE link: a create, or
@@ -121,6 +122,12 @@ pub fn connects(opcode: u16, params: &[u8]) -> bool {
         0x2036 => u16_at(params, 1) & 0x0001 != 0,
         _ => false,
     }
+}
+
+/// Whether the command `opcode` would give its stack a classic (BR/EDR ACL) link: Create
+/// Connection, or Accept Connection Request (volume 4, part E, 7.1.5 and 7.1.8).
+pub fn classic_connects(opcode: u16) -> bool {
+    matches!(opcode, 0x0405 | 0x0409)
 }
 
 /// A link: whether it is LE's, the packets its stack has on R for it, and, where its stack's

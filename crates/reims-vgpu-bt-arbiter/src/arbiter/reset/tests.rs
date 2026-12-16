@@ -200,7 +200,12 @@ fn a_guest_reset_cancels_its_create_on_r() {
 
 /// An arbiter whose init of R ended, R scripted by the test.
 fn raw() -> Arbiter {
-    let mut rig = Rig::new(Caps::default());
+    raw_with(Caps::default())
+}
+
+/// [`raw`] over R with `caps`.
+fn raw_with(caps: Caps) -> Arbiter {
+    let mut rig = Rig::new(caps);
     rig.settle();
     assert!(rig.a.ready());
     rig.a
@@ -385,10 +390,13 @@ fn ended(handle: u16) -> Vec<u8> {
 }
 
 /// [`raw`] where the host's classic link to the speaker had 2 packets on R when the host reset,
-/// and R has made the host's new link to the headset since, on 0x0041. R's 8 BR/EDR buffers
-/// are all the host's: LE has a pool of its own.
+/// and R has made the host's new link to the headset since, on 0x0041. Of R's 10 BR/EDR
+/// buffers, 8 are the host's and 2 the guest's.
 fn reset_with_two_on_r() -> Arbiter {
-    let mut a = raw();
+    let mut a = raw_with(Caps {
+        acl_buffers: (1021, 10),
+        ..Caps::default()
+    });
     a.input(End::Real, &connection_complete(0x00, 0x0040, SPEAKER));
     for n in 0..2 {
         a.input(End::Host, &acl(0x0040, &[n]));
@@ -404,8 +412,8 @@ fn reset_with_two_on_r() -> Arbiter {
 }
 
 /// After the host's Reset, while its ended link's 2 packets are still on R, the host's new link
-/// sends its full share of R's 8 buffers: 6 reach R at once and the other 2 as R frees the old
-/// ones, every packet in order, and R never holds more than its 8. None is dropped.
+/// sends its full share of 8 buffers: 6 reach R at once and the other 2 as R frees the old
+/// ones, every packet in order, and R never holds more than the host's 8. None is dropped.
 #[test]
 fn after_its_reset_the_hosts_full_share_reaches_r_in_order() {
     let mut a = reset_with_two_on_r();
