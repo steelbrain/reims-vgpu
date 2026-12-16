@@ -14,11 +14,11 @@
 //! guest's reset (`-no-reboot`) and serves a second QMP socket ([`socket`]), on which the command
 //! that started it waits ([`wait`]) for QEMU's SHUTDOWN event, whose reason is QAPI's
 //! ShutdownCause (QEMU's qapi/run-state.json). A reset by the guest (`guest-reset`), or its panic
-//! (`guest-panic`), ends the boot, and the waiter starts the VM again, which finishes it first;
-//! any other end, as a stop's power off (`host-qmp-quit`), a signal or the window's close, ends
-//! the wait. Where the command ends first (Ctrl-C, a closed terminal), nothing waits, and the
-//! VM's next start finishes what the boot did. A VM that resets [`EARLY_MAX`] times in a row
-//! before EACS began is not started again.
+//! (`guest-panic`), ends the boot, and the waiter says which, with that reason, and starts the VM
+//! again, which finishes it first; any other end, as a stop's power off (`host-qmp-quit`), a
+//! signal or the window's close, ends the wait. Where the command ends first (Ctrl-C, a closed
+//! terminal), nothing waits, and the VM's next start finishes what the boot did. A VM that resets
+//! [`EARLY_MAX`] times in a row before EACS began is not started again.
 //!
 //! [`finish_eacs`]: reims_restore::pipeline::finish_eacs
 
@@ -103,7 +103,9 @@ pub trait Boots {
 /// Waits on `vm`'s first boot, which a start just started with `headless` and `extras`, and
 /// starts the VM again each time such a boot ends with the guest's reset, until a start runs it
 /// finished: that start, or `None` where a boot ended otherwise. Each wait says, in one line,
-/// what the boot does and that `reims-ctl start` finishes the VM where the wait ends first.
+/// what the boot does and that `reims-ctl start` finishes the VM where the wait ends first; a
+/// boot that the guest's reset or panic ended says so, with the reason QEMU gave, before the
+/// finish.
 pub fn wait(
     vm: &Vm,
     host: Host,
@@ -137,7 +139,7 @@ pub fn wait_on(
             ),
         };
         match end.as_deref() {
-            Some("guest-reset" | "guest-panic") => {}
+            Some(reason @ ("guest-reset" | "guest-panic")) => progress(&ended_with(reason)),
             Some(reason) => {
                 progress(&format!(
                     "its first boot ended before it finished ({}): reims-ctl start {name} \
@@ -195,6 +197,13 @@ fn waiting(name: &str) -> String {
          host, that boot takes far longer. If this command ends first, reims-ctl start {name} \
          finishes the VM"
     )
+}
+
+/// What a wait says where the guest's reset or panic ended the first boot, by its SHUTDOWN
+/// event's `reason`, before the finish.
+fn ended_with(reason: &str) -> String {
+    let by = reason.trim_start_matches("guest-");
+    format!("its first boot ended with the guest's {by} ({reason}): finishing the VM")
 }
 
 /// What ended a first boot, by its SHUTDOWN event's `reason` other than the guest's reset or
@@ -310,7 +319,8 @@ mod tests {
 
     /// A first boot that resets the VM is started again, its finish first; once a finish readies
     /// the VM, the wait ends with that start. Each wait says the one line that names
-    /// `reims-ctl start`, which the last thing said before the wait always is.
+    /// `reims-ctl start`, which the last thing said before the wait always is, and each boot's end
+    /// by the guest is said with QEMU's reason before the finish.
     #[test]
     fn a_first_boot_that_resets_is_started_again_until_it_is_finished() {
         let again = "macOS's first boot was cut short: one more first boot (try 1 of 3)";
@@ -328,12 +338,18 @@ mod tests {
             said,
             [
                 waiting("t"),
+                ended_with("guest-reset"),
                 again.into(),
                 "started again (pid 100)".into(),
-                waiting("t")
+                waiting("t"),
+                ended_with("guest-panic")
             ]
         );
         assert!(waiting("t").ends_with("reims-ctl start t finishes the VM"));
+        assert_eq!(
+            ended_with("guest-reset"),
+            "its first boot ended with the guest's reset (guest-reset): finishing the VM"
+        );
     }
 
     /// A first boot that ends otherwise than with the guest's reset or panic (a stop's power
