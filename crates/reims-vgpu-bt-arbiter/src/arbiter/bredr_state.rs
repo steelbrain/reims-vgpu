@@ -411,20 +411,27 @@ impl BredrState {
         }
     }
 
+    /// The stack that wants inquiry scan, the one that turned it on last where both do: none
+    /// where neither does.
+    fn discoverable(&self) -> Option<Stack> {
+        let host = self.scans(Stack::Host) & INQUIRY_SCAN != 0;
+        let guest = self.scans(Stack::Guest) & INQUIRY_SCAN != 0;
+        match (host, guest) {
+            (false, false) => None,
+            (true, false) => Some(Stack::Host),
+            (false, true) => Some(Stack::Guest),
+            (true, true) => Some(self.discoverable_last.unwrap_or(Stack::Host)),
+        }
+    }
+
     /// Whose name, class and EIR R carries at `now`: the guest's in its windows, else the
-    /// host's.
+    /// discoverable stack's, else the host's.
     fn window_owner(&self, now: u64) -> Stack {
         let linking = !self.linking.is_empty() || self.window_until.is_some_and(|t| now < t);
         if linking {
             return Stack::Guest;
         }
-        let host = self.scans(Stack::Host) & INQUIRY_SCAN != 0;
-        let guest = self.scans(Stack::Guest) & INQUIRY_SCAN != 0;
-        match (host, guest) {
-            (false, true) => Stack::Guest,
-            (true, true) => self.discoverable_last.unwrap_or(Stack::Host),
-            _ => Stack::Host,
-        }
+        self.discoverable().unwrap_or(Stack::Host)
     }
 
     /// Whether either stack wrote `s` since its Reset.
@@ -793,15 +800,15 @@ impl Arbiter {
         refused.then_some((hci::COMMAND_DISALLOWED, NO_GUEST_BUFFERS))
     }
 
-    /// The stack that wants inquiry scan, the one that turned it on last where both do: none,
-    /// for now.
+    /// The stack that wants inquiry scan, by the scan enable it wrote since its Reset, the one
+    /// that turned it on last where both do: none where neither does.
     pub(super) fn bredr_state_discoverable(&self) -> Option<Stack> {
-        None
+        self.bredr.discoverable()
     }
 
-    /// Whether `stack` wants page scan: each does, for now.
-    pub(super) fn bredr_state_connectable(&self, _stack: Stack) -> bool {
-        true
+    /// Whether `stack` wants page scan, by the scan enable it wrote since its Reset.
+    pub(super) fn bredr_state_connectable(&self, stack: Stack) -> bool {
+        self.bredr.scans(stack) & PAGE_SCAN != 0
     }
 
     /// Whether `stack` hears `packet`, which the arbiter sends it ([`Arbiter::send`]): an event

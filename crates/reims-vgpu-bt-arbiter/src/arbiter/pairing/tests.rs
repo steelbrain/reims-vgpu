@@ -32,13 +32,18 @@ fn raw_with(config: Config) -> Arbiter {
     rig.a
 }
 
-/// [`raw_with`] the guest's identity.
+/// [`raw_with`] the guest's identity, where the guest wrote page scan on, so that a request
+/// decided for it is offered to it, not rejected.
 fn raw() -> Arbiter {
     let config = Config {
         guest_address: Some(GUEST),
         ..Config::default()
     };
-    raw_with(config)
+    let mut a = raw_with(config);
+    a.input(End::Guest, &command(0x0c1a, &[0x02]));
+    answer_r(&mut a);
+    drain(&mut a, End::Guest);
+    a
 }
 
 /// The H4 bytes of a command.

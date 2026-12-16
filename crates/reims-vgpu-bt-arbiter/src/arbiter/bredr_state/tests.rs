@@ -638,3 +638,34 @@ fn a_guest_below_four_br_edr_buffers_is_refused_classic_links() {
     four.settle();
     assert_eq!(four.a.bredr_state_link_refusal(Stack::Guest, 0x0405), None);
 }
+
+/// The discoverable stack, for R's requests from peers no stack has a link to, is the one whose
+/// scan enable has inquiry scan, the one that turned it on last where both do; none where
+/// neither does, as before either writes one.
+#[test]
+fn the_discoverable_stack_is_the_last_to_turn_inquiry_scan_on() {
+    let mut a = raw();
+    assert_eq!(a.bredr_state_discoverable(), None);
+    write(&mut a, Stack::Guest, WRITE_SCAN_ENABLE, &[INQUIRY | PAGE]);
+    assert_eq!(a.bredr_state_discoverable(), Some(Stack::Guest));
+    write(&mut a, Stack::Host, WRITE_SCAN_ENABLE, &[INQUIRY | PAGE]);
+    assert_eq!(a.bredr_state_discoverable(), Some(Stack::Host));
+    write(&mut a, Stack::Host, WRITE_SCAN_ENABLE, &[PAGE]);
+    assert_eq!(a.bredr_state_discoverable(), Some(Stack::Guest));
+    write(&mut a, Stack::Guest, WRITE_SCAN_ENABLE, &[PAGE]);
+    assert_eq!(a.bredr_state_discoverable(), None);
+}
+
+/// A stack is connectable while its own scan enable has page scan, whatever the other's has.
+#[test]
+fn a_stack_is_connectable_while_it_wants_page_scan() {
+    let mut a = raw();
+    assert!(!a.bredr_state_connectable(Stack::Guest));
+    write(&mut a, Stack::Host, WRITE_SCAN_ENABLE, &[INQUIRY | PAGE]);
+    assert!(a.bredr_state_connectable(Stack::Host));
+    assert!(!a.bredr_state_connectable(Stack::Guest));
+    write(&mut a, Stack::Guest, WRITE_SCAN_ENABLE, &[PAGE]);
+    assert!(a.bredr_state_connectable(Stack::Guest));
+    write(&mut a, Stack::Guest, WRITE_SCAN_ENABLE, &[INQUIRY]);
+    assert!(!a.bredr_state_connectable(Stack::Guest));
+}
