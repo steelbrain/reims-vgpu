@@ -16325,7 +16325,11 @@ lacks {part}"
         let [first, second, third] =
             tiled_levels_read::<reims_vgpu_vulkan::RtPlatform>(RGB9E5_FLOAT);
         assert_eq!(tiled_gaps_and_takes(), before, "a gap or a take");
-        assert_eq!(first, tiled_level(0, &|x, y| tiled_texel(x, y, 0x5a)), "level 0");
+        assert_eq!(
+            first,
+            tiled_level(0, &|x, y| tiled_texel(x, y, 0x5a)),
+            "level 0"
+        );
         assert_eq!(second, tiled_level(1, &|_, _| [0; 4]), "level 1");
         assert_eq!(third, tiled_level(2, &|_, _| [0; 4]), "level 2");
     }
