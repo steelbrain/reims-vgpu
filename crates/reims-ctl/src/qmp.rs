@@ -89,10 +89,11 @@ impl Qmp {
                         return Ok(Some(reason.to_string()));
                     }
                 }
-                Err(e) if matches!(
-                    e.kind(),
-                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
-                ) =>
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                    ) =>
                 {
                     return Ok(None);
                 }

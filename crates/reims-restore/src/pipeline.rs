@@ -1675,7 +1675,10 @@ mod tests {
             let Finish::BootAgain(e) = finish_eacs(&d).unwrap() else {
                 panic!("not readied for another first boot");
             };
-            assert!(e.contains("was cut short before it made its Data volume"), "{e}");
+            assert!(
+                e.contains("was cut short before it made its Data volume"),
+                "{e}"
+            );
             assert!(e.contains("losing only what that boot wrote"), "{e}");
             assert!(e.contains(&format!("try 1 of {EACS_MAX_TRIES}")), "{e}");
             assert_eq!(
@@ -1684,10 +1687,7 @@ mod tests {
                 "policy left: {policy_left}"
             );
             assert_eq!(std::fs::read(d.join(AUX_TRIMMED)).unwrap(), a);
-            assert_eq!(
-                std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(),
-                "1\n"
-            );
+            assert_eq!(std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(), "1\n");
             for f in [EACS_ISC, EACS_AUX, EACS_DISK] {
                 assert!(d.join(f).is_file(), "{f} is kept for the next boot");
             }
@@ -1709,10 +1709,7 @@ mod tests {
         };
         assert!(e.contains("was cut short"), "{e}");
         assert_eq!(std::fs::read(d.join(DISK)).unwrap(), b"the restored disk");
-        assert_eq!(
-            std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(),
-            "1\n"
-        );
+        assert_eq!(std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(), "1\n");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

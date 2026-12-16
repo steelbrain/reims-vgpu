@@ -3503,10 +3503,7 @@ fn watch_first_boot(vm: Vm, host: Host, tx: Sender<Msg>) {
             say(Level::Info, format!("{name}: {s}"))
         });
         match waited {
-            Ok(Some(started)) => say(
-                Level::Ok,
-                started_line(&name, started.pid, &started.window),
-            ),
+            Ok(Some(started)) => say(Level::Ok, started_line(&name, started.pid, &started.window)),
             Ok(None) => {}
             Err(e) => say(Level::Error, format!("{name}: {e:#}")),
         }

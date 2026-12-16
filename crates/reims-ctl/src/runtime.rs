@@ -5306,8 +5306,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             said,
-            ["macOS's first boot made its Data volume: the VM is finished, and starts on to \
-              Setup Assistant"]
+            [
+                "macOS's first boot made its Data volume: the VM is finished, and starts on to \
+              Setup Assistant"
+            ]
         );
         assert!(
             format!("{e:#}").starts_with("the tests download nothing"),
