@@ -348,9 +348,11 @@ Data out and has the first boot make it, by EACS:
   `PreservedVolumeGroupUUID` G, `boot-physical-store-UUID` the main container's partition GUID,
   `DisplayProgressBar` true} (`plan::eacs_cookie`). At the boot, BaseSystem's
   `migrationModeSwitcher` commits boot mode `eacs`, and `mobile_obliterator` runs its phases,
-  makes "Macintosh HD - Data" encrypted, makes the keystore's D-key and M-key in the ean storage,
-  and resets the VM: 84 s from the boot mode to "EACS Obliteration completed" on the M3 Max
-  under HVF **[measured]**.
+  makes "Macintosh HD - Data", makes the keystore's D-key and M-key in the ean storage, and
+  resets the VM: 84 s from the boot mode to "EACS Obliteration completed" on the M3 Max under
+  HVF **[measured]**. On 27.3 (26C62) the Data volume it makes is unencrypted, its fs flags
+  `APFS_FS_UNENCRYPTED` and its meta-crypto state the other volumes', on two restores' disks
+  after their finished boots **[measured, M3 Max under HVF]**.
 - EACS deletes `/<G>/LocalPolicy/*` in iSCPreboot and `boop-storage-nonces` and
   `boop-storage-misc` from NVRAM **[measured]**, and only the restore can sign the macOS
   LocalPolicy, so Ambrosia then stops ("LocalPolicy holds no single policy"). The first boot
