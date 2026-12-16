@@ -202,6 +202,10 @@ fn a_sealed_set_read_stops_when_asked() {
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("a stopped read made its set"),
     }
-    assert_eq!(asked.load(Ordering::SeqCst), 3, "asked again after the stop");
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        3,
+        "asked again after the stop"
+    );
     assert_eq!(after.load(Ordering::SeqCst), 0, "read after the stop");
 }
