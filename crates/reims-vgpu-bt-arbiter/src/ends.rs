@@ -8,10 +8,12 @@
 //! one packet and each write takes one, its H4 kind byte first.
 //!
 //! H's controller is made by writing a vendor packet naming its type to a newly opened
-//! /dev/vhci, whose answer names the new controller's index (drivers/bluetooth/hci_vhci.c,
-//! vhci_create_device); the kernel's stack then brings it up through A as any controller, and
-//! unregisters it when A's end closes. Each read gives one packet and each write takes one, its
-//! kind byte first. Opening /dev/vhci needs read and write on it.
+//! /dev/vhci, whose answer names the new controller's index in four bytes: the vendor kind, the
+//! create's own opcode, then the index (drivers/bluetooth/hci_vhci.c, __vhci_create_device; the
+//! kind byte is pushed only onto frames the stack sends, not onto this answer). The kernel's stack
+//! then brings it up through A as any controller, and unregisters it when A's end closes. Each
+//! read gives one packet and each write takes one, its kind byte first. Opening /dev/vhci needs
+//! read and write on it.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -81,12 +83,45 @@ pub fn host() -> io::Result<(OwnedFd, u16)> {
         .write(true)
         .open("/dev/vhci")?;
     vhci.write_all(&[VENDOR, PRIMARY])?;
-    // Its answer: the kind, the vendor packet's own 0xff, the opcode, then the index.
     let mut answer = [0u8; 8];
     let n = vhci.read(&mut answer)?;
-    let Some(&[VENDOR, VENDOR, PRIMARY, lo, hi]) = answer.get(..n) else {
-        let why = "vhci's answer to its create was not one";
+    let got = answer.get(..n).unwrap_or_default();
+    let Some(index) = created(got) else {
+        let bytes: Vec<String> = got.iter().map(|b| format!("{b:02x}")).collect();
+        let why = format!(
+            "vhci's answer to its create was not one: [{}]",
+            bytes.join(" ")
+        );
         return Err(io::Error::new(ErrorKind::InvalidData, why));
     };
-    Ok((vhci.into(), u16::from_le_bytes([lo, hi])))
+    Ok((vhci.into(), index))
+}
+
+/// The new controller's index in vhci's answer to a create of a primary controller: the vendor
+/// kind, the create's own opcode, then the index, little-endian, four bytes in all
+/// (hci_vhci.c, __vhci_create_device).
+fn created(answer: &[u8]) -> Option<u16> {
+    let &[VENDOR, PRIMARY, lo, hi] = answer else {
+        return None;
+    };
+    Some(u16::from_le_bytes([lo, hi]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::created;
+
+    /// vhci answers a create with four bytes, the vendor kind, the create's opcode and the index
+    /// (drivers/bluetooth/hci_vhci.c, __vhci_create_device: 0xff, the opcode, then the index as
+    /// a little-endian u16; vhci_put_user copies them alone); the five bytes read before (a
+    /// second 0xff after the kind) are no answer.
+    #[test]
+    fn vhci_answers_a_create_with_kind_opcode_and_index() {
+        assert_eq!(created(&[0xff, 0x00, 0x02, 0x00]), Some(2));
+        assert_eq!(created(&[0xff, 0x00, 0x34, 0x12]), Some(0x1234));
+        assert_eq!(created(&[0xff, 0xff, 0x00, 0x02, 0x00]), None);
+        assert_eq!(created(&[0xff, 0x00, 0x02]), None);
+        assert_eq!(created(&[0x04, 0x00, 0x02, 0x00]), None);
+        assert_eq!(created(&[0xff, 0x01, 0x02, 0x00]), None);
+    }
 }
