@@ -567,3 +567,23 @@ fn the_guests_commands_are_the_ones_its_claims_name() {
         assert_eq!(GUEST_INQUIRY.contains(&op), guest_may(op), "{op:#06x}");
     }
 }
+
+/// The guest's Remote Name Request Cancel toward a peer no stack has a link to, whose name it
+/// alone waits for, goes to R: R's answer, and R's completion of the request, go to the guest.
+#[test]
+fn the_guests_name_cancel_toward_a_peer_of_no_link_goes_to_r() {
+    let mut a = raw();
+    a.input(End::Guest, &command(REMOTE_NAME, &name_request(PEER)));
+    answer_r(&mut a);
+    drain(&mut a, End::Guest);
+    let cancel = command(REMOTE_NAME_CANCEL, &PEER);
+    a.input(End::Guest, &cancel);
+    assert_eq!(answer_r(&mut a), vec![cancel]);
+    let ended = name_complete(hci::UNKNOWN_CONNECTION, PEER, &[]);
+    a.input(End::Real, &ended);
+    assert_eq!(
+        drain(&mut a, End::Guest),
+        vec![complete(REMOTE_NAME_CANCEL, &[0]), ended]
+    );
+    assert!(drain(&mut a, End::Host).is_empty());
+}
