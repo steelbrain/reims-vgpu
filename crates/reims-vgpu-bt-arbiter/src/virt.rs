@@ -29,6 +29,12 @@
 //!
 //! Time is the test's: each [`Virt::tick`] is one round of the radio, in which scans report,
 //! pending creates connect to present peers, and held ACL packets complete.
+//!
+//! Tier 2 runs the same controller as the radio behind a real kernel's controller, under the
+//! kernel's own stack ([`crate::tier2`]): with [`Caps::kernel`] it also answers the commands that
+//! stack sends beyond the arbiter's ([`kernel`]), keeps what its peers receive
+//! ([`Virt::data`]) and lets a peer send ([`Virt::peer_sends`]), and records each opcode it
+//! still answers Unknown HCI Command ([`Virt::unknown`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -98,6 +104,12 @@ pub struct Caps {
     /// The alternate settings of its USB isochronous interface, as btusb tells them (Supported
     /// Altsettings), where its driver is btusb.
     pub alts: &'static [u8],
+    /// Whether it answers as a whole controller under a kernel's own stack (tier 2): the
+    /// commands that stack's init, power-on and link setup send beyond the arbiter's
+    /// ([`kernel`]); it then also keeps the data its peers receive ([`Virt::data`]) and records
+    /// each opcode it still answers Unknown HCI Command ([`Virt::unknown`]). Off for tier 1,
+    /// whose tests see a controller's answers as they were.
+    pub kernel: bool,
 }
 
 impl Default for Caps {
@@ -123,6 +135,7 @@ impl Default for Caps {
             legacy_in_extended: false,
             driver: "",
             alts: &[],
+            kernel: false,
         }
     }
 }
@@ -296,6 +309,13 @@ pub struct Virt {
     /// The most ACL packets it held at once.
     pub most_held: usize,
     later: Vec<Vec<u8>>,
+    /// Each opcode it answered Unknown HCI Command that its capabilities do not name as
+    /// unimplemented, where it answers a kernel's stack ([`Caps::kernel`]).
+    pub unknown: BTreeSet<u16>,
+    /// The ACL data its peers received, oldest first, each with its link's handle and the
+    /// payload (the L2CAP frame), where it answers a kernel's stack ([`Caps::kernel`]): its
+    /// caller takes them as they come.
+    pub data: VecDeque<(u16, Vec<u8>)>,
 }
 
 impl Virt {
@@ -332,6 +352,8 @@ impl Virt {
             held: BTreeMap::new(),
             most_held: 0,
             later: Vec::new(),
+            unknown: BTreeSet::new(),
+            data: VecDeque::new(),
         }
     }
 
@@ -439,6 +461,29 @@ impl Virt {
         *self = Virt::new(self.caps);
     }
 
+    /// The peer on link `handle` sends `payload`, an L2CAP frame, in one ACL packet that starts
+    /// it (packet boundary 0b10, first automatically flushable): false where no link has the
+    /// handle or the payload is longer than a packet's length field.
+    pub fn peer_sends(&mut self, handle: u16, payload: &[u8]) -> bool {
+        let Ok(len) = u16::try_from(payload.len()) else {
+            return false;
+        };
+        if !self.links.contains_key(&handle) {
+            return false;
+        }
+        let mut p = Vec::with_capacity(payload.len().saturating_add(4));
+        p.extend_from_slice(&(handle | 0x2000).to_le_bytes());
+        p.extend_from_slice(&len.to_le_bytes());
+        p.extend_from_slice(payload);
+        self.out.push_back(h4::packet(hci::ACL, &p));
+        true
+    }
+
+    /// How many of link `handle`'s ACL packets it holds now, not yet completed.
+    pub fn held_on(&self, handle: u16) -> u16 {
+        self.held.get(&handle).copied().unwrap_or(0)
+    }
+
     /// The link `handle` ends from the peer's side.
     pub fn peer_disconnects(&mut self, handle: u16) {
         if self.links.remove(&handle).is_some() {
@@ -534,14 +579,14 @@ impl Virt {
                 } else {
                     &[0x0000]
                 };
-                info.extend_from_slice(&u16::try_from(commands.len()).unwrap().to_le_bytes());
+                info.extend_from_slice(&u16::try_from(commands.len()).unwrap_or(0).to_le_bytes());
                 for c in commands {
                     info.extend_from_slice(&c.to_le_bytes());
                 }
                 (0, Some(info))
             }
             0x0400 if btusb && fits(0) => {
-                let mut r = vec![u8::try_from(self.caps.alts.len()).unwrap()];
+                let mut r = vec![u8::try_from(self.caps.alts.len()).unwrap_or(0)];
                 r.extend_from_slice(self.caps.alts);
                 (0, Some(r))
             }
@@ -557,7 +602,8 @@ impl Virt {
         let event: u16 = if data.is_some() { 0x0001 } else { 0x0000 };
         let data = data.unwrap_or_default();
         let mut p = event.to_le_bytes().to_vec();
-        p.extend_from_slice(&u16::try_from(data.len() + 3).unwrap().to_le_bytes());
+        let len = u16::try_from(data.len().saturating_add(3)).unwrap_or(u16::MAX);
+        p.extend_from_slice(&len.to_le_bytes());
         p.extend_from_slice(&opcode.to_le_bytes());
         p.push(status);
         p.extend_from_slice(&data);
@@ -624,6 +670,10 @@ impl Virt {
             self.violations
                 .push(format!("ACL past R's {buffers} buffers: {held} held"));
         }
+        if self.caps.kernel {
+            let payload = bytes.get(4..).unwrap_or(&[]).to_vec();
+            self.data.push_back((handle, payload));
+        }
     }
 
     fn command(&mut self, c: Command) {
@@ -649,6 +699,7 @@ impl Virt {
                 let commands = std::mem::take(&mut self.commands);
                 let drv = std::mem::take(&mut self.drv);
                 let violations = std::mem::take(&mut self.violations);
+                let unknown = std::mem::take(&mut self.unknown);
                 // What it sent before the reset is sent: the kernel's answers to driver packets
                 // among it.
                 let out = std::mem::take(&mut self.out);
@@ -657,6 +708,7 @@ impl Virt {
                 self.commands = commands;
                 self.drv = drv;
                 self.violations = violations;
+                self.unknown = unknown;
                 self.out = out;
                 self.complete(op, &[0]);
             }
@@ -820,7 +872,7 @@ impl Virt {
                 }
                 let mut peer = [0u8; 6];
                 for (i, b) in peer.iter_mut().enumerate() {
-                    *b = u8_at(p, 6 + i);
+                    *b = u8_at(p, i.saturating_add(6));
                 }
                 self.creating = Some(Create {
                     policy: u8_at(p, 4),
@@ -849,7 +901,7 @@ impl Virt {
                 } else {
                     let mut a = [0u8; 6];
                     for (i, b) in a.iter_mut().enumerate() {
-                        *b = u8_at(p, 1 + i);
+                        *b = u8_at(p, i.saturating_add(1));
                     }
                     let entry = (u8_at(p, 0), a);
                     match op {
@@ -896,15 +948,15 @@ impl Virt {
                     let kind = u8_at(p, 0);
                     let mut peer = [0u8; 6];
                     for (i, b) in peer.iter_mut().enumerate() {
-                        *b = u8_at(p, 1 + i);
+                        *b = u8_at(p, i.saturating_add(1));
                     }
                     let mut peer_irk = [0u8; 16];
                     for (i, b) in peer_irk.iter_mut().enumerate() {
-                        *b = u8_at(p, 7 + i);
+                        *b = u8_at(p, i.saturating_add(7));
                     }
                     let mut local_irk = [0u8; 16];
                     for (i, b) in local_irk.iter_mut().enumerate() {
-                        *b = u8_at(p, 23 + i);
+                        *b = u8_at(p, i.saturating_add(23));
                     }
                     let same = |r: &Resolving| r.kind == kind && r.peer == peer;
                     match op {
@@ -937,7 +989,7 @@ impl Virt {
                 let kind = u8_at(p, 0);
                 let mut peer = [0u8; 6];
                 for (i, b) in peer.iter_mut().enumerate() {
-                    *b = u8_at(p, 1 + i);
+                    *b = u8_at(p, i.saturating_add(1));
                 }
                 let found = self
                     .resolving
@@ -1006,7 +1058,7 @@ impl Virt {
                 }
                 let mut peer = [0u8; 6];
                 for (i, b) in peer.iter_mut().enumerate() {
-                    *b = u8_at(p, 3 + i);
+                    *b = u8_at(p, i.saturating_add(3));
                 }
                 self.creating = Some(Create {
                     policy: u8_at(p, 0),
@@ -1037,7 +1089,28 @@ impl Virt {
                 let [lo, hi] = handle.to_le_bytes();
                 self.complete(op, &[st, lo, hi, 0xc4]);
             }
+            _ if self.caps.kernel => self.kernel_command(op, p),
             _ => self.complete(op, &[hci::UNKNOWN_COMMAND]),
+        }
+    }
+
+    /// A command its own answers do not take, from a kernel's stack: answered as [`kernel`]
+    /// answers it, else Unknown HCI Command, recorded.
+    fn kernel_command(&mut self, op: u16, p: &[u8]) {
+        match kernel::answer(&self.caps, &self.links, op, p) {
+            Some(kernel::Answer::Complete(r)) => self.complete(op, &r),
+            Some(kernel::Answer::Status(status, then)) => {
+                self.status(op, status);
+                self.out.extend(then);
+            }
+            None => {
+                self.unknown.insert(op);
+                if hci::answered_by_status(op) {
+                    self.status(op, hci::UNKNOWN_COMMAND);
+                } else {
+                    self.complete(op, &[hci::UNKNOWN_COMMAND]);
+                }
+            }
         }
     }
 
@@ -1055,7 +1128,7 @@ impl Virt {
                     Some(s) => {
                         let mut a = [0u8; 6];
                         for (i, b) in a.iter_mut().enumerate() {
-                            *b = u8_at(p, 1 + i);
+                            *b = u8_at(p, i.saturating_add(1));
                         }
                         s.random = Some(a);
                         0
@@ -1078,7 +1151,7 @@ impl Virt {
                     s.own = u8_at(p, 10);
                     s.peer_kind = u8_at(p, 11);
                     for (i, b) in s.peer.iter_mut().enumerate() {
-                        *b = u8_at(p, 12 + i);
+                        *b = u8_at(p, i.saturating_add(12));
                     }
                     s.filter = u8_at(p, 18);
                     0
@@ -1313,13 +1386,15 @@ fn enhanced_complete(
 pub fn rpa(irk: &[u8; 16]) -> [u8; 6] {
     let mut a = [0u8; 6];
     for (i, b) in irk.iter().enumerate() {
-        if let Some(slot) = a.get_mut(i % 6) {
+        if let Some(slot) = a.get_mut(i.checked_rem(6).unwrap_or(0)) {
             *slot ^= b.rotate_left(u32::try_from(i).unwrap_or(0));
         }
     }
     a[5] = (a[5] & 0x3f) | 0x40;
     a
 }
+
+pub mod kernel;
 
 #[cfg(test)]
 mod tests;

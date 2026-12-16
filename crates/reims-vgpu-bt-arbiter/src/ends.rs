@@ -42,6 +42,12 @@ pub fn real(index: u16) -> io::Result<OwnedFd> {
         let why = "a controller on the virtual bus, not a real one";
         return Err(io::Error::new(ErrorKind::InvalidInput, why));
     }
+    user_channel(index)
+}
+
+/// Controller `index`'s HCI user channel, whatever bus it is on: [`real`] once it has refused a
+/// virtual one, and tier 2's harness for a controller its virtual radio drives on /dev/vhci.
+pub fn user_channel(index: u16) -> io::Result<OwnedFd> {
     let family = libc::sa_family_t::try_from(libc::AF_BLUETOOTH)
         .map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
     let len = libc::socklen_t::try_from(size_of::<SockaddrHci>())

@@ -17,5 +17,18 @@ reims-vgpu-wireless.workspace = true
 log.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# poll(2) and fcntl(2), which the runner waits on its ends and makes them non-blocking with.
+# poll(2) and fcntl(2), which the runner waits on its ends and makes them non-blocking with; and,
+# for the tier-2 harness ([features] testkit), the Linux calls of its guest's init.
 libc.workspace = true
+
+[features]
+# Tier 2's harness: the virtual controller as a radio for a real kernel's stack, and the binary
+# `reims-vgpu-bt-tier2`, the test init of a throwaway Linux guest. Never a default: the arbiter's
+# own binary is built without it, so nothing of the harness reaches a host's build
+# (`tier2::product`'s test holds it).
+testkit = []
+
+[[bin]]
+name = "reims-vgpu-bt-tier2"
+path = "src/bin/reims-vgpu-bt-tier2.rs"
+required-features = ["testkit"]

@@ -49,6 +49,11 @@
 //! Unix, the runner does so over file descriptors until A dies, taking each guest's stream as
 //! G's end in turn (the module `runner`). On a Linux host, the crate's binary opens R and H
 //! (the module `ends`) and runs it.
+//!
+//! Tier 1's tests run the arbiter against a virtual controller (`virt`) and scripted stacks.
+//! Tier 2 runs it inside a throwaway Linux guest, between the guest kernel's own stack and a
+//! scripted guest, with that virtual controller as the radio behind R (`tier2`): both modules
+//! are built only for tests and under the `testkit` feature, which no host's build turns on.
 
 #![cfg_attr(
     not(test),
@@ -81,7 +86,9 @@ mod rig;
 pub mod runner;
 pub mod scan;
 pub mod sco;
-#[cfg(test)]
-mod virt;
+#[cfg(any(test, feature = "testkit"))]
+pub mod tier2;
+#[cfg(any(test, feature = "testkit"))]
+pub mod virt;
 
 pub use arbiter::{Arbiter, Config, End, Stack};
