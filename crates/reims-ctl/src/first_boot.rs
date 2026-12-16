@@ -56,7 +56,7 @@ pub fn waited_on(vm: &Vm) -> bool {
 
 /// What a start says where the finish made the VM ready.
 pub const FINISHED: &str =
-    "macOS's first boot made its Data volume: the VM is finished, and starts on to Setup Assistant";
+    "macOS's first boot made its Data volume: the VM is finished, and starts again on its own";
 
 /// What hears the finish's outcome before QEMU starts, with the start's `progress`: its error
 /// ends the start there.

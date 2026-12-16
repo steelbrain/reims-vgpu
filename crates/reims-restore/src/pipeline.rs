@@ -699,8 +699,8 @@ fn copy_sparse(from: &File, at: u64, len: u64, to: &Path, to_at: u64) -> Result<
 /// What [`finish_eacs`] made of the VM's first boot, and what its next boot is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finish {
-    /// The VM is ready: macOS's first boot made its Data volume, and the VM's next boot goes to
-    /// Setup Assistant. The restore's copies are gone.
+    /// The VM is ready: macOS's first boot made its Data volume, and the VM's next boot unlocks
+    /// it. The restore's copies are gone.
     Ready,
     /// The VM's first boot is still to run: no boot has made the keystore's keys, and EACS's
     /// request and the restore's macOS LocalPolicy are where the restore left them

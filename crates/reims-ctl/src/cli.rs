@@ -262,9 +262,9 @@ reims-ctl show, reims-ctl list and the VM's pane in reims-ctl say it runs headle
 stops.
 
 An arm64 VM's first start runs its first boot, in which macOS makes its Data volume and then \
-resets the VM. The start waits for that reset, finishes the VM and starts it again, on to Setup \
-Assistant; emulated, as on an x86-64 host, that boot takes far longer. Where the start ends \
-first (Ctrl-C, a closed terminal, a stop), the VM's next start finishes it.
+resets the VM. The start waits for that reset, finishes the VM and starts it again on its own; \
+emulated, as on an x86-64 host, that boot takes far longer. Where the start ends first (Ctrl-C, \
+a closed terminal, a stop), the VM's next start finishes it.
 
 On Linux, the VM's QEMU runs in a systemd user unit of its own, reims-ctl-NAME.scope, so it gets \
 a share of the CPU of its own beside other work, a build in the terminal that started it among \
@@ -557,7 +557,7 @@ fn create_examples_on(host: Host) -> String {
 
     # An IPSW of your own, read where it is: Apple offers only the current macOS to download.
     # The VM's first start runs its first boot, which makes macOS's Data volume and resets the
-    # VM, then finishes it and starts it again, on to Setup Assistant
+    # VM, then finishes it and starts it again on its own
     reims-ctl create mac --ipsw {ipsw}",
         installer = path("~/Downloads/BaseSystem.dmg"),
         old_disk = path("~/vms/old/disk.qcow2"),

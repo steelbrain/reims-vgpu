@@ -5315,8 +5315,8 @@ mod tests {
         assert_eq!(
             said,
             [
-                "macOS's first boot made its Data volume: the VM is finished, and starts on to \
-              Setup Assistant"
+                "macOS's first boot made its Data volume: the VM is finished, and starts again on \
+                 its own"
             ]
         );
         assert!(
