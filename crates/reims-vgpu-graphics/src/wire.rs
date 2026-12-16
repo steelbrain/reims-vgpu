@@ -5683,7 +5683,8 @@ pub struct RgfxVideoEncodeCaps {
     /// ([`RgfxVideoEncodeSettings::b_frames`](crate::ops::video::RgfxVideoEncodeSettings)).
     pub max_b_frames: u32,
     /// `RGFX_VIDEO_ENCODE_CAP_*`: [`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`],
-    /// [`RGFX_VIDEO_ENCODE_CAP_REORDERED`]. Zero from a host older than these.
+    /// [`RGFX_VIDEO_ENCODE_CAP_REORDERED`], [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`].
+    /// Zero from a host older than these.
     pub flags: u32,
     /// Zero.
     pub reserved_0c: u32,
@@ -5697,6 +5698,10 @@ pub const RGFX_VIDEO_ENCODE_CAP_IN_PLACE: u32 = 1 << 0;
 /// [`RgfxVideoEncodeCaps::flags`]: the host takes frames in the order the guest codes them
 /// ([`RGFX_VIDEO_ENCODE_REORDERED`](crate::ops::video::RGFX_VIDEO_ENCODE_REORDERED)).
 pub const RGFX_VIDEO_ENCODE_CAP_REORDERED: u32 = 1 << 1;
+
+/// H.264 in display order where the guest selects which pictures may be references
+/// ([`RGFX_VIDEO_ENCODE_INTERACTIVE`](crate::ops::video::RGFX_VIDEO_ENCODE_INTERACTIVE)).
+pub const RGFX_VIDEO_ENCODE_CAP_INTERACTIVE: u32 = 1 << 2;
 
 /// What the host's hardware takes of one decode codec beside its [`RgfxVideoCodecCaps`], by the
 /// same index ([`RgfxVideoCaps::decode`]): the bounds of a picture the host refuses, which the

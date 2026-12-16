@@ -54,15 +54,17 @@
 use std::sync::Arc;
 
 use reims_vgpu_graphics::ops::video::{
-    RGFX_VIDEO_ENCODE_REORDERED, RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC,
-    RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CBR,
-    RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR, RgfxVideoEncodeSettings,
+    RGFX_VIDEO_ENCODE_INTERACTIVE, RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_ENCODE_REORDERED,
+    RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC, RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I,
+    RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR,
+    RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE,
-    RGFX_VIDEO_ENCODE_CAP_IN_PLACE, RGFX_VIDEO_ENCODE_CAP_REORDERED, RGFX_VIDEO_FORMAT_NV12,
-    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
-    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE_CAP_IN_PLACE, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE,
+    RGFX_VIDEO_ENCODE_CAP_REORDERED, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
+    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
+    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::nvidia::{
     Bitstream, DeviceFrame, EncodeParams, EncodeProfile, EncodeProfileSupport, EncodeRateControl,
@@ -222,6 +224,11 @@ pub(super) fn encode_caps(
         rate_controls,
         max_b_frames: 0,
         flags: RGFX_VIDEO_ENCODE_CAP_REORDERED
+            | if codec.codec == RGFX_VIDEO_CODEC_H264 {
+                RGFX_VIDEO_ENCODE_CAP_INTERACTIVE
+            } else {
+                0
+            }
             | if in_place {
                 RGFX_VIDEO_ENCODE_CAP_IN_PLACE
             } else {
@@ -378,7 +385,7 @@ fn new_sequence(old: &RgfxVideoEncodeSettings, new: &RgfxVideoEncodeSettings) ->
             (s.width, s.height, s.format, s.profile, s.level),
             (s.entropy, s.b_frames, s.key_frame_interval),
             (s.color_primaries, s.transfer, s.matrix, s.full_range),
-            s.flags & RGFX_VIDEO_ENCODE_REORDERED,
+            s.flags & (RGFX_VIDEO_ENCODE_REORDERED | RGFX_VIDEO_ENCODE_INTERACTIVE),
         )
     };
     sequence(old) != sequence(new)
@@ -431,13 +438,18 @@ impl State {
                     return Err("a make the test fails".into());
                 }
                 let gpu = Arc::clone(&self.gpu);
-                self.encoder = Some(if self.in_place {
+                self.encoder = Some(if settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0 {
+                    NvencEncoder::new_interactive(gpu, &params)?
+                } else if self.in_place {
                     NvencEncoder::new_in_place(gpu, &params)?
                 } else {
                     NvencEncoder::new(gpu, &params)?
                 });
                 self.unmade = None;
             }
+        }
+        if let Some(encoder) = self.encoder.as_mut() {
+            encoder.set_disposable(settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0);
         }
         self.settings = Some(*settings);
         Ok(())
@@ -594,6 +606,14 @@ impl<P: Platform> NvencHostEncoder<P> {
 impl<P: Platform> HostEncoder<P> for NvencHostEncoder<P> {
     fn check(&self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
         let codec = self.state.lock().codec;
+        let interactive = settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0;
+        if (interactive
+            && (codec != RGFX_VIDEO_CODEC_H264
+                || settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0))
+            || (!interactive && settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0)
+        {
+            return Err("invalid interactive H.264 settings".into());
+        }
         let profile = encode_profile(codec, settings.profile)
             .filter(|p| self.profiles.contains(p))
             .ok_or_else(|| {

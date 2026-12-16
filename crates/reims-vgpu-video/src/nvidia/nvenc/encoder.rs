@@ -309,6 +309,8 @@ pub struct NvencEncoder {
     restart: bool,
     /// The planner of a session in coding order (module doc).
     coding: Option<CodingOrder>,
+    /// Guest-selected references, with no B pictures or lookahead.
+    interactive: Option<Interactive>,
     session: Session,
     /// The device memory registered as input. After the session, which
     /// unregisters it as it drops, so that the imports outlive their
@@ -359,10 +361,59 @@ fn plan_of(planned: crate::codec::encode::gop::Planned<()>, hevc: bool) -> Pictu
 /// frame never waits for a buffer to come back.
 const EXTRA_SLOTS: usize = 3;
 
+#[derive(Default)]
+struct Interactive {
+    order: u32,
+    disposable: bool,
+}
+
+impl Interactive {
+    fn next(&mut self, key: bool) -> PicturePlan {
+        let idr = key || self.order == 0;
+        if idr {
+            self.order = 0;
+        }
+        let reference = idr || !self.disposable;
+        let picture_type = if idr {
+            ffi::NV_ENC_PIC_TYPE_IDR
+        } else if reference {
+            ffi::NV_ENC_PIC_TYPE_P
+        } else {
+            ffi::NV_ENC_PIC_TYPE_NONREF_P
+        };
+        let display_poc = self.order * 2;
+        self.order = (self.order + 1) & 0x3fff_ffff;
+        PicturePlan {
+            hevc: false,
+            picture_type,
+            reference,
+            display_poc,
+        }
+    }
+}
+
 impl NvencEncoder {
     /// Opens a session on `gpu` and configures it for `params`.
     pub fn new(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
-        Self::open(gpu, params, false)
+        Self::open(gpu, params, false, false)
+    }
+
+    /// H.264 in display order with explicit reference decisions. An enhancement
+    /// picture uses the last reference and does not enter the reference chain.
+    pub fn new_interactive(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
+        if params.profile.is_hevc() || params.b_frames != 0 || params.coding_order {
+            return Err(Error::Unsupported(
+                "interactive H.264 requires display order".into(),
+            ));
+        }
+        Self::open(gpu, params, false, true)
+    }
+
+    /// Select whether subsequent P pictures can be omitted by the decoder.
+    pub fn set_disposable(&mut self, disposable: bool) {
+        if let Some(plan) = &mut self.interactive {
+            plan.disposable = disposable;
+        }
     }
 
     /// [`Self::new`] of a session that codes frames in place (module doc),
@@ -374,10 +425,15 @@ impl NvencEncoder {
                 "frames coded in place in a stream with B pictures".to_owned(),
             ));
         }
-        Self::open(gpu, params, true)
+        Self::open(gpu, params, true, false)
     }
 
-    fn open(gpu: Arc<Gpu>, params: &EncodeParams, holds: bool) -> Result<Self, Error> {
+    fn open(
+        gpu: Arc<Gpu>,
+        params: &EncodeParams,
+        holds: bool,
+        interactive: bool,
+    ) -> Result<Self, Error> {
         let mut session = Session::open(gpu)?;
         let codec = params.profile.codec_guid();
         check_params(&session, params, codec)?;
@@ -413,7 +469,7 @@ impl NvencEncoder {
         init.frameRateNum = params.frame_rate.0.max(1);
         init.frameRateDen = params.frame_rate.1.max(1);
         init.enableEncodeAsync = 0;
-        init.enablePTD = u32::from(!params.coding_order);
+        init.enablePTD = u32::from(!params.coding_order && !interactive);
         init.maxEncodeWidth = params.width;
         init.maxEncodeHeight = params.height;
         init.tuningInfo = tuning;
@@ -431,6 +487,7 @@ impl NvencEncoder {
             holds,
             unkept: None,
             restart: false,
+            interactive: interactive.then(Interactive::default),
             coding: params
                 .coding_order
                 .then(|| CodingOrder::new(params.gop_length, None, bidirectional)),
@@ -720,13 +777,16 @@ impl NvencEncoder {
         let frame_idx = self.submitted;
         let idr = force_idr || self.restart;
         let hevc = self.params.profile.is_hevc();
-        let planned =
-            (self.coding.as_mut()).map(|coding| plan_of(coding.push((), index, 0, idr), hevc));
+        let planned = if let Some(plan) = &mut self.interactive {
+            Some(plan.next(idr))
+        } else {
+            (self.coding.as_mut()).map(|coding| plan_of(coding.push((), index, 0, idr), hevc))
+        };
         let idr = planned.map_or(idr, |plan| plan.picture_type == ffi::NV_ENC_PIC_TYPE_IDR);
         self.code(slot_index, input, pitch, index, idr, (frame_idx, planned))
             // In coding order the planner took the frame NVENC did not: the
             // next one starts again.
-            .inspect_err(|_| self.restart |= self.coding.is_some())
+            .inspect_err(|_| self.restart |= self.coding.is_some() || self.interactive.is_some())
     }
 
     /// Codes the frame in `input` at `pitch` into `slot_index`'s bitstream
@@ -1240,6 +1300,24 @@ pub(crate) fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams) 
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn interactive_pictures_follow_the_guests_reference_decisions() {
+        let mut plan = Interactive::default();
+        for (key, disposable, kind, poc) in [
+            (false, true, ffi::NV_ENC_PIC_TYPE_IDR, 0),
+            (false, true, ffi::NV_ENC_PIC_TYPE_NONREF_P, 2),
+            (false, false, ffi::NV_ENC_PIC_TYPE_P, 4),
+            (true, true, ffi::NV_ENC_PIC_TYPE_IDR, 0),
+            (false, false, ffi::NV_ENC_PIC_TYPE_P, 2),
+        ] {
+            plan.disposable = disposable;
+            let picture = plan.next(key);
+            assert_eq!(picture.picture_type, kind);
+            assert_eq!(picture.reference, kind != ffi::NV_ENC_PIC_TYPE_NONREF_P);
+            assert_eq!(picture.display_poc, poc);
+        }
+    }
+
     pub(crate) fn params(profile: EncodeProfile) -> EncodeParams {
         EncodeParams {
             profile,
@@ -1393,6 +1471,67 @@ pub(crate) mod tests {
             }
         }
         Ok(out)
+    }
+
+    /// Each enhancement picture is a disposable P picture even when the
+    /// guest changes the quantizer between it and the preceding reference.
+    #[test]
+    #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+    fn interactive_h264_keeps_only_the_base_layer_as_references()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gpu = Arc::new(crate::nvidia::cuda::Gpu::open(
+            &crate::nvidia::cuda::GpuSelector::First,
+        )?);
+        let rate = |qp| EncodeRateControl::ConstantQp {
+            intra: qp,
+            predicted: qp,
+            bidirectional: qp,
+        };
+        for (profile, cabac) in [
+            (EncodeProfile::H264Baseline, false),
+            (EncodeProfile::H264Main, false),
+            (EncodeProfile::H264Main, true),
+            (EncodeProfile::H264High, false),
+            (EncodeProfile::H264High, true),
+        ] {
+            let params = EncodeParams {
+                b_frames: 0,
+                gop_length: None,
+                rate_control: rate(30),
+                cabac: Some(cabac),
+                preset: 1,
+                tuning: Tuning::HighQuality,
+                ..params(profile)
+            };
+            let mut encoder = NvencEncoder::new_interactive(Arc::clone(&gpu), &params)?;
+            let mut sets = (Vec::new(), Vec::new());
+            for index in 0..16 {
+                let disposable = index % 2 == 1;
+                encoder.set_disposable(disposable);
+                encoder.reconfigure(rate(if disposable { 33 } else { 30 }), params.frame_rate)?;
+                let (luma, chroma, row) = noise(&params, index);
+                let packets = encoder.encode(&RawFrame {
+                    luma: (&luma, row),
+                    chroma: (&chroma, row),
+                    index,
+                    force_idr: index == 8,
+                })?;
+                assert_eq!(packets.len(), 1);
+                let packet = packets.into_iter().next().unwrap()?;
+                assert_eq!(packet.index, index);
+                let pictures = pictures_of(false, &packet.data, &mut sets)?;
+                assert_eq!(pictures.len(), 1);
+                assert_eq!(pictures[0].0, !disposable, "{profile:?} frame {index}");
+                let expected = match index {
+                    0 | 8 => PictureType::Idr,
+                    _ if disposable => PictureType::NonReferencePredicted,
+                    _ => PictureType::Predicted,
+                };
+                assert_eq!(packet.picture_type, expected, "{profile:?} frame {index}");
+            }
+            assert!(encoder.flush()?.is_empty());
+        }
+        Ok(())
     }
 
     /// A session in coding order ([`EncodeParams::coding_order`]) codes

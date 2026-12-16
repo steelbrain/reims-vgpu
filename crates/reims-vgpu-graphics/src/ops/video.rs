@@ -214,6 +214,15 @@ pub const RGFX_VIDEO_ENCODE_HARD_LIMIT: u32 = 1 << 0;
 /// codec.
 pub const RGFX_VIDEO_ENCODE_REORDERED: u32 = 1 << 1;
 
+/// H.264 in display order with explicit reference pictures. Requires
+/// [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`](crate::wire::RGFX_VIDEO_ENCODE_CAP_INTERACTIVE).
+/// A change of this flag starts a new sequence. Incompatible with reordering.
+pub const RGFX_VIDEO_ENCODE_INTERACTIVE: u32 = 1 << 2;
+
+/// In an interactive stream, code a P picture that no later picture references.
+/// This may change every frame. A keyframe always starts a new reference chain.
+pub const RGFX_VIDEO_ENCODE_NON_REFERENCE: u32 = 1 << 3;
+
 /// [`RgfxVideoEncodeSettings::entropy`]: H.264's CAVLC.
 pub const RGFX_VIDEO_ENTROPY_CAVLC: u32 = 1;
 /// [`RgfxVideoEncodeSettings::entropy`]: H.264's CABAC, which Constrained Baseline does not have.
@@ -275,7 +284,8 @@ pub struct RgfxVideoEncodeSettings {
     /// API's presets.
     pub quality: u32,
     /// `RGFX_VIDEO_ENCODE_*` settings bits: [`RGFX_VIDEO_ENCODE_HARD_LIMIT`],
-    /// [`RGFX_VIDEO_ENCODE_REORDERED`].
+    /// [`RGFX_VIDEO_ENCODE_REORDERED`], [`RGFX_VIDEO_ENCODE_INTERACTIVE`],
+    /// [`RGFX_VIDEO_ENCODE_NON_REFERENCE`].
     pub flags: u32,
     /// The VUI's `colour_primaries` (ITU-T H.273), in the SPS the host packs.
     pub color_primaries: u8,
