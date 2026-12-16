@@ -5,9 +5,11 @@
 //! channel, gives the host's stack a controller of its own on /dev/vhci as H, and takes each
 //! guest's stream as G from the UNIX socket it listens on at PATH, a stale socket there
 //! removed first; by default the socket the guests' controller models link to
-//! (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`, whose directory must exist). It then runs
-//! until A dies (R8): R gone or refused, or a signal, whose default action ends the process and
-//! so closes its ends. It needs CAP_NET_ADMIN, for R's bind, and read and write on /dev/vhci.
+//! (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`, whose directory must exist). Run as the
+//! service, where systemd passes it sockets, it takes the one named guests in place of PATH, and
+//! tells systemd it is ready once its ends are open (`reims_vgpu_bt_arbiter::service`). It then
+//! runs until A dies (R8): R gone or refused, or a signal, whose default action ends the process
+//! and so closes its ends. It needs CAP_NET_ADMIN, for R's bind, and read and write on /dev/vhci.
 //! It keeps the records of whose each classic peer's key is in the file `classic-keys` in its
 //! state directory, the first that STATE_DIRECTORY names (systemd's StateDirectory=), and
 //! where it is given none, for the run alone (`reims_vgpu_bt_arbiter::runner`). Its lines go to
@@ -39,7 +41,7 @@ fn main() -> ExitCode {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fs;
-    use std::io::{self, Write};
+    use std::io::{self, ErrorKind, Write};
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
@@ -48,6 +50,7 @@ mod linux {
     use reims_vgpu_bt_arbiter::arbiter::{Arbiter, Config};
     use reims_vgpu_bt_arbiter::ends;
     use reims_vgpu_bt_arbiter::runner::{self, Death, Ends};
+    use reims_vgpu_bt_arbiter::service::{self, Listen};
     use reims_vgpu_wireless::bluetooth::sharing;
 
     /// How the command line goes.
@@ -130,8 +133,11 @@ mod linux {
     fn serve(args: &Args) -> io::Result<Death> {
         let real = ends::real(args.index)?;
         let (host, h) = ends::host()?;
-        let listener = listen(&args.guests)?;
-        let at = args.guests.display();
+        let (listener, bound) = guests(&args.guests)?;
+        let at = match bound {
+            Some(path) => path.display().to_string(),
+            None => "the socket systemd passed".to_owned(),
+        };
         log::info!(
             "R is hci{}, H is hci{h}, guests connect at {at}",
             args.index
@@ -149,8 +155,14 @@ mod linux {
             guests: listener,
             records,
         };
+        let notify = std::env::var_os("NOTIFY_SOCKET");
+        if let Err(e) = service::notify_ready(notify.as_deref()) {
+            log::warn!("systemd was not told the service is ready: {e}");
+        }
         let death = runner::run(&mut a, ends, stop.into());
-        let _ = fs::remove_file(&args.guests);
+        if let Some(path) = bound {
+            let _ = fs::remove_file(path);
+        }
         for (kind, n) in a.counts() {
             log::info!("{kind}: {n}");
         }
@@ -163,6 +175,28 @@ mod linux {
         let dirs = std::env::var_os("STATE_DIRECTORY")?;
         let first = std::env::split_paths(&dirs).next()?;
         (!first.as_os_str().is_empty()).then(|| first.join(RECORDS))
+    }
+
+    /// The guests' listening socket: the one systemd passed, where it passed sockets to this
+    /// process, else one bound at `path`, given back with it for its removal at the end.
+    fn guests(path: &Path) -> io::Result<(UnixListener, Option<&Path>)> {
+        let var = std::env::var_os;
+        let (pid, fds, names) = (var("LISTEN_PID"), var("LISTEN_FDS"), var("LISTEN_FDNAMES"));
+        let vars = Listen {
+            pid: pid.as_deref(),
+            fds: fds.as_deref(),
+            names: names.as_deref(),
+        };
+        let refused = |why: &'static str| io::Error::new(ErrorKind::InvalidInput, why);
+        match service::passed(std::process::id(), vars).map_err(refused)? {
+            Some(fds) => {
+                // SAFETY: the descriptors are those systemd passed to this process, LISTEN_PID
+                // naming it, and nothing in the process took them before this one taking.
+                let taken = unsafe { service::take_guests(fds) };
+                Ok((taken.map_err(refused)?, None))
+            }
+            None => Ok((listen(path)?, Some(path))),
+        }
     }
 
     /// The guests' socket, listening at `path`, a stale socket there removed first.

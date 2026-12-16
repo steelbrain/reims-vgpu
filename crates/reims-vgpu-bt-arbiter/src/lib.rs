@@ -49,7 +49,7 @@
 //! out the packets for each end ([`Arbiter::next_packet`]); on Unix, the runner does so over
 //! file descriptors until A dies, taking each guest's stream as G's end in turn (the module
 //! `runner`). On a Linux host, the crate's binary opens R and H (the module `ends`) and runs
-//! it.
+//! it, taking the guests' socket from systemd where systemd passed it (the module `service`).
 //!
 //! Tier 1's tests run the arbiter against a virtual controller (`virt`) and scripted stacks.
 //! Tier 2 runs it inside a throwaway Linux guest, between the guest kernel's own stack and a
@@ -88,6 +88,8 @@ mod rig;
 pub mod runner;
 pub mod scan;
 pub mod sco;
+#[cfg(unix)]
+pub mod service;
 #[cfg(any(test, feature = "testkit"))]
 pub mod tier2;
 #[cfg(any(test, feature = "testkit"))]
