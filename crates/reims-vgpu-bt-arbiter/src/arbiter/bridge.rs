@@ -36,11 +36,24 @@
 //! - **Inbound.** R's Connection Request from a peer whose key is shared goes, with no probe,
 //!   to the side that last held a link to the peer where that side is here (the guest whose
 //!   key it is, attached and connectable; H, not down), and else to the other side.
+//! - **SMP over BR/EDR.** On a bridged link, the arbiter answers SMP on L2CAP's fixed channel
+//!   0x0007 itself, both ways, with Pairing Failed, Pairing Not Supported, and the packet
+//!   reaches neither end: a stack derives LE keys from the link key there (cross-transport key
+//!   derivation, INFERRED from the specification), and keys derived from the stand-in would not
+//!   match the peer's. A Pairing Failed is dropped unanswered. The guest's packet is answered
+//!   with a Number Of Completed Packets for it, giving its room back. The answer to R's packet
+//!   takes a packet's room of the guest's share of R's buffers (it is not sent, counted, where
+//!   none is free), its completion is kept from the guest, and a packet of the guest's that R
+//!   then has no room for waits for that completion instead of being refused. An SMP packet
+//!   fills one ACL fragment (INFERRED: 65 bytes at most, under every BR/EDR buffer), so only a
+//!   packet's first fragment is read.
 
 use reims_vgpu_wireless::bluetooth::h4;
 
 use super::pairing::{LINK_KEY_NEGATIVE, LINK_KEY_REPLY, Pending};
 use super::{Arbiter, End, Stack, Step, Then};
+use crate::bounded::{Fifo, Table};
+use crate::buffers::Refusal;
 use crate::hci::{self, Command, Event};
 use crate::records::{LinkKey, Shared};
 
@@ -55,6 +68,17 @@ const CHANGE_LINK_KEY: u16 = 0x0415;
 
 /// Link Key Notification's key type Unauthenticated Combination Key generated from P-192.
 const UNAUTHENTICATED_P192: u8 = 0x04;
+
+/// The most of the bridge's own packets on R at once (INFERRED: a peer starts SMP over BR/EDR
+/// once a link, and the guest has a link or two).
+const MAX_ANSWERS: usize = 4;
+
+/// L2CAP's fixed channel for SMP over BR/EDR.
+const SMP_BREDR: u16 = 0x0007;
+/// SMP's Pairing Failed.
+const PAIRING_FAILED: u8 = 0x05;
+/// SMP's reason Pairing Not Supported.
+const NOT_SUPPORTED: u8 = 0x05;
 
 /// The status Authentication Failure.
 const AUTHENTICATION_FAILURE: u8 = 0x05;
@@ -72,27 +96,70 @@ const AGAIN_REFUSED: &str =
     "the key bridge's authentication request after a refused key, refused by R";
 /// The kind counted for each of the guest's link key changes on a bridged link, refused.
 const CHANGE_REFUSED: &str = "a link key change from G on a bridged link, refused";
+/// The kind counted for each SMP packet over BR/EDR on a bridged link, answered not supported.
+const SMP_ANSWERED: &str = "an SMP packet over BR/EDR on a bridged link, answered not supported";
+/// The kind counted for each of R's SMP packets on a bridged link left unanswered, the guest's
+/// share of R's buffers having no room for the answer.
+const SMP_UNANSWERED: &str = "an SMP packet from R on a bridged link, unanswered: no room on R";
+/// The kind counted for each of the guest's packets that waited for the bridge's answer and
+/// whose link was gone by then.
+const WAITED_GONE: &str = "ACL data from G that waited for the bridge's answer, its link gone";
 
-/// What the bridge keeps besides the records: the runner's random bytes, for stand-ins. Its
-/// debug form shows only how many.
+/// What the bridge keeps besides the records: the runner's random bytes, for stand-ins, and
+/// its own packets on R. Its debug form shows how many random bytes it holds, not which.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Bridge {
     /// The random bytes not yet used.
     random: Vec<u8>,
+    /// The bridge's own ACL packets on R, by handle, at most [`MAX_ANSWERS`] in all.
+    answers: Table<u16, u16>,
+    /// The guest's ACL packets R had no room for while the bridge's own were on R, oldest
+    /// first: at most as many as those.
+    waiting: Fifo<Vec<u8>>,
 }
 
 impl Bridge {
-    /// No random bytes.
+    /// No random bytes, and no packet on R.
     pub(super) fn new() -> Bridge {
-        Bridge { random: Vec::new() }
+        Bridge {
+            random: Vec::new(),
+            answers: Table::new(MAX_ANSWERS),
+            waiting: Fifo::new(MAX_ANSWERS),
+        }
+    }
+
+    /// How many of the bridge's own packets are on R.
+    fn on_r(&self) -> usize {
+        let all = self.answers.iter().map(|(_, n)| usize::from(*n));
+        all.fold(0, usize::saturating_add)
     }
 }
 
 impl std::fmt::Debug for Bridge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let random = self.random.len();
-        f.debug_struct("Bridge").field("random", &random).finish()
+        f.debug_struct("Bridge")
+            .field("random", &self.random.len())
+            .field("answers", &self.answers)
+            .field("waiting", &self.waiting.len())
+            .finish()
     }
+}
+
+/// The SMP code ACL `bytes` carry, where they start an L2CAP packet on SMP's BR/EDR channel:
+/// a first fragment (packet boundary flag other than a continuation's, volume 4, part E,
+/// 5.4.2), whose basic L2CAP header names the channel (volume 3, part A, 3.1).
+fn smp_code(bytes: &[u8]) -> Option<u8> {
+    let first = hci::u8_at(bytes, 1) & 0x30 != 0x10;
+    let smp = hci::u16_at(bytes, 6) == SMP_BREDR;
+    (first && smp).then(|| hci::u8_at(bytes, 8))
+}
+
+/// The ACL bytes of SMP's Pairing Failed, Pairing Not Supported, on `handle`: a first
+/// automatically flushable fragment.
+fn pairing_failed(handle: u16) -> Vec<u8> {
+    let mut p = (handle | 0x2000).to_le_bytes().to_vec();
+    p.extend_from_slice(&[6, 0, 2, 0, 0x07, 0x00, PAIRING_FAILED, NOT_SUPPORTED]);
+    p
 }
 
 impl Arbiter {
@@ -317,6 +384,139 @@ impl Arbiter {
     /// `stack` holds a link to `peer`: the side that last held one, where its key is shared.
     pub(super) fn link_held(&mut self, peer: [u8; 6], stack: Stack) {
         self.pairing.records.held(peer, stack);
+    }
+
+    /// Whether the guest's link on `handle` is bridged.
+    fn handle_bridged(&self, handle: u16) -> bool {
+        self.peer_by_handle(handle)
+            .is_some_and(|peer| self.peer_bridged(peer))
+    }
+
+    /// The guest's ACL `bytes` on `handle`, a link of its own: SMP on a bridged link is
+    /// answered with Pairing Failed and a Number Of Completed Packets for it, and never reaches
+    /// R. True where they were taken.
+    pub(super) fn smp_from_guest(&mut self, handle: u16, bytes: &[u8]) -> bool {
+        let Some(code) = smp_code(bytes) else {
+            return false;
+        };
+        if !self.handle_bridged(handle) {
+            return false;
+        }
+        self.counts.note(SMP_ANSWERED);
+        let [lo, hi] = handle.to_le_bytes();
+        let done = h4::event(hci::NUMBER_OF_COMPLETED_PACKETS, &[1, lo, hi, 1, 0]);
+        self.send(End::Guest, done);
+        if code != PAIRING_FAILED {
+            self.send(End::Guest, h4::packet(hci::ACL, &pairing_failed(handle)));
+        }
+        true
+    }
+
+    /// R's ACL `bytes` on `handle`, a link of the guest's: SMP on a bridged link is answered on
+    /// R with Pairing Failed, in a packet's room of the guest's share whose completion is kept
+    /// from the guest, and never reaches the guest. True where they were taken.
+    pub(super) fn smp_from_r(&mut self, handle: u16, bytes: &[u8]) -> bool {
+        let Some(code) = smp_code(bytes) else {
+            return false;
+        };
+        if !self.handle_bridged(handle) {
+            return false;
+        }
+        self.counts.note(SMP_ANSWERED);
+        if code == PAIRING_FAILED {
+            return true;
+        }
+        if self.bridge.on_r() >= MAX_ANSWERS {
+            self.counts.note(SMP_UNANSWERED);
+            return true;
+        }
+        let room = self.buffers.send(&self.owners, Stack::Guest, handle);
+        if room.is_err() {
+            self.counts.note(SMP_UNANSWERED);
+            return true;
+        }
+        if !self.send(End::Real, h4::packet(hci::ACL, &pairing_failed(handle))) {
+            self.buffers.completed(handle, 1);
+            return true;
+        }
+        let on_r = self.bridge.answers.get(&handle).copied().unwrap_or(0);
+        let _ = self.bridge.answers.insert(handle, on_r.saturating_add(1));
+        true
+    }
+
+    /// R completed `count` packets on `handle`: how many of them are the owner's, the bridge's
+    /// own counted first.
+    pub(super) fn answers_completed(&mut self, handle: u16, count: u16) -> u16 {
+        let Some(on_r) = self.bridge.answers.get_mut(&handle) else {
+            return count;
+        };
+        let ours = count.min(*on_r);
+        *on_r = on_r.saturating_sub(ours);
+        if *on_r == 0 {
+            self.bridge.answers.remove(&handle);
+        }
+        count.saturating_sub(ours)
+    }
+
+    /// The guest's ACL `bytes`, where packets of its wait for the bridge's answers: they wait
+    /// behind them, or are refused past them, counted. True where they were taken.
+    pub(super) fn guest_data_waits(&mut self, bytes: &[u8]) -> bool {
+        if self.bridge.waiting.is_empty() {
+            return false;
+        }
+        self.wait_for_answers(bytes);
+        true
+    }
+
+    /// Whether the bridge's own packets are on R, taking room of the guest's share.
+    pub(super) fn bridge_on_r(&self) -> bool {
+        self.bridge.on_r() > 0
+    }
+
+    /// Keeps the guest's ACL `bytes`, which R has no room for while the bridge's own packets
+    /// are on R, until those complete: at most as many as those; past them, refused as a
+    /// packet past the guest's share is.
+    pub(super) fn wait_for_answers(&mut self, bytes: &[u8]) {
+        let room = self.bridge.waiting.len() < self.bridge.on_r();
+        if !room || self.bridge.waiting.push(bytes.to_vec()).is_err() {
+            self.counts
+                .note("ACL data from G past its share of R's buffers, dropped");
+        }
+    }
+
+    /// The guest's packets that waited for the bridge's answers go to R as it has room, oldest
+    /// first; one whose link is gone goes nowhere, counted.
+    pub(super) fn release_waiting(&mut self) {
+        loop {
+            let first = self.bridge.waiting.front();
+            let Some(handle) = first.map(|p| hci::handle_at(p, 0)) else {
+                return;
+            };
+            let sent = self.buffers.send(&self.owners, Stack::Guest, handle);
+            if sent == Err(Refusal::Full) {
+                return;
+            }
+            let Some(packet) = self.bridge.waiting.pop() else {
+                return;
+            };
+            match sent {
+                Ok(()) => self.data_to_r(handle, &packet),
+                Err(_) => self.counts.note(WAITED_GONE),
+            }
+        }
+    }
+
+    /// R's link on `handle` ended: the bridge's packets on it are gone with it.
+    pub(super) fn bridge_closed(&mut self, handle: u16) {
+        self.bridge.answers.remove(&handle);
+    }
+
+    /// `stack`'s Reset, as it starts: the guest's packets waiting for the bridge's answers go,
+    /// as a controller's Reset flushes them.
+    pub(super) fn bridge_reset(&mut self, stack: Stack) {
+        if stack == Stack::Guest {
+            self.bridge.waiting.clear();
+        }
     }
 }
 

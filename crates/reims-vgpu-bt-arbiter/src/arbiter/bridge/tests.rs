@@ -1,4 +1,4 @@
-use super::{CHANGE_REFUSED, RANDOM_BYTES, RANDOM_SHORT};
+use super::{CHANGE_REFUSED, RANDOM_BYTES, RANDOM_SHORT, SMP_ANSWERED, SMP_UNANSWERED};
 use crate::arbiter::pairing::{PAIRING_REFUSED, PROBE_MS};
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci;
@@ -30,6 +30,13 @@ const NEW_HOST_KEY: [u8; 16] = [0x6b; 16];
 const OUTSIDE_KEY: [u8; 16] = [0x4d; 16];
 const PEER_KEY: [u8; 16] = [0x2e; 16];
 const GUEST_KEY: [u8; 16] = [0x7c; 16];
+/// SMP's Pairing Request: IO capability, OOB flag, auth requirements, key size, the keys each
+/// side distributes.
+const PAIRING_REQUEST: [u8; 7] = [0x01, 0x03, 0x00, 0x01, 0x10, 0x07, 0x07];
+/// SMP's Pairing Failed, Pairing Not Supported.
+const PAIRING_FAILED: [u8; 2] = [0x05, 0x05];
+/// The count kind of the guest's packets past its share of R's buffers.
+const PAST_SHARE: &str = "ACL data from G past its share of R's buffers, dropped";
 
 /// The arbiter with the guest's identity, its init of R ended, its records new from [`SEED`],
 /// [`STAND_IN`]'s random bytes given, and the guest's page scan on.
@@ -147,6 +154,26 @@ fn disconnected(handle: u16) -> Vec<u8> {
 fn authentication_complete(status: u8, handle: u16) -> Vec<u8> {
     let [lo, hi] = handle.to_le_bytes();
     event(hci::AUTHENTICATION_COMPLETE, &[status, lo, hi])
+}
+
+/// The H4 bytes of an ACL packet on `handle`, a first automatically flushable fragment, of
+/// `payload` on L2CAP's channel `cid`.
+fn acl(handle: u16, cid: u16, payload: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(payload.len()).unwrap();
+    let mut p = vec![hci::ACL];
+    p.extend_from_slice(&(handle | 0x2000).to_le_bytes());
+    p.extend_from_slice(&(len + 4).to_le_bytes());
+    p.extend_from_slice(&len.to_le_bytes());
+    p.extend_from_slice(&cid.to_le_bytes());
+    p.extend_from_slice(payload);
+    p
+}
+
+/// The H4 bytes of a Number Of Completed Packets of `n` for `handle`.
+fn completed(handle: u16, n: u16) -> Vec<u8> {
+    let [lo, hi] = handle.to_le_bytes();
+    let [a, b] = n.to_le_bytes();
+    event(hci::NUMBER_OF_COMPLETED_PACKETS, &[1, lo, hi, a, b])
 }
 
 /// The H4 bytes of R's Connection Request from `peer` for an ACL link.
@@ -583,4 +610,87 @@ fn the_runners_random_bytes_make_the_stand_in() {
     let mut short: &[u8] = &[1; 4];
     assert!(feed_random(&mut a, &mut short).is_err());
     assert_eq!(a.random_wanted(), RANDOM_BYTES);
+}
+
+/// SMP over BR/EDR on a bridged link is answered by the arbiter, both ways, with Pairing
+/// Failed, Pairing Not Supported, and reaches neither end: the guest's packet is given its
+/// room back, and the completion of the answer on R is kept from the guest. A Pairing Failed
+/// goes unanswered, and SMP on a link of the guest's own key passes both ways.
+#[test]
+fn smp_over_br_edr_on_a_bridged_link_is_answered_not_supported() {
+    let mut a = under_mgmt();
+    bridged(&mut a, HEADSET, 0x0042);
+    let request = acl(0x0042, 0x0007, &PAIRING_REQUEST);
+    let failed = acl(0x0042, 0x0007, &PAIRING_FAILED);
+    a.input(End::Guest, &request);
+    assert!(a.next_packet(End::Real).is_none());
+    let answer = vec![completed(0x0042, 1), failed.clone()];
+    assert_eq!(drain(&mut a, End::Guest), answer);
+    a.input(End::Real, &request);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert_eq!(drain(&mut a, End::Real), vec![failed.clone()]);
+    a.input(End::Real, &completed(0x0042, 1));
+    assert!(drain(&mut a, End::Guest).is_empty(), "the answer's");
+    a.input(End::Real, &failed);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert!(a.next_packet(End::Real).is_none(), "no answer to a failure");
+    assert_eq!(a.count(SMP_ANSWERED), 3);
+    guest_link(&mut a, SPEAKER, 0x0043);
+    let own = acl(0x0043, 0x0007, &PAIRING_REQUEST);
+    a.input(End::Guest, &own);
+    assert_eq!(drain(&mut a, End::Real), vec![own.clone()]);
+    a.input(End::Real, &own);
+    assert_eq!(drain(&mut a, End::Guest), vec![own]);
+}
+
+/// The answer on R takes a packet's room of the guest's share: a packet of the guest's that R
+/// then has no room for waits for the answer's completion and goes to R then, and the guest
+/// is given back the room of its own packets alone.
+#[test]
+fn the_guests_data_waits_while_the_bridges_answer_takes_its_room() {
+    let mut a = under_mgmt();
+    bridged(&mut a, HEADSET, 0x0042);
+    let share = a.buffers.shares().guest.acl;
+    assert!(share >= 1);
+    let data = acl(0x0042, 0x0040, &[1, 2, 3, 4]);
+    for _ in 1..share {
+        a.input(End::Guest, &data);
+    }
+    assert_eq!(drain(&mut a, End::Real).len(), usize::from(share - 1));
+    a.input(End::Real, &acl(0x0042, 0x0007, &PAIRING_REQUEST));
+    let failed = acl(0x0042, 0x0007, &PAIRING_FAILED);
+    assert_eq!(drain(&mut a, End::Real), vec![failed]);
+    a.input(End::Guest, &data);
+    assert!(a.next_packet(End::Real).is_none(), "it waits");
+    a.input(End::Real, &completed(0x0042, 1));
+    assert!(drain(&mut a, End::Guest).is_empty(), "the answer's");
+    assert_eq!(drain(&mut a, End::Real), vec![data]);
+    a.input(End::Real, &completed(0x0042, share));
+    assert_eq!(drain(&mut a, End::Guest), vec![completed(0x0042, share)]);
+    assert_eq!(a.count(PAST_SHARE), 0);
+}
+
+/// The answers on R are bounded by the guest's room there: past it, R's SMP goes unanswered,
+/// counted. The guest's packets wait for at most as many answers as are on R, one past them
+/// refused as one past its share is, and those that waited go to R as the answers complete.
+#[test]
+fn the_bridges_answers_are_bounded_by_the_guests_room() {
+    let mut a = under_mgmt();
+    bridged(&mut a, HEADSET, 0x0042);
+    let share = a.buffers.shares().guest.acl;
+    let request = acl(0x0042, 0x0007, &PAIRING_REQUEST);
+    for _ in 0..=share {
+        a.input(End::Real, &request);
+    }
+    assert_eq!(drain(&mut a, End::Real).len(), usize::from(share));
+    assert_eq!(a.count(SMP_UNANSWERED), 1);
+    let data = acl(0x0042, 0x0040, &[1, 2, 3, 4]);
+    for _ in 0..=share {
+        a.input(End::Guest, &data);
+    }
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(a.count(PAST_SHARE), 1);
+    a.input(End::Real, &completed(0x0042, share));
+    assert_eq!(drain(&mut a, End::Real).len(), usize::from(share));
+    assert!(drain(&mut a, End::Guest).is_empty());
 }

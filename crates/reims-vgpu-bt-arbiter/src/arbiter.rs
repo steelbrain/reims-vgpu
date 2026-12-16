@@ -809,7 +809,9 @@ impl Arbiter {
     }
 
     /// ACL data from a stack: to R on a link of its own, within its share of R's buffers, or
-    /// held while links its Reset ended have packets on R ([`buffers`]).
+    /// held while links its Reset ended have packets on R ([`buffers`]). The guest's SMP on a
+    /// bridged link is answered by the key bridge, and its packets wait while the bridge's own
+    /// take its room on R ([`bridge`]).
     fn stack_data(&mut self, stack: Stack, bytes: &[u8]) {
         let handle = hci::handle_at(bytes, 0);
         if !self.may_name(stack, handle) {
@@ -818,8 +820,17 @@ impl Arbiter {
                 Stack::Guest => "ACL data from G on a handle not its own, dropped",
             });
         }
+        if stack == Stack::Guest && self.smp_from_guest(handle, bytes) {
+            return;
+        }
+        if stack == Stack::Guest && self.guest_data_waits(bytes) {
+            return;
+        }
         let sent = match self.buffers.send(&self.owners, stack, handle) {
             Ok(()) => return self.data_to_r(handle, bytes),
+            Err(Refusal::Full) if stack == Stack::Guest && self.bridge_on_r() => {
+                return self.wait_for_answers(bytes);
+            }
             Err(Refusal::Full) => self.buffers.hold(stack, handle, bytes.to_vec()),
             Err(refusal) => Err(refusal),
         };
@@ -1282,7 +1293,12 @@ impl Arbiter {
         match kind {
             hci::EVENT => self.event(Event::parse(bytes)),
             hci::ACL => {
-                if let Some(to) = self.to_of(hci::handle_at(bytes, 0)) {
+                let handle = hci::handle_at(bytes, 0);
+                let to = self.to_of(handle);
+                if to == Some(Stack::Guest) && self.smp_from_r(handle, bytes) {
+                    return;
+                }
+                if let Some(to) = to {
                     self.send(to.end(), h4::packet(kind, bytes));
                 }
             }
@@ -1364,21 +1380,28 @@ impl Arbiter {
 
     /// R's Number Of Completed Packets (volume 4, part E, 7.7.19): each handle's count gives its
     /// stack's room on R back and goes to the handle's owner, in an event of its own handles
-    /// alone. A count past the handles the event carries reads only those.
+    /// alone, but for the key bridge's own packets' ([`bridge`]). A count past the handles the
+    /// event carries reads only those.
     fn completed(&mut self, params: &[u8]) {
         let n = usize::from(hci::u8_at(params, 0));
         let mut host = vec![0u8];
         let mut guest = vec![0u8];
         let (pairs, _) = params.get(1..).unwrap_or(&[]).as_chunks::<4>();
-        for pair in pairs.iter().take(n) {
-            let handle = hci::handle_at(pair, 0);
-            self.buffers.completed(handle, hci::u16_at(pair, 2));
+        for &[lo, hi, a, b] in pairs.iter().take(n) {
+            let handle = hci::handle_at(&[lo, hi], 0);
+            let count = u16::from_le_bytes([a, b]);
+            self.buffers.completed(handle, count);
+            let theirs = self.answers_completed(handle, count);
+            if theirs == 0 && count != 0 {
+                continue;
+            }
             let to = match self.to_of(handle) {
                 Some(Stack::Host) => &mut host,
                 Some(Stack::Guest) => &mut guest,
                 None => continue,
             };
-            to.extend_from_slice(pair);
+            to.extend_from_slice(&[lo, hi]);
+            to.extend_from_slice(&theirs.to_le_bytes());
             if let Some(k) = to.first_mut() {
                 *k = k.saturating_add(1);
             }
@@ -1390,6 +1413,7 @@ impl Arbiter {
             }
         }
         self.release_held();
+        self.release_waiting();
     }
 
     /// R's Command Complete or Command Status, whose Num_HCI_Command_Packets is at `num_at` of

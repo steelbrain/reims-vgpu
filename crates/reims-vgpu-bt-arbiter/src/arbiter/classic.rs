@@ -800,14 +800,17 @@ impl Arbiter {
         }
     }
 
-    /// R's link on `handle` ended: its peer has no link.
+    /// R's link on `handle` ended: its peer has no link, and the key bridge's packets on it are
+    /// gone ([`Arbiter::bridge_closed`]).
     pub(super) fn classic_closed(&mut self, handle: u16) {
         let gone = Link::Linked(handle);
         self.classic.peers.retain(|_, p| p.link != gone);
+        self.bridge_closed(handle);
     }
 
     /// `stack`'s Reset, as it starts: its create still waiting ends, unheard, and so does what
-    /// the pairing module keeps for it ([`Arbiter::pairing_reset`]).
+    /// the pairing module and the key bridge keep for it ([`Arbiter::pairing_reset`],
+    /// [`Arbiter::bridge_reset`]).
     pub(super) fn classic_reset(&mut self, stack: Stack) {
         if let Some(c) = self.classic.waiting.get_mut(stack).take() {
             self.create_gone(hci::peer_at(&c.params, 0), stack);
@@ -816,6 +819,7 @@ impl Arbiter {
             self.classic.host_since = None;
         }
         self.pairing_reset(stack);
+        self.bridge_reset(stack);
     }
 
     /// The peer of `stack`'s classic create on R, for its Reset to cancel; its completion then
