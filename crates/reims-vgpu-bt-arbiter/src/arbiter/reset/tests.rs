@@ -610,3 +610,127 @@ fn a_guests_identity_is_the_one_its_model_names_until_it_goes() {
     assert_eq!(refused, vec![hci::COMMAND_DISALLOWED]);
     assert_eq!(rig.a.count(NO_IDENTITY), 1);
 }
+
+/// A third peer over BR/EDR.
+const RADIO: [u8; 6] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36];
+
+/// Setup Synchronous Connection's parameters on the ACL link `handle`: CVSD, 16-bit samples.
+fn setup(handle: u16) -> Vec<u8> {
+    let mut p = handle.to_le_bytes().to_vec();
+    p.extend_from_slice(&[0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 0x0c, 0x00]);
+    p.extend_from_slice(&[0x60, 0x00, 0x02, 0x3f, 0x03]);
+    p
+}
+
+/// R's Synchronous Connection Complete for an eSCO link to `peer` on `handle`, CVSD.
+fn call(handle: u16, peer: [u8; 6]) -> Vec<u8> {
+    let mut p = vec![0];
+    p.extend_from_slice(&handle.to_le_bytes());
+    p.extend_from_slice(&peer);
+    p.extend_from_slice(&[0x02, 0x0c, 0x06, 0x3c, 0x00, 0x3c, 0x00, 0x02]);
+    event(hci::SYNC_CONNECTION_COMPLETE, &p)
+}
+
+/// The H4 bytes of a SCO packet on `handle`.
+fn audio(handle: u16) -> Vec<u8> {
+    let mut out = vec![hci::SCO];
+    out.extend_from_slice(&handle.to_le_bytes());
+    out.extend_from_slice(&[2, 0x55, 0xaa]);
+    out
+}
+
+/// [`raw`] over R with four SCO buffers, where the guest has a classic link to the headset on
+/// 0x0040 with a call on it on 0x0101, and the host a classic link to the speaker on 0x0041
+/// with a call on it on 0x0102; every answer taken.
+fn both_calling() -> Arbiter {
+    let mut a = raw();
+    if let Some(claims) = a.claims.as_mut() {
+        claims.buffers[5] = 4;
+    }
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    answer_r(&mut a);
+    a.input(End::Real, &connection_complete(0, 0x0040, HEADSET));
+    a.input(End::Guest, &command(0x0428, &setup(0x0040)));
+    answer_r(&mut a);
+    a.input(End::Real, &call(0x0101, HEADSET));
+    a.input(End::Real, &connection_complete(0, 0x0041, SPEAKER));
+    a.input(End::Host, &command(0x0428, &setup(0x0041)));
+    answer_r(&mut a);
+    a.input(End::Real, &call(0x0102, SPEAKER));
+    drain(&mut a, End::Guest);
+    drain(&mut a, End::Host);
+    drain(&mut a, End::Real);
+    assert_eq!(a.owners.given(0x0101), Some(Stack::Guest));
+    a
+}
+
+/// The guest's Reset ends its classic link and the call on it, the call first, each with
+/// reason 0x15; cancels its classic create on R; ends its inquiry, which the create paused;
+/// and takes back its scans, R's going back to none. It hears only its Reset's answer, and the
+/// host's link and call stay, their data flowing.
+#[test]
+fn the_guests_reset_ends_its_classic_and_sco_links_and_its_create_inquiry_and_wishes() {
+    let mut a = both_calling();
+    a.input(End::Guest, &command(0x0c1a, &[0x03]));
+    let sent = answer_r(&mut a);
+    assert_eq!(sent, vec![command(0x0c1a, &[0x03])]);
+    let inquiry = command(0x0401, &[0x33, 0x8b, 0x9e, 0x08, 0x00]);
+    a.input(End::Guest, &inquiry);
+    answer_r(&mut a);
+    a.input(End::Guest, &command(0x0405, &create_connection(RADIO)));
+    let sent = answer_r(&mut a);
+    assert_eq!(
+        opcodes(&sent),
+        vec![0x0402, 0x0405],
+        "the create pauses the inquiry"
+    );
+    drain(&mut a, End::Guest);
+    a.input(End::Guest, &command(hci::RESET, &[]));
+    let sent = answer_r(&mut a);
+    let call_end = command(0x0406, &[0x01, 0x01, POWER_OFF]);
+    let link_end = command(0x0406, &[0x40, 0x00, POWER_OFF]);
+    let call_at = sent.iter().position(|p| *p == call_end);
+    let link_at = sent.iter().position(|p| *p == link_end);
+    assert!(call_at < link_at && call_at.is_some(), "{sent:02x?}");
+    assert!(sent.contains(&command(0x0408, &RADIO)), "{sent:02x?}");
+    assert!(sent.contains(&command(0x0c1a, &[0x00])), "{sent:02x?}");
+    for handle in [0x0041_u16, 0x0102] {
+        let [lo, hi] = handle.to_le_bytes();
+        assert!(
+            !sent.contains(&command(0x0406, &[lo, hi, POWER_OFF])),
+            "{handle:#06x}"
+        );
+    }
+    assert_eq!(drain(&mut a, End::Guest), vec![reset_done()]);
+    a.input(End::Real, &audio(0x0101));
+    a.input(End::Real, &audio(0x0102));
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert_eq!(drain(&mut a, End::Host), vec![audio(0x0102)]);
+    a.input(End::Host, &audio(0x0102));
+    assert_eq!(drain(&mut a, End::Real), vec![audio(0x0102)]);
+}
+
+/// The host's Reset leaves the guest's classic link and the call on it: neither is
+/// disconnected, and the call's data flows both ways.
+#[test]
+fn the_guests_classic_links_are_untouched_by_the_hosts_reset() {
+    let mut a = both_calling();
+    a.input(End::Host, &command(hci::RESET, &[]));
+    let sent = answer_r(&mut a);
+    assert!(
+        sent.contains(&command(0x0406, &[0x02, 0x01, POWER_OFF])),
+        "{sent:02x?}"
+    );
+    for handle in [0x0040_u16, 0x0101] {
+        let [lo, hi] = handle.to_le_bytes();
+        assert!(
+            !sent.contains(&command(0x0406, &[lo, hi, POWER_OFF])),
+            "{handle:#06x}"
+        );
+    }
+    assert!(drain(&mut a, End::Guest).is_empty());
+    a.input(End::Real, &audio(0x0101));
+    assert_eq!(drain(&mut a, End::Guest), vec![audio(0x0101)]);
+    a.input(End::Guest, &audio(0x0101));
+    assert_eq!(drain(&mut a, End::Real), vec![audio(0x0101)]);
+}

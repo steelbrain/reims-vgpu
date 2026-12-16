@@ -669,3 +669,31 @@ fn a_stack_is_connectable_while_it_wants_page_scan() {
     write(&mut a, Stack::Guest, WRITE_SCAN_ENABLE, &[INQUIRY]);
     assert!(!a.bredr_state_connectable(Stack::Guest));
 }
+
+/// The guest's Reset takes back R's class, name, EIR and scans where the host wrote none: R
+/// then has no scans and an EIR of zeros, the specification's defaults, and no class and an
+/// empty name. Before, the guest's stayed on R.
+#[test]
+fn the_guests_reset_leaves_r_nobodys_class_name_eir_and_scans() {
+    let mut a = raw();
+    write(&mut a, Stack::Guest, WRITE_CLASS, &[0x04, 0x01, 0x38]);
+    write(&mut a, Stack::Guest, WRITE_NAME, &name(b"guest"));
+    write(&mut a, Stack::Guest, WRITE_EIR, &eir(b"guest"));
+    write(&mut a, Stack::Guest, WRITE_SCAN_ENABLE, &[INQUIRY | PAGE]);
+    assert_eq!(
+        answer_r(&mut a).len(),
+        4,
+        "the guest's: it alone is discoverable"
+    );
+    a.input(End::Guest, &command(hci::RESET, &[]));
+    assert_eq!(
+        answer_r(&mut a),
+        vec![
+            command(WRITE_CLASS, &[0; 3]),
+            command(WRITE_NAME, &name(b"")),
+            command(WRITE_EIR, &[0; 241]),
+            command(WRITE_SCAN_ENABLE, &[0]),
+        ]
+    );
+    assert_eq!(drain(&mut a, End::Guest), vec![complete(hci::RESET, &[0])]);
+}

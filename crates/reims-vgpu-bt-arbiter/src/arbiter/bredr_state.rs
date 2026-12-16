@@ -21,8 +21,11 @@
 //!   its link completes, as a peer reads them at the link's setup (inferred).
 //!
 //! A setting no stack has written since its Reset, and a scan's settings while no stack wants
-//! that scan, are left as R has them. A stack's read of a setting it has not written goes to R,
-//! but for the scan enable, which it reads as none.
+//! that scan, are left as R has them. But where a stack's write made R's scan enable, name,
+//! class or EIR and no stack makes one now, R takes nobody's: no scans and an EIR of zeros, the
+//! specification's defaults, and no class and an empty name, for which it gives none. A stack's
+//! read of a setting it has not written goes to R, but for the scan enable, which it reads as
+//! none.
 //!
 //! The other controller-wide settings are the host's on R: the host's writes and reads go to R
 //! as before, and the guest's writes are kept and read back to it. The guest's default link
@@ -204,6 +207,20 @@ const HOSTS: [Setting; 14] = [
 ];
 
 impl Setting {
+    /// The value R takes for the setting where a stack's write made it and neither stack makes
+    /// one now ([`BredrState::target`]): no scans and an EIR of zeros, the specification's
+    /// defaults (volume 4, part E, 7.3.18 and 7.3.56); for the class and the name, for which it
+    /// gives none, zeros: no class, and an empty name.
+    fn default_value(self) -> Option<Vec<u8>> {
+        match self {
+            Setting::ScanEnable => Some(vec![0]),
+            Setting::Class => Some(vec![0; 3]),
+            Setting::Name => Some(vec![0; 248]),
+            Setting::Eir => Some(vec![0; 241]),
+            _ => None,
+        }
+    }
+
     /// Its write's opcode, and its read's where it has one (volume 4, part E, 7.2 and 7.3).
     fn opcodes(self) -> (u16, Option<u16>) {
         match self {
@@ -466,8 +483,20 @@ impl BredrState {
         out
     }
 
-    /// R's value of `s` as the stacks' make it at `now`, where they make one ([`MADE`]).
+    /// R's value of `s` as the stacks' make it at `now`, where they make one ([`MADE`]); for
+    /// the scan enable, the class, the name and the EIR, where they make none and R has a value
+    /// the arbiter wrote, the value of nobody's ([`Setting::default_value`]): what a stack's
+    /// write made goes with that stack's Reset.
     fn target(&self, s: Setting, now: u64) -> Option<Vec<u8>> {
+        let made = self.made_value(s, now);
+        if made.is_none() && self.real.contains_key(&s) {
+            return s.default_value();
+        }
+        made
+    }
+
+    /// R's value of `s` as the stacks' make it at `now`, where they make one.
+    fn made_value(&self, s: Setting, now: u64) -> Option<Vec<u8>> {
         match s {
             Setting::EventMask => self.union(s).map(|m| (m | ROUTED).to_le_bytes().to_vec()),
             Setting::EventMaskPage2 => self.union(s).map(|m| m.to_le_bytes().to_vec()),
