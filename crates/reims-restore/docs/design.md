@@ -523,10 +523,14 @@ is fetched, and a range that names another length than the file's ends the downl
 removed. Before, a part went on with the new file's bytes, failed its SHA-1 at the end and was
 removed, all of it, and a changed length started the part over without end.
 
-An outage, the network down or the CDN out of reach or answering 5xx, is waited out: the next
-try comes after a wait that doubles from 2 s to 30 s, each wait said, until bytes come again or
-the download is stopped. A request that fails otherwise ends the download after five tries in
-a row, as every failure once did.
+An outage, the network down, the CDN out of reach, or the CDN answering 5xx or 429 (asking for
+fewer requests), is waited out: the next try comes after a wait that doubles from 2 s to 30 s,
+each wait said, until bytes come again or the download is stopped. What waiting doesn't end
+ends the download at once: a refusal of the file (another 4xx, 403, 404 or 410 among them),
+with its status, and a TLS certificate the client doesn't trust, which a host answering in the
+CDN's place shows as well as a CDN whose certificate is wrong; before, a 429 ended the download
+and a certificate's failure was waited out without end. A request that fails otherwise ends the
+download after five tries in a row, as every failure once did.
 
 ## Network
 

@@ -27,9 +27,12 @@
 //! A download reports its step and its progress, stops when its cancel flag is set (keeping
 //! what it has, which the next continues), and before it fetches checks that the file system has
 //! the space the rest of the file takes: the length Apple's CDN answers, less what is there. It
-//! waits out an outage, the network down or the CDN out of reach or answering 5xx: it tries again
-//! after a wait that doubles from 2 s to 30 s, saying each, until bytes come again or it is
-//! stopped (`OUTAGE`). A request that fails otherwise ends it after `TRIES` in a row.
+//! waits out an outage, the network down, the CDN out of reach, or the CDN answering 5xx or 429
+//! (asking for fewer requests): it tries again after a wait that doubles from 2 s to 30 s, saying
+//! each, until bytes come again or it is stopped (`OUTAGE`). What waiting doesn't end ends it at
+//! once: a refusal of the file (another 4xx, 403, 404 or 410 among them) with its status, and a
+//! certificate the client doesn't trust (`is_bad_certificate`). A request that fails otherwise
+//! ends it after `TRIES` in a row.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -72,6 +75,9 @@ const OUTAGE: Waits = Waits {
 
 /// Room left beyond the file, on top of its length.
 const MARGIN: u64 = 64 << 20;
+
+/// What a download that meets a certificate the client doesn't trust ends with.
+const BAD_CERTIFICATE: &str = "Apple's CDN answered with a certificate that isn't valid";
 
 /// Downloads `e`'s IPSW into `dir`, or finds it there; its path.
 pub fn download(
@@ -163,12 +169,13 @@ fn download_with(
         let bound = validator.as_deref().filter(|_| have > 0);
         let answer = client.get_if(&e.url, Some(&format!("bytes={have}-")), bound);
         let mut r = match answer {
-            Ok((_, r)) if r.status().is_server_error() => {
+            Ok((_, r)) if is_outage_status(r.status().as_u16()) => {
                 let err = anyhow::anyhow!("Apple's CDN answered {}", r.status());
                 wait_out(&mut outages, err, events, cancel)?;
                 continue;
             }
             Ok((_, r)) => r,
+            Err(err) if is_bad_certificate(&err) => return Err(err.context(BAD_CERTIFICATE)),
             Err(err) if is_outage(&err) => {
                 wait_out(&mut outages, err, events, cancel)?;
                 continue;
@@ -278,8 +285,8 @@ fn download_with(
 }
 
 /// The length of the file at `url`, from a request for its first byte, and its validator
-/// ([`validator_of`]). A try that meets an outage ([`is_outage`], or a 5xx) goes to `outage`,
-/// with the count of such tries in a row, which waits or gives up.
+/// ([`validator_of`]). A try that meets an outage ([`is_outage`], or a 5xx or 429) goes to
+/// `outage`, with the count of such tries in a row, which waits or gives up.
 fn length(
     client: &Client,
     url: &str,
@@ -289,6 +296,7 @@ fn length(
     loop {
         let (_, r) = match client.get(url, Some("bytes=0-0")) {
             Ok(a) => a,
+            Err(err) if is_bad_certificate(&err) => return Err(err.context(BAD_CERTIFICATE)),
             Err(err) if is_outage(&err) => {
                 outage(&mut outages, err)?;
                 continue;
@@ -304,7 +312,7 @@ fn length(
                 .and_then(content_range)
                 .map(|c| c.2),
             200 => header(&r, "content-length").and_then(|v| v.parse().ok()),
-            s if s >= 500 => {
+            s if is_outage_status(s) => {
                 outage(&mut outages, anyhow::anyhow!("Apple's CDN answered {s}"))?;
                 continue;
             }
@@ -486,6 +494,27 @@ fn is_outage(err: &anyhow::Error) -> bool {
     err.chain()
         .filter_map(|c| c.downcast_ref::<ureq::Error>())
         .any(is_outage_error)
+}
+
+/// Whether an answer's `status` is an outage's, which waiting may end: a server error (5xx), or
+/// 429, the CDN asking for fewer requests.
+fn is_outage_status(status: u16) -> bool {
+    status >= 500 || status == 429
+}
+
+/// Whether `err` is a TLS certificate the client doesn't trust, which waiting doesn't end:
+/// Apple's CDN's not valid, or another host's answering in its place. rustls's error comes
+/// inside the I/O error ureq answers (rustls 0.23.46's `complete_io`, ureq 3.5.1), which
+/// [`is_outage`] takes for an outage's.
+fn is_bad_certificate(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| {
+        let tls: Option<&rustls::Error> = match c.downcast_ref::<ureq::Error>() {
+            Some(ureq::Error::Rustls(e)) => Some(e),
+            Some(ureq::Error::Io(io)) => io.get_ref().and_then(|i| i.downcast_ref()),
+            _ => None,
+        };
+        matches!(tls, Some(rustls::Error::InvalidCertificate(_)))
+    })
 }
 
 /// Whether ureq's `e` is an outage's ([`is_outage`]).
