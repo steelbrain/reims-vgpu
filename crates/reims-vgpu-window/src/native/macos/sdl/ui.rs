@@ -61,7 +61,7 @@ pub(crate) fn start(_mtm: MainThreadMarker) {
         );
         return;
     }
-    // Files dropped on a window are reported only where host-drop has an endpoint.
+    // Where host-drop has an endpoint, files dropped on a window are reported.
     crate::sdl::gate_drop_events();
     // SAFETY: SDL's video runs; the watch takes no user data and lives for the process.
     if !unsafe { SDL_AddEventWatch(Some(watch), std::ptr::null_mut()) } {

@@ -113,6 +113,13 @@ impl DropPayload {
     }
 }
 
+/// What host-drop asks of SDL's file-drop events (`crate::sdl::gate_drop_events`): turned on
+/// (`Some(true)`) where it has an endpoint; with none, nothing (`None`), so a window takes or
+/// refuses a drag as SDL has it set, as before host drops.
+pub(crate) fn file_drop_events(endpoint: bool) -> Option<bool> {
+    endpoint.then_some(true)
+}
+
 /// The host-drop endpoint: a loopback port and the path posted to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostDropUrl {
@@ -335,6 +342,13 @@ mod tests {
                 paths: vec!["/new".to_owned()],
             })
         );
+    }
+
+    /// With no endpoint, SDL's drop events are left as they are; with one, file drops are on
+    #[test]
+    fn with_no_endpoint_sdls_drop_events_are_left_alone() {
+        assert_eq!(file_drop_events(false), None);
+        assert_eq!(file_drop_events(true), Some(true));
     }
 
     /// The endpoint is the literal loopback `http://127.0.0.1:<port>/<path>`, and nothing else

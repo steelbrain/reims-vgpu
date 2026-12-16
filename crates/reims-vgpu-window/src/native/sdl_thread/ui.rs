@@ -360,7 +360,7 @@ fn start_video_through(choice: Choice) -> bool {
         told::none(&format!("{NO_VIDEO}{error}"));
         return false;
     }
-    // Files dropped on a window are reported only where host-drop has an endpoint.
+    // Where host-drop has an endpoint, files dropped on a window are reported.
     crate::sdl::gate_drop_events();
     // A modal loop of Windows' over a window lifts what its input holds as it starts.
     #[cfg(target_os = "windows")]

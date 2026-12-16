@@ -1040,7 +1040,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   fractions (clamped to it, with whether it fell on the image at all) and
   the dropped paths. A failed post is logged with the endpoint's status or
   the I/O fault alone: never the token, never a path. With no endpoint set,
-  SDL's file-drop events are turned off and nothing is gathered.
+  SDL's drop events are left as SDL has them and the window ignores every
+  drop, as it did before host drops.
+  `test: host_drop::with_no_endpoint_sdls_drop_events_are_left_alone`,
   `test: host_drop::a_completed_drop_carries_its_files_at_the_complete_point`,
   `test: host_drop::only_a_literal_loopback_http_url_is_an_endpoint`,
   `test: host_drop::a_request_is_the_post_byte_for_byte`,

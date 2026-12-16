@@ -372,9 +372,10 @@ pub(crate) fn event(event: &SDL_Event) {
             event.button.windowID.0
         },
         k if k == SDL_EVENT_MOUSE_WHEEL.0 => unsafe { event.wheel.windowID.0 },
-        k if k == SDL_EVENT_DROP_BEGIN.0
+        k if (k == SDL_EVENT_DROP_BEGIN.0
             || k == SDL_EVENT_DROP_FILE.0
-            || k == SDL_EVENT_DROP_COMPLETE.0 =>
+            || k == SDL_EVENT_DROP_COMPLETE.0)
+            && crate::env::settings().host_drop_url.is_some() =>
         unsafe { event.drop.windowID.0 },
         _ => return,
     };
