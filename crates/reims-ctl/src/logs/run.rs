@@ -9,9 +9,11 @@
 //! On every host, the pid file's time, which QEMU writes as it starts, is set against the time of
 //! the log's last start line; on Linux, also the file QEMU's stderr is open on against the log's
 //! device and inode ([`not_the_last_start`]). On Linux the report names QEMU's program and its
-//! start time from `/proc` too.
+//! start time from `/proc` too, and sets its command line against what reims-ctl start would run
+//! now, flag by flag ([`command_apart`]).
 
 use super::resets::{MICROS, civil_from_days, head_time};
+use crate::qemu::Invocation;
 use crate::vm::Vm;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -187,6 +189,61 @@ pub(super) fn install_commit(exe: &Path) -> Option<String> {
     named.then(|| commit.to_string())
 }
 
+/// system.txt's section on a running QEMU's command line, on Linux: its flags, each with its
+/// value ([`crate::qemu::flags`]), set against those of `now`, what reims-ctl start would run now.
+/// It lists those only in the one and those only in the other, one a line, each as often as it is
+/// in one more than in the other, and both programs where they differ. `cmdline` is the QEMU's
+/// `/proc/PID/cmdline`, its program and its arguments, each ended by a NUL; None where the kernel
+/// gives none.
+pub(super) fn command_apart(cmdline: Option<&[u8]>, now: Result<&Invocation, String>) -> String {
+    let Some(cmdline) = cmdline else {
+        return "not compared: the kernel gives no command line of the running QEMU".into();
+    };
+    let inv = match now {
+        Ok(inv) => inv,
+        Err(e) => return format!("not compared: what start would run now is not known: {e}"),
+    };
+    let cmdline = cmdline.strip_suffix(b"\0").unwrap_or(cmdline);
+    let mut args = cmdline.split(|&b| b == 0);
+    let program = String::from_utf8_lossy(args.next().unwrap_or_default());
+    let args: Vec<String> = args.map(|a| String::from_utf8_lossy(a).into()).collect();
+    let (ran, runs) = (crate::qemu::flags(&args), crate::qemu::flags(&inv.args));
+    let start = inv.program.to_string_lossy();
+    let programs = if program == start {
+        String::new()
+    } else {
+        format!("its program: {program}\nstart's program: {start}\n")
+    };
+    let ran_only = listed("only in the running QEMU's", &only_in(&ran, &runs));
+    let now_only = only_in(&runs, &ran);
+    let now_only = listed("only in what reims-ctl start would run now", &now_only);
+    format!("{programs}{ran_only}{now_only}")
+}
+
+/// The flags of `these` that are not in `those`, each as often as it is in `these` more than in
+/// `those`, in their order in `these`.
+fn only_in(these: &[String], those: &[String]) -> Vec<String> {
+    let mut rest: Vec<&String> = those.iter().collect();
+    let mut only = Vec::new();
+    for flag in these {
+        match rest.iter().position(|r| *r == flag) {
+            Some(i) => {
+                rest.swap_remove(i);
+            }
+            None => only.push(flag.clone()),
+        }
+    }
+    only
+}
+
+/// `title`, and below it `flags`, one a line; `none` beside it where there are none.
+fn listed(title: &str, flags: &[String]) -> String {
+    match flags {
+        [] => format!("{title}: none\n"),
+        _ => format!("{title}:\n{}\n", flags.join("\n")),
+    }
+}
+
 /// `t`, microseconds since 1970, in UTC as a start line writes a time: `2026-12-06 22:00:21
 /// +0000`.
 pub(super) fn utc(t: i64) -> String {
@@ -314,5 +371,44 @@ mod tests {
         assert_eq!(span(45 * MICROS), "45 s");
         assert_eq!(span(30 * 60 * MICROS), "30 min");
         assert_eq!(span(5 * 3_600 * MICROS), "5 h");
+    }
+
+    /// A running QEMU's flags, each with its value, are set against what start would run now:
+    /// those only in each, one a line, as often as each is in one more than in the other, and the
+    /// programs where they differ; where either is not known, it says so.
+    #[test]
+    fn a_running_qemu_s_flags_are_set_against_what_start_would_run() {
+        // Arguments apart by commas, as a list and as /proc/PID/cmdline holds them.
+        let list = |a: &str| a.split(',').map(String::from).collect::<Vec<_>>();
+        let nul = |a: &str| a.split(',').map(|a| format!("{a}\0")).collect::<String>();
+        let inv = Invocation {
+            program: "/q/current/bin/qemu".into(),
+            args: list("-name,a b,-m,8G,-device,x,-device,x,-S"),
+            env: vec![],
+            unset: vec![],
+            dirs: vec![],
+        };
+        let ran = "-name,a b,-device,y,-m,8G,-device,x,-display,none";
+        let apart = |cmdline: &str| command_apart(Some(cmdline.as_bytes()), Ok(&inv));
+        let same = apart(&nul(&format!("/q/current/bin/qemu,{ran}")));
+        assert_eq!(
+            same,
+            "only in the running QEMU's:\n-device y\n-display none\n\
+             only in what reims-ctl start would run now:\n-device x\n-S\n"
+        );
+        let moved = apart(&nul(&format!("/q/old/bin/qemu,{ran}")));
+        let programs = "its program: /q/old/bin/qemu\nstart's program: /q/current/bin/qemu\n";
+        assert!(moved.starts_with(programs), "{moved}");
+        let fewer = apart(&nul("/q/current/bin/qemu,-name,a b,-m,8G,-device,x"));
+        let only = "only in the running QEMU's: none\n\
+                    only in what reims-ctl start would run now:\n-device x\n-S\n";
+        assert_eq!(fewer, only);
+        let refused = Err("reims-ctl was updated".to_string());
+        let cmdline = nul(ran);
+        let unknown = command_apart(Some(cmdline.as_bytes()), refused);
+        let not = "not compared: what start would run now is not known: reims-ctl was updated";
+        assert_eq!(unknown, not);
+        let unread = command_apart(None, Ok(&inv));
+        assert!(unread.starts_with("not compared: the kernel"), "{unread}");
     }
 }

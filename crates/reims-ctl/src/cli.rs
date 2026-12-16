@@ -318,7 +318,9 @@ fn report_help() -> String {
     format!(
         "The zip holds system.txt, what this host is and the warnings the VM gets, starting with \
          the commits reims-ctl, the VM's GPU library and the install were built from, and a line \
-         saying so where they differ; vulkaninfo.txt, all vulkaninfo says about this host's \
+         saying so where they differ, and on Linux, for a running VM, the flags its QEMU runs \
+         with that reims-ctl start would not give it now and those start would add; \
+         vulkaninfo.txt, all vulkaninfo says about this host's \
          Vulkan drivers and GPUs, below a line that says how it ended: its exit status, that it \
          was stopped after {} s, or that vulkaninfo isn't installed (on Linux and on a Mac, the \
          vulkan-tools package has it); vm.toml, the VM's settings; launch.sh, the QEMU command \

@@ -1065,23 +1065,32 @@ impl Invocation {
         }
         s.push_str("exec ");
         s.push_str(&quote(&self.program.to_string_lossy()));
-        let mut i = 0;
-        while i < self.args.len() {
+        for flag in flags(&self.args) {
             s.push_str(" \\\n  ");
-            s.push_str(&quote(&self.args[i]));
-            if self.args[i].starts_with('-')
-                && i + 1 < self.args.len()
-                && !self.args[i + 1].starts_with('-')
-            {
-                s.push(' ');
-                s.push_str(&quote(&self.args[i + 1]));
-                i += 1;
-            }
-            i += 1;
+            s.push_str(&flag);
         }
         s.push('\n');
         s
     }
+}
+
+/// `args` as flags, quoted for a shell ([`quote`]): each option with the value after it, where
+/// one follows that does not start with `-`, and any other argument alone. The printed script
+/// writes them one a line ([`Invocation::shell_script`]).
+pub fn flags(args: &[String]) -> Vec<String> {
+    let mut flags = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let mut flag = quote(&args[i]);
+        if args[i].starts_with('-') && i + 1 < args.len() && !args[i + 1].starts_with('-') {
+            flag.push(' ');
+            flag.push_str(&quote(&args[i + 1]));
+            i += 1;
+        }
+        flags.push(flag);
+        i += 1;
+    }
+    flags
 }
 
 pub fn quote(s: &str) -> String {

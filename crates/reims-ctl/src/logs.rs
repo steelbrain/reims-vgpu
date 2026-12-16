@@ -11,9 +11,10 @@
 //! counts its log holds are as of the run's end ([`stopped_state`]): a QEMU killed or crashed
 //! wrote none at its end. system.txt's head names reims-ctl's build, the VM's library's (as its
 //! QEMU log names it, or the running QEMU's program where reims-ctl start did not start it), and
-//! the install's, and says so where they differ ([`builds`]). On a Windows host,
-//! display-resets.txt holds Windows' own record of display driver resets around the VM's last
-//! run ([`resets`]).
+//! the install's, and says so where they differ ([`builds`]). On a Linux host, system.txt sets a
+//! running VM's QEMU command line against what reims-ctl start would run now, flag by flag
+//! ([`command_section`]). On a Windows host, display-resets.txt holds Windows' own record of
+//! display driver resets around the VM's last run ([`resets`]).
 
 mod resets;
 mod run;
@@ -81,11 +82,16 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let running = runtime::pid(vm);
     let run = the_run(vm, PACING_SPAN, COUNTS_WAIT);
     let vulkaninfo = run_limited(Command::new("vulkaninfo"), VULKANINFO_LIMIT);
+    let command = match &run.running {
+        Some(qemu) if host.os == Os::Linux => Some(command_section(vm, host, qemu)),
+        _ => None,
+    };
     let system = system_info(
         host,
         &runtime::warnings(vm, host),
         &vulkaninfo.end,
         &run.head,
+        command.as_deref(),
     );
     let mut state = run.state;
     state.extend(aes_in_log(&runtime::tail(&vm.qemu_log(), usize::MAX)));
@@ -131,10 +137,12 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
 }
 
 /// What a report says of a VM's run ([`the_run`]): state.txt, and the head of system.txt's
-/// reims-ctl section, which names the builds ([`builds`]).
+/// reims-ctl section, which names the builds ([`builds`]); and what it knows of the running QEMU,
+/// for a running VM.
 struct Run {
     state: String,
     head: String,
+    running: Option<run::Running>,
 }
 
 /// What a report says of `vm`'s run, made first, before anything else of the report runs on the
@@ -155,7 +163,11 @@ fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
     let Some(p) = runtime::pid(vm) else {
         let state = stopped_state(&runtime::tail(&log, usize::MAX));
         let head = builds(env!("REIMS_CTL_STAMP"), &Library::Log(in_log()), install);
-        return Run { state, head };
+        return Run {
+            state,
+            head,
+            running: None,
+        };
     };
     let running = run::identify(vm, p);
     let asked = ask_pacing(&vm.qmp_socket(), &log, span, wait);
@@ -175,7 +187,21 @@ fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
         ),
     };
     let head = builds(env!("REIMS_CTL_STAMP"), &library, install);
-    Run { state, head }
+    Run {
+        state,
+        head,
+        running: Some(running),
+    }
+}
+
+/// system.txt's section on the running QEMU's command line, on Linux: its flags against those of
+/// what reims-ctl start would run now ([`run::command_apart`]), as `start --headless` runs them
+/// where the start of `running` was headless.
+fn command_section(vm: &Vm, host: Host, running: &run::Running) -> String {
+    let headless = running.not_last.is_none() && runtime::started_headless(vm);
+    let now = runtime::invocation_for_print(vm, host, headless);
+    let now = now.as_ref().map_err(|e| format!("{e:#}"));
+    run::command_apart(crate::os::cmdline(running.pid).as_deref(), now)
 }
 
 /// How QEMU's warning goes, in the VM's QEMU log, where the guest's CPU asks for AES instructions
@@ -712,8 +738,15 @@ fn vulkan_gpus(gpus: &[GpuInfo]) -> String {
 /// What the host is, and `warnings`, the ones reims-ctl gives the VM as the report is made: what
 /// its user was shown. `vulkaninfo` is how the run of vulkaninfo's whole report ended
 /// ([`vulkan_summary`]); `head` the builds, which the reims-ctl section starts with: it names
-/// them and says where they differ ([`builds`], [`the_run`]).
-fn system_info(host: Host, warnings: &[String], vulkaninfo: &End, head: &str) -> String {
+/// them and says where they differ ([`builds`], [`the_run`]). `command` is the running QEMU's
+/// command line set against start's, on Linux ([`command_section`]).
+fn system_info(
+    host: Host,
+    warnings: &[String],
+    vulkaninfo: &End,
+    head: &str,
+    command: Option<&str>,
+) -> String {
     let (install, unread) = match crate::install::Install::load() {
         Ok(install) => (install, None),
         Err(e) => (None, Some(format!("{e:#}"))),
@@ -754,6 +787,9 @@ fn system_info(host: Host, warnings: &[String], vulkaninfo: &End, head: &str) ->
                 crate::install::audio_backends(&q).join(", ")
             ),
         );
+    }
+    if let Some(command) = command {
+        section("the running QEMU's command", command.into());
     }
     section("uname", run("uname", &["-a"]));
     match host.os {
