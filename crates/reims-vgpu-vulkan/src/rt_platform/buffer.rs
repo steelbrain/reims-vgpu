@@ -212,7 +212,8 @@
 //! x86 Macs' tiled texture is: a filterable format's by the device's linear filter, an integer
 //! format's each the bottom-right texel of the 2x2 above it, and `RGB9E5Float`'s zero, where
 //! Metal's GPUs make integer and `RGB9E5Float` levels each its own way (rt's
-//! `Buffer::TILED_LEVELS_NOTE`). A GPU write into it stays in the image. rt makes one over a
+//! `Buffer::TILED_LEVELS_NOTE`, counted for each such texture of more than one level as rt's
+//! precision notes are, `super::precision`). A GPU write into it stays in the image. rt makes one over a
 //! Shared buffer and over a Managed one with no device copy, and refuses one over any other, as
 //! Metal answers nil there; nil, counted under rt's kind, where rt refuses it. A block-compressed,
 //! depth or stencil format is Metal's refusal at any level count, as Metal's validation ends the
@@ -3139,6 +3140,21 @@ fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Er
     true
 }
 
+/// Whether rt's tiled texture of `d` makes its levels past the first as no answer of Metal's makes
+/// for every GPU, under rt's static note of them (`Buffer::TILED_LEVELS_NOTE`, counted under its
+/// code by `super::precision`): of more than one level, of an integer format, each of whose texels
+/// rt picks from the 2x2 above it, or of `RGB9E5Float`, whose levels rt clears to zero, as rt
+/// decides by the pixel format alone (the module's docs, "Tiled textures").
+fn gpu_defined_levels(d: &rt::TextureDescriptor) -> bool {
+    use metal2vulkan::metal::format;
+    use metal2vulkan::pipeline::SampledType;
+    let integer = matches!(
+        format::sampled_type(d.pixel_format),
+        Some(SampledType::Uint | SampledType::Sint | SampledType::Uint64)
+    );
+    d.mipmap_level_count > 1 && (integer || d.pixel_format == rt::PixelFormat::RGB9E5Float)
+}
+
 /// The kind of `format` a tiled texture of more levels is made of level 0 alone of
 /// ([`tiled_levels_gap`]): `block-compressed`, `depth`, `stencil`, `integer`, or `unfilterable`
 /// for any other (one the device's blits do not filter, or held through a conversion).
@@ -3344,7 +3360,9 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// refuses it, counted under rt's kind; but of more than one level of a format rt makes no
     /// such levels of, rt's texture of the descriptor, whose level 0 the platform's own take fills
     /// (`super::tiled`), counted ([`tiled_levels_gap`]). Of more than one level, nil, counted as
-    /// Metal's refusal, for rows Metal's validation stops (`tiled::bad_layout`).
+    /// Metal's refusal, for rows Metal's validation stops (`tiled::bad_layout`). Each texture rt
+    /// makes of levels no answer of Metal's makes for every GPU counts rt's note of them
+    /// ([`gpu_defined_levels`]).
     fn new_tiled_texture(
         &self,
         descriptor: &RtObj<TextureFields>,
@@ -3373,14 +3391,16 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
             let Some(made) = self.made(Some(MemoryFor::Texture)) else {
                 return Ok(None);
             };
-            // Where rt makes no such levels of the format, the platform's own take.
-            let own = Cell::new(false);
+            // Where rt makes no such levels of the format, the platform's own take; where rt
+            // makes them as each GPU of Metal's makes its own, rt's note of them.
+            let (own, noted) = (Cell::new(false), Cell::new(false));
             let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
                 let texture = made.new_tiled_texture(d, index, offset, bytes_per_row);
                 if matches!(&texture, Err(error) if tiled_levels_gap(sel, d, error)) {
                     own.set(true);
                     return rt_device.new_texture(d, index);
                 }
+                noted.set(texture.is_ok() && gpu_defined_levels(d));
                 texture
             };
             let held = (self.options, texture::STORAGE_BITS);
@@ -3391,6 +3411,9 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 && let Some(texture) = &texture
             {
                 texture.set_tiled(Tiled::new(texture.rt(), self, offset, bytes_per_row));
+            }
+            if noted.get() && texture.is_some() {
+                super::precision::noted(sel, [rt::Buffer::TILED_LEVELS_NOTE]);
             }
             self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
             Ok(texture)

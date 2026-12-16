@@ -16330,6 +16330,46 @@ lacks {part}"
         assert_eq!(third, tiled_level(2, &|_, _| [0; 4]), "level 2");
     }
 
+    /// On the rt platform, a tiled texture of more than one level of an integer format
+    /// (`RGBA8Uint`) or of `RGB9E5Float`, whose later levels rt makes as no answer of Metal's makes
+    /// for every GPU, counts rt's note of them (`metal2vulkan-degrade-gpu-defined-tiled-levels`,
+    /// rt's `Buffer::TILED_LEVELS_NOTE`), once a make; one of one level, one of a filterable format
+    /// (`BGRA8Unorm`) and the platform's own take (`BGR10_XR`) count none
+    #[test]
+    fn on_vulkan_rt_s_tiled_texture_of_gpu_defined_levels_counts_rt_s_note() {
+        const RGBA8_UINT: u32 = 73;
+        const RGB9E5_FLOAT: u32 = 93;
+        const BGRA8_UNORM: u32 = 80;
+        const BGR10_XR: u32 = 554;
+        let code = metal2vulkan_runtime::Buffer::TILED_LEVELS_NOTE.code();
+        let before = count_of(code);
+        let cases = [
+            (RGBA8_UINT, TILED_LEVELS),
+            (RGB9E5_FLOAT, TILED_LEVELS),
+            (RGBA8_UINT, 1),
+            (BGRA8_UNORM, TILED_LEVELS),
+            (BGR10_XR, TILED_LEVELS),
+        ];
+        tiled_made_all::<reims_vgpu_vulkan::RtPlatform>(&cases);
+        assert_eq!(count_of(code) - before, 2);
+    }
+
+    /// On `P`, through the decoder, a texture of each `(format, levels)` of `cases` with
+    /// [`TILED_RECORD`] over a Shared buffer, rows [`TILED_ROW`] apart, each made.
+    fn tiled_made_all<P: crate::platform::ApiPlatform>(cases: &[(u32, u32)]) {
+        let (mut dec, device) = surface_decoder::<P>();
+        buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; 0x4000]);
+        for (n, &(format, levels)) in (20..).zip(cases) {
+            let desc = RgfxTextureDescriptor {
+                mipmap_level_count: levels,
+                ..surface_desc(format, (TILED_SIZE, TILED_SIZE))
+            };
+            let m = from_buffer_message(n, (10, 0, TILED_ROW), desc, Some(TILED_RECORD));
+            let answer = dec.decode(&device, &m).unwrap();
+            assert_eq!(answer, Ok(()), "format {format}, {levels} levels");
+        }
+    }
+
     /// The counts of `rt-tiled-levels-gap` and `rt-tiled-takes`.
     fn tiled_gaps_and_takes() -> [u64; 2] {
         use reims_vgpu_vulkan::rt_platform::buffer::TILED_LEVELS_GAP_CODE;
