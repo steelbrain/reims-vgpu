@@ -16,6 +16,7 @@ use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
+use reims_vgpu_wireless::bluetooth::sharing;
 
 use super::{Death, Ends, GUEST_CLOSED, GUEST_REFUSED, run};
 use crate::arbiter::{Arbiter, Config};
@@ -392,4 +393,20 @@ fn the_next_guest_attaches_once_the_last_ones_view_reset() {
     assert_eq!(a.count(GUEST_CLOSED), 1);
     let links = t.r_ended.recv_timeout(PATIENCE);
     assert_eq!(links, Ok((0, 0)), "the gone guest's link ended");
+}
+
+/// A guest's model names the guest's identity in its first packet, which A takes as the guest
+/// attaches and never answers: the guest's first command after it is the first answered.
+#[test]
+fn a_guests_model_names_its_identity_first_unanswered() {
+    let t = start(r());
+    let mut guest = t.guest();
+    guest.stream.write_all(&sharing::hello(GUEST)).unwrap();
+    guest.send(0x1001, &[]);
+    let heard = guest.next("the guest's first event");
+    assert_eq!(heard.code, hci::COMMAND_COMPLETE, "{heard:02x?}");
+    assert_eq!(hci::u16_at(&heard.params, 1), 0x1001, "{heard:02x?}");
+    drop(t.stop);
+    let (death, _a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
 }

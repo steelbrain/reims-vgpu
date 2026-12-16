@@ -37,6 +37,7 @@
 //! [`Arbiter::deadline`] says when it next needs to be told.
 
 use reims_vgpu_wireless::bluetooth::h4::{self, Limits, Split, Splitter};
+use reims_vgpu_wireless::bluetooth::sharing;
 
 use crate::adv::Sets;
 use crate::bounded::{Fifo, Packets, Table};
@@ -532,6 +533,11 @@ pub struct Arbiter {
     /// Whether the guest went and its view still resets ([`reset`]): nothing goes to G, and no
     /// guest attaches, until the Reset ends.
     detached: bool,
+    /// Whether the attached guest's first command is still to come, which may name its identity
+    /// ([`Arbiter::attach_guest`]).
+    hello_due: bool,
+    /// The identity the attached guest's model named, until the guest goes.
+    named: Option<[u8; 6]>,
 }
 
 impl Arbiter {
@@ -595,6 +601,8 @@ impl Arbiter {
             held: Table::new(0),
             ended_first: Table::new(0),
             detached: false,
+            hello_due: false,
+            named: None,
             resets: PerStack::both(None),
             classic_create: None,
             classic_cancelled: None,
@@ -725,6 +733,14 @@ impl Arbiter {
 
     /// A packet from a stack.
     fn stack_packet(&mut self, stack: Stack, kind: u8, bytes: &[u8]) {
+        if stack == Stack::Guest && kind == hci::COMMAND && std::mem::take(&mut self.hello_due) {
+            let command = Command::parse(bytes);
+            if command.opcode == sharing::HELLO {
+                // The model's, never the guest's: it names the guest's identity, unanswered.
+                self.named = sharing::named(&command.params);
+                return;
+            }
+        }
         match kind {
             hci::COMMAND => self.command(stack, Command::parse(bytes)),
             hci::ACL => self.stack_data(stack, bytes),

@@ -25,15 +25,23 @@
 //! and one outside the standard groups, and only their count for a standard command and the
 //! address the host writes. No data payload, address or name is logged.
 //!
-//! The model runs on the caller's thread, inside each call, under the device's one lock. It calls
-//! nothing back: the host reads the controller's bytes after each call that can make some.
+//! Where the host's own adapter is shared with the guest, the model is the sharing arbiter's
+//! guest end ([`sharing`]): it links to the arbiter, and the guest's LE goes to the host's
+//! adapter through it, while the model keeps its identity and answers the rest itself.
+//!
+//! The model runs on the caller's thread, inside each call, under the device's one lock, and
+//! the host reads the controller's bytes after each call that can make some. While linked, the
+//! arbiter's bytes come on their own: the link's thread takes them under the same lock, and then
+//! tells the host ([`sharing::Host`]). The model calls nothing else back.
 
 pub mod commands;
 mod device;
 pub mod h4;
 pub mod identity;
+pub mod sharing;
 
 pub use device::{Config, Device, MAX_PENDING};
+pub use sharing::{Host, Sharing};
 
 #[cfg(test)]
 mod tests;

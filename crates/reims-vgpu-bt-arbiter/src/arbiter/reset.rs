@@ -133,9 +133,25 @@ const PHASES: [Phase; 13] = [
 ];
 
 impl Arbiter {
+    /// A guest attached: its model's first command may name the guest's LE identity
+    /// ([`HELLO`](reims_vgpu_wireless::bluetooth::sharing::HELLO)), which the arbiter takes and
+    /// never answers; the guest's identity is then that one, until the guest goes, and else
+    /// [`super::Config::guest_address`].
+    pub fn attach_guest(&mut self) {
+        self.hello_due = true;
+        self.named = None;
+    }
+
+    /// The guest's identity: the one its model named, else the configured one.
+    pub(super) fn identity(&self) -> Option<[u8; 6]> {
+        self.named.or(self.config.guest_address)
+    }
+
     /// The guest went: its view resets, and no one hears it (see the module's documentation).
     pub fn detach_guest(&mut self) {
         self.detached = true;
+        self.hello_due = false;
+        self.named = None;
         *self.splitters.get_mut(End::Guest) = Splitter::new(Limits::SPEC);
         self.out.get_mut(End::Guest).clear();
         self.queued.guest.clear();

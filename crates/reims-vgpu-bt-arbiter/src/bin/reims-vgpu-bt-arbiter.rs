@@ -1,13 +1,15 @@
 //! reims-vgpu-bt-arbiter: one Bluetooth controller shared between the host's stack and a
 //! guest's ([`reims_vgpu_bt_arbiter`]).
 //!
-//! `reims-vgpu-bt-arbiter --index N --guests PATH` takes controller hciN as R over its user
+//! `reims-vgpu-bt-arbiter --index N [--guests PATH]` takes controller hciN as R over its user
 //! channel, gives the host's stack a controller of its own on /dev/vhci as H, and takes each
 //! guest's stream as G from the UNIX socket it listens on at PATH, a stale socket there
-//! removed first. It then runs until A dies (R8): R gone or refused, or a signal, whose default
-//! action ends the process and so closes its ends. It needs CAP_NET_ADMIN, for R's bind, and
-//! read and write on /dev/vhci. Its lines go to stderr: what it took, the first of each kind of
-//! degradation, and every count at its end. It runs on Linux hosts alone.
+//! removed first; by default the socket the guests' controller models link to
+//! (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`, whose directory must exist). It then runs
+//! until A dies (R8): R gone or refused, or a signal, whose default action ends the process and
+//! so closes its ends. It needs CAP_NET_ADMIN, for R's bind, and read and write on /dev/vhci.
+//! Its lines go to stderr: what it took, the first of each kind of degradation, and every count
+//! at its end. It runs on Linux hosts alone.
 
 #![cfg_attr(
     not(test),
@@ -43,9 +45,10 @@ mod linux {
     use reims_vgpu_bt_arbiter::arbiter::{Arbiter, Config};
     use reims_vgpu_bt_arbiter::ends;
     use reims_vgpu_bt_arbiter::runner::{self, Death, Ends};
+    use reims_vgpu_wireless::bluetooth::sharing;
 
     /// How the command line goes.
-    const USAGE: &str = "usage: reims-vgpu-bt-arbiter --index N --guests PATH";
+    const USAGE: &str = "usage: reims-vgpu-bt-arbiter --index N [--guests PATH]";
 
     /// What the command line names: R's index and the guests' socket's path.
     struct Args {
@@ -113,7 +116,7 @@ mod linux {
         }
         Some(Args {
             index: index?,
-            guests: guests?,
+            guests: guests.unwrap_or_else(|| PathBuf::from(sharing::SOCKET)),
         })
     }
 

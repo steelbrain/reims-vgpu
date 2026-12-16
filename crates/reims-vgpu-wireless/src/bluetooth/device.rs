@@ -1,12 +1,31 @@
 //! The device: the H4 framer, the controller and the bytes waiting for the guest, behind one
-//! lock, with the counts the host has the device log.
+//! lock, with the counts the host has the device log; and, where it shares the host's adapter,
+//! its link to the arbiter ([`super::sharing`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[cfg(unix)]
+use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::net::Shutdown;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+#[cfg(unix)]
+use std::thread::{self, JoinHandle};
+#[cfg(unix)]
+use std::time::Duration;
 
 use parking_lot::Mutex;
+#[cfg(unix)]
+use parking_lot::MutexGuard;
 
 use super::commands::{self, Controller, Effect};
 use super::h4::{self, Framer, Packet};
+#[cfg(unix)]
+use super::h4::{Limits, Split, Splitter};
+use super::sharing::Sharing;
+#[cfg(unix)]
+use super::sharing::{self, Host};
 use crate::backplane::{
     CONFIG_METHOD_ARGC, CONFIG_METHOD_ARGS, CONFIG_METHOD_MAX_ARGS, CONFIG_METHOD_NAME,
     CONFIG_METHOD_RET,
@@ -28,9 +47,13 @@ pub struct Config {
     pub address: [u8; 6],
 }
 
+/// The most bytes a link's thread reads from the arbiter at once.
+#[cfg(unix)]
+const LINK_READ: usize = 4096;
+
 /// The device.
 pub struct Device {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 impl std::fmt::Debug for Device {
@@ -54,6 +77,8 @@ struct Counts {
     other: Requests,
     /// The calls to the port's ACPI methods, by name and arguments.
     methods: Requests,
+    /// The links to the arbiter, and what came of them ([`super::sharing`]).
+    sharing: Requests,
 }
 
 /// The device's state.
@@ -81,13 +106,37 @@ struct Inner {
     /// The commands logged with their bytes at their first ask ([`logged_with_bytes`]), by opcode
     /// and, for [`commands::VENDOR_FCFE`], the kind asked.
     asked: BTreeSet<(u16, u8)>,
+    /// Where the device shares the host's adapter: its link to the arbiter.
+    #[cfg(unix)]
+    shared: Option<Shared>,
+}
+
+/// The device's side of its link to the arbiter ([`super::sharing`]).
+#[cfg(unix)]
+#[derive(Debug)]
+struct Shared {
+    sharing: Sharing,
+    /// The link, while it is up.
+    link: Option<UnixStream>,
+    /// The link that is up, by number: a link's thread hands on what it reads only while its
+    /// link is the device's.
+    generation: u64,
+    /// The guest's packets while linked, each split whole, an ACL packet's payload with it.
+    splitter: Splitter,
+    /// The model's own answer to the guest's read of claims the arbiter answers next, to merge
+    /// with the arbiter's ([`sharing::merge`]): one at a time, as the guest has one command
+    /// credit.
+    merging: Option<(u16, Vec<u8>)>,
+    /// The last link's thread: one at a time, as a new link waits for the last one's thread
+    /// first, and so does the device's release.
+    reader: Option<JoinHandle<()>>,
 }
 
 impl Device {
     /// A device as the controller comes out of power-on.
     pub fn new(config: Config) -> Device {
         Device {
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 config,
                 framer: Framer::default(),
                 controller: Controller::new(config.address),
@@ -99,14 +148,43 @@ impl Device {
                 settings: BTreeSet::new(),
                 features_pages: BTreeSet::new(),
                 asked: BTreeSet::new(),
-            }),
+                #[cfg(unix)]
+                shared: None,
+            })),
         }
+    }
+
+    /// A device as the controller comes out of power-on that shares the host's adapter: linked
+    /// to the arbiter where it listens, as at each power-on ([`super::sharing`]). Off Unix, no
+    /// arbiter runs, and the device answers alone.
+    pub fn sharing(config: Config, sharing: Sharing) -> Device {
+        let device = Device::new(config);
+        #[cfg(unix)]
+        {
+            let mut inner = device.inner.lock();
+            inner.shared = Some(Shared {
+                sharing,
+                link: None,
+                generation: 0,
+                splitter: Splitter::new(Limits::SPEC),
+                merging: None,
+                reader: None,
+            });
+            device.link(&mut inner);
+        }
+        #[cfg(not(unix))]
+        drop(sharing);
+        device
     }
 
     /// The bytes the guest's driver sent on the line, in order. The controller's answers to the
     /// packets they end wait for [`Device::read`].
     pub fn write(&self, bytes: &[u8]) {
         let mut inner = self.inner.lock();
+        #[cfg(unix)]
+        if inner.splitting() {
+            return inner.write_linked(bytes);
+        }
         let packets = inner.framer.feed(bytes);
         for packet in packets {
             inner.packet(packet);
@@ -150,6 +228,8 @@ impl Device {
             inner.method_registers.remove(&CONFIG_METHOD_RET);
             if printable(&new.to_le_bytes()) == RESET_METHOD {
                 inner.power_on();
+                #[cfg(unix)]
+                self.link(&mut inner);
             }
         }
     }
@@ -159,6 +239,8 @@ impl Device {
         let mut inner = self.inner.lock();
         inner.power_on();
         inner.method_registers.clear();
+        #[cfg(unix)]
+        self.link(&mut inner);
     }
 
     /// Writes the counts to the log, those that changed since the last time.
@@ -173,6 +255,7 @@ impl Device {
             ),
             (&mut c.patch, "bluetooth patch and restarts"),
             (&mut c.methods, "bluetooth ACPI methods"),
+            (&mut c.sharing, "bluetooth sharing"),
             (&mut c.other, "bluetooth dropped"),
         ] {
             if let Some(line) = requests.summary(label) {
@@ -191,6 +274,7 @@ impl Device {
             (&c.acknowledged, "acknowledged"),
             (&c.patch, "patch"),
             (&c.methods, "methods"),
+            (&c.sharing, "sharing"),
             (&c.other, "other"),
         ] {
             for (name, count) in requests.all() {
@@ -204,6 +288,107 @@ impl Device {
     pub fn address(&self) -> [u8; 6] {
         self.inner.lock().controller.address
     }
+
+    /// Links to the arbiter where the device shares the host's adapter and the arbiter listens:
+    /// a new link, once the last one's thread ended, names the guest's identity first, and its
+    /// thread hands on what the arbiter sends. Where nothing listens, the device answers alone.
+    /// The last link was let go (its socket shut down, which wakes its thread's read at once):
+    /// its thread is waited for with the device's lock let go, as it takes the lock once more to
+    /// find its link gone.
+    #[cfg(unix)]
+    fn link(&self, inner: &mut MutexGuard<'_, Inner>) {
+        loop {
+            let Some(shared) = inner.shared.as_mut() else {
+                return;
+            };
+            if shared.link.is_some() {
+                // Another call linked while the lock was let go.
+                return;
+            }
+            let Some(last) = shared.reader.take() else {
+                break;
+            };
+            MutexGuard::unlocked(inner, || {
+                let _ = last.join();
+            });
+        }
+        let inner: &mut Inner = inner;
+        let Some(shared) = inner.shared.as_mut() else {
+            return;
+        };
+        let wait = Duration::from_millis(sharing::WRITE_WAIT_MS);
+        let made = UnixStream::connect(&shared.sharing.socket).and_then(|stream| {
+            stream.set_write_timeout(Some(wait))?;
+            let reading = stream.try_clone()?;
+            Ok((stream, reading))
+        });
+        let Ok((stream, reading)) = made else {
+            return inner.counts.sharing.note("no arbiter listening", 0);
+        };
+        shared.generation = shared.generation.wrapping_add(1);
+        let generation = shared.generation;
+        let host = Arc::clone(&shared.sharing.host);
+        let device = Arc::clone(&self.inner);
+        let spawned = thread::Builder::new()
+            .name("reims-vgpu.bluetooth-arbiter".into())
+            .spawn(move || read_link(&device, reading, generation, &*host));
+        let Ok(reader) = spawned else {
+            let _ = stream.shutdown(Shutdown::Both);
+            return inner.counts.sharing.note("no thread for the link", 0);
+        };
+        shared.reader = Some(reader);
+        shared.link = Some(stream);
+        shared.splitter = Splitter::new(Limits::SPEC);
+        shared.merging = None;
+        let hello = sharing::hello(shared.sharing.identity);
+        if inner.send_to_arbiter(&hello) {
+            inner.counts.sharing.note("linked", 0);
+        }
+    }
+}
+
+/// Lets the arbiter's link go, and waits for its thread: nothing is handed on, and the host is
+/// not called, after the device is released.
+impl Drop for Device {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let reader = {
+                let mut inner = self.inner.lock();
+                inner.unlink(None);
+                inner.shared.as_mut().and_then(|s| s.reader.take())
+            };
+            if let Some(reader) = reader {
+                let _ = reader.join();
+            }
+        }
+    }
+}
+
+/// A link's thread: it waits on the link's read alone, and takes the device's lock only to hand
+/// on what it read, while the link (number `generation`) is the device's, the host then told of
+/// each read that brought some; at the link's end, the device answers alone. Letting the link go
+/// shuts its socket down, which ends a read at once, so the thread then ends.
+#[cfg(unix)]
+fn read_link(device: &Mutex<Inner>, mut stream: UnixStream, generation: u64, host: &dyn Host) {
+    let mut splitter = Splitter::new(Limits::SPEC);
+    let mut buf = vec![0u8; LINK_READ];
+    loop {
+        let n = match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let splits = splitter.feed(buf.get(..n).unwrap_or(&[]));
+        let handed = device.lock().hand_on(generation, splits);
+        match handed {
+            Some(true) => host.bytes_waiting(),
+            Some(false) => {}
+            None => return,
+        }
+    }
+    device.lock().link_ended(generation);
 }
 
 impl Inner {
@@ -308,24 +493,33 @@ impl Inner {
         }
     }
 
-    /// Queues `bytes` for the guest, or drops them whole where they do not fit.
-    fn answer(&mut self, bytes: &[u8]) {
+    /// Queues `bytes` for the guest, or drops them whole where they do not fit: whether they
+    /// were queued.
+    fn answer(&mut self, bytes: &[u8]) -> bool {
         if self.pending.len().saturating_add(bytes.len()) > MAX_PENDING {
             self.counts
                 .other
                 .note("answer dropped: the guest did not read", bytes.len());
-            return;
+            return false;
         }
         self.pending.extend(bytes.iter().copied());
+        true
     }
 
     /// The controller back to its state at power-on: no bytes waiting, none half-framed, its
-    /// configured address. Counted.
+    /// configured address, and no link to the arbiter (the device links again after). Counted.
     fn power_on(&mut self) {
         self.controller = Controller::new(self.config.address);
         self.framer = Framer::default();
         self.pending.clear();
         self.counts.patch.note("power-on reset", 0);
+        #[cfg(unix)]
+        {
+            self.unlink(None);
+            if let Some(shared) = self.shared.as_mut() {
+                shared.splitter = Splitter::new(Limits::SPEC);
+            }
+        }
     }
 
     /// The call whose name `name` holds, with the count, arguments and returned value written
@@ -382,6 +576,199 @@ fn logged_with_bytes(opcode: u16, params: &[u8], effect: &Effect) -> Option<(u16
 /// or a name, so its line, and the address's, show only how many bytes were sent.
 fn shows_bytes(opcode: u16) -> bool {
     opcode != commands::VENDOR_WRITE_ADDRESS && !(1..=8).contains(&(opcode >> 10))
+}
+
+/// The device while it shares the host's adapter ([`super::sharing`]).
+#[cfg(unix)]
+impl Inner {
+    /// Whether the guest's bytes go through the link's splitter: while a link is up, and after
+    /// it goes until the packet the splitter is in ends, so that the model's framer starts at a
+    /// packet's start.
+    fn splitting(&self) -> bool {
+        self.shared
+            .as_ref()
+            .is_some_and(|s| s.link.is_some() || !s.splitter.idle())
+    }
+
+    /// The guest's bytes while linked: the commands [`sharing::forwards`] names and the ACL
+    /// data go to the arbiter, and the model answers the rest as it does alone. A command that
+    /// cannot go, the link failing or gone, is answered alone, and ACL data dropped as without
+    /// a link.
+    fn write_linked(&mut self, bytes: &[u8]) {
+        let Some(shared) = self.shared.as_mut() else {
+            return;
+        };
+        let splits = shared.splitter.feed(bytes);
+        for split in splits {
+            match split {
+                Split::Packet {
+                    kind: h4::COMMAND,
+                    bytes,
+                } => {
+                    let opcode = u16::from_le_bytes([byte(&bytes, 0), byte(&bytes, 1)]);
+                    let params = bytes.get(3..).unwrap_or(&[]);
+                    let sent = sharing::forwards(opcode) && self.forward(opcode, params, &bytes);
+                    if !sent {
+                        self.command(opcode, params);
+                    }
+                }
+                Split::Packet {
+                    kind: h4::ACL,
+                    bytes,
+                } => {
+                    let mut packet = vec![h4::ACL];
+                    packet.extend_from_slice(&bytes);
+                    if self.send_to_arbiter(&packet) {
+                        self.counts
+                            .sharing
+                            .note("ACL data to the arbiter", bytes.len());
+                    } else {
+                        self.counts
+                            .other
+                            .note("ACL data from the host", bytes.len());
+                    }
+                }
+                Split::Packet { kind, bytes } => {
+                    let len = bytes.len();
+                    self.packet(Packet::Skipped { kind, len });
+                }
+                Split::Oversize { kind, .. } => {
+                    let name = format!("packet kind 0x{kind:02x} past its limit");
+                    self.counts.other.note(&name, 0);
+                }
+                Split::Unframed(b) => self.packet(Packet::Unframed(b)),
+            }
+        }
+    }
+
+    /// The guest's command `opcode`, with `params` and its whole H4 bytes `raw`, to the
+    /// arbiter, counted as the model's are: its HCI Reset resets the model's own state too, and
+    /// its read of claims keeps the model's own answer to merge with the arbiter's. Whether it
+    /// went.
+    fn forward(&mut self, opcode: u16, params: &[u8], raw: &[u8]) -> bool {
+        let mut packet = vec![h4::COMMAND];
+        packet.extend_from_slice(raw);
+        if !self.send_to_arbiter(&packet) {
+            return false;
+        }
+        self.counts
+            .commands
+            .note(&format!("command 0x{opcode:04x}"), params.len());
+        let merging = matches!(opcode, 0x1002..=0x1004);
+        if opcode == commands::RESET || merging {
+            let (returns, effect) = self.controller.command(opcode, params);
+            if effect == Effect::Reset {
+                self.counts.patch.note("HCI Reset", 0);
+            }
+            if let Some(shared) = self.shared.as_mut() {
+                shared.merging = merging.then_some((opcode, returns));
+            }
+        }
+        true
+    }
+
+    /// Sends `packet` to the arbiter: whether it went. A link that fails is let go, and the
+    /// device answers alone from then on.
+    fn send_to_arbiter(&mut self, packet: &[u8]) -> bool {
+        let Some(link) = self.shared.as_mut().and_then(|s| s.link.as_mut()) else {
+            return false;
+        };
+        if link.write_all(packet).is_ok() {
+            return true;
+        }
+        self.unlink(Some("link let go: the arbiter took no more"));
+        false
+    }
+
+    /// The link to the arbiter goes, counted as `why` where one was up; the model answers alone
+    /// until it links again.
+    fn unlink(&mut self, why: Option<&str>) {
+        let Some(shared) = self.shared.as_mut() else {
+            return;
+        };
+        let Some(link) = shared.link.take() else {
+            return;
+        };
+        let _ = link.shutdown(Shutdown::Both);
+        shared.generation = shared.generation.wrapping_add(1);
+        shared.merging = None;
+        if let Some(why) = why {
+            self.counts.sharing.note(why, 0);
+        }
+    }
+
+    /// Whether link `generation` is up and the device's.
+    fn is_link(&self, generation: u64) -> bool {
+        self.shared
+            .as_ref()
+            .is_some_and(|s| s.link.is_some() && s.generation == generation)
+    }
+
+    /// What link `generation`'s thread read: handed on to the guest while that link is the
+    /// device's. Whether any came for the guest, or None where the link is not the device's.
+    fn hand_on(&mut self, generation: u64, splits: Vec<Split>) -> Option<bool> {
+        if !self.is_link(generation) {
+            return None;
+        }
+        let mut came = false;
+        for split in splits {
+            let packet = match split {
+                Split::Packet {
+                    kind: h4::EVENT,
+                    bytes,
+                } => self.merged(bytes),
+                Split::Packet {
+                    kind: kind @ (h4::ACL | h4::SCO | h4::ISO),
+                    bytes,
+                } => {
+                    let mut packet = vec![kind];
+                    packet.extend_from_slice(&bytes);
+                    packet
+                }
+                _ => {
+                    let name = "a packet from the arbiter the guest takes no kind of";
+                    self.counts.sharing.note(name, 0);
+                    continue;
+                }
+            };
+            came |= self.answer(&packet);
+        }
+        Some(came)
+    }
+
+    /// The arbiter's event `bytes` (its code, length and parameters) as the guest gets it: its
+    /// Command Complete for the read of claims the model kept its own answer to carries the two
+    /// merged ([`sharing::merge`]); any other is the arbiter's.
+    fn merged(&mut self, bytes: Vec<u8>) -> Vec<u8> {
+        let complete = byte(&bytes, 0) == commands::COMMAND_COMPLETE;
+        let opcode = u16::from_le_bytes([byte(&bytes, 3), byte(&bytes, 4)]);
+        let mine = self.shared.as_mut().and_then(|s| {
+            s.merging
+                .take_if(|(o, _)| complete && *o == opcode)
+                .map(|(_, returns)| returns)
+        });
+        let Some(model) = mine else {
+            let mut packet = vec![h4::EVENT];
+            packet.extend_from_slice(&bytes);
+            return packet;
+        };
+        let theirs = bytes.get(5..).unwrap_or(&[]);
+        commands::complete(opcode, &sharing::merge(opcode, &model, theirs))
+    }
+
+    /// Link `generation` ended at the arbiter's side: where it was the device's, the device
+    /// answers alone.
+    fn link_ended(&mut self, generation: u64) {
+        if self.is_link(generation) {
+            self.unlink(Some("link ended: the arbiter closed it"));
+        }
+    }
+}
+
+/// Byte `at` of `bytes`, 0 past them.
+#[cfg(unix)]
+fn byte(bytes: &[u8], at: usize) -> u8 {
+    bytes.get(at).copied().unwrap_or(0)
 }
 
 /// `old` with `size` bytes of `value` written at byte `at` of it.

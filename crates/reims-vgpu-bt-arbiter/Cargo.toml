@@ -11,7 +11,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-# The H4 framing, shared with the guest's controller model.
+# The H4 framing, and the guests' socket and hello, shared with the guest's controller model.
 reims-vgpu-wireless.workspace = true
 # The arbiter's lines: each degradation's first, then its count.
 log.workspace = true

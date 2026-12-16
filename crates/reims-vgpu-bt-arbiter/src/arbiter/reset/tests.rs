@@ -1,5 +1,7 @@
+use reims_vgpu_wireless::bluetooth::sharing;
+
 use super::POWER_OFF;
-use crate::arbiter::{Arbiter, Config, End, GUEST_GONE, HELD_LINK_ENDED, Stack};
+use crate::arbiter::{Arbiter, Config, End, GUEST_GONE, HELD_LINK_ENDED, NO_IDENTITY, Stack};
 use crate::conn::DEFAULT_MASK;
 use crate::hci::{self, Command};
 use crate::rig::Rig;
@@ -565,4 +567,32 @@ fn a_guest_that_goes_mid_command_takes_its_commands_and_bytes_with_it() {
         heard.is_empty(),
         "the next guest's answer alone: {heard:02x?}"
     );
+}
+
+/// A guest's identity is the one its model names in its first command on attaching, which no
+/// one answers, until the guest goes: the next guest, whose model names none, has none, and its
+/// create under its identity is refused.
+#[test]
+fn a_guests_identity_is_the_one_its_model_names_until_it_goes() {
+    let mut rig = Rig::new(Caps::default());
+    rig.settle();
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    rig.a.attach_guest();
+    rig.put(Stack::Guest, &sharing::hello(GUEST));
+    let heard = rig.take_all(Stack::Guest);
+    assert!(heard.is_empty(), "never answered: {heard:02x?}");
+    assert_eq!(rig.send(Stack::Guest, 0x2001, &[0xff; 8]), vec![0]);
+    let toward_phone = ext_create(0, 0, 0, PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2043, &toward_phone), vec![0]);
+    rig.tick();
+    let made = rig.le_events(Stack::Guest);
+    assert_eq!((made[0][0], made[0][1]), (0x29, 0), "{made:02x?}");
+    rig.a.detach_guest();
+    rig.settle();
+    rig.tick();
+    rig.a.attach_guest();
+    assert_eq!(rig.send(Stack::Guest, 0x2001, &[0xff; 8]), vec![0]);
+    let refused = rig.send(Stack::Guest, 0x2043, &toward_phone);
+    assert_eq!(refused, vec![hci::COMMAND_DISALLOWED]);
+    assert_eq!(rig.a.count(NO_IDENTITY), 1);
 }

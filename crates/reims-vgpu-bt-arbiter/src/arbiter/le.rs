@@ -25,9 +25,9 @@
 //!   The host's LE Set Random Address while R scans for the guest alone pauses that scan for it.
 //! - **The guest's identity.** The air never carries R's public address for the guest (R12):
 //!   the guest's own address types that name the public address or a resolvable private one
-//!   are carried as random with the guest's identity address
-//!   ([`super::Config::guest_address`]), and the guest's random addresses naming R's public
-//!   one are refused with Invalid HCI Command Parameters.
+//!   are carried as random with the guest's identity address (the one its model names,
+//!   [`Arbiter::attach_guest`], or else [`super::Config::guest_address`]), and the guest's random
+//!   addresses naming R's public one are refused with Invalid HCI Command Parameters.
 //! - **Advertising.** On R with LE extended advertising, the stacks' sets are mapped onto R's
 //!   ([`crate::adv`]), and the guest's legacy advertising goes on a set of its own. R's
 //!   peripheral connections go to the set's owner, under its handle: by the set LE Enhanced
@@ -203,9 +203,9 @@ impl Arbiter {
     /// identity for the others.
     fn guest_address_for(&self, own: u8) -> Option<[u8; 6]> {
         if own & RANDOM != 0 {
-            self.guest_random.or(self.config.guest_address)
+            self.guest_random.or(self.identity())
         } else {
-            self.config.guest_address
+            self.identity()
         }
     }
 
@@ -480,7 +480,7 @@ impl Arbiter {
         let r = u8_at(&command.params, 0);
         let mut after = None;
         if guest && op == SET_PARAMS && u8_at(&command.params, OWN_AT) != RANDOM {
-            let Some(identity) = self.config.guest_address else {
+            let Some(identity) = self.identity() else {
                 if let Some((s, h)) = made {
                     self.sets.remove(s, h);
                 }

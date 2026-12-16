@@ -4,7 +4,8 @@
 //! end's bytes as they come and the time, and writes each end's packets as the end takes them.
 //!
 //! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
-//! as the guest's controller model connects ([`Ends::guests`]):
+//! as the guest's controller model connects ([`Ends::guests`]), its model's first command
+//! naming the guest's identity ([`Arbiter::attach_guest`]):
 //! - a guest that connects while another is attached is taken and its stream closed at once,
 //!   counted ([`GUEST_REFUSED`]);
 //! - a guest's stream closing detaches it: its view of R resets as at its Reset, which no one
@@ -241,6 +242,8 @@ fn take(a: &mut Arbiter, g: &mut Port, guests: &UnixListener) -> io::Result<()> 
     };
     if g.file.is_some() || g.open(stream.into()).is_err() {
         a.note(GUEST_REFUSED);
+    } else {
+        a.attach_guest();
     }
     Ok(())
 }
