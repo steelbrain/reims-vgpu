@@ -597,19 +597,36 @@ static void check_wireless(void) {
     rvg_wireless_device_release(NULL);
 }
 
-/* The Bluetooth controller model: refused without a config or with an all-zero address, made
- * with one; HCI Reset sent on the line answers its Command Complete, which waits for the guest
- * until read; a BTRS call through the method registers, its reset and counts, and its release. */
+/* The Bluetooth controller model: refused without a config, with an all-zero address or with an
+ * identity that is not a static random address, each refusal running its table's destroy once;
+ * made with an address and an identity, and without bytes_waiting, so that it answers alone; HCI
+ * Reset sent on the line answers its Command Complete, which waits for the guest until read; a
+ * BTRS call through the method registers, its reset and counts, and one destroy at its release. */
+static _Atomic int bluetooth_destroyed;
+
+static void on_bluetooth_destroy(void *ctx) {
+    (void)ctx;
+    bluetooth_destroyed++;
+}
+
 static void check_bluetooth(void) {
-    RvgBluetoothDeviceConfig c = {sizeof c, {0, 0, 0, 0, 0, 0}};
+    RvgBluetoothCallbacks cb = {sizeof cb, NULL, on_bluetooth_destroy, NULL};
+    RvgBluetoothDeviceConfig c = {sizeof c, {0, 0, 0, 0, 0, 0}, &cb, {0, 0, 0, 0, 0, 0}};
     RvgBluetoothDevice *d = NULL;
     static const uint8_t reset[] = {0x01, 0x03, 0x0c, 0x00};
     static const uint8_t complete[] = {0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00};
     uint8_t buf[16];
     CHECK_STATUS(rvg_bluetooth_device_create(NULL, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(bluetooth_destroyed == 0);
     CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(bluetooth_destroyed == 1);
     c.address[0] = 2;
     c.address[5] = 1;
+    /* The top two bits of its last byte clear: not a static random address. */
+    c.identity[0] = 1;
+    CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(bluetooth_destroyed == 2);
+    c.identity[5] = 0xc0;
     CHECK_STATUS(rvg_bluetooth_device_create(&c, &d), RVG_OK);
     rvg_bluetooth_device_write(d, reset, sizeof reset);
     CHECK(rvg_bluetooth_device_pending(d) == sizeof complete);
@@ -621,6 +638,7 @@ static void check_bluetooth(void) {
     rvg_bluetooth_device_reset(d);
     rvg_bluetooth_device_write_counts(d);
     rvg_bluetooth_device_release(d);
+    CHECK(bluetooth_destroyed == 3);
     rvg_bluetooth_device_release(NULL);
 }
 
