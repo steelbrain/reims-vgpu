@@ -1,6 +1,6 @@
 //! The key bridge: one link key for a peer that the guest and the host both use, so that a VM
-//! connects to the classic devices the host paired as if it were the host, while no key of the
-//! host's ever reaches the guest.
+//! connects to the classic devices the host paired as if it were the host, and the host to the
+//! ones the guest paired, while no key of the host's ever reaches the guest.
 //!
 //! - **When it is made.** Only on the guest's own link to a peer, made by its own create:
 //!   where R's Link Key Request for the link went to the guest, H's key for the peer probed
@@ -33,6 +33,20 @@
 //!   refused with Command Disallowed, since a new key would end the host's bond; a Link Key
 //!   Notification of the peer's own new key is kept as the shared key, and the guest hears
 //!   nothing, its stand-in naming the new key.
+//! - **The guest's key for the host.** Where the peer's current key is a guest's, its claim
+//!   keeping the key ([`crate::records`]), or is a shared key the host does not hold (the
+//!   peer's own new key on a bridged link), H's Link Key Request Reply or Negative Reply for
+//!   its own link to the peer goes to R as that key, and H is answered with a Command Complete
+//!   of success, as R answers one; so only where H holds no key, or the one it held at the
+//!   claim, or when the shared key was last H's. Where H holds another, H paired the peer again,
+//!   and its reply goes to R. At R's Authentication Complete of success, or an Encryption
+//!   Change turning encryption on, H hears a Link Key Notification of the key ahead of it, of
+//!   the type the guest's notification gave, else an Unauthenticated Combination Key from
+//!   P-192: H's kernel takes one on a link it has and stores the key (read-from-code:
+//!   net/bluetooth/hci_event.c, hci_link_key_notify_evt). A guest's key is then shared, the
+//!   guest's own key standing in for it. Where the peer refuses the key, the arbiter takes that
+//!   completion and asks R for the link's authentication again, and H's own answer to R's next
+//!   request goes to R.
 //! - **Inbound.** R's Connection Request from a peer whose key is shared goes, with no probe,
 //!   to the side that last held a link to the peer where that side is here (the guest whose
 //!   key it is, attached and connectable; H, not down), and else to the other side.
@@ -50,7 +64,7 @@
 
 use reims_vgpu_wireless::bluetooth::h4;
 
-use super::pairing::{LINK_KEY_NEGATIVE, LINK_KEY_REPLY, Pending};
+use super::pairing::{LINK_KEY_NEGATIVE, LINK_KEY_REPLY, Pending, key_at};
 use super::{Arbiter, End, Stack, Step, Then};
 use crate::bounded::{Fifo, Table};
 use crate::buffers::Refusal;
@@ -73,6 +87,10 @@ const UNAUTHENTICATED_P192: u8 = 0x04;
 /// once a link, and the guest has a link or two).
 const MAX_ANSWERS: usize = 4;
 
+/// The most host links the bridge answers R's Link Key Request for at once (INFERRED: R holds
+/// at most 7 ACL links as a piconet's central, and a host has a handful).
+const MAX_GIVEN: usize = 8;
+
 /// L2CAP's fixed channel for SMP over BR/EDR.
 const SMP_BREDR: u16 = 0x0007;
 /// SMP's Pairing Failed.
@@ -91,6 +109,9 @@ const RANDOM_SHORT: &str = "a key bridge not made: too few random bytes for its 
 const UNNAMED: &str = "a key bridge not made: the guest named no identity";
 /// The kind counted for each of the bridge's link key replies R refused.
 const REPLY_REFUSED: &str = "the key bridge's link key reply, refused by R";
+/// The kind counted for each guest key not given for a host link: the links given keys are
+/// past the room kept.
+const GIVEN_FULL: &str = "a guest's key not given for a host link: past the links kept";
 /// The kind counted for each of the bridge's authentication requests R refused.
 const AGAIN_REFUSED: &str =
     "the key bridge's authentication request after a refused key, refused by R";
@@ -116,6 +137,18 @@ pub(super) struct Bridge {
     /// The guest's ACL packets R had no room for while the bridge's own were on R, oldest
     /// first: at most as many as those.
     waiting: Fifo<Vec<u8>>,
+    /// What the bridge did for the host's links, by handle: at most [`MAX_GIVEN`].
+    given: Table<u16, Given>,
+}
+
+/// What the bridge did for a host link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Given {
+    /// It answered R's Link Key Request with a guest's key, or a shared key, of this type: H
+    /// hears the key's Link Key Notification at the authentication's success.
+    Key(LinkKey, u8),
+    /// The peer refused that key: H's own answer to R's next request goes to R.
+    Refused,
 }
 
 impl Bridge {
@@ -125,6 +158,7 @@ impl Bridge {
             random: Vec::new(),
             answers: Table::new(MAX_ANSWERS),
             waiting: Fifo::new(MAX_ANSWERS),
+            given: Table::new(MAX_GIVEN),
         }
     }
 
@@ -141,6 +175,7 @@ impl std::fmt::Debug for Bridge {
             .field("random", &self.random.len())
             .field("answers", &self.answers)
             .field("waiting", &self.waiting.len())
+            .field("given", &self.given)
             .finish()
     }
 }
@@ -287,11 +322,7 @@ impl Arbiter {
             hci::SUCCESS => self.stand_in_given(peer),
             AUTHENTICATION_FAILURE | KEY_MISSING => {
                 self.keep_pending(peer, Pending::Unbridged);
-                let again = Command {
-                    opcode: AUTHENTICATION_REQUESTED,
-                    params: handle.to_le_bytes().to_vec(),
-                };
-                self.own_step(Step::new(again, Then::Quiet(AGAIN_REFUSED)));
+                self.authenticate_again(handle);
                 return true;
             }
             _ => {
@@ -299,6 +330,16 @@ impl Arbiter {
             }
         }
         false
+    }
+
+    /// Asks R for the authentication of the link on `handle` again, after the peer refused the
+    /// key the bridge gave R.
+    fn authenticate_again(&mut self, handle: u16) {
+        let again = Command {
+            opcode: AUTHENTICATION_REQUESTED,
+            params: handle.to_le_bytes().to_vec(),
+        };
+        self.own_step(Step::new(again, Then::Quiet(AGAIN_REFUSED)));
     }
 
     /// R's Encryption Change `event` for the guest's link on `handle`: where it turned
@@ -350,6 +391,123 @@ impl Arbiter {
             self.pairing.records.rekey(identity, peer, key, None);
         }
         true
+    }
+
+    /// H's command `c`, going to R, or none where the bridge took it: H's Link Key Request
+    /// Reply or Negative Reply for its own link to a peer whose current key is a guest's, or a
+    /// shared key H does not hold, goes to R as that key, and H is answered with a Command
+    /// Complete of success, as R answers one; where the peer refused that key, H's next goes.
+    pub(super) fn host_replied(&mut self, c: Command) -> Option<Command> {
+        let key = key_at(&c.params, 6);
+        let held = match c.opcode {
+            LINK_KEY_REPLY if key.is_some() => key,
+            LINK_KEY_NEGATIVE => None,
+            _ => return Some(c),
+        };
+        let peer = hci::peer_at(&c.params, 0);
+        let Some(handle) = self.host_link(peer) else {
+            return Some(c);
+        };
+        if self.bridge.given.get(&handle) == Some(&Given::Refused) {
+            self.bridge.given.remove(&handle);
+            return Some(c);
+        }
+        let Some((key, key_type)) = self.guests_key(peer, held) else {
+            return Some(c);
+        };
+        let given = &self.bridge.given;
+        if !given.contains_key(&handle) && given.len() >= given.capacity() {
+            self.counts.note(GIVEN_FULL);
+            return Some(c);
+        }
+        let _ = self.bridge.given.insert(handle, Given::Key(key, key_type));
+        let mut returns = vec![hci::SUCCESS];
+        returns.extend_from_slice(&peer);
+        self.send(End::Host, hci::command_complete(c.opcode, &returns));
+        let mut params = peer.to_vec();
+        params.extend_from_slice(&key.0);
+        let reply = Command {
+            opcode: LINK_KEY_REPLY,
+            params,
+        };
+        self.own_step(Step::new(reply, Then::Quiet(REPLY_REFUSED)));
+        None
+    }
+
+    /// The key H's link to `peer` uses in place of `held`, H's own key if it holds one, with
+    /// its type: a guest's own key, which its claim keeps, where H holds none or the one it
+    /// held at the claim; the shared key, where H holds none or the one it held when the key
+    /// was last H's. None where that is H's own key, or the peer has neither.
+    fn guests_key(&self, peer: [u8; 6], held: Option<LinkKey>) -> Option<(LinkKey, u8)> {
+        let records = &self.pairing.records;
+        let hash = held.map(|k| records.hash(&k.0));
+        let (key, key_type, host_key) = match records.shared_peer(peer) {
+            Some((_, s)) => (s.key, Some(s.key_type), Some(s.host_key)),
+            None => {
+                let (_, claim) = records.claim(peer)?;
+                (claim.key?, claim.key_type, claim.host_key)
+            }
+        };
+        let unchanged = hash.is_none() || hash == host_key;
+        let key_type = key_type.unwrap_or(UNAUTHENTICATED_P192);
+        (unchanged && held != Some(key)).then_some((key, key_type))
+    }
+
+    /// R's Authentication Complete `event` for the host's link on `handle`, where the bridge
+    /// answered R's Link Key Request for it: at its success, H hears the key's Link Key
+    /// Notification ahead of it; where the peer refused the key, it is taken, and R asked for
+    /// the link's authentication again, H's own answer then going to R. True where it was
+    /// taken.
+    pub(super) fn given_authenticated(&mut self, event: &Event, handle: Option<u16>) -> bool {
+        let Some(handle) = handle else {
+            return false;
+        };
+        let given = self.bridge.given.get(&handle);
+        if !matches!(given, Some(Given::Key(..))) {
+            return false;
+        }
+        match hci::u8_at(&event.params, 0) {
+            hci::SUCCESS => self.key_given(handle),
+            AUTHENTICATION_FAILURE | KEY_MISSING => {
+                let _ = self.bridge.given.insert(handle, Given::Refused);
+                self.authenticate_again(handle);
+                return true;
+            }
+            _ => {
+                self.bridge.given.remove(&handle);
+            }
+        }
+        false
+    }
+
+    /// R's Encryption Change `event` for the host's link on `handle`: where it turned
+    /// encryption on with the key the bridge answered R with, H hears the key's Link Key
+    /// Notification ahead of it, as at an authentication's success.
+    pub(super) fn given_encrypted(&mut self, event: &Event, handle: Option<u16>) {
+        let p = &event.params;
+        let on = hci::u8_at(p, 0) == hci::SUCCESS && hci::u8_at(p, 3) != 0;
+        if let Some(handle) = handle.filter(|_| on) {
+            self.key_given(handle);
+        }
+    }
+
+    /// The authentication the bridge answered for succeeded on the host's link on `handle`: H
+    /// hears the key's Link Key Notification, and the records keep the key as H's, shared with
+    /// the guest whose it was. Nothing where the bridge gave the link no key.
+    fn key_given(&mut self, handle: u16) {
+        let given = self.bridge.given.get(&handle).copied();
+        let Some(Given::Key(key, key_type)) = given else {
+            return;
+        };
+        self.bridge.given.remove(&handle);
+        let Some(peer) = self.peer_by_handle(handle) else {
+            return;
+        };
+        let mut params = peer.to_vec();
+        params.extend_from_slice(&key.0);
+        params.push(key_type);
+        self.send(End::Host, h4::event(hci::LINK_KEY_NOTIFICATION, &params));
+        self.pairing.records.host_given(peer, key, key_type);
     }
 
     /// Why `stack`'s command `c` is refused for the bridge, if it is: the guest's Change
@@ -506,16 +664,20 @@ impl Arbiter {
         }
     }
 
-    /// R's link on `handle` ended: the bridge's packets on it are gone with it.
+    /// R's link on `handle` ended: the bridge's packets on it, and what it did for it, are gone
+    /// with it.
     pub(super) fn bridge_closed(&mut self, handle: u16) {
         self.bridge.answers.remove(&handle);
+        self.bridge.given.remove(&handle);
     }
 
     /// `stack`'s Reset, as it starts: the guest's packets waiting for the bridge's answers go,
-    /// as a controller's Reset flushes them.
+    /// as a controller's Reset flushes them; the host's forgets what the bridge did for its
+    /// links.
     pub(super) fn bridge_reset(&mut self, stack: Stack) {
-        if stack == Stack::Guest {
-            self.bridge.waiting.clear();
+        match stack {
+            Stack::Guest => self.bridge.waiting.clear(),
+            Stack::Host => self.bridge.given.clear(),
         }
     }
 }

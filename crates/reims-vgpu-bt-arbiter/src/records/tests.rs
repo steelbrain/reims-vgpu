@@ -19,6 +19,7 @@ const HEADSET: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
 const HOST_KEY: [u8; 16] = [0x5a; 16];
 const NEW_HOST_KEY: [u8; 16] = [0x6b; 16];
 const STAND_IN: [u8; 16] = [0xc3; 16];
+const GUEST_KEY: [u8; 16] = [0x7c; 16];
 
 /// The peer numbered `i`.
 fn peer(i: usize) -> [u8; 6] {
@@ -222,4 +223,27 @@ fn a_link_keys_debug_shows_no_bytes() {
     let r = Records::new([3; 16]);
     let shown = format!("{:?}", shared(&r, Stack::Guest));
     assert!(!shown.contains("90, 90"), "{shown}");
+}
+
+/// A guest's claim keeps the guest's key and its type, through the bytes too: the claim made
+/// again keeps them, and the same key given with no type keeps the type; another key given
+/// with no type has none.
+#[test]
+fn a_guests_claim_keeps_its_key_through_the_bytes() {
+    let mut r = Records::new([5; 16]);
+    r.guest_paired(GUEST, HEADSET, None);
+    r.guest_key(GUEST, HEADSET, LinkKey(GUEST_KEY), Some(0x05));
+    r.guest_paired(GUEST, HEADSET, Some(4));
+    r.guest_key(GUEST, HEADSET, LinkKey(GUEST_KEY), None);
+    let (_, claim) = r.claim(HEADSET).unwrap();
+    assert_eq!(claim.key, Some(LinkKey(GUEST_KEY)));
+    assert_eq!(claim.key_type, Some(0x05));
+    r.guest_paired(OTHER, peer(1), None);
+    r.take_changed();
+    let back = Records::from_bytes(&r.to_bytes()).unwrap();
+    assert_eq!(back, r);
+    r.guest_key(GUEST, HEADSET, LinkKey(HOST_KEY), None);
+    let (_, claim) = r.claim(HEADSET).unwrap();
+    assert_eq!(claim.key, Some(LinkKey(HOST_KEY)));
+    assert_eq!(claim.key_type, None);
 }

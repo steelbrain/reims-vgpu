@@ -50,7 +50,8 @@
 //!   carried by it ([`super::bridge`]).
 //! - **The records.** A guest's Link Key Notification, and its own Link Key Request Reply that
 //!   an Authentication Complete of success follows, make its claim on the peer's key, with the
-//!   host's key its probe saw; its Negative Reply ends its claim; the host's Link Key
+//!   host's key its probe saw and the guest's key, of the type a notification gave, for the
+//!   bridge ([`super::bridge`]); its Negative Reply ends its claim; the host's Link Key
 //!   Notification makes the host's key current and ends every claim on the peer; and each of
 //!   H's answers to a probe keeps H's key for the peer, or that it holds none.
 
@@ -116,6 +117,12 @@ const REJECT_REFUSED: &str = "the arbiter's reject of a connection request, refu
 /// The kind counted for each of the arbiter's negative replies for a refused pairing R refused.
 const NEGATIVE_REFUSED: &str = "the arbiter's negative reply for a refused pairing, refused by R";
 
+/// The link key `params` carry at `at`, where they are long enough.
+pub(super) fn key_at(params: &[u8], at: usize) -> Option<LinkKey> {
+    let key = params.get(at..).and_then(|k| k.first_chunk::<16>());
+    key.map(|k| LinkKey(*k))
+}
+
 /// What H's answer to a probe said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
@@ -163,8 +170,9 @@ impl Probe {
 pub(super) enum Pending {
     /// R's Link Key Request went to the guest, after its probe.
     Let(Probed),
-    /// The guest answered with its own key, H's key then as above: the claim waits on success.
-    Replied(Option<u64>),
+    /// The guest answered with its own key, H's key then as above, and that key: the claim
+    /// waits on success.
+    Replied(Option<u64>, Option<LinkKey>),
     /// The pairing is refused: R's next IO Capability or PIN Code Request for the peer too.
     Refused,
     /// The bridge answered R with H's key: the guest is given the stand-in for it at the
@@ -527,7 +535,8 @@ impl Arbiter {
     /// R's IO Capability or PIN Code Request for a guest pairing refused is refused; a Link Key
     /// Notification, or an Authentication Complete of success, updates the records; and the
     /// bridge hears a guest's Link Key Notification, Authentication Complete and Encryption
-    /// Change first ([`super::bridge`]). True where the event was taken, going to no stack.
+    /// Change first, and the host's Authentication Complete and Encryption Change
+    /// ([`super::bridge`]). True where the event was taken, going to no stack.
     pub(super) fn pairing_event(
         &mut self,
         event: &Event,
@@ -536,6 +545,7 @@ impl Arbiter {
     ) -> bool {
         let peer = hci::peer_at(&event.params, 0);
         let guests = to == Some(Stack::Guest);
+        let hosts = to == Some(Stack::Host);
         let refused = self.pairing.pending.get(&peer) == Some(&Pending::Refused);
         match event.code {
             hci::LINK_KEY_REQUEST if guests => {
@@ -576,6 +586,11 @@ impl Arbiter {
                 self.bridge_encrypted(event, handle);
                 false
             }
+            hci::AUTHENTICATION_COMPLETE if hosts => self.given_authenticated(event, handle),
+            hci::ENCRYPTION_CHANGE | hci::ENCRYPTION_CHANGE_V2 if hosts => {
+                self.given_encrypted(event, handle);
+                false
+            }
             _ => false,
         }
     }
@@ -596,10 +611,11 @@ impl Arbiter {
             Some(Stack::Guest) => {
                 let host_key = match self.pairing.pending.remove(&peer) {
                     Some(Pending::Let(p)) => p.host_key,
-                    Some(Pending::Replied(host_key)) => host_key,
+                    Some(Pending::Replied(host_key, _)) => host_key,
                     _ => self.pairing.records.host_key(peer),
                 };
-                self.guest_claims(peer, host_key);
+                let key_type = hci::u8_at(&event.params, 22);
+                self.guest_claims(peer, host_key, Some(LinkKey(*key)), Some(key_type));
             }
             None => {}
         }
@@ -615,16 +631,28 @@ impl Arbiter {
         if hci::u8_at(&event.params, 0) != hci::SUCCESS {
             return;
         }
-        if let Some(Pending::Replied(host_key)) = pending {
-            self.guest_claims(peer, host_key);
+        if let Some(Pending::Replied(host_key, key)) = pending {
+            self.guest_claims(peer, host_key, key, None);
         }
     }
 
-    /// The guest here holds `peer`'s current key, H's key then being `host_key`.
-    fn guest_claims(&mut self, peer: [u8; 6], host_key: Option<u64>) {
-        match self.identity() {
-            Some(identity) => self.pairing.records.guest_paired(identity, peer, host_key),
-            None => self.counts.note(UNRECORDED),
+    /// The guest here holds `peer`'s current key, `key` of `key_type` where they are known, H's
+    /// key then being `host_key`.
+    fn guest_claims(
+        &mut self,
+        peer: [u8; 6],
+        host_key: Option<u64>,
+        key: Option<LinkKey>,
+        key_type: Option<u8>,
+    ) {
+        let Some(identity) = self.identity() else {
+            self.counts.note(UNRECORDED);
+            return;
+        };
+        let records = &mut self.pairing.records;
+        records.guest_paired(identity, peer, host_key);
+        if let Some(key) = key {
+            records.guest_key(identity, peer, key, key_type);
         }
     }
 
@@ -646,7 +674,7 @@ impl Arbiter {
                     // The shared key goes: the guest makes no claim.
                     self.pairing.pending.remove(&peer);
                 } else if let Some(Pending::Let(p)) = pending {
-                    let replied = Pending::Replied(p.host_key);
+                    let replied = Pending::Replied(p.host_key, key_at(&c.params, 6));
                     let _ = self.pairing.pending.insert(peer, replied);
                 }
             }

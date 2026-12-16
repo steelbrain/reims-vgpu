@@ -192,9 +192,10 @@ pub const SCRIPT_STEPS: usize = MAX_LIST + 18;
 /// back; R's scan made again (three); one for each of BR/EDR's state modules ([`bredr_state`],
 /// [`inquiry`]), which may each keep one queued; a reject of R's connection request and a
 /// negative reply for a refused pairing ([`pairing`]); and the key bridge's link key reply and
-/// its authentication request after a refused key ([`bridge`]). A step past them is dropped
-/// and counted, but for a hold's end, which is done at once.
-pub const OWN_STEPS: usize = 16;
+/// its authentication request after a refused key, for a guest's link and for a host's
+/// ([`bridge`]). A step past them is dropped and counted, but for a hold's end, which is done
+/// at once.
+pub const OWN_STEPS: usize = 18;
 
 /// How long the host's create waits behind the guest's before the arbiter cancels the guest's
 /// and makes it again after the host's: 1 second, which keeps the host's reconnection of a
@@ -940,12 +941,12 @@ impl Arbiter {
             self.send(stack.end(), hci::refusal_of(&command, status));
             return;
         }
-        let command = match stack {
-            Stack::Host => command,
-            Stack::Guest => match self.guest_replied(command) {
-                Some(command) => command,
-                None => return,
-            },
+        let replied = match stack {
+            Stack::Host => self.host_replied(command),
+            Stack::Guest => self.guest_replied(command),
+        };
+        let Some(command) = replied else {
+            return;
         };
         if self.queued.get_mut(stack).push(command).is_err() {
             self.counts.note(match stack {

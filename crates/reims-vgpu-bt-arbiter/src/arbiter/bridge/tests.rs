@@ -295,6 +295,42 @@ fn stand_in_used(a: &mut Arbiter, peer: [u8; 6], handle: u16, host: Option<[u8; 
     sent.into_iter().next().unwrap()
 }
 
+/// The guest's create makes its link to `peer` on `handle`, and its own pairing with the peer,
+/// H holding no key for it, makes [`GUEST_KEY`] of `key_type`; the link then ends.
+fn guest_pairs(a: &mut Arbiter, peer: [u8; 6], handle: u16, key_type: u8) {
+    guest_link(a, peer, handle);
+    authenticate(a, handle);
+    key_asked(a, peer, None);
+    a.input(End::Guest, &negative(peer));
+    assert_eq!(answer_r(a), vec![negative(peer)]);
+    drain(a, End::Guest);
+    let own = key_notification(peer, GUEST_KEY, key_type);
+    a.input(End::Real, &own);
+    assert_eq!(drain(a, End::Guest), vec![own]);
+    let done = authentication_complete(0, handle);
+    a.input(End::Real, &done);
+    assert_eq!(drain(a, End::Guest), vec![done]);
+    link_ends(a, handle);
+}
+
+/// The guest holds `peer`'s key, [`GUEST_KEY`] of `key_type`, H holding `host_key` at its
+/// claim.
+fn guest_keyed(a: &mut Arbiter, peer: [u8; 6], host_key: Option<[u8; 16]>, key_type: u8) {
+    let mut records = a.records().clone();
+    let key = host_key.map(|k| records.hash(&k));
+    records.guest_paired(GUEST, peer, key);
+    records.guest_key(GUEST, peer, LinkKey(GUEST_KEY), Some(key_type));
+    a.load_records(records);
+}
+
+/// R makes the host's link to `peer` on `handle` and asks for the peer's key on it: H hears
+/// the request.
+fn host_asked(a: &mut Arbiter, peer: [u8; 6], handle: u16) {
+    host_link(a, peer, handle);
+    a.input(End::Real, &key_request(peer));
+    assert_eq!(drain(a, End::Host), vec![key_request(peer)]);
+}
+
 /// Only the guest's own create makes the bridge: on a link it accepted, its Negative Reply
 /// goes to R though H holds a key for the peer, and R's requests on the host's links go to H
 /// alone.
@@ -693,4 +729,135 @@ fn the_bridges_answers_are_bounded_by_the_guests_room() {
     a.input(End::Real, &completed(0x0042, share));
     assert_eq!(drain(&mut a, End::Real).len(), usize::from(share));
     assert!(drain(&mut a, End::Guest).is_empty());
+}
+
+/// The host's link to a peer whose current key is the guest's own, H holding none, uses the
+/// guest's key: H's Negative Reply is answered by the arbiter and R given the guest's key in
+/// its place, and at the authentication's success H hears the key's notification ahead of it,
+/// of the type the guest's pairing made. The key is shared then, the guest's own key standing
+/// in for it, so the guest's next link is bridged.
+#[test]
+fn a_host_link_to_a_guest_bonded_peer_gets_the_guests_key_and_its_notification() {
+    let mut a = under_mgmt();
+    guest_pairs(&mut a, HEADSET, 0x0042, 0x05);
+    host_asked(&mut a, HEADSET, 0x0043);
+    a.input(End::Host, &negative(HEADSET));
+    assert_eq!(drain(&mut a, End::Host), vec![replied(0x040c, HEADSET)]);
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, GUEST_KEY)]);
+    assert!(drain(&mut a, End::Host).is_empty(), "R's answer is ours");
+    let done = authentication_complete(0, 0x0043);
+    a.input(End::Real, &done);
+    let given = key_notification(HEADSET, GUEST_KEY, 0x05);
+    assert_eq!(drain(&mut a, End::Host), vec![given, done]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert_eq!(a.records().claim(HEADSET), None);
+    let shared = a.records().shared(GUEST, HEADSET).unwrap();
+    assert_eq!(shared.stand_in, Some(LinkKey(GUEST_KEY)));
+    assert_eq!(shared.key, LinkKey(GUEST_KEY));
+    assert_eq!(shared.last, Stack::Host);
+    let held = a.records().hash(&GUEST_KEY);
+    assert_eq!(a.records().host_key(HEADSET), Some(held));
+    link_ends(&mut a, 0x0043);
+    guest_link(&mut a, HEADSET, 0x0044);
+    authenticate(&mut a, 0x0044);
+    key_asked(&mut a, HEADSET, Some(GUEST_KEY));
+    a.input(End::Guest, &key_reply(HEADSET, GUEST_KEY));
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, GUEST_KEY)]);
+    assert!(a.peer_bridged(HEADSET), "its own key stands in");
+}
+
+/// Where H holds the key it held at the guest's claim, the guest's key goes to R in its place;
+/// where H holds another, H paired the peer again, and its reply goes to R as it is, H hearing
+/// no notification.
+#[test]
+fn a_host_that_paired_the_peer_again_keeps_its_own_key() {
+    let mut a = under_mgmt();
+    guest_keyed(&mut a, HEADSET, Some(HOST_KEY), 0x04);
+    host_asked(&mut a, HEADSET, 0x0043);
+    a.input(End::Host, &key_reply(HEADSET, HOST_KEY));
+    assert_eq!(drain(&mut a, End::Host), vec![replied(0x040b, HEADSET)]);
+    let sent = answer_r(&mut a);
+    assert_eq!(sent, vec![key_reply(HEADSET, GUEST_KEY)], "unchanged");
+    link_ends(&mut a, 0x0043);
+    host_asked(&mut a, HEADSET, 0x0044);
+    a.input(End::Host, &key_reply(HEADSET, NEW_HOST_KEY));
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, NEW_HOST_KEY)]);
+    assert_eq!(drain(&mut a, End::Host), vec![r_answered(0x040b)]);
+    let done = authentication_complete(0, 0x0044);
+    a.input(End::Real, &done);
+    assert_eq!(drain(&mut a, End::Host), vec![done]);
+    assert_eq!(a.records().shared_peer(HEADSET), None);
+}
+
+/// Where the peer refuses the guest's key, its Authentication Complete is the arbiter's, which
+/// asks R to authenticate the link again; H's answer to R's next request goes to R as it is,
+/// and H's own pairing runs, ending the guest's claim.
+#[test]
+fn a_peer_that_refuses_the_guests_key_gets_the_hosts_own_reply() {
+    let mut a = under_mgmt();
+    guest_keyed(&mut a, HEADSET, None, 0x04);
+    host_asked(&mut a, HEADSET, 0x0043);
+    a.input(End::Host, &negative(HEADSET));
+    drain(&mut a, End::Host);
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, GUEST_KEY)]);
+    a.input(End::Real, &authentication_complete(0x06, 0x0043));
+    assert!(drain(&mut a, End::Host).is_empty(), "the refusal is taken");
+    assert_eq!(answer_r(&mut a), vec![command(0x0411, &[0x43, 0x00])]);
+    assert!(drain(&mut a, End::Host).is_empty(), "and R's answer");
+    a.input(End::Real, &key_request(HEADSET));
+    assert_eq!(drain(&mut a, End::Host), vec![key_request(HEADSET)]);
+    a.input(End::Host, &negative(HEADSET));
+    assert_eq!(answer_r(&mut a), vec![negative(HEADSET)]);
+    assert_eq!(drain(&mut a, End::Host), vec![r_answered(0x040c)]);
+    let paired = key_notification(HEADSET, NEW_HOST_KEY, 0x05);
+    a.input(End::Real, &paired);
+    assert_eq!(drain(&mut a, End::Host), vec![paired]);
+    assert_eq!(a.records().claim(HEADSET), None);
+    assert_eq!(a.records().shared_peer(HEADSET), None);
+}
+
+/// The peer's own new key on a bridged link reaches the host at its next link to the peer:
+/// H's reply with the key it held goes to R as the new key, and H hears the new key's
+/// notification at the authentication's success; its next reply is that key, and goes as it
+/// is.
+#[test]
+fn the_peers_new_key_on_a_bridged_link_reaches_the_host_at_its_next_link() {
+    let mut a = under_mgmt();
+    bridged(&mut a, HEADSET, 0x0042);
+    a.input(End::Real, &key_notification(HEADSET, PEER_KEY, 0x04));
+    link_ends(&mut a, 0x0042);
+    host_asked(&mut a, HEADSET, 0x0043);
+    a.input(End::Host, &key_reply(HEADSET, HOST_KEY));
+    assert_eq!(drain(&mut a, End::Host), vec![replied(0x040b, HEADSET)]);
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, PEER_KEY)]);
+    let done = authentication_complete(0, 0x0043);
+    a.input(End::Real, &done);
+    let given = key_notification(HEADSET, PEER_KEY, 0x04);
+    assert_eq!(drain(&mut a, End::Host), vec![given, done]);
+    let shared = a.records().shared(GUEST, HEADSET).unwrap();
+    assert_eq!(shared.key, LinkKey(PEER_KEY));
+    assert_eq!(shared.host_key, a.records().hash(&PEER_KEY));
+    assert_eq!(shared.stand_in, Some(LinkKey(STAND_IN)));
+    link_ends(&mut a, 0x0043);
+    host_asked(&mut a, HEADSET, 0x0044);
+    a.input(End::Host, &key_reply(HEADSET, PEER_KEY));
+    let sent = answer_r(&mut a);
+    assert_eq!(sent, vec![key_reply(HEADSET, PEER_KEY)], "H's own");
+}
+
+/// Where the peer authenticates the host's link itself, R's Encryption Change turning
+/// encryption on is the success that H hears the given key's notification ahead of.
+#[test]
+fn a_given_keys_notification_comes_ahead_of_the_encryption_change() {
+    let mut a = under_mgmt();
+    guest_keyed(&mut a, HEADSET, None, 0x05);
+    host_asked(&mut a, HEADSET, 0x0043);
+    a.input(End::Host, &negative(HEADSET));
+    drain(&mut a, End::Host);
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, GUEST_KEY)]);
+    let on = event(hci::ENCRYPTION_CHANGE, &[0, 0x43, 0x00, 0x01]);
+    a.input(End::Real, &on);
+    let given = key_notification(HEADSET, GUEST_KEY, 0x05);
+    assert_eq!(drain(&mut a, End::Host), vec![given, on]);
+    assert!(a.records().shared(GUEST, HEADSET).is_some());
 }

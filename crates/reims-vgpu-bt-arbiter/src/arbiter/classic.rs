@@ -674,6 +674,15 @@ impl Arbiter {
         self.link_held(peer, stack);
     }
 
+    /// The handle of the host's link to `peer`, where it has one.
+    pub(super) fn host_link(&self, peer: [u8; 6]) -> Option<u16> {
+        let p = self.classic.peers.get(&peer)?;
+        match p.link {
+            Link::Linked(handle) if p.owner == Stack::Host => Some(handle),
+            _ => None,
+        }
+    }
+
     /// Whether the guest's link to `peer` came from its own create.
     pub(super) fn guest_created(&self, peer: [u8; 6]) -> bool {
         let entry = self.classic.peers.get(&peer);

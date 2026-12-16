@@ -3,16 +3,19 @@
 //! state file and saves there when it changes ([`Records::from_bytes`], [`Records::to_bytes`]);
 //! the arbiter reads and writes no file.
 //!
-//! It keeps no address, and no key but the shared ones below: every guest identity, peer and
-//! key is kept as a keyed 64-bit hash (SipHash-2-4, under a key made once from the runner's
-//! random bytes and kept with the records), which is enough to find a peer again and to see a
-//! key change.
+//! It keeps no address, and no key but the guests' own and the shared ones below: every guest
+//! identity, peer and key is kept as a keyed 64-bit hash (SipHash-2-4, under a key made once
+//! from the runner's random bytes and kept with the records), which is enough to find a peer
+//! again and to see a key change.
 //!
 //! - **The guests' claims.** For each guest identity (the address its controller model names,
 //!   [`HELLO`](reims_vgpu_wireless::bluetooth::sharing::HELLO)), the peers whose current key is
-//!   that guest's, each with the order it was made in and the host's key for the peer at that
-//!   time. A guest's pairing with a peer, or its own key's use with it, makes the claim; the
-//!   guest's forgetting the peer, another guest's pairing with it or the host's ends it.
+//!   that guest's, each with the order it was made in, the host's key for the peer at that
+//!   time, and the guest's key with its type where the arbiter saw them, which the bridge gives
+//!   the host's link to the peer. A guest's pairing with a peer, or its own key's use with it,
+//!   makes the claim; the guest's forgetting the peer, another guest's pairing with it or the
+//!   host's ends it, and so does the bridge's giving the host the guest's key, which makes the
+//!   key shared.
 //! - **The host's keys.** For each peer the host was seen to hold a key for, by the probe or by
 //!   its own pairing, that key, so that a host pairing made where the arbiter did not see it
 //!   shows as a changed key, and the key's type where its pairing showed it.
@@ -20,8 +23,8 @@
 //!   both use, the bridge's ([`crate::arbiter`]'s module `bridge`): the key itself, its type,
 //!   the stand-in the guest holds for it where the bridge gave it one, the host's key's hash
 //!   when the key was last the host's, and the side that last held a link to the peer. These
-//!   keys are the one part kept whole, as the bridge gives them to R: the runner keeps the
-//!   records' bytes in a file only the service reads.
+//!   keys and the guests' own are the parts kept whole, as the bridge gives them to R: the
+//!   runner keeps the records' bytes in a file only the service reads.
 
 use crate::arbiter::Stack;
 use crate::bounded::Table;
@@ -92,6 +95,11 @@ pub struct Claim {
     pub order: u64,
     /// The host's key for the peer when it was made, where the host was known to hold one.
     pub host_key: Option<u64>,
+    /// The guest's key for the peer, where the arbiter saw it, for the host's link to the peer
+    /// ([`crate::arbiter`]'s module `bridge`).
+    pub key: Option<LinkKey>,
+    /// That key's type, where its Link Key Notification gave it.
+    pub key_type: Option<u8>,
 }
 
 /// The host's key for a peer.
@@ -194,11 +202,14 @@ impl Records {
     }
 
     /// The guest named `identity` holds `peer`'s current key, from its pairing with the peer or
-    /// its own key's use: its claim is made, with `host_key`, the host's key then, and every
-    /// other guest's claim on the peer ends, and so does every shared key of the peer's.
+    /// its own key's use: its claim is made, with `host_key`, the host's key then, and the
+    /// guest's key its claim kept, until [`Records::guest_key`] gives it; every other guest's
+    /// claim on the peer ends, and so does every shared key of the peer's.
     pub(crate) fn guest_paired(&mut self, identity: [u8; 6], peer: [u8; 6], host_key: Option<u64>) {
         let id = self.hash(&identity);
         let p = self.hash(&peer);
+        let kept = self.guests.get(&id).and_then(|peers| peers.get(&p));
+        let (key, key_type) = kept.map_or((None, None), |c| (c.key, c.key_type));
         for (other, peers) in self.guests.iter_mut() {
             if *other != id {
                 peers.remove(&p);
@@ -209,6 +220,8 @@ impl Records {
         let claim = Claim {
             order: self.order(),
             host_key,
+            key,
+            key_type,
         };
         if !self.guests.contains_key(&id) && self.guests.len() >= self.guests.capacity() {
             let stalest = self.guests.iter().min_by_key(|(_, peers)| newest(peers));
@@ -228,6 +241,28 @@ impl Records {
             }
             let _ = peers.insert(p, claim);
         }
+        self.changed = true;
+    }
+
+    /// The guest named `identity` holds `key` for `peer`, of `key_type` where its Link Key
+    /// Notification gave it: kept with its claim, with the type the claim kept where the key is
+    /// the one it kept and no type is given. Nothing where it has no claim on the peer.
+    pub(crate) fn guest_key(
+        &mut self,
+        identity: [u8; 6],
+        peer: [u8; 6],
+        key: LinkKey,
+        key_type: Option<u8>,
+    ) {
+        let id = self.hash(&identity);
+        let p = self.hash(&peer);
+        let claims = self.guests.get_mut(&id);
+        let Some(claim) = claims.and_then(|peers| peers.get_mut(&p)) else {
+            return;
+        };
+        let kept = claim.key_type.filter(|_| claim.key == Some(key));
+        claim.key = Some(key);
+        claim.key_type = key_type.or(kept);
         self.changed = true;
     }
 
@@ -294,6 +329,29 @@ impl Records {
         }
     }
 
+    /// The host's link to `peer` authenticated with `key`, of `key_type`, which the bridge gave
+    /// it from a guest's claim or a shared key, the host then hearing its Link Key
+    /// Notification: kept as the host's key, as [`Records::host_paired`] keeps it, and, from a
+    /// claim, shared with the claiming guest, whose own key stands in for it, the host holding
+    /// the link.
+    pub(crate) fn host_given(&mut self, peer: [u8; 6], key: LinkKey, key_type: u8) {
+        let claim = self.claim(peer);
+        self.host_paired(peer, key, key_type);
+        let Some((id, claim)) = claim else {
+            return;
+        };
+        let shared = Shared {
+            stand_in: claim.key,
+            key,
+            key_type,
+            host_key: self.hash(&key.0),
+            last: Stack::Host,
+            order: 0,
+        };
+        let p = self.hash(&peer);
+        self.shared_by(id, p, shared);
+    }
+
     /// The host holds no key for `peer` (the probe's Negative Reply).
     pub(crate) fn host_unkeyed(&mut self, peer: [u8; 6]) {
         let p = self.hash(&peer);
@@ -330,6 +388,12 @@ impl Records {
     pub(crate) fn share(&mut self, identity: [u8; 6], peer: [u8; 6], shared: Shared) {
         let id = self.hash(&identity);
         let p = self.hash(&peer);
+        self.shared_by(id, p, shared);
+    }
+
+    /// The guest whose identity hashes to `id` and the host share the key of the peer whose
+    /// address hashes to `p`, as [`Records::share`] shares it.
+    fn shared_by(&mut self, id: u64, p: u64, shared: Shared) {
         for (_, peers) in self.guests.iter_mut() {
             peers.remove(&p);
         }
@@ -401,6 +465,10 @@ impl Records {
                 out.extend_from_slice(&claim.order.to_le_bytes());
                 out.push(u8::from(claim.host_key.is_some()));
                 out.extend_from_slice(&claim.host_key.unwrap_or(0).to_le_bytes());
+                out.push(u8::from(claim.key.is_some()));
+                out.extend_from_slice(&claim.key.map_or([0; 16], |k| k.0));
+                out.push(u8::from(claim.key_type.is_some()));
+                out.push(claim.key_type.unwrap_or(0));
             }
         }
         put_count(&mut out, self.host.len());
@@ -453,9 +521,14 @@ impl Records {
                 let order = r.u64()?;
                 let has = r.take::<1>()? != [0];
                 let key = r.u64()?;
+                let [keyed] = r.take::<1>()?;
+                let own = LinkKey(r.take::<16>()?);
+                let [typed, key_type] = r.take::<2>()?;
                 let claim = Claim {
                     order,
                     host_key: has.then_some(key),
+                    key: flag(keyed)?.then_some(own),
+                    key_type: flag(typed)?.then_some(key_type),
                 };
                 peers.insert(p, claim).map_err(|_| PAST_BOUNDS)?;
             }
