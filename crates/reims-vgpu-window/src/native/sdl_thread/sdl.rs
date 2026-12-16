@@ -701,9 +701,18 @@ pub(crate) fn screens_changed(_shell: &mut Shell) {}
 /// What the window knows for an event at `point` (SDL's, in points).
 fn at(shell: &Shell, point: (f32, f32)) -> At {
     At {
-        point: Some((f64::from(point.0), f64::from(point.1))),
+        point: Some(pointer_point(point, cfg!(target_os = "windows"))),
         ..at_no_point(shell)
     }
+}
+
+/// SDL's `point` as the window's point the pointer is at. On Windows, whose sizes are pixels,
+/// SDL reports the pointer as a whole pixel, the top-left corner of the pixel under it: its
+/// centre (`whole_pixels`) is the point, so on an image smaller than the guest's mode the
+/// window's last row and column reach the guest's last, which their corner stops short of.
+fn pointer_point(point: (f32, f32), whole_pixels: bool) -> (f64, f64) {
+    let half = if whole_pixels { 0.5 } else { 0.0 };
+    (f64::from(point.0) + half, f64::from(point.1) + half)
 }
 
 /// What the window knows, with no pointer event.
@@ -1296,6 +1305,26 @@ mod tests {
     use super::*;
     use crate::geometry::Rect;
     use crate::keys::KeyEvent;
+
+    /// A Windows pointer at the window's last row and column of a 2560 x 1440 image showing a
+    /// 4096 x 2304 mode is at the guest's last, and at its first at the first; elsewhere SDL's
+    /// point is the window's
+    #[test]
+    fn a_windows_pointer_is_at_the_centre_of_its_pixel() {
+        let image = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1440.0,
+        };
+        let mode = (4096, 2304);
+        let to_guest =
+            |point| crate::geometry::pointer_to_guest(pointer_point(point, true), image, mode);
+        assert_eq!(to_guest((2559.0, 1439.0)), (4095, 2303));
+        assert_eq!(to_guest((0.0, 0.0)), (0, 0));
+        assert_eq!(to_guest((1280.0, 720.0)), (2048, 1152));
+        assert_eq!(pointer_point((10.25, 3.5), false), (10.25, 3.5));
+    }
 
     /// The person's close lets the input go before the shell tells the host
     /// (`shell::Shell::close_requested`): a held key and button go up, queued for the host, and
