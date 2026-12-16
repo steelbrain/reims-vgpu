@@ -55,7 +55,13 @@
 //! among them), the rest being over a Managed buffer's device copy
 //! (`Metrics::over_copy_bytes_shared`, `Metrics::over_copy_bytes_private`); the counts line
 //! carries both as amounts, [`OVER_COPY_BYTES_SHARED_CODE`] and [`OVER_COPY_BYTES_PRIVATE_CODE`],
-//! so a boot's line says which storage mode its copied bytes had.
+//! so a boot's line says which storage mode its copied bytes had. Of the over-copies, rt counts
+//! those the commits' copy-ins make, one into the image of each live texture over a Managed
+//! buffer's range a copy-in copied, whether or not the submission uses the texture
+//! (`Metrics::over_copies_captured`), and those draws take where they reach a texture only at
+//! slots its rows would serve, as its rows serve a kernel's slot (`Metrics::over_copies_draw_rows`;
+//! below, "Its rows"); the counts line carries both as amounts, [`OVER_COPIES_CAPTURED_CODE`] and
+//! [`OVER_COPIES_DRAW_ROWS_CODE`], axes of their own beside the causes.
 //!
 //! **Its textures copied over.** rt counts the images of textures over a buffer it makes in an
 //! image of their own, the images the over-copies copy, as each is made
@@ -569,6 +575,19 @@
 //! they are not over-copies, and the bytes count in rt's bytes copied too. The counts line carries
 //! both as amounts, [`TILED_FILLS_CODE`] and [`TILED_FILL_BYTES_CODE`].
 //!
+//! **Its rows.** A kernel's slot reads, writes and sizes a texture over a buffer that rt keeps in
+//! an image of its own for its pitch as rows of its buffer's bytes, with no copy, where the
+//! memory takes it; draws and samples keep the copy. rt lowers a compute state's content for such
+//! textures at the first dispatch that binds one (`Metrics::rows_contents`), each a translation
+//! and its pipelines' compiles at encode, and counts their nanoseconds (`rows_content_nanos`),
+//! the longest (`rows_content_max_nanos`), those no dispatch runs, whose module reads the rows of
+//! textures a function reaches through a handle (`rows_contents_unrun`), and the dispatches that
+//! reached a texture as rows (`rows_dispatches`); it holds a texel-buffer view of each texture
+//! that may be reached so (`Gauges::rows_views`). The counts line carries the four counts as
+//! amounts, [`ROWS_CONTENTS_CODE`], [`ROWS_CONTENT_NS_CODE`], [`ROWS_CONTENTS_UNRUN_CODE`] and
+//! [`ROWS_DISPATCHES_CODE`], and the longest and the views at their highest,
+//! [`ROWS_CONTENT_NS_MOST_CODE`] and [`ROWS_VIEWS_MOST_CODE`].
+//!
 //! **Its memory at its highest.** Four of rt's gauges split the device memory a device holds past
 //! its places and blocks: the preprocess regions executions of indirect command buffers hold
 //! (`Gauges::preprocess_used_bytes`) and those kept idle for the next (`preprocess_idle_bytes`),
@@ -599,12 +618,14 @@
 //! the textures rt holds (`textures`, [`TEXTURES_MOST_CODE`]) and those over a buffer it
 //! holds in an image of their own, whose copies to and from their buffers are the over-copies
 //! (`textures_copied_over`, [`TEXTURES_COPIED_OVER_MOST_CODE`]), so that a fold carries beside the
-//! over-copies the most textures they were made for. The last two are the textures' own imports of
+//! over-copies the most textures they were made for. Two more are the textures' own imports of
 //! the dma-buf their buffer lies in, each under a texture in place as an explicit
 //! `DRM_FORMAT_MOD_LINEAR` image, which rt holds to half the device's `maxMemoryAllocationCount`, a
 //! texture past it the counted copy under the cause `allocations` (`over_imports`,
 //! [`OVER_IMPORTS_MOST_CODE`]), and the graphics pipeline libraries live (`libraries`,
-//! [`LIBRARIES_MOST_CODE`]; above, "Its pipeline libraries"). A gauge rises and falls, so the
+//! [`LIBRARIES_MOST_CODE`]; above, "Its pipeline libraries"). The last is the textures over a
+//! buffer that may be reached as rows of their buffer, each a texel-buffer view of its bytes
+//! (`rows_views`, [`ROWS_VIEWS_MOST_CODE`]; above, "Its rows"). A gauge rises and falls, so the
 //! counts line carries the highest each reached at a look, `rt-<gauge>-most` ([`highest_gauges`]),
 //! as an amount risen to it ([`note_gauges`]): the in-run highest, to within the looks. The gauges'
 //! thread looks every 5 s from the process's first device's open on, whether or not its lines are
@@ -944,6 +965,46 @@ pub const TILED_FILLS_CODE: &str = "rt-tiled-fills";
 /// The code of those copies' bytes (`Metrics::tiled_fill_bytes`), an amount on the counts line
 /// ([`fold_metrics`]).
 pub const TILED_FILL_BYTES_CODE: &str = "rt-tiled-fill-bytes";
+
+/// The code of the over-copies the commits' copy-ins make (`Metrics::over_copies_captured`): after
+/// a copy-in's copies of a Managed buffer's named ranges into its device copy, one into the image
+/// of its own of each live texture over a range that meets them, whether or not the submission
+/// uses the texture. An amount on the counts line ([`fold_metrics`]; the module's docs, "Its
+/// over-copies"), counted in [`OVER_COPIES_CODE`] too.
+pub const OVER_COPIES_CAPTURED_CODE: &str = "rt-over-copies-captured";
+
+/// The code of the over-copies into a texture's image that draws take where they reach the
+/// texture only at slots its rows would serve, as its rows serve a kernel's slot
+/// (`Metrics::over_copies_draw_rows`): a render pipeline's functions are not lowered for rows. An
+/// amount on the counts line ([`fold_metrics`]; the module's docs, "Its rows"), counted in
+/// [`OVER_COPIES_CODE`] too.
+pub const OVER_COPIES_DRAW_ROWS_CODE: &str = "rt-over-copies-draw-rows";
+
+/// The code of the contents rt lowered for textures held as rows of their buffers
+/// (`Metrics::rows_contents`): a compute state's content made at the first dispatch that binds
+/// such a texture at a slot that may take its rows, each a translation and its pipelines'
+/// compiles at encode. An amount on the counts line ([`fold_metrics`]; the module's docs, "Its
+/// rows").
+pub const ROWS_CONTENTS_CODE: &str = "rt-rows-contents";
+
+/// The code of the nanoseconds those contents took, in total, each on the encoding thread that
+/// made it (`Metrics::rows_content_nanos`), an amount on the counts line ([`fold_metrics`]).
+pub const ROWS_CONTENT_NS_CODE: &str = "rt-rows-content-ns";
+
+/// The code of the longest of those contents, in nanoseconds (`Metrics::rows_content_max_nanos`),
+/// an amount risen to it ([`note_highest_metrics`]).
+pub const ROWS_CONTENT_NS_MOST_CODE: &str = "rt-rows-content-ns-most";
+
+/// The code of the contents lowered for rows that no dispatch runs
+/// (`Metrics::rows_contents_unrun`): their module reads the rows of the textures a function
+/// reaches through a handle, which rt does not make, so their dispatches keep the copies. An
+/// amount on the counts line ([`fold_metrics`]).
+pub const ROWS_CONTENTS_UNRUN_CODE: &str = "rt-rows-contents-unrun";
+
+/// The code of the dispatches that reached a texture over a buffer as rows of its buffer at a
+/// slot, with no copy for that texture (`Metrics::rows_dispatches`), an amount on the counts line
+/// ([`fold_metrics`]; the module's docs, "Its rows").
+pub const ROWS_DISPATCHES_CODE: &str = "rt-rows-dispatches";
 
 /// The code of rt's `vkFlushMappedMemoryRanges` calls over Shared memory
 /// (`Metrics::shared_flushes`), an amount on the counts line ([`fold_metrics`]): 0, as are the
@@ -1375,8 +1436,13 @@ pub const OVER_IMPORTS_MOST_CODE: &str = "rt-over-imports-most";
 /// libraries"); 0 on a device without them.
 pub const LIBRARIES_MOST_CODE: &str = "rt-libraries-most";
 
+/// The code of the most textures over a buffer that may be reached as rows of their buffer rt
+/// held at a look (`Gauges::rows_views`, [`note_gauges`]): each a texel-buffer view of its bytes,
+/// freed once the texture is gone and its work retired (the module's docs, "Its rows").
+pub const ROWS_VIEWS_MOST_CODE: &str = "rt-rows-views-most";
+
 /// The gauges the counts line carries at their highest ([`highest_gauges`]).
-const HIGHEST_GAUGES: usize = 27;
+const HIGHEST_GAUGES: usize = 28;
 
 /// The highest of each of [`highest_gauges`]'s gauges a look saw, in its order, over the
 /// process's devices.
@@ -1426,13 +1492,15 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// surfaces' release waits and merged release points, the `VkPipeline`s linked from graphics
 /// pipeline libraries and the libraries made, the over-copies' bytes over Shared memory and over
 /// Private memory, the render makes' parts, and the command buffers by their wait to their
-/// scheduling, the waits' sum and the segments held for an event by their hold, and the
-/// submissions during frees and their time.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 129;
+/// scheduling, the waits' sum and the segments held for an event by their hold, the submissions
+/// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
+/// copy-ins and those draws took for rows, and the rows' contents, their time, those no dispatch
+/// runs and the dispatches that reached rows.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 135;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
-const HIGHEST_METRICS: usize = 8;
+const HIGHEST_METRICS: usize = 9;
 
 /// The highest of each of [`highest_metrics`]'s metrics a fold saw, in its order, over the
 /// process's devices.
@@ -1470,7 +1538,9 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// its allocations' retries and those that made the allocation, its idle frees by their idle
 /// age, its Private allocations made again after them, its idle frees by their cause, its submit
 /// thread's barriers, its Managed overs' releases owing a copy back and the copies back taken for
-/// them, and its tiled textures' fills and their bytes rose by since the last fold
+/// them, its tiled textures' fills and their bytes, its over-copies of the copy-ins and those its
+/// draws took for rows, and its rows' contents, their time, those no dispatch runs and its
+/// dispatches that reached rows rose by since the last fold
 /// ([`folded_counts`]), so the counts line carries their totals, then its maxima
 /// ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their highest, and logs its
 /// over-copies' kinds the process had not logged ([`note_over_copy_kinds`]) (the module's docs).
@@ -1504,9 +1574,10 @@ fn note_highest_metrics(m: &rt::Metrics) {
 /// ([`RENDER_WEIGHT_PAST_KERNEL_BOUND_MOST_CODE`]), the longest first-use wait of a compute
 /// dispatch ([`FIRST_USE_WAIT_MAX_NS_CODE`]), the longest wait for an unfinished main
 /// pipeline ([`UNFINISHED_WAIT_MAX_NS_CODE`]), the longest a command buffer stayed committed
-/// and not yet scheduled ([`UNSUBMITTED_NS_MOST_CODE`]), and the longest render content make
+/// and not yet scheduled ([`UNSUBMITTED_NS_MOST_CODE`]), the longest render content make
 /// ([`RENDER_CONTENT_MAKE_MAX_NS_CODE`]), front ([`FRONT_LIBRARY_MAX_NS_CODE`]), back
-/// ([`BACK_LIBRARY_MAX_NS_CODE`]) and link ([`PIPELINE_LINK_MAX_NS_CODE`]).
+/// ([`BACK_LIBRARY_MAX_NS_CODE`]) and link ([`PIPELINE_LINK_MAX_NS_CODE`]), and the longest
+/// content lowered for rows ([`ROWS_CONTENT_NS_MOST_CODE`]).
 fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
     let weight = m.render_weight_past_kernel_bound_max;
     let wait = m.first_use_variant_wait_max_nanos;
@@ -1524,6 +1595,7 @@ fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
         (FRONT_LIBRARY_MAX_NS_CODE, m.front_library_max_nanos),
         (BACK_LIBRARY_MAX_NS_CODE, m.back_library_max_nanos),
         (PIPELINE_LINK_MAX_NS_CODE, m.pipeline_link_max_nanos),
+        (ROWS_CONTENT_NS_MOST_CODE, m.rows_content_max_nanos),
     ]
 }
 
@@ -1771,8 +1843,9 @@ pub(super) fn private_peak() -> PrivatePeak {
 /// without the attachment feedback loop, the render pass objects ([`RENDER_PASSES_MOST_CODE`]) and
 /// the framebuffers ([`FRAMEBUFFERS_MOST_CODE`]); the bytes rt holds in host memory against the
 /// guest's limit ([`HOST_BYTES_MOST_CODE`]); the textures ([`TEXTURES_MOST_CODE`]) and those
-/// copied over ([`TEXTURES_COPIED_OVER_MOST_CODE`]); and the textures' own imports of a dma-buf
-/// ([`OVER_IMPORTS_MOST_CODE`]) and the graphics pipeline libraries ([`LIBRARIES_MOST_CODE`]).
+/// copied over ([`TEXTURES_COPIED_OVER_MOST_CODE`]); the textures' own imports of a dma-buf
+/// ([`OVER_IMPORTS_MOST_CODE`]) and the graphics pipeline libraries ([`LIBRARIES_MOST_CODE`]); and
+/// the textures that may be reached as rows of their buffer ([`ROWS_VIEWS_MOST_CODE`]).
 fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
     [
         (PREPROCESS_USED_MOST_CODE, g.preprocess_used_bytes),
@@ -1808,6 +1881,7 @@ fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
         (TEXTURES_COPIED_OVER_MOST_CODE, g.textures_copied_over),
         (OVER_IMPORTS_MOST_CODE, g.over_imports),
         (LIBRARIES_MOST_CODE, g.libraries),
+        (ROWS_VIEWS_MOST_CODE, g.rows_views),
     ]
 }
 
@@ -1972,8 +2046,13 @@ fn over_copy_kind_line(
 /// buffers by their wait from commit to scheduling ([`COMMIT_TO_SCHEDULED_CODES`]), the waits' sum
 /// ([`COMMIT_TO_SCHEDULED_NS_CODE`]) and the segments held for an event by their hold
 /// ([`EVENT_HOLDS_CODES`]), the submissions during frees ([`SUBMISSIONS_DURING_FREES_CODE`]) and
-/// their nanoseconds ([`SUBMIT_CALL_NS_DURING_FREES_CODE`]), and the tiled textures' fills
-/// ([`TILED_FILLS_CODE`]) and their bytes ([`TILED_FILL_BYTES_CODE`]).
+/// their nanoseconds ([`SUBMIT_CALL_NS_DURING_FREES_CODE`]), the tiled textures' fills
+/// ([`TILED_FILLS_CODE`]) and their bytes ([`TILED_FILL_BYTES_CODE`]), the over-copies of the
+/// copy-ins ([`OVER_COPIES_CAPTURED_CODE`]) and those draws took for rows
+/// ([`OVER_COPIES_DRAW_ROWS_CODE`]), and the contents lowered for rows ([`ROWS_CONTENTS_CODE`]),
+/// their nanoseconds ([`ROWS_CONTENT_NS_CODE`]), those no dispatch runs
+/// ([`ROWS_CONTENTS_UNRUN_CODE`]) and the dispatches that reached rows
+/// ([`ROWS_DISPATCHES_CODE`]) (the module's docs, "Its rows").
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -2181,6 +2260,12 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         ),
         (TILED_FILLS_CODE, m.tiled_fills),
         (TILED_FILL_BYTES_CODE, m.tiled_fill_bytes),
+        (OVER_COPIES_CAPTURED_CODE, m.over_copies_captured),
+        (OVER_COPIES_DRAW_ROWS_CODE, m.over_copies_draw_rows),
+        (ROWS_CONTENTS_CODE, m.rows_contents),
+        (ROWS_CONTENT_NS_CODE, m.rows_content_nanos),
+        (ROWS_CONTENTS_UNRUN_CODE, m.rows_contents_unrun),
+        (ROWS_DISPATCHES_CODE, m.rows_dispatches),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -5126,6 +5211,69 @@ mod tests {
         assert_eq!(rose, [5, 57_344]);
     }
 
+    /// rt's over-copies of the copy-ins and those draws took for rows, and its contents lowered
+    /// for rows, their nanoseconds, those no dispatch runs and the dispatches that reached rows,
+    /// go to the counts by their rise ([`folded_counts`]; the module's docs, "Its rows").
+    #[test]
+    fn the_rows_and_their_over_copies_fold_by_their_rise() {
+        let codes = [
+            OVER_COPIES_CAPTURED_CODE,
+            OVER_COPIES_DRAW_ROWS_CODE,
+            ROWS_CONTENTS_CODE,
+            ROWS_CONTENT_NS_CODE,
+            ROWS_CONTENTS_UNRUN_CODE,
+            ROWS_DISPATCHES_CODE,
+        ];
+        let counts = || {
+            let all = crate::answer::degradation_counts();
+            codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
+        };
+        let before = counts();
+        let mut m = rt::Metrics::default();
+        m.over_copies_captured = 2;
+        m.over_copies_draw_rows = 7;
+        m.rows_contents = 3;
+        m.rows_content_nanos = 9_000_000;
+        m.rows_contents_unrun = 1;
+        m.rows_dispatches = 40;
+        let mut folded = [0; FOLDED_METRICS];
+        fold(&mut folded, folded_counts(&m));
+        m.over_copies_captured += 1;
+        m.rows_contents += 1;
+        m.rows_content_nanos += 2_500_000;
+        m.rows_dispatches += 25;
+        fold(&mut folded, folded_counts(&m));
+        let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
+        assert_eq!(rose, [3, 7, 4, 11_500_000, 1, 65]);
+    }
+
+    /// The longest content lowered for rows goes to the counts at its longest over the process's
+    /// devices ([`note_highest_metrics`]): rt's maximum since a device was made, counted by its
+    /// rise over the longest counted, so a second device whose longest is shorter leaves the
+    /// count as it was and a longer one raises it to itself.
+    #[test]
+    fn the_longest_rows_content_counts_its_rise_over_the_longest_counted() {
+        let count = || {
+            (crate::answer::degradation_counts().iter())
+                .find(|(c, _)| c == ROWS_CONTENT_NS_MOST_CODE)
+                .map_or(0, |&(_, n)| n)
+        };
+        let before = count();
+        let mut highest = [0; HIGHEST_METRICS];
+        let mut m = rt::Metrics::default();
+        m.rows_content_max_nanos = 4_200_000;
+        raise_to(&mut highest, highest_metrics(&m));
+        assert_eq!(count() - before, 4_200_000);
+        let mut second = rt::Metrics::default();
+        second.rows_content_max_nanos = 1_300_000;
+        raise_to(&mut highest, highest_metrics(&second));
+        assert_eq!(count() - before, 4_200_000);
+        second.rows_content_max_nanos = 6_800_000;
+        raise_to(&mut highest, highest_metrics(&second));
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 6_800_000]);
+        assert_eq!(count() - before, 6_800_000);
+    }
+
     /// The longest first-use wait goes to the counts at its longest over the process's devices
     /// ([`note_highest_metrics`]), as the heaviest render stage does: counted by its rise over the
     /// longest counted, so a device whose longest is shorter leaves the count as it was.
@@ -5144,7 +5292,7 @@ mod tests {
         assert_eq!(count() - before, 7_000);
         m.first_use_variant_wait_max_nanos = 2_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 7_000);
     }
 
@@ -5170,7 +5318,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.first_use_unfinished_wait_max_nanos = 5_000_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 5_000_000);
     }
 
@@ -5197,7 +5345,7 @@ mod tests {
         assert_eq!(count() - before, 2_400_000);
         second.longest_unsubmitted_nanos = 9_100_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 9_100_000);
     }
 
@@ -5232,7 +5380,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         assert_eq!(
             highest,
-            [0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000]
+            [0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000, 0]
         );
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose, [10_705_000, 1_200_000, 5_200_000, 110_000]);
@@ -5311,7 +5459,7 @@ mod tests {
         assert_eq!(before.since(&RenderMakeParts::of(&m)).content_makes, 0);
     }
 
-    /// Twenty-seven of rt's gauges go to the counts at their highest ([`note_gauges`]): each
+    /// Twenty-eight of rt's gauges go to the counts at their highest ([`note_gauges`]): each
     /// counted by its rise over the highest a look saw, so that one that falls leaves its count as
     /// it was and one that rises past it raises it, the pipeline cache's data falling as its
     /// reaper replaces a full cache with a fresh one, the resolve images as their textures drop,
@@ -5326,9 +5474,10 @@ mod tests {
     /// as the contents and passes that held them go and the framebuffers as their passes' command
     /// buffers retire, the bytes rt holds in host memory as its Shared allocations are freed, and
     /// the textures and those copied over as their textures go, the textures' own imports of a
-    /// dma-buf as their textures go, and the graphics pipeline libraries as their contents go.
+    /// dma-buf as their textures go, the graphics pipeline libraries as their contents go, and
+    /// the textures that may be reached as rows of their buffer as their textures go.
     #[test]
-    fn twenty_seven_gauges_count_at_their_highest() {
+    fn twenty_eight_gauges_count_at_their_highest() {
         let codes = [
             PREPROCESS_USED_MOST_CODE,
             PREPROCESS_IDLE_MOST_CODE,
@@ -5357,6 +5506,7 @@ mod tests {
             TEXTURES_COPIED_OVER_MOST_CODE,
             OVER_IMPORTS_MOST_CODE,
             LIBRARIES_MOST_CODE,
+            ROWS_VIEWS_MOST_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -5391,6 +5541,7 @@ mod tests {
         g.textures_copied_over = 40;
         g.over_imports = 6;
         g.libraries = 24;
+        g.rows_views = 11;
         let mut highest = [0; HIGHEST_GAUGES];
         raise_to(&mut highest, highest_gauges(&g));
         g.preprocess_used_bytes = 12 << 20;
@@ -5418,6 +5569,7 @@ mod tests {
         g.textures_copied_over = 30;
         g.over_imports = 2;
         g.libraries = 18;
+        g.rows_views = 4;
         raise_to(&mut highest, highest_gauges(&g));
         g.pipeline_cache_bytes = 31 << 20;
         raise_to(&mut highest, highest_gauges(&g));
@@ -5437,6 +5589,7 @@ mod tests {
         g.textures_copied_over = 35;
         g.over_imports = 9;
         g.libraries = 20;
+        g.rows_views = 9;
         raise_to(&mut highest, highest_gauges(&g));
         assert_eq!(
             highest,
@@ -5467,7 +5620,8 @@ mod tests {
                 620,
                 40,
                 9,
-                24
+                24,
+                11
             ]
         );
         let after = counts();
@@ -5615,7 +5769,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.render_weight_past_kernel_bound_max = 61_500;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 61_500);
     }
 
