@@ -7,9 +7,10 @@
 //! removed first; by default the socket the guests' controller models link to
 //! (`reims_vgpu_wireless::bluetooth::sharing::SOCKET`, whose directory must exist). Run as the
 //! service, where systemd passes it sockets, it takes the one named guests in place of PATH, and
-//! tells systemd it is ready once its ends are open (`reims_vgpu_bt_arbiter::service`). It then
-//! runs until A dies (R8): R gone or refused, or a signal, whose default action ends the process
-//! and so closes its ends. It needs CAP_NET_ADMIN, for R's bind, and read and write on /dev/vhci.
+//! tells systemd it is ready once its ends are open (`reims_vgpu_bt_arbiter::service`). Either
+//! way it takes only the guests of the user that owns the socket's file. It then runs until A
+//! dies (R8): R gone or refused, or a signal, whose default action ends the process and so
+//! closes its ends. It needs CAP_NET_ADMIN, for R's bind, and read and write on /dev/vhci.
 //! It keeps the records of whose each classic peer's key is in the file `classic-keys` in its
 //! state directory, the first that STATE_DIRECTORY names (systemd's StateDirectory=), and
 //! where it is given none, for the run alone (`reims_vgpu_bt_arbiter::runner`). Its lines go to
@@ -152,6 +153,7 @@ mod linux {
         let ends = Ends {
             real,
             host,
+            guest_uid: Some(runner::socket_owner(&listener)?),
             guests: listener,
             records,
         };

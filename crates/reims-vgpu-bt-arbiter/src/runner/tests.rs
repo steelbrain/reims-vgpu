@@ -8,7 +8,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,8 +20,8 @@ use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
 use reims_vgpu_wireless::bluetooth::sharing;
 
 use super::{
-    Death, Ends, GUEST_CLOSED, GUEST_REFUSED, HOST_DOWN, RANDOM_UNREAD, RECORDS_REPLACED,
-    RECORDS_UNSAVED, load_records, run, save_records, write_out,
+    Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, RANDOM_UNREAD,
+    RECORDS_REPLACED, RECORDS_UNSAVED, load_records, run, save_records, socket_owner, write_out,
 };
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::hci::{self, Command, Event};
@@ -245,13 +245,14 @@ fn r_side(mut stream: UnixStream, mut virt: Virt, ended: mpsc::Sender<(usize, us
     let _ = ended.send((had, virt.links.len()));
 }
 
-/// A over R, `virt`, running, its records kept for the run alone.
+/// A over R, `virt`, running, its records kept for the run alone and any user's guests taken.
 fn start(virt: Virt) -> Running {
-    start_keeping(virt, None)
+    start_with(virt, None, None)
 }
 
-/// A over R, `virt`, running, its records kept in the file at `records` where one is given.
-fn start_keeping(virt: Virt, records: Option<PathBuf>) -> Running {
+/// A over R, `virt`, running, its records kept in the file at `records` where one is given, and
+/// only the guests of the user `guest_uid` taken where one is given.
+fn start_with(virt: Virt, records: Option<PathBuf>, guest_uid: Option<u32>) -> Running {
     let (a_real, r_real) = UnixStream::pair().unwrap();
     let (a_host, host) = UnixStream::pair().unwrap();
     let guests = Socket::new();
@@ -275,6 +276,7 @@ fn start_keeping(virt: Virt, records: Option<PathBuf>) -> Running {
                 real: a_real.into(),
                 host: a_host.into(),
                 guests: listener,
+                guest_uid,
                 records,
             };
             let death = run(&mut a, ends, a_stop.into());
@@ -535,7 +537,7 @@ fn the_records_file_is_made_at_start_and_read_back_at_the_next() {
     let dir = Dir::new();
     let mut held = Vec::new();
     for _ in 0..2 {
-        let t = start_keeping(r(), Some(dir.records()));
+        let t = start_with(r(), Some(dir.records()), None);
         drop(t.stop);
         let (death, a) = t.runner.join().unwrap();
         assert_eq!(death.unwrap(), Death::Stopped);
@@ -597,4 +599,47 @@ fn a_records_file_that_is_not_records_is_counted_and_replaced() {
     assert_eq!(a.records(), &Records::new([0x5c; 16]));
     let bytes = std::fs::read(dir.records()).unwrap();
     assert_eq!(Records::from_bytes(&bytes).as_ref(), Ok(a.records()));
+}
+
+/// The user this process runs as: the owner of a directory it made.
+fn own_uid() -> u32 {
+    let dir = Dir::new();
+    std::fs::metadata(&dir.0).unwrap().uid()
+}
+
+/// A guest of a user other than the one whose guests are taken is refused, its stream closed
+/// at once, counted, and the host's commands go on being answered.
+#[test]
+fn a_guest_of_another_user_is_refused() {
+    let mut t = start_with(r(), None, Some(own_uid().wrapping_add(1)));
+    let mut guest = t.guest();
+    guest.closes("the other user's guest's stream");
+    t.host.send(0x1001, &[]);
+    t.host.answer(0x1001);
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(GUEST_NOT_OWNER), 1);
+}
+
+/// A guest of the user whose guests are taken attaches, its commands answered.
+#[test]
+fn a_guest_of_the_sockets_owner_attaches() {
+    let t = start_with(r(), None, Some(own_uid()));
+    let mut guest = t.attached();
+    guest.send(0x1001, &[]);
+    guest.answer(0x1001);
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(GUEST_NOT_OWNER), 0);
+}
+
+/// The guests' socket's owner is the user that bound it, as the service's socket unit makes
+/// its SocketUser= the owner.
+#[test]
+fn the_guests_sockets_owner_is_the_user_that_bound_it() {
+    let at = Socket::new();
+    let listener = UnixListener::bind(&at.0).unwrap();
+    assert_eq!(socket_owner(&listener).unwrap(), own_uid());
 }

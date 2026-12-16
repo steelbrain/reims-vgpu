@@ -22,6 +22,10 @@
 //! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
 //! as the guest's controller model connects ([`Ends::guests`]), its model's first command
 //! naming the guest's identity ([`Arbiter::attach_guest`]):
+//! - a guest of a user other than the one whose guests are taken ([`Ends::guest_uid`]), as
+//!   the kernel saw it at its connect, is taken and its stream closed at once, counted
+//!   ([`GUEST_NOT_OWNER`]): the socket's own mode keeps such guests out, and this is the check
+//!   behind it;
 //! - a guest that connects while another is attached is taken and its stream closed at once,
 //!   counted ([`GUEST_REFUSED`]);
 //! - a guest's stream closing detaches it: its view of R resets as at its Reset, which no one
@@ -60,8 +64,8 @@
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -81,6 +85,10 @@ pub const HOST_DOWN: &str = "a packet for H dropped: H is down";
 
 /// The kind counted when G's end closes while A lives: its guest is detached.
 pub const GUEST_CLOSED: &str = "G's end closed: its guest went, and its view resets for the next";
+
+/// The kind counted for each guest of a user other than the one whose guests are taken, its
+/// stream closed.
+pub const GUEST_NOT_OWNER: &str = "a guest not of the socket's owner, refused: its stream closed";
 
 /// The kind counted for each guest that connects while another is attached, its stream closed.
 pub const GUEST_REFUSED: &str = "a guest past the one attached, refused: its stream closed";
@@ -124,6 +132,9 @@ pub struct Ends {
     pub host: OwnedFd,
     /// The guests' listening socket: each guest's stream is G's end in turn.
     pub guests: UnixListener,
+    /// The user whose guests alone are taken, the socket's owner ([`socket_owner`]), where one
+    /// is given; else any user's are.
+    pub guest_uid: Option<u32>,
     /// The file the arbiter's records are kept in from run to run, where one is given; else
     /// they are kept for this run alone.
     pub records: Option<PathBuf>,
@@ -226,6 +237,7 @@ fn turns(
     records: Option<&Path>,
 ) -> io::Result<Death> {
     let start = origin();
+    let owner = ends.guest_uid;
     let guests = ends.guests;
     guests.set_nonblocking(true)?;
     let mut ports = [
@@ -288,7 +300,7 @@ fn turns(
         }
         if arrived {
             let [_, _, g] = &mut ports;
-            take(a, g, &guests)?;
+            take(a, g, &guests, owner)?;
         }
         a.at(millis(start));
     }
@@ -401,10 +413,16 @@ fn write_records(path: &Path, bytes: &[u8]) -> io::Result<()> {
     File::open(dir.unwrap_or(Path::new(".")))?.sync_all()
 }
 
-/// A guest connected: its stream is G's end where no guest is attached, else it closes,
-/// counted. Where the last guest went since the wait began and its view still resets, the guest
-/// is left in the listen queue until it may attach. Err where the guests' socket failed.
-fn take(a: &mut Arbiter, g: &mut Port, guests: &UnixListener) -> io::Result<()> {
+/// A guest connected: its stream is G's end where no guest is attached and it is of `owner`'s
+/// where one is given, else it closes, counted. Where the last guest went since the wait began
+/// and its view still resets, the guest is left in the listen queue until it may attach. Err
+/// where the guests' socket failed.
+fn take(
+    a: &mut Arbiter,
+    g: &mut Port,
+    guests: &UnixListener,
+    owner: Option<u32>,
+) -> io::Result<()> {
     if g.file.is_none() && !a.guest_may_attach() {
         return Ok(());
     }
@@ -413,12 +431,65 @@ fn take(a: &mut Arbiter, g: &mut Port, guests: &UnixListener) -> io::Result<()> 
         Err(e) if none_waits(e.kind()) => return Ok(()),
         Err(e) => return Err(e),
     };
-    if g.file.is_some() || g.open(stream.into()).is_err() {
+    if owner.is_some_and(|uid| peer_uid(&stream).ok() != Some(uid)) {
+        a.note(GUEST_NOT_OWNER);
+    } else if g.file.is_some() || g.open(stream.into()).is_err() {
         a.note(GUEST_REFUSED);
     } else {
         a.attach_guest();
     }
     Ok(())
+}
+
+/// The user that owns the file `listener` is bound at: under the service's socket unit,
+/// SocketUser=, the user whose guests are taken ([`Ends::guest_uid`]). Err where it is bound at
+/// no path, or the file cannot be read.
+pub fn socket_owner(listener: &UnixListener) -> io::Result<u32> {
+    let at = listener.local_addr()?;
+    let path = at.as_pathname().ok_or(ErrorKind::InvalidInput)?;
+    Ok(fs::metadata(path)?.uid())
+}
+
+/// The user of the process at `stream`'s other end, as the kernel saw it at its connect.
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let size = std::mem::size_of::<libc::ucred>();
+    let mut len = libc::socklen_t::try_from(size).map_err(|_| ErrorKind::InvalidInput)?;
+    let out = (&raw mut cred).cast::<libc::c_void>();
+    // SAFETY: `out` points at `cred`, a live ucred of `len` bytes for the whole call, of which
+    // getsockopt writes at most `len` bytes, and `len` is a live socklen_t it writes back;
+    // `stream` keeps its descriptor open for the whole call.
+    let r = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            out,
+            &raw mut len,
+        )
+    };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(cred.uid)
+}
+
+/// The user of the process at `stream`'s other end, as the kernel saw it at its connect.
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: `uid` and `gid` are live for the whole call, which writes one uid_t to the first
+    // and one gid_t to the second, and `stream` keeps its descriptor open for it.
+    let r = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(uid)
 }
 
 /// Whether an accept that failed with `kind` found no guest waiting now: it went before it was
