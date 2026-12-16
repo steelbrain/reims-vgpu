@@ -393,8 +393,9 @@ Data out and has the first boot make it, by EACS:
   `system` partition and restarts the VM, Data left unfinished; a first boot whose EACS
   completes writes none (`aux::recovery_boot_mode`) **[measured]**. So the restore also keeps
   the disk as it wrote it (`disk.pre-eacs`): a clone, which takes no space, where the file system
-  makes one (APFS's `clonefile`, btrfs's and XFS's `FICLONE`), else a sparse copy, whose size the
-  restore reports after checking it is free. `finish_eacs` after such a boot puts the disk and
+  makes one (APFS's `clonefile`, btrfs's and XFS's `FICLONE`), else a sparse copy, whose space
+  the restore's check before it writes anything counts where a probe finds the file system makes
+  no clone (`pipeline::makes_clones`), and which it checks again and reports as it copies. `finish_eacs` after such a boot puts the disk and
   the auxiliary storage back as the restore left them, counts the failed boot in `eacs-tries`
   and asks for one more first boot; after 3 failed boots it leaves the VM as it is and asks for
   a new restore. Finishing removes both files.

@@ -161,11 +161,15 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
     for m in plan::copied_images(&install)? {
         images += ipsw.member(&m)?.size;
     }
+    // Where the file system makes no clone, the copy of the disk kept for a failed first boot
+    // (Files::keep_disk_for_eacs) takes what the disk does, written at the end: counted now.
+    let copy = !makes_clones(&r.dir);
     let need = space_needed(
         system.sb.alloc_count * u64::from(container.block_size()),
         images,
+        copy,
     );
-    check_space(&r.dir, free_space(&r.dir)?, need)?;
+    check_space(&r.dir, free_space(&r.dir)?, need, copy)?;
     cancelled(cancel)?;
 
     step(events, "Asking Apple to sign the VM's tickets");
@@ -391,16 +395,40 @@ fn cancelled(cancel: &AtomicBool) -> Result<()> {
 }
 
 /// What a restore writes beyond the system volume and the images it copies: the plan's own files
-/// (86 MB on 14.6.1), the copies kept for [`finish_eacs`] and APFS's metadata, with room to
-/// spare.
+/// (86 MB on 14.6.1), the iBoot system container's and the auxiliary storage's copies kept for
+/// [`finish_eacs`] and APFS's metadata, with room to spare.
 const SLACK: u64 = 2 << 30;
 
 /// The space a restore writes: the system volume as the OS image allocates it (`system` bytes),
 /// the images it copies whole (`images` bytes, as the IPSW stores them, which an encrypted
 /// archive's plaintext is within), the rest within [`SLACK`], and the auxiliary storage twice
-/// over (`aux.img.trimmed` and `aux.img`). Every file is written uncompressed.
-pub fn space_needed(system: u64, images: u64) -> u64 {
-    system + images + SLACK + 2 * AUX_SIZE
+/// over (`aux.img.trimmed` and `aux.img`); with `copy`, where the file system makes no clone
+/// ([`makes_clones`]), the disk's copy kept for a failed first boot, which takes what the disk
+/// does. Every file is written uncompressed.
+pub fn space_needed(system: u64, images: u64, copy: bool) -> u64 {
+    let disk = system + images + SLACK;
+    disk + 2 * AUX_SIZE + if copy { disk } else { 0 }
+}
+
+/// Whether the file system `dir` is on, or would be made on (the nearest directory above it
+/// that exists), makes a clone of a file ([`clone_file`]): a probe file of its own there, cloned,
+/// and both removed.
+pub fn makes_clones(dir: &Path) -> bool {
+    let mut d = dir;
+    while !d.exists() {
+        match d.parent() {
+            Some(p) => d = p,
+            None => return false,
+        }
+    }
+    let (probe, clone) = (
+        d.join(".reims-restore-clone-probe"),
+        d.join(".reims-restore-clone-probe.clone"),
+    );
+    let made = std::fs::write(&probe, b"probe").is_ok() && clone_file(&probe, &clone);
+    let _ = std::fs::remove_file(&clone);
+    let _ = std::fs::remove_file(&probe);
+    made
 }
 
 /// The space free to this user on the file system `path` is on, or would be made on: that of
@@ -414,12 +442,18 @@ pub fn free_space(path: &Path) -> Result<u64> {
 }
 
 /// Refuses a restore into `dir` where `free` (the space free there) is short of `need`, saying
-/// how much it needs.
-pub fn check_space(dir: &Path, free: u64, need: u64) -> Result<()> {
+/// how much it needs, and with `copy` that it counts the disk's copy ([`space_needed`]).
+pub fn check_space(dir: &Path, free: u64, need: u64, copy: bool) -> Result<()> {
+    let with = if copy {
+        " (with a copy of the disk it writes, kept to start the VM again from if its first boot \
+         fails, since this file system makes no clones)"
+    } else {
+        ""
+    };
     ensure!(
         free >= need,
-        "the restore needs about {} free in {}, and there are {}: free some space, or restore \
-         onto another disk",
+        "the restore needs about {} free in {}{with}, and there are {}: free some space, or \
+         restore onto another disk",
         gib(need),
         dir.display(),
         gib(free)
@@ -513,7 +547,7 @@ impl Files {
         let f = File::open(&from).context("open the disk")?;
         let m = f.metadata()?;
         let used = crate::sys::allocated_at(&from, &m);
-        check_space(&self.dir, free_space(&self.dir)?, used)?;
+        check_space(&self.dir, free_space(&self.dir)?, used, true)?;
         copy_sparse(&f, 0, m.len(), &to, 0)?;
         Ok(Some(used))
     }
