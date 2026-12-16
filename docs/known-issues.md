@@ -437,6 +437,11 @@ second (seen on macOS 26.7.2). We don't know of a way to turn it off. The guest 
 lists the service as disabled and starts it again. Apple silicon guests don't have this problem:
 their bluetoothd starts once and stays running.
 
+## Bluetooth
+
+With wireless on, a VM can connect to the classic Bluetooth devices your host has paired, as if it
+were your host.
+
 ## A stuck GPU closes the VM when it restarts
 
 When a VM restarts, reims-vgpu first waits for the host's GPU to finish the work the guest gave it
