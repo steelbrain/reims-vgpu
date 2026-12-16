@@ -1,4 +1,7 @@
-use super::{GUEST_CREATE_TO_HOSTS, GUEST_NAMES_NONE, HOST_CREATE_TO_GUESTS, PEERS_FULL};
+use super::{
+    GUEST_CREATE_TO_HOSTS, GUEST_NAMES_HOSTS, GUEST_NAMES_NONE, HOST_CREATE_TO_GUESTS,
+    HOST_NAMES_GUESTS, PEERS_FULL,
+};
 use crate::arbiter::{Arbiter, Config, End, PREEMPTED, Stack};
 use crate::hci;
 use crate::rig::Rig;
@@ -324,4 +327,224 @@ fn a_classic_create_past_the_peers_table_is_refused() {
     assert_eq!(drain(&mut a, End::Guest), vec![refused]);
     assert_eq!(a.count(PEERS_FULL), 1);
     assert_eq!(a.classic.peers.len(), 2);
+}
+
+/// Who sends a packet of a pairing case.
+#[derive(Clone, Copy, Debug)]
+enum By {
+    /// R, an event.
+    R,
+    /// The link's owner, a command.
+    Owner,
+}
+
+/// The H4 bytes of R's event `code` naming `peer` first, then `rest`.
+fn about(code: u8, peer: [u8; 6], rest: &[u8]) -> Vec<u8> {
+    let mut p = peer.to_vec();
+    p.extend_from_slice(rest);
+    event(code, &p)
+}
+
+/// The H4 bytes of a command `opcode` naming `peer` first, then `rest`.
+fn naming(opcode: u16, peer: [u8; 6], rest: &[u8]) -> Vec<u8> {
+    let mut p = peer.to_vec();
+    p.extend_from_slice(rest);
+    command(opcode, &p)
+}
+
+/// The H4 bytes of R's event `code` with a status of success, then `peer`, then `rest`.
+fn with_status(code: u8, peer: [u8; 6], rest: &[u8]) -> Vec<u8> {
+    let mut p = vec![0];
+    p.extend_from_slice(&peer);
+    p.extend_from_slice(rest);
+    event(code, &p)
+}
+
+/// A kind of pairing: its name, and its packets in order, R's events and the link owner's
+/// commands.
+type Case = (&'static str, Vec<(By, Vec<u8>)>);
+
+/// Each kind of pairing on the link to `peer` on `handle`.
+fn pairing_cases(peer: [u8; 6], handle: u16) -> Vec<Case> {
+    let [lo, hi] = handle.to_le_bytes();
+    let features = [0x0b, 0, 0, 0, 0, 0, 0, 0];
+    let io = [0x01, 0x00, 0x03];
+    let passkey = [0x40, 0xe2, 0x01, 0x00];
+    let key = [0x5a; 16];
+    let mut pin = vec![4, b'1', b'2', b'3', b'4'];
+    pin.resize(17, 0);
+    let mut notified = key.to_vec();
+    notified.push(0x04);
+    let notification = about(hci::LINK_KEY_NOTIFICATION, peer, &notified);
+    let complete = with_status(hci::SIMPLE_PAIRING_COMPLETE, peer, &[]);
+    vec![
+        (
+            "IO capability",
+            vec![
+                (By::R, about(hci::REMOTE_HOST_FEATURES, peer, &features)),
+                (By::R, about(hci::IO_CAPABILITY_REQUEST, peer, &[])),
+                (By::Owner, naming(0x042b, peer, &io)),
+                (By::R, about(hci::IO_CAPABILITY_RESPONSE, peer, &io)),
+            ],
+        ),
+        (
+            "confirmation",
+            vec![
+                (By::R, about(hci::USER_CONFIRMATION_REQUEST, peer, &passkey)),
+                (By::Owner, naming(0x042c, peer, &[])),
+            ],
+        ),
+        (
+            "passkey",
+            vec![
+                (By::R, about(hci::USER_PASSKEY_REQUEST, peer, &[])),
+                (By::Owner, naming(0x042e, peer, &passkey)),
+                (By::R, about(hci::USER_PASSKEY_NOTIFICATION, peer, &passkey)),
+                (By::R, about(hci::KEYPRESS_NOTIFICATION, peer, &[0x01])),
+            ],
+        ),
+        (
+            "out of band",
+            vec![
+                (By::R, about(hci::REMOTE_OOB_DATA_REQUEST, peer, &[])),
+                (By::Owner, naming(0x0433, peer, &[])),
+            ],
+        ),
+        (
+            "PIN",
+            vec![
+                (By::R, about(hci::PIN_CODE_REQUEST, peer, &[])),
+                (By::Owner, naming(0x040d, peer, &pin)),
+            ],
+        ),
+        (
+            "link key request",
+            vec![
+                (By::R, about(hci::LINK_KEY_REQUEST, peer, &[])),
+                (By::Owner, naming(0x040b, peer, &key)),
+            ],
+        ),
+        ("link key notification", vec![(By::R, notification)]),
+        ("simple pairing complete", vec![(By::R, complete)]),
+        (
+            "authentication",
+            vec![
+                (By::Owner, command(0x0411, &[lo, hi])),
+                (By::R, event(hci::AUTHENTICATION_COMPLETE, &[0, lo, hi])),
+            ],
+        ),
+        (
+            "encryption",
+            vec![
+                (By::Owner, command(0x0413, &[lo, hi, 1])),
+                (By::R, event(hci::ENCRYPTION_CHANGE, &[0, lo, hi, 1])),
+            ],
+        ),
+    ]
+}
+
+/// The pairing on a classic link follows the link's owner, the stack making its key: R's
+/// pairing events for the guest's link go to the guest alone and the guest's replies and
+/// commands for it reach R, and the same for the host's link and the host.
+#[test]
+fn pairing_events_follow_the_link_owner() {
+    let mut a = guest_linked(HEADSET, 0x0041);
+    a.input(End::Real, &connection_complete(0, 0x0040, SPEAKER));
+    drain(&mut a, End::Host);
+    let links = [
+        (End::Guest, End::Host, HEADSET, 0x0041),
+        (End::Host, End::Guest, SPEAKER, 0x0040),
+    ];
+    for (owner, other, peer, handle) in links {
+        for (case, packets) in pairing_cases(peer, handle) {
+            for (by, packet) in packets {
+                match by {
+                    By::R => {
+                        a.input(End::Real, &packet);
+                        let heard = drain(&mut a, owner);
+                        assert_eq!(heard, vec![packet], "{case}: to {owner:?}");
+                    }
+                    By::Owner => {
+                        a.input(owner, &packet);
+                        let sent = answer_r(&mut a);
+                        assert_eq!(sent, vec![packet], "{case}: from {owner:?}");
+                        assert_eq!(drain(&mut a, owner).len(), 1, "{case}: R's answer");
+                    }
+                }
+                assert!(drain(&mut a, other).is_empty(), "{case}");
+            }
+        }
+    }
+}
+
+/// A pairing reply naming a peer reaches R only from the stack whose link to the peer it is:
+/// the host's for the guest's peer, the guest's for the host's, and the guest's for a peer no
+/// stack has a link to are refused with Unknown Connection Identifier and counted. R's pairing
+/// request about a peer no stack has a link to goes to the host, whose reply reaches R.
+#[test]
+fn a_reply_for_a_peer_a_stack_does_not_own_is_refused() {
+    let mut a = guest_linked(HEADSET, 0x0041);
+    a.input(End::Real, &connection_complete(0, 0x0040, SPEAKER));
+    drain(&mut a, End::Host);
+    let negative = |peer: [u8; 6]| naming(0x040c, peer, &[]);
+    let refused = |peer: [u8; 6]| {
+        let mut returns = vec![hci::UNKNOWN_CONNECTION];
+        returns.extend_from_slice(&peer);
+        hci::command_complete(0x040c, &returns)
+    };
+    a.input(End::Host, &negative(HEADSET));
+    a.input(End::Guest, &negative(SPEAKER));
+    a.input(End::Guest, &negative(KEYBOARD));
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(drain(&mut a, End::Host), vec![refused(HEADSET)]);
+    let heard = drain(&mut a, End::Guest);
+    assert_eq!(heard, vec![refused(SPEAKER), refused(KEYBOARD)]);
+    assert_eq!(a.count(HOST_NAMES_GUESTS), 1);
+    assert_eq!(a.count(GUEST_NAMES_HOSTS), 1);
+    assert_eq!(a.count(GUEST_NAMES_NONE), 1);
+    let request = about(hci::LINK_KEY_REQUEST, KEYBOARD, &[]);
+    a.input(End::Real, &request);
+    assert_eq!(drain(&mut a, End::Host), vec![request]);
+    assert!(drain(&mut a, End::Guest).is_empty());
+    a.input(End::Host, &negative(KEYBOARD));
+    assert_eq!(answer_r(&mut a), vec![negative(KEYBOARD)]);
+}
+
+/// Switch Role names its peer by address: it reaches R only from the stack whose link to the
+/// peer it is, and R's Role Change for the peer goes to that stack alone.
+#[test]
+fn switch_role_by_address_follows_the_link_owner() {
+    let mut a = guest_linked(HEADSET, 0x0041);
+    a.input(End::Real, &connection_complete(0, 0x0040, SPEAKER));
+    drain(&mut a, End::Host);
+    let switch = |peer: [u8; 6]| naming(0x080b, peer, &[0x00]);
+    a.input(End::Host, &switch(HEADSET));
+    a.input(End::Guest, &switch(SPEAKER));
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(drain(&mut a, End::Host), vec![status(0x080b, 0x02)]);
+    assert_eq!(drain(&mut a, End::Guest), vec![status(0x080b, 0x02)]);
+    a.input(End::Guest, &switch(HEADSET));
+    assert_eq!(answer_r(&mut a), vec![switch(HEADSET)]);
+    assert_eq!(drain(&mut a, End::Guest), vec![status(0x080b, 0)]);
+    let changed = |peer: [u8; 6]| with_status(hci::ROLE_CHANGE, peer, &[0x00]);
+    a.input(End::Real, &changed(HEADSET));
+    a.input(End::Real, &changed(SPEAKER));
+    assert_eq!(drain(&mut a, End::Guest), vec![changed(HEADSET)]);
+    assert_eq!(drain(&mut a, End::Host), vec![changed(SPEAKER)]);
+}
+
+/// R's Role Change, Sniff Subrating and Mode Change for the guest's classic link go to the
+/// guest alone: the first by the peer's address, the others by the link's handle.
+#[test]
+fn role_switch_sniff_and_mode_change_on_a_guest_link_go_to_the_guest() {
+    let mut a = guest_linked(HEADSET, 0x0041);
+    let role = with_status(hci::ROLE_CHANGE, HEADSET, &[0x01]);
+    let subrated = [0, 0x41, 0, 0x10, 0, 0x10, 0, 0x20, 0, 0x20, 0];
+    let subrating = event(hci::SNIFF_SUBRATING, &subrated);
+    let mode = event(hci::MODE_CHANGE, &[0, 0x41, 0x00, 0x02, 0x20, 0x00]);
+    for e in [&role, &subrating, &mode] {
+        a.input(End::Real, e);
+    }
+    assert_eq!(drain(&mut a, End::Guest), vec![role, subrating, mode]);
+    assert!(drain(&mut a, End::Host).is_empty());
 }

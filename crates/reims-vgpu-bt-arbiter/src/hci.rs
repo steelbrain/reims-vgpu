@@ -80,6 +80,36 @@ pub const SUPERVISION_TIMEOUT_CHANGED: u8 = 0x38;
 /// The event Enhanced Flush Complete.
 pub const ENHANCED_FLUSH_COMPLETE: u8 = 0x39;
 
+// BR/EDR's events about a peer, each naming its address (volume 4, part E, 7.7): Role Change
+// and Simple Pairing Complete after their status, the rest first.
+
+/// The event Role Change.
+pub const ROLE_CHANGE: u8 = 0x12;
+/// The event PIN Code Request.
+pub const PIN_CODE_REQUEST: u8 = 0x16;
+/// The event Link Key Request.
+pub const LINK_KEY_REQUEST: u8 = 0x17;
+/// The event Link Key Notification.
+pub const LINK_KEY_NOTIFICATION: u8 = 0x18;
+/// The event IO Capability Request.
+pub const IO_CAPABILITY_REQUEST: u8 = 0x31;
+/// The event IO Capability Response.
+pub const IO_CAPABILITY_RESPONSE: u8 = 0x32;
+/// The event User Confirmation Request.
+pub const USER_CONFIRMATION_REQUEST: u8 = 0x33;
+/// The event User Passkey Request.
+pub const USER_PASSKEY_REQUEST: u8 = 0x34;
+/// The event Remote OOB Data Request.
+pub const REMOTE_OOB_DATA_REQUEST: u8 = 0x35;
+/// The event Simple Pairing Complete.
+pub const SIMPLE_PAIRING_COMPLETE: u8 = 0x36;
+/// The event User Passkey Notification.
+pub const USER_PASSKEY_NOTIFICATION: u8 = 0x3b;
+/// The event Keypress Notification.
+pub const KEYPRESS_NOTIFICATION: u8 = 0x3c;
+/// The event Remote Host Supported Features Notification.
+pub const REMOTE_HOST_FEATURES: u8 = 0x3d;
+
 /// The highest valid Connection_Handle: a handle is 12 bits, and 0xF00 to 0xFFF are reserved
 /// (volume 4, part E, 5.4.2).
 pub const MAX_HANDLE: u16 = 0x0eff;

@@ -85,6 +85,17 @@ impl Arbiter {
     /// was.
     pub(super) fn bredr_state_link_closed(&mut self, _handle: u16) {}
 
+    /// Why `stack`'s classic create or accept, `opcode`, is refused before it is queued, where
+    /// R has no room for its link: the status it is answered with and the kind counted. None
+    /// is refused.
+    pub(super) fn bredr_state_link_refusal(
+        &self,
+        _stack: Stack,
+        _opcode: u16,
+    ) -> Option<(u8, &'static str)> {
+        None
+    }
+
     /// Whether `stack` hears `packet`, which the arbiter sends it ([`Arbiter::send`]).
     pub(super) fn mask_allows(&self, stack: Stack, packet: &[u8]) -> bool {
         self.bredr.allows(stack, packet)

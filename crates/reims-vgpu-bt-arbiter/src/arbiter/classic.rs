@@ -16,6 +16,12 @@
 //!   to the peer it is. A peer no stack has one to is the host's, and the guest may name it only
 //!   to create a link to it or to ask its name. The other stack's create toward the peer is
 //!   answered ACL Connection Already Exists, as R answers a create toward a peer it is linked to.
+//! - **Pairing and roles.** R's events naming a peer by its address ([`peer_of`]: the pairing
+//!   requests and their results, Role Change, the remote host's features) go where an event
+//!   naming the peer's link's handle goes: to the stack whose link or pending link to the peer
+//!   it is ([`Arbiter::peer_event_to`]). So the stack making a link makes its key, and the
+//!   replies naming the peer are taken from that stack alone, as every command naming the
+//!   peer is.
 //! - **Accepts.** R's Connection Request goes to the host, and the link its accept makes is the
 //!   host's.
 //!
@@ -24,6 +30,10 @@
 //! ([`Arbiter::link_completed`]). A stack's Reset ends its create: one still waiting ends at
 //! once, unheard, and one on R is cancelled, its completion going to neither stack and a link
 //! it made being forgotten ([`super::reset`]).
+//!
+//! BR/EDR's other modules read the peers table through [`Arbiter::peer_owner`], whose link or
+//! pending link to a peer it is, and [`Arbiter::peer_event_to`], where an event about a peer
+//! goes.
 
 use reims_vgpu_wireless::bluetooth::h4;
 
@@ -70,17 +80,33 @@ const GUEST_NAMES_HOSTS: &str = "a command from G naming a peer of H's, refused"
 const GUEST_NAMES_NONE: &str = "a command from G naming a peer it has no link to, refused";
 
 /// Whether the guest may send `opcode`, one of BR/EDR's naming a peer or a link's handle
-/// ([`crate::classify`]): its creates and their cancels, and the commands on a link of its own
-/// that need no pairing's events nor a synchronous link.
+/// ([`crate::classify`]): its creates and their cancels, the commands on a link of its own
+/// that need no synchronous link, and its replies to the pairing on a link of its own.
 pub(super) fn guest_may(opcode: u16) -> bool {
     matches!(
         opcode,
         CREATE_CONNECTION
             | CREATE_CONNECTION_CANCEL
+            | 0x040b // Link Key Request Reply
+            | 0x040c // Link Key Request Negative Reply
+            | 0x040d // PIN Code Request Reply
+            | 0x040e // PIN Code Request Negative Reply
             | 0x040f // Change Connection Packet Type
+            | 0x0411 // Authentication Requested
+            | 0x0413 // Set Connection Encryption
+            | 0x0415 // Change Connection Link Key
             | 0x041b // Read Remote Supported Features
             | 0x041c // Read Remote Extended Features
             | 0x041f // Read Clock Offset
+            | 0x042b // IO Capability Request Reply
+            | 0x042c // User Confirmation Request Reply
+            | 0x042d // User Confirmation Request Negative Reply
+            | 0x042e // User Passkey Request Reply
+            | 0x042f // User Passkey Request Negative Reply
+            | 0x0430 // Remote OOB Data Request Reply
+            | 0x0433 // Remote OOB Data Request Negative Reply
+            | 0x0434 // IO Capability Request Negative Reply
+            | 0x0445 // Remote OOB Extended Data Request Reply
             | 0x0801 // Hold Mode
             | 0x0803 // Sniff Mode
             | 0x0804 // Exit Sniff Mode
@@ -88,6 +114,7 @@ pub(super) fn guest_may(opcode: u16) -> bool {
             | 0x0806 // Exit Park State
             | 0x0807 // QoS Setup
             | 0x0809 // Role Discovery
+            | 0x080b // Switch Role
             | 0x080c // Read Link Policy Settings
             | 0x080d // Write Link Policy Settings
             | 0x0810 // Flow Specification
@@ -99,6 +126,7 @@ pub(super) fn guest_may(opcode: u16) -> bool {
             | 0x0c37 // Write Link Supervision Timeout
             | 0x0c53 // Refresh Encryption Key
             | 0x0c5f // Enhanced Flush
+            | 0x0c60 // Send Keypress Notification
             | 0x1401 // Read Failed Contact Counter
             | 0x1402 // Reset Failed Contact Counter
             | 0x1403 // Read Link Quality
@@ -179,14 +207,55 @@ fn failed_completion(status: u8, peer: [u8; 6]) -> Vec<u8> {
     h4::event(hci::CONNECTION_COMPLETE, &p)
 }
 
+/// The peer an event of R's is about, where it names one by its address (volume 4, part E,
+/// 7.7: each event's parameters): the pairing on a link to it, its role and its host's
+/// features. Role Change and Simple Pairing Complete give their status first.
+pub(super) fn peer_of(event: &Event) -> Option<[u8; 6]> {
+    let at = match event.code {
+        hci::ROLE_CHANGE | hci::SIMPLE_PAIRING_COMPLETE => 1,
+        hci::PIN_CODE_REQUEST
+        | hci::LINK_KEY_REQUEST
+        | hci::LINK_KEY_NOTIFICATION
+        | hci::IO_CAPABILITY_REQUEST
+        | hci::IO_CAPABILITY_RESPONSE
+        | hci::USER_CONFIRMATION_REQUEST
+        | hci::USER_PASSKEY_REQUEST
+        | hci::REMOTE_OOB_DATA_REQUEST
+        | hci::USER_PASSKEY_NOTIFICATION
+        | hci::KEYPRESS_NOTIFICATION
+        | hci::REMOTE_HOST_FEATURES => 0,
+        _ => return None,
+    };
+    Some(hci::peer_at(&event.params, at))
+}
+
 impl Arbiter {
     /// The stack whose link or pending link to `peer` it is, if any.
     pub(super) fn peer_owner(&self, peer: [u8; 6]) -> Option<Stack> {
         self.classic.peers.get(&peer).map(|p| p.owner)
     }
 
+    /// Where R's event about `peer` goes ([`peer_of`]): to the stack whose link or pending link
+    /// to the peer it is, as an event naming the link's handle goes; to neither where that
+    /// stack's Reset forgot the link or cancelled the create; to the host where no stack has
+    /// one.
+    pub(super) fn peer_event_to(&self, peer: [u8; 6]) -> Option<Stack> {
+        let Some(p) = self.classic.peers.get(&peer) else {
+            return Some(Stack::Host);
+        };
+        match p.link {
+            Link::Linked(handle) => self.to_of(handle),
+            Link::Creating => {
+                let creating = self.classic.creating.as_ref();
+                let cancelled = creating.is_some_and(|k| k.peer == peer && k.reset);
+                (!cancelled).then_some(p.owner)
+            }
+        }
+    }
+
     /// Why `stack`'s `opcode`, naming `peer`, is refused before it is queued, if it is: the
-    /// status it is answered with and the kind counted.
+    /// status it is answered with and the kind counted. A create or accept is also refused
+    /// where a BR/EDR module refuses its link ([`Arbiter::link_refusal`]).
     pub(super) fn peer_refusal(
         &self,
         stack: Stack,
@@ -195,6 +264,11 @@ impl Arbiter {
     ) -> Option<(u8, &'static str)> {
         if stack == Stack::Guest && !super::guest_may_bredr(opcode) {
             return Some((hci::COMMAND_DISALLOWED, HOST_STATE));
+        }
+        if matches!(opcode, CREATE_CONNECTION | ACCEPT_CONNECTION)
+            && let Some(refusal) = self.link_refusal(stack, opcode)
+        {
+            return Some(refusal);
         }
         let owner = self.peer_owner(peer);
         if owner == Some(stack) {

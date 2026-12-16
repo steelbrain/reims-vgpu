@@ -1293,7 +1293,10 @@ impl Arbiter {
                     return;
                 }
                 let handle = handle_of(&event);
-                let to = handle.map_or(Some(Stack::Host), |h| self.to_of(h));
+                let to = match classic::peer_of(&event) {
+                    Some(peer) => self.peer_event_to(peer),
+                    None => handle.map_or(Some(Stack::Host), |h| self.to_of(h)),
+                };
                 if event.code == hci::DISCONNECTION_COMPLETE
                     && hci::u8_at(&event.params, 0) == hci::SUCCESS
                     && let Some(h) = handle
@@ -1466,6 +1469,13 @@ impl Arbiter {
     fn link_closed(&mut self, handle: u16) {
         self.bredr_state_link_closed(handle);
         self.inquiry_link_closed(handle);
+    }
+
+    /// Why `stack`'s classic create or accept, `opcode`, is refused before it is queued, where
+    /// R has no room for its link: the status it is answered with and the kind counted, which
+    /// the caller counts and answers.
+    fn link_refusal(&self, stack: Stack, opcode: u16) -> Option<(u8, &'static str)> {
+        self.bredr_state_link_refusal(stack, opcode)
     }
 }
 
