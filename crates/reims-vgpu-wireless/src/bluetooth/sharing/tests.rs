@@ -371,7 +371,8 @@ fn page_one_answers_the_guests_forwarded_writes() {
 }
 
 /// The guest's reads of the model's claims go to the arbiter, and come back merged: the
-/// model's commands with the shared ones the arbiter's, and the features both have.
+/// model's commands with the shared ones the arbiter's, and the arbiter's page-0 features with
+/// the model's highest page.
 #[test]
 fn the_guests_reads_of_claims_merge_the_models_and_the_arbiters() {
     let a = Arbiter::new();
@@ -402,11 +403,24 @@ fn the_guests_reads_of_claims_merge_the_models_and_the_arbiters() {
     assert_eq!(link.command().0, 0x1003);
     let mut features = vec![0u8; 9];
     features[1] = 0xff;
+    // SCO links with HV2 and HV3 packets (octet 1, bits 3 to 5), which the model's own lack.
+    features[2] = 0x38;
+    assert_eq!(identity::FEATURES[1] & 0x38, 0);
     link.send(&commands::complete(0x1003, &features));
     let got = returns(&take(&d, 6 + 9), 0x1003);
-    let mut want = vec![0u8; 9];
-    want[1] = identity::FEATURES[0];
-    assert_eq!(got, want, "the features both have");
+    assert_eq!(got, features, "the arbiter's features");
+    d.write(&command(0x1004, &[0]));
+    assert_eq!(link.command(), (0x1004, vec![0]));
+    let mut page = vec![0, 0, 2];
+    page.extend_from_slice(&features[1..]);
+    link.send(&commands::complete(0x1004, &page));
+    let got = returns(&take(&d, 6 + 11), 0x1004);
+    let mut want = vec![0, 0, identity::MAX_FEATURE_PAGE];
+    want.extend_from_slice(&features[1..]);
+    assert_eq!(
+        got, want,
+        "page 0 the arbiter's, the highest page the model's"
+    );
 }
 
 /// The guest's SCO data goes to the arbiter, as its ACL data does, and the arbiter's comes back

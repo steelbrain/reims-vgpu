@@ -17,8 +17,9 @@
 //! keys' commands, and the flow control and LE host support the guest sets toward its own
 //! controller. The model answers those itself, as without the arbiter, and the vendor commands
 //! of the guest's bring-up. Its claims are its own where it answers, the arbiter's where the
-//! arbiter does, and the features both have ([`merge`]): the guest's reads of them go to the
-//! arbiter, and its answer is merged with the model's on the way back.
+//! arbiter does, and the link manager's features the arbiter's, as the guest's links are the
+//! host adapter's ([`merge`]): the guest's reads of them go to the arbiter, and its answer is
+//! merged with the model's on the way back.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -168,8 +169,12 @@ pub fn mirrored(opcode: u16) -> bool {
 ///   arbiter tells the guest only of the commands it takes from it, and the model's table lacks
 ///   commands the arbiter answers (LE Create Connection, the extended advertising commands,
 ///   BR/EDR's connections), so the two are not intersected there.
-/// - Read Local Supported Features, and page 0 of Read Local Extended Features: the features both
-///   have. The extended features' other pages are the model's.
+/// - Read Local Supported Features, and page 0 of Read Local Extended Features: the arbiter's
+///   features, BR/EDR's with LE's. The guest's links, its synchronous ones among them, are the
+///   host adapter's, so what they can do is what the arbiter tells the guest the adapter can,
+///   not the model's own features, which have no synchronous links. The extended features'
+///   other pages, and the highest page, are the model's: page 1 is the host features the guest
+///   wrote.
 ///
 /// Any other opcode's answer is the arbiter's.
 pub fn merge(opcode: u16, model: &[u8], theirs: &[u8]) -> Vec<u8> {
@@ -194,17 +199,17 @@ pub fn merge(opcode: u16, model: &[u8], theirs: &[u8]) -> Vec<u8> {
                 *o |= t;
             }
         }
-        0x1003 => and_from(&mut out, theirs, 1),
-        _ if model.get(1) == Some(&0) => and_from(&mut out, theirs, 3),
+        0x1003 => copy_from(&mut out, theirs, 1),
+        _ if model.get(1) == Some(&0) => copy_from(&mut out, theirs, 3),
         _ => {}
     }
     out
 }
 
-/// `out`'s bytes from `at` on, each the AND of itself and `theirs`'s at the same place.
-fn and_from(out: &mut [u8], theirs: &[u8], at: usize) {
+/// `out`'s bytes from `at` on, each `theirs`'s at the same place, 0 past its end.
+fn copy_from(out: &mut [u8], theirs: &[u8], at: usize) {
     for (i, o) in out.iter_mut().enumerate().skip(at) {
-        *o &= theirs.get(i).copied().unwrap_or(0);
+        *o = theirs.get(i).copied().unwrap_or(0);
     }
 }
 
