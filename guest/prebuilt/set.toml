@@ -14,7 +14,7 @@ Arch = "x86_64"
 MinKernel = "20.0.0"
 MaxKernel = ""
 Comment = "Binds and routes the owned guest kexts"
-sha256 = "04a1d44c0c80c20a71f3a662c46b56a1732b8134f095fb2ac57ec790f72baf72"
+sha256 = "1289fc13424080b7e3c7e1b6268131f1ae6495516b46658d07455c8844d88428"
 
 [[kext]]
 BundlePath = "ReimsGraphics.kext"
