@@ -12,8 +12,18 @@
 //!   Key Missing where they differ; without a key it pairs, by secure simple pairing where the
 //!   host turned it on and by PIN otherwise, and the peer keeps the new key in place of any it
 //!   held for that address;
+//! - secure simple pairing confirms the peer by the association model both IO capabilities
+//!   give (Just Works, Numeric Comparison, or Passkey Entry by either side), and its key is an
+//!   authenticated one where the model protects from a man in the middle;
 //! - each reply of the host's names the peer whose step it answers, and a reply no link waits
-//!   for gets Unknown Connection Identifier.
+//!   for gets Unknown Connection Identifier;
+//! - while its connection setup filters (Set Event Filter) stand, a page they name with
+//!   auto-accept connects with no Connection Request, and one none names is refused; its inquiry
+//!   result filters keep the results they name;
+//! - a Remote Name Request pages a peer it has no link to, and times out as a page does;
+//! - the host's role switch and sniff mode are refused toward the role or mode the link has, and
+//!   a peer's own requests for them are taken only where the link's policy enables them;
+//! - encryption goes on only on an authenticated link.
 //!
 //! Its peers ([`Classic`]): an audio sink, a classic keyboard, and a game controller that pairs
 //! only in its pairing mode and clears its keys on entering it. Every page on the air, the
@@ -41,8 +51,12 @@ const INQUIRY_RESULT: u8 = 0x02;
 const CONNECTION_REQUEST: u8 = 0x04;
 /// Authentication Complete.
 const AUTHENTICATION_COMPLETE: u8 = 0x06;
+/// Remote Name Request Complete.
+const REMOTE_NAME_COMPLETE: u8 = 0x07;
 /// Role Change.
 const ROLE_CHANGE: u8 = 0x12;
+/// Mode Change.
+const MODE_CHANGE: u8 = 0x14;
 /// PIN Code Request.
 const PIN_CODE_REQUEST: u8 = 0x16;
 /// Link Key Request.
@@ -59,8 +73,12 @@ const IO_CAPABILITY_REQUEST: u8 = 0x31;
 const IO_CAPABILITY_RESPONSE: u8 = 0x32;
 /// User Confirmation Request.
 const USER_CONFIRMATION_REQUEST: u8 = 0x33;
+/// User Passkey Request.
+const USER_PASSKEY_REQUEST: u8 = 0x34;
 /// Simple Pairing Complete.
 const SIMPLE_PAIRING_COMPLETE: u8 = 0x36;
+/// User Passkey Notification.
+const USER_PASSKEY_NOTIFICATION: u8 = 0x3b;
 
 /// Page Timeout.
 pub const PAGE_TIMEOUT: u8 = 0x04;
@@ -79,6 +97,16 @@ pub const PAIRING_NOT_ALLOWED: u8 = 0x18;
 const ACL: u8 = 0x01;
 /// Accept Connection Request's role that makes the controller the link's central.
 const BECOME_CENTRAL: u8 = 0x00;
+/// Set Event Filter's auto-accept flag that keeps the controller the link's peripheral.
+const AUTO_ACCEPT: u8 = 0x02;
+/// Set Event Filter's auto-accept flag that lets the controller become the link's central.
+const AUTO_ACCEPT_SWITCH: u8 = 0x03;
+/// The link policy bit that enables role switch.
+const SWITCH_POLICY: u16 = 0x0001;
+/// The link policy bit that enables sniff mode.
+const SNIFF_POLICY: u16 = 0x0004;
+/// A remote name's field in Remote Name Request Complete.
+const NAME_FIELD: usize = 248;
 
 /// The general inquiry access code's LAP, 0x9E8B33, in HCI's byte order.
 pub const GIAC: [u8; 3] = [0x33, 0x8b, 0x9e];
@@ -94,6 +122,8 @@ pub const PAGE_ROUNDS: u32 = 4;
 pub const ACCEPT_ROUNDS: u32 = 20;
 /// The numeric value every secure simple pairing shows.
 pub const NUMERIC: u32 = 123_456;
+/// The passkey a peer's user types, or reads from the peer's display, in Passkey Entry.
+pub const PASSKEY: u32 = 654_321;
 /// The authentication requirements a peer answers in its IO capability: general bonding, no
 /// protection from a man in the middle.
 const PEER_AUTH: u8 = 0x04;
@@ -124,6 +154,8 @@ pub struct Classic {
     pub keys: BTreeMap<[u8; 6], [u8; 16]>,
     /// The RSSI it is heard at.
     pub rssi: u8,
+    /// Whether it supports secure connections (P-256 pairing and AES-CCM encryption).
+    pub secure_connections: bool,
 }
 
 impl Classic {
@@ -142,13 +174,16 @@ impl Classic {
             pin: b"0000".to_vec(),
             keys: BTreeMap::new(),
             rssi: 0xc4,
+            secure_connections: false,
         }
     }
 
     /// An audio sink, a headset: class 0x240404 (audio and rendering; audio and video, a
-    /// wearable headset), with no input or output.
+    /// wearable headset), with no input or output, and secure connections.
     pub fn sink(address: [u8; 6]) -> Classic {
-        Classic::new(address, [0x04, 0x04, 0x24], b"sink", 0x03)
+        let mut c = Classic::new(address, [0x04, 0x04, 0x24], b"sink", 0x03);
+        c.secure_connections = true;
+        c
     }
 
     /// A classic keyboard: class 0x000540 (a peripheral, a keyboard), which types a passkey.
@@ -197,6 +232,79 @@ enum Wait {
     Confirm,
     /// PIN Code Request Reply or its Negative Reply.
     Pin,
+    /// User Passkey Request Reply or its Negative Reply.
+    Passkey,
+    /// Nothing of the host's: the peer types the passkey the host shows, by the next round.
+    Typing,
+}
+
+/// How a secure simple pairing confirms the peer, from the host's IO capability and the peer's
+/// (the specification's mapping of IO capabilities to association models).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Association {
+    /// Just Works: a confirmation with no protection from a man in the middle.
+    JustWorks,
+    /// Numeric Comparison: both show the number, and the host confirms it.
+    Numeric,
+    /// Passkey Entry, the host typing the passkey.
+    HostTypes,
+    /// Passkey Entry, the host showing the passkey and the peer typing it.
+    HostShows,
+}
+
+impl Association {
+    /// The model for a host of IO capability `host` and a peer of `peer`.
+    fn of(host: u8, peer: u8) -> Association {
+        match (host, peer) {
+            (0x03, _) | (_, 0x03) => Association::JustWorks,
+            (0x02, _) => Association::HostTypes,
+            (_, 0x02) => Association::HostShows,
+            (0x01, 0x01) => Association::Numeric,
+            _ => Association::JustWorks,
+        }
+    }
+}
+
+/// A Set Event Filter condition: every device, a class of device under a mask, or an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Condition {
+    /// Every device.
+    All,
+    /// A class of device: the bits the mask sets must match; a class of zero matches every
+    /// device.
+    Class { class: [u8; 3], mask: [u8; 3] },
+    /// One address.
+    Address([u8; 6]),
+}
+
+impl Condition {
+    /// The condition of type `kind` whose parameters start `p`, and their length; None for an
+    /// unknown type.
+    fn parse(kind: u8, p: &[u8]) -> Option<(Condition, usize)> {
+        match kind {
+            0x00 => Some((Condition::All, 0)),
+            0x01 => {
+                let class = [u8_at(p, 0), u8_at(p, 1), u8_at(p, 2)];
+                let mask = [u8_at(p, 3), u8_at(p, 4), u8_at(p, 5)];
+                Some((Condition::Class { class, mask }, 6))
+            }
+            0x02 => Some((Condition::Address(addr_at(p, 0)), 6)),
+            _ => None,
+        }
+    }
+
+    /// Whether the peer `c` meets it.
+    fn meets(&self, c: &Classic) -> bool {
+        match *self {
+            Condition::All => true,
+            Condition::Class { class, .. } if class == [0; 3] => true,
+            Condition::Class { class, mask } => {
+                let mut bits = class.into_iter().zip(mask).zip(c.class);
+                bits.all(|((want, m), have)| have & m == want & m)
+            }
+            Condition::Address(a) => a == c.address,
+        }
+    }
 }
 
 /// A link's authentication under way: whether the host asked for it (Authentication Requested),
@@ -205,6 +313,8 @@ enum Wait {
 struct Auth {
     by_host: bool,
     wait: Wait,
+    /// Whether its pairing's association model protects from a man in the middle.
+    mitm: bool,
 }
 
 /// A classic link.
@@ -216,6 +326,10 @@ struct ClassicLink {
     auth: Option<Auth>,
     /// Whether it was authenticated.
     authenticated: bool,
+    /// Its sniff interval while it is in sniff mode.
+    sniff: Option<u16>,
+    /// Its link policy settings.
+    policy: u16,
 }
 
 /// The page under way: the peer, and the rounds it has paged.
@@ -260,6 +374,14 @@ pub(super) struct Bredr {
     links: BTreeMap<u16, ClassicLink>,
     /// The pairings made, which number their keys.
     pairings: u8,
+    /// The connection setup filters, each with its auto-accept flag, in the order set.
+    setup: Vec<(Condition, u8)>,
+    /// The inquiry result filters.
+    inquiry_filters: Vec<Condition>,
+    /// The Remote Name Requests under way, by peer, with the rounds each has paged.
+    names: BTreeMap<[u8; 6], u32>,
+    /// The default link policy settings, which new links take.
+    default_policy: u16,
 }
 
 impl Bredr {
@@ -270,7 +392,7 @@ impl Bredr {
 }
 
 /// The BR/EDR commands the controller answers ([`Virt::classic_command`]).
-const COMMANDS: [u16; 23] = [
+const COMMANDS: [u16; 37] = [
     0x0401, // Inquiry
     0x0402, // Inquiry Cancel
     0x0405, // Create Connection
@@ -282,10 +404,24 @@ const COMMANDS: [u16; 23] = [
     0x040d, // PIN Code Request Reply
     0x040e, // PIN Code Request Negative Reply
     0x0411, // Authentication Requested
+    0x0413, // Set Connection Encryption
+    0x0419, // Remote Name Request
+    0x041a, // Remote Name Request Cancel
     0x042b, // IO Capability Request Reply
     0x042c, // User Confirmation Request Reply
     0x042d, // User Confirmation Request Negative Reply
+    0x042e, // User Passkey Request Reply
+    0x042f, // User Passkey Request Negative Reply
     0x0434, // IO Capability Request Negative Reply
+    0x0803, // Sniff Mode
+    0x0804, // Exit Sniff Mode
+    0x0809, // Role Discovery
+    0x080b, // Switch Role
+    0x080c, // Read Link Policy Settings
+    0x080d, // Write Link Policy Settings
+    0x080e, // Read Default Link Policy Settings
+    0x080f, // Write Default Link Policy Settings
+    0x0c05, // Set Event Filter
     0x0c19, // Read Scan Enable
     0x0c1a, // Write Scan Enable
     0x0c44, // Read Inquiry Mode
@@ -322,12 +458,14 @@ impl Virt {
         self.is_classic(handle) && link.is_some_and(|l| l.authenticated)
     }
 
-    /// The classic peer at `address` pages the controller, as a keyboard reconnecting does: it
-    /// is offered to the host (Connection Request) where the controller's page scan is on and no
-    /// link to it or offer of it stands. Whether it was offered.
+    /// The classic peer at `address` pages the controller, as a keyboard reconnecting does,
+    /// where the controller's page scan is on and no link to it or offer of it stands: with no
+    /// connection setup filter, it is offered to the host (Connection Request); with filters, the
+    /// first that names it decides (auto-accept connects it at once, else it is offered), and a
+    /// page none names is refused. Whether the host heard of it.
     pub fn classic_pages(&mut self, address: [u8; 6]) -> bool {
         self.prune_classic();
-        let Some(class) = self.peer(address).map(|c| c.class) else {
+        let Some(peer) = self.peer(address).cloned() else {
             return false;
         };
         let stands =
@@ -337,6 +475,17 @@ impl Virt {
         }
         let to = self.caps.public;
         self.air.log.push(Frame::Page { from: address, to });
+        let setup = &self.bredr.setup;
+        let flag = setup.iter().find(|(c, _)| c.meets(&peer)).map(|(_, f)| *f);
+        match flag {
+            None if !self.bredr.setup.is_empty() => return false,
+            Some(flag @ (AUTO_ACCEPT | AUTO_ACCEPT_SWITCH)) => {
+                self.auto_accepted(address, flag == AUTO_ACCEPT_SWITCH);
+                return true;
+            }
+            _ => {}
+        }
+        let class = peer.class;
         self.bredr.offered.insert(address, 0);
         let mut p = address.to_vec();
         p.extend_from_slice(&class);
@@ -359,19 +508,53 @@ impl Virt {
         link.auth = Some(Auth {
             by_host: false,
             wait: Wait::Key,
+            mitm: false,
         });
         let peer = link.peer;
         self.event(LINK_KEY_REQUEST, &peer);
         true
     }
 
+    /// The peer on the classic link `handle` asks for sniff mode at `interval`, as an idle
+    /// keyboard does: taken where the link's policy enables sniff mode and the link is active
+    /// (Mode Change), refused with no event else. Whether it was taken.
+    pub fn classic_sniffs(&mut self, handle: u16, interval: u16) -> bool {
+        self.prune_classic();
+        let Some(link) = self.bredr.links.get_mut(&handle) else {
+            return false;
+        };
+        if link.policy & SNIFF_POLICY == 0 || link.sniff.is_some() {
+            return false;
+        }
+        link.sniff = Some(interval);
+        self.event(MODE_CHANGE, &mode_change(handle, Some(interval)));
+        true
+    }
+
+    /// The peer on the classic link `handle` asks to switch roles: taken where the link's policy
+    /// enables role switch (Role Change), refused with no event else. Whether it was taken.
+    pub fn classic_switches(&mut self, handle: u16) -> bool {
+        self.prune_classic();
+        let link = self.bredr.links.get(&handle);
+        let allowed = link.is_some_and(|l| l.policy & SWITCH_POLICY != 0);
+        let Some(link) = self.links.get_mut(&handle).filter(|_| allowed) else {
+            return false;
+        };
+        link.central = !link.central;
+        let (peer, role) = (link.peer, u8::from(!link.central));
+        self.event(ROLE_CHANGE, &role_change(peer, role));
+        true
+    }
+
     /// One round of the BR/EDR radio ([`Virt::tick`]): the page goes on, offered connections
-    /// wait, and the inquiry reports.
+    /// wait, the inquiry reports, name requests go on, and peers type the passkeys the host shows.
     pub(super) fn classic_round(&mut self) {
         self.prune_classic();
         self.page_round();
         self.offer_round();
         self.inquiry_round();
+        self.name_round();
+        self.typing_round();
     }
 
     /// A BR/EDR command ([`takes`]).
@@ -391,7 +574,24 @@ impl Virt {
             0x0408 => self.create_cancel(p),
             0x0409 | 0x040a => self.answer_offer(op, p),
             0x0411 => self.authentication_requested(p),
-            0x040b..=0x040e | 0x042b..=0x042d | 0x0434 => self.pairing_reply(op, p),
+            0x040b..=0x040e | 0x042b..=0x042f | 0x0434 => self.pairing_reply(op, p),
+            0x0413 => self.encryption(p),
+            0x0419 => self.remote_name(p),
+            0x041a => self.remote_name_cancel(p),
+            0x0803 => self.sniff(p),
+            0x0804 => self.exit_sniff(p),
+            0x0809 => self.role_discovery(p),
+            0x080b => self.switch_role(p),
+            0x080c | 0x080d => self.link_policy(op, p),
+            0x080e => {
+                let [lo, hi] = self.bredr.default_policy.to_le_bytes();
+                self.complete(op, &[0, lo, hi]);
+            }
+            0x080f => {
+                self.bredr.default_policy = hci::u16_at(p, 0);
+                self.complete(op, &[0]);
+            }
+            0x0c05 => self.set_event_filter(p),
             0x0c19 => self.complete(op, &[0, self.bredr.scan]),
             0x0c1a => {
                 self.bredr.scan = u8_at(p, 0);
@@ -445,6 +645,8 @@ impl Virt {
             peer,
             auth: None,
             authenticated: false,
+            sniff: None,
+            policy: self.bredr.default_policy,
         };
         self.bredr.links.insert(handle, link);
         handle
@@ -546,6 +748,7 @@ impl Virt {
         link.auth = Some(Auth {
             by_host: true,
             wait: Wait::Key,
+            mitm: false,
         });
         let peer = link.peer;
         self.status(0x0411, 0);
@@ -561,6 +764,7 @@ impl Virt {
             0x040b | 0x040c => Wait::Key,
             0x040d | 0x040e => Wait::Pin,
             0x042b | 0x0434 => Wait::Io,
+            0x042e | 0x042f => Wait::Passkey,
             _ => Wait::Confirm,
         };
         let found = self
@@ -604,11 +808,11 @@ impl Virt {
                 self.authenticated(handle, auth, status);
             }
             0x040c if self.bredr.simple_pairing != 0 => {
-                self.waits(handle, Wait::Io);
+                self.waits(handle, Wait::Io, false);
                 self.soon(IO_CAPABILITY_REQUEST, &peer);
             }
             0x040c => {
-                self.waits(handle, Wait::Pin);
+                self.waits(handle, Wait::Pin, false);
                 self.soon(PIN_CODE_REQUEST, &peer);
             }
             0x042b if !pairable => self.unpaired(handle, auth, peer, PAIRING_NOT_ALLOWED, true),
@@ -616,14 +820,13 @@ impl Virt {
                 let mut r = peer.to_vec();
                 r.extend_from_slice(&[io, 0x00, PEER_AUTH]);
                 self.soon(IO_CAPABILITY_RESPONSE, &r);
-                let mut c = peer.to_vec();
-                c.extend_from_slice(&NUMERIC.to_le_bytes());
-                self.soon(USER_CONFIRMATION_REQUEST, &c);
-                self.waits(handle, Wait::Confirm);
+                self.associate(handle, peer, Association::of(u8_at(p, 6), io));
             }
             0x0434 => self.unpaired(handle, auth, peer, u8_at(p, 6), true),
             0x042c => self.bonded(handle, auth, peer, true),
             0x042d => self.unpaired(handle, auth, peer, AUTHENTICATION_FAILURE, true),
+            0x042e if u32_at(p, 6) == PASSKEY => self.bonded(handle, auth, peer, true),
+            0x042e | 0x042f => self.unpaired(handle, auth, peer, AUTHENTICATION_FAILURE, true),
             0x040d if !pairable => self.unpaired(handle, auth, peer, PAIRING_NOT_ALLOWED, false),
             0x040d if pin_ok => self.bonded(handle, auth, peer, false),
             0x040d => self.unpaired(handle, auth, peer, AUTHENTICATION_FAILURE, false),
@@ -631,11 +834,37 @@ impl Virt {
         }
     }
 
-    /// The link `handle`'s authentication now waits for `wait`.
-    fn waits(&mut self, handle: u16, wait: Wait) {
+    /// The link `handle`'s authentication now waits for `wait`, its pairing's model protecting
+    /// from a man in the middle or not.
+    fn waits(&mut self, handle: u16, wait: Wait, mitm: bool) {
         let link = self.bredr.links.get_mut(&handle);
         if let Some(a) = link.and_then(|l| l.auth.as_mut()) {
             a.wait = wait;
+            a.mitm = mitm;
+        }
+    }
+
+    /// The pairing on `handle` with `peer` takes its association model's step, at the next
+    /// round: a confirmation of the number, the host's passkey to type, or the passkey it shows
+    /// the peer.
+    fn associate(&mut self, handle: u16, peer: [u8; 6], model: Association) {
+        let mut shown = peer.to_vec();
+        match model {
+            Association::JustWorks | Association::Numeric => {
+                shown.extend_from_slice(&NUMERIC.to_le_bytes());
+                self.soon(USER_CONFIRMATION_REQUEST, &shown);
+                let mitm = model == Association::Numeric;
+                self.waits(handle, Wait::Confirm, mitm);
+            }
+            Association::HostTypes => {
+                self.soon(USER_PASSKEY_REQUEST, &peer);
+                self.waits(handle, Wait::Passkey, true);
+            }
+            Association::HostShows => {
+                shown.extend_from_slice(&PASSKEY.to_le_bytes());
+                self.soon(USER_PASSKEY_NOTIFICATION, &shown);
+                self.waits(handle, Wait::Typing, true);
+            }
         }
     }
 
@@ -665,24 +894,31 @@ impl Virt {
 
     /// A pairing with `peer` makes a new key: the peer keeps it for the controller's address, in
     /// place of any it held, and the host is told it (Link Key Notification) with the type the
-    /// pairing made: a combination key by PIN, and an unauthenticated one by secure simple
-    /// pairing, from P-256 where the host turned secure connections on and from P-192 else.
+    /// pairing made: a combination key by PIN; by secure simple pairing, an authenticated key
+    /// where its model protected from a man in the middle and an unauthenticated one else, from
+    /// P-256 where the host's secure connections support and the peer's are both on and from
+    /// P-192 else.
     fn bonded(&mut self, handle: u16, auth: Auth, peer: [u8; 6], simple: bool) {
         self.bredr.pairings = self.bredr.pairings.wrapping_add(1);
         let local = self.caps.public;
         let key = new_key(peer, local, self.bredr.pairings);
+        let mut theirs = false;
         if let Some(c) = self.air.classic.iter_mut().find(|c| c.address == peer) {
             c.keys.insert(local, key);
+            theirs = c.secure_connections;
         }
         if simple {
             let mut r = vec![0];
             r.extend_from_slice(&peer);
             self.soon(SIMPLE_PAIRING_COMPLETE, &r);
         }
-        let kind = match (simple, self.bredr.secure_connections != 0) {
-            (false, _) => 0x00,
-            (true, true) => 0x07,
-            (true, false) => 0x04,
+        let secure = self.bredr.secure_connections != 0 && theirs;
+        let kind = match (simple, auth.mitm, secure) {
+            (false, _, _) => 0x00,
+            (true, false, false) => 0x04,
+            (true, true, false) => 0x05,
+            (true, false, true) => 0x07,
+            (true, true, true) => 0x08,
         };
         let mut n = peer.to_vec();
         n.extend_from_slice(&key);
@@ -732,19 +968,22 @@ impl Virt {
     }
 
     /// The inquiry reports each discoverable peer it has not reported (only those in limited
-    /// discoverable mode for the limited code), up to its limit, and completes once its rounds
-    /// or its responses are done.
+    /// discoverable mode for the limited code, and only those the inquiry result filters name
+    /// where there are any), up to its limit, and completes once its rounds or its responses are
+    /// done.
     fn inquiry_round(&mut self) {
         let Some(mut inquiry) = self.bredr.inquiry.take() else {
             return;
         };
         let limited = inquiry.lap == LIAC;
+        let filters = &self.bredr.inquiry_filters;
         let found: Vec<Classic> = self
             .air
             .classic
             .iter()
             .filter(|c| c.discoverable && !inquiry.reported.contains(&c.address))
             .filter(|c| !limited || c.class[1] & LIMITED != 0)
+            .filter(|c| filters.is_empty() || filters.iter().any(|f| f.meets(c)))
             .cloned()
             .collect();
         let full = |i: &Inquiry| i.limit != 0 && i.reported.len() >= usize::from(i.limit);
@@ -762,6 +1001,236 @@ impl Virt {
         } else {
             self.bredr.inquiry = Some(inquiry);
         }
+    }
+
+    /// The name requests go on: each answers the peer's name where the peer answers pages or a
+    /// link to it stands, and ends in Page Timeout after [`PAGE_ROUNDS`] else.
+    fn name_round(&mut self) {
+        let names: Vec<([u8; 6], u32)> = self.bredr.names.iter().map(|(a, n)| (*a, *n)).collect();
+        for (peer, rounds) in names {
+            let linked = self.classic_link(peer).is_some();
+            let answers = linked || self.peer(peer).is_some_and(|c| c.connectable);
+            let rounds = rounds.saturating_add(1);
+            if answers {
+                let name = self.peer(peer).map(|c| c.name.clone()).unwrap_or_default();
+                self.bredr.names.remove(&peer);
+                self.event(REMOTE_NAME_COMPLETE, &name_complete(0, peer, &name));
+            } else if rounds >= PAGE_ROUNDS {
+                self.bredr.names.remove(&peer);
+                let e = name_complete(PAGE_TIMEOUT, peer, &[]);
+                self.event(REMOTE_NAME_COMPLETE, &e);
+            } else {
+                self.bredr.names.insert(peer, rounds);
+            }
+        }
+    }
+
+    /// The peers typing the passkey the host shows finish: each pairing makes its key.
+    fn typing_round(&mut self) {
+        let typing: Vec<(u16, Auth, [u8; 6])> = self
+            .bredr
+            .links
+            .iter()
+            .filter_map(|(h, l)| Some((*h, l.auth?, l.peer)))
+            .filter(|(_, a, _)| a.wait == Wait::Typing)
+            .collect();
+        for (handle, auth, peer) in typing {
+            self.bonded(handle, auth, peer, true);
+        }
+    }
+
+    /// The peer at `address` is connected with no Connection Request, its page auto-accepted:
+    /// the controller its peripheral, or its central after a Role Change where `central`.
+    fn auto_accepted(&mut self, address: [u8; 6], central: bool) {
+        let handle = self.classic_opened(address, central);
+        if central {
+            self.event(ROLE_CHANGE, &role_change(address, BECOME_CENTRAL));
+        }
+        let e = connection_complete(0, handle, address);
+        self.event(hci::CONNECTION_COMPLETE, &e);
+    }
+
+    /// Set Event Filter: clears every filter, or adds an inquiry result filter or a connection
+    /// setup filter; an unknown filter or condition type, or an auto-accept flag outside 0x01 to
+    /// 0x03, gets Invalid HCI Command Parameters.
+    fn set_event_filter(&mut self, p: &[u8]) {
+        let rest = p.get(2..).unwrap_or(&[]);
+        let condition = Condition::parse(u8_at(p, 1), rest);
+        let status = match (u8_at(p, 0), condition) {
+            (0x00, _) => {
+                self.bredr.inquiry_filters.clear();
+                self.bredr.setup.clear();
+                0
+            }
+            (0x01, Some((c, _))) => {
+                self.bredr.inquiry_filters.push(c);
+                0
+            }
+            (0x02, Some((c, len))) => match u8_at(rest, len) {
+                flag @ 0x01..=0x03 => {
+                    self.bredr.setup.push((c, flag));
+                    0
+                }
+                _ => hci::INVALID_PARAMETERS,
+            },
+            _ => hci::INVALID_PARAMETERS,
+        };
+        self.complete(0x0c05, &[status]);
+    }
+
+    /// Remote Name Request: refused while one to the peer runs; else it pages the peer where no
+    /// link to it stands, and the name comes from the next round ([`Virt::name_round`]).
+    fn remote_name(&mut self, p: &[u8]) {
+        let peer = addr_at(p, 0);
+        if self.bredr.names.contains_key(&peer) {
+            self.status(0x0419, hci::COMMAND_DISALLOWED);
+            return;
+        }
+        if self.classic_link(peer).is_none() {
+            let from = self.caps.public;
+            self.air.log.push(Frame::Page { from, to: peer });
+        }
+        self.bredr.names.insert(peer, 0);
+        self.status(0x0419, 0);
+    }
+
+    /// Remote Name Request Cancel: the request to the peer ends, and its Remote Name Request
+    /// Complete says Unknown Connection Identifier; with none to the peer, the cancel gets
+    /// Unknown Connection Identifier itself, as Create Connection Cancel's does.
+    fn remote_name_cancel(&mut self, p: &[u8]) {
+        let peer = addr_at(p, 0);
+        let pending = self.bredr.names.remove(&peer).is_some();
+        let status = if pending { 0 } else { hci::UNKNOWN_CONNECTION };
+        let mut r = vec![status];
+        r.extend_from_slice(&peer);
+        self.complete(0x041a, &r);
+        if pending {
+            let e = name_complete(hci::UNKNOWN_CONNECTION, peer, &[]);
+            self.event(REMOTE_NAME_COMPLETE, &e);
+        }
+    }
+
+    /// Switch Role: on the classic link to the peer, toward the role it does not have, the role
+    /// changes at the next round (Role Change); toward the role it has, Command Disallowed.
+    fn switch_role(&mut self, p: &[u8]) {
+        let peer = addr_at(p, 0);
+        let role = u8_at(p, 6);
+        let Some(handle) = self.classic_link(peer) else {
+            self.status(0x080b, hci::UNKNOWN_CONNECTION);
+            return;
+        };
+        let Some(link) = self.links.get_mut(&handle).filter(|_| role <= 1) else {
+            self.status(0x080b, hci::INVALID_PARAMETERS);
+            return;
+        };
+        let central = role == BECOME_CENTRAL;
+        if link.central == central {
+            self.status(0x080b, hci::COMMAND_DISALLOWED);
+            return;
+        }
+        link.central = central;
+        self.status(0x080b, 0);
+        self.soon(ROLE_CHANGE, &role_change(peer, role));
+    }
+
+    /// Role Discovery: the classic link's role, 0x00 central and 0x01 peripheral.
+    fn role_discovery(&mut self, p: &[u8]) {
+        let handle = hci::handle_at(p, 0);
+        let [lo, hi] = handle.to_le_bytes();
+        let link = self.links.get(&handle).filter(|_| self.bredr.has(handle));
+        match link.map(|l| u8::from(!l.central)) {
+            Some(role) => self.complete(0x0809, &[0, lo, hi, role]),
+            None => self.complete(0x0809, &[hci::UNKNOWN_CONNECTION, lo, hi, 0]),
+        }
+    }
+
+    /// Read or Write Link Policy Settings of a classic link.
+    fn link_policy(&mut self, op: u16, p: &[u8]) {
+        let handle = hci::handle_at(p, 0);
+        let [lo, hi] = handle.to_le_bytes();
+        let Some(link) = self.bredr.links.get_mut(&handle) else {
+            let mut r = vec![hci::UNKNOWN_CONNECTION, lo, hi];
+            if op == 0x080c {
+                r.extend_from_slice(&[0, 0]);
+            }
+            self.complete(op, &r);
+            return;
+        };
+        if op == 0x080d {
+            link.policy = hci::u16_at(p, 2);
+            self.complete(op, &[0, lo, hi]);
+        } else {
+            let [a, b] = link.policy.to_le_bytes();
+            self.complete(op, &[0, lo, hi, a, b]);
+        }
+    }
+
+    /// Sniff Mode: on an active classic link, with a sniff interval range whose minimum is not
+    /// zero nor above its maximum, the link goes to sniff mode at its maximum interval at the
+    /// next round (Mode Change); a link already in sniff mode gets Command Disallowed.
+    fn sniff(&mut self, p: &[u8]) {
+        let handle = hci::handle_at(p, 0);
+        let (max, min) = (hci::u16_at(p, 2), hci::u16_at(p, 4));
+        let status = match self.bredr.links.get_mut(&handle) {
+            None => hci::UNKNOWN_CONNECTION,
+            Some(l) if l.sniff.is_some() => hci::COMMAND_DISALLOWED,
+            Some(_) if min == 0 || min > max => hci::INVALID_PARAMETERS,
+            Some(l) => {
+                l.sniff = Some(max);
+                0
+            }
+        };
+        self.status(0x0803, status);
+        if status == 0 {
+            self.soon(MODE_CHANGE, &mode_change(handle, Some(max)));
+        }
+    }
+
+    /// Exit Sniff Mode: a classic link in sniff mode goes back to active mode at the next round
+    /// (Mode Change); an active one gets Command Disallowed.
+    fn exit_sniff(&mut self, p: &[u8]) {
+        let handle = hci::handle_at(p, 0);
+        let status = match self.bredr.links.get_mut(&handle) {
+            None => hci::UNKNOWN_CONNECTION,
+            Some(l) if l.sniff.is_none() => hci::COMMAND_DISALLOWED,
+            Some(l) => {
+                l.sniff = None;
+                0
+            }
+        };
+        self.status(0x0804, status);
+        if status == 0 {
+            self.soon(MODE_CHANGE, &mode_change(handle, None));
+        }
+    }
+
+    /// Set Connection Encryption: on an authenticated classic link, encryption goes on or off at
+    /// the next round (Encryption Change), on with AES-CCM where the host's secure connections
+    /// support and the peer's are both on and with E0 else; a link not authenticated gets Command
+    /// Disallowed.
+    fn encryption(&mut self, p: &[u8]) {
+        let handle = hci::handle_at(p, 0);
+        let on = u8_at(p, 2);
+        let link = self.bredr.links.get(&handle).copied();
+        let status = match link {
+            None => hci::UNKNOWN_CONNECTION,
+            Some(_) if on > 1 => hci::INVALID_PARAMETERS,
+            Some(l) if !l.authenticated => hci::COMMAND_DISALLOWED,
+            Some(_) => 0,
+        };
+        self.status(0x0413, status);
+        let Some(l) = link.filter(|_| status == 0) else {
+            return;
+        };
+        let theirs = self.peer(l.peer).is_some_and(|c| c.secure_connections);
+        let secure = self.bredr.secure_connections != 0 && theirs;
+        let kind = match (on, secure) {
+            (0, _) => 0x00,
+            (_, true) => 0x02,
+            (_, false) => 0x01,
+        };
+        let [lo, hi] = handle.to_le_bytes();
+        self.soon(hci::ENCRYPTION_CHANGE, &[0, lo, hi, kind]);
     }
 
     /// An inquiry's result for the peer `c`, in the form Write Inquiry Mode asked for: its code
@@ -797,6 +1266,41 @@ fn connection_complete(status: u8, handle: u16, peer: [u8; 6]) -> Vec<u8> {
     p.extend_from_slice(&peer);
     p.extend_from_slice(&[ACL, 0x00]);
     p
+}
+
+/// The parameters of a Remote Name Request Complete: the name, then zeros to its field's end.
+fn name_complete(status: u8, peer: [u8; 6], name: &[u8]) -> Vec<u8> {
+    let mut p = vec![status];
+    p.extend_from_slice(&peer);
+    p.extend(name.iter().take(NAME_FIELD));
+    p.resize(NAME_FIELD.saturating_add(7), 0);
+    p
+}
+
+/// The parameters of a successful Role Change to `role` on the link to `peer`.
+fn role_change(peer: [u8; 6], role: u8) -> Vec<u8> {
+    let mut p = vec![0];
+    p.extend_from_slice(&peer);
+    p.push(role);
+    p
+}
+
+/// The parameters of a successful Mode Change of link `handle`: to sniff mode at its interval,
+/// or to active mode.
+fn mode_change(handle: u16, sniff: Option<u16>) -> Vec<u8> {
+    let [lo, hi] = handle.to_le_bytes();
+    let [a, b] = sniff.unwrap_or(0).to_le_bytes();
+    let mode = if sniff.is_some() { 0x02 } else { 0x00 };
+    vec![0, lo, hi, mode, a, b]
+}
+
+/// The little-endian u32 at `at` of `p`, zeros past its end.
+fn u32_at(p: &[u8], at: usize) -> u32 {
+    let mut b = [0u8; 4];
+    for (i, o) in b.iter_mut().enumerate() {
+        *o = u8_at(p, i.saturating_add(at));
+    }
+    u32::from_le_bytes(b)
 }
 
 /// The address at `at` of `p`, zeros past its end.

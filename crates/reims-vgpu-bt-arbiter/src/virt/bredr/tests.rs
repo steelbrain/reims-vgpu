@@ -6,9 +6,10 @@ use super::{
     ACCEPT_ROUNDS, ACCEPT_TIMEOUT, ALREADY_EXISTS, AUTHENTICATION_COMPLETE, AUTHENTICATION_FAILURE,
     CONNECTION_REQUEST, Classic, EXTENDED_INQUIRY_RESULT, GIAC, INQUIRY_COMPLETE, INQUIRY_RESULT,
     INQUIRY_RESULT_RSSI, IO_CAPABILITY_REQUEST, IO_CAPABILITY_RESPONSE, KEY_MISSING, LIAC,
-    LINK_KEY_NOTIFICATION, LINK_KEY_REQUEST, NUMERIC, PAGE_ROUNDS, PAGE_TIMEOUT,
-    PAIRING_NOT_ALLOWED, PIN_CODE_REQUEST, ROLE_CHANGE, SIMPLE_PAIRING_COMPLETE,
-    USER_CONFIRMATION_REQUEST,
+    LINK_KEY_NOTIFICATION, LINK_KEY_REQUEST, MODE_CHANGE, NUMERIC, PAGE_ROUNDS, PAGE_TIMEOUT,
+    PAIRING_NOT_ALLOWED, PASSKEY, PIN_CODE_REQUEST, REMOTE_NAME_COMPLETE, ROLE_CHANGE,
+    SIMPLE_PAIRING_COMPLETE, USER_CONFIRMATION_REQUEST, USER_PASSKEY_NOTIFICATION,
+    USER_PASSKEY_REQUEST,
 };
 use crate::arbiter::Stack;
 use crate::hci::{self, Command, Event};
@@ -620,4 +621,289 @@ fn the_hosts_classic_create_pages_through_the_arbiter() {
     assert!(rig.events(Stack::Guest).is_empty());
     assert!(rig.r.is_classic(0x0040));
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// A peer's page that R's connection setup filter names with auto-accept connects with no
+/// Connection Request, R the peripheral, or the central after a Role Change where the filter lets
+/// the role switch; while filters stand, a page none names is refused, and once they are cleared
+/// a page is offered again; a filter of an unknown type, condition or flag is refused.
+#[test]
+fn virt_auto_accepts_a_page_its_event_filter_names() {
+    let peers = vec![
+        Classic::keyboard(KEYBOARD),
+        Classic::sink(SINK),
+        Classic::controller(PAD),
+    ];
+    let mut r = virt(peers);
+    assert_eq!(ask(&mut r, 0x0c1a, &[0x02]), vec![0]);
+    let mut by_address = vec![0x02, 0x02];
+    by_address.extend_from_slice(&KEYBOARD);
+    by_address.push(0x02);
+    assert_eq!(ask(&mut r, 0x0c05, &by_address), vec![0]);
+    assert!(r.classic_pages(KEYBOARD));
+    assert_eq!(drain(&mut r), vec![completion(0, 0x0040, KEYBOARD)]);
+    assert!(!r.links[&0x0040].central);
+    assert!(!r.classic_pages(SINK), "no filter names it");
+    assert!(drain(&mut r).is_empty());
+    assert_eq!(r.air.log.len(), 2);
+    assert_eq!(ask(&mut r, 0x0c05, &[0x02, 0x00, 0x03]), vec![0]);
+    assert!(r.classic_pages(PAD));
+    let mut change = done(0, PAD);
+    change.push(0x00);
+    let events = vec![ev(ROLE_CHANGE, &change), completion(0, 0x0041, PAD)];
+    assert_eq!(drain(&mut r), events);
+    assert!(r.links[&0x0041].central);
+    assert_eq!(ask(&mut r, 0x0c05, &[0x00]), vec![0]);
+    assert!(r.classic_pages(SINK));
+    assert_eq!(drain(&mut r)[0].code, CONNECTION_REQUEST);
+    let invalid = vec![hci::INVALID_PARAMETERS];
+    assert_eq!(ask(&mut r, 0x0c05, &[0x03]), invalid);
+    assert_eq!(ask(&mut r, 0x0c05, &[0x02, 0x00, 0x04]), invalid);
+    assert_eq!(ask(&mut r, 0x0c05, &[0x02, 0x03, 0x01]), invalid);
+}
+
+/// R's inquiry result filters keep the results their conditions name, a class under a mask or
+/// an address; with none, every discoverable peer is reported.
+#[test]
+fn virt_filters_inquiry_results_by_its_event_filter() {
+    let mut sink = Classic::sink(SINK);
+    sink.discoverable = true;
+    let mut keyboard = Classic::keyboard(KEYBOARD);
+    keyboard.discoverable = true;
+    let mut r = virt(vec![sink, keyboard]);
+    // The first byte of each address an inquiry of one round reports.
+    let reported = |r: &mut Virt| {
+        assert_eq!(ask(r, 0x0401, &inquiry(GIAC, 1, 0)), vec![0]);
+        let events = round(r);
+        assert_eq!(events.last(), Some(&ev(INQUIRY_COMPLETE, &[0])));
+        let results = events.iter().filter(|e| e.code == INQUIRY_RESULT);
+        results.map(|e| e.params[1]).collect::<Vec<_>>()
+    };
+    assert_eq!(reported(&mut r), vec![SINK[0], KEYBOARD[0]]);
+    let by_class = [0x01, 0x01, 0x40, 0x05, 0x00, 0xff, 0x1f, 0x00];
+    assert_eq!(ask(&mut r, 0x0c05, &by_class), vec![0]);
+    assert_eq!(reported(&mut r), vec![KEYBOARD[0]]);
+    assert_eq!(ask(&mut r, 0x0c05, &[0x00]), vec![0]);
+    let mut by_address = vec![0x01, 0x02];
+    by_address.extend_from_slice(&SINK);
+    assert_eq!(ask(&mut r, 0x0c05, &by_address), vec![0]);
+    assert_eq!(reported(&mut r), vec![SINK[0]]);
+}
+
+/// R's Remote Name Request pages a peer it has no link to and answers its name at the next
+/// round, or Page Timeout after the page's rounds where the peer does not answer; a second
+/// request to the peer while one runs gets Command Disallowed, and a cancel ends a request with
+/// Unknown Connection Identifier.
+#[test]
+fn virt_answers_remote_name_requests() {
+    let mut r = virt(vec![Classic::sink(SINK)]);
+    let request = |peer: [u8; 6]| {
+        let mut p = peer.to_vec();
+        p.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        p
+    };
+    let named = |status: u8, peer: [u8; 6], name: &[u8]| {
+        let mut p = done(status, peer);
+        p.extend_from_slice(name);
+        p.resize(255, 0);
+        ev(REMOTE_NAME_COMPLETE, &p)
+    };
+    assert_eq!(ask(&mut r, 0x0419, &request(SINK)), vec![0]);
+    let disallowed = vec![hci::COMMAND_DISALLOWED];
+    assert_eq!(ask(&mut r, 0x0419, &request(SINK)), disallowed);
+    let page = Frame::Page {
+        from: public(),
+        to: SINK,
+    };
+    assert_eq!(r.air.log, vec![page]);
+    assert_eq!(round(&mut r), vec![named(0, SINK, b"sink")]);
+    assert_eq!(ask(&mut r, 0x0419, &request(PAD)), vec![0]);
+    for _ in 1..PAGE_ROUNDS {
+        assert!(round(&mut r).is_empty());
+    }
+    assert_eq!(round(&mut r), vec![named(PAGE_TIMEOUT, PAD, &[])]);
+    assert_eq!(ask(&mut r, 0x0419, &request(PAD)), vec![0]);
+    let (got, events) = send(&mut r, 0x041a, &PAD);
+    assert_eq!(got, done(0, PAD));
+    assert_eq!(events, vec![named(hci::UNKNOWN_CONNECTION, PAD, &[])]);
+    assert!(round(&mut r).is_empty());
+    let unknown = done(hci::UNKNOWN_CONNECTION, PAD);
+    assert_eq!(ask(&mut r, 0x041a, &PAD), unknown);
+    let handle = connect(&mut r, SINK);
+    let pages = r.air.log.len();
+    assert_eq!(ask(&mut r, 0x0419, &request(SINK)), vec![0]);
+    assert_eq!(r.air.log.len(), pages, "no page over a link");
+    assert_eq!(round(&mut r), vec![named(0, SINK, b"sink")]);
+    assert!(r.is_classic(handle));
+}
+
+/// The host's Switch Role changes the classic link's role at the next round (Role Change), and
+/// Role Discovery answers it; a switch to the role the link has gets Command Disallowed, one
+/// toward a peer with no link Unknown Connection Identifier, and an unknown role Invalid HCI
+/// Command Parameters.
+#[test]
+fn virt_switches_roles_on_the_hosts_command() {
+    let mut r = virt(vec![Classic::sink(SINK)]);
+    let handle = connect(&mut r, SINK);
+    let [lo, hi] = handle.to_le_bytes();
+    assert_eq!(ask(&mut r, 0x0809, &[lo, hi]), vec![0, lo, hi, 0x00]);
+    assert_eq!(ask(&mut r, 0x080b, &respond(SINK, 0x01)), vec![0]);
+    let mut change = done(0, SINK);
+    change.push(0x01);
+    assert_eq!(round(&mut r), vec![ev(ROLE_CHANGE, &change)]);
+    assert_eq!(ask(&mut r, 0x0809, &[lo, hi]), vec![0, lo, hi, 0x01]);
+    let disallowed = vec![hci::COMMAND_DISALLOWED];
+    assert_eq!(ask(&mut r, 0x080b, &respond(SINK, 0x01)), disallowed);
+    let unknown = vec![hci::UNKNOWN_CONNECTION];
+    assert_eq!(ask(&mut r, 0x080b, &respond(PAD, 0x00)), unknown);
+    let invalid = vec![hci::INVALID_PARAMETERS];
+    assert_eq!(ask(&mut r, 0x080b, &respond(SINK, 0x02)), invalid);
+    let none = vec![hci::UNKNOWN_CONNECTION, 0x41, 0x00, 0];
+    assert_eq!(ask(&mut r, 0x0809, &[0x41, 0x00]), none);
+}
+
+/// The host's Sniff Mode puts a classic link in sniff mode at its maximum interval at the next
+/// round (Mode Change), and Exit Sniff Mode takes it back to active mode, each refused where the
+/// link is in that mode already; an empty interval range gets Invalid HCI Command Parameters. A
+/// peer's own sniff or role switch request is taken only where the link's policy enables it, and
+/// a new link takes the default policy.
+#[test]
+fn virt_sniffs_on_the_hosts_command_and_the_peers_by_link_policy() {
+    let mut r = virt(vec![Classic::keyboard(KEYBOARD), Classic::sink(SINK)]);
+    let handle = connect(&mut r, KEYBOARD);
+    let [lo, hi] = handle.to_le_bytes();
+    let sniff = |max: u16, min: u16| {
+        let mut p = vec![lo, hi];
+        for v in [max, min, 4, 1] {
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        p
+    };
+    let mode = |m: u8, interval: u16| {
+        let [a, b] = interval.to_le_bytes();
+        ev(MODE_CHANGE, &[0, lo, hi, m, a, b])
+    };
+    assert_eq!(ask(&mut r, 0x0803, &sniff(0x0320, 0x0010)), vec![0]);
+    assert_eq!(round(&mut r), vec![mode(0x02, 0x0320)]);
+    let disallowed = vec![hci::COMMAND_DISALLOWED];
+    assert_eq!(ask(&mut r, 0x0803, &sniff(0x0320, 0x0010)), disallowed);
+    assert_eq!(ask(&mut r, 0x0804, &[lo, hi]), vec![0]);
+    assert_eq!(round(&mut r), vec![mode(0x00, 0)]);
+    assert_eq!(ask(&mut r, 0x0804, &[lo, hi]), disallowed);
+    let invalid = vec![hci::INVALID_PARAMETERS];
+    assert_eq!(ask(&mut r, 0x0803, &sniff(0x0010, 0x0320)), invalid);
+    assert!(!r.classic_sniffs(handle, 0x0320), "its policy is none");
+    assert!(!r.classic_switches(handle));
+    let written = vec![0, lo, hi];
+    assert_eq!(ask(&mut r, 0x080d, &[lo, hi, 0x05, 0x00]), written);
+    let policy = vec![0, lo, hi, 0x05, 0x00];
+    assert_eq!(ask(&mut r, 0x080c, &[lo, hi]), policy);
+    assert!(r.classic_sniffs(handle, 0x0320));
+    assert_eq!(drain(&mut r), vec![mode(0x02, 0x0320)]);
+    assert!(r.classic_switches(handle));
+    let mut change = done(0, KEYBOARD);
+    change.push(0x01);
+    assert_eq!(drain(&mut r), vec![ev(ROLE_CHANGE, &change)]);
+    assert_eq!(ask(&mut r, 0x080f, &[0x04, 0x00]), vec![0]);
+    assert_eq!(ask(&mut r, 0x080e, &[]), vec![0, 0x04, 0x00]);
+    let second = connect(&mut r, SINK);
+    let [lo, hi] = second.to_le_bytes();
+    let policy = vec![0, lo, hi, 0x04, 0x00];
+    assert_eq!(ask(&mut r, 0x080c, &[lo, hi]), policy);
+}
+
+/// Set Connection Encryption needs an authenticated classic link: on one, encryption goes on at
+/// the next round, with AES-CCM where the host's and the peer's secure connections support are
+/// both on and with E0 else, and goes off again; on a link not authenticated it gets Command
+/// Disallowed.
+#[test]
+fn virt_encrypts_only_an_authenticated_link() {
+    let ours = public();
+    let mut sink = Classic::sink(SINK);
+    sink.keys.insert(ours, KEY);
+    let mut keyboard = Classic::keyboard(KEYBOARD);
+    keyboard.keys.insert(ours, KEY);
+    let mut r = virt(vec![sink, keyboard]);
+    assert_eq!(ask(&mut r, 0x0c7a, &[1]), vec![0]);
+    for (peer, kind) in [(SINK, 0x02), (KEYBOARD, 0x01)] {
+        let handle = connect(&mut r, peer);
+        let [lo, hi] = handle.to_le_bytes();
+        let disallowed = vec![hci::COMMAND_DISALLOWED];
+        assert_eq!(ask(&mut r, 0x0413, &[lo, hi, 1]), disallowed);
+        assert_eq!(authenticate(&mut r, handle, peer, KEY), 0);
+        assert_eq!(ask(&mut r, 0x0413, &[lo, hi, 1]), vec![0]);
+        let on = ev(hci::ENCRYPTION_CHANGE, &[0, lo, hi, kind]);
+        assert_eq!(round(&mut r), vec![on]);
+        assert_eq!(ask(&mut r, 0x0413, &[lo, hi, 0]), vec![0]);
+        let off = ev(hci::ENCRYPTION_CHANGE, &[0, lo, hi, 0]);
+        assert_eq!(round(&mut r), vec![off]);
+    }
+    let unknown = vec![hci::UNKNOWN_CONNECTION];
+    assert_eq!(ask(&mut r, 0x0413, &[0x50, 0x00, 1]), unknown);
+}
+
+/// Secure simple pairing takes its association model from the host's IO capability and the
+/// peer's: a host that types, against a keyboard, gets User Passkey Request and pairs only with
+/// the passkey the keyboard's user types; a host that shows, against a keyboard, gets User
+/// Passkey Notification and pairs once the keyboard has typed it; both make an authenticated
+/// key, and a peer with no input or output pairs by Just Works with an unauthenticated one.
+#[test]
+fn virt_pairs_by_passkey_as_the_io_capabilities_ask() {
+    let mut r = virt(vec![Classic::keyboard(KEYBOARD), Classic::sink(SINK)]);
+    assert_eq!(ask(&mut r, 0x0c56, &[1]), vec![0]);
+    let handle = connect(&mut r, KEYBOARD);
+    let [lo, hi] = handle.to_le_bytes();
+    // The steps up to the host's IO capability `io`, checked: the events after R's response.
+    let to_io = |r: &mut Virt, io: u8| {
+        assert_eq!(ask(r, 0x0411, &[lo, hi]), vec![0]);
+        assert_eq!(round(r), vec![ev(LINK_KEY_REQUEST, &KEYBOARD)]);
+        assert_eq!(ask(r, 0x040c, &KEYBOARD), done(0, KEYBOARD));
+        assert_eq!(round(r), vec![ev(IO_CAPABILITY_REQUEST, &KEYBOARD)]);
+        let mut reply = KEYBOARD.to_vec();
+        reply.extend_from_slice(&[io, 0x00, 0x03]);
+        assert_eq!(ask(r, 0x042b, &reply), done(0, KEYBOARD));
+        let events = round(r);
+        let mut response = KEYBOARD.to_vec();
+        response.extend_from_slice(&[0x02, 0x00, 0x04]);
+        assert_eq!(events[0], ev(IO_CAPABILITY_RESPONSE, &response));
+        events[1..].to_vec()
+    };
+    let passkey = |value: u32| {
+        let mut p = KEYBOARD.to_vec();
+        p.extend_from_slice(&value.to_le_bytes());
+        p
+    };
+    let asked = vec![ev(USER_PASSKEY_REQUEST, &KEYBOARD)];
+    let refused = done(AUTHENTICATION_FAILURE, KEYBOARD);
+    let failed = vec![
+        ev(SIMPLE_PAIRING_COMPLETE, &refused),
+        authenticated(AUTHENTICATION_FAILURE, handle),
+    ];
+    assert_eq!(to_io(&mut r, 0x02), asked);
+    let wrong = passkey(PASSKEY ^ 1);
+    assert_eq!(ask(&mut r, 0x042e, &wrong), done(0, KEYBOARD));
+    assert_eq!(round(&mut r), failed);
+    assert_eq!(to_io(&mut r, 0x02), asked);
+    assert_eq!(ask(&mut r, 0x042f, &KEYBOARD), done(0, KEYBOARD));
+    assert_eq!(round(&mut r), failed);
+    assert_eq!(to_io(&mut r, 0x02), asked);
+    let right = passkey(PASSKEY);
+    assert_eq!(ask(&mut r, 0x042e, &right), done(0, KEYBOARD));
+    let paired = ev(SIMPLE_PAIRING_COMPLETE, &done(0, KEYBOARD));
+    let events = round(&mut r);
+    assert_eq!(events.len(), 3, "{events:02x?}");
+    assert_eq!(events[0], paired);
+    assert_eq!(events[1].params[22], 0x05, "an authenticated P-192 key");
+    assert_eq!(events[2], authenticated(0, handle));
+    let mut shown = KEYBOARD.to_vec();
+    shown.extend_from_slice(&PASSKEY.to_le_bytes());
+    let notified = vec![ev(USER_PASSKEY_NOTIFICATION, &shown)];
+    assert_eq!(to_io(&mut r, 0x01), notified);
+    let events = round(&mut r);
+    assert_eq!(events.len(), 3, "{events:02x?}");
+    assert_eq!(events[0], paired);
+    assert_eq!(events[1].params[22], 0x05);
+    assert_eq!(events[2], authenticated(0, handle));
+    let sink = connect(&mut r, SINK);
+    pair(&mut r, sink, SINK, 0x04);
 }
