@@ -102,11 +102,22 @@ fn main() -> Result<()> {
             ecid,
         } => restore(ipsw, dir, disk_gib, ecid),
         Command::FinishEacs { dir } => {
-            reims_restore::pipeline::finish_eacs(&dir)?;
-            println!(
-                "{} is ready for its next boot, to Setup Assistant",
-                dir.display()
-            );
+            use reims_restore::pipeline::Finish;
+            match reims_restore::pipeline::finish_eacs(&dir)? {
+                Finish::Ready => println!(
+                    "{} is ready for its next boot, to Setup Assistant",
+                    dir.display()
+                ),
+                Finish::FirstBootLeft => println!(
+                    "{}'s first boot is still to run: boot it once, until macOS has made its Data \
+                     volume and reset, then finish",
+                    dir.display()
+                ),
+                Finish::BootAgain(why) => println!(
+                    "{why}. Boot it once more, until macOS has made its Data volume and reset, \
+                     then finish again"
+                ),
+            }
             Ok(())
         }
         Command::Download { version, cache } => download(&version, cache),

@@ -360,9 +360,18 @@ Data out and has the first boot make it, by EACS:
 - The restore keeps the iBoot system container's partition as it wrote it (`isc.pre-eacs`,
   sparse) and the auxiliary storage (`aux.pre-eacs`). `pipeline::finish_eacs`, after that boot,
   writes the partition back and puts the two NVRAM entries back into each bank, keeping what the
-  guest wrote (the ean storage's keys among it), then removes the copies. It refuses while the
-  ean storage holds only `aptk`. The next boot unwraps the D-key, unlocks Data (boot mode
-  `_autounlock`) and goes to Setup Assistant **[measured]**.
+  guest wrote (the ean storage's keys among it), then removes the copies. The next boot unwraps
+  the D-key, unlocks Data (boot mode `_autounlock`) and goes to Setup Assistant **[measured]**.
+- While the ean storage holds only `aptk`, no boot has made the keys yet. Where EACS's request
+  is still on Preboot and the restore's macOS LocalPolicy in iSCPreboot (named for NVRAM's
+  second policy nonce in `aux.pre-eacs`), the first boot is still to run, and `finish_eacs`
+  changes nothing. Where either is gone, a first boot was cut short (a power-off or a crash
+  between EACS's deletions and its reset), and no boot could ready the VM: each would stop in
+  Ambrosia without the policy, or run no EACS without the request. So `finish_eacs` puts the VM
+  back as the restore left it, as after a failed first boot (below), and counts the boot in
+  `eacs-tries`; so it does after one that made the keys and deleted the request but left no Data
+  volume of the group. What goes is only what that boot wrote: its unfinished Data volume, its
+  NVRAM and ean storage writes and its logs, as the guest had not reached Setup Assistant.
 - `mobile_obliterator` clears `/<G>/` in Preboot item by item, the request's `var` among them,
   and stops at the first item it can't delete. A 27.2.1 (26B131) first boot under TCG on an
   x86-64 Linux host failed to delete `PreLoginData`, which that boot had made ("Operation not
@@ -370,7 +379,7 @@ Data out and has the first boot make it, by EACS:
   reset ("EACS completed with warnings"); the next boot ran EACS again from the request and
   deleted the LocalPolicy `finish_eacs` had put back. That second run's deletion of
   `PreLoginData` succeeded and it removed the request **[measured, 2026-12-02]**. So
-  `finish_eacs` first reads Preboot for the request (`pipeline::eacs_request_left`): where it is
+  `finish_eacs` first reads Preboot for the request (`pipeline::Main`): where it is
   left, it puts the partition and the nonces back as usual but keeps the copies, counts the boot
   in `eacs-again` and asks for one more first boot, then finishes after it; after 3 boots that
   leave it, it asks for a new restore.
