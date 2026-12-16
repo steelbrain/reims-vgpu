@@ -88,7 +88,8 @@ pub struct Spec {
     pub gpu: Gpu,
     pub logs: bool,
     pub audio: bool,
-    /// Its network card: on unless said off (an offline installer installs best without one).
+    /// Its network card: on unless said off (an offline installer installs best without one). Off,
+    /// an arm64 VM keeps its card, on no backend (`qemu::nic`).
     pub network: bool,
     pub ssh_port: Option<u16>,
     /// The host ports forwarded into the guest over user networking ([`Forward`]).

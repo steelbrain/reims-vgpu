@@ -3978,6 +3978,41 @@ form's known gap: it is built and unit-tested here, and run only by its
 contributor, on the M1 Pro above; no lab host is an arm64 Linux host, and its
 speed is not measured by us.
 
+### arm64 guests: the network card
+
+An arm64 VM's network card is one `virtio-net-pci` without an option ROM
+(`romfile=`), on the user networking an x86-64 VM's card has ("x86-64 macOS
+guests: user networking and the ports forwarded into it", above). With
+networking off the VM keeps the card, on no backend at all (`nic` in
+`qemu.rs`): there is no `-netdev`, so QEMU drops what the guest sends on it
+and gives it nothing (`net/net.c`, a NIC without a peer), and warns `nic
+net0 has no peer` in the VM's log as it starts; `-nic none` keeps QEMU's
+default NIC on user networking off the machine. An x86-64 VM with
+networking off still has no card: whether an x86-64 macOS guest needs one to
+start its display, as arm64 macOS 27.3 does (below), is **unmeasured**, and
+the card is not given there.
+
+macOS needs the card to start its display. **Measured** 2026-12-16 on the M3
+Max under HVF, on a VM of macOS 27.3 (26C62) that reims-ctl restored and
+finished with networking off, while such a VM got no card at all:
+- the kernel's `IOTimeSyncClockManager` (`com.apple.iokit.IOTimeSyncFamily`),
+  which takes the clock identity it serves from an Ethernet interface, found
+  none and never registered, so `clocksyncd` waited for it and never
+  answered on `com.apple.timesync.expositor`;
+- WindowServer's start blocked in a synchronous call to that service
+  (`CAWindowServer`'s display sync manager, through `TSSyncEntityManager`, in
+  a spindump the guest took), and UserEventAgent, loginwindow and powerd
+  blocked behind WindowServer: the screen kept the boot logo, and Setup
+  Assistant never ran;
+- a VM of the same release booted with a card on user networking registered
+  the clock manager on `en0`, its window server checked in with powerd 2 s
+  later, and Setup Assistant logged 20 s after that;
+- the first VM's disk, booted again with its card on no backend, registered
+  the clock manager on the card, its window server checked in with powerd
+  1.3 s later and launchd started Setup Assistant's agents, and the screen
+  showed Setup Assistant's welcome by 65 s after QEMU's start and its
+  Language pane by 187 s.
+
 ### arm64 guests: the device on Ambrosia
 
 `firmware/ambrosia` is the device's driver module for Ambrosia

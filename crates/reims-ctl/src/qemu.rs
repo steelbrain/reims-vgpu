@@ -15,7 +15,8 @@
 //! - user networking with virtio-net, an optional SSH port forward, and the host ports it
 //!   forwards into the guest ([`crate::vm::Forward`]); with networking off,
 //!   `-nic none`, without which QEMU gives the machine its default NIC on user networking (on
-//!   q35 an e1000e in the first free slot, 1, where the root port's address is);
+//!   q35 an e1000e in the first free slot, 1, where the root port's address is), and on
+//!   vmapple the VM's card still, on no backend ([`nic`]);
 //! - two virtio sound devices on the host's audio backend, which x86-64 macOS's AppleVirtIOSound
 //!   drives (docs/qemu.md, "x86-64 macOS guests: audio"): one with an output stream alone, since
 //!   the Media Source players of Apple's browser fail without an output device, and one with an
@@ -806,16 +807,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-device",
         "vmapple-virtio-blk-pci,variant=root,drive=root",
     ]);
-    if c.network.enabled {
-        push(&["-netdev", &netdev(vm)]);
-        push(&[
-            "-device",
-            &format!(
-                "virtio-net-pci,netdev=net0,id=net0,mac={},romfile=",
-                c.network.mac
-            ),
-        ]);
-    }
+    let card = nic(vm);
+    push(&card.iter().map(String::as_str).collect::<Vec<_>>());
     push(&[
         "-device",
         &format!(
@@ -853,6 +846,30 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         ),
     ]);
     Ok(())
+}
+
+/// An arm64 VM's network card, virtio-net with the VM's MAC and no option ROM, at the same place
+/// in the command line whether networking is on or off, so the guest finds it at the same address
+/// either way. With networking on, the card is on user networking ([`netdev`]). With networking
+/// off it is on no backend at all: QEMU drops what the guest sends on it and gives it nothing
+/// (`net/net.c`, a NIC without a peer), and warns of the card as it starts; `-nic none`
+/// ([`common`]) keeps QEMU's default NIC on user networking off the machine. macOS needs the card
+/// to start its display: arm64 macOS 27.3's time-sync clock manager takes its identity from an
+/// Ethernet interface, and with none its window server never starts (docs/qemu.md, "arm64
+/// guests: the network card").
+fn nic(vm: &Vm) -> Vec<String> {
+    let c = &vm.config;
+    let mut a: Vec<String> = Vec::new();
+    let mut peer = "";
+    if c.network.enabled {
+        a.push("-netdev".to_string());
+        a.push(netdev(vm));
+        peer = "netdev=net0,";
+    }
+    let mac = &c.network.mac;
+    a.push("-device".to_string());
+    a.push(format!("virtio-net-pci,{peer}id=net0,mac={mac},romfile="));
+    a
 }
 
 fn netdev(vm: &Vm) -> String {
@@ -988,6 +1005,8 @@ pub fn opens_window(vm: &Vm, ctx: &Ctx) -> bool {
 fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let c = &vm.config;
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
+    // With networking off, no default NIC; an arm64 VM keeps its own card, on no backend
+    // ([`nic`]).
     if !c.network.enabled {
         push(&["-nic", "none"]);
     }
@@ -1520,7 +1539,18 @@ pub(crate) mod tests {
         vm.config.network.enabled = false;
         let inv = invocation(&vm, &arm64_ctx(mac())).unwrap();
         assert!(has(&inv.args, &["-nic", "none"]));
-        assert!(!inv.args.iter().any(|a| a.starts_with("virtio-net-pci")));
+        assert!(
+            has(
+                &inv.args,
+                &[
+                    "-device",
+                    "virtio-net-pci,id=net0,mac=52:54:00:aa:bb:cc,romfile="
+                ]
+            ),
+            "{:?}",
+            inv.args
+        );
+        assert!(!inv.args.iter().any(|a| a == "-netdev"));
 
         let mut svga = arm64_vm();
         svga.config.graphics = Some(Graphics::VmwareSvga);
@@ -2240,6 +2270,49 @@ pub(crate) mod tests {
         assert!(!a.iter().any(|x| x == "-netdev" || x.contains("net-pci")));
         let a = invocation(&q35_vm(), &ctx(linux())).unwrap().args;
         assert!(!a.iter().any(|x| x == "-nic"));
+    }
+
+    /// With networking off nothing in a VM's command line reaches the host or its network,
+    /// whatever SSH port and forwards the VM keeps for when it is on, on every profile and host:
+    /// no netdev, no `-net`, no `-nic` but `none` and no option naming a netdev or a forward. An
+    /// arm64 VM keeps one card, virtio-net, on no backend; an x86-64 VM has none.
+    #[test]
+    fn network_off_reaches_nothing() {
+        let windows = Host {
+            os: Os::Windows,
+            arch: Arch::X86_64,
+        };
+        let mut q35 = q35_vm();
+        let mut arm = arm64_vm();
+        for vm in [&mut q35, &mut arm] {
+            vm.config.network.enabled = false;
+            vm.config.network.ssh_port = Some(2326);
+            vm.config.network.forwards = vec![
+                Forward::parse("tcp:0.0.0.0:1445-:445").unwrap(),
+                Forward::parse("udp:127.0.0.1:5353-:5353").unwrap(),
+            ];
+        }
+        for (vm, cx, cards) in [
+            (&q35, ctx(linux()), 0),
+            (&q35, ctx(windows), 0),
+            (&arm, arm64_ctx(mac()), 1),
+            (&arm, arm64_ctx(linux()), 1),
+            (&arm, arm64_ctx(windows), 1),
+        ] {
+            let a = invocation(vm, &cx).unwrap().args;
+            for (i, x) in a.iter().enumerate() {
+                assert!(x != "-netdev" && x != "-net", "{x} in {a:?}");
+                for s in ["netdev=", "hostfwd", "guestfwd"] {
+                    assert!(!x.contains(s), "{x} in {a:?}");
+                }
+                if x == "-nic" {
+                    assert_eq!(a[i + 1], "none", "{a:?}");
+                }
+            }
+            assert!(has(&a, &["-nic", "none"]), "{a:?}");
+            let n = a.iter().filter(|x| x.contains("net-pci")).count();
+            assert_eq!(n, cards, "{a:?}");
+        }
     }
 
     /// The forwards a VM was given reach its user networking after the SSH forward, on

@@ -957,7 +957,8 @@ pub struct CreateArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub audio: Option<bool>,
     /// Its network card (user-mode NAT); --network false makes it with none, as an offline
-    /// installer's install is best done
+    /// installer's install is best done. An arm64 VM with networking off still has a card,
+    /// connected to nothing: macOS needs one to start its display
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub network: Option<bool>,
     /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none
