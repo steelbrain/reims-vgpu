@@ -88,9 +88,23 @@ fn event(code: u8, params: &[u8]) -> Vec<u8> {
     .h4()
 }
 
-/// Every packet waiting for `end`.
+thread_local! {
+    /// Every packet the guest heard through [`drain`] in this test's thread.
+    static HEARD: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Every packet waiting for `end`; the guest's are also kept, for [`guest_heard`].
 fn drain(a: &mut Arbiter, end: End) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| a.next_packet(end)).collect()
+    let packets: Vec<Vec<u8>> = std::iter::from_fn(|| a.next_packet(end)).collect();
+    if end == End::Guest {
+        HEARD.with_borrow_mut(|h| h.extend(packets.iter().cloned()));
+    }
+    packets
+}
+
+/// Every packet the guest heard through [`drain`] in this test's thread.
+fn guest_heard() -> Vec<Vec<u8>> {
+    HEARD.with_borrow(Vec::clone)
 }
 
 /// The opcode of an H4 command packet.
@@ -860,4 +874,48 @@ fn a_given_keys_notification_comes_ahead_of_the_encryption_change() {
     let given = key_notification(HEADSET, GUEST_KEY, 0x05);
     assert_eq!(drain(&mut a, End::Host), vec![given, on]);
     assert!(a.records().shared(GUEST, HEADSET).is_some());
+}
+
+/// No byte string of a key the host uses ever reaches the guest, on any path such a key takes
+/// through the arbiter:
+/// - the probe: H's Link Key Request Reply with its key is the arbiter's, answered to H;
+/// - the bridge: H's key goes to R in place of the guest's Negative Reply, and the guest hears
+///   a stand-in's Link Key Notification;
+/// - the swap: the guest's reply with the stand-in goes to R with the key in its place, and the
+///   guest hears R's answer, which carries no key;
+/// - the host's own pairing: R's Link Key Notification of H's new key on the host's link goes
+///   to H alone, and the stand-in names that key from then on, its notification not given again;
+/// - the peer's own new key on a bridged link: kept in the service, not passed to the guest;
+/// - the host's link given the shared key: H's own reply, the arbiter's to R and the key's
+///   notification go to R and H alone;
+/// - the stored keys: the guest's Read Stored Link Key is refused, and R is not asked.
+#[test]
+fn a_guest_never_receives_bytes_of_a_host_key() {
+    let mut a = under_mgmt();
+    bridged(&mut a, HEADSET, 0x0042);
+    link_ends(&mut a, 0x0042);
+    stand_in_used(&mut a, HEADSET, 0x0043, Some(HOST_KEY));
+    link_ends(&mut a, 0x0043);
+    host_link(&mut a, HEADSET, 0x0044);
+    a.input(End::Real, &key_notification(HEADSET, NEW_HOST_KEY, 0x05));
+    link_ends(&mut a, 0x0044);
+    stand_in_used(&mut a, HEADSET, 0x0045, Some(NEW_HOST_KEY));
+    a.input(End::Real, &key_notification(HEADSET, PEER_KEY, 0x04));
+    link_ends(&mut a, 0x0045);
+    host_asked(&mut a, HEADSET, 0x0046);
+    a.input(End::Host, &key_reply(HEADSET, NEW_HOST_KEY));
+    assert_eq!(answer_r(&mut a), vec![key_reply(HEADSET, PEER_KEY)]);
+    a.input(End::Real, &authentication_complete(0, 0x0046));
+    link_ends(&mut a, 0x0046);
+    a.input(End::Guest, &naming(0x0c0d, HEADSET, &[0x00]));
+    assert!(a.next_packet(End::Real).is_none(), "R is not asked");
+    assert_eq!(drain(&mut a, End::Guest).len(), 1);
+    let heard = guest_heard();
+    assert!(heard.len() > 10, "{} packets", heard.len());
+    for key in [HOST_KEY, NEW_HOST_KEY, PEER_KEY] {
+        for packet in &heard {
+            let carries = packet.windows(16).any(|w| w == key);
+            assert!(!carries, "{packet:02x?}");
+        }
+    }
 }
