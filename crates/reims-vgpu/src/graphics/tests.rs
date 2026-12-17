@@ -10664,6 +10664,27 @@ fn a_presented_surface_s_block_waits_for_the_display() {
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
 }
 
+/// A release of the block under the surface the display shows is answered with no present after
+/// it: an answer the guest waits for never waits for something only the guest can cause next. With
+/// no window the present is answered as it is shown; the guest then destroys the texture and its
+/// buffer, releases the block and presents nothing more, as a compositor that lets go of a still
+/// frame's surface does
+#[test]
+fn a_shown_block_s_release_is_answered_with_no_present_after_it() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (mut guest, _ring) = surface_and_queue(&device);
+    let status = answered(&device, &mut guest, present_surface(0x77));
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), Some(64));
+
+    guest.send(&device, object_destroy(obj(1, 3)));
+    guest.send(&device, object_destroy(obj(1, 2)));
+    guest.send(&device, block_release(1, BLOCK, 0x1_0000));
+    let release = guest.seqno;
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+}
+
 /// The host's read of the display holds a presented surface's block while its draw reads it, and
 /// a release of the block that waits for that hold alone is answered once the draw has finished,
 /// raising the control vector on a thread the header names for the raise, never inside the read
