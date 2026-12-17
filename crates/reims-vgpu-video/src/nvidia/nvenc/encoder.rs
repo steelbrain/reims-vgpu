@@ -1517,6 +1517,11 @@ pub(crate) mod tests {
 
     /// Each enhancement picture is a disposable P picture even when the
     /// guest changes the quantizer between it and the preceding reference.
+    /// The type each access unit answers is the one planned, and its slices
+    /// say the same: an IDR picture's are I slices with `frame_num` 0 after
+    /// the parameter sets, and a P picture's are P slices, `nal_ref_idc` 0
+    /// where it is disposable, whose `frame_num` is one past the last
+    /// reference's (H.264 7.4.3, frames with no gaps).
     #[test]
     #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
     fn interactive_h264_keeps_only_the_base_layer_as_references()
@@ -1547,6 +1552,10 @@ pub(crate) mod tests {
             };
             let mut encoder = NvencEncoder::new_interactive(Arc::clone(&gpu), &params)?;
             let mut sets = (Vec::new(), Vec::new());
+            let mut slice_sets = (Vec::new(), Vec::new());
+            let mut reference_frame_num = 0;
+            let mut references = 0;
+            let mut after_disposable = None;
             for index in 0..16 {
                 let disposable = index % 2 == 1;
                 encoder.set_disposable(disposable);
@@ -1570,6 +1579,50 @@ pub(crate) mod tests {
                     _ => PictureType::Predicted,
                 };
                 assert_eq!(packet.picture_type, expected, "{profile:?} frame {index}");
+                let what = format!("{profile:?} frame {index}");
+                let idr = expected == PictureType::Idr;
+                let (kind, frame_num) = if idr {
+                    (crate::codec::h264::slice::SliceType::I, 0)
+                } else {
+                    (
+                        crate::codec::h264::slice::SliceType::P,
+                        reference_frame_num + 1,
+                    )
+                };
+                if disposable {
+                    println!(
+                        "LOCK {what}: a P picture nothing predicts from; the lock answers {:?}",
+                        encoder.lock_types.borrow().last()
+                    );
+                }
+                let units = crate::codec::encode::nal::split_annex_b(&packet.data);
+                let parameter_sets = units.iter().any(|unit| matches!(unit[0] & 0x1f, 7 | 8));
+                assert_eq!(parameter_sets, idr, "{what}: parameter sets");
+                let slices = h264_slices_of(&packet.data, &mut slice_sets)?;
+                assert!(!slices.is_empty(), "{what}");
+                for slice in &slices {
+                    assert_eq!(slice.idr, idr, "{what}");
+                    assert_eq!(slice.nal_ref_idc > 0, !disposable, "{what}");
+                    assert_eq!(slice.slice_type, kind, "{what}");
+                    assert_eq!(slice.frame_num, frame_num, "{what}");
+                    if !idr && !disposable {
+                        let entries = usize::from(slice.num_ref_idx_l0_active_minus1) + 1;
+                        assert!(slice.list_modifications[0].is_empty(), "{what}");
+                        assert!(entries <= references, "{what}");
+                    }
+                }
+                if disposable {
+                    after_disposable = Some(frame_num);
+                } else {
+                    if idr {
+                        references = 0;
+                    } else if let Some(skipped) = after_disposable {
+                        assert_eq!(frame_num, skipped, "{what}");
+                    }
+                    after_disposable = None;
+                    reference_frame_num = frame_num;
+                    references += 1;
+                }
             }
             assert!(encoder.flush()?.is_empty());
         }
