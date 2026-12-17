@@ -10664,23 +10664,53 @@ fn a_presented_surface_s_block_waits_for_the_display() {
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
 }
 
-/// A release of the block under the surface the display shows is answered with no present after
-/// it: an answer the guest waits for never waits for something only the guest can cause next. With
-/// no window the present is answered as it is shown; the guest then destroys the texture and its
-/// buffer, releases the block and presents nothing more, as a compositor that lets go of a still
-/// frame's surface does
+/// A release of a cached surface's block whose texture the display shows is answered with no
+/// present after it. The guest's CPU locks of a cached surface, and its next block in place, wait
+/// for that release's answer, so an answer that waited for a later present would wait for
+/// something only the guest can cause next. With no window the present is answered as it is
+/// shown; the guest then destroys the texture and its buffer, releases the block and presents
+/// nothing more
 #[test]
-fn a_shown_block_s_release_is_answered_with_no_present_after_it() {
-    let raised = Arc::new(AtomicU32::new(0));
-    let (device, _platform) = headless_on(&raised);
-    let (mut guest, _ring) = surface_and_queue(&device);
+fn a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
+    let features =
+        u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE) | pages_16k_here();
+    let (device, _platform, _ram, page) = surface_device_taking(8, features);
+    let mut guest = Guest::new(&device);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, resource_id_chunk(1, 0));
+    let mut pages = surface_pages(&device, page, &[(1, 2)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_CACHED,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(&device, pages);
+    let pages_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
+    assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
+    device.control.decoder().flush_surfaces();
+    assert!(
+        device.control.decoder().caches().has(SURFACE_BLOCK),
+        "the block has a device cache"
+    );
+    guest.send(&device, buffer_over_surface_pages(obj(1, 2), 2 * page));
+    guest.send(
+        &device,
+        texture_from_iosurface(obj(1, 3), 1, obj(1, 2), 0x77, 32, RGFX_SURFACE_NO_WRITERS),
+    );
+    assert!(
+        objects_become(&device, 2),
+        "the buffer and the texture made"
+    );
     let status = answered(&device, &mut guest, present_surface(0x77));
     assert_eq!(status, RGFX_STATUS_OK);
-    assert_eq!(shown_width(&device), Some(64));
+    assert_eq!(shown_width(&device), Some(32));
 
     guest.send(&device, object_destroy(obj(1, 3)));
     guest.send(&device, object_destroy(obj(1, 2)));
-    guest.send(&device, block_release(1, BLOCK, 0x1_0000));
+    guest.send(&device, block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     let release = guest.seqno;
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
 }
