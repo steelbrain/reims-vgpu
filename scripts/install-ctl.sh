@@ -209,9 +209,12 @@ fi
 # without a crypto library QEMU has no AES, which vmapple's AES engine needs (a
 # macOS guest uses it as it mounts its root volume), and refuses to start an
 # arm64 VM. It is enabled by name, so that configure stops where it is
-# missing, as are libusb (usb-host, USB passthrough) and SPICE (-spice, a
-# display a SPICE client connects to): configure leaves out an optional
-# feature whose library it does not find, saying nothing. On Linux, the VNC
+# missing, as are libusb (usb-host, USB passthrough), SPICE (-spice, a
+# display a SPICE client connects to) and, on Linux and Windows, zstd:
+# configure leaves out an optional feature whose library it does not find,
+# saying nothing, and a QEMU without zstd refuses to open a qcow2 whose
+# header names zstd compression: a user's disk that create --disk takes can
+# be one, and compact keeps an image's compression type. On Linux, the VNC
 # server's JPEG encoding is disabled by name: Debian's GTK headers pull in
 # libjpeg, whose library there, libjpeg.so.62, Ubuntu's main archive and Arch
 # do not have (theirs is libjpeg.so.8), so a release archive built on Debian
@@ -222,7 +225,7 @@ case "$OS/$ARCH" in
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --enable-gtk
       --enable-slirp --enable-libusb --enable-spice --enable-gnutls
-      --disable-vnc-jpeg)
+      --enable-zstd --disable-vnc-jpeg)
     ;;
   MINGW*/x86_64 | MSYS*/x86_64)
     [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
@@ -242,7 +245,7 @@ case "$OS/$ARCH" in
     # none of the packages below provides.
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-whpx --enable-spice-protocol --enable-spice --disable-sdl --enable-gtk
-      --enable-slirp --enable-libusb --enable-usb-redir --enable-gnutls --disable-guest-agent
+      --enable-slirp --enable-libusb --enable-usb-redir --enable-gnutls --enable-zstd --disable-guest-agent
       --extra-cflags=-Wno-pragma-pack --bindir=bin)
     ;;
   Darwin/arm64)
@@ -281,7 +284,7 @@ case "$OS/$ARCH" in
     PLATFORM=linux-arm64
     QEMU_TARGETS=(aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --disable-gtk --enable-slirp
-      --enable-libusb --enable-gnutls --disable-vnc-jpeg)
+      --enable-libusb --enable-gnutls --enable-zstd --disable-vnc-jpeg)
     ;;
   *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux, and Linux and Windows on x86-64; this is $OS on $ARCH" ;;
 esac
@@ -500,27 +503,28 @@ fi
 # for SDL3's video, which it builds from source), and QEMU (glib, pixman, libslirp; GTK 3 for
 # its own window, which a VM on VMware SVGA shows its display in; pipewire,
 # pulse and ALSA for its audio backends; libusb for USB passthrough; the
-# SPICE server for -spice; gnutls for the arm64 VMs' AES; bzip2 unpacks its
-# firmware); clang, which builds reims-ctl's driver module for Ambrosia, the
-# arm64 VMs' firmware; and vulkan-tools, whose vulkaninfo reims-ctl report runs
-# for a bug report's zip (the same name on Debian and Ubuntu, Fedora and Arch).
+# SPICE server for -spice; gnutls for the arm64 VMs' AES; zstd for qcow2's
+# zstd compression; bzip2 unpacks its firmware); clang, which builds
+# reims-ctl's driver module for Ambrosia, the arm64 VMs' firmware; and
+# vulkan-tools, whose vulkaninfo reims-ctl report runs for a bug report's zip
+# (the same name on Debian and Ubuntu, Fedora and Arch).
 # A new x86-64 VM's OVMF comes from reims-util, with its OpenCore image.
 apt_pkgs=(build-essential git curl ca-certificates pkg-config python3 python3-venv ninja-build
   flex bison bzip2 cmake binutils clang libglib2.0-dev libpixman-1-dev libslirp-dev
   zlib1g-dev libfdt-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libusb-1.0-0-dev
-  libspice-server-dev libgnutls28-dev libvulkan1 vulkan-tools
+  libspice-server-dev libgnutls28-dev libzstd-dev libvulkan1 vulkan-tools
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev
   libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin libdecor-0-dev
   libegl-dev libgl-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev libgtk-3-dev)
 pacman_pkgs=(base-devel git curl python ninja pkgconf flex bison bzip2 cmake clang
-  glib2 pixman libslirp zlib dtc pipewire libpulse alsa-lib libusb spice gnutls vulkan-icd-loader vulkan-tools
+  glib2 pixman libslirp zlib dtc pipewire libpulse alsa-lib libusb spice gnutls zstd vulkan-icd-loader vulkan-tools
   libx11 libxext libxrandr libxcursor libxi libxfixes libxss libxtst libxkbcommon
   wayland libdecor mesa libdrm dbus systemd-libs gtk3)
 # Fedora's names for the same, each checked as rpm -q --whatprovides finds it.
 dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 ninja-build
   flex bison bzip2 cmake binutils clang glib2-devel pixman-devel libslirp-devel
   zlib-devel libfdt-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel libusb1-devel
-  spice-server-devel gnutls-devel vulkan-loader vulkan-tools
+  spice-server-devel gnutls-devel libzstd-devel vulkan-loader vulkan-tools
   libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXi-devel libXfixes-devel
   libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel libdecor-devel
   libglvnd-devel libdrm-devel mesa-libgbm-devel dbus-devel systemd-devel gtk3-devel)
