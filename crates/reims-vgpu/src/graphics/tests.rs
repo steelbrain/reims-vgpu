@@ -10801,16 +10801,18 @@ fn release_cached_surface(
     guest.seqno
 }
 
-/// The fake object of the texture display 0 shows, and of the display's view of it, made as a
-/// window's draw makes it ([`ShownView::of`]); `None` for the scanout.
+/// The fake object of the texture display 0 shows, and the display's view of it, made as a
+/// window's draw makes it ([`ShownView::of`]), by a weak reference: a view's object keeps its
+/// parent's handle while it lives (as a Metal view retains its parent), so a test that held the
+/// view's object would hold the texture with it. `None` for the scanout.
 fn shown_objects(
     device: &GraphicsDevice<FakePlatform>,
 ) -> Option<(
     Arc<reims_vgpu_vulkan::core::testkit::objects::FakeObj>,
-    Arc<reims_vgpu_vulkan::core::testkit::objects::FakeObj>,
+    std::sync::Weak<reims_vgpu_vulkan::core::testkit::objects::FakeObj>,
 )> {
     let (texture, view, hold) = device.control.presented[0].shown()?;
-    let made = Arc::clone(view.of(&texture).expect("the display's view").obj());
+    let made = Arc::downgrade(view.of(&texture).expect("the display's view").obj());
     let shown = Arc::clone(texture.obj());
     drop((texture, view, hold));
     Some((shown, made))
@@ -10830,14 +10832,23 @@ fn a_shown_cached_block_s_release_lets_go_of_what_the_display_held_before_its_an
     let surface = (obj(1, 2), obj(1, 3));
     show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 1));
     let (texture, view) = shown_objects(&device).expect("the surface shown");
+    assert!(
+        view.upgrade().is_some_and(|view| view.handle_count() > 0),
+        "the display keeps its view of the texture"
+    );
     let counted = count_of(RELEASE_SHOWN_CACHED_OWN);
 
     let release = release_cached_surface(&device, &mut guest, surface);
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    assert!(
+        view.upgrade().is_none(),
+        "the display's view of the texture was let go of by the answer, and with it the view's \
+         hold of the texture"
+    );
     assert_eq!(
-        (texture.handle_count(), view.handle_count()),
-        (0, 0),
-        "the texture over the block and the display's view of it were let go of by the answer"
+        texture.handle_count(),
+        0,
+        "the texture over the block was let go of by the answer"
     );
     let (copy, _, hold) = device.control.presented[0].shown().expect("the copy shown");
     assert_eq!(copy.width(), 32);
