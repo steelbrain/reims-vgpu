@@ -4698,7 +4698,11 @@ display has its own:
 - **presents and colour**: `PRESENT_SURFACE` and `DISPLAY_COLOR` of display i
   show and colour display i alone, and a present is answered at the refresh of
   display i that shows it. A block's release waits until no display reads a
-  surface's texture over the block;
+  surface's texture over the block: a display that shows a cached surface's
+  texture over it shows a copy of its own in its place, made once the block's
+  writers have finished, until the guest's next present, and the release is
+  answered once the copy shows and the texture over the block is let go of;
+  an uncached surface's is read until the display's next present;
 - **cursor**: `SET_CURSOR` and `MOVE_CURSOR` of display i set and move display
   i's (its image below);
 - **panel**: `SET_DISPLAY_POWER` of display i turns display i's panel off and

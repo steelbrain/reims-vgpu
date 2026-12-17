@@ -59,7 +59,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use metal2vulkan_runtime::host_time;
@@ -129,12 +129,15 @@ use reims_vgpu_video::paravirt;
 use reims_vgpu_vulkan::core::host::HostQueue;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::num::ToU64;
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
+use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::command::{
+    CommandBuffer as _, CommandQueue as _, CompletedInfo,
+};
 use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
-use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
@@ -165,9 +168,10 @@ use crate::graphics::decode::shares::ListenSink;
 use crate::graphics::decode::worker::{Job, Settle, Unsettled, Worker};
 use crate::graphics::decode::{
     AheadSinks, Begun, CompiledPipeline, CompletionSink, DecodeError, Decoders, DrainAnswer,
-    FinishedSink, GraphicsDecoder, LibraryJob, LibraryStart, MadeLibrary, PipelineJob, PipelineKey,
-    PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks, SubmittedSink, SurfacePresent,
-    Then, WantedSink, compile_refusing, complete, make_library, refused_reply, refusing,
+    FinishedSink, GraphicsDecoder, LetGoAfter, LibraryJob, LibraryStart, MadeLibrary, PipelineJob,
+    PipelineKey, PipelineReply, ReflectionSink, ScheduledSink, SignalSink, Sinks, SubmittedSink,
+    SurfacePresent, Then, WantedSink, compile_refusing, complete, make_library, refused_reply,
+    refusing,
 };
 use crate::graphics::device_info::device_info;
 use crate::graphics::fault_walk::HostObject;
@@ -2743,7 +2747,9 @@ impl Creating {
 /// present until it is shown, by the display while it shows the texture, and by each window draw
 /// of it until the draw has finished on the GPU, so the block's memory stays while any of them
 /// may read it. A `BLOCK_RELEASE` of a block that meets the span is answered only once every hold
-/// of it has gone ([`Presented::after_shown`]).
+/// of it has gone ([`Presented::after_shown`]); where the block is a cached surface's, the display
+/// first shows a copy of its own of what it shows, which lies in no block, and lets go of the
+/// texture over the block ([`Presented::copy_shown`]).
 pub(crate) struct DisplayHold {
     /// The block the texture lies in, its offset and size; `None` for one in none.
     span: Option<(u64, u64)>,
@@ -2757,6 +2763,25 @@ pub(crate) struct DisplayHold {
     /// The present's take and show, and its first draw's end, for the host's summary: a hold is
     /// one present's, made as it is taken ([`Presented::show`], [`DrawnPresents::after`]).
     stamps: summary::DrawStamps,
+}
+
+impl DisplayHold {
+    /// A hold of no block: a present's of a texture that lies in none, or of the display's own
+    /// copy ([`Presented::copy_shown`]).
+    fn of_no_block() -> DisplayHold {
+        DisplayHold {
+            span: None,
+            answers: Mutex::default(),
+            queued: false,
+            stamps: summary::DrawStamps::default(),
+        }
+    }
+
+    /// Whether the block it holds meets the `size` bytes at region offset `offset`.
+    fn meets(&self, offset: u64, size: u64) -> bool {
+        let end = offset.saturating_add(size);
+        (self.span).is_some_and(|(at, len)| at < end && offset < at.saturating_add(len))
+    }
 }
 
 impl Drop for DisplayHold {
@@ -2791,9 +2816,17 @@ impl<P: Platform> ShownTexture<P> {
     }
 }
 
-/// A texture the display showed before, by its surface's id, with the display's view of it
-/// ([`Presented`]'s `retired`).
-type RetiredTexture<P> = (u32, <P as Platform>::Texture, Arc<ShownView<P>>);
+/// A texture the display showed before ([`Presented`]'s `retired`).
+struct RetiredTexture<P: Platform> {
+    /// Its surface's id.
+    id: u32,
+    /// The texture.
+    texture: P::Texture,
+    /// The display's view of it.
+    view: Arc<ShownView<P>>,
+    /// The block it lies in, its offset and size, as its hold held it; `None` for one in none.
+    span: Option<(u64, u64)>,
+}
 
 /// The texture the display shows, the display's view of it and the hold of its block
 /// ([`Presented::shown`]).
@@ -2885,7 +2918,11 @@ pub(crate) enum Shows<P: Platform> {
 /// is the guest's own, and none is batched or repeated by the GPU's work. The texture's block is
 /// held until the next present, the device's reset or the device's end, and each draw of it until
 /// it has finished ([`DisplayHold`]); the texture itself is let go of at the device's refresh
-/// after the next present, or at its reset (`retired`).
+/// after the next present, or at its reset (`retired`). At the release of a cached surface's
+/// block it shows, the display shows a copy of its own in place of the texture over the block,
+/// and lets go of that texture on the let-go worker, the release answered after it
+/// ([`Self::copy_shown`]): the copy, over no block, is let go of as any texture shown, and at the
+/// next such release, so the display holds one at most.
 pub(crate) struct Presented<P: Platform> {
     /// The texture shown; `None` shows the scanout.
     pub(crate) texture: Mutex<Option<ShownTexture<P>>>,
@@ -2911,6 +2948,18 @@ pub(crate) struct Presented<P: Platform> {
     /// The display's colour (`color`), and how many times a present or the reset changed it,
     /// which the sink's buffers of it are named by.
     color: Mutex<(u64, Arc<DisplayColor>)>,
+    /// The command queue the display's copies of what it shows are made on at a release of a
+    /// cached surface's block ([`Self::copy_shown`]), made at the first; `None` within where the
+    /// platform made none. It runs no work but those copies.
+    copies: OnceLock<Option<P::CommandQueue>>,
+    /// The texture a release made ready for the display's copy, by the release's ticket, until the
+    /// copy takes it ([`Self::copy_for_release`]): one at most.
+    copy_made: Mutex<Option<(u64, P::Texture)>>,
+    /// The releases' tickets given out ([`Self::copy_for_release`]).
+    copy_tickets: AtomicU64,
+    /// The display's view of the copy it shows, or showed last, by which a release finds that
+    /// copy among the textures it showed before (`retired`) ([`Self::copy_for_release`]).
+    copy_view: Mutex<Weak<ShownView<P>>>,
 }
 
 /// For the tests: the timing lines' clock stays at 0.
@@ -2937,6 +2986,10 @@ impl<P: Platform> Presented<P> {
             formats: Mutex::new(None),
             answers: PresentAnswers::new(now),
             color: Mutex::new((0, Arc::default())),
+            copies: OnceLock::new(),
+            copy_made: Mutex::new(None),
+            copy_tickets: AtomicU64::new(0),
+            copy_view: Mutex::new(Weak::new()),
         }
     }
 
@@ -2981,32 +3034,300 @@ impl<P: Platform> Presented<P> {
     /// once every hold of a block that meets them has gone too ([`DisplayHold`]): `answer` itself
     /// where the display holds none.
     fn after_shown(&self, offset: u64, size: u64, answer: DrainAnswer) -> DrainAnswer {
-        let end = offset.saturating_add(size);
         // Taken out of the list first: a hold whose other holders go meanwhile gives its answers
         // where it is let go of here, with no lock held.
         let live: Vec<Arc<DisplayHold>> =
             self.holds.lock().iter().filter_map(Weak::upgrade).collect();
-        let held: Vec<&Arc<DisplayHold>> = (live.iter())
-            .filter(|h| {
-                h.span
-                    .is_some_and(|(at, len)| at < end && offset < at.saturating_add(len))
-            })
-            .collect();
+        let held: Vec<&Arc<DisplayHold>> =
+            (live.iter()).filter(|h| h.meets(offset, size)).collect();
         if held.is_empty() {
             return answer;
         }
-        let join = Arc::new(DisplayHold {
-            span: None,
-            answers: Mutex::new(vec![answer]),
-            queued: false,
-            stamps: summary::DrawStamps::default(),
-        });
+        let join = Arc::new(DisplayHold::of_no_block());
+        join.answers.lock().push(answer);
         for hold in held {
             let join = Arc::clone(&join);
             hold.answers.lock().push(Box::new(move || drop(join)));
         }
         drop(live);
         Box::new(move || drop(join))
+    }
+
+    /// The pixel size and format of the texture the display shows, where it lies in a block that
+    /// meets the `size` bytes at region offset `offset` ([`DisplayHold`]): what a release of that
+    /// block finds the display reading; `None` where it shows none such.
+    fn shows_block(&self, offset: u64, size: u64) -> Option<(u64, u64, u64)> {
+        let shown = (self.texture.lock().as_ref())
+            .filter(|shown| shown.hold.meets(offset, size))
+            .map(|shown| Handle::clone_ref(&shown.texture))?;
+        Some((shown.width(), shown.height(), shown.pixel_format()))
+    }
+
+    /// Makes ready the display's copy of what it shows, `width` by `height` pixels of pixel format
+    /// `format`, for the release of the cached surface's block it shows ([`Self::copy_shown`]):
+    /// the display's copy queue, made at the first, and a texture of the display's own on `device`
+    /// ([`COPY_USAGE`], [`COPY_STORAGE`]), which takes the place of one made before that no copy
+    /// took. The copy the display showed before, where it keeps it still (`retired`), is let go of
+    /// first, so the display holds one copy at most. On the release's thread, which may wait: a
+    /// copy is the display's own texture, over none of the guest's pages. The release's ticket,
+    /// by which its copy takes the texture; where the platform made none, the copy shows the
+    /// scanout.
+    fn copy_for_release(
+        &self,
+        platform: &P,
+        device: &P::Device,
+        (width, height, format): (u64, u64, u64),
+    ) -> u64 {
+        let copy_view = self.copy_view.lock().clone();
+        let earlier: Vec<RetiredTexture<P>> = {
+            let mut retired = self.retired.lock();
+            let (copies, others) = (std::mem::take(&mut *retired).into_iter())
+                .partition(|r| std::ptr::eq(Arc::as_ptr(&r.view), copy_view.as_ptr()));
+            *retired = others;
+            copies
+        };
+        let unused = self.copy_made.lock().take();
+        if let Err(refusal) =
+            reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop((earlier, unused)))
+        {
+            log::warn!(
+                target: "reims_vgpu::graphics", kind:% = refusal;
+                "the display's earlier copy was let go of at a release, and its release was \
+                 refused: {refusal}"
+            );
+        }
+        let ticket = self.copy_tickets.fetch_add(1, Ordering::Relaxed) + 1;
+        if (self.copies)
+            .get_or_init(|| device.new_command_queue_unshared())
+            .is_none()
+        {
+            return ticket;
+        }
+        let descriptor = platform.texture_descriptor(&TextureDesc {
+            pixel_format: format,
+            width,
+            height,
+            usage: COPY_USAGE,
+            resource_options: Some(COPY_STORAGE),
+            ..TextureDesc::default()
+        });
+        match refusing(|| device.new_texture(OnFault::Return, &descriptor)) {
+            Ok(Some(texture)) => {
+                fault_walk::name_role::<P>(Role::Presented, HostObject::Texture(&texture));
+                *self.copy_made.lock() = Some((ticket, texture));
+            }
+            Ok(None) => {}
+            Err(raise) => log::debug!(
+                target: "reims_vgpu::graphics", kind:% = raise;
+                "the display's copy's texture, {width}x{height} of pixel format {format}, was \
+                 refused: {raise}"
+            ),
+        }
+        ticket
+    }
+
+    /// `then`, the answer to the release of the `size` bytes at region offset `at.0`, given once
+    /// the display's copy of what it shows over them, made ready under `ticket`
+    /// ([`Self::copy_for_release`]), is shown in its place, and the texture over them let go of
+    /// through `let_go` ([`Self::copy_shown`]).
+    fn after_copied(
+        self: &Arc<Self>,
+        ticket: u64,
+        at: (u64, u64),
+        let_go: LetGoAfter,
+        then: DrainAnswer,
+    ) -> DrainAnswer {
+        let presented = Arc::clone(self);
+        Box::new(move || presented.copy_shown(ticket, at, let_go, then))
+    }
+
+    /// A release's copy, once the writers of the released block have finished
+    /// ([`GraphicsControl::release_block`]): where the display still shows a texture over the `size`
+    /// bytes at region offset `at.0`, copies it, on the display's copy queue, into the texture
+    /// made ready under `ticket` ([`Self::copy_for_release`]), and once the copy has finished
+    /// shows the copy in its place ([`Self::shown_copied`]); shows the scanout instead where the
+    /// copy's texture or queue was not made, the texture shown is not of the copy's size and
+    /// format, the platform refused the copy or its command buffer failed, a lost device's among
+    /// them ([`RELEASE_SHOWN_SCANOUT`]). Where the display shows something else by now (a present
+    /// came), the copy is not made. `then` runs once what the display held over the block is let
+    /// go of, on the let-go worker (`let_go`). The bound of the wait: the copy's command buffer,
+    /// the one on its queue, completed or failed, behind the GPU's work committed before it.
+    fn copy_shown(
+        self: &Arc<Self>,
+        ticket: u64,
+        at: (u64, u64),
+        let_go: LetGoAfter,
+        then: DrainAnswer,
+    ) {
+        let made = {
+            let mut made = self.copy_made.lock();
+            match made.take() {
+                Some((t, texture)) if t == ticket => Some(texture),
+                other => {
+                    *made = other;
+                    None
+                }
+            }
+        };
+        let source = (self.texture.lock().as_ref())
+            .filter(|shown| shown.hold.meets(at.0, at.1))
+            .map(|shown| Handle::clone_ref(&shown.texture));
+        let Some(source) = source else {
+            let_go.submit(at.0, made, then);
+            return;
+        };
+        let queue = (self.copies.get().and_then(Option::as_ref)).map(|queue| queue.clone_ref());
+        let (Some(copy), Some(queue)) = (made, queue) else {
+            drop(source);
+            copy_not_shown("the platform made no texture or queue for it");
+            self.shown_copied(at, None, None, let_go, then);
+            return;
+        };
+        // Made for the texture shown at the release's ask: one of another size or format shown
+        // since takes no copy of it.
+        let size = |t: &P::Texture| (t.width(), t.height(), t.pixel_format());
+        if size(&copy) != size(&source) {
+            drop(source);
+            copy_not_shown("the texture shown is not the one it was made for");
+            self.shown_copied(at, None, Some(copy), let_go, then);
+            return;
+        }
+        let target = Handle::clone_ref(&copy);
+        let handed = Arc::new(Mutex::new(Some((copy, let_go, then))));
+        let committed = refusing(|| {
+            let Some(cb) = queue.command_buffer(OnFault::Return)? else {
+                return Ok(false);
+            };
+            let Some(blit) = cb.blit_encoder(OnFault::Return)? else {
+                return Ok(false);
+            };
+            let copy = BlitCmd::CopyTextureRegion {
+                source_texture: &source,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::new(0, 0, 0),
+                source_size: MtlSize::new(source.width(), source.height(), 1),
+                destination_texture: &target,
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: MtlOrigin::new(0, 0, 0),
+            };
+            for command in [copy, BlitCmd::EndEncoding] {
+                if !blit.encode(OnFault::Return, command)?.recorded() {
+                    return Ok(false);
+                }
+            }
+            let presented = Arc::clone(self);
+            let finished = Arc::clone(&handed);
+            cb.add_completed_handler(
+                OnFault::Return,
+                Box::new(move |info: CompletedInfo| {
+                    let Some((copy, let_go, then)) = finished.lock().take() else {
+                        return;
+                    };
+                    if info.status == CommandBufferStatus::COMPLETED {
+                        presented.shown_copied(at, Some(copy), None, let_go, then);
+                    } else {
+                        copy_not_shown(&format!(
+                            "its command buffer ended with status {:?} ({:?})",
+                            info.status, info.error
+                        ));
+                        presented.shown_copied(at, None, Some(copy), let_go, then);
+                    }
+                }),
+            )?;
+            // The command buffer holds the two textures from its encode to its end: these go
+            // before its commit, so no hold of this thread's outlives the release's answer.
+            drop((source, target));
+            cb.commit(OnFault::Return)?;
+            Ok(true)
+        });
+        let why = match committed {
+            Ok(true) => return,
+            Ok(false) => {
+                "the platform made no command buffer for it or refused the copy".to_owned()
+            }
+            Err(raise) => raise.to_string(),
+        };
+        // Not committed: its handler may never run, so whichever of the two comes first shows the
+        // scanout.
+        let unrun = handed.lock().take();
+        if let Some((copy, let_go, then)) = unrun {
+            copy_not_shown(&why);
+            self.shown_copied(at, None, Some(copy), let_go, then);
+        }
+    }
+
+    /// The display's copy over the `size` bytes at region offset `at.0` was made: shows `copy` in
+    /// place of the texture over them, or the scanout where it is `None`, the copy not made
+    /// ([`Self::copy_shown`]); `unused`, a copy not shown, goes too. The texture over them, the
+    /// display's view of it, and each texture over them the display showed before and keeps still
+    /// (`retired`), are handed to `let_go`, which lets go of them, the textures then the views,
+    /// and then runs `then`; the display's hold of the block goes here, after the hand-over. Where
+    /// the display no longer shows a texture over the block (a present came), nothing it shows
+    /// changes: `copy` and `unused` are handed over alone. On the copy's completed handler's
+    /// thread, which waits for nothing: whatever may wait goes to the let-go worker.
+    fn shown_copied(
+        &self,
+        at: (u64, u64),
+        copy: Option<P::Texture>,
+        unused: Option<P::Texture>,
+        let_go: LetGoAfter,
+        then: DrainAnswer,
+    ) {
+        let (offset, size) = at;
+        let view: Arc<ShownView<P>> = Arc::default();
+        let next = copy.map(|texture| ShownTexture {
+            texture,
+            view: Arc::clone(&view),
+            hold: Arc::new(DisplayHold::of_no_block()),
+        });
+        let showing_copy = next.is_some();
+        let mut shown = self.texture.lock();
+        let Some(old) = shown.take_if(|shown| shown.hold.meets(offset, size)) else {
+            drop(shown);
+            let_go.submit(offset, (next.map(|s| (s.texture, s.view)), unused), then);
+            return;
+        };
+        *shown = next;
+        drop(shown);
+        if showing_copy {
+            *self.copy_view.lock() = Arc::downgrade(&view);
+            log::debug!(
+                target: "reims_vgpu::graphics::shown",
+                "the display shows its own copy of IOSurface {}, whose block was released",
+                self.surface_id.load(Ordering::Acquire)
+            );
+        } else {
+            let id = self.surface_id.swap(0, Ordering::AcqRel);
+            log::info!(
+                target: "reims_vgpu::graphics",
+                "the display shows IOSurface 0 (was {id}; 0 is the scanout): its block was \
+                 released and no copy of it was made"
+            );
+        }
+        drop(view);
+        let end = offset.saturating_add(size);
+        let kept: Vec<RetiredTexture<P>> = {
+            let mut retired = self.retired.lock();
+            let (over, others) = (std::mem::take(&mut *retired).into_iter()).partition(|r| {
+                r.span
+                    .is_some_and(|(o, n)| o < end && offset < o.saturating_add(n))
+            });
+            *retired = others;
+            over
+        };
+        let ShownTexture {
+            texture,
+            view,
+            hold,
+        } = old;
+        let_go.submit(offset, (texture, view, kept, unused), then);
+        drop(hold);
+        let window = self.window.lock().clone();
+        if let Some(window) = window {
+            window.new_frame();
+        }
     }
 
     /// Shows `texture` (the surface `id`'s), or the scanout for `None`, or keeps what the display
@@ -3090,9 +3411,16 @@ impl<P: Platform> Presented<P> {
             );
         }
         let shown = std::mem::replace(&mut *self.texture.lock(), texture);
-        let (shown, hold) = shown.map(|s| ((s.texture, s.view), s.hold)).unzip();
-        if let Some((shown, view)) = shown {
-            self.retired.lock().push((previous, shown, view));
+        let (shown, hold) = shown
+            .map(|s| ((s.texture, s.view, s.hold.span), s.hold))
+            .unzip();
+        if let Some((texture, view, span)) = shown {
+            self.retired.lock().push(RetiredTexture {
+                id: previous,
+                texture,
+                view,
+                span,
+            });
         }
         hold
     }
@@ -3103,7 +3431,10 @@ impl<P: Platform> Presented<P> {
     /// event, for the log line.
     fn let_go_of_retired(&self, at: &str) {
         let retired = std::mem::take(&mut *self.retired.lock());
-        for (id, texture, view) in retired {
+        for RetiredTexture {
+            id, texture, view, ..
+        } in retired
+        {
             if let Err(refusal) =
                 reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop((texture, view)))
             {
@@ -3149,6 +3480,17 @@ impl<P: Platform> Presented<P> {
             );
         }
         drop(hold);
+        // A copy made for a release and not yet shown: its release finds the scanout shown and
+        // answers with no copy.
+        let made = self.copy_made.lock().take();
+        if let Err(refusal) = reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(made))
+        {
+            log::warn!(
+                target: "reims_vgpu::graphics", kind:% = refusal;
+                "the display's copy made for a release was let go of at the device's reset, and \
+                 its release was refused: {refusal}"
+            );
+        }
         let window = self.window.lock().clone();
         if let Some(window) = window {
             window.new_frame();
@@ -3661,10 +4003,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// the decoder has begun has finished, every one it began for another holder's context
     /// before its `BLOCK_UNSHARE`, its close, or the release where neither came first, which the
     /// device hands on as an unshare ([`Self::unshare_block`]), and once the display no longer
-    /// shows or draws a surface's texture over the block ([`DisplayHold`]). Every answer also
-    /// waits for every command buffer the context's queues' rings published before the release,
-    /// begun or not, to be committed, stood in for or failed, or its queue to end, and then for it
-    /// to finish as above ([`GraphicsDecoder::drain_context_after_published`]). Each waits too for
+    /// shows or draws a surface's texture over the block ([`DisplayHold`]); where the display
+    /// shows a cached surface's texture over it, the display shows a copy of its own in its place
+    /// once the block's writers have finished, and the answer comes once that texture and the
+    /// display's view of it are let go of, with no present after it ([`Presented::copy_shown`]).
+    /// Every answer also waits for every command buffer the context's queues' rings published
+    /// before the release, begun or not, to be committed, stood in for or failed, or its queue to
+    /// end, and then for it to finish as above
+    /// ([`GraphicsDecoder::drain_context_after_published`]). Each waits too for
     /// the host to let go of what it does not keep of the block's view: a pages block's import,
     /// which the platform that knows it as a block forgets before the answer whether the cache
     /// keeps the view or not, so no pin resolves in it once the kext gives the pages back
@@ -3696,6 +4042,21 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             answer.answer(RGFX_STATUS_REFUSED);
             return;
         }
+        // Each display that shows a texture over the block, counted by the block's kind; where it
+        // is a cached surface's, the display's copy of what it shows, made ready here and made
+        // once the block's writers have finished ([`Presented::copy_for_release`],
+        // [`Presented::copy_shown`]).
+        let cached = decoder.cache_in_place(release.offset);
+        let copies: Vec<(Arc<Presented<P>>, u64)> = (self.presented.iter())
+            .filter_map(|presented| {
+                let shown = presented.shows_block(release.offset, release.size)?;
+                reims_vgpu_vulkan::answer::count_kind(release_shown_code(cached));
+                cached.is_some().then(|| {
+                    let ticket = presented.copy_for_release(&self.platform, &self.device, shown);
+                    (Arc::clone(presented), ticket)
+                })
+            })
+            .collect();
         // Once no display shows or draws a surface over the block, with what was in flight then.
         let m = Arc::clone(&marks);
         let in_flight = decoder.in_flight_read(release.context);
@@ -3711,6 +4072,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         });
         let answer = (self.presented.iter()).fold(answer, |answer, presented| {
             presented.after_shown(release.offset, release.size, answer)
+        });
+        // Before that, each display that shows a cached surface's texture over the block shows its
+        // copy in its place and lets go of what it held over the block.
+        let at = (release.offset, release.size);
+        let answer = (copies.into_iter()).fold(answer, |answer, (presented, ticket)| {
+            presented.after_copied(ticket, at, decoder.let_go_after(), answer)
         });
         let m = Arc::clone(&marks);
         let answer: DrainAnswer = Box::new(move || {
@@ -6055,6 +6422,60 @@ impl<P: ApiPlatform> GraphicsControl<P> {
 /// is the host's record of it. It is counted apart from `rt-presents`, which counts every present
 /// that asks the decoder for a texture where the surfaces' device caches are staged, found or not.
 const PRESENT_SURFACE_NO_TEXTURE: &str = "present-surface-no-texture";
+
+/// The releases of an uncached surface's block a display showed, which wait for the display's
+/// next present, as each display's hold of the block goes only with it
+/// ([`GraphicsControl::release_block`]). Counted once a display; no degradation, a record of how
+/// often a release met the display's hold.
+const RELEASE_SHOWN_UNCACHED: &str = "release-shown-uncached";
+
+/// The releases of a cached surface's block a display showed, the cache's shape an image of the
+/// platform's own: the display shows its own copy of it and the release is answered once the copy
+/// is shown ([`Presented::copy_shown`]). Counted once a display; no degradation.
+const RELEASE_SHOWN_CACHED_OWN: &str = "release-shown-cached-own";
+
+/// The releases of a cached surface's block a display showed, the cache's shape in place over the
+/// surface's pages: the display shows its own copy of it and the release is answered once the copy
+/// is shown and nothing of the display's reads the pages ([`Presented::copy_shown`]). Counted once
+/// a display; no degradation.
+const RELEASE_SHOWN_CACHED_IN_PLACE: &str = "release-shown-cached-in-place";
+
+/// The display's copies of a cached surface at its block's release that were not shown: the
+/// platform made no texture, queue or command buffer for one, refused it, or its command buffer
+/// failed (a lost device's among them). The display shows the scanout until the guest's next
+/// present, and the release is answered as with a copy ([`Presented::copy_shown`]).
+const RELEASE_SHOWN_SCANOUT: &str = "release-shown-scanout";
+
+/// The count of a release of a block a display shows, by the block's kind `cached`
+/// ([`GraphicsDecoder::cache_in_place`]): no cache, a shape in place, or a shape of the
+/// platform's own.
+fn release_shown_code(cached: Option<bool>) -> &'static str {
+    match cached {
+        None => RELEASE_SHOWN_UNCACHED,
+        Some(true) => RELEASE_SHOWN_CACHED_IN_PLACE,
+        Some(false) => RELEASE_SHOWN_CACHED_OWN,
+    }
+}
+
+/// Counts a display's copy at a release that was not shown, for `why`
+/// ([`RELEASE_SHOWN_SCANOUT`]), and logs it once a boot (docs/conventions.md).
+fn copy_not_shown(why: &str) {
+    reims_vgpu_vulkan::answer::count_kind(RELEASE_SHOWN_SCANOUT);
+    log::warn!(
+        target: "reims_vgpu::graphics", kind:% = RELEASE_SHOWN_SCANOUT;
+        "the display's copy of a surface whose block was released was not made ({why}): the \
+         display shows the scanout until the guest's next present ({RELEASE_SHOWN_SCANOUT}; the \
+         rest are counted)"
+    );
+}
+
+/// `MTLResourceStorageModePrivate`: the storage of the display's copies
+/// ([`Presented::copy_for_release`]).
+const COPY_STORAGE: u64 = 0x20;
+
+/// `MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView`: a window's draw samples a copy,
+/// through a view in its format's unorm twin where it is sRGB ([`ShownView`]).
+const COPY_USAGE: u64 = 0x11;
 
 /// Counts a present of IOSurface `iosurface_id` on display `display` that found no live texture
 /// over it ([`PRESENT_SURFACE_NO_TEXTURE`]), and logs it once a boot (docs/conventions.md).

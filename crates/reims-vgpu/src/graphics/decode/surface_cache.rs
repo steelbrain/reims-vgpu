@@ -11044,6 +11044,12 @@ impl<P: Platform> Caches<P> {
         self.lock().has(block)
     }
 
+    /// Whether the block at `block` has a cache, and where it has one, whether one of its shapes
+    /// lies in place over the surface's pages (`shapes`, "In place"); `None` where it has none.
+    pub(crate) fn in_place(&self, block: u64) -> Option<bool> {
+        (self.lock().by_block.get(&block)).map(|cache| cache.shapes.any_in_place())
+    }
+
     /// In the per-shape form, the hold of a guest texture that lies over the buffer of the block
     /// at `block`'s cache itself, covering `span` of it, its usage letting a shader write it where
     /// `writes` ([`Unshaped`]); `None` in the default form and where the block has no cache.

@@ -57,7 +57,10 @@
 //!   one, in its block's order. Those drops are off the surface worker's threads: a session's
 //!   video caches, released together, take a while each to go (a Direct3D 11 target pair's
 //!   flushes, `drawn`), and a `SURFACE_PAGES` handed over behind them would wait for a thread
-//!   until they were done. They answer nothing, and no job waits for them.
+//!   until they were done. They answer nothing, and no job waits for them. A display that showed
+//!   a cached surface's texture over a released block hands what it held over the block there
+//!   too, once its own copy shows in its place, and that job then runs the release's answer
+//!   (`super::LetGoAfter`); it waits for nothing either.
 //! - The ICB worker's (`reims-vgpu.icb-create-<i>`) key is the buffer's context: a process's
 //!   `ICB_CREATE`s are made in its ring order, other processes' beside them.
 //! - The closes' worker's (`reims-vgpu.graphics-closes-<i>`) key is the closed context: a

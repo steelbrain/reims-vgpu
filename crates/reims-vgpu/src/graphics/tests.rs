@@ -10669,12 +10669,14 @@ fn a_presented_surface_s_block_waits_for_the_display() {
 /// for that release's answer, so an answer that waited for a later present would wait for
 /// something only the guest can cause next. With no window the present is answered as it is
 /// shown; the guest then destroys the texture and its buffer, releases the block and presents
-/// nothing more
+/// nothing more. The platform completes each command buffer at its commit, on a thread of its
+/// own, the display's copy's among them
 #[test]
 fn a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     let features =
         u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE) | pages_16k_here();
-    let (device, _platform, _ram, page) = surface_device_taking(8, features);
+    let (device, platform, _ram, page) = surface_device_taking(8, features);
+    platform.world().set_auto_complete(Some(CompleteOn::Thread));
     let mut guest = Guest::new(&device);
     guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     guest.send(&device, resource_id_chunk(1, 0));
@@ -10713,6 +10715,279 @@ fn a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     guest.send(&device, block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     let release = guest.seqno;
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+}
+
+/// The count of `code` so far in this process (`reims_vgpu_vulkan::answer`).
+fn count_of(code: &str) -> u64 {
+    (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+        .find(|&(c, _)| c == code)
+        .map_or(0, |(_, n)| n)
+}
+
+/// A device of [`surface_device_paced`] at [`NEVER_MHZ`], whose display runs no refresh during a
+/// test and whose guest never turns its `VBLANK` on, with context 1's resource-id chunk 0: the
+/// device, its platform, which completes each command buffer at its commit, on a thread of its
+/// own, its RAM, its guest and its RAM's page.
+fn unrefreshed_surface_device() -> (
+    GraphicsDevice<FakePlatform>,
+    Arc<FakePlatform>,
+    reims_vgpu_vulkan::core::testkit::GuestRam,
+    Guest,
+    u64,
+) {
+    let features =
+        u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE) | pages_16k_here();
+    let (device, platform, ram, page) =
+        surface_device_paced(8, features, None, |_| 0, Some(NEVER_MHZ));
+    platform.world().set_auto_complete(Some(CompleteOn::Thread));
+    let mut guest = Guest::new(&device);
+    guest.send(&device, resource_id_chunk(1, 0));
+    (device, platform, ram, guest, page)
+}
+
+/// Context 1's cached IOSurface 0x77 over the block at [`SURFACE_BLOCK`], two pages of guest RAM
+/// from its second, with buffer `buffer` over its pages and a 32-texel texture `texture`, of
+/// resource id `resource`, over it, shown by a present: the block granted, its pages named
+/// cached, its cache made.
+fn show_cached_surface(
+    device: &GraphicsDevice<FakePlatform>,
+    guest: &mut Guest,
+    page: u64,
+    (buffer, texture, resource): (u64, u64, u64),
+) {
+    guest.send(device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    let mut pages = surface_pages(device, page, &[(1, 2)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_CACHED,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(device, pages);
+    let pages_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
+    assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
+    device.control.decoder().flush_surfaces();
+    assert!(
+        device.control.decoder().caches().has(SURFACE_BLOCK),
+        "the block has a device cache"
+    );
+    let objects = device.decoder_object_count();
+    guest.send(device, buffer_over_surface_pages(buffer, 2 * page));
+    guest.send(
+        device,
+        texture_from_iosurface(texture, resource, buffer, 0x77, 32, RGFX_SURFACE_NO_WRITERS),
+    );
+    assert!(
+        objects_become(device, objects + 2),
+        "the buffer and the texture made"
+    );
+    let status = answered(device, guest, present_surface(0x77));
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert_eq!(shown_width(device), Some(32));
+}
+
+/// Context 1's destroy of `texture` and `buffer`, then its release of the block at
+/// [`SURFACE_BLOCK`]: the release's seqno.
+fn release_cached_surface(
+    device: &GraphicsDevice<FakePlatform>,
+    guest: &mut Guest,
+    (buffer, texture): (u64, u64),
+) -> u64 {
+    guest.send(device, object_destroy(texture));
+    guest.send(device, object_destroy(buffer));
+    guest.send(device, block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.seqno
+}
+
+/// The fake object of the texture display 0 shows, and of the display's view of it, made as a
+/// window's draw makes it ([`ShownView::of`]); `None` for the scanout.
+fn shown_objects(
+    device: &GraphicsDevice<FakePlatform>,
+) -> Option<(
+    Arc<reims_vgpu_vulkan::core::testkit::objects::FakeObj>,
+    Arc<reims_vgpu_vulkan::core::testkit::objects::FakeObj>,
+)> {
+    let (texture, view, hold) = device.control.presented[0].shown()?;
+    let made = Arc::clone(view.of(&texture).expect("the display's view").obj());
+    let shown = Arc::clone(texture.obj());
+    drop((texture, view, hold));
+    Some((shown, made))
+}
+
+/// A shown cached block's release, on a device whose display runs no refresh and whose guest
+/// never turned its `VBLANK` on, is answered once the display's copy has finished, with no
+/// refresh: the display then shows its own copy, which lies in no block, and by the guest's read
+/// of the answer the texture it showed over the block and the display's view of it are let go of,
+/// so nothing of the display's reads the block's pages after it. The release is counted as a
+/// cached block's whose shape is an image of the platform's own: the fake's caches make none in
+/// place
+#[test]
+fn a_shown_cached_block_s_release_lets_go_of_what_the_display_held_before_its_answer() {
+    use reims_vgpu_vulkan::core::platform::resource::Texture as _;
+    let (device, _platform, _ram, mut guest, page) = unrefreshed_surface_device();
+    let surface = (obj(1, 2), obj(1, 3));
+    show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 1));
+    let (texture, view) = shown_objects(&device).expect("the surface shown");
+    let counted = count_of(RELEASE_SHOWN_CACHED_OWN);
+
+    let release = release_cached_surface(&device, &mut guest, surface);
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    assert_eq!(
+        (texture.handle_count(), view.handle_count()),
+        (0, 0),
+        "the texture over the block and the display's view of it were let go of by the answer"
+    );
+    let (copy, _, hold) = device.control.presented[0].shown().expect("the copy shown");
+    assert_eq!(copy.width(), 32);
+    assert!(
+        !Arc::ptr_eq(copy.obj(), &texture),
+        "a texture of the display's own"
+    );
+    assert_eq!(hold.span, None, "the copy lies in no block");
+    assert_eq!(device.control.presented[0].answers.refreshes(), 0);
+    assert_eq!(count_of(RELEASE_SHOWN_CACHED_OWN), counted + 1);
+}
+
+/// A shown cached block's release whose copy completes while the device is quiesced is answered
+/// then, with no refresh: the device's quiesce, which stops its refreshes, holds back nothing of
+/// the answer
+#[test]
+fn a_shown_cached_block_s_release_quiesced_before_its_copy_ends_is_answered() {
+    let (device, platform, _ram, mut guest, page) = unrefreshed_surface_device();
+    let surface = (obj(1, 2), obj(1, 3));
+    show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 1));
+    platform.world().set_auto_complete(None);
+
+    let release = release_cached_surface(&device, &mut guest, surface);
+    let copy = committed(&platform, 1);
+    assert!(
+        quiet(&guest),
+        "the release was answered before its copy ended"
+    );
+    device.quiesce().expect("the device quiesced");
+    assert!(platform.world().complete(
+        copy[0],
+        CommandBufferStatus::COMPLETED,
+        None,
+        CompleteOn::Caller
+    ));
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    assert!(
+        device.control.presented[0].shown().is_some(),
+        "the copy shown"
+    );
+    assert_eq!(device.control.presented[0].answers.refreshes(), 0);
+    device.unquiesce();
+}
+
+/// Where the display's copy of a shown cached surface fails on the GPU, or the platform refuses its
+/// texture, the display shows the scanout and the release is answered all the same, counted
+/// ([`RELEASE_SHOWN_SCANOUT`])
+#[test]
+fn a_shown_cached_block_s_release_whose_copy_is_not_made_shows_the_scanout() {
+    let (device, platform, _ram, mut guest, page) = unrefreshed_surface_device();
+    let surface = (obj(1, 2), obj(1, 3));
+    show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 1));
+    let scanouts = count_of(RELEASE_SHOWN_SCANOUT);
+    platform.world().set_auto_complete(None);
+    let release = release_cached_surface(&device, &mut guest, surface);
+    let copy = committed(&platform, 1);
+    let error = reims_vgpu_vulkan::core::platform::types::NsErrorText {
+        domain: "MTLCommandBufferErrorDomain".to_owned(),
+        code: 1,
+        description: "Internal Error".to_owned(),
+    };
+    assert!(platform.world().complete(
+        copy[0],
+        CommandBufferStatus::ERROR,
+        Some(error),
+        CompleteOn::Caller
+    ));
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), None, "the scanout shown");
+    assert_eq!(count_of(RELEASE_SHOWN_SCANOUT), scanouts + 1);
+
+    let surface = (obj(1, 4), obj(1, 5));
+    show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 2));
+    platform
+        .faults()
+        .at("MTLDevice", "newTextureWithDescriptor:", 0, Fault::Nil);
+    let release = release_cached_surface(&device, &mut guest, surface);
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), None, "the scanout shown");
+    assert_eq!(count_of(RELEASE_SHOWN_SCANOUT), scanouts + 2);
+}
+
+/// Context 1's cached surface shown ([`show_cached_surface`]), with `ids` its buffer, texture and
+/// resource id, and its block released, answered: the fake object of the display's copy, which
+/// it then shows.
+fn shown_copy_of_release(
+    device: &GraphicsDevice<FakePlatform>,
+    guest: &mut Guest,
+    page: u64,
+    ids: (u64, u64, u64),
+) -> Arc<reims_vgpu_vulkan::core::testkit::objects::FakeObj> {
+    show_cached_surface(device, guest, page, ids);
+    let release = release_cached_surface(device, guest, (ids.0, ids.1));
+    assert_eq!(answer_of(guest, release), RGFX_STATUS_OK);
+    let (copy, view, hold) = device.control.presented[0].shown().expect("the copy shown");
+    assert_eq!(hold.span, None, "the copy lies in no block");
+    let made = Arc::clone(copy.obj());
+    drop((copy, view, hold));
+    made
+}
+
+/// The display's copy is let go of as any texture it shows: at the refresh after the next
+/// present, at the device's end, and at its reset; and at the next release that makes a copy,
+/// where a present retired it and no refresh came since, so the display holds one copy at most
+#[test]
+fn the_display_s_copy_is_let_go_of_at_the_next_present_the_end_and_the_reset() {
+    let (device, _platform, _ram, mut guest, page) = unrefreshed_surface_device();
+
+    // The next present: retired, then let go of at the refresh after it.
+    let first = shown_copy_of_release(&device, &mut guest, page, (obj(1, 2), obj(1, 3), 1));
+    assert_eq!(
+        answered(&device, &mut guest, present_surface(0)),
+        RGFX_STATUS_OK
+    );
+    assert!(
+        first.handle_count() > 0,
+        "kept until the refresh after the present"
+    );
+    device.control.presented[0].refreshed(Duration::from_millis(16));
+    assert_eq!(
+        first.handle_count(),
+        0,
+        "let go of at the refresh after the next present"
+    );
+
+    // The next release that makes a copy, where a present retired the copy and no refresh came.
+    let second = shown_copy_of_release(&device, &mut guest, page, (obj(1, 4), obj(1, 5), 2));
+    let third = shown_copy_of_release(&device, &mut guest, page, (obj(1, 6), obj(1, 7), 3));
+    assert_eq!(
+        second.handle_count(),
+        0,
+        "the copy a present retired, let go of at the next release's copy"
+    );
+    assert!(third.handle_count() > 0, "the copy shown");
+
+    // The device's end.
+    drop(device);
+    assert!(
+        eventually(|| third.handle_count() == 0),
+        "let go of at the device's end"
+    );
+
+    // The device's reset, on a device of its own: the guest's rings start again after it.
+    let (device, _platform, _ram, mut guest, page) = unrefreshed_surface_device();
+    let fourth = shown_copy_of_release(&device, &mut guest, page, (obj(1, 2), obj(1, 3), 1));
+    device.reset();
+    assert!(
+        eventually(|| fourth.handle_count() == 0),
+        "let go of at the device's reset"
+    );
 }
 
 /// A release of an uncached surface's block whose texture the display shows waits for the
@@ -10756,10 +11031,13 @@ fn a_shown_uncached_block_s_release_waits_for_the_next_present() {
 /// shape's form. A headless device over guest RAM as QEMU gives it, its driver taking the surface
 /// hold where the device offers it, names a cached block of four pages, makes a buffer over them
 /// and a 64-texel BGRA8 texture over its IOSurface, rows 256 bytes apart, presents it, destroys
-/// the texture and its buffer, releases the block and presents nothing more
+/// the texture and its buffer, releases the block and presents nothing more. The display then
+/// shows its own copy of the texture, made on the GPU, and the release is counted by the shape's
+/// form
 #[test]
 fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     use crate::graphics::decode::surface_pages::costs;
+    use reims_vgpu_vulkan::core::platform::resource::Texture as _;
     // The count of shapes made in place (`surface_cache::shapes::IN_PLACE`).
     const IN_PLACE: &str = "rt-shape-in-place";
     let counted = |code: &str| {
@@ -10898,11 +11176,35 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         );
     }
 
+    let form = if in_place {
+        RELEASE_SHOWN_CACHED_IN_PLACE
+    } else {
+        RELEASE_SHOWN_CACHED_OWN
+    };
+    let (released, scanouts) = (counted(form), counted(RELEASE_SHOWN_SCANOUT));
     guest.send(&device, object_destroy(obj(1, 3)));
     guest.send(&device, object_destroy(obj(1, 2)));
     guest.send(&device, block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     let release = guest.seqno;
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    assert_eq!(
+        counted(form),
+        released + 1,
+        "the release counted by the shape's form"
+    );
+    assert_eq!(
+        counted(RELEASE_SHOWN_SCANOUT),
+        scanouts,
+        "the display's copy made on the GPU"
+    );
+    let (copy, _, hold) = device.control.presented[0]
+        .shown()
+        .expect("the display's copy shown");
+    assert_eq!(
+        (copy.width(), hold.span),
+        (64, None),
+        "the display's own copy, in no block"
+    );
 }
 
 /// The host's read of the display holds a presented surface's block while its draw reads it, and
@@ -13392,6 +13694,24 @@ fn surface_device_taking_ext(
     reims_vgpu_vulkan::core::testkit::GuestRam,
     u64,
 ) {
+    surface_device_paced(pages, features, imports, take, None)
+}
+
+/// [`surface_device_taking_ext`], its display refreshing at `refresh_mhz` where given, else at
+/// 60 Hz ([`GraphicsConfig::headless_refresh_mhz`]): at [`NEVER_MHZ`] it runs no refresh during a
+/// test.
+fn surface_device_paced(
+    pages: u64,
+    features: u64,
+    imports: Option<crate::platform::ViewImports<FakePlatform>>,
+    take: impl FnOnce(u32) -> u32,
+    refresh_mhz: Option<u32>,
+) -> (
+    GraphicsDevice<FakePlatform>,
+    Arc<FakePlatform>,
+    reims_vgpu_vulkan::core::testkit::GuestRam,
+    u64,
+) {
     let platform = Arc::new(FakePlatform::new());
     if let Some(imports) = imports {
         crate::platform::fake_view_imports(&platform, imports);
@@ -13417,6 +13737,7 @@ fn surface_device_taking_ext(
         memory_map: Some(map),
         guest_arch: GuestArch::X86_64,
         doorbell_pages: false,
+        headless_refresh_mhz: refresh_mhz,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();

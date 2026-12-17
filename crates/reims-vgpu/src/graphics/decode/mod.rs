@@ -2403,6 +2403,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.surface_views.lock().available(&self.platform)
     }
 
+    /// Whether the block at `block` has a device cache, and where it has one, whether one of its
+    /// shapes lies in place over the surface's pages (`surface_cache`'s `shapes`, "In place"):
+    /// `None` for a block with no cache. A release of a block a display shows is counted by it
+    /// (`GraphicsControl::release_block`).
+    pub(crate) fn cache_in_place(&self, block: u64) -> Option<bool> {
+        self.surface_caches.in_place(block)
+    }
+
+    /// The hand-over of what a display held of a released block to the let-go worker
+    /// ([`LetGoAfter`]).
+    pub(crate) fn let_go_after(&self) -> LetGoAfter {
+        LetGoAfter(Arc::clone(&self.shared.let_go_worker))
+    }
+
     /// Whether the guest's runs must be whole 16 KiB pages for `SURFACE_PAGES`
     /// ([`surface_pages::SurfaceViews::needs_16k_pages`]): the in-place features go only to a
     /// guest that takes `PAGES_16K`.
@@ -8519,6 +8533,27 @@ impl<P: Platform> Closed<P> {
 pub(crate) fn drop_refused<T>(id: u64, value: T) {
     if let Err(refusal) = refusals::refusing(move || drop(value)) {
         refused_release(id, &refusal);
+    }
+}
+
+/// The hand-over of what a display held of a released block to the let-go worker
+/// ([`GraphicsDecoder::let_go_after`]): the display's texture over the block and its view of it,
+/// let go of in a refusal scope on the worker's thread for the block, behind the jobs handed over
+/// for the block before it, and then the answer of the release, which waits for them
+/// (`GraphicsControl::release_block`). The worker holds no bound: a hand-over waits for nothing,
+/// so a completed handler may make it.
+pub(crate) struct LetGoAfter(Arc<worker::Worker>);
+
+impl LetGoAfter {
+    /// Lets go of `value` under the key of the block at `block`, then runs `then`.
+    pub(crate) fn submit<T: Send + 'static>(&self, block: u64, value: T, then: DrainAnswer) {
+        self.0.submit(
+            block,
+            Box::new(move || {
+                drop_refused(block, value);
+                then();
+            }),
+        );
     }
 }
 
