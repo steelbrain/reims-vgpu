@@ -449,14 +449,24 @@ Unset or unparsable values give the defaults below.
   a warped pointer on the pixel at its point rounded, so a warp there (a
   drop's end, the pointer let go over the guest's cursor) goes to the
   top-left corner of the pixel its point is in, and the pointer Windows
-  reports at the next move is still on the guest pixel it was put over.
+  reports at the next move is still on the guest pixel it was put over. On
+  an X server, XWayland's included, which keeps the pointer on whole pixels,
+  a whole position is the centre of its pixel in the same way, the image's
+  edges reaching the guest's, and a position with a fraction is the point
+  itself; the X server puts a warped pointer on the pixel its point is in,
+  so the next move names the guest pixel it was put over. On Wayland the
+  pointer is SDL's point as it is.
   `test: geometry::the_pointer_maps_to_the_guest_pixel_under_it`,
   `test: geometry::the_pointer_holds_at_the_nearest_edge`,
   `test: native::sdl_thread::sdl::a_windows_pointer_is_at_the_centre_of_its_pixel`,
   `test: native::sdl_thread::sdl::a_whole_pixel_pointer_reaches_the_guest_s_edges_at_every_downscale`,
   `test: native::sdl_thread::sdl::a_whole_pixel_pointer_at_the_edges_of_an_image_between_bars_stays_on_it`,
   `test: native::sdl_thread::sdl::a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel`,
-  `test: native::sdl_thread::sdl::the_pixel_a_windows_warp_lands_on_maps_back_to_its_guest_pixel`
+  `test: native::sdl_thread::sdl::the_pixel_a_windows_warp_lands_on_maps_back_to_its_guest_pixel`,
+  `test: native::sdl_thread::sdl::a_whole_x11_pointer_reaches_the_guest_s_edges_at_every_downscale`,
+  `test: native::sdl_thread::sdl::the_pixel_an_x_server_s_warp_lands_on_maps_back_to_its_guest_pixel`,
+  `test: native::sdl_thread::sdl::an_x11_position_with_a_fraction_is_the_point_itself`,
+  `test: native::sdl_thread::sdl::the_pointer_is_read_by_sdl_s_running_driver`
 - Left, right, middle and both side buttons click and drag; a drag ends in
   the guest wherever its button comes up, held at the image's edge outside
   it. `test: geometry::buttons_map_to_the_five_bits`,

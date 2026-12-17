@@ -126,6 +126,9 @@ pub(crate) struct State {
     /// once as the window opened: where it does not, a drag's end past the image's edge keeps
     /// the pointer away (`input::Input`'s `stays_away`), and [`put_pointer`] moves nothing.
     warps: bool,
+    /// How SDL's driver reports the pointer and places a warped one ([`Pixels`]), answered once
+    /// as the window opened.
+    pixels: Pixels,
 }
 
 /// A window's input: SDL's events, queued until the shell sends them (`super::input`).
@@ -286,6 +289,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
     #[cfg(target_os = "linux")]
     let x11 = driver == "x11";
     let warps = warp_moves_the_pointer(&driver, wayland_session());
+    let pixels = pixels_of(&driver);
     if let Some(shape) = shape {
         #[cfg(target_os = "linux")]
         keep_shape(sdl, shape, x11);
@@ -346,6 +350,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
             #[cfg(target_os = "linux")]
             stepped: None,
             warps,
+            pixels,
         },
     })
 }
@@ -701,21 +706,27 @@ pub(crate) fn screens_changed(_shell: &mut Shell) {}
 /// What the window knows for an event at `point` (SDL's, in points).
 fn at(shell: &Shell, point: (f32, f32)) -> At {
     let at = at_no_point(shell);
-    let point = pointer_point(point, cfg!(target_os = "windows"), at.image);
+    let point = pointer_point(point, shell.os.pixels, at.image);
     At {
         point: Some(point),
         ..at
     }
 }
 
-/// SDL's `point` as the window's point the pointer is at, over `image`. On Windows, whose sizes
-/// are pixels, SDL reports the pointer as a whole pixel, the top-left corner of the pixel under
-/// it, and a warp as the very point it was given (`WIN_WarpMouse`): either names the pixel the
-/// point is in (`whole_pixels`), and the point is that pixel's centre, but for the image's first
-/// and last row and column ([`whole_pixel_point`]). Elsewhere SDL's point is the window's.
-fn pointer_point(point: (f32, f32), whole_pixels: bool, image: Rect) -> (f64, f64) {
+/// SDL's `point` as the window's point the pointer is at, over `image`, as SDL's driver reports
+/// the pointer (`pixels`). Where the point names a pixel, the top-left corner of the pixel the
+/// pointer is on, the point is that pixel's centre, but for the image's first and last row and
+/// column ([`whole_pixel_point`]): on Windows every point does, a fraction or none (SDL reports
+/// none), and on an X server a whole one does ([`Pixels`]). Elsewhere, and on an X server a
+/// point with a fraction in either coordinate, SDL's point is the window's.
+fn pointer_point(point: (f32, f32), pixels: Pixels, image: Rect) -> (f64, f64) {
     let point = (f64::from(point.0), f64::from(point.1));
-    if !whole_pixels {
+    let names_a_pixel = match pixels {
+        Pixels::Whole => true,
+        Pixels::WholeOrExact => point.0.fract() == 0.0 && point.1.fract() == 0.0,
+        Pixels::Exact => false,
+    };
+    if !names_a_pixel {
         return point;
     }
     (
@@ -748,14 +759,16 @@ fn whole_pixel_point(at: f64, origin: f64, extent: f64) -> f64 {
     }
 }
 
-/// The point SDL's warp is given for the window's `point`. On Windows (`whole_pixels`) the warp
-/// puts the pointer on the pixel at the point rounded (`WIN_WarpMouse`'s `SetCursorPos`), which
-/// Windows' next motion reports, and reports the point itself as the warp's own motion: the
-/// point is the top-left corner of the pixel it is in, so both name that pixel
-/// ([`pointer_point`]). A guest pixel's centre, `n + 0.5` on an image a pixel a guest pixel,
-/// would round to the pixel after it. Elsewhere the point itself.
-fn warp_point(point: (f64, f64), whole_pixels: bool) -> (f32, f32) {
-    let point = if whole_pixels {
+/// The point SDL's warp is given for the window's `point`, as SDL's driver places a warped
+/// pointer (`pixels`). On Windows ([`Pixels::Whole`]) the warp puts the pointer on the pixel at
+/// the point rounded (`WIN_WarpMouse`'s `SetCursorPos`), which Windows' next motion reports, and
+/// reports the point itself as the warp's own motion: the point is the top-left corner of the
+/// pixel it is in, so both name that pixel ([`pointer_point`]). A guest pixel's centre, `n + 0.5`
+/// on an image a pixel a guest pixel, would round to the pixel after it. Elsewhere the point
+/// itself: an X server truncates it to the pixel it is in ([`Pixels::WholeOrExact`]), the pixel
+/// its next motion names.
+fn warp_point(point: (f64, f64), pixels: Pixels) -> (f32, f32) {
+    let point = if pixels == Pixels::Whole {
         (point.0.floor(), point.1.floor())
     } else {
         point
@@ -891,7 +904,7 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
             }
         }
         Hold::Unlock(point) => {
-            let (x, y) = warp_point(point, cfg!(target_os = "windows"));
+            let (x, y) = warp_point(point, shell.os.pixels);
             // SAFETY: as above; in relative mode the warp sets where the pointer goes as it ends.
             unsafe {
                 SDL_WarpMouseInWindow(shell.sdl, x, y);
@@ -942,7 +955,7 @@ pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
         );
         return;
     }
-    let (x, y) = warp_point(point, cfg!(target_os = "windows"));
+    let (x, y) = warp_point(point, shell.os.pixels);
     // SAFETY: the window is SDL's, on this thread.
     unsafe { SDL_WarpMouseInWindow(shell.sdl, x, y) };
     log::debug!(
@@ -987,6 +1000,40 @@ fn warp_moves_the_pointer(driver: &str, wayland_session: bool) -> bool {
         "wayland" => false,
         "x11" => !wayland_session,
         _ => true,
+    }
+}
+
+/// How SDL's driver reports the pointer, which the window's point is read from
+/// ([`pointer_point`]), and places a warped one, which SDL's warp is given ([`warp_point`]): one
+/// answer for each window, by SDL's running driver ([`pixels_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pixels {
+    /// Windows': SDL reports the pointer as a whole pixel, the top-left corner of the pixel
+    /// under it, and a warp as the very point it was given (`WIN_WarpMouse`), and Windows puts a
+    /// warped pointer on the pixel at its point rounded.
+    Whole,
+    /// An X server's, XWayland's among them. SDL takes the pointer's position from XI2's
+    /// `XI_Motion`, its `event_x` and `event_y`, which it selects on each window and which
+    /// stand in for the core `MotionNotify` (`X11_HandleXinput2Event`,
+    /// `X11_Xinput2HandlesMotionForWindow`). The X server keeps its pointer on whole pixels: a
+    /// warp's point is truncated to the pixel it is in (`ProcXIWarpPointer`), and XI2's position
+    /// is that pixel plus the device's own fraction (`event_set_root_coordinates`). XWayland's
+    /// positions carry none (measured with Xwayland 24.1.14 under KWin, potluck job
+    /// m3-max-104340: 0 of 120 motions, 28 of an absolute pointer and 92 of a relative mouse,
+    /// had a fraction), so a whole position names the pixel the pointer is on, and one with a
+    /// fraction is the point itself.
+    WholeOrExact,
+    /// Wayland's and any other driver's: SDL's point is the window's.
+    Exact,
+}
+
+/// The [`Pixels`] of SDL's running `driver` ([`video_driver`]): a session's window system
+/// decides it, and not the build's target, so a window on Wayland takes SDL's point as it is.
+fn pixels_of(driver: &str) -> Pixels {
+    match driver {
+        "windows" => Pixels::Whole,
+        "x11" => Pixels::WholeOrExact,
+        _ => Pixels::Exact,
     }
 }
 
@@ -1357,7 +1404,7 @@ mod tests {
 
     /// The guest pixel of a Windows pointer SDL reports at `point`, over `image` showing `mode`.
     fn windows_pointer_at(point: (f32, f32), image: Rect, mode: (u16, u16)) -> (u16, u16) {
-        crate::geometry::pointer_to_guest(pointer_point(point, true, image), image, mode)
+        crate::geometry::pointer_to_guest(pointer_point(point, Pixels::Whole, image), image, mode)
     }
 
     /// A Windows pointer at the window's last row and column of a 2560 x 1440 image showing a
@@ -1376,7 +1423,10 @@ mod tests {
         assert_eq!(to_guest((2559.0, 1439.0)), (4095, 2303));
         assert_eq!(to_guest((0.0, 0.0)), (0, 0));
         assert_eq!(to_guest((1280.0, 720.0)), (2048, 1152));
-        assert_eq!(pointer_point((10.25, 3.5), false, image), (10.25, 3.5));
+        assert_eq!(
+            pointer_point((10.25, 3.5), Pixels::Exact, image),
+            (10.25, 3.5)
+        );
     }
 
     /// A Windows pointer at the image's first row and column reaches the guest's first, and at
@@ -1427,7 +1477,8 @@ mod tests {
             windows_pointer_at((1407.0, 755.0), image, mode),
             (4095, 2303)
         );
-        let on = |point| crate::geometry::contains(image, pointer_point(point, true, image));
+        let on =
+            |point| crate::geometry::contains(image, pointer_point(point, Pixels::Whole, image));
         assert!(on((128.0, 36.0)));
         assert!(on((1407.0, 755.0)));
         assert!(!on((127.0, 36.0)));
@@ -1487,7 +1538,7 @@ mod tests {
     #[test]
     fn a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel() {
         let missed = warps_missed(|point, image, mode| {
-            windows_pointer_at(warp_point(point, true), image, mode)
+            windows_pointer_at(warp_point(point, Pixels::Whole), image, mode)
         });
         assert_eq!(missed, Vec::new());
     }
@@ -1501,11 +1552,104 @@ mod tests {
     #[test]
     fn the_pixel_a_windows_warp_lands_on_maps_back_to_its_guest_pixel() {
         let missed = warps_missed(|point, image, mode| {
-            let (x, y) = warp_point(point, true);
+            let (x, y) = warp_point(point, Pixels::Whole);
             windows_pointer_at((x.round(), y.round()), image, mode)
         });
         assert_eq!(missed, Vec::new());
-        assert_eq!(warp_point((10.25, 3.5), false), (10.25, 3.5));
+        assert_eq!(warp_point((10.25, 3.5), Pixels::Exact), (10.25, 3.5));
+    }
+
+    /// The guest pixel of a pointer SDL's X11 driver reports at `point`, over `image` showing
+    /// `mode`.
+    fn x11_pointer_at(point: (f32, f32), image: Rect, mode: (u16, u16)) -> (u16, u16) {
+        crate::geometry::pointer_to_guest(
+            pointer_point(point, pixels_of("x11"), image),
+            image,
+            mode,
+        )
+    }
+
+    /// An X server's pointer at the image's first whole row and column reaches the guest's
+    /// first, and at its last the guest's last, at every downscale of a 4096 x 2304 mode: 1.6x
+    /// (2560 x 1440), 2x (2048 x 1152), 2.13x (1920 x 1080) and 3.2x (1280 x 720). Taken as the
+    /// point it is, the last whole pixel's top-left corner is on a guest pixel before the last
+    #[test]
+    fn a_whole_x11_pointer_reaches_the_guest_s_edges_at_every_downscale() {
+        let mode = (4096, 2304);
+        let sizes = [
+            (2560_u16, 1440_u16),
+            (2048, 1152),
+            (1920, 1080),
+            (1280, 720),
+        ];
+        let ends = |(width, height): (u16, u16)| {
+            let image = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(width),
+                height: f64::from(height),
+            };
+            let to_guest = |point| x11_pointer_at(point, image, mode);
+            let last = (f32::from(width - 1), f32::from(height - 1));
+            ((width, height), to_guest((0.0, 0.0)), to_guest(last))
+        };
+        let got: Vec<_> = sizes.into_iter().map(ends).collect();
+        let want: Vec<_> = sizes
+            .into_iter()
+            .map(|size| (size, (0, 0), (4095, 2303)))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    /// The pixel an X server's warp puts the pointer on, its point truncated
+    /// (`ProcXIWarpPointer`), which the X server's next motion reports as a whole position, maps
+    /// back to the guest pixel the drop or the game's end put it over: at the image's corners on
+    /// an image a pixel a guest pixel, 2x up, and 1.6x, 2x, 2.13x and 3.2x down, and inside it
+    /// too where the image has a pixel or more a guest pixel
+    #[test]
+    fn the_pixel_an_x_server_s_warp_lands_on_maps_back_to_its_guest_pixel() {
+        let missed = warps_missed(|point, image, mode| {
+            let (x, y) = warp_point(point, pixels_of("x11"));
+            x11_pointer_at((x.trunc(), y.trunc()), image, mode)
+        });
+        assert_eq!(missed, Vec::new());
+    }
+
+    /// On an X server a position with a fraction in either coordinate, which XI2 carries where
+    /// the device has one, is the point itself, and a whole one is the centre of its pixel
+    #[test]
+    fn an_x11_position_with_a_fraction_is_the_point_itself() {
+        let image = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 50.0,
+        };
+        let x11 = pixels_of("x11");
+        assert_eq!(pointer_point((10.25, 3.5), x11, image), (10.25, 3.5));
+        assert_eq!(pointer_point((10.25, 3.0), x11, image), (10.25, 3.0));
+        assert_eq!(pointer_point((10.0, 3.75), x11, image), (10.0, 3.75));
+        assert_eq!(pointer_point((10.0, 3.0), x11, image), (10.5, 3.5));
+    }
+
+    /// How the pointer is read follows SDL's running driver, not the build's target: whole
+    /// pixels on Windows, whole or exact on X11, and on Wayland, or any other driver, SDL's
+    /// point as it is, a whole one included, and a warp given the point itself
+    #[test]
+    fn the_pointer_is_read_by_sdl_s_running_driver() {
+        assert_eq!(pixels_of("windows"), Pixels::Whole);
+        assert_eq!(pixels_of("x11"), Pixels::WholeOrExact);
+        assert_eq!(pixels_of("wayland"), Pixels::Exact);
+        assert_eq!(pixels_of("offscreen"), Pixels::Exact);
+        let image = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 50.0,
+        };
+        let wayland = pixels_of("wayland");
+        assert_eq!(pointer_point((10.0, 3.0), wayland, image), (10.0, 3.0));
+        assert_eq!(warp_point((10.5, 3.5), wayland), (10.5, 3.5));
     }
 
     /// The person's close lets the input go before the shell tells the host
