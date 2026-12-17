@@ -10715,6 +10715,37 @@ fn a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
 }
 
+/// A release of an uncached surface's block whose texture the display shows waits for the
+/// display's next present, and is answered once that present shows something else: the display
+/// reads the block's own memory while it shows the texture, and the guest's locks and next block
+/// of an uncached surface wait for nothing of the release. With no window the present is answered
+/// as it is shown; the guest then destroys the texture and its buffer and releases the block, and
+/// the release is answered only after the guest's present of the scanout
+#[test]
+fn a_shown_uncached_block_s_release_waits_for_the_next_present() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (mut guest, _ring) = surface_and_queue(&device);
+    let status = answered(&device, &mut guest, present_surface(0x77));
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), Some(64));
+
+    guest.send(&device, object_destroy(obj(1, 3)));
+    guest.send(&device, object_destroy(obj(1, 2)));
+    guest.send(&device, block_release(1, BLOCK, 0x1_0000));
+    let release = guest.seqno;
+    assert!(
+        quiet(&guest),
+        "the release was answered while the display shows the surface"
+    );
+
+    guest.send(&device, present_surface(0));
+    let scanout = guest.seqno;
+    assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), None);
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+}
+
 /// The host's read of the display holds a presented surface's block while its draw reads it, and
 /// a release of the block that waits for that hold alone is answered once the draw has finished,
 /// raising the control vector on a thread the header names for the raise, never inside the read
