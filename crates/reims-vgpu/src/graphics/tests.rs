@@ -10746,6 +10746,143 @@ fn a_shown_uncached_block_s_release_waits_for_the_next_present() {
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
 }
 
+/// On the Vulkan platform, whose caches take the per-shape form, a release of a cached surface's
+/// block whose texture the display shows is answered with no present after it. The shown texture
+/// is a view of its shape's image, which lies in place over the surface's pages where the GPU's
+/// memory is the host's (`ApiPlatform::shapes_in_place`) and is an image of the platform's own on
+/// a GPU of its own memory: the test checks which of the two the shape took, so it runs as one of
+/// each kind on a GPU of each kind. A headless device over guest RAM as QEMU gives it, its driver
+/// taking the surface hold, names a cached block of four pages, makes a buffer over them and a
+/// 64-texel BGRA8 texture over its IOSurface, rows 256 bytes apart, presents it, destroys the
+/// texture and its buffer, releases the block and presents nothing more
+#[test]
+fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
+    use crate::graphics::decode::surface_pages::costs;
+    // The count of shapes made in place (`surface_cache::shapes::IN_PLACE`).
+    const IN_PLACE: &str = "rt-shape-in-place";
+    let counted = |code: &str| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let platform = <DefaultPlatform as ApiPlatform>::process();
+    let gpu = platform.metal_device(None).expect("a GPU device");
+    let in_place = platform.shapes_in_place(&gpu);
+    let page = platform.vm().page_size();
+    let ram = costs::guest_ram(8 * page, true);
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks::default(),
+        window: None,
+        memory_map: Some(ram.map.clone()),
+        guest_arch: GuestArch::X86_64,
+        doorbell_pages: false,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+    let features =
+        u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE) | pages_16k_here();
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (features >> 32) as u32);
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), features as u32);
+    let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        offered & RGFX_FEATURE_EXT_SURFACE_HOLD,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    assert!(
+        device.control.decoder().surface_hold_taken(),
+        "the surface hold taken"
+    );
+
+    let mut guest = Guest::new(&device);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, resource_id_chunk(1, 0));
+    // Four pages of the RAM from its second, their run written into the block's second half.
+    let runs = [RgfxPageRun {
+        address: costs::RAM + page,
+        length: 4 * page,
+    }];
+    let runs_offset = SURFACE_BLOCK + SURFACE_BLOCK_SIZE / 2;
+    // SAFETY: the run lies in the block, in the device's region, mapped while it lives; nothing
+    // of the host's writes it.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            runs.as_bytes().as_ptr(),
+            device.region_base().add(runs_offset as usize),
+            runs.as_bytes().len(),
+        );
+    }
+    let mut pages = RgfxSurfacePages {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_SURFACE_PAGES,
+            size: 0,
+            seqno: 0,
+        },
+        context: 1,
+        run_count: 1,
+        block_offset: SURFACE_BLOCK,
+        block_size: SURFACE_BLOCK_SIZE,
+        runs_offset,
+        length: 4 * page,
+    }
+    .as_bytes()
+    .to_vec();
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_CACHED,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(&device, pages);
+    let pages_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
+    assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
+    device.control.decoder().flush_surfaces();
+    assert!(
+        device.control.decoder().caches().has(SURFACE_BLOCK),
+        "the block has a device cache"
+    );
+
+    let made_in_place = counted(IN_PLACE);
+    guest.send(&device, buffer_over_surface_pages(obj(1, 2), 4 * page));
+    guest.send(
+        &device,
+        texture_from_iosurface(obj(1, 3), 1, obj(1, 2), 0x77, 64, RGFX_SURFACE_NO_WRITERS),
+    );
+    assert!(
+        eventually(|| device.decoder_object_count() == 2),
+        "the buffer and the texture made"
+    );
+    let status = answered(&device, &mut guest, present_surface(0x77));
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert!(
+        device.control.presented[0].shown().is_some(),
+        "the display shows the surface"
+    );
+    let shapes_in_place = counted(IN_PLACE) - made_in_place;
+    let refusals: Vec<(&str, u64)> = (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+        .filter(|&(c, _)| c.starts_with("rt-shape-in-place-refused"))
+        .collect();
+    if in_place {
+        assert_eq!(
+            shapes_in_place, 1,
+            "the GPU's memory is the host's: the shape lies in place (refusals: {refusals:?})"
+        );
+    } else {
+        assert_eq!(
+            shapes_in_place, 0,
+            "a GPU of its own memory: the shape is an image of the platform's own"
+        );
+    }
+
+    guest.send(&device, object_destroy(obj(1, 3)));
+    guest.send(&device, object_destroy(obj(1, 2)));
+    guest.send(&device, block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    let release = guest.seqno;
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+}
+
 /// The host's read of the display holds a presented surface's block while its draw reads it, and
 /// a release of the block that waits for that hold alone is answered once the draw has finished,
 /// raising the control vector on a thread the header names for the raise, never inside the read
