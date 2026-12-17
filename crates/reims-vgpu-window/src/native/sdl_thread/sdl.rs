@@ -1447,13 +1447,15 @@ mod tests {
         ((1280, 720), (4096, 2304)),
     ];
 
+    /// A guest pixel of `WARP_CASES` that came back as another: the image's size, the mode, the
+    /// guest pixel and the pixel it came back as.
+    type WarpMiss = ((u16, u16), (u16, u16), (u16, u16), (u16, u16));
+
     /// The guest pixels of `WARP_CASES` that `back` does not map back to themselves: the image's
     /// corners, and inside it too where the image has a pixel or more a guest pixel. `back`
     /// takes the window's point over a guest pixel (`crate::beyond::point_of`), the image and
     /// the mode.
-    fn warps_missed(
-        back: impl Fn((f64, f64), Rect, (u16, u16)) -> (u16, u16),
-    ) -> Vec<((u16, u16), (u16, u16), (u16, u16), (u16, u16))> {
+    fn warps_missed(back: impl Fn((f64, f64), Rect, (u16, u16)) -> (u16, u16)) -> Vec<WarpMiss> {
         let mut missed = Vec::new();
         for (size, mode) in WARP_CASES {
             let image = Rect {
