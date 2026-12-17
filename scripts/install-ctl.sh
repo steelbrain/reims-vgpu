@@ -252,27 +252,31 @@ case "$OS/$ARCH" in
     # named here: configure turns a feature on wherever Homebrew happens to
     # have its library, and a Mac's QEMU is to come out the same whatever else
     # Homebrew holds, and to stop at configure where one it needs is missing.
-    # They are HVF; slirp, the VM's -netdev user; gnutls, whose ciphers
-    # vmapple's AES engine needs; pixman, the device's console, which
-    # screendumps read; VNC, a display a frontend adds with start
-    # --extra-args; the tools, qemu-img among them; libfdt, from QEMU's own
-    # copy; the image formats qemu-img's probe reads, by which a start refuses
-    # a VM's disk that is neither qcow2 nor raw; and what macOS itself
-    # provides, as a default build has it: Cocoa, vmnet, curses with iconv,
-    # PAM, VNC's SASL, curl, bzip2 and slirp's smbd. Not CoreAudio: an arm64
-    # VM under HVF has no sound device. An arm64 Mac runs arm64 VMs only, made
-    # from IPSWs, whose disks are raw: no qcow2 of a user's is opened here, so
-    # zstd is off.
+    # They are HVF; the compiler's stack protection; slirp, the VM's -netdev
+    # user; gnutls, whose ciphers vmapple's AES engine needs; pixman, the
+    # device's console, which screendumps read; VNC, a display a frontend adds
+    # with start --extra-args; the tools, qemu-img among them; libfdt, from
+    # QEMU's own copy; the image formats qemu-img's probe reads, by which a
+    # start refuses a VM's disk that is neither qcow2 nor raw; what macOS
+    # itself provides, as a default build has it: Cocoa, CoreAudio, vmnet,
+    # curses with iconv, PAM, VNC's SASL, curl, bzip2 and slirp's smbd; and
+    # the D-Bus display, with gio, Homebrew's glib's, for its audio backend.
+    # An arm64 VM under HVF has no sound device, but a start reads the audio
+    # backends its QEMU has and refuses a VM that names one QEMU lacks, and a
+    # VM may name any, coreaudio and dbus among them. An arm64 Mac runs arm64
+    # VMs only, made from IPSWs, whose disks are raw: no qcow2 of a user's is
+    # opened here, so zstd is off.
     QEMU_TARGETS=(aarch64-softmmu)
-    QEMU_CONFIGURE=(--without-default-features --enable-hvf --enable-slirp
-      --enable-gnutls --enable-pixman --enable-vnc --enable-tools
-      --enable-fdt=internal
+    QEMU_CONFIGURE=(--without-default-features --enable-hvf
+      --enable-stack-protector --enable-slirp --enable-gnutls --enable-pixman
+      --enable-vnc --enable-tools --enable-fdt=internal
       --enable-bochs --enable-cloop --enable-dmg --enable-parallels
       --enable-qcow1 --enable-qed --enable-vdi --enable-vhdx --enable-vmdk
       --enable-vpc
-      --enable-cocoa --enable-vmnet --enable-curses --enable-iconv
-      --enable-auth-pam --enable-vnc-sasl --enable-curl --enable-bzip2
-      --enable-slirp-smbd)
+      --enable-cocoa --enable-coreaudio --enable-vmnet --enable-curses
+      --enable-iconv --enable-auth-pam --enable-vnc-sasl --enable-curl
+      --enable-bzip2 --enable-slirp-smbd
+      --enable-gio --enable-dbus-display)
     ;;
   Linux/aarch64)
     PLATFORM=linux-arm64
