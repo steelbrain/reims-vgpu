@@ -24,9 +24,24 @@
 //! frame is an IDR picture, and each other frame a P picture, a reference
 //! unless the caller made the frames disposable
 //! ([`NvencEncoder::set_disposable`]), where it is a P picture no other
-//! predicts from (`NV_ENC_PIC_TYPE_NONREF_P`), coded from the last
-//! reference, which stays the reference. Its order count is twice its place
-//! since the last IDR picture.
+//! predicts from, sent as `NV_ENC_PIC_TYPE_P` with `refPicFlag` 0 and coded
+//! from the last reference, which stays the reference. This module passes
+//! twice the picture's place since the last IDR picture as its order count
+//! (`displayPOCSyntax`), but NVENC takes no POC type (`NV_ENC_CONFIG_H264`
+//! has no field for one; **read**) and writes type 2, whose order counts
+//! follow `frame_num` (**measured** 2026-12-16 on Linux, NVIDIA 620.85.02:
+//! an RTX 2080 on Baseline, Main and High, potluck m3-max-103938, and an
+//! RTX 3090 on Baseline, m3-max-104026). A disposable picture does not
+//! advance `frame_num`, so two in a row would share an order count, which
+//! H.264 forbids at POC type 2 (Rec. ITU-T H.264 (V16) (06/2026),
+//! 7.4.2.1.1; **cited**). The guest never sends two in a row: its driver
+//! marks a frame disposable where AppleGVA's own NAL record gives
+//! `nal_ref_idc` 0, one frame at a time
+//! (`guest/bundle/src/RgfxVideoDriver.cpp`; **read**), and Apple's encoder
+//! writes no two such access units in a row (**measured** on an M3 Max,
+//! macOS 27.0.1, potluck m3-max-104044: Baseline, Main and High with a base
+//! layer at half the frame rate; it codes no frame with one at a quarter or
+//! a third).
 //!
 //! A session made to code frames in place ([`NvencEncoder::new_in_place`])
 //! codes each frame without advancing NVENC's state, which a state buffer
