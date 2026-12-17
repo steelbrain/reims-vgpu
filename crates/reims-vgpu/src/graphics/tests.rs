@@ -11360,6 +11360,13 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         (64, None),
         "the display's own copy, in no block"
     );
+    // The release as a leg's record shows it: its answer, its count and the display's copy.
+    eprintln!(
+        "the release: answered OK with no present after it, counted as {form} ({released} to \
+         {}); the display shows its own copy, {} texels wide, in no block",
+        counted(form),
+        copy.width()
+    );
 }
 
 /// The host's read of the display holds a presented surface's block while its draw reads it, and
