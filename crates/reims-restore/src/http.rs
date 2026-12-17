@@ -56,7 +56,9 @@ pub fn check_url(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// The client requests for files go through: on Apple's hosts, or in tests a local server.
+/// The client requests for files go through: on Apple's hosts, or in tests a local server. A
+/// clone shares the client's connections.
+#[derive(Clone)]
 pub struct Client {
     agent: ureq::Agent,
     allow: fn(&str) -> Result<()>,

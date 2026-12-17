@@ -25,7 +25,9 @@
 //! removes after the rename.
 //!
 //! A download reports its step and its progress, stops when its cancel flag is set (keeping
-//! what it has, which the next continues), and before it fetches checks that the file system has
+//! what it has and its validator, which the next continues) within `STOP_POLL`, however long a
+//! request or a body stalls, since each runs on a thread of its own (`unless_stopped`,
+//! `read_on_a_thread`), and before it fetches checks that the file system has
 //! the space the rest of the file takes: the length Apple's CDN answers, less what is there. It
 //! waits out an outage, the network down, the CDN out of reach, or the CDN answering 5xx or 429
 //! (asking for fewer requests): it tries again after a wait that doubles from 2 s to 30 s, saying
@@ -35,9 +37,10 @@
 //! (`is_bad_certificate`). A request that fails otherwise ends it after `TRIES` in a row.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -75,6 +78,10 @@ const OUTAGE: Waits = Waits {
 
 /// Room left beyond the file, on top of its length.
 const MARGIN: u64 = 64 << 20;
+
+/// How often a download blocked on the network or waiting out an outage looks at its cancel
+/// flag: a stop ends it within this.
+const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// What a download that meets a certificate the client doesn't trust ends with.
 const BAD_CERTIFICATE: &str = "Apple's CDN answered with a certificate that isn't valid";
@@ -121,7 +128,7 @@ fn download_with(
     events(Event::Step(what.clone()));
 
     let mut at_length = Outage::default();
-    let (total, mut validator) = length(client, &e.url, &mut |began, err| {
+    let (total, mut validator) = length(client, &e.url, cancel, &mut |began, err| {
         wait_out(&mut at_length, began, err, events, cancel)
     })?;
     let mut part = match std::fs::metadata(&part_path) {
@@ -162,15 +169,18 @@ fn download_with(
             gib(free)
         );
     }
-    let mut buf = vec![0u8; 1 << 20];
     let (mut tries, mut outage) = (0, Outage::default());
     while have < total {
         ensure!(!cancel.load(Ordering::SeqCst), "the download was stopped");
-        // A request that continues the part is bound to the file its bytes came from.
-        let bound = validator.as_deref().filter(|_| have > 0);
+        let request = {
+            let (c, url) = (client.clone(), e.url.clone());
+            let range = format!("bytes={have}-");
+            // A request that continues the part is bound to the file its bytes came from.
+            let bound = validator.clone().filter(|_| have > 0);
+            move || c.get_if(&url, Some(&range), bound.as_deref())
+        };
         let began = Instant::now();
-        let answer = client.get_if(&e.url, Some(&format!("bytes={have}-")), bound);
-        let mut r = match answer {
+        let r = match unless_stopped(cancel, request)? {
             Ok((_, r)) if is_outage_status(r.status().as_u16()) => {
                 let err = anyhow::anyhow!("Apple's CDN answered {}", r.status());
                 wait_out(&mut outage, began, err, events, cancel)?;
@@ -228,7 +238,7 @@ fn download_with(
         }
         // ureq ends a body read at its limit with an error, not its end (ureq 3.5.1): the file
         // is whole when `have` reaches `total`, whichever the read answered.
-        let mut body = r.body_mut().with_config().limit(total - have).reader();
+        let pieces = read_on_a_thread(r.into_body(), total - have)?;
         // where an outage that cuts the body short began: at its last bytes
         let mut last = began;
         let read = loop {
@@ -236,15 +246,16 @@ fn download_with(
                 part.flush()?;
                 bail!("the download was stopped");
             }
-            let n = match body.read(&mut buf) {
-                Ok(0) => break Ok(()),
-                Ok(n) => n,
-                Err(err) => break Err(err),
+            let piece = match pieces.recv_timeout(STOP_POLL) {
+                Ok(Ok(piece)) => piece,
+                Ok(Err(err)) => break Err(err),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break Ok(()),
             };
-            part.write_all(&buf[..n])
+            part.write_all(&piece)
                 .with_context(|| format!("write {}", part_path.display()))?;
-            hash.update(&buf[..n]);
-            have += n as u64;
+            hash.update(&piece);
+            have += piece.len() as u64;
             (tries, outage, last) = (0, Outage::default(), Instant::now());
             events(Event::Progress {
                 what: what.clone(),
@@ -290,16 +301,19 @@ fn download_with(
 
 /// The length of the file at `url`, from a request for its first byte, and its validator
 /// ([`validator_of`]). A try that meets an outage ([`is_outage`], or a 5xx or 429) goes to
-/// `outage`, with when the try began, which waits or gives up.
+/// `outage`, with when the try began, which waits or gives up. Ends where `cancel` is set
+/// meanwhile ([`unless_stopped`]).
 fn length(
     client: &Client,
     url: &str,
+    cancel: &AtomicBool,
     outage: &mut dyn FnMut(Instant, anyhow::Error) -> Result<()>,
 ) -> Result<(u64, Option<String>)> {
     let mut tries = 0;
     loop {
         let began = Instant::now();
-        let (_, r) = match client.get(url, Some("bytes=0-0")) {
+        let (c, u) = (client.clone(), url.to_owned());
+        let (_, r) = match unless_stopped(cancel, move || c.get(&u, Some("bytes=0-0")))? {
             Ok(a) => a,
             Err(err) if is_bad_certificate(&err) => return Err(err.context(BAD_CERTIFICATE)),
             Err(err) if is_outage(&err) => {
@@ -410,7 +424,9 @@ pub fn remaining(client: &Client, e: &Entry, dir: &Path) -> Result<(u64, u64)> {
     }
     let have = std::fs::metadata(dir.join(format!("{name}.part"))).map_or(0, |m| m.len());
     let mut tries = 0;
-    let (total, now) = length(client, &e.url, &mut |_, err| retry(&mut tries, err))?;
+    let (total, now) = length(client, &e.url, &AtomicBool::new(false), &mut |_, err| {
+        retry(&mut tries, err)
+    })?;
     let kept = kept_validator(&validator_path(dir, name));
     // a part longer than the file, or of another file, is started over
     let stale = have > total || another(kept.as_deref(), now.as_deref());
@@ -567,7 +583,7 @@ fn wait_out(
         if left.is_zero() {
             return Ok(());
         }
-        std::thread::sleep(left.min(Duration::from_millis(100)));
+        std::thread::sleep(left.min(STOP_POLL));
     }
 }
 
@@ -579,6 +595,58 @@ fn lasted(d: Duration) -> String {
         60..3600 => format!("{} min {} s", s / 60, s % 60),
         _ => format!("{} h {} min", s / 3600, s / 60 % 60),
     }
+}
+
+/// Runs `request`, which can block on the network as long as the client's timeouts allow (a
+/// minute each), on a thread of its own, and waits for its answer while `cancel` is unset: a
+/// stop ends the wait within [`STOP_POLL`], and the thread ends by itself at the answer or the
+/// timeout, the answer dropped. Before, a stop waited for the answer or the minute.
+fn unless_stopped<T: Send + 'static>(
+    cancel: &AtomicBool,
+    request: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("ipsw-request".into())
+        .spawn(move || {
+            let _ = tx.send(request());
+        })
+        .context("start a thread for the download's request")?;
+    loop {
+        ensure!(!cancel.load(Ordering::SeqCst), "the download was stopped");
+        match rx.recv_timeout(STOP_POLL) {
+            Ok(answer) => return Ok(answer),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => bail!("the request ended unanswered"),
+        }
+    }
+}
+
+/// Reads `body`, up to `limit` bytes, on a thread of its own, so a body that stalls keeps no
+/// stop waiting: its pieces come on the receiver as they arrive, a read's error is the last,
+/// and the receiver's disconnection is the body's end. The thread ends at its next piece where
+/// the receiver is dropped, or at the client's timeout of a read.
+fn read_on_a_thread(body: ureq::Body, limit: u64) -> Result<Receiver<io::Result<Vec<u8>>>> {
+    let (tx, rx) = mpsc::sync_channel(4);
+    std::thread::Builder::new()
+        .name("ipsw-body".into())
+        .spawn(move || {
+            let mut r = body.into_with_config().limit(limit).reader();
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let piece = match r.read(&mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => Ok(buf[..n].to_vec()),
+                    Err(err) => Err(err),
+                };
+                let last = piece.is_err();
+                if tx.send(piece).is_err() || last {
+                    return;
+                }
+            }
+        })
+        .context("start a thread for the download's body")?;
+    Ok(rx)
 }
 
 fn header<'a>(r: &'a ureq::http::Response<ureq::Body>, name: &str) -> Option<&'a str> {
@@ -600,7 +668,6 @@ mod tests {
     use crate::test_server::{Reply, Seen, Server};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize};
-    use std::sync::mpsc::Receiver;
 
     const NAME: &str = "UniversalMac_31.0_30A100_Restore.ipsw";
 

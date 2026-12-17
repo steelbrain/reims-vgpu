@@ -512,8 +512,11 @@ making a new one, never by truncating or rewriting a file in place. A part as lo
 is only hashed. The whole file's SHA-1 is checked against the catalog's before it is renamed to
 Apple's name, so the name never holds a file that isn't whole and checked; one that doesn't
 match is removed. Each download holds a lock (`.<name>.lock`), so one runs at a time, looks
-for the finished file again once it holds it, and removes it after the rename. A cancel keeps
-the part for the next.
+for the finished file again once it holds it, and removes it after the rename. A cancel (Ctrl-C
+or SIGTERM, which reims-ctl's and the CLI's handlers turn into the cancel flag) ends the
+download within a tenth of a second, however long a request or a body stalls, since each runs
+on a thread of its own, and keeps the part and its validator for the next; before, a stop
+waited for a stalled request's answer or the client's minute.
 
 A part holds the bytes of one file. The CDN's validator of the file, its ETag (else its
 Last-Modified date), is kept beside the part (`.<name>.validator`) and sent as `If-Range` with
