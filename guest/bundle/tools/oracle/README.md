@@ -9,7 +9,7 @@ Mac where it shows the gap. What they found is in
 
 | probe | answers |
 |---|---|
-| `oracle_iosurface` | when a texture over an IOSurface sees CPU writes, and when the surface's pages see GPU writes, with and without `IOSurfaceLock`, in one process and across two; the cost of each sync |
+| `oracle_iosurface` | when a texture over an IOSurface sees CPU writes, and when the surface's pages see GPU writes, with and without `IOSurfaceLock`, in one process and across two; the cost of each sync; with FORMAT `420v` or `x420`, the same of the textures a VideoToolbox encoder reads over its source's two planes (a CVPixelBuffer's), written by the CPU in this process or another (`source`), and the cost of their reads (`srctiming`) |
 | `oracle_storage` | Managed buffers and textures with and without `didModifyRange:` / `synchronizeResource:`; Shared textures; linear textures over Shared and Managed buffers, their `replaceRegion:` and `didModifyData` among them, and the offsets and pitches each form of a texture over a buffer takes; no-copy Managed buffers; argument encoders writing Shared and Managed argument buffers; Shared buffers written while the GPU runs |
 | `oracle_passes` | what load and store actions (`DontCare`, `Clear`) leave in color, depth, stencil and MSAA attachments; memoryless textures, framebuffer fetch, raster order groups and tile pipelines |
 | `oracle_cmdbuf` | the order the device keeps for tracked and untracked resources, fences, barriers and command buffers; scheduled and completed timing, handler threads and order, GPU times (one long buffer's among them), asynchronous pipeline creators; when the CPU sees a shared event's signal from the middle of a buffer; when the command-buffer SPI `encodeSignalEventScheduled:value:` signals its event, and with which value and order against the buffer's other signals and waits (`schedsig`); what `encodeSignalEvent:value:` and `encodeWaitForEvent:value:` do with an encoder of the buffer open (`evsig_open_*`, `evwait_open_*`), and the buffer's other calls with one open: a commit, an enqueue, a second encoder, a handler added, a debug group pushed, and an encoder let go without its end (`open_*`) |
@@ -107,6 +107,7 @@ On the oracle, in a potluck job that holds the GPU it measures (`--ram 1 --gpu 5
 ```sh
 caffeinate -s ./oracle_iosurface AMD single
 caffeinate -s ./oracle_iosurface Intel timing 3840 2400
+caffeinate -s ./oracle_iosurface AMD source 1920 1080 ro shared 420v
 caffeinate -s ./oracle_storage AMD
 ```
 
