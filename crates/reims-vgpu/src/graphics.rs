@@ -2763,10 +2763,14 @@ pub(crate) struct DisplayHold {
     /// The present's take and show, and its first draw's end, for the host's summary: a hold is
     /// one present's, made as it is taken ([`Presented::show`], [`DrawnPresents::after`]).
     stamps: summary::DrawStamps,
-    /// The display handed the texture over: at the release of the cached surface's block it lies
-    /// in, it shows its own copy in its place ([`Presented::shown_copied`]). A window's plane that
-    /// still shows the texture takes it off at its next look, whether or not the window draws
-    /// (`direct`, "A surface the display let go of").
+    /// The display handed the texture over: it no longer shows it, and a release of the block it
+    /// lies in waits for its hold. At the release of a cached surface's block the display shows
+    /// its own copy in the texture's place ([`Presented::shown_copied`]); a present that shows
+    /// something else in place of a texture whose block's release waits ([`Presented::show`]),
+    /// and a release of the block of a texture the display showed before
+    /// ([`Presented::after_shown`]), hand it over too. A window's plane that still shows the
+    /// texture takes it off at its next look, whether or not the window draws (`direct`, "A
+    /// surface the display let go of").
     handed: AtomicBool,
 }
 
@@ -2790,6 +2794,19 @@ impl DisplayHold {
     )]
     pub(crate) fn handed(&self) -> bool {
         self.handed.load(Ordering::Acquire)
+    }
+
+    /// Hands the texture over where a release waits for this hold, for a texture the display no
+    /// longer shows ([`DisplayHold`]'s `handed`): whether it did. A release's wait for the hold
+    /// is pushed before the release looks at what the display shows ([`Presented::after_shown`]),
+    /// and a present replaces what the display shows before it asks this, so of the two, at
+    /// least the later finds the other's work.
+    fn hand_over_if_awaited(&self) -> bool {
+        let awaited = !self.answers.lock().is_empty();
+        if awaited {
+            self.handed.store(true, Ordering::Release);
+        }
+        awaited
     }
 
     /// Whether the block it holds meets the `size` bytes at region offset `offset`.
@@ -3048,7 +3065,10 @@ impl<P: Platform> Presented<P> {
 
     /// `answer`, the answer to the release of the `size` bytes at region offset `offset`, given
     /// once every hold of a block that meets them has gone too ([`DisplayHold`]): `answer` itself
-    /// where the display holds none.
+    /// where the display holds none. A hold of a texture the display no longer shows (a present
+    /// came before the release) is handed over, and the window asked for a look: a plane that
+    /// still shows the texture takes it off at that look, whether or not the window draws
+    /// (`direct`, "A surface the display let go of").
     fn after_shown(&self, offset: u64, size: u64, answer: DrainAnswer) -> DrainAnswer {
         // Taken out of the list first: a hold whose other holders go meanwhile gives its answers
         // where it is let go of here, with no lock held.
@@ -3061,9 +3081,26 @@ impl<P: Platform> Presented<P> {
         }
         let join = Arc::new(DisplayHold::of_no_block());
         join.answers.lock().push(answer);
-        for hold in held {
+        for hold in &held {
             let join = Arc::clone(&join);
             hold.answers.lock().push(Box::new(move || drop(join)));
+        }
+        // What the display shows, read once the waits are pushed: a present that replaces it
+        // from here finds them, and hands its hold over itself ([`Self::show`]). Compared by
+        // address alone: each hold compared lives, held in `live`.
+        let shown = (self.texture.lock().as_ref()).map(|s| Arc::as_ptr(&s.hold));
+        let mut handed = false;
+        for hold in held {
+            if shown != Some(Arc::as_ptr(hold)) {
+                hold.handed.store(true, Ordering::Release);
+                handed = true;
+            }
+        }
+        if handed {
+            let window = self.window.lock().clone();
+            if let Some(window) = window {
+                window.look_now();
+            }
         }
         drop(live);
         Box::new(move || drop(join))
@@ -3397,6 +3434,14 @@ impl<P: Platform> Presented<P> {
             Shows::Kept => None,
             Shows::Surface(id, texture) => self.swap(id, texture),
         };
+        // The texture shown before, where a release of its block waits for it, is handed over
+        // once the display no longer shows it, and the window asked for a look: a plane that
+        // still shows it takes it off at that look, whether or not the window draws (`direct`,
+        // "A surface the display let go of"). A present whose texture no release waits for asks
+        // nothing more.
+        let handed = hold
+            .as_ref()
+            .is_some_and(|hold| hold.hand_over_if_awaited());
         let window = self.window.lock().clone();
         match window {
             Some(window) => {
@@ -3405,6 +3450,9 @@ impl<P: Platform> Presented<P> {
                     stamped.stamps.shown(taken.at(), shown);
                 }
                 window.new_frame();
+                if handed {
+                    window.look_now();
+                }
             }
             None => self.answers.answered_at_show(answer, taken),
         }
