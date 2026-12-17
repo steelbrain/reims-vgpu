@@ -100,13 +100,19 @@ mod tests {
     /// How long into a poll the tests' work is done.
     const WORK: Duration = Duration::from_micros(300);
 
-    /// How soon a poll is to take the tests' work.
+    /// The least a pause of [`QUICK_POLL`] rounded up to whole milliseconds lasts.
     const MS: Duration = Duration::from_millis(1);
 
-    /// How much longer than the host's own sleep a poll's pause may last on the host's clock:
-    /// half a millisecond, under the 900 µs a pause of [`QUICK_POLL`] rounded up to a whole
-    /// millisecond would add.
-    const PAUSE_SLACK: Duration = Duration::from_micros(500);
+    /// How many times the host's own sleep of [`QUICK_POLL`] a poll's pause may last on the
+    /// host's clock, each the quickest of its kind.
+    const PAUSE_RATIO: u32 = 2;
+
+    /// A host's own sleep of [`QUICK_POLL`] that ends under this woke well inside a millisecond;
+    /// a failure counts them, so that a host that never woke soon reads apart from a slow pause.
+    const HOST_QUICK: Duration = Duration::from_micros(500);
+
+    /// The most pairs of a pause and the host's own sleep the host-clock test takes.
+    const PAIRS: u32 = 500;
 
     /// How long, in real time, a test waits for a thread of its own.
     const REAL: Duration = Duration::from_secs(10);
@@ -152,38 +158,41 @@ mod tests {
     }
 
     /// A poll's pause on the host's clock, the library's platform's (which makes no device here),
-    /// lasts no longer than the host's own sleep of [`QUICK_POLL`], within [`PAUSE_SLACK`]. A
-    /// pause rounded up to whole milliseconds, as `parking_lot`'s timed wait rounds its timeout on
-    /// Windows (`Runtime::sleep_until`), lasts a millisecond at least, and fails this wherever the
-    /// host's own sleep of 100 µs is quicker than 500 µs. The two are taken in turn, up to 50
-    /// pairs, and the quickest of each counts, so that a loaded host delays both alike; the pairs
-    /// stop early only at a pause under a millisecond, so a rounded pause is held to the quickest
-    /// of all 50 of the host's sleeps. A host whose own sleep of 100 µs takes 500 µs or more
-    /// cannot show the rounding here: the test on virtual time above stays the structural pin on
-    /// every host, that a pause is a sleep and never a timed wait, and the two together hold that
-    /// a poll pauses 100 µs, not a millisecond.
+    /// lasts under [`MS`] and at most [`PAUSE_RATIO`] times the host's own sleep of
+    /// [`QUICK_POLL`]. A pause rounded up to whole milliseconds, as `parking_lot`'s timed wait
+    /// rounds its timeout on Windows (`Runtime::sleep_until`), lasts a millisecond at least every
+    /// time, and a pause made steadily slower than the host's own sleep stays above twice it every
+    /// time. The two are taken in turn, a pause and then the host's own sleep, up to [`PAIRS`]
+    /// pairs, keeping the quickest of each, and the test passes at the first pair after which the
+    /// quickest pause is under [`MS`] and at most [`PAUSE_RATIO`] times the quickest host sleep.
+    /// The bound is a ratio of the host's own quickest sleep, with no fixed slack: a loaded host
+    /// only takes more pairs to show its quickest wakes. A failure names both quickest times and
+    /// how many of the host's sleeps ended under [`HOST_QUICK`], so that a host that never woke
+    /// soon reads apart from a slow pause. The test on virtual time above stays the structural pin
+    /// on every host, that a pause is a sleep and never a timed wait.
     #[test]
-    fn a_poll_s_pause_lasts_no_longer_than_the_hosts_own_sleep_on_the_hosts_clock() {
+    fn a_poll_s_pause_lasts_under_a_millisecond_and_twice_the_hosts_own_sleep() {
         let platform = Arc::new(RtPlatform::new());
         let runtime = PlatformRuntime::of(&platform);
-        let (mut ours, mut hosts, mut pairs) = (Duration::MAX, Duration::MAX, 0);
-        while pairs < 50 {
-            pairs += 1;
+        let (mut ours, mut hosts, mut quick) = (Duration::MAX, Duration::MAX, 0_u32);
+        for _ in 0..PAIRS {
             let start = runtime.now();
             runtime.sleep_until(start.saturating_add(QUICK_POLL));
             ours = ours.min(runtime.elapsed_since(start));
             let start = runtime.now();
             std::thread::sleep(QUICK_POLL);
-            hosts = hosts.min(runtime.elapsed_since(start));
-            if ours < MS && ours <= hosts.saturating_add(PAUSE_SLACK) {
-                break;
+            let host = runtime.elapsed_since(start);
+            hosts = hosts.min(host);
+            quick += u32::from(host < HOST_QUICK);
+            if ours < MS && ours <= hosts.saturating_mul(PAUSE_RATIO) {
+                return;
             }
         }
-        assert!(
-            ours <= hosts.saturating_add(PAUSE_SLACK),
-            "in {pairs} pairs, the quickest pause of {QUICK_POLL:?} took {ours:?} and the quickest \
-             of the host's own sleeps of it {hosts:?}: a pause rounded up to whole milliseconds \
-             takes 1ms at least"
+        panic!(
+            "in {PAIRS} pairs, the quickest pause of {QUICK_POLL:?} took {ours:?} and the quickest \
+             of the host's own sleeps of it {hosts:?}, {quick} of those under {HOST_QUICK:?}: a \
+             pause is to last under {MS:?} and at most {PAUSE_RATIO} times the host's own sleep, \
+             and one rounded up to whole milliseconds lasts {MS:?} at least"
         );
     }
 
