@@ -248,9 +248,22 @@ case "$OS/$ARCH" in
   Darwin/arm64)
     PLATFORM=macos-arm64
     # HVF, and no window of QEMU's own: the display's window is the library's.
+    # zstd is enabled by name, as gnutls is, so that configure stops where it
+    # is missing: reims-ctl create --disk adopts a qcow2 of the user's own,
+    # which may be compressed with zstd, and a QEMU without zstd refuses to
+    # open it ("qcow2: unknown compression type"). The rest are disabled by
+    # name: configure turns an optional feature on wherever Homebrew happens
+    # to have its library, and a Mac's QEMU is to come out the same whatever
+    # else Homebrew holds, linking no library reims-ctl does not use here:
+    # capstone, which only -d in_asm and the monitor's x/i disassemble with;
+    # libssh, the ssh block driver; libusb, usb-host, as USB passthrough is
+    # offered on Linux and Windows hosts only; and libpng and libjpeg, the VNC
+    # server's encodings, as reims-ctl starts no VNC server and its terminal
+    # viewer's screendumps are PPM.
     QEMU_TARGETS=(aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-hvf --disable-sdl --disable-gtk --enable-slirp
-      --enable-gnutls)
+      --enable-gnutls --enable-zstd --disable-capstone --disable-libssh
+      --disable-libusb --disable-png --disable-vnc-jpeg)
     ;;
   Linux/aarch64)
     PLATFORM=linux-arm64
@@ -446,7 +459,7 @@ if [[ $OS == Darwin ]]; then
   command -v brew >/dev/null 2>&1 || die "Homebrew is missing (https://brew.sh): install it, then run this again"
   mac_major="$(sw_vers -productVersion 2>/dev/null || true)"
   mac_major="${mac_major%%.*}"
-  brews=(ninja pkgconf cmake glib pixman libslirp gnutls vulkan-loader)
+  brews=(ninja pkgconf cmake glib pixman libslirp gnutls zstd vulkan-loader)
   if [[ $mac_major =~ ^[0-9]+$ ]] && ((mac_major < 26)); then
     MAC_GPU=0
   else
