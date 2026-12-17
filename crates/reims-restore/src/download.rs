@@ -1294,7 +1294,9 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
 
     /// A certificate the client doesn't trust ends the download at once, at the first
     /// connection, with what was wrong with it. Before, it was waited out as an outage, without
-    /// end.
+    /// end. rustls's reason is whichever check fails first: for [`UNTRUSTED_CERT`], a CA's
+    /// certificate used as a server's, CaUsedAsEndEntity (measured, rustls 0.23.46), so the test
+    /// holds rustls's class of error, not one reason.
     #[test]
     fn a_certificate_that_isnt_valid_ends_the_download_at_once() {
         let connections = Arc::new(AtomicUsize::new(0));
@@ -1319,10 +1321,8 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         cancel.store(true, Ordering::SeqCst);
         let r = r.expect("the download still ran 10 s on");
         let e = format!("{:#}", r.unwrap_err());
-        assert!(
-            e.contains("certificate") && e.contains("UnknownIssuer"),
-            "{e}"
-        );
+        assert!(e.contains("certificate that isn't valid"), "{e}");
+        assert!(e.contains("invalid peer certificate"), "{e}");
         assert_eq!(connections.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
