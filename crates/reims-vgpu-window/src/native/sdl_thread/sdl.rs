@@ -748,6 +748,21 @@ fn whole_pixel_point(at: f64, origin: f64, extent: f64) -> f64 {
     }
 }
 
+/// The point SDL's warp is given for the window's `point`. On Windows (`whole_pixels`) the warp
+/// puts the pointer on the pixel at the point rounded (`WIN_WarpMouse`'s `SetCursorPos`), which
+/// Windows' next motion reports, and reports the point itself as the warp's own motion: the
+/// point is the top-left corner of the pixel it is in, so both name that pixel
+/// ([`pointer_point`]). A guest pixel's centre, `n + 0.5` on an image a pixel a guest pixel,
+/// would round to the pixel after it. Elsewhere the point itself.
+fn warp_point(point: (f64, f64), whole_pixels: bool) -> (f32, f32) {
+    let point = if whole_pixels {
+        (point.0.floor(), point.1.floor())
+    } else {
+        point
+    };
+    (point.0 as f32, point.1 as f32)
+}
+
 /// What the window knows, with no pointer event.
 fn at_no_point(shell: &Shell) -> At {
     At {
@@ -876,9 +891,10 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
             }
         }
         Hold::Unlock(point) => {
+            let (x, y) = warp_point(point, cfg!(target_os = "windows"));
             // SAFETY: as above; in relative mode the warp sets where the pointer goes as it ends.
             unsafe {
-                SDL_WarpMouseInWindow(shell.sdl, point.0 as f32, point.1 as f32);
+                SDL_WarpMouseInWindow(shell.sdl, x, y);
                 SDL_SetWindowRelativeMouseMode(shell.sdl, false);
             }
             log::debug!(
@@ -926,8 +942,9 @@ pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
         );
         return;
     }
+    let (x, y) = warp_point(point, cfg!(target_os = "windows"));
     // SAFETY: the window is SDL's, on this thread.
-    unsafe { SDL_WarpMouseInWindow(shell.sdl, point.0 as f32, point.1 as f32) };
+    unsafe { SDL_WarpMouseInWindow(shell.sdl, x, y) };
     log::debug!(
         target: "reims_vgpu_window",
         "window {:?}: the drag past another image's edge ended here: the pointer goes to {point:?}",
@@ -1419,23 +1436,26 @@ mod tests {
         assert!(!on((1407.0, 756.0)));
     }
 
-    /// Where a drop puts the host's pointer, the centre of the guest's pixel
-    /// (`crate::beyond::point_of`), as SDL's warp on Windows reports it, the very point it was
-    /// given (`WIN_WarpMouse`), maps back to that guest pixel: at the image's corners on an image
-    /// a pixel a guest pixel, 2x up, and 1.6x, 2x, 2.13x and 3.2x down, and inside it too where
-    /// the image has a pixel or more a guest pixel
-    #[test]
-    fn a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel() {
-        let cases = [
-            ((1920_u16, 1080_u16), (1920_u16, 1080_u16)),
-            ((3840, 2160), (1920, 1080)),
-            ((2560, 1440), (4096, 2304)),
-            ((2048, 1152), (4096, 2304)),
-            ((1920, 1080), (4096, 2304)),
-            ((1280, 720), (4096, 2304)),
-        ];
+    /// The images and modes the warp tests take, each image's size and its guest's mode: an
+    /// image a pixel a guest pixel, 2x up, and 1.6x, 2x, 2.13x and 3.2x down.
+    const WARP_CASES: [((u16, u16), (u16, u16)); 6] = [
+        ((1920, 1080), (1920, 1080)),
+        ((3840, 2160), (1920, 1080)),
+        ((2560, 1440), (4096, 2304)),
+        ((2048, 1152), (4096, 2304)),
+        ((1920, 1080), (4096, 2304)),
+        ((1280, 720), (4096, 2304)),
+    ];
+
+    /// The guest pixels of `WARP_CASES` that `back` does not map back to themselves: the image's
+    /// corners, and inside it too where the image has a pixel or more a guest pixel. `back`
+    /// takes the window's point over a guest pixel (`crate::beyond::point_of`), the image and
+    /// the mode.
+    fn warps_missed(
+        back: impl Fn((f64, f64), Rect, (u16, u16)) -> (u16, u16),
+    ) -> Vec<((u16, u16), (u16, u16), (u16, u16), (u16, u16))> {
         let mut missed = Vec::new();
-        for (size, mode) in cases {
+        for (size, mode) in WARP_CASES {
             let image = Rect {
                 x: 0.0,
                 y: 0.0,
@@ -1448,14 +1468,42 @@ mod tests {
                 ats.extend([(1, 1), (w / 2, h / 3), (w - 1, h - 1)]);
             }
             for at in ats {
-                let point = crate::beyond::point_of(at, image, mode);
-                let back = windows_pointer_at((point.0 as f32, point.1 as f32), image, mode);
-                if back != at {
-                    missed.push((size, mode, at, back));
+                let got = back(crate::beyond::point_of(at, image, mode), image, mode);
+                if got != at {
+                    missed.push((size, mode, at, got));
                 }
             }
         }
+        missed
+    }
+
+    /// Where a drop puts the host's pointer, the centre of the guest's pixel
+    /// (`crate::beyond::point_of`), as SDL's warp on Windows reports it, the very point it was
+    /// given (`WIN_WarpMouse`), maps back to that guest pixel: at the image's corners on an image
+    /// a pixel a guest pixel, 2x up, and 1.6x, 2x, 2.13x and 3.2x down, and inside it too where
+    /// the image has a pixel or more a guest pixel
+    #[test]
+    fn a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel() {
+        let missed = warps_missed(|point, image, mode| {
+            windows_pointer_at(warp_point(point, true), image, mode)
+        });
         assert_eq!(missed, Vec::new());
+    }
+
+    /// The pixel a Windows warp puts the host's pointer on, its point rounded (`WIN_WarpMouse`'s
+    /// `SetCursorPos`), which Windows' next motion reports, maps back to the guest pixel the drop
+    /// or the game's end put it over: at the image's corners on an image a pixel a guest pixel,
+    /// 2x up, and 1.6x, 2x, 2.13x and 3.2x down, and inside it too where the image has a pixel
+    /// or more a guest pixel (a guest pixel's centre warped as it is, `n + 0.5`, rounds to the
+    /// pixel after it). Elsewhere the warp is given the point itself
+    #[test]
+    fn the_pixel_a_windows_warp_lands_on_maps_back_to_its_guest_pixel() {
+        let missed = warps_missed(|point, image, mode| {
+            let (x, y) = warp_point(point, true);
+            windows_pointer_at((x.round(), y.round()), image, mode)
+        });
+        assert_eq!(missed, Vec::new());
+        assert_eq!(warp_point((10.25, 3.5), false), (10.25, 3.5));
     }
 
     /// The person's close lets the input go before the shell tells the host
