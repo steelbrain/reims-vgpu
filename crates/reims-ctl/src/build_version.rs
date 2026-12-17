@@ -24,23 +24,35 @@ pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The files of the checkout at `root` whose change moves HEAD or the index: its HEAD and index,
-/// the branch's ref HEAD names, and the packed refs, those that exist (Cargo runs a build script
-/// again at every build for a path that does not).
+/// The files of the checkout at `root` whose change moves HEAD or the index ([`watched`]), those
+/// that exist (Cargo runs a build script again at every build for a path that does not).
 pub fn git_files(root: &Path) -> Vec<PathBuf> {
     let dir = |args: &[&str]| git(root, args).map(|d| PathBuf::from(d.trim()));
+    let own = dir(&["rev-parse", "--absolute-git-dir"]);
+    let common = dir(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let branch = git(root, &["symbolic-ref", "-q", "HEAD"]);
+    let mut files = watched(own.as_deref(), common.as_deref(), branch.as_deref());
+    files.retain(|f| f.exists());
+    files
+}
+
+/// The files whose change moves the HEAD or the index of a checkout whose own git directory is
+/// `own`, whose common directory is `common` and whose HEAD names the ref `branch` (`None` where
+/// HEAD is detached), each `None` where git could not say: its HEAD and index, and where HEAD names
+/// a branch, that branch's ref and the packed refs. A detached HEAD holds its commit itself, so no
+/// ref moves it: a worktree of a shared repository would otherwise have its build script run again,
+/// and the crate built again, whenever a fetch into that repository rewrote its packed refs.
+pub fn watched(own: Option<&Path>, common: Option<&Path>, branch: Option<&str>) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if let Some(own) = dir(&["rev-parse", "--absolute-git-dir"]) {
+    if let Some(own) = own {
         files.push(own.join("HEAD"));
         files.push(own.join("index"));
     }
-    if let Some(common) = dir(&["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
-        if let Some(branch) = git(root, &["symbolic-ref", "-q", "HEAD"]) {
-            files.push(common.join(branch.trim()));
-        }
+    let branch = branch.map(str::trim).filter(|b| !b.is_empty());
+    if let (Some(common), Some(branch)) = (common, branch) {
+        files.push(common.join(branch));
         files.push(common.join("packed-refs"));
     }
-    files.retain(|f| f.exists());
     files
 }
 
@@ -131,6 +143,35 @@ pub fn read_version(root: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A detached HEAD's version is watched through the checkout's own HEAD and index alone, not
+    /// through the refs of the repository it shares, which a fetch into it may rewrite; where HEAD
+    /// names a branch, that branch's ref and the packed refs are watched too.
+    #[test]
+    fn a_detached_checkout_watches_its_own_head_and_index_alone() {
+        let own = Path::new("/repo.git/worktrees/w");
+        let common = Path::new("/repo.git");
+        let ours = [own.join("HEAD"), own.join("index")];
+        assert_eq!(watched(Some(own), Some(common), None), ours);
+        assert_eq!(watched(Some(own), Some(common), Some("\n")), ours);
+        assert_eq!(
+            watched(Some(own), Some(common), Some("refs/heads/development\n")),
+            [
+                own.join("HEAD"),
+                own.join("index"),
+                common.join("refs/heads/development"),
+                common.join("packed-refs"),
+            ]
+        );
+        assert_eq!(
+            watched(None, Some(common), Some("refs/heads/development")),
+            [
+                common.join("refs/heads/development"),
+                common.join("packed-refs")
+            ]
+        );
+        assert!(watched(None, None, None).is_empty());
+    }
 
     /// A commit's version is its committer date in UTC, whatever zone it was committed in, and
     /// its hash's first 7 characters.
