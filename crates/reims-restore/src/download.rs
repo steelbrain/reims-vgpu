@@ -902,9 +902,11 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
                 let Ok(mut s) = s else { continue };
                 connections.fetch_add(1, Ordering::SeqCst);
                 let mut c = rustls::ServerConnection::new(config.clone()).unwrap();
-                std::thread::spawn(move || {
-                    while c.is_handshaking() && c.complete_io(&mut s).is_ok() {}
-                });
+                std::thread::spawn(
+                    move || {
+                        while c.is_handshaking() && c.complete_io(&mut s).is_ok() {}
+                    },
+                );
             }
         });
         port
