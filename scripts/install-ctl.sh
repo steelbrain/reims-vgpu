@@ -247,22 +247,32 @@ case "$OS/$ARCH" in
     ;;
   Darwin/arm64)
     PLATFORM=macos-arm64
-    # HVF, and no window of QEMU's own: the display's window is the library's,
-    # and QEMU gives macOS's main thread to a run loop without Cocoa. Every
-    # optional feature is off (--without-default-features) but those an arm64
-    # VM on a Mac uses, each enabled by name: configure turns a feature on
-    # wherever Homebrew happens to have its library, and a Mac's QEMU is to
-    # come out the same whatever else Homebrew holds, and to stop at configure
-    # where one it needs is missing. They are HVF; slirp, the VM's -netdev
-    # user; gnutls, whose ciphers vmapple's AES engine needs; pixman, the
-    # device's console, which screendumps read; VNC, a display a frontend adds
-    # with start --extra-args; the tools, qemu-img among them; and libfdt,
-    # from QEMU's own copy. An arm64 Mac runs arm64 VMs only, made from IPSWs,
-    # whose disks are raw: no qcow2 of a user's is opened here, so zstd is off.
+    # HVF, and no window of QEMU's own: the display's window is the library's.
+    # Every optional feature is off (--without-default-features) but those
+    # named here: configure turns a feature on wherever Homebrew happens to
+    # have its library, and a Mac's QEMU is to come out the same whatever else
+    # Homebrew holds, and to stop at configure where one it needs is missing.
+    # They are HVF; slirp, the VM's -netdev user; gnutls, whose ciphers
+    # vmapple's AES engine needs; pixman, the device's console, which
+    # screendumps read; VNC, a display a frontend adds with start
+    # --extra-args; the tools, qemu-img among them; libfdt, from QEMU's own
+    # copy; the image formats qemu-img's probe reads, by which a start refuses
+    # a VM's disk that is neither qcow2 nor raw; and what macOS itself
+    # provides, as a default build has it: Cocoa, vmnet, curses with iconv,
+    # PAM, VNC's SASL, curl, bzip2 and slirp's smbd. Not CoreAudio: an arm64
+    # VM under HVF has no sound device. An arm64 Mac runs arm64 VMs only, made
+    # from IPSWs, whose disks are raw: no qcow2 of a user's is opened here, so
+    # zstd is off.
     QEMU_TARGETS=(aarch64-softmmu)
     QEMU_CONFIGURE=(--without-default-features --enable-hvf --enable-slirp
       --enable-gnutls --enable-pixman --enable-vnc --enable-tools
-      --enable-fdt=internal)
+      --enable-fdt=internal
+      --enable-bochs --enable-cloop --enable-dmg --enable-parallels
+      --enable-qcow1 --enable-qed --enable-vdi --enable-vhdx --enable-vmdk
+      --enable-vpc
+      --enable-cocoa --enable-vmnet --enable-curses --enable-iconv
+      --enable-auth-pam --enable-vnc-sasl --enable-curl --enable-bzip2
+      --enable-slirp-smbd)
     ;;
   Linux/aarch64)
     PLATFORM=linux-arm64
