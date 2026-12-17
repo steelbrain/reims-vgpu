@@ -11148,7 +11148,14 @@ fn a_shown_uncached_block_s_release_waits_for_the_next_present() {
 /// shows its own copy of the texture, made on the GPU, and the release is counted by the shape's
 /// form. The block holds its hold word, as each block the kexts cache does: its runs lie twice
 /// `RGFX_SURFACE_HOLD_ROOM` past its start. Off Linux every import of the pages lies in host
-/// memory, so a make in place over a block with no word is declined (`no-lock-hold`)
+/// memory, so a make in place over a block with no word is declined (`no-lock-hold`). Where the
+/// platform names the kind of memory every import of the pages lies in
+/// (`ApiPlatform::pages_memory_kind`) and lays no image of the shape's descriptor over that kind,
+/// its refusal for that kind alone (`rt-shape-in-place-refused-<kind>`) leaves the shape an image
+/// of the platform's own, as on a GPU of its own memory: on the M3's KosmicKrisp, rt lays no
+/// linear image of render-target usage over host memory, and refuses this texture's descriptor,
+/// of `ShaderRead | RenderTarget`, over the pages' pointer as `host-memory` (m3-max-104494); the
+/// release there is the own image's
 #[test]
 fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     use crate::graphics::decode::surface_pages::costs;
@@ -11256,6 +11263,13 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         "the block has a device cache"
     );
 
+    // The refusals in place counted so far, by code, to tell the shape's own from the rest.
+    let refusals = || -> Vec<(&'static str, u64)> {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .filter(|&(c, _)| c.starts_with("rt-shape-in-place-refused"))
+            .collect()
+    };
+    let refused_before = refusals();
     let made_in_place = counted(IN_PLACE);
     guest.send(&device, buffer_over_surface_pages(obj(1, 2), 4 * page));
     guest.send(
@@ -11273,13 +11287,26 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         "the display shows the surface"
     );
     let shapes_in_place = counted(IN_PLACE) - made_in_place;
-    let refusals: Vec<(&str, u64)> = (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-        .filter(|&(c, _)| c.starts_with("rt-shape-in-place-refused"))
+    // The refusals of this shape's make: each code counted since, with its count since.
+    let refused: Vec<(&str, u64)> = (refusals().into_iter())
+        .filter_map(|(c, n)| {
+            let was = (refused_before.iter())
+                .find(|&&(b, _)| b == c)
+                .map_or(0, |&(_, b)| b);
+            (n > was).then_some((c, n - was))
+        })
         .collect();
+    // The platform's refusal of the shape's descriptor over the kind of memory every import of
+    // the pages lies in, where it names one: that refusal alone, once.
+    let kind_refusal =
+        (platform.pages_memory_kind(&gpu)).map(|kind| format!("rt-shape-in-place-refused-{kind}"));
+    let refused_for_kind =
+        shapes_in_place == 0 && kind_refusal.is_some_and(|code| refused == [(code.as_str(), 1)]);
     // The form this GPU gives the shape, in the test's output for a leg's record.
     eprintln!(
-        "the shown shape: {} ({shapes_in_place} made in place; the surface hold {})",
-        if in_place {
+        "the shown shape: {} ({shapes_in_place} made in place; the surface hold {}; refused in \
+         place: {refused:?})",
+        if shapes_in_place == 1 {
             "in place over the surface's pages"
         } else {
             "an image of the platform's own"
@@ -11291,9 +11318,11 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         }
     );
     if in_place {
-        assert_eq!(
-            shapes_in_place, 1,
-            "the GPU's memory is the host's: the shape lies in place (refusals: {refusals:?})"
+        assert!(
+            shapes_in_place == 1 || refused_for_kind,
+            "the GPU's memory is the host's: the shape lies in place, or the platform lays no \
+             image of its descriptor over the kind of memory the pages' import lies in \
+             ({shapes_in_place} made in place; refusals: {refused:?})"
         );
     } else {
         assert_eq!(
@@ -11302,7 +11331,7 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         );
     }
 
-    let form = if in_place {
+    let form = if shapes_in_place == 1 {
         RELEASE_SHOWN_CACHED_IN_PLACE
     } else {
         RELEASE_SHOWN_CACHED_OWN
