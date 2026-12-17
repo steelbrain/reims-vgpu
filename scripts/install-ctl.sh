@@ -248,35 +248,34 @@ case "$OS/$ARCH" in
   Darwin/arm64)
     PLATFORM=macos-arm64
     # HVF, and no window of QEMU's own: the display's window is the library's.
-    # Every optional feature is off (--without-default-features) but those
-    # named here: configure turns a feature on wherever Homebrew happens to
-    # have its library, and a Mac's QEMU is to come out the same whatever else
-    # Homebrew holds, and to stop at configure where one it needs is missing.
-    # They are HVF; the compiler's stack protection; slirp, the VM's -netdev
-    # user; gnutls, whose ciphers vmapple's AES engine needs; pixman, the
-    # device's console, which screendumps read; VNC, a display a frontend adds
-    # with start --extra-args; the tools, qemu-img among them; libfdt, from
-    # QEMU's own copy; the image formats qemu-img's probe reads, by which a
-    # start refuses a VM's disk that is neither qcow2 nor raw; what macOS
-    # itself provides, as a default build has it: Cocoa, CoreAudio, vmnet,
-    # curses with iconv, PAM, VNC's SASL, curl, bzip2 and slirp's smbd; and
-    # the D-Bus display, with gio, Homebrew's glib's, for its audio backend.
-    # An arm64 VM under HVF has no sound device, but a start reads the audio
-    # backends its QEMU has and refuses a VM that names one QEMU lacks, and a
-    # VM may name any, coreaudio and dbus among them. An arm64 Mac runs arm64
-    # VMs only, made from IPSWs, whose disks are raw: no qcow2 of a user's is
-    # opened here, so zstd is off.
+    # The rest are QEMU's defaults, but for each optional library Homebrew can
+    # supply that an arm64 VM on a Mac does not use, turned off by name, so
+    # that a user's QEMU links none of them whatever else Homebrew holds:
+    # displays and a keymap tool beside the library's window (SDL, GTK,
+    # libepoxy, SPICE, VNC's JPEG and PNG, xkbcommon); sound backends, as an
+    # arm64 VM under HVF has no sound device (JACK, sndio); USB passthrough,
+    # which is for Linux and Windows hosts (libusb, usbredir); disks other
+    # than the VM's own raw files (libssh, libnfs, libiscsi, zstd); lzfse,
+    # which only reads a DMG's lzfse-compressed chunks (the dmg format and its
+    # probe, which each start's check of the VM's disk uses, stay); migration's
+    # and dumps' compression (lzo, snappy); the disassembler (capstone);
+    # virtio-nsm's CBOR (libcbor); VDE networking (vde); and Linux's
+    # interfaces (seccomp, cap-ng, attr, numa, libdw, libudev, FUSE,
+    # keyutils). libfdt is QEMU's own copy, not Homebrew's dtc. What macOS
+    # provides stays on, and so does every feature with no library: not
+    # --without-default-features, which turns those off too, some with no
+    # line in any record of the build (docs/lessons.md).
     QEMU_TARGETS=(aarch64-softmmu)
-    QEMU_CONFIGURE=(--without-default-features --enable-hvf
-      --enable-stack-protector --enable-slirp --enable-gnutls --enable-pixman
-      --enable-vnc --enable-tools --enable-fdt=internal
-      --enable-bochs --enable-cloop --enable-dmg --enable-parallels
-      --enable-qcow1 --enable-qed --enable-vdi --enable-vhdx --enable-vmdk
-      --enable-vpc
-      --enable-cocoa --enable-coreaudio --enable-vmnet --enable-curses
-      --enable-iconv --enable-auth-pam --enable-vnc-sasl --enable-curl
-      --enable-bzip2 --enable-slirp-smbd
-      --enable-gio --enable-dbus-display)
+    QEMU_CONFIGURE=(--enable-hvf --enable-slirp --enable-gnutls --enable-pixman
+      --enable-fdt=internal
+      --disable-sdl --disable-gtk --disable-opengl --disable-spice-protocol
+      --disable-spice --disable-vnc-jpeg --disable-png --disable-xkbcommon
+      --disable-jack --disable-sndio --disable-libusb --disable-usb-redir
+      --disable-libssh --disable-libnfs --disable-libiscsi --disable-lzfse
+      --disable-zstd --disable-lzo --disable-snappy --disable-capstone
+      --disable-libcbor --disable-vde --disable-seccomp --disable-cap-ng
+      --disable-attr --disable-numa --disable-libdw --disable-libudev
+      --disable-fuse --disable-libkeyutils)
     ;;
   Linux/aarch64)
     PLATFORM=linux-arm64
