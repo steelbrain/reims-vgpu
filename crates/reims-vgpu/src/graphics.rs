@@ -80,9 +80,10 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
     RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
     RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH,
-    RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE,
-    RGFX_EVT_ICB_STATE, RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
+    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_CONTEXT_OBJ_ID_SHIFT,
+    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
+    RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE,
+    RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
     RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
@@ -2407,6 +2408,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             );
             control.device.wait_idle();
             self.device.unquiesce();
+            // The display reads the surface caches before any guest work reaches them: fill
+            // every cache that still owes its first fill, whatever context owned it, which may
+            // never run again.
+            match control.decoder().fill_owed_after_restore(&control.device) {
+                Ok(filled) => log::info!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot_load: filled {filled} surface cache(s) that owed their first fill"
+                ),
+                Err(raise) => log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot_load: a surface cache's first fill failed: {raise}"
+                ),
+            }
             Ok(())
         })
     }
@@ -4247,6 +4261,30 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         log::error!(
                             target: "reims_vgpu::graphics",
                             "replay_record: shared_event_import seq={} obj={:#x} failed: {other:?}",
+                            rec.seq, rec.obj_id
+                        );
+                        Err(Error::HostResources)
+                    }
+                }
+            }
+            RGFX_CMD_VIDEO_SESSION_CREATE => {
+                // The host's video may have no codec for it, as when it first ran: the
+                // guest was refused then, so the replay carries the refusal, not a load
+                // failure.
+                match refusing(|| decoder.decode(&self.device, &rec.bytes)) {
+                    Ok(Ok(())) | Ok(Err(DecodeError::Refused)) => Ok(()),
+                    Ok(Err(error)) => {
+                        log::error!(
+                            target: "reims_vgpu::graphics",
+                            "replay_record: video session seq={} obj={:#x} decode error: {error:?}",
+                            rec.seq, rec.obj_id
+                        );
+                        Err(Error::HostResources)
+                    }
+                    Err(raise) => {
+                        log::error!(
+                            target: "reims_vgpu::graphics",
+                            "replay_record: video session seq={} obj={:#x} raised: {raise}",
                             rec.seq, rec.obj_id
                         );
                         Err(Error::HostResources)

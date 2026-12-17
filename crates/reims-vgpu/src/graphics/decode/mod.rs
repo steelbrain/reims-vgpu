@@ -4139,6 +4139,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// Fills every surface cache that still owes its first fill after a snapshot load
+    /// ([`SurfaceCaches::fill_owed_after_restore`]): its owner context may never run again, and
+    /// the display reads the cache before any guest work reaches it. Returns how many fills it
+    /// made.
+    pub(crate) fn fill_owed_after_restore(&self, device: &P::Device) -> RaiseResult<usize> {
+        self.surface_caches.lock().fill_owed_after_restore(device)
+    }
+
     /// Exports the resource-ID small-chunk grant table (0 = ungranted, ctx + 1 = granted to ctx).
     pub(crate) fn export_id_chunks(&self) -> Vec<u32> {
         self.shared

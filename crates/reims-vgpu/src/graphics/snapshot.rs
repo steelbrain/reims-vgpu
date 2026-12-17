@@ -19,12 +19,12 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT,
     RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
-    RGFX_SURFACE_PAGES_ATTACH, RgfxComputePipelineCreate, RgfxDynamicLibraryCreate,
-    RgfxFunctionHandleCreate, RgfxFunctionTableSet, RgfxLibraryLookup, RgfxLinearTextureFromBuffer,
-    RgfxLinkedFunction, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectDestroy,
-    RgfxPageRun, RgfxPipelineLibrary, RgfxRenderPipelineCreate, RgfxSharedEventImport,
-    RgfxSharedEventName, RgfxSharedEventUnname, RgfxSurfacePages, RgfxSurfacePagesLayout,
-    RgfxTextureCreate, RgfxTextureFromBuffer, RgfxTextureView,
+    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_SURFACE_PAGES_ATTACH, RgfxComputePipelineCreate,
+    RgfxDynamicLibraryCreate, RgfxFunctionHandleCreate, RgfxFunctionTableSet, RgfxLibraryLookup,
+    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxMeshRenderPipelineCreate, RgfxMsgHeader,
+    RgfxObjectDestroy, RgfxPageRun, RgfxPipelineLibrary, RgfxRenderPipelineCreate,
+    RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventUnname, RgfxSurfacePages,
+    RgfxSurfacePagesLayout, RgfxTextureCreate, RgfxTextureFromBuffer, RgfxTextureView,
 };
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::{FromBytes, IntoBytes};
@@ -433,6 +433,7 @@ fn is_persistent_stage3(ty: u32) -> bool {
             | RGFX_CMD_FUNCTION_HANDLE_CREATE
             | RGFX_CMD_FUNCTION_TABLE_CREATE
             | RGFX_CMD_FUNCTION_TABLE_SET
+            | RGFX_CMD_VIDEO_SESSION_CREATE
     )
 }
 

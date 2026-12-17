@@ -4111,6 +4111,26 @@ impl<P: Platform> SurfaceCaches<P> {
         self.fill_whole(device, block, generation)
     }
 
+    /// Fills every cache that still owes its first fill after a snapshot load, whatever its owner
+    /// context, which may never run again: the load restored the pages and the objects, and the
+    /// display reads the caches before any guest work reaches them. Returns how many fills it
+    /// made.
+    pub(crate) fn fill_owed_after_restore(&mut self, device: &P::Device) -> RaiseResult<usize> {
+        let blocks: Vec<u64> = self.owed.iter().copied().collect();
+        let mut filled = 0;
+        for block in blocks {
+            if (self.by_block.get(&block)).is_none_or(|c| c.first_fill.is_none()) {
+                self.owed.remove(&block);
+                continue;
+            }
+            self.fill_owed(device, block)?;
+            if (self.by_block.get(&block)).is_some_and(|c| c.first_fill.is_none()) {
+                filled += 1;
+            }
+        }
+        Ok(filled)
+    }
+
     /// The cache of the block at `block` filled from its pages as of CPU generation
     /// `generation`, its first fill or one as a new cache's, whatever it holds: at once where no
     /// command buffer begun and not finished uses it and no copy of it waits, else in the finish
@@ -4552,12 +4572,21 @@ impl<P: Platform> SurfaceCaches<P> {
     pub(crate) fn mark_restored_texture(&mut self, block: u64, shape_id: Option<u64>) {
         if let Some(cache) = self.by_block.get_mut(&block) {
             cache.written = true;
+            // The bytes just written are the pages' at the first fill's generation: hold that
+            // generation, so a present at the same or an older one does not copy the pages over
+            // them again, and a guest write past it still fills.
+            cache.generation = match (cache.generation, cache.first_fill) {
+                (Some(held), Some(first)) => Some(held.max(first)),
+                (held, first) => held.or(first),
+            };
             cache.first_fill = None;
+            cache.owner = None;
             cache.zeros = false;
             if let Some(id) = shape_id {
                 cache.shapes.mark_restored(id);
             }
         }
+        self.owed.remove(&block);
     }
 
     /// The cache of the block `m` names where the block has no view: a deferred block's while its
