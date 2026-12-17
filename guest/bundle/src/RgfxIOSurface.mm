@@ -2024,7 +2024,6 @@ bool rgfxVideoSourceTextures(IOSurfaceRef source, bool deep,
 	if (!rgfxVideoSourceTaken(source, deep))
 		return false;
 	id<MTLTexture> made[2];
-	RgfxAskUncachedScope ask;
 	for (size_t plane = 0; plane < 2; plane++) {
 		const MTLPixelFormat format =
 		    deep ? (plane == 0 ? MTLPixelFormatR16Unorm : MTLPixelFormatRG16Unorm)

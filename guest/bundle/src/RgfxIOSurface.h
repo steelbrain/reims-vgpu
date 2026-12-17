@@ -228,9 +228,13 @@ bool rgfxVideoSourceTaken(IOSurfaceRef _Nonnull source, bool deep);
 /// surface's bytes for NV12, R16Unorm and RG16Unorm over an 'x420' or 'xf20' surface's 16-bit
 /// samples, the 10 bits high in each as P010 has them, for P010 (`deep`). `make` makes each from
 /// its descriptor and its plane: the video driver's device's newTextureWithDescriptor:iosurface:
-/// plane: (RgfxMetalDevice+Video.mm). Over the surface's pages where its block is made here
-/// (RgfxAskUncachedScope): the host reads a source's bytes on the CPU, so a device cache would
-/// only be one more copy. False where the encode does not read the surface or `make` answers nil,
+/// plane: (RgfxMetalDevice+Video.mm). Each asks its surface's block in place with a device cache,
+/// as every surface's (RgfxAskUncachedScope is a decoder's outputs' alone): where the device
+/// caches every surface, the kext refuses a block in place asked none, and the view would be a
+/// copy in a region block, its buffer at an address the guest picks and the host does not keep.
+/// The host's encode reads a source in its device cache, the cache's plane images or its buffer,
+/// filled from the pages where a CPU wrote them under a lock since (docs/video/hand-overs.md,
+/// rows 23, 26 and 27). False where the encode does not read the surface or `make` answers nil,
 /// `luma` and `chroma` then untouched. They are the caller's strong variables
 /// (tests/bundle_autorelease_check.py, --sources).
 bool rgfxVideoSourceTextures(IOSurfaceRef _Nonnull source, bool deep,
