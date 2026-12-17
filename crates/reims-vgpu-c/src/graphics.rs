@@ -1480,9 +1480,10 @@ pub unsafe extern "C" fn rvg_graphics_device_cursor_position_at(
 /// stops anything, as QEMU's migration notifier does at a migration's setup. An early answer, not
 /// the authority: the guest may make an object after it, and the save asks every refusal again.
 /// RVG_OK, or RVG_ERR_HOST_RESOURCES, with the save's error line, while the guest holds any GPU
-/// object or registered IOSurface pages; where a display after display 0 is plugged in, or was
-/// plugged in while the guest held BAR 5; and where a pool piece or Private block has no capture
-/// of its block. On any thread. Waits only for the locks of the state it reads. Calls back: never.
+/// object or registered IOSurface pages, or a block whose release is not yet answered; where a
+/// display after display 0 is plugged in, or was plugged in while the guest held BAR 5; and where
+/// a pool piece or Private block has no capture of its block. On any thread. Waits only for the
+/// locks of the state it reads. Calls back: never.
 ///
 /// # Safety
 /// `device` is NULL or a live graphics device handle.
@@ -1558,7 +1559,8 @@ pub unsafe extern "C" fn rvg_graphics_device_unquiesce(
 /// leaves the device stopped or running as it found it. Refusals:
 /// RVG_ERR_INVALID_ARGUMENT for a NULL `out_data` or `out_len`; RVG_ERR_HOST_RESOURCES while
 /// the guest holds any GPU object or registered IOSurface pages, none of which a snapshot
-/// carries; where a display after display 0 is plugged in, or was plugged in while the guest
+/// carries, or a block whose release is not yet answered, whose answer a snapshot does not
+/// carry either; where a display after display 0 is plugged in, or was plugged in while the guest
 /// held BAR 5, since a snapshot carries neither the displays' connected state nor BAR 5's
 /// scanouts; where a pool piece or Private block has no capture of its block, which a load
 /// could not take again at its GPU address; where the device's work under way has not ended, or

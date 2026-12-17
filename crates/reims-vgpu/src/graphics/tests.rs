@@ -18249,6 +18249,63 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
     assert!(refused[0].contains("1 GPU object"), "{lines:?}");
 }
 
+/// A snapshot's save is refused, with one error line, while a `BLOCK_RELEASE` the device took is
+/// not yet answered, the guest holding no object and no registered pages: the guest holds the
+/// block until the answer, which a snapshot does not record, so after a load no answer would
+/// come. The release of an uncached surface's block the display shows is owed until the guest's
+/// next present shows something else: a save before it is refused, its line naming the release,
+/// and once the release is answered none is owed
+#[test]
+fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (mut guest, _ring) = surface_and_queue(&device);
+    let status = answered(&device, &mut guest, present_surface(0x77));
+    assert_eq!(status, RGFX_STATUS_OK);
+    // The guest destroys the texture, its buffer and the queue, and releases the block, which
+    // the display still shows.
+    guest.send(&device, object_destroy(obj(1, 3)));
+    guest.send(&device, object_destroy(obj(1, 2)));
+    guest.send(&device, object_destroy(obj(1, 1)));
+    guest.send(&device, block_release(1, BLOCK, 0x1_0000));
+    let release = guest.seqno;
+    assert!(
+        holds_objects(&device, 0),
+        "the guest's objects were not destroyed"
+    );
+    assert!(
+        quiet(&guest),
+        "the release was answered while the display shows the surface"
+    );
+    let owed = device.snapshot_save();
+
+    guest.send(&device, present_surface(0));
+    let scanout = guest.seqno;
+    assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    logging::clear_hook();
+    assert!(matches!(owed, Err(Error::HostResources)));
+    assert!(!device.device.is_quiesced());
+    assert_eq!(device.control.releases_owed.load(Ordering::Acquire), 0);
+    let lines = lines.lock().clone();
+    let refused: Vec<&String> = (lines.iter())
+        .filter(|line| line.contains("snapshot refused"))
+        .collect();
+    assert_eq!(refused.len(), 1, "{lines:?}");
+    assert!(
+        refused[0].contains("0 GPU object(s) and 1 block release(s) not yet answered"),
+        "{lines:?}"
+    );
+}
+
 /// Every host offers `QUEUE_BARRIER` in `FEATURES_LO`, and the guest's driver takes it or not: a
 /// `DRIVER_FEATURES_LO` write of the offer reads back with it, and one of the offer without it, as
 /// a kext built before the feature writes, reads back without it.

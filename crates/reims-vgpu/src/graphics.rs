@@ -1469,6 +1469,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 icb_worker: Worker::new("reims-vgpu.icb-create"),
                 icbs: Arc::default(),
                 pages_buffers: Arc::default(),
+                releases_owed: Arc::default(),
                 reset_gate,
                 walks: Arc::default(),
                 platform: Arc::clone(&platform),
@@ -2134,8 +2135,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Private blocks with their bytes, and the GPU's values a load sets again (`LiveValues`).
     ///
     /// Refused, with one error line naming how many, first of all while the guest holds any GPU
-    /// object or registered IOSurface pages: this build records none of them, so no load could
-    /// make them again.
+    /// object or registered IOSurface pages, or a block whose `BLOCK_RELEASE` is not yet
+    /// answered: this build records none of them, nor an answer owed, so no load could make them
+    /// again, or give the answer.
     ///
     /// Refused next, with one error line naming the reason, on a device whose displays have a
     /// connected state where a display after display 0 is plugged in, or was plugged in while the
@@ -2174,6 +2176,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.snapshot_refusals(&control)?;
             self.quiesce_device(Some(&control))?;
             Self::refuse_held(&control)?;
+            // An answer the device's flushes gave after its rings stopped, a release's among them,
+            // may be handed to the control thread rather than posted: posted here, so the
+            // completion ring's count the export reads holds it.
+            self.quiesce_rings()?;
             let decoder = control.decoder();
 
             let mut device_snapshot = Vec::new();
@@ -2243,8 +2249,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Whether a save asked now ([`Self::snapshot_save`]) would pass the refusals the device's
     /// state answers without stopping it, for a host to refuse a save before it stops anything
     /// (QEMU's migration notifier, at a migration's setup): refused, with the save's error line,
-    /// while the guest holds any GPU object or registered IOSurface pages; where a display after
-    /// display 0 is plugged in, or was plugged in while the guest held BAR 5; and where a live
+    /// while the guest holds any GPU object or registered IOSurface pages, or a block whose
+    /// `BLOCK_RELEASE` is not yet answered; where a display after display 0 is plugged in, or was plugged in while the guest held BAR 5; and where a live
     /// pool piece or a Private block has no capture of its block. An early answer, not the
     /// authority: the guest may make an object after it, and the save asks every refusal again.
     /// Waits only for the locks of the state it reads: the guest's contexts' tables, the surface
@@ -2273,17 +2279,25 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// This build records none of the guest's objects (`snapshot`'s module doc), so a snapshot of
     /// a device holding any would load with them missing: refused, with one error line naming
     /// how many, while the guest holds any GPU object or registered IOSurface pages, ahead of
-    /// every other refusal.
+    /// every other refusal. Refused too, in the same line, while a `BLOCK_RELEASE` is not yet
+    /// answered (`releases_owed`): the guest holds its block until the answer, which a
+    /// snapshot does not record, so after a load no answer would come.
     fn refuse_held(control: &GraphicsControl<P>) -> Result<(), Error> {
         let (objects, pages) = control.decoder().held_for_snapshot();
-        if objects == 0 && !pages {
+        let owed = control.releases_owed.load(Ordering::Acquire);
+        if objects == 0 && !pages && owed == 0 {
             return Ok(());
         }
         log::error!(
             target: "reims_vgpu::graphics",
-            "snapshot refused: the guest holds {objects} GPU object(s){}, and this build records \
+            "snapshot refused: the guest holds {objects} GPU object(s){}{}, and this build records \
              none of them, so no load could make them again",
-            if pages { " and registered IOSurface pages" } else { "" }
+            if pages { " and registered IOSurface pages" } else { "" },
+            if owed > 0 {
+                format!(" and {owed} block release(s) not yet answered")
+            } else {
+                String::new()
+            }
         );
         Err(Error::HostResources)
     }
@@ -2600,6 +2614,11 @@ struct GraphicsControl<P: ApiPlatform> {
     /// the surface worker and is not yet made ([`Self::start_over_pages`]): by their context
     /// ([`pages_context`]), and by their pages block's offset.
     pages_buffers: Arc<Unsettled>,
+    /// How many `BLOCK_RELEASE`s are carried out and not yet answered, each counted from its
+    /// carrying out to its answer's post, or to its answer's drop unanswered ([`OwedRelease`]):
+    /// the guest's block is not given back until the answer, and a snapshot records no answer
+    /// owed, so a save is refused while any is ([`GraphicsDevice::snapshot_save`]).
+    releases_owed: Arc<AtomicUsize>,
     /// What the device's reset waits for ([`Self::reset`]): held shared by each message carried
     /// out off ring 0's threads, a queue's command buffer, create or destroy, from before it
     /// asks whether its poster is stale to its end, by each compile's and library make's store,
@@ -2739,6 +2758,24 @@ impl Creating {
             seen_from: job.seen_from,
             ticket,
         }
+    }
+}
+
+/// A `BLOCK_RELEASE` owed its answer ([`GraphicsControl`]'s `releases_owed`): counted while this
+/// lives, which its answer holds until it is given, or until it is dropped unanswered.
+struct OwedRelease(Arc<AtomicUsize>);
+
+impl OwedRelease {
+    /// One more release owed, of `owed`'s count.
+    fn new(owed: &Arc<AtomicUsize>) -> OwedRelease {
+        owed.fetch_add(1, Ordering::AcqRel);
+        OwedRelease(Arc::clone(owed))
+    }
+}
+
+impl Drop for OwedRelease {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -4127,8 +4164,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             })
             .collect();
         // Once no display shows or draws a surface over the block, with what was in flight then.
+        // Owed from here to its answer, for a snapshot's save ([`GraphicsControl`]'s
+        // `releases_owed`).
         let m = Arc::clone(&marks);
         let in_flight = decoder.in_flight_read(release.context);
+        let owed = OwedRelease::new(&self.releases_owed);
         let answer: DrainAnswer = Box::new(move || {
             let split = m.split();
             let answered = trail::Kind::ReleaseAnswered {
@@ -4138,6 +4178,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             };
             trail::record(answered, block);
             answering(split, || answer.answer(RGFX_STATUS_OK));
+            drop(owed);
         });
         let answer = (self.presented.iter()).fold(answer, |answer, presented| {
             presented.after_shown(release.offset, release.size, answer)
