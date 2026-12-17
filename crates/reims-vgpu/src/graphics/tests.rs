@@ -11152,8 +11152,8 @@ fn a_shown_uncached_block_s_release_waits_for_the_next_present() {
 /// platform names the kind of memory every import of the pages lies in
 /// (`ApiPlatform::pages_memory_kind`) and lays no image of the shape's descriptor over that kind,
 /// its refusal for that kind alone (`rt-shape-in-place-refused-<kind>`) leaves the shape an image
-/// of the platform's own, as on a GPU of its own memory: on KosmicKrisp on an Apple M3 Max, rt
-/// lays no linear image of render-target usage over host memory, and refuses this texture's
+/// of the platform's own, as on a GPU of its own memory: on KosmicKrisp on Apple silicon, rt lays
+/// no linear image of render-target usage over host memory, and refuses this texture's
 /// descriptor, of `ShaderRead | RenderTarget`, over the pages' pointer as `host-memory`. Measured
 /// there: the test makes no shape in place, counts that refusal alone, once, and counts the
 /// release as the own image's
