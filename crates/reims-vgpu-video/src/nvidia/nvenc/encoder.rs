@@ -373,13 +373,14 @@ impl Interactive {
         if idr {
             self.order = 0;
         }
+        // NVENC reports NONREF_P on output. On input it takes P and a
+        // cleared refPicFlag. Sending NONREF_P produced a malformed IDR
+        // on the RTX 3070 (Windows, 621.01).
         let reference = idr || !self.disposable;
         let picture_type = if idr {
             ffi::NV_ENC_PIC_TYPE_IDR
-        } else if reference {
-            ffi::NV_ENC_PIC_TYPE_P
         } else {
-            ffi::NV_ENC_PIC_TYPE_NONREF_P
+            ffi::NV_ENC_PIC_TYPE_P
         };
         let display_poc = self.order * 2;
         self.order = (self.order + 1) & 0x3fff_ffff;
@@ -1305,7 +1306,7 @@ pub(crate) mod tests {
         let mut plan = Interactive::default();
         for (key, disposable, kind, poc) in [
             (false, true, ffi::NV_ENC_PIC_TYPE_IDR, 0),
-            (false, true, ffi::NV_ENC_PIC_TYPE_NONREF_P, 2),
+            (false, true, ffi::NV_ENC_PIC_TYPE_P, 2),
             (false, false, ffi::NV_ENC_PIC_TYPE_P, 4),
             (true, true, ffi::NV_ENC_PIC_TYPE_IDR, 0),
             (false, false, ffi::NV_ENC_PIC_TYPE_P, 2),
@@ -1313,7 +1314,10 @@ pub(crate) mod tests {
             plan.disposable = disposable;
             let picture = plan.next(key);
             assert_eq!(picture.picture_type, kind);
-            assert_eq!(picture.reference, kind != ffi::NV_ENC_PIC_TYPE_NONREF_P);
+            assert_eq!(
+                picture.reference,
+                kind == ffi::NV_ENC_PIC_TYPE_IDR || !disposable
+            );
             assert_eq!(picture.display_poc, poc);
         }
     }
