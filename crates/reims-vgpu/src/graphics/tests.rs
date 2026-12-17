@@ -10864,6 +10864,15 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
     let refusals: Vec<(&str, u64)> = (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
         .filter(|&(c, _)| c.starts_with("rt-shape-in-place-refused"))
         .collect();
+    // The form this GPU gives the shape, in the test's output for a leg's record.
+    eprintln!(
+        "the shown shape: {} ({shapes_in_place} made in place)",
+        if in_place {
+            "in place over the surface's pages"
+        } else {
+            "an image of the platform's own"
+        }
+    );
     if in_place {
         assert_eq!(
             shapes_in_place, 1,
