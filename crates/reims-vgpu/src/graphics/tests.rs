@@ -10751,10 +10751,12 @@ fn a_shown_uncached_block_s_release_waits_for_the_next_present() {
 /// is a view of its shape's image, which lies in place over the surface's pages where the GPU's
 /// memory is the host's (`ApiPlatform::shapes_in_place`) and is an image of the platform's own on
 /// a GPU of its own memory: the test checks which of the two the shape took, so it runs as one of
-/// each kind on a GPU of each kind. A headless device over guest RAM as QEMU gives it, its driver
-/// taking the surface hold, names a cached block of four pages, makes a buffer over them and a
-/// 64-texel BGRA8 texture over its IOSurface, rows 256 bytes apart, presents it, destroys the
-/// texture and its buffer, releases the block and presents nothing more
+/// each kind on a GPU of each kind. The device offers the surface hold where the GPU's memory is
+/// the host's, and a shape lies in place only there: the test checks the offer goes with the
+/// shape's form. A headless device over guest RAM as QEMU gives it, its driver taking the surface
+/// hold where the device offers it, names a cached block of four pages, makes a buffer over them
+/// and a 64-texel BGRA8 texture over its IOSurface, rows 256 bytes apart, presents it, destroys
+/// the texture and its buffer, releases the block and presents nothing more
 #[test]
 fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     use crate::graphics::decode::surface_pages::costs;
@@ -10784,14 +10786,20 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
     device.mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (features >> 32) as u32);
     device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), features as u32);
     let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+    let hold = offered & RGFX_FEATURE_EXT_SURFACE_HOLD != 0;
     device.mmio_write(
         RGFX_REG_DRIVER_FEATURES_EXT.into(),
         offered & RGFX_FEATURE_EXT_SURFACE_HOLD,
     );
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    assert!(
+    assert_eq!(
         device.control.decoder().surface_hold_taken(),
-        "the surface hold taken"
+        hold,
+        "the surface hold taken where the device offers it"
+    );
+    assert_eq!(
+        hold, in_place,
+        "the device offers the surface hold where, and only where, shapes lie in place"
     );
 
     let mut guest = Guest::new(&device);
@@ -10866,11 +10874,16 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         .collect();
     // The form this GPU gives the shape, in the test's output for a leg's record.
     eprintln!(
-        "the shown shape: {} ({shapes_in_place} made in place)",
+        "the shown shape: {} ({shapes_in_place} made in place; the surface hold {})",
         if in_place {
             "in place over the surface's pages"
         } else {
             "an image of the platform's own"
+        },
+        if hold {
+            "offered and taken"
+        } else {
+            "not offered"
         }
     );
     if in_place {
