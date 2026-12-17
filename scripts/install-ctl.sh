@@ -925,9 +925,15 @@ if [[ $SKIP_QEMU == 0 ]]; then
   QEMU_SOURCE=$(git -C "$ROOT/vendor/qemu" rev-parse HEAD) || die "could not read vendor/qemu's commit"
   [[ "$(cat "$BUILD/qemu-source" 2>/dev/null)" == "$QEMU_SOURCE" ]] || rm -rf "$BUILD"
   mkdir -p "$BUILD"
-  # No docs and no test suite: users run QEMU, not its tests.
+  # No docs and no test suite: users run QEMU, not its tests. No containers
+  # either, which QEMU uses only to cross-build its TCG tests and, through
+  # make, its firmware, and no probe for them: configure asks
+  # tests/docker/docker.py for a container engine unless it is given one, and
+  # the probe's last try is `sudo -n docker info`, a sudo on the user's host.
+  # "no" is the answer the probe gives where it finds no engine.
   CONFIGURE=("$ROOT/vendor/qemu/configure" --prefix="$PREFIX" "${QEMU_CONFIGURE[@]}"
-    --enable-reims-vgpu --disable-docs --disable-tests --disable-werror)
+    --enable-reims-vgpu --disable-docs --disable-tests --disable-werror
+    --disable-containers --container-command=no)
   CONFIGURED="PKG_CONFIG_PATH=$PC ${CONFIGURE[*]}"
   # Configure again when the source, the options, the package's directory, or
   # the package itself changed: meson keeps the package's flags from configure
