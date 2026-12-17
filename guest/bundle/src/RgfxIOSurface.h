@@ -219,6 +219,26 @@ public:
 	RgfxAskUncachedScope &operator=(const RgfxAskUncachedScope &) = delete;
 };
 
+/// Whether an encode reads `source` at P010 (`deep`) or NV12: a surface of two planes, an 'x420'
+/// or 'xf20' one for P010, a '420v' or '420f' one for NV12.
+bool rgfxVideoSourceTaken(IOSurfaceRef _Nonnull source, bool deep);
+
+/// The textures over `source`'s two planes an encode reads (rgfxVideoSourceTaken), each of its
+/// plane's size and read alone (ShaderRead): R8Unorm and RG8Unorm over a '420v' or '420f'
+/// surface's bytes for NV12, R16Unorm and RG16Unorm over an 'x420' or 'xf20' surface's 16-bit
+/// samples, the 10 bits high in each as P010 has them, for P010 (`deep`). `make` makes each from
+/// its descriptor and its plane: the video driver's device's newTextureWithDescriptor:iosurface:
+/// plane: (RgfxMetalDevice+Video.mm). Over the surface's pages where its block is made here
+/// (RgfxAskUncachedScope): the host reads a source's bytes on the CPU, so a device cache would
+/// only be one more copy. False where the encode does not read the surface or `make` answers nil,
+/// `luma` and `chroma` then untouched. They are the caller's strong variables
+/// (tests/bundle_autorelease_check.py, --sources).
+bool rgfxVideoSourceTextures(IOSurfaceRef _Nonnull source, bool deep,
+                             id<MTLTexture> _Nullable (^_Nonnull make)(
+                                 MTLTextureDescriptor *_Nonnull descriptor, NSUInteger plane),
+                             id<MTLTexture> _Nullable __strong *_Nonnull luma,
+                             id<MTLTexture> _Nullable __strong *_Nonnull chroma);
+
 /// Lets go of every view the keep holds (the views in place kept past their textures,
 /// RgfxIOSurface.mm): at the process's memory pressure, and for the tests.
 void rgfxIOSurfaceKeepFlush(void);

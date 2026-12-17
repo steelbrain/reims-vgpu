@@ -2008,6 +2008,44 @@ RgfxAskUncachedScope::~RgfxAskUncachedScope()
 	tAskUncached--;
 }
 
+bool rgfxVideoSourceTaken(IOSurfaceRef source, bool deep)
+{
+	const OSType format = IOSurfaceGetPixelFormat(source);
+	const bool taken = deep ? format == 'x420' || format == 'xf20'
+	                        : format == '420v' || format == '420f';
+	return taken && IOSurfaceGetPlaneCount(source) == 2;
+}
+
+bool rgfxVideoSourceTextures(IOSurfaceRef source, bool deep,
+                             id<MTLTexture> (^make)(MTLTextureDescriptor *descriptor,
+                                                    NSUInteger plane),
+                             id<MTLTexture> __strong *luma, id<MTLTexture> __strong *chroma)
+{
+	if (!rgfxVideoSourceTaken(source, deep))
+		return false;
+	id<MTLTexture> made[2];
+	RgfxAskUncachedScope ask;
+	for (size_t plane = 0; plane < 2; plane++) {
+		const MTLPixelFormat format =
+		    deep ? (plane == 0 ? MTLPixelFormatR16Unorm : MTLPixelFormatRG16Unorm)
+		         : (plane == 0 ? MTLPixelFormatR8Unorm : MTLPixelFormatRG8Unorm);
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+		                                                       width:IOSurfaceGetWidthOfPlane(
+		                                                                 source, plane)
+		                                                      height:IOSurfaceGetHeightOfPlane(
+		                                                                 source, plane)
+		                                                   mipmapped:NO];
+		desc.usage = MTLTextureUsageShaderRead;
+		made[plane] = make(desc, plane);
+		if (made[plane] == nil)
+			return false;
+	}
+	*luma = made[0];
+	*chroma = made[1];
+	return true;
+}
+
 // The view of the texture over an IOSurface that `resource` is, or views through any views (the
 // root each texture records as it is made); null for any other.
 static const std::shared_ptr<RgfxSurfaceShadow> *rgfxSurfaceView(__unsafe_unretained id resource)
