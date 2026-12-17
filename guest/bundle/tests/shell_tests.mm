@@ -24414,6 +24414,183 @@ void test_iosurface_cache_every_alignment()
 	rgfxIOSurfaceKeepFlush(); // nothing kept outlives the test's region
 }
 
+// An encode's source surface asks a device cache, as every surface does (RgfxIOSurface.h), so
+// its view lies over its pages in place. Where the device caches every surface
+// (SURFACE_CACHE_EVERY) the kext refuses a block in place asked none (`uncacheable`), and a view
+// asked none is then a copy in a region block, whose buffer the guest places at an address of its
+// own that the host does not keep (rt-gpu-address-unpinned-region). The textures the video
+// driver makes over a '420v' source's planes (NV12) and an 'x420' one's (P010), made as it makes
+// them (rgfxVideoSourceTextures), lie over the surface's pages, its one block asked cached, with
+// no copy. A source whose plane 0 misses the 16 bytes a view's copies address (kShapeCopyAlign)
+// is asked nothing in place and stays a copy, counted for alignment.
+void test_video_encode_sources_ask_a_device_cache()
+{
+	Fixture fx;
+	int calls = 0;
+	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	struct Source {
+		uint64_t next = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+		uint64_t copyOffset = RGFX_ALLOCATIONS_OFFSET + 0x80000;
+		int asked = 0, uncached = 0, copies = 0;
+		// As the kext answers where the device caches every surface: a block in place asked no
+		// device cache is refused (`uncacheable`), any other given, cached.
+		static RgfxRegion::PagesAnswer pages(void *c, const void *, uint64_t, uint64_t size,
+		                                     uint32_t, bool cacheable,
+		                                     const RgfxSurfacePagesLayout *, uint64_t *offset,
+		                                     uint64_t *serial, bool *fresh, bool *cached)
+		{
+			Source *src = static_cast<Source *>(c);
+			src->asked++;
+			if (!cacheable) {
+				src->uncached++;
+				return RgfxRegion::kPagesUnsupported;
+			}
+			*offset = src->next;
+			src->next += size;
+			*serial = 5;
+			*fresh = true;
+			*cached = true;
+			return RgfxRegion::kPagesGiven;
+		}
+		static bool acquire(void *c, const void *, uint64_t, uint64_t, uint64_t *offset,
+		                    uint64_t *serial, bool *fresh)
+		{
+			Source *src = static_cast<Source *>(c);
+			*serial = 10 + ++src->copies;
+			*offset = src->copyOffset;
+			*fresh = true;
+			return true;
+		}
+		static void release(void *, uint64_t) {}
+	} src;
+	region.setSurfaceSource(&Source::acquire, &Source::release, &src);
+	region.setSurfacePagesSource(&Source::pages, 256, &src);
+	rgfxIOSurfaceSetCacheEvery(true);
+	rgfxIOSurfaceSetPagesTaken(true);
+	// The source's textures, as the video driver makes them, over this test's region.
+	RgfxRegion *at = &region;
+	RgfxSerializer *ser = &fx.ser;
+	auto texturesOf = [&](IOSurfaceRef s, bool deep, id<MTLTexture> __strong *luma,
+	                      id<MTLTexture> __strong *chroma) {
+		return rgfxVideoSourceTextures(
+		    s, deep,
+		    ^id<MTLTexture>(MTLTextureDescriptor *desc, NSUInteger plane) {
+			    return [RgfxIOSurfaceTexture textureWithDescriptor:desc
+			                                             iosurface:s
+			                                                 plane:plane
+			                                                region:at
+			                                                device:nil
+			                                            serializer:ser];
+		    },
+		    luma, chroma);
+	};
+	// The messages on the ring, by type, read off it.
+	auto posted = [&] {
+		std::map<uint32_t, int> n;
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		while (fx.ring.next(&h, &bytes))
+			n[h.type]++;
+		return n;
+	};
+	auto pixelBuffer = [](OSType format) {
+		CVPixelBufferRef pb = nullptr;
+		NSDictionary *attrs = @{(id)kCVPixelBufferIOSurfacePropertiesKey : @{}};
+		CHECK(CVPixelBufferCreate(nullptr, 64, 64, format, (__bridge CFDictionaryRef)attrs, &pb) ==
+		          kCVReturnSuccess &&
+		      pb != nullptr && CVPixelBufferGetIOSurface(pb) != nullptr);
+		return pb;
+	};
+
+	// A '420v' source of NV12 and an 'x420' one of P010: each surface asked once in place,
+	// cached, no ask refused and no copy, the planes' textures over its one buffer in place.
+	struct Kind {
+		OSType format;
+		bool deep;
+		MTLPixelFormat luma, chroma;
+	};
+	for (const Kind &k : {Kind{'420v', false, MTLPixelFormatR8Unorm, MTLPixelFormatRG8Unorm},
+	                      Kind{'x420', true, MTLPixelFormatR16Unorm, MTLPixelFormatRG16Unorm}}) {
+		CVPixelBufferRef pb = pixelBuffer(k.format);
+		IOSurfaceRef s = CVPixelBufferGetIOSurface(pb);
+		CHECK(rgfxVideoSourceTaken(s, k.deep) && !rgfxVideoSourceTaken(s, !k.deep));
+		const int asked = src.asked, copies = src.copies;
+		const uint64_t uncachedBefore = rgfxIOSurfaceCopiedViews(kRgfxSurfaceCopiedUncached);
+		@autoreleasepool {
+			id<MTLTexture> luma = nil, chroma = nil;
+			CHECK(texturesOf(s, k.deep, &luma, &chroma) && luma != nil && chroma != nil);
+			CHECK(src.asked == asked + 1 && src.uncached == 0 && src.copies == copies);
+			CHECK(rgfxIOSurfaceCopiedViews(kRgfxSurfaceCopiedUncached) == uncachedBefore);
+			CHECK(luma.pixelFormat == k.luma && luma.width == 64 && luma.height == 64 &&
+			      luma.usage == MTLTextureUsageShaderRead);
+			CHECK(chroma.pixelFormat == k.chroma && chroma.width == 32 && chroma.height == 32 &&
+			      chroma.usage == MTLTextureUsageShaderRead);
+			std::map<uint32_t, int> n = posted();
+			CHECK(n[RGFX_CMD_BUFFER_OVER_SURFACE_PAGES] == 1 &&
+			      n[RGFX_CMD_BUFFER_OVER_HOST_MEMORY] == 0 &&
+			      n[RGFX_CMD_TEXTURE_FROM_IOSURFACE] == 2);
+		}
+		rgfxIOSurfaceKeepFlush(); // the views kept past their textures go too
+		drainRing(fx.ring);
+		CVPixelBufferRelease(pb);
+	}
+
+	// An 'x420' source whose plane 0 lies 8 bytes past the surface's base: asked nothing in place,
+	// a copy in a region block, counted for alignment.
+	const uint64_t kRows = 128, kLuma = 8, kChroma = kLuma + kRows * 64;
+	NSDictionary *props = @{
+		(id)kIOSurfaceWidth : @64,
+		(id)kIOSurfaceHeight : @64,
+		(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('x420')),
+		(id)kIOSurfaceAllocSize : @(kChroma + kRows * 32),
+		(id)kIOSurfacePlaneInfo : @[
+			@{
+				(id)kIOSurfacePlaneWidth : @64,
+				(id)kIOSurfacePlaneHeight : @64,
+				(id)kIOSurfacePlaneBytesPerElement : @2,
+				(id)kIOSurfacePlaneBytesPerRow : @(kRows),
+				(id)kIOSurfacePlaneOffset : @(kLuma),
+				(id)kIOSurfacePlaneSize : @(kRows * 64),
+			},
+			@{
+				(id)kIOSurfacePlaneWidth : @32,
+				(id)kIOSurfacePlaneHeight : @32,
+				(id)kIOSurfacePlaneBytesPerElement : @4,
+				(id)kIOSurfacePlaneBytesPerRow : @(kRows),
+				(id)kIOSurfacePlaneOffset : @(kChroma),
+				(id)kIOSurfacePlaneSize : @(kRows * 32),
+			},
+		],
+	};
+	IOSurfaceRef odd = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	CHECK(odd != nullptr && IOSurfaceGetPlaneCount(odd) == 2);
+	CHECK(static_cast<uint8_t *>(IOSurfaceGetBaseAddressOfPlane(odd, 0)) -
+	          static_cast<uint8_t *>(IOSurfaceGetBaseAddress(odd)) ==
+	      static_cast<ptrdiff_t>(kLuma));
+	const int asked = src.asked, copies = src.copies;
+	const uint64_t alignedBefore = rgfxIOSurfaceCopiedViews(kRgfxSurfaceCopiedAlignment);
+	@autoreleasepool {
+		id<MTLTexture> luma = nil, chroma = nil;
+		CHECK(texturesOf(odd, true, &luma, &chroma) && luma != nil && chroma != nil);
+		CHECK(src.asked == asked && src.copies == copies + 1);
+		CHECK(rgfxIOSurfaceCopiedViews(kRgfxSurfaceCopiedAlignment) == alignedBefore + 1);
+		std::map<uint32_t, int> n = posted();
+		CHECK(n[RGFX_CMD_BUFFER_OVER_HOST_MEMORY] == 1 &&
+		      n[RGFX_CMD_BUFFER_OVER_SURFACE_PAGES] == 0 &&
+		      n[RGFX_CMD_TEXTURE_FROM_IOSURFACE] == 2);
+	}
+	rgfxIOSurfaceKeepFlush(); // the views kept past their textures go too
+	drainRing(fx.ring);
+	CFRelease(odd);
+	rgfxIOSurfaceSetCacheEvery(false);
+	rgfxIOSurfaceSetPagesTaken(false);
+	rgfxIOSurfaceKeepFlush(); // nothing kept outlives the test's region
+}
+
 // Core Image's blur of a large image, as a guest boot met it (newTextureWithDescriptor:iosurface:
 // plane: answered nil, the region too small for their copies): fifteen one-plane RGhA surfaces of
 // 6094 x 1566 alive at once, a 6016 x 6016 '420f' source as IOSurfaceCreate lays it out and as
@@ -25667,6 +25844,7 @@ int main(int argc, char **argv)
 		test_iosurface_keep();
 		test_iosurface_in_place_fallback();
 		test_iosurface_cache_every_alignment();
+		test_video_encode_sources_ask_a_device_cache();
 		test_iosurface_in_place_core_image_set();
 		test_iosurface_cached();
 		test_iosurface_nil_is_logged();
