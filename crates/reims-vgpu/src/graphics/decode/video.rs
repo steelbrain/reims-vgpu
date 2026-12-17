@@ -90,6 +90,7 @@ use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::FromBytes;
 
+use super::super::video_host::ENCODE_FILLS_FROM_PAGES_CODE;
 use super::surface_order::{DecodeLanding, Landing};
 use super::worker::Worker;
 use super::{Entry, GraphicsDecoder, ObjHandle, bad_reference, op_fault};
@@ -1201,6 +1202,24 @@ fn encode_op<P: Platform>(
         m.source_chroma_texture_obj_id,
         false,
     )?;
+    // After the buffers of other queues its command buffer runs after: the writes of the
+    // source among them.
+    objs.wait_for_order_on_cpu();
+    // A plane whose cache's fill its begin left owed is read from the surface's pages (the
+    // `surface_cache` module doc, "Encodes from the pages").
+    let luma_pages = objs.plane_from_pages(tag, m.source_luma_texture_obj_id, cb)?;
+    let chroma_pages = objs.plane_from_pages(tag, m.source_chroma_texture_obj_id, cb)?;
+    if luma_pages.is_some() || chroma_pages.is_some() {
+        reims_vgpu_vulkan::answer::count_kind(ENCODE_FILLS_FROM_PAGES_CODE);
+    }
+    let luma = match &luma_pages {
+        Some(copied) => from_pages(copied, luma),
+        None => luma,
+    };
+    let chroma = match &chroma_pages {
+        Some(copied) => from_pages(copied, chroma),
+        None => chroma,
+    };
     let encode = VideoEncode {
         luma,
         chroma,
@@ -1214,14 +1233,32 @@ fn encode_op<P: Platform>(
         in_place: m.flags & RGFX_VIDEO_ENCODE_IN_PLACE != 0,
         settings,
     };
-    // After the buffers of other queues its command buffer runs after: the writes of the
-    // source among them.
-    objs.wait_for_order_on_cpu();
     let value = session.encode(&encode)?;
     // The session reads the source from here, whatever becomes of the buffer.
     objs.hand_off(hold, value);
     cb.encode_wait(Some(session.event()), value)?;
     Ok(())
+}
+
+/// `plane`, an encode's, read from `copied`: a Shared buffer of the host's holding its rows, at
+/// their pitch, from its first byte, copied out of its surface's pages
+/// ([`GraphicsDecoder::plane_from_pages`]), as a plane in the pages is read.
+fn from_pages<'b, P: Platform>(
+    copied: &'b (P::Buffer, u64),
+    plane: VideoPlane<'b, P>,
+) -> VideoPlane<'b, P> {
+    VideoPlane {
+        buffer: &copied.0,
+        offset: 0,
+        bytes_per_row: copied.1,
+        cached: false,
+        pages: None,
+        cache: None,
+        rows_room: None,
+        image: None,
+        surface: None,
+        ..plane
+    }
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
@@ -1738,6 +1775,43 @@ impl<P: Platform> GraphicsDecoder<P> {
         .ok_or_else(bad_reference)?;
         let (entry, buffer) = self.buffer_entry(place.buffer_obj_id)?;
         Ok((place, entry, buffer))
+    }
+
+    /// The rows of the plane texture `id` lies over, for the encode op `tag` of `cb`, copied out
+    /// of its surface's pages where the command buffer's begin left its cache's fill owed, as the
+    /// CPU wrote the surface last (`walk_pages`; the `surface_cache` module doc, "Encodes from the
+    /// pages"): a Shared buffer of the host's holding them from its first byte, at their
+    /// pitch in the surface, and that pitch. `None` where the plane is read where it lies. A
+    /// fault where they are not copied: the cache owes its fill, so it holds no frame to read
+    /// instead.
+    pub(super) fn plane_from_pages(
+        &self,
+        tag: u16,
+        id: u64,
+        cb: &P::CommandBuffer,
+    ) -> RaiseResult<Option<(P::Buffer, u64)>> {
+        let (place, _, _) = self.plane_of(id)?;
+        let Some((block, _)) = self.span_of(place.buffer_obj_id) else {
+            return Ok(None);
+        };
+        if !self.walk_pages.borrow().contains(&block) {
+            return Ok(None);
+        }
+        let fault = |what: &dyn std::fmt::Display| {
+            op_fault(format_args!(
+                "video op {tag:#06x}: a source plane out of its pages: {what}"
+            ))
+        };
+        let (at, pitch) = place.in_surface;
+        let end = (pitch.checked_mul(place.height.saturating_sub(1)))
+            .and_then(|before| before.checked_add(place.row_bytes))
+            .and_then(|length| at.checked_add(length))
+            .ok_or_else(|| fault(&format_args!("{} rows of {pitch} bytes", place.height)))?;
+        let device = cb.device().ok_or_else(|| fault(&"no device"))?;
+        match (self.surface_caches).encode_pages(&device, block, at..end)? {
+            Ok(buffer) => Ok(Some((buffer, pitch))),
+            Err(why) => Err(fault(&why)),
+        }
     }
 }
 

@@ -2477,6 +2477,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Its video ops' waits on the CPU wait for no copy of a cache asked after its begin
         // ([`Self::wait_for_cache`]).
         self.walk_counted.set(counted);
+        // Its encodes read the pages of the blocks its begin left their caches' fills owed for
+        // ([`Self::plane_from_pages`]).
+        *self.walk_pages.borrow_mut() =
+            (uses.as_ref()).map_or_else(Vec::new, |uses| uses.pages_read().to_vec());
         let Some(ops) = read::<RgfxCommandBuffer>(message).and_then(|m| ops_of(message, &m)) else {
             return Ok(Err(DecodeError::Malformed));
         };

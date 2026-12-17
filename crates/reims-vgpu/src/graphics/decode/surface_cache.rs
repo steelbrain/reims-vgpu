@@ -408,6 +408,25 @@
 //!   `rt-fills-cache-view-kib`, `rt-fills-cache-view-cpu-ns`, and the same of `rt-downloads-`),
 //!   beside the surfaces the guest presented (`rt-presents`), which a frame's share falls out of.
 //!
+//! - **Encodes from the pages.** Where the caches' copies are staged, a use of a block whose
+//!   command buffer's work is video alone, and whose block its encodes alone read (an encode
+//!   names it, and the use writes nothing), reads the surface's pages rather than its cache where
+//!   the CPU wrote the surface last: the use's generation is newer than the one the cache holds,
+//!   or will hold once the fills asked of it are made ([`SurfaceCaches::encode_reads_pages`]).
+//!   Its begin makes no fill of the cache, which owes the fill still: the next use that reads the
+//!   cache makes it, at that use's generation, once, as any use of a newer generation does. The
+//!   begin gives the walk the blocks it so read ([`Uses::pages_read`]), and each plane of an
+//!   encode over one is copied by the host's CPU out of the pages' runs into a Shared buffer of
+//!   the host's own ([`Caches::encode_pages`]), which the encode reads as a plane in the pages
+//!   (`super::video`'s encode op), counted per frame as `video-encode-fills-from-pages`. A frame
+//!   the CPU wrote so takes the host CPU's copy and the encoder's read of it, where the cache took
+//!   its fill's two copies and its planes' fills before the encoder's read. The generation says
+//!   which wrote last: a CPU lock after a GPU write has the write copied into the pages first
+//!   (Download, above), so pages of a newer generation hold both writes; a GPU write after the
+//!   CPU's has its use fill the cache first, so the cache of the same generation holds both. A
+//!   use that asks a refill of the generation the cache holds (Refill, above) fills the cache as
+//!   before, as the guest asks it of one use alone.
+//!
 //! - **Written ranges.** In the per-shape form the GPU's work writes the shapes' images, not the
 //!   cache's buffer, so the buffer differs from its pages only where the host's own copies wrote
 //!   it since the two last held the same bytes. Each cache keeps a record of those bytes
@@ -5046,6 +5065,30 @@ impl<P: Platform> SurfaceCaches<P> {
         encodes_alone && self.encode_reads_planes(block) && self.writes_back_planes_alone(block)
     }
 
+    /// Whether a use of the block at `block` whose command buffer's encodes alone read it
+    /// (`encodes_alone`: its work is video alone, an encode names the block and the use writes
+    /// nothing) reads the surface's pages rather than its cache (the module doc, "Encodes from
+    /// the pages"): the CPU wrote the surface last (`newer`: the use's generation is newer than
+    /// the one the cache holds, or will hold once the fills asked of it are made), and the cache
+    /// copies its pages through the host's CPU, by their runs in the guest's RAM, which the
+    /// encode's planes are copied out of ([`CachePages::Copied`]).
+    fn encode_reads_pages(&self, block: u64, newer: bool, encodes_alone: bool) -> bool {
+        encodes_alone
+            && newer
+            && (self.by_block.get(&block))
+                .is_some_and(|cache| matches!(cache.pages, Some(CachePages::Copied(_))))
+    }
+
+    /// [`Self::encode_reads_pages`] of the use `u` of a command buffer that reaches `reach`.
+    fn use_reads_pages(&self, u: &RgfxOpSurfaceUse, reach: &Reach) -> bool {
+        let block = u.block_offset;
+        let encoded = (reach.named.iter()).any(|&(b, encoded)| b == block && encoded);
+        let alone = reach.video && !reach.work && encoded && u.flags & RGFX_SURFACE_USE_WRITES == 0;
+        let newer = (self.will_hold(block))
+            .is_some_and(|(held, _)| held.is_none_or(|held| u.cpu_gen > held));
+        self.encode_reads_pages(block, newer, alone)
+    }
+
     /// Whether a guest texture over the block at `block`'s cache's buffer itself lives
     /// ([`SurfaceCache::unshaped_live`]).
     fn unshaped_live(&self, block: u64) -> bool {
@@ -5152,7 +5195,10 @@ impl<P: Platform> SurfaceCaches<P> {
     /// first, as a fill of the shapes makes it take them (the module doc, "Straight fills").
     /// Where they read it by encodes alone (`encoded`, an encode names it, and the use writes
     /// nothing) and the encodes read the cache's surface's planes, every write the buffer lacks
-    /// being a plane's, nothing is written back first ([`exported`]'s "Encodes").
+    /// being a plane's, nothing is written back first ([`exported`]'s "Encodes"). Where they read
+    /// it by encodes alone and the CPU wrote the surface last, they read its pages, and the fill
+    /// is not made: the cache owes it still, and the block goes in `pages`
+    /// ([`Self::encode_reads_pages`]; the module doc, "Encodes from the pages").
     fn before_one(
         &mut self,
         device: &P::Device,
@@ -5165,6 +5211,7 @@ impl<P: Platform> SurfaceCaches<P> {
             bool,
             bool,
         ),
+        pages: &mut Vec<u64>,
     ) -> (Option<Count>, RaiseResult<(bool, Option<u64>)>) {
         let block = u.block_offset;
         if let Some(planes) = decoded {
@@ -5190,7 +5237,13 @@ impl<P: Platform> SurfaceCaches<P> {
         // made now.
         let takes_pages = named && self.lacks(block) && !self.fill_deferred(block);
         let mut filled = Ok(());
-        if older || host_wrote || refill == Refill::Fill {
+        let encodes_alone = video && encoded && u.flags & RGFX_SURFACE_USE_WRITES == 0;
+        if self.encode_reads_pages(block, older, encodes_alone) {
+            // The CPU wrote the surface last: its encodes read the pages, and the cache owes its
+            // fill still, for the next use that reads it (the module doc, "Encodes from the
+            // pages").
+            pages.push(block);
+        } else if older || host_wrote || refill == Refill::Fill {
             if !older && host_wrote {
                 self.counts.host_writes += 1;
             } else if !older {
@@ -9824,9 +9877,19 @@ pub(crate) struct Uses<P: Platform> {
     video: bool,
     /// What it waits for on the GPU of other queues' buffers ([`Self::waits_on`]).
     holds: Vec<(u64, Arc<Marks>, u64)>,
+    /// The blocks whose pages its encodes read, their caches' fills not made at its begin
+    /// ([`Self::pages_read`]).
+    pages: Vec<u64>,
 }
 
 impl<P: Platform> Uses<P> {
+    /// The blocks whose caches' fills its begin left owed, as the CPU wrote their surfaces last,
+    /// for its encodes to read their pages instead ([`SurfaceCaches::encode_reads_pages`]; the
+    /// module doc, "Encodes from the pages").
+    pub(crate) fn pages_read(&self) -> &[u64] {
+        &self.pages
+    }
+
     /// The command buffer waits on the GPU for `holds`, buffers of other queues, each its queue,
     /// the queue's marks and the value of its surface timeline waited for
     /// ([`super::surface_order::OrderWait::held`]): kept where they have not finished as it is
@@ -11595,11 +11658,14 @@ impl<P: Platform> Caches<P> {
         }
         // The pieces the uses' staged fills would make for want of a spare are made with the
         // lock let go of, once, and reserved for their blocks (the module doc, "Staged copies").
+        // A use whose encodes read its pages makes no fill (the module doc, "Encodes from the
+        // pages").
         let fills: Vec<(u64, Way)> = (picked.iter())
             .filter(|u| {
                 let block = u.block_offset;
                 let shapes = state.owes_shape_fill(block) || named.contains(&block);
-                state.fills(u) || (state.lacks(block) && shapes)
+                !state.use_reads_pages(u, reach)
+                    && (state.fills(u) || (state.lacks(block) && shapes))
             })
             .map(|u| (u.block_offset, Way::In))
             .collect();
@@ -11656,6 +11722,7 @@ impl<P: Platform> Caches<P> {
             over: Vec::new(),
             video: reach.video && !reach.work,
             holds: Vec::new(),
+            pages: Vec::new(),
         };
         let mut waits = reached;
         let mut raised = None;
@@ -11668,7 +11735,7 @@ impl<P: Platform> Caches<P> {
             let reaches = (decoded, video, reach.video, named, encoded);
             // The fill the use makes or asks, if any, takes it ([`SurfaceCaches::asker`]).
             state.asker = asker.cloned();
-            let (count, follows) = state.before_one(device, cb, u, reaches);
+            let (count, follows) = state.before_one(device, cb, u, reaches, &mut held.pages);
             state.asker = None;
             // Counted at once, so a later copy of the block follows this buffer.
             held.blocks.extend(count);
@@ -11897,6 +11964,48 @@ impl<P: Platform> Caches<P> {
             return Ok(None);
         }
         state.fill_now(device, block, generation)
+    }
+
+    /// A Shared buffer of the host's own on `device` holding the surface's bytes `span` of the
+    /// block at `block`, from its first byte, copied by the host's CPU out of the runs of the
+    /// guest's RAM its cache copies its pages through: a plane of an encode whose command buffer's
+    /// begin left the cache's fill owed, which reads the pages instead (the module doc, "Encodes
+    /// from the pages"). `Err` says why none is made: the block's cache copies its pages
+    /// otherwise, or has none, the span lies past them, or the device made no such buffer.
+    pub(crate) fn encode_pages(
+        &self,
+        device: &P::Device,
+        block: u64,
+        span: Range<u64>,
+    ) -> RaiseResult<Result<P::Buffer, String>> {
+        let pages = {
+            let state = self.lock();
+            match (state.by_block.get(&block)).and_then(|cache| cache.pages.as_ref()) {
+                Some(CachePages::Copied(copied)) => Arc::clone(copied),
+                _ => {
+                    return Ok(Err(format!(
+                        "the block at {block:#x} has no pages its cache copies by the host's CPU"
+                    )));
+                }
+            }
+        };
+        let bytes: u64 = pages.runs.iter().map(|&(_, bytes)| bytes).sum();
+        if span.is_empty() || span.end > bytes {
+            return Ok(Err(format!(
+                "the bytes {span:?} of the block at {block:#x}, whose pages hold {bytes}"
+            )));
+        }
+        let length = span.end - span.start;
+        let made = device.new_scratch_buffer_of_length(ON, length, STORAGE_SHARED)?;
+        let Some(buffer) = made.filter(|buffer| !buffer.contents().is_null()) else {
+            return Ok(Err(format!("no Shared buffer of {length} bytes")));
+        };
+        // SAFETY: the buffer is the host's own, `length` bytes from its contents, which no work
+        // uses yet; the span lies in the pages (above): runs of the guest's RAM, held mapped by
+        // the cache's pages, which the kext holds wired while the block is named and the guest's
+        // CPU does not write while the command buffer whose encode reads them is in flight.
+        unsafe { pages.copy(&[(span, buffer.contents().as_ptr::<u8>())], false) };
+        Ok(Ok(buffer))
     }
 
     /// Returns all currently tracked surface cache block offsets for pre-snapshot flushing.
@@ -20930,6 +21039,202 @@ pub(super) mod tests {
             RGFX_STATUS_OK
         );
         (r, length)
+    }
+
+    /// What a command buffer whose work is video alone, an encode of [`BLOCK`], reaches.
+    fn encoding() -> Reach {
+        Reach {
+            video: true,
+            named: vec![(BLOCK, true)],
+            ..Reach::default()
+        }
+    }
+
+    /// The CPU's generation of the surface [`BLOCK`]'s cache holds, or will hold once the fills
+    /// asked of it are made.
+    fn held_generation(r: &Rig) -> Option<u64> {
+        r.dec.caches().will_hold(BLOCK).and_then(|(held, _)| held)
+    }
+
+    /// Where the caches' copies are staged, the use of a command buffer whose encodes alone read
+    /// a surface the CPU wrote last, its generation newer than its cache's, reads the surface's
+    /// pages: its begin makes no fill and asks none, and gives the block to its walk, and the
+    /// bytes copied out of the pages for its planes are the CPU's. The cache owes the fill still:
+    /// the next use that reads the cache, of that generation, fills it once, at that generation,
+    /// at once, or behind the encode's command buffer where that is still begun and not
+    /// finished, and the use after it fills nothing (the module doc, "Encodes from the pages")
+    #[test]
+    fn an_encode_of_a_surface_the_cpu_wrote_last_reads_its_pages_and_leaves_one_fill_owed() {
+        for behind in [false, true] {
+            let (mut r, length) = staged_cached();
+            let cache = cache_id(&r);
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(
+                held_generation(&r),
+                Some(1),
+                "behind {behind}: the first fill's"
+            );
+            let written = ram_bytes(&r, 1, length, Some(0x5a));
+            let caches = &r.dec.surface_caches;
+            let queue = r.device.new_command_queue().unwrap();
+
+            // The encode, of generation 2: no fill made or asked.
+            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let mark = r.p.call_log().mark();
+            let (_, encode) = caches
+                .before(&r.device, &cb, &reading(BLOCK, 2), &encoding())
+                .unwrap();
+            let encode = encode.unwrap();
+            assert_eq!(encode.pages_read(), [BLOCK], "behind {behind}");
+            assert!(
+                copies(&r.p.call_log().since(mark)).is_empty(),
+                "behind {behind}: no fill"
+            );
+            assert_eq!(held_generation(&r), Some(1), "behind {behind}: owed still");
+            let span = 16..length - 16;
+            let copied = (caches.encode_pages(&r.device, BLOCK, span.clone()))
+                .unwrap()
+                .unwrap();
+            // SAFETY: the buffer's bytes, which no work uses.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    copied.contents().as_ptr::<u8>(),
+                    (span.end - span.start).to_usize(),
+                )
+            };
+            assert_eq!(
+                bytes,
+                &written[span.start.to_usize()..span.end.to_usize()],
+                "behind {behind}: the CPU's bytes"
+            );
+
+            // The next use that reads the cache, of generation 2: one fill, of generation 2.
+            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let mark = r.p.call_log().mark();
+            if !behind {
+                drop(encode);
+            }
+            let (_, reader) = caches
+                .before(&r.device, &cb, &reading(BLOCK, 2), &NO_REACH)
+                .unwrap();
+            assert!(
+                reader.as_ref().unwrap().pages_read().is_empty(),
+                "behind {behind}"
+            );
+            if behind {
+                assert!(
+                    copies(&r.p.call_log().since(mark)).is_empty(),
+                    "asked behind the encode's command buffer"
+                );
+                drop(encode);
+            }
+            let filled = copies(&r.p.call_log().since(mark));
+            assert_eq!(filled.len(), 1, "behind {behind}: one fill");
+            assert_eq!(filled[0].1, cache, "behind {behind}: into the cache");
+            assert_eq!(held_generation(&r), Some(2), "behind {behind}");
+            drop(reader);
+            r.p.world().complete_all(CompleteOn::Caller);
+
+            // The use after it fills nothing.
+            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let mark = r.p.call_log().mark();
+            let (_, after) = caches
+                .before(&r.device, &cb, &reading(BLOCK, 2), &NO_REACH)
+                .unwrap();
+            assert!(
+                copies(&r.p.call_log().since(mark)).is_empty(),
+                "behind {behind}: no second fill"
+            );
+            assert_eq!(held_generation(&r), Some(2), "behind {behind}");
+            drop(after);
+        }
+    }
+
+    /// A use reads its block's cache, filled first where it needs it, as before, wherever its
+    /// command buffer's encodes alone do not read a surface the CPU wrote last from pages its
+    /// cache copies through the host's CPU: a use of the generation the cache holds, one that
+    /// may write, one of a command buffer with render work, one a decode's video op names, one
+    /// that asks a refill of the generation the cache holds (which the guest asks of one use
+    /// alone), and one where the caches' copies are not staged (the module doc, "Encodes from
+    /// the pages")
+    #[test]
+    fn a_use_reads_its_cache_unless_its_encodes_alone_read_a_surface_the_cpu_wrote_last() {
+        let decoding = || Reach {
+            video: true,
+            named: vec![(BLOCK, false)],
+            ..Reach::default()
+        };
+        let work = || Reach {
+            work: true,
+            ..encoding()
+        };
+        let cases = [
+            ("the generation the cache holds", true, 1, 0, encoding(), 0),
+            (
+                "a use that may write",
+                true,
+                2,
+                RGFX_SURFACE_USE_WRITES,
+                encoding(),
+                1,
+            ),
+            ("render work", true, 2, 0, work(), 1),
+            ("a decode's", true, 2, 0, decoding(), 1),
+            ("a refill", true, 1, RGFX_SURFACE_USE_REFILL, encoding(), 1),
+            ("copies not staged", false, 2, 0, encoding(), 1),
+        ];
+        for (case, staged, generation, flags, reach, fills) in cases {
+            let mut r = if staged { staged_cached().0 } else { cached() };
+            let cache = cache_id(&r);
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            let queue = r.device.new_command_queue().unwrap();
+            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let used = [RgfxOpSurfaceUse {
+                flags,
+                ..reading(BLOCK, generation)[0]
+            }];
+            let mark = r.p.call_log().mark();
+            let (_, uses) = (r.dec.surface_caches)
+                .before(&r.device, &cb, &used, &reach)
+                .unwrap();
+            assert!(uses.as_ref().unwrap().pages_read().is_empty(), "{case}");
+            let filled = copies(&r.p.call_log().since(mark));
+            assert_eq!(filled.len(), fills, "{case}: {filled:?}");
+            assert!(filled.iter().all(|&(_, into)| into == cache), "{case}");
+        }
+    }
+
+    /// An encode's source plane, in a walk whose begin left its block's cache's fill owed, is
+    /// copied out of the surface's pages into a Shared buffer of the host's, its rows from the
+    /// buffer's first byte at their pitch in the surface: the CPU's bytes. In a walk whose begin
+    /// left it none, the plane is read where it lies (the module doc, "Encodes from the pages")
+    #[test]
+    fn an_encodes_plane_whose_fill_its_begin_left_owed_is_copied_out_of_the_pages() {
+        let (mut r, length) = staged_cached();
+        // Texture ids of context 0, and R8 texels.
+        r.dec.hold_resource_ids(0, 1);
+        r8_texels(&r);
+        assert_eq!(r.buffer(10, BLOCK, length), Ok(()));
+        let message = surface_texture(11, 10, 10, (64, 8));
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        let written = ram_bytes(&r, 1, length, Some(0x5a));
+        let queue = r.device.new_command_queue().unwrap();
+        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        assert!(
+            r.dec.plane_from_pages(0, 11, &cb).unwrap().is_none(),
+            "none left to the pages"
+        );
+        r.dec.walk_pages.borrow_mut().push(BLOCK);
+        let (copied, pitch) =
+            (r.dec.plane_from_pages(0, 11, &cb).unwrap()).expect("copied out of the pages");
+        assert_eq!(pitch, 128);
+        let length = (7 * 128 + 64usize).min(written.len());
+        // SAFETY: the buffer's bytes, which no work uses.
+        let bytes = unsafe { std::slice::from_raw_parts(copied.contents().as_ptr::<u8>(), length) };
+        assert_eq!(bytes, &written[..length]);
+        r.dec.walk_pages.borrow_mut().clear();
     }
 
     /// Where the caches' copies are staged, a download asked while a writer of the cache is

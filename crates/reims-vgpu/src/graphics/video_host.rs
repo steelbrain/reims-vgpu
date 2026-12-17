@@ -221,6 +221,12 @@ pub(crate) const QUALITY_ADJUSTED_CODE: &str = "video-encode-quality-level-adjus
 /// fill kernel or a staging copy for an upload, one count a frame, per process.
 pub(crate) const ENCODE_FILLS_FROM_PLANE_CODE: &str = "video-encode-fills-from-plane";
 
+/// The code of an encode's frame read from its source's pages, as the CPU wrote them last, rather
+/// than its cache: each plane whose cache's fill the command buffer's begin left owed copied by
+/// the host's CPU into a Shared buffer the encoder reads (the decoder's `surface_cache` module
+/// doc, "Encodes from the pages"), one count a frame, per process.
+pub(crate) const ENCODE_FILLS_FROM_PAGES_CODE: &str = "video-encode-fills-from-pages";
+
 /// The bytes of one texel of a plane image of a video cache's surface, by its pixel format
 /// (`MTLPixelFormatR8Unorm`, `RG8Unorm`, `R16Unorm` and `RG16Unorm`, and their `Uint` twins);
 /// `None` for any other.
