@@ -10990,6 +10990,108 @@ fn the_display_s_copy_is_let_go_of_at_the_next_present_the_end_and_the_reset() {
     );
 }
 
+/// A release of a cached surface's block whose texture the window's plane shows, the window
+/// drawing no frame at all from the release on (hidden, or given no frame callbacks by its
+/// compositor), and the compositor never releasing what the plane showed: the display's hand-over
+/// of the texture has the route's next look, which the window makes with no draw, take the plane's
+/// buffer off, and the looks alone, at the times the route asks for them, end the plane's hold of
+/// the block within APPLY + FORCE refreshes of that look, so the release is answered with no frame
+/// drawn. The plane is unmapped, never the window, and a frame drawn after takes the window's own
+/// pass, which shows the display's copy
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shown_cached_block_s_release_is_answered_with_no_frame_drawn() {
+    use std::os::fd::OwnedFd;
+
+    use reims_vgpu_window::direct::stand_in::{Request, StandIn};
+    use reims_vgpu_window::direct::{Feedback, PlaneLayout, Tranche, XRGB8888};
+
+    use super::direct::{APPLY, Candidate, DirectRoute, FORCE, Frame, Took};
+    // A refresh of 60 Hz, and the runtime's GPU, as the route's own tests have them.
+    const R: u64 = 16_666_667;
+    const GPU: (u32, u32) = (226, 128);
+    let layout = PlaneLayout::single(XRGB8888, 0x0300_0000_0060_6014, (64, 32), (0, 256));
+    let feedback = Feedback {
+        main_device: GPU,
+        tranches: vec![Tranche {
+            device: GPU,
+            formats: vec![(XRGB8888, layout.modifier), (XRGB8888, 0)],
+            scanout: false,
+        }],
+        serial: 1,
+    };
+    let (device, _platform, _ram, mut guest, page) = unrefreshed_surface_device();
+    let surface = (obj(1, 2), obj(1, 3));
+    show_cached_surface(&device, &mut guest, page, (surface.0, surface.1, 1));
+    // The window's plane shows the surface, its frame holding the display's hold of the block.
+    let stand_in = StandIn::new(feedback);
+    let mut route = DirectRoute::new(stand_in.plane());
+    let (_, _, hold) = device.control.presented[0]
+        .shown()
+        .expect("the surface shown");
+    let life = Arc::new(());
+    let here = |node: (u32, u32)| Some(node == GPU);
+    let file = || std::fs::File::open("/dev/null").ok().map(OwnedFd::from);
+    let took = route.frame(Frame {
+        now: R,
+        refresh: R,
+        candidate: Some(Candidate {
+            key: 1,
+            life: Arc::downgrade(&life),
+            layout,
+            file: &file,
+            hold,
+        }),
+        blocked: None,
+        here: &here,
+        size: (64, 32),
+    });
+    assert_eq!(took, Took::Plane);
+
+    // The guest releases the block, and the window draws nothing from here.
+    let release = release_cached_surface(&device, &mut guest, surface);
+    assert!(
+        quiet(&guest),
+        "the release was answered while the plane shows the surface"
+    );
+    assert!(
+        (device.control.presented[0].shown()).is_some_and(|(_, _, hold)| hold.span.is_none()),
+        "the display shows its copy"
+    );
+    assert!(route.waits(), "the hand-over has the route look");
+    // APPLY + FORCE refreshes, to the microsecond.
+    let refresh = Duration::from_nanos(R).as_secs_f64();
+    let bound = Duration::from_secs_f64((APPLY + FORCE) * refresh) + Duration::from_micros(1);
+    let bound = u64::try_from(bound.as_nanos()).unwrap();
+    let start = 2 * R;
+    let mut now = start;
+    while let (Some(wake), _) = route.look(now, R) {
+        now += wake;
+        assert!(
+            now - start <= bound,
+            "a look {} ns after the first, past APPLY + FORCE refreshes",
+            now - start
+        );
+    }
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    let requests = stand_in.requests();
+    assert!(
+        requests.contains(&Request::Detach) && requests.contains(&Request::Unmap),
+        "the plane taken off, then unmapped: {requests:?}"
+    );
+
+    // A frame drawn after: the copy is no exported surface, so the window's own pass draws it.
+    let took = route.frame(Frame {
+        now,
+        refresh: R,
+        candidate: None,
+        blocked: None,
+        here: &here,
+        size: (64, 32),
+    });
+    assert_eq!(took, Took::Today(None));
+}
+
 /// A release of an uncached surface's block whose texture the display shows waits for the
 /// display's next present, and is answered once that present shows something else: the display
 /// reads the block's own memory while it shows the texture, and the guest's locks and next block
