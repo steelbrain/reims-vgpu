@@ -1856,6 +1856,10 @@ fn start_and_wait(
         if let Some(w) = window_line(name, &started.window) {
             println!("{w}");
         }
+        // A first boot's wait says it of that boot.
+        if !started.first_boot && crate::first_boot::emulated(vm, host) {
+            println!("{}", emulated_line(name));
+        }
     };
     let started = runtime::start(vm, host, headless, extras, &mut say)?;
     report(&started);
@@ -1882,6 +1886,17 @@ fn window_line(name: &str, window: &runtime::StartWindow) -> Option<String> {
             Some(format!("{name}: its window has not shown yet; {view}"))
         }
     }
+}
+
+/// What a start from the command line says after its pid and window of a finished arm64 VM whose
+/// CPU QEMU emulates ([`crate::first_boot::emulated`]), of which nothing else is said until macOS
+/// shows. On an x86-64 Linux host, with 10 vCPUs, Setup Assistant's first pane came 645 s after
+/// the start (measured, December 2026).
+fn emulated_line(name: &str) -> String {
+    format!(
+        "{name}: this computer has to emulate the VM's CPU, which is slow: macOS can take about 11 \
+         minutes to show its first screen"
+    )
 }
 
 fn confirm(question: &str) -> bool {

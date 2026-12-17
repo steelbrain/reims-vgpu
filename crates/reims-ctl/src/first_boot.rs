@@ -59,6 +59,12 @@ pub fn waited_on(vm: &Vm) -> bool {
 pub const FINISHED: &str =
     "macOS's first boot made its Data volume: the VM is finished, and starts again on its own";
 
+/// Whether QEMU emulates `vm`'s CPU on `host` (TCG), as it does an arm64 VM's on an x86-64 host
+/// ([`crate::host::Profile::accel`]).
+pub fn emulated(vm: &Vm, host: Host) -> bool {
+    vm.config.profile.accel(host) == "tcg"
+}
+
 /// What hears the finish's outcome before QEMU starts, with the start's `progress`: its error
 /// ends the start there.
 pub type Go<'a> = dyn FnMut(&Finish, &mut dyn FnMut(&str)) -> Result<()> + 'a;
@@ -310,6 +316,25 @@ mod tests {
             dir: PathBuf::from("/vms/t"),
             config: toml::from_str(config).unwrap(),
         }
+    }
+
+    /// QEMU emulates an arm64 VM's CPU on x86-64 Linux and Windows, and no VM's on any other host.
+    #[test]
+    fn an_arm64_vm_is_emulated_on_x86_64_alone() {
+        use crate::host::{Arch, Os, Profile};
+        let on = |vm: &Vm| {
+            [
+                (Os::Linux, Arch::X86_64),
+                (Os::Windows, Arch::X86_64),
+                (Os::Linux, Arch::Aarch64),
+                (Os::Mac, Arch::Aarch64),
+            ]
+            .map(|(os, arch)| emulated(vm, Host { os, arch }))
+        };
+        let mut vm = vm();
+        assert_eq!(on(&vm), [true, true, false, false]);
+        vm.config.profile = Profile::Q35X86_64;
+        assert_eq!(on(&vm)[..2], [false, false]);
     }
 
     fn run(fake: &mut Fake) -> (Result<Option<Started>, String>, Vec<String>) {
