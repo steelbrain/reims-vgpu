@@ -25,7 +25,7 @@
 //!   the 64 keys of the most refusals with their counts, and the rest in one tail. A log names
 //!   every function refused this way, where a first line names one a kind.
 //! - **Attachment reads through a texture.** Each draw rt refused as one
-//!   (`Gap::Draw { kind: AttachmentRead }`), by its class ([`attachment_read`]): for each texture
+//!   (`Gap::Draw` of `AttachmentRead`), by its class ([`attachment_read`]): for each texture
 //!   slot of the draw's state whose texture's image a target of the pass renders, the slot's stage
 //!   and declared access, how the texture was made, the usage its maker declared, its format and
 //!   storage mode, whether it is a view of a surface's shape image, the attachment it meets and
@@ -1149,7 +1149,8 @@ pub fn refusal(error: &rt::Error) {
 }
 
 /// The kind [`refusal`] counts rt's `error` under: a gap's kind, a kernel's past the stage bound
-/// that no helper has compiled `StageUnfilled`, a draw's `Draw-<kind>`, an indirect command
+/// that no helper has compiled `StageUnfilled`, a draw's `Draw-<kind>` (an attachment read's
+/// `Draw-AttachmentRead-<cause>`, by rt's `AttachmentReadCause`), an indirect command
 /// buffer's `IndirectCommandBuffers-<kind>`, a kernel's stage input's `StageIn-<kind>` (its form:
 /// a stage-in region read from a buffer or a dynamic stride), a refusal
 /// of Metal's `Refused-<variant>`, a limit `Limit-<variant>`, and the translator's
@@ -1159,7 +1160,12 @@ pub fn refusal(error: &rt::Error) {
 pub fn refusal_name(error: &rt::Error) -> Option<String> {
     use metal2vulkan::error::Error as Translator;
     Some(match error {
-        rt::Error::Unsupported(rt::Gap::Draw { kind }) => format!("Draw-{kind:?}"),
+        rt::Error::Unsupported(rt::Gap::Draw {
+            kind: rt::DrawKind::AttachmentRead { cause },
+        }) => format!("Draw-AttachmentRead-{}", variant(&format!("{cause:?}"))),
+        rt::Error::Unsupported(rt::Gap::Draw { kind }) => {
+            format!("Draw-{}", variant(&format!("{kind:?}")))
+        }
         rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers { kind }) => {
             format!("IndirectCommandBuffers-{}", variant(&format!("{kind:?}")))
         }
@@ -3392,18 +3398,24 @@ mod tests {
         assert!(line.ends_with(views), "{line}");
     }
 
-    /// A gap is counted by its kind, a draw's by its draw kind, an indirect command buffer's by
-    /// its kind and a stage input's by its form, each form apart, a refusal of Metal's and a limit
-    /// by their variant, and the translator's by the feature it refused, else its error's variant,
-    /// with no name of the guest's; another error is not.
+    /// A gap is counted by its kind, a draw's by its draw kind (an attachment read's with its
+    /// cause), an indirect command buffer's by its kind and a stage input's by its form, each form
+    /// apart, a refusal of Metal's and a limit by their variant, and the translator's by the
+    /// feature it refused, else its error's variant, with no name of the guest's; another error is
+    /// not.
     #[test]
     fn refusals_count_by_kind() {
         use metal2vulkan::error::{
             DiagName, Error as Translator, Feature, LowerFamily, Unsupported,
         };
-        refusal(&rt::Error::Unsupported(rt::Gap::Draw {
-            kind: rt::DrawKind::AttachmentRead,
-        }));
+        let read = rt::Error::Unsupported(rt::Gap::Draw {
+            kind: rt::DrawKind::AttachmentRead {
+                cause: rt::AttachmentReadCause::Written,
+            },
+        });
+        let named = refusal_name(&read).expect("a draw's name");
+        assert_eq!(named, "Draw-AttachmentRead-Written");
+        refusal(&read);
         refusal(&rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
             kind: rt::IndirectCommandsKind::Tokens,
         }));
@@ -3435,7 +3447,10 @@ mod tests {
         });
         refusal(&rt::Error::Quiesced);
         let gaps = GAPS.lock();
-        assert!(gaps.get("Draw-AttachmentRead").is_some_and(|&n| n >= 1));
+        assert!(
+            gaps.get("Draw-AttachmentRead-Written")
+                .is_some_and(|&n| n >= 1)
+        );
         assert!(
             gaps.get("IndirectCommandBuffers-Tokens")
                 .is_some_and(|&n| n >= 1)

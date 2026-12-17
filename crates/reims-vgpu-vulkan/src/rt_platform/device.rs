@@ -75,7 +75,8 @@
 //! **Its over-copies' kinds.** rt keeps the first 256 kinds of texture each device over-copied,
 //! in the order it first copied them: the cause, and the texture's pixel format, size, usage and
 //! pitch in the buffer (`Counters::over_copy_kinds`); a plane layout's cause names the check that
-//! found it (rt's `PlaneLayoutCause`: `PastDmaBuf`, `Refused` or `Moved`), and a texture of one
+//! found it (rt's `PlaneLayoutCause`: `PastDmaBuf`, `Refused`, `Moved` or `Misread`), and a
+//! texture of one
 //! size at two pitches is two kinds. The counts' folds read the kinds a device added since the last
 //! ([`fold_metrics`], and [`follow`]'s of the device before the next), and each kind the process
 //! had not logged goes to the log at info once ([`note_over_copy_kinds`]), by its fields

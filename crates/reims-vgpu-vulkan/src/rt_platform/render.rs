@@ -308,7 +308,7 @@ impl RtRenderEncoder {
                 super::unbuilt::refusal_detail(sel, error, Some(&what));
             });
             match kind {
-                rt::DrawKind::AttachmentRead => self.attachment_read(seen),
+                rt::DrawKind::AttachmentRead { .. } => self.attachment_read(seen),
                 rt::DrawKind::FetchedAttachment => self.fetched_attachment(seen),
                 _ => {}
             }
