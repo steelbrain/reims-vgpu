@@ -11146,13 +11146,20 @@ fn a_shown_uncached_block_s_release_waits_for_the_next_present() {
 /// and a 64-texel BGRA8 texture over its IOSurface, rows 256 bytes apart, presents it, destroys
 /// the texture and its buffer, releases the block and presents nothing more. The display then
 /// shows its own copy of the texture, made on the GPU, and the release is counted by the shape's
-/// form
+/// form. The block holds its hold word, as each block the kexts cache does: its runs lie twice
+/// `RGFX_SURFACE_HOLD_ROOM` past its start. Off Linux every import of the pages lies in host
+/// memory, so a make in place over a block with no word is declined (`no-lock-hold`)
 #[test]
 fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     use crate::graphics::decode::surface_pages::costs;
     use reims_vgpu_vulkan::core::platform::resource::Texture as _;
     // The count of shapes made in place (`surface_cache::shapes::IN_PLACE`).
     const IN_PLACE: &str = "rt-shape-in-place";
+    // The count of cached blocks named with no room for a hold word
+    // (`surface_cache::shapes::HOLD_NO_WORD`).
+    const HOLD_NO_WORD: &str = "rt-shape-hold-no-word";
+    // The block: its header, its hold page, whose first word is its hold word, and its runs.
+    const BLOCK_SIZE: u64 = 4 * RGFX_SURFACE_HOLD_ROOM;
     let counted = |code: &str| {
         (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
             .find(|&(c, _)| c == code)
@@ -11194,14 +11201,14 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
     );
 
     let mut guest = Guest::new(&device);
-    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, BLOCK_SIZE));
     guest.send(&device, resource_id_chunk(1, 0));
-    // Four pages of the RAM from its second, their run written into the block's second half.
+    // Four pages of the RAM from its second, their run written past the block's hold page.
     let runs = [RgfxPageRun {
         address: costs::RAM + page,
         length: 4 * page,
     }];
-    let runs_offset = SURFACE_BLOCK + SURFACE_BLOCK_SIZE / 2;
+    let runs_offset = SURFACE_BLOCK + 2 * RGFX_SURFACE_HOLD_ROOM;
     // SAFETY: the run lies in the block, in the device's region, mapped while it lives; nothing
     // of the host's writes it.
     unsafe {
@@ -11220,7 +11227,7 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         context: 1,
         run_count: 1,
         block_offset: SURFACE_BLOCK,
-        block_size: SURFACE_BLOCK_SIZE,
+        block_size: BLOCK_SIZE,
         runs_offset,
         length: 4 * page,
     }
@@ -11233,10 +11240,16 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         }
         .as_bytes(),
     );
+    let no_word = counted(HOLD_NO_WORD);
     guest.send(&device, pages);
     let pages_seqno = guest.seqno;
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
+    assert_eq!(
+        counted(HOLD_NO_WORD),
+        no_word,
+        "the block holds its hold word"
+    );
     device.control.decoder().flush_surfaces();
     assert!(
         device.control.decoder().caches().has(SURFACE_BLOCK),
@@ -11297,7 +11310,7 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
     let (released, scanouts) = (counted(form), counted(RELEASE_SHOWN_SCANOUT));
     guest.send(&device, object_destroy(obj(1, 3)));
     guest.send(&device, object_destroy(obj(1, 2)));
-    guest.send(&device, block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, block_release(1, SURFACE_BLOCK, BLOCK_SIZE));
     let release = guest.seqno;
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
     assert_eq!(
