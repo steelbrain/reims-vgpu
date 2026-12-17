@@ -5563,9 +5563,14 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
     is a layer of IOMobileFramebuffer's swaps) is sent no `POINTER_LOOK`, and
     each hide of its counts as a game's as before; a host built before it
     answers the command `UNKNOWN_COMMAND`, which no thread of the kext waits
-    for, and asks nothing, so the kext never looks. Where macOS hides an
-    arm64 guest's cursor for a recording (not measured), the release chord
-    stays the way out there.
+    for, and asks nothing, so the kext never looks. macOS hides an arm64
+    guest's cursor for its own recording and draws it into the frame, and
+    the arm64e kext has no hidden place to report: measured on macOS 26
+    under TCG (potluck job m3-max-104297), a game's hide and the recording's
+    both come as swaps whose layer 1 has no surface, at words 0,0 (two for
+    the game, one for the recording), and no later swap carries layer 1
+    while the cursor is hidden. The recording's hide counts as a game's
+    there, and the release chord stays the way out.
 - **Compatibility.** Nothing changes on the C API, in QEMU or in reims-ctl:
   the tablet stays the guest's pointer, and the guest's mouse rides the
   device. A guest that did not take `POINTER_MOTION` (a kext built before it,

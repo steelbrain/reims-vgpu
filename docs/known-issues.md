@@ -390,16 +390,16 @@ finish each frame within one refresh.
 When a game hides the mouse cursor while its window has the keyboard and your pointer is over the
 guest's picture, the window hands the game your mouse's own movement instead of your host's
 pointer. Some apps hide the cursor too when they
-record or share the screen, and draw it into the picture themselves. We've checked two of them, on
-an Intel (x86-64) macOS guest only: macOS's own screen recording, whose hidden cursor the window
+record or share the screen, and draw it into the picture themselves. On an Intel (x86-64) macOS
+guest we've checked two of them: macOS's own screen recording, whose hidden cursor the window
 tells apart from a game's, so the pointer stays normal, and Screen Sharing, which doesn't hide the
 cursor. A game you play while macOS records the screen gets the normal pointer too, so it may not
-turn its camera with your mouse until the recording stops. We haven't checked other apps that
-record or share the screen. On an Apple silicon (arm64) guest we haven't checked whether macOS
-hides the cursor while it records or shares the screen, and the window can't tell such a hide from
-a game's yet. If one hides it there, the pointer switches to the way it works for games: it then
-moves by your mouse's own movement and the guest's mouse settings, and can't move on to another of
-the VM's displays.
+turn its camera with your mouse until the recording stops. On an Apple silicon (arm64) guest,
+macOS's own screen recording hides the cursor and draws it into the picture (checked on macOS 26),
+and the window can't tell that hide from a game's: while it records, the pointer works the way it
+does for games. It moves by your mouse's own movement and the guest's mouse settings, and can't
+move on to another of the VM's displays. We haven't checked other apps that record or share the
+screen.
 
 If the pointer switches while the guest's screen is shared or recorded, press the release chord
 once (Ctrl+Alt+Super, Ctrl+Alt+Win on Windows, or ⌃⌥⌘ on a Mac). The pointer then stays normal
