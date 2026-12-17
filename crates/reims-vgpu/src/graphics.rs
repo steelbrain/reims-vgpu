@@ -2763,6 +2763,11 @@ pub(crate) struct DisplayHold {
     /// The present's take and show, and its first draw's end, for the host's summary: a hold is
     /// one present's, made as it is taken ([`Presented::show`], [`DrawnPresents::after`]).
     stamps: summary::DrawStamps,
+    /// The display handed the texture over: at the release of the cached surface's block it lies
+    /// in, it shows its own copy in its place ([`Presented::shown_copied`]). A window's plane that
+    /// still shows the texture takes it off at its next look, whether or not the window draws
+    /// (`direct`, "A surface the display let go of").
+    handed: AtomicBool,
 }
 
 impl DisplayHold {
@@ -2774,7 +2779,17 @@ impl DisplayHold {
             answers: Mutex::default(),
             queued: false,
             stamps: summary::DrawStamps::default(),
+            handed: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the display handed the texture over ([`DisplayHold`]'s `handed`).
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only Linux's window has a plane")
+    )]
+    pub(crate) fn handed(&self) -> bool {
+        self.handed.load(Ordering::Acquire)
     }
 
     /// Whether the block it holds meets the `size` bytes at region offset `offset`.
@@ -3012,6 +3027,7 @@ impl<P: Platform> Presented<P> {
             answers: Mutex::default(),
             queued,
             stamps: summary::DrawStamps::default(),
+            handed: AtomicBool::new(false),
         });
         if let Some((at, size)) = span {
             let mut holds = self.holds.lock();
@@ -3322,11 +3338,16 @@ impl<P: Platform> Presented<P> {
             view,
             hold,
         } = old;
+        // Before the look the window is asked for: a plane that still shows the texture takes it
+        // off at that look, whether or not the window draws, so its hold goes within the route's
+        // bound (`direct`, "A surface the display let go of").
+        hold.handed.store(true, Ordering::Release);
         let_go.submit(offset, (texture, view, kept, unused), then);
         drop(hold);
         let window = self.window.lock().clone();
         if let Some(window) = window {
             window.new_frame();
+            window.look_now();
         }
     }
 

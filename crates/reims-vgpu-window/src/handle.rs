@@ -371,6 +371,13 @@ impl Window {
         self.surface.request_draw();
     }
 
+    /// The window's presenter is to look now ([`crate::Presenter::look`]), whether or not the
+    /// window draws: a hidden window draws nothing, and its presenter still looks. A draw taken
+    /// first answers it, as each draw looks too. Nothing where no presenter looks (macOS).
+    pub fn look_now(&self) {
+        self.surface.request_look();
+    }
+
     /// How many frames the window was asked to draw ([`Window::new_frame`]) since it was made,
     /// whether it drew each or took several in one draw.
     pub fn frames_asked(&self) -> u64 {

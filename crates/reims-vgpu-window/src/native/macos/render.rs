@@ -259,6 +259,10 @@ impl Surface {
         self.update(|s| s.dirty = true);
     }
 
+    /// A look of the presenter's asked now ([`crate::Window::look_now`]): nothing on macOS, where
+    /// no presenter looks (a window's plane is Linux's, under Wayland).
+    pub(crate) fn request_look(&self) {}
+
     /// The guest's cursor changed where the window draws it: drawn at most once a refresh of
     /// the window's screen (`crate::pace`).
     pub(crate) fn request_cursor_draw(&self) {

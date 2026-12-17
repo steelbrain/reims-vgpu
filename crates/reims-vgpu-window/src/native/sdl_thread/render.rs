@@ -151,6 +151,9 @@ struct SurfaceState {
     overlay: Option<DrawnOverlay>,
     /// The UI thread was told this overlay does not show.
     unshown_told: bool,
+    /// A look of the presenter's is asked now, with no draw ([`Surface::request_look`]); a draw
+    /// taken first answers it, as each draw looks too.
+    look: bool,
 }
 
 impl Default for SurfaceState {
@@ -166,6 +169,7 @@ impl Default for SurfaceState {
             unmade: false,
             overlay: None,
             unshown_told: false,
+            look: false,
         }
     }
 }
@@ -307,6 +311,13 @@ impl Surface {
         self.update(|s| s.dirty = true);
     }
 
+    /// The presenter is to look now, whether or not the window draws ([`crate::Window::look_now`]):
+    /// a hidden window, which draws nothing, looks all the same, and one that draws first looks in
+    /// that draw.
+    pub(crate) fn request_look(&self) {
+        self.update(|s| s.look = true);
+    }
+
     /// The guest's cursor changed where the window draws it: drawn at most once a refresh of
     /// the window's screen (`crate::pace`).
     pub(crate) fn request_cursor_draw(&self) {
@@ -349,8 +360,8 @@ impl Surface {
     }
 
     /// Waits for the next draw, or for the presenter's next look `look` from now where it has
-    /// one; `None` at the window's end. `retry` asks for the last draw again after [`RETRY`],
-    /// where nothing newer comes first.
+    /// one, or for a look asked with no draw ([`Surface::request_look`]); `None` at the window's
+    /// end. `retry` asks for the last draw again after [`RETRY`], where nothing newer comes first.
     fn next(&self, retry: Option<Work>, look: Option<Duration>) -> Option<Next> {
         let look_at: Option<MonoTime> = look.map(|look| super::now().saturating_add(look));
         let mut state = self.state.lock();
@@ -362,6 +373,7 @@ impl Surface {
                 return None;
             }
             if let Some(work) = state.retake(work) {
+                state.look = false;
                 return Some(Next::Draw(work));
             }
         }
@@ -370,10 +382,11 @@ impl Surface {
                 return None;
             }
             if let Some(work) = state.take() {
+                state.look = false;
                 return Some(Next::Draw(work));
             }
             let look = look_at.map(|at| at.saturating_duration_since(super::now()));
-            if look.is_some_and(|look| look.is_zero()) {
+            if std::mem::take(&mut state.look) || look.is_some_and(|look| look.is_zero()) {
                 return Some(Next::Look);
             }
             match state.wait(look) {
@@ -857,5 +870,36 @@ mod tests {
             ),
             "a draw first"
         );
+    }
+
+    /// A look asked with no draw ([`Surface::request_look`]) comes at once, with no deadline of the
+    /// presenter's, and while the window is hidden, which draws nothing: a frame asked then is not
+    /// drawn, and the look still comes. Asked with a draw due, it folds into the draw, which looks
+    /// too, and does not come again after it
+    #[test]
+    fn a_look_asked_comes_with_no_draw_and_folds_into_one() {
+        let surface = drawn_with(a_layout());
+        surface.request_look();
+        assert!(
+            matches!(surface.next(None, None), Some(Next::Look)),
+            "a look asked, with no deadline"
+        );
+        assert!(!surface.state.lock().look, "asked once, it comes once");
+
+        surface.set_visible(false);
+        surface.request_draw();
+        surface.request_look();
+        assert!(
+            matches!(surface.next(None, None), Some(Next::Look)),
+            "hidden, the window draws nothing and looks all the same"
+        );
+
+        surface.set_visible(true);
+        surface.request_look();
+        assert!(
+            matches!(surface.next(None, None), Some(Next::Draw(_))),
+            "a draw due comes first"
+        );
+        assert!(!surface.state.lock().look, "and answers the look");
     }
 }
