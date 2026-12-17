@@ -445,13 +445,18 @@ Unset or unparsable values give the defaults below.
   image's first and last row and column are the guest's first and last at
   any scale: on an image smaller than the guest's mode a pixel shows more
   than one guest pixel, and the image's edges still reach the guest's, and
-  a drop's point comes back to the guest pixel it was put over.
+  a drop's point comes back to the guest pixel it was put over. Windows puts
+  a warped pointer on the pixel at its point rounded, so a warp there (a
+  drop's end, the pointer let go over the guest's cursor) goes to the
+  top-left corner of the pixel its point is in, and the pointer Windows
+  reports at the next move is still on the guest pixel it was put over.
   `test: geometry::the_pointer_maps_to_the_guest_pixel_under_it`,
   `test: geometry::the_pointer_holds_at_the_nearest_edge`,
   `test: native::sdl_thread::sdl::a_windows_pointer_is_at_the_centre_of_its_pixel`,
   `test: native::sdl_thread::sdl::a_whole_pixel_pointer_reaches_the_guest_s_edges_at_every_downscale`,
   `test: native::sdl_thread::sdl::a_whole_pixel_pointer_at_the_edges_of_an_image_between_bars_stays_on_it`,
-  `test: native::sdl_thread::sdl::a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel`
+  `test: native::sdl_thread::sdl::a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel`,
+  `test: native::sdl_thread::sdl::the_pixel_a_windows_warp_lands_on_maps_back_to_its_guest_pixel`
 - Left, right, middle and both side buttons click and drag; a drag ends in
   the guest wherever its button comes up, held at the image's edge outside
   it. `test: geometry::buttons_map_to_the_five_bits`,
