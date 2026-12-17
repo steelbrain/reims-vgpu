@@ -21085,8 +21085,10 @@ pub(super) mod tests {
             let (_, encode) = caches
                 .before(&r.device, &cb, &reading(BLOCK, 2), &encoding())
                 .unwrap();
-            let encode = encode.unwrap();
-            assert_eq!(encode.pages_read(), [BLOCK], "behind {behind}");
+            // Let go of before the reader's begin, or behind it (`behind`): taken once, in either.
+            let mut encode = Some(encode.unwrap());
+            let pages_read = encode.as_ref().map(|uses| uses.pages_read().to_vec());
+            assert_eq!(pages_read, Some(vec![BLOCK]), "behind {behind}");
             assert!(
                 copies(&r.p.call_log().since(mark)).is_empty(),
                 "behind {behind}: no fill"
@@ -21113,7 +21115,7 @@ pub(super) mod tests {
             let cb = queue.command_buffer(ON).unwrap().unwrap();
             let mark = r.p.call_log().mark();
             if !behind {
-                drop(encode);
+                drop(encode.take());
             }
             let (_, reader) = caches
                 .before(&r.device, &cb, &reading(BLOCK, 2), &NO_REACH)
@@ -21127,8 +21129,9 @@ pub(super) mod tests {
                     copies(&r.p.call_log().since(mark)).is_empty(),
                     "asked behind the encode's command buffer"
                 );
-                drop(encode);
+                drop(encode.take());
             }
+            assert!(encode.is_none(), "behind {behind}: let go of");
             let filled = copies(&r.p.call_log().since(mark));
             assert_eq!(filled.len(), 1, "behind {behind}: one fill");
             assert_eq!(filled[0].1, cache, "behind {behind}: into the cache");
