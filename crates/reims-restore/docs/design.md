@@ -348,9 +348,11 @@ Data out and has the first boot make it, by EACS:
   `PreservedVolumeGroupUUID` G, `boot-physical-store-UUID` the main container's partition GUID,
   `DisplayProgressBar` true} (`plan::eacs_cookie`). At the boot, BaseSystem's
   `migrationModeSwitcher` commits boot mode `eacs`, and `mobile_obliterator` runs its phases,
-  makes "Macintosh HD - Data" encrypted, makes the keystore's D-key and M-key in the ean storage,
-  and resets the VM: 84 s from the boot mode to "EACS Obliteration completed" on the M3 Max
-  under HVF **[measured]**.
+  makes "Macintosh HD - Data", makes the keystore's D-key and M-key in the ean storage, and
+  resets the VM: 84 s from the boot mode to "EACS Obliteration completed" on the M3 Max under
+  HVF **[measured]**. On 27.3 (26C62) the Data volume it makes is unencrypted, its fs flags
+  `APFS_FS_UNENCRYPTED` and its meta-crypto state the other volumes', on two restores' disks
+  after their finished boots **[measured, M3 Max under HVF]**.
 - EACS deletes `/<G>/LocalPolicy/*` in iSCPreboot and `boop-storage-nonces` and
   `boop-storage-misc` from NVRAM **[measured]**, and only the restore can sign the macOS
   LocalPolicy, so Ambrosia then stops ("LocalPolicy holds no single policy"). The first boot
@@ -362,9 +364,12 @@ Data out and has the first boot make it, by EACS:
   writes the partition back and puts the two NVRAM entries back into each bank, keeping what the
   guest wrote (the ean storage's keys among it), then removes the copies. The next boot unwraps
   the D-key and unlocks Data (boot mode `_autounlock`). 27.2.1 (26B131)'s next boot went on to
-  Setup Assistant **[measured, M1 Pro under KVM]**; 27.3 (26C62)'s, under HVF on an M3 Max,
-  stays at the boot screen's bar with nothing drawn on the device, an open bug **[measured, two
-  runs]**.
+  Setup Assistant **[measured, M1 Pro under KVM]**, and so did 27.3 (26C62)'s, under HVF on an
+  M3 Max, once the VM had a network card **[measured]**. That boot needs one: the guest's
+  time-sync clock manager takes its identity from an Ethernet interface, and without one the
+  window server never starts and the boot screen's bar stays, nothing drawn on the device, so
+  reims-ctl gives an arm64 VM with networking off its card on no backend
+  ([docs/qemu.md](../../../docs/qemu.md), "arm64 guests: the network card") **[measured, 27.3]**.
 - While the ean storage holds only `aptk`, no boot has made the keys yet. Where EACS's request
   is still on Preboot and the restore's macOS LocalPolicy in iSCPreboot (named for NVRAM's
   second policy nonce in `aux.pre-eacs`), the first boot is still to run, and `finish_eacs`
@@ -507,8 +512,31 @@ making a new one, never by truncating or rewriting a file in place. A part as lo
 is only hashed. The whole file's SHA-1 is checked against the catalog's before it is renamed to
 Apple's name, so the name never holds a file that isn't whole and checked; one that doesn't
 match is removed. Each download holds a lock (`.<name>.lock`), so one runs at a time, looks
-for the finished file again once it holds it, and removes it after the rename. A cancel keeps
-the part for the next.
+for the finished file again once it holds it, and removes it after the rename. A cancel (Ctrl-C
+or SIGTERM, which reims-ctl's and the CLI's handlers turn into the cancel flag) ends the
+download within a tenth of a second, however long a request or a body stalls, since each runs
+on a thread of its own, and keeps the part and its validator for the next; before, a stop
+waited for a stalled request's answer or the client's minute.
+
+A part holds the bytes of one file. The CDN's validator of the file, its ETag (else its
+Last-Modified date), is kept beside the part (`.<name>.validator`) and sent as `If-Range` with
+each request that continues it, so a file that changed since is answered whole, which starts
+the part over; a part whose kept validator isn't the file's now is started over before anything
+is fetched, and a range that names another length than the file's ends the download, its part
+removed. Before, a part went on with the new file's bytes, failed its SHA-1 at the end and was
+removed, all of it, and a changed length started the part over without end.
+
+An outage, the network down, the CDN out of reach, or the CDN answering 5xx or 429 (asking for
+fewer requests), is waited out: the next try comes after a wait that doubles from 2 s to 30 s,
+until bytes come again or the download is stopped. Each wait is said with what failed and how
+long the outage has lasted, from the start of its first failed try, so the log of a run no one
+watched reads plainly (`the download is waiting out an outage that has lasted 2 min 5 s (...):
+trying again in 30 s`). What waiting doesn't end
+ends the download at once: a refusal of the file (another 4xx, 403, 404 or 410 among them),
+with its status, and a TLS certificate the client doesn't trust, which a host answering in the
+CDN's place shows as well as a CDN whose certificate is wrong; before, a 429 ended the download
+and a certificate's failure was waited out without end. A request that fails otherwise ends the
+download after five tries in a row, as every failure once did.
 
 ## Network
 

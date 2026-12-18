@@ -44,6 +44,20 @@ pub(crate) fn sdl_error() -> String {
         .into_owned()
 }
 
+/// SDL's file-drop events as host-drop asks them ([`crate::host_drop::file_drop_events`]):
+/// turned on where it has an endpoint (`crate::env`). With none, SDL's drop events are left as
+/// SDL has them, and the shell ignores every drop, as it did before host drops. Called on the
+/// thread SDL's video runs on, once it has started.
+pub(crate) fn gate_drop_events() {
+    use sdl3_sys::everything::{SDL_EVENT_DROP_FILE, SDL_SetEventEnabled};
+
+    let endpoint = crate::env::settings().host_drop_url.is_some();
+    if let Some(enabled) = crate::host_drop::file_drop_events(endpoint) {
+        // SAFETY: SDL's video runs and its event type is its own constant.
+        unsafe { SDL_SetEventEnabled(SDL_EVENT_DROP_FILE.0, enabled) };
+    }
+}
+
 /// A string SDL takes, from `text`, with any NUL dropped.
 pub(crate) fn c_string(text: &str) -> CString {
     CString::new(text.replace('\0', "")).unwrap_or_default()

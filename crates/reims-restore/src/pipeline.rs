@@ -370,7 +370,7 @@ fn write(
     ] {
         cancelled(cancel)?;
         events(Event::Step(what.to_owned()));
-        containers::write_container(&mut disk, part, volumes, &mut src)?;
+        containers::write_container(&mut disk, part, volumes, &mut src, events)?;
     }
     disk.sync_all().context("flush the disk")?;
     let mut trimmed = OpenOptions::new()

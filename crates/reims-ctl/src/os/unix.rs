@@ -138,6 +138,13 @@ pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
     None
 }
 
+/// The logical CPUs this process may run on, where std's count misses a limit
+/// ([`crate::create::host_cpus`]): none here, as std's count takes Linux's affinity mask and
+/// cgroup quota, and a Mac has neither.
+pub fn affinity_cpus() -> Option<u32> {
+    None
+}
+
 /// The memory a new process can take now, in MiB, where the host says: `MemAvailable` in Linux's
 /// `/proc/meminfo`. A Mac says nothing.
 pub fn memory_room_mib() -> Option<u64> {
@@ -290,6 +297,70 @@ pub fn cmdline(pid: i32) -> Option<Vec<u8>> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn cmdline(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+
+/// The file process `pid` holds open as its descriptor `fd`: on Linux, `/proc/PID/fd/FD`'s device
+/// and inode and the path the kernel names for it; None where it can't be read, and off Linux.
+#[cfg(target_os = "linux")]
+pub fn open_file(pid: i32, fd: u32) -> Option<super::OpenFile> {
+    use std::os::unix::fs::MetadataExt;
+    let link = format!("/proc/{pid}/fd/{fd}");
+    let m = std::fs::metadata(&link).ok()?;
+    let path = std::fs::read_link(&link).ok()?;
+    Some(super::OpenFile {
+        id: (m.dev(), m.ino()),
+        path,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn open_file(_pid: i32, _fd: u32) -> Option<super::OpenFile> {
+    None
+}
+
+/// The program process `pid` runs: on Linux, `/proc/PID/exe`, the file it executed, which the
+/// kernel names with ` (deleted)` after it where it has been removed since; None off Linux.
+#[cfg(target_os = "linux")]
+pub fn exe(pid: i32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn exe(_pid: i32) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// When process `pid` started: on Linux, `/proc/PID/stat`'s start time, in clock ticks after the
+/// boot, after `/proc/stat`'s boot time; None off Linux.
+#[cfg(target_os = "linux")]
+pub fn started(pid: i32) -> Option<std::time::SystemTime> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The second field, the program's name, is in parentheses and may hold spaces and
+    // parentheses: the fields after it follow its last `)`, the start time 20th of them.
+    let (_, after) = stat.rsplit_once(')')?;
+    let ticks: u64 = after.split_whitespace().nth(19)?.parse().ok()?;
+    let boot: u64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    // SAFETY: sysconf has no preconditions.
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|&h| h > 0)?;
+    let nanos = u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(hz)).ok()?;
+    Some(
+        std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(boot)
+            + std::time::Duration::from_nanos(nanos),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn started(_pid: i32) -> Option<std::time::SystemTime> {
     None
 }
 

@@ -1043,6 +1043,15 @@
 // codec.
 #define RGFX_VIDEO_ENCODE_REORDERED (1 << 1)
 
+// H.264 in display order with explicit reference pictures. Requires
+// [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`](crate::wire::RGFX_VIDEO_ENCODE_CAP_INTERACTIVE).
+// A change of this flag starts a new sequence. Incompatible with reordering.
+#define RGFX_VIDEO_ENCODE_INTERACTIVE (1 << 2)
+
+// In an interactive stream, code a P picture that no later picture references.
+// This may change every frame. A keyframe always starts a new reference chain.
+#define RGFX_VIDEO_ENCODE_NON_REFERENCE (1 << 3)
+
 // [`RgfxVideoEncodeSettings::entropy`]: H.264's CAVLC.
 #define RGFX_VIDEO_ENTROPY_CAVLC 1
 
@@ -3848,6 +3857,10 @@
 // [`RgfxVideoEncodeCaps::flags`]: the host takes frames in the order the guest codes them
 // ([`RGFX_VIDEO_ENCODE_REORDERED`](crate::ops::video::RGFX_VIDEO_ENCODE_REORDERED)).
 #define RGFX_VIDEO_ENCODE_CAP_REORDERED (1 << 1)
+
+// H.264 in display order where the guest selects which pictures may be references
+// ([`RGFX_VIDEO_ENCODE_INTERACTIVE`](crate::ops::video::RGFX_VIDEO_ENCODE_INTERACTIVE)).
+#define RGFX_VIDEO_ENCODE_CAP_INTERACTIVE (1 << 2)
 
 // A pipeline reflection reply's status: the pipeline was created.
 #define RGFX_PIPELINE_OK 0
@@ -9186,7 +9199,8 @@ typedef struct {
   // ([`RgfxVideoEncodeSettings::b_frames`](crate::ops::video::RgfxVideoEncodeSettings)).
   uint32_t max_b_frames;
   // `RGFX_VIDEO_ENCODE_CAP_*`: [`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`],
-  // [`RGFX_VIDEO_ENCODE_CAP_REORDERED`]. Zero from a host older than these.
+  // [`RGFX_VIDEO_ENCODE_CAP_REORDERED`], [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`].
+  // Zero from a host older than these.
   uint32_t flags;
   // Zero.
   uint32_t reserved_0c;
@@ -9305,7 +9319,8 @@ typedef struct {
   // API's presets.
   uint32_t quality;
   // `RGFX_VIDEO_ENCODE_*` settings bits: [`RGFX_VIDEO_ENCODE_HARD_LIMIT`],
-  // [`RGFX_VIDEO_ENCODE_REORDERED`].
+  // [`RGFX_VIDEO_ENCODE_REORDERED`], [`RGFX_VIDEO_ENCODE_INTERACTIVE`],
+  // [`RGFX_VIDEO_ENCODE_NON_REFERENCE`].
   uint32_t flags;
   // The VUI's `colour_primaries` (ITU-T H.273), in the SPS the host packs.
   uint8_t color_primaries;

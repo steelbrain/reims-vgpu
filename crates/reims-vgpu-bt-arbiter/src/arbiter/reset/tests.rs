@@ -1,6 +1,7 @@
 use reims_vgpu_wireless::bluetooth::sharing;
 
 use super::POWER_OFF;
+use crate::arbiter::bredr_state::ASLEEP;
 use crate::arbiter::{Arbiter, Config, End, GUEST_GONE, HELD_LINK_ENDED, NO_IDENTITY, Stack};
 use crate::conn::DEFAULT_MASK;
 use crate::hci::{self, Command};
@@ -142,7 +143,7 @@ fn r7_a_guest_reset_leaves_the_hosts_link_and_scan() {
 /// The host's Reset resets the host's view alone, as the guest's does, and R never sees it:
 /// the host's link ends, its scan and set go, page and inquiry scan go off, the event filter is
 /// cleared and an inquiry ends; the guest's link, scan and set stay, and the guest goes on
-/// hearing its reports.
+/// hearing its reports. The host hears its Reset's answer and the liveness probe alone.
 #[test]
 fn a_host_reset_leaves_the_guests_link_and_scan() {
     let (mut rig, host, guest) = linked();
@@ -154,7 +155,8 @@ fn a_host_reset_leaves_the_guests_link_and_scan() {
     rig.take_all(Stack::Guest);
     assert_eq!(rig.host(hci::RESET, &[]), vec![0]);
     let heard = rig.take_all(Stack::Host);
-    assert!(heard.is_empty(), "its Reset's answer alone: {heard:02x?}");
+    let probe = event(hci::LINK_KEY_REQUEST, &[0; 6]);
+    assert_eq!(heard, vec![probe], "the liveness probe alone");
     let sent = rig.r.commands[before..].to_vec();
     assert!(!sent.contains(&hci::RESET), "{sent:04x?}");
     for op in [0x0406, 0x0c1a, 0x0c05, 0x0402, 0x0404] {
@@ -200,7 +202,12 @@ fn a_guest_reset_cancels_its_create_on_r() {
 
 /// An arbiter whose init of R ended, R scripted by the test.
 fn raw() -> Arbiter {
-    let mut rig = Rig::new(Caps::default());
+    raw_with(Caps::default())
+}
+
+/// [`raw`] over R with `caps`.
+fn raw_with(caps: Caps) -> Arbiter {
+    let mut rig = Rig::new(caps);
     rig.settle();
     assert!(rig.a.ready());
     rig.a
@@ -295,8 +302,9 @@ fn reset_done() -> Vec<u8> {
 
 /// The host's Reset ends its classic link with reason 0x15 and cancels the classic Create
 /// Connection R took, before its BR/EDR state goes back; the host hears only its Reset's
-/// answer. The cancelled create's completion (Unknown Connection Identifier, as R ends a
-/// cancelled one) and the link's Disconnection Complete go to neither stack.
+/// answer and the liveness probe. The cancelled create's completion (Unknown Connection
+/// Identifier, as R ends a cancelled one) and the link's Disconnection Complete go to neither
+/// stack.
 #[test]
 fn the_hosts_reset_ends_its_link_and_cancels_its_classic_create() {
     let mut a = raw();
@@ -310,7 +318,8 @@ fn the_hosts_reset_ends_its_link_and_cancels_its_classic_create() {
     assert_eq!(ops, vec![0x0406, 0x0408, 0x0c1a, 0x0c05, 0x0402, 0x0404]);
     assert_eq!(sent[0], command(0x0406, &[0x40, 0x00, POWER_OFF]));
     assert_eq!(sent[1], command(0x0408, &HEADSET));
-    assert_eq!(drain(&mut a, End::Host), vec![reset_done()]);
+    let probe = event(hci::LINK_KEY_REQUEST, &[0; 6]);
+    assert_eq!(drain(&mut a, End::Host), vec![reset_done(), probe]);
     a.input(End::Real, &connection_complete(0x02, 0x0000, HEADSET));
     let ended = event(hci::DISCONNECTION_COMPLETE, &[0, 0x40, 0x00, 0x16]);
     a.input(End::Real, &ended);
@@ -346,25 +355,28 @@ fn a_cancelled_classic_creates_late_link_reaches_neither_stack() {
     assert_eq!(a.buffers.len(), 0, "its end freed the link");
 }
 
-/// The host's classic create kept is one at most: a second that R took takes the first's
-/// place, so the host's Reset cancels the second alone, and the first's completion is the
-/// host's.
+/// A stack has one classic create at most, as R takes one: the host's second, while its first
+/// is on R, is refused with Command Disallowed and never reaches R; the host's Reset cancels
+/// the first, whose completion then goes to neither stack.
 #[test]
-fn the_hosts_second_classic_create_takes_the_firsts_place() {
+fn the_hosts_second_classic_create_is_refused_while_its_first_runs() {
     let mut a = raw();
-    for peer in [SPEAKER, HEADSET] {
-        a.input(End::Host, &command(0x0405, &create_connection(peer)));
-        answer_r(&mut a);
-    }
+    a.input(End::Host, &command(0x0405, &create_connection(SPEAKER)));
+    answer_r(&mut a);
+    drain(&mut a, End::Host);
+    a.input(End::Host, &command(0x0405, &create_connection(HEADSET)));
+    assert!(a.next_packet(End::Real).is_none());
+    let refused = event(hci::COMMAND_STATUS, &[0x0c, 1, 0x05, 0x04]);
+    assert_eq!(drain(&mut a, End::Host), vec![refused]);
     a.input(End::Host, &command(hci::RESET, &[]));
     let sent = answer_r(&mut a);
     let ops = opcodes(&sent);
     assert_eq!(ops, vec![0x0408, 0x0c1a, 0x0c05, 0x0402, 0x0404]);
-    assert_eq!(sent[0], command(0x0408, &HEADSET));
+    assert_eq!(sent[0], command(0x0408, &SPEAKER));
     drain(&mut a, End::Host);
-    let first = connection_complete(0x00, 0x0040, SPEAKER);
-    a.input(End::Real, &first);
-    assert_eq!(drain(&mut a, End::Host), vec![first]);
+    a.input(End::Real, &connection_complete(0x02, 0x0000, SPEAKER));
+    assert!(drain(&mut a, End::Host).is_empty());
+    assert!(drain(&mut a, End::Guest).is_empty());
 }
 
 /// The H4 bytes of R's Number Of Completed Packets: `n` of `handle`'s.
@@ -382,10 +394,13 @@ fn ended(handle: u16) -> Vec<u8> {
 }
 
 /// [`raw`] where the host's classic link to the speaker had 2 packets on R when the host reset,
-/// and R has made the host's new link to the headset since, on 0x0041. R's 8 BR/EDR buffers
-/// are all the host's: LE has a pool of its own.
+/// and R has made the host's new link to the headset since, on 0x0041. Of R's 10 BR/EDR
+/// buffers, 8 are the host's and 2 the guest's.
 fn reset_with_two_on_r() -> Arbiter {
-    let mut a = raw();
+    let mut a = raw_with(Caps {
+        acl_buffers: (1021, 10),
+        ..Caps::default()
+    });
     a.input(End::Real, &connection_complete(0x00, 0x0040, SPEAKER));
     for n in 0..2 {
         a.input(End::Host, &acl(0x0040, &[n]));
@@ -401,8 +416,8 @@ fn reset_with_two_on_r() -> Arbiter {
 }
 
 /// After the host's Reset, while its ended link's 2 packets are still on R, the host's new link
-/// sends its full share of R's 8 buffers: 6 reach R at once and the other 2 as R frees the old
-/// ones, every packet in order, and R never holds more than its 8. None is dropped.
+/// sends its full share of 8 buffers: 6 reach R at once and the other 2 as R frees the old
+/// ones, every packet in order, and R never holds more than the host's 8. None is dropped.
 #[test]
 fn after_its_reset_the_hosts_full_share_reaches_r_in_order() {
     let mut a = reset_with_two_on_r();
@@ -595,4 +610,230 @@ fn a_guests_identity_is_the_one_its_model_names_until_it_goes() {
     let refused = rig.send(Stack::Guest, 0x2043, &toward_phone);
     assert_eq!(refused, vec![hci::COMMAND_DISALLOWED]);
     assert_eq!(rig.a.count(NO_IDENTITY), 1);
+}
+
+/// A third peer over BR/EDR.
+const RADIO: [u8; 6] = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36];
+
+/// Setup Synchronous Connection's parameters on the ACL link `handle`: CVSD, 16-bit samples.
+fn setup(handle: u16) -> Vec<u8> {
+    let mut p = handle.to_le_bytes().to_vec();
+    p.extend_from_slice(&[0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 0x0c, 0x00]);
+    p.extend_from_slice(&[0x60, 0x00, 0x02, 0x3f, 0x03]);
+    p
+}
+
+/// R's Synchronous Connection Complete for an eSCO link to `peer` on `handle`, CVSD.
+fn call(handle: u16, peer: [u8; 6]) -> Vec<u8> {
+    let mut p = vec![0];
+    p.extend_from_slice(&handle.to_le_bytes());
+    p.extend_from_slice(&peer);
+    p.extend_from_slice(&[0x02, 0x0c, 0x06, 0x3c, 0x00, 0x3c, 0x00, 0x02]);
+    event(hci::SYNC_CONNECTION_COMPLETE, &p)
+}
+
+/// The H4 bytes of a SCO packet on `handle`.
+fn audio(handle: u16) -> Vec<u8> {
+    let mut out = vec![hci::SCO];
+    out.extend_from_slice(&handle.to_le_bytes());
+    out.extend_from_slice(&[2, 0x55, 0xaa]);
+    out
+}
+
+/// [`raw`] over R with four SCO buffers, where the guest has a classic link to the headset on
+/// 0x0040 with a call on it on 0x0101, and the host a classic link to the speaker on 0x0041
+/// with a call on it on 0x0102; every answer taken.
+fn both_calling() -> Arbiter {
+    let mut a = raw();
+    if let Some(claims) = a.claims.as_mut() {
+        claims.buffers[5] = 4;
+    }
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    answer_r(&mut a);
+    a.input(End::Real, &connection_complete(0, 0x0040, HEADSET));
+    a.input(End::Guest, &command(0x0428, &setup(0x0040)));
+    answer_r(&mut a);
+    a.input(End::Real, &call(0x0101, HEADSET));
+    a.input(End::Real, &connection_complete(0, 0x0041, SPEAKER));
+    a.input(End::Host, &command(0x0428, &setup(0x0041)));
+    answer_r(&mut a);
+    a.input(End::Real, &call(0x0102, SPEAKER));
+    drain(&mut a, End::Guest);
+    drain(&mut a, End::Host);
+    drain(&mut a, End::Real);
+    assert_eq!(a.owners.given(0x0101), Some(Stack::Guest));
+    a
+}
+
+/// The guest's Reset ends its classic link and the call on it, the call first, each with
+/// reason 0x15; cancels its classic create on R; ends its inquiry, which the create paused;
+/// and takes back its scans, R's going back to none. It hears only its Reset's answer, and the
+/// host's link and call stay, their data flowing.
+#[test]
+fn the_guests_reset_ends_its_classic_and_sco_links_and_its_create_inquiry_and_wishes() {
+    let mut a = both_calling();
+    a.input(End::Guest, &command(0x0c1a, &[0x03]));
+    let sent = answer_r(&mut a);
+    assert_eq!(sent, vec![command(0x0c1a, &[0x03])]);
+    let inquiry = command(0x0401, &[0x33, 0x8b, 0x9e, 0x08, 0x00]);
+    a.input(End::Guest, &inquiry);
+    answer_r(&mut a);
+    a.input(End::Guest, &command(0x0405, &create_connection(RADIO)));
+    let sent = answer_r(&mut a);
+    assert_eq!(
+        opcodes(&sent),
+        vec![0x0402, 0x0405],
+        "the create pauses the inquiry"
+    );
+    drain(&mut a, End::Guest);
+    a.input(End::Guest, &command(hci::RESET, &[]));
+    let sent = answer_r(&mut a);
+    let call_end = command(0x0406, &[0x01, 0x01, POWER_OFF]);
+    let link_end = command(0x0406, &[0x40, 0x00, POWER_OFF]);
+    let call_at = sent.iter().position(|p| *p == call_end);
+    let link_at = sent.iter().position(|p| *p == link_end);
+    assert!(call_at < link_at && call_at.is_some(), "{sent:02x?}");
+    assert!(sent.contains(&command(0x0408, &RADIO)), "{sent:02x?}");
+    assert!(sent.contains(&command(0x0c1a, &[0x00])), "{sent:02x?}");
+    for handle in [0x0041_u16, 0x0102] {
+        let [lo, hi] = handle.to_le_bytes();
+        assert!(
+            !sent.contains(&command(0x0406, &[lo, hi, POWER_OFF])),
+            "{handle:#06x}"
+        );
+    }
+    assert_eq!(drain(&mut a, End::Guest), vec![reset_done()]);
+    a.input(End::Real, &audio(0x0101));
+    a.input(End::Real, &audio(0x0102));
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert_eq!(drain(&mut a, End::Host), vec![audio(0x0102)]);
+    a.input(End::Host, &audio(0x0102));
+    assert_eq!(drain(&mut a, End::Real), vec![audio(0x0102)]);
+}
+
+/// The host's Reset leaves the guest's classic link and the call on it: neither is
+/// disconnected, and the call's data flows both ways.
+#[test]
+fn the_guests_classic_links_are_untouched_by_the_hosts_reset() {
+    let mut a = both_calling();
+    a.input(End::Host, &command(hci::RESET, &[]));
+    let sent = answer_r(&mut a);
+    assert!(
+        sent.contains(&command(0x0406, &[0x02, 0x01, POWER_OFF])),
+        "{sent:02x?}"
+    );
+    for handle in [0x0040_u16, 0x0101] {
+        let [lo, hi] = handle.to_le_bytes();
+        assert!(
+            !sent.contains(&command(0x0406, &[lo, hi, POWER_OFF])),
+            "{handle:#06x}"
+        );
+    }
+    assert!(drain(&mut a, End::Guest).is_empty());
+    a.input(End::Real, &audio(0x0101));
+    assert_eq!(drain(&mut a, End::Guest), vec![audio(0x0101)]);
+    a.input(End::Guest, &audio(0x0101));
+    assert_eq!(drain(&mut a, End::Real), vec![audio(0x0101)]);
+}
+
+/// The guest's Reset leaves the host's classic link and the call on it: neither is
+/// disconnected, and the call's data flows both ways.
+#[test]
+fn the_hosts_classic_links_are_untouched_by_the_guests_reset() {
+    let mut a = both_calling();
+    a.input(End::Guest, &command(hci::RESET, &[]));
+    let sent = answer_r(&mut a);
+    assert!(
+        sent.contains(&command(0x0406, &[0x01, 0x01, POWER_OFF])),
+        "{sent:02x?}"
+    );
+    for handle in [0x0041_u16, 0x0102] {
+        let [lo, hi] = handle.to_le_bytes();
+        assert!(
+            !sent.contains(&command(0x0406, &[lo, hi, POWER_OFF])),
+            "{handle:#06x}"
+        );
+    }
+    assert!(drain(&mut a, End::Host).is_empty());
+    a.input(End::Real, &audio(0x0102));
+    assert_eq!(drain(&mut a, End::Host), vec![audio(0x0102)]);
+    a.input(End::Host, &audio(0x0102));
+    assert_eq!(drain(&mut a, End::Real), vec![audio(0x0102)]);
+}
+
+/// The sleep entry's classic part ends the guest's classic link and the call on it, the call
+/// first, each with reason 0x15, and leaves the host's: the guest hears neither Disconnect's
+/// answer but hears R's Disconnection Complete for each, and the part is done once R closed
+/// both.
+#[test]
+fn the_classic_sleep_entry_ends_the_guests_links_and_it_hears_them_end() {
+    let mut a = both_calling();
+    a.classic_sleep_entry();
+    a.at(0);
+    let sent = answer_r(&mut a);
+    assert_eq!(
+        sent,
+        vec![
+            command(0x0406, &[0x01, 0x01, POWER_OFF]),
+            command(0x0406, &[0x40, 0x00, POWER_OFF]),
+        ]
+    );
+    assert!(drain(&mut a, End::Guest).is_empty());
+    assert!(!a.classic_sleep_ready());
+    for handle in [0x0101_u16, 0x0040] {
+        let [lo, hi] = handle.to_le_bytes();
+        let ended = event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x16]);
+        a.input(End::Real, &ended);
+        assert_eq!(drain(&mut a, End::Guest), vec![ended]);
+    }
+    assert!(a.classic_sleep_ready());
+    assert!(drain(&mut a, End::Host).is_empty());
+    a.input(End::Real, &audio(0x0102));
+    assert_eq!(drain(&mut a, End::Host), vec![audio(0x0102)]);
+}
+
+/// A classic link R makes for the guest while the host sleeps, its create having gone before
+/// the sleep entry, ends too: the guest hears its Connection Complete and then R's
+/// Disconnection Complete, and the sleep entry's classic part waits for that end.
+#[test]
+fn a_guests_link_made_while_the_host_sleeps_ends_too() {
+    let mut a = raw();
+    a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
+    answer_r(&mut a);
+    drain(&mut a, End::Guest);
+    a.classic_sleep_entry();
+    a.at(0);
+    assert!(answer_r(&mut a).is_empty());
+    assert!(a.classic_sleep_ready());
+    let made = connection_complete(0, 0x0040, HEADSET);
+    a.input(End::Real, &made);
+    assert_eq!(drain(&mut a, End::Guest), vec![made]);
+    assert_eq!(
+        answer_r(&mut a),
+        vec![command(0x0406, &[0x40, 0x00, POWER_OFF])]
+    );
+    assert!(!a.classic_sleep_ready());
+    let ended = event(hci::DISCONNECTION_COMPLETE, &[0, 0x40, 0x00, 0x16]);
+    a.input(End::Real, &ended);
+    assert_eq!(drain(&mut a, End::Guest), vec![ended]);
+    assert!(a.classic_sleep_ready());
+}
+
+/// While the host sleeps, the guest's classic create is refused with Command Disallowed and
+/// counted, and never reaches R; once the host resumed, it reaches R again.
+#[test]
+fn a_guests_classic_create_while_the_host_sleeps_is_refused() {
+    let mut a = raw();
+    a.classic_sleep_entry();
+    let create = command(0x0405, &create_connection(HEADSET));
+    a.input(End::Guest, &create);
+    assert_eq!(
+        drain(&mut a, End::Guest),
+        vec![hci::command_status(0x0405, hci::COMMAND_DISALLOWED)]
+    );
+    assert!(a.next_packet(End::Real).is_none());
+    assert_eq!(a.count(ASLEEP), 1);
+    a.classic_resumed();
+    a.input(End::Guest, &create);
+    assert_eq!(answer_r(&mut a), vec![create]);
 }

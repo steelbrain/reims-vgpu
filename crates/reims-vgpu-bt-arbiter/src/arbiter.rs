@@ -33,6 +33,15 @@
 //! write and its pause, a few steps, besides R's one in flight. A plan's last steps, which put
 //! back what it paused, go onto R even where an earlier step failed.
 //!
+//! BR/EDR is kept by modules of its own: whose each classic link is ([`classic`]), who an inbound
+//! link is for and whose each peer's key is ([`pairing`]), the key the guest and the host share for
+//! a peer ([`bridge`]), R's single-valued state ([`bredr_state`]), and inquiry and remote names
+//! ([`inquiry`]). The arbiter calls them at fixed points, the hooks: a guest's command of the
+//! host's state is refused unless one of them takes it ([`guest_may_bredr`]); a stack's command is
+//! planned by them before LE's ([`Arbiter::plan_bredr`]); they hear each step's answer, each event
+//! of R's routed no other way, the time, each classic create's or accept's start and end, and each
+//! link's end; and the packets for a stack pass its event masks ([`Arbiter::send`]).
+//!
 //! Time is the caller's: [`Arbiter::at`] tells the arbiter the time, and
 //! [`Arbiter::deadline`] says when it next needs to be told.
 
@@ -54,8 +63,13 @@ use crate::owners::{MAX_OWNED, Owners};
 use crate::scan;
 use crate::sco::Sco;
 
+mod bredr_state;
+mod bridge;
+mod classic;
 mod holding;
+mod inquiry;
 mod le;
+mod pairing;
 mod reset;
 mod scanning;
 mod sco;
@@ -172,11 +186,16 @@ pub const OUT_BYTES: usize = 2 * (1 + 4 + 0xffff);
 /// refused with Command Disallowed, and a create's ends in a failed completion.
 pub const SCRIPT_STEPS: usize = MAX_LIST + 18;
 
-/// The most steps of the arbiter's own at once: R's LE event mask; the cancel of a create for
-/// the other stack; after the guest's create, the host's random address, the hold's end and
-/// its legacy advertising put back; and R's scan made again (three). A step past them is
-/// dropped and counted, but for a hold's end, which is done at once.
-pub const OWN_STEPS: usize = 9;
+/// The most steps of the arbiter's own at once: R's LE event mask; the cancel of an LE create
+/// for the other stack, and of the guest's classic create for the host's ([`classic`]); after
+/// the guest's create, the host's random address, the hold's end and its legacy advertising put
+/// back; R's scan made again (three); one for each of BR/EDR's state modules ([`bredr_state`],
+/// [`inquiry`]), which may each keep one queued; a reject of R's connection request and a
+/// negative reply for a refused pairing ([`pairing`]); and the key bridge's link key reply and
+/// its authentication request after a refused key, for a guest's link and for a host's
+/// ([`bridge`]). A step past them is dropped and counted, but for a hold's end, which is done
+/// at once.
+pub const OWN_STEPS: usize = 18;
 
 /// How long the host's create waits behind the guest's before the arbiter cancels the guest's
 /// and makes it again after the host's: 1 second, which keeps the host's reconnection of a
@@ -249,6 +268,10 @@ pub const GUEST_GONE: &str = "bytes from G while a gone guest's view resets, dro
 /// The kind counted for each command of the guest's refused for being of the host's state.
 pub const HOST_STATE: &str = "a command from G of the host's state, refused";
 
+/// The kind counted for each of the guest's SCO and ISO packets, dropped: R's synchronous and
+/// isochronous links are the host's.
+const GUEST_SYNC_DATA: &str = "SCO or ISO data from G, dropped: the host's alone";
+
 /// The kind counted for each stack command refused because R could not be shared.
 pub const NOT_SHARED: &str = "a command from a stack, refused: R could not be shared";
 
@@ -267,7 +290,8 @@ pub const PUBLIC_ADDRESS: &str = "an address from G naming R's public address, r
 
 /// The kind counted for each create the arbiter cancelled on R for the other stack: the
 /// guest's after the host's create or scan waited [`Config::preempt_ms`] for it, or either's
-/// for the other's write of the resolving list. It is made again after.
+/// for the other's write of the resolving list, and the guest's classic create after the
+/// host's classic create waited as long ([`classic`]). It is made again after.
 pub const PREEMPTED: &str = "a create cancelled for the other stack, to be made again after";
 
 /// What becomes of R's answer to a step.
@@ -290,6 +314,9 @@ enum Then {
     Create(Stack),
     /// A step the stack's create needs: a failure drops the create and ends it as above.
     Prefix(Stack),
+    /// The stack's classic create, which it had Command Status for: a failure ends it with a
+    /// failed Connection Complete ([`classic`]).
+    Classic(Stack),
     /// The arbiter's cancel of a create on R, for the other stack.
     Preempt,
 }
@@ -521,12 +548,16 @@ pub struct Arbiter {
     held: Table<u16, Vec<u8>>,
     /// Each stack's Reset while it runs: its next phase ([`reset`]).
     resets: PerStack<Option<usize>>,
-    /// The peer of the host's classic Create Connection that R took and has not completed: one
-    /// at most, a later one taking its place ([`reset`]).
-    classic_create: Option<[u8; 6]>,
-    /// The peer of the host's classic create its Reset cancelled, whose completion goes to
-    /// neither stack: one at most.
-    classic_cancelled: Option<[u8; 6]>,
+    /// The stacks' classic creates ([`classic`]).
+    classic: classic::Classic,
+    /// BR/EDR's single-valued state ([`bredr_state`]).
+    bredr: bredr_state::BredrState,
+    /// The stacks' inquiries and remote name requests ([`inquiry`]).
+    inquiry: inquiry::Inquiry,
+    /// The probes of H's keys, the guests' pairings and whose each peer's key is ([`pairing`]).
+    pairing: pairing::Pairing,
+    /// The key bridge's random bytes ([`bridge`]).
+    bridge: bridge::Bridge,
     /// Advertising Set Terminated's that came before their connection's completion, by
     /// handle: at most one for each of R's sets.
     ended_first: Table<u16, (Stack, u8)>,
@@ -604,8 +635,11 @@ impl Arbiter {
             hello_due: false,
             named: None,
             resets: PerStack::both(None),
-            classic_create: None,
-            classic_cancelled: None,
+            classic: classic::Classic::new(config.owners),
+            bredr: bredr_state::BredrState::default(),
+            inquiry: inquiry::Inquiry::default(),
+            pairing: pairing::Pairing::new(),
+            bridge: bridge::Bridge::new(),
         };
         if !a.send(End::Real, ask) {
             a.refuse_r("R's queue had no room for the arbiter's init");
@@ -623,15 +657,22 @@ impl Arbiter {
 
     /// When the arbiter next needs [`Arbiter::at`], if it waits for a time: the guest's create
     /// yielding to the host's create or scan, the guest's create waiting for its next turn,
-    /// and the stacks' scan durations and periods.
+    /// the stacks' scan durations and periods, the guest's classic create yielding to the
+    /// host's, the probes of H's keys, and BR/EDR's modules' times
+    /// ([`Arbiter::state_deadline`]).
     pub fn deadline(&self) -> Option<u64> {
         let turn = self
             .guest_after
             .filter(|_| self.waiting.guest.is_some() && self.creating.is_none());
-        [self.preempt_at(), turn, self.scan_deadline()]
-            .into_iter()
-            .flatten()
-            .min()
+        let times = [
+            self.preempt_at(),
+            turn,
+            self.scan_deadline(),
+            self.classic_deadline(),
+            self.pairing_deadline(),
+            self.state_deadline(),
+        ];
+        times.into_iter().flatten().min()
     }
 
     /// Whether the arbiter's init of R has ended and R is shared.
@@ -713,14 +754,19 @@ impl Arbiter {
 
     /// Queues `packet` for `end`, or drops it whole and counts it where it does not fit. A
     /// stack that resets hears nothing until its Reset is answered, and a guest that went
-    /// nothing ever ([`reset`]).
+    /// nothing ever ([`reset`]); a stack hears only what its event masks let through
+    /// ([`Arbiter::mask_allows`]).
     fn send(&mut self, end: End, packet: Vec<u8>) -> bool {
-        let resetting = match end {
+        let unheard = match end {
             End::Real => false,
-            End::Host => self.resetting(Stack::Host),
-            End::Guest => self.resetting(Stack::Guest) || self.detached,
+            End::Host => self.resetting(Stack::Host) || !self.mask_allows(Stack::Host, &packet),
+            End::Guest => {
+                self.resetting(Stack::Guest)
+                    || self.detached
+                    || !self.mask_allows(Stack::Guest, &packet)
+            }
         };
-        if resetting || self.out.get_mut(end).push(packet).is_ok() {
+        if unheard || self.out.get_mut(end).push(packet).is_ok() {
             return true;
         }
         self.counts.note(match end {
@@ -744,16 +790,12 @@ impl Arbiter {
         match kind {
             hci::COMMAND => self.command(stack, Command::parse(bytes)),
             hci::ACL => self.stack_data(stack, bytes),
-            hci::SCO if stack == Stack::Host && self.sco.forgotten(hci::handle_at(bytes, 0)) => {
-                self.counts.note(sco::SCO_ENDED);
-            }
-            hci::SCO | hci::ISO => match stack {
+            hci::SCO => self.stack_sco(stack, bytes),
+            hci::ISO => match stack {
                 Stack::Host => {
                     self.send(End::Real, h4::packet(kind, bytes));
                 }
-                Stack::Guest => self
-                    .counts
-                    .note("SCO or ISO data from G, dropped: the host's alone"),
+                Stack::Guest => self.counts.note(GUEST_SYNC_DATA),
             },
             // R's driver is the arbiter's to ask; neither stack's kernel side sends one.
             h4::DRV => self.counts.note(match stack {
@@ -768,7 +810,9 @@ impl Arbiter {
     }
 
     /// ACL data from a stack: to R on a link of its own, within its share of R's buffers, or
-    /// held while links its Reset ended have packets on R ([`buffers`]).
+    /// held while links its Reset ended have packets on R ([`buffers`]). The guest's SMP on a
+    /// bridged link is answered by the key bridge, and its packets wait while the bridge's own
+    /// take its room on R ([`bridge`]).
     fn stack_data(&mut self, stack: Stack, bytes: &[u8]) {
         let handle = hci::handle_at(bytes, 0);
         if !self.may_name(stack, handle) {
@@ -777,8 +821,17 @@ impl Arbiter {
                 Stack::Guest => "ACL data from G on a handle not its own, dropped",
             });
         }
+        if stack == Stack::Guest && self.smp_from_guest(handle, bytes) {
+            return;
+        }
+        if stack == Stack::Guest && self.guest_data_waits(bytes) {
+            return;
+        }
         let sent = match self.buffers.send(&self.owners, stack, handle) {
             Ok(()) => return self.data_to_r(handle, bytes),
+            Err(Refusal::Full) if stack == Stack::Guest && self.bridge_on_r() => {
+                return self.wait_for_answers(bytes);
+            }
             Err(Refusal::Full) => self.buffers.hold(stack, handle, bytes.to_vec()),
             Err(refusal) => Err(refusal),
         };
@@ -821,9 +874,12 @@ impl Arbiter {
         }
     }
 
-    /// A command from a stack: refused at once by its class, or queued for R or for the
-    /// arbiter's own answer.
+    /// A command from a stack: refused at once by its class or by the key bridge, taken by the
+    /// key bridge, or queued for R or for the arbiter's own answer.
     fn command(&mut self, stack: Stack, command: Command) {
+        if stack == Stack::Host && self.probe_answered(&command) {
+            return;
+        }
         let opcode = command.opcode;
         let refusal = match classify::class(opcode) {
             Class::Never => Some((
@@ -837,7 +893,10 @@ impl Arbiter {
             _ if Claims::reads(stack, opcode) => None,
             // Each stack's Reset is its own view's ([`reset`]).
             _ if opcode == hci::RESET => None,
-            Class::Handle(at) => {
+            Class::Link(_) if stack == Stack::Guest && !guest_may_bredr(opcode) => {
+                Some((hci::COMMAND_DISALLOWED, HOST_STATE))
+            }
+            Class::Handle(at) | Class::Link(at) => {
                 let handle = hci::handle_at(&command.params, at);
                 (!self.may_name(stack, handle)).then_some((
                     hci::UNKNOWN_CONNECTION,
@@ -869,15 +928,26 @@ impl Arbiter {
             }
             Class::Le => (stack == Stack::Guest && !le::guest_may(opcode))
                 .then_some((hci::COMMAND_DISALLOWED, HOST_STATE)),
-            Class::HostOwned => {
-                (stack == Stack::Guest).then_some((hci::COMMAND_DISALLOWED, HOST_STATE))
+            Class::Peer(at) => {
+                let peer = hci::peer_at(&command.params, at);
+                self.peer_refusal(stack, opcode, peer)
             }
+            Class::HostOwned => (stack == Stack::Guest && !guest_may_bredr(opcode))
+                .then_some((hci::COMMAND_DISALLOWED, HOST_STATE)),
         };
+        let refusal = refusal.or_else(|| self.bridge_refusal(stack, &command));
         if let Some((status, kind)) = refusal {
             self.counts.note(kind);
-            self.send(stack.end(), hci::refusal(opcode, status));
+            self.send(stack.end(), hci::refusal_of(&command, status));
             return;
         }
+        let replied = match stack {
+            Stack::Host => self.host_replied(command),
+            Stack::Guest => self.guest_replied(command),
+        };
+        let Some(command) = replied else {
+            return;
+        };
         if self.queued.get_mut(stack).push(command).is_err() {
             self.counts.note(match stack {
                 Stack::Host => "a command from H past its credit, refused",
@@ -980,7 +1050,7 @@ impl Arbiter {
             self.own_step(Step::new(cancel, Then::Preempt));
             return true;
         }
-        if self.scan_timers() {
+        if self.scan_timers() || self.state_timers() || self.classic_due() || self.pairing_due() {
             return true;
         }
         if self.creating.is_none() && self.holds == 0 && self.holding.is_none() {
@@ -1028,6 +1098,9 @@ impl Arbiter {
         }
         if command.opcode == hci::RESET {
             return self.start_reset(stack);
+        }
+        if self.plan_bredr(stack, &command) {
+            return;
         }
         if hci::group(command.opcode) == hci::LE_GROUP && self.plan_le(stack, &command) {
             return;
@@ -1124,6 +1197,7 @@ impl Arbiter {
     fn done(&mut self, step: Step, status: u8, answer: Option<Vec<u8>>) {
         let failed = status != hci::SUCCESS;
         self.effects(&step, failed);
+        self.state_effects(&step, failed);
         if failed {
             if let Some((stack, share)) = step.revert {
                 self.scans.get_mut(stack).share = share;
@@ -1176,6 +1250,7 @@ impl Arbiter {
                     self.create_failed(stack, status);
                 }
             }
+            Then::Classic(stack) => self.classic_answered(stack, status),
             Then::Preempt => {}
         }
     }
@@ -1219,16 +1294,16 @@ impl Arbiter {
         match kind {
             hci::EVENT => self.event(Event::parse(bytes)),
             hci::ACL => {
-                if let Some(to) = self.to_of(hci::handle_at(bytes, 0)) {
+                let handle = hci::handle_at(bytes, 0);
+                let to = self.to_of(handle);
+                if to == Some(Stack::Guest) && self.smp_from_r(handle, bytes) {
+                    return;
+                }
+                if let Some(to) = to {
                     self.send(to.end(), h4::packet(kind, bytes));
                 }
             }
-            hci::SCO => {
-                // A link the host's Reset ended goes to neither stack.
-                if !self.sco.forgotten(hci::handle_at(bytes, 0)) {
-                    self.send(End::Host, h4::packet(kind, bytes));
-                }
-            }
+            hci::SCO => self.real_sco(bytes),
             hci::ISO => {
                 self.send(End::Host, h4::packet(kind, bytes));
             }
@@ -1255,8 +1330,20 @@ impl Arbiter {
             hci::CONNECTION_COMPLETE => self.classic_completed(event),
             hci::SYNC_CONNECTION_COMPLETE => self.sync_completed(event),
             _ => {
+                if self.state_event(&event) {
+                    return;
+                }
+                if event.code == hci::CONNECTION_REQUEST {
+                    return self.classic_requested(event);
+                }
                 let handle = handle_of(&event);
-                let to = handle.map_or(Some(Stack::Host), |h| self.to_of(h));
+                let to = match classic::peer_of(&event) {
+                    Some(peer) => self.peer_event_to(peer),
+                    None => handle.map_or(Some(Stack::Host), |h| self.to_of(h)),
+                };
+                if self.pairing_event(&event, handle, to) {
+                    return;
+                }
                 if event.code == hci::DISCONNECTION_COMPLETE
                     && hci::u8_at(&event.params, 0) == hci::SUCCESS
                     && let Some(h) = handle
@@ -1270,6 +1357,8 @@ impl Arbiter {
                     if self.sco.closed(h) {
                         self.switch_setting();
                     }
+                    self.classic_closed(h);
+                    self.link_closed(h);
                 }
                 if let Some(to) = to {
                     self.send(to.end(), event.h4());
@@ -1292,21 +1381,28 @@ impl Arbiter {
 
     /// R's Number Of Completed Packets (volume 4, part E, 7.7.19): each handle's count gives its
     /// stack's room on R back and goes to the handle's owner, in an event of its own handles
-    /// alone. A count past the handles the event carries reads only those.
+    /// alone, but for the key bridge's own packets' ([`bridge`]). A count past the handles the
+    /// event carries reads only those.
     fn completed(&mut self, params: &[u8]) {
         let n = usize::from(hci::u8_at(params, 0));
         let mut host = vec![0u8];
         let mut guest = vec![0u8];
         let (pairs, _) = params.get(1..).unwrap_or(&[]).as_chunks::<4>();
-        for pair in pairs.iter().take(n) {
-            let handle = hci::handle_at(pair, 0);
-            self.buffers.completed(handle, hci::u16_at(pair, 2));
+        for &[lo, hi, a, b] in pairs.iter().take(n) {
+            let handle = hci::handle_at(&[lo, hi], 0);
+            let count = u16::from_le_bytes([a, b]);
+            self.buffers.completed(handle, count);
+            let theirs = self.answers_completed(handle, count);
+            if theirs == 0 && count != 0 {
+                continue;
+            }
             let to = match self.to_of(handle) {
                 Some(Stack::Host) => &mut host,
                 Some(Stack::Guest) => &mut guest,
                 None => continue,
             };
-            to.extend_from_slice(pair);
+            to.extend_from_slice(&[lo, hi]);
+            to.extend_from_slice(&theirs.to_le_bytes());
             if let Some(k) = to.first_mut() {
                 *k = k.saturating_add(1);
             }
@@ -1318,6 +1414,7 @@ impl Arbiter {
             }
         }
         self.release_held();
+        self.release_waiting();
     }
 
     /// R's Command Complete or Command Status, whose Num_HCI_Command_Packets is at `num_at` of
@@ -1363,9 +1460,97 @@ impl Arbiter {
     }
 }
 
+/// Whether the guest may send `opcode`, a command of R's single-valued state or BR/EDR's
+/// ([`Class::HostOwned`], [`Class::Link`], [`Class::Peer`]): where a BR/EDR module carries it
+/// for the guest.
+fn guest_may_bredr(opcode: u16) -> bool {
+    classic::guest_may(opcode)
+        || bredr_state::guest_may(opcode)
+        || inquiry::guest_may(opcode)
+        || sco::guest_may(opcode)
+}
+
+/// The hooks by which the arbiter calls BR/EDR's modules ([`classic`], [`bredr_state`],
+/// [`inquiry`], [`sco`]), each module's in turn.
+impl Arbiter {
+    /// Plans `stack`'s command `c` where a BR/EDR module answers it or makes its steps: true
+    /// where one did.
+    fn plan_bredr(&mut self, stack: Stack, c: &Command) -> bool {
+        self.plan_bredr_state(stack, c)
+            || self.plan_inquiry(stack, c)
+            || self.plan_sco(stack, c)
+            || self.plan_classic(stack, c)
+    }
+
+    /// What `step`'s answer changed, for BR/EDR's state modules; `failed` where R refused it.
+    fn state_effects(&mut self, step: &Step, failed: bool) {
+        self.bredr_state_effects(step, failed);
+        self.inquiry_effects(step, failed);
+    }
+
+    /// An event of R's that the arbiter routes no other way, offered to BR/EDR's state
+    /// modules: true where one took it.
+    fn state_event(&mut self, event: &Event) -> bool {
+        self.inquiry_event(event) || self.sco_event(event) || self.bredr_state_event(event)
+    }
+
+    /// When BR/EDR's state modules next need [`Arbiter::at`].
+    fn state_deadline(&self) -> Option<u64> {
+        [self.bredr_state_deadline(), self.inquiry_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// What BR/EDR's state modules do at the time now, where there is one: true where one did.
+    fn state_timers(&mut self) -> bool {
+        self.bredr_state_timers() || self.inquiry_timers()
+    }
+
+    /// The steps BR/EDR's state modules put onto R ahead of `stack`'s classic create or
+    /// accept, `opcode`, toward `peer`, in their order.
+    fn before_link(&mut self, stack: Stack, opcode: u16, peer: [u8; 6]) -> Vec<Step> {
+        let mut steps = self.bredr_state_before_link(stack, opcode, peer);
+        steps.extend(self.inquiry_before_link(stack, opcode, peer));
+        steps
+    }
+
+    /// A classic create or accept toward `peer` ended, for BR/EDR's state modules: with a link
+    /// on `handle` where R made one, of `stack`, or of neither stack where its stack's Reset
+    /// ended it. A create or accept R refused ends so too, with no link.
+    fn link_completed(&mut self, stack: Option<Stack>, peer: [u8; 6], handle: Option<u16>) {
+        self.bredr_state_link_completed(stack, peer, handle);
+        self.inquiry_link_completed(stack, peer, handle);
+    }
+
+    /// R's link on `handle` ended (its Disconnection Complete of success), whichever kind it
+    /// was, for BR/EDR's state modules.
+    fn link_closed(&mut self, handle: u16) {
+        self.bredr_state_link_closed(handle);
+        self.inquiry_link_closed(handle);
+    }
+
+    /// Why `stack`'s classic create or accept, `opcode`, is refused before it is queued, where
+    /// R has no room for its link: the status it is answered with and the kind counted, which
+    /// the caller counts and answers.
+    fn link_refusal(&self, stack: Stack, opcode: u16) -> Option<(u8, &'static str)> {
+        self.bredr_state_link_refusal(stack, opcode)
+    }
+
+    /// The stack that wants inquiry scan, the one that turned it on last where both do, for the
+    /// inbound decision ([`pairing`]): none where neither does.
+    fn discoverable(&self) -> Option<Stack> {
+        self.bredr_state_discoverable()
+    }
+
+    /// Whether `stack` wants page scan, for the inbound decision ([`pairing`]).
+    fn connectable(&self, stack: Stack) -> bool {
+        self.bredr_state_connectable(stack)
+    }
+}
+
 /// The connection handle an event of R's is about, where it names one (volume 4, part E, 7.7:
-/// each event's parameters): the events of a link the guest may own, BR/EDR's own left to the
-/// host.
+/// each event's parameters): the events of a link either stack may own, LE's and BR/EDR's.
 fn handle_of(event: &Event) -> Option<u16> {
     let at = match event.code {
         hci::DISCONNECTION_COMPLETE
@@ -1373,8 +1558,24 @@ fn handle_of(event: &Event) -> Option<u16> {
         | hci::ENCRYPTION_CHANGE_V2
         | hci::READ_REMOTE_FEATURES_COMPLETE
         | hci::READ_REMOTE_VERSION_COMPLETE
-        | hci::ENCRYPTION_KEY_REFRESH_COMPLETE => 1,
-        hci::AUTHENTICATED_PAYLOAD_TIMEOUT_EXPIRED => 0,
+        | hci::ENCRYPTION_KEY_REFRESH_COMPLETE
+        | hci::AUTHENTICATION_COMPLETE
+        | hci::CHANGE_LINK_KEY_COMPLETE
+        | hci::LINK_KEY_TYPE_CHANGED
+        | hci::QOS_SETUP_COMPLETE
+        | hci::MODE_CHANGE
+        | hci::CLOCK_OFFSET_COMPLETE
+        | hci::PACKET_TYPE_CHANGED
+        | hci::FLOW_SPECIFICATION_COMPLETE
+        | hci::REMOTE_EXTENDED_FEATURES_COMPLETE
+        | hci::SYNC_CONNECTION_CHANGED
+        | hci::SNIFF_SUBRATING => 1,
+        hci::AUTHENTICATED_PAYLOAD_TIMEOUT_EXPIRED
+        | hci::FLUSH_OCCURRED
+        | hci::MAX_SLOTS_CHANGE
+        | hci::QOS_VIOLATION
+        | hci::SUPERVISION_TIMEOUT_CHANGED
+        | hci::ENHANCED_FLUSH_COMPLETE => 0,
         hci::LE_META => match hci::u8_at(&event.params, 0) {
             // Connection Update Complete, Read Remote Features Complete, PHY Update Complete,
             // Request Peer SCA Complete, Transmit Power Reporting, Subrate Change: a status,

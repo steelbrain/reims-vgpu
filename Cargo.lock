@@ -213,7 +213,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "metal2vulkan"
 version = "0.2.0"
-source = "git+https://github.com/Fellmonkey/metal2vulkan?rev=e464c567237d7fad08678216d3a90abb58036e8c#e464c567237d7fad08678216d3a90abb58036e8c"
+source = "git+https://github.com/Fellmonkey/metal2vulkan?rev=5bc8f50ffce425a4bfb719d7734ca3c9b88bb876#5bc8f50ffce425a4bfb719d7734ca3c9b88bb876"
 dependencies = [
  "ash",
  "metal2vulkan-air",
@@ -224,7 +224,7 @@ dependencies = [
 [[package]]
 name = "metal2vulkan-air"
 version = "0.2.0"
-source = "git+https://github.com/Fellmonkey/metal2vulkan?rev=e464c567237d7fad08678216d3a90abb58036e8c#e464c567237d7fad08678216d3a90abb58036e8c"
+source = "git+https://github.com/Fellmonkey/metal2vulkan?rev=5bc8f50ffce425a4bfb719d7734ca3c9b88bb876#5bc8f50ffce425a4bfb719d7734ca3c9b88bb876"
 dependencies = [
  "sha2 0.11.1",
 ]
@@ -232,7 +232,7 @@ dependencies = [
 [[package]]
 name = "metal2vulkan-runtime"
 version = "0.2.0"
-source = "git+https://github.com/Fellmonkey/metal2vulkan?rev=e464c567237d7fad08678216d3a90abb58036e8c#e464c567237d7fad08678216d3a90abb58036e8c"
+source = "git+https://github.com/Fellmonkey/metal2vulkan?rev=5bc8f50ffce425a4bfb719d7734ca3c9b88bb876#5bc8f50ffce425a4bfb719d7734ca3c9b88bb876"
 dependencies = [
  "ash",
  "libc",

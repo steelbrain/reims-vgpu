@@ -85,10 +85,13 @@ fn serve(index: u16, guests: &Path) -> io::Result<Death> {
     );
     let (stop, _held) = UnixStream::pair()?;
     let mut a = Arbiter::new(Config::default());
+    // Tier 2 keeps its records for the run alone and takes any user's guest.
     let ends = Ends {
         real,
         host,
         guests: listener,
+        guest_uid: None,
+        records: None,
     };
     let death = runner::run(&mut a, ends, stop.into());
     for (kind, n) in a.counts() {

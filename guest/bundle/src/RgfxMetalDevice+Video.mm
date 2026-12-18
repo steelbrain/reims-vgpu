@@ -8,6 +8,12 @@
 #import "RgfxIOSurface.h"
 #import "RgfxMetalDevice.h"
 
+#if defined(__x86_64__)
+#include <sys/sysctl.h>
+
+#include <cstdlib>
+#endif
+
 #include <algorithm>
 #include <memory>
 #include <mutex>
@@ -151,6 +157,18 @@ const RgfxVideoCodecCaps *rgfx::video::hostCodec(uint32_t codec, uint32_t direct
 	}
 	return nullptr;
 }
+
+#if defined(__x86_64__)
+int rgfx::video::darwinRelease()
+{
+	static const int release = [] {
+		char text[32] = {};
+		size_t size = sizeof text - 1;
+		return sysctlbyname("kern.osrelease", text, &size, nullptr, 0) == 0 ? std::atoi(text) : 0;
+	}();
+	return release;
+}
+#endif
 
 RgfxVideoDecodeCaps rgfx::video::decodeCaps(uint32_t codec)
 {

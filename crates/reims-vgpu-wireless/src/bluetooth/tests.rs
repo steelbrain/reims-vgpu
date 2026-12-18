@@ -310,11 +310,14 @@ fn erroneous_data_reporting_keeps_its_value() {
     assert_eq!(ask(&d, 0x0c5a, &[]), vec![0, 0]);
 }
 
-/// The model carries no synchronous data: it knows no command that sets up or accepts a
+/// The model alone carries no synchronous data: it knows no command that sets up or accepts a
 /// synchronous connection, and drops the host's HCI Synchronous Data packets, sending nothing
 /// back. Write Default Erroneous Data Reporting keeps its enabled value only because of this: a
 /// model that carries synchronous data must set the Packet_Status_Flag of the packets it sends
-/// as the Core specification says (Vol 4 Part E, 5.4.3), at the 0x0c5b handler in commands.rs
+/// as the Core specification says (Vol 4 Part E, 5.4.3), at the 0x0c5b handler in commands.rs.
+/// While it shares the host's adapter, the guest's synchronous links, their data and its Write
+/// Default Erroneous Data Reporting all go to the arbiter, which keeps the guest's reporting for
+/// the packets it sends the guest; the model's own value is then unused
 #[test]
 fn no_synchronous_transport() {
     const WHY: &str = "the model carries synchronous data now: enabled erroneous data reporting \

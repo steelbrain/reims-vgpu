@@ -18,6 +18,31 @@
 //! off, and each picture goes with its type, whether it is a reference and
 //! its order count in display order.
 //!
+//! An interactive session ([`NvencEncoder::new_interactive`]) is H.264 in
+//! display order with no B pictures, whose pictures this module plans too,
+//! NVENC's picture type decision off: the first frame and each forced key
+//! frame is an IDR picture, and each other frame a P picture, a reference
+//! unless the caller made the frames disposable
+//! ([`NvencEncoder::set_disposable`]), where it is a P picture no other
+//! predicts from, sent as `NV_ENC_PIC_TYPE_P` with `refPicFlag` 0 and coded
+//! from the last reference, which stays the reference. This module passes
+//! twice the picture's place since the last IDR picture as its order count
+//! (`displayPOCSyntax`), but NVENC takes no POC type (`NV_ENC_CONFIG_H264`
+//! has no field for one; **read**) and writes type 2, whose order counts
+//! follow `frame_num` (**measured** 2026-12-16 on Linux, NVIDIA 620.85.02:
+//! an RTX 2080 on Baseline, Main and High, potluck m3-max-103938, and an
+//! RTX 3090 on Baseline, m3-max-104026). A disposable picture does not
+//! advance `frame_num`, so two in a row would share an order count, which
+//! H.264 forbids at POC type 2 (Rec. ITU-T H.264 (V16) (06/2026),
+//! 7.4.2.1.1; **cited**). The guest never sends two in a row: its driver
+//! marks a frame disposable where AppleGVA's own NAL record gives
+//! `nal_ref_idc` 0, one frame at a time
+//! (`guest/bundle/src/RgfxVideoDriver.cpp`; **read**), and Apple's encoder
+//! writes no two such access units in a row (**measured** on an M3 Max,
+//! macOS 27.0.1, potluck m3-max-104044: Baseline, Main and High with a base
+//! layer at half the frame rate; it codes no frame with one at a quarter or
+//! a third).
+//!
 //! A session made to code frames in place ([`NvencEncoder::new_in_place`])
 //! codes each frame without advancing NVENC's state, which a state buffer
 //! keeps as it is after the frame, and advances it to that state
@@ -299,6 +324,10 @@ pub struct NvencEncoder {
     /// The registered input each slot's pending frame reads, if it is
     /// device memory.
     slot_inputs: Vec<Option<Buffer>>,
+    /// The lock's `pictureType` of each access unit read, kept in tests to
+    /// print what the driver answers.
+    #[cfg(test)]
+    lock_types: std::cell::RefCell<Vec<ffi::NV_ENC_PIC_TYPE>>,
     /// Whether each frame is coded without advancing NVENC's state (module
     /// doc).
     holds: bool,
@@ -309,6 +338,8 @@ pub struct NvencEncoder {
     restart: bool,
     /// The planner of a session in coding order (module doc).
     coding: Option<CodingOrder>,
+    /// Guest-selected references, with no B pictures or lookahead.
+    interactive: Option<Interactive>,
     session: Session,
     /// The device memory registered as input. After the session, which
     /// unregisters it as it drops, so that the imports outlive their
@@ -333,16 +364,21 @@ struct Unkept {
 }
 
 /// NVENC's plan of a picture `planned` in coding order (module doc), of an
-/// HEVC session where `hevc`: its type, a P picture nothing predicts from
-/// being NVENC's non-reference P, and its order count in display order,
-/// H.264's twice its order, as the codec crate's encoder counts it.
+/// HEVC session where `hevc`: its type, and its order count in display
+/// order, H.264's twice its order, as the codec crate's encoder counts it.
+/// A P picture nothing predicts from is HEVC's NVENC non-reference P, and
+/// H.264's a P picture that `refPicFlag` 0 keeps from being a reference:
+/// given `NV_ENC_PIC_TYPE_NONREF_P`, an RTX 2080 (NVIDIA 620.85.02) wrote an
+/// H.264 one as an IDR picture's slices (`nal_unit_type` 5) with
+/// `nal_ref_idc` 0 and answered IDR in the lock (**measured** 2026-12-16,
+/// potluck m3-max-103981 and m3-max-103989).
 fn plan_of(planned: crate::codec::encode::gop::Planned<()>, hevc: bool) -> PicturePlan {
     let reference = planned.reference.is_some();
     PicturePlan {
         picture_type: match (planned.frame_type, reference) {
             (FrameType::Idr, _) => ffi::NV_ENC_PIC_TYPE_IDR,
-            (FrameType::P, true) => ffi::NV_ENC_PIC_TYPE_P,
-            (FrameType::P, false) => ffi::NV_ENC_PIC_TYPE_NONREF_P,
+            (FrameType::P, false) if hevc => ffi::NV_ENC_PIC_TYPE_NONREF_P,
+            (FrameType::P, _) => ffi::NV_ENC_PIC_TYPE_P,
             (FrameType::B, _) => ffi::NV_ENC_PIC_TYPE_B,
         },
         reference,
@@ -359,10 +395,60 @@ fn plan_of(planned: crate::codec::encode::gop::Planned<()>, hevc: bool) -> Pictu
 /// frame never waits for a buffer to come back.
 const EXTRA_SLOTS: usize = 3;
 
+#[derive(Default)]
+struct Interactive {
+    order: u32,
+    disposable: bool,
+}
+
+impl Interactive {
+    fn next(&mut self, key: bool) -> PicturePlan {
+        let idr = key || self.order == 0;
+        if idr {
+            self.order = 0;
+        }
+        // NVENC reports NONREF_P on output. On input it takes P and a
+        // cleared refPicFlag. Sending NONREF_P produced a malformed IDR
+        // on the RTX 3070 (Windows, 621.01).
+        let reference = idr || !self.disposable;
+        let picture_type = if idr {
+            ffi::NV_ENC_PIC_TYPE_IDR
+        } else {
+            ffi::NV_ENC_PIC_TYPE_P
+        };
+        let display_poc = self.order * 2;
+        self.order = (self.order + 1) & 0x3fff_ffff;
+        PicturePlan {
+            hevc: false,
+            picture_type,
+            reference,
+            display_poc,
+        }
+    }
+}
+
 impl NvencEncoder {
     /// Opens a session on `gpu` and configures it for `params`.
     pub fn new(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
-        Self::open(gpu, params, false)
+        Self::open(gpu, params, false, false)
+    }
+
+    /// H.264 in display order with explicit reference decisions. An enhancement
+    /// picture uses the last reference and does not enter the reference chain.
+    pub fn new_interactive(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
+        if params.profile.is_hevc() || params.b_frames != 0 || params.coding_order {
+            return Err(Error::Unsupported(
+                "interactive H.264 requires display order".into(),
+            ));
+        }
+        Self::open(gpu, params, false, true)
+    }
+
+    /// Select whether subsequent P pictures can be omitted by the decoder.
+    pub fn set_disposable(&mut self, disposable: bool) {
+        if let Some(plan) = &mut self.interactive {
+            plan.disposable = disposable;
+        }
     }
 
     /// [`Self::new`] of a session that codes frames in place (module doc),
@@ -374,10 +460,15 @@ impl NvencEncoder {
                 "frames coded in place in a stream with B pictures".to_owned(),
             ));
         }
-        Self::open(gpu, params, true)
+        Self::open(gpu, params, true, false)
     }
 
-    fn open(gpu: Arc<Gpu>, params: &EncodeParams, holds: bool) -> Result<Self, Error> {
+    fn open(
+        gpu: Arc<Gpu>,
+        params: &EncodeParams,
+        holds: bool,
+        interactive: bool,
+    ) -> Result<Self, Error> {
         let mut session = Session::open(gpu)?;
         let codec = params.profile.codec_guid();
         check_params(&session, params, codec)?;
@@ -413,7 +504,7 @@ impl NvencEncoder {
         init.frameRateNum = params.frame_rate.0.max(1);
         init.frameRateDen = params.frame_rate.1.max(1);
         init.enableEncodeAsync = 0;
-        init.enablePTD = u32::from(!params.coding_order);
+        init.enablePTD = u32::from(!params.coding_order && !interactive);
         init.maxEncodeWidth = params.width;
         init.maxEncodeHeight = params.height;
         init.tuningInfo = tuning;
@@ -428,9 +519,12 @@ impl NvencEncoder {
             submitted: 0,
             sequence_parameters: Vec::new(),
             slot_inputs: Vec::new(),
+            #[cfg(test)]
+            lock_types: std::cell::RefCell::default(),
             holds,
             unkept: None,
             restart: false,
+            interactive: interactive.then(Interactive::default),
             coding: params
                 .coding_order
                 .then(|| CodingOrder::new(params.gop_length, None, bidirectional)),
@@ -720,13 +814,16 @@ impl NvencEncoder {
         let frame_idx = self.submitted;
         let idr = force_idr || self.restart;
         let hevc = self.params.profile.is_hevc();
-        let planned =
-            (self.coding.as_mut()).map(|coding| plan_of(coding.push((), index, 0, idr), hevc));
+        let planned = if let Some(plan) = &mut self.interactive {
+            Some(plan.next(idr))
+        } else {
+            (self.coding.as_mut()).map(|coding| plan_of(coding.push((), index, 0, idr), hevc))
+        };
         let idr = planned.map_or(idr, |plan| plan.picture_type == ffi::NV_ENC_PIC_TYPE_IDR);
         self.code(slot_index, input, pitch, index, idr, (frame_idx, planned))
             // In coding order the planner took the frame NVENC did not: the
             // next one starts again.
-            .inspect_err(|_| self.restart |= self.coding.is_some())
+            .inspect_err(|_| self.restart |= self.coding.is_some() || self.interactive.is_some())
     }
 
     /// Codes the frame in `input` at `pitch` into `slot_index`'s bitstream
@@ -830,6 +927,8 @@ impl NvencEncoder {
                     locked.frameAvgQP,
                 ))
             })?;
+        #[cfg(test)]
+        self.lock_types.borrow_mut().push(picture_type);
         Ok(Packet {
             data,
             index,
@@ -1240,6 +1339,27 @@ pub(crate) fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams) 
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn interactive_pictures_follow_the_guests_reference_decisions() {
+        let mut plan = Interactive::default();
+        for (key, disposable, kind, poc) in [
+            (false, true, ffi::NV_ENC_PIC_TYPE_IDR, 0),
+            (false, true, ffi::NV_ENC_PIC_TYPE_P, 2),
+            (false, false, ffi::NV_ENC_PIC_TYPE_P, 4),
+            (true, true, ffi::NV_ENC_PIC_TYPE_IDR, 0),
+            (false, false, ffi::NV_ENC_PIC_TYPE_P, 2),
+        ] {
+            plan.disposable = disposable;
+            let picture = plan.next(key);
+            assert_eq!(picture.picture_type, kind);
+            assert_eq!(
+                picture.reference,
+                kind == ffi::NV_ENC_PIC_TYPE_IDR || !disposable
+            );
+            assert_eq!(picture.display_poc, poc);
+        }
+    }
+
     pub(crate) fn params(profile: EncodeProfile) -> EncodeParams {
         EncodeParams {
             profile,
@@ -1395,6 +1515,120 @@ pub(crate) mod tests {
         Ok(out)
     }
 
+    /// Each enhancement picture is a disposable P picture even when the
+    /// guest changes the quantizer between it and the preceding reference.
+    /// The type each access unit answers is the one planned, and its slices
+    /// say the same: an IDR picture's are I slices with `frame_num` 0 after
+    /// the parameter sets, and a P picture's are P slices, `nal_ref_idc` 0
+    /// where it is disposable, whose `frame_num` is one past the last
+    /// reference's (H.264 7.4.3, frames with no gaps).
+    #[test]
+    #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+    fn interactive_h264_keeps_only_the_base_layer_as_references()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gpu = Arc::new(crate::nvidia::cuda::Gpu::open(
+            &crate::nvidia::cuda::GpuSelector::First,
+        )?);
+        let rate = |qp| EncodeRateControl::ConstantQp {
+            intra: qp,
+            predicted: qp,
+            bidirectional: qp,
+        };
+        for (profile, cabac) in [
+            (EncodeProfile::H264Baseline, false),
+            (EncodeProfile::H264Main, false),
+            (EncodeProfile::H264Main, true),
+            (EncodeProfile::H264High, false),
+            (EncodeProfile::H264High, true),
+        ] {
+            let params = EncodeParams {
+                b_frames: 0,
+                gop_length: None,
+                rate_control: rate(30),
+                cabac: Some(cabac),
+                preset: 1,
+                tuning: Tuning::HighQuality,
+                ..params(profile)
+            };
+            let mut encoder = NvencEncoder::new_interactive(Arc::clone(&gpu), &params)?;
+            let mut sets = (Vec::new(), Vec::new());
+            let mut slice_sets = (Vec::new(), Vec::new());
+            let mut reference_frame_num = 0;
+            let mut references = 0;
+            let mut after_disposable = None;
+            for index in 0..16 {
+                let disposable = index % 2 == 1;
+                encoder.set_disposable(disposable);
+                encoder.reconfigure(rate(if disposable { 33 } else { 30 }), params.frame_rate)?;
+                let (luma, chroma, row) = noise(&params, index);
+                let packets = encoder.encode(&RawFrame {
+                    luma: (&luma, row),
+                    chroma: (&chroma, row),
+                    index,
+                    force_idr: index == 8,
+                })?;
+                assert_eq!(packets.len(), 1);
+                let packet = packets.into_iter().next().unwrap()?;
+                assert_eq!(packet.index, index);
+                let pictures = pictures_of(false, &packet.data, &mut sets)?;
+                assert_eq!(pictures.len(), 1);
+                assert_eq!(pictures[0].0, !disposable, "{profile:?} frame {index}");
+                let expected = match index {
+                    0 | 8 => PictureType::Idr,
+                    _ if disposable => PictureType::NonReferencePredicted,
+                    _ => PictureType::Predicted,
+                };
+                assert_eq!(packet.picture_type, expected, "{profile:?} frame {index}");
+                let what = format!("{profile:?} frame {index}");
+                let idr = expected == PictureType::Idr;
+                let (kind, frame_num) = if idr {
+                    (crate::codec::h264::slice::SliceType::I, 0)
+                } else {
+                    (
+                        crate::codec::h264::slice::SliceType::P,
+                        reference_frame_num + 1,
+                    )
+                };
+                if disposable {
+                    println!(
+                        "LOCK {what}: a P picture nothing predicts from; the lock answers {:?}",
+                        encoder.lock_types.borrow().last()
+                    );
+                }
+                let units = crate::codec::encode::nal::split_annex_b(&packet.data);
+                let parameter_sets = units.iter().any(|unit| matches!(unit[0] & 0x1f, 7 | 8));
+                assert_eq!(parameter_sets, idr, "{what}: parameter sets");
+                let slices = h264_slices_of(&packet.data, &mut slice_sets)?;
+                assert!(!slices.is_empty(), "{what}");
+                for slice in &slices {
+                    assert_eq!(slice.idr, idr, "{what}");
+                    assert_eq!(slice.nal_ref_idc > 0, !disposable, "{what}");
+                    assert_eq!(slice.slice_type, kind, "{what}");
+                    assert_eq!(slice.frame_num, frame_num, "{what}");
+                    if !idr && !disposable {
+                        let entries = usize::from(slice.num_ref_idx_l0_active_minus1) + 1;
+                        assert!(slice.list_modifications[0].is_empty(), "{what}");
+                        assert!(entries <= references, "{what}");
+                    }
+                }
+                if disposable {
+                    after_disposable = Some(frame_num);
+                } else {
+                    if idr {
+                        references = 0;
+                    } else if let Some(skipped) = after_disposable {
+                        assert_eq!(frame_num, skipped, "{what}");
+                    }
+                    after_disposable = None;
+                    reference_frame_num = frame_num;
+                    references += 1;
+                }
+            }
+            assert!(encoder.flush()?.is_empty());
+        }
+        Ok(())
+    }
+
     /// A session in coding order ([`EncodeParams::coding_order`]) codes
     /// frames sent as AppleGVA's encoders send them with reordering allowed,
     /// each reference before the frame shown ahead of it (`0 2 1 4 3 ... 14
@@ -1480,6 +1714,141 @@ pub(crate) mod tests {
             }
             assert!(encoder.flush()?.is_empty(), "{what}");
         }
+        Ok(())
+    }
+
+    /// The slice headers of an H.264 access unit `au`, from the parameter
+    /// sets the units before them carried, kept in `sets`.
+    fn h264_slices_of(
+        au: &[u8],
+        sets: &mut (Vec<Vec<u8>>, Vec<Vec<u8>>),
+    ) -> Result<Vec<crate::codec::h264::slice::SliceHeader>, Box<dyn std::error::Error>> {
+        use crate::codec::h264;
+        let mut out = Vec::new();
+        for unit in crate::codec::encode::nal::split_annex_b(au) {
+            match unit[0] & 0x1f {
+                7 => sets.0 = vec![unit.to_vec()],
+                8 => sets.1 = vec![unit.to_vec()],
+                1 | 5 => {
+                    let sps = Arc::new(h264::sps::Sps::parse(&sets.0[0])?);
+                    let pps = Arc::new(h264::pps::Pps::parse(&sets.1[0], |_| {
+                        Some(Arc::clone(&sps))
+                    })?);
+                    let nal = h264::nal::NalUnit::new(unit)?;
+                    out.push(h264::slice::SliceHeader::parse(
+                        nal,
+                        |_| Some(Arc::clone(&pps)),
+                        |_| Some(Arc::clone(&sps)),
+                    )?);
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// Each access unit of a session in coding order answers the type its
+    /// picture was planned as, and its slices say the same. H.264 Baseline's
+    /// frames sent behind a later one are P pictures nothing predicts from,
+    /// sent as P pictures with `refPicFlag` 0 ([`plan_of`]): P slices of
+    /// `nal_ref_idc` 0, not IDR, with no parameter sets, and the reference
+    /// after one neither counts it in its `frame_num` nor lists more entries
+    /// than the references before it. The others are references, the first
+    /// an IDR picture of I slices, and each picture's `frame_num` is one past
+    /// the last reference's (H.264 7.4.3, frames with no gaps). The type
+    /// NVENC's lock answers for each frame sent behind is printed. Order
+    /// counts are not checked: NVENC codes Baseline at POC type 2
+    /// (docs/video/bugs.md, B103).
+    #[test]
+    #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+    fn frames_in_coding_order_answer_their_planned_types() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let gpu = Arc::new(crate::nvidia::cuda::Gpu::open(
+            &crate::nvidia::cuda::GpuSelector::First,
+        )?);
+        let mut places = vec![0u64];
+        for pair in 0..7 {
+            places.extend([pair * 2 + 2, pair * 2 + 1]);
+        }
+        places.push(15);
+        let params = EncodeParams {
+            b_frames: 0,
+            coding_order: true,
+            gop_length: None,
+            cabac: None,
+            ..params(EncodeProfile::H264Baseline)
+        };
+        let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
+        let mut sets = (Vec::new(), Vec::new());
+        let mut reference_frame_num = 0;
+        let mut references = 0;
+        let mut after_behind = None;
+        for (n, &place) in places.iter().enumerate() {
+            let what = format!("frame {n} at place {place}");
+            let (luma, chroma, row) = noise(&params, place);
+            let packets = encoder.encode(&RawFrame {
+                luma: (&luma, row),
+                chroma: (&chroma, row),
+                index: place,
+                force_idr: false,
+            })?;
+            assert_eq!(packets.len(), 1, "{what}");
+            let packet = packets.into_iter().next().unwrap()?;
+            assert_eq!(packet.index, place, "{what}");
+            let behind = n > 0 && place < places[n - 1];
+            let idr = n == 0;
+            let expected = if idr {
+                PictureType::Idr
+            } else if behind {
+                PictureType::NonReferencePredicted
+            } else {
+                PictureType::Predicted
+            };
+            assert_eq!(packet.picture_type, expected, "{what}");
+            let (kind, frame_num) = if idr {
+                (crate::codec::h264::slice::SliceType::I, 0)
+            } else {
+                (
+                    crate::codec::h264::slice::SliceType::P,
+                    reference_frame_num + 1,
+                )
+            };
+            if behind {
+                println!(
+                    "LOCK {what}: a P picture nothing predicts from; the lock answers {:?}",
+                    encoder.lock_types.borrow().last()
+                );
+            }
+            let units = crate::codec::encode::nal::split_annex_b(&packet.data);
+            let parameter_sets = units.iter().any(|unit| matches!(unit[0] & 0x1f, 7 | 8));
+            assert_eq!(parameter_sets, idr, "{what}: parameter sets");
+            let slices = h264_slices_of(&packet.data, &mut sets)?;
+            assert!(!slices.is_empty(), "{what}");
+            for slice in &slices {
+                assert_eq!(slice.idr, idr, "{what}");
+                assert_eq!(slice.nal_ref_idc > 0, !behind, "{what}");
+                assert_eq!(slice.slice_type, kind, "{what}");
+                assert_eq!(slice.frame_num, frame_num, "{what}");
+                if !idr && !behind {
+                    let entries = usize::from(slice.num_ref_idx_l0_active_minus1) + 1;
+                    assert!(slice.list_modifications[0].is_empty(), "{what}");
+                    assert!(entries <= references, "{what}");
+                }
+            }
+            if behind {
+                after_behind = Some(frame_num);
+            } else {
+                if idr {
+                    references = 0;
+                } else if let Some(skipped) = after_behind {
+                    assert_eq!(frame_num, skipped, "{what}");
+                }
+                after_behind = None;
+                reference_frame_num = frame_num;
+                references += 1;
+            }
+        }
+        assert!(encoder.flush()?.is_empty());
         Ok(())
     }
 

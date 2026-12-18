@@ -15,7 +15,8 @@
 //! - user networking with virtio-net, an optional SSH port forward, and the host ports it
 //!   forwards into the guest ([`crate::vm::Forward`]); with networking off,
 //!   `-nic none`, without which QEMU gives the machine its default NIC on user networking (on
-//!   q35 an e1000e in the first free slot, 1, where the root port's address is);
+//!   q35 an e1000e in the first free slot, 1, where the root port's address is), and on
+//!   vmapple the VM's card still, on no backend ([`nic`]);
 //! - two virtio sound devices on the host's audio backend, which x86-64 macOS's AppleVirtIOSound
 //!   drives (docs/qemu.md, "x86-64 macOS guests: audio"): one with an output stream alone, since
 //!   the Media Source players of Apple's browser fail without an output device, and one with an
@@ -194,7 +195,8 @@ pub fn run_dirs(vm: &Vm) -> Vec<RunDir> {
 pub struct Ctx {
     pub host: Host,
     /// The CPUs this process may run on ([`crate::create::host_cpus`]): as many threads
-    /// preallocate a Linux VM's RAM as QEMU starts.
+    /// preallocate a Linux VM's RAM as QEMU starts, and the VM gets at most as many vCPUs
+    /// ([`crate::create::vm_cpus`]).
     pub host_cpus: u32,
     pub qemu: PathBuf,
     /// The audio backend for a VM that names none, decided at the start from what answers on the
@@ -496,10 +498,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         cpu.push_str(flag);
     }
     push(&["-cpu", &cpu]);
-    push(&[
-        "-smp",
-        &format!("{0},sockets=1,cores={0},threads=1", c.cpus),
-    ]);
+    // The vCPUs the VM gets on this host, each a core of one socket.
+    let cpus = crate::create::vm_cpus(c.cpus, ctx.host_cpus);
+    let smp = format!("{cpus},sockets=1,cores={cpus},threads=1");
+    push(&["-smp", &smp]);
     push(&[
         "-global",
         "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
@@ -785,7 +787,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("memory-backend-ram,id=ram,size={mem},share=on"),
         ]);
     }
-    push(&["-smp", &c.cpus.to_string()]);
+    let cpus = crate::create::vm_cpus(c.cpus, ctx.host_cpus);
+    push(&["-smp", &cpus.to_string()]);
     push(&["-bios", &boot.ambrosia.to_string_lossy()]);
     let aux = optp(&vm.aux_trimmed());
     let disk = optp(&vm.disk());
@@ -804,16 +807,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-device",
         "vmapple-virtio-blk-pci,variant=root,drive=root",
     ]);
-    if c.network.enabled {
-        push(&["-netdev", &netdev(vm)]);
-        push(&[
-            "-device",
-            &format!(
-                "virtio-net-pci,netdev=net0,id=net0,mac={},romfile=",
-                c.network.mac
-            ),
-        ]);
-    }
+    let card = nic(vm);
+    push(&card.iter().map(String::as_str).collect::<Vec<_>>());
     push(&[
         "-device",
         &format!(
@@ -851,6 +846,30 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         ),
     ]);
     Ok(())
+}
+
+/// An arm64 VM's network card, virtio-net with the VM's MAC and no option ROM, at the same place
+/// in the command line whether networking is on or off, so the guest finds it at the same address
+/// either way. With networking on, the card is on user networking ([`netdev`]). With networking
+/// off it is on no backend at all: QEMU drops what the guest sends on it and gives it nothing
+/// (`net/net.c`, a NIC without a peer), and warns of the card as it starts; `-nic none`
+/// ([`common`]) keeps QEMU's default NIC on user networking off the machine. macOS needs the card
+/// to start its display: arm64 macOS 27.3's time-sync clock manager takes its identity from an
+/// Ethernet interface, and with none its window server never starts (docs/qemu.md, "arm64
+/// guests: the network card").
+fn nic(vm: &Vm) -> Vec<String> {
+    let c = &vm.config;
+    let mut a: Vec<String> = Vec::new();
+    let mut peer = "";
+    if c.network.enabled {
+        a.push("-netdev".to_string());
+        a.push(netdev(vm));
+        peer = "netdev=net0,";
+    }
+    let mac = &c.network.mac;
+    a.push("-device".to_string());
+    a.push(format!("virtio-net-pci,{peer}id=net0,mac={mac},romfile="));
+    a
 }
 
 fn netdev(vm: &Vm) -> String {
@@ -986,6 +1005,8 @@ pub fn opens_window(vm: &Vm, ctx: &Ctx) -> bool {
 fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let c = &vm.config;
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
+    // With networking off, no default NIC; an arm64 VM keeps its own card, on no backend
+    // ([`nic`]).
     if !c.network.enabled {
         push(&["-nic", "none"]);
     }
@@ -1063,23 +1084,75 @@ impl Invocation {
         }
         s.push_str("exec ");
         s.push_str(&quote(&self.program.to_string_lossy()));
-        let mut i = 0;
-        while i < self.args.len() {
+        for flag in flags(&self.args) {
             s.push_str(" \\\n  ");
-            s.push_str(&quote(&self.args[i]));
-            if self.args[i].starts_with('-')
-                && i + 1 < self.args.len()
-                && !self.args[i + 1].starts_with('-')
-            {
-                s.push(' ');
-                s.push_str(&quote(&self.args[i + 1]));
-                i += 1;
-            }
-            i += 1;
+            s.push_str(&flag);
         }
         s.push('\n');
         s
     }
+
+    /// A shell script that starts the VM as `reims-ctl start` does with this command, which
+    /// `reims-ctl command` prints: `comment` at its head; then `ready`, the reims-ctl command that
+    /// readies the VM as a start does and writes the head of its QEMU log, given this command's
+    /// environment and the command itself as its last arguments, which ends the script where it
+    /// fails; then QEMU, in `dir`, with this environment, its output going to `log`. That
+    /// readying makes the run directories, as a start does.
+    pub fn start_script(&self, comment: &str, ready: &[String], dir: &Path, log: &Path) -> String {
+        let mut s = String::from("#!/bin/sh\n");
+        for line in comment.lines() {
+            s.push_str("# ");
+            s.push_str(line);
+            s.push('\n');
+        }
+        s.push_str("set -- ");
+        s.push_str(&quote(&self.program.to_string_lossy()));
+        for flag in flags(&self.args) {
+            s.push_str(" \\\n  ");
+            s.push_str(&flag);
+        }
+        s.push('\n');
+        let mut readies: Vec<String> = ready.iter().map(|a| quote(a)).collect();
+        for (k, v) in &self.env {
+            readies.push("--set".into());
+            readies.push(quote(&format!("{k}={v}")));
+        }
+        for k in &self.unset {
+            readies.push("--unset".into());
+            readies.push(quote(k));
+        }
+        s.push_str(&format!("{} -- \"$@\" || exit\n", readies.join(" ")));
+        for k in &self.unset {
+            s.push_str(&format!("unset {k}\n"));
+        }
+        for (k, v) in &self.env {
+            s.push_str(&format!("export {k}={}\n", quote(v)));
+        }
+        let dir = quote(&dir.to_string_lossy());
+        s.push_str(&format!("cd {dir} || exit\n"));
+        let log = quote(&log.to_string_lossy());
+        s.push_str(&format!("exec \"$@\" >> {log} 2>&1\n"));
+        s
+    }
+}
+
+/// `args` as flags, quoted for a shell ([`quote`]): each option with the value after it, where
+/// one follows that does not start with `-`, and any other argument alone. The printed scripts
+/// write them one a line ([`Invocation::shell_script`], [`Invocation::start_script`]).
+pub fn flags(args: &[String]) -> Vec<String> {
+    let mut flags = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let mut flag = quote(&args[i]);
+        if args[i].starts_with('-') && i + 1 < args.len() && !args[i + 1].starts_with('-') {
+            flag.push(' ');
+            flag.push_str(&quote(&args[i + 1]));
+            i += 1;
+        }
+        flags.push(flag);
+        i += 1;
+    }
+    flags
 }
 
 pub fn quote(s: &str) -> String {
@@ -1466,7 +1539,18 @@ pub(crate) mod tests {
         vm.config.network.enabled = false;
         let inv = invocation(&vm, &arm64_ctx(mac())).unwrap();
         assert!(has(&inv.args, &["-nic", "none"]));
-        assert!(!inv.args.iter().any(|a| a.starts_with("virtio-net-pci")));
+        assert!(
+            has(
+                &inv.args,
+                &[
+                    "-device",
+                    "virtio-net-pci,id=net0,mac=52:54:00:aa:bb:cc,romfile="
+                ]
+            ),
+            "{:?}",
+            inv.args
+        );
+        assert!(!inv.args.iter().any(|a| a == "-netdev"));
 
         let mut svga = arm64_vm();
         svga.config.graphics = Some(Graphics::VmwareSvga);
@@ -1805,6 +1889,36 @@ pub(crate) mod tests {
             "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=20";
         assert!(has(&a, &["-object", backend]), "{a:?}");
         assert!(has(&a, &["-smp", "6,sockets=1,cores=6,threads=1"]), "{a:?}");
+    }
+
+    /// A VM asking for more vCPUs than the host's process may run on gets the host's count, its
+    /// topology made for that count: an x86-64 VM of 16 on a host of 7 gets 7 cores of one
+    /// socket, and one on a host of 16 all 16; an arm64 VM of 4 on a host of 3 gets 3.
+    #[test]
+    fn a_vm_asking_above_the_hosts_cpus_gets_the_hosts_count() {
+        let mut vm = q35_vm();
+        vm.config.cpus = 16;
+        let c = Ctx {
+            host_cpus: 7,
+            ..ctx(linux())
+        };
+        let a = invocation(&vm, &c).unwrap().args;
+        assert!(has(&a, &["-smp", "7,sockets=1,cores=7,threads=1"]), "{a:?}");
+        let c = Ctx {
+            host_cpus: 16,
+            ..ctx(linux())
+        };
+        let a = invocation(&vm, &c).unwrap().args;
+        assert!(
+            has(&a, &["-smp", "16,sockets=1,cores=16,threads=1"]),
+            "{a:?}"
+        );
+        let c = Ctx {
+            host_cpus: 3,
+            ..arm64_ctx(linux())
+        };
+        let a = invocation(&arm64_vm(), &c).unwrap().args;
+        assert!(has(&a, &["-smp", "3"]), "{a:?}");
     }
 
     /// The host's USB devices a VM is given are on its xHCI controller after the keyboard and
@@ -2156,6 +2270,49 @@ pub(crate) mod tests {
         assert!(!a.iter().any(|x| x == "-netdev" || x.contains("net-pci")));
         let a = invocation(&q35_vm(), &ctx(linux())).unwrap().args;
         assert!(!a.iter().any(|x| x == "-nic"));
+    }
+
+    /// With networking off nothing in a VM's command line reaches the host or its network,
+    /// whatever SSH port and forwards the VM keeps for when it is on, on every profile and host:
+    /// no netdev, no `-net`, no `-nic` but `none` and no option naming a netdev or a forward. An
+    /// arm64 VM keeps one card, virtio-net, on no backend; an x86-64 VM has none.
+    #[test]
+    fn network_off_reaches_nothing() {
+        let windows = Host {
+            os: Os::Windows,
+            arch: Arch::X86_64,
+        };
+        let mut q35 = q35_vm();
+        let mut arm = arm64_vm();
+        for vm in [&mut q35, &mut arm] {
+            vm.config.network.enabled = false;
+            vm.config.network.ssh_port = Some(2326);
+            vm.config.network.forwards = vec![
+                Forward::parse("tcp:0.0.0.0:1445-:445").unwrap(),
+                Forward::parse("udp:127.0.0.1:5353-:5353").unwrap(),
+            ];
+        }
+        for (vm, cx, cards) in [
+            (&q35, ctx(linux()), 0),
+            (&q35, ctx(windows), 0),
+            (&arm, arm64_ctx(mac()), 1),
+            (&arm, arm64_ctx(linux()), 1),
+            (&arm, arm64_ctx(windows), 1),
+        ] {
+            let a = invocation(vm, &cx).unwrap().args;
+            for (i, x) in a.iter().enumerate() {
+                assert!(x != "-netdev" && x != "-net", "{x} in {a:?}");
+                for s in ["netdev=", "hostfwd", "guestfwd"] {
+                    assert!(!x.contains(s), "{x} in {a:?}");
+                }
+                if x == "-nic" {
+                    assert_eq!(a[i + 1], "none", "{a:?}");
+                }
+            }
+            assert!(has(&a, &["-nic", "none"]), "{a:?}");
+            let n = a.iter().filter(|x| x.contains("net-pci")).count();
+            assert_eq!(n, cards, "{a:?}");
+        }
     }
 
     /// The forwards a VM was given reach its user networking after the SSH forward, on
@@ -3410,6 +3567,35 @@ pub(crate) mod tests {
         assert!(vm.config.check().is_ok());
         let script = invocation(&vm, &ctx).unwrap().shell_script("");
         assert!(script.contains("\nexport _Ab_9='1 2'\n"), "{script}");
+    }
+
+    /// The script reims-ctl command prints starts the VM as a start does: it sets the command as
+    /// its arguments, has reims-ctl ready the VM with the command and its environment, ending
+    /// where that fails, then runs QEMU in the VM's directory with that environment, its output
+    /// going to the VM's QEMU log. The readying makes the run directories, so the script makes
+    /// none.
+    #[test]
+    fn a_start_script_readies_the_vm_through_reims_ctl_then_runs_qemu_into_its_log() {
+        let inv = Invocation {
+            program: "/q/qemu".into(),
+            args: vec!["-name".into(), "a b".into(), "-S".into()],
+            env: vec![("X".into(), "1 2".into())],
+            unset: vec!["Y".into()],
+            dirs: vec![RunDir {
+                path: "/v/a b/logs".into(),
+                private: false,
+            }],
+        };
+        let ready = ["/bin/reims-ctl", "__prepare-start", "t"];
+        let ready = ready.map(String::from);
+        let (dir, log) = (Path::new("/v/a b"), Path::new("/v/a b/logs/qemu.log"));
+        assert_eq!(
+            inv.start_script("hello", &ready, dir, log),
+            "#!/bin/sh\n# hello\nset -- /q/qemu \\\n  -name 'a b' \\\n  -S\n\
+             /bin/reims-ctl __prepare-start t --set 'X=1 2' --unset Y -- \"$@\" || exit\n\
+             unset Y\nexport X='1 2'\ncd '/v/a b' || exit\n\
+             exec \"$@\" >> '/v/a b/logs/qemu.log' 2>&1\n"
+        );
     }
 
     #[test]

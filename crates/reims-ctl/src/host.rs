@@ -280,6 +280,30 @@ pub fn host_crypto_features() -> Vec<&'static str> {
     crypto_features(&cpuid_has)
 }
 
+/// Whether this host gives VMs its CPU's AES instructions (AES-NI), by the CPU flags its OS
+/// reports: on Linux the `aes` flag of /proc/cpuinfo, from which KVM gives a guest its CPUID
+/// ([`aes_in_cpuinfo`]); on Windows CPUID's own (leaf 1, ECX bit 25). None where the flags can't
+/// be read. Never told from the CPU's model or vendor. None too on a host that is not x86-64, as
+/// Macs and arm64 Linux hosts are: there it doesn't apply, so nothing is said of it.
+pub fn host_aes() -> Option<bool> {
+    if !cfg!(target_arch = "x86_64") {
+        return None;
+    }
+    if cfg!(target_os = "linux") {
+        let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").ok();
+        return aes_in_cpuinfo(cpuinfo.as_deref());
+    }
+    cfg!(windows).then(|| cpuid_has("aes"))
+}
+
+/// Whether Linux's /proc/cpuinfo, `cpuinfo`, gives the CPU the `aes` flag: whether its first
+/// `flags` line lists it. None where there is no cpuinfo, or no `flags` line in it.
+fn aes_in_cpuinfo(cpuinfo: Option<&str>) -> Option<bool> {
+    let line = cpuinfo?.lines().find(|l| l.starts_with("flags"))?;
+    let (_, flags) = line.split_once(':')?;
+    Some(flags.split_whitespace().any(|f| f == "aes"))
+}
+
 /// Whether CPUID gives this host's CPU `feature`, by QEMU's name: one of those
 /// [`model_without_avx2`] or [`host_crypto_features`] asks of a host; false for another.
 #[cfg(target_arch = "x86_64")]
@@ -574,6 +598,21 @@ pub(crate) mod tests {
         let out = f();
         AVX2.with(|a| *a.borrow_mut() = old);
         out
+    }
+
+    /// A Linux host gives VMs AES where its /proc/cpuinfo's flags list `aes`, and none where they
+    /// don't, `vaes` alone among them; where there is no cpuinfo, or no flags line in it, that
+    /// can't be told.
+    #[test]
+    fn the_host_s_aes_is_read_from_its_cpu_flags() {
+        let aes = |flags: &str| {
+            let cpuinfo = format!("processor\t: 0\nflags\t\t: {flags}\nbugs\t\t: none\n");
+            aes_in_cpuinfo(Some(&cpuinfo))
+        };
+        assert_eq!(aes("fpu sse2 aes avx"), Some(true));
+        assert_eq!(aes("fpu sse2 avx vaes"), Some(false));
+        assert_eq!(aes_in_cpuinfo(Some("processor\t: 0\n")), None);
+        assert_eq!(aes_in_cpuinfo(None), None);
     }
 
     /// An x86-64 VM of macOS 13 or later is refused on a CPU without AVX2, naming AVX2, the CPU

@@ -8,6 +8,14 @@
 //! HPKE encapsulated key) and `wrapped-key` (the sealed archive key) that private key opens with
 //! HPKE's base mode: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, with empty info
 //! and associated data.
+//!
+//! `aea-tools` checks each segment it reads with SHA-256 from sha2 0.10, which builds its
+//! aarch64 backend, the CPU's SHA-256 instructions chosen at run time, only with its `asm`
+//! feature. Without it, an arm64 Mac's restore hashed the whole system image in software: in a
+//! release reims-ctl on the M3 (measured 2026-12-16), sha2 0.10's `compress256` held no SHA-256
+//! instruction where sha2 0.11's held them, and samples of the seal's read had sha2 0.10's
+//! software rounds as the largest share, ahead of LZVN's decoding. Cargo.toml turns the feature
+//! on for arm64 Macs, and `cpu_sha256`'s tests hold it there.
 
 use std::collections::VecDeque;
 use std::io;
@@ -509,5 +517,115 @@ mod tests {
         p[12] = 200;
         assert!(Prologue::read(&p).is_err());
         assert!(Prologue::read(&b"NOPE\0\0\0\0\0\0\0\0".to_vec()).is_err());
+    }
+}
+
+/// The SHA-256 the AEA reader runs, aea-tools' sha2 0.10, on an arm64 Mac: its answers, and the
+/// CPU's SHA-256 instructions under them.
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+mod cpu_sha256 {
+    use std::collections::{HashSet, VecDeque};
+    use std::process::Command;
+
+    use sha2_010::Digest as _;
+
+    unsafe extern "C" {
+        /// How far dyld moved image `image_index` from where it was linked (`mach-o/dyld.h`).
+        fn _dyld_get_image_vmaddr_slide(image_index: u32) -> isize;
+    }
+
+    fn sha256(data: &[u8]) -> String {
+        sha2_010::Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// FIPS 180-2's examples: one block, two blocks, and a million bytes.
+    #[test]
+    fn the_aea_readers_sha256_gives_the_standards_answers() {
+        assert_eq!(
+            sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        assert_eq!(
+            sha256(&vec![b'a'; 1_000_000]),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
+    /// sha2 0.10's `compress256` as this test binary links it, or code it calls or jumps to (up
+    /// to three branches away, as a build without optimisation calls the instructions'
+    /// intrinsics), holds SHA256H or SHA256H2: the instruction count of the module's doc, read
+    /// from the code's bytes. A sha2 0.10 without its `asm` feature holds none.
+    #[test]
+    fn the_aea_readers_sha256_runs_on_the_cpus_sha256_instructions() {
+        let exe = std::env::current_exe().unwrap();
+        let out = Command::new("nm").arg("-n").arg("-U").arg(&exe).output();
+        let out = out.expect("run nm, the Xcode command line tools'");
+        assert!(out.status.success(), "nm {}: {:?}", exe.display(), out);
+        // Where each function starts, unslid, from the symbol table.
+        let mut starts: Vec<u64> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split_whitespace();
+                let at = u64::from_str_radix(f.next()?, 16).ok()?;
+                matches!(f.next()?, "T" | "t").then_some(at)
+            })
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        // Image 0 is the executable.
+        let slide = unsafe { _dyld_get_image_vmaddr_slide(0) } as u64;
+        let compress256: fn(&mut [u32; 8], &[_]) = sha2_010::compress256;
+        let compress = compress256 as usize as u64 - slide;
+        assert!(
+            starts.binary_search(&compress).is_ok(),
+            "sha2 0.10's compress256 is at {compress:#x} unslid, where no function starts"
+        );
+        // Breadth first, so each piece of code is read at its fewest branches from compress256.
+        let (mut found, mut seen) = (0, HashSet::new());
+        let mut todo = VecDeque::from([(compress, 0)]);
+        while let Some((at, depth)) = todo.pop_front() {
+            // The code from `at` to the next symbol's start, and where no symbol starts at `at`
+            // (a function the symbol table leaves out, or a jump inside one), to its first RET.
+            let (symbol, next) = match starts.binary_search(&at) {
+                Ok(i) => (true, i + 1),
+                Err(0) => continue,
+                Err(i) => (false, i),
+            };
+            let Some(&end) = starts.get(next) else {
+                continue;
+            };
+            if !seen.insert(at) || end - at > 1 << 16 {
+                continue;
+            }
+            // The code's bytes, mapped with the executable's text.
+            let words = (end - at) as usize / 4;
+            let code = unsafe { std::slice::from_raw_parts((at + slide) as *const u32, words) };
+            for (k, &w) in code.iter().enumerate() {
+                // SHA256H (0x5e004000) and SHA256H2 (0x5e005000), any registers.
+                if w & 0xffe0_ec00 == 0x5e00_4000 {
+                    found += 1;
+                }
+                // A call (BL) or a jump (B).
+                if depth < 3 && matches!(w >> 26, 0b100101 | 0b000101) {
+                    let imm = ((w << 6) as i32 >> 6) as i64 * 4;
+                    todo.push_back(((at + 4 * k as u64).wrapping_add_signed(imm), depth + 1));
+                }
+                if !symbol && w == 0xd65f_03c0 {
+                    break;
+                }
+            }
+        }
+        assert!(
+            found > 0,
+            "sha2 0.10's compress256 and the functions it calls hold no SHA256H or SHA256H2: \
+             the AEA reader hashes in software (is sha2 0.10's asm feature off?)"
+        );
     }
 }

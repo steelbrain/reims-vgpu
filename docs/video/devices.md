@@ -21,7 +21,8 @@ runtime device (reims-vgpu's `graphics/video_choice.rs`):
 2. VA-API, on the device's render node, whatever its vendor (`graphics/vaapi.rs`,
    [vaapi.md](vaapi.md)).
 
-On Windows the device's video runs on VA-API alone, through libva-win32 on the DXGI adapter of
+On Windows the device also tries NVIDIA first. If that arm declines, it
+uses VA-API through libva-win32 on the DXGI adapter of
 the runtime device's GPU (the LUID Vulkan answers for it) and Mesa's VA-API driver on Direct3D 12,
 `vaon12`, which reims-ctl's install takes from MSYS2's CLANG64 packages. Windows makes no
 dma-buf: its pictures decode into shared Direct3D 12 textures, which the runtime device's GPU
@@ -31,11 +32,10 @@ back through `vaGetImage` and the CPU's copy ([vaapi.md](vaapi.md), "Loading lib
 0 and profile 2 at 10 bits, all 4:2:0 and up to 8192x4352, and encodes nothing: it lists no AV1,
 no HEVC range extensions, no VP9 at 12 bits or other than 4:2:0, and no encoder entrypoint
 (**measured** with libva-utils' `vainfo -a`, Mesa 26.3.1, 2026-12-02, potluck job m3-max-78560).
-The Windows arm answers no
+The Windows VA-API arm answers no
 encoder on any GPU, whatever `vaon12` encodes (`open_on_rt` in
 `crates/reims-vgpu/src/graphics/vaapi.rs` opens with `encodes: false`): rt imports no shared
-Direct3D 12 texture, which an encoder's input would be written through. So on a Windows host the
-device lists no encoder, and the guest encodes in software, on every GPU.
+Direct3D 12 texture, which an encoder's input would be written through.
 
 On a Mac host the device's video is VideoToolbox's arm (`graphics/videotoolbox.rs`), and it is
 an arm64 guest's alone, as no x86-64 guest runs on a Mac host: it serves the guest's paravirtual
@@ -106,8 +106,8 @@ ring 0. The host lists a decoder for each H.264, HEVC or VP9 decode entry of the
 decodes AV1 ("AV1 on arm64 guests", below), and an encoder for each codec its arm encodes a
 profile of (`guest_encoders` in `graphics/vaapi.rs`, `graphics/nvidia.rs` and
 `graphics/videotoolbox.rs`). So on a Linux host an arm64 guest decodes H.264, HEVC and VP9 and
-encodes H.264 and HEVC Main and Main 10 in hardware; on a Windows host it decodes alone, as the
-Windows arm answers no encoder; on a Mac host it decodes and encodes H.264 and HEVC, as above. Its decoders
+encodes H.264 and HEVC Main and Main 10 in hardware; on a Windows host the
+VA-API arm decodes alone; on a Mac host it decodes and encodes H.264 and HEVC, as above. Its decoders
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
 where the arm's own query lists a decoder of the stream at its size (`guest_declines`; "A stream
 outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below). The
@@ -394,7 +394,10 @@ the device info (`GraphicsDevice::with_platform`, in `graphics.rs`):
   controls (a bit each of CQP, CBR and VBR, as the arm's API lists them for the codec's
   profiles), the most consecutive B pictures, 0 on both arms, whose encoders make no B pictures
   of their own, and in `flags`: `RGFX_VIDEO_ENCODE_CAP_REORDERED` on both arms, which take
-  frames in the order a guest's encoder codes them ("An encode", below); and
+  frames in the order a guest's encoder codes them ("An encode", below);
+  `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE` on NVENC's H.264 entry alone, whose sessions take frames
+  in display order with the guest choosing which P pictures are references ("An encode",
+  below); and
   `RGFX_VIDEO_ENCODE_CAP_IN_PLACE` where the arm codes a frame in
   place of the last one: always on VA-API; on NVENC where NVENC says it
   codes a frame without advancing its state (`NV_ENC_CAPS_DISABLE_ENC_STATE_ADVANCE`) for every
@@ -570,6 +573,29 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
 
 ## An encode
 
+VideoToolbox's H.264 encoder with low-latency rate control
+(`EnableLowLatencyRateControl`) has AppleGVA code each frame as a pair of encode commands where
+the driver lists the pair: an analysis pass (sub-ID 0x40) and a final pass (0x80), whose
+access unit AppleGVA reads as the final pass's schedule returns, with no status query after it
+(**cited**: pull request 285, measured there on an x86-64 macOS 26.7.3 guest, 25G342). The
+guest's video driver lists the pair, with the process function beside it (0x800), on an x86-64
+guest of Darwin 25 or later (`kern.osrelease`; x86-64 macOS ends at 26), where the host's H.264
+entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`, which NVENC's alone
+sets. The analysis pass needs no host encode. The final pass is taken only where its block
+holds that build's layout, checked at each schedule: its bitstream buffer one of the driver's,
+an IOSurface source of a format and size the host encodes, a slice table, a NAL record of a
+coded slice (`nal_unit_type` 1 or 5, `nal_ref_idc` 0 to 3), a QP of 0 to 51 and an SPS of that
+surface's picture, of a profile the host encodes. A block that fails is logged once and left
+as AppleGVA wrote it, its length too, and nothing is sent (`encodeInteractive`,
+`guest/bundle/src/RgfxVideoDriver.cpp`). From a block that passes, the host takes the QP, the
+profile and the PPS's entropy mode: Baseline CAVLC, Main and High CAVLC or CABAC.
+
+`RGFX_VIDEO_ENCODE_INTERACTIVE` starts a sequence in display order with no B pictures, on
+NVENC's H.264 alone. Within it, `RGFX_VIDEO_ENCODE_NON_REFERENCE`, which the guest sets where
+the final pass's `nal_ref_idc` is 0, codes a P picture from the last reference without
+replacing it, so a receiver can decode the base layer alone. A change of that bit or of the QP
+keeps the session.
+
 An encode is an op (`ENCODE_H264` 0x4002, `ENCODE_H265` 0x4003) in a video encoder of a command
 buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.rs`):
 
@@ -578,7 +604,8 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
   entry's sizes, and the buffers the access unit and its result go in. A refusal faults the
   command buffer.
 - **A change of settings** that makes a new sequence (the size, format, profile, level,
-  entropy coder, B pictures, keyframe interval, colour or `RGFX_VIDEO_ENCODE_REORDERED`) makes
+  entropy coder, B pictures, keyframe interval, colour, `RGFX_VIDEO_ENCODE_REORDERED`
+  or `RGFX_VIDEO_ENCODE_INTERACTIVE`) makes
   the arm a new encoder, whose
   first access unit is a keyframe;
   a change of the bitrates, QPs or frame rate goes to the encoder from the next frame.
@@ -587,7 +614,7 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
   in the order the encodes were taken, once the command buffer's waits are done. The runtime
   device's GPU copies its two planes, where they lie, in the surface's pages or its device
   caches, into the encoder's own input: on VA-API a buffer of the runtime device's, a dma-buf
-  the encoder's display imports as an input surface (on Linux; on Windows the arm answers no
+  the encoder's display imports as an input surface (on Linux; on Windows VA-API answers no
   encoder, as the runtime imports no shared Direct3D 12 texture), or on NVENC an exportable
   buffer CUDA imported, which NVENC registers and maps for the frame. The margin past the
   picture to the coded size is written as the upload writes it. Where the arm

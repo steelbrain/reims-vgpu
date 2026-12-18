@@ -62,6 +62,9 @@ serde_json = "1.0.154"
 sha2 = "0.11.1"
 # HTTPS to Apple's TSS, key service and CDN, with rustls.
 ureq = "3.5.1"
+# Tells a certificate Apple's CDN answers with that isn't valid from an outage (download.rs): the
+# rustls ureq builds.
+rustls = { version = "0.23.46", default-features = false, features = ["std"] }
 uuid = { version = "1.29.2", features = ["v4"] }
 # The IPSW is a zip (ipsw.rs).
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2"] }
@@ -75,9 +78,22 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Ioctl",
 ] }
 
+# The CPU's SHA-256 instructions under aea-tools' SHA-256 (aea.rs): sha2 0.10, which aea-tools
+# links, builds its aarch64 backend only with `asm`. Its x86-64 backend takes the instructions by
+# itself.
+[target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
+sha2_010 = { package = "sha2", version = "0.10.9", features = ["asm"] }
+
 [dev-dependencies]
 # Writes the tests' synthetic IPSWs.
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2"] }
+# The download tests' HTTPS server, whose certificate no client trusts (download.rs), on the ring
+# provider ureq's rustls already builds.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+
+# compress256, whose code the test of sha2 0.10's asm feature reads (aea.rs).
+[target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dev-dependencies]
+sha2_010 = { package = "sha2", version = "0.10.9", features = ["asm", "compress"] }
 
 [profile.release]
 debug = "line-tables-only"

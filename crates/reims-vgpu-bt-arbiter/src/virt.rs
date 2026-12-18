@@ -27,8 +27,13 @@
 //! requests'), so a test sees which identity went out. Resolvable private addresses are made by a
 //! stand-in for the specification's hash (enough to tell identities apart, not to resolve them).
 //!
+//! Beside its LE, it is a BR/EDR controller ([`bredr`]): classic peers on the air, which it
+//! pages and which page it, which answer its inquiries and pair with it, each keeping one link
+//! key per remote address.
+//!
 //! Time is the test's: each [`Virt::tick`] is one round of the radio, in which scans report,
-//! pending creates connect to present peers, and held ACL packets complete.
+//! pending creates connect to present peers, pages and inquiries go on, and held ACL packets
+//! complete (a classic peer that takes a set number a round leaves the rest held).
 //!
 //! Tier 2 runs the same controller as the radio behind a real kernel's controller, under the
 //! kernel's own stack ([`crate::tier2`]): with [`Caps::kernel`] it also answers the commands that
@@ -162,6 +167,13 @@ pub enum Frame {
         /// The peer's address.
         peer: [u8; 6],
     },
+    /// A BR/EDR page to `to`, from `from`: the controller's own, or a classic peer's to it.
+    Page {
+        /// The pager's address.
+        from: [u8; 6],
+        /// The paged device's address.
+        to: [u8; 6],
+    },
 }
 
 /// A virtual peer on the air.
@@ -220,6 +232,8 @@ impl Peer {
 pub struct Air {
     /// The peers.
     pub peers: Vec<Peer>,
+    /// The classic (BR/EDR) peers.
+    pub classic: Vec<bredr::Classic>,
     /// The controller's frames, oldest first.
     pub log: Vec<Frame>,
 }
@@ -316,6 +330,11 @@ pub struct Virt {
     /// payload (the L2CAP frame), where it answers a kernel's stack ([`Caps::kernel`]): its
     /// caller takes them as they come.
     pub data: VecDeque<(u16, Vec<u8>)>,
+    /// Its BR/EDR state ([`bredr`]).
+    bredr: bredr::Bredr,
+    /// The SCO data its peers received, oldest first, each with its synchronous link's handle
+    /// and the payload: its caller takes them as they come.
+    pub sco_data: VecDeque<(u16, Vec<u8>)>,
 }
 
 impl Virt {
@@ -354,6 +373,8 @@ impl Virt {
             later: Vec::new(),
             unknown: BTreeSet::new(),
             data: VecDeque::new(),
+            bredr: bredr::Bredr::default(),
+            sco_data: VecDeque::new(),
         }
     }
 
@@ -369,6 +390,7 @@ impl Virt {
                 Split::Packet { kind, bytes } => match kind {
                     hci::COMMAND => self.command(Command::parse(&bytes)),
                     hci::ACL => self.acl(&bytes),
+                    hci::SCO => self.sco(&bytes),
                     h4::DRV => self.driver(&bytes),
                     k => self
                         .violations
@@ -387,10 +409,12 @@ impl Virt {
     }
 
     /// One round of the radio: what was answered for later comes now, scans report, a pending
-    /// create connects to a present peer, and held ACL packets complete.
+    /// create connects to a present peer, a page and an inquiry go on, and held ACL packets
+    /// complete.
     pub fn tick(&mut self) {
         let later = std::mem::take(&mut self.later);
         self.out.extend(later);
+        self.classic_round();
         if self.scanning {
             self.scan_round();
         }
@@ -398,13 +422,26 @@ impl Virt {
             self.try_connect(create);
         }
         if !self.held.is_empty() {
+            // A classic peer that takes a set number of packets a round leaves the rest held.
             let held = std::mem::take(&mut self.held);
-            let mut params = vec![u8::try_from(held.len()).unwrap_or(u8::MAX)];
+            let mut completed = Vec::new();
             for (handle, n) in held {
-                params.extend_from_slice(&handle.to_le_bytes());
-                params.extend_from_slice(&n.to_le_bytes());
+                let now = self.classic_rate(handle).map_or(n, |rate| n.min(rate));
+                if n > now {
+                    self.held.insert(handle, n.saturating_sub(now));
+                }
+                if now > 0 {
+                    completed.push((handle, now));
+                }
             }
-            self.event(hci::NUMBER_OF_COMPLETED_PACKETS, &params);
+            if !completed.is_empty() {
+                let mut params = vec![u8::try_from(completed.len()).unwrap_or(u8::MAX)];
+                for (handle, n) in completed {
+                    params.extend_from_slice(&handle.to_le_bytes());
+                    params.extend_from_slice(&n.to_le_bytes());
+                }
+                self.event(hci::NUMBER_OF_COMPLETED_PACKETS, &params);
+            }
         }
     }
 
@@ -462,13 +499,14 @@ impl Virt {
     }
 
     /// The peer on link `handle` sends `payload`, an L2CAP frame, in one ACL packet that starts
-    /// it (packet boundary 0b10, first automatically flushable): false where no link has the
-    /// handle or the payload is longer than a packet's length field.
+    /// it (packet boundary 0b10, first automatically flushable): false where no ACL link has the
+    /// handle (a synchronous link's carries no ACL data) or the payload is longer than a packet's
+    /// length field.
     pub fn peer_sends(&mut self, handle: u16, payload: &[u8]) -> bool {
         let Ok(len) = u16::try_from(payload.len()) else {
             return false;
         };
-        if !self.links.contains_key(&handle) {
+        if !self.links.contains_key(&handle) || self.bredr.is_sync(handle) {
             return false;
         }
         let mut p = Vec::with_capacity(payload.len().saturating_add(4));
@@ -484,8 +522,9 @@ impl Virt {
         self.held.get(&handle).copied().unwrap_or(0)
     }
 
-    /// The link `handle` ends from the peer's side.
+    /// The link `handle` ends from the peer's side, after its synchronous links.
     pub fn peer_disconnects(&mut self, handle: u16) {
+        self.syncs_end(handle, 0x13, true);
         if self.links.remove(&handle).is_some() {
             let [lo, hi] = handle.to_le_bytes();
             self.event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x13]);
@@ -657,11 +696,26 @@ impl Virt {
                 .push(format!("ACL to R on no link {handle:#06x}"));
             return;
         }
+        if self.bredr.is_sync(handle) {
+            let v = format!("ACL to R on synchronous link {handle:#06x}");
+            self.violations.push(v);
+            return;
+        }
         let n = self.held.entry(handle).or_insert(0);
         *n = n.saturating_add(1);
-        let held: usize = self.held.values().map(|n| usize::from(*n)).sum();
+        // LE's own pool, where it has one, holds its LE links' packets; the BR/EDR pool holds
+        // its classic links', and its LE links' too where LE shares it.
+        let shared = self.caps.le_buffers.1 == 0;
+        let classic = self.is_classic(handle);
+        let bredr = &self.bredr;
+        let held: usize = self
+            .held
+            .iter()
+            .filter(|(h, _)| shared || bredr.has(**h) == classic)
+            .map(|(_, n)| usize::from(*n))
+            .sum();
         self.most_held = self.most_held.max(held);
-        let buffers = if self.caps.le_buffers.1 == 0 {
+        let buffers = if shared || classic {
             usize::from(self.caps.acl_buffers.1)
         } else {
             usize::from(self.caps.le_buffers.1)
@@ -712,7 +766,8 @@ impl Virt {
                 self.out = out;
                 self.complete(op, &[0]);
             }
-            0x0c01 | 0x0c63 | 0x0c6d | 0x0c7a | 0x0c56 | 0x202e | 0x204e | 0x2024 | 0x2031 => {
+            _ if bredr::takes(op) => self.classic_command(op, p),
+            0x0c01 | 0x0c63 | 0x0c6d | 0x202e | 0x204e | 0x2024 | 0x2031 => {
                 self.complete(op, &[0]);
             }
             0x1001 => {
@@ -1075,6 +1130,7 @@ impl Virt {
                     return;
                 }
                 self.status(op, 0);
+                self.syncs_end(handle, 0x16, false);
                 let [lo, hi] = handle.to_le_bytes();
                 self.later
                     .push(h4::event(hci::DISCONNECTION_COMPLETE, &[0, lo, hi, 0x16]));
@@ -1394,6 +1450,7 @@ pub fn rpa(irk: &[u8; 16]) -> [u8; 6] {
     a
 }
 
+pub mod bredr;
 pub mod kernel;
 
 #[cfg(test)]

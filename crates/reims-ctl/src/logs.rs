@@ -3,14 +3,22 @@
 //! report. A running VM's library is asked first for its degradation counts as they are then,
 //! twice, [`PACING_SPAN`] apart, before anything else of the report runs on the host
 //! ([`ask_pacing`]), so its QEMU log in the zip ends with them, its build, and its pacing line over
-//! those 10 s: what limits a slow app (docs/conventions.md, "The pacing line"). A stopped VM's
-//! state.txt says why it stopped, and whether the counts its log holds are as of the run's end
-//! ([`stopped_state`]): a QEMU killed or crashed wrote none at its end. system.txt's head
-//! names reims-ctl's build, the library's as the VM's QEMU log names it, and the install's, and
-//! says so where they differ ([`builds`]). On a Windows host, display-resets.txt holds Windows'
-//! own record of display driver resets around the VM's last run ([`resets`]).
+//! those 10 s: what limits a slow app (docs/conventions.md, "The pacing line"). state.txt says
+//! so only where those lines are in the log after the asks. A running VM whose QEMU reims-ctl start
+//! did not start, as a script an older reims-ctl command wrote or a QEMU run by hand starts one,
+//! has the log of an earlier start, and its library writes its lines to that QEMU's output:
+//! state.txt and system.txt say so ([`run`]). A stopped VM's state.txt says why it stopped, and
+//! whether the counts its log holds are as of the run's end ([`stopped_state`]): a QEMU killed or
+//! crashed wrote none at its end. system.txt's head names reims-ctl's build, the VM's library's (as
+//! its QEMU log names it, or the running QEMU's program where reims-ctl start did not start it),
+//! and the install's, and says so where they differ ([`builds`]), and its guest section the macOS
+//! version the VM's disk names ([`guest_macos`]). On a Linux host, system.txt sets a running VM's
+//! QEMU command line against what reims-ctl start would run now, flag by flag
+//! ([`command_section`]). On a Windows host, display-resets.txt holds Windows' own record of
+//! display driver resets around the VM's last run ([`resets`]).
 
 mod resets;
+mod run;
 
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os};
@@ -73,23 +81,22 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     // First, before vulkaninfo loads the host's GPU, and so before the logs are read: the
     // counts, the build and the pacing line of the 10 s between the two asks.
     let running = runtime::pid(vm);
-    let state = match running {
-        Some(p) => format!(
-            "running, pid {p}\n{}\n",
-            ask_pacing(&vm.qmp_socket(), PACING_SPAN, COUNTS_WAIT)
-        ),
-        None => stopped_state(&runtime::tail(&vm.qemu_log(), usize::MAX)),
-    };
+    let run = the_run(vm, PACING_SPAN, COUNTS_WAIT);
     let vulkaninfo = run_limited(Command::new("vulkaninfo"), VULKANINFO_LIMIT);
-    let library = read_tail(&vm.qemu_log(), LOG_CAP)
-        .ok()
-        .and_then(|log| library_build(&String::from_utf8_lossy(&log)));
+    let command = match &run.running {
+        Some(qemu) if host.os == Os::Linux => Some(command_section(vm, host, qemu)),
+        _ => None,
+    };
     let system = system_info(
         host,
         &runtime::warnings(vm, host),
         &vulkaninfo.end,
-        library.as_ref(),
+        &run.head,
+        &guest_macos(vm),
+        command.as_deref(),
     );
+    let mut state = run.state;
+    state.extend(aes_in_log(&runtime::tail(&vm.qemu_log(), usize::MAX)));
     zip.add(&format!("{prefix}/system.txt"), system.as_bytes())?;
     zip.add(
         &format!("{prefix}/vulkaninfo.txt"),
@@ -99,9 +106,12 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
         zip.add(&format!("{prefix}/vm.toml"), &t)?;
     }
     if let Ok(inv) = runtime::invocation_for_print(vm, host, false) {
+        // With the vCPUs the command gives a VM asking for more than this host has.
+        let cpus = crate::create::cpus_comment(vm.config.cpus, crate::create::host_cpus());
         zip.add(
             &format!("{prefix}/launch.sh"),
-            inv.shell_script(LAUNCH_COMMENT).as_bytes(),
+            inv.shell_script(&format!("{LAUNCH_COMMENT}{cpus}"))
+                .as_bytes(),
         )?;
     }
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
@@ -128,6 +138,120 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// What a report says of a VM's run ([`the_run`]): state.txt, and the head of system.txt's
+/// reims-ctl section, which names the builds ([`builds`]); and what it knows of the running QEMU,
+/// for a running VM.
+struct Run {
+    state: String,
+    head: String,
+    running: Option<run::Running>,
+}
+
+/// What a report says of `vm`'s run, made first, before anything else of the report runs on the
+/// host. For a running VM, which QEMU runs it ([`run::identify`]): where reims-ctl start did not
+/// start it, state.txt says so and the head names the library build of that QEMU's program and the
+/// last start's apart; and its library is asked for its counts twice, `span` apart, each ask
+/// waiting up to `wait` ([`ask_pacing`]). For a stopped VM, why it stopped ([`stopped_state`]).
+/// The head names the library build the VM's QEMU log names then, where it is the VM's.
+fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
+    let log = vm.qemu_log();
+    let install = crate::install::Install::load().ok().flatten();
+    let install = install.as_ref().map(|i| i.commit.as_str());
+    let in_log = || {
+        read_tail(&log, LOG_CAP)
+            .ok()
+            .and_then(|b| library_build(&String::from_utf8_lossy(&b)))
+    };
+    let Some(p) = runtime::pid(vm) else {
+        let state = stopped_state(&runtime::tail(&log, usize::MAX));
+        let head = builds(env!("REIMS_CTL_STAMP"), &Library::Log(in_log()), install);
+        return Run {
+            state,
+            head,
+            running: None,
+        };
+    };
+    let running = run::identify(vm, p);
+    let asked = ask_pacing(&vm.qmp_socket(), &log, span, wait);
+    let (state, library) = match running.says() {
+        None => (
+            format!("running, pid {p}\n{asked}\n"),
+            Library::Log(in_log()),
+        ),
+        Some(says) => (
+            format!("running, pid {p}\n{says}\n{asked}\n"),
+            Library::Running {
+                commit: running.exe.as_deref().and_then(run::install_commit),
+                exe: running.exe.clone(),
+                last: in_log(),
+                last_start: running.last_start.as_ref().map(|s| s.text.clone()),
+            },
+        ),
+    };
+    let head = builds(env!("REIMS_CTL_STAMP"), &library, install);
+    Run {
+        state,
+        head,
+        running: Some(running),
+    }
+}
+
+/// system.txt's section on the running QEMU's command line, on Linux: its flags against those of
+/// what reims-ctl start would run now ([`run::command_apart`]), as `start --headless` runs them
+/// where the start of `running` was headless.
+fn command_section(vm: &Vm, host: Host, running: &run::Running) -> String {
+    let headless = running.not_last.is_none() && runtime::started_headless(vm);
+    let now = runtime::invocation_for_print(vm, host, headless);
+    let now = now.as_ref().map_err(|e| format!("{e:#}"));
+    run::command_apart(crate::os::cmdline(running.pid).as_deref(), now)
+}
+
+/// How QEMU's warning goes, in the VM's QEMU log, where the guest's CPU asks for AES instructions
+/// and the host gives KVM none for it: `host doesn't support requested feature:
+/// CPUID[eax=01h].ECX.aes [bit 25]`.
+const QEMU_NO_AES: &str = "host doesn't support requested feature: CPUID[eax=01h].ECX.aes";
+
+/// state.txt's line where `log`, the VM's QEMU log, holds QEMU's warning that the host gave the
+/// guest no AES instructions ([`QEMU_NO_AES`]); None where it holds none.
+fn aes_in_log(log: &str) -> Option<String> {
+    let warned = log.lines().any(|l| l.contains(QEMU_NO_AES));
+    warned.then(|| {
+        format!(
+            "logs/qemu.log: QEMU gave the guest no AES instructions (AES-NI), as this host's CPU \
+             gives VMs none (\"{QEMU_NO_AES}\"): the guest does its encryption in software\n"
+        )
+    })
+}
+
+/// How system.txt's guest line starts where no source names the guest's macOS ([`guest_macos`]).
+const UNKNOWN_MACOS: &str = "guest macOS version: unknown";
+
+/// system.txt's guest line: each macOS release `vm`'s disk holds, read from the copy of
+/// SystemVersion.plist an install keeps on the disk's Preboot volume ([`crate::macos::on_disk`]),
+/// with where it comes from and how old it can be: it is as of the disk's last write, whose time
+/// it names. [`UNKNOWN_MACOS`] where the disk names none, with why.
+fn guest_macos(vm: &Vm) -> String {
+    let disk = vm.disk();
+    let found = match crate::macos::on_disk(&disk, vm.config.disk_format) {
+        Ok(found) => found,
+        Err(e) => return format!("{UNKNOWN_MACOS}: reims-ctl can't read its disk: {e:#}"),
+    };
+    if found.is_empty() {
+        return format!("{UNKNOWN_MACOS}: reims-ctl finds no macOS on its disk");
+    }
+    let releases: Vec<String> = found.iter().map(crate::macos::Macos::describe).collect();
+    let written = std::fs::metadata(&disk).and_then(|m| m.modified());
+    let written = match written.ok().and_then(run::micros) {
+        Some(t) => format!(", as of the disk's last write, {}", run::utc(t)),
+        None => String::new(),
+    };
+    format!(
+        "guest macOS version: {}, from the copy of SystemVersion.plist on its disk's Preboot \
+         volume{written}",
+        releases.join(" and ")
+    )
+}
+
 /// Asks the VM on QMP's `socket` to write its library's degradation counts into its QEMU log now
 /// (reims-graphics-pci's [`COUNTS_PROPERTY`]), with its build and, at an ask 2 to 60 s after
 /// another, its pacing line. A VM on VMware SVGA has no such property, and QMP says so. It waits
@@ -138,34 +262,86 @@ fn ask(socket: &Path, wait: Duration) -> Result<()> {
     qmp.execute("qom-set", Some(set)).map(drop)
 }
 
-/// [`ask`]s once: state.txt's line that says whether the library wrote its counts.
-fn ask_counts(socket: &Path, wait: Duration) -> String {
+/// How the lines start that an ask has the library write, each of which proves its lines reached
+/// the log: its build line, which every ask writes after the counts, and the counts line, which
+/// it writes where they changed (docs/conventions.md, "The pacing line"). The library writes them
+/// to its QEMU's stderr before QMP answers, so they are in the log at the answer where that is
+/// QEMU's stderr, and never where it is not, as for a QEMU reims-ctl start did not start.
+const ASK_LINES: [&str; 2] = ["reims-vgpu: build ", COUNTS_LINE];
+
+/// How the library's pacing line starts, which an ask 2 to 60 s after another writes.
+const PACING_LINE: &str = "reims-vgpu: pacing ";
+
+/// How long the file at `log` is now; 0 where there is none.
+fn log_len(log: &Path) -> u64 {
+    std::fs::metadata(log).map_or(0, |m| m.len())
+}
+
+/// What the file at `log` holds from byte `at` on, at most [`LOG_CAP`] bytes; from its start
+/// where it is shorter, as after a rotation.
+fn log_since(log: &Path, at: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(log) else {
+        return String::new();
+    };
+    let at = if log_len(log) < at { 0 } else { at };
+    let mut b = Vec::new();
+    if f.seek(SeekFrom::Start(at)).is_ok() {
+        let _ = f.take(LOG_CAP).read_to_end(&mut b);
+    }
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+/// state.txt's line that says whether an ask's lines reached the log, which holds `since` after
+/// the ask began ([`ASK_LINES`]).
+fn counts_said(since: &str) -> String {
+    if ASK_LINES.iter().any(|l| since.contains(l)) {
+        "degradation counts: the library wrote them into logs/qemu.log for this report, where it \
+         had counted any"
+            .to_string()
+    } else {
+        "degradation counts: asked for this report, but no line of the ask's is in \
+         logs/qemu.log after it: the library writes them to its QEMU's output (stderr)"
+            .to_string()
+    }
+}
+
+/// [`ask`]s once: state.txt's line that says whether the library wrote its counts into the QEMU
+/// log at `log`, as its lines there from byte `at` on tell ([`counts_said`]): `at` is where the
+/// log ended before the first of the report's asks.
+fn ask_counts(socket: &Path, log: &Path, at: u64, wait: Duration) -> String {
     match ask(socket, wait) {
-        Ok(()) => "degradation counts: the library wrote them into logs/qemu.log for this report, \
-                   where it had counted any"
-            .to_string(),
+        Ok(()) => counts_said(&log_since(log, at)),
         Err(e) => format!("degradation counts: not written for this report: {e:#}"),
     }
 }
 
 /// [`ask`]s twice, `apart` apart, so the library writes its pacing line over the span between
-/// the two at the second: state.txt's lines that say whether it did. Where the first ask fails,
-/// the second is not made.
-fn ask_pacing(socket: &Path, apart: Duration, wait: Duration) -> String {
-    let first = Instant::now();
+/// the two at the second: state.txt's lines that say whether the counts and the pacing line are
+/// in the QEMU log at `log` after the asks ([`counts_said`], [`PACING_LINE`]). Where the first
+/// ask fails, the second is not made.
+fn ask_pacing(socket: &Path, log: &Path, apart: Duration, wait: Duration) -> String {
+    let (first, at) = (Instant::now(), log_len(log));
     if let Err(e) = ask(socket, wait) {
         return format!("degradation counts: not written for this report: {e:#}");
     }
     std::thread::sleep(apart.saturating_sub(first.elapsed()));
-    let counts = ask_counts(socket, wait);
+    let second = log_len(log);
+    let counts = ask_counts(socket, log, at, wait);
     let pacing = if counts.contains("not written") {
         "pacing: not written for this report".to_string()
-    } else {
+    } else if log_since(log, second).contains(PACING_LINE) {
         format!(
             "pacing: the library wrote its line over the {} s between two asks into \
-             logs/qemu.log, where its build writes one",
+             logs/qemu.log",
             apart.as_secs()
         )
+    } else if counts.contains("the library wrote them") {
+        "pacing: no pacing line in logs/qemu.log after the second ask: the VM's library build \
+         writes none"
+            .to_string()
+    } else {
+        "pacing: not in logs/qemu.log, as the counts are not".to_string()
     };
     format!("{counts}\n{pacing}")
 }
@@ -238,18 +414,42 @@ fn commit_of(stamp: &str) -> Option<&str> {
     (!commit.is_empty() && commit != "unknown").then_some(commit)
 }
 
+/// The library build system.txt's head names ([`builds`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Library {
+    /// As the VM's QEMU log names it last: the VM's, where it is stopped or its running QEMU is
+    /// the last start's.
+    Log(Option<LibraryBuild>),
+    /// The running QEMU is not the last start's ([`run::identify`]): its own build, the commit
+    /// its program's install directory names where the host tells the program (Linux) and the
+    /// directory is one of scripts/install-ctl.sh's ([`run::install_commit`]); and the last
+    /// start's, as the log names it, with the start's time as its line writes it.
+    Running {
+        exe: Option<PathBuf>,
+        commit: Option<String>,
+        last: Option<LibraryBuild>,
+        last_start: Option<String>,
+    },
+}
+
 /// The head of system.txt's reims-ctl section: reims-ctl's build `ctl` (its stamp, `-dirty`
-/// where its checkout had local changes, `unknown` outside one), the VM's library's `library` as
-/// its QEMU log names it, with the metal2vulkan commit it was built on, and the commit of the
-/// install record, `install`, where there is one. Where the commits of those known differ (a
-/// short commit matching a long one it begins), a first line says so: a reims-ctl or a QEMU from
-/// another build than the install's is itself the answer to many reports.
-fn builds(ctl: &str, library: Option<&LibraryBuild>, install: Option<&str>) -> String {
+/// where its checkout had local changes, `unknown` outside one), the VM's library's `library`
+/// ([`Library`]), with the metal2vulkan commit it was built on where its QEMU log names it, and
+/// the commit of the install record, `install`, where there is one. Where the commits of those
+/// known differ (a short commit matching a long one it begins), a first line says so: a reims-ctl
+/// or a QEMU from another build than the install's is itself the answer to many reports. A
+/// running QEMU reims-ctl start did not start has its own build named, and the last start's,
+/// from the log, apart: that build is not the VM's.
+fn builds(ctl: &str, library: &Library, install: Option<&str>) -> String {
+    let vms = match library {
+        Library::Log(l) => l.as_ref().map(|l| l.commit.as_str()),
+        Library::Running { commit, .. } => commit.as_deref(),
+    };
     let mut known: Vec<(&str, &str)> = Vec::new();
     if let Some(c) = commit_of(ctl) {
         known.push(("reims-ctl", c));
     }
-    if let Some(c) = library.and_then(|l| commit_of(&l.commit)) {
+    if let Some(c) = vms.and_then(commit_of) {
         known.push(("the VM's library", c));
     }
     if let Some(c) = install.and_then(commit_of) {
@@ -266,7 +466,7 @@ fn builds(ctl: &str, library: Option<&LibraryBuild>, install: Option<&str>) -> S
     }
     s.push_str(&format!("build {ctl}\n"));
     match library {
-        Some(l) => s.push_str(&format!(
+        Library::Log(Some(l)) => s.push_str(&format!(
             "library build {} on metal2vulkan {} ({})\n",
             l.commit,
             l.pin,
@@ -276,7 +476,39 @@ fn builds(ctl: &str, library: Option<&LibraryBuild>, install: Option<&str>) -> S
                 "the VM's last start, in logs/qemu.log"
             }
         )),
-        None => s.push_str("library build: not in logs/qemu.log\n"),
+        Library::Log(None) => s.push_str("library build: not in logs/qemu.log\n"),
+        Library::Running {
+            exe,
+            commit,
+            last,
+            last_start,
+        } => {
+            s.push_str(&match (commit, exe) {
+                (Some(c), Some(exe)) => format!(
+                    "library build {c} (the running QEMU's, as its program's directory names it: \
+                     {})\n",
+                    exe.display()
+                ),
+                (_, Some(exe)) => format!(
+                    "library build: not named by the running QEMU's program, {}\n",
+                    exe.display()
+                ),
+                (_, None) => "library build: the running QEMU's is not known: reims-ctl start \
+                              did not start it, so logs/qemu.log does not name it\n"
+                    .to_string(),
+            });
+            let of = last_start
+                .as_ref()
+                .map(|t| format!(" of {t}"))
+                .unwrap_or_default();
+            s.push_str(&match last {
+                Some(l) => format!(
+                    "the last start's library build {} on metal2vulkan {}, in logs/qemu.log{of}\n",
+                    l.commit, l.pin
+                ),
+                None => format!("the last start's library build: not in logs/qemu.log{of}\n"),
+            });
+        }
     }
     s
 }
@@ -536,13 +768,17 @@ fn vulkan_gpus(gpus: &[GpuInfo]) -> String {
 /// What the host is: the parts a report about a guest's graphics needs.
 /// What the host is, and `warnings`, the ones reims-ctl gives the VM as the report is made: what
 /// its user was shown. `vulkaninfo` is how the run of vulkaninfo's whole report ended
-/// ([`vulkan_summary`]); `library` the VM's library's build as its QEMU log names it. The head
-/// names the builds and says where they differ ([`builds`]).
+/// ([`vulkan_summary`]); `head` the builds, which the reims-ctl section starts with: it names
+/// them and says where they differ ([`builds`], [`the_run`]). `guest` is the guest's macOS
+/// version ([`guest_macos`]); `command` the running QEMU's command line set against start's, on
+/// Linux ([`command_section`]).
 fn system_info(
     host: Host,
     warnings: &[String],
     vulkaninfo: &End,
-    library: Option<&LibraryBuild>,
+    head: &str,
+    guest: &str,
+    command: Option<&str>,
 ) -> String {
     let (install, unread) = match crate::install::Install::load() {
         Ok(install) => (install, None),
@@ -554,16 +790,9 @@ fn system_info(
     };
     section(
         "reims-ctl",
-        format!(
-            "version {}\n{}host {host}",
-            env!("REIMS_CTL_VERSION"),
-            builds(
-                env!("REIMS_CTL_STAMP"),
-                library,
-                install.as_ref().map(|i| i.commit.as_str())
-            )
-        ),
+        format!("version {}\n{head}host {host}", env!("REIMS_CTL_VERSION")),
     );
+    section("guest", guest.into());
     section("warnings", warnings_list(warnings));
     if let Some(why) = unread {
         section("install", why);
@@ -592,6 +821,9 @@ fn system_info(
                 crate::install::audio_backends(&q).join(", ")
             ),
         );
+    }
+    if let Some(command) = command {
+        section("the running QEMU's command", command.into());
     }
     section("uname", run("uname", &["-a"]));
     match host.os {
@@ -806,6 +1038,18 @@ mod tests {
     /// command but qmp_capabilities, whole. It serves one connection at a time, as QEMU's
     /// monitor does, and notes each accept, write, read and connection's end, timed from `t0`.
     fn fake_qmp(sock: &Path, answer: &'static str, t0: Instant) -> Fake {
+        fake_qmp_writing(sock, answer, t0, None)
+    }
+
+    /// [`fake_qmp`], which before each answer but qmp_capabilities's appends `writes`' text to
+    /// its file, where it has one: as a QEMU's library writes its lines to its stderr, the VM's
+    /// log, before QMP answers an ask.
+    fn fake_qmp_writing(
+        sock: &Path,
+        answer: &'static str,
+        t0: Instant,
+        writes: Option<(PathBuf, &'static str)>,
+    ) -> Fake {
         use crate::qmp::trace::outcome;
         use std::io::BufRead;
         let listener = crate::os::UnixListener::bind(sock).unwrap();
@@ -858,6 +1102,14 @@ mod tests {
                         "{\"return\": {}}"
                     } else {
                         record.lock().unwrap().push(v);
+                        if let Some((log, text)) = &writes {
+                            let mut f = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(log)
+                                .unwrap();
+                            f.write_all(text.as_bytes()).unwrap();
+                        }
                         answer
                     };
                     let wrote = conn.write_all(format!("{reply}\n").as_bytes());
@@ -932,9 +1184,17 @@ mod tests {
         assert_eq!(stopped_state(""), "stopped\n");
     }
 
+    /// The lines a QEMU's library writes to its stderr, the VM's log, at an ask: its counts,
+    /// where they changed, and its build.
+    const ASKED: &str = "2026-12-16T09:00:00.000000Z reims-vgpu: degradation counts: rt-refused-x \
+                         2\n2026-12-16T09:00:00.000001Z reims-vgpu: build 41f0bba449cc on \
+                         metal2vulkan 0b0ac58eb0f6\n";
+
     /// A running VM is asked to write its library's degradation counts with a qom-set of its
-    /// display device's x-write-counts property, and state.txt's line says whether it did: a
-    /// refusal, as a VM on VMware SVGA answers, and a socket nothing listens on say why not
+    /// display device's x-write-counts property, and state.txt's line says whether it did: where
+    /// the ask's lines are in its log after it; that they are not, where QMP answered and the
+    /// library wrote nothing there, as for a QEMU whose output goes elsewhere; and why not, for a
+    /// refusal, as a VM on VMware SVGA answers, and a socket nothing listens on
     #[test]
     fn a_running_vm_is_asked_to_write_its_counts() {
         let env = crate::testenv::Env::new("report-counts");
@@ -949,16 +1209,21 @@ mod tests {
             let _ = std::fs::remove_file(&s);
             s
         };
-        let (written, refused) = (socket("written"), socket("refused"));
-        let t0 = Instant::now();
-        let asked = fake_qmp(&written, "{\"return\": {}}", t0).asked;
+        let (written, refused, silent) = (socket("written"), socket("refused"), socket("silent"));
+        let log = env.root.join("qemu.log");
+        std::fs::write(&log, "a start's head\n").unwrap();
+        let (t0, ok) = (Instant::now(), "{\"return\": {}}");
+        let asked = fake_qmp_writing(&written, ok, t0, Some((log.clone(), ASKED))).asked;
         let no = "{\"error\": {\"class\": \"GenericError\", \
                   \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
         let _ = fake_qmp(&refused, no, t0);
-        let wrote = ask_counts(&written, ANSWERED);
-        let not = ask_counts(&refused, ANSWERED);
-        let none = ask_counts(&socket("none"), ANSWERED);
-        for s in [&written, &refused] {
+        let _ = fake_qmp(&silent, ok, t0);
+        let wrote = ask_counts(&written, &log, log_len(&log), ANSWERED);
+        // The log holds the first ask's lines now, before where the next ask reads from.
+        let elsewhere = ask_counts(&silent, &log, log_len(&log), ANSWERED);
+        let not = ask_counts(&refused, &log, log_len(&log), ANSWERED);
+        let none = ask_counts(&socket("none"), &log, log_len(&log), ANSWERED);
+        for s in [&written, &refused, &silent] {
             let _ = std::fs::remove_file(s);
         }
         let set = json!({
@@ -976,6 +1241,11 @@ mod tests {
              it had counted any"
         );
         assert_eq!(
+            elsewhere,
+            "degradation counts: asked for this report, but no line of the ask's is in \
+             logs/qemu.log after it: the library writes them to its QEMU's output (stderr)"
+        );
+        assert_eq!(
             not,
             "degradation counts: not written for this report: QMP qom-set: Property \
              'vmware-svga.x-write-counts' not found"
@@ -987,7 +1257,9 @@ mod tests {
     }
 
     /// A running VM is asked twice, the span apart, so its library writes its pacing line over
-    /// the span at the second ask; a VM whose first ask fails is asked no more.
+    /// the span at the second ask, which state.txt says where the line is in its log; a library
+    /// that writes no pacing line, of an older build, is said to write none; a VM whose first ask
+    /// fails is asked no more.
     #[test]
     fn a_running_vm_is_asked_twice_for_its_pacing() {
         let env = crate::testenv::Env::new("report-pacing");
@@ -1000,21 +1272,27 @@ mod tests {
             let _ = std::fs::remove_file(&s);
             s
         };
-        let (written, refused) = (socket("written"), socket("refused"));
+        let (written, refused, older) = (socket("written"), socket("refused"), socket("older"));
+        let (log, older_log) = (env.root.join("qemu.log"), env.root.join("older.log"));
         // Where an ask fails, the failure prints both sides' steps on each socket.
         let t0 = Instant::now();
         crate::qmp::trace::follow(&written, t0);
         crate::qmp::trace::follow(&refused, t0);
-        let asked = fake_qmp(&written, "{\"return\": {}}", t0);
+        let paced = "2026-12-16T09:00:00.3Z reims-vgpu: pacing over 0.3 s: presents 60.0/s\n";
+        let lines: &'static str = format!("{ASKED}{paced}").leak();
+        let ok = "{\"return\": {}}";
+        let asked = fake_qmp_writing(&written, ok, t0, Some((log.clone(), lines)));
         let no = "{\"error\": {\"class\": \"GenericError\", \
                   \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
         let refusals = fake_qmp(&refused, no, t0);
+        let _ = fake_qmp_writing(&older, ok, t0, Some((older_log.clone(), ASKED)));
         let apart = Duration::from_millis(300);
         let started = Instant::now();
-        let wrote = ask_pacing(&written, apart, ANSWERED);
+        let wrote = ask_pacing(&written, &log, apart, ANSWERED);
         let first_took = started.elapsed();
-        let not = ask_pacing(&refused, apart, ANSWERED);
-        for s in [&written, &refused] {
+        let unpaced = ask_pacing(&older, &older_log, apart, ANSWERED);
+        let not = ask_pacing(&refused, &log, apart, ANSWERED);
+        for s in [&written, &refused, &older] {
             let _ = std::fs::remove_file(s);
         }
         let steps = record(&[
@@ -1027,7 +1305,14 @@ mod tests {
             wrote,
             "degradation counts: the library wrote them into logs/qemu.log for this report, where \
              it had counted any\npacing: the library wrote its line over the 0 s between two asks \
-             into logs/qemu.log, where its build writes one",
+             into logs/qemu.log",
+            "{steps}"
+        );
+        assert_eq!(
+            unpaced,
+            "degradation counts: the library wrote them into logs/qemu.log for this report, where \
+             it had counted any\npacing: no pacing line in logs/qemu.log after the second ask: the \
+             VM's library build writes none",
             "{steps}"
         );
         assert_eq!(
@@ -1038,6 +1323,76 @@ mod tests {
         );
         assert_eq!(asked.asked.lock().unwrap().len(), 2, "{steps}");
         assert_eq!(refusals.asked.lock().unwrap().len(), 1, "{steps}");
+    }
+
+    /// A VM in `env`'s directory, `vm`, on reims-vgpu's device, whose logs/qemu.log holds `log`.
+    fn vm_logging(env: &crate::testenv::Env, log: &str) -> Vm {
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::write(
+            dir.join(crate::vm::CONFIG_FILE),
+            r#"
+            name = "t"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.img"
+            disk_format = "raw"
+            [q35]
+            opencore = "opencore.img"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            "#,
+        )
+        .unwrap();
+        let vm = Vm::load(&dir).unwrap();
+        std::fs::write(vm.qemu_log(), log).unwrap();
+        vm
+    }
+
+    /// A running QEMU that reims-ctl start did not start, as a script an older reims-ctl command
+    /// wrote or a QEMU run by hand starts one: its pid file is newer than logs/qemu.log's last
+    /// start, which names an older build, and its output goes elsewhere, so an ask's lines never
+    /// reach the log. The report says it was not started by reims-ctl start, names the log's start
+    /// and its build as the last start's, and does not say the library wrote its counts into the
+    /// log.
+    #[test]
+    fn a_qemu_reims_ctl_start_did_not_start_is_said_to_be_so() {
+        let env = crate::testenv::Env::new("report-not-started");
+        let vm = vm_logging(
+            &env,
+            "reims-ctl 0.1.0 started t at 2026-12-06 22:00:21 +0000\n#!/bin/sh\n\
+             exec qemu-system-x86_64 \\\n  -name t\n----\n\
+             reims-vgpu WARN reims_vgpu_vulkan::rt_platform::device: reims-vgpu d6d41e8aaaaa on \
+             metal2vulkan 0b0ac58eb0f6; rt's Shared memory: type 2, HOST_VISIBLE\n",
+        );
+        let mut qemu = crate::runtime::test_qemu(&vm.pidfile(), 30);
+        let socket = vm.qmp_socket_made();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let _ = fake_qmp(&socket, "{\"return\": {}}", Instant::now());
+        let run = the_run(&vm, Duration::from_millis(300), ANSWERED);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let _ = std::fs::remove_file(&socket);
+        let (state, head) = (&run.state, &run.head);
+        let said = format!("state.txt:\n{state}\nhead:\n{head}");
+        let pid = qemu.id();
+        let starts = format!("running, pid {pid}\n");
+        assert!(state.starts_with(&starts), "{said}");
+        let this = format!("this QEMU, pid {pid}, started at ");
+        assert!(state.contains(&this), "{said}");
+        let not_started = "was not started by reims-ctl start; logs/qemu.log is the start of \
+                           2026-12-06 22:00:21 +0000";
+        assert!(state.contains(not_started), "{said}");
+        let claim = "into logs/qemu.log for this report";
+        assert!(!state.contains(claim), "{said}");
+        let first = |s: &str| head.lines().any(|l| l.starts_with(s));
+        assert!(!first("library build d6d41e8aaaaa"), "{said}");
+        assert!(!head.contains("the VM's library d6d41e8aaaaa"), "{said}");
+        let last = "the last start's library build d6d41e8aaaaa on metal2vulkan 0b0ac58eb0f6, in \
+                    logs/qemu.log of 2026-12-06 22:00:21 +0000";
+        assert!(head.contains(last), "{said}");
     }
 
     /// The library's build is the last a QEMU log names: a report's ask's line, or the line its
@@ -1086,7 +1441,7 @@ mod tests {
         let long = "41f0bba449c1e1f1b2e5d3c4a5b6c7d8e9f00112";
         // Stamped: one commit, long and short.
         assert_eq!(
-            builds(long, Some(&library(long)), Some("41f0bba449")),
+            builds(long, &Library::Log(Some(library(long))), Some("41f0bba449")),
             format!(
                 "build {long}\nlibrary build {long} on metal2vulkan \
                  0b0ac58eb0f69ed3b37007fbdf3b135a46f90699 (the running VM's, at this report's \
@@ -1095,13 +1450,21 @@ mod tests {
         );
         // Dirty: the same commit, so no line says they differ.
         let dirty = format!("{long}-dirty");
-        let head = builds(&dirty, Some(&library(&dirty)), Some("41f0bba449"));
+        let head = builds(
+            &dirty,
+            &Library::Log(Some(library(&dirty))),
+            Some("41f0bba449"),
+        );
         assert!(head.starts_with(&format!("build {dirty}\n")), "{head}");
         // Unknown: a build outside a checkout is compared with nothing.
-        let head = builds("unknown", None, Some("3731afd9b1"));
+        let head = builds("unknown", &Library::Log(None), Some("3731afd9b1"));
         assert_eq!(head, "build unknown\nlibrary build: not in logs/qemu.log\n");
         // Mismatch: the VM's library is another commit's.
-        let head = builds(long, Some(&library("3731afd9b1aa")), Some("41f0bba449"));
+        let head = builds(
+            long,
+            &Library::Log(Some(library("3731afd9b1aa"))),
+            Some("41f0bba449"),
+        );
         assert!(
             head.starts_with(&format!(
                 "builds differ: reims-ctl {long}, the VM's library 3731afd9b1aa, the install \
@@ -1109,8 +1472,62 @@ mod tests {
             )),
             "{head}"
         );
-        let head = builds(long, None, Some("3731afd9b1"));
+        let head = builds(long, &Library::Log(None), Some("3731afd9b1"));
         assert!(head.starts_with("builds differ: reims-ctl"), "{head}");
+    }
+
+    /// Where reims-ctl start did not start the running QEMU, system.txt's head names that QEMU's
+    /// library by its program's install directory, compares that with the other builds, and names
+    /// the log's build and start apart, as the last start's; with no program or commit known, it
+    /// says so.
+    #[test]
+    fn the_head_names_a_qemu_reims_ctl_start_did_not_start_apart_from_the_log() {
+        let last = LibraryBuild {
+            commit: "d6d41e8aaaaa".into(),
+            pin: "0b0ac58eb0f6".into(),
+            asked: false,
+        };
+        let exe = "/h/.local/share/reims-ctl/qemu/20261215-101010-abc1234/bin/qemu-system-x86_64";
+        let running = |exe: Option<&str>, commit: Option<&str>| Library::Running {
+            exe: exe.map(PathBuf::from),
+            commit: commit.map(String::from),
+            last: Some(last.clone()),
+            last_start: Some("2026-12-06 22:00:21 +0000".into()),
+        };
+        assert_eq!(
+            builds("abc1234", &running(Some(exe), Some("abc1234")), None),
+            format!(
+                "build abc1234\nlibrary build abc1234 (the running QEMU's, as its program's \
+                 directory names it: {exe})\nthe last start's library build d6d41e8aaaaa on \
+                 metal2vulkan 0b0ac58eb0f6, in logs/qemu.log of 2026-12-06 22:00:21 +0000\n"
+            )
+        );
+        let head = builds("41f0bba449", &running(Some(exe), Some("abc1234")), None);
+        assert!(
+            head.starts_with(
+                "builds differ: reims-ctl 41f0bba449, the VM's library abc1234\nbuild 41f0bba449\n"
+            ),
+            "{head}"
+        );
+        let elsewhere = running(Some("/usr/bin/qemu-system-x86_64"), None);
+        assert_eq!(
+            builds("unknown", &elsewhere, None),
+            "build unknown\nlibrary build: not named by the running QEMU's program, \
+             /usr/bin/qemu-system-x86_64\nthe last start's library build d6d41e8aaaaa on \
+             metal2vulkan 0b0ac58eb0f6, in logs/qemu.log of 2026-12-06 22:00:21 +0000\n"
+        );
+        let unknown = Library::Running {
+            exe: None,
+            commit: None,
+            last: None,
+            last_start: None,
+        };
+        assert_eq!(
+            builds("unknown", &unknown, None),
+            "build unknown\nlibrary build: the running QEMU's is not known: reims-ctl start did \
+             not start it, so logs/qemu.log does not name it\nthe last start's library build: not \
+             in logs/qemu.log\n"
+        );
     }
 
     /// system.txt's Vulkan GPUs: each GPU's label, IDs and manifest on a line, and below it its
@@ -1264,6 +1681,49 @@ mod tests {
             vulkan_summary(&run.end),
             "vulkaninfo is not installed on this host"
         );
+    }
+
+    /// state.txt says so where the VM's QEMU log holds QEMU's warning that the host gave the guest
+    /// no AES instructions, and says nothing of it where the log holds none.
+    #[test]
+    fn qemu_s_word_that_the_host_gave_no_aes_is_in_the_state() {
+        let warned = "qemu-system-x86_64: warning: host doesn't support requested feature: \
+                      CPUID[eax=01h].ECX.aes [bit 25]\n";
+        let log = format!("reims-ctl 0.1.0 started t at now\n----\n{warned}qemu: up\n");
+        assert_eq!(
+            aes_in_log(&log).unwrap_or_default(),
+            "logs/qemu.log: QEMU gave the guest no AES instructions (AES-NI), as this host's CPU \
+             gives VMs none (\"host doesn't support requested feature: CPUID[eax=01h].ECX.aes\"): \
+             the guest does its encryption in software\n"
+        );
+        let quiet = "reims-ctl 0.1.0 started t at now\n----\nqemu: up\n";
+        assert_eq!(aes_in_log(quiet), None);
+    }
+
+    /// system.txt's guest line names the macOS release the VM's disk holds, read from the copy
+    /// of SystemVersion.plist on its Preboot volume, and the time of the disk's last write it is
+    /// as of; a disk reims-ctl can't read, or one holding no macOS, gives "guest macOS version:
+    /// unknown" and why.
+    #[test]
+    fn the_report_names_the_guest_s_macos_version_and_its_source() {
+        let env = crate::testenv::Env::new("report-guest-macos");
+        let vm = vm_logging(&env, "");
+        let unread = guest_macos(&vm);
+        let cant = "guest macOS version: unknown: reims-ctl can't read its disk";
+        assert!(unread.starts_with(cant), "{unread}");
+        let disk = vm.disk();
+        crate::macos::tests::macos_disk(&disk, "26.7.2", "25G332");
+        let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_594_421);
+        let file = std::fs::File::options().write(true).open(&disk).unwrap();
+        file.set_modified(at).unwrap();
+        assert_eq!(
+            guest_macos(&vm),
+            "guest macOS version: 26.7.2 (25G332), from the copy of SystemVersion.plist on its \
+             disk's Preboot volume, as of the disk's last write, 2026-12-06 22:00:21 +0000"
+        );
+        std::fs::write(&disk, vec![0u8; 1 << 16]).unwrap();
+        let none = "guest macOS version: unknown: reims-ctl finds no macOS on its disk";
+        assert_eq!(guest_macos(&vm), none);
     }
 
     #[test]

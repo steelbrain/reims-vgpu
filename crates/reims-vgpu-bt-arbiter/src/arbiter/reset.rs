@@ -5,20 +5,26 @@
 //! hears:
 //! - its links end: each is disconnected with reason 0x15, as for a device powering off
 //!   (volume 1, part F), and is forgotten: R's events and data for it go to neither stack, and
-//!   its Disconnection Complete frees it; the host's synchronous links go so too, before the
-//!   ACL links they ride on ([`crate::sco`]). Its packets still on R count against the stack's
-//!   share until R frees them, so the stack's packets past its room meanwhile are held, in
-//!   order, and its packets held before go ([`crate::buffers`]);
+//!   its Disconnection Complete frees it; its synchronous links go so too, before the ACL
+//!   links they ride on, and R's synchronous requests that went to it end ([`crate::sco`]).
+//!   Its packets still on R count against the stack's share until R frees them, so the
+//!   stack's packets past its room meanwhile are held, in order, and its packets held before
+//!   go ([`crate::buffers`]);
 //! - its create that waits here ends; one on R is cancelled, and its completion goes to
 //!   neither stack, a link it made being forgotten;
-//! - the host's classic Create Connection that R took and has not completed is cancelled
-//!   ([`Arbiter::classic_effects`]), and its completion goes to neither stack, a link it made
-//!   being forgotten;
+//! - its classic Create Connection still waiting here ends, and one R took and has not
+//!   completed is cancelled ([`super::classic`]), its completion going to neither stack, a link
+//!   it made being forgotten;
 //! - its scan stops; its advertising sets stop and are removed, and the host's legacy
 //!   advertising stops; its entries leave R's filter accept list and resolving list; its
 //!   address resolution goes off; its LE event mask is the default again;
-//! - for the host alone, which owns BR/EDR: page and inquiry scan go off, the event filter is
-//!   cleared, and an inquiry or periodic inquiry ends.
+//! - what it wrote of BR/EDR's single-valued state goes, and R's is made again from the other
+//!   stack's ([`super::bredr_state`]);
+//! - its inquiry, periodic inquiry and remote name requests end, and R's inquiry stops where it
+//!   served that stack alone ([`super::inquiry`]);
+//! - for the host alone, which owns the rest of BR/EDR: page and inquiry scan go off, the event
+//!   filter is cleared, and its Inquiry Cancel and Exit Periodic Inquiry Mode go as commands of
+//!   its own, reaching R where R inquires for no one else.
 //!
 //! Nothing goes to the stack meanwhile, and its Reset is then answered with Command Complete. A
 //! link R makes for the stack while it resets is forgotten and disconnected too. The other
@@ -30,20 +36,26 @@
 //! a plan of its that R has a step of runs to its end, its answers going nowhere, and the
 //! Reset follows. No guest attaches until that Reset ends ([`Arbiter::guest_may_attach`]), so
 //! the next guest finds the view as at power-on and hears nothing of the last.
+//!
+//! The host's sleep entry ends the guest's classic links too ([`Arbiter::classic_sleep_entry`]):
+//! each is disconnected with reason 0x15, its synchronous links before the ACL links they ride
+//! on, by a command of the guest's own whose answer it never hears. Unlike at its Reset, the
+//! guest's view stays live: R's Disconnection Complete for each link goes to the guest, so that
+//! its links read as gone when the host resumes. Until the host resumes, a link R makes for the
+//! guest is ended so too, and the guest's classic creates and accepts are refused with Command
+//! Disallowed ([`super::bredr_state`]). The host's classic links are its own stack's to end.
 
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Splitter};
 
 use super::le::{CREATE_CANCEL, SET_EVENT_MASK, command};
 use super::scanning::StackScan;
 use super::{Arbiter, End, Stack, Step, Then};
-use crate::claims::take;
 use crate::conn::DEFAULT_MASK;
-use crate::hci::{self, Command, Event};
+use crate::hci::{self, Command};
+use crate::owners::MAX_OWNED;
 
 /// Disconnect.
 const DISCONNECT: u16 = 0x0406;
-/// Create Connection, BR/EDR's.
-const CREATE_CONNECTION: u16 = 0x0405;
 /// Create Connection Cancel.
 const CREATE_CONNECTION_CANCEL: u16 = 0x0408;
 /// Inquiry Cancel.
@@ -71,17 +83,16 @@ const SET_CLEAR: u16 = 0x203d;
 /// Connection due to Power Off, what the peer of a device powering off hears.
 pub(super) const POWER_OFF: u8 = 0x15;
 
-/// Connection Complete's link type of an ACL link (volume 4, part E, 7.7.3).
-const ACL_LINK: u8 = 0x01;
-/// Connection Complete's link type of a SCO link.
-const SCO_LINK: u8 = 0x00;
-
 /// The kind counted where R refused the Disconnect of a link a stack's Reset ended.
 pub(super) const DISCONNECT_REFUSED: &str = "R refused the Disconnect of a link a Reset ended";
 
 /// The kind counted where a stack's Reset could not end a link of its own: R's links table had
 /// no room for it ([`crate::buffers`]).
 pub(super) const LINK_NOT_ENDED: &str = "a link past R's links table, not ended by its Reset";
+
+/// The kind counted where R refused the Disconnect of a guest's link the sleep entry ended.
+pub(super) const SLEEP_DISCONNECT_REFUSED: &str =
+    "R refused the Disconnect of a link of G's the sleep entry ended";
 
 /// What a stack's Reset undoes, each part where the stack has it, in order: what holds a list
 /// or address resolution goes first.
@@ -164,8 +175,9 @@ impl Arbiter {
         !self.detached
     }
 
-    /// `stack` sent Reset: its links are forgotten, its creates that wait here end and its scan
-    /// stops at once; the rest is undone a phase at a time while the stack is free
+    /// `stack` sent Reset: its links are forgotten, its creates that wait here end, its scan
+    /// stops, and what it wrote of BR/EDR's single-valued state and its inquiries and name
+    /// requests go at once; the rest is undone a phase at a time while the stack is free
     /// ([`Arbiter::reset_step`]).
     pub(super) fn start_reset(&mut self, stack: Stack) {
         let mut mine = Vec::new();
@@ -183,10 +195,14 @@ impl Arbiter {
         *self.seeking.get_mut(stack) = None;
         if stack == Stack::Host {
             self.host_since = None;
-            self.sco.forget_all();
         }
+        self.sco.forget_all(stack);
+        self.sco.reset(stack);
         *self.scans.get_mut(stack) = StackScan::new(self.config.seen);
         self.rescan();
+        self.bredr_state_reset(stack);
+        self.inquiry_reset(stack);
+        self.classic_reset(stack);
         *self.resets.get_mut(stack) = Some(0);
     }
 
@@ -228,9 +244,8 @@ impl Arbiter {
                 k.reset = true;
                 (CREATE_CANCEL, Vec::new())
             }
-            Phase::Classic if host => {
-                let peer = self.classic_create.take()?;
-                self.classic_cancelled = Some(peer);
+            Phase::Classic => {
+                let peer = self.reset_classic_create(stack)?;
                 (CREATE_CONNECTION_CANCEL, peer.to_vec())
             }
             Phase::SetsOff if self.sets.any_enabled(stack) => (SET_ENABLE, vec![0, 0]),
@@ -254,11 +269,8 @@ impl Arbiter {
     /// The Disconnect of the next link `stack` forgot whose Disconnect has not gone, put in
     /// its plans with no answer for it: true where there was one.
     pub(super) fn disconnect_forgotten(&mut self, stack: Stack) -> bool {
-        // The host's synchronous links go first, before the ACL links they ride on.
-        let sco = match stack {
-            Stack::Host => self.sco.to_disconnect(),
-            Stack::Guest => None,
-        };
+        // Its synchronous links go first, before the ACL links they ride on.
+        let sco = self.sco.to_disconnect(stack);
         let Some(handle) = sco.or_else(|| self.buffers.to_disconnect(stack)) else {
             return false;
         };
@@ -266,6 +278,54 @@ impl Arbiter {
         let c = command(DISCONNECT, vec![lo, hi, POWER_OFF]);
         self.script(stack, vec![Step::new(c, Then::Quiet(DISCONNECT_REFUSED))]);
         true
+    }
+
+    /// The sleep entry's classic part, as the host is about to sleep: each of the guest's
+    /// classic links ends, its synchronous links before the ACL links they ride on, R's
+    /// Disconnection Complete for each going to the guest; until the host resumes
+    /// ([`Arbiter::classic_resumed`]), a link R makes for the guest ends so too, and the guest's
+    /// classic creates and accepts are refused.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the sleep entry is to call it"))]
+    pub(super) fn classic_sleep_entry(&mut self) {
+        self.bredr.asleep = true;
+        let mut ending = self.sco.of(Stack::Guest);
+        for h in self.buffers.handles() {
+            let classic = self.buffers.is_le(h) == Some(false);
+            if classic && self.owners.given(h) == Some(Stack::Guest) && !self.buffers.forgotten(h) {
+                ending.push(h);
+            }
+        }
+        for handle in ending {
+            self.sleep_end(handle);
+        }
+    }
+
+    /// Ends `handle`, a link of the guest's, for the sleep entry: its Disconnect goes as a
+    /// command of the guest's own whose answer the guest never hears, and the sleep entry waits
+    /// for R to close it ([`Arbiter::classic_sleep_ready`]).
+    pub(super) fn sleep_end(&mut self, handle: u16) {
+        let ending = &mut self.bredr.sleep_ending;
+        if !ending.contains(&handle) && ending.len() < MAX_OWNED {
+            ending.push(handle);
+        }
+        let [lo, hi] = handle.to_le_bytes();
+        let c = command(DISCONNECT, vec![lo, hi, POWER_OFF]);
+        let step = Step::new(c, Then::Quiet(SLEEP_DISCONNECT_REFUSED));
+        self.script(Stack::Guest, vec![step]);
+    }
+
+    /// Whether the sleep entry's classic part is done: R closed each link of the guest's it
+    /// ended.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the sleep entry is to call it"))]
+    pub(super) fn classic_sleep_ready(&self) -> bool {
+        self.bredr.sleep_ending.is_empty()
+    }
+
+    /// The host resumed: the guest's classic creates and accepts go as before.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the sleep entry is to call it"))]
+    pub(super) fn classic_resumed(&mut self) {
+        self.bredr.asleep = false;
+        self.bredr.sleep_ending.clear();
     }
 
     /// `stack`'s Reset ended `handle`'s link, or a link R made for it as it reset: forgotten,
@@ -287,53 +347,6 @@ impl Arbiter {
     pub(super) fn may_name(&self, stack: Stack, handle: u16) -> bool {
         let forgotten = self.buffers.forgotten(handle) || self.sco.forgotten(handle);
         self.owners.may_name(stack, handle) && !forgotten
-    }
-
-    /// What `step`'s answer changed in the host's classic create: R took the host's Create
-    /// Connection, whose peer is kept until its completion. One is kept at most, a later one
-    /// taking its place; the guest's never reaches R.
-    pub(super) fn classic_effects(&mut self, step: &Step, failed: bool) {
-        let host = step.then == Then::Answer(Stack::Host);
-        if host && !failed && step.command.opcode == CREATE_CONNECTION {
-            self.classic_create = Some(take(&step.command.params));
-        }
-    }
-
-    /// R's Connection Complete (volume 4, part E, 7.7.3: the status, the handle, the peer's
-    /// address, then the link type): an ACL link is one of R's, a SCO link one of its
-    /// synchronous links ([`crate::sco`]), and the host's classic create to the peer has ended.
-    /// Where the host's Reset cancelled that create, or the host resets now, it goes to neither
-    /// stack, and a link it made is forgotten; else it is the host's.
-    pub(super) fn classic_completed(&mut self, event: Event) {
-        let p = &event.params;
-        let success = hci::u8_at(p, 0) == hci::SUCCESS;
-        let handle = hci::handle_at(p, 1);
-        let peer: [u8; 6] = take(p.get(3..).unwrap_or(&[]));
-        let link = success && hci::u8_at(p, 9) == ACL_LINK;
-        let sco = success && hci::u8_at(p, 9) == SCO_LINK;
-        if link {
-            self.opened(handle, false);
-        }
-        if sco {
-            self.sco_opened(handle, self.sco.legacy_air());
-        }
-        if self.classic_create == Some(peer) {
-            self.classic_create = None;
-        }
-        let cancelled = self.classic_cancelled == Some(peer);
-        if cancelled {
-            self.classic_cancelled = None;
-        }
-        if cancelled || self.resetting(Stack::Host) {
-            if link {
-                self.forget(handle, Stack::Host);
-            }
-            if sco {
-                self.sco.forget(handle);
-            }
-            return;
-        }
-        self.send(End::Host, event.h4());
     }
 }
 

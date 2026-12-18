@@ -78,15 +78,16 @@ fn frames_are_coded_in_place_where_every_profile_of_the_codec_is() {
     // Every encode entry takes frames in the guest's coding order.
     let both = RGFX_VIDEO_ENCODE_CAP_IN_PLACE | RGFX_VIDEO_ENCODE_CAP_REORDERED;
     let reordered = RGFX_VIDEO_ENCODE_CAP_REORDERED;
-    assert_eq!(flags(&supports), [both, reordered]);
+    let interactive = RGFX_VIDEO_ENCODE_CAP_INTERACTIVE;
+    assert_eq!(flags(&supports), [both | interactive, reordered]);
     let mut all = supports;
     all[3].in_place = true;
-    assert_eq!(flags(&all), [both, both]);
+    assert_eq!(flags(&all), [both | interactive, both]);
     let none = all.map(|s| EncodeProfileSupport {
         in_place: false,
         ..s
     });
-    assert_eq!(flags(&none), [reordered, reordered]);
+    assert_eq!(flags(&none), [reordered | interactive, reordered]);
     let decode = RgfxVideoCodecCaps {
         direction: RGFX_VIDEO_DECODE,
         ..entries[0]
@@ -259,6 +260,17 @@ fn the_nvenc_settings_of_the_wire_s() {
 #[test]
 fn what_starts_a_new_sequence() {
     let old = settings(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH, 640, 360);
+    let interactive = RgfxVideoEncodeSettings {
+        flags: RGFX_VIDEO_ENCODE_INTERACTIVE,
+        ..old
+    };
+    let disposable = RgfxVideoEncodeSettings {
+        flags: interactive.flags | RGFX_VIDEO_ENCODE_NON_REFERENCE,
+        ..interactive
+    };
+    assert!(new_sequence(&old, &interactive));
+    assert!(!new_sequence(&interactive, &disposable));
+    assert!(!new_sequence(&disposable, &interactive));
     for new in [
         RgfxVideoEncodeSettings { width: 1280, ..old },
         RgfxVideoEncodeSettings {

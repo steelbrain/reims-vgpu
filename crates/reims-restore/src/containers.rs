@@ -17,7 +17,7 @@ use crate::gpt::Partition;
 use crate::image;
 use crate::img4;
 use crate::ipsw::Ipsw;
-use crate::pipeline::cancelled;
+use crate::pipeline::{Event, cancelled};
 use crate::plan::{self, Content, Data, Node, Role};
 
 /// Where the writer reads what it writes.
@@ -46,6 +46,15 @@ const CHUNK: usize = 1 << 20;
 enum Bytes {
     Held(Arc<[u8]>),
     Stream { len: u64, r: Box<dyn Read + Send> },
+}
+
+impl Bytes {
+    fn len(&self) -> u64 {
+        match self {
+            Bytes::Held(h) => h.len() as u64,
+            Bytes::Stream { len, .. } => *len,
+        }
+    }
 }
 
 /// A copied stream's bytes, read run by run from the system image (a hole reads as zeros).
@@ -290,6 +299,7 @@ pub fn write_container(
     part: &Partition,
     volumes: &[plan::Volume],
     src: &mut Sources,
+    events: &mut dyn FnMut(Event),
 ) -> Result<()> {
     let block = apfs_write::geometry::BLOCK_SIZE;
     let block_count = part.len() / block;
@@ -309,6 +319,13 @@ pub fn write_container(
             } => {
                 let (def, bytes) = system_volume(v, image, mtree, root_hash, src)
                     .with_context(|| format!("seal {}", v.name))?;
+                if let Some(h) = &src.root_hash {
+                    let hex: String = h.hashes[0].iter().map(|b| format!("{b:02x}")).collect();
+                    events(Event::Note(format!(
+                        "sealed {}: its root hash is {hex}",
+                        v.name
+                    )));
+                }
                 defs.push(def);
                 all_bytes.push(bytes);
             }
@@ -323,6 +340,13 @@ pub fn write_container(
         defs,
     )
     .context("lay out the container")?;
+    // The log's line between the seal's read, which ends with the layout, and the copy.
+    let structures = formed.blocks.len();
+    let files: usize = all_bytes.iter().map(Vec::len).sum();
+    let bytes: u64 = all_bytes.iter().flatten().map(Bytes::len).sum();
+    events(Event::Note(format!(
+        "laid out the container: writing {structures} blocks, then {files} files of {bytes} bytes"
+    )));
     let base = part.offset();
     for (addr, b) in &formed.blocks {
         disk.seek(SeekFrom::Start(base + addr * block))?;

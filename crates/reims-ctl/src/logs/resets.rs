@@ -23,7 +23,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 /// Microseconds in a second: the window's times are microseconds since 1970, UTC.
-const MICROS: i64 = 1_000_000;
+pub(super) const MICROS: i64 = 1_000_000;
 
 /// How long before the run's start the window opens: the head's time and Windows' are the same
 /// clock's, read a moment apart.
@@ -162,7 +162,7 @@ fn window(head: &str, tail: &str, running: bool, written: Option<i64>, now: i64)
 
 /// The time a reims-ctl start's line names, `reims-ctl <version> started <vm> at
 /// 2026-12-12 15:31:33 +0800` (a local time and its offset), in microseconds since 1970, UTC.
-fn head_time(line: &str) -> Option<i64> {
+pub(super) fn head_time(line: &str) -> Option<i64> {
     let rest = line.strip_prefix("reims-ctl ")?;
     let (_, at) = rest.split_once(" started ")?;
     let (_, when) = at.rsplit_once(" at ")?;
@@ -231,7 +231,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// The date, (year, month, day), of the day `days` after 1970-01-01 in the proleptic Gregorian
 /// calendar (Howard Hinnant's `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(super) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

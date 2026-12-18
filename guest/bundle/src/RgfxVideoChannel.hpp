@@ -55,6 +55,13 @@ uint32_t outputPlaneAlignment(uint32_t sampleBytes);
 /// of ours.
 RgfxVideoOutputLayout outputLayout(uint32_t codec);
 
+#if defined(__x86_64__)
+/// The Darwin major release of the kernel the process runs on, kern.osrelease's first number (25
+/// is macOS 26): 0 where it cannot be read. Read once a process. x86-64 alone, where the video
+/// driver keys the low-latency H.264 pair by it.
+int darwinRelease();
+#endif
+
 /// What the host's encoder of `codec` takes beyond its caps (RgfxVideoCaps::encode): its rate
 /// controls and B pictures. All zero where the process has no device of ours or the host has no
 /// such encoder.

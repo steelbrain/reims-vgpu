@@ -2,10 +2,30 @@
 //! waits in poll(2) on R's end, H's, G's, the guests' listening socket and a stop end, as long
 //! as the arbiter's next deadline ([`Arbiter::deadline`]) lets it; it gives the arbiter each
 //! end's bytes as they come and the time, and writes each end's packets as the end takes them.
+//! At its start and after each turn it also gives the arbiter the random bytes it wants for the
+//! key bridge's stand-ins ([`Arbiter::random_wanted`]), from the kernel's random source,
+//! [`RANDOM_SOURCE`]. Where that source cannot be read, counted ([`RANDOM_UNREAD`]), the runner
+//! reads it no more, and the arbiter makes no bridge, as its own count says.
+//!
+//! The arbiter's records of whose each peer's key is ([`crate::records`]) are kept in the file
+//! [`Ends::records`] names, where one is given, so that a guest's pairings outlive A. At its
+//! start the runner loads them from it. Where the file is absent, or could not be read as
+//! records, counted ([`RECORDS_REPLACED`]), new records, hashing under a key of 16 random bytes,
+//! take their place and are saved at once; where no random bytes came for them, counted
+//! ([`RECORDS_UNKEPT`]), the records are kept for this run alone, in no file. After each turn
+//! that changed them, and as A dies, the runner saves them whole: to a new file beside the old,
+//! which only the service's user may read or write, synced, renamed over the old, and its
+//! directory synced, so that a crash or a power cut leaves the old records or the new. A save
+//! that fails is counted ([`RECORDS_UNSAVED`]) and made again at their next change. The records
+//! hold the guests' and the shared link keys whole: none of the file's bytes is ever logged.
 //!
 //! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
 //! as the guest's controller model connects ([`Ends::guests`]), its model's first command
 //! naming the guest's identity ([`Arbiter::attach_guest`]):
+//! - a guest of a user other than the one whose guests are taken ([`Ends::guest_uid`]), as
+//!   the kernel saw it at its connect, is taken and its stream closed at once, counted
+//!   ([`GUEST_NOT_OWNER`]): the socket's own mode keeps such guests out, and this is the check
+//!   behind it;
 //! - a guest that connects while another is attached is taken and its stream closed at once,
 //!   counted ([`GUEST_REFUSED`]);
 //! - a guest's stream closing detaches it: its view of R resets as at its Reset, which no one
@@ -31,16 +51,26 @@
 //! net/bluetooth/hci_sock.c:934-952, hci_sync.c:3873). H's end closing alone closes that end,
 //! counted, and the arbiter goes on, the packets for it going nowhere.
 //!
+//! A write to H failing with ENXIO is H down, not gone: the kernel takes no packet into a
+//! controller whose index is neither up nor initialising, as H's is while the host's stack has
+//! it powered off, and vhci's write returns that error (read-from-code: hci_core.c:2884-2888 in
+//! net/bluetooth, hci_vhci.c:518-530 and 555 in drivers/bluetooth). The packet is dropped,
+//! counted ([`HOST_DOWN`]), the arbiter is told ([`Arbiter::host_down`]), and H's end stays
+//! open, for the host's stack to power H on again.
+//!
 //! A write to an end whose peer closed fails with EPIPE where SIGPIPE is ignored, as the Rust
 //! runtime ignores it in every Rust program.
 
-use std::fs::File;
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::arbiter::{Arbiter, End};
+use crate::records::Records;
 
 /// The most bytes one read takes from an end: one of the longest H4 packets (an ACL packet's
 /// kind byte, 4-byte header and 65535-byte payload: volume 4, part E, 5.4.2).
@@ -49,11 +79,37 @@ pub const READ_BYTES: usize = 1 + 4 + 0xffff;
 /// The kind counted when H's end closes while A lives.
 pub const HOST_CLOSED: &str = "H's end closed: the host's packets go nowhere";
 
+/// The kind counted for each packet for H dropped because H is down: its write failed with
+/// ENXIO.
+pub const HOST_DOWN: &str = "a packet for H dropped: H is down";
+
 /// The kind counted when G's end closes while A lives: its guest is detached.
 pub const GUEST_CLOSED: &str = "G's end closed: its guest went, and its view resets for the next";
 
+/// The kind counted for each guest of a user other than the one whose guests are taken, its
+/// stream closed.
+pub const GUEST_NOT_OWNER: &str = "a guest not of the socket's owner, refused: its stream closed";
+
 /// The kind counted for each guest that connects while another is attached, its stream closed.
 pub const GUEST_REFUSED: &str = "a guest past the one attached, refused: its stream closed";
+
+/// The kernel's random source, which the runner reads the arbiter's random bytes from.
+pub const RANDOM_SOURCE: &str = "/dev/urandom";
+
+/// The kind counted where the random source could not be opened or read: the runner reads it
+/// no more.
+pub const RANDOM_UNREAD: &str = "the random source could not be read: no random bytes after";
+
+/// The kind counted where the records' file could not be read as records: new records replace
+/// it.
+pub const RECORDS_REPLACED: &str = "the records' file could not be read as records: replaced";
+
+/// The kind counted where no random bytes came for new records: they are kept in no file.
+pub const RECORDS_UNKEPT: &str = "no random bytes for new records: kept for this run alone";
+
+/// The kind counted where the records could not be saved: they are saved again at their next
+/// change.
+pub const RECORDS_UNSAVED: &str = "the records could not be saved: tried again at the next change";
 
 /// Why the runner ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +132,12 @@ pub struct Ends {
     pub host: OwnedFd,
     /// The guests' listening socket: each guest's stream is G's end in turn.
     pub guests: UnixListener,
+    /// The user whose guests alone are taken, the socket's owner ([`socket_owner`]), where one
+    /// is given; else any user's are.
+    pub guest_uid: Option<u32>,
+    /// The file the arbiter's records are kept in from run to run, where one is given; else
+    /// they are kept for this run alone.
+    pub records: Option<PathBuf>,
 }
 
 /// One end: its file while it is open, and the packet being written to it, with how much of it
@@ -115,30 +177,14 @@ impl Port {
         self.sent < self.pending.len()
     }
 
-    /// Writes the end's packets until none waits or the end takes no more now: Err where the
-    /// end failed.
+    /// Writes the end's packets until none waits or the end takes no more now ([`write_out`]):
+    /// Err where the end failed.
     fn flush(&mut self, a: &mut Arbiter) -> io::Result<()> {
         let Some(file) = self.file.as_mut() else {
             while a.next_packet(self.end).is_some() {}
             return Ok(());
         };
-        loop {
-            if self.sent >= self.pending.len() {
-                let Some(packet) = a.next_packet(self.end) else {
-                    return Ok(());
-                };
-                self.pending = packet;
-                self.sent = 0;
-            }
-            let rest = self.pending.get(self.sent..).unwrap_or(&[]);
-            match file.write(rest) {
-                Ok(0) => return Err(ErrorKind::WriteZero.into()),
-                Ok(n) => self.sent = self.sent.saturating_add(n),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
+        write_out(a, self.end, file, &mut self.pending, &mut self.sent)
     }
 
     /// One read into `buf`: the bytes read, None where none came now or the end is not open,
@@ -167,8 +213,31 @@ impl Port {
 
 /// Runs `a` over `ends` until A dies: see the module's documentation. Err where poll itself
 /// failed, or the guests' socket did.
-pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
+pub fn run(a: &mut Arbiter, mut ends: Ends, stop: OwnedFd) -> io::Result<Death> {
+    let mut random = File::open(RANDOM_SOURCE).ok();
+    if random.is_none() {
+        a.note(RANDOM_UNREAD);
+    }
+    let records = ends.records.take();
+    let records = records.filter(|path| load_records(a, path, random.as_mut()));
+    let death = turns(a, ends, stop, &mut random, records.as_deref());
+    if let Some(path) = records.as_deref() {
+        save_records(a, path);
+    }
+    death
+}
+
+/// The runner's turns over `ends` until A dies, `random` the random source while it can be
+/// read, and `records` the records' file where they are kept in one: see [`run`].
+fn turns(
+    a: &mut Arbiter,
+    ends: Ends,
+    stop: OwnedFd,
+    random: &mut Option<File>,
+    records: Option<&Path>,
+) -> io::Result<Death> {
     let start = origin();
+    let owner = ends.guest_uid;
     let guests = ends.guests;
     guests.set_nonblocking(true)?;
     let mut ports = [
@@ -180,6 +249,15 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
     loop {
         if let Some(why) = a.refused() {
             return Ok(Death::Refused(why));
+        }
+        if let Some(source) = random.as_mut()
+            && feed_random(a, source).is_err()
+        {
+            a.note(RANDOM_UNREAD);
+            *random = None;
+        }
+        if let Some(path) = records {
+            save_records(a, path);
         }
         for port in &mut ports {
             if port.flush(a).is_err() {
@@ -222,16 +300,129 @@ pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
         }
         if arrived {
             let [_, _, g] = &mut ports;
-            take(a, g, &guests)?;
+            take(a, g, &guests, owner)?;
         }
         a.at(millis(start));
     }
 }
 
-/// A guest connected: its stream is G's end where no guest is attached, else it closes,
-/// counted. Where the last guest went since the wait began and its view still resets, the guest
-/// is left in the listen queue until it may attach. Err where the guests' socket failed.
-fn take(a: &mut Arbiter, g: &mut Port, guests: &UnixListener) -> io::Result<()> {
+/// Writes `end`'s packets to `out` until none waits or `out` takes no more now, `pending` the
+/// packet being written and `sent` how much of it went: Err where `out` failed. Where `end` is
+/// H and the write fails with ENXIO, H is down: the packet is dropped, counted, and the arbiter
+/// told, and the writes go on.
+fn write_out(
+    a: &mut Arbiter,
+    end: End,
+    out: &mut impl Write,
+    pending: &mut Vec<u8>,
+    sent: &mut usize,
+) -> io::Result<()> {
+    loop {
+        if *sent >= pending.len() {
+            let Some(packet) = a.next_packet(end) else {
+                return Ok(());
+            };
+            *pending = packet;
+            *sent = 0;
+        }
+        let rest = pending.get(*sent..).unwrap_or(&[]);
+        match out.write(rest) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => *sent = sent.saturating_add(n),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if end == End::Host && e.raw_os_error() == Some(libc::ENXIO) => {
+                *sent = pending.len();
+                a.note(HOST_DOWN);
+                a.host_down();
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Gives `a` the random bytes it wants ([`Arbiter::random_wanted`]) from `source`: Err where
+/// the source could not give them all.
+pub(crate) fn feed_random(a: &mut Arbiter, source: &mut impl Read) -> io::Result<()> {
+    let wanted = a.random_wanted();
+    if wanted == 0 {
+        return Ok(());
+    }
+    let mut bytes = vec![0; wanted];
+    source.read_exact(&mut bytes)?;
+    a.give_random(&bytes);
+    Ok(())
+}
+
+/// Loads `a`'s records from the file at `path`, at the runner's start. Where the file is absent,
+/// or could not be read as records (counted), new records made from 16 of `random`'s bytes take
+/// their place and are saved at once. False where no random bytes came for them, counted: the
+/// records are then kept for this run alone.
+fn load_records(a: &mut Arbiter, path: &Path, random: Option<&mut impl Read>) -> bool {
+    match fs::read(path) {
+        Ok(bytes) => {
+            if let Ok(records) = Records::from_bytes(&bytes) {
+                a.load_records(records);
+                return true;
+            }
+            a.note(RECORDS_REPLACED);
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) => a.note(RECORDS_REPLACED),
+    }
+    let mut seed = [0u8; 16];
+    if random.is_none_or(|source| source.read_exact(&mut seed).is_err()) {
+        a.note(RECORDS_UNKEPT);
+        return false;
+    }
+    a.load_records(Records::new(seed));
+    if write_records(path, &a.records().to_bytes()).is_err() {
+        a.note(RECORDS_UNSAVED);
+    }
+    true
+}
+
+/// Saves `a`'s records to the file at `path` where they changed since the last save. A save that
+/// fails is counted, and made again at their next change.
+fn save_records(a: &mut Arbiter, path: &Path) {
+    if let Some(bytes) = a.records_to_save()
+        && write_records(path, &bytes).is_err()
+    {
+        a.note(RECORDS_UNSAVED);
+    }
+}
+
+/// Writes `bytes` over the file at `path`, whole or not at all: to a new file beside it, which
+/// only its owner may read or write, synced, then renamed over it, and its directory synced.
+fn write_records(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".new");
+    let new = PathBuf::from(name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&new)?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&new, path)?;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    File::open(dir.unwrap_or(Path::new(".")))?.sync_all()
+}
+
+/// A guest connected: its stream is G's end where no guest is attached and it is of `owner`'s
+/// where one is given, else it closes, counted. Where the last guest went since the wait began
+/// and its view still resets, the guest is left in the listen queue until it may attach. Err
+/// where the guests' socket failed.
+fn take(
+    a: &mut Arbiter,
+    g: &mut Port,
+    guests: &UnixListener,
+    owner: Option<u32>,
+) -> io::Result<()> {
     if g.file.is_none() && !a.guest_may_attach() {
         return Ok(());
     }
@@ -240,12 +431,65 @@ fn take(a: &mut Arbiter, g: &mut Port, guests: &UnixListener) -> io::Result<()> 
         Err(e) if none_waits(e.kind()) => return Ok(()),
         Err(e) => return Err(e),
     };
-    if g.file.is_some() || g.open(stream.into()).is_err() {
+    if owner.is_some_and(|uid| peer_uid(&stream).ok() != Some(uid)) {
+        a.note(GUEST_NOT_OWNER);
+    } else if g.file.is_some() || g.open(stream.into()).is_err() {
         a.note(GUEST_REFUSED);
     } else {
         a.attach_guest();
     }
     Ok(())
+}
+
+/// The user that owns the file `listener` is bound at: under the service's socket unit,
+/// SocketUser=, the user whose guests are taken ([`Ends::guest_uid`]). Err where it is bound at
+/// no path, or the file cannot be read.
+pub fn socket_owner(listener: &UnixListener) -> io::Result<u32> {
+    let at = listener.local_addr()?;
+    let path = at.as_pathname().ok_or(ErrorKind::InvalidInput)?;
+    Ok(fs::metadata(path)?.uid())
+}
+
+/// The user of the process at `stream`'s other end, as the kernel saw it at its connect.
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let size = std::mem::size_of::<libc::ucred>();
+    let mut len = libc::socklen_t::try_from(size).map_err(|_| ErrorKind::InvalidInput)?;
+    let out = (&raw mut cred).cast::<libc::c_void>();
+    // SAFETY: `out` points at `cred`, a live ucred of `len` bytes for the whole call, of which
+    // getsockopt writes at most `len` bytes, and `len` is a live socklen_t it writes back;
+    // `stream` keeps its descriptor open for the whole call.
+    let r = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            out,
+            &raw mut len,
+        )
+    };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(cred.uid)
+}
+
+/// The user of the process at `stream`'s other end, as the kernel saw it at its connect.
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: `uid` and `gid` are live for the whole call, which writes one uid_t to the first
+    // and one gid_t to the second, and `stream` keeps its descriptor open for it.
+    let r = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(uid)
 }
 
 /// Whether an accept that failed with `kind` found no guest waiting now: it went before it was

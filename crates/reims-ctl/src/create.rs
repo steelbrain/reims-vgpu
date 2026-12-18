@@ -88,7 +88,8 @@ pub struct Spec {
     pub gpu: Gpu,
     pub logs: bool,
     pub audio: bool,
-    /// Its network card: on unless said off (an offline installer installs best without one).
+    /// Its network card: on unless said off (an offline installer installs best without one). Off,
+    /// an arm64 VM keeps its card, on no backend (`qemu::nic`).
     pub network: bool,
     pub ssh_port: Option<u16>,
     /// The host ports forwarded into the guest over user networking ([`Forward`]).
@@ -135,11 +136,55 @@ impl Spec {
     }
 }
 
-/// The host's logical CPUs.
+/// The logical CPUs this process may run on: on Linux those of its affinity mask, fewer where its
+/// cgroup's CPU quota allows fewer, and on a Mac the online CPUs (std's `available_parallelism`);
+/// on Windows the CPUs of the process's affinity mask ([`crate::os::affinity_cpus`]), which std
+/// does not read there.
 pub fn host_cpus() -> u32 {
-    std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
+    crate::os::affinity_cpus()
+        .or_else(|| {
+            std::thread::available_parallelism()
+                .ok()
+                .map(|n| n.get() as u32)
+        })
         .unwrap_or(4)
+}
+
+/// The vCPUs a VM that asks for `asked` gets on a host whose process may run on `present` logical
+/// CPUs ([`host_cpus`]): what it asks for, and at most `present`. Its settings keep `asked`, so a
+/// host with as many CPUs gives it all of them again.
+pub fn vm_cpus(asked: u32, present: u32) -> u32 {
+    asked.min(present.max(1))
+}
+
+/// What a start says, after "the VM", where a VM asks for more vCPUs than the host has
+/// ([`vm_cpus`]); None where it gets what it asks for.
+pub fn cpus_note(asked: u32, present: u32) -> Option<String> {
+    let gets = vm_cpus(asked, present);
+    if gets == asked {
+        return None;
+    }
+    Some(format!(
+        "asks for {asked} vCPUs; this host has {present}, so it gets {gets}"
+    ))
+}
+
+/// [`cpus_note`] as a sentence of a QEMU command's comment (`reims-ctl command`, a report's
+/// launch.sh), after a newline; empty where the VM gets what it asks for.
+pub fn cpus_comment(asked: u32, present: u32) -> String {
+    cpus_note(asked, present)
+        .map(|n| format!("\nThe VM {n}."))
+        .unwrap_or_default()
+}
+
+/// The vCPUs `show` and the interface's details give a VM asking for `asked` on a host of
+/// `present` CPUs: the count it asks for, and what it gets where that is fewer.
+pub fn cpus_line(asked: u32, present: u32) -> String {
+    let gets = vm_cpus(asked, present);
+    if gets == asked {
+        return asked.to_string();
+    }
+    format!("{asked} (this host has {present}: the VM gets {gets})")
 }
 
 /// The host's RAM in MiB.
@@ -1903,6 +1948,39 @@ mod tests {
         assert_eq!(cpus_for(32, None), 8);
         assert_eq!(cpus_for(6, None), 3);
         assert_eq!(cpus_for(2, None), 2);
+    }
+
+    /// A VM asking for more vCPUs than the host's process may run on gets the host's count, and
+    /// the start, `show` and the command's comment say so; one asking for as many or fewer gets
+    /// what it asks for, and none of them says more.
+    #[test]
+    fn a_vm_gets_its_vcpus_up_to_the_hosts_cpus() {
+        assert_eq!(vm_cpus(16, 8), 8);
+        assert_eq!(
+            cpus_note(16, 8).as_deref(),
+            Some("asks for 16 vCPUs; this host has 8, so it gets 8")
+        );
+        assert_eq!(
+            cpus_comment(16, 8),
+            "\nThe VM asks for 16 vCPUs; this host has 8, so it gets 8."
+        );
+        assert_eq!(cpus_line(16, 8), "16 (this host has 8: the VM gets 8)");
+        for asked in [8, 4] {
+            assert_eq!(vm_cpus(asked, 8), asked);
+            assert_eq!(cpus_note(asked, 8), None);
+            assert_eq!(cpus_comment(asked, 8), "");
+            assert_eq!(cpus_line(asked, 8), asked.to_string());
+        }
+    }
+
+    /// The default count's floor of 2 is above a host of one CPU, which gives its VM one.
+    #[test]
+    fn a_default_vm_on_a_host_of_one_cpu_gets_one() {
+        assert_eq!(vm_cpus(cpus_for(1, None), 1), 1);
+        assert_eq!(
+            cpus_note(cpus_for(1, None), 1).as_deref(),
+            Some("asks for 2 vCPUs; this host has 1, so it gets 1")
+        );
     }
 
     /// A topology that cannot be read takes today's rule: a CPU whose files are missing, a core

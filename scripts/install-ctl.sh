@@ -209,9 +209,12 @@ fi
 # without a crypto library QEMU has no AES, which vmapple's AES engine needs (a
 # macOS guest uses it as it mounts its root volume), and refuses to start an
 # arm64 VM. It is enabled by name, so that configure stops where it is
-# missing, as are libusb (usb-host, USB passthrough) and SPICE (-spice, a
-# display a SPICE client connects to): configure leaves out an optional
-# feature whose library it does not find, saying nothing. On Linux, the VNC
+# missing, as are libusb (usb-host, USB passthrough), SPICE (-spice, a
+# display a SPICE client connects to) and, on Linux and Windows, zstd:
+# configure leaves out an optional feature whose library it does not find,
+# saying nothing, and a QEMU without zstd refuses to open a qcow2 whose
+# header names zstd compression: a user's disk that create --disk takes can
+# be one, and compact keeps an image's compression type. On Linux, the VNC
 # server's JPEG encoding is disabled by name: Debian's GTK headers pull in
 # libjpeg, whose library there, libjpeg.so.62, Ubuntu's main archive and Arch
 # do not have (theirs is libjpeg.so.8), so a release archive built on Debian
@@ -222,7 +225,7 @@ case "$OS/$ARCH" in
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --enable-gtk
       --enable-slirp --enable-libusb --enable-spice --enable-gnutls
-      --disable-vnc-jpeg)
+      --enable-zstd --disable-vnc-jpeg)
     ;;
   MINGW*/x86_64 | MSYS*/x86_64)
     [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
@@ -242,21 +245,46 @@ case "$OS/$ARCH" in
     # none of the packages below provides.
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-whpx --enable-spice-protocol --enable-spice --disable-sdl --enable-gtk
-      --enable-slirp --enable-libusb --enable-usb-redir --enable-gnutls --disable-guest-agent
+      --enable-slirp --enable-libusb --enable-usb-redir --enable-gnutls --enable-zstd --disable-guest-agent
       --extra-cflags=-Wno-pragma-pack --bindir=bin)
     ;;
   Darwin/arm64)
     PLATFORM=macos-arm64
     # HVF, and no window of QEMU's own: the display's window is the library's.
+    # The rest are QEMU's defaults, but for each optional library Homebrew can
+    # supply that an arm64 VM on a Mac does not use, turned off by name, so
+    # that a user's QEMU links none of them whatever else Homebrew holds:
+    # displays and a keymap tool beside the library's window (SDL, GTK,
+    # libepoxy, SPICE, VNC's JPEG and PNG, xkbcommon); sound backends, as an
+    # arm64 VM under HVF has no sound device (JACK, sndio); USB passthrough,
+    # which is for Linux and Windows hosts (libusb, usbredir); disks other
+    # than the VM's own raw files (libssh, libnfs, libiscsi, zstd); lzfse,
+    # which only reads a DMG's lzfse-compressed chunks (the dmg format and its
+    # probe, which each start's check of the VM's disk uses, stay); migration's
+    # and dumps' compression (lzo, snappy); the disassembler (capstone);
+    # virtio-nsm's CBOR (libcbor); VDE networking (vde); and Linux's
+    # interfaces (seccomp, cap-ng, attr, numa, libdw, libudev, FUSE,
+    # keyutils). libfdt is QEMU's own copy, not Homebrew's dtc. What macOS
+    # provides stays on, and so does every feature with no library: not
+    # --without-default-features, which turns those off too, some with no
+    # line in any record of the build (docs/lessons.md).
     QEMU_TARGETS=(aarch64-softmmu)
-    QEMU_CONFIGURE=(--enable-hvf --disable-sdl --disable-gtk --enable-slirp
-      --enable-gnutls)
+    QEMU_CONFIGURE=(--enable-hvf --enable-slirp --enable-gnutls --enable-pixman
+      --enable-fdt=internal
+      --disable-sdl --disable-gtk --disable-opengl --disable-spice-protocol
+      --disable-spice --disable-vnc-jpeg --disable-png --disable-xkbcommon
+      --disable-jack --disable-sndio --disable-libusb --disable-usb-redir
+      --disable-libssh --disable-libnfs --disable-libiscsi --disable-lzfse
+      --disable-zstd --disable-lzo --disable-snappy --disable-capstone
+      --disable-libcbor --disable-vde --disable-seccomp --disable-cap-ng
+      --disable-attr --disable-numa --disable-libdw --disable-libudev
+      --disable-fuse --disable-libkeyutils)
     ;;
   Linux/aarch64)
     PLATFORM=linux-arm64
     QEMU_TARGETS=(aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --disable-gtk --enable-slirp
-      --enable-libusb --enable-gnutls --disable-vnc-jpeg)
+      --enable-libusb --enable-gnutls --enable-zstd --disable-vnc-jpeg)
     ;;
   *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux, and Linux and Windows on x86-64; this is $OS on $ARCH" ;;
 esac
@@ -475,27 +503,28 @@ fi
 # for SDL3's video, which it builds from source), and QEMU (glib, pixman, libslirp; GTK 3 for
 # its own window, which a VM on VMware SVGA shows its display in; pipewire,
 # pulse and ALSA for its audio backends; libusb for USB passthrough; the
-# SPICE server for -spice; gnutls for the arm64 VMs' AES; bzip2 unpacks its
-# firmware); clang, which builds reims-ctl's driver module for Ambrosia, the
-# arm64 VMs' firmware; and vulkan-tools, whose vulkaninfo reims-ctl report runs
-# for a bug report's zip (the same name on Debian and Ubuntu, Fedora and Arch).
+# SPICE server for -spice; gnutls for the arm64 VMs' AES; zstd for qcow2's
+# zstd compression; bzip2 unpacks its firmware); clang, which builds
+# reims-ctl's driver module for Ambrosia, the arm64 VMs' firmware; and
+# vulkan-tools, whose vulkaninfo reims-ctl report runs for a bug report's zip
+# (the same name on Debian and Ubuntu, Fedora and Arch).
 # A new x86-64 VM's OVMF comes from reims-util, with its OpenCore image.
 apt_pkgs=(build-essential git curl ca-certificates pkg-config python3 python3-venv ninja-build
   flex bison bzip2 cmake binutils clang libglib2.0-dev libpixman-1-dev libslirp-dev
   zlib1g-dev libfdt-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libusb-1.0-0-dev
-  libspice-server-dev libgnutls28-dev libvulkan1 vulkan-tools
+  libspice-server-dev libgnutls28-dev libzstd-dev libvulkan1 vulkan-tools
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev
   libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin libdecor-0-dev
   libegl-dev libgl-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev libgtk-3-dev)
 pacman_pkgs=(base-devel git curl python ninja pkgconf flex bison bzip2 cmake clang
-  glib2 pixman libslirp zlib dtc pipewire libpulse alsa-lib libusb spice gnutls vulkan-icd-loader vulkan-tools
+  glib2 pixman libslirp zlib dtc pipewire libpulse alsa-lib libusb spice gnutls zstd vulkan-icd-loader vulkan-tools
   libx11 libxext libxrandr libxcursor libxi libxfixes libxss libxtst libxkbcommon
   wayland libdecor mesa libdrm dbus systemd-libs gtk3)
 # Fedora's names for the same, each checked as rpm -q --whatprovides finds it.
 dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 ninja-build
   flex bison bzip2 cmake binutils clang glib2-devel pixman-devel libslirp-devel
   zlib-devel libfdt-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel libusb1-devel
-  spice-server-devel gnutls-devel vulkan-loader vulkan-tools
+  spice-server-devel gnutls-devel libzstd-devel vulkan-loader vulkan-tools
   libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXi-devel libXfixes-devel
   libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel libdecor-devel
   libglvnd-devel libdrm-devel mesa-libgbm-devel dbus-devel systemd-devel gtk3-devel)
@@ -896,9 +925,15 @@ if [[ $SKIP_QEMU == 0 ]]; then
   QEMU_SOURCE=$(git -C "$ROOT/vendor/qemu" rev-parse HEAD) || die "could not read vendor/qemu's commit"
   [[ "$(cat "$BUILD/qemu-source" 2>/dev/null)" == "$QEMU_SOURCE" ]] || rm -rf "$BUILD"
   mkdir -p "$BUILD"
-  # No docs and no test suite: users run QEMU, not its tests.
+  # No docs and no test suite: users run QEMU, not its tests. No containers
+  # either, which QEMU uses only to cross-build its TCG tests and, through
+  # make, its firmware, and no probe for them: configure asks
+  # tests/docker/docker.py for a container engine unless it is given one, and
+  # the probe's last try is `sudo -n docker info`, a sudo on the user's host.
+  # "no" is the answer the probe gives where it finds no engine.
   CONFIGURE=("$ROOT/vendor/qemu/configure" --prefix="$PREFIX" "${QEMU_CONFIGURE[@]}"
-    --enable-reims-vgpu --disable-docs --disable-tests --disable-werror)
+    --enable-reims-vgpu --disable-docs --disable-tests --disable-werror
+    --disable-containers --container-command=no)
   CONFIGURED="PKG_CONFIG_PATH=$PC ${CONFIGURE[*]}"
   # Configure again when the source, the options, the package's directory, or
   # the package itself changed: meson keeps the package's flags from configure

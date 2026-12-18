@@ -44,11 +44,12 @@
 //! specification gives) and held by a test that fills it past capacity ([`bounded`]).
 //!
 //! The arbiter is plain state over bytes: it reads nothing, writes nothing and keeps no clock
-//! of its own. A caller passes in each end's bytes ([`Arbiter::input`]) and the time
-//! ([`Arbiter::at`]), and takes out the packets for each end ([`Arbiter::next_packet`]); on
-//! Unix, the runner does so over file descriptors until A dies, taking each guest's stream as
-//! G's end in turn (the module `runner`). On a Linux host, the crate's binary opens R and H
-//! (the module `ends`) and runs it.
+//! or random source of its own. A caller passes in each end's bytes ([`Arbiter::input`]), the
+//! time ([`Arbiter::at`]) and the random bytes it wants ([`Arbiter::give_random`]), and takes
+//! out the packets for each end ([`Arbiter::next_packet`]); on Unix, the runner does so over
+//! file descriptors until A dies, taking each guest's stream as G's end in turn (the module
+//! `runner`). On a Linux host, the crate's binary opens R and H (the module `ends`) and runs
+//! it, taking the guests' socket from systemd where systemd passed it (the module `service`).
 //!
 //! Tier 1's tests run the arbiter against a virtual controller (`virt`) and scripted stacks.
 //! Tier 2 runs it inside a throwaway Linux guest, between the guest kernel's own stack and a
@@ -80,12 +81,15 @@ pub mod hci;
 pub mod init;
 pub mod lists;
 pub mod owners;
+pub mod records;
 #[cfg(test)]
 mod rig;
 #[cfg(unix)]
 pub mod runner;
 pub mod scan;
 pub mod sco;
+#[cfg(unix)]
+pub mod service;
 #[cfg(any(test, feature = "testkit"))]
 pub mod tier2;
 #[cfg(any(test, feature = "testkit"))]

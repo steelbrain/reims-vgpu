@@ -590,9 +590,9 @@ impl Inner {
             .is_some_and(|s| s.link.is_some() || !s.splitter.idle())
     }
 
-    /// The guest's bytes while linked: the commands [`sharing::forwards`] names and the ACL
-    /// data go to the arbiter, and the model answers the rest as it does alone. A command that
-    /// cannot go, the link failing or gone, is answered alone, and ACL data dropped as without
+    /// The guest's bytes while linked: the commands [`sharing::forwards`] names and the ACL and
+    /// SCO data go to the arbiter, and the model answers the rest as it does alone. A command
+    /// that cannot go, the link failing or gone, is answered alone, and data dropped as without
     /// a link.
     fn write_linked(&mut self, bytes: &[u8]) {
         let Some(shared) = self.shared.as_mut() else {
@@ -613,19 +613,20 @@ impl Inner {
                     }
                 }
                 Split::Packet {
-                    kind: h4::ACL,
+                    kind: kind @ (h4::ACL | h4::SCO),
                     bytes,
                 } => {
-                    let mut packet = vec![h4::ACL];
+                    let mut packet = vec![kind];
                     packet.extend_from_slice(&bytes);
-                    if self.send_to_arbiter(&packet) {
-                        self.counts
-                            .sharing
-                            .note("ACL data to the arbiter", bytes.len());
+                    let (sent, dropped) = if kind == h4::ACL {
+                        ("ACL data to the arbiter", "ACL data from the host")
                     } else {
-                        self.counts
-                            .other
-                            .note("ACL data from the host", bytes.len());
+                        ("SCO data to the arbiter", "SCO data from the host")
+                    };
+                    if self.send_to_arbiter(&packet) {
+                        self.counts.sharing.note(sent, bytes.len());
+                    } else {
+                        self.counts.other.note(dropped, bytes.len());
                     }
                 }
                 Split::Packet { kind, bytes } => {
@@ -642,9 +643,10 @@ impl Inner {
     }
 
     /// The guest's command `opcode`, with `params` and its whole H4 bytes `raw`, to the
-    /// arbiter, counted as the model's are: its HCI Reset resets the model's own state too, and
-    /// its read of claims keeps the model's own answer to merge with the arbiter's. Whether it
-    /// went.
+    /// arbiter, counted as the model's are: its HCI Reset resets the model's own state too, its
+    /// writes of what the model's page 1 of the extended features is made from are kept by the
+    /// model too ([`sharing::mirrored`]), and its read of claims keeps the model's own answer to
+    /// merge with the arbiter's. Whether it went.
     fn forward(&mut self, opcode: u16, params: &[u8], raw: &[u8]) -> bool {
         let mut packet = vec![h4::COMMAND];
         packet.extend_from_slice(raw);
@@ -655,12 +657,15 @@ impl Inner {
             .commands
             .note(&format!("command 0x{opcode:04x}"), params.len());
         let merging = matches!(opcode, 0x1002..=0x1004);
-        if opcode == commands::RESET || merging {
+        let mirrored = sharing::mirrored(opcode);
+        if opcode == commands::RESET || merging || mirrored {
             let (returns, effect) = self.controller.command(opcode, params);
             if effect == Effect::Reset {
                 self.counts.patch.note("HCI Reset", 0);
             }
-            if let Some(shared) = self.shared.as_mut() {
+            if let Some(shared) = self.shared.as_mut()
+                && !mirrored
+            {
                 shared.merging = merging.then_some((opcode, returns));
             }
         }

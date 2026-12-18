@@ -76,7 +76,11 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
         vec![0, 1, 2, 0x0f, 0, 0, 0, 0, 0, 0, 0]
     );
     assert_eq!(rig.host(0x1009, &[]), with(&caps.public));
-    assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 8, 0, 1, 0]);
+    // Of R's eight BR/EDR buffers, the guest is told two and the host six; of R's one SCO
+    // buffer, the host is told it.
+    assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 6, 0, 1, 0]);
+    let guest = rig.send(Stack::Guest, 0x1005, &[]);
+    assert_eq!(guest, vec![0, 0xfd, 0x03, 64, 2, 0, 0, 0]);
     // Of R's eight LE buffers, each stack is told half.
     assert_eq!(rig.send(Stack::Guest, 0x2002, &[]), vec![0, 251, 0, 4]);
     assert_eq!(rig.host(0x2002, &[]), vec![0, 251, 0, 4]);
@@ -96,8 +100,10 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
 /// Neither stack is told of the stored link keys' commands, which the arbiter never sends R;
 /// the guest is told only of the commands it may send, where R has them: its event mask,
 /// random address, creates and advertising sets, legacy advertising, scanning, its entries in
-/// the accept and resolving lists with address resolution, and its links' commands; no
-/// periodic advertising, periodic advertiser list or host-owned command.
+/// the accept and resolving lists with address resolution, its links' commands, BR/EDR's
+/// settings it keeps in a view of its own, its classic links' creates, accepts, pairing
+/// replies and commands, and its inquiries and remote name requests, where their bits are
+/// known; no periodic advertising, periodic advertiser list or host-owned command.
 #[test]
 fn each_stack_is_told_only_what_it_may_send() {
     let mut rig = ready(Caps::default());
@@ -115,6 +121,30 @@ fn each_stack_is_told_only_what_it_may_send() {
         0x200b, 0x200c, 0x2041, 0x2042, 0x2010, 0x2011, 0x2012, 0x2027, 0x2028, 0x2029, 0x202b,
         0x202c, 0x202d, 0x204e,
     ] {
+        bits::set(&mut want, op);
+    }
+    // BR/EDR's settings the guest keeps in a view of its own, but the two with no bit.
+    for op in [
+        0x0c01, 0x0c63, 0x0c3a, 0x0c39, 0x0c47, 0x0c46, 0x0c43, 0x0c42, 0x0c1c, 0x0c1b, 0x0c1e,
+        0x0c1d, 0x0c24, 0x0c23, 0x0c13, 0x0c14, 0x0c52, 0x0c51, 0x0c1a, 0x0c19, 0x080f, 0x080e,
+        0x0c26, 0x0c25, 0x0c5b, 0x0c5a, 0x0c45, 0x0c44, 0x0c18, 0x0c17, 0x0c16, 0x0c15, 0x0c56,
+        0x0c55, 0x0c7a, 0x0c79, 0x0c20, 0x0c1f, 0x0c0a, 0x0c09, 0x0c49, 0x0c48, 0x0c3f, 0x0c2f,
+        0x0c2e, 0x0c05,
+    ] {
+        bits::set(&mut want, op);
+    }
+    // Its classic links' commands, but the two with no bit.
+    for op in [
+        0x0405, 0x0408, 0x0409, 0x040a, 0x040b, 0x040c, 0x040d, 0x040e, 0x040f, 0x0411, 0x0413,
+        0x0415, 0x041b, 0x041c, 0x041f, 0x042b, 0x042c, 0x042d, 0x042e, 0x042f, 0x0430, 0x0433,
+        0x0434, 0x0445, 0x0801, 0x0803, 0x0804, 0x0807, 0x0809, 0x080b, 0x080c, 0x080d, 0x0810,
+        0x0811, 0x0c08, 0x0c27, 0x0c28, 0x0c36, 0x0c37, 0x0c53, 0x0c5f, 0x0c60, 0x1401, 0x1402,
+        0x1403, 0x1406, 0x1407,
+    ] {
+        bits::set(&mut want, op);
+    }
+    // Its inquiry and remote name commands.
+    for op in [0x0401, 0x0402, 0x0403, 0x0404, 0x0419, 0x041a, 0x0c58] {
         bits::set(&mut want, op);
     }
     assert_eq!(guest, want);

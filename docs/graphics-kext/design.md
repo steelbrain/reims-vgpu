@@ -1722,6 +1722,27 @@ Stages:
       reordering allowed played each pair of frames swapped. A stream that
       codes in display order, and every stream to a host without the flag,
       counts its frames up as before.
+    - **Low-latency H.264 as a pair.** With low-latency rate control
+      (`EnableLowLatencyRateControl`), AppleGVA's H.264 encoder codes each
+      frame as two encode commands where the driver lists them: an analysis
+      pass (sub-ID 0x40) and a final pass (0x80), with a process function
+      (0x800) beside them. It reads the final pass's access unit as that
+      command's schedule returns, and asks no status of it (**cited**: pull
+      request 285, measured there on an x86-64 macOS 26.7.3 guest, 25G342).
+      The driver lists the three on an x86-64 guest of Darwin 25 or later,
+      keyed by the release's major as the kexts key a release, never by a
+      build (`interactiveRelease`), where the host's H.264 entry lists NV12,
+      constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. The analysis pass
+      sends nothing. The final pass's block is checked at each schedule
+      before any of it is taken, its own bitstream buffer first, as
+      [video/devices.md](../video/devices.md) ("An encode") lists; a block
+      that fails is logged once and left as AppleGVA wrote it. One that
+      passes is sent as one encode of the session, with
+      `RGFX_VIDEO_ENCODE_INTERACTIVE`, the block's QP and entropy mode, and
+      `RGFX_VIDEO_ENCODE_NON_REFERENCE` where its `nal_ref_idc` is 0, and
+      the driver writes the access unit's length into the block when the
+      encode is done, before the schedule returns
+      (`encodeInteractive`, `guest/bundle/src/RgfxVideoDriver.cpp`).
     - **HEVC encode takes the plug-in's Intel route.** AppleGVA's HEVC
       encoder plug-in (`hevc.gva`) drives no AMD driver. On an x86-64 Mac it
       finds its GPU encoder by name: the last service named

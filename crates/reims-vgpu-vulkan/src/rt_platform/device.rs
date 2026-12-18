@@ -75,7 +75,8 @@
 //! **Its over-copies' kinds.** rt keeps the first 256 kinds of texture each device over-copied,
 //! in the order it first copied them: the cause, and the texture's pixel format, size, usage and
 //! pitch in the buffer (`Counters::over_copy_kinds`); a plane layout's cause names the check that
-//! found it (rt's `PlaneLayoutCause`: `PastDmaBuf`, `Refused` or `Moved`), and a texture of one
+//! found it (rt's `PlaneLayoutCause`: `PastDmaBuf`, `Refused`, `Moved` or `Misread`), and a
+//! texture of one
 //! size at two pitches is two kinds. The counts' folds read the kinds a device added since the last
 //! ([`fold_metrics`], and [`follow`]'s of the device before the next), and each kind the process
 //! had not logged goes to the log at info once ([`note_over_copy_kinds`]), by its fields
@@ -114,9 +115,12 @@
 //! nanoseconds rt's calls into the translator took, [`TRANSLATION_NS_CODE`]
 //! (`Metrics::translation_nanos`), and the `VkPipeline`s rt made, [`PIPELINES_CREATED_CODE`]
 //! (`Metrics::pipelines_created`), with the nanoseconds the driver's calls that made them took,
-//! [`PIPELINE_CREATION_NS_CODE`] (`Metrics::pipeline_creation_nanos`). Calls on several threads at
-//! once each count their own time, so where they overlap the nanoseconds pass the time that went
-//! by. The counts line carries only the codes counted above zero, so an absent code reads as 0.
+//! [`PIPELINE_CREATION_NS_CODE`] (`Metrics::pipeline_creation_nanos`), the longest of those calls,
+//! [`PIPELINE_CREATION_MAX_NS_CODE`], and those the driver's creation feedback marked a hit in the
+//! pipeline cache, [`PIPELINE_CACHE_HITS_CODE`], or a miss, [`PIPELINE_CACHE_MISSES_CODE`]. Calls
+//! on several threads at once each count their own time, so where they overlap the nanoseconds
+//! pass the time that went by. The counts line carries only the codes counted above zero, so an
+//! absent code reads as 0.
 //!
 //! **Its pipeline libraries.** On a device whose floor answers `pipeline_libraries`
 //! (`VK_KHR_pipeline_library` and `VK_EXT_graphics_pipeline_library` with the
@@ -767,6 +771,22 @@ pub const PIPELINES_CREATED_CODE: &str = "rt-pipelines-created";
 /// among them (`Metrics::pipeline_creation_nanos`), an amount on the counts line
 /// ([`fold_metrics`]).
 pub const PIPELINE_CREATION_NS_CODE: &str = "rt-pipeline-creation-ns";
+
+/// The code of the longest of those calls, in nanoseconds, a graphics pipeline library's and a
+/// link's among them (`Metrics::pipeline_creation_max_nanos`), an amount risen to it
+/// ([`highest_metrics`]).
+pub const PIPELINE_CREATION_MAX_NS_CODE: &str = "rt-pipeline-creation-max-ns";
+
+/// The code of those calls that made their pipeline and whose creation feedback the driver
+/// marked valid with its pipeline cache hit bit (`Metrics::pipeline_cache_hits`), an amount on
+/// the counts line ([`fold_metrics`]).
+pub const PIPELINE_CACHE_HITS_CODE: &str = "rt-pipeline-cache-hits";
+
+/// The code of those calls that made their pipeline and whose creation feedback the driver
+/// marked valid without that bit (`Metrics::pipeline_cache_misses`), an amount on the counts
+/// line ([`fold_metrics`]). A feedback the driver leaves invalid counts as neither, so the two
+/// may sum to fewer than the pipelines made.
+pub const PIPELINE_CACHE_MISSES_CODE: &str = "rt-pipeline-cache-misses";
 
 /// The code of the `VkPipeline`s rt linked from a render content's graphics pipeline libraries, of
 /// those it made (`Metrics::pipelines_linked`), an amount on the counts line ([`fold_metrics`];
@@ -1461,8 +1481,9 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// over-copies of a kind rt kept none of by their cause ([`unkept_kind_counts`]), then the
 /// command buffers held for room, the cache writes dropped, the cache bytes written, the
 /// translations, the translations loaded, the translator's nanoseconds, the `VkPipeline`s made
-/// and the driver's nanoseconds making them, the render records read and stale, the render
-/// pipelines made with a stage past the kernels' bound, the compute dispatches' first-use waits
+/// and the driver's nanoseconds making them, its pipeline cache hits and misses, the render
+/// records read and stale, the render pipelines made with a stage past the kernels' bound, the
+/// compute dispatches' first-use waits
 /// and their nanoseconds, the exported blocks whose address went out, the pipeline caches
 /// replaced, the cache's writes skipped past its bound, the reaper's looks at it skipped and the
 /// creations made before its seed, the dispatches that ran an emulated-SIMD-group module, the
@@ -1496,11 +1517,11 @@ const UNKEPT_KIND_METRICS: usize = 16;
 /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
 /// copy-ins and those draws took for rows, and the rows' contents, their time, those no dispatch
 /// runs and the dispatches that reached rows.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 135;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 137;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
-const HIGHEST_METRICS: usize = 9;
+const HIGHEST_METRICS: usize = 10;
 
 /// The highest of each of [`highest_metrics`]'s metrics a fold saw, in its order, over the
 /// process's devices.
@@ -1576,8 +1597,9 @@ fn note_highest_metrics(m: &rt::Metrics) {
 /// pipeline ([`UNFINISHED_WAIT_MAX_NS_CODE`]), the longest a command buffer stayed committed
 /// and not yet scheduled ([`UNSUBMITTED_NS_MOST_CODE`]), the longest render content make
 /// ([`RENDER_CONTENT_MAKE_MAX_NS_CODE`]), front ([`FRONT_LIBRARY_MAX_NS_CODE`]), back
-/// ([`BACK_LIBRARY_MAX_NS_CODE`]) and link ([`PIPELINE_LINK_MAX_NS_CODE`]), and the longest
-/// content lowered for rows ([`ROWS_CONTENT_NS_MOST_CODE`]).
+/// ([`BACK_LIBRARY_MAX_NS_CODE`]) and link ([`PIPELINE_LINK_MAX_NS_CODE`]), the longest
+/// content lowered for rows ([`ROWS_CONTENT_NS_MOST_CODE`]), and the driver's longest pipeline
+/// creation ([`PIPELINE_CREATION_MAX_NS_CODE`]).
 fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
     let weight = m.render_weight_past_kernel_bound_max;
     let wait = m.first_use_variant_wait_max_nanos;
@@ -1596,6 +1618,7 @@ fn highest_metrics(m: &rt::Metrics) -> [(&'static str, u64); HIGHEST_METRICS] {
         (BACK_LIBRARY_MAX_NS_CODE, m.back_library_max_nanos),
         (PIPELINE_LINK_MAX_NS_CODE, m.pipeline_link_max_nanos),
         (ROWS_CONTENT_NS_MOST_CODE, m.rows_content_max_nanos),
+        (PIPELINE_CREATION_MAX_NS_CODE, m.pipeline_creation_max_nanos),
     ]
 }
 
@@ -1985,12 +2008,13 @@ fn over_copy_kind_line(
 /// ([`CACHE_BYTES_WRITTEN_CODE`]), the translations ([`TRANSLATIONS_CODE`]), the translations
 /// loaded ([`TRANSLATIONS_LOADED_CODE`]), the translator's nanoseconds ([`TRANSLATION_NS_CODE`]),
 /// the `VkPipeline`s made ([`PIPELINES_CREATED_CODE`]) and the driver's nanoseconds making them
-/// ([`PIPELINE_CREATION_NS_CODE`]), the render records read ([`RENDER_RECORDS_READ_CODE`]) and
-/// stale ([`RENDER_RECORDS_STALE_CODE`]), the render pipelines made with a stage past the kernels'
-/// bound ([`RENDER_MAKES_PAST_KERNEL_BOUND_CODE`]), the compute dispatches' first-use waits
-/// ([`FIRST_USE_WAITS_CODE`]) and their nanoseconds ([`FIRST_USE_WAIT_NS_CODE`]), the exported
-/// blocks whose address went out ([`EXPORTED_BLOCKS_ADDRESSED_CODE`]), the pipeline caches replaced
-/// ([`PIPELINE_CACHES_REPLACED_CODE`]) and the cache's writes skipped
+/// ([`PIPELINE_CREATION_NS_CODE`]), its pipeline cache hits ([`PIPELINE_CACHE_HITS_CODE`]) and
+/// misses ([`PIPELINE_CACHE_MISSES_CODE`]), the render records read ([`RENDER_RECORDS_READ_CODE`])
+/// and stale ([`RENDER_RECORDS_STALE_CODE`]), the render pipelines made with a stage past the
+/// kernels' bound ([`RENDER_MAKES_PAST_KERNEL_BOUND_CODE`]), the compute dispatches' first-use
+/// waits ([`FIRST_USE_WAITS_CODE`]) and their nanoseconds ([`FIRST_USE_WAIT_NS_CODE`]), the
+/// exported blocks whose address went out ([`EXPORTED_BLOCKS_ADDRESSED_CODE`]), the pipeline caches
+/// replaced ([`PIPELINE_CACHES_REPLACED_CODE`]) and the cache's writes skipped
 /// ([`PIPELINE_CACHE_WRITES_SKIPPED_CODE`]) past its bound, the reaper's looks at the cache skipped
 /// ([`PIPELINE_CACHE_LOOKS_SKIPPED_CODE`]), the creations made before the cache's seed
 /// ([`CREATIONS_BEFORE_SEED_CODE`]), the dispatches that ran an emulated-SIMD-group module
@@ -2042,8 +2066,8 @@ fn over_copy_kind_line(
 /// the `VkPipeline`s linked from graphics pipeline libraries ([`PIPELINES_LINKED_CODE`]) and the
 /// libraries made ([`LIBRARIES_MADE_CODE`]), the over-copies' bytes over Shared memory
 /// ([`OVER_COPY_BYTES_SHARED_CODE`]) and over Private memory ([`OVER_COPY_BYTES_PRIVATE_CODE`]),
-/// the render makes' parts (the module's docs, "Its render makes' parts"), and the command
-/// buffers by their wait from commit to scheduling ([`COMMIT_TO_SCHEDULED_CODES`]), the waits' sum
+/// the render makes' parts (the module's docs, "Its render makes' parts"), and the command buffers
+/// by their wait from commit to scheduling ([`COMMIT_TO_SCHEDULED_CODES`]), the waits' sum
 /// ([`COMMIT_TO_SCHEDULED_NS_CODE`]) and the segments held for an event by their hold
 /// ([`EVENT_HOLDS_CODES`]), the submissions during frees ([`SUBMISSIONS_DURING_FREES_CODE`]) and
 /// their nanoseconds ([`SUBMIT_CALL_NS_DURING_FREES_CODE`]), the tiled textures' fills
@@ -2051,8 +2075,8 @@ fn over_copy_kind_line(
 /// copy-ins ([`OVER_COPIES_CAPTURED_CODE`]) and those draws took for rows
 /// ([`OVER_COPIES_DRAW_ROWS_CODE`]), and the contents lowered for rows ([`ROWS_CONTENTS_CODE`]),
 /// their nanoseconds ([`ROWS_CONTENT_NS_CODE`]), those no dispatch runs
-/// ([`ROWS_CONTENTS_UNRUN_CODE`]) and the dispatches that reached rows
-/// ([`ROWS_DISPATCHES_CODE`]) (the module's docs, "Its rows").
+/// ([`ROWS_CONTENTS_UNRUN_CODE`]) and the dispatches that reached rows ([`ROWS_DISPATCHES_CODE`])
+/// (the module's docs, "Its rows").
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let unkept = unkept_kind_counts(m);
@@ -2067,6 +2091,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (TRANSLATION_NS_CODE, m.translation_nanos),
         (PIPELINES_CREATED_CODE, m.pipelines_created),
         (PIPELINE_CREATION_NS_CODE, m.pipeline_creation_nanos),
+        (PIPELINE_CACHE_HITS_CODE, m.pipeline_cache_hits),
+        (PIPELINE_CACHE_MISSES_CODE, m.pipeline_cache_misses),
         (RENDER_RECORDS_READ_CODE, m.render_records_read),
         (RENDER_RECORDS_STALE_CODE, m.render_records_stale),
         (
@@ -4771,6 +4797,8 @@ mod tests {
             TRANSLATION_NS_CODE,
             PIPELINES_CREATED_CODE,
             PIPELINE_CREATION_NS_CODE,
+            PIPELINE_CACHE_HITS_CODE,
+            PIPELINE_CACHE_MISSES_CODE,
             RENDER_RECORDS_READ_CODE,
             RENDER_RECORDS_STALE_CODE,
             RENDER_MAKES_PAST_KERNEL_BOUND_CODE,
@@ -5000,6 +5028,8 @@ mod tests {
         m.translation_nanos = 3_000_000 + 1_250_000;
         m.pipelines_created = 6;
         m.pipeline_creation_nanos = 20_000_000 + 8_500_000;
+        m.pipeline_cache_hits = 5;
+        m.pipeline_cache_misses = 2;
         m.render_records_read = 3;
         m.render_records_stale = 1;
         m.render_makes_past_kernel_bound = 2;
@@ -5104,10 +5134,10 @@ mod tests {
             rose,
             [
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 1, 4096, 2, 8192, 5, 3,
-                98_304, 9, 4, 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2,
-                10, 4, 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6, 19,
-                21, 17, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10, 246,
-                5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10, 20_480, 1, 5,
+                98_304, 9, 4, 4_250_000, 6, 28_500_000, 5, 2, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11,
+                2, 10, 4, 14_745_600, 5, 41_472_000, 3, 24_883_200, 3, 6, 13, 9, 4, 12, 5, 8, 6,
+                19, 21, 17, 3, 3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 10,
+                246, 5, 18_750_000, 3, 1_300_000, 6, 1, 1, 2, 1, 1, 25, 102_400, 10, 20_480, 1, 5,
                 1_500_000, 10_000_000, 7, 2, 7_000_000, 7, 3, 5, 3_300, 30, 5, 1, 6, 3_150, 3_310,
                 20, 2, 1, 12, 65, 9, 9, 10, 3, 3, 1, 1, 1, 5, 1, 8, 6, 8192, 4096, 3, 64_000_000,
                 3, 3, 1_300_000, 3, 1, 43_000_000, 220_000, 57_500_000, 3, 51_800_000
@@ -5283,7 +5313,7 @@ mod tests {
         assert_eq!(count() - before, 4_200_000);
         second.rows_content_max_nanos = 6_800_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 6_800_000]);
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 6_800_000, 0]);
         assert_eq!(count() - before, 6_800_000);
     }
 
@@ -5305,8 +5335,30 @@ mod tests {
         assert_eq!(count() - before, 7_000);
         m.first_use_variant_wait_max_nanos = 2_000;
         raise_to(&mut highest, highest_metrics(&m));
-        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 7_000, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 7_000);
+    }
+
+    /// The driver's longest pipeline creation goes to the counts at its longest over the process's
+    /// devices ([`note_highest_metrics`]), as the longest first-use wait does: counted by its rise
+    /// over the longest counted, so a device whose longest is shorter leaves the count as it was.
+    #[test]
+    fn the_longest_pipeline_creation_counts_its_rise_over_the_longest_counted() {
+        let count = || {
+            (crate::answer::degradation_counts().iter())
+                .find(|(c, _)| c == PIPELINE_CREATION_MAX_NS_CODE)
+                .map_or(0, |&(_, n)| n)
+        };
+        let before = count();
+        let mut highest = [0; HIGHEST_METRICS];
+        let mut m = rt::Metrics::default();
+        m.pipeline_creation_max_nanos = 7_000_000;
+        raise_to(&mut highest, highest_metrics(&m));
+        assert_eq!(count() - before, 7_000_000);
+        m.pipeline_creation_max_nanos = 3_000_000;
+        raise_to(&mut highest, highest_metrics(&m));
+        assert_eq!(highest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 7_000_000]);
+        assert_eq!(count() - before, 7_000_000);
     }
 
     /// The longest wait for an unfinished main pipeline goes to the counts at its longest over
@@ -5331,7 +5383,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.first_use_unfinished_wait_max_nanos = 5_000_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 0, 5_000_000, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 5_000_000);
     }
 
@@ -5358,7 +5410,7 @@ mod tests {
         assert_eq!(count() - before, 2_400_000);
         second.longest_unsubmitted_nanos = 9_100_000;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [0, 0, 0, 9_100_000, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 9_100_000);
     }
 
@@ -5393,7 +5445,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         assert_eq!(
             highest,
-            [0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000, 0]
+            [0, 0, 0, 0, 10_705_000, 1_200_000, 5_200_000, 110_000, 0, 0]
         );
         let rose: Vec<u64> = (counts().iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose, [10_705_000, 1_200_000, 5_200_000, 110_000]);
@@ -5782,7 +5834,7 @@ mod tests {
         raise_to(&mut highest, highest_metrics(&second));
         second.render_weight_past_kernel_bound_max = 61_500;
         raise_to(&mut highest, highest_metrics(&second));
-        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(highest, [61_500, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(count() - before, 61_500);
     }
 

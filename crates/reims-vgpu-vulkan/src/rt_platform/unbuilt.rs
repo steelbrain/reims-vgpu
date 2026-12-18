@@ -21,7 +21,7 @@
 //! metal2vulkan-runtime's `error/basis.rs`, [`RtRefusal::of_basis`]): Metal's own, documented or
 //! measured, under `rt-refused-metal`, and a rule of rt's own under `rt-refused-ours`, but for a
 //! heap texture's place that Metal's own rule refuses too, which is Metal's. The first of each of
-//! rt's kinds by its name in the boot diagnostics (`Draw-AttachmentRead`, `TextureCopy`,
+//! rt's kinds by its name in the boot diagnostics (`Draw-AttachmentRead-Written`, `TextureCopy`,
 //! `RenderPass`, `Limit-TextureSamples`, `Translation-Lowering`), whichever count it goes to,
 //! writes a line of its own too: rt's error as [`told`] gives it and, but for the translator's
 //! refusal, as it debugs, which carries the gap's fields, and what the call asked of rt where its
@@ -430,7 +430,7 @@ fn diagnosed(sel: &'static str, error: &rt::Error) {
 }
 
 /// Writes on stderr the process's first line of each kind of rt's refusals by its name in the
-/// boot diagnostics (`super::diag::refusal_name`: `Draw-AttachmentRead`, `TextureCopy`,
+/// boot diagnostics (`super::diag::refusal_name`: `Draw-AttachmentRead-Written`, `TextureCopy`,
 /// `RenderPass`, `Limit-TextureSamples`, `Translation-Lowering`), which the line of the first of
 /// its [`RtRefusal`] kind ([`refused_as`]) leaves out past that kind's first: [`detail_line`] of
 /// the call `sel`, rt's `error` and `what`, what the call asked of rt that rt's error does not

@@ -45,6 +45,10 @@ On Linux, a VM on our virtual GPU needs Linux 7.2 or later. Before 7.2, the kern
 GPU the wrong pages of the guest's memory, which can overwrite it. `reims-ctl` won't start one on
 an older kernel, and `reims-ctl doctor` shows the kernel it found.
 
+If your host's CPU gives VMs no AES instructions (AES-NI turned off in its firmware settings, or a
+host that is itself a VM), macOS does its encryption in software and uses more CPU; `reims-ctl`
+tells you at each start.
+
 arm64 macOS 14 to 27 runs on QEMU too, with Ambrosia, our own arm64 firmware, and the same virtual
 GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM. An
 x86-64 Linux host runs arm64 VMs as well, with QEMU emulating the CPU (TCG), which is much slower;
@@ -171,13 +175,14 @@ but building from source with `scripts/install-ctl.sh` is still the supported wa
 displays opens in a window), stop it (the guest shuts down, or is powered off after a timeout),
 edit its CPUs, memory, displays (up to four), resolution, borderless windows, GPU, audio and
 logs, change its installer, print the exact QEMU command it runs, and zip its logs with the
-host's details into Downloads for a bug report.
+host's details into Downloads for a bug report. A VM asking for more vCPUs than the host has gets
+the host's count.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run
 reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
-reims-ctl command mac           # the QEMU command it runs, as a shell script
+reims-ctl command mac           # a shell script that starts it as start does, with the QEMU command it runs
 reims-ctl report mac            # logs, settings, the host's details and its vulkaninfo, zipped, for a bug report
 reims-ctl update                # pull the checkout and install again
 reims-ctl update --channel development   # switch to the development branch first (stable is master)

@@ -606,7 +606,8 @@ fn r3_both_stacks_flood_acl_and_r_never_holds_more_than_its_buffers() {
 }
 
 /// R3 where R's LE shares its BR/EDR pool of eight packets: the guest is told two of them and
-/// the host six, R never holds more than eight, and each stack's completions are its own.
+/// the host six, R never holds more than eight, and each stack's completions are its own. Of
+/// R's one SCO packet, the host is told it and the guest none.
 #[test]
 fn r3_on_a_shared_pool_the_guest_gets_two_packets() {
     let caps = Caps {
@@ -617,7 +618,7 @@ fn r3_on_a_shared_pool_the_guest_gets_two_packets() {
     assert_eq!(rig.host(0x2002, &[]), vec![0, 0, 0, 0]);
     assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 6, 0, 1, 0]);
     let told = rig.send(Stack::Guest, 0x1005, &[]);
-    assert_eq!(told, vec![0, 0xfd, 0x03, 64, 2, 0, 1, 0]);
+    assert_eq!(told, vec![0, 0xfd, 0x03, 64, 2, 0, 0, 0]);
     for _ in 0..10 {
         rig.put(Stack::Host, &acl(host, &[1, 2, 3]));
         rig.put(Stack::Guest, &acl(guest, &[4, 5]));

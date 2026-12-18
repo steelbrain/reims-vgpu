@@ -107,6 +107,14 @@ pub const fn covers_qemu_exit(wait: std::time::Duration, rest: std::time::Durati
     wait.as_nanos() >= qemu_exit_bound(rest).as_nanos()
 }
 
+/// A file a process holds open (`open_file`): what tells it from another, its device and inode
+/// as `file_id` gives them for a path, and its path as the OS names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenFile {
+    pub id: (u64, u64),
+    pub path: std::path::PathBuf,
+}
+
 /// A local date and time, by the host's clock and time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalTime {

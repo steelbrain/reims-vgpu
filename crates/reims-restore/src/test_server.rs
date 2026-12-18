@@ -5,14 +5,17 @@
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-/// An answer: its status, headers and body, and where the body is cut off by closing the
-/// connection (a download that drops part way).
+/// An answer: its status, headers and body, where the body is cut off by closing the
+/// connection (a download that drops part way), and how long the connection is held open after
+/// what is sent, the rest of the body never coming (a download that stalls part way).
 pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub cut: Option<usize>,
+    pub hold: Option<Duration>,
 }
 
 impl From<(u16, Vec<(String, String)>, Vec<u8>)> for Reply {
@@ -22,6 +25,7 @@ impl From<(u16, Vec<(String, String)>, Vec<u8>)> for Reply {
             headers,
             body,
             cut: None,
+            hold: None,
         }
     }
 }
@@ -123,4 +127,7 @@ fn serve(mut s: TcpStream, handler: &Handler, log: &Mutex<Vec<Seen>>) {
     let body = &r.body[..r.cut.unwrap_or(r.body.len()).min(r.body.len())];
     let _ = s.write_all(body);
     let _ = s.flush();
+    if let Some(d) = r.hold {
+        std::thread::sleep(d);
+    }
 }

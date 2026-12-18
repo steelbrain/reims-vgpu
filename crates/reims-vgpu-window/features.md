@@ -30,12 +30,15 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
 | `connected=1` | the displays plugged in, display i at bit i, on a device whose displays have a connected state (x86-64 guests; QEMU's reims-graphics-pci property, also set while the VM runs; 0, no connected state, by default): a window each only while plugged in ("Opening") |
 | `REIMS_VGPU_WINDOW_IMPL=sdl` | macOS, built with the `macos-sdl` feature (on by default): SDL3's window in place of AppKit's ("On macOS through SDL3" below) |
+| `REIMS_VGPU_WINDOW_HOST_DROP_URL=http://127.0.0.1:7311/host-drop` | files dropped on a window are posted there, the launcher's bridge ("On Linux" below); the literal loopback URL and nothing else, off when unset |
+| `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN=…` | the bearer token such a post carries; none when unset or empty |
 
 Unset or unparsable values give the defaults below.
 `test: env::unset_or_unparsable_values_are_the_defaults`,
 `test: env::the_window_is_appkits_unless_sdl_is_named`,
 `test: env::borderless_takes_the_usual_words`,
-`test: env::the_screen_list_is_all_or_nothing`
+`test: env::the_screen_list_is_all_or_nothing`,
+`test: env::every_variable_is_named_for_the_window`
 
 ## Opening
 
@@ -442,13 +445,18 @@ Unset or unparsable values give the defaults below.
   image's first and last row and column are the guest's first and last at
   any scale: on an image smaller than the guest's mode a pixel shows more
   than one guest pixel, and the image's edges still reach the guest's, and
-  a drop's point comes back to the guest pixel it was put over.
+  a drop's point comes back to the guest pixel it was put over. Windows puts
+  a warped pointer on the pixel at its point rounded, so a warp there (a
+  drop's end, the pointer let go over the guest's cursor) goes to the
+  top-left corner of the pixel its point is in, and the pointer Windows
+  reports at the next move is still on the guest pixel it was put over.
   `test: geometry::the_pointer_maps_to_the_guest_pixel_under_it`,
   `test: geometry::the_pointer_holds_at_the_nearest_edge`,
   `test: native::sdl_thread::sdl::a_windows_pointer_is_at_the_centre_of_its_pixel`,
   `test: native::sdl_thread::sdl::a_whole_pixel_pointer_reaches_the_guest_s_edges_at_every_downscale`,
   `test: native::sdl_thread::sdl::a_whole_pixel_pointer_at_the_edges_of_an_image_between_bars_stays_on_it`,
-  `test: native::sdl_thread::sdl::a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel`
+  `test: native::sdl_thread::sdl::a_drop_s_point_as_windows_reports_it_maps_back_to_its_guest_pixel`,
+  `test: native::sdl_thread::sdl::the_pixel_a_windows_warp_lands_on_maps_back_to_its_guest_pixel`
 - Left, right, middle and both side buttons click and drag; a drag ends in
   the guest wherever its button comes up, held at the image's edge outside
   it. `test: geometry::buttons_map_to_the_five_bits`,
@@ -1030,6 +1038,36 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::render::an_expose_of_a_shown_window_asks_a_draw`,
   `manual` (X11 with no compositing manager: cover part of the window with
   another during a boot's still screen and uncover it)
+- Files dragged from the host's file manager onto a window are posted, as
+  JSON, to the launcher bridge the environment names: the loopback endpoint
+  `REIMS_VGPU_WINDOW_HOST_DROP_URL` (`http://127.0.0.1:<port>/<path>`), with
+  `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN` as the post's bearer token. Each post
+  carries the display dropped on, the drop's place over that window's image
+  as fractions (clamped to it, with whether it fell on the image at all) and
+  the dropped paths. A failed post is logged with the endpoint's status or
+  the I/O fault alone: never the token, never a path, and no debug print of
+  the window's settings shows the token. One worker thread
+  posts the drops in turn, each within 5 s, reading no more of an answer
+  than its first 256 bytes for the status line; where 8 drops already wait,
+  a new drop is not posted, and the count of drops not posted is logged,
+  with no path. With no endpoint set,
+  SDL's drop events are left as SDL has them and the window ignores every
+  drop, as it did before host drops. Whatever listens on that port on the
+  host receives each post: the dropped files' full paths, the display
+  dropped on, the drop's place and the token. A loopback address cannot
+  prove who is listening: any program on the host, another user's among
+  them, that takes the port before the intended one gets the same posts.
+  `test: host_drop::with_no_endpoint_sdls_drop_events_are_left_alone`,
+  `test: host_drop::a_completed_drop_carries_its_files_at_the_complete_point`,
+  `test: host_drop::only_a_literal_loopback_http_url_is_an_endpoint`,
+  `test: host_drop::a_request_is_the_post_byte_for_byte`,
+  `test: host_drop::a_post_is_sent_and_only_its_status_answered`,
+  `test: host_drop::a_full_queue_drops_the_newest_and_counts_it`,
+  `test: host_drop::an_answer_with_no_line_end_is_refused`,
+  `test: host_drop::a_trickled_answer_ends_at_the_deadline`,
+  `test: env::the_host_drop_url_is_the_loopback_url_or_off`,
+  `test: env::the_host_drop_token_is_the_trimmed_value_or_none`,
+  `test: env::the_token_never_shows_in_debug`
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the

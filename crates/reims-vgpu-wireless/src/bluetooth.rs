@@ -26,8 +26,10 @@
 //! address the host writes. No data payload, address or name is logged.
 //!
 //! Where the host's own adapter is shared with the guest, the model is the sharing arbiter's
-//! guest end ([`sharing`]): it links to the arbiter, and the guest's LE goes to the host's
-//! adapter through it, while the model keeps its identity and answers the rest itself.
+//! guest end ([`sharing`]): it links to the arbiter, and the guest's commands, BR/EDR's and
+//! LE's, and its ACL and SCO data go to the host's adapter through it, while the model keeps its
+//! identity and answers the few commands it keeps ([`sharing::KEPT`]) and the vendor commands
+//! itself.
 //!
 //! The model runs on the caller's thread, inside each call, under the device's one lock, and
 //! the host reads the controller's bytes after each call that can make some. While linked, the

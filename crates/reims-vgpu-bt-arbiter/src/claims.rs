@@ -14,8 +14,11 @@
 //!   keeps it;
 //! - neither is told of transparent SCO where R's USB alternate settings lack wideband speech's
 //!   ([`crate::drv::narrowband`]);
-//! - the guest is told only of the commands it may send: the reads answered here and the
-//!   commands on a link of its own.
+//! - the guest is told only of the commands it may send: the reads answered here, its share of
+//!   LE state, BR/EDR's settings that it keeps in a view of its own, its classic links' creates,
+//!   accepts and pairing replies, its inquiries and remote name requests, its synchronous
+//!   links' setups and accepts where it has a share of R's SCO buffers, and the commands on a
+//!   link of its own.
 //!
 //! Everything here has a fixed size: three feature pages and the specification's 64 octets of
 //! supported commands.
@@ -197,6 +200,143 @@ const GUEST_COMMANDS: [u16; 34] = [
     0x201b, // LE Long Term Key Request Negative Reply
     0x2030, // LE Read PHY
     0x2032, // LE Set PHY
+];
+
+/// BR/EDR's settings the guest writes and reads in a view of its own, which the arbiter answers
+/// and makes R's single value from (`arbiter/bredr_state.rs`): each setting's write and read,
+/// and Set Event Filter, whose clearing of every filter it keeps. The guest is told of those
+/// whose bits are known ([`bits`]), where R has them: every one but Read and Write Encryption
+/// Mode, whose bits the specification no longer has.
+pub(crate) const GUEST_BREDR: [u16; 48] = [
+    0x0c01, // Set Event Mask
+    0x0c63, // Set Event Mask Page 2
+    0x0c3a, // Write Current IAC LAP
+    0x0c39, // Read Current IAC LAP
+    0x0c47, // Write Page Scan Type
+    0x0c46, // Read Page Scan Type
+    0x0c43, // Write Inquiry Scan Type
+    0x0c42, // Read Inquiry Scan Type
+    0x0c1c, // Write Page Scan Activity
+    0x0c1b, // Read Page Scan Activity
+    0x0c1e, // Write Inquiry Scan Activity
+    0x0c1d, // Read Inquiry Scan Activity
+    0x0c24, // Write Class of Device
+    0x0c23, // Read Class of Device
+    0x0c13, // Write Local Name
+    0x0c14, // Read Local Name
+    0x0c52, // Write Extended Inquiry Response
+    0x0c51, // Read Extended Inquiry Response
+    0x0c1a, // Write Scan Enable
+    0x0c19, // Read Scan Enable
+    0x080f, // Write Default Link Policy Settings
+    0x080e, // Read Default Link Policy Settings
+    0x0c26, // Write Voice Setting
+    0x0c25, // Read Voice Setting
+    0x0c5b, // Write Default Erroneous Data Reporting
+    0x0c5a, // Read Default Erroneous Data Reporting
+    0x0c45, // Write Inquiry Mode
+    0x0c44, // Read Inquiry Mode
+    0x0c18, // Write Page Timeout
+    0x0c17, // Read Page Timeout
+    0x0c16, // Write Connection Accept Timeout
+    0x0c15, // Read Connection Accept Timeout
+    0x0c56, // Write Simple Pairing Mode
+    0x0c55, // Read Simple Pairing Mode
+    0x0c7a, // Write Secure Connections Host Support
+    0x0c79, // Read Secure Connections Host Support
+    0x0c20, // Write Authentication Enable
+    0x0c1f, // Read Authentication Enable
+    0x0c0a, // Write PIN Type
+    0x0c09, // Read PIN Type
+    0x0c22, // Write Encryption Mode
+    0x0c21, // Read Encryption Mode
+    0x0c49, // Write AFH Channel Assessment Mode
+    0x0c48, // Read AFH Channel Assessment Mode
+    0x0c3f, // Set AFH Host Channel Classification
+    0x0c2f, // Write Synchronous Flow Control Enable
+    0x0c2e, // Read Synchronous Flow Control Enable
+    0x0c05, // Set Event Filter
+];
+
+/// BR/EDR's commands of the guest's classic links (`arbiter/classic.rs`): its creates toward a
+/// peer and their cancels, its answers to the connection requests offered to it, the pairing
+/// replies for a peer its link or pending link is to, and the commands on a link of its own.
+/// The guest is told of those whose bits are known ([`bits`]), where R has them: every one but
+/// Park State and Exit Park State, whose bits the specification no longer has.
+pub(crate) const GUEST_CLASSIC: [u16; 49] = [
+    0x0405, // Create Connection
+    0x0408, // Create Connection Cancel
+    0x0409, // Accept Connection Request
+    0x040a, // Reject Connection Request
+    0x040b, // Link Key Request Reply
+    0x040c, // Link Key Request Negative Reply
+    0x040d, // PIN Code Request Reply
+    0x040e, // PIN Code Request Negative Reply
+    0x040f, // Change Connection Packet Type
+    0x0411, // Authentication Requested
+    0x0413, // Set Connection Encryption
+    0x0415, // Change Connection Link Key
+    0x041b, // Read Remote Supported Features
+    0x041c, // Read Remote Extended Features
+    0x041f, // Read Clock Offset
+    0x042b, // IO Capability Request Reply
+    0x042c, // User Confirmation Request Reply
+    0x042d, // User Confirmation Request Negative Reply
+    0x042e, // User Passkey Request Reply
+    0x042f, // User Passkey Request Negative Reply
+    0x0430, // Remote OOB Data Request Reply
+    0x0433, // Remote OOB Data Request Negative Reply
+    0x0434, // IO Capability Request Negative Reply
+    0x0445, // Remote OOB Extended Data Request Reply
+    0x0801, // Hold Mode
+    0x0803, // Sniff Mode
+    0x0804, // Exit Sniff Mode
+    0x0805, // Park State
+    0x0806, // Exit Park State
+    0x0807, // QoS Setup
+    0x0809, // Role Discovery
+    0x080b, // Switch Role
+    0x080c, // Read Link Policy Settings
+    0x080d, // Write Link Policy Settings
+    0x0810, // Flow Specification
+    0x0811, // Sniff Subrating
+    0x0c08, // Flush
+    0x0c27, // Read Automatic Flush Timeout
+    0x0c28, // Write Automatic Flush Timeout
+    0x0c36, // Read Link Supervision Timeout
+    0x0c37, // Write Link Supervision Timeout
+    0x0c53, // Refresh Encryption Key
+    0x0c5f, // Enhanced Flush
+    0x0c60, // Send Keypress Notification
+    0x1401, // Read Failed Contact Counter
+    0x1402, // Reset Failed Contact Counter
+    0x1403, // Read Link Quality
+    0x1406, // Read AFH Channel Map
+    0x1407, // Read Clock
+];
+
+/// BR/EDR's inquiry and remote name commands, which the arbiter carries for both stacks
+/// (`arbiter/inquiry.rs`), and Read Inquiry Response Transmit Power Level, a read of R's own
+/// value. Every one's bit is known.
+pub(crate) const GUEST_INQUIRY: [u16; 7] = [
+    0x0401, // Inquiry
+    0x0402, // Inquiry Cancel
+    0x0403, // Periodic Inquiry Mode
+    0x0404, // Exit Periodic Inquiry Mode
+    0x0419, // Remote Name Request
+    0x041a, // Remote Name Request Cancel
+    0x0c58, // Read Inquiry Response Transmit Power Level
+];
+
+/// BR/EDR's synchronous link commands, which the arbiter carries for the guest on its own ACL
+/// links (`arbiter/sco.rs`): told where the guest has a share of R's SCO buffers. Every one's
+/// bit is known.
+pub(crate) const GUEST_SCO: [u16; 5] = [
+    0x0428, // Setup Synchronous Connection
+    0x0429, // Accept Synchronous Connection Request
+    0x042a, // Reject Synchronous Connection Request
+    0x043d, // Enhanced Setup Synchronous Connection
+    0x043e, // Enhanced Accept Synchronous Connection Request
 ];
 
 /// The advertising commands the guest is told R has where it shares R's advertising sets: the
@@ -399,19 +539,36 @@ impl Claims {
         Shares::split(u16_at(&self.buffers, 3), le)
     }
 
-    /// Read Buffer Size's return parameters for `stack`: R's, but for the ACL packets where LE
-    /// shares the BR/EDR pool, which are `stack`'s share. Where LE has its own pool, the guest
-    /// is told R's BR/EDR buffers, which it has no link to use on.
+    /// `stack`'s share of R's SCO packets (Read Buffer Size's count): the guest gets half,
+    /// rounded down, where R has two or more, and the host the rest, so that the host always
+    /// keeps one where R has one.
+    pub fn sco_share(&self, stack: Stack) -> u16 {
+        let n = u16_at(&self.buffers, 5);
+        let guest = if n >= 2 {
+            n.checked_div(2).unwrap_or(0)
+        } else {
+            0
+        };
+        match stack {
+            Stack::Host => n.saturating_sub(guest),
+            Stack::Guest => guest,
+        }
+    }
+
+    /// Whether the guest may have synchronous links: its share of R's SCO packets is not 0.
+    pub fn guest_sco(&self) -> bool {
+        self.sco_share(Stack::Guest) > 0
+    }
+
+    /// Read Buffer Size's return parameters for `stack`: R's, but for the ACL and SCO packets,
+    /// which are `stack`'s shares of R's BR/EDR pool and of its SCO packets.
     fn buffers_for(&self, stack: Stack) -> [u8; 7] {
         let mut out = self.buffers;
-        let shares = self.shares();
-        if !shares.own_le {
-            let [lo, hi] = shares.of(stack).acl.to_le_bytes();
-            if let Some(o) = out.get_mut(3) {
-                *o = lo;
-            }
-            if let Some(o) = out.get_mut(4) {
-                *o = hi;
+        let [lo, hi] = self.shares().of(stack).acl.to_le_bytes();
+        let [sco_lo, sco_hi] = self.sco_share(stack).to_le_bytes();
+        for (at, byte) in [(3, lo), (4, hi), (5, sco_lo), (6, sco_hi)] {
+            if let Some(o) = out.get_mut(at) {
+                *o = byte;
             }
         }
         out
@@ -454,7 +611,17 @@ impl Claims {
                 } else {
                     &[]
                 };
-                for &op in GUEST_COMMANDS.iter().chain(advertising) {
+                let sco: &[u16] = if self.guest_sco() {
+                    GUEST_SCO.as_slice()
+                } else {
+                    &[]
+                };
+                let bredr = GUEST_BREDR
+                    .iter()
+                    .chain(&GUEST_CLASSIC)
+                    .chain(&GUEST_INQUIRY)
+                    .chain(sco);
+                for &op in GUEST_COMMANDS.iter().chain(bredr).chain(advertising) {
                     if self.has(op) {
                         bits::set(&mut out, op);
                     }
