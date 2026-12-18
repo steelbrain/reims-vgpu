@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <spawn.h>
 #include <string>
@@ -706,6 +707,82 @@ void complete(Queue &q, id<MTLCommandBuffer> cb)
 	CHECK(q.completion.postFromHost(&done, sizeof(done)));
 	[cb waitUntilCompleted];
 	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+}
+
+// On an M4 Pro each handler's captures go before the next handler runs, even within one
+// stage. A is the first scheduled handler, a the release of its last capture, and so on.
+void test_handlers_release_their_captures_in_turn()
+{
+	struct Capture {
+		std::string &order;
+		char release;
+		Capture(std::string &s, char c) : order(s), release(c) {}
+		~Capture() { order += release; }
+	};
+	Queue q(true);
+	id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+	std::string order;
+	for (int i = 0; i < 4; i++) {
+		@autoreleasepool {
+			auto capture = std::make_shared<Capture>(order, 'a' + i);
+			MTLCommandBufferHandler handler = ^(id<MTLCommandBuffer>) {
+				capture->order += 'A' + i;
+			};
+			if (i < 2)
+				[cb addScheduledHandler:handler];
+			else
+				[cb addCompletedHandler:handler];
+		}
+	}
+	CHECK(order.empty());
+	[cb commit];
+	complete(q, cb);
+	CHECK(order == "AaBbCcDd");
+
+	// Both lists also let go of their captures when the app drops an uncommitted buffer.
+	std::weak_ptr<int> weak;
+	@autoreleasepool {
+		id<MTLCommandBuffer> dropped = [q.queue commandBuffer];
+		auto owner = std::make_shared<int>(7);
+		weak = owner;
+		[dropped addScheduledHandler:^(id<MTLCommandBuffer>) { CHECK(*owner == 7); }];
+		[dropped addCompletedHandler:^(id<MTLCommandBuffer>) { CHECK(*owner == 7); }];
+	}
+	CHECK(weak.expired());
+}
+
+// Global block literal supplied by a C client. Its prefix and bit 28 are Clang's Block
+// Implementation Specification. The block has process lifetime but no Objective-C class.
+// Metal takes this handler for either stage on an M4 Pro, natively and under Rosetta.
+void test_handlers_accept_a_global_block_without_a_class()
+{
+	struct Descriptor {
+		unsigned long reserved, size;
+	};
+	struct Literal {
+		void *isa;
+		uint32_t flags, reserved;
+		void (*invoke)(const void *, id<MTLCommandBuffer>);
+		const Descriptor *descriptor;
+	};
+	static const Descriptor desc = {0, sizeof(Literal)};
+	static std::string order;
+	static const Literal literal = {
+	    nullptr, 1u << 28, 0,
+	    [](const void *, id<MTLCommandBuffer> cb) {
+		    order += cb.status == MTLCommandBufferStatusScheduled ? 's' : 'c';
+	    },
+	    &desc};
+	__unsafe_unretained MTLCommandBufferHandler handler =
+	    (__bridge MTLCommandBufferHandler)(const void *)&literal;
+	order.clear();
+	Queue q(true);
+	id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+	[cb addScheduledHandler:handler];
+	[cb addCompletedHandler:handler];
+	[cb commit];
+	complete(q, cb);
+	CHECK(order == "sc");
 }
 
 // A handler added after the commit ends the process at the call with Metal's words, before the
@@ -3413,6 +3490,8 @@ void rgfxQueueTests(const char *self)
 	test_an_apps_locks_hold_nothing_of_the_bundle();
 	test_encoder_keeps_its_buffer_until_it_ends();
 	test_encoder_spi_members();
+	test_handlers_release_their_captures_in_turn();
+	test_handlers_accept_a_global_block_without_a_class();
 	test_handlers_after_commit_end_the_process();
 	test_handlers_of_queues_wait_for_each_other();
 	test_handlers_run_on_the_completion_queue();
