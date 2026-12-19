@@ -45,6 +45,22 @@ struct RgfxCommitNamed {
 		uint64_t seqno = 0;
 	};
 	std::vector<Entry> bySlot;
+
+	// A buffer that never reached its ring named nothing. Forget only the entries
+	// it advanced, so the next post names those queues again, at their latest.
+	// name() appended the waits in slot order, and posts on this queue are serial.
+	void unposted(const std::vector<RgfxSurfaceOrderWait> &waits)
+	{
+		auto next = waits.begin();
+		for (Entry &entry : bySlot) {
+			if (next == waits.end())
+				break;
+			if (entry.queue == next->queue_obj_id && entry.seqno == next->seqno) {
+				entry = {};
+				++next;
+			}
+		}
+	}
 };
 
 class RgfxCommitOrder {

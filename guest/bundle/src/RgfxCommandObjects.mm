@@ -735,6 +735,8 @@ struct RgfxBarrierSlot {
 /// Before a buffer of the queue goes on its ring: the buffers of the process's other queues it
 /// is to be committed after (RgfxCommitOrder::name), none where the queue takes no part.
 - (std::vector<RgfxSurfaceOrderWait>)rgfxNameCommitOrder;
+/// The post failed after naming these waits, before the host could see them.
+- (void)rgfxCancelCommitOrder:(const std::vector<RgfxSurfaceOrderWait> &)waits;
 /// A buffer of the queue went on its ring at `seqno` (RgfxCommitOrder::posted).
 - (void)rgfxNotePosted:(uint64_t)seqno;
 /// The group finish waits on: a buffer committed with a reader enters it, and leaves it once it
@@ -974,6 +976,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	if (_commitOrder != nullptr)
 		_commitOrder->name(_commitSlot, _commitNamed, waits);
 	return waits;
+}
+
+- (void)rgfxCancelCommitOrder:(const std::vector<RgfxSurfaceOrderWait> &)waits
+{
+	_commitNamed.unposted(waits);
 }
 
 - (void)rgfxNotePosted:(uint64_t)seqno
@@ -2673,6 +2680,8 @@ enum RgfxStage : unsigned {
 	if (posted) {
 		[queue rgfxNotePosted:_seqno];
 		_onRing.store(true, std::memory_order_release);
+	} else if (!commitOrder.empty()) {
+		[queue rgfxCancelCommitOrder:commitOrder];
 	}
 	if (posted) {
 		{

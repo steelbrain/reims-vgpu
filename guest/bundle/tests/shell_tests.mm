@@ -21833,8 +21833,60 @@ void test_commit_order()
 		CHECK(b3.order &&
 		      b3.named == sorted({{a.rgfxObjId, a2.seqno}, {c.rgfxObjId, c1.seqno}}));
 		CHECK(!commit(apart).order);
+
+		// c names b3, then runs out of room: the buffer has no region and never
+		// reaches the ring. The next one must name b3, but not a2 a second time.
+		id<MTLCommandBuffer> lost = [c commandBuffer];
+		id<MTLBlitCommandEncoder> blit = [lost blitCommandEncoder];
+		TestHandle *buffer = handle(40);
+		for (int i = 0; i < 1000; i++)
+			[blit fillBuffer:buffer range:NSMakeRange(4 * i, 4) value:1];
+		[blit endEncoding];
+		[lost commit];
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(!submit.next(&h, &bytes));
+		CHECK(commit(c).named == Named({{b.rgfxObjId, b3.seqno}}));
+		CHECK(!commit(c).order);
 	}
 	drainRing(control);
+}
+
+// Two waits lost to a failed post. One writer advances, the other gives up its slot.
+// The retry names each slot as it stands now, leaving a successful wait in between alone.
+void test_commit_order_retry()
+{
+	RgfxCommitOrder order;
+	const size_t a = order.join(1), b = order.join(2), c = order.join(3), reader = order.join(4);
+	RgfxCommitNamed named;
+	std::vector<RgfxSurfaceOrderWait> waits;
+	order.posted(b, 3);
+	order.name(reader, named, waits);
+	CHECK(waits.size() == 1 && waits[0].queue_obj_id == 2);
+	waits.clear();
+
+	order.posted(a, 7);
+	order.posted(c, 1);
+	order.name(reader, named, waits);
+	CHECK(waits.size() == 2);
+	named.unposted(waits);
+	waits.clear();
+
+	order.posted(a, 8);
+	order.leave(c);
+	CHECK(order.join(5) == c);
+	order.posted(c, 1);
+	order.name(reader, named, waits);
+	CHECK(waits.size() == 2 && waits[0].queue_obj_id == 1 && waits[0].seqno == 8 &&
+	      waits[1].queue_obj_id == 5 && waits[1].seqno == 1);
+	named.unposted(waits);
+	waits.clear();
+	order.name(reader, named, waits);
+	CHECK(waits.size() == 2 && waits[0].queue_obj_id == 1 && waits[0].seqno == 8 &&
+	      waits[1].queue_obj_id == 5 && waits[1].seqno == 1);
+	waits.clear();
+	order.name(reader, named, waits);
+	CHECK(waits.empty());
 }
 
 // Two queues posting at once never name each other's buffers both ways: a post reads the other
@@ -25665,6 +25717,7 @@ int main(int argc, char **argv)
 		test_iosurface_held_buffer_names_at_scheduling();
 		test_plain_signals_noted_where_the_host_ran_them();
 		test_commit_order();
+		test_commit_order_retry();
 		test_guest_times_where_the_queue_stamps();
 		test_commit_order_names_no_cycle();
 		test_iosurface_writes_named();
