@@ -1897,8 +1897,12 @@ unsafe fn read_word(from: *const u8) -> u64 {
 }
 
 /// Scans two `CHUNK`-byte 8-aligned regions in 4-word (32-byte) branchless blocks, returning
-/// the first word index whose block differs, or `None` if all `WORDS` match. Unchanged chunks
-/// stay free of branches and calls so LLVM can auto-vectorize them (NEON/SSE2/AVX2).
+/// the first word index whose block differs, or `None` if all `WORDS` match. Uses plain `u64`
+/// reads rather than `AtomicU64::load(Relaxed)` because LLVM on `aarch64-linux-android` only
+/// auto-vectorizes the non-atomic reads into 128-bit NEON `ldp q, q` + `cmeq` (verified with
+/// `rustc 1.100.1 -C opt-level=3 -C target-cpu=cortex-a720`). The diff/store loop that follows
+/// still uses `read_word` (`AtomicU64::load(Relaxed)`) so differing words are read once without
+/// TOCTOU reloads.
 ///
 /// # Safety
 ///
@@ -1910,10 +1914,10 @@ unsafe fn first_diff_words(a: *const u8, b: *const u8) -> Option<usize> {
     while i < WORDS {
         // SAFETY: `i + 3 < WORDS` and both pointers span `CHUNK` 8-aligned readable bytes.
         let diff = unsafe {
-            (read_word(a.add(8 * i)) ^ read_word(b.add(8 * i)))
-                | (read_word(a.add(8 * (i + 1))) ^ read_word(b.add(8 * (i + 1))))
-                | (read_word(a.add(8 * (i + 2))) ^ read_word(b.add(8 * (i + 2))))
-                | (read_word(a.add(8 * (i + 3))) ^ read_word(b.add(8 * (i + 3))))
+            (a.add(8 * i).cast::<u64>().read() ^ b.add(8 * i).cast::<u64>().read())
+                | (a.add(8 * (i + 1)).cast::<u64>().read() ^ b.add(8 * (i + 1)).cast::<u64>().read())
+                | (a.add(8 * (i + 2)).cast::<u64>().read() ^ b.add(8 * (i + 2)).cast::<u64>().read())
+                | (a.add(8 * (i + 3)).cast::<u64>().read() ^ b.add(8 * (i + 3)).cast::<u64>().read())
         };
         if diff != 0 {
             return Some(i);
