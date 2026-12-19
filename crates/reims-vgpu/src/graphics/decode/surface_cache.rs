@@ -8124,7 +8124,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 true
             });
         }
-        // Take at most the two kept pieces. Only look for a longest fit where they fall short.
+        // Take at most the kept spare pieces. Only look for a longest fit where they fall short.
         let mut idle = [const { None }; (SPARE_BYTES / PIECE) as usize];
         let mut taken = 0;
         for slot in idle.iter_mut().take(fits) {
@@ -14090,9 +14090,10 @@ impl<P: Platform> Circulation<P> {
     }
 }
 
-/// The bytes of the staged copies' kept pieces ([`Spares`]): two whole pieces, what the steady
-/// state's repeated copies take, where a copy longer than they hold makes the rest.
-const SPARE_BYTES: u64 = 2 * PIECE;
+/// The bytes of the staged copies' kept pieces ([`Spares`]): four whole pieces (64 MiB), lazily
+/// allocated so light workloads stay at <= 32 MiB while overlapping fills (e.g. transparent Liquid
+/// Glass) avoid thrashing scratch allocations. A copy longer than they hold makes the rest.
+const SPARE_BYTES: u64 = 4 * PIECE;
 
 /// The staged copies' kept pieces (the module doc, "Staged copies"): `cap` bytes of whole pieces,
 /// `piece` bytes each, which circulate. A copy takes an idle one for each piece it needs, of any
