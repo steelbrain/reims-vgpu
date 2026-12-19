@@ -110,6 +110,55 @@ int main()
 	length = a.take(7, out, sizeof(out), &count);
 	check(count == 1 && length == sizeof(RgfxPipelineReflection), "taken then");
 
+	// A freed low slot can be reused ahead of older replies. A short take must still
+	// return the oldest whole answers, leaving the rest for the next call.
+	{
+		Answers b;
+		int low = b.reserve(7);
+		int mid = b.reserve(7);
+		int high = b.reserve(7);
+		check(low >= 0 && mid >= 0 && high >= 0, "three slots reserved");
+		stamp(b, low, 20);
+		stamp(b, mid, 21);
+		stamp(b, high, 22);
+		check(answer(b, 20, 120) && answer(b, 22, 122), "two replies with a gap");
+		check(b.take(7, out, sizeof(RgfxPipelineReflection), &count) ==
+		          sizeof(RgfxPipelineReflection) && count == 1, "first slot freed");
+		int reused = b.reserve(7);
+		check(reused == low, "low slot reused");
+		stamp(b, reused, 23);
+		check(answer(b, 23, 123) && answer(b, 21, 121), "new reply then older reply");
+		length = b.take(7, out, 3 * sizeof(RgfxPipelineReflection) - 1, &count);
+		read(out, length, seqnos, ids, &n);
+		check(count == 2 && n == 2 && seqnos[0] == 21 && seqnos[1] == 22 &&
+		      ids[0] == 121 && ids[1] == 122, "oldest two despite slot reuse");
+		length = b.take(7, out, sizeof(out), &count);
+		read(out, length, seqnos, ids, &n);
+		check(count == 1 && n == 1 && seqnos[0] == 23 && ids[0] == 123, "newest kept whole");
+	}
+
+	// The later answer fits on its own. The take cannot skip the older, longer one.
+	{
+		Answers b;
+		int later = b.reserve(7);
+		int earlier = b.reserve(7);
+		check(later >= 0 && earlier >= 0, "two slots for mixed lengths");
+		stamp(b, later, 25);
+		stamp(b, earlier, 24);
+		RgfxMsgHeader h = {};
+		h.type = RGFX_EVT_PIPELINE_REFLECTION;
+		h.seqno = 25;
+		check(b.answer(h, nullptr, 0) && answer(b, 24, 124), "short and long answers");
+		check(b.take(7, out, sizeof(h), &count) == 0 && count == 0 && b.held(7) == 2,
+		      "a short answer never passes an earlier one");
+		length = b.take(7, out, sizeof(RgfxPipelineReflection), &count);
+		read(out, length, seqnos, ids, &n);
+		check(count == 1 && n == 1 && seqnos[0] == 24, "the longer first");
+		length = b.take(7, out, sizeof(h), &count);
+		std::memcpy(&h, out, sizeof(h));
+		check(length == sizeof(h) && count == 1 && h.seqno == 25, "the shorter next");
+	}
+
 	// A cancelled slot (its create not posted) is free; a dropped context's are all free, its
 	// answers with them; other contexts keep theirs.
 	a.cancel(s[3]);
