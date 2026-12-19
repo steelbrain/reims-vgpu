@@ -2498,10 +2498,348 @@ impl<P: Platform> Named<P> {
     }
 }
 
+/// The minimum surface bytes for [`CopiedPages::copy`] to split across scoped worker threads.
+const PARALLEL_COPY_BYTES: u64 = 512 << 10;
+
+/// The minimum bytes assigned to each worker chunk when [`CopiedPages::copy`] runs in parallel.
+const PARALLEL_COPY_MIN_CHUNK: u64 = 256 << 10;
+
+/// The most worker threads (including the caller) [`CopiedPages::copy`] uses at once.
+const PARALLEL_COPY_MAX_THREADS: usize = 4;
+
+/// A `Send + Sync` pointer wrapper for disjoint staging-buffer slice copies across worker threads.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+struct SendPtr(*mut u8);
+
+// SAFETY: `CopiedPages::copy` partitions strictly ascending, non-overlapping byte spans into
+// disjoint ranges across both the runs and the staging buffers.
+unsafe impl Send for SendPtr {}
+unsafe impl Sync for SendPtr {}
+
+/// A single direct `(src, dst, len)` copy slice for parallel carried-page fills.
+#[derive(Clone, Copy)]
+struct DirectCopy {
+    src: SendPtr,
+    dst: SendPtr,
+    len: usize,
+}
+
+/// A single in-flight parallel copy dispatch shared with [`CopyPool`] workers while the caller
+/// waits for completion.
+#[derive(Clone, Copy)]
+enum CopyJob {
+    RunSpans {
+        runs_ptr: *const (HostPtr, u64),
+        runs_len: usize,
+        prefix_ptr: *const u64,
+        prefix_len: usize,
+        chunks_ptr: *const Vec<(Range<u64>, SendPtr)>,
+        chunks_len: usize,
+        next_chunk: *const std::sync::atomic::AtomicUsize,
+        into: bool,
+    },
+    Direct {
+        chunks_ptr: *const Vec<DirectCopy>,
+        chunks_len: usize,
+        next_chunk: *const std::sync::atomic::AtomicUsize,
+    },
+}
+
+// SAFETY: All pointers in `CopyJob` reference immutable slices (`runs`, `prefix_ends`, `chunks`)
+// or an `AtomicUsize` owned by the caller on the stack; [`CopyPool::run`] does not return until
+// every claimed worker has finished touching the job and decremented `remaining` to zero.
+unsafe impl Send for CopyJob {}
+
+struct CopyPoolState {
+    generation: u64,
+    job: Option<CopyJob>,
+    to_claim: usize,
+    remaining: usize,
+}
+
+struct CopyPoolShared {
+    state: Mutex<CopyPoolState>,
+    wake: Condvar,
+    done: Condvar,
+}
+
+struct CopyWorkerGuard<'a>(&'a CopyPoolShared);
+
+impl Drop for CopyWorkerGuard<'_> {
+    fn drop(&mut self) {
+        let mut g = self.0.state.lock();
+        g.remaining = g.remaining.saturating_sub(1);
+        if g.remaining == 0 {
+            g.job = None;
+            self.0.done.notify_one();
+        }
+    }
+}
+
+/// Lazily spawned persistent worker pool for [`CopiedPages::copy`], avoiding per-copy OS thread
+/// creation/join overhead (which exceeds copy time for 512 KiB–2 MiB transfers).
+struct CopyPool {
+    serialize: Mutex<()>,
+    shared: Arc<CopyPoolShared>,
+    spawned: usize,
+}
+
+impl CopyPool {
+    fn global() -> &'static CopyPool {
+        static POOL: OnceLock<CopyPool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            let shared = Arc::new(CopyPoolShared {
+                state: Mutex::new(CopyPoolState {
+                    generation: 0,
+                    job: None,
+                    to_claim: 0,
+                    remaining: 0,
+                }),
+                wake: Condvar::new(),
+                done: Condvar::new(),
+            });
+            let mut spawned = 0usize;
+            for idx in 0..PARALLEL_COPY_MAX_THREADS.saturating_sub(1) {
+                let worker_shared = Arc::clone(&shared);
+                let ok = std::thread::Builder::new()
+                    .name(format!("reims-vgpu.page-copy.{idx}"))
+                    .spawn(move || copy_worker_loop(worker_shared))
+                    .is_ok();
+                if ok {
+                    spawned += 1;
+                }
+            }
+            CopyPool {
+                serialize: Mutex::new(()),
+                shared,
+                spawned,
+            }
+        })
+    }
+
+    unsafe fn dispatch(
+        &self,
+        job: CopyJob,
+        chunk_count: usize,
+        next: &std::sync::atomic::AtomicUsize,
+        exec_chunk: impl Fn(usize),
+    ) -> bool {
+        let active = chunk_count.saturating_sub(1).min(self.spawned);
+        if active == 0 {
+            return false;
+        }
+        let Some(_serial) = self.serialize.try_lock() else {
+            return false;
+        };
+        {
+            let mut g = self.shared.state.lock();
+            g.generation = g.generation.wrapping_add(1);
+            g.job = Some(job);
+            g.to_claim = active;
+            g.remaining = active;
+            if active >= self.spawned {
+                self.shared.wake.notify_all();
+            } else {
+                for _ in 0..active {
+                    self.shared.wake.notify_one();
+                }
+            }
+        }
+        // Caller executes chunk 0 and helps drain any remaining chunks.
+        exec_chunk(0);
+        loop {
+            let idx = next.fetch_add(1, Ordering::Relaxed);
+            if idx >= chunk_count {
+                break;
+            }
+            exec_chunk(idx);
+        }
+        let mut g = self.shared.state.lock();
+        while g.remaining > 0 {
+            self.shared.done.wait(&mut g);
+        }
+        g.job = None;
+        true
+    }
+
+    /// Executes disjoint `chunks` across the caller and up to `chunks.len() - 1` idle pool
+    /// workers. Returns `false` if the pool has no workers or is already busy (caller executes
+    /// inline without blocking).
+    ///
+    /// # Safety
+    /// Same as [`CopiedPages::copy`], restricted to the disjoint byte ranges in `chunks`.
+    unsafe fn try_run(
+        &self,
+        runs: &[(HostPtr, u64)],
+        prefix_ends: &[u64],
+        chunks: &[Vec<(Range<u64>, SendPtr)>],
+        into: bool,
+    ) -> bool {
+        let next = std::sync::atomic::AtomicUsize::new(1);
+        let job = CopyJob::RunSpans {
+            runs_ptr: runs.as_ptr(),
+            runs_len: runs.len(),
+            prefix_ptr: prefix_ends.as_ptr(),
+            prefix_len: prefix_ends.len(),
+            chunks_ptr: chunks.as_ptr(),
+            chunks_len: chunks.len(),
+            next_chunk: &next,
+            into,
+        };
+        // SAFETY: `chunks` partitions strictly disjoint ranges; `dispatch` waits for all workers
+        // before returning and dropping stack references.
+        unsafe {
+            self.dispatch(job, chunks.len(), &next, |idx| {
+                copy_run_spans(runs, prefix_ends, chunks[idx].as_slice(), into);
+            })
+        }
+    }
+
+    /// Executes disjoint direct `(src, dst, len)` `chunks` across the caller and idle pool
+    /// workers. Returns `false` if the pool has no workers or is already busy.
+    ///
+    /// # Safety
+    /// Every entry in `chunks` must point to valid, readable `src` and valid, writable `dst`
+    /// ranges of `len` bytes, with all destination ranges strictly disjoint from each other and
+    /// from all source ranges.
+    unsafe fn try_run_direct(&self, chunks: &[Vec<DirectCopy>]) -> bool {
+        let next = std::sync::atomic::AtomicUsize::new(1);
+        let job = CopyJob::Direct {
+            chunks_ptr: chunks.as_ptr(),
+            chunks_len: chunks.len(),
+            next_chunk: &next,
+        };
+        // SAFETY: `dispatch` waits for all workers before returning and dropping stack references.
+        unsafe {
+            self.dispatch(job, chunks.len(), &next, |idx| {
+                copy_direct_chunk(chunks[idx].as_slice());
+            })
+        }
+    }
+}
+
+/// Copies a slice of disjoint `(src, dst, len)` entries.
+///
+/// # Safety
+/// Same as [`CopyPool::try_run_direct`].
+unsafe fn copy_direct_chunk(entries: &[DirectCopy]) {
+    for entry in entries {
+        // SAFETY: caller guarantees valid, non-overlapping `src` and `dst` of `len` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(entry.src.0.cast_const(), entry.dst.0, entry.len);
+        }
+    }
+}
+
+/// Splits direct `(src, dst, len)` entries (`total` bytes) into up to `workers` disjoint chunks.
+fn split_direct_chunks(entries: &[DirectCopy], total: u64, workers: usize) -> Vec<Vec<DirectCopy>> {
+    let target = total.div_ceil(workers as u64).max(1);
+    let mut chunks = Vec::with_capacity(workers);
+    let mut current: Vec<DirectCopy> = Vec::new();
+    let mut current_bytes = 0u64;
+    for entry in entries {
+        let len = entry.len as u64;
+        let mut off = 0u64;
+        while off < len {
+            let last_chunk = chunks.len() + 1 >= workers;
+            if !last_chunk && current_bytes >= target {
+                chunks.push(std::mem::take(&mut current));
+                current_bytes = 0;
+            }
+            let take = if chunks.len() + 1 >= workers {
+                len - off
+            } else {
+                (len - off).min(target - current_bytes)
+            };
+            // SAFETY: `off < len`, staying within both `src` and `dst` bounds.
+            let (src, dst) = unsafe {
+                (
+                    SendPtr(entry.src.0.add(off.to_usize())),
+                    SendPtr(entry.dst.0.add(off.to_usize())),
+                )
+            };
+            current.push(DirectCopy {
+                src,
+                dst,
+                len: take.to_usize(),
+            });
+            off += take;
+            current_bytes += take;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+fn copy_worker_loop(shared: Arc<CopyPoolShared>) {
+    let mut seen = 0u64;
+    loop {
+        let job = {
+            let mut g = shared.state.lock();
+            while g.generation == seen || g.to_claim == 0 || g.job.is_none() {
+                shared.wake.wait(&mut g);
+            }
+            seen = g.generation;
+            g.to_claim -= 1;
+            g.job.expect("checked job.is_some()")
+        };
+        let _guard = CopyWorkerGuard(&shared);
+        // SAFETY: `CopyPool::dispatch` keeps `job`'s backing slices and `next_chunk` alive until
+        // `CopyWorkerGuard::drop` decrements `remaining` to zero.
+        unsafe {
+            match job {
+                CopyJob::RunSpans {
+                    runs_ptr,
+                    runs_len,
+                    prefix_ptr,
+                    prefix_len,
+                    chunks_ptr,
+                    chunks_len,
+                    next_chunk,
+                    into,
+                } => {
+                    let runs = std::slice::from_raw_parts(runs_ptr, runs_len);
+                    let prefix_ends = std::slice::from_raw_parts(prefix_ptr, prefix_len);
+                    let chunks = std::slice::from_raw_parts(chunks_ptr, chunks_len);
+                    let next = &*next_chunk;
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= chunks.len() {
+                            break;
+                        }
+                        copy_run_spans(runs, prefix_ends, chunks[idx].as_slice(), into);
+                    }
+                }
+                CopyJob::Direct {
+                    chunks_ptr,
+                    chunks_len,
+                    next_chunk,
+                } => {
+                    let chunks = std::slice::from_raw_parts(chunks_ptr, chunks_len);
+                    let next = &*next_chunk;
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= chunks.len() {
+                            break;
+                        }
+                        copy_direct_chunk(chunks[idx].as_slice());
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The pages of a copied cache ([`CachePages::Copied`]): each run of them the guest's RAM
 /// mapping holds contiguously, as its host address and its bytes, in the surface's order.
 struct CopiedPages {
     runs: Vec<(HostPtr, u64)>,
+    /// Cumulative surface byte offset at the end of each entry in [`Self::runs`], for O(log R)
+    /// lookup of the starting run matching a span range.
+    prefix_ends: Vec<u64>,
     /// What holds the mapping the runs lie in, where they lie in a view's, or in the guest's RAM
     /// through what makes a view of them ([`Self::of_view`], [`Self::of_runs`]).
     _hold: Option<Arc<dyn Any + Send + Sync>>,
@@ -2517,6 +2855,7 @@ impl CopiedPages {
     /// is made with them ([`CopiedPages::block_size`]); `None` otherwise.
     fn new(runs: &[(HostPtr, u64)], length: u64, block_size: Option<u64>) -> Option<Self> {
         let mut merged: Vec<(HostPtr, u64)> = Vec::new();
+        let mut prefix_ends: Vec<u64> = Vec::new();
         let mut total = 0u64;
         for &(at, bytes) in runs {
             total = total.checked_add(bytes)?;
@@ -2524,12 +2863,21 @@ impl CopiedPages {
                 start.addr().to_u64().checked_add(len) == Some(at.addr().to_u64())
             };
             match merged.last_mut() {
-                Some(last) if follows(last) => last.1 += bytes,
-                _ => merged.push((at, bytes)),
+                Some(last) if follows(last) => {
+                    last.1 += bytes;
+                    if let Some(end) = prefix_ends.last_mut() {
+                        *end = total;
+                    }
+                }
+                _ => {
+                    merged.push((at, bytes));
+                    prefix_ends.push(total);
+                }
             }
         }
         (total >= length && length != 0).then_some(CopiedPages {
             runs: merged,
+            prefix_ends,
             _hold: None,
             block_size,
         })
@@ -2577,39 +2925,130 @@ impl CopiedPages {
     unsafe fn copy(&self, spans: &[(Range<u64>, *mut u8)], into: bool) {
         #[cfg(test)]
         read_holds::reached(self.runs.first().map(|&(host, _)| host.addr()), into);
-        let mut spans = spans.iter().peekable();
-        let mut at = 0u64;
-        for &(host, bytes) in &self.runs {
-            let end = at.saturating_add(bytes);
-            while let Some((span, buffer)) = spans.peek() {
-                let (from, to) = (span.start.max(at), span.end.min(end));
-                if from < to {
-                    // SAFETY: the caller's; the run holds the bytes from `from - at` to
-                    // `to - at`, and the span's address those from `from - span.start` to
-                    // `to - span.start`.
-                    unsafe {
-                        let here = buffer.add((from - span.start).to_usize());
-                        let page = host.as_ptr::<u8>().add((from - at).to_usize());
-                        let n = (to - from).to_usize();
-                        if into {
-                            std::ptr::copy_nonoverlapping(here, page, n);
-                        } else {
-                            std::ptr::copy_nonoverlapping(page, here, n);
-                        }
-                    }
-                }
-                if span.end > end {
-                    // The span goes on past the run, into the next one's bytes.
-                    break;
-                }
-                spans.next();
+        debug_assert!(spans.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        let total: u64 = spans
+            .iter()
+            .map(|(r, _)| r.end.saturating_sub(r.start))
+            .sum();
+        if total == 0 {
+            return;
+        }
+        let max_workers = usize::try_from(total / PARALLEL_COPY_MIN_CHUNK).unwrap_or(usize::MAX);
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(PARALLEL_COPY_MAX_THREADS)
+            .min(max_workers);
+        if total < PARALLEL_COPY_BYTES || workers <= 1 {
+            // SAFETY: guaranteed by caller, and `SendPtr` is transparent over `*mut u8`.
+            let send_spans: &[(Range<u64>, SendPtr)] = unsafe {
+                std::slice::from_raw_parts(
+                    spans.as_ptr().cast::<(Range<u64>, SendPtr)>(),
+                    spans.len(),
+                )
+            };
+            unsafe { copy_run_spans(&self.runs, &self.prefix_ends, send_spans, into) };
+            return;
+        }
+        let chunks = split_copy_chunks(spans, total, workers);
+        // SAFETY: `chunks` partitions `spans` into strictly disjoint, ascending ranges; `try_run`
+        // blocks until all participating pool workers complete. On contention or spawn failure,
+        // execute inline without spawning threads or blocking behind another copy.
+        if !unsafe { CopyPool::global().try_run(&self.runs, &self.prefix_ends, &chunks, into) } {
+            for chunk in &chunks {
+                unsafe { copy_run_spans(&self.runs, &self.prefix_ends, chunk.as_slice(), into) };
             }
-            if spans.peek().is_none() {
-                break;
-            }
-            at = end;
         }
     }
+}
+
+/// Copies ascending, disjoint `spans` against `runs` (`prefix_ends` cumulative ends).
+///
+/// # Safety
+/// Same as [`CopiedPages::copy`], restricted to the byte ranges in `spans`.
+unsafe fn copy_run_spans(
+    runs: &[(HostPtr, u64)],
+    prefix_ends: &[u64],
+    spans: &[(Range<u64>, SendPtr)],
+    into: bool,
+) {
+    let Some((first, _)) = spans.first() else {
+        return;
+    };
+    let first_idx = prefix_ends.partition_point(|&end| end <= first.start);
+    if first_idx >= runs.len() {
+        return;
+    }
+    let mut spans = spans.iter().peekable();
+    let mut at = if first_idx == 0 {
+        0
+    } else {
+        prefix_ends[first_idx - 1]
+    };
+    for &(host, bytes) in &runs[first_idx..] {
+        let end = at.saturating_add(bytes);
+        while let Some((span, buffer)) = spans.peek() {
+            let (from, to) = (span.start.max(at), span.end.min(end));
+            if from < to {
+                // SAFETY: caller guarantees disjoint valid page runs and staging buffers.
+                unsafe {
+                    let here = buffer.0.add((from - span.start).to_usize());
+                    let page = host.as_ptr::<u8>().add((from - at).to_usize());
+                    let n = (to - from).to_usize();
+                    if into {
+                        std::ptr::copy_nonoverlapping(here, page, n);
+                    } else {
+                        std::ptr::copy_nonoverlapping(page, here, n);
+                    }
+                }
+            }
+            if span.end > end {
+                // The span goes on past the run, into the next one's bytes.
+                break;
+            }
+            spans.next();
+        }
+        if spans.peek().is_none() {
+            break;
+        }
+        at = end;
+    }
+}
+
+/// Splits `spans` (`total` bytes) into up to `workers` roughly equal, disjoint byte chunks.
+fn split_copy_chunks(
+    spans: &[(Range<u64>, *mut u8)],
+    total: u64,
+    workers: usize,
+) -> Vec<Vec<(Range<u64>, SendPtr)>> {
+    let target = total.div_ceil(workers as u64).max(1);
+    let mut chunks = Vec::with_capacity(workers);
+    let mut current: Vec<(Range<u64>, SendPtr)> = Vec::new();
+    let mut current_bytes = 0u64;
+    for (range, ptr) in spans {
+        let len = range.end.saturating_sub(range.start);
+        let mut off = 0u64;
+        while off < len {
+            let last_chunk = chunks.len() + 1 >= workers;
+            if !last_chunk && current_bytes >= target {
+                chunks.push(std::mem::take(&mut current));
+                current_bytes = 0;
+            }
+            let take = if chunks.len() + 1 >= workers {
+                len - off
+            } else {
+                (len - off).min(target - current_bytes)
+            };
+            // SAFETY: `off < len`, staying within the span's backing buffer allocation.
+            let chunk_ptr = SendPtr(unsafe { ptr.add(off.to_usize()) });
+            current.push((range.start + off..range.start + off + take, chunk_ptr));
+            off += take;
+            current_bytes += take;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
 }
 
 /// The tests' holds of the host's CPU reads out of copied pages ([`CopiedPages::copy`]), each
@@ -13734,21 +14173,65 @@ impl<P: Platform> Drop for OwedRead<P> {
             ReadFrom::Carried(carried) => {
                 #[cfg(test)]
                 read_holds::reached(carried.runs.first().map(|&(_, host, _)| host.addr()), false);
-                for (place, &(_, into)) in self.places.iter().zip(&spans) {
-                    let (run, host, _) = carried.runs[place.of];
-                    let bytes = place.bytes.end - place.bytes.start;
-                    // SAFETY: `bytes` of the piece's Shared bytes from the place's offset, which
-                    // no GPU work uses until the copy's command buffer is committed, and of the
-                    // run's from the place's first byte; the carried pages are the kext's, wired
-                    // until their block's pages are named or its release is answered, each of
-                    // which waits for this read.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            host.as_ptr::<u8>()
-                                .add((place.bytes.start - run).to_usize()),
-                            into,
-                            bytes.to_usize(),
-                        );
+                let total: u64 = self
+                    .places
+                    .iter()
+                    .map(|p| p.bytes.end.saturating_sub(p.bytes.start))
+                    .sum();
+                let max_workers =
+                    usize::try_from(total / PARALLEL_COPY_MIN_CHUNK).unwrap_or(usize::MAX);
+                let workers = std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(PARALLEL_COPY_MAX_THREADS)
+                    .min(max_workers);
+                if total < PARALLEL_COPY_BYTES || workers <= 1 {
+                    for (place, &(_, into)) in self.places.iter().zip(&spans) {
+                        let (run, host, _) = carried.runs[place.of];
+                        let bytes = place.bytes.end - place.bytes.start;
+                        // SAFETY: `bytes` of the piece's Shared bytes from the place's offset,
+                        // which no GPU work uses until the copy's command buffer is committed, and
+                        // of the run's from the place's first byte; the carried pages are the
+                        // kext's, wired until their block's pages are named or its release is
+                        // answered, each of which waits for this read.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                host.as_ptr::<u8>()
+                                    .add((place.bytes.start - run).to_usize()),
+                                into,
+                                bytes.to_usize(),
+                            );
+                        }
+                    }
+                } else {
+                    let entries: Vec<DirectCopy> = self
+                        .places
+                        .iter()
+                        .zip(&spans)
+                        .filter_map(|(place, &(_, into))| {
+                            let bytes = place.bytes.end.saturating_sub(place.bytes.start);
+                            if bytes == 0 {
+                                return None;
+                            }
+                            let (run, host, _) = carried.runs[place.of];
+                            // SAFETY: same as the sequential loop above.
+                            let src = unsafe {
+                                host.as_ptr::<u8>()
+                                    .add((place.bytes.start - run).to_usize())
+                            };
+                            Some(DirectCopy {
+                                src: SendPtr(src),
+                                dst: SendPtr(into),
+                                len: bytes.to_usize(),
+                            })
+                        })
+                        .collect();
+                    let chunks = split_direct_chunks(&entries, total, workers);
+                    // SAFETY: `chunks` partitions strictly disjoint staging destinations;
+                    // `try_run_direct` blocks until all participating workers finish.
+                    if !unsafe { CopyPool::global().try_run_direct(&chunks) } {
+                        for chunk in &chunks {
+                            unsafe { copy_direct_chunk(chunk.as_slice()) };
+                        }
                     }
                 }
             }
@@ -25224,5 +25707,204 @@ pub(super) mod tests {
         assert!(refused[2].contains("(dma-buf)") && refused[2].contains(dma_buf));
         let moves = (lines.iter()).filter(|line| line.contains("was not moved there"));
         assert_eq!(moves.count(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn copied_pages_copy_preserves_bytes_across_fragmented_runs_and_large_parallel_chunks() {
+        // Test 1: Fragmented 4 KiB page runs with non-contiguous padding gaps (both fill & download).
+        let run_len = 4096usize;
+        let run_count = 6usize;
+        let total_surface = (run_len * run_count) as u64;
+        // Allocate each run separately so they are unlikely to coalesce into one contiguous range.
+        let mut backing: Vec<Vec<u8>> = (0..run_count)
+            .map(|r| {
+                (0..run_len)
+                    .map(|i| ((r * 37 + i * 13 + 7) & 0xff) as u8)
+                    .collect()
+            })
+            .collect();
+        let runs: Vec<(HostPtr, u64)> = backing
+            .iter_mut()
+            .map(|b| (HostPtr::from_ptr(b.as_mut_ptr()), b.len() as u64))
+            .collect();
+        let pages = CopiedPages::new(&runs, total_surface, None).expect("copied pages");
+
+        // Partial offset row spans (skipping the first run completely via prefix_ends lookup).
+        let row_offsets = [5000u64..6200, 9000..15000, 20000..23500];
+        let span_total: usize = row_offsets.iter().map(|r| (r.end - r.start) as usize).sum();
+        let mut staging = vec![0u8; span_total];
+        let mut cursor = 0usize;
+        let mut spans: Vec<(Range<u64>, *mut u8)> = Vec::new();
+        for r in &row_offsets {
+            let len = (r.end - r.start) as usize;
+            // SAFETY: disjoint non-overlapping slices within `staging`.
+            spans.push((r.clone(), unsafe { staging.as_mut_ptr().add(cursor) }));
+            cursor += len;
+        }
+        unsafe { pages.copy(&spans, false) };
+
+        let expected_at = |offset: u64| -> u8 {
+            let run = (offset as usize) / run_len;
+            let idx = (offset as usize) % run_len;
+            ((run * 37 + idx * 13 + 7) & 0xff) as u8
+        };
+        let mut check_off = 0usize;
+        for r in &row_offsets {
+            for off in r.start..r.end {
+                assert_eq!(staging[check_off], expected_at(off), "fill mismatch at {off}");
+                check_off += 1;
+            }
+        }
+
+        // Now invert staged bytes and copy back (`into = true`), leaving unspanned gap bytes untouched.
+        for b in &mut staging {
+            *b ^= 0xA5;
+        }
+        unsafe { pages.copy(&spans, true) };
+        let mut flat: Vec<u8> = backing.iter().flatten().copied().collect();
+        for offset in 0..total_surface {
+            let in_span = row_offsets.iter().any(|r| r.contains(&offset));
+            let want = if in_span {
+                expected_at(offset) ^ 0xA5
+            } else {
+                expected_at(offset)
+            };
+            assert_eq!(flat[offset as usize], want, "download mismatch at {offset}");
+        }
+        let _ = &mut flat;
+
+        // Test 2: Parallel copy path (>= PARALLEL_COPY_BYTES) across fragmented runs + single large span.
+        let chunk_run = 64 * 1024usize;
+        let large_runs = 24usize; // 1.5 MiB > PARALLEL_COPY_BYTES
+        let mut large_backing: Vec<Vec<u8>> = (0..large_runs)
+            .map(|r| {
+                (0..chunk_run)
+                    .map(|i| ((r * 19 + i * 3 + 11) & 0xff) as u8)
+                    .collect()
+            })
+            .collect();
+        let large_ptrs: Vec<(HostPtr, u64)> = large_backing
+            .iter_mut()
+            .map(|b| (HostPtr::from_ptr(b.as_mut_ptr()), b.len() as u64))
+            .collect();
+        let large_len = (chunk_run * large_runs) as u64;
+        let large_pages = CopiedPages::new(&large_ptrs, large_len, None).expect("large pages");
+        let mut large_stage = vec![0u8; large_len as usize];
+        let large_span = [(0..large_len, large_stage.as_mut_ptr())];
+        unsafe { large_pages.copy(&large_span, false) };
+        for r in 0..large_runs {
+            assert_eq!(
+                &large_stage[r * chunk_run..(r + 1) * chunk_run],
+                large_backing[r].as_slice(),
+                "parallel fill mismatch in run {r}"
+            );
+        }
+        for b in &mut large_stage {
+            *b = b.wrapping_add(1);
+        }
+        unsafe { large_pages.copy(&large_span, true) };
+        for r in 0..large_runs {
+            for i in 0..chunk_run {
+                let want = (((r * 19 + i * 3 + 11) & 0xff) as u8).wrapping_add(1);
+                assert_eq!(large_backing[r][i], want, "parallel download mismatch at {r}:{i}");
+            }
+        }
+
+        // Test 3: Repeated multi-generation pool dispatches and concurrent callers (`try_lock`
+        // inline fallback path) produce exact results with zero missed wakeups or corruption.
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for tid in 0..4usize {
+                handles.push(scope.spawn(move || {
+                    let run_sz = 64 * 1024usize;
+                    let n_runs = 16usize; // 1 MiB >= PARALLEL_COPY_BYTES
+                    let total = (run_sz * n_runs) as u64;
+                    let mut backing: Vec<Vec<u8>> = (0..n_runs)
+                        .map(|r| {
+                            (0..run_sz)
+                                .map(|i| ((tid * 53 + r * 17 + i * 5 + 3) & 0xff) as u8)
+                                .collect()
+                        })
+                        .collect();
+                    let ptrs: Vec<(HostPtr, u64)> = backing
+                        .iter_mut()
+                        .map(|b| (HostPtr::from_ptr(b.as_mut_ptr()), b.len() as u64))
+                        .collect();
+                    let pages = CopiedPages::new(&ptrs, total, None).expect("concurrent pages");
+                    let mut stage = vec![0u8; total as usize];
+                    let span = [(0..total, stage.as_mut_ptr())];
+                    for round in 0..16u8 {
+                        unsafe { pages.copy(&span, false) };
+                        for r in 0..n_runs {
+                            assert_eq!(&stage[r * run_sz..(r + 1) * run_sz], backing[r].as_slice());
+                        }
+                        for b in &mut stage {
+                            *b = b.wrapping_add(1);
+                        }
+                        unsafe { pages.copy(&span, true) };
+                        let delta = round.wrapping_add(1);
+                        for r in 0..n_runs {
+                            for i in 0..run_sz {
+                                let want = (((tid * 53 + r * 17 + i * 5 + 3) & 0xff) as u8)
+                                    .wrapping_add(delta);
+                                assert_eq!(backing[r][i], want);
+                            }
+                        }
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().expect("caller thread succeeded");
+            }
+        });
+    }
+
+    #[test]
+    fn direct_copy_chunks_preserve_sparse_carried_runs_across_pool_workers() {
+        let run_sizes = [300 * 1024usize, 700 * 1024usize, 512 * 1024usize, 256 * 1024usize];
+        let mut sources: Vec<Vec<u8>> = run_sizes
+            .iter()
+            .enumerate()
+            .map(|(r, &len)| {
+                (0..len)
+                    .map(|i| ((r * 41 + i * 7 + 13) & 0xff) as u8)
+                    .collect()
+            })
+            .collect();
+        let total: usize = run_sizes.iter().sum();
+        let mut dst = vec![0u8; total];
+        let mut off = 0usize;
+        let entries: Vec<DirectCopy> = sources
+            .iter_mut()
+            .map(|src| {
+                let len = src.len();
+                let entry = DirectCopy {
+                    src: SendPtr(src.as_mut_ptr()),
+                    // SAFETY: disjoint non-overlapping slices within `dst`.
+                    dst: SendPtr(unsafe { dst.as_mut_ptr().add(off) }),
+                    len,
+                };
+                off += len;
+                entry
+            })
+            .collect();
+        let chunks = split_direct_chunks(&entries, total as u64, PARALLEL_COPY_MAX_THREADS);
+        assert!(chunks.len() >= 2, "expected multiple parallel chunks");
+        // SAFETY: `chunks` partitions strictly disjoint destinations and valid sources.
+        let ran = unsafe { CopyPool::global().try_run_direct(&chunks) };
+        if !ran {
+            for chunk in &chunks {
+                unsafe { copy_direct_chunk(chunk.as_slice()) };
+            }
+        }
+        let mut cursor = 0usize;
+        for (r, src) in sources.iter().enumerate() {
+            assert_eq!(
+                &dst[cursor..cursor + src.len()],
+                src.as_slice(),
+                "sparse carried run {r} mismatch"
+            );
+            cursor += src.len();
+        }
     }
 }
