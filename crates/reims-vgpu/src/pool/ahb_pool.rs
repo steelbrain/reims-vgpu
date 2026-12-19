@@ -38,6 +38,9 @@ pub(crate) struct AhbPoolConfig {
     pub(crate) max_idle_per_class: usize,
 }
 
+/// Environment variable enabling the experimental `AHardwareBuffer` pool (strict opt-in).
+pub(crate) const AHB_ENABLE_ENV: &str = "REIMS_VGPU_AHB_ZEROCOPY";
+
 impl Default for AhbPoolConfig {
     fn default() -> Self {
         Self {
@@ -45,6 +48,17 @@ impl Default for AhbPoolConfig {
             budget_bytes: AHB_DEFAULT_BUDGET_BYTES,
             idle_cap_bytes: AHB_DEFAULT_IDLE_CAP_BYTES,
             max_idle_per_class: 8,
+        }
+    }
+}
+
+impl AhbPoolConfig {
+    /// Builds a configuration gated on `REIMS_VGPU_AHB_ZEROCOPY=1` (defaults to disabled).
+    pub(crate) fn from_env() -> Self {
+        let enabled = std::env::var(AHB_ENABLE_ENV).is_ok_and(|v| v == "1");
+        Self {
+            enabled,
+            ..Self::default()
         }
     }
 }
@@ -93,6 +107,31 @@ impl AhbPoolStats {
         } else {
             self.hits as f64 / total as f64
         }
+    }
+
+    /// Formats a structured telemetry line matching `reims-vgpu`'s `rt-diag` conventions.
+    /// `avoided_copy_bytes` reports strictly bypassed CPU staging copies (never GPU copies).
+    pub(crate) fn summary_line(&self) -> String {
+        format!(
+            "ahb-imports-ok {} ahb-imports-failed {} ahb-pool-hits {} ahb-pool-misses {} \
+             ahb-pool-reuse-pct {:.1} ahb-fallbacks {} ahb-evicted {} ahb-peak-bytes {} \
+             ahb-idle-cap-bytes {} ahb-cap-grows {} ahb-avoided-staging-bytes {} \
+             ahb-sync-count {} ahb-sync-ns-total {} ahb-sync-ns-max {}",
+            self.imports_ok,
+            self.imports_failed,
+            self.hits,
+            self.misses,
+            self.reuse_rate() * 100.0,
+            self.fallbacks,
+            self.evicted,
+            self.peak_bytes,
+            self.current_idle_cap_bytes,
+            self.cap_grows,
+            self.avoided_copy_bytes,
+            self.sync_count,
+            self.sync_ns_total,
+            self.sync_ns_max,
+        )
     }
 }
 
@@ -692,5 +731,18 @@ mod tests {
         pool.trim(&mut backend, 1 << 20);
         assert_eq!(pool.stats().current_idle_cap_bytes, 1 << 20);
         assert_eq!(pool.stats().idle_bytes, 0);
+    }
+
+    #[test]
+    fn env_config_defaults_disabled_and_summary_formats_counters() {
+        let cfg = AhbPoolConfig::default();
+        assert!(!cfg.enabled);
+        let pool = AhbPool::new(cfg);
+        let mut backend = FakeBackend::default();
+        let _ = pool.acquire(&mut backend, 64 << 10);
+        let line = pool.stats().summary_line();
+        assert!(line.contains("ahb-fallbacks 1"));
+        assert!(line.contains("ahb-avoided-staging-bytes 0"));
+        assert!(line.contains("ahb-imports-ok 0"));
     }
 }
