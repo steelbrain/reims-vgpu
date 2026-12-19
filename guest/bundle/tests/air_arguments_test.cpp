@@ -214,6 +214,7 @@ RgfxAirVisible visible(const std::vector<uint8_t> &lib, const std::string &name)
 struct Listed {
 	std::string name;
 	uint64_t publicOffset = 0;
+	size_t sizeTag = 0; // the position of MDSZ, if any
 	int type = -1; // its TYPE tag's byte: 0 to 2 for a vertex, fragment or kernel function
 };
 
@@ -239,6 +240,8 @@ std::vector<Listed> listed(const std::vector<uint8_t> &lib)
 				              strnlen(reinterpret_cast<const char *>(lib.data() + t + 6), n));
 			else if (std::memcmp(lib.data() + t, "OFFT", 4) == 0)
 				f.publicOffset = rd(t + 6, 8);
+			else if (std::memcmp(lib.data() + t, "MDSZ", 4) == 0)
+				f.sizeTag = t;
 			else if (std::memcmp(lib.data() + t, "TYPE", 4) == 0)
 				f.type = static_cast<int>(rd(t + 6, 1));
 			t += 6 + n;
@@ -428,6 +431,78 @@ std::vector<std::string> namesOf(const std::vector<uint8_t> &lib)
 	names.push_back("no_such_function");
 	names.push_back("");
 	return names;
+}
+
+// The index (built over `walked`) and the walk, asked of `bytes` for `name`: the same answer, and
+// the one expected (`size` 0 for none).
+void indexedAsWalkedOver(const std::vector<uint8_t> &walked, const std::vector<uint8_t> &bytes,
+                         const std::string &name, size_t size, const std::string &what)
+{
+	const RgfxMetallibBitcodeIndex index(walked.data(), walked.size());
+	const uint8_t *walkedAt = nullptr, *indexedAt = nullptr;
+	size_t walkedSize = 0, indexedSize = 0;
+	const bool w = rgfxMetallibBitcode(bytes.data(), bytes.size(), name, &walkedAt, &walkedSize);
+	const bool i = index.find(bytes.data(), bytes.size(), name, &indexedAt, &indexedSize);
+	check(w == i && (!w || (walkedAt == indexedAt && walkedSize == indexedSize)),
+	      what + ": the index answers as the walk");
+	check(w == (size != 0) && (!w || walkedSize == size), what + ": the answer expected");
+}
+
+// Format 2.2 can lack MDSZ. Hide the tags in the compiler's own test library. Its LLVM
+// wrappers still give the module lengths, excluding any padding after each module.
+void withoutModuleSizes(const std::vector<uint8_t> &lib)
+{
+	std::vector<uint8_t> bare = lib;
+	for (const Listed &f : listed(lib)) {
+		if (f.sizeTag != 0)
+			bare[f.sizeTag] = 'X';
+	}
+	for (const Listed &f : listed(bare))
+		check(f.sizeTag == 0 && entry(bare, f.name) == entry(lib, f.name),
+		      f.name + ": the same arguments and constants without MDSZ");
+	check(indexAsWalk(bare, namesOf(bare), "without MDSZ") == 6, "all three modules read twice");
+
+	const std::string name = "old_every_access";
+	const uint8_t *bc = nullptr;
+	size_t length = 0;
+	check(rgfxMetallibBitcode(bare.data(), bare.size(), name, &bc, &length) && length > 32,
+	      "the wrapped kernel");
+	const size_t base = bc - bare.data();
+	uint64_t section = 0;
+	std::memcpy(&section, bare.data() + 0x48, sizeof(section));
+	const uint64_t cut = base - section + 19;
+	auto truncated = bare;
+	std::memcpy(truncated.data() + 0x50, &cut, sizeof(cut));
+	indexedAsWalkedOver(truncated, truncated, name, 0, "a section ending inside the wrapper");
+
+	// A short MDSZ is present. Keep refusing it even beside a good wrapper.
+	for (const Listed &f : listed(lib)) {
+		if (f.name == name && f.sizeTag != 0 && lib[f.sizeTag + 4] == 8 && lib[f.sizeTag + 5] == 0) {
+			auto bad = lib;
+			// Split the eight-byte MDSZ into a zero-byte MDSZ and a two-byte unknown tag.
+			const uint8_t fields[] = {0, 0, 'X', 'X', 'X', 'X', 2, 0, 0, 0};
+			std::memcpy(bad.data() + f.sizeTag + 4, fields, sizeof(fields));
+			indexedAsWalkedOver(bad, bad, name, 0, "a short MDSZ");
+		}
+	}
+	auto changed = [&](size_t field, uint32_t value) {
+		std::vector<uint8_t> other = bare;
+		std::memcpy(other.data() + base + field, &value, sizeof(value));
+		return other;
+	};
+	// Same header and function list, so one index. Only the wrapper changes.
+	uint32_t payload = 0;
+	std::memcpy(&payload, bc + 12, sizeof(payload));
+	const auto shorter = changed(12, payload - 4);
+	indexedAsWalkedOver(bare, shorter, name, length - 4, "the shorter module");
+	indexedAsWalkedOver(shorter, bare, name, length, "the original module");
+	const auto noMagic = changed(0, 0), inside = changed(8, 8);
+	const auto past = changed(8, UINT32_MAX), tooLong = changed(12, UINT32_MAX), empty = changed(12, 0);
+	for (const auto *bad : {&noMagic, &inside, &past, &tooLong, &empty}) {
+		indexedAsWalkedOver(bare, *bad, name, 0, "an unreadable wrapper");
+		indexedAsWalkedOver(*bad, bare, name, length, "a good wrapper under the same key");
+		check(entry(*bad, "old_fragment") == entry(lib, "old_fragment"), "the other module reads");
+	}
 }
 
 // The .metallib files of the directory `dir`, by name.
@@ -1586,6 +1661,7 @@ int main()
 		check(oldPath != nullptr, "RGFX_AIR_ARGUMENTS_OLD names the older test library");
 		const std::vector<uint8_t> old = readFile(oldPath);
 		check(old.size() > 0x58, "the older test library is read");
+		withoutModuleSizes(old);
 		const RgfxAirFunction oldAll = entry(old, "old_every_access");
 		check(oldAll.stage == RgfxAirStage::Kernel && oldAll.arguments.size() == 6,
 		      "old_every_access: its six binding arguments");
