@@ -1719,7 +1719,21 @@ mod tests {
     fn prioritize_moves_demanded_finishes_ahead_of_speculative_ones() {
         let pool = pool(1);
         let starts = Starts::default();
-        pool.hold();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (unblock_tx, unblock_rx) = std::sync::mpsc::channel();
+        let blocker_starts = Arc::clone(&starts);
+        assert!(
+            pool.submit(
+                CompileOf::new(CompileKind::Finish, obj(1, 0)),
+                Box::new(move || {
+                    blocker_starts.lock().push("held".to_owned());
+                    let _ = entered_tx.send(());
+                    let _ = unblock_rx.recv();
+                }),
+            )
+            .is_ok()
+        );
+        entered_rx.recv().expect("blocker started on worker");
         for (id, name) in [(1, "finish.1"), (2, "finish.2"), (3, "finish.3")] {
             let starts = Arc::clone(&starts);
             let name = name.to_owned();
@@ -1732,8 +1746,11 @@ mod tests {
             );
         }
         pool.prioritize(&[obj(1, 3)]);
-        pool.release();
-        assert_eq!(started(&starts, 3), ["finish.3", "finish.1", "finish.2"]);
+        let _ = unblock_tx.send(());
+        assert_eq!(
+            started(&starts, 4),
+            ["held", "finish.3", "finish.1", "finish.2"]
+        );
         pool.wait_idle();
     }
 
