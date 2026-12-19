@@ -13032,22 +13032,39 @@ void test_reply_reader_event(Class listenerClass)
 	CHECK(notified == 10);
 	CHECK(onItsQueue);
 
-	// A CPU set reaches a listener too.
+	dispatch_sync(lq, ^{
+	});
+
+	// A CPU set reaches the listener after the caller lets go of both it and its
+	// queue (measured on an M4 Pro with both kinds of listener). Use a fresh queue
+	// so the previous asynchronous deliveries cannot be what keeps it alive.
 	onItsQueue = false;
-	[ev notifyListener:listener
-	           atValue:60
-	             block:^(id<MTLSharedEvent> e, uint64_t v) {
-		             (void)e;
-		             notified = v;
-		             onItsQueue = dispatch_get_specific(&onListener) == &onListener;
-		             dispatch_semaphore_signal(fired);
-	             }];
+	static char onPending;
+	__weak dispatch_queue_t pending = nil;
+	@autoreleasepool {
+		dispatch_queue_t fresh = dispatch_queue_create("rgfx.test.pending", DISPATCH_QUEUE_SERIAL);
+		dispatch_queue_set_specific(fresh, &onPending, &onPending, nullptr);
+		pending = fresh;
+		id other = [[listenerClass alloc] initWithDispatchQueue:fresh];
+		CHECK(other != nil);
+		[ev notifyListener:other
+		           atValue:60
+		             block:^(id<MTLSharedEvent> e, uint64_t v) {
+			             (void)e;
+			             notified = v;
+			             onItsQueue = dispatch_get_specific(&onPending) == &onPending;
+			             dispatch_semaphore_signal(fired);
+		             }];
+	}
+	// Take a reference for the drain only after the caller has dropped its own.
+	dispatch_queue_t drain = pending;
+	CHECK(drain != nil);
 	ev.signaledValue = 61;
 	CHECK(dispatch_semaphore_wait(fired, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
 	CHECK(notified == 60);
 	CHECK(onItsQueue);
 	(void)expectMessage<RgfxSharedEventSetValue>(fx.ring, RGFX_CMD_SHARED_EVENT_SET_VALUE);
-	dispatch_sync(lq, ^{
+	dispatch_sync(drain, ^{
 	});
 	} // @autoreleasepool: ev drains here, while the readers still live
 }
