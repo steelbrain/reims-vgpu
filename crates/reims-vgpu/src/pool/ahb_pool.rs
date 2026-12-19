@@ -32,7 +32,7 @@ pub(crate) struct AhbPoolConfig {
     pub(crate) enabled: bool,
     /// Hard cap on total live + idle bytes tracked by the pool.
     pub(crate) budget_bytes: u64,
-    /// Maximum idle bytes retained for reuse before oldest entries are evicted.
+    /// Initial/maximum idle bytes retained for reuse before oldest entries are evicted.
     pub(crate) idle_cap_bytes: u64,
     /// Maximum idle entries kept per power-of-two size class.
     pub(crate) max_idle_per_class: usize,
@@ -78,6 +78,10 @@ pub(crate) struct AhbPoolStats {
     pub(crate) sync_ns_max: u64,
     /// Number of CPU/GPU synchronization latency samples recorded.
     pub(crate) sync_count: u64,
+    /// Current adaptive idle cap in bytes (bounded by `budget_bytes`).
+    pub(crate) current_idle_cap_bytes: u64,
+    /// Number of times a ghost-hit miss grew the adaptive idle cap.
+    pub(crate) cap_grows: u64,
 }
 
 impl AhbPoolStats {
@@ -139,6 +143,10 @@ pub(crate) fn size_class(len: u64) -> Option<u64> {
     clamped.checked_next_power_of_two().filter(|&s| s <= AHB_MAX_BLOCK)
 }
 
+/// How many recent pool operations a recently evicted size class stays in the ghost table to
+/// detect thrashing and grow the adaptive idle cap toward the live working set.
+const GHOST_WINDOW: u64 = 64;
+
 struct IdleEntry<H> {
     handle: H,
     last_used: u64,
@@ -147,6 +155,8 @@ struct IdleEntry<H> {
 struct Inner<H> {
     config: AhbPoolConfig,
     idle: BTreeMap<u64, VecDeque<IdleEntry<H>>>,
+    ghost_evicted_at: BTreeMap<u64, u64>,
+    current_idle_cap_bytes: u64,
     next_seq: u64,
     stats: AhbPoolStats,
 }
@@ -174,6 +184,9 @@ impl<H> Inner<H> {
         if queue.is_empty() {
             self.idle.remove(&class);
         }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.ghost_evicted_at.insert(class, seq);
         self.stats.idle_bytes = self.stats.idle_bytes.saturating_sub(class);
         self.stats.evicted = self.stats.evicted.saturating_add(1);
         backend.destroy(entry.handle);
@@ -197,12 +210,18 @@ pub(crate) struct AhbPool<H> {
 impl<H> AhbPool<H> {
     /// Creates an empty pool with `config`.
     pub(crate) fn new(config: AhbPoolConfig) -> Self {
+        let initial_cap = config.idle_cap_bytes.min(config.budget_bytes);
         Self {
             inner: Mutex::new(Inner {
                 config,
                 idle: BTreeMap::new(),
+                ghost_evicted_at: BTreeMap::new(),
+                current_idle_cap_bytes: initial_cap,
                 next_seq: 0,
-                stats: AhbPoolStats::default(),
+                stats: AhbPoolStats {
+                    current_idle_cap_bytes: initial_cap,
+                    ..AhbPoolStats::default()
+                },
             }),
         }
     }
@@ -246,6 +265,22 @@ impl<H> AhbPool<H> {
                 return Err(AhbFallback::OverBudget);
             }
         }
+        // Ghost-hit detection: if a class was recently evicted and immediately requested again,
+        // adaptively grow the idle cap (bounded by `budget_bytes`) to fit the active working set.
+        if let Some(evicted_seq) = inner.ghost_evicted_at.remove(&class)
+            && inner.next_seq.saturating_sub(evicted_seq) <= GHOST_WINDOW
+            && inner.current_idle_cap_bytes < inner.config.budget_bytes
+        {
+            let grown = inner
+                .current_idle_cap_bytes
+                .saturating_add(class)
+                .min(inner.config.budget_bytes);
+            if grown > inner.current_idle_cap_bytes {
+                inner.current_idle_cap_bytes = grown;
+                inner.stats.current_idle_cap_bytes = grown;
+                inner.stats.cap_grows = inner.stats.cap_grows.saturating_add(1);
+            }
+        }
         let Some(handle) = backend.allocate(class) else {
             inner.stats.imports_failed = inner.stats.imports_failed.saturating_add(1);
             inner.stats.fallbacks = inner.stats.fallbacks.saturating_add(1);
@@ -274,8 +309,13 @@ impl<H> AhbPool<H> {
         let class_len = inner.idle.get(&class).map_or(0, VecDeque::len);
         if !inner.config.enabled
             || class_len >= inner.config.max_idle_per_class
-            || class > inner.config.idle_cap_bytes
+            || class > inner.current_idle_cap_bytes
         {
+            if inner.config.enabled && class > inner.current_idle_cap_bytes {
+                let seq = inner.next_seq;
+                inner.next_seq = inner.next_seq.saturating_add(1);
+                inner.ghost_evicted_at.insert(class, seq);
+            }
             inner.stats.evicted = inner.stats.evicted.saturating_add(1);
             backend.destroy(block.handle);
             return;
@@ -291,14 +331,18 @@ impl<H> AhbPool<H> {
                 last_used,
             });
         inner.stats.idle_bytes = inner.stats.idle_bytes.saturating_add(class);
-        let cap = inner.config.idle_cap_bytes;
+        let cap = inner.current_idle_cap_bytes;
         inner.trim_to_idle_cap(backend, cap);
     }
 
-    /// Drops idle blocks down to `target_idle_bytes` in response to memory pressure.
+    /// Drops idle blocks down to `target_idle_bytes` in response to memory pressure and lowers
+    /// the adaptive idle cap to match so the pool does not immediately re-expand under pressure.
     pub(crate) fn trim(&self, backend: &mut impl AhbBackend<Handle = H>, target_idle_bytes: u64) {
         let mut inner = self.inner.lock();
-        inner.trim_to_idle_cap(backend, target_idle_bytes);
+        let clamped = target_idle_bytes.min(inner.config.budget_bytes);
+        inner.current_idle_cap_bytes = clamped;
+        inner.stats.current_idle_cap_bytes = clamped;
+        inner.trim_to_idle_cap(backend, clamped);
     }
 
     /// Drops all idle blocks (e.g. on device teardown or critical memory pressure).
@@ -615,5 +659,38 @@ mod tests {
         assert_eq!(s.sync_ns_total, 570_000);
         assert_eq!(s.sync_ns_max, 450_000);
         assert!((s.reuse_rate() - (1.0 / 3.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn adaptive_idle_cap_grows_on_ghost_hit_and_shrinks_on_trim() {
+        let cfg = AhbPoolConfig {
+            enabled: true,
+            budget_bytes: 8 << 20,
+            idle_cap_bytes: 1 << 20,
+            max_idle_per_class: 4,
+        };
+        let pool = AhbPool::new(cfg);
+        let mut backend = FakeBackend::default();
+
+        // Fill and evict 1 MiB to record a ghost entry.
+        let a1 = pool.acquire(&mut backend, 1 << 20).expect("a1");
+        let b1 = pool.acquire(&mut backend, 2 << 20).expect("b1");
+        pool.release(&mut backend, a1);
+        // Releasing 2 MiB exceeds initial 1 MiB idle cap -> evicts 2 MiB into ghost table.
+        pool.release(&mut backend, b1);
+        assert_eq!(pool.stats().evicted, 1);
+
+        // Re-acquiring 2 MiB hits the ghost table and grows the adaptive idle cap.
+        let b2 = pool.acquire(&mut backend, 2 << 20).expect("b2");
+        assert_eq!(pool.stats().cap_grows, 1);
+        assert_eq!(pool.stats().current_idle_cap_bytes, 3 << 20);
+        pool.release(&mut backend, b2);
+        assert_eq!(pool.stats().idle_bytes, 3 << 20);
+
+        // Pressure trim clamps the adaptive cap back down immediately (true-LRU evicts the
+        // oldest 1 MiB first, then 2 MiB so idle_bytes <= 1 MiB).
+        pool.trim(&mut backend, 1 << 20);
+        assert_eq!(pool.stats().current_idle_cap_bytes, 1 << 20);
+        assert_eq!(pool.stats().idle_bytes, 0);
     }
 }
