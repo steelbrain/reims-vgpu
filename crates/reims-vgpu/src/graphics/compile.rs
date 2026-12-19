@@ -190,14 +190,16 @@ pub(crate) fn made_line_on() -> bool {
 /// The platform's monotonic clock, which times each compile's wait and run.
 pub(crate) type Now = Box<dyn Fn() -> MonoTime + Send + Sync>;
 
-/// What a compile makes: a library, a pipeline, or what a command buffer's dispatch makes at its
-/// first use.
+/// What a compile makes: a library, a pipeline create's reply, a deferred pipeline driver finish,
+/// or what a command buffer's dispatch makes at its first use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompileKind {
     /// A `LIBRARY_CREATE` or a library's last `LIBRARY_FROM_REGION` chunk.
     Library,
-    /// A `RENDER_PIPELINE_CREATE` or a `COMPUTE_PIPELINE_CREATE`.
+    /// A `RENDER_PIPELINE_CREATE` or a `COMPUTE_PIPELINE_CREATE`'s translation and reply.
     Pipeline,
+    /// The driver finish (`vkCreate*Pipelines`) and table store after a create's reply.
+    Finish,
     /// One dispatch of a `COMMAND_BUFFER`'s pre-pass, made ahead of its walk
     /// ([`super::decode::prepass`]): its object is the command buffer.
     Prepass,
@@ -301,6 +303,8 @@ struct Queued {
     /// When it was handed over, and how many compiles were waiting then.
     handed: MonoTime,
     ahead: usize,
+    /// True once a waiting command buffer called `prioritize` for this object's ID.
+    promoted: bool,
 }
 
 /// A context's waiting compiles, each kind in the order handed over.
@@ -308,6 +312,7 @@ struct Queued {
 struct ContextQueue {
     libraries: VecDeque<Queued>,
     pipelines: VecDeque<Queued>,
+    finishes: VecDeque<Queued>,
     prepasses: VecDeque<Queued>,
 }
 
@@ -316,6 +321,7 @@ impl ContextQueue {
         match kind {
             CompileKind::Library => &mut self.libraries,
             CompileKind::Pipeline => &mut self.pipelines,
+            CompileKind::Finish => &mut self.finishes,
             CompileKind::Prepass => &mut self.prepasses,
         }
     }
@@ -324,16 +330,52 @@ impl ContextQueue {
         match kind {
             CompileKind::Library => !self.libraries.is_empty(),
             CompileKind::Pipeline => !self.pipelines.is_empty(),
+            CompileKind::Finish => !self.finishes.is_empty(),
             CompileKind::Prepass => !self.prepasses.is_empty(),
         }
     }
 
+    fn has_promoted_finish(&self) -> bool {
+        self.finishes.iter().any(|item| item.promoted)
+    }
+
     fn len(&self) -> usize {
-        self.libraries.len() + self.pipelines.len() + self.prepasses.len()
+        self.libraries.len() + self.pipelines.len() + self.finishes.len() + self.prepasses.len()
     }
 
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Moves any queued compiles whose object ID is in `ids` to the front of their kind's queue
+    /// while preserving relative order within the promoted and remaining sets, and marks promoted
+    /// finishes so they preempt unpromoted pipeline replies.
+    fn promote(&mut self, ids: &[u64]) {
+        for queue in [&mut self.pipelines, &mut self.finishes] {
+            if queue.is_empty() {
+                continue;
+            }
+            if queue.len() == 1 {
+                if let Some(item) = queue.front_mut()
+                    && ids.contains(&item.of.obj_id)
+                {
+                    item.promoted = true;
+                }
+                continue;
+            }
+            let mut promoted = VecDeque::with_capacity(queue.len());
+            let mut rest = VecDeque::with_capacity(queue.len());
+            while let Some(mut item) = queue.pop_front() {
+                if ids.contains(&item.of.obj_id) {
+                    item.promoted = true;
+                    promoted.push_back(item);
+                } else {
+                    rest.push_back(item);
+                }
+            }
+            promoted.append(&mut rest);
+            *queue = promoted;
+        }
     }
 }
 
@@ -371,16 +413,26 @@ impl PoolState {
     /// Takes the next compile (the module doc, "Turns"), and counts it running.
     fn take(&mut self) -> Option<Queued> {
         let waits = |kind| self.queues.values().any(|q| q.holds(kind));
+        let promoted_finish = self.queues.values().any(ContextQueue::has_promoted_finish);
         let kind = if waits(CompileKind::Library) {
             CompileKind::Library
+        } else if promoted_finish {
+            CompileKind::Finish
         } else if waits(CompileKind::Pipeline) {
             CompileKind::Pipeline
+        } else if waits(CompileKind::Finish) {
+            CompileKind::Finish
         } else if self.prepasses_running < self.prepasses_most {
             CompileKind::Prepass
         } else {
             return None;
         };
-        let holds = |c: &u32| self.queues.get(c).is_some_and(|q| q.holds(kind));
+        let holds = |c: &u32| {
+            self.queues.get(c).is_some_and(|q| match promoted_finish && kind == CompileKind::Finish {
+                true => q.has_promoted_finish(),
+                false => q.holds(kind),
+            })
+        };
         let context = self.favoured.filter(holds).or_else(|| {
             self.turns
                 .iter()
@@ -611,6 +663,7 @@ impl CompilePool {
             job,
             handed,
             ahead,
+            promoted: false,
         });
         if joins {
             state.turns.push_back(context);
@@ -637,6 +690,18 @@ impl CompilePool {
         let mut state = self.shared.state.lock();
         if state.favoured == Some(context) {
             state.favoured = None;
+        }
+    }
+
+    /// Moves any queued pipeline compiles or finishes for `ids` ahead of speculative ones in their
+    /// context's queue when a command buffer or pointer state waits on them.
+    pub(crate) fn prioritize(&self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut state = self.shared.state.lock();
+        for queue in state.queues.values_mut() {
+            queue.promote(ids);
         }
     }
 
@@ -722,6 +787,7 @@ fn kind_name(kind: CompileKind) -> &'static str {
     match kind {
         CompileKind::Library => "library",
         CompileKind::Pipeline => "pipeline",
+        CompileKind::Finish => "pipeline finish",
         CompileKind::Prepass => "command buffer's dispatch made ahead",
     }
 }
@@ -752,6 +818,7 @@ fn run(shared: &Shared, queued: Queued) {
         job,
         handed,
         ahead,
+        promoted: _,
     } = queued;
     let started = (shared.now)();
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
@@ -763,7 +830,8 @@ fn run(shared: &Shared, queued: Queued) {
         if what.is_empty() { "" } else { ": " },
     );
     let text = in_flight_text(of, &what);
-    let pipeline = (of.kind == CompileKind::Pipeline).then(|| shared.pipelines.begin());
+    let pipeline = matches!(of.kind, CompileKind::Pipeline | CompileKind::Finish)
+        .then(|| shared.pipelines.begin());
     let parts_before = pipeline
         .filter(|_| made_line_on())
         .and_then(|_| rt_platform::device::render_make_parts());
@@ -1023,39 +1091,39 @@ impl Pending {
         }
     }
 
-    /// Waits until no pipeline of those `named` answers is pending, where any is: `named` is
-    /// asked only then, as it reads the guest's slots (an `ICB_SLOTS_IN_PAGES`'s, which the
-    /// decoder finds in their pages blocks).
-    pub(crate) fn wait_for_named(&self, named: impl FnOnce() -> Vec<u64>) {
+    /// Waits until no pipeline of those `named` answers is pending, promoting any queued finishes for
+    /// them first, where any is pending: `named` is asked only then, as it reads the guest's slots
+    /// (an `ICB_SLOTS_IN_PAGES`'s, which the decoder finds in their pages blocks).
+    pub(crate) fn wait_for_named(&self, pool: &CompilePool, named: impl FnOnce() -> Vec<u64>) {
         if self.ids.lock().is_empty() {
             return;
         }
-        self.wait_for_ids(&named());
+        let ids = named();
+        pool.prioritize(&ids);
+        self.wait_for_ids(&ids);
     }
 
-    /// Waits until no pipeline the `ICB_WRITE` `message`'s records set is pending.
-    pub(crate) fn wait_for_icb_write(&self, message: &[u8]) {
-        let mut ids = self.ids.lock();
-        if ids.is_empty() {
+    /// Waits until no pipeline the `ICB_WRITE` `message`'s records set is pending, promoting any
+    /// queued finishes for them first.
+    pub(crate) fn wait_for_icb_write(&self, pool: &CompilePool, message: &[u8]) {
+        if self.ids.lock().is_empty() {
             return;
         }
         let named = icb_write_pipelines(message);
-        while named.iter().any(|id| ids.contains_key(id)) {
-            self.done.wait(&mut ids);
-        }
+        pool.prioritize(&named);
+        self.wait_for_ids(&named);
     }
 
-    /// Waits until no pipeline the slots of the `ICB_SLOTS` `message` set in `region` is pending.
-    /// The slots are read outside the lock: a run of 16384 commands is 2.4 MiB of them.
-    pub(crate) fn wait_for_icb_slots(&self, region: &Region, message: &[u8]) {
+    /// Waits until no pipeline the slots of the `ICB_SLOTS` `message` set in `region` is pending,
+    /// promoting any queued finishes for them first. The slots are read outside the lock: a run of
+    /// 16384 commands is 2.4 MiB of them.
+    pub(crate) fn wait_for_icb_slots(&self, pool: &CompilePool, region: &Region, message: &[u8]) {
         if self.ids.lock().is_empty() {
             return;
         }
         let named = icb_slots_pipelines(region, message);
-        let mut ids = self.ids.lock();
-        while named.iter().any(|id| ids.contains_key(id)) {
-            self.done.wait(&mut ids);
-        }
+        pool.prioritize(&named);
+        self.wait_for_ids(&named);
     }
 }
 
@@ -1615,5 +1683,103 @@ mod tests {
             pool.submit(CompileOf::new(CompileKind::Library, obj(1, 1)), job)
                 .is_err()
         );
+    }
+
+    /// Synchronous pipeline reply compiles preempt queued post-reply driver finishes so guest
+    /// pipeline creations are never blocked behind unreferenced `vkCreate*Pipelines` work.
+    #[test]
+    fn pipeline_replies_preempt_queued_finishes() {
+        let pool = pool(1);
+        let starts = Starts::default();
+        pool.hold();
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Finish,
+            1,
+            "finish.1",
+            Duration::ZERO,
+        );
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Pipeline,
+            1,
+            "reply.2",
+            Duration::ZERO,
+        );
+        pool.release();
+        assert_eq!(started(&starts, 2), ["reply.2", "finish.1"]);
+        pool.wait_idle();
+    }
+
+    /// Waiting command buffers promote their awaited pipeline IDs ahead of speculative queued
+    /// finishes.
+    #[test]
+    fn prioritize_moves_demanded_finishes_ahead_of_speculative_ones() {
+        let pool = pool(1);
+        let starts = Starts::default();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (unblock_tx, unblock_rx) = std::sync::mpsc::channel();
+        let blocker_starts = Arc::clone(&starts);
+        assert!(
+            pool.submit(
+                CompileOf::new(CompileKind::Finish, obj(1, 0)),
+                Box::new(move || {
+                    blocker_starts.lock().push("held".to_owned());
+                    let _ = entered_tx.send(());
+                    let _ = unblock_rx.recv();
+                }),
+            )
+            .is_ok()
+        );
+        entered_rx.recv().expect("blocker started on worker");
+        for (id, name) in [(1, "finish.1"), (2, "finish.2"), (3, "finish.3")] {
+            let starts = Arc::clone(&starts);
+            let name = name.to_owned();
+            assert!(
+                pool.submit(
+                    CompileOf::new(CompileKind::Finish, obj(1, id)),
+                    Box::new(move || starts.lock().push(name)),
+                )
+                .is_ok()
+            );
+        }
+        pool.prioritize(&[obj(1, 3)]);
+        let _ = unblock_tx.send(());
+        assert_eq!(
+            started(&starts, 4),
+            ["held", "finish.3", "finish.1", "finish.2"]
+        );
+        pool.wait_idle();
+    }
+
+    /// A promoted finish that a waiting command buffer demanded preempts unpromoted pipeline
+    /// replies so speculative creates cannot starve an in-flight frame.
+    #[test]
+    fn promoted_finish_preempts_queued_pipeline_creates() {
+        let pool = pool(1);
+        let starts = Starts::default();
+        pool.hold();
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Finish,
+            1,
+            "finish.1",
+            Duration::ZERO,
+        );
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Pipeline,
+            2,
+            "reply.2",
+            Duration::ZERO,
+        );
+        pool.prioritize(&[obj(1, 1)]);
+        pool.release();
+        assert_eq!(started(&starts, 2), ["finish.1", "reply.2"]);
+        pool.wait_idle();
     }
 }
