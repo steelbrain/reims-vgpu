@@ -4739,6 +4739,25 @@ void test_memory_shadow()
 	}
 	CHECK(!RgfxMemoryShadow::anyLive());
 
+	// Unaligned copies, the last byte of a vector and a chunk, and short tails.
+	// A single high bit anywhere must suffice to trigger the byte merge. The
+	// opposite side's write one byte away must still be there after the merge.
+	for (size_t length : {255u, 256u, 257u, 4095u, 4096u, 4097u, 4353u}) {
+		std::vector<uint8_t> cpu(length + 2, 0), gpu(length + 4, 0);
+		RgfxMemoryShadow s(cpu.data() + 1, gpu.data() + 3, length, true);
+		for (size_t k = 0; k < 256; ++k) {
+			const size_t i = length - 1 - k % length;
+			const size_t j = i == 0 ? 1 : i - 1;
+			cpu[1 + i] ^= 0x80;
+			gpu[3 + j] ^= 0x01;
+			s.syncIn();
+			CHECK(gpu[3 + i] == cpu[1 + i] && gpu[3 + j] != cpu[1 + j]);
+			s.writeBack();
+			CHECK(gpu[3 + j] == cpu[1 + j]);
+		}
+		CHECK(cpu.front() == 0 && cpu.back() == 0 && gpu[2] == 0 && gpu.back() == 0);
+	}
+
 	// Read-only memory: written whole at each sync in, never written back.
 	std::vector<uint8_t> ro(64, 3), roBlock(64, 0);
 	auto r = std::make_shared<RgfxMemoryShadow>(ro.data(), roBlock.data(), ro.size(), false);
