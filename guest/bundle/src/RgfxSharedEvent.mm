@@ -1,11 +1,12 @@
 /*
- * RgfxSharedEvent: see RgfxSharedEvent.h. Our own ObjC++; no Apple private SPI.
+ * RgfxSharedEvent: see RgfxSharedEvent.h.
  */
 
 #import "RgfxSharedEvent.h"
 #import "RgfxUnsupported.h"
 #import "RgfxInterop.h"
 #import "RgfxMetalPrivate.h"
+#import <objc/runtime.h>
 
 #include "RgfxReplyReader.hpp"
 #include "RgfxSerializer.hpp"
@@ -30,6 +31,26 @@ RGFX_LOG_UNRECOGNIZED
 @end
 
 namespace {
+// IOSurfaceSharedEvent returns this event, so IOSurface's listener also reaches us.
+// On macOS 27.2.1 (M4 Pro) it has no dispatchQueue getter. Metal delivers both
+// immediate and deferred notifications on the queue given to initWithDispatchQueue:,
+// which the listener holds in _dispatchQueue. Read it only where it is a queue.
+dispatch_queue_t rgfxListenerQueue(MTLSharedEventListener *listener)
+{
+	if ([listener respondsToSelector:@selector(dispatchQueue)])
+		return listener.dispatchQueue;
+
+	Class cls = NSClassFromString(@"IOSurfaceSharedEventListener");
+	if (cls == Nil || ![listener isKindOfClass:cls])
+		return nil;
+	Ivar queue = class_getInstanceVariable(cls, "_dispatchQueue");
+	const char *type = queue != nullptr ? ivar_getTypeEncoding(queue) : nullptr;
+	if (type == nullptr || type[0] != '@')
+		return nil;
+	id value = object_getIvar(listener, queue);
+	return [value conformsToProtocol:@protocol(OS_dispatch_queue)] ? value : nil;
+}
+
 // This process's events by their ports, so an event made from one of them here is its alias:
 // weak, each removed as its event goes. The lock is never destroyed: an event may go while the
 // process exits.
@@ -338,7 +359,7 @@ bool rgfxSendRightOnly(mach_port_t port)
 		                    }];
 		return;
 	}
-	dispatch_queue_t queue = listener.dispatchQueue;
+	dispatch_queue_t queue = rgfxListenerQueue(listener);
 	if (queue == nil)
 		queue = dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0);
 	MTLSharedEventNotificationBlock copied = [block copy];

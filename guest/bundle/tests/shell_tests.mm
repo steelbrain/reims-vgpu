@@ -12948,7 +12948,7 @@ void test_reply_reader_reflection()
 // registered at, as Metal's do (measured on the M3 Max). The host posts it on the queue's
 // completion ring, whose reader hands it to the device's, where the event listens. A lower
 // value leaves the value; a block registered at a value reached fires at once, on its queue.
-void test_reply_reader_event()
+void test_reply_reader_event(Class listenerClass)
 {
 	// The readers are declared before the inner pool so they outlive the autoreleased
 	// event, whose dealloc deregisters its listener from the device's reader (as the
@@ -12974,7 +12974,11 @@ void test_reply_reader_event()
 	dispatch_queue_t lq = dispatch_queue_create("rgfx.test.listener", DISPATCH_QUEUE_SERIAL);
 	static char onListener;
 	dispatch_queue_set_specific(lq, &onListener, &onListener, nullptr);
-	MTLSharedEventListener *listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:lq];
+	// IOSurface clients register their own listener on the event returned by Metal.
+	if (listenerClass != [MTLSharedEventListener class])
+		CHECK([(id<RgfxMetalSharedEventInternals>)ev IOSurfaceSharedEvent] == ev);
+	id listener = [[listenerClass alloc] initWithDispatchQueue:lq];
+	CHECK(listener != nil);
 	dispatch_semaphore_t fired = dispatch_semaphore_create(0);
 	__block uint64_t notified = 0;
 	__block bool onItsQueue = false;
@@ -13029,16 +13033,19 @@ void test_reply_reader_event()
 	CHECK(onItsQueue);
 
 	// A CPU set reaches a listener too.
+	onItsQueue = false;
 	[ev notifyListener:listener
 	           atValue:60
 	             block:^(id<MTLSharedEvent> e, uint64_t v) {
 		             (void)e;
 		             notified = v;
+		             onItsQueue = dispatch_get_specific(&onListener) == &onListener;
 		             dispatch_semaphore_signal(fired);
 	             }];
 	ev.signaledValue = 61;
 	CHECK(dispatch_semaphore_wait(fired, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
 	CHECK(notified == 60);
+	CHECK(onItsQueue);
 	(void)expectMessage<RgfxSharedEventSetValue>(fx.ring, RGFX_CMD_SHARED_EVENT_SET_VALUE);
 	dispatch_sync(lq, ^{
 	});
@@ -25648,7 +25655,9 @@ int main(int argc, char **argv)
 		test_queue_carries_allocated_offsets();
 		test_reply_reader_completion();
 		test_reply_reader_reflection();
-		test_reply_reader_event();
+		test_reply_reader_event([MTLSharedEventListener class]);
+		if (Class listener = NSClassFromString(@"IOSurfaceSharedEventListener"))
+			test_reply_reader_event(listener);
 		test_command_buffer_event_ops();
 		test_message_reserve();
 		test_parallel_sub_encoders_start_from_defaults();
