@@ -303,6 +303,8 @@ struct Queued {
     /// When it was handed over, and how many compiles were waiting then.
     handed: MonoTime,
     ahead: usize,
+    /// True once a waiting command buffer called `prioritize` for this object's ID.
+    promoted: bool,
 }
 
 /// A context's waiting compiles, each kind in the order handed over.
@@ -333,6 +335,10 @@ impl ContextQueue {
         }
     }
 
+    fn has_promoted_finish(&self) -> bool {
+        self.finishes.iter().any(|item| item.promoted)
+    }
+
     fn len(&self) -> usize {
         self.libraries.len() + self.pipelines.len() + self.finishes.len() + self.prepasses.len()
     }
@@ -342,16 +348,26 @@ impl ContextQueue {
     }
 
     /// Moves any queued compiles whose object ID is in `ids` to the front of their kind's queue
-    /// while preserving relative order within the promoted and remaining sets.
+    /// while preserving relative order within the promoted and remaining sets, and marks promoted
+    /// finishes so they preempt unpromoted pipeline replies.
     fn promote(&mut self, ids: &[u64]) {
         for queue in [&mut self.pipelines, &mut self.finishes] {
-            if queue.len() < 2 {
+            if queue.is_empty() {
+                continue;
+            }
+            if queue.len() == 1 {
+                if let Some(item) = queue.front_mut()
+                    && ids.contains(&item.of.obj_id)
+                {
+                    item.promoted = true;
+                }
                 continue;
             }
             let mut promoted = VecDeque::with_capacity(queue.len());
             let mut rest = VecDeque::with_capacity(queue.len());
-            while let Some(item) = queue.pop_front() {
+            while let Some(mut item) = queue.pop_front() {
                 if ids.contains(&item.of.obj_id) {
+                    item.promoted = true;
                     promoted.push_back(item);
                 } else {
                     rest.push_back(item);
@@ -397,8 +413,11 @@ impl PoolState {
     /// Takes the next compile (the module doc, "Turns"), and counts it running.
     fn take(&mut self) -> Option<Queued> {
         let waits = |kind| self.queues.values().any(|q| q.holds(kind));
+        let promoted_finish = self.queues.values().any(ContextQueue::has_promoted_finish);
         let kind = if waits(CompileKind::Library) {
             CompileKind::Library
+        } else if promoted_finish {
+            CompileKind::Finish
         } else if waits(CompileKind::Pipeline) {
             CompileKind::Pipeline
         } else if waits(CompileKind::Finish) {
@@ -408,7 +427,12 @@ impl PoolState {
         } else {
             return None;
         };
-        let holds = |c: &u32| self.queues.get(c).is_some_and(|q| q.holds(kind));
+        let holds = |c: &u32| {
+            self.queues.get(c).is_some_and(|q| match promoted_finish && kind == CompileKind::Finish {
+                true => q.has_promoted_finish(),
+                false => q.holds(kind),
+            })
+        };
         let context = self.favoured.filter(holds).or_else(|| {
             self.turns
                 .iter()
@@ -639,6 +663,7 @@ impl CompilePool {
             job,
             handed,
             ahead,
+            promoted: false,
         });
         if joins {
             state.turns.push_back(context);
@@ -793,6 +818,7 @@ fn run(shared: &Shared, queued: Queued) {
         job,
         handed,
         ahead,
+        promoted: _,
     } = queued;
     let started = (shared.now)();
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
@@ -1708,6 +1734,35 @@ mod tests {
         pool.prioritize(&[obj(1, 3)]);
         pool.release();
         assert_eq!(started(&starts, 3), ["finish.3", "finish.1", "finish.2"]);
+        pool.wait_idle();
+    }
+
+    /// A promoted finish that a waiting command buffer demanded preempts unpromoted pipeline
+    /// replies so speculative creates cannot starve an in-flight frame.
+    #[test]
+    fn promoted_finish_preempts_queued_pipeline_creates() {
+        let pool = pool(1);
+        let starts = Starts::default();
+        pool.hold();
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Finish,
+            1,
+            "finish.1",
+            Duration::ZERO,
+        );
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Pipeline,
+            2,
+            "reply.2",
+            Duration::ZERO,
+        );
+        pool.prioritize(&[obj(1, 1)]);
+        pool.release();
+        assert_eq!(started(&starts, 2), ["finish.1", "reply.2"]);
         pool.wait_idle();
     }
 }
