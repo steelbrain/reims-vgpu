@@ -2517,18 +2517,33 @@ struct SendPtr(*mut u8);
 unsafe impl Send for SendPtr {}
 unsafe impl Sync for SendPtr {}
 
+/// A single direct `(src, dst, len)` copy slice for parallel carried-page fills.
+#[derive(Clone, Copy)]
+struct DirectCopy {
+    src: SendPtr,
+    dst: SendPtr,
+    len: usize,
+}
+
 /// A single in-flight parallel copy dispatch shared with [`CopyPool`] workers while the caller
 /// waits for completion.
 #[derive(Clone, Copy)]
-struct CopyJob {
-    runs_ptr: *const (HostPtr, u64),
-    runs_len: usize,
-    prefix_ptr: *const u64,
-    prefix_len: usize,
-    chunks_ptr: *const Vec<(Range<u64>, SendPtr)>,
-    chunks_len: usize,
-    next_chunk: *const std::sync::atomic::AtomicUsize,
-    into: bool,
+enum CopyJob {
+    RunSpans {
+        runs_ptr: *const (HostPtr, u64),
+        runs_len: usize,
+        prefix_ptr: *const u64,
+        prefix_len: usize,
+        chunks_ptr: *const Vec<(Range<u64>, SendPtr)>,
+        chunks_len: usize,
+        next_chunk: *const std::sync::atomic::AtomicUsize,
+        into: bool,
+    },
+    Direct {
+        chunks_ptr: *const Vec<DirectCopy>,
+        chunks_len: usize,
+        next_chunk: *const std::sync::atomic::AtomicUsize,
+    },
 }
 
 // SAFETY: All pointers in `CopyJob` reference immutable slices (`runs`, `prefix_ends`, `chunks`)
@@ -2603,36 +2618,19 @@ impl CopyPool {
         })
     }
 
-    /// Executes disjoint `chunks` across the caller and up to `chunks.len() - 1` idle pool
-    /// workers. Returns `false` if the pool has no workers or is already busy (caller executes
-    /// inline without blocking).
-    ///
-    /// # Safety
-    /// Same as [`CopiedPages::copy`], restricted to the disjoint byte ranges in `chunks`.
-    unsafe fn try_run(
+    unsafe fn dispatch(
         &self,
-        runs: &[(HostPtr, u64)],
-        prefix_ends: &[u64],
-        chunks: &[Vec<(Range<u64>, SendPtr)>],
-        into: bool,
+        job: CopyJob,
+        chunk_count: usize,
+        next: &std::sync::atomic::AtomicUsize,
+        exec_chunk: impl Fn(usize),
     ) -> bool {
-        let active = chunks.len().saturating_sub(1).min(self.spawned);
+        let active = chunk_count.saturating_sub(1).min(self.spawned);
         if active == 0 {
             return false;
         }
         let Some(_serial) = self.serialize.try_lock() else {
             return false;
-        };
-        let next = std::sync::atomic::AtomicUsize::new(1);
-        let job = CopyJob {
-            runs_ptr: runs.as_ptr(),
-            runs_len: runs.len(),
-            prefix_ptr: prefix_ends.as_ptr(),
-            prefix_len: prefix_ends.len(),
-            chunks_ptr: chunks.as_ptr(),
-            chunks_len: chunks.len(),
-            next_chunk: &next,
-            into,
         };
         {
             let mut g = self.shared.state.lock();
@@ -2649,15 +2647,13 @@ impl CopyPool {
             }
         }
         // Caller executes chunk 0 and helps drain any remaining chunks.
-        // SAFETY: chunk 0 is disjoint from chunks claimed by workers.
-        unsafe { copy_run_spans(runs, prefix_ends, chunks[0].as_slice(), into) };
+        exec_chunk(0);
         loop {
             let idx = next.fetch_add(1, Ordering::Relaxed);
-            if idx >= chunks.len() {
+            if idx >= chunk_count {
                 break;
             }
-            // SAFETY: each index is claimed by exactly one thread and chunks are disjoint.
-            unsafe { copy_run_spans(runs, prefix_ends, chunks[idx].as_slice(), into) };
+            exec_chunk(idx);
         }
         let mut g = self.shared.state.lock();
         while g.remaining > 0 {
@@ -2666,6 +2662,116 @@ impl CopyPool {
         g.job = None;
         true
     }
+
+    /// Executes disjoint `chunks` across the caller and up to `chunks.len() - 1` idle pool
+    /// workers. Returns `false` if the pool has no workers or is already busy (caller executes
+    /// inline without blocking).
+    ///
+    /// # Safety
+    /// Same as [`CopiedPages::copy`], restricted to the disjoint byte ranges in `chunks`.
+    unsafe fn try_run(
+        &self,
+        runs: &[(HostPtr, u64)],
+        prefix_ends: &[u64],
+        chunks: &[Vec<(Range<u64>, SendPtr)>],
+        into: bool,
+    ) -> bool {
+        let next = std::sync::atomic::AtomicUsize::new(1);
+        let job = CopyJob::RunSpans {
+            runs_ptr: runs.as_ptr(),
+            runs_len: runs.len(),
+            prefix_ptr: prefix_ends.as_ptr(),
+            prefix_len: prefix_ends.len(),
+            chunks_ptr: chunks.as_ptr(),
+            chunks_len: chunks.len(),
+            next_chunk: &next,
+            into,
+        };
+        // SAFETY: `chunks` partitions strictly disjoint ranges; `dispatch` waits for all workers
+        // before returning and dropping stack references.
+        unsafe {
+            self.dispatch(job, chunks.len(), &next, |idx| {
+                copy_run_spans(runs, prefix_ends, chunks[idx].as_slice(), into);
+            })
+        }
+    }
+
+    /// Executes disjoint direct `(src, dst, len)` `chunks` across the caller and idle pool
+    /// workers. Returns `false` if the pool has no workers or is already busy.
+    ///
+    /// # Safety
+    /// Every entry in `chunks` must point to valid, readable `src` and valid, writable `dst`
+    /// ranges of `len` bytes, with all destination ranges strictly disjoint from each other and
+    /// from all source ranges.
+    unsafe fn try_run_direct(&self, chunks: &[Vec<DirectCopy>]) -> bool {
+        let next = std::sync::atomic::AtomicUsize::new(1);
+        let job = CopyJob::Direct {
+            chunks_ptr: chunks.as_ptr(),
+            chunks_len: chunks.len(),
+            next_chunk: &next,
+        };
+        // SAFETY: `dispatch` waits for all workers before returning and dropping stack references.
+        unsafe {
+            self.dispatch(job, chunks.len(), &next, |idx| {
+                copy_direct_chunk(chunks[idx].as_slice());
+            })
+        }
+    }
+}
+
+/// Copies a slice of disjoint `(src, dst, len)` entries.
+///
+/// # Safety
+/// Same as [`CopyPool::try_run_direct`].
+unsafe fn copy_direct_chunk(entries: &[DirectCopy]) {
+    for entry in entries {
+        // SAFETY: caller guarantees valid, non-overlapping `src` and `dst` of `len` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(entry.src.0.cast_const(), entry.dst.0, entry.len);
+        }
+    }
+}
+
+/// Splits direct `(src, dst, len)` entries (`total` bytes) into up to `workers` disjoint chunks.
+fn split_direct_chunks(entries: &[DirectCopy], total: u64, workers: usize) -> Vec<Vec<DirectCopy>> {
+    let target = total.div_ceil(workers as u64).max(1);
+    let mut chunks = Vec::with_capacity(workers);
+    let mut current: Vec<DirectCopy> = Vec::new();
+    let mut current_bytes = 0u64;
+    for entry in entries {
+        let len = entry.len as u64;
+        let mut off = 0u64;
+        while off < len {
+            let last_chunk = chunks.len() + 1 >= workers;
+            if !last_chunk && current_bytes >= target {
+                chunks.push(std::mem::take(&mut current));
+                current_bytes = 0;
+            }
+            let take = if chunks.len() + 1 >= workers {
+                len - off
+            } else {
+                (len - off).min(target - current_bytes)
+            };
+            // SAFETY: `off < len`, staying within both `src` and `dst` bounds.
+            let (src, dst) = unsafe {
+                (
+                    SendPtr(entry.src.0.add(off.to_usize())),
+                    SendPtr(entry.dst.0.add(off.to_usize())),
+                )
+            };
+            current.push(DirectCopy {
+                src,
+                dst,
+                len: take.to_usize(),
+            });
+            off += take;
+            current_bytes += take;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
 }
 
 fn copy_worker_loop(shared: Arc<CopyPoolShared>) {
@@ -2681,19 +2787,47 @@ fn copy_worker_loop(shared: Arc<CopyPoolShared>) {
             g.job.expect("checked job.is_some()")
         };
         let _guard = CopyWorkerGuard(&shared);
-        // SAFETY: `CopyPool::try_run` keeps `job`'s backing slices and `next_chunk` alive until
+        // SAFETY: `CopyPool::dispatch` keeps `job`'s backing slices and `next_chunk` alive until
         // `CopyWorkerGuard::drop` decrements `remaining` to zero.
         unsafe {
-            let runs = std::slice::from_raw_parts(job.runs_ptr, job.runs_len);
-            let prefix_ends = std::slice::from_raw_parts(job.prefix_ptr, job.prefix_len);
-            let chunks = std::slice::from_raw_parts(job.chunks_ptr, job.chunks_len);
-            let next = &*job.next_chunk;
-            loop {
-                let idx = next.fetch_add(1, Ordering::Relaxed);
-                if idx >= chunks.len() {
-                    break;
+            match job {
+                CopyJob::RunSpans {
+                    runs_ptr,
+                    runs_len,
+                    prefix_ptr,
+                    prefix_len,
+                    chunks_ptr,
+                    chunks_len,
+                    next_chunk,
+                    into,
+                } => {
+                    let runs = std::slice::from_raw_parts(runs_ptr, runs_len);
+                    let prefix_ends = std::slice::from_raw_parts(prefix_ptr, prefix_len);
+                    let chunks = std::slice::from_raw_parts(chunks_ptr, chunks_len);
+                    let next = &*next_chunk;
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= chunks.len() {
+                            break;
+                        }
+                        copy_run_spans(runs, prefix_ends, chunks[idx].as_slice(), into);
+                    }
                 }
-                copy_run_spans(runs, prefix_ends, chunks[idx].as_slice(), job.into);
+                CopyJob::Direct {
+                    chunks_ptr,
+                    chunks_len,
+                    next_chunk,
+                } => {
+                    let chunks = std::slice::from_raw_parts(chunks_ptr, chunks_len);
+                    let next = &*next_chunk;
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= chunks.len() {
+                            break;
+                        }
+                        copy_direct_chunk(chunks[idx].as_slice());
+                    }
+                }
             }
         }
     }
@@ -14039,21 +14173,65 @@ impl<P: Platform> Drop for OwedRead<P> {
             ReadFrom::Carried(carried) => {
                 #[cfg(test)]
                 read_holds::reached(carried.runs.first().map(|&(_, host, _)| host.addr()), false);
-                for (place, &(_, into)) in self.places.iter().zip(&spans) {
-                    let (run, host, _) = carried.runs[place.of];
-                    let bytes = place.bytes.end - place.bytes.start;
-                    // SAFETY: `bytes` of the piece's Shared bytes from the place's offset, which
-                    // no GPU work uses until the copy's command buffer is committed, and of the
-                    // run's from the place's first byte; the carried pages are the kext's, wired
-                    // until their block's pages are named or its release is answered, each of
-                    // which waits for this read.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            host.as_ptr::<u8>()
-                                .add((place.bytes.start - run).to_usize()),
-                            into,
-                            bytes.to_usize(),
-                        );
+                let total: u64 = self
+                    .places
+                    .iter()
+                    .map(|p| p.bytes.end.saturating_sub(p.bytes.start))
+                    .sum();
+                let max_workers =
+                    usize::try_from(total / PARALLEL_COPY_MIN_CHUNK).unwrap_or(usize::MAX);
+                let workers = std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(PARALLEL_COPY_MAX_THREADS)
+                    .min(max_workers);
+                if total < PARALLEL_COPY_BYTES || workers <= 1 {
+                    for (place, &(_, into)) in self.places.iter().zip(&spans) {
+                        let (run, host, _) = carried.runs[place.of];
+                        let bytes = place.bytes.end - place.bytes.start;
+                        // SAFETY: `bytes` of the piece's Shared bytes from the place's offset,
+                        // which no GPU work uses until the copy's command buffer is committed, and
+                        // of the run's from the place's first byte; the carried pages are the
+                        // kext's, wired until their block's pages are named or its release is
+                        // answered, each of which waits for this read.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                host.as_ptr::<u8>()
+                                    .add((place.bytes.start - run).to_usize()),
+                                into,
+                                bytes.to_usize(),
+                            );
+                        }
+                    }
+                } else {
+                    let entries: Vec<DirectCopy> = self
+                        .places
+                        .iter()
+                        .zip(&spans)
+                        .filter_map(|(place, &(_, into))| {
+                            let bytes = place.bytes.end.saturating_sub(place.bytes.start);
+                            if bytes == 0 {
+                                return None;
+                            }
+                            let (run, host, _) = carried.runs[place.of];
+                            // SAFETY: same as the sequential loop above.
+                            let src = unsafe {
+                                host.as_ptr::<u8>()
+                                    .add((place.bytes.start - run).to_usize())
+                            };
+                            Some(DirectCopy {
+                                src: SendPtr(src),
+                                dst: SendPtr(into),
+                                len: bytes.to_usize(),
+                            })
+                        })
+                        .collect();
+                    let chunks = split_direct_chunks(&entries, total, workers);
+                    // SAFETY: `chunks` partitions strictly disjoint staging destinations;
+                    // `try_run_direct` blocks until all participating workers finish.
+                    if !unsafe { CopyPool::global().try_run_direct(&chunks) } {
+                        for chunk in &chunks {
+                            unsafe { copy_direct_chunk(chunk.as_slice()) };
+                        }
                     }
                 }
             }
@@ -25679,5 +25857,54 @@ pub(super) mod tests {
                 h.join().expect("caller thread succeeded");
             }
         });
+    }
+
+    #[test]
+    fn direct_copy_chunks_preserve_sparse_carried_runs_across_pool_workers() {
+        let run_sizes = [300 * 1024usize, 700 * 1024usize, 512 * 1024usize, 256 * 1024usize];
+        let mut sources: Vec<Vec<u8>> = run_sizes
+            .iter()
+            .enumerate()
+            .map(|(r, &len)| {
+                (0..len)
+                    .map(|i| ((r * 41 + i * 7 + 13) & 0xff) as u8)
+                    .collect()
+            })
+            .collect();
+        let total: usize = run_sizes.iter().sum();
+        let mut dst = vec![0u8; total];
+        let mut off = 0usize;
+        let entries: Vec<DirectCopy> = sources
+            .iter_mut()
+            .map(|src| {
+                let len = src.len();
+                let entry = DirectCopy {
+                    src: SendPtr(src.as_mut_ptr()),
+                    // SAFETY: disjoint non-overlapping slices within `dst`.
+                    dst: SendPtr(unsafe { dst.as_mut_ptr().add(off) }),
+                    len,
+                };
+                off += len;
+                entry
+            })
+            .collect();
+        let chunks = split_direct_chunks(&entries, total as u64, PARALLEL_COPY_MAX_THREADS);
+        assert!(chunks.len() >= 2, "expected multiple parallel chunks");
+        // SAFETY: `chunks` partitions strictly disjoint destinations and valid sources.
+        let ran = unsafe { CopyPool::global().try_run_direct(&chunks) };
+        if !ran {
+            for chunk in &chunks {
+                unsafe { copy_direct_chunk(chunk.as_slice()) };
+            }
+        }
+        let mut cursor = 0usize;
+        for (r, src) in sources.iter().enumerate() {
+            assert_eq!(
+                &dst[cursor..cursor + src.len()],
+                src.as_slice(),
+                "sparse carried run {r} mismatch"
+            );
+            cursor += src.len();
+        }
     }
 }
