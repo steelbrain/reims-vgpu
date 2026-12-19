@@ -21019,17 +21019,23 @@ void test_iosurface_planes()
 			                                           device:nil
 			                                       serializer:&fx.ser];
 		};
+		// The next texture takes the matrix now on the surface, even over the same copy.
+		IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), CFSTR("YCbCrMatrix#5"));
 		RgfxIOSurfaceTexture *tile = inside(MTLPixelFormatR16Unorm, 32, 16, 32, 32, 0);
 		CHECK(tile != nil && src.acquired == 1 && blocks.allocated.empty());
 		auto third = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+		CHECK(third.facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_ITU_R_601_4);
+		CHECK(third.facts.surface_pixel_format == kX420);
 		CHECK(third.texture.buffer_obj_id == buffer.obj_id &&
 		      third.texture.offset == 16 * kPitch + 32 * 2 && third.texture.bytes_per_row == kPitch &&
 		      third.texture.plane == 0);
 		CHECK([(id<RgfxMetalTextureInternals>)tile gpuAddress] ==
 		      [(id<RgfxMetalTextureInternals>)luma gpuAddress] + 16 * kPitch + 32 * 2);
+		IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), CFSTR("YCbCrMatrix#50"));
 		RgfxIOSurfaceTexture *tileChroma = inside(MTLPixelFormatRG16Unorm, 16, 8, 16, 16, 1);
 		CHECK(tileChroma != nil);
 		auto fourth = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+		CHECK(fourth.facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_OTHER);
 		CHECK(fourth.texture.buffer_obj_id == buffer.obj_id &&
 		      fourth.texture.offset == kChroma + 8 * kPitch + 16 * 4 &&
 		      fourth.texture.bytes_per_row == kPitch && fourth.texture.plane == 1);
