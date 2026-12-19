@@ -3998,14 +3998,16 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // After the no-copy buffers being made over the block it describes again, which see it as
         // before, and whose make on the surface worker would else wait for it, behind them there.
         self.pages_buffers.wait(pages.block_offset);
-        // After the copies of a released block's device cache into the same pages, which would
-        // land over what the new block's buffers write.
-        (self.decoder()).wait_copies_into(pages.block_offset, &runs);
         let me = Arc::clone(self);
         let block = pages.block_offset;
         let job = move |mut settle: Settle| -> Option<Job> {
             // Its debug line times ring 0's wait before the begin from it.
             settle.asked = begun;
+            // After the copies of a released block's device cache into the same pages, which would
+            // land over what the new block's buffers write. Wait on the surface worker rather than
+            // stalling ring 0 for unrelated contexts; runs before `reset_gate` so a reset cannot
+            // wait on this wait.
+            (me.decoder()).wait_copies_into(block, &runs);
             let wants_address = answer.wants_address();
             let (status, at, answer) = {
                 let _carried = me.reset_gate.read_recursive();
