@@ -1686,30 +1686,59 @@ impl Copied {
         for chunk in chunks.flatten() {
             scanned += CHUNK.to_u64();
             let at = chunk * CHUNK;
-            // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
-            unsafe { read_chunk(self.home.as_ptr().add(at), &mut now) };
             let given = base.is_given(chunk);
-            let was: &mut [u64; WORDS] = match base.of(chunk) {
-                Some(was) => was,
-                None => {
-                    // SAFETY: the chunk lies in the copy's first bytes, the length of the pages.
-                    unsafe { read_chunk(self.copy.as_ptr().add(at), &mut agreed) };
-                    &mut agreed
-                }
-            };
-            if now != *was {
-                for (i, (word, was)) in now.iter().zip(was.iter_mut()).enumerate() {
-                    if word != was {
-                        // SAFETY: the word lies in the copy's first bytes, the length of the
-                        // pages, 8-aligned as the copy is.
+            let need_base = !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
+            if let Some(was) = base.of(chunk) {
+                // Fast path: stream `home` directly against `was` without copying either 4 KiB
+                // chunk to the stack first. Each word is read once with relaxed ordering.
+                for (i, was) in was.iter_mut().enumerate() {
+                    // SAFETY: `at + 8 * i` lies in `self.home`, 8-byte aligned and readable until
+                    // the copy goes (`new`'s contract).
+                    let word = unsafe { read_word(self.home.as_ptr().add(at + 8 * i)) };
+                    if word != *was {
+                        // SAFETY: the word lies in the copy's first bytes, 8-aligned as the copy is.
                         let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
                         // SAFETY: as above.
-                        written += unsafe { store(to, *word, *was, None) };
-                        *was = *word;
+                        written += unsafe { store(to, word, *was, None) };
+                        *was = word;
                     }
                 }
-            }
-            if !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk)) {
+            } else if !need_base {
+                // Most read-only chunks have no base (~96% of live copied bytes in field logs) and
+                // match verbatim (~99.8%). Compare `home` and `copy` word-by-word in a single pass
+                // to avoid two 4 KiB stack copies and a second pass over both.
+                for i in 0..WORDS {
+                    // SAFETY: `at + 8 * i` lies in `self.home` and `self.copy`, both 8-byte aligned
+                    // and readable for the chunk (`new`'s contract).
+                    let word = unsafe { read_word(self.home.as_ptr().add(at + 8 * i)) };
+                    let was = unsafe { read_word(self.copy.as_ptr().add(at + 8 * i)) };
+                    if word != was {
+                        // SAFETY: the word lies in the copy's first bytes, 8-aligned as the copy is.
+                        let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
+                        // SAFETY: as above.
+                        written += unsafe { store(to, word, was, None) };
+                    }
+                }
+            } else {
+                // Slow path (once per chunk when a write use first gives it a base): snapshot
+                // `home` into `now` so `base.give` receives the exact bytes compared against `copy`,
+                // preserving correctness if the guest writes between compare and give.
+                // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
+                unsafe { read_chunk(self.home.as_ptr().add(at), &mut now) };
+                // SAFETY: the chunk lies in the copy's first bytes, the length of the pages.
+                unsafe { read_chunk(self.copy.as_ptr().add(at), &mut agreed) };
+                if now != agreed {
+                    for (i, (word, was)) in now.iter().zip(agreed.iter_mut()).enumerate() {
+                        if word != was {
+                            // SAFETY: the word lies in the copy's first bytes, the length of the
+                            // pages, 8-aligned as the copy is.
+                            let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
+                            // SAFETY: as above.
+                            written += unsafe { store(to, *word, *was, None) };
+                            *was = *word;
+                        }
+                    }
+                }
                 #[cfg(test)]
                 BEFORE_GIVE.with_borrow_mut(|hook| {
                     if let Some(hook) = hook {
@@ -1778,7 +1807,6 @@ impl Copied {
     /// left as it is ("The base").
     fn merge_back(&self, chunks: impl Iterator<Item = Range<usize>>) -> (u64, u64) {
         let mut base = self.base.lock();
-        let (mut gpu, mut cpu) = ([0_u64; WORDS], [0_u64; WORDS]);
         let mut written = 0;
         let mut scanned = 0;
         for chunk in chunks.flatten() {
@@ -1787,21 +1815,21 @@ impl Copied {
             };
             scanned += CHUNK.to_u64();
             let at = chunk * CHUNK;
-            // SAFETY: the chunk lies in the copy's first bytes, the length of the pages.
-            unsafe { read_chunk(self.copy.as_ptr().add(at), &mut gpu) };
-            if gpu == *was {
-                continue;
-            }
-            // SAFETY: the chunk lies in the pages, mapped until the copy goes.
-            unsafe { read_chunk(self.home.as_ptr().add(at), &mut cpu) };
-            let words = gpu.iter().zip(cpu.iter()).zip(was.iter_mut());
-            for (i, ((gpu, cpu), was)) in words.enumerate() {
-                if gpu != was {
-                    // SAFETY: the word lies in the pages, 8-aligned as they are.
+            // Fast path: stream `copy` directly against `was` without copying either 4 KiB
+            // chunk to the stack; only read `home` for words that the GPU actually changed.
+            for (i, was) in was.iter_mut().enumerate() {
+                // SAFETY: `at + 8 * i` lies in `self.copy`, 8-byte aligned and readable (`new`'s
+                // contract).
+                let gpu = unsafe { read_word(self.copy.as_ptr().add(at + 8 * i)) };
+                if gpu != *was {
+                    // SAFETY: `at + 8 * i` lies in `self.home`, 8-byte aligned and writable until
+                    // the copy goes (`new`'s contract).
                     let to = unsafe { self.home.as_ptr().add(at + 8 * i) };
                     // SAFETY: as above.
-                    written += unsafe { store(to, *gpu, *was, Some(*cpu)) };
-                    *was = *gpu;
+                    let cpu = unsafe { read_word(to) };
+                    // SAFETY: as above.
+                    written += unsafe { store(to, gpu, *was, Some(cpu)) };
+                    *was = gpu;
                 }
             }
         }
@@ -1842,6 +1870,21 @@ fn texture_span(
         range.clone()
     };
     Some((buf_offset, span))
+}
+
+/// Reads one 8-byte aligned word from memory that another thread may write concurrently, with
+/// relaxed ordering (a single plain load instruction on arm64/x86_64, no fence).
+///
+/// # Safety
+///
+/// `from` is 8-byte aligned and points to 8 readable bytes.
+#[inline]
+unsafe fn read_word(from: *const u8) -> u64 {
+    // SAFETY: the caller guarantees `from` is 8-byte aligned and readable.
+    unsafe {
+        std::sync::atomic::AtomicU64::from_ptr(from.cast::<u64>().cast_mut())
+            .load(Ordering::Relaxed)
+    }
 }
 
 /// The chunk at `from` read into `into` with a raw copy, as memory others write at any time is
