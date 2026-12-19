@@ -91,6 +91,7 @@
 #![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 mod addresses;
+mod ahb_pool;
 mod host_blocks;
 #[cfg(target_os = "linux")]
 mod host_memory_blocks;
