@@ -1689,34 +1689,40 @@ impl Copied {
             let given = base.is_given(chunk);
             let need_base = !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
             if let Some(was) = base.of(chunk) {
-                // Fast path: stream `home` directly against `was` without copying either 4 KiB
-                // chunk to the stack first. Each word is read once with relaxed ordering.
-                for (i, was) in was.iter_mut().enumerate() {
-                    // SAFETY: `at + 8 * i` lies in `self.home`, 8-byte aligned and readable until
-                    // the copy goes (`new`'s contract).
-                    let word = unsafe { read_word(self.home.as_ptr().add(at + 8 * i)) };
-                    if word != *was {
-                        // SAFETY: the word lies in the copy's first bytes, 8-aligned as the copy is.
-                        let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
-                        // SAFETY: as above.
-                        written += unsafe { store(to, word, *was, None) };
-                        *was = word;
+                // Fast path: scan `home` against `was` in 4-word (32-byte) branchless blocks so
+                // unchanged chunks (~99.8%) stay vectorizable with zero 4 KiB stack copies.
+                // SAFETY: `at` lies in `self.home`, 8-byte aligned and readable until the copy goes.
+                let home_at = unsafe { self.home.as_ptr().add(at) };
+                // SAFETY: `was` is a `CHUNK`-byte 8-aligned slice of `self.base`.
+                if let Some(start) = unsafe { first_diff_words(home_at, was.as_ptr().cast::<u8>()) } {
+                    for (i, was) in was.iter_mut().enumerate().skip(start) {
+                        // SAFETY: `at + 8 * i` lies in `self.home`, 8-byte aligned and readable.
+                        let word = unsafe { read_word(home_at.add(8 * i)) };
+                        if word != *was {
+                            // SAFETY: the word lies in the copy's first bytes, 8-aligned.
+                            let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
+                            // SAFETY: as above.
+                            written += unsafe { store(to, word, *was, None) };
+                            *was = word;
+                        }
                     }
                 }
             } else if !need_base {
                 // Most read-only chunks have no base (~96% of live copied bytes in field logs) and
-                // match verbatim (~99.8%). Compare `home` and `copy` word-by-word in a single pass
-                // to avoid two 4 KiB stack copies and a second pass over both.
-                for i in 0..WORDS {
-                    // SAFETY: `at + 8 * i` lies in `self.home` and `self.copy`, both 8-byte aligned
-                    // and readable for the chunk (`new`'s contract).
-                    let word = unsafe { read_word(self.home.as_ptr().add(at + 8 * i)) };
-                    let was = unsafe { read_word(self.copy.as_ptr().add(at + 8 * i)) };
-                    if word != was {
-                        // SAFETY: the word lies in the copy's first bytes, 8-aligned as the copy is.
-                        let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
-                        // SAFETY: as above.
-                        written += unsafe { store(to, word, was, None) };
+                // match verbatim (~99.8%). Scan in 4-word branchless blocks with zero stack copies;
+                // only enter the per-word diff/store loop from the first differing block onward.
+                // SAFETY: `at` lies in both `self.home` and `self.copy`, 8-byte aligned and readable.
+                let (home_at, copy_at) = unsafe { (self.home.as_ptr().add(at), self.copy.as_ptr().add(at)) };
+                // SAFETY: as above.
+                if let Some(start) = unsafe { first_diff_words(home_at, copy_at) } {
+                    for i in start..WORDS {
+                        // SAFETY: `8 * i` lies within the chunk in both `home` and `copy`.
+                        let word = unsafe { read_word(home_at.add(8 * i)) };
+                        let was = unsafe { read_word(copy_at.add(8 * i)) };
+                        if word != was {
+                            // SAFETY: the word lies in the copy's first bytes, 8-aligned.
+                            written += unsafe { store(copy_at.add(8 * i), word, was, None) };
+                        }
                     }
                 }
             } else {
@@ -1815,21 +1821,24 @@ impl Copied {
             };
             scanned += CHUNK.to_u64();
             let at = chunk * CHUNK;
-            // Fast path: stream `copy` directly against `was` without copying either 4 KiB
-            // chunk to the stack; only read `home` for words that the GPU actually changed.
-            for (i, was) in was.iter_mut().enumerate() {
-                // SAFETY: `at + 8 * i` lies in `self.copy`, 8-byte aligned and readable (`new`'s
-                // contract).
-                let gpu = unsafe { read_word(self.copy.as_ptr().add(at + 8 * i)) };
-                if gpu != *was {
-                    // SAFETY: `at + 8 * i` lies in `self.home`, 8-byte aligned and writable until
-                    // the copy goes (`new`'s contract).
-                    let to = unsafe { self.home.as_ptr().add(at + 8 * i) };
-                    // SAFETY: as above.
-                    let cpu = unsafe { read_word(to) };
-                    // SAFETY: as above.
-                    written += unsafe { store(to, gpu, *was, Some(cpu)) };
-                    *was = gpu;
+            // Fast path: scan `copy` against `was` in 4-word (32-byte) branchless blocks so
+            // unchanged chunks skip `home` entirely with zero 4 KiB stack copies.
+            // SAFETY: `at` lies in `self.copy`, 8-byte aligned and readable (`new`'s contract).
+            let copy_at = unsafe { self.copy.as_ptr().add(at) };
+            // SAFETY: `was` is a `CHUNK`-byte 8-aligned slice of `self.base`.
+            if let Some(start) = unsafe { first_diff_words(copy_at, was.as_ptr().cast::<u8>()) } {
+                for (i, was) in was.iter_mut().enumerate().skip(start) {
+                    // SAFETY: `8 * i` lies within the chunk in `self.copy`.
+                    let gpu = unsafe { read_word(copy_at.add(8 * i)) };
+                    if gpu != *was {
+                        // SAFETY: `at + 8 * i` lies in `self.home`, 8-byte aligned and writable.
+                        let to = unsafe { self.home.as_ptr().add(at + 8 * i) };
+                        // SAFETY: as above.
+                        let cpu = unsafe { read_word(to) };
+                        // SAFETY: as above.
+                        written += unsafe { store(to, gpu, *was, Some(cpu)) };
+                        *was = gpu;
+                    }
                 }
             }
         }
@@ -1885,6 +1894,33 @@ unsafe fn read_word(from: *const u8) -> u64 {
         std::sync::atomic::AtomicU64::from_ptr(from.cast::<u64>().cast_mut())
             .load(Ordering::Relaxed)
     }
+}
+
+/// Scans two `CHUNK`-byte 8-aligned regions in 4-word (32-byte) branchless blocks, returning
+/// the first word index whose block differs, or `None` if all `WORDS` match. Unchanged chunks
+/// stay free of branches and calls so LLVM can auto-vectorize them (NEON/SSE2/AVX2).
+///
+/// # Safety
+///
+/// `a` and `b` are 8-byte aligned and each points to `CHUNK` readable bytes.
+#[inline]
+unsafe fn first_diff_words(a: *const u8, b: *const u8) -> Option<usize> {
+    debug_assert!(WORDS.is_multiple_of(4));
+    let mut i = 0;
+    while i < WORDS {
+        // SAFETY: `i + 3 < WORDS` and both pointers span `CHUNK` 8-aligned readable bytes.
+        let diff = unsafe {
+            (read_word(a.add(8 * i)) ^ read_word(b.add(8 * i)))
+                | (read_word(a.add(8 * (i + 1))) ^ read_word(b.add(8 * (i + 1))))
+                | (read_word(a.add(8 * (i + 2))) ^ read_word(b.add(8 * (i + 2))))
+                | (read_word(a.add(8 * (i + 3))) ^ read_word(b.add(8 * (i + 3))))
+        };
+        if diff != 0 {
+            return Some(i);
+        }
+        i += 4;
+    }
+    None
 }
 
 /// The chunk at `from` read into `into` with a raw copy, as memory others write at any time is
