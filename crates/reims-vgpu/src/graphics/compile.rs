@@ -160,8 +160,27 @@ use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::rt_platform;
 use zerocopy::FromBytes;
 
-/// The most compile threads a device runs.
-const MAX_THREADS: usize = 4;
+/// The fewest and most compile threads a device runs.
+const MIN_THREADS: usize = 2;
+const MAX_THREADS: usize = 8;
+
+/// Picks compile pool width from host core count while keeping cores free for render, display,
+/// audio, and guest threads: unchanged on 1-4 cores, reserves at least 3 cores above 4, capped
+/// at [`MAX_THREADS`].
+fn compile_pool_threads(cores: usize) -> usize {
+    if cores <= 4 {
+        cores.clamp(MIN_THREADS, 4)
+    } else {
+        cores.saturating_sub(3).clamp(4, MAX_THREADS)
+    }
+}
+
+/// Bounds concurrent speculative pre-pass compiles so synchronous creates always keep dedicated
+/// threads (1 reserved up to 4 workers, 2 reserved at 5+ workers).
+fn prepass_limit(started: usize) -> usize {
+    let reserved = if started >= 5 { 2 } else { 1 };
+    started.saturating_sub(reserved).max(1)
+}
 
 /// The target of each compile's line.
 const LOG_TARGET: &str = "reims_vgpu::graphics::compile";
@@ -481,10 +500,8 @@ impl CompilePool {
     /// the most. A thread the host refuses is not started; with none, compiles run where they
     /// are handed over. `now` reads the platform's monotonic clock.
     pub(crate) fn new(now: Now) -> CompilePool {
-        let threads = std::thread::available_parallelism()
-            .map_or(2, |n| n.get())
-            .clamp(2, MAX_THREADS);
-        CompilePool::with_threads(threads, now)
+        let cores = std::thread::available_parallelism().map_or(MIN_THREADS, |n| n.get());
+        CompilePool::with_threads(compile_pool_threads(cores), now)
     }
 
     /// The platform's monotonic clock, as the pool reads it.
@@ -532,7 +549,7 @@ impl CompilePool {
             }
         }
         let mut state = shared.state.lock();
-        state.prepasses_most = started.saturating_sub(1).max(1);
+        state.prepasses_most = prepass_limit(started);
         if started == 0 {
             log::warn!(
                 target: "reims_vgpu::graphics",
@@ -1615,5 +1632,21 @@ mod tests {
             pool.submit(CompileOf::new(CompileKind::Library, obj(1, 1)), job)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn adaptive_pool_sizing_reserves_cores_for_rendering() {
+        assert_eq!(compile_pool_threads(1), 2);
+        assert_eq!(compile_pool_threads(2), 2);
+        assert_eq!(compile_pool_threads(4), 4);
+        assert_eq!(compile_pool_threads(6), 4);
+        assert_eq!(compile_pool_threads(8), 5);
+        assert_eq!(compile_pool_threads(10), 7);
+        assert_eq!(compile_pool_threads(16), 8);
+        assert_eq!(prepass_limit(1), 1);
+        assert_eq!(prepass_limit(2), 1);
+        assert_eq!(prepass_limit(4), 3);
+        assert_eq!(prepass_limit(5), 3);
+        assert_eq!(prepass_limit(8), 6);
     }
 }
