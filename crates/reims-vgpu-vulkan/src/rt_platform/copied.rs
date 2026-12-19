@@ -1681,63 +1681,27 @@ impl Copied {
         let mut base = self.base.lock();
         let none = Ranges::EMPTY;
         let mut writes = writes.map(|set| set.chunks(&none, self.len).peekable());
-        let (mut now, mut agreed) = ([0_u64; WORDS], [0_u64; WORDS]);
+        let mut now = [0_u64; WORDS];
         let (mut written, mut scanned, mut made) = (0_u64, 0_u64, 0_usize);
         for chunk in chunks.flatten() {
             scanned += CHUNK.to_u64();
             let at = chunk * CHUNK;
+            // Snapshot `home` once into our local stack buffer so every comparison and store below
+            // operates on immutable local bytes with zero concurrent writers. This avoids the
+            // second 4 KiB stack copy (`agreed`) when a chunk has no base (>96% of live bytes) and
+            // lets `first_diff_words` run strictly race-free 128-bit NEON on quiescent memory.
+            // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
+            unsafe { read_chunk(self.home.as_ptr().add(at), &mut now) };
             let given = base.is_given(chunk);
             let need_base = !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
             if let Some(was) = base.of(chunk) {
-                // Fast path: scan `home` against `was` in 4-word (32-byte) branchless blocks so
-                // unchanged chunks (~99.8%) stay vectorizable with zero 4 KiB stack copies.
-                // SAFETY: `at` lies in `self.home`, 8-byte aligned and readable until the copy goes.
-                let home_at = unsafe { self.home.as_ptr().add(at) };
-                // SAFETY: `was` is a `CHUNK`-byte 8-aligned slice of `self.base`.
-                if let Some(start) = unsafe { first_diff_words(home_at, was.as_ptr().cast::<u8>()) } {
-                    for (i, was) in was.iter_mut().enumerate().skip(start) {
-                        // SAFETY: `at + 8 * i` lies in `self.home`, 8-byte aligned and readable.
-                        let word = unsafe { read_word(home_at.add(8 * i)) };
-                        if word != *was {
-                            // SAFETY: the word lies in the copy's first bytes, 8-aligned.
-                            let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
-                            // SAFETY: as above.
-                            written += unsafe { store(to, word, *was, None) };
-                            *was = word;
-                        }
-                    }
-                }
-            } else if !need_base {
-                // Most read-only chunks have no base (~96% of live copied bytes in field logs) and
-                // match verbatim (~99.8%). Scan in 4-word branchless blocks with zero stack copies;
-                // only enter the per-word diff/store loop from the first differing block onward.
-                // SAFETY: `at` lies in both `self.home` and `self.copy`, 8-byte aligned and readable.
-                let (home_at, copy_at) = unsafe { (self.home.as_ptr().add(at), self.copy.as_ptr().add(at)) };
-                // SAFETY: as above.
-                if let Some(start) = unsafe { first_diff_words(home_at, copy_at) } {
-                    for i in start..WORDS {
-                        // SAFETY: `8 * i` lies within the chunk in both `home` and `copy`.
-                        let word = unsafe { read_word(home_at.add(8 * i)) };
-                        let was = unsafe { read_word(copy_at.add(8 * i)) };
+                // SAFETY: `now` and `was` are both `CHUNK`-byte 8-aligned quiescent slices.
+                if let Some(start) =
+                    unsafe { first_diff_words(now.as_ptr().cast::<u8>(), was.as_ptr().cast::<u8>()) }
+                {
+                    for (i, (word, was)) in now.iter().zip(was.iter_mut()).enumerate().skip(start) {
                         if word != was {
                             // SAFETY: the word lies in the copy's first bytes, 8-aligned.
-                            written += unsafe { store(copy_at.add(8 * i), word, was, None) };
-                        }
-                    }
-                }
-            } else {
-                // Slow path (once per chunk when a write use first gives it a base): snapshot
-                // `home` into `now` so `base.give` receives the exact bytes compared against `copy`,
-                // preserving correctness if the guest writes between compare and give.
-                // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
-                unsafe { read_chunk(self.home.as_ptr().add(at), &mut now) };
-                // SAFETY: the chunk lies in the copy's first bytes, the length of the pages.
-                unsafe { read_chunk(self.copy.as_ptr().add(at), &mut agreed) };
-                if now != agreed {
-                    for (i, (word, was)) in now.iter().zip(agreed.iter_mut()).enumerate() {
-                        if word != was {
-                            // SAFETY: the word lies in the copy's first bytes, the length of the
-                            // pages, 8-aligned as the copy is.
                             let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
                             // SAFETY: as above.
                             written += unsafe { store(to, *word, *was, None) };
@@ -1745,13 +1709,32 @@ impl Copied {
                         }
                     }
                 }
-                #[cfg(test)]
-                BEFORE_GIVE.with_borrow_mut(|hook| {
-                    if let Some(hook) = hook {
-                        hook(chunk);
+            } else {
+                // SAFETY: `copy_at` lies in the copy's first bytes, 8-aligned and quiescent for
+                // chunks with no base (no in-flight GPU writer targets this chunk).
+                let copy_at = unsafe { self.copy.as_ptr().add(at) };
+                // SAFETY: `now` is local and `copy_at` is quiescent, both `CHUNK`-byte 8-aligned.
+                if let Some(start) =
+                    unsafe { first_diff_words(now.as_ptr().cast::<u8>(), copy_at) }
+                {
+                    for (i, &word) in now.iter().enumerate().skip(start) {
+                        // SAFETY: `8 * i` lies within the chunk in `self.copy`, 8-aligned.
+                        let was = unsafe { copy_at.add(8 * i).cast::<u64>().read() };
+                        if word != was {
+                            // SAFETY: as above.
+                            written += unsafe { store(copy_at.add(8 * i), word, was, None) };
+                        }
                     }
-                });
-                made += usize::from(base.give(chunk, &now));
+                }
+                if need_base {
+                    #[cfg(test)]
+                    BEFORE_GIVE.with_borrow_mut(|hook| {
+                        if let Some(hook) = hook {
+                            hook(chunk);
+                        }
+                    });
+                    made += usize::from(base.give(chunk, &now));
+                }
             }
         }
         if made > 0 && self.block.is_some() {
@@ -1896,17 +1879,17 @@ unsafe fn read_word(from: *const u8) -> u64 {
     }
 }
 
-/// Scans two `CHUNK`-byte 8-aligned regions in 4-word (32-byte) branchless blocks, returning
-/// the first word index whose block differs, or `None` if all `WORDS` match. Uses plain `u64`
-/// reads rather than `AtomicU64::load(Relaxed)` because LLVM on `aarch64-linux-android` only
-/// auto-vectorizes the non-atomic reads into 128-bit NEON `ldp q, q` + `cmeq` (verified with
-/// `rustc 1.100.1 -C opt-level=3 -C target-cpu=cortex-a720`). The diff/store loop that follows
-/// still uses `read_word` (`AtomicU64::load(Relaxed)`) so differing words are read once without
-/// TOCTOU reloads.
+/// Scans two quiescent `CHUNK`-byte 8-aligned regions in 4-word (32-byte) branchless blocks,
+/// returning the first word index whose block differs, or `None` if all `WORDS` match. Both
+/// callers pass memory with no concurrent writer (a local stack snapshot `now`, locked `base`,
+/// or a quiescent `copy` chunk), so non-atomic `u64` reads are race-free and LLVM auto-vectorizes
+/// them into 128-bit ARM64 NEON (`ldp q, q` + `cmeq`; verified with `rustc 1.100.1 -C opt-level=3
+/// -C target-cpu=cortex-a720`).
 ///
 /// # Safety
 ///
-/// `a` and `b` are 8-byte aligned and each points to `CHUNK` readable bytes.
+/// `a` and `b` are 8-byte aligned, each points to `CHUNK` readable bytes, and neither is written
+/// concurrently while this function runs.
 #[inline]
 unsafe fn first_diff_words(a: *const u8, b: *const u8) -> Option<usize> {
     debug_assert!(WORDS.is_multiple_of(4));
