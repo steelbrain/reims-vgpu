@@ -132,6 +132,7 @@ impl FrameSink for RtScanoutSink {
             Ok(swapchain) => Some(Box::new(RtPresenter {
                 draw: Arc::clone(&self.draw),
                 swapchain,
+                last_present: None,
                 #[cfg(target_os = "linux")]
                 direct: target.direct_plane().map(super::direct::DirectRoute::new),
                 #[cfg(target_os = "linux")]
@@ -181,6 +182,9 @@ struct RtPresenter {
     draw: Arc<ScanoutDraw<RtPlatform>>,
     /// The swapchain.
     swapchain: RtSwapchain,
+    /// The latest guest `PRESENT_SURFACE` number shown by the window's previous swapchain present,
+    /// or `None` when the previous present showed a scanout or none has been presented yet.
+    last_present: Option<u64>,
     /// The window's direct route, over its plane, where the window system gives one: dropped
     /// with the presenter, before the window goes, as the swapchain is.
     #[cfg(target_os = "linux")]
@@ -251,6 +255,7 @@ impl Presenter for RtPresenter {
             let committed = self.draw.scoped(|| {
                 let (command_buffer, presents) =
                     self.draw.encode(texture, region, cursor, overlay)?;
+                let latest = presents.latest().0;
                 // A draw dropped here answers its presents at the next refresh.
                 if !swapchain.encode_ready(frame, &command_buffer) {
                     return None;
@@ -264,13 +269,17 @@ impl Presenter for RtPresenter {
                     no_catch(command_buffer.add_completed_handler(OnFault::Die, ran));
                 }
                 no_catch(command_buffer.commit(OnFault::Die));
-                Some(command_buffer)
+                Some((command_buffer, latest))
             });
-            let Some(command_buffer) = committed else {
+            let Some((command_buffer, latest)) = committed else {
                 return Drawn::Nothing;
             };
             match self.swapchain.present(frame, &command_buffer) {
                 true => {
+                    if is_surface_redraw(self.last_present, latest) {
+                        window_times::redraw();
+                    }
+                    self.last_present = latest;
                     #[cfg(target_os = "linux")]
                     {
                         self.presented_size = Some(drawable);
@@ -286,6 +295,13 @@ impl Presenter for RtPresenter {
     }
 }
 
+/// Whether a swapchain present showing guest surface `latest` redrew the same presented guest
+/// surface as the window's `previous` swapchain present: scanout draws (`None`) and new guest
+/// presents are not surface redraws.
+fn is_surface_redraw(previous: Option<u64>, latest: Option<u64>) -> bool {
+    latest.is_some() && latest == previous
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU32;
@@ -295,6 +311,18 @@ mod tests {
     use reims_vgpu_window::{Window, WindowConfig};
 
     use super::*;
+
+    /// A swapchain present counts as a surface redraw only when it presents the same guest
+    /// `PRESENT_SURFACE` number as the window's previous swapchain present.
+    #[test]
+    fn surface_redraw_detects_repeated_guest_present_only() {
+        assert!(!is_surface_redraw(None, None));
+        assert!(!is_surface_redraw(None, Some(0)));
+        assert!(!is_surface_redraw(Some(0), Some(1)));
+        assert!(is_surface_redraw(Some(1), Some(1)));
+        assert!(!is_surface_redraw(Some(1), None));
+        assert!(!is_surface_redraw(Some(42), Some(0)));
+    }
 
     /// A window that makes no surface, counting the surfaces asked of it.
     #[derive(Default)]

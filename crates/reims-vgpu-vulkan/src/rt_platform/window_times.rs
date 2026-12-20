@@ -21,6 +21,9 @@
 //!   refused, holding the window system's lock: a window makes one at its first draw and at each
 //!   remake (a new size, a swapchain out of date), and none once rt's device is lost
 //!   (`super::swapchain`'s docs, "A lost device").
+//! - **Redraws**: swapchain presents that redrew the same presented guest surface (`PRESENT_SURFACE`)
+//!   as the window's previous swapchain present (for example cursor moves, resizes, exposures, or
+//!   overlays with no new guest frame). Written only where any was counted.
 //! - **The window's plane**, on Linux under Wayland (reims-vgpu's `graphics::direct`): the frames
 //!   shown on it, the frames it could have shown that the window drew itself, the releases that
 //!   came late, and each release's time after the show or detach that replaced it, as the route
@@ -76,6 +79,8 @@ struct Kinds {
     frames_on_gpu: Counter,
     /// The `vkCreateSwapchainKHR` calls.
     creates: Counter,
+    /// Swapchain presents that redrew the same presented guest surface as the previous one.
+    redraws: AtomicU64,
     /// The frames shown on the window's plane.
     plane_shown: Counter,
     /// The frames the plane could have shown that the window drew itself.
@@ -101,6 +106,7 @@ impl Kinds {
             present_lock_waits: Counter::new(),
             frames_on_gpu: Counter::new(),
             creates: Counter::new(),
+            redraws: AtomicU64::new(0),
             plane_shown: Counter::new(),
             plane_today: Counter::new(),
             plane_late: Counter::new(),
@@ -119,6 +125,7 @@ impl Kinds {
             present_lock_waits: self.present_lock_waits.take(),
             frames_on_gpu: self.frames_on_gpu.take(),
             creates: self.creates.take(),
+            redraws: self.redraws.swap(0, Ordering::Relaxed),
             plane_shown: self.plane_shown.take(),
             plane_today: self.plane_today.take(),
             plane_late: self.plane_late.take(),
@@ -154,6 +161,8 @@ pub struct Period {
     pub frames_on_gpu: Spans,
     /// The `vkCreateSwapchainKHR` calls.
     pub creates: Spans,
+    /// Swapchain presents that redrew the same presented guest surface as the previous one.
+    pub redraws: u64,
     /// The frames shown on the window's plane (their count alone).
     pub plane_shown: Spans,
     /// The frames the plane could have shown that the window drew itself (their count alone).
@@ -254,6 +263,14 @@ pub(crate) fn created(nanos: u64) {
     counted(|kinds| kinds.creates.add(nanos));
 }
 
+/// A swapchain present redrew the same presented guest surface as the window's previous one:
+/// counted where counting is on.
+pub fn redraw() {
+    counted(|kinds| {
+        kinds.redraws.fetch_add(1, Ordering::Relaxed);
+    });
+}
+
 /// A frame was shown on the window's plane: counted where counting is on.
 pub fn direct_shown() {
     counted(|kinds| kinds.plane_shown.add(0));
@@ -341,6 +358,9 @@ pub fn line(period: &Period) -> String {
         spans("frames on the GPU", &period.frames_on_gpu),
         spans("vkCreateSwapchainKHR", &period.creates),
     );
+    if period.redraws > 0 {
+        line.push_str(&format!("; redraws {}", period.redraws));
+    }
     let plane = [
         &period.plane_shown,
         &period.plane_today,
@@ -492,5 +512,36 @@ mod tests {
              ms; frames on the GPU 0 in 0.0 ms, the longest 0.0 ms; vkCreateSwapchainKHR 0 in 0.0 \
              ms, the longest 0.0 ms"
         );
+        let mut redrawn = period;
+        redrawn.redraws = 19;
+        assert!(
+            line(&redrawn).ends_with("vkCreateSwapchainKHR 2 in 1.5 ms, the longest 0.9 ms; redraws 19"),
+            "{}",
+            line(&redrawn)
+        );
+        let mut redrawn_planed = planed;
+        redrawn_planed.redraws = 7;
+        assert!(
+            line(&redrawn_planed).contains(
+                "vkCreateSwapchainKHR 2 in 1.5 ms, the longest 0.9 ms; redraws 7; plane: frames 230"
+            ),
+            "{}",
+            line(&redrawn_planed)
+        );
+    }
+
+    /// Redraws are counted in the active sets once on, and cleared on each take.
+    #[test]
+    fn redraws_are_counted_once_on_and_reset_on_take() {
+        let _ = take();
+        let _ = take_trip();
+        count();
+        count_trip();
+        redraw();
+        redraw();
+        assert_eq!(take().redraws, 2);
+        assert_eq!(take().redraws, 0);
+        assert_eq!(take_trip().redraws, 2);
+        assert_eq!(take_trip().redraws, 0);
     }
 }
