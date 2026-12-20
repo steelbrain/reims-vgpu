@@ -277,7 +277,11 @@ that format, over a texture that holds its alpha plane, is made too: it takes th
 own levels and slices. Since metal2vulkan ea3ae5c095, a texture of it over plane 0 of a two-plane
 IOSurface that is not a view of a shape's image of the surface's device cache is rt's texture over
 both planes, its colour words over plane 0 and its alpha bytes over plane 1
-(`Buffer::new_ycbcr_texture`; the `rt-unbuilt-iosurface-texture` row above). Still nil for
+(`Buffer::new_ycbcr_texture`, the `rt-unbuilt-iosurface-texture` row above). In the per-shape
+cache a texture for reading or rendering without storage takes that same path where the alpha
+rows fit. A shape's blits move the colour words alone. A render over the buffer refreshes the
+shapes over both planes at the encoder's end, a blit only those over its colour words
+(`graphics::decode::surface_shapes`). A texture that needs storage keeps its shape. Still nil for
 `RGB10A8_2P_XR10`: such a texture over plane 1 (`rt-unbuilt-iosurface-texture`,
 `crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs`), and one over the two planes of shader-write
 usage, Metal's unknown usage among it (rt's `TextureOverBuffer` gap); a view in another pixel

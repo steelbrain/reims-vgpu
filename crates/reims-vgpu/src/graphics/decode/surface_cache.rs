@@ -978,6 +978,8 @@ pub(crate) struct Unshaped {
     pub(crate) block: u64,
     pub(crate) writes: bool,
     pub(crate) span: std::ops::Range<u64>,
+    /// A two-plane XR10 render target's alpha bytes, separate from its colour words.
+    pub(crate) alpha: Option<std::ops::Range<u64>>,
     #[allow(dead_code)] // held for its count alone
     live: Arc<()>,
 }
@@ -11617,6 +11619,7 @@ impl<P: Platform> Caches<P> {
             block,
             writes,
             span,
+            alpha: None,
             live: Arc::clone(&cache.unshaped),
         })
     }
@@ -20962,6 +20965,16 @@ pub(super) mod tests {
         begin: u16,
         ops: &[(u16, Vec<u8>)],
     ) -> Vec<u8> {
+        encoder_begin(cb_obj_id, writes, (begin, &[]), ops)
+    }
+
+    /// [`encoder_message`] with the begin op's body, a render pass's descriptor among them.
+    pub(crate) fn encoder_begin(
+        cb_obj_id: u64,
+        writes: bool,
+        (begin, body): (u16, &[u8]),
+        ops: &[(u16, Vec<u8>)],
+    ) -> Vec<u8> {
         use reims_vgpu_graphics::ops::RGFX_OP_ENCODER_END;
         use zerocopy::FromBytes as _;
         let op_of = |tag: u16, body: &[u8]| {
@@ -20976,7 +20989,7 @@ pub(super) mod tests {
             v
         };
         let mut message = surfaces_message(1, cb_obj_id, &[(BLOCK, 0, writes)], false);
-        let mut encoded = op_of(begin, &[]);
+        let mut encoded = op_of(begin, body);
         for (tag, body) in ops {
             encoded.extend(op_of(*tag, body.as_slice()));
         }
