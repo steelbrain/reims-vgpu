@@ -4900,11 +4900,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     return;
                 }
             }
-            RGFX_CMD_ICB_WRITE => self.pending.wait_for_icb_write(message),
-            RGFX_CMD_ICB_SLOTS => self.pending.wait_for_icb_slots(&self.region, message),
+            RGFX_CMD_ICB_WRITE => self.pending.wait_for_icb_write(&self.pool, message),
+            RGFX_CMD_ICB_SLOTS => self
+                .pending
+                .wait_for_icb_slots(&self.pool, &self.region, message),
             // Its slots lie in pages blocks, which the sender's decoder finds, as it would carry
             // the message out.
-            RGFX_CMD_ICB_SLOTS_IN_PAGES => self.pending.wait_for_named(|| {
+            RGFX_CMD_ICB_SLOTS_IN_PAGES => self.pending.wait_for_named(&self.pool, || {
                 let _carried = self.reset_gate.read();
                 if poster.stale() {
                     return Vec::new();
@@ -5379,6 +5381,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 // The pipelines it names that were still compiling as it was begun, waited for out
                 // of the lane's walks; its views then name those stored since.
                 if matches!(&begun, Ok(Ok(_))) && !awaited.is_empty() {
+                    control.pool.prioritize(&awaited);
                     let from = compile::made_line_on().then(|| control.pool.now());
                     decoder.waiting(|| control.pending.wait_on_lane(&awaited));
                     if let Some(from) = from {
@@ -5698,18 +5701,29 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }
     }
 
-    /// Settles a pipeline create's compile, `compiled`, of the create `creating`, in two steps on
-    /// the calling thread, the compile's (the `compile` module's docs, "Order"). The
-    /// reply ([`Self::post_reply`]) logs its refusal and posts its reply (its reflection, or a
-    /// refusal) through `poster`, the pipeline still pending. The store ([`Self::store_made`])
-    /// then finishes its make, keeps a keyed create's answer for the next runs where the make
-    /// finished, stores the pipeline where no destroy, close or reset cancelled it meanwhile, and
-    /// lets what waits for it go on: the command buffers that name it, the `ICB_WRITE`s,
-    /// `ICB_SLOTS` and `ICB_SLOTS_IN_PAGES` that set it, and the `FUNCTION_HANDLE_CREATE`s and
-    /// `FUNCTION_TABLE_CREATE`s that name its state.
-    fn settle(&self, compiled: CompiledPipeline<P>, creating: Creating, poster: &CompletionPoster) {
+    /// Settles a pipeline create's compile, `compiled`, of the create `creating`, in two steps
+    /// (the `compile` module's docs, "Order"): first posting the reflection/refusal reply on the
+    /// current thread ([`Self::post_reply`]) so ring 0 unblocks immediately, then submitting
+    /// [`Self::store_made`] (driver `finish` + table insert) as a lower-priority [`CompileKind::Finish`]
+    /// job so synchronous pipeline replies never wait behind unreferenced `vkCreate*Pipelines` work.
+    fn settle(
+        self: &Arc<Self>,
+        compiled: CompiledPipeline<P>,
+        creating: Creating,
+        poster: &CompletionPoster,
+    ) {
         self.post_reply(&compiled, creating, poster);
-        self.store_made(compiled, creating);
+        if compiled.is_refused() || !self.pending.live(creating.ticket) {
+            self.store_made(compiled, creating);
+            return;
+        }
+        let of = CompileOf::new(CompileKind::Finish, creating.obj_id);
+        let me = Arc::clone(self);
+        let store: crate::graphics::compile::CompileJob =
+            Box::new(move || entry::run(|_| me.store_made(compiled, creating)));
+        if let Err(store) = self.pool.submit(of, store) {
+            store();
+        }
     }
 
     /// The reply step of a create's settling ([`Self::settle`]): logs the refusal of `compiled`,
@@ -5962,6 +5976,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// refused.
     fn function_pointer_state(&self, poster: &CompletionPoster, message: &[u8]) {
         if let Some(pipeline) = decode::function_table_pipeline(message) {
+            self.pool.prioritize(&[pipeline]);
             self.pending.wait_for_ids(&[pipeline]);
         }
         let (ty, seqno, obj_id) = message_identity(message);
@@ -6310,6 +6325,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// it asks for as a keyed `PIPELINE_REFLECTION` of the query's seqno, newest first, then a
     /// `COMPLETE` of how many went.
     fn pipeline_answers(&self, poster: &CompletionPoster, message: &[u8]) {
+        // Ensure any already-replied creates finish and update `answers.observe` before querying.
+        self.pool.wait_idle();
         let (_, seqno, _) = message_identity(message);
         let Ok((query, _)) = RgfxPipelineAnswersQuery::read_from_prefix(message) else {
             poster.post(complete(seqno, RGFX_STATUS_INVALID_ARGUMENT).as_bytes());
