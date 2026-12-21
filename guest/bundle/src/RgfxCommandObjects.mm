@@ -732,11 +732,10 @@ struct RgfxBarrierSlot {
 - (void)rgfxNotePresents;
 /// Whether a buffer of the queue has presented a drawable (rgfxNotePresents).
 - (BOOL)rgfxPresents;
-/// Before a buffer of the queue goes on its ring: the buffers of the process's other queues it
-/// is to be committed after (RgfxCommitOrder::name), none where the queue takes no part.
-- (std::vector<RgfxSurfaceOrderWait>)rgfxNameCommitOrder;
-/// The post failed after naming these waits, before the host could see them.
-- (void)rgfxCancelCommitOrder:(const std::vector<RgfxSurfaceOrderWait> &)waits;
+/// Copy this post's waits on other queues into the encoder.
+- (void)rgfxPrependCommitOrder:(RgfxEncoder *)encoder;
+/// The post failed before the host could see those waits.
+- (void)rgfxCancelCommitOrder;
 /// A buffer of the queue went on its ring at `seqno` (RgfxCommitOrder::posted).
 - (void)rgfxNotePosted:(uint64_t)seqno;
 /// The group finish waits on: a buffer committed with a reader enters it, and leaves it once it
@@ -832,6 +831,9 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	std::shared_ptr<RgfxCommitOrder> _commitOrder;
 	size_t _commitSlot;
 	RgfxCommitNamed _commitNamed;
+	// Only the front post uses these, through its success or failure. A handler that commits
+	// on this queue leaves its buffer behind that post (rgfxPostReady).
+	std::vector<RgfxSurfaceOrderWait> _commitWaits;
 	// What Metal's base queue keeps for its SPI (MTLCommandQueueSPI, below): what its descriptor
 	// named (rgfxTakeDescriptor:), its switches, and the statistics' and counters' settings.
 	NSUInteger _qosLevel;
@@ -970,17 +972,19 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	_commitOrder = std::move(order);
 }
 
-- (std::vector<RgfxSurfaceOrderWait>)rgfxNameCommitOrder
+- (void)rgfxPrependCommitOrder:(RgfxEncoder *)encoder
 {
-	std::vector<RgfxSurfaceOrderWait> waits;
-	if (_commitOrder != nullptr)
-		_commitOrder->name(_commitSlot, _commitNamed, waits);
-	return waits;
+	if (_commitOrder == nullptr)
+		return;
+	_commitWaits.clear();
+	_commitOrder->name(_commitSlot, _commitNamed, _commitWaits);
+	encoder->prependCommitOrder(_commitWaits.data(), _commitWaits.size());
 }
 
-- (void)rgfxCancelCommitOrder:(const std::vector<RgfxSurfaceOrderWait> &)waits
+- (void)rgfxCancelCommitOrder
 {
-	_commitNamed.unposted(waits);
+	if (!_commitWaits.empty())
+		_commitNamed.unposted(_commitWaits);
 }
 
 - (void)rgfxNotePosted:(uint64_t)seqno
@@ -2605,8 +2609,7 @@ enum RgfxStage : unsigned {
 	// The buffers of the process's other queues put on their rings since this queue last named
 	// them, which the host commits this one after, as Metal orders a tracked resource across
 	// queues by commit (RgfxCommitOrder.hpp); read before this one goes on its ring.
-	const std::vector<RgfxSurfaceOrderWait> commitOrder = [queue rgfxNameCommitOrder];
-	_encoder->prependCommitOrder(commitOrder.data(), commitOrder.size());
+	[queue rgfxPrependCommitOrder:_encoder];
 
 	// Post the command buffer on the queue's submission ring, waiting for room; one too
 	// large for the ring lies in a block of the queue's pool, which the ring names, held until
@@ -2680,8 +2683,8 @@ enum RgfxStage : unsigned {
 	if (posted) {
 		[queue rgfxNotePosted:_seqno];
 		_onRing.store(true, std::memory_order_release);
-	} else if (!commitOrder.empty()) {
-		[queue rgfxCancelCommitOrder:commitOrder];
+	} else {
+		[queue rgfxCancelCommitOrder];
 	}
 	if (posted) {
 		{

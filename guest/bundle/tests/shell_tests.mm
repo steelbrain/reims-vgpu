@@ -22144,17 +22144,22 @@ void test_commit_order()
 
 		// c names b3, then runs out of room: the buffer has no region and never
 		// reaches the ring. The next one must name b3, but not a2 a second time.
-		id<MTLCommandBuffer> lost = [c commandBuffer];
-		id<MTLBlitCommandEncoder> blit = [lost blitCommandEncoder];
-		TestHandle *buffer = handle(40);
-		for (int i = 0; i < 1000; i++)
-			[blit fillBuffer:buffer range:NSMakeRange(4 * i, 4) value:1];
-		[blit endEncoding];
-		[lost commit];
-		RgfxMsgHeader h = {};
-		std::vector<uint8_t> bytes;
-		CHECK(!submit.next(&h, &bytes));
+		auto failPost = [&] {
+			id<MTLCommandBuffer> lost = [c commandBuffer];
+			id<MTLBlitCommandEncoder> blit = [lost blitCommandEncoder];
+			TestHandle *buffer = handle(40);
+			for (int i = 0; i < 1000; i++)
+				[blit fillBuffer:buffer range:NSMakeRange(4 * i, 4) value:1];
+			[blit endEncoding];
+			[lost commit];
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			CHECK(!submit.next(&h, &bytes));
+		};
+		failPost();
 		CHECK(commit(c).named == Named({{b.rgfxObjId, b3.seqno}}));
+		// The failed post now has no new waits. It must not undo the successful retry's wait.
+		failPost();
 		CHECK(!commit(c).order);
 	}
 	drainRing(control);
