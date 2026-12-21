@@ -1,7 +1,6 @@
 //! [`super`] on macOS and Linux.
 
 use anyhow::{Context, Result};
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 /// The space free to this user on the file system `dir`, which exists, is on.
@@ -15,12 +14,6 @@ pub fn free_space(dir: &Path) -> Result<u64> {
     }
     #[allow(clippy::useless_conversion)]
     Ok(u64::from(s.f_bavail) * u64::from(s.f_frsize))
-}
-
-/// The space the file at `path`, which `m` describes, takes on its file system: its 512-byte
-/// blocks, fewer than its length where it is sparse.
-pub fn allocated_at(_path: &Path, m: &std::fs::Metadata) -> u64 {
-    m.blocks() * 512
 }
 
 /// Nothing: a file here leaves the ranges of it never written unallocated, as holes, wherever
