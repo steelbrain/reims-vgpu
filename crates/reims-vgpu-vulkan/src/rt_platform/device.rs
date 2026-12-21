@@ -129,7 +129,12 @@
 //! a front (its vertex input interface and pre-rasterization shaders) and a back (its fragment
 //! shader and fragment output interface), and each of the content's `VkPipeline`s is a link of a
 //! front and a back with no link-time optimization; on any other device it makes each
-//! `VkPipeline` whole. The counts line carries, as amounts, the `VkPipeline`s linked so,
+//! `VkPipeline` whole. The floor answers no on a driver rt's driver-bug table lists for them
+//! (`DriverBug::PipelineLibraries`, in its `driver_bugs` on the capabilities line): AMD's
+//! open-source driver, and AMD's proprietary driver (Windows, and AMDGPU-PRO on Linux), on which
+//! linked pipelines hung the GPU queue in multi-pass work that reads colour attachments (read
+//! from code: metal2vulkan's `driver_bugs.rs` at fe179c8001). The counts line carries, as
+//! amounts, the `VkPipeline`s linked so,
 //! [`PIPELINES_LINKED_CODE`] (`Metrics::pipelines_linked`, which count among the `VkPipeline`s
 //! made), and the libraries made, [`LIBRARIES_MADE_CODE`] (`Metrics::libraries_made`, which do
 //! not, though their makes' time counts in the driver's nanoseconds), and the most libraries a
