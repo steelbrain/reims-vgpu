@@ -50,6 +50,8 @@ xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework 
 	-framework Foundation -framework IOSurface "$here/oracle_bundle.m" -o "$out/oracle_bundle"
 xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework Metal \
 	-framework Foundation -framework IOKit "$here/oracle_events.m" -o "$out/oracle_events"
+# oracle_events again as an app bundle with its XPC service, which its xpc.service case needs.
+"$here/oracle_events_app.sh" "$out" "$arch"
 xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework Metal \
 	-framework Foundation "$here/oracle_readonly.m" -o "$out/oracle_readonly"
 cp "$here/oracle_readonly.sh" "$out/"
