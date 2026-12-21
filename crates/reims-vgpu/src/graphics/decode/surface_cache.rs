@@ -2527,13 +2527,12 @@ const PARALLEL_COPY_MIN_CHUNK: u64 = 256 << 10;
 /// The most worker threads (including the caller) [`CopiedPages::copy`] uses at once.
 const PARALLEL_COPY_MAX_THREADS: usize = 4;
 
-/// A `Send + Sync` pointer wrapper for disjoint staging-buffer slice copies across worker threads.
+/// A `Send + Sync` pointer of a [`DirectCopy`], for disjoint slice copies across worker threads.
 #[derive(Clone, Copy)]
-#[repr(transparent)]
 struct SendPtr(*mut u8);
 
-// SAFETY: `CopiedPages::copy` partitions strictly ascending, non-overlapping byte spans into
-// disjoint ranges across both the runs and the staging buffers.
+// SAFETY: [`split_direct_chunks`] partitions strictly disjoint copies into disjoint chunks, each
+// copied by one thread ([`CopyPool::try_run_direct`]).
 unsafe impl Send for SendPtr {}
 unsafe impl Sync for SendPtr {}
 
@@ -2554,7 +2553,7 @@ enum CopyJob {
         runs_len: usize,
         prefix_ptr: *const u64,
         prefix_len: usize,
-        chunks_ptr: *const Vec<(Range<u64>, SendPtr)>,
+        chunks_ptr: *const Vec<(Range<u64>, *mut u8)>,
         chunks_len: usize,
         next_chunk: *const std::sync::atomic::AtomicUsize,
         into: bool,
@@ -2693,7 +2692,7 @@ impl CopyPool {
         &self,
         runs: &[(HostPtr, u64)],
         prefix_ends: &[u64],
-        chunks: &[Vec<(Range<u64>, SendPtr)>],
+        chunks: &[Vec<(Range<u64>, *mut u8)>],
         into: bool,
     ) -> bool {
         let next = std::sync::atomic::AtomicUsize::new(1);
@@ -2963,14 +2962,8 @@ impl CopiedPages {
             .min(PARALLEL_COPY_MAX_THREADS)
             .min(max_workers);
         if total < PARALLEL_COPY_BYTES || workers <= 1 {
-            // SAFETY: guaranteed by caller, and `SendPtr` is transparent over `*mut u8`.
-            let send_spans: &[(Range<u64>, SendPtr)] = unsafe {
-                std::slice::from_raw_parts(
-                    spans.as_ptr().cast::<(Range<u64>, SendPtr)>(),
-                    spans.len(),
-                )
-            };
-            unsafe { copy_run_spans(&self.runs, &self.prefix_ends, send_spans, into) };
+            // SAFETY: guaranteed by caller.
+            unsafe { copy_run_spans(&self.runs, &self.prefix_ends, spans, into) };
             return;
         }
         let chunks = split_copy_chunks(spans, total, workers);
@@ -2992,7 +2985,7 @@ impl CopiedPages {
 unsafe fn copy_run_spans(
     runs: &[(HostPtr, u64)],
     prefix_ends: &[u64],
-    spans: &[(Range<u64>, SendPtr)],
+    spans: &[(Range<u64>, *mut u8)],
     into: bool,
 ) {
     let Some((first, _)) = spans.first() else {
@@ -3015,7 +3008,7 @@ unsafe fn copy_run_spans(
             if from < to {
                 // SAFETY: caller guarantees disjoint valid page runs and staging buffers.
                 unsafe {
-                    let here = buffer.0.add((from - span.start).to_usize());
+                    let here = buffer.add((from - span.start).to_usize());
                     let page = host.as_ptr::<u8>().add((from - at).to_usize());
                     let n = (to - from).to_usize();
                     if into {
@@ -3043,10 +3036,10 @@ fn split_copy_chunks(
     spans: &[(Range<u64>, *mut u8)],
     total: u64,
     workers: usize,
-) -> Vec<Vec<(Range<u64>, SendPtr)>> {
+) -> Vec<Vec<(Range<u64>, *mut u8)>> {
     let target = total.div_ceil(workers as u64).max(1);
     let mut chunks = Vec::with_capacity(workers);
-    let mut current: Vec<(Range<u64>, SendPtr)> = Vec::new();
+    let mut current: Vec<(Range<u64>, *mut u8)> = Vec::new();
     let mut current_bytes = 0u64;
     for (range, ptr) in spans {
         let len = range.end.saturating_sub(range.start);
@@ -3063,7 +3056,7 @@ fn split_copy_chunks(
                 (len - off).min(target - current_bytes)
             };
             // SAFETY: `off < len`, staying within the span's backing buffer allocation.
-            let chunk_ptr = SendPtr(unsafe { ptr.add(off.to_usize()) });
+            let chunk_ptr = unsafe { ptr.add(off.to_usize()) };
             current.push((range.start + off..range.start + off + take, chunk_ptr));
             off += take;
             current_bytes += take;
