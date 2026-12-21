@@ -860,7 +860,7 @@ mod tests {
                     .filter(|c| c.sel == "newTextureWithDescriptor:iosurface:plane:")
                     .map(|c| c.args[1..].to_vec())
                     .collect();
-                assert_eq!(asked_of, [asked.clone()], "{label:?}");
+                assert_eq!(asked_of, std::slice::from_ref(&asked), "{label:?}");
             }
         }
     }
