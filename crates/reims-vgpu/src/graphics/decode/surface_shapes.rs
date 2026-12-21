@@ -585,6 +585,17 @@ pub(super) fn xr10_alpha(
     Some(start..last_row.checked_add(width)?)
 }
 
+/// The two-plane `RGB10A8_2P_XR10` textures over plane 0 of a surface that the per-shape form made
+/// over its device cache's buffer itself with their alpha bytes ([`xr10_alpha`]), where a shape
+/// would keep only the colour words (the module doc). Counted at each make; no degradation, a
+/// record of how often a boot takes the path.
+pub(super) const XR10_BOTH_PLANES: &str = "rt-surface-xr10-both-planes";
+
+/// The views in their texture's own format that the platform made of a texture
+/// [`XR10_BOTH_PLANES`] counts, or of a view of one. Counted at each make; no degradation, a
+/// record. A view the platform refuses is not counted here, but under its refusal's code.
+pub(super) const XR10_BOTH_PLANES_VIEWS: &str = "rt-surface-xr10-both-planes-views";
+
 /// Whether the texture `m` asks takes storage (`shapes`, "The shape"), and so may be written
 /// where it is bound: its usage is Unknown or holds `ShaderWrite` or `ShaderAtomic`.
 fn takes_storage(m: &RgfxTextureFromIOSurface) -> bool {
@@ -921,6 +932,59 @@ mod tests {
         let mark = r.p.call_log().mark();
         write(&mut r, 0x102, 30, (32, 8));
         assert_eq!(refreshed(&r.p.call_log().since(mark)), [(cache, 0, colour)]);
+    }
+
+    /// Each two-plane XR10 texture the per-shape form makes over the buffer with its alpha bytes
+    /// is counted ([`XR10_BOTH_PLANES`]), usage 0x8 alone among them; one over plane 1, or of
+    /// storage usage, which takes its shape, is not.
+    #[test]
+    fn an_xr10_surface_texture_over_both_planes_is_counted() {
+        let both = Some((2048, 128));
+        for (usage, plane, counted) in [(5, 0, 1), (8, 0, 1), (5, 1, 0), (3, 0, 0)] {
+            let mut r = shaped();
+            let before = crate::platform::counted(XR10_BOTH_PLANES);
+            let message = xr10(usage, plane, both);
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+            let now = crate::platform::counted(XR10_BOTH_PLANES);
+            assert_eq!(now - before, counted, "{:?}", (usage, plane));
+        }
+    }
+
+    /// A view in its own format of a two-plane XR10 texture over the buffer, and one of that
+    /// view, are counted ([`XR10_BOTH_PLANES_VIEWS`]); a view in its own format of the
+    /// texture's shape, where its storage usage took one, is not.
+    #[test]
+    fn an_xr10_surface_texture_s_own_format_views_are_counted() {
+        use reims_vgpu_graphics::wire::{RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxTextureView};
+        use zerocopy::IntoBytes as _;
+        let view = |obj_id: u64, parent_obj_id: u64, pixel_format: u32| RgfxTextureView {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_TEXTURE_VIEW,
+                size: size_of::<RgfxTextureView>() as u32,
+                seqno: 0,
+            },
+            obj_id,
+            parent_obj_id,
+            resource_id: 0x40 + obj_id,
+            pixel_format,
+            ..RgfxTextureView::default()
+        };
+        let both = Some((2048, 128));
+        for (usage, views, counted) in [
+            (5, [(31, 30, 550), (32, 31, 550)], 2),
+            (3, [(31, 30, 550), (32, 31, 550)], 0),
+        ] {
+            let mut r = shaped();
+            let message = xr10(usage, 0, both);
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+            let before = crate::platform::counted(XR10_BOTH_PLANES_VIEWS);
+            for (obj_id, parent, format) in views {
+                let message = view(obj_id, parent, format);
+                assert_eq!(r.dec.decode(&r.device, message.as_bytes()).unwrap(), Ok(()));
+            }
+            let now = crate::platform::counted(XR10_BOTH_PLANES_VIEWS);
+            assert_eq!(now - before, counted, "usage {usage:#x}");
+        }
     }
 
     /// [`texture`], and the image of its shape, which its view is of.

@@ -6283,6 +6283,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                         );
                         if let Some(over) = &mut entry.unshaped {
                             over.alpha = alpha;
+                            if over.alpha.is_some() {
+                                reims_vgpu_vulkan::answer::count_kind(
+                                    surface_shapes::XR10_BOTH_PLANES,
+                                );
+                            }
                         }
                         entry.laid_use = laid_use;
                         entry.shape = shape;

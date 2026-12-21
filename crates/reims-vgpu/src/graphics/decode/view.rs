@@ -49,15 +49,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         if !super::described::<P>(device, m.pixel_format.into()) {
             return Ok(Err(DecodeError::Refused));
         }
-        let made = {
+        let (made, own_format) = {
             let Some(ObjHandle::Texture(parent)) = self.named(m.parent_obj_id) else {
                 return Ok(Err(DecodeError::BadReference));
             };
             let format = u64::from(m.pixel_format);
+            let own_format = parent.pixel_format() == format;
             let texture_type = u64::from(m.texture_type);
             let levels = NsRange::new(m.level_start.into(), m.level_count.into());
             let slices = NsRange::new(m.slice_start.into(), m.slice_count.into());
-            match (subrange, swizzled) {
+            let made = match (subrange, swizzled) {
                 (false, _) => parent.new_texture_view_at_index(format, m.resource_id)?,
                 (true, false) => parent.new_texture_subview_at_index(
                     format,
@@ -74,7 +75,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     swizzle(m.swizzle),
                     m.resource_id,
                 )?,
-            }
+            };
+            (made, own_format)
         };
         let span = self.span_of(m.parent_obj_id);
         // A view of a texture over a plane of a laid-out device cache, or over its wide home,
@@ -89,6 +91,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         let unshaped = self.entry(m.parent_obj_id).and_then(|e| e.unshaped.clone());
         match made {
             Some(view) => {
+                // In its texture's own format over an XR10 texture's two planes
+                // (`surface_shapes::XR10_BOTH_PLANES_VIEWS`).
+                if own_format && unshaped.as_ref().is_some_and(|u| u.alpha.is_some()) {
+                    reims_vgpu_vulkan::answer::count_kind(
+                        super::surface_shapes::XR10_BOTH_PLANES_VIEWS,
+                    );
+                }
                 let mut entry = Entry::of(ObjHandle::Texture(view)).over(span);
                 entry.laid_use = laid_use;
                 entry.shape = shape;
