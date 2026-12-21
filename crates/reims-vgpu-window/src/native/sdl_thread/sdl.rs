@@ -1019,7 +1019,7 @@ enum Pixels {
     /// warp's point is truncated to the pixel it is in (`ProcXIWarpPointer`), and XI2's position
     /// is that pixel plus the device's own fraction (`event_set_root_coordinates`). XWayland's
     /// positions carry none (measured with Xwayland 24.1.14 under KWin, potluck job
-    /// m3-max-104340: 0 of 120 motions, 28 of an absolute pointer and 92 of a relative mouse,
+    /// 104340: 0 of 120 motions, 28 of an absolute pointer and 92 of a relative mouse,
     /// had a fraction), so a whole position names the pixel the pointer is on, and one with a
     /// fraction is the point itself.
     WholeOrExact,

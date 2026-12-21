@@ -5570,7 +5570,7 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
     for, and asks nothing, so the kext never looks. macOS hides an arm64
     guest's cursor for its own recording and draws it into the frame, and
     the arm64e kext has no hidden place to report: measured on macOS 26
-    under TCG (potluck job m3-max-104297), a game's hide and the recording's
+    under TCG (potluck job 104297), a game's hide and the recording's
     both come as swaps whose layer 1 has no surface, at words 0,0 (two for
     the game, one for the recording), and no later swap carries layer 1
     while the cursor is hidden. The recording's hide counts as a game's
