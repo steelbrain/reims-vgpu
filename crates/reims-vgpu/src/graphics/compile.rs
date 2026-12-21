@@ -414,6 +414,10 @@ struct PoolState {
     prepasses_most: usize,
     /// The context that owns the scanout, whose compiles go first.
     favoured: Option<u32>,
+    /// The pipeline compiles running, by object id, each with whether a waiting command buffer
+    /// or create asked for it ([`CompilePool::prioritize`]): the finish one of them queues for an
+    /// asked id is asked for too.
+    compiling: Vec<(u64, bool)>,
     /// The pool is gone (or stopped): the threads end once nothing waits.
     closed: bool,
     /// The context of each compile taken, in the order taken (tests only): a thread runs a
@@ -463,6 +467,9 @@ impl PoolState {
         })?;
         let queue = self.queues.get_mut(&context)?;
         let queued = queue.of(kind).pop_front()?;
+        if kind == CompileKind::Pipeline {
+            self.compiling.push((queued.of.obj_id, queued.promoted));
+        }
         let emptied = queue.is_empty();
         self.turns.retain(|&c| c != context);
         if emptied {
@@ -479,9 +486,15 @@ impl PoolState {
         Some(queued)
     }
 
-    /// A compile of `kind` of `context` ended: the context goes to the back of the turns, behind
-    /// those that waited while it ran.
-    fn ended(&mut self, context: u32, kind: CompileKind) {
+    /// The compile `of` ended: its context goes to the back of the turns, behind those that
+    /// waited while it ran.
+    fn ended(&mut self, of: CompileOf) {
+        let (context, kind) = (of.context(), of.kind);
+        if kind == CompileKind::Pipeline
+            && let Some(at) = self.compiling.iter().position(|&(id, _)| id == of.obj_id)
+        {
+            self.compiling.swap_remove(at);
+        }
         if kind == CompileKind::Prepass {
             self.prepasses_running = self.prepasses_running.saturating_sub(1);
         } else if let Some(n) = self.running.get_mut(&context) {
@@ -674,16 +687,28 @@ impl CompilePool {
         let context = of.context();
         let ahead = state.waiting();
         let handed = (self.shared.now)();
+        // The finish of a pipeline compile running that was asked for goes with the finishes
+        // asked for, behind those queued before it.
+        let promoted = of.kind == CompileKind::Finish
+            && (state.compiling.iter()).any(|&(id, asked)| asked && id == of.obj_id);
         let queue = state.queues.entry(context).or_default();
         let joins = queue.is_empty();
-        queue.of(of.kind).push_back(Queued {
-            of,
-            what,
-            job,
-            handed,
-            ahead,
-            promoted: false,
-        });
+        let waiting = queue.of(of.kind);
+        let at = match promoted {
+            true => waiting.iter().take_while(|queued| queued.promoted).count(),
+            false => waiting.len(),
+        };
+        waiting.insert(
+            at,
+            Queued {
+                of,
+                what,
+                job,
+                handed,
+                ahead,
+                promoted,
+            },
+        );
         if joins {
             state.turns.push_back(context);
         }
@@ -713,7 +738,11 @@ impl CompilePool {
     }
 
     /// Moves any queued pipeline compiles or finishes for `ids` ahead of speculative ones in their
-    /// context's queue when a command buffer or pointer state waits on them.
+    /// context's queue when a command buffer or pointer state waits on them. An id whose pipeline
+    /// compile is still queued or running is remembered until that compile ends, so the finish it
+    /// queues goes ahead too. An id asked for while its create is held for its stage's fill, with
+    /// no compile of it queued or running, is not remembered: the finish of its make again goes
+    /// in turn, behind the pipeline compiles waiting.
     pub(crate) fn prioritize(&self, ids: &[u64]) {
         if ids.is_empty() {
             return;
@@ -721,6 +750,9 @@ impl CompilePool {
         let mut state = self.shared.state.lock();
         for queue in state.queues.values_mut() {
             queue.promote(ids);
+        }
+        for (id, asked) in &mut state.compiling {
+            *asked |= ids.contains(id);
         }
     }
 
@@ -880,7 +912,7 @@ fn run(shared: &Shared, queued: Queued) {
         made.map_or_else(String::new, |made| format!("; {made}")),
         parts.unwrap_or_default(),
     );
-    shared.state.lock().ended(of.context(), of.kind);
+    shared.state.lock().ended(of);
     // Wake waiters (pre-pass limit or snapshot quiesce wait_idle).
     shared.waiting.notify_all();
     reims_vgpu_vulkan::os::make_ended(ended.saturating_duration_since(started));
@@ -1821,6 +1853,55 @@ mod tests {
         pool.prioritize(&[obj(1, 1)]);
         drop(go);
         assert_eq!(started(&starts, 3), ["held", "finish.1", "reply.2"]);
+        pool.wait_idle();
+    }
+
+    /// A pipeline compile a waiting command buffer asks for as it runs queues its finish with the
+    /// finishes asked for: ahead of another context's pipeline compile and of a finish queued
+    /// before it, which a finish not asked for goes behind.
+    #[test]
+    fn a_finish_queued_by_a_compile_asked_for_as_it_ran_goes_first() {
+        let pool = Arc::new(pool(1));
+        let starts = Starts::default();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (by, noted) = (Arc::clone(&pool), Arc::clone(&starts));
+        let reply: CompileJob = Box::new(move || {
+            noted.lock().push("reply.1".to_owned());
+            let _ = entered_tx.send(());
+            let _ = go_rx.recv();
+            let finish: CompileJob = Box::new(move || noted.lock().push("finish.1".to_owned()));
+            assert!(
+                by.submit(CompileOf::new(CompileKind::Finish, obj(1, 1)), finish)
+                    .is_ok()
+            );
+        });
+        assert!(
+            pool.submit(CompileOf::new(CompileKind::Pipeline, obj(1, 1)), reply)
+                .is_ok()
+        );
+        let entered = entered_rx.recv_timeout(Duration::from_secs(10));
+        assert!(entered.is_ok(), "the compile did not start");
+        let noted = Arc::clone(&starts);
+        let other: CompileJob = Box::new(move || noted.lock().push("finish.2".to_owned()));
+        assert!(
+            pool.submit(CompileOf::new(CompileKind::Finish, obj(1, 2)), other)
+                .is_ok()
+        );
+        compile(
+            &pool,
+            &starts,
+            CompileKind::Pipeline,
+            2,
+            "reply.3",
+            Duration::ZERO,
+        );
+        pool.prioritize(&[obj(1, 1)]);
+        drop(go_tx);
+        assert_eq!(
+            started(&starts, 4),
+            ["reply.1", "finish.1", "reply.3", "finish.2"]
+        );
         pool.wait_idle();
     }
 
