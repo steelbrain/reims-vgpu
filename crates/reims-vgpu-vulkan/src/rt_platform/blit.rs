@@ -58,7 +58,7 @@ use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
 
 use super::command::{Kept, OpenMark};
-use super::copied::Used;
+use super::copied::{CHUNK, Used};
 use super::diag::Use;
 use super::fault::{EncoderKind, EncoderNames, Naming, Operands};
 use super::unbuilt::{RtRefusal, Unbuilt, refuse, refused_as, rt_refused_texture};
@@ -492,13 +492,16 @@ fn tiled_level_read(sel: &'static str, texture: &RtTexture, level: u32) {
     }
 }
 
-/// The buffer bytes of an accepted image copy, excluding padding between rows and images.
+/// Byte ranges covering exactly the chunks the accepted copy reaches. Only the sync of a copy
+/// uses these ranges. The blit itself retains the original offset, pitches and region.
 fn buffer_image_ranges(
     desc: &rt::TextureDescriptor,
     [width, mut height, mut depth]: [u32; 3],
     layout: rt::BufferLayout,
     option: rt::BlitOption,
 ) -> Option<impl Iterator<Item = Range<u64>>> {
+    use crate::core::num::ToU64 as _;
+
     if height == 0
         && matches!(
             desc.texture_type,
@@ -531,12 +534,19 @@ fn buffer_image_ranges(
     } else {
         u64::from(depth)
     };
+    // A gap shorter than one chunk cannot hide a whole untouched chunk, even after the
+    // buffer's offset in its copy is added. Stop at the last row's end, before its padding.
+    let chunk = CHUNK.to_u64();
     let mut run = row;
-    if images > 0 && (rows == 1 || layout.bytes_per_row == row) {
-        run = row.checked_mul(rows)?;
+    if images > 0 && (rows == 1 || layout.bytes_per_row.saturating_sub(row) < chunk) {
+        run = (rows - 1)
+            .checked_mul(layout.bytes_per_row)?
+            .checked_add(row)?;
         rows = 1;
-        if images == 1 || layout.bytes_per_image == run {
-            run = run.checked_mul(images)?;
+        if images == 1 || layout.bytes_per_image.saturating_sub(run) < chunk {
+            run = (images - 1)
+                .checked_mul(layout.bytes_per_image)?
+                .checked_add(run)?;
             images = 1;
         }
     }
@@ -1091,20 +1101,15 @@ mod tests {
         assert_eq!(ranges, Some(vec![]));
     }
 
-    /// A 3D copy reaches each row of each image, its padding between rows and between images
-    /// left out; rows with no padding join into one range an image, and images with none into
-    /// one range.
+    /// Gaps inside a chunk need no separate ranges. A copy never reaches past its last row.
     #[test]
-    fn a_3d_copy_reaches_its_rows_and_images_but_their_padding() {
+    fn a_3d_copy_joins_rows_and_images_over_small_gaps() {
         let rgba = (rt::TextureType::Type3D, rt::PixelFormat::RGBA8Unorm);
         // 4 texels of 4 bytes a row, 2 rows an image, 2 images.
         let padded = ranges_of(rgba, [4, 2, 2], (8, 32, 128), NONE);
-        assert_eq!(
-            padded,
-            Some(vec![(8, 24), (40, 56), (136, 152), (168, 184)])
-        );
+        assert_eq!(padded, Some(vec![(8, 184)]));
         let images_padded = ranges_of(rgba, [4, 2, 2], (8, 16, 64), NONE);
-        assert_eq!(images_padded, Some(vec![(8, 40), (72, 104)]));
+        assert_eq!(images_padded, Some(vec![(8, 104)]));
         let dense = ranges_of(rgba, [4, 2, 2], (8, 16, 32), NONE);
         assert_eq!(dense, Some(vec![(8, 72)]));
         let no_depth = ranges_of(rgba, [4, 2, 0], (8, 16, 32), NONE);
@@ -1115,6 +1120,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_whole_chunk_of_padding_separates_rows_and_images() {
+        let r8 = (rt::TextureType::Type3D, rt::PixelFormat::R8Unorm);
+        let chunk = CHUNK.to_u64();
+        let at = chunk - 16;
+        let pitch = chunk + 16;
+        // The first row or image ends at a chunk boundary. Exactly one chunk fits the
+        // gap at this pitch. One byte less leaves both sides of the gap consecutive.
+        for (size, row, image) in [([16, 2, 1], pitch, 0), ([8, 2, 2], 8, pitch)] {
+            let ranges = ranges_of(r8, size, (at, row, image), NONE);
+            assert_eq!(ranges, Some(vec![(at, chunk), (2 * chunk, 2 * chunk + 16)]));
+        }
+        let joined = Some(vec![(at, 2 * chunk + 15)]);
+        assert_eq!(ranges_of(r8, [16, 2, 1], (at, pitch - 1, 0), NONE), joined);
+        assert_eq!(ranges_of(r8, [8, 2, 2], (at, 8, pitch - 1), NONE), joined);
+    }
+
     /// A compressed format's copy reaches whole blocks: at a mip's edge, a region not a
     /// multiple of the block covers each block it reaches, rows of blocks `per_row` apart.
     #[test]
@@ -1122,7 +1144,7 @@ mod tests {
         let bc1 = (rt::TextureType::Type2D, rt::PixelFormat::BC1RGBA);
         // 6x6 texels: 2x2 blocks of 4x4 texels, 8 bytes each, 16 bytes a row of blocks.
         let padded = ranges_of(bc1, [6, 6, 1], (0, 64, 0), NONE);
-        assert_eq!(padded, Some(vec![(0, 16), (64, 80)]));
+        assert_eq!(padded, Some(vec![(0, 80)]));
         let dense = ranges_of(bc1, [6, 6, 1], (0, 16, 0), NONE);
         assert_eq!(dense, Some(vec![(0, 32)]));
         // A 2x2 level's one block.
@@ -1140,7 +1162,7 @@ mod tests {
         use rt::PixelFormat::{Depth16Unorm, Depth32Float, Depth32FloatStencil8, Stencil8};
         let two_d = rt::TextureType::Type2D;
         // 4x2 texels, rows 64 bytes apart: each row's bytes, 4 texels' of the aspect.
-        let rows = |bytes: u64| Some(vec![(0, 4 * bytes), (64, 64 + 4 * bytes)]);
+        let rows = |bytes: u64| Some(vec![(0, 64 + 4 * bytes)]);
         for (format, option, bytes) in [
             (Depth16Unorm, NONE, 2),
             (Depth16Unorm, DepthFromDepthStencil, 2),
