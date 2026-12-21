@@ -2518,7 +2518,8 @@ impl<P: Platform> Named<P> {
     }
 }
 
-/// The minimum surface bytes for [`CopiedPages::copy`] to split across scoped worker threads.
+/// The minimum surface bytes for [`CopiedPages::copy`] to split across the copy pool's worker
+/// threads ([`CopyPool`]).
 const PARALLEL_COPY_BYTES: u64 = 512 << 10;
 
 /// The minimum bytes assigned to each worker chunk when [`CopiedPages::copy`] runs in parallel.
@@ -2526,6 +2527,20 @@ const PARALLEL_COPY_MIN_CHUNK: u64 = 256 << 10;
 
 /// The most worker threads (including the caller) [`CopiedPages::copy`] uses at once.
 const PARALLEL_COPY_MAX_THREADS: usize = 4;
+
+/// How many threads, the caller's among them, a copy of `total` bytes splits across: one, the
+/// caller's alone, below [`PARALLEL_COPY_BYTES`]; else one for each [`PARALLEL_COPY_MIN_CHUNK`]
+/// of its bytes, at most the host's parallelism and [`PARALLEL_COPY_MAX_THREADS`].
+fn copy_threads(total: u64) -> usize {
+    if total < PARALLEL_COPY_BYTES {
+        return 1;
+    }
+    let max_workers = usize::try_from(total / PARALLEL_COPY_MIN_CHUNK).unwrap_or(usize::MAX);
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(PARALLEL_COPY_MAX_THREADS)
+        .min(max_workers)
+}
 
 /// A `Send + Sync` pointer of a [`DirectCopy`], for disjoint slice copies across worker threads.
 #[derive(Clone, Copy)]
@@ -2619,8 +2634,11 @@ impl Drop for DispatchWait<'_> {
     }
 }
 
-/// Lazily spawned persistent worker pool for [`CopiedPages::copy`], avoiding per-copy OS thread
-/// creation/join overhead (which exceeds copy time for 512 KiB–2 MiB transfers).
+/// The worker threads of [`CopiedPages::copy`] and of a staged fill's copy from carried pages
+/// ([`ReadFrom::Carried`]), `reims-vgpu.page-copy.N`: spawned once, at the first copy that
+/// splits across threads, and kept, each waiting for the next copy's chunks, so a copy spawns
+/// no thread. One copy uses them at a time: a copy that finds them busy, or none spawned,
+/// copies on its caller alone.
 struct CopyPool {
     serialize: Mutex<()>,
     shared: Arc<CopyPoolShared>,
@@ -2987,12 +3005,8 @@ impl CopiedPages {
         if total == 0 {
             return;
         }
-        let max_workers = usize::try_from(total / PARALLEL_COPY_MIN_CHUNK).unwrap_or(usize::MAX);
-        let workers = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(PARALLEL_COPY_MAX_THREADS)
-            .min(max_workers);
-        if total < PARALLEL_COPY_BYTES || workers <= 1 {
+        let workers = copy_threads(total);
+        if workers <= 1 {
             // SAFETY: guaranteed by caller.
             unsafe { copy_run_spans(&self.runs, &self.prefix_ends, spans, into) };
             return;
@@ -14441,13 +14455,8 @@ impl<P: Platform> Drop for OwedRead<P> {
                     .iter()
                     .map(|p| p.bytes.end.saturating_sub(p.bytes.start))
                     .sum();
-                let max_workers =
-                    usize::try_from(total / PARALLEL_COPY_MIN_CHUNK).unwrap_or(usize::MAX);
-                let workers = std::thread::available_parallelism()
-                    .map_or(1, usize::from)
-                    .min(PARALLEL_COPY_MAX_THREADS)
-                    .min(max_workers);
-                if total < PARALLEL_COPY_BYTES || workers <= 1 {
+                let workers = copy_threads(total);
+                if workers <= 1 {
                     for (place, &(_, into)) in self.places.iter().zip(&spans) {
                         let (run, host, _) = carried.runs[place.of];
                         let bytes = place.bytes.end - place.bytes.start;
