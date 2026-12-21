@@ -22,6 +22,10 @@
 //                either seen by the other at once, a listener of one fired by a set of the other
 //                and by a GPU signal of the other, and a GPU wait on one released by a set of the
 //                other
+//   values.count values' last wait counted: thirty rounds of a GPU wait on one released by a
+//                set of the other, each command buffer's status read at once as the other
+//                reaches the signal after the wait, then one read after waitUntilCompleted; the
+//                count of each status, the timeouts, and that last status (last in the list)
 //   machport.*   newSharedEventWithMachPort: of a port that is no shared event's: .null
 //                (MACH_PORT_NULL), .dead (MACH_PORT_DEAD), .recv (a send right of a receive right
 //                the probe made), .task (mach_task_self()); the class answered, or nil
@@ -396,6 +400,67 @@ static void case_values(id<MTLDevice> d)
 	BOOL ok = [b waitUntilSignaledValue:7 timeoutMS:2000];
 	printf("values b set 6: the wait on a released, b reached 7=%d in %.2f ms, status %ld\n",
 	       (int)ok, oracle_now_ms() - t0, (long)waits.status);
+}
+
+// --- values.count ------------------------------------------------------------------------
+
+// The values case's last wait, counted: a command buffer that waits for a=v and signals a=v+1,
+// committed; 50 ms later b, the event made of a's port, set to v; b waited for v+1 (2 s), and the
+// command buffer's status read at once, as values reads it. Thirty rounds, each at fresh values
+// above values' own, on one event pair of its own; then one round whose status is read after
+// waitUntilCompleted, which runs only where b reached v+1 (a wait that never releases would hold
+// it). One line: the count of each status (2 committed, 3 scheduled, 4 completed, 5 error, any
+// other), the timeouts, and the after-completion round's status.
+static void case_values_count(id<MTLDevice> d)
+{
+	id<MTLSharedEvent> a = [d newSharedEvent];
+	a.signaledValue = 1;
+	id<MTLSharedEvent> b = from_port(d, event_port(a));
+	if (!b) {
+		printf("values.count b=%s: no event of the port\n", cls(b));
+		return;
+	}
+	id<MTLCommandQueue> q = [d newCommandQueue];
+	enum { kRounds = 30 };
+	int counts[5] = {0, 0, 0, 0, 0}; // status 2, 3, 4, 5, any other
+	int timeouts = 0;
+	uint64_t v = 10;
+	for (int i = 0; i < kRounds; i++, v += 2) {
+		@autoreleasepool {
+			id<MTLCommandBuffer> waits = [q commandBuffer];
+			[waits encodeWaitForEvent:a value:v];
+			[waits encodeSignalEvent:a value:v + 1];
+			[waits commit];
+			usleep(50000);
+			b.signaledValue = v;
+			BOOL ok = [b waitUntilSignaledValue:v + 1 timeoutMS:2000];
+			const long s = (long)waits.status;
+			if (!ok)
+				timeouts++;
+			counts[s >= 2 && s <= 5 ? s - 2 : 4]++;
+			if (!ok)
+				[waits waitUntilCompleted];
+		}
+	}
+	long after = -1;
+	BOOL reached = NO;
+	@autoreleasepool {
+		id<MTLCommandBuffer> waits = [q commandBuffer];
+		[waits encodeWaitForEvent:a value:v];
+		[waits encodeSignalEvent:a value:v + 1];
+		[waits commit];
+		usleep(50000);
+		b.signaledValue = v;
+		reached = [b waitUntilSignaledValue:v + 1 timeoutMS:2000];
+		if (reached) {
+			[waits waitUntilCompleted];
+			after = (long)waits.status;
+		}
+	}
+	printf("values.count %d rounds, status read at once after b reached v+1: 2=%d 3=%d 4=%d 5=%d "
+	       "other=%d, timeouts %d; after waitUntilCompleted: status %ld (reached %d)\n",
+	       (int)kRounds, counts[0], counts[1], counts[2], counts[3], counts[4], timeouts, after,
+	       (int)reached);
 }
 
 // --- machport.* and handle.nil -----------------------------------------------------------
@@ -1077,7 +1142,8 @@ static const char *const kCases[] = {"intro",        "fake",         "refs",    
                                      "machport.null", "machport.dead", "machport.recv", "machport.task",
                                      "handle.nil",   "label",        "coding",        "xpc",
                                      "xpc.event",    "fake.xpc",     "spawn",         "kill",
-                                     "connect",      "xpc.service",  "connection.move"};
+                                     "connect",      "xpc.service",  "connection.move",
+                                     "values.count"};
 
 static int run_case(id<MTLDevice> d, const char *c)
 {
@@ -1089,6 +1155,8 @@ static int run_case(id<MTLDevice> d, const char *c)
 		case_refs(d);
 	else if (!strcmp(c, "values"))
 		case_values(d);
+	else if (!strcmp(c, "values.count"))
+		case_values_count(d);
 	else if (!strncmp(c, "machport.", 9))
 		case_machport(d, c + 9);
 	else if (!strcmp(c, "handle.nil"))
