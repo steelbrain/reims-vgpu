@@ -5455,6 +5455,7 @@ mod tests {
                 let out = out.expect("never a raise").expect("a Shared buffer");
                 let made = queue.command_buffer(on).expect("never a raise");
                 let made = made.expect("a command buffer");
+                assert!(swapchain.encode_acquire(frame, &made));
                 let encoder = made.blit_encoder(on).expect("never a raise");
                 let encoder = encoder.expect("a blit encoder");
                 let cmd = BlitCmd::CopyTextureToBuffer {

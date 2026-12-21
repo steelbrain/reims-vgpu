@@ -39,7 +39,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_vulkan::RtPlatform;
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
+use reims_vgpu_vulkan::core::platform::command::{
+    CommandBuffer as _, CommandQueue as _, CompletedInfo,
+};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
 use reims_vgpu_vulkan::rt_platform::window_times;
@@ -254,7 +256,11 @@ impl Presenter for RtPresenter {
             let swapchain = &self.swapchain;
             let committed = self.draw.scoped(|| {
                 let (command_buffer, presents) =
-                    self.draw.encode(texture, region, cursor, overlay)?;
+                    self.draw
+                        .encode_with(texture, region, cursor, overlay, || {
+                            let cb = no_catch(self.draw.queue.command_buffer(OnFault::Die))?;
+                            swapchain.encode_acquire(frame, &cb).then_some(cb)
+                        })?;
                 let latest = presents.latest().0;
                 // A draw dropped here answers its presents at the next refresh.
                 if !swapchain.encode_ready(frame, &command_buffer) {

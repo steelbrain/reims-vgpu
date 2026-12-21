@@ -9,7 +9,7 @@
 //! has the reasons and the measurements): the surface's checks (`B8G8R8A8_UNORM` in
 //! `SRGB_NONLINEAR`), the present mode (MAILBOX where offered, else FIFO) and the images asked
 //! for, their usage ([`image_usage`]), the size ([`extent_for`]), the take of an image in calls of
-//! 1 ms for up to 33 ms ([`take_image`]), the wait for its fence, the remake that hands the old
+//! 1 ms for up to 33 ms ([`take_image`]), the remake that hands the old
 //! swapchain over as `oldSwapchain` ([`remake`]), the retired swapchains destroyed once their
 //! presents are known complete, from present fences or Vulkan's rules ([`Presents`], [`Fences`]),
 //! and the one lock every call into the window system runs under ([`WSI`]), which the two
@@ -27,16 +27,24 @@
 //! last line's. Which mode a window presents with depends on what its surface offers, and no
 //! other line says it.
 //!
-//! **Each frame, in rt's order.** The take of an image with a fence, the fence waited for; then
-//! `drawable_acquired`, rt's part of `nextDrawable`, which moves the image to its home layout in
-//! the upload of rt's next submission; the display's encoders into the image's texture;
-//! `present_drawable` with the image's binary semaphore ([`RtSwapchain::encode_ready`]), before
-//! the commit; the commit; `wait_until_scheduled`; and, where the command buffer did not end
-//! without running, `vkQueuePresentKHR` on rt's presenting queue (`Device::with_present_queue`),
-//! waiting on the semaphore ([`RtSwapchain::present`]). A command buffer that ends without running
-//! signals nothing: nothing is presented, and the swapchain is made again (rt's guide, "Known gaps
-//! of presenting"). An image taken for a frame that then encodes nothing stays taken, its
-//! `drawable_acquired` made, for the next draw.
+//! **Each frame, in rt's order.** Two binary semaphores (acquire and ready) are popped from the
+//! swapchain's pools (or created, retrying on out-of-memory errors) before `vkAcquireNextImageKHR`
+//! takes the next image with the acquire semaphore and no CPU fence; then
+//! [`RtSwapchain::encode_acquire`] records `acquire_drawable` on the frame's command buffer,
+//! queueing the GPU wait on the acquire semaphore and moving the image to its home layout before
+//! the display's encoders draw into the image's texture; [`RtSwapchain::encode_ready`] records
+//! `present_drawable` with the frame's ready binary semaphore before the commit; then the commit,
+//! `wait_until_scheduled`, and, where the command buffer did not end without running,
+//! `vkQueuePresentKHR` on rt's presenting queue (`Device::with_present_queue`), waiting on that
+//! ready semaphore ([`RtSwapchain::present`]). Completed in-flight command buffers recycle their
+//! acquire semaphore and the image's prior ready semaphore back to the pools and advance
+//! [`Presents`] ([`RtSwapchain::drain_retired`]). A command buffer that ends in error or is
+//! abandoned before completing signals nothing to present: nothing is presented, the swapchain is
+//! marked stale to be made again, and its semaphores are classified as `Dirty::Unsettled` (if
+//! the acquire binary wait was never submitted, recycling the unused ready semaphore at once) or
+//! `Dirty::Consumed` (if the binary wait was already submitted, so cleanup never double-waits it).
+//! An image taken for a frame that then encodes nothing stays held with its acquire and ready
+//! semaphores for the next draw.
 //!
 //! **The presenting queue** is the one queue rt submits all its work on, on every device, under
 //! the lock every submission of rt's takes: a present holds rt's submissions while it runs, and
@@ -51,17 +59,23 @@
 //! each present's wait before its call for rt's lock of the presenting queue, and each
 //! `vkCreateSwapchainKHR` call.
 //!
-//! **Destroying a swapchain** (rt's guide, "Destroying a swapchain"). Every command buffer that
-//! drew into or presented one of its images has completed, waited for as it retires, and so has
-//! each of its presents (above). An image taken and not presented since, its `drawable_acquired`
-//! made (a frame that encoded nothing), has had a command buffer with commands committed after
-//! that call complete, which carried its move home: the retire commits a clear of the image on an
-//! rt command queue of the swapchain's own, whose work rt submits on its one queue as it does all
-//! its work, and waits for it ([`RtSwapchain::settle_acquired`]). Then its images' textures go,
-//! then their semaphores and the swapchain. The clear is on the device's list
-//! of command buffers in flight from before its commit until the wait returns, so a loss's lines
-//! name it, with the swapchain image it renders (`super::fault`'s docs, "The command buffers in
-//! flight"), outside the commit order the platform's own indices go back by.
+//! **Destroying a swapchain** (rt's guide, "Destroying a swapchain"). Every in-flight command
+//! buffer that drew into or presented one of its images has completed, waited for and drained as
+//! it retires, and so has each of its presents (above). An image still held (taken and not
+//! committed or presented since) returns its unused ready semaphore to the pool and is settled by
+//! committing a minimal `acquire_drawable` command buffer on an rt command queue of the
+//! swapchain's own, whose work rt submits on its one queue as it does all its work, and waiting
+//! for it to consume the acquire semaphore and move the image home
+//! ([`RtSwapchain::settle_acquired`]); if that fails or the device is lost, the acquire semaphore
+//! joins `dirty` (`Dirty::Unsettled` or `Dirty::Consumed`). Any `Dirty::Unsettled` semaphores are
+//! then consumed by a standalone `vkQueueSubmit2` wait and all `Dirty::{Unsettled, Consumed}`
+//! semaphores are destroyed only after `vkDeviceWaitIdle` establishes completion
+//! ([`RtSwapchain::clean_dirty`]). Then retired swapchains' images' textures go, then their
+//! last-present ready semaphores and the swapchain itself, and at `Drop` the pooled semaphores
+//! go too. The settling command buffer is on the device's list of command buffers in flight from
+//! before its commit until the wait returns, so a loss's lines name it with the swapchain image
+//! (`super::fault`'s docs, "The command buffers in flight"), outside the commit order the
+//! platform's own indices go back by.
 //!
 //! **Without present fences** (no `swapchainMaintenance1` on the device), a retired swapchain's
 //! last present is known complete from Vulkan's rules alone, and where it is not in time, the
@@ -83,7 +97,7 @@
 //! that answered `VK_ERROR_DEVICE_LOST`, which the swapchain reports to rt as the device's loss,
 //! rt's `Device::report_loss`, so that rt ends the device's work as at a loss it meets itself), the
 //! swapchain makes no Vulkan call on it but its end's destroys: no create, take, wait, present or
-//! remake, and no clear of rt's at a retire. Every draw answers [`Acquired::Lost`] at once, and a
+//! remake, and no settling command buffer or dirty-semaphore cleanup at a retire. Every draw answers [`Acquired::Lost`] at once, and a
 //! present presents nothing; the window keeps the frame it shows. Vulkan allows any call on a lost
 //! device ("It is still legal to call any API command on the device and child objects", the
 //! specification's "Lost Device"), and the calls achieve nothing there; Intel's Windows driver for
@@ -103,15 +117,14 @@ use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
     Acquired, COLOR_SPACE, END_WAIT_NS, FIFO_IMAGES, FORMAT, Fences, Frame, MAILBOX_IMAGES,
-    Presents, RETIRED, Refused, Remaking, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
-    image_usage, present_mode, refused, remake, take_image,
+    Presents, RETIRED, Refused, Remaking, Unmade, WSI, WindowSystem, extent_for, image_usage,
+    present_mode, refused, remake, take_image,
 };
 
 use super::RtObj;
 use super::command::RtCommandBuffer;
 use super::device::RtDevice;
-use super::diag::Point;
-use super::fault::{CommittedBy, EncoderKind, EncoderNames, Flight};
+use super::fault::{CommittedBy, Flight};
 use super::texture::{self, RtTexture};
 use super::unbuilt::{class, classed, rt_refused};
 use super::window_times;
@@ -125,22 +138,17 @@ const NEXT_DRAWABLE: &str = "nextDrawable";
 /// The call rt's refusals of a present are counted under.
 const PRESENT_DRAWABLE: &str = "presentDrawable:";
 
-/// A swapchain's clear at its retire of `texture`, an image's taken and not presented
+/// A swapchain's settling acquire at its retire of an image taken and not presented
 /// ([`RtSwapchain::settle_acquired`]), as the device's list of command buffers in flight holds it
 /// (`super::fault`'s docs, "The command buffers in flight"): a command buffer of the host's own,
-/// committed now, outside the commit order, of one render pass into the image, a window's
-/// swapchain image.
-fn retire_clear(texture: &RtObj<RtTexture>) -> Flight {
-    let clear = EncoderNames {
-        attachments: vec![(Point::Color(0), texture.named().name())],
-        ..EncoderNames::new(EncoderKind::Render).naming_operands(true)
-    };
+/// committed now, outside the commit order, carrying `acquire_drawable` with no render encoder.
+fn retire_acquire() -> Flight {
     Flight {
         cb: None,
         part: None,
         by: CommittedBy::SwapchainRetire,
         committed: super::fault::wall_now(),
-        encoders: vec![clear],
+        encoders: Vec::new(),
     }
 }
 
@@ -229,16 +237,20 @@ unsafe fn presents_to_window(
 struct Image {
     /// rt's drawable texture over it.
     texture: RtObj<RtTexture>,
-    /// The semaphore its frame's command buffer signals (`present_drawable`), and its present
-    /// waits on.
-    ready: vk::Semaphore,
-    /// The command buffer of its last frame, until the swapchain ends.
-    last: Option<rt::CommandBuffer>,
-    /// Its last present's number ([`Presents`]), 0 before its first.
-    presented: u64,
-    /// Its `drawable_acquired` was made and no committed command buffer presented it since: its
-    /// move home may be owed to rt's next submission (the module doc, "Destroying a swapchain").
-    acquired: bool,
+    /// Ready semaphore and present sequence of its last `vkQueuePresentKHR`, if any.
+    last_present: Option<(vk::Semaphore, u64)>,
+}
+
+type InFlight = (
+    rt::CommandBuffer,
+    Option<vk::Semaphore>,
+    Option<(vk::Semaphore, u64)>,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dirty {
+    Unsettled,
+    Consumed,
 }
 
 /// A swapchain and its images.
@@ -256,7 +268,9 @@ struct Chain {
 impl Chain {
     /// The number of its last present, 0 where none was made.
     fn last_present(&self) -> u64 {
-        self.images.iter().map(|i| i.presented).max().unwrap_or(0)
+        self.images
+            .iter()
+            .fold(0, |m, i| m.max(i.last_present.map_or(0, |p| p.1)))
     }
 }
 
@@ -277,8 +291,17 @@ pub struct RtSwapchain {
     surface: vk::SurfaceKHR,
     /// The present mode.
     mode: vk::PresentModeKHR,
-    /// The fence each image is taken with.
-    fence: vk::Fence,
+    /// Pooled acquire semaphores reused after their consuming command buffer completes.
+    acquire_pool: Vec<vk::Semaphore>,
+    /// Pooled ready semaphores reused after the next draw on the same image completes.
+    ready_pool: Vec<vk::Semaphore>,
+    /// Submitted display command buffers whose acquire and prior ready semaphores await retirement.
+    in_flight: Vec<InFlight>,
+    /// Semaphores left unsettled or already consumed by failed or abandoned frames, destroyed after
+    /// `vkDeviceWaitIdle`.
+    dirty: Vec<(vk::Semaphore, Dirty)>,
+    /// Whether a standalone cleanup `vkQueueSubmit2` has not yet been covered by `vkDeviceWaitIdle`.
+    unidled_standalone_submit: bool,
     /// The swapchain, once made.
     chain: Option<Chain>,
     /// Swapchains retired, kept until nothing uses them.
@@ -289,10 +312,8 @@ pub struct RtSwapchain {
     fences: Option<Fences>,
     /// The swapchain is out of date, or suboptimal: the next draw makes it again.
     stale: bool,
-    /// An image taken whose fence has not signalled yet.
-    pending: Option<u32>,
-    /// An image taken and ready, its `drawable_acquired` made, kept for the next draw.
-    held: Option<u32>,
+    /// An image taken and not yet committed/presented, kept for the next draw or settled on retire.
+    held: Option<(u32, vk::Semaphore, vk::Semaphore)>,
     /// The surface is lost: no swapchain will be made of it.
     lost: bool,
     /// The last making of the swapchain was refused, which was logged: the next refusal is not.
@@ -300,8 +321,9 @@ pub struct RtSwapchain {
     /// The image counts the last line of its present mode gave: the images asked for and those
     /// made ([`RtSwapchain::make`]).
     told: Option<(u32, usize)>,
-    /// The rt command queue a retire commits its clears on ([`RtSwapchain::settle_acquired`]),
-    /// made at the first, whose work rt submits on its one queue as it does all its work.
+    /// The rt command queue a retire commits its settling acquires on
+    /// ([`RtSwapchain::settle_acquired`]), made at the first, whose work rt submits on its one
+    /// queue as it does all its work.
     settling: Option<rt::CommandQueue>,
     /// The fence a wait for the presenting queue to idle submits with no batch and waits for
     /// ([`RtSwapchain::wait_idle`]), made at the first such wait; unsignalled, with nothing
@@ -335,15 +357,23 @@ impl Remaking for Remake<'_> {
     }
 
     fn has_retired(&self) -> bool {
-        !self.swapchain.retired.is_empty()
+        !self.swapchain.device_lost() && !self.swapchain.retired.is_empty()
     }
 
     fn end_retired(&mut self) {
+        if self.swapchain.device_lost() {
+            return;
+        }
         self.swapchain
             .end_retired("a swapchain made with none to hand over");
     }
 
     fn make(&mut self, old: Option<&Chain>) -> Result<Chain, Unmade> {
+        if old.is_none() && !self.swapchain.retired.is_empty() {
+            return Err(Unmade::Unasked(Refused(
+                "retired swapchains await dirty acquire cleanup".to_owned(),
+            )));
+        }
         let old = old.map_or(vk::SwapchainKHR::null(), |c| c.raw);
         self.swapchain.make(self.size, old)
     }
@@ -393,9 +423,6 @@ impl RtSwapchain {
             unsafe { surface_api.get_physical_device_surface_present_modes(physical, surface) }
                 .map_err(|e| destroy(refused("vkGetPhysicalDeviceSurfacePresentModesKHR", e)))?;
         let mode = present_mode(&modes);
-        // SAFETY: a valid create info, on rt's live device.
-        let fence = unsafe { vk.create_fence(&vk::FenceCreateInfo::default(), None) }
-            .map_err(|e| destroy(refused("vkCreateFence", e)))?;
         drop(wsi);
         let fences = device.has_present_fences().then(Fences::default);
         Ok(RtSwapchain {
@@ -406,13 +433,16 @@ impl RtSwapchain {
             swapchain_api,
             surface,
             mode,
-            fence,
+            acquire_pool: Vec::new(),
+            ready_pool: Vec::new(),
+            in_flight: Vec::new(),
+            dirty: Vec::new(),
+            unidled_standalone_submit: false,
             chain: None,
             retired: Vec::new(),
             presents: Presents::default(),
             fences,
             stale: false,
-            pending: None,
             held: None,
             lost: false,
             refusing: false,
@@ -505,8 +535,8 @@ impl RtSwapchain {
     }
 
     /// The next image to draw a frame of `size` pixels into: the one kept from the last draw,
-    /// else the next the compositor gives, waited for up to [`WAIT_NS`] ([`take_image`]), its
-    /// fence waited for up to [`WAIT_NS`] and its `drawable_acquired` made, else a retry (the
+    /// else the next the compositor gives, waited for up to [`crate::swapchain::WAIT_NS`]
+    /// ([`take_image`]) and held with its acquire and ready binary semaphores, else a retry (the
     /// module doc). Makes the swapchain first where there is none, where it is stale, or where
     /// its size is another. [`Acquired::Lost`], with no call made, once rt's device is known lost
     /// (the module doc, "A lost device").
@@ -517,10 +547,19 @@ impl RtSwapchain {
         if size.0 == 0 || size.1 == 0 {
             return Acquired::Retry;
         }
+        self.drain_retired();
+        if self.device_lost() {
+            return self.lost_device();
+        }
         let current = self.chain.as_ref().map(|c| c.size);
         if self.stale || current != Some(size) {
             match self.remake(size) {
-                Ok(()) => self.refusing = false,
+                Ok(()) => {
+                    self.refusing = false;
+                    if self.device_lost() {
+                        return self.lost_device();
+                    }
+                }
                 Err(_) if self.device_lost() => return self.lost_device(),
                 Err(e) if self.lost => {
                     log::warn!(
@@ -541,14 +580,26 @@ impl RtSwapchain {
                 }
             }
         }
-        if let Some(index) = self.held {
+        if let Some((index, _, _)) = self.held {
             return Acquired::Image(Frame::at(index));
         }
-        if let Some(index) = self.pending {
-            return self.wait_for(index);
-        }
-        let Some(chain) = &self.chain else {
+        let Some(chain_raw) = self.chain.as_ref().map(|c| c.raw) else {
             return Acquired::Failed;
+        };
+        let vk = &self.vk;
+        // SAFETY: a valid create info, on rt's live device.
+        let mk = || unsafe { vk.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) };
+        let pair = Self::take_sem_pair(&mut self.acquire_pool, &mut self.ready_pool, mk);
+        let (acquire_sem, ready_sem) = match pair {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.note("vkCreateSemaphore", e);
+                if self.device_lost() {
+                    return self.lost_device();
+                }
+                log::warn!(target: TARGET, kind:? = e; "vkCreateSemaphore: {e}");
+                return Self::sem_create_error(e);
+            }
         };
         let clock = crate::os::OsClock::new();
         let began = clock.now_mono();
@@ -564,14 +615,14 @@ impl RtSwapchain {
                 let wsi = WSI.lock();
                 let timed = asked.is_some() || counted;
                 let locked = timed.then(trace::now);
-                // SAFETY: the swapchain and fence are live, and the fence unsignalled with nothing
-                // pending on it: a take that answers no image leaves it so.
+                // SAFETY: the swapchain and semaphore are live, and `acquire_sem` is unsignalled
+                // with nothing pending on it: a take that answers no image leaves it so.
                 let taken = unsafe {
                     self.swapchain_api.acquire_next_image(
-                        chain.raw,
+                        chain_raw,
                         timeout,
-                        vk::Semaphore::null(),
-                        self.fence,
+                        acquire_sem,
+                        vk::Fence::null(),
                     )
                 };
                 let returned = timed.then(trace::now);
@@ -592,10 +643,21 @@ impl RtSwapchain {
             elapsed,
         );
         long.end("window-take");
+        if taken.is_err() {
+            self.acquire_pool.push(acquire_sem);
+            self.ready_pool.push(ready_sem);
+        }
         match taken {
             Ok((index, suboptimal)) => {
                 self.stale |= suboptimal;
-                self.wait_for(index)
+                if self.image(index).is_none() {
+                    self.ready_pool.push(ready_sem);
+                    self.dirty.push((acquire_sem, Dirty::Unsettled));
+                    self.stale = true;
+                    return Acquired::Failed;
+                }
+                self.held = Some((index, acquire_sem, ready_sem));
+                Acquired::Image(Frame::at(index))
             }
             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Acquired::Retry,
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
@@ -639,74 +701,49 @@ impl RtSwapchain {
         answer_seen(&self.device, call, result);
     }
 
-    /// Waits up to [`WAIT_NS`] for image `index`'s fence: the image, its `drawable_acquired`
-    /// made, or a retry with it pending.
-    fn wait_for(&mut self, index: u32) -> Acquired {
-        let began = trace::on().then(trace::now);
-        let long = long_waits::begin();
-        // SAFETY: the fence is live, and image `index`'s acquire signals it.
-        let waited = unsafe { self.vk.wait_for_fences(&[self.fence], true, WAIT_NS) };
-        long.end("window-fence");
-        if let Some(began) = began {
-            // winfence (timed at the wait's return): when the wait for a taken image's fence
-            // began, and 1 where the fence signalled, else 0
-            trace::event("winfence", &[began, u64::from(waited.is_ok())]);
-        }
-        match waited {
-            Ok(()) => {
-                // SAFETY: the fence has signalled, and nothing else waits on it.
-                if let Err(e) = unsafe { self.vk.reset_fences(&[self.fence]) } {
-                    self.note("vkResetFences", e);
-                    if self.device_lost() {
-                        return self.lost_device();
-                    }
-                    log::warn!(target: TARGET, kind:? = e; "vkResetFences: {e}");
-                    return Acquired::Failed;
-                }
-                self.pending = None;
-                self.taken_again(index);
-                self.collect();
-                self.acquired(index)
-            }
-            Err(vk::Result::TIMEOUT) => {
-                self.pending = Some(index);
+    /// Obtains both semaphores before acquire, returning `a` on failure so no signal is orphaned.
+    fn take_sem_pair<E>(
+        ap: &mut Vec<vk::Semaphore>,
+        rp: &mut Vec<vk::Semaphore>,
+        mut mk: impl FnMut() -> Result<vk::Semaphore, E>,
+    ) -> Result<(vk::Semaphore, vk::Semaphore), E> {
+        let a = ap.pop().map_or_else(&mut mk, Ok)?;
+        Ok((a, rp.pop().map_or_else(mk, Ok).inspect_err(|_| ap.push(a))?))
+    }
+
+    /// Maps a non-loss `vkCreateSemaphore` failure: transient OOM retries on the next draw so the
+    /// presenter is not dropped; other errors end presentation.
+    fn sem_create_error(result: vk::Result) -> Acquired {
+        match result {
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
                 Acquired::Retry
             }
-            Err(vk::Result::ERROR_DEVICE_LOST) => {
-                self.note("vkWaitForFences", vk::Result::ERROR_DEVICE_LOST);
-                self.lost_device()
-            }
-            Err(e) => {
-                log::warn!(target: TARGET, kind:? = e; "vkWaitForFences: {e}");
-                Acquired::Failed
-            }
+            _ => Acquired::Failed,
         }
     }
 
-    /// Image `index`, taken, its fence waited for: held once rt's `drawable_acquired` of its
-    /// texture is made; the swapchain's draws end where rt refuses it, counted.
-    fn acquired(&mut self, index: u32) -> Acquired {
-        let Some(image) = self.image_mut(index) else {
-            return Acquired::Failed;
-        };
-        // SAFETY: the image was taken from the swapchain since its texture was made or last
-        // presented, its fence waited for, and the swapchain lives.
-        match unsafe { image.texture.rt().drawable_acquired() } {
-            Ok(()) => {
-                image.acquired = true;
-                self.held = Some(index);
-                Acquired::Image(Frame::at(index))
-            }
-            Err(_) if self.device_lost() => self.lost_device(),
-            Err(e) => {
-                rt_refused(NEXT_DRAWABLE, &e);
-                log::warn!(
-                    target: TARGET, kind:% = class(&e);
-                    "rt refused a window image's acquire ({e}): the window stops presenting"
-                );
-                Acquired::Failed
-            }
-        }
+    /// Recycles semaphores and advances `presents` for completed in-flight CBs.
+    fn drain_retired(&mut self) {
+        let (ap, rp) = (&mut self.acquire_pool, &mut self.ready_pool);
+        let (ds, pr) = (&mut self.dirty, &mut self.presents);
+        self.in_flight
+            .retain(|&(ref cb, acq, prev)| match cb.status() {
+                rt::CommandBufferStatus::Completed => {
+                    ap.extend(acq);
+                    if let Some((old_ready, seq)) = prev {
+                        rp.push(old_ready);
+                        pr.taken_again(seq);
+                    }
+                    false
+                }
+                rt::CommandBufferStatus::Error => {
+                    ds.extend(acq.map(|s| (s, Self::dirty_state(cb, s))));
+                    ds.extend(prev.map(|(s, _)| (s, Dirty::Consumed)));
+                    false
+                }
+                _ => true,
+            });
+        self.collect();
     }
 
     /// The texture over `frame`'s image, which the display's draw draws into. A recorded stream
@@ -720,33 +757,37 @@ impl RtSwapchain {
         texture
     }
 
-    /// Has `command_buffer` present `frame`'s image once its commands have run, signalling the
-    /// image's semaphore (rt's `present_drawable`), after what it encoded and before its commit:
+    fn held_texture(&self, frame: Frame) -> Option<(&rt::Texture, vk::Semaphore, vk::Semaphore)> {
+        let (_, acq, ready) = self.held.filter(|&(i, _, _)| i == frame.index())?;
+        Some((self.image(frame.index())?.texture.rt(), acq, ready))
+    }
+
+    /// Records the GPU acquire wait and home layout transition for `frame`.
+    pub fn encode_acquire(&self, frame: Frame, cb: &RtCommandBuffer) -> bool {
+        self.held_texture(frame).is_some_and(|(tex, acq, _)| {
+            // SAFETY: `acq` was signalled by `vkAcquireNextImageKHR` for `frame`, lives until the
+            // GPU wait completes (via `drain_retired` after `Completed`, or `clean_dirty` after
+            // `vkDeviceWaitIdle`), and is never reused while its acquire signal remains unsettled.
+            let r = unsafe { cb.rt().acquire_drawable(tex, acq) };
+            r.map_err(|e| rt_refused(NEXT_DRAWABLE, &e)).is_ok()
+        })
+    }
+
+    /// Encodes `frame`'s present on `command_buffer` with its held ready semaphore, before commit:
     /// false where rt refuses it, counted.
     pub fn encode_ready(&self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
-        let Some(image) = self.image(frame.index()) else {
-            return false;
-        };
-        // SAFETY: the semaphore is a binary semaphore of rt's device. It is unsignalled with
-        // nothing pending on it: the last frame that signalled it was presented, its present
-        // waiting on it, and that present is complete, as the image was taken again since and its
-        // fence waited for (the Vulkan Guide's "Swapchain Semaphore Reuse"); a frame that ended
-        // without running signalled nothing. It lives until the swapchain's end, after the command
-        // buffer completes ([`RtSwapchain::retire`]), and only this swapchain's present waits on
-        // it.
-        let made =
-            unsafe { (command_buffer.rt()).present_drawable(image.texture.rt(), image.ready) };
-        match made {
-            Ok(()) => true,
-            Err(e) => {
-                rt_refused(PRESENT_DRAWABLE, &e);
-                false
-            }
-        }
+        self.held_texture(frame).is_some_and(|(tex, _, ready)| {
+            // SAFETY: `ready` is unsignalled with any prior present's wait complete (either newly
+            // created, or recycled through `drain_retired` or `settle_acquired` after the next
+            // acquisition of its image completed).
+            let r = unsafe { command_buffer.rt().present_drawable(tex, ready) };
+            r.map_err(|e| rt_refused(PRESENT_DRAWABLE, &e)).is_ok()
+        })
     }
 
     /// Presents `frame`, whose command buffer `command_buffer` was committed with its
-    /// [`RtSwapchain::encode_ready`]: once rt has scheduled it, on rt's presenting queue, with a
+    /// [`RtSwapchain::encode_acquire`] and [`RtSwapchain::encode_ready`]: once rt has scheduled
+    /// it, on rt's presenting queue, with a
     /// fence of its own where the device has present fences. A swapchain the compositor reports
     /// out of date or suboptimal, or whose frame ended without running, is made again at the next
     /// draw. Waits for the scheduling alone. False where nothing was presented: the commit was
@@ -763,32 +804,33 @@ impl RtSwapchain {
             // draw (rt's guide, "Presenting").
             return false;
         }
-        self.held = None;
         let index = frame.index();
-        let Some(chain) = self.chain.as_mut() else {
+        let Some(chain_raw) = self.chain.as_ref().map(|c| c.raw) else {
             return false;
         };
-        let Some(image) = usize::try_from(index)
-            .ok()
-            .and_then(|i| chain.images.get_mut(i))
-        else {
+        let Some((_, acq, new_ready)) = self.held.take_if(|(i, _, _)| *i == index) else {
             return false;
         };
-        // The image's frame is waited for before its swapchain goes, presented or not.
-        image.last = Some(raw.clone());
-        image.acquired = false;
         let scheduling = trace::on().then(trace::now);
         let began = long_waits::begin();
         let scheduled = raw.wait_until_scheduled();
         began.end("window-scheduled");
         if scheduled.is_err() || raw.status() == rt::CommandBufferStatus::Error {
+            let st = scheduled
+                .as_ref()
+                .map_or(Dirty::Consumed, |()| Self::dirty_state(&raw, acq));
+            self.in_flight
+                .push((raw, scheduled.is_err().then_some(acq), None));
+            self.dirty.extend(scheduled.is_ok().then_some((acq, st)));
+            match st {
+                Dirty::Unsettled => self.ready_pool.push(new_ready),
+                Dirty::Consumed => self.dirty.push((new_ready, st)),
+            }
             if self.device.is_lost() {
                 // rt's loss, set before the frame ended with it: nothing is presented or made
                 // again (the module doc, "A lost device").
                 return false;
             }
-            // It signals nothing, and the image stays taken, its move home perhaps not run: the
-            // swapchain is made again, its retire settling the image (the module doc).
             let kind = match &scheduled {
                 Ok(()) => "a status of Error".to_owned(),
                 Err(e) => class(e),
@@ -797,16 +839,25 @@ impl RtSwapchain {
                 target: TARGET, kind:% = kind;
                 "a window frame ended without running ({scheduled:?}): the swapchain is made again"
             );
-            image.acquired = true;
             self.stale = true;
             return false;
         }
         if self.device.is_lost() {
             // Lost since the take: nothing is presented (the module doc, "A lost device").
+            // `new_ready` may already have been signalled by `present_drawable` without a
+            // matching `vkQueuePresentKHR` wait, so never return it to `ready_pool`.
+            if raw.status() == rt::CommandBufferStatus::Completed {
+                self.acquire_pool.push(acq);
+                self.dirty.push((new_ready, Dirty::Consumed));
+            } else {
+                self.dirty
+                    .extend([(acq, Dirty::Consumed), (new_ready, Dirty::Consumed)]);
+                self.in_flight.push((raw, None, None));
+            }
             return false;
         }
-        let waits = [image.ready];
-        let chains = [chain.raw];
+        let waits = [new_ready];
+        let chains = [chain_raw];
         let indices = [index];
         let fence = self.fences.as_mut().and_then(|f| f.take(&self.vk));
         let fences = [fence.unwrap_or_default()];
@@ -863,9 +914,13 @@ impl RtSwapchain {
         }
         // Numbered whatever the compositor answers: a present it rejects still waits on its
         // semaphore.
-        image.presented = self.presents.make();
+        let seq = self.presents.make();
+        let prev = self
+            .image_mut(index)
+            .and_then(|i| i.last_present.replace((new_ready, seq)));
+        self.in_flight.push((raw, Some(acq), prev));
         if let (Some(fences), Some(fence)) = (self.fences.as_mut(), fence) {
-            fences.presented(image.presented, fence, presented);
+            fences.presented(seq, fence, presented);
         }
         match presented {
             Ok(suboptimal) => self.stale |= suboptimal,
@@ -908,66 +963,87 @@ impl RtSwapchain {
         if let Some(newest) = newest
             && !self.device_lost()
             && !self.wait_fences(newest)
+            && !self.device_lost()
         {
             self.wait_idle(why);
+        }
+        if !self.device_lost() {
+            self.clean_dirty();
+            if !self.dirty.is_empty() || !self.in_flight.is_empty() {
+                // Keep retired swapchains alive until dirty acquires settle or the device is lost.
+                return;
+            }
         }
         for chain in std::mem::take(&mut self.retired) {
             self.destroy(chain);
         }
     }
 
-    /// Takes the swapchain out once its frames have completed and every image taken has its move
-    /// home run ([`RtSwapchain::settle_acquired`]), waiting on nothing else; its images' textures
-    /// and semaphores stay until [`RtSwapchain::destroy`].
+    /// Waits for in-flight command buffers, drains completed work, settles any held image acquire
+    /// ([`RtSwapchain::settle_acquired`]) and any `Dirty::{Unsettled, Consumed}` semaphores
+    /// ([`RtSwapchain::clean_dirty`]), and takes the current swapchain out; its images' textures
+    /// and last-present semaphores stay until [`RtSwapchain::destroy`].
     fn retire(&mut self) -> Option<Chain> {
-        let mut chain = self.chain.take()?;
-        for image in &mut chain.images {
-            if let Some(last) = image.last.take() {
-                // A frame that failed has completed too; what failed it is the display's.
-                let _ = last.wait_until_completed();
-            }
+        self.in_flight
+            .iter()
+            .for_each(|(cb, _, _)| _ = cb.wait_until_completed());
+        self.drain_retired();
+        let mut chain = self.chain.take();
+        if let Some(chain) = &mut chain {
+            self.settle_acquired(chain);
         }
-        self.settle_acquired(&mut chain);
-        if let Some(index) = self.settle_fence()
-            && let Some(image) = usize::try_from(index)
-                .ok()
-                .and_then(|i| chain.images.get(i))
-        {
-            self.presents.taken_again(image.presented);
-        }
-        self.held = None;
-        Some(chain)
+        self.clean_dirty();
+        chain
     }
 
-    /// Commits a clear of each image of `chain` whose `drawable_acquired` was made and that no
-    /// committed command buffer presented since, on an rt command queue of the swapchain's own
-    /// (whose work rt submits on its one queue as it does all its work), and waits for it: a
-    /// command buffer with commands committed after the call has then completed, which
-    /// carried the image's move home (the module doc, "Destroying a swapchain"). What the image
-    /// held is never shown: the swapchain goes. A clear rt refuses is logged, and the swapchain
-    /// goes all the same. With rt's device known lost, none is committed: nothing runs there any
-    /// more, a move home included (the module doc, "A lost device").
+    /// Settles a held image of `chain` (taken by `vkAcquireNextImageKHR` and not committed or
+    /// presented since): returns its unused ready semaphore to the pool, then commits a minimal
+    /// `acquire_drawable` command buffer on the swapchain's own rt command queue and waits for it
+    /// so the acquire semaphore is consumed and the image moves home (the module doc, "Destroying
+    /// a swapchain"). On refusal, error, or a lost device, no further submission is made and the
+    /// acquire semaphore is queued in `dirty` (`Dirty::Unsettled` or `Dirty::Consumed`) for
+    /// [`RtSwapchain::clean_dirty`] or `Drop`.
     fn settle_acquired(&mut self, chain: &mut Chain) {
-        if self.device_lost() {
+        let Some((index, acq, ready)) = self.held.take() else {
             return;
-        }
-        for image in chain.images.iter_mut().filter(|i| i.acquired) {
-            image.acquired = false;
-            if let Err(e) = self.clear(&image.texture) {
+        };
+        self.ready_pool.push(ready);
+        let idx = usize::try_from(index).ok().filter(|_| !self.device_lost());
+        let Some(image) = idx.and_then(|i| chain.images.get_mut(i)) else {
+            self.dirty.push((acq, Dirty::Unsettled));
+            return;
+        };
+        match self.settle_acquire(&image.texture, acq) {
+            Ok(true) => {
+                self.acquire_pool.push(acq);
+                if let Some((old_ready, prev_seq)) = image.last_present.take() {
+                    self.ready_pool.push(old_ready);
+                    self.presents.taken_again(prev_seq);
+                }
+            }
+            Ok(false) => {}
+            Err(e) => {
+                self.dirty.push((acq, Dirty::Unsettled));
                 log::warn!(
                     target: TARGET, kind:% = class(&e);
-                    "rt refused the clear of a window image taken and not presented ({e}), which \
-                     settles its move home before its swapchain goes"
+                    "rt refused the settling acquire of a window image taken and not presented \
+                     ({e}), which consumes its acquire semaphore and moves it home before its \
+                     swapchain goes"
                 );
             }
         }
     }
 
-    /// A clear of `texture` in a command buffer of the swapchain's own rt command queue, committed
-    /// and waited for: listed among the device's command buffers committed and not complete, for a loss's
-    /// lines, from before its commit until the wait returns (`super::fault`'s docs, "The command
-    /// buffers in flight"; [`retire_clear`]), which changes nothing it commits or when.
-    fn clear(&mut self, texture: &RtObj<RtTexture>) -> Result<(), rt::Error> {
+    /// Commits a minimal `acquire_drawable` command buffer for `texture` and `acq` on the
+    /// swapchain's own rt command queue and waits for completion, consuming the acquire semaphore
+    /// and moving the image home without encoding a render pass. Listed among the device's command
+    /// buffers in flight from before its commit until the wait returns (`super::fault`'s docs,
+    /// "The command buffers in flight"; [`retire_acquire`]).
+    fn settle_acquire(
+        &mut self,
+        texture: &RtObj<RtTexture>,
+        acq: vk::Semaphore,
+    ) -> Result<bool, rt::Error> {
         let queue = match &self.settling {
             Some(queue) => queue.clone(),
             None => {
@@ -977,28 +1053,119 @@ impl RtSwapchain {
             }
         };
         let command_buffer = queue.command_buffer()?;
-        let mut pass = rt::RenderPassDescriptor::default();
-        let attachment = &mut pass.color_attachments[0];
-        attachment.texture = Some(texture.rt().clone());
-        attachment.load_action = rt::LoadAction::Clear;
-        attachment.store_action = rt::StoreAction::Store;
-        command_buffer.render_command_encoder(&pass)?.end_encoding();
-        let _listed = self.device.loss().listing(retire_clear(texture));
+        // SAFETY: `acq` is signalled by `vkAcquireNextImageKHR` for `texture` and lives until complete.
+        unsafe { command_buffer.acquire_drawable(texture.rt(), acq) }?;
+        let _listed = self.device.loss().listing(retire_acquire());
         command_buffer.commit()?;
-        let waited = command_buffer.wait_until_completed();
-        // Its GPU times join the pacing line's GPU time (`crate::pacing`).
+        if command_buffer.wait_until_completed().is_err() {
+            self.in_flight.push((command_buffer, Some(acq), None));
+            return Ok(false);
+        }
         crate::pacing::gpu_ran(
             command_buffer.gpu_start_time(),
             command_buffer.gpu_end_time(),
         );
-        waited
+        let ok = command_buffer.status() == rt::CommandBufferStatus::Completed;
+        if !ok {
+            self.dirty
+                .push((acq, Self::dirty_state(&command_buffer, acq)));
+        }
+        Ok(ok)
     }
 
-    /// Image `index` of the swapchain was taken again, its fence waited for: its last present is
-    /// complete ([`Presents::taken_again`]).
-    fn taken_again(&mut self, index: u32) {
-        if let Some(last) = self.image(index).map(|i| i.presented) {
-            self.presents.taken_again(last);
+    fn dirty_state(cb: &rt::CommandBuffer, wait: vk::Semaphore) -> Dirty {
+        if cb.binary_wait_submitted(wait) {
+            Dirty::Consumed
+        } else {
+            Dirty::Unsettled
+        }
+    }
+
+    fn clean_dirty(&mut self) {
+        if self.device_lost() || !self.in_flight.is_empty() || self.dirty.is_empty() {
+            return;
+        }
+        let (vk, rt) = (&self.vk, self.device.rt());
+        // SAFETY: `w` holds unconsumed acquires under rt's queue lock; destroy runs after idle.
+        let sub = |w: &[vk::SemaphoreSubmitInfo<'_>]| {
+            let info = [vk::SubmitInfo2::default().wait_semaphore_infos(w)];
+            rt.with_present_queue(|q| unsafe { vk.queue_submit2(q, &info, vk::Fence::null()) })
+        };
+        let idle = || rt.with_present_queue(|_| unsafe { vk.device_wait_idle() });
+        let del = |s| unsafe { vk.destroy_semaphore(s, None) };
+        let errs = Self::settle_dirty_with(
+            &mut self.dirty,
+            &mut self.unidled_standalone_submit,
+            sub,
+            idle,
+            del,
+        );
+        for (call, e) in errs.into_iter().flatten() {
+            self.note(call, e);
+            log::warn!(target: TARGET, kind:? = e; "{call}: {e}");
+        }
+    }
+
+    fn settle_dirty_with(
+        dirty: &mut Vec<(vk::Semaphore, Dirty)>,
+        unidled_standalone_submit: &mut bool,
+        mut submit: impl FnMut(&[vk::SemaphoreSubmitInfo<'_>]) -> Result<(), vk::Result>,
+        mut idle: impl FnMut() -> Result<(), vk::Result>,
+        mut destroy: impl FnMut(vk::Semaphore),
+    ) -> [Option<(&'static str, vk::Result)>; 2] {
+        let mut errs = [None; 2];
+        let st = vk::PipelineStageFlags2::ALL_COMMANDS;
+        let base = vk::SemaphoreSubmitInfo::default().stage_mask(st);
+        let waits: Vec<_> = dirty
+            .iter()
+            .filter(|&&(_, d)| d == Dirty::Unsettled)
+            .map(|&(s, _)| base.semaphore(s))
+            .collect();
+        if !waits.is_empty() {
+            match submit(&waits) {
+                Ok(()) => {}
+                Err(vk::Result::ERROR_DEVICE_LOST) => {
+                    // Vulkan treats DEVICE_LOST on submit like success for resource usage,
+                    // not completion: fall through to vkDeviceWaitIdle before destroying.
+                    errs[0] = Some(("vkQueueSubmit2", vk::Result::ERROR_DEVICE_LOST));
+                }
+                Err(e) => return [Some(("vkQueueSubmit2", e)), None],
+            }
+            dirty.iter_mut().for_each(|d| d.1 = Dirty::Consumed);
+            *unidled_standalone_submit = true;
+        }
+        if !dirty.is_empty() {
+            match idle() {
+                Ok(()) => {
+                    dirty.drain(..).for_each(|(s, _)| destroy(s));
+                    *unidled_standalone_submit = false;
+                }
+                Err(vk::Result::ERROR_DEVICE_LOST) => {
+                    // On a lost device, vkDeviceWaitIdle returning DEVICE_LOST proves
+                    // previously submitted work has completed.
+                    dirty.drain(..).for_each(|(s, _)| destroy(s));
+                    *unidled_standalone_submit = false;
+                    if errs[0].is_none() {
+                        errs[1] = Some(("vkDeviceWaitIdle", vk::Result::ERROR_DEVICE_LOST));
+                    }
+                }
+                Err(e) => {
+                    errs[1] = Some(("vkDeviceWaitIdle", e));
+                }
+            }
+        }
+        errs
+    }
+
+    fn drain_drop_dirty(
+        dirty: &mut Vec<(vk::Semaphore, Dirty)>,
+        device_lost: bool,
+        in_flight_empty: bool,
+        unidled_standalone_submit: bool,
+        mut destroy: impl FnMut(vk::Semaphore),
+    ) {
+        if device_lost && in_flight_empty && !unidled_standalone_submit {
+            dirty.drain(..).for_each(|(s, _)| destroy(s));
         }
     }
 
@@ -1010,12 +1177,22 @@ impl RtSwapchain {
         if self.device_lost() {
             return;
         }
+        self.clean_dirty();
+        if self.device_lost() || !self.dirty.is_empty() {
+            return;
+        }
         self.poll_fences();
+        if self.device_lost() {
+            return;
+        }
         if self.retired.len() > RETIRED {
             let oldest = self.retired.first().map_or(0, Chain::last_present);
-            if !self.wait_fences(oldest) {
+            if !self.wait_fences(oldest) && !self.device_lost() {
                 self.wait_idle("more retired swapchains than are kept");
             }
+        }
+        if self.device_lost() {
+            return;
         }
         let (done, kept): (Vec<Chain>, Vec<Chain>) = std::mem::take(&mut self.retired)
             .into_iter()
@@ -1043,6 +1220,9 @@ impl RtSwapchain {
     fn wait_idle(&mut self, why: &str) {
         log::debug!(target: TARGET, "waiting for the presenting queue to idle: {why}");
         if !self.drain() {
+            if self.device_lost() {
+                return;
+            }
             let commands = &self.vk;
             // SAFETY: the wait submits nothing, on rt's presenting queue inside its lock.
             let wait = |queue: vk::Queue| unsafe { commands.queue_wait_idle(queue) };
@@ -1051,6 +1231,9 @@ impl RtSwapchain {
                 self.note("vkQueueWaitIdle", e);
                 log::warn!(target: TARGET, kind:? = e; "vkQueueWaitIdle: {e}");
             }
+        }
+        if self.device_lost() {
+            return;
         }
         self.presents.idle();
         // Every enqueued present's fence has signalled.
@@ -1128,7 +1311,13 @@ impl RtSwapchain {
             match unsafe { self.vk.reset_fences(&[fence]) } {
                 Ok(()) => fences.free.push(fence),
                 // SAFETY: as above.
-                Err(_) => unsafe { self.vk.destroy_fence(fence, None) },
+                Err(e) => {
+                    answer_seen(&self.device, "vkResetFences", e);
+                    unsafe { self.vk.destroy_fence(fence, None) };
+                    if self.device.is_lost() {
+                        break;
+                    }
+                }
             }
             self.presents.signalled(number);
         }
@@ -1153,43 +1342,22 @@ impl RtSwapchain {
                 self.note("vkWaitForFences", e);
             }
         }
+        if self.device_lost() {
+            return false;
+        }
         self.poll_fences();
         self.presents.done(last)
     }
 
-    /// Waits for an image still pending on the fence, up to [`END_WAIT_NS`], so the fence is
-    /// unsignalled with nothing pending on it; where the wait runs out, it is left behind and
-    /// another made. The image's index where its fence signalled: it was taken. With rt's device
-    /// known lost, it waits for nothing and makes nothing, and the fence goes with the swapchain
-    /// (the module doc, "A lost device").
-    fn settle_fence(&mut self) -> Option<u32> {
-        let index = self.pending.take()?;
-        if self.device_lost() {
-            return None;
-        }
-        // SAFETY: the fence is live.
-        let waited = unsafe { self.vk.wait_for_fences(&[self.fence], true, END_WAIT_NS) };
-        if let Err(e) = waited {
-            self.note("vkWaitForFences", e);
-        }
-        // SAFETY: the fence has signalled, or is left behind unused.
-        let settled = waited.is_ok() && unsafe { self.vk.reset_fences(&[self.fence]) }.is_ok();
-        if !settled {
-            // SAFETY: a valid create info, on rt's live device.
-            if let Ok(fence) =
-                unsafe { self.vk.create_fence(&vk::FenceCreateInfo::default(), None) }
-            {
-                self.fence = fence;
-            }
-        }
-        waited.is_ok().then_some(index)
-    }
-
-    /// Destroys `chain`: its textures first, then its semaphores and the swapchain.
+    /// Destroys `chain`: its textures first, then its last-present ready semaphores and the
+    /// swapchain.
     fn destroy(&self, chain: Chain) {
         let _wsi = WSI.lock();
         let Chain { raw, images, .. } = chain;
-        let semaphores: Vec<vk::Semaphore> = images.iter().map(|i| i.ready).collect();
+        let semaphores: Vec<_> = images
+            .iter()
+            .filter_map(|i| Some(i.last_present?.0))
+            .collect();
         drop(images);
         // SAFETY: every frame of the swapchain has completed and every image taken has its move
         // home run ([`RtSwapchain::retire`]), its last present is complete, its semaphore's wait
@@ -1206,6 +1374,9 @@ impl RtSwapchain {
     /// A swapchain for a window of `size` pixels, passing `old` as its `oldSwapchain`, its images
     /// rt's drawable textures (the module doc). A refusal for a lost surface marks it lost.
     fn make(&mut self, size: (u64, u64), old: vk::SwapchainKHR) -> Result<Chain, Unmade> {
+        if self.device_lost() {
+            return Err(Unmade::Unasked(Refused("rt's device is lost".to_owned())));
+        }
         let _wsi = WSI.lock();
         // SAFETY: the surface and physical device are live, of one instance.
         let caps = unsafe {
@@ -1291,8 +1462,8 @@ impl RtSwapchain {
         refused(what, result)
     }
 
-    /// `swapchain`'s images, made with `info`, each wrapped as rt's drawable texture with a
-    /// semaphore of its own; rt's refusal of a texture is counted.
+    /// `swapchain`'s images, made with `info`, each wrapped as rt's drawable texture; rt's refusal
+    /// of a texture is counted.
     fn wrap(
         &self,
         swapchain: vk::SwapchainKHR,
@@ -1308,28 +1479,16 @@ impl RtSwapchain {
         let descriptor = texture::drawable_descriptor(extent.width, extent.height);
         let reached = texture::reaches(descriptor.usage, descriptor.pixel_format);
         let mut images: Vec<Image> = Vec::with_capacity(raw_images.len());
-        let undo = |images: Vec<Image>, e: Refused| {
-            let semaphores: Vec<vk::Semaphore> = images.iter().map(|i| i.ready).collect();
-            drop(images);
-            for semaphore in semaphores {
-                // SAFETY: no frame used the semaphore.
-                unsafe { self.vk.destroy_semaphore(semaphore, None) };
-            }
-            e
-        };
         for raw in raw_images {
             // A colour target, it takes an index as any texture shaders reach (`texture::reaches`).
             let Some((index, own)) = self.device.index_for(NEXT_DRAWABLE, reached, 0) else {
-                return Err(undo(
-                    images,
-                    Refused("no texture index for a drawable".into()),
-                ));
+                return Err(Refused("no texture index for a drawable".into()));
             };
             // SAFETY: the image is one `vkGetSwapchainImagesKHR` gives of `swapchain`, made on
             // rt's device with `info`, exclusive to rt's one queue family; no other drawable
             // texture is over it, and it is not taken. The swapchain is destroyed only once every
             // command buffer that used the texture has completed, and the move home of its last
-            // `drawable_acquired` has run, and its texture is gone ([`RtSwapchain::retire`],
+            // `acquire_drawable` has run, and its texture is gone ([`RtSwapchain::retire`],
             // [`RtSwapchain::destroy`]).
             let made =
                 unsafe { (self.device.rt()).new_drawable_texture(&descriptor, index, raw, info) };
@@ -1340,27 +1499,12 @@ impl RtSwapchain {
                         self.device.indices().give_back(own);
                     }
                     rt_refused(NEXT_DRAWABLE, &e);
-                    let why = Refused(format!("new_drawable_texture: {}", classed(&e)));
-                    return Err(undo(images, why));
-                }
-            };
-            // SAFETY: a valid create info, on rt's live device.
-            let ready = match unsafe {
-                self.vk
-                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-            } {
-                Ok(ready) => ready,
-                Err(e) => {
-                    self.note("vkCreateSemaphore", e);
-                    return Err(undo(images, refused("vkCreateSemaphore", e)));
+                    return Err(Refused(format!("new_drawable_texture: {}", classed(&e))));
                 }
             };
             images.push(Image {
                 texture,
-                ready,
-                last: None,
-                presented: 0,
-                acquired: false,
+                last_present: None,
             });
         }
         Ok(images)
@@ -1389,30 +1533,43 @@ fn answer_seen(device: &RtDevice, call: &'static str, result: vk::Result) {
 }
 
 impl Drop for RtSwapchain {
-    /// The swapchain's end, on the render thread: its frames complete and its taken images'
-    /// moves home run, and where a present is not known complete, the swapchain waits for its
-    /// presents' fences, or for the presenting queue to idle (the module doc); then every
-    /// swapchain's images' textures, its semaphores and the swapchain go, then the fences and the
-    /// surface. With rt's device known lost, it waits for none of it, and its only Vulkan calls
-    /// are the destroys (the module doc, "A lost device").
+    /// The swapchain's end, on the render thread: in-flight frames complete, any held acquire and
+    /// `Dirty::{Unsettled, Consumed}` semaphores are settled, and where a present is not known
+    /// complete, the swapchain waits for its presents' fences or for the presenting queue to idle
+    /// (the module doc); then every swapchain's images' textures, last-present ready semaphores,
+    /// and swapchain go, then pooled semaphores (plus remaining dirty semaphores when safe on a
+    /// lost device), fences, and the surface. With rt's device known lost, it waits for none of
+    /// it, and its only Vulkan calls are the destroys (the module doc, "A lost device").
     fn drop(&mut self) {
         let last = self.retire();
         self.retired.extend(last);
-        // An image pending with no swapchain left: its fence is settled before it goes.
-        let _ = self.settle_fence();
         self.end_retired("the window's end");
         let _wsi = WSI.lock();
-        // SAFETY: every present is complete, or the device is lost, where nothing runs: nothing
-        // waits on a fence any more, nor uses the surface.
+        // SAFETY: presents/CBs completed and dirty semaphores settled (or device lost with no
+        // un-idled standalone submit); nothing uses pools/fences/surface.
         unsafe {
-            for fence in self.fences.iter().flat_map(Fences::all) {
-                self.vk.destroy_fence(fence, None);
+            for sem in self.acquire_pool.drain(..).chain(self.ready_pool.drain(..)) {
+                self.vk.destroy_semaphore(sem, None);
             }
-            self.vk.destroy_fence(self.fence, None);
+            let lost = self.device_lost();
+            let in_flight_empty = self.in_flight.is_empty();
+            let unidled = self.unidled_standalone_submit;
+            let vk = &self.vk;
+            Self::drain_drop_dirty(&mut self.dirty, lost, in_flight_empty, unidled, |sem| {
+                vk.destroy_semaphore(sem, None);
+            });
+            if lost || self.retired.is_empty() {
+                for fence in self.fences.iter().flat_map(Fences::all) {
+                    self.vk.destroy_fence(fence, None);
+                }
+            }
             if let Some(fence) = self.drained {
                 self.vk.destroy_fence(fence, None);
             }
-            self.surface_api.destroy_surface(self.surface, None);
+            // Vulkan requires all swapchains over a surface to be destroyed before the surface.
+            if self.retired.is_empty() {
+                self.surface_api.destroy_surface(self.surface, None);
+            }
         }
     }
 }
@@ -1518,6 +1675,7 @@ mod tests {
             let buffer = buffer.expect("never a raise").expect("a Shared buffer");
             let made = queue.command_buffer(on).expect("never a raise");
             let made = made.expect("a command buffer");
+            assert!(swapchain.encode_acquire(frame, &made), "frame {n}");
             let mut pass = rt::RenderPassDescriptor::default();
             let attachment = &mut pass.color_attachments[0];
             attachment.texture = Some(texture.rt().clone());
@@ -1581,10 +1739,11 @@ mod tests {
     }
 
     /// A traced frame of a window's swapchain over a headless surface, on the GPU the test holds:
-    /// each take of its image writes `winacquire`, the wait for the image's fence `winfence`, and
-    /// its present `winpresent`, all on the thread that draws, on the trace's clock (`cbdone`'s):
-    /// each time a value holds is at or after the one before it, and none is after its line's own
-    /// time; the last take answered an image, its fence signalled, and the present succeeded.
+    /// each take of its image writes `winacquire` (with no `winfence`, since acquire signals a
+    /// binary semaphore rather than a CPU fence), and its present writes `winpresent`, all on the
+    /// thread that draws, on the trace's clock (`cbdone`'s): each time a value holds is at or
+    /// after the one before it, and none is after its line's own time; the last take answered an
+    /// image and the present succeeded.
     #[test]
     fn a_traced_window_frame_writes_its_takes_and_present_on_vulkan() {
         // nextest runs each test in a process of its own, whose trace file is this one
@@ -1605,6 +1764,7 @@ mod tests {
         let texture = swapchain.texture(frame).expect("the frame's drawable");
         let made = queue.command_buffer(on).expect("never a raise");
         let made = made.expect("a command buffer");
+        assert!(swapchain.encode_acquire(frame, &made));
         let mut pass = rt::RenderPassDescriptor::default();
         let attachment = &mut pass.color_attachments[0];
         attachment.texture = Some(texture.rt().clone());
@@ -1634,11 +1794,11 @@ mod tests {
         let (takes, fences, presents) =
             (lines("winacquire"), lines("winfence"), lines("winpresent"));
         assert!(
-            !takes.is_empty() && !fences.is_empty() && presents.len() == 1,
+            !takes.is_empty() && fences.is_empty() && presents.len() == 1,
             "{text}"
         );
         let thread = &presents[0].0;
-        for (th, f) in takes.iter().chain(&fences).chain(&presents) {
+        for (th, f) in takes.iter().chain(&presents) {
             assert_eq!(th, thread, "{text}");
             // The values are times but the last, which is the call's answer.
             let (&answer, times) = f[1..].split_last().unwrap();
@@ -1649,7 +1809,6 @@ mod tests {
         let answered =
             |lines: &[(String, Vec<u64>)]| lines.last().and_then(|(_, f)| f.last().copied());
         assert_eq!(answered(&takes), Some(1), "{text}");
-        assert_eq!(answered(&fences), Some(1), "{text}");
         assert_eq!(answered(&presents), Some(1), "{text}");
     }
 
@@ -1677,6 +1836,7 @@ mod tests {
         let texture = swapchain.texture(frame).expect("the frame's drawable");
         let made = queue.command_buffer(on).expect("never a raise");
         let made = made.expect("a command buffer");
+        assert!(swapchain.encode_acquire(frame, &made));
         let mut pass = rt::RenderPassDescriptor::default();
         let attachment = &mut pass.color_attachments[0];
         attachment.texture = Some(texture.rt().clone());
@@ -1819,6 +1979,7 @@ mod tests {
         let texture = swapchain.texture(frame).expect("the frame's drawable");
         let made = queue.command_buffer(on).expect("never a raise");
         let made = made.expect("a command buffer");
+        assert!(swapchain.encode_acquire(frame, &made));
         let mut pass = rt::RenderPassDescriptor::default();
         pass.color_attachments[0].texture = Some(texture.rt().clone());
         pass.color_attachments[0].load_action = rt::LoadAction::Clear;
@@ -1830,14 +1991,218 @@ mod tests {
         made
     }
 
+    #[test]
+    fn async_swapchain_pools_semaphores_handles_held_and_cleans_dirty_acquires_on_vulkan() {
+        let (plat, before, on, size) = (RtPlatform::new(), refusals(), OnFault::Return, (64, 48));
+        let device = plat.system_default_device().expect("rt device");
+        let Some(surface) = headless_surface(&device) else {
+            return;
+        };
+        let mut sc = unsafe { RtSwapchain::new(&device, surface) }.expect("swapchain");
+        let queue = device.new_command_queue().expect("queue");
+        let new_cb = || queue.command_buffer(on).unwrap().unwrap();
+        take(&mut sc, size);
+        let n = sc.chain.as_ref().map_or(0, |c| c.images.len()) * 2 + 2;
+        for i in 0..n {
+            let (f, cb) = (take(&mut sc, size), new_cb());
+            assert!(sc.encode_acquire(f, &cb) && sc.encode_ready(f, &cb) && cb.commit(on).is_ok());
+            assert!(sc.present(f, &cb) && (i + 1 < n || cb.wait_until_completed(on).is_ok()));
+        }
+        sc.drain_retired();
+        let (a, r) = (sc.acquire_pool.len(), sc.ready_pool.len());
+        let (held, h) = (take(&mut sc, size), sc.held.expect("held"));
+        assert!(sc.presents.complete > 0 && sc.acquire_pool.len() + 1 == a);
+        assert!(sc.ready_pool.len() + 1 == r && take(&mut sc, size) == held && sc.held == Some(h));
+        sc.stale = true;
+        let remade = take(&mut sc, size);
+        assert!(sc.dirty.is_empty() && sc.encode_acquire(remade, &new_cb()));
+        // Pre-acquire blocked abandonment: acquire never submitted -> Dirty::Unsettled, rdy recycled.
+        let gate = device.rt().new_shared_event().unwrap();
+        let abandon_pre = |sc: &mut RtSwapchain, f, q: &RtObj<super::super::RtQueue>| {
+            let (_, acq, rdy) = sc.held.expect("held");
+            let cb = q.command_buffer(on).unwrap().unwrap();
+            cb.rt().encode_wait_for_event(gate.as_event(), 1).unwrap();
+            assert!(sc.encode_acquire(f, &cb) && sc.encode_ready(f, &cb) && cb.commit(on).is_ok());
+            q.rt().abandon();
+            assert!(!sc.present(f, &cb) && sc.held.is_none() && sc.stale);
+            assert_eq!(cb.rt().error(), Some(rt::CommandBufferError::NotRun));
+            assert!(!cb.rt().binary_wait_submitted(acq));
+            assert_eq!(sc.dirty, [(acq, Dirty::Unsettled)]);
+            rdy
+        };
+        let rdy_s = abandon_pre(&mut sc, remade, &queue);
+        assert_eq!(sc.ready_pool.last(), Some(&rdy_s));
+        let r = take(&mut sc, (80, 40));
+        assert!(sc.dirty.is_empty() && sc.present(r, &clear_and_commit(&device, &sc, r)));
+        let (last, q2) = (take(&mut sc, (80, 40)), device.new_command_queue().unwrap());
+        abandon_pre(&mut sc, last, &q2);
+        drop(sc);
+        assert_eq!(refusals(), before);
+    }
+
+    #[test]
+    fn async_swapchain_partial_segment_abandonment_does_not_double_wait() {
+        let (plat, before, on) = (RtPlatform::new(), refusals(), OnFault::Return);
+        let device = plat.system_default_device().expect("rt device");
+        let Some(surface) = headless_surface(&device) else {
+            return;
+        };
+        let mut sc = unsafe { RtSwapchain::new(&device, surface) }.expect("swapchain");
+        let rt = device.rt();
+        let gate = rt.new_shared_event().unwrap();
+        let sig = rt.new_shared_event().unwrap();
+        let wait_s = std::time::Duration::from_secs(5);
+        // Acquire in segment 0 and confirm it submitted and ran via `sig`, then block segment 1
+        // on `gate` and abandon (`NotRun`): `acq` is already consumed so cleanup must not double-wait.
+        let run_partial = |sc: &mut RtSwapchain, size, step| {
+            let (f, q) = (take(sc, size), device.new_command_queue().unwrap());
+            let (_, acq, rdy) = sc.held.expect("held");
+            let cb = q.command_buffer(on).unwrap().unwrap();
+            assert!(sc.encode_acquire(f, &cb));
+            cb.rt().encode_signal_event(sig.as_event(), step).unwrap();
+            cb.rt().encode_wait_for_event(gate.as_event(), 1).unwrap();
+            assert!(sc.encode_ready(f, &cb) && cb.commit(on).is_ok());
+            assert!(sig.wait_until_signaled_value(step, wait_s).unwrap());
+            q.rt().abandon();
+            assert!(!sc.present(f, &cb) && sc.held.is_none() && sc.stale);
+            assert_eq!(cb.rt().error(), Some(rt::CommandBufferError::NotRun));
+            assert!(cb.rt().binary_wait_submitted(acq));
+            assert_eq!(sc.dirty, [(acq, Dirty::Consumed), (rdy, Dirty::Consumed)]);
+        };
+        run_partial(&mut sc, (64, 48), 1);
+        let next = take(&mut sc, (80, 40));
+        assert!(sc.dirty.is_empty() && sc.present(next, &clear_and_commit(&device, &sc, next)));
+        run_partial(&mut sc, (80, 40), 2);
+        drop(sc);
+        assert_eq!(refusals(), before);
+    }
+
+    #[test]
+    fn sem_pair_and_dirty_settlement_check_errors() {
+        use Dirty::{Consumed, Unsettled};
+        use ash::vk::Handle as _;
+        let (s1, s2) = (vk::Semaphore::from_raw(1), vk::Semaphore::from_raw(2));
+        let oom = vk::Result::ERROR_OUT_OF_HOST_MEMORY;
+        let dev_oom = vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
+        let lost = vk::Result::ERROR_DEVICE_LOST;
+        let (mut ap, mut rp, mut mk) = (vec![], vec![], [Ok(s1), Err(oom)].into_iter());
+        assert!(RtSwapchain::take_sem_pair(&mut ap, &mut rp, || mk.next().unwrap()) == Err(oom));
+        assert!(ap == [s1] && rp.is_empty());
+        assert!(RtSwapchain::take_sem_pair(&mut ap, &mut rp, || Err(dev_oom)) == Err(dev_oom));
+        assert!(ap == [s1] && rp.is_empty());
+        assert!(matches!(
+            RtSwapchain::sem_create_error(oom),
+            Acquired::Retry
+        ));
+        assert!(matches!(
+            RtSwapchain::sem_create_error(dev_oom),
+            Acquired::Retry
+        ));
+        assert!(matches!(
+            RtSwapchain::sem_create_error(vk::Result::ERROR_UNKNOWN),
+            Acquired::Failed
+        ));
+
+        let ok = |w: &[vk::SemaphoreSubmitInfo<'_>]| w.len() == 1 && w[0].semaphore == s1;
+        let go = |d: &mut _, unidled: &mut bool, g: &mut Vec<_>, sr: Option<_>, ir: Option<_>| {
+            let mut idle_calls = 0usize;
+            let sub = |w: &[vk::SemaphoreSubmitInfo<'_>]| sr.filter(|_| ok(w)).unwrap();
+            let idle = || {
+                idle_calls += 1;
+                ir.unwrap()
+            };
+            let errs = RtSwapchain::settle_dirty_with(d, unidled, sub, idle, |s| g.push(s));
+            assert_eq!(idle_calls, usize::from(ir.is_some()));
+            errs
+        };
+
+        // Submit OOM leaves unsettled state intact and skips vkDeviceWaitIdle.
+        let (mut d, mut unidled, mut g) = (vec![(s1, Unsettled), (s2, Consumed)], false, vec![]);
+        assert_eq!(
+            go(&mut d, &mut unidled, &mut g, Some(Err(oom)), None),
+            [Some(("vkQueueSubmit2", oom)), None]
+        );
+        assert!(d == [(s1, Unsettled), (s2, Consumed)] && !unidled && g.is_empty());
+
+        // Submit succeeds, idle OOM: marks un-idled standalone submit; Drop must not destroy.
+        assert_eq!(
+            go(&mut d, &mut unidled, &mut g, Some(Ok(())), Some(Err(oom))),
+            [None, Some(("vkDeviceWaitIdle", oom))]
+        );
+        assert!(d == [(s1, Consumed), (s2, Consumed)] && unidled && g.is_empty());
+        RtSwapchain::drain_drop_dirty(&mut d, true, true, unidled, |s| g.push(s));
+        assert!(d == [(s1, Consumed), (s2, Consumed)] && g.is_empty());
+        // Subsequent idle success drains and clears un-idled flag without re-submitting.
+        assert_eq!(
+            go(&mut d, &mut unidled, &mut g, None, Some(Ok(()))),
+            [None, None]
+        );
+        assert!(d.is_empty() && !unidled && g == [s1, s2]);
+
+        // Submit succeeds, idle returns DEVICE_LOST: completion is established, semaphores destroyed.
+        let (mut d, mut unidled, mut g) = (vec![(s1, Unsettled), (s2, Consumed)], false, vec![]);
+        assert_eq!(
+            go(&mut d, &mut unidled, &mut g, Some(Ok(())), Some(Err(lost))),
+            [None, Some(("vkDeviceWaitIdle", lost))]
+        );
+        assert!(d.is_empty() && !unidled && g == [s1, s2]);
+
+        // Submit returns DEVICE_LOST: must still call vkDeviceWaitIdle; DEVICE_LOST or Ok(())
+        // from vkDeviceWaitIdle proves completion so dirty semaphores are destroyed.
+        for idle_res in [Err(lost), Ok(())] {
+            let (mut d, mut unidled, mut g) =
+                (vec![(s1, Unsettled), (s2, Consumed)], false, vec![]);
+            assert_eq!(
+                go(
+                    &mut d,
+                    &mut unidled,
+                    &mut g,
+                    Some(Err(lost)),
+                    Some(idle_res)
+                ),
+                [Some(("vkQueueSubmit2", lost)), None]
+            );
+            assert!(d.is_empty() && !unidled && g == [s1, s2]);
+        }
+
+        // Submit returns DEVICE_LOST, idle returns OOM: idle coverage is NOT established, so
+        // dirty semaphores stay un-destroyed both here and on Drop under device_lost.
+        let (mut d, mut unidled, mut g) = (vec![(s1, Unsettled), (s2, Consumed)], false, vec![]);
+        assert_eq!(
+            go(
+                &mut d,
+                &mut unidled,
+                &mut g,
+                Some(Err(lost)),
+                Some(Err(oom))
+            ),
+            [
+                Some(("vkQueueSubmit2", lost)),
+                Some(("vkDeviceWaitIdle", oom))
+            ]
+        );
+        assert!(d == [(s1, Consumed), (s2, Consumed)] && unidled && g.is_empty());
+        RtSwapchain::drain_drop_dirty(&mut d, true, true, unidled, |s| g.push(s));
+        assert!(d == [(s1, Consumed), (s2, Consumed)] && g.is_empty());
+
+        // Drop destroys dirty semaphores under device_lost only when in_flight is empty and no
+        // un-idled standalone submit is outstanding.
+        let (mut d, mut g) = (vec![(s1, Unsettled), (s2, Consumed)], vec![]);
+        RtSwapchain::drain_drop_dirty(&mut d, false, true, false, |s| g.push(s));
+        RtSwapchain::drain_drop_dirty(&mut d, true, false, false, |s| g.push(s));
+        assert!(d == [(s1, Unsettled), (s2, Consumed)] && g.is_empty());
+        RtSwapchain::drain_drop_dirty(&mut d, true, true, false, |s| g.push(s));
+        assert!(d.is_empty() && g == [s1, s2]);
+    }
+
     /// Once rt's device is lost, by `lose`, which answers the loss it made, a window's swapchain
     /// over a headless surface on the GPU the test holds makes no Vulkan call on it but its end's
     /// destroys (the module doc, "A lost device"): rt names that loss; a frame committed before it
     /// presents nothing; every draw, at its size or another, answers [`Acquired::Lost`] with no
     /// take, present or create counted and the swapchain made at the first draw kept, retiring
     /// none; a command buffer committed after it fails with the device lost, not in flight; and
-    /// the swapchain's end commits no clear for the image taken and not presented, and waits on
-    /// nothing. rt refuses nothing on the way, and the loss is logged.
+    /// the swapchain's end commits no settling acquire for the image taken and not presented, and
+    /// waits on nothing. rt refuses nothing on the way, and the loss is logged.
     fn lost_swapchain(lose: impl FnOnce(&RtDevice, &mut RtSwapchain) -> rt::DeviceLoss) {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
@@ -1901,8 +2266,8 @@ mod tests {
             Some(rt::CommandBufferError::DeviceLost { in_flight: false }),
             "a commit after the loss"
         );
-        // The end's retire: the image taken and not presented gets no clear, and no queue is made
-        // for one.
+        // The end's retire: the image taken and not presented gets no settling acquire, and no
+        // queue is made for one.
         let chain = swapchain.retire();
         assert!(chain.is_some() && swapchain.settling.is_none());
         swapchain.retired.extend(chain);

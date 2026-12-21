@@ -37,20 +37,19 @@
 //! its panel), the buffers are the GPU's own tiled images, and nothing crosses.
 //! docs/graphics-kext/design.md (Decided, 14) has the walks.
 //!
-//! **Pacing, on the render thread.** Each draw takes the next image with a fence, and waits for the
-//! fence, up to [`WAIT_NS`]: that is the render thread's wait for the compositor, as `nextDrawable`
-//! is on a Metal window. Where the presentation engine has no image to give (every one
-//! queued or shown, as a FIFO-only surface's are when frames come faster than the screen shows
-//! them), the take waits for one in the window system, in calls of [`TAKE_NS`] each, for up to
-//! [`WAIT_NS`] in all, read on the monotonic clock ([`take_image`]): the draw goes on as the engine
-//! gives one back, at the screen's own pace, rather than after the window's fixed retry (8 ms,
-//! longer than a refresh at 144 Hz and above, by when the frames queued before the draw may all
-//! have been shown, and the screen shows one twice). Where none comes in that time, the draw is
-//! tried again. The frame's command buffer waits on no semaphore of the compositor's, so a frame
-//! the display counts as in flight completes when the GPU does, never when the compositor gives an
-//! image back: a window the compositor stops showing (a closed lid, a minimized window) slows its
-//! own render thread, never the guest's presents. A fence wait that runs out gives
-//! [`Acquired::Retry`]: the image stays taken, and the next draw waits for it again.
+//! **Pacing, on the render thread.** Each draw takes the next image with a binary acquire
+//! semaphore (`vkAcquireNextImageKHR`, no host fence wait) and holds a paired ready semaphore for
+//! presentation: that take is the render thread's wait for the compositor, as `nextDrawable` is on
+//! a Metal window. Where the presentation engine has no image to give (every one queued or shown,
+//! as a FIFO-only surface's are when frames come faster than the screen shows them), the take
+//! waits for one in the window system, in calls of [`TAKE_NS`] each, for up to [`WAIT_NS`] in all,
+//! read on the monotonic clock ([`take_image`]): the draw goes on as the engine gives one back, at
+//! the screen's own pace, rather than after the window's fixed retry (8 ms, longer than a refresh
+//! at 144 Hz and above, by when the frames queued before the draw may all have been shown, and the
+//! screen shows one twice). Where none comes in that time, the draw is tried again. The frame's
+//! command buffer waits on the acquire semaphore on the GPU (`acquire_drawable`) and signals the
+//! ready semaphore (`present_drawable`), so the render thread does not stall on the CPU before
+//! encoding, and acquires pipeline with rendering.
 //!
 //! **Size.** The swapchain is made at the size the window asks for, in pixels: Wayland gives a
 //! surface no size of its own and reports no out-of-date swapchain when the window's pixels
@@ -79,9 +78,10 @@
 //! included. Where the device has present fences (`swapchainMaintenance1`,
 //! [`crate::os::rt_present_fences`]), each present signals a fence of its own once the presentation
 //! engine is done with its semaphore and image, which tells it exactly ([`Fences`]). Two rules of
-//! Vulkan's tell it too, with no fence ([`Presents`]): an image taken again, its fence waited for,
-//! has its previous present complete, the wait on its semaphore included (the Vulkan Guide's
-//! "Swapchain Semaphore Reuse"); and the presents made on one queue are performed in the order
+//! Vulkan's tell it too, with no fence ([`Presents`]): an image taken again, whose new acquire
+//! semaphore's GPU wait has completed, has its previous present complete, the wait on its
+//! semaphore included (the Vulkan Guide's "Swapchain Semaphore Reuse"); and the presents made on
+//! one queue are performed in the order
 //! they were made (`vkQueuePresentKHR`), whatever the swapchain, and a present the compositor
 //! rejects as out of date or lost still waits on its semaphores. So once a present made after a
 //! swapchain's last is known complete, so is that one. Until then the retired swapchain is kept,
@@ -97,8 +97,8 @@
 //! images and presenting) runs under one lock, [`WSI`]. Measured on an RTX 5080 Laptop GPU (NVIDIA
 //! 615.71.09, KWin on Wayland, two windows): `vkQueuePresentKHR` on one window's render thread
 //! crashed inside the driver while the other's made its swapchain, though Vulkan allows both at
-//! once. The lock is held for those calls alone, never while a draw waits for a fence or a frame
-//! for the GPU. A take asks for at most [`TAKE_NS`] in one call, and between its calls the lock is
+//! once. The lock is held for those calls alone, never while a frame waits for the GPU. A take
+//! asks for at most [`TAKE_NS`] in one call, and between its calls the lock is
 //! handed to a window waiting for it, so no window waits on another for more than a call (NVIDIA's
 //! driver returns from such a call later than asked: [`TAKE_NS`]). A present takes it before the
 //! presenting queue's own lock.
@@ -121,9 +121,8 @@ pub const WAIT_NS: u64 = 33_000_000;
 /// monotonic clock as well as in calls.
 const TAKE_NS: u64 = 1_000_000;
 
-/// How long a swapchain's end waits for an image the compositor has yet to give, in
-/// nanoseconds, before it leaves the fence behind rather than destroy it in use; and how long it
-/// waits for presents' fences before it waits for the queue to idle (the module doc).
+/// How long a swapchain waits for presents' fences, in nanoseconds, before it waits for the queue
+/// to idle (the module doc).
 pub(crate) const END_WAIT_NS: u64 = 1_000_000_000;
 
 /// How many retired swapchains are kept for their last presents to be known complete before the
@@ -265,8 +264,9 @@ impl Presents {
         self.made
     }
 
-    /// An image taken again, its fence waited for, whose last present was number `last` (0 for
-    /// none): that present is complete, and every one made before it.
+    /// An image taken again, whose new acquire semaphore's GPU wait has completed, whose last
+    /// present was number `last` (0 for none): that present is complete, and every one made before
+    /// it.
     pub(crate) fn taken_again(&mut self, last: u64) {
         self.complete = self.complete.max(last);
     }
