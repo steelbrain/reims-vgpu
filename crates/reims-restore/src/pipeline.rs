@@ -1892,15 +1892,22 @@ mod tests {
 
     /// Where the VM's file system makes no clone (ext4, for one), the restore keeps no copy of
     /// its disk, so its check before it writes anything counts none: the space it needs is the
-    /// disk's and the auxiliary storage's alone, wherever the VM goes, and its refusal speaks of
-    /// no copy.
+    /// disk's and the auxiliary storage's alone, wherever the VM goes, and its refusal, checked
+    /// word for word with the directory it names, speaks of no copy.
     #[test]
     fn a_restore_where_no_clone_is_made_needs_no_room_for_a_copy() {
         let d = temp_dir();
         let need = space_needed(10 << 30, 8 << 30);
         assert_eq!(need, (10 << 30) + (8 << 30) + SLACK + 2 * AUX_SIZE);
         let e = check_space(&d, need - 1, need).unwrap_err().to_string();
-        assert!(e.contains("20.1 GiB") && !e.contains("copy"), "{e}");
+        assert_eq!(
+            e,
+            format!(
+                "the restore needs about 20.1 GiB free in {}, and there are 20.1 GiB: free some \
+                 space, or restore onto another disk",
+                d.display()
+            )
+        );
         std::fs::remove_dir(&d).unwrap();
     }
 
