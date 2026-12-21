@@ -300,7 +300,9 @@ IOSurface that is not a view of a shape's image of the surface's device cache is
 both planes, its colour words over plane 0 and its alpha bytes over plane 1
 (`Buffer::new_ycbcr_texture`, the `rt-unbuilt-iosurface-texture` row above). In the per-shape
 cache a texture for reading or rendering without storage takes that same path where the alpha
-rows fit. A shape's blits move the colour words alone. A render over the buffer refreshes the
+rows fit, and so does one of usage 0x8 alone, Apple's private usage, which the Vulkan platform
+makes as `ShaderRead` (`rt_platform/descriptor.rs`). A shape's blits move the colour words
+alone. A render over the buffer refreshes the
 shapes over both planes at the encoder's end, a blit only those over its colour words
 (`graphics::decode::surface_shapes`). A texture that needs storage keeps its shape. Still nil for
 `RGB10A8_2P_XR10`: such a texture over plane 1 (`rt-unbuilt-iosurface-texture`,
