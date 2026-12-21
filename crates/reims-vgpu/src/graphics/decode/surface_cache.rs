@@ -345,19 +345,19 @@
 //!   the surface's bytes into them ([`CopiedPages`] hold them all), and a download's CPU copy
 //!   reads only the bytes its GPU copy wrote, the surface's texels where its layout is known
 //!   (rows alone, with no padding between them or bytes past the last), else all of them. The
-//!   caches keep [`SPARE_BYTES`] of pieces, two whole ones ([`Spares`]), which circulate: a copy
+//!   caches keep [`SPARE_BYTES`] of pieces, four whole ones ([`Spares`]), which circulate: a copy
 //!   takes an idle one for each piece it needs in place of a make, and gives it back once its
 //!   command buffer has completed and its CPU copy is done, so a copy in flight never shares
 //!   one. The first copies that find none idle make them, whole, each on its own thread, until
-//!   two are kept; nothing makes one after, and none is let go of. A copy that finds none idle
-//!   once both are kept makes a scratch piece of the length it needs on its own thread, let go
-//!   of once its copy is done. A copy out whose bytes take more pieces than the two kept ones
+//!   four are kept; nothing makes one after, and none is let go of. A copy that finds none idle
+//!   once all four are kept makes a scratch piece of the length it needs on its own thread, let
+//!   go of once its copy is done. A copy out whose bytes take more than two pieces
 //!   circulates two ([`Rounds`]): it moves its bytes a piece's length at a time, each round
 //!   into one of its two pieces on a command buffer of its own, the first two on the transfer
 //!   queue with the copy and each later one on a queue of the rounds' own, committed by the host
 //!   once its CPU has moved the round before it in that piece into the pages. The GPU copies one
 //!   round while the CPU moves the one before it, the transfer queue's other copies go on
-//!   between the rounds, and the copy takes two pieces, whatever its length: the kept ones where
+//!   between the rounds, and the copy takes two pieces, whatever its length: kept ones where
 //!   idle, else made, let go of with the copy. Such a copy signals no value of the transfer
 //!   event: an event of its own stands for it, which the host sets once the last round's bytes
 //!   are in the pages, and which a use of the cache after it waits for, a fill or a copy out of
@@ -10913,12 +10913,14 @@ impl<P: Platform> Caches<P> {
         self.staged.store(true, Ordering::Release);
     }
 
-    /// Lays the staged copies' bytes in pieces of `piece` bytes from now on, two of them kept
-    /// spare, in place of rt's unit ([`PIECE`]): a test's surfaces are shorter than it.
+    /// Lays the staged copies' bytes in pieces of `piece` bytes from now on, in place of rt's
+    /// unit ([`PIECE`]), as a test's surfaces are shorter than it, [`TEST_SPARE_PIECES`] of them
+    /// kept spare.
     #[cfg(test)]
     pub(crate) fn set_staging_piece(&self, piece: u64) {
         let mut state = self.lock();
-        let was = std::mem::replace(&mut state.spares, Arc::new(Spares::new(2 * piece, piece)));
+        let spares = Spares::new(TEST_SPARE_PIECES * piece, piece);
+        let was = std::mem::replace(&mut state.spares, Arc::new(spares));
         drop(state);
         drop(was);
     }
@@ -14586,8 +14588,8 @@ impl<P: Platform> Staging<P> {
     }
 }
 
-/// How many pieces a staged copy out longer than they hold circulates ([`Rounds`]): as many as
-/// the caches keep ([`SPARE_BYTES`], two whole ones).
+/// How many pieces a staged copy out longer than they hold circulates ([`Rounds`]): two of the
+/// four whole ones the caches keep ([`SPARE_BYTES`]) where idle, else made.
 const ROUND_PIECES: usize = 2;
 
 /// The value of a circulating copy's own event once its first [`ROUND_PIECES`] rounds are done
@@ -14850,10 +14852,18 @@ impl<P: Platform> Circulation<P> {
     }
 }
 
-/// The bytes of the staged copies' kept pieces ([`Spares`]): four whole pieces (64 MiB), lazily
-/// allocated so light workloads stay at <= 32 MiB while overlapping fills (e.g. transparent Liquid
-/// Glass) avoid thrashing scratch allocations. A copy longer than they hold makes the rest.
+/// The bytes of the staged copies' kept pieces ([`Spares`]): four whole pieces, 64 MiB. Each is
+/// made only by a copy that finds none idle, so the caches keep as many as their copies have
+/// held at once, four at most; copies that hold more at once make scratch pieces for the rest,
+/// as a copy longer than they hold does.
 const SPARE_BYTES: u64 = 4 * PIECE;
+
+/// How many whole pieces the caches keep in a test that sets their length
+/// ([`Caches::set_staging_piece`]): two, fewer than the four of [`SPARE_BYTES`], so a test's
+/// copies find none idle once they hold a third piece at once. The tests' counts of kept, made
+/// and scratch pieces are written for two.
+#[cfg(test)]
+const TEST_SPARE_PIECES: u64 = 2;
 
 /// The staged copies' kept pieces (the module doc, "Staged copies"): `cap` bytes of whole pieces,
 /// `piece` bytes each, which circulate. A copy takes an idle one for each piece it needs, of any
