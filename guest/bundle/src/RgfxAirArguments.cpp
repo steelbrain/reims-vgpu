@@ -3503,6 +3503,20 @@ void rgfxMetallibAirSlice(const uint8_t *&bytes, size_t &size)
 	}
 }
 
+// A function without MDSZ can still have a wrapped module. On an M4 Pro, removing
+// those tags from the format 2.2 library of tests/air_arguments_old.metal leaves
+// Metal's bindings unchanged. Count the wrapper and payload, excluding padding.
+static bool bitcodeSizeFromWrapper(const uint8_t *w, uint64_t available, uint64_t &length)
+{
+	if (available < 20 || le32(w) != 0x0B17C0DEu)
+		return false;
+	const uint64_t at = le32(w + 8), n = le32(w + 12);
+	if (at < 20 || at > available || n < 8 || n > available - at)
+		return false;
+	length = at + n;
+	return true;
+}
+
 bool rgfxMetallibBitcode(const uint8_t *p, size_t n, const std::string &name,
                          const uint8_t **bitcode, size_t *bitcodeSize)
 {
@@ -3525,7 +3539,7 @@ bool rgfxMetallibBitcode(const uint8_t *p, size_t n, const std::string &name,
 		const uint64_t end = q + group;
 		std::string fnName;
 		uint64_t offset = 0, length = 0;
-		bool haveOffset = false, haveLength = false;
+		bool haveOffset = false, haveLength = false, noSizeTag = true;
 		for (uint64_t t = q + 4; end - t >= 6 && std::memcmp(p + t, "ENDT", 4) != 0;) {
 			const uint16_t tagSize = static_cast<uint16_t>(p[t + 4] | (p[t + 5] << 8));
 			const uint8_t *data = p + t + 6;
@@ -3537,14 +3551,21 @@ bool rgfxMetallibBitcode(const uint8_t *p, size_t n, const std::string &name,
 			else if (std::memcmp(p + t, "OFFT", 4) == 0 && tagSize >= 24) {
 				offset = le64(data + 16);
 				haveOffset = true;
-			} else if (std::memcmp(p + t, "MDSZ", 4) == 0 && tagSize >= 8) {
-				length = le64(data);
-				haveLength = true;
+			} else if (std::memcmp(p + t, "MDSZ", 4) == 0) {
+				noSizeTag = false;
+				if (tagSize >= 8) {
+					length = le64(data);
+					haveLength = true;
+				}
 			}
 			t += 6 + static_cast<uint64_t>(tagSize);
 		}
 		if (fnName == name) {
-			if (!haveOffset || !haveLength || offset > sectionSize || length > sectionSize - offset)
+			if (!haveOffset || offset > sectionSize)
+				return false;
+			if (noSizeTag)
+				haveLength = bitcodeSizeFromWrapper(p + section + offset, sectionSize - offset, length);
+			if (!haveLength || length > sectionSize - offset)
 				return false;
 			*bitcode = p + section + offset;
 			*bitcodeSize = static_cast<size_t>(length);
@@ -3578,7 +3599,7 @@ RgfxMetallibBitcodeIndex::RgfxMetallibBitcodeIndex(const uint8_t *p, size_t n)
 		const uint64_t end = q + group;
 		std::string fnName;
 		uint64_t offset = 0, length = 0;
-		bool haveOffset = false, haveLength = false;
+		bool haveOffset = false, haveLength = false, noSizeTag = true;
 		for (uint64_t t = q + 4; end - t >= 6 && std::memcmp(p + t, "ENDT", 4) != 0;) {
 			const uint16_t tagSize = static_cast<uint16_t>(p[t + 4] | (p[t + 5] << 8));
 			const uint8_t *data = p + t + 6;
@@ -3590,14 +3611,20 @@ RgfxMetallibBitcodeIndex::RgfxMetallibBitcodeIndex(const uint8_t *p, size_t n)
 			else if (std::memcmp(p + t, "OFFT", 4) == 0 && tagSize >= 24) {
 				offset = le64(data + 16);
 				haveOffset = true;
-			} else if (std::memcmp(p + t, "MDSZ", 4) == 0 && tagSize >= 8) {
-				length = le64(data);
-				haveLength = true;
+			} else if (std::memcmp(p + t, "MDSZ", 4) == 0) {
+				noSizeTag = false;
+				if (tagSize >= 8) {
+					length = le64(data);
+					haveLength = true;
+				}
 			}
 			t += 6 + static_cast<uint64_t>(tagSize);
 		}
-		const bool valid = haveOffset && haveLength && offset <= sectionSize_ && length <= sectionSize_ - offset;
-		byName_.emplace(std::move(fnName), Range{valid, offset, length}); // the first of a name answers
+		// A content key leaves out the bitcode section (RgfxLibraryKey.hpp). Where the
+		// function has no MDSZ, find reads the wrapper of the bytes it is given.
+		const bool valid = haveOffset && (haveLength || noSizeTag) && offset <= sectionSize_ &&
+		                   length <= sectionSize_ - offset;
+		byName_.emplace(std::move(fnName), Range{valid, noSizeTag, offset, length}); // first of a name
 		q = end;
 	}
 }
@@ -3613,8 +3640,13 @@ bool RgfxMetallibBitcodeIndex::find(const uint8_t *p, size_t n, const std::strin
 	auto found = byName_.find(name);
 	if (found == byName_.end() || !found->second.valid)
 		return false;
-	*bitcode = p + section_ + found->second.offset;
-	*bitcodeSize = static_cast<size_t>(found->second.size);
+	const Range &range = found->second;
+	const uint8_t *start = p + section_ + range.offset;
+	uint64_t length = range.size;
+	if (range.fromWrapper && !bitcodeSizeFromWrapper(start, sectionSize_ - range.offset, length))
+		return false;
+	*bitcode = start;
+	*bitcodeSize = static_cast<size_t>(length);
 	return true;
 }
 

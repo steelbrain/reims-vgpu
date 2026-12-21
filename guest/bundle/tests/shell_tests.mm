@@ -12948,7 +12948,7 @@ void test_reply_reader_reflection()
 // registered at, as Metal's do (measured on the M3 Max). The host posts it on the queue's
 // completion ring, whose reader hands it to the device's, where the event listens. A lower
 // value leaves the value; a block registered at a value reached fires at once, on its queue.
-void test_reply_reader_event()
+void test_reply_reader_event(Class listenerClass)
 {
 	// The readers are declared before the inner pool so they outlive the autoreleased
 	// event, whose dealloc deregisters its listener from the device's reader (as the
@@ -12974,7 +12974,11 @@ void test_reply_reader_event()
 	dispatch_queue_t lq = dispatch_queue_create("rgfx.test.listener", DISPATCH_QUEUE_SERIAL);
 	static char onListener;
 	dispatch_queue_set_specific(lq, &onListener, &onListener, nullptr);
-	MTLSharedEventListener *listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:lq];
+	// IOSurface clients register their own listener on the event returned by Metal.
+	if (listenerClass != [MTLSharedEventListener class])
+		CHECK([(id<RgfxMetalSharedEventInternals>)ev IOSurfaceSharedEvent] == ev);
+	id listener = [[listenerClass alloc] initWithDispatchQueue:lq];
+	CHECK(listener != nil);
 	dispatch_semaphore_t fired = dispatch_semaphore_create(0);
 	__block uint64_t notified = 0;
 	__block bool onItsQueue = false;
@@ -13028,19 +13032,39 @@ void test_reply_reader_event()
 	CHECK(notified == 10);
 	CHECK(onItsQueue);
 
-	// A CPU set reaches a listener too.
-	[ev notifyListener:listener
-	           atValue:60
-	             block:^(id<MTLSharedEvent> e, uint64_t v) {
-		             (void)e;
-		             notified = v;
-		             dispatch_semaphore_signal(fired);
-	             }];
+	dispatch_sync(lq, ^{
+	});
+
+	// A CPU set reaches the listener after the caller lets go of both it and its
+	// queue (measured on an M4 Pro with both kinds of listener). Use a fresh queue
+	// so the previous asynchronous deliveries cannot be what keeps it alive.
+	onItsQueue = false;
+	static char onPending;
+	__weak dispatch_queue_t pending = nil;
+	@autoreleasepool {
+		dispatch_queue_t fresh = dispatch_queue_create("rgfx.test.pending", DISPATCH_QUEUE_SERIAL);
+		dispatch_queue_set_specific(fresh, &onPending, &onPending, nullptr);
+		pending = fresh;
+		id other = [[listenerClass alloc] initWithDispatchQueue:fresh];
+		CHECK(other != nil);
+		[ev notifyListener:other
+		           atValue:60
+		             block:^(id<MTLSharedEvent> e, uint64_t v) {
+			             (void)e;
+			             notified = v;
+			             onItsQueue = dispatch_get_specific(&onPending) == &onPending;
+			             dispatch_semaphore_signal(fired);
+		             }];
+	}
+	// Take a reference for the drain only after the caller has dropped its own.
+	dispatch_queue_t drain = pending;
+	CHECK(drain != nil);
 	ev.signaledValue = 61;
 	CHECK(dispatch_semaphore_wait(fired, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
 	CHECK(notified == 60);
+	CHECK(onItsQueue);
 	(void)expectMessage<RgfxSharedEventSetValue>(fx.ring, RGFX_CMD_SHARED_EVENT_SET_VALUE);
-	dispatch_sync(lq, ^{
+	dispatch_sync(drain, ^{
 	});
 	} // @autoreleasepool: ev drains here, while the readers still live
 }
@@ -21019,17 +21043,23 @@ void test_iosurface_planes()
 			                                           device:nil
 			                                       serializer:&fx.ser];
 		};
+		// The next texture takes the matrix now on the surface, even over the same copy.
+		IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), CFSTR("YCbCrMatrix#5"));
 		RgfxIOSurfaceTexture *tile = inside(MTLPixelFormatR16Unorm, 32, 16, 32, 32, 0);
 		CHECK(tile != nil && src.acquired == 1 && blocks.allocated.empty());
 		auto third = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+		CHECK(third.facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_ITU_R_601_4);
+		CHECK(third.facts.surface_pixel_format == kX420);
 		CHECK(third.texture.buffer_obj_id == buffer.obj_id &&
 		      third.texture.offset == 16 * kPitch + 32 * 2 && third.texture.bytes_per_row == kPitch &&
 		      third.texture.plane == 0);
 		CHECK([(id<RgfxMetalTextureInternals>)tile gpuAddress] ==
 		      [(id<RgfxMetalTextureInternals>)luma gpuAddress] + 16 * kPitch + 32 * 2);
+		IOSurfaceSetValue(surface, CFSTR("IOSurfaceYCbCrMatrix"), CFSTR("YCbCrMatrix#50"));
 		RgfxIOSurfaceTexture *tileChroma = inside(MTLPixelFormatRG16Unorm, 16, 8, 16, 16, 1);
 		CHECK(tileChroma != nil);
 		auto fourth = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+		CHECK(fourth.facts.ycbcr_matrix == RGFX_YCBCR_MATRIX_OTHER);
 		CHECK(fourth.texture.buffer_obj_id == buffer.obj_id &&
 		      fourth.texture.offset == kChroma + 8 * kPitch + 16 * 4 &&
 		      fourth.texture.bytes_per_row == kPitch && fourth.texture.plane == 1);
@@ -21827,8 +21857,60 @@ void test_commit_order()
 		CHECK(b3.order &&
 		      b3.named == sorted({{a.rgfxObjId, a2.seqno}, {c.rgfxObjId, c1.seqno}}));
 		CHECK(!commit(apart).order);
+
+		// c names b3, then runs out of room: the buffer has no region and never
+		// reaches the ring. The next one must name b3, but not a2 a second time.
+		id<MTLCommandBuffer> lost = [c commandBuffer];
+		id<MTLBlitCommandEncoder> blit = [lost blitCommandEncoder];
+		TestHandle *buffer = handle(40);
+		for (int i = 0; i < 1000; i++)
+			[blit fillBuffer:buffer range:NSMakeRange(4 * i, 4) value:1];
+		[blit endEncoding];
+		[lost commit];
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(!submit.next(&h, &bytes));
+		CHECK(commit(c).named == Named({{b.rgfxObjId, b3.seqno}}));
+		CHECK(!commit(c).order);
 	}
 	drainRing(control);
+}
+
+// Two waits lost to a failed post. One writer advances, the other gives up its slot.
+// The retry names each slot as it stands now, leaving a successful wait in between alone.
+void test_commit_order_retry()
+{
+	RgfxCommitOrder order;
+	const size_t a = order.join(1), b = order.join(2), c = order.join(3), reader = order.join(4);
+	RgfxCommitNamed named;
+	std::vector<RgfxSurfaceOrderWait> waits;
+	order.posted(b, 3);
+	order.name(reader, named, waits);
+	CHECK(waits.size() == 1 && waits[0].queue_obj_id == 2);
+	waits.clear();
+
+	order.posted(a, 7);
+	order.posted(c, 1);
+	order.name(reader, named, waits);
+	CHECK(waits.size() == 2);
+	named.unposted(waits);
+	waits.clear();
+
+	order.posted(a, 8);
+	order.leave(c);
+	CHECK(order.join(5) == c);
+	order.posted(c, 1);
+	order.name(reader, named, waits);
+	CHECK(waits.size() == 2 && waits[0].queue_obj_id == 1 && waits[0].seqno == 8 &&
+	      waits[1].queue_obj_id == 5 && waits[1].seqno == 1);
+	named.unposted(waits);
+	waits.clear();
+	order.name(reader, named, waits);
+	CHECK(waits.size() == 2 && waits[0].queue_obj_id == 1 && waits[0].seqno == 8 &&
+	      waits[1].queue_obj_id == 5 && waits[1].seqno == 1);
+	waits.clear();
+	order.name(reader, named, waits);
+	CHECK(waits.empty());
 }
 
 // Two queues posting at once never name each other's buffers both ways: a post reads the other
@@ -25767,7 +25849,9 @@ int main(int argc, char **argv)
 		test_queue_carries_allocated_offsets();
 		test_reply_reader_completion();
 		test_reply_reader_reflection();
-		test_reply_reader_event();
+		test_reply_reader_event([MTLSharedEventListener class]);
+		if (Class listener = NSClassFromString(@"IOSurfaceSharedEventListener"))
+			test_reply_reader_event(listener);
 		test_command_buffer_event_ops();
 		test_message_reserve();
 		test_parallel_sub_encoders_start_from_defaults();
@@ -25836,6 +25920,7 @@ int main(int argc, char **argv)
 		test_iosurface_held_buffer_names_at_scheduling();
 		test_plain_signals_noted_where_the_host_ran_them();
 		test_commit_order();
+		test_commit_order_retry();
 		test_guest_times_where_the_queue_stamps();
 		test_commit_order_names_no_cycle();
 		test_iosurface_writes_named();

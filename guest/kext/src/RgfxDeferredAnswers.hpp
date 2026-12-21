@@ -124,21 +124,52 @@ public:
 	// `*count` the answers. The rest stay for a later take.
 	uint32_t take(uint32_t context, uint8_t *out, uint32_t capacity, uint32_t *count)
 	{
-		uint32_t used = 0, taken = 0;
-		for (;;) {
-			Slot *first = nullptr;
-			for (uint32_t i = 0; i < N; i++) {
-				Slot &s = m_slots[i];
-				if (s.context == context && context != 0 && s.answered &&
-				    (first == nullptr || s.seqno < first->seqno))
-					first = &s;
+		static_assert(ReplyMax >= sizeof(RgfxMsgHeader), "an answer holds its header");
+		*count = 0;
+		if (context == 0 || capacity < sizeof(RgfxMsgHeader))
+			return 0;
+
+		// reserve bounds the caller's share. Collect its answered slots in one walk.
+		uint32_t ready[PerContext ? PerContext : 1];
+		uint32_t n = 0, shortest = ReplyMax;
+		for (uint32_t i = 0; i < N; i++) {
+			const Slot &s = m_slots[i];
+			if (s.context != context || !s.answered)
+				continue;
+			ready[n++] = i;
+			if (s.length < shortest)
+				shortest = s.length;
+		}
+		if (n == 0 || shortest > capacity)
+			return 0;
+
+		// A reused low slot may hold a later reply. Keep the earliest replies in
+		// order, at most as many as would fit at the shortest reply's length.
+		const uint32_t limit = capacity / shortest;
+		auto seq = [&](uint32_t i) {
+			return __atomic_load_n(&m_slots[i].seqno, __ATOMIC_ACQUIRE);
+		};
+		for (uint32_t i = 1; i < n; i++) {
+			const uint32_t slot = ready[i];
+			const uint64_t seqno = seq(slot);
+			uint32_t j = i < limit ? i : limit;
+			while (j != 0 && seqno < seq(ready[j - 1])) {
+				ready[j] = ready[j - 1];
+				j--;
 			}
-			if (first == nullptr || capacity - used < first->length)
+			ready[j] = slot;
+		}
+		if (n > limit)
+			n = limit;
+
+		uint32_t used = 0, taken = 0;
+		for (; taken < n; taken++) {
+			Slot &s = m_slots[ready[taken]];
+			if (capacity - used < s.length)
 				break;
-			memcpy(out + used, first->reply, first->length);
-			used += first->length;
-			taken++;
-			first->context = 0;
+			memcpy(out + used, s.reply, s.length);
+			used += s.length;
+			s.context = 0;
 		}
 		*count = taken;
 		return used;

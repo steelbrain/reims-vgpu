@@ -5,8 +5,9 @@
 // signature, from which the device builds the reflection Metal answers for the function.
 //
 // A .metallib holds one LLVM bitcode module per function (its function list's OFFT tag places it
-// in the bitcode section, its MDSZ tag gives its size). The module lists its entry points in the
-// named metadata `air.kernel`, `air.vertex` and `air.fragment`: one node per entry point, of the
+// in the bitcode section, its MDSZ tag gives its size, or the LLVM wrapper does where that tag
+// is absent). The module lists its entry points in the named metadata
+// `air.kernel`, `air.vertex` and `air.fragment`: one node per entry point, of the
 // function, a node of its outputs and a node of its arguments, one node per argument. A binding
 // argument's node starts with its position and its kind (`air.buffer`, `air.indirect_buffer` for
 // an argument buffer, `air.texture`, `air.sampler`), then names its binding with
@@ -612,7 +613,7 @@ public:
 
 private:
 	struct Range {
-		bool valid;
+		bool valid, fromWrapper;
 		uint64_t offset, size;
 	};
 	bool read_ = false; // the header read: the section lies inside the bytes

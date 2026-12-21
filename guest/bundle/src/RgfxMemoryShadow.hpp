@@ -44,6 +44,10 @@
 #include <stdint.h>
 #include <time.h>
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -130,6 +134,37 @@ private:
 		return count;
 	}
 
+	/// We only need equality. Most chunks of the no-copy images bound by the compositor
+	/// stay unchanged from frame to frame. Compare 256 bytes before reducing to one
+	/// decision, so a changed chunk can still leave early. No unaligned word casts or
+	/// reads past the last byte, including on the last partial chunk.
+	static bool unchanged(const uint8_t *a, const uint8_t *b, size_t n)
+	{
+#if defined(__aarch64__) && defined(__ARM_NEON)
+		while (n >= 256) {
+			uint8x16_t diff[4] = {};
+			for (size_t i = 0; i < 256; i += 64) {
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+				for (size_t j = 0; j < 4; j++) {
+					const size_t off = i + j * 16;
+					const auto bits = veorq_u8(vld1q_u8(a + off), vld1q_u8(b + off));
+					diff[j] = vorrq_u8(diff[j], bits);
+				}
+			}
+			const auto lo = vorrq_u8(diff[0], diff[1]);
+			const auto hi = vorrq_u8(diff[2], diff[3]);
+			if (vmaxvq_u8(vorrq_u8(lo, hi)) != 0)
+				return false;
+			a += 256;
+			b += 256;
+			n -= 256;
+		}
+#endif
+		return n == 0 || std::memcmp(a, b, n) == 0;
+	}
+
 	/// Copies to `to` (and `agreed`) each byte of `from` that differs from `agreed`, storing
 	/// only those, so the bytes the other side moved stay as they are.
 	static void merge(const uint8_t *from, uint8_t *to, uint8_t *agreed, size_t length)
@@ -137,7 +172,7 @@ private:
 		constexpr size_t kChunk = 4096;
 		for (size_t base = 0; base < length; base += kChunk) {
 			const size_t n = std::min(kChunk, length - base);
-			if (std::memcmp(from + base, agreed + base, n) == 0)
+			if (unchanged(from + base, agreed + base, n))
 				continue;
 			size_t i = base;
 			const size_t end = base + n;

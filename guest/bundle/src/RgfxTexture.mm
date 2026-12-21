@@ -834,7 +834,6 @@ void rgfxEndAtInvalidTextureDescriptor(MTLTextureDescriptor *descriptor, id<MTLD
 		rgfxLogDeathLine(@"RGFX: texture type %llu ends the process, as Metal's creators do", ull(type));
 		abort();
 	}
-	NSString *typeName = rgfxTextureTypeName(type);
 	const bool apple = rgfxAppleGPU(device);
 	const bool oneD = type == MTLTextureType1D || type == MTLTextureType1DArray;
 	const bool threeD = type == MTLTextureType3D;
@@ -921,15 +920,15 @@ void rgfxEndAtInvalidTextureDescriptor(MTLTextureDescriptor *descriptor, id<MTLD
 	if (oneD && height != 1)
 		[rules appendFormat:@"MTLTextureDescriptor requests a height of %llu but the texture type "
 		                    @"%@ requires that height is 1\n",
-		                    ull(height), typeName];
+		                    ull(height), rgfxTextureTypeName(type)];
 	if (!threeD && depth != 1)
 		[rules appendFormat:@"MTLTextureDescriptor requests a depth of %llu but the texture type "
 		                    @"%@ requires that depth is 1\n",
-		                    ull(depth), typeName];
+		                    ull(depth), rgfxTextureTypeName(type)];
 	if (!arrayed && arrayLength != 1)
 		[rules appendFormat:@"MTLTextureDescriptor requests an arrayLength of %llu, but %@ "
 		                    @"requires that arrayLength is 1\n",
-		                    ull(arrayLength), typeName];
+		                    ull(arrayLength), rgfxTextureTypeName(type)];
 	// A cube array's elements are six slices each: 341 of them fill the 2048.
 	const uint64_t maxElements = type == MTLTextureTypeCubeArray ? 341 : 2048;
 	if (arrayed && (arrayLength == 0 || arrayLength > maxElements))
@@ -939,7 +938,7 @@ void rgfxEndAtInvalidTextureDescriptor(MTLTextureDescriptor *descriptor, id<MTLD
 	if (!multisample && oneD && levels != 1)
 		[rules appendFormat:@"MTLTextureDescriptor requests a mipmapLevelCount of %llu but the "
 		                    @"texture type %@ requires that mipmapLevelCount is 1\n",
-		                    ull(levels), typeName];
+		                    ull(levels), rgfxTextureTypeName(type)];
 	else if (!multisample && subsampled && levels > 1)
 		[rules appendFormat:@"MTLTextureDescriptor requests %llu mipmap levels, but the "
 		                    @"MTLPixelFormat422 pixel format does not support mipmaps.\n",
