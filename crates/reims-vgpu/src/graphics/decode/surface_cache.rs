@@ -2575,6 +2575,10 @@ struct CopyPoolState {
     job: Option<CopyJob>,
     to_claim: usize,
     remaining: usize,
+    /// The workers alive: those spawned, less those whose thread a panic in a copy ended.
+    live: usize,
+    /// Whether a worker's copy of the job panicked, which [`CopyPool::dispatch`] then resumes.
+    panicked: bool,
 }
 
 struct CopyPoolShared {
@@ -2588,6 +2592,11 @@ struct CopyWorkerGuard<'a>(&'a CopyPoolShared);
 impl Drop for CopyWorkerGuard<'_> {
     fn drop(&mut self) {
         let mut g = self.0.state.lock();
+        // A panic in a copy ends this worker's thread: no later job counts on it.
+        if std::thread::panicking() {
+            g.live = g.live.saturating_sub(1);
+            g.panicked = true;
+        }
         g.remaining = g.remaining.saturating_sub(1);
         if g.remaining == 0 {
             g.job = None;
@@ -2615,7 +2624,6 @@ impl Drop for DispatchWait<'_> {
 struct CopyPool {
     serialize: Mutex<()>,
     shared: Arc<CopyPoolShared>,
-    spawned: usize,
 }
 
 impl CopyPool {
@@ -2628,6 +2636,8 @@ impl CopyPool {
                     job: None,
                     to_claim: 0,
                     remaining: 0,
+                    live: 0,
+                    panicked: false,
                 }),
                 wake: Condvar::new(),
                 done: Condvar::new(),
@@ -2643,10 +2653,10 @@ impl CopyPool {
                     spawned += 1;
                 }
             }
+            shared.state.lock().live = spawned;
             CopyPool {
                 serialize: Mutex::new(()),
                 shared,
-                spawned,
             }
         })
     }
@@ -2658,20 +2668,21 @@ impl CopyPool {
         next: &std::sync::atomic::AtomicUsize,
         exec_chunk: impl Fn(usize),
     ) -> bool {
-        let active = chunk_count.saturating_sub(1).min(self.spawned);
-        if active == 0 {
-            return false;
-        }
         let Some(_serial) = self.serialize.try_lock() else {
             return false;
         };
         {
             let mut g = self.shared.state.lock();
+            let active = chunk_count.saturating_sub(1).min(g.live);
+            if active == 0 {
+                return false;
+            }
             g.generation = g.generation.wrapping_add(1);
             g.job = Some(job);
             g.to_claim = active;
             g.remaining = active;
-            if active >= self.spawned {
+            g.panicked = false;
+            if active >= g.live {
                 self.shared.wake.notify_all();
             } else {
                 for _ in 0..active {
@@ -2692,6 +2703,11 @@ impl CopyPool {
             exec_chunk(idx);
         }
         drop(wait);
+        // A worker's chunk panicked, the copy left undone: the caller panics, as where its own
+        // chunk does.
+        if std::mem::take(&mut self.shared.state.lock().panicked) {
+            std::panic::resume_unwind(Box::new("a page-copy worker's copy panicked"));
+        }
         true
     }
 
@@ -2757,6 +2773,8 @@ impl CopyPool {
 /// Same as [`CopyPool::try_run_direct`].
 unsafe fn copy_direct_chunk(entries: &[DirectCopy]) {
     for entry in entries {
+        #[cfg(test)]
+        copy_panics::reached(entry.src.0.addr());
         // SAFETY: caller guarantees valid, non-overlapping `src` and `dst` of `len` bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(entry.src.0.cast_const(), entry.dst.0, entry.len);
@@ -3079,6 +3097,40 @@ fn split_copy_chunks(
         chunks.push(current);
     }
     chunks
+}
+
+/// The tests' panics of direct copies ([`copy_direct_chunk`]), each over a range of source
+/// addresses (a test's own bytes), so a test's panic stops no other test's copies.
+#[cfg(test)]
+pub(super) mod copy_panics {
+    use std::ops::Range;
+    use std::sync::OnceLock;
+
+    use reims_vgpu_vulkan::core::sync::Mutex;
+
+    /// The source addresses whose copies panic.
+    fn at() -> &'static Mutex<Vec<Range<usize>>> {
+        static AT: OnceLock<Mutex<Vec<Range<usize>>>> = OnceLock::new();
+        AT.get_or_init(Mutex::default)
+    }
+
+    /// Has every direct copy from a source address in `from` panic.
+    pub(crate) fn arm(from: Range<usize>) {
+        at().lock().push(from);
+    }
+
+    /// Lets the direct copies from the source addresses in `from` go on again.
+    pub(crate) fn disarm(from: &Range<usize>) {
+        at().lock().retain(|r| r != from);
+    }
+
+    /// A direct copy from `from` begins: it panics where a test armed the address.
+    pub(super) fn reached(from: usize) {
+        let armed = at().lock().iter().any(|r| r.contains(&from));
+        if armed {
+            panic!("a test's direct copy from {from:#x} panics");
+        }
+    }
 }
 
 /// The tests' holds of the host's CPU reads out of copied pages ([`CopiedPages::copy`]), each
@@ -26730,5 +26782,70 @@ pub(super) mod tests {
             );
             cursor += src.len();
         }
+    }
+
+    /// Four chunks of one 4 KiB copy each, of `src` into `dst`, the same bytes of each.
+    fn four_chunks(src: &[u8], dst: &mut [u8]) -> Vec<Vec<DirectCopy>> {
+        const LEN: usize = 4096;
+        assert!(src.len() >= 4 * LEN && dst.len() >= 4 * LEN);
+        (0..4)
+            .map(|k| {
+                vec![DirectCopy {
+                    src: SendPtr(src.as_ptr().cast_mut().wrapping_add(k * LEN)),
+                    dst: SendPtr(dst.as_mut_ptr().wrapping_add(k * LEN)),
+                    len: LEN,
+                }]
+            })
+            .collect()
+    }
+
+    /// A panic in a page-copy worker's copy ends that worker alone, and the copy's caller
+    /// panics: a later copy across the pool finishes, on the workers left or on its caller.
+    /// Each chunk of the first copy panics, so the caller's own panics at once, and each of the
+    /// pool's three workers takes one of the other three and panics.
+    #[test]
+    fn a_page_copy_workers_panic_leaves_later_copies_to_finish() {
+        let timeout = std::time::Duration::from_secs(10);
+        let doomed = vec![0u8; 4 * 4096];
+        let mut into = vec![0u8; 4 * 4096];
+        let armed = doomed.as_ptr().addr()..doomed.as_ptr().addr() + doomed.len();
+        copy_panics::arm(armed.clone());
+        let chunks = four_chunks(&doomed, &mut into);
+        let panicked = std::thread::scope(|scope| {
+            let copy = scope.spawn(|| {
+                // Another test's copy may hold the pool: try again until it is free.
+                for _ in 0..10_000 {
+                    // SAFETY: each chunk's bytes of `doomed` into the same bytes of `into`.
+                    if unsafe { CopyPool::global().try_run_direct(&chunks) } {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+            copy.join().is_err()
+        });
+        copy_panics::disarm(&armed);
+        assert!(panicked, "the copy's caller panicked");
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("a later page copy".into())
+            .spawn(move || {
+                let src: Vec<u8> = (0..4 * 4096).map(|i| ((i * 7 + 3) & 0xff) as u8).collect();
+                let mut dst = vec![0u8; src.len()];
+                let chunks = four_chunks(&src, &mut dst);
+                // SAFETY: each chunk's bytes of `src` into the same bytes of `dst`.
+                if !unsafe { CopyPool::global().try_run_direct(&chunks) } {
+                    for chunk in &chunks {
+                        unsafe { copy_direct_chunk(chunk.as_slice()) };
+                    }
+                }
+                let _ = done.send(dst == src);
+            })
+            .unwrap();
+        assert_eq!(
+            finished.recv_timeout(timeout),
+            Ok(true),
+            "the later copy finished, its bytes copied"
+        );
     }
 }
