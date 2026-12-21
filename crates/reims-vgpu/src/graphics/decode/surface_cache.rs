@@ -12309,7 +12309,10 @@ impl<P: Platform> Caches<P> {
             }
         }
         // A fill may have gone while the lock was let go of, or been refused before it
-        // took its pieces. Only a deferred copy keeps them past this begin.
+        // took its pieces. Only a deferred copy keeps them past this begin. The pieces another
+        // thread reserved for the same block meanwhile, a release's ([`Reserve::make`]) among
+        // them, go back with these: a cost of time alone, as the copy they were made for takes
+        // the idle kept pieces and makes what it still lacks.
         for (block, _) in fills {
             if state.reserved.is_empty() {
                 break;
