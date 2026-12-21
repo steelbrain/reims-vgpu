@@ -5244,19 +5244,25 @@ mod tests {
     /// converted format over a surface whose OSType or matrix has no value here stays unbuilt,
     /// counted; a format of codes is made over either, its word video range and BT.601 where the
     /// surface's have no value. On a device whose limits hold no second-plane array rt refuses
-    /// each make, counted as its gap, and the test says so.
+    /// each make, counted as its gap, and the test says so. With a sample and a fill on the
+    /// same copy, only the fill's chunk is merged back. A render pass writes both planes.
     #[test]
     fn ycbcr_textures_over_a_surface_s_luma_plane_on_vulkan() {
         use metal2vulkan::metal::resource_word::TextureWord;
 
+        use super::super::copied::{BYTES_CODES, CHUNK};
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::resource::{Library as _, Texture as _};
-        use crate::core::platform::types::MtlSize;
-        use crate::core::platform::values::SamplerDesc;
+        use crate::core::platform::types::{ClearColor, MtlSize};
+        use crate::core::platform::values::{ColorAttachmentSet, SamplerDesc};
+        use crate::rt_platform::PassFields;
         const SAMPLE: &[u8] = include_bytes!("../../../../tests/shaders/compute_sample.metallib");
         /// The surface's rows, of either plane, and its chroma plane's first byte.
         const ROW: u64 = 256;
         const CHROMA_AT: u64 = 2 * ROW;
+        /// A fill between the planes on a two-page copy, in its first 4 KiB chunk.
+        const FILL_AT: u64 = 2048;
         /// Each column's luma code, every row alike, and the chroma plane's one Cb and Cr pair,
         /// of 8 bits and of 10.
         const LUMA: [[u16; 4]; 2] = [[16, 100, 180, 235], [64, 400, 720, 940]];
@@ -5280,8 +5286,8 @@ mod tests {
         let sampler = device.new_sampler_state(&SamplerDesc::default());
         let sampler = sampler.expect("never a raise").expect("a sampler state");
         // `sample_k`'s 8 samples, packed: column 0's left of the texture, then each column's centre
-        // of the middle row.
-        let sampled = |texture: &RtObj<RtTexture>| -> Vec<u32> {
+        // of the middle row. Where asked, fill 64 bytes in the same command buffer.
+        let sampled = |texture: &RtObj<RtTexture>, fill: Option<&RtObj<RtBuffer>>| -> Vec<u32> {
             let out = shared(32);
             let cb = queue.command_buffer(on).expect("never a raise");
             let cb = cb.expect("a command buffer");
@@ -5313,6 +5319,20 @@ mod tests {
             for cmd in cmds {
                 let encoded = encoder.encode(on, cmd);
                 assert_eq!(encoded.map(crate::core::platform::Encoded::go_on), Ok(()));
+            }
+            if let Some(buffer) = fill {
+                let blit = cb.blit_encoder(on).expect("never a raise").expect("a blit");
+                let fill = BlitCmd::FillBuffer {
+                    buffer,
+                    range: NsRange::new(FILL_AT, 64),
+                    value: 0x55,
+                };
+                for cmd in [fill, BlitCmd::EndEncoding] {
+                    assert_eq!(
+                        blit.encode(on, cmd),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
+                }
             }
             assert_eq!(cb.commit(on), Ok(()));
             assert_eq!(cb.wait_until_completed(on), Ok(()));
@@ -5363,12 +5383,12 @@ mod tests {
             };
             (buffer, facts)
         };
-        let over = |pixel_format: u64, (buffer, facts): &(RtObj<RtBuffer>, SurfaceFacts)| {
+        let make = |pf, usage, (buffer, facts): &(RtObj<RtBuffer>, SurfaceFacts)| {
             let desc = platform.texture_descriptor(&TextureDesc {
-                pixel_format,
+                pixel_format: pf,
                 width: 4,
                 height: 2,
-                usage: 0x1,
+                usage,
                 ..TextureDesc::default()
             });
             let at = SurfacePlane {
@@ -5380,6 +5400,7 @@ mod tests {
             };
             (buffer.new_texture_over_surface_plane(on, &desc, at)).expect("never a raise")
         };
+        let over = |pf, held: &(RtObj<RtBuffer>, SurfaceFacts)| make(pf, 0x1, held);
         // Metal's texel of luma code `y` and the chroma pair, packed as `sample_k` packs it: a
         // format of codes red Cr, green Y and blue Cb; a converted one of the range and matrix,
         // each channel `v / 2048`, `v = clamp((L + kb Cb' + kr Cr' + 2048) >> 12, 0, 2048)` of the
@@ -5481,13 +5502,58 @@ mod tests {
             let want: Vec<u32> = [0, 0, 0, 0, 0, 1, 2, 3]
                 .map(|x| texel(pf, ten, LUMA[ten][x], conversion))
                 .to_vec();
-            let got = sampled(&texture);
+            let got = sampled(&texture, None);
             match pf {
                 540 | 542 => assert_eq!(got, want, "{pf}: its codes"),
                 _ => assert!(
                     got.iter().zip(&want).all(|(&g, &w)| within_a_step(g, w)),
                     "{pf}: its texels {got:08x?}, Metal's {want:08x?}"
                 ),
+            }
+
+            // RGB8_420_2P over a copy. A fill keeps this block writable after rt's wrote_block
+            // check. The sample reads both pages but must leave only the fill's chunk to merge
+            // back, even with ShaderWrite in usage, explicit or through Unknown.
+            if pf == 540 {
+                let page = device.facts().page_size;
+                for (usage, answer) in [(0x7, 0x7), (0, 0x17)] {
+                    let c = over_a_copy(&device, false);
+                    let facts = SurfaceFacts {
+                        chroma_offset: page,
+                        ..held.1
+                    };
+                    let copy = (c.buffer.clone_ref(), facts);
+                    let texture = make(pf, usage, &copy).expect("both planes over a copy");
+                    assert_eq!(texture.usage(), answer);
+                    let chroma = c.pages.wrapping_add(page);
+                    // SAFETY: the first four bytes of the test's second page, before the GPU uses it.
+                    unsafe { chroma.as_ptr::<u8>().write_bytes(0x44, 4) };
+                    let compared = || counted(BYTES_CODES[0]);
+                    let before = compared();
+                    assert_eq!(sampled(&texture, Some(&c.buffer)), [0xff44_1144; 8]);
+                    assert_eq!(read(c.pages.wrapping_add(FILL_AT), 64), [0x55; 64]);
+                    assert_eq!(compared() - before, 2 * page + CHUNK.to_u64());
+
+                    // A pass into that same texture still writes both planes.
+                    let pass = RtObj::new(PassFields::default());
+                    let clear = ColorAttachmentSet {
+                        texture: Some(Some(&texture)),
+                        load_action: Some(2),
+                        store_action: Some(1),
+                        clear_color: Some(ClearColor {
+                            red: 1.0,
+                            alpha: 1.0,
+                            ..ClearColor::default()
+                        }),
+                        ..ColorAttachmentSet::default()
+                    };
+                    assert_eq!(pass.set_color_attachment(on, 0, &clear), Ok(()));
+                    render_and_wait_of(&queue, None, &pass, vec![]);
+                    assert_eq!(read(c.pages, 4), [0; 4]);
+                    assert_eq!(read(c.pages.wrapping_add(ROW), 4), [0; 4]);
+                    assert_eq!(read(chroma, 4), [0, 0xff, 0, 0xff]);
+                    assert_eq!(read(c.pages.wrapping_add(FILL_AT), 64), [0x55; 64]);
+                }
             }
         }
 

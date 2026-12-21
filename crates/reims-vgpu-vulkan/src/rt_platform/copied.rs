@@ -32,9 +32,10 @@
 //!   holds it from its make, so a use costs one check; a command buffer that uses no copy syncs
 //!   none. Each use notes whether it can write the copy: a buffer bound to a shader's slot, a
 //!   blit's destination or fill, an attachment, a visibility result buffer, a heap, a texture of
-//!   shader-write or atomic usage bound to a shader's slot and a resource declared for writing
-//!   can; an index, indirect or tessellation factor buffer, a blit's source, another texture
-//!   bound to a shader's slot and a resource declared for reading alone cannot.
+//!   shader-write or atomic usage bound to a shader's slot (except a YCbCr texture held as
+//!   its planes, `RtTexture::shader_writes`) and a resource declared for writing can. An index,
+//!   indirect or tessellation factor buffer, a blit's source, another texture bound to a
+//!   shader's slot and a resource declared for reading alone cannot.
 //! - **By the bytes each use reaches** ([`Used::buffer_ranges`], [`Used::texture`]): each use of
 //!   a buffer over the copy (the copy's own, a heap's in it, one pinned in it) notes the bytes it
 //!   reaches from the buffer's offset in the copy's block, the copy's first byte being the
