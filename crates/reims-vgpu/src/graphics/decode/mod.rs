@@ -6094,9 +6094,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // TEXTURE_FROM_BUFFER places a texture, and plane 1 where the facts say. A
                 // buffer the host does not hold is a guest protocol error.
                 let mut desc = texture_desc(&m.desc, m.resource_id);
-                if !matches!(self.named(m.buffer_obj_id), Some(ObjHandle::Buffer(_))) {
+                let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
                     return Ok(Err(DecodeError::BadReference));
-                }
+                };
+                let alpha =
+                    surface_shapes::xr10_alpha(&m, &plane).filter(|a| a.end <= buffer.length());
                 let span = self.span_of(m.buffer_obj_id);
                 if let Some((at, _)) = span {
                     self.settle_surface(at);
@@ -6132,8 +6134,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let row_bytes = video::row_bytes(&info, m.desc.width, m.bytes_per_row);
                 // In the per-shape form a texture over a cache is a view of its shape's image
                 // (`surface_shapes`).
-                let shaped =
-                    self.shaped_surface_texture(device, &m, span.map(|(at, _)| at), &info)?;
+                let shaped = self.shaped_surface_texture(
+                    device,
+                    &m,
+                    span.map(|(at, _)| at),
+                    &info,
+                    alpha.is_some(),
+                )?;
                 // Over a device cache laid out at the GPU's pitch the texture lies at the same
                 // byte of the same row of its plane in the cache, its rows at the cache's pitch
                 // (`surface_cache::Repitched`); one past its plane's texels there lies over the
@@ -6222,7 +6229,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         }
                         // Over a cache in the default form, the shape the per-shape form would
                         // make, for its counts alone (`surface_shapes`).
-                        let shadow = made.as_ref().and_then(|_| {
+                        let shadow = made.as_ref().filter(|_| alpha.is_none()).and_then(|_| {
                             self.shadow_surface_shape(&m, span.map(|(at, _)| at), &info)
                         });
                         (made, shadow)
@@ -6274,6 +6281,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                             at.0,
                             at.1.saturating_mul(u64::from(m.desc.height)),
                         );
+                        if let Some(over) = &mut entry.unshaped {
+                            over.alpha = alpha;
+                        }
                         entry.laid_use = laid_use;
                         entry.shape = shape;
                         entry.over_view = matches!(wide, Some((_, true)));
@@ -9011,10 +9021,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         if !(written || (u.writes && !self.laid_blit.get())) {
             return;
         }
-        let noted = (u.block, u.span.clone());
+        // A blit into RGB10A8_2P_XR10 copies only the colour words. A render pass
+        // writes both planes. Shapes between them must see no write.
+        let alpha = u.alpha.as_ref().filter(|_| !self.laid_blit.get());
         let mut encoder = self.encoder_unshaped.borrow_mut();
-        if !encoder.contains(&noted) {
-            encoder.push(noted);
+        for span in std::iter::once(&u.span).chain(alpha) {
+            let noted = (u.block, span.clone());
+            if !encoder.contains(&noted) {
+                encoder.push(noted);
+            }
         }
     }
 

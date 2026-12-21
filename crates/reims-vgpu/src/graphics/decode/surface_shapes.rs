@@ -22,7 +22,9 @@
 //! A texture takes a shape where it is a 2D texture of one level, one slice and one sample in a
 //! colour format of texels ([`shapes::texel_bytes`]) lying wholly inside the cache's buffer; any
 //! other, and one whose image or view the platform does not make, lies over the buffer as in the
-//! default form, counted (`ShapeCounts::unshaped`).
+//! default form, counted (`ShapeCounts::unshaped`). A two-plane XR10 texture that takes
+//! its surface's alpha bytes ([`xr10_alpha`]) lies over that buffer too: a shape's blits
+//! move only colour words. A render into it refreshes shapes over either plane.
 //!
 //! In the default form a texture over a cache lies over its buffer, and holds a reference to the
 //! shape the per-shape form would give it in the cache's shadow, which has no image: the counts
@@ -282,6 +284,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         m: &RgfxTextureFromIOSurface,
         block: Option<u64>,
         info: &PixelFormatInfo,
+        has_alpha_plane: bool,
     ) -> RaiseResult<Option<(P::Texture, ShapeUse)>> {
         let caches = &self.surface_caches;
         let Some(block) = block.filter(|&block| caches.shaped() && caches.has(block)) else {
@@ -294,6 +297,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             });
             Ok(None)
         };
+        if has_alpha_plane {
+            return unshaped(|_| {});
+        }
         let Some(key) = self.surface_shape_key(m, info) else {
             return unshaped(|_| {});
         };
@@ -547,6 +553,34 @@ pub(super) fn move_usage(image_format: u64, usage: u64, formats: &[u64]) -> Opti
     takes(flagged).then_some(flagged)
 }
 
+/// The bytes of plane 1 that a read or a render of a surface's `RGB10A8_2P_XR10` reaches.
+/// Over plane 0 the platform makes both planes over the buffer, an alpha byte a texel
+/// in the second. It takes 0x8 alone as ShaderRead. Storage textures, including those
+/// of Unknown usage, keep their shapes as the runtime refuses them over the buffer.
+pub(super) fn xr10_alpha(
+    m: &RgfxTextureFromIOSurface,
+    plane: &super::SurfacePlane,
+) -> Option<std::ops::Range<u64>> {
+    let usage = u64::from(m.desc.usage);
+    if m.desc.pixel_format != 550
+        || plane.plane != 0
+        || takes_storage(m)
+        || (usage != 8 && usage & PLAIN_USAGE == 0)
+    {
+        return None;
+    }
+    let facts = plane.facts?;
+    let width = u64::from(m.desc.width);
+    let pitch = facts.chroma_bytes_per_row;
+    if facts.plane_count < 2 || width == 0 || pitch < width {
+        return None;
+    }
+    let last = u64::from(m.desc.height.checked_sub(1)?);
+    let start = facts.chroma_offset;
+    let last_row = start.checked_add(pitch.checked_mul(last)?)?;
+    Some(start..last_row.checked_add(width)?)
+}
+
 /// Whether the texture `m` asks takes storage (`shapes`, "The shape"), and so may be written
 /// where it is bound: its usage is Unknown or holds `ShaderWrite` or `ShaderAtomic`.
 fn takes_storage(m: &RgfxTextureFromIOSurface) -> bool {
@@ -731,6 +765,132 @@ mod tests {
     fn texture(r: &mut Rig, obj_id: u64, format: u32, size: (u32, u32)) {
         let message = surface_texture(obj_id, 10, format, size);
         assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+    }
+
+    /// A surface's colour words over buffer 10, with the alpha bytes of its second plane
+    /// where given. Each plane is 32 by 8 texels at a 128-byte pitch.
+    fn xr10(usage: u32, plane: u32, alpha: Option<(u64, u64)>) -> Vec<u8> {
+        use super::super::surface_cache::tests::with_facts;
+        use reims_vgpu_graphics::wire::{
+            RGFX_SURFACE_FACTS_OFFSET, RGFX_YCBCR_MATRIX_NONE, RgfxSurfaceFacts,
+        };
+        use zerocopy::FromBytes as _;
+        let mut message = surface_texture_as(30, 10, 550, (32, 8), (usage, 0));
+        let m = RgfxTextureFromIOSurface::mut_from_bytes(&mut message).unwrap();
+        m.plane = plane;
+        m.offset = u64::from(plane) * 2048;
+        if let Some(at) = alpha {
+            message = with_facts(message, (32, 8), at);
+            let tail = &mut message[RGFX_SURFACE_FACTS_OFFSET as usize..];
+            let facts = RgfxSurfaceFacts::mut_from_bytes(tail).unwrap();
+            facts.surface_pixel_format = u32::from_be_bytes(*b"b3a8");
+            facts.ycbcr_matrix = RGFX_YCBCR_MATRIX_NONE;
+        }
+        message
+    }
+
+    /// The two-plane XR10 texture over plane zero of a surface lies over the buffer itself
+    /// where the platform takes both planes. A shape's blits move the colour words alone.
+    #[test]
+    fn an_xr10_surface_takes_both_planes_where_a_shape_would_keep_only_colour() {
+        let both = Some((2048, 128));
+        for (usage, plane, alpha, over) in [
+            (1, 0, both, true),
+            (4, 0, both, true),
+            (5, 0, both, true),
+            (8, 0, both, true),
+            (0x15, 0, both, true),
+            (0x10005, 0, both, true),
+            (0, 0, both, false),
+            (2, 0, both, false),
+            (3, 0, both, false),
+            (7, 0, both, false),
+            (0x25, 0, both, false),
+            (5, 1, both, false),
+            (5, 0, None, false),
+            (5, 0, Some((2048, 16)), false),
+            (5, 0, Some((1 << 30, 128)), false),
+            (5, 0, Some((u64::MAX - 1, 128)), false),
+            (5, 0, Some((2048, u64::MAX)), false),
+        ] {
+            let (mut r, made) = shaped_made();
+            let mark = r.p.call_log().mark();
+            let message = xr10(usage, plane, alpha);
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+            let calls = r.p.call_log().since(mark);
+            let label = (usage, plane, alpha);
+            assert_eq!(made.lock().is_empty(), over, "{label:?}");
+            assert_eq!(!surface_textures(&calls).is_empty(), over, "{label:?}");
+        }
+    }
+
+    /// A clear of the two-plane texture reaches the colour and alpha shapes at the end of
+    /// the encoder, leaving an image in the gap between the two alone. A blit moves only
+    /// colour words.
+    #[test]
+    fn an_xr10_surface_clear_reaches_both_planes_and_a_blit_only_the_first() {
+        use super::super::surface_cache::tests::encoder_begin;
+        use reims_vgpu_graphics::ops::{
+            RGFX_OP_ENCODER_BEGIN_RENDER, RgfxRenderPassColorAttachment, RgfxRenderPassDesc,
+        };
+        use zerocopy::{FromBytes as _, IntoBytes as _};
+
+        let mut r = shaped();
+        let cache = cache_id(&r);
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &xr10(5, 0, Some((2048, 128))))
+                .unwrap(),
+            Ok(())
+        );
+        let colour = texture_image(&mut r, 21, 80, (32, 8));
+        let mut at = |id, offset, plane| {
+            let mut message = surface_texture_as(id, 10, 10, (32, 8), (1, 0));
+            let m = RgfxTextureFromIOSurface::mut_from_bytes(&mut message).unwrap();
+            m.offset = offset;
+            m.plane = plane;
+            let mark = r.p.call_log().mark();
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+            views(&r.p.call_log().since(mark))[0].0
+        };
+        let gap = at(22, 1024, 0);
+        let alpha = at(23, 2048, 1);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let pass = RgfxRenderPassDesc {
+            color_count: 1,
+            ..RgfxRenderPassDesc::default()
+        };
+        let attachment = RgfxRenderPassColorAttachment {
+            texture_obj_id: 30,
+            load_action: 2,  // Clear
+            store_action: 1, // Store
+            clear_color_bits: [0, 0, 0, 0.25f64.to_bits()],
+            ..RgfxRenderPassColorAttachment::default()
+        };
+        let mut body = pass.as_bytes().to_vec();
+        body.extend_from_slice(attachment.as_bytes());
+        let message = encoder_begin(0x101, true, (RGFX_OP_ENCODER_BEGIN_RENDER, &body), &[]);
+        let refreshed = |calls: &[Call]| {
+            let mut list: Vec<_> = fills(calls)
+                .into_iter()
+                .filter(|f| [colour, gap, alpha].contains(&f.2))
+                .collect();
+            list.sort_unstable();
+            list
+        };
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        assert_eq!(
+            refreshed(&r.p.call_log().since(mark)),
+            [(cache, 0, colour), (cache, 2048, alpha)]
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x102, 30, (32, 8));
+        assert_eq!(refreshed(&r.p.call_log().since(mark)), [(cache, 0, colour)]);
     }
 
     /// [`texture`], and the image of its shape, which its view is of.
