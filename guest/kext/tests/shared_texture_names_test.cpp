@@ -1,7 +1,8 @@
 // The native test of RgfxSharedTextureNames.hpp: a token names one texture, its name is taken by
 // an import only once the device took it, the table refuses an export past its stated maximum and
 // counts it, a token's name goes once nothing but the kext holds it and never while a client or a
-// port does, and the messages the kext builds are the wire's.
+// port does, a token whose client went before its export ended is looked at all the same, and the
+// messages the kext builds are the wire's.
 #include "RgfxSharedTextureNames.hpp"
 
 #include <cstdio>
@@ -89,6 +90,21 @@ int main()
 	          gone.surface == &surfaceA && gone.cache == &cacheA,
 	      "nothing but the kext holds it: its name goes with its references");
 	check(t.count == 0 && rgfxShtexNameOf(t, 7) == 0, "an import finds no name of it");
+
+	// An export whose task's client went before its device cache was there to hear of it: the
+	// export's end, reading no client once the entry is in the table, marks it as op 5 would
+	// (RgfxSharedTextures.cpp, endExport), and the sweep lets it go once nothing but the kext holds
+	// it; a client still there leaves it unmarked, for its own going's op 5.
+	check(rgfxShtexBegin(t, 9, &surfaceB) == kRgfxShtexBegun, "an export begins");
+	check(rgfxShtexEnd(t, 9, 43, &cacheA, &gone) && gone.surface == nullptr, "and is named");
+	check(!rgfxShtexClientGone(t, &cacheA, 1) && !t.entries[0].look,
+	      "the end reads a client: not marked");
+	check(rgfxShtexClientGone(t, &cacheA, 0) && t.entries[0].look,
+	      "the end reads no client: marked");
+	check(rgfxShtexLook(t, 0, 0, kRgfxShtexKextRefs, &gone) && gone.name == 43 &&
+	          gone.surface == &surfaceB && gone.cache == &cacheA,
+	      "the sweep lets its name go");
+	check(t.count == 0, "nothing left of it");
 
 	// The stated maximum: the next export past it is refused and counted.
 	for (uint32_t i = 0; i < kRgfxSharedTextureNamesMax; i++)

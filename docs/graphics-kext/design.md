@@ -7635,7 +7635,10 @@ said):
   mach port or an XPC object carrying it, each counted in the surface's
   references. Once nothing does, no process can reach the token again, and
   the kext posts `SHARED_TEXTURE_UNNAME`. A token whose clients all went while
-  a port carried it is looked at again at each later export. The storage goes
+  a port carried it is looked at again at each later export. An export that
+  ends with no client of its token left (the exporter's went before the device
+  cache was there to tell the kext) looks at it as that client's going would
+  have, so its name goes as the token's last holder does. The storage goes
   once its last view and its last name have, so a handle in flight opens the
   texture after its creator is gone, as Metal's does. At the device's stop the
   kext forgets every name, which the host forgot at its reset.

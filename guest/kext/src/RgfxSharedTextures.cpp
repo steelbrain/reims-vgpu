@@ -254,7 +254,11 @@ IOReturn beginExport(TokenNames &n, RgfxAccelerator *accel, task_t task, uint32_
 // client of the token goes, made out of every lock of the kext's, and the entry keeps both; else,
 // or where no cache could be made, the entry goes and the export is refused, and a name posted
 // and not kept is let go of behind the post (its answer lost to the thread's abort, or its cache
-// not made), so the device holds nothing of it. The export's answer.
+// not made), so the device holds nothing of it. A kept entry whose token has no client left once
+// it is in the table is marked to be looked at, as op 5 would have it: a client that went before
+// the cache was there, or before the entry named the cache, told the kext nothing (IOSurface
+// counts a client out before it calls op 5, and op 5 takes the table's lock). The export's
+// answer.
 IOReturn endExport(TokenNames &n, RgfxAccelerator *accel, OSObject *surface, uint32_t surfaceId,
                    UInt64 name, IOReturn r, bool posted, UInt32 *status)
 {
@@ -266,7 +270,13 @@ IOReturn endExport(TokenNames &n, RgfxAccelerator *accel, OSObject *surface, uin
 	RgfxShtexEntry gone;
 	IOLockLock(n.lock);
 	rgfxShtexEnd(n.table, surfaceId, cache ? name : 0, cache, &gone);
+	// IOSurface's getter under the lock, as tokenControl reads it: it loads a field and takes no
+	// lock, and the entry's reference keeps the surface.
+	const int32_t clients = rgfxIOSurfaceClientCount(static_cast<const OSObject *>(surface));
+	const bool look = cache && rgfxShtexClientGone(n.table, cache, clients);
 	IOLockUnlock(n.lock);
+	if (look)
+		thread_call_enter(n.sweep);
 	if (named && !cache) {
 		// No cache to watch the token by, so nothing would let go of the name: refused.
 		if (rgfxFirstCalls(&n.uncached, 0, 1))
