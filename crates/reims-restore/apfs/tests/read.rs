@@ -174,6 +174,30 @@ impl Source for Counting {
     }
 }
 
+/// A source whose 4 KiB pages at `pages` (their offsets) read as zeros.
+struct Zeroed {
+    inner: Arc<dyn Source>,
+    pages: Vec<u64>,
+}
+
+impl Source for Zeroed {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.inner.read_at(off, buf)?;
+        let end = off + buf.len() as u64;
+        for &p in &self.pages {
+            let (s, e) = (p.max(off), (p + PAGE).min(end));
+            if s < e {
+                buf[(s - off) as usize..(e - off) as usize].fill(0);
+            }
+        }
+        Ok(())
+    }
+
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+}
+
 /// A sealed set is the same whichever number of threads hash its files: its records, the
 /// `file_info` hashes among them, and so its root hash, on one thread and on several, over a
 /// volume of thousands of files and every compressed layout.
@@ -206,6 +230,64 @@ fn a_sealed_set_is_the_same_on_one_thread_and_on_several() {
             "the records on {workers} threads differ from those on one"
         );
         assert_eq!(reims_apfs::seal::build(&many.records, 0).root_hash, root);
+    }
+}
+
+/// Where files fail, a sealed set's error is the first failing file's in the reading order,
+/// whichever number of threads hash the files. Two compressed files whose resource forks no
+/// longer decode, one early in that order and one late, give the early one's error on one thread
+/// and on several, though on several the late one can fail first.
+#[test]
+fn a_failing_seal_gives_its_first_failing_files_error_on_one_thread_and_on_several() {
+    use reims_apfs::canon::sealed_set_on;
+    use reims_apfs::file::Entry;
+    let image = container();
+    let c0 = open(source(image.clone())).unwrap();
+    let v0 = c0.system_volume().unwrap();
+    // The reading order: by the first block of a file's data stream (a compressed file's has
+    // none), then by its inode number.
+    let order = |e: &Entry| {
+        let at = v0.extents(e).unwrap().iter().find_map(|x| x.offset);
+        (at.unwrap_or(u64::MAX), e.id)
+    };
+    let mut pair: Vec<Entry> = ["/c/stored-fork", "/c/lzvn-raw-fork"]
+        .iter()
+        .map(|p| v0.lookup(p).unwrap())
+        .collect();
+    pair.sort_by_key(order);
+    // Each one's resource fork with its first page, its chunk table among it, read as zeros.
+    let pages: Vec<u64> = pair
+        .iter()
+        .map(|e| {
+            let fork = v0
+                .xattr(e, reims_apfs::decmpfs::RESOURCE_FORK)
+                .unwrap()
+                .unwrap();
+            let head = &fork[..fork.len().min(PAGE as usize)];
+            let at: Vec<u64> = image
+                .pages
+                .iter()
+                .filter(|(_, p)| p.starts_with(head))
+                .map(|(&n, _)| n * PAGE)
+                .collect();
+            assert_eq!(at.len(), 1, "the fork of {} found {} times", e.id, at.len());
+            at[0]
+        })
+        .collect();
+    let c = open(Arc::new(Zeroed {
+        inner: source(image),
+        pages,
+    }))
+    .unwrap();
+    let v = c.system_volume().unwrap();
+    let early = v.read(&pair[0]).unwrap_err().to_string();
+    let late = v.read(&pair[1]).unwrap_err().to_string();
+    assert_ne!(early, late);
+    for workers in [1, 2, 8] {
+        match sealed_set_on(&v, 0, &|| false, workers) {
+            Ok(_) => panic!("a seal of two files that do not decode made its set on {workers}"),
+            Err(e) => assert_eq!(e.to_string(), early, "on {workers} threads"),
+        }
     }
 }
 
