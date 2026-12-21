@@ -1322,6 +1322,28 @@ mod tests {
         assert!(pool.submit(of, job).is_ok());
     }
 
+    /// Holds `pool`'s one thread in a library make of context 9's, which notes its start as
+    /// `held` and runs until the sender answered sends or goes: the compiles handed over
+    /// meanwhile all wait as the thread takes its next, which a shut gate cannot make sure of,
+    /// as a thread takes its compile before it passes the gate.
+    fn occupy(pool: &CompilePool, starts: &Starts) -> mpsc::Sender<()> {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let starts = Arc::clone(starts);
+        let job: CompileJob = Box::new(move || {
+            starts.lock().push("held".to_owned());
+            let _ = entered_tx.send(());
+            let _ = go_rx.recv();
+        });
+        assert!(
+            pool.submit(CompileOf::new(CompileKind::Library, obj(9, 0)), job)
+                .is_ok()
+        );
+        let entered = entered_rx.recv_timeout(Duration::from_secs(10));
+        assert!(entered.is_ok(), "the held compile did not start");
+        go_tx
+    }
+
     /// Waits until `n` compiles have started.
     fn started(starts: &Starts, n: usize) -> Vec<String> {
         let mut now = Vec::new();
@@ -1710,7 +1732,7 @@ mod tests {
     fn pipeline_replies_preempt_queued_finishes() {
         let pool = pool(1);
         let starts = Starts::default();
-        pool.hold();
+        let go = occupy(&pool, &starts);
         compile(
             &pool,
             &starts,
@@ -1727,8 +1749,8 @@ mod tests {
             "reply.2",
             Duration::ZERO,
         );
-        pool.release();
-        assert_eq!(started(&starts, 2), ["reply.2", "finish.1"]);
+        drop(go);
+        assert_eq!(started(&starts, 3), ["held", "reply.2", "finish.1"]);
         pool.wait_idle();
     }
 
@@ -1779,7 +1801,7 @@ mod tests {
     fn promoted_finish_preempts_queued_pipeline_creates() {
         let pool = pool(1);
         let starts = Starts::default();
-        pool.hold();
+        let go = occupy(&pool, &starts);
         compile(
             &pool,
             &starts,
@@ -1797,8 +1819,8 @@ mod tests {
             Duration::ZERO,
         );
         pool.prioritize(&[obj(1, 1)]);
-        pool.release();
-        assert_eq!(started(&starts, 2), ["finish.1", "reply.2"]);
+        drop(go);
+        assert_eq!(started(&starts, 3), ["held", "finish.1", "reply.2"]);
         pool.wait_idle();
     }
 
