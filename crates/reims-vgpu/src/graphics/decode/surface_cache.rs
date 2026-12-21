@@ -2596,6 +2596,20 @@ impl Drop for CopyWorkerGuard<'_> {
     }
 }
 
+/// Held by [`CopyPool::dispatch`] while its workers may use its job: dropped, it waits until
+/// every worker that claimed the job is done with it.
+struct DispatchWait<'a>(&'a CopyPoolShared);
+
+impl Drop for DispatchWait<'_> {
+    fn drop(&mut self) {
+        let mut g = self.0.state.lock();
+        while g.remaining > 0 {
+            self.0.done.wait(&mut g);
+        }
+        g.job = None;
+    }
+}
+
 /// Lazily spawned persistent worker pool for [`CopiedPages::copy`], avoiding per-copy OS thread
 /// creation/join overhead (which exceeds copy time for 512 KiB–2 MiB transfers).
 struct CopyPool {
@@ -2665,6 +2679,9 @@ impl CopyPool {
                 }
             }
         }
+        // The workers read `job`'s slices and `next` until `remaining` is zero: `wait` waits
+        // for that however this frame is left, the unwind of a panic in `exec_chunk` among them.
+        let wait = DispatchWait(&self.shared);
         // Caller executes chunk 0 and helps drain any remaining chunks.
         exec_chunk(0);
         loop {
@@ -2674,11 +2691,7 @@ impl CopyPool {
             }
             exec_chunk(idx);
         }
-        let mut g = self.shared.state.lock();
-        while g.remaining > 0 {
-            self.shared.done.wait(&mut g);
-        }
-        g.job = None;
+        drop(wait);
         true
     }
 
