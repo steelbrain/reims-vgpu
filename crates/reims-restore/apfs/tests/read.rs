@@ -174,9 +174,6 @@ impl Source for Counting {
     }
 }
 
-/// The seal's read of a system volume stops once it is asked to, as a restore's Ctrl-C or
-/// SIGTERM asks: it asks before each file's content and between the pieces of each read, and
-/// once the answer is yes it reads nothing more and fails as interrupted.
 /// A sealed set is the same whichever number of threads hash its files: its records, the
 /// `file_info` hashes among them, and so its root hash, on one thread and on several, over a
 /// volume of thousands of files and every compressed layout.
@@ -212,6 +209,9 @@ fn a_sealed_set_is_the_same_on_one_thread_and_on_several() {
     }
 }
 
+/// The seal's read of a system volume stops once it is asked to, as a restore's Ctrl-C or
+/// SIGTERM asks: it asks before each file's content and between the pieces of each read, and
+/// once the answer is yes it reads nothing more and fails as interrupted.
 #[test]
 fn a_sealed_set_read_stops_when_asked() {
     let stopped = Arc::new(AtomicBool::new(false));
