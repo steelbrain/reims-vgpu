@@ -636,6 +636,12 @@ impl<P: Platform> PresentQueue<P> {
         gone
     }
 
+    /// Holds the presents' lock so a test can check which destroys wait for it.
+    #[cfg(test)]
+    pub(crate) fn hold_state(&self) -> impl Drop + '_ {
+        self.state.lock()
+    }
+
     /// The presents not yet shown, of every display (for the tests).
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {

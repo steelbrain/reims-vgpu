@@ -4948,10 +4948,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 if r#type == RGFX_CMD_OBJECT_DESTROY {
                     let (_, _, obj_id) = message_identity(message);
                     self.pending.cancel(obj_id);
-                    // A queue's destroy: nothing more of it finishes for a present to wait for,
-                    // and no more of its buffers is begun.
-                    self.presents.queue_gone(obj_id);
-                    self.queue_sinks.write().remove(&obj_id);
+                    // Ring 0 ends the queue's service. The queue's thread hands us its destroy
+                    // with its own poster, even where the decoder made no handle for it.
+                    if poster.queue_obj_id() == Some(obj_id) {
+                        self.presents.queue_gone(obj_id);
+                        self.queue_sinks.write().remove(&obj_id);
+                    }
                 }
                 let foreign = foreign_queue(poster, message);
                 // An ICB_WRITE's records and an ICB_SLOTS's slots run on the control ring, ahead
