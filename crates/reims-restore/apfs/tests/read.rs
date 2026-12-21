@@ -177,6 +177,41 @@ impl Source for Counting {
 /// The seal's read of a system volume stops once it is asked to, as a restore's Ctrl-C or
 /// SIGTERM asks: it asks before each file's content and between the pieces of each read, and
 /// once the answer is yes it reads nothing more and fails as interrupted.
+/// A sealed set is the same whichever number of threads hash its files: its records, the
+/// `file_info` hashes among them, and so its root hash, on one thread and on several, over a
+/// volume of thousands of files and every compressed layout.
+#[test]
+fn a_sealed_set_is_the_same_on_one_thread_and_on_several() {
+    use reims_apfs::canon::{SealedSet, sealed_set_on};
+    let c = open(source(container())).unwrap();
+    let v = c.system_volume().unwrap();
+    let set = |workers| sealed_set_on(&v, 0, &|| false, workers).unwrap();
+    let records = |s: &SealedSet| -> Vec<(Vec<u8>, Vec<u8>)> {
+        s.records
+            .iter()
+            .map(|r| (r.key.clone(), r.val.clone()))
+            .collect()
+    };
+    let one = set(1);
+    let hashed: std::collections::BTreeSet<u64> = one
+        .records
+        .iter()
+        .map(|r| reims_apfs::fs::key_header(&r.key))
+        .filter(|&(_, ty)| ty == reims_apfs::ondisk::rec::FILE_INFO)
+        .map(|(id, _)| id)
+        .collect();
+    assert!(hashed.len() > MANY, "{} streams hashed", hashed.len());
+    let root = reims_apfs::seal::build(&one.records, 0).root_hash;
+    for workers in [2, 8] {
+        let many = set(workers);
+        assert!(
+            records(&many) == records(&one),
+            "the records on {workers} threads differ from those on one"
+        );
+        assert_eq!(reims_apfs::seal::build(&many.records, 0).root_hash, root);
+    }
+}
+
 #[test]
 fn a_sealed_set_read_stops_when_asked() {
     let stopped = Arc::new(AtomicBool::new(false));

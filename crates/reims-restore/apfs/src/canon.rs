@@ -266,7 +266,8 @@ const PIECE: usize = 8 << 20;
 /// [`sealed_set`], asking `stop` before each file's content is read and between the pieces of at
 /// most 8 MiB (`PIECE`) each read is made in: once it answers yes, nothing more is read, and the
 /// read fails as interrupted ([`std::io::ErrorKind::Interrupted`]). A restore stops its seal this
-/// way at Ctrl-C or SIGTERM.
+/// way at Ctrl-C or SIGTERM. The files' contents are decoded and hashed on one thread fewer than
+/// the host runs at once, and at least one, while this thread reads them ([`sealed_set_on`]).
 ///
 /// # Errors
 ///
@@ -275,6 +276,35 @@ pub fn sealed_set_until(
     vol: &crate::Volume,
     t: u64,
     stop: &dyn Fn() -> bool,
+) -> crate::Result<SealedSet> {
+    let host = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    sealed_set_on(vol, t, stop, host.saturating_sub(1))
+}
+
+/// The most bytes of file content [`sealed_set_on`] holds at once: the files read and not yet
+/// hashed, a compressed file's decoded content counted with its stored bytes. A file bigger than
+/// this is read once nothing else is held. 512 MiB, the same on every host, bounds what hashing
+/// on several threads adds to a restore's memory over hashing on one, which holds one file and
+/// its decoded content at a time: a restore's peak is to grow by about 1 GiB at most. It holds
+/// thousands of a system volume's files at once (27.3's main container: 256,585 files of
+/// 25.0 GB, about 97 KB each), enough to keep every worker busy while the reading goes on.
+const HASH_BUDGET: u64 = 512 << 20;
+
+/// [`sealed_set_until`], with the files' contents decoded and hashed on `workers` threads (at
+/// least one, and no more than `HASH_BUDGET` holds a piece of 8 MiB for each), while the calling
+/// thread reads them in order and asks `stop` as [`sealed_set_until`] says: `stop` is called on
+/// the calling thread alone, and every read is made there. Each file's records are kept by its
+/// place in that order and joined in it, so the set is the same on any number of threads; where
+/// files fail, the first of them in that order gives the error, as on one thread.
+///
+/// # Errors
+///
+/// As [`sealed_set_until`]'s.
+pub fn sealed_set_on(
+    vol: &crate::Volume,
+    t: u64,
+    stop: &dyn Fn() -> bool,
+    workers: usize,
 ) -> crate::Result<SealedSet> {
     use std::collections::HashMap;
 
@@ -415,48 +445,106 @@ pub fn sealed_set_until(
         files.push((at, oid, i));
     }
     files.sort_unstable();
-    let mut infos: Vec<Record> = Vec::new();
+    // Each file's content is read here, in that order, and decoded and hashed on the workers
+    // (Hashing).
+    let workers = workers.clamp(1, (HASH_BUDGET / PIECE as u64) as usize);
+    let hashing = Hashing::new(files.len());
     let empty = Vec::new();
-    for &(_, oid, i) in &files {
-        if stop() {
-            return Err(stopped());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| hashing.work(bs as usize));
         }
-        let ival = &source[i].1;
-        let xs: Vec<(Vec<u8>, Vec<u8>)> = xattrs
-            .get(&oid)
-            .unwrap_or(&empty)
-            .iter()
-            .map(|&x| source[x].clone())
-            .collect();
-        let inode = fs::Inode::parse(ival).expect("parsed above");
-        let stream = file_stream(oid, ival, &xs, || -> crate::Result<Vec<u8>> {
-            if inode.bsd_flags & crate::decmpfs::UF_COMPRESSED == 0 {
-                let size = inode.dstream().map_or(0, |d| d.size);
-                return read_runs(&runs_of(inode.private_id, size));
+        // The workers end once the reading does, however it ends.
+        let _close = Closing(&hashing);
+        for (n, &(_, oid, i)) in files.iter().enumerate() {
+            if hashing.failed() {
+                return;
             }
-            let attr = |name: &[u8]| {
-                xs.iter()
-                    .find(|(k, _)| fs::xattr_name(k) == name)
-                    .and_then(|(_, v)| fs::parse_xattr(v))
-                    .map(|x| x.1)
-            };
-            let Some(fs::XattrData::Embedded(header)) = attr(crate::decmpfs::XATTR) else {
-                return Err(crate::corrupt(
-                    0,
-                    format!("compressed file {oid} without its header"),
-                ));
-            };
-            let fork = match attr(crate::decmpfs::RESOURCE_FORK) {
-                Some(fs::XattrData::Stream(id, d)) => Some(read_runs(&runs_of(id, d.size))?),
-                Some(fs::XattrData::Embedded(b)) => Some(b),
-                None => None,
-            };
-            crate::decmpfs::decode(&header, fork.as_deref())
-        })?;
-        if let Some((sid, content)) = stream {
-            infos.extend(file_infos(sid, &content, bs as usize));
+            if stop() {
+                hashing.put(n, Err(stopped()));
+                return;
+            }
+            let ival = &source[i].1;
+            let xs: Vec<(Vec<u8>, Vec<u8>)> = xattrs
+                .get(&oid)
+                .unwrap_or(&empty)
+                .iter()
+                .map(|&x| source[x].clone())
+                .collect();
+            let inode = fs::Inode::parse(ival).expect("parsed above");
+            // What the file's job holds (its stored bytes, and a compressed file's decoded
+            // content), taken from the budget before its read; and a compressed file's header
+            // and resource fork, which a worker decodes.
+            let mut need = 0u64;
+            let mut packed: Option<(Vec<u8>, Option<Vec<u8>>)> = None;
+            let stream = file_stream(oid, ival, &xs, || -> crate::Result<Vec<u8>> {
+                if inode.bsd_flags & crate::decmpfs::UF_COMPRESSED == 0 {
+                    let size = inode.dstream().map_or(0, |d| d.size);
+                    need = size;
+                    hashing.reserve(need);
+                    return read_runs(&runs_of(inode.private_id, size));
+                }
+                let attr = |name: &[u8]| {
+                    xs.iter()
+                        .find(|(k, _)| fs::xattr_name(k) == name)
+                        .and_then(|(_, v)| fs::parse_xattr(v))
+                        .map(|x| x.1)
+                };
+                let Some(fs::XattrData::Embedded(header)) = attr(crate::decmpfs::XATTR) else {
+                    return Err(crate::corrupt(
+                        0,
+                        format!("compressed file {oid} without its header"),
+                    ));
+                };
+                let decoded = crate::decmpfs::Header::parse(&header).map_or(0, |h| h.size);
+                let fork = match attr(crate::decmpfs::RESOURCE_FORK) {
+                    Some(fs::XattrData::Stream(id, d)) => {
+                        need = d.size.saturating_add(decoded);
+                        hashing.reserve(need);
+                        Some(read_runs(&runs_of(id, d.size))?)
+                    }
+                    Some(fs::XattrData::Embedded(b)) => {
+                        need = (b.len() as u64).saturating_add(decoded);
+                        hashing.reserve(need);
+                        Some(b)
+                    }
+                    None => {
+                        need = decoded;
+                        hashing.reserve(need);
+                        None
+                    }
+                };
+                packed = Some((header, fork));
+                // Stands for the content, which a worker decodes: what file_stream gives back
+                // is the job's, and an empty content gives no records there either.
+                Ok(vec![0])
+            });
+            match stream {
+                Ok(Some((sid, bytes))) => {
+                    let content = match packed {
+                        Some((header, fork)) => Content::Compressed { header, fork },
+                        None => Content::Plain(bytes),
+                    };
+                    hashing.push(Job {
+                        n,
+                        sid,
+                        need,
+                        content,
+                    });
+                }
+                Ok(None) => {
+                    hashing.release(need);
+                    hashing.put(n, Ok(Vec::new()));
+                }
+                Err(e) => {
+                    hashing.release(need);
+                    hashing.put(n, Err(e));
+                    return;
+                }
+            }
         }
-    }
+    });
+    let infos = hashing.records()?;
 
     // The canonical records, the hashes among them, in key order.
     let mut records: Vec<Record> = Vec::with_capacity(source.len() + infos.len());
@@ -494,4 +582,185 @@ pub fn sealed_set_until(
 fn stopped() -> crate::Error {
     let e = std::io::Error::new(std::io::ErrorKind::Interrupted, "the read was stopped");
     crate::Error::Io(e)
+}
+
+/// One file's content for a worker to hash: its place in the reading order, its stream, and
+/// the bytes it holds of `HASH_BUDGET`.
+struct Job {
+    n: usize,
+    sid: u64,
+    need: u64,
+    content: Content,
+}
+
+/// A file's content as read: an uncompressed file's own, or a compressed file's `decmpfs`
+/// header and resource fork, decoded by the worker.
+enum Content {
+    Plain(Vec<u8>),
+    Compressed {
+        header: Vec<u8>,
+        fork: Option<Vec<u8>>,
+    },
+}
+
+/// The work [`sealed_set_on`] shares with its workers: the jobs read and not yet taken, the
+/// bytes held, and each file's records (or error) by its place in the reading order.
+struct Hashing {
+    state: std::sync::Mutex<HashState>,
+    changed: std::sync::Condvar,
+}
+
+struct HashState {
+    queue: std::collections::VecDeque<Job>,
+    held: u64,
+    closed: bool,
+    failed: bool,
+    out: Vec<Option<crate::Result<Vec<Record>>>>,
+}
+
+impl Hashing {
+    fn new(files: usize) -> Hashing {
+        Hashing {
+            state: std::sync::Mutex::new(HashState {
+                queue: std::collections::VecDeque::new(),
+                held: 0,
+                closed: false,
+                failed: false,
+                out: (0..files).map(|_| None).collect(),
+            }),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Takes `need` bytes of `HASH_BUDGET`, waiting for the workers to give back enough where
+    /// other files are held.
+    fn reserve(&self, need: u64) {
+        let mut st = self.lock();
+        while st.held > 0 && st.held.saturating_add(need) > HASH_BUDGET {
+            st = self
+                .changed
+                .wait(st)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        st.held += need;
+    }
+
+    fn release(&self, need: u64) {
+        let mut st = self.lock();
+        st.held -= need;
+        self.changed.notify_all();
+    }
+
+    fn push(&self, job: Job) {
+        self.lock().queue.push_back(job);
+        self.changed.notify_all();
+    }
+
+    /// File `n`'s records, or why it has none.
+    fn put(&self, n: usize, r: crate::Result<Vec<Record>>) {
+        let mut st = self.lock();
+        st.failed |= r.is_err();
+        st.out[n] = Some(r);
+    }
+
+    fn failed(&self) -> bool {
+        self.lock().failed
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.changed.notify_all();
+    }
+
+    /// A worker: takes jobs until the reading is done and none is left.
+    fn work(&self, block_size: usize) {
+        loop {
+            let job = {
+                let mut st = self.lock();
+                loop {
+                    if let Some(job) = st.queue.pop_front() {
+                        break job;
+                    }
+                    if st.closed {
+                        return;
+                    }
+                    st = self
+                        .changed
+                        .wait(st)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            let mut done = Done {
+                hashing: self,
+                n: job.n,
+                need: job.need,
+                out: None,
+            };
+            done.out = Some(match job.content {
+                Content::Plain(c) => Ok(file_infos(job.sid, &c, block_size)),
+                Content::Compressed { header, fork } => {
+                    crate::decmpfs::decode(&header, fork.as_deref())
+                        .map(|c| file_infos(job.sid, &c, block_size))
+                }
+            });
+        }
+    }
+
+    /// Each file's records in the reading order, or the error of the first file in it that
+    /// failed: once every worker has ended, every file before the one the reading ended at has
+    /// its answer.
+    fn records(self) -> crate::Result<Vec<Record>> {
+        let st = self
+            .state
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut infos = Vec::new();
+        for out in st.out {
+            match out {
+                Some(Ok(r)) => infos.extend(r),
+                Some(Err(e)) => return Err(e),
+                None => break,
+            }
+        }
+        Ok(infos)
+    }
+}
+
+/// A job's end, also where its worker panics: its bytes given back, and its answer kept (a
+/// panic's is none, which ends the reading as a failure does).
+struct Done<'a> {
+    hashing: &'a Hashing,
+    n: usize,
+    need: u64,
+    out: Option<crate::Result<Vec<Record>>>,
+}
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        let mut st = self.hashing.lock();
+        st.held -= self.need;
+        match self.out.take() {
+            Some(r) => {
+                st.failed |= r.is_err();
+                st.out[self.n] = Some(r);
+            }
+            None => st.failed = true,
+        }
+        self.hashing.changed.notify_all();
+    }
+}
+
+/// Closes the reading when it is dropped, however the reading ends.
+struct Closing<'a>(&'a Hashing);
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
