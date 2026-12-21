@@ -23,8 +23,9 @@
 //! names a library another context is still making waits for it on its thread, and that library
 //! has then always been taken by a thread already. A command buffer's dispatches made ahead of its
 //! walk ([`super::decode::prepass`]) go after both, one make a compile, on every thread of the
-//! pool's but one at once (one at the least), so one thread is left to the creates where the pool
-//! has two or more; they do not count among a context's compiles running, and those no thread
+//! pool's but one at once where it has 4 threads or fewer and but two where it has more (one at
+//! the least, [`prepass_limit`]), so a thread or two is left to the creates where the pool has two
+//! or more; they do not count among a context's compiles running, and those no thread
 //! took by the walk's first dispatch are made on the walk's thread (`decode::prepass`, "The walk
 //! makes the rest"). Each compile's wait and run time is logged at debug
 //! (`reims_vgpu::graphics::compile`), and, in the profiling trace
@@ -416,8 +417,9 @@ struct PoolState {
     turns: VecDeque<u32>,
     /// The compiles each context has running, its pre-passes' not among them.
     running: HashMap<u32, usize>,
-    /// The pre-passes' makes running, and the most that run at once: one thread fewer than the
-    /// pool's, one at the least.
+    /// The pre-passes' makes running, and the most that run at once ([`prepass_limit`]): one
+    /// thread fewer than the pool's where it has 4 threads or fewer, two fewer where it has 5 or
+    /// more, one at the least.
     prepasses_running: usize,
     prepasses_most: usize,
     /// The context that owns the scanout, whose compiles go first.
@@ -571,9 +573,11 @@ pub(crate) struct CompilePool {
 }
 
 impl CompilePool {
-    /// A pool of one thread per core the host offers, two at the least and [`MAX_THREADS`] at
-    /// the most. A thread the host refuses is not started; with none, compiles run where they
-    /// are handed over. `now` reads the platform's monotonic clock.
+    /// A pool sized by the cores the host offers ([`compile_pool_threads`]): one thread per core
+    /// on 4 cores or fewer, two at the least; 4 on 5 to 7 cores; and 3 fewer than the cores on 8
+    /// or more, [`MAX_THREADS`] at the most, so 5 to 8. A thread the host refuses is not started;
+    /// with none, compiles run where they are handed over. `now` reads the platform's monotonic
+    /// clock.
     pub(crate) fn new(now: Now) -> CompilePool {
         let cores = std::thread::available_parallelism().map_or(MIN_THREADS, |n| n.get());
         CompilePool::with_threads(compile_pool_threads(cores), now)
