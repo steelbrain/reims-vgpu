@@ -3589,8 +3589,9 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// `rt-over-copies-<cause>`, `super::device`): on the RTX 2080 and 3090 (NVIDIA 620.70.06),
 /// whose linear images render neither plane's format, both planes of a render target are copied
 /// (metal2vulkan's README, measured). rt refuses shader-write usage, Metal's unknown usage among
-/// it, as its gap `TextureOverBuffer` (`rt-refused-gap`), and a view of the texture that shaders
-/// read or a pass renders as its gap `TextureView` of `SecondPlane`. Its sRGB twin,
+/// it, as its gap `TextureOverBuffer` (`rt-refused-gap`), and a view of the texture in another
+/// pixel format that shaders read or a pass renders as its gap `TextureView` of `SecondPlane`; a
+/// view in its own format takes both planes (metal2vulkan 37fb6b7e91). Its sRGB twin,
 /// `RGB10A8_2P_XR10_sRGB` (551), is `None`: rt holds that format raw and makes no texture of it
 /// (its `TextureFormat` gap), so it stays unbuilt.
 ///
