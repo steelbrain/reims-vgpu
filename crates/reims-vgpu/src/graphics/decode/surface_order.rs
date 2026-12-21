@@ -1023,7 +1023,7 @@ impl<P: Platform> SurfaceOrder<P> {
         waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
     ) -> Vec<(Arc<Marks>, u64)> {
         let mut after: Vec<(Arc<Marks>, u64)> = Vec::new();
-        for (marks, s) in self.commit_named(queue, waits) {
+        for (marks, s) in self.commit_named(queue, waits, commit_order::Until::Committed) {
             match after.iter_mut().find(|(m, _)| Arc::ptr_eq(m, marks)) {
                 Some((_, v)) => *v = (*v).max(s),
                 None => after.push((Arc::clone(marks), s)),
@@ -1040,18 +1040,20 @@ impl<P: Platform> SurfaceOrder<P> {
         queue: u64,
         waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
     ) -> bool {
-        (self.commit_named(queue, waits))
+        // A buffer may begin while we read its ring. Look again for those left.
+        (self.commit_named(queue, waits, commit_order::Until::Begun))
             .all(|(marks, s)| marks.commit.reached(s, commit_order::Until::Begun))
     }
 
     /// The queues and seqnos of `waits` a buffer of queue `queue` that holds `COMMIT_ORDER` is
     /// committed after: all but the buffer's own queue, a queue of another context, a queue the
     /// host does not hold or holds ended, a seqno past every one the queue's ring has published,
-    /// and one its mark has reached.
+    /// and one whose mark has reached `until`.
     fn commit_named(
         &self,
         queue: u64,
         waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
+        until: commit_order::Until,
     ) -> impl Iterator<Item = (&Arc<Marks>, u64)> {
         let context = queue >> RGFX_CONTEXT_OBJ_ID_SHIFT;
         waits.filter_map(move |w| {
@@ -1060,12 +1062,7 @@ impl<P: Platform> SurfaceOrder<P> {
                 return None;
             }
             let named = self.queues.get(&q)?;
-            if named.ended
-                || named
-                    .marks
-                    .commit
-                    .reached(s, commit_order::Until::Committed)
-            {
+            if named.ended || named.marks.commit.reached(s, until) {
                 return None;
             }
             if let Some(published) = named.published.as_ref()
@@ -2122,6 +2119,75 @@ mod tests {
         let c = r.dec.shared.surface_order.lock().counts();
         assert_eq!((c.released, c.reset_released), (1, 1));
         r.p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// A doorbell can see that the buffer named has begun without reading its ring.
+    /// The take still has to wait for its commit.
+    #[test]
+    fn a_doorbell_checks_a_begun_buffer_without_reading_its_ring() {
+        let r = rig();
+        let mut order = r.dec.shared.surface_order.lock();
+        let marks = order.marks(A);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&reads);
+        order.queue_made(
+            A,
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                Some(5)
+            }),
+        );
+        let waits = || {
+            std::iter::once(RgfxSurfaceOrderWait {
+                queue_obj_id: A,
+                seqno: 5,
+            })
+        };
+        marks.commit.begin(5);
+        assert!(order.commit_begun(A + 1, waits()));
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        let after = order.commit_after(A + 1, waits());
+        assert_eq!(after.len(), 1);
+        assert!(Arc::ptr_eq(&after[0].0, &marks));
+        assert_eq!(after[0].1, 5);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+
+        marks.commit.raise(5);
+        assert!(order.commit_begun(A + 1, waits()));
+        assert!(order.commit_after(A + 1, waits()).is_empty());
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+    }
+
+    /// The buffer may begin while the doorbell reads its ring. It may answer then,
+    /// but a later buffer on the ring still holds the answer.
+    #[test]
+    fn a_doorbell_sees_a_begin_during_its_ring_read() {
+        let r = rig();
+        let mut order = r.dec.shared.surface_order.lock();
+        let marks = order.marks(A);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&reads);
+        order.queue_made(
+            A,
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                marks.commit.begin(5);
+                Some(6)
+            }),
+        );
+        let wait = |seqno| RgfxSurfaceOrderWait {
+            queue_obj_id: A,
+            seqno,
+        };
+        assert!(order.commit_begun(A + 1, [wait(5)].into_iter()));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert!(!order.commit_begun(A + 1, [wait(5), wait(6)].into_iter()));
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+        assert!(
+            order.commit_begun(A + 1, [wait(7)].into_iter()),
+            "unpublished"
+        );
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
     }
 
     /// A buffer a doorbell's thread would answer is submitted at its take only where it waits
