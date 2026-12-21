@@ -12564,8 +12564,10 @@ impl<P: Platform> Caches<P> {
                 reserve_unlocked(&mut state, device, vec![(block, lens, first)]);
             }
             self.wait_unmade(&mut state, &[block]);
-        } else if !self.reserve_shape_fill(&mut state, device, block) {
-            return Ok(None);
+        } else {
+            // A block named again over other pages meanwhile has another cache, which the look
+            // below fills where it needs it.
+            self.reserve_shape_fill(&mut state, device, block);
         }
         if !state.needs_fill_at(block, generation) {
             return Ok(None);
@@ -24703,7 +24705,8 @@ pub(super) mod tests {
 
     /// A block named again over other pages while a present's shape fill or a placed
     /// shape's first fill makes its pieces takes neither the fill nor its pieces. The
-    /// new cache takes the platform's own image, still owing its fill.
+    /// new cache takes the platform's own image, still owing its fill; the present looks at
+    /// the new cache again and fills it, as it holds no generation the present shows.
     #[test]
     fn a_shape_fill_whose_cache_went_while_its_pieces_were_made_gives_them_back() {
         use reims_vgpu_vulkan::core::testkit::Step;
@@ -24719,6 +24722,7 @@ pub(super) mod tests {
             let other = r.ram.host_addr(RAM + 3 * r.page).unwrap();
             let at = other.addr().to_u64();
             let runs = std::iter::once(at..at + length).collect();
+            let mut filled = None;
             std::thread::scope(|scope| {
                 let naming = scope.spawn(|| {
                     let free = made.reached(std::time::Duration::from_secs(5))
@@ -24733,7 +24737,8 @@ pub(super) mod tests {
                     assert!(named, "named again while the make was held");
                 });
                 if shape.is_some() {
-                    assert!(caches.fill_now(&r.device, BLOCK, 2).unwrap().is_none());
+                    filled = caches.fill_now(&r.device, BLOCK, 2).unwrap();
+                    assert!(filled.is_some(), "the new cache's fill");
                 } else {
                     let (reference, _) = whole_shape(&r).expect("the new cache's shape");
                     let st = caches.lock();
@@ -24746,7 +24751,13 @@ pub(super) mod tests {
                 }
                 naming.join().unwrap();
             });
-            assert!(events(&r.p.call_log().since(mark), SIGNAL).is_empty());
+            assert_eq!(
+                events(&r.p.call_log().since(mark), SIGNAL).len(),
+                usize::from(filled.is_some()),
+                "the new cache's fill alone"
+            );
+            complete_staged(&r);
+            assert!(filled.is_none_or(|w| w.done()));
             shape_spares_back(&r);
         }
     }
