@@ -791,9 +791,28 @@ mod tests {
 
     /// The two-plane XR10 texture over plane zero of a surface lies over the buffer itself
     /// where the platform takes both planes. A shape's blits move the colour words alone.
+    /// The platform is asked plane 0 with the surface's facts, which give it plane 1, the
+    /// alpha bytes, at 2048 with a 128-byte pitch: a texture over plane 0 alone fails it.
     #[test]
     fn an_xr10_surface_takes_both_planes_where_a_shape_would_keep_only_colour() {
+        use reims_vgpu_vulkan::core::platform::values::SurfaceFacts;
         let both = Some((2048, 128));
+        // Plane 0 at 0, rows 128 apart, of a surface with planes, its alpha plane given.
+        let asked = vec![
+            Arg::U64(0),
+            Arg::U64(0),
+            Arg::U64(128),
+            Arg::Bool(true),
+            Arg::val(&Some(SurfaceFacts {
+                pixel_format: u32::from_be_bytes(*b"b3a8"),
+                plane_count: 2,
+                width: 32,
+                height: 8,
+                chroma_offset: 2048,
+                chroma_bytes_per_row: 128,
+                ycbcr_matrix: None,
+            })),
+        ];
         for (usage, plane, alpha, over) in [
             (1, 0, both, true),
             (4, 0, both, true),
@@ -821,6 +840,13 @@ mod tests {
             let label = (usage, plane, alpha);
             assert_eq!(made.lock().is_empty(), over, "{label:?}");
             assert_eq!(!surface_textures(&calls).is_empty(), over, "{label:?}");
+            if over {
+                let asked_of: Vec<_> = (calls.iter())
+                    .filter(|c| c.sel == "newTextureWithDescriptor:iosurface:plane:")
+                    .map(|c| c.args[1..].to_vec())
+                    .collect();
+                assert_eq!(asked_of, [asked.clone()], "{label:?}");
+            }
         }
     }
 
