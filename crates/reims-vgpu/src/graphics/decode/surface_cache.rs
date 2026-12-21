@@ -362,7 +362,7 @@
 //!   event: an event of its own stands for it, which the host sets once the last round's bytes
 //!   are in the pages, and which a use of the cache after it waits for, a fill or a copy out of
 //!   it on the transfer queue among them ([`OutCopy`]). A use's
-//!   fill, at once or deferred, a present's fill, a download's
+//!   fill, at once or deferred, a present's fill, a placed shape's first fill, a download's
 //!   copy out and a release's find their pieces made ahead: where the idle kept pieces and the
 //!   pieces reserved for the block lack some a copy of all of the bytes it may move would take
 //!   ([`SurfaceCaches::lacking`]), the kept pieces that serve it are taken into the block's
@@ -5117,6 +5117,25 @@ impl<P: Platform> SurfaceCaches<P> {
             && !self.fill_deferred(block)
     }
 
+    /// Whether the use `u` asks a fill of its block's shapes alone: one owes a fill, or a
+    /// dirty shape must be written back first for video or a texture over the buffer itself.
+    fn fills_shapes(
+        &self,
+        u: &RgfxOpSurfaceUse,
+        video: bool,
+        decoded: Option<&[PagesPlane; 2]>,
+        encoded: bool,
+    ) -> bool {
+        let block = u.block_offset;
+        self.owes_shape_fill(block)
+            || (video
+                && !self.decodes_into_surface(block, decoded)
+                && self.writes_back_first(block)
+                && !self
+                    .encodes_read_planes(block, encoded && u.flags & RGFX_SURFACE_USE_WRITES == 0))
+            || (self.unshaped_live(block) && self.writes_back_first(block))
+    }
+
     /// Whether the use `u` fills its block's cache from its pages as its command buffer begins,
     /// at once or deferred ([`Self::before_one`]): [`Self::fills_at`] its generation, or the use
     /// asks a refill that is made.
@@ -5258,15 +5277,7 @@ impl<P: Platform> SurfaceCaches<P> {
             } else {
                 filled = self.fill(device, block, u.cpu_gen).map(|_| ());
             }
-        } else if self.owes_shape_fill(block)
-            || (video
-                && !self.decodes_into_surface(block, decoded)
-                && self.writes_back_first(block)
-                && !self
-                    .encodes_read_planes(block, encoded && u.flags & RGFX_SURFACE_USE_WRITES == 0))
-            || (self.unshaped_live(block) && self.writes_back_first(block))
-            || takes_pages
-        {
+        } else if self.fills_shapes(u, video, decoded, encoded) || takes_pages {
             self.counts.buffer_refills_named += u64::from(takes_pages);
             if waits {
                 self.defer_shapes_fill(device, block);
@@ -10859,7 +10870,20 @@ impl<P: Platform> Caches<P> {
     ) -> Option<Option<Held<P::Texture>>> {
         let mut st = self.lock();
         let bytes = key.bytes();
-        match st.find_shape(block, &key) {
+        let busy = |st: &SurfaceCaches<P>| st.pending(block, false) > 0 || st.deferring(block);
+        let mut found = st.find_shape(block, &key);
+        // Make the pieces before adding the shape, so that no use finds the placed image
+        // before its fill. Look again for the shape and for users after the make.
+        if matches!(found, Some(None)) && st.lacks(block) && !busy(&st) {
+            // A block named again over other pages takes the platform's own image.
+            if !self.reserve_shape_fill(&mut st, device, block) && st.has(block) {
+                drop(st);
+                let_go_of_shapes(block, vec![image]);
+                return None;
+            }
+            found = st.find_shape(block, &key);
+        }
+        match found {
             None => {
                 drop(st);
                 let_go_of_shapes(block, vec![image]);
@@ -10872,7 +10896,7 @@ impl<P: Platform> Caches<P> {
             }
             Some(None) => {}
         }
-        if st.pending(block, false) > 0 || st.deferring(block) {
+        if busy(&st) {
             st.counts.shapes.unplaced_busy += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::UNPLACED_BUSY);
             drop(st);
@@ -11674,12 +11698,17 @@ impl<P: Platform> Caches<P> {
         // lock let go of, once, and reserved for their blocks (the module doc, "Staged copies").
         // A use whose encodes read its pages makes no fill (the module doc, "Encodes from the
         // pages").
+        let video = reach.video && !reach.work;
         let fills: Vec<(u64, Way)> = (picked.iter())
             .filter(|u| {
                 let block = u.block_offset;
-                let shapes = state.owes_shape_fill(block) || named.contains(&block);
+                // Every encode's block is named. A buffer of video alone may have a dirty
+                // shape written back even where no video op names the block.
                 !state.use_reads_pages(u, reach)
-                    && (state.fills(u) || (state.lacks(block) && shapes))
+                    && (state.fills(u)
+                        || (state.lacks(block)
+                            && (named.contains(&block)
+                                || state.fills_shapes(u, video, decoded_of(block), false))))
             })
             .map(|u| (u.block_offset, Way::In))
             .collect();
@@ -11734,7 +11763,7 @@ impl<P: Platform> Caches<P> {
             shapes: Vec::new(),
             named: Vec::new(),
             over: Vec::new(),
-            video: reach.video && !reach.work,
+            video,
             holds: Vec::new(),
             pages: Vec::new(),
         };
@@ -11743,7 +11772,6 @@ impl<P: Platform> Caches<P> {
         state.failed = Failure::None;
         for u in &picked {
             let decoded = decoded_of(u.block_offset);
-            let video = reach.video && !reach.work;
             let named = named.contains(&u.block_offset);
             let encoded = (reach.named.iter()).any(|&(b, encoded)| b == u.block_offset && encoded);
             let reaches = (decoded, video, reach.video, named, encoded);
@@ -11763,6 +11791,18 @@ impl<P: Platform> Caches<P> {
                     raised = Some(raise);
                     break;
                 }
+            }
+        }
+        // A fill may have gone while the lock was let go of, or been refused before it
+        // took its pieces. Only a deferred copy keeps them past this begin.
+        for (block, _) in fills {
+            if state.reserved.is_empty() {
+                break;
+            }
+            if !state.deferring(block)
+                && let Some(pieces) = state.reserved.remove(&block)
+            {
+                state.give_back(pieces);
             }
         }
         failure = failure.max(std::mem::take(&mut state.failed));
@@ -11948,6 +11988,44 @@ impl<P: Platform> Caches<P> {
         done
     }
 
+    /// Reserve the pieces of an immediate fill of a cache's shapes where its buffer lacks
+    /// the pages. Whether the block still holds the cache whose pages the fill would read.
+    fn reserve_shape_fill(
+        &self,
+        state: &mut Locked<'_, P>,
+        device: &P::Device,
+        block: u64,
+    ) -> bool {
+        let copied = |st: &SurfaceCaches<P>| match &st.by_block.get(&block)?.pages {
+            Some(CachePages::Copied(pages)) => Some(Arc::downgrade(pages)),
+            _ => None,
+        };
+        let pages = copied(state);
+        let mut pieces = Vec::new();
+        // A deferred fill finds its pieces at the finish ([`SurfaceCaches::deferred_ways`]).
+        if state.lacks(block) && state.pending(block, false) == 0 && !state.deferring(block) {
+            // Keep the idle ones with this fill while the lock is let go of to make the rest.
+            // As at a begin, a piece the platform refuses is left to the copy.
+            let lacking = state.lacking(block, Way::In);
+            pieces = state.reserved.remove(&block).unwrap_or_default();
+            if let Some((lens, first)) = lacking {
+                let (spares, timed) = (Arc::clone(&state.spares), state.staged.clone());
+                let made = state.unlocked(|| spares.pieces(device, &lens, first, timed.as_ref()));
+                if let Ok(Some(made)) = made {
+                    pieces.extend(made);
+                }
+            }
+        }
+        // No read inside a make's span over the pages, waited for after the last make.
+        self.wait_unmade(state, &[block]);
+        // The caller looks again. Where it makes no fill, or the platform refuses the fill
+        // before it takes its pieces, give them back as the lock is let go of.
+        if !pieces.is_empty() {
+            state.left_over.entry(block).or_default().extend(pieces);
+        }
+        pages.is_none_or(|then| copied(state).is_some_and(|now| Weak::ptr_eq(&now, &then)))
+    }
+
     /// Fills the cache of the block at `block` where a present of it at `generation` needs it
     /// ([`SurfaceCaches::fill_now`]), after every command buffer begun and not finished that uses
     /// it, waiting for none: the wait for the fill, which the caller hands to the present, waiting
@@ -11966,14 +12044,14 @@ impl<P: Platform> Caches<P> {
         }
         // The pieces its staged fill would make for want of a spare are made with the lock let
         // go of, and reserved for the block (the module doc, "Staged copies").
-        if state.fills_at(block, generation)
-            && let Some((lens, first)) = state.lacking(block, Way::In)
-        {
-            reserve_unlocked(&mut state, device, vec![(block, lens, first)]);
+        if state.fills_at(block, generation) {
+            if let Some((lens, first)) = state.lacking(block, Way::In) {
+                reserve_unlocked(&mut state, device, vec![(block, lens, first)]);
+            }
+            self.wait_unmade(&mut state, &[block]);
+        } else if !self.reserve_shape_fill(&mut state, device, block) {
+            return Ok(None);
         }
-        // Its fill reads the pages: none inside a make's span over them, waited for once the lock
-        // was let go of for the last time before the fill.
-        self.wait_unmade(&mut state, &[block]);
         if !state.needs_fill_at(block, generation) {
             return Ok(None);
         }
@@ -23889,6 +23967,249 @@ pub(super) mod tests {
         );
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(wait.done());
+    }
+
+    /// A cache filled straight at generation 2, its buffer left lacking the pages. A fill
+    /// takes four pieces, two of them kept. The platform places images where `places`.
+    fn staged_for_shape(places: bool) -> Rig {
+        use crate::platform::ApiPlatform as _;
+        let mut r = rig(8);
+        let page = r.page;
+        r.dec.set_staged_surface_copies();
+        r.dec.surface_caches.set_staging_piece(page / 2);
+        let p = Arc::clone(&r.p);
+        r.dec.set_surface_shapes(
+            Arc::new(move |device, desc, _| p.own_texture(device, desc)),
+            places,
+        );
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true),
+            RGFX_STATUS_OK
+        );
+        queues(&mut r);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 2, false)]);
+        complete_staged(&r);
+        assert!(r.dec.caches().lacks(BLOCK));
+        r
+    }
+
+    /// The key of a shape of the whole of [`staged_for_shape`]'s cache.
+    fn whole_shape_key(r: &Rig) -> ShapeKey {
+        ShapeKey {
+            plane: 0,
+            offset: 0,
+            bytes_per_row: 128,
+            width: 32,
+            height: 2 * r.page / 128,
+            texel_bytes: 4,
+            storage: false,
+        }
+    }
+
+    /// A shape of the whole of [`staged_for_shape`]'s cache.
+    fn whole_shape(r: &Rig) -> Option<Held<<FakePlatform as Platform>::Texture>> {
+        let key = whole_shape_key(r);
+        let desc = super::super::surface_shapes::shape_image_desc(80, &key);
+        let ask = InPlaceAsk {
+            usage: 1,
+            generation: Some(2),
+        };
+        r.dec
+            .surface_caches
+            .shape(&*r.p, &r.device, BLOCK, key, (&desc, ask))
+    }
+
+    /// The two kept pieces idle again, none left reserved for the block.
+    fn shape_spares_back(r: &Rig) {
+        let state = r.dec.caches();
+        assert_eq!(state.spares.held(), (vec![r.page / 2; 2], 2));
+        assert!(state.reserved.is_empty() && state.left_over.is_empty());
+    }
+
+    /// The new shape's fill, at its make where `placed`, else at a present of the generation
+    /// the cache holds. The four pieces give it the pages' bytes, in order, and the next use
+    /// waits for the fill on the transfer event.
+    fn staged_shape_fill(placed: bool) {
+        const FILL: &str = "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:\
+                            sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:";
+        let mut r = staged_for_shape(placed);
+        ram_bytes(&r, 1, r.page, Some(0x2d));
+        ram_bytes(&r, 2, r.page, Some(0x53));
+        let written = ram_bytes(&r, 1, 2 * r.page, None);
+        let locked = counted(PIECE_MAKES_LOCKED);
+        let mark = r.p.call_log().mark();
+        let (_, image) = whole_shape(&r).unwrap();
+        let wait = if placed {
+            assert_eq!(r.dec.caches().counts().shapes.placed, 1);
+            None
+        } else {
+            assert!(r.dec.caches().owes_shape_fill(BLOCK));
+            let wait = (r.dec.surface_caches)
+                .fill_now(&r.device, BLOCK, 2)
+                .unwrap()
+                .expect("a wait for the shape");
+            assert!(!wait.done());
+            Some(wait)
+        };
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(scratch_made(&calls), [r.page / 2; 2]);
+        let filled: Vec<u8> = (calls.iter())
+            .filter(|c| c.sel == FILL)
+            .flat_map(|c| {
+                assert_eq!(c.args[5].as_obj(), Some(image.id()));
+                buffer_bytes(&r, c.args[0].as_obj().unwrap().0, None)
+            })
+            .collect();
+        assert!(filled == written, "the pages, by piece");
+        let transfer = events(&calls, SIGNAL);
+        assert_eq!(
+            transfer,
+            [(r.dec.caches().transfer.as_ref().unwrap().event.id().0, 2)]
+        );
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 2, 0x101, &[(BLOCK, 2, false)]);
+        assert_eq!(events(&r.p.call_log().since(mark), WAIT), transfer);
+        complete_staged(&r);
+        assert!(wait.is_none_or(|w| w.done()));
+        shape_spares_back(&r);
+        assert_eq!(
+            counted(PIECE_MAKES_LOCKED) - locked,
+            0,
+            "none made under the lock"
+        );
+    }
+
+    #[test]
+    fn a_presents_shape_fill_makes_its_pieces_with_the_caches_lock_let_go_of() {
+        staged_shape_fill(false);
+    }
+
+    #[test]
+    fn a_placed_shape_makes_its_pieces_with_the_caches_lock_let_go_of() {
+        staged_shape_fill(true);
+    }
+
+    /// A use by a command buffer whose work is video alone has a dirty shape written back
+    /// even where no video op names the block. The buffer takes the pages first, its pieces
+    /// made with the lock let go of as for a fill the shape owes.
+    #[test]
+    fn a_video_uses_write_back_makes_its_pieces_with_the_caches_lock_let_go_of() {
+        let r = staged_for_shape(true);
+        let (shape, _) = whole_shape(&r).unwrap();
+        complete_staged(&r);
+        r.dec.caches().shapes_written(&[], &[(BLOCK, shape)]);
+        assert!(!r.dec.caches().owes_shape_fill(BLOCK));
+        let queue = r.device.new_command_queue().unwrap();
+        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let reach = Reach {
+            video: true,
+            ..Reach::default()
+        };
+        let locked = counted(PIECE_MAKES_LOCKED);
+        let mark = r.p.call_log().mark();
+        let caches = &r.dec.surface_caches;
+        let (_, uses) = caches
+            .before(&r.device, &cb, &reading(BLOCK, 2), &reach)
+            .unwrap();
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(copies(&calls).len(), 4, "the pages into the buffer first");
+        assert_eq!(scratch_made(&calls), [r.page / 2; 2]);
+        caches
+            .finish(&r.device, 1, None, &cb, uses.unwrap(), || cb.commit(ON))
+            .unwrap();
+        complete_staged(&r);
+        shape_spares_back(&r);
+        assert_eq!(
+            counted(PIECE_MAKES_LOCKED) - locked,
+            0,
+            "none made under the lock"
+        );
+    }
+
+    /// A cache that took the shape while its placed image was made answers its own
+    /// image without making any pieces for a second fill.
+    #[test]
+    fn a_placed_shape_already_in_the_cache_makes_no_pieces() {
+        use crate::platform::ApiPlatform as _;
+        let r = staged_for_shape(true);
+        let key = whole_shape_key(&r);
+        let desc = super::super::surface_shapes::shape_image_desc(80, &key);
+        let image = r.p.own_texture(&r.device, &desc).unwrap();
+        let (_, first) = whole_shape(&r).unwrap();
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        let found = r
+            .dec
+            .surface_caches
+            .placed_shape(&r.device, BLOCK, key, image);
+        assert_eq!(found.unwrap().unwrap().1.id(), first.id());
+        assert!(scratch_made(&r.p.call_log().since(mark)).is_empty());
+        shape_spares_back(&r);
+    }
+
+    /// A block named again over other pages while a present's shape fill or a placed
+    /// shape's first fill makes its pieces takes neither the fill nor its pieces. The
+    /// new cache takes the platform's own image, still owing its fill.
+    #[test]
+    fn a_shape_fill_whose_cache_went_while_its_pieces_were_made_gives_them_back() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        for placed in [false, true] {
+            let r = staged_for_shape(placed);
+            let shape = (!placed).then(|| whole_shape(&r).unwrap());
+            let caches = &r.dec.surface_caches;
+            let made = HeldCall::new();
+            r.p.script().push(SCRATCH_BUFFER, Step::Hold(made.clone()));
+            let mark = r.p.call_log().mark();
+            let device = r.device.clone_ref();
+            let length = 2 * r.page;
+            let other = r.ram.host_addr(RAM + 3 * r.page).unwrap();
+            let at = other.addr().to_u64();
+            let runs = std::iter::once(at..at + length).collect();
+            std::thread::scope(|scope| {
+                let naming = scope.spawn(|| {
+                    let free = made.reached(std::time::Duration::from_secs(5))
+                        && caches.try_lock().is_some();
+                    let pages = [(other, length)];
+                    let layout = CacheLayout::Unknown;
+                    let named = free
+                        && (caches
+                            .make_copied(&device, BLOCK, length, 0x2000, &pages, runs, 0, layout))
+                        .unwrap_or(false);
+                    made.open();
+                    assert!(named, "named again while the make was held");
+                });
+                if shape.is_some() {
+                    assert!(caches.fill_now(&r.device, BLOCK, 2).unwrap().is_none());
+                } else {
+                    let (reference, _) = whole_shape(&r).expect("the new cache's shape");
+                    let st = caches.lock();
+                    let shapes = &st.by_block[&BLOCK].shapes;
+                    assert!(
+                        shapes
+                            .iter()
+                            .any(|s| s.id() == reference.id() && s.cleared && s.owed)
+                    );
+                }
+                naming.join().unwrap();
+            });
+            assert!(events(&r.p.call_log().since(mark), SIGNAL).is_empty());
+            shape_spares_back(&r);
+        }
+    }
+
+    /// A fill refused its command buffer gives its pieces back. The placed image goes and
+    /// the platform's own image still owes its fill.
+    #[test]
+    fn a_placed_shape_refused_its_fill_gives_the_pieces_back() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let r = staged_for_shape(true);
+        r.p.script().push("commandBuffer", Step::Nil);
+        let mark = r.p.call_log().mark();
+        let _shape = whole_shape(&r).unwrap();
+        assert_eq!(scratch_made(&r.p.call_log().since(mark)), [r.page / 2; 2]);
+        assert_eq!(r.dec.caches().counts().shapes.unplaced_unfilled, 1);
+        assert!(r.dec.caches().owes_shape_fill(BLOCK));
+        shape_spares_back(&r);
     }
 
     /// Where the caches' copies are staged, a download whose copy lacks pieces the spares do not
