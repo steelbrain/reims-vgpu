@@ -624,7 +624,6 @@
 //! [`RGFX_SURFACE_PAGES_CACHED`]: reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_CACHED
 
 use std::any::Any;
-use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::{Deref, DerefMut, Range};
@@ -654,7 +653,9 @@ use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
 use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
 use reims_vgpu_vulkan::core::platform::{Encoded, Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
-use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
+use reims_vgpu_vulkan::core::sync::{
+    Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard,
+};
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
 use super::refusing;
@@ -9972,83 +9973,98 @@ fn by_block<'u>(
 /// order, by the first thread to take [`Self::committing`], so the transfer event's values are
 /// signalled in order, across threads too: each is owed under the lock, so in the order encoded,
 /// and one with staged copies in is committed once their reads of the pages are made
-/// ([`OwedRead`]), the ones after it waiting behind it. Only a thread that handed some over
-/// commits, as it lets go of the lock or with it let go of ([`Locked::unlocked`]): one that owes
-/// none, a make in place's fence among them ([`HoldFence`]), leaves the others' to the threads
-/// that owe them and waits for none. A commit
-/// runs the platform's work at it, a sync of the guest's pages it
+/// ([`OwedRead`]). A thread waits for reads only through the last command buffer it handed
+/// over as it let go of the lock. One that owes none, a make in place's fence among them
+/// ([`HoldFence`]), waits for none.
+///
+/// A commit runs the platform's work at it, a sync of the guest's pages it
 /// imported as copies among it (2.4 ms a commit and up to 9.4 ms on the Radeon 780M host, at most
 /// 0.1 ms of it rt's own commit: **measured** 2026-11-19, a macOS guest's desktop walk, job
 /// m3-max-55211), which under the lock held every begin of a buffer that uses a cache.
 struct Commits<P: Platform> {
-    /// Owed, in the order encoded, each with the reads of the pages its commit waits for, those of
-    /// its staged copies in ([`OwedRead`]).
-    owed: Mutex<VecDeque<OwedCommit<P>>>,
-    /// Held while committing, so the commits are made in the order owed.
-    committing: Mutex<()>,
+    /// Owed, in the order encoded.
+    owed: Mutex<OwedCommits<P>>,
+    /// Held from taking a command buffer off the front through its commit. A handler run
+    /// inside that commit leaves what it owes to the loop that called it.
+    committing: ReentrantMutex<()>,
+    /// A test holds one commit until another thread has come to commit behind it.
+    #[cfg(test)]
+    contended: AtomicBool,
+}
+
+/// The transfer queue's command buffers handed over, numbered from one in the order owed.
+struct OwedCommits<P: Platform> {
+    /// How many have been taken off the front.
+    taken: u64,
+    /// Those still to commit, each with the reads its commit waits for.
+    pending: VecDeque<OwedCommit<P>>,
 }
 
 /// A command buffer owed its commit ([`Commits`]), with the reads of the pages its commit waits
 /// for, those of its staged copies in ([`OwedRead`]).
 type OwedCommit<P> = (<P as Platform>::CommandBuffer, Vec<Arc<Landing>>);
 
-thread_local! {
-    /// Whether this thread is committing the transfer queue's command buffers
-    /// ([`Commits::commit_owed`]): a handler a commit runs on it that lets go of the caches' lock
-    /// leaves what it owes to that commit's loop, which takes it next.
-    static COMMITTING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Marks this thread committing ([`COMMITTING`]) until dropped.
-struct CommittingHere;
-
-impl CommittingHere {
-    fn mark() -> CommittingHere {
-        COMMITTING.set(true);
-        CommittingHere
-    }
-}
-
-impl Drop for CommittingHere {
-    fn drop(&mut self) {
-        COMMITTING.set(false);
-    }
-}
-
 impl<P: Platform> Commits<P> {
     fn new() -> Self {
         Commits {
-            owed: Mutex::new(VecDeque::new()),
-            committing: Mutex::new(()),
+            owed: Mutex::new(OwedCommits {
+                taken: 0,
+                pending: VecDeque::new(),
+            }),
+            committing: ReentrantMutex::new(()),
+            #[cfg(test)]
+            contended: AtomicBool::new(false),
         }
     }
 
     /// Hands over `owed`, encoded under the caches' lock, which the caller holds: after those
-    /// handed over before it.
-    fn owe(&self, owed: Vec<OwedCommit<P>>) {
-        if !owed.is_empty() {
-            self.owed.lock().extend(owed);
+    /// handed over before it. The number of the last one handed over, where there was one.
+    fn owe(&self, owed: Vec<OwedCommit<P>>) -> Option<u64> {
+        if owed.is_empty() {
+            return None;
         }
+        let mut all = self.owed.lock();
+        all.pending.extend(owed);
+        Some(all.taken + all.pending.len().to_u64())
     }
 
-    /// Commits every command buffer owed, in order, once a commit on another thread ends: those
-    /// it hands over meanwhile among them, each one with staged copies in once their reads are
-    /// made ([`OwedRead`]). A refusal is logged where it was returned. Nothing on a thread already
-    /// committing them.
-    fn commit_owed(&self) {
-        if COMMITTING.get() || self.owed.lock().is_empty() {
+    /// Commits in order through the last command buffer this thread handed over, then as
+    /// long as the front is ready. A handler run by a commit here makes its reads before it
+    /// returns, so this loop takes its work too. Where a later read still holds the front,
+    /// the thread making it has yet to call here and takes up the queue then.
+    /// A refusal is logged where it was returned.
+    fn commit_owed(&self, through: Option<u64>) {
+        let Some(through) = through else {
+            return;
+        };
+        if self.committing.is_owned_by_current_thread() {
             return;
         }
-        let _turn = self.committing.lock();
-        let _here = CommittingHere::mark();
+        #[cfg(test)]
+        if self.committing.is_locked() {
+            self.contended.store(true, Ordering::Relaxed);
+        }
+        let mut turn = self.committing.lock();
         loop {
-            let next = self.owed.lock().pop_front();
-            let Some((cb, reads)) = next else {
+            let mut owed = self.owed.lock();
+            if let Some((_, reads)) = owed.pending.front()
+                && let Some(read) = reads.iter().find(|read| !read.landed())
+            {
+                if owed.taken >= through {
+                    break;
+                }
+                // An earlier read. Let the threads whose fills went before it return while
+                // it is made. Any of them may have committed ours when we take the turn again.
+                let read = Arc::clone(read);
+                drop(owed);
+                ReentrantMutexGuard::unlocked(&mut turn, || read.wait(&mut || false));
+                continue;
+            }
+            let Some((cb, _)) = owed.pending.pop_front() else {
                 break;
             };
-            for read in reads {
-                read.wait(&mut || false);
-            }
+            owed.taken += 1;
+            drop(owed);
             if let Err(raise) = cb.commit(ON) {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = raise;
@@ -10102,15 +10118,14 @@ type LetGo<P> = (
 
 impl<P: Platform> Locked<'_, P> {
     /// Hands over the command buffers owed their commits under the lock, and gives back the
-    /// pieces left over ([`SurfaceCaches::left_over`]); whether any commits were owed, and what
+    /// pieces left over ([`SurfaceCaches::left_over`]); the last commit owed, if any, and what
     /// to let go of once the lock is let go of ([`LetGo`]).
-    fn hand_over(&mut self) -> (bool, LetGo<P>) {
+    fn hand_over(&mut self) -> (Option<u64>, LetGo<P>) {
         for (_, left) in std::mem::take(&mut self.left_over) {
             self.give_back(left);
         }
         let owed = std::mem::take(&mut self.owed_commits);
         let reads = std::mem::take(&mut self.owed_reads.owed);
-        let any = !owed.is_empty();
         // Each command buffer goes with what its commit waits for, its staged copies' reads.
         let owed = (owed.into_iter().enumerate())
             .map(|(at, cb)| {
@@ -10118,27 +10133,24 @@ impl<P: Platform> Locked<'_, P> {
                 (cb, of.map(|(_, read)| Arc::clone(&read.made)).collect())
             })
             .collect();
-        self.commits.owe(owed);
+        let through = self.commits.owe(owed);
         let gone = (
             reads.into_iter().map(|(_, read)| read).collect(),
             std::mem::take(&mut self.let_go),
             std::mem::take(&mut self.aged),
         );
-        (any, gone)
+        (through, gone)
     }
 
     /// `f` with the lock let go of, the reads and commits this lock owes made first, where it owes
-    /// any ([`Commits::commit_owed`]): none of another thread's, which may wait for that thread's
-    /// reads.
+    /// any ([`Commits::commit_owed`]). A lock that owes none waits for no other thread's reads.
     pub(crate) fn unlocked<R>(&mut self, f: impl FnOnce() -> R) -> R {
         let (owed, gone) = self.hand_over();
         let commits = self.commits;
         match &mut self.guard {
             Some(guard) => MutexGuard::unlocked(guard, || {
                 drop(gone);
-                if owed {
-                    commits.commit_owed();
-                }
+                commits.commit_owed(owed);
                 f()
             }),
             None => unreachable!("the caches' lock is held until let go of"),
@@ -10148,14 +10160,12 @@ impl<P: Platform> Locked<'_, P> {
     /// `gone` let go of with the lock let go of, its reads made first, then, where this lock
     /// `owed` commits, the commits owed made ([`Commits::commit_owed`]), which wait for those
     /// reads.
-    fn let_go_of(&mut self, owed: bool, gone: LetGo<P>) {
+    fn let_go_of(&mut self, owed: Option<u64>, gone: LetGo<P>) {
         let commits = self.commits;
         match &mut self.guard {
             Some(guard) => MutexGuard::unlocked(guard, || {
                 drop(gone);
-                if owed {
-                    commits.commit_owed();
-                }
+                commits.commit_owed(owed);
             }),
             None => unreachable!("the caches' lock is held until let go of"),
         }
@@ -10166,7 +10176,7 @@ impl<P: Platform> Locked<'_, P> {
     /// go of, makes or lets go of them with the lock let go of instead, and returns.
     fn wait(&mut self, moved: &Condvar) {
         let (owed, gone) = self.hand_over();
-        if owed || !gone.0.is_empty() || !gone.1.is_empty() || !gone.2.is_empty() {
+        if owed.is_some() || !gone.0.is_empty() || !gone.1.is_empty() || !gone.2.is_empty() {
             self.let_go_of(owed, gone);
             return;
         }
@@ -10181,7 +10191,7 @@ impl<P: Platform> Locked<'_, P> {
     /// [`Self::wait`], for `timeout` at most.
     fn wait_for(&mut self, moved: &Condvar, timeout: std::time::Duration) {
         let (owed, gone) = self.hand_over();
-        if owed || !gone.0.is_empty() || !gone.1.is_empty() || !gone.2.is_empty() {
+        if owed.is_some() || !gone.0.is_empty() || !gone.1.is_empty() || !gone.2.is_empty() {
             self.let_go_of(owed, gone);
             return;
         }
@@ -10202,9 +10212,7 @@ impl<P: Platform> Drop for Locked<'_, P> {
         let (owed, gone) = self.hand_over();
         drop(self.guard.take());
         drop(gone);
-        if owed {
-            self.commits.commit_owed();
-        }
+        self.commits.commit_owed(owed);
     }
 }
 
@@ -20993,29 +21001,26 @@ pub(super) mod tests {
         let mark = r.p.call_log().mark();
         let first = surfaces_message(1, 0x100, &[(BLOCK, 1, false)], false);
         let second = surfaces_message(2, 0x200, &[(other, 1, false)], false);
-        let (encoded, decoded) = std::thread::scope(|scope| {
+        let (contended, decoded) = std::thread::scope(|scope| {
             let mut filling = r.dec.sender(None, super::super::Sinks::default());
             let device = r.device.clone_ref();
             let one = scope.spawn(move || filling.decode(&device, &first).unwrap());
-            assert!(
-                held.reached(std::time::Duration::from_secs(5)),
-                "the first fill's commit is held"
-            );
+            let reached = held.reached(std::time::Duration::from_secs(5));
             let mut filling = r.dec.sender(None, super::super::Sinks::default());
             let device = r.device.clone_ref();
             let two = scope.spawn(move || filling.decode(&device, &second).unwrap());
-            // The first's commit is held until it opens: a fill that waited for it never encodes
-            // here.
-            let encoded = crate::graphics::tests::eventually(|| {
-                events(&r.p.call_log().since(mark), SIGNAL).len() >= 2
-            });
+            // Hold the first until the second has handed over its fill and come to commit it.
+            let commits = &r.dec.surface_caches.commits;
+            let contended =
+                crate::graphics::tests::eventually(|| commits.contended.load(Ordering::Relaxed));
             held.open();
-            (encoded, (one.join().unwrap(), two.join().unwrap()))
+            assert!(reached, "the first fill's commit is held");
+            (contended, (one.join().unwrap(), two.join().unwrap()))
         });
         assert_eq!(decoded, (Ok(()), Ok(())));
         assert!(
-            encoded,
-            "the second fill encoded while the first's commit was held"
+            contended,
+            "the second fill reached its commit while the first's was held"
         );
         let calls = r.p.call_log().since(mark);
         let transfer = events(&calls, SIGNAL)[0].0;
@@ -23425,6 +23430,170 @@ pub(super) mod tests {
              {values:?}"
         );
         complete_staged(&r);
+    }
+
+    /// Two presents fill different blocks, each reading its pages once it has handed over its
+    /// fill. The first returns with its fill committed while the second's read is still held.
+    /// Once the second goes on, both fills have been committed once, in transfer event order.
+    #[test]
+    fn a_staged_fill_returns_before_a_later_fills_read_is_made() {
+        let (mut r, length) = staged_cached();
+        let other = BLOCK + 0x10000;
+        assert_eq!(
+            r.pages_cached(other, &[(5, 2)], length, true),
+            RGFX_STATUS_OK
+        );
+        let first = read_holds::hold(ram_at(&r, 1, 2));
+        let second = read_holds::hold(ram_at(&r, 5, 2));
+        let caches = &r.dec.surface_caches;
+        let mark = r.p.call_log().mark();
+        let timeout = std::time::Duration::from_secs(5);
+        let (reached, returned, before) = std::thread::scope(|scope| {
+            let (done, ended) = std::sync::mpsc::channel();
+            let device = &r.device;
+            let a = scope.spawn(move || {
+                let fill = caches.fill_now(device, BLOCK, 1).unwrap();
+                let _ = done.send(());
+                fill
+            });
+            let a_read = first.reached(timeout);
+            let b = scope.spawn(move || caches.fill_now(device, other, 1).unwrap());
+            let b_read = second.reached(timeout);
+            first.open();
+            let returned = ended.recv_timeout(timeout).is_ok();
+            let before = r.p.world().committed();
+            // Let both threads go before any assertion, even if the first waited for the second.
+            second.open();
+            a.join().unwrap().expect("the first fill");
+            b.join().unwrap().expect("the second fill");
+            ((a_read, b_read), returned, before)
+        });
+        assert_eq!(reached, (true, true), "both fills read their pages");
+        assert!(returned, "the first fill waited for the second's read");
+        let calls = r.p.call_log().since(mark);
+        let buffers = |sel| {
+            (calls.iter())
+                .filter(|c| c.sel == sel)
+                .map(|c| c.obj)
+                .collect::<Vec<_>>()
+        };
+        let fills = buffers(SIGNAL);
+        let transfer = events(&calls, SIGNAL);
+        assert_eq!(transfer.len(), 2);
+        assert_eq!(transfer, [(transfer[0].0, 1), (transfer[0].0, 2)]);
+        assert_eq!(before, fills[..1], "the first fill alone");
+        assert_eq!(buffers("commit"), fills, "each fill once, in order");
+        complete_staged(&r);
+    }
+
+    /// Three threads have handed over a copy apiece. The last comes to commit first and makes
+    /// the first's commit. While it waits for the middle one's read, the first can return.
+    #[test]
+    fn a_thread_waiting_for_an_earlier_read_lets_the_commits_before_it_return() {
+        let r = rig(8);
+        let queue = r.device.new_command_queue().unwrap();
+        let buffer = || queue.command_buffer(ON).unwrap().unwrap();
+        let (first, middle, last) = (buffer(), buffer(), buffer());
+        let order = [first.id(), middle.id(), last.id()];
+        let (committing, began) = std::sync::mpsc::channel();
+        first
+            .add_submission_handler(
+                ON,
+                Box::new(move || {
+                    let _ = committing.send(());
+                }),
+            )
+            .unwrap();
+        let commits = &r.dec.surface_caches.commits;
+        let read = Landing::new();
+        let one = commits.owe(vec![(first, vec![])]);
+        let two = commits.owe(vec![(middle, vec![Arc::clone(&read)])]);
+        let three = commits.owe(vec![(last, vec![])]);
+        let timeout = std::time::Duration::from_secs(5);
+        let (begun, returned, before) = std::thread::scope(|scope| {
+            scope.spawn(|| commits.commit_owed(three));
+            let begun = began.recv_timeout(timeout).is_ok();
+            let (done, ended) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                commits.commit_owed(one);
+                let _ = done.send(());
+            });
+            let returned = ended.recv_timeout(timeout).is_ok();
+            let before = r.p.world().committed();
+            read.land();
+            commits.commit_owed(two);
+            (begun, returned, before)
+        });
+        assert!(
+            begun && returned,
+            "the first commit waited for the middle read"
+        );
+        assert_eq!(before, order[..1]);
+        assert_eq!(r.p.world().committed(), order);
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// A handler run inside a transfer commit hands over another command buffer. The outer
+    /// commit takes it, even past a refusal, or leaves it behind a later read for the thread
+    /// making that read. No further hand-over is needed in either case.
+    #[test]
+    fn a_transfer_commits_handler_leaves_its_copy_to_the_committing_loop() {
+        for held in [false, true] {
+            let r = rig(8);
+            let queue = r.device.new_command_queue().unwrap();
+            let buffer = || queue.command_buffer(ON).unwrap().unwrap();
+            let (first, refused, next, last) = (buffer(), buffer(), buffer(), buffer());
+            let order = [first.id(), refused.id(), next.id(), last.id()];
+            let caches = Arc::clone(&r.dec.surface_caches);
+            first
+                .add_submission_handler(ON, Box::new(move || caches.lock().owed_commits.push(last)))
+                .unwrap();
+            r.p.faults().on(
+                refused.id(),
+                "MTLCommandBuffer",
+                "commit",
+                Fault::Raise {
+                    name: "NSInternalInconsistencyException".into(),
+                    reason: "refused".into(),
+                },
+            );
+            let commits = &r.dec.surface_caches.commits;
+            let read = Landing::new();
+            let one = commits.owe(vec![(first, vec![]), (refused, vec![])]);
+            let two = commits.owe(vec![(next, vec![Arc::clone(&read)])]);
+            if !held {
+                read.land();
+            }
+            let mark = r.p.call_log().mark();
+            let (done, ended) = std::sync::mpsc::channel();
+            let (returned, before) = std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    commits.commit_owed(one);
+                    let _ = done.send(());
+                });
+                let returned = ended
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .is_ok();
+                let before = r.p.world().committed();
+                if held {
+                    read.land();
+                }
+                (returned, before)
+            });
+            assert!(returned, "the outer commit waited for the later read");
+            let successful = [order[0], order[2], order[3]];
+            assert_eq!(before, successful[..if held { 1 } else { 3 }]);
+            commits.commit_owed(two);
+            let calls = r.p.call_log().since(mark);
+            let made: Vec<_> = calls
+                .iter()
+                .filter(|c| c.sel == "commit")
+                .map(|c| c.obj)
+                .collect();
+            assert_eq!(made, order, "one attempt apiece, in order");
+            assert_eq!(r.p.world().committed(), successful);
+            r.p.world().complete_all(CompleteOn::Caller);
+        }
     }
 
     /// Where the caches' copies are staged, a download of a cache laid out at the GPU's pitch
