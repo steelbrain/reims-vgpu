@@ -24,7 +24,11 @@
 //! other, and one whose image or view the platform does not make, lies over the buffer as in the
 //! default form, counted (`ShapeCounts::unshaped`). A two-plane XR10 texture that takes
 //! its surface's alpha bytes ([`xr10_alpha`]) lies over that buffer too: a shape's blits
-//! move only colour words. A render into it refreshes shapes over either plane.
+//! move only colour words. A render into it refreshes shapes over either plane. On the Vulkan
+//! platform a blit of the format copies its colour words alone, and a render pass writes its
+//! alpha plane as an attachment of its own (read from code at metal2vulkan 1d75f200c1:
+//! `blit.rs`'s `buffer_copy`, whose one use of the second plane is the texel pitch, and
+//! `pass.rs`'s `planes`).
 //!
 //! In the default form a texture over a cache lies over its buffer, and holds a reference to the
 //! shape the per-shape form would give it in the cache's shadow, which has no image: the counts

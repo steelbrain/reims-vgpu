@@ -9022,7 +9022,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             return;
         }
         // A blit into RGB10A8_2P_XR10 copies only the colour words. A render pass
-        // writes both planes. Shapes between them must see no write.
+        // writes both planes (read from code, `surface_shapes`' module doc). Shapes
+        // between them must see no write.
         let alpha = u.alpha.as_ref().filter(|_| !self.laid_blit.get());
         let mut encoder = self.encoder_unshaped.borrow_mut();
         for span in std::iter::once(&u.span).chain(alpha) {
