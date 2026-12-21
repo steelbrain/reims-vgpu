@@ -25,8 +25,8 @@
 //! submitted (measured on the 5300M, the 630 and the M3: about 0.3 ms behind a 100 ms buffer, the
 //! buffer then `Committed` or `Scheduled` by a race, and at the signal for a buffer that waits on
 //! an event or is behind one on its queue; docs/graphics-kext/dgpu-oracle.md, Q7). The host posts
-//! it as soon as it takes a buffer that waits for no event, follows no deferred copy of a device
-//! cache and has none before it on its queue that waits for one and is not yet scheduled
+//! it as soon as it takes a buffer with no outstanding event wait, no deferred copy of a device
+//! cache to follow and no earlier buffer on its queue still held at such a wait
 //! ([`Held`]), before it walks the buffer's ops ([`Take`]) and before the fills of device caches
 //! its begin makes at once; a GPU wait for a buffer of another queue ([`super::surface_order`])
 //! holds back neither its `CB_SUBMITTED` nor its `CB_SCHEDULED`, which then goes at its commit
@@ -44,6 +44,13 @@
 //! through the decoder, a later commit on another queue ran first), and a deferred copy of a device
 //! cache waits for buffers begun before it, which may wait so. Either way it goes once, ahead of
 //! the buffer's `CB_SCHEDULED` and `CB_COMPLETE` ([`Submitted`]).
+//!
+//! A wait for a shared event whose value has already reached the requested value holds up
+//! neither record. Measured on the M4 Pro under macOS 27.2.1, a blit waiting for 3 then 4
+//! on a shared event at 4 returned from `commitAndWaitUntilSubmitted` in 0.06 ms (median
+//! of 12), against 0.07 ms for a blit with no wait. Waiting for 3 then 5, it returned after
+//! the CPU signalled 5 (58.5 ms median). A later blit on the same queue waited for that
+//! signal too. The value only rises. The walk still encodes every wait.
 //!
 //! **An answer on the doorbell's thread.** A buffer that gets its `CB_SUBMITTED` at its take may
 //! get it on the thread of the guest's doorbell write instead, before its queue's service thread
@@ -1040,11 +1047,10 @@ impl<P: Platform> Begun<P> {
         self.computes
     }
 
-    /// Its `CB_SUBMITTED`, where it gets it at its take: it asks for one, waits for no event and
-    /// follows no deferred copy of a device cache (a GPU wait for a buffer of another queue holds
-    /// back nothing, [`Line`], and nor does a fill made at its begin: it gets it before the
-    /// fill), and no buffer before it on its queue holds the queue. Any other gets it at its
-    /// scheduling.
+    /// Its `CB_SUBMITTED` at its take, where it asks for one, has no pending event wait,
+    /// follows no deferred copy of a device cache and no earlier buffer holds the queue.
+    /// A GPU wait for a buffer of another queue holds back nothing ([`Line`]). A fill made
+    /// at its begin goes after its answer. Any other buffer gets it at its scheduling.
     pub(crate) fn submitted_at_take(&self) -> Option<&Arc<Submitted>> {
         (self.submitted.as_ref()).filter(|_| self.held.is_none() && !self.behind)
     }
@@ -1272,6 +1278,8 @@ struct Take {
     uses: Vec<RgfxOpSurfaceUse>,
     /// The stream holds a `WAIT_EVENT`, of an event the host holds or not.
     waits: bool,
+    /// At least one wait is for a value the host has not yet seen. It holds the queue.
+    pending_wait: bool,
     /// The stream holds a `SIGNAL_EVENT`.
     signals: bool,
     /// The stream holds a `SUBMITTED`.
@@ -1320,8 +1328,8 @@ fn ends_in_ask(ops: &[u8]) -> bool {
 }
 
 /// What the host takes of the op stream `ops` ([`Take`]). The scan stops at an op it cannot step
-/// past, as the walk does.
-fn take(mut ops: &[u8]) -> Take {
+/// past, as the walk does. `reached` sees the waits until the first one still outstanding.
+fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
     let mut out = Take::default();
     while let Some(h) = read::<RgfxOpHeader>(ops) {
         let len = h.len as usize;
@@ -1336,7 +1344,13 @@ fn take(mut ops: &[u8]) -> Take {
                     out.uses.push(op);
                 }
             }
-            RGFX_OP_WAIT_EVENT => out.waits = true,
+            RGFX_OP_WAIT_EVENT => {
+                out.waits = true;
+                if !out.pending_wait {
+                    let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
+                    out.pending_wait = !read::<RgfxOpEvent>(body).is_some_and(&reached);
+                }
+            }
             RGFX_OP_SIGNAL_EVENT => out.signals = true,
             RGFX_OP_SUBMITTED => out.asks = true,
             RGFX_OP_SCHEDULED_WANTED => out.wanted = true,
@@ -1394,7 +1408,7 @@ fn take(mut ops: &[u8]) -> Take {
 
 /// Whether the op stream `ops` holds a `SURFACE_ORDER`, as [`take`] finds it.
 fn names_order(ops: &[u8]) -> bool {
-    take(ops).order.is_some()
+    take(ops, |_| false).order.is_some()
 }
 
 /// Each op of the op stream `ops`, in stream order: its tag and its body, read in place. It stops
@@ -2176,9 +2190,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         message: &[u8],
         drain: Option<Arc<Drain>>,
     ) -> RaiseResult<Result<Begun<P>, DecodeError>> {
-        // The op stream follows the message's fixed part; `op_bytes` must count all of it.
+        // Only a shared event has a value the host can see. A private event, one the
+        // host refused and a bad reference all keep the wait outstanding.
+        let reached = |op: RgfxOpEvent| match self.named(op.event_obj_id) {
+            Some(ObjHandle::SharedEvent(event)) => event.signaled_value() >= op.value,
+            _ => false,
+        };
+        // The op stream follows the fixed part. `op_bytes` must count all of it.
         let parsed = read::<RgfxCommandBuffer>(message)
-            .and_then(|m| ops_of(message, &m).map(|ops| (m, ops, take(ops))));
+            .and_then(|m| ops_of(message, &m).map(|ops| (m, ops, take(ops, reached))));
         // Whether its queue's prepared mark waits for its commit ([`Self::note_prepared`]).
         self.walks_video
             .set(parsed.as_ref().is_some_and(|(_, _, take)| take.video));
@@ -2315,7 +2335,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         // buffer of another queue does not ([`Begun::submitted_at_take`]). Only a buffer that
         // follows a deferred copy of a cache waits for buffers begun before it, which may wait
         // for the guest; the caches answer no such buffer here.
-        let early = submitted.is_some() && !take.waits && counts.held.load(Ordering::Acquire) == 0;
+        let early =
+            submitted.is_some() && !take.pending_wait && counts.held.load(Ordering::Acquire) == 0;
         let mut answer = || {
             self.issue_ticket();
             if let Some(submitted) = &submitted {
@@ -2382,7 +2403,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         *self.order_waits.borrow_mut() = order_waits;
         // Those GPU waits hold back none of its records, nor its queue ([`Line`]), and nor do the
         // fills of caches made at its begin: only an event's wait, or a deferred copy's, does.
-        let (behind, held) = hold(counts, follows || take.waits);
+        let (behind, held) = hold(counts, follows || take.pending_wait);
         // A decode alone over device caches may post its completion at its decode.
         let ahead = (ahead_at_decode(&take))
             .filter(|_| uses.is_some() && self.sinks.ahead.is_some())
@@ -9864,6 +9885,63 @@ mod tests {
         assert!(!called_before_submitted(&p, &at, mark, 152).contains(&ENCODER));
     }
 
+    /// Even a wait the host saw reached counts as an event op for `ahead_at_decode`.
+    /// A short wait keeps the queue held until the walk reports the malformed op.
+    #[test]
+    fn the_take_keeps_reached_and_unreadable_waits_distinct() {
+        let reached = take(&event_op(RGFX_OP_WAIT_EVENT, 7, 3), |_| true);
+        assert!(reached.waits && !reached.pending_wait);
+        let short = take(&op(RGFX_OP_WAIT_EVENT, &[]), |_| true);
+        assert!(short.waits && short.pending_wait);
+    }
+
+    /// A compositor waits for the surface to leave the display. Where its shared event already
+    /// reached the value, both the buffer and the next on its queue get their records at their
+    /// takes. Both waits still reach the platform. One outstanding or private wait holds both.
+    #[test]
+    fn a_reached_shared_event_wait_leaves_the_queue_free() {
+        const SUB: u32 = RGFX_EVT_CB_SUBMITTED;
+        const SCHED: u32 = RGFX_EVT_CB_SCHEDULED;
+        for (event, value, reached) in [(7, 4, true), (7, 5, false), (6, 0, false)] {
+            let (p, mut dec, posted) = posting(true);
+            create_events(&p, &mut dec, 4);
+            let device = p.device();
+            p.world().hold_submissions();
+            let mark = p.call_log().mark();
+            let mut waits = event_op(RGFX_OP_WAIT_EVENT, 7, 3);
+            waits.extend(event_op(RGFX_OP_WAIT_EVENT, event, value));
+            let asks = op(RGFX_OP_SUBMITTED, &[]);
+            waits.extend(&asks);
+            for (cb, seqno, ops) in [(150, 80, &waits), (151, 81, &asks)] {
+                let message = command_buffer_message(cb, seqno, ops);
+                assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            }
+            let at_take = posted.lock().clone();
+            p.world().release_submissions();
+            let both = [
+                (SUB, 150, 80),
+                (SCHED, 150, 80),
+                (SUB, 151, 81),
+                (SCHED, 151, 81),
+            ];
+            assert_eq!(
+                at_take,
+                if reached { &both[..] } else { &[] },
+                "{event} at {value}"
+            );
+            assert_eq!(*posted.lock(), both);
+            let calls = p.call_log().sels_since(mark);
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|&&s| s == "encodeWaitForEvent:value:")
+                    .count(),
+                2
+            );
+            p.world().complete_all(CompleteOn::Caller);
+        }
+    }
+
     /// A buffer that asks and waits for nothing but whose walk then faults is submitted and
     /// scheduled as it was taken, and fails at its completion, as Metal reports a command
     /// buffer's errors: the stand-in's `CB_COMPLETE`, its failure, follows. One the host cannot take, of a queue it
@@ -16598,7 +16676,7 @@ mod tests {
             end.clone(),
         ]
         .concat();
-        let taken = take(&plain);
+        let taken = take(&plain, |_| false);
         assert!(taken.work && !taken.predicates);
         for (tag, body) in [
             (RGFX_OP_COMPUTE_ENCODE_START_IF, &[0u8; 24][..]),
@@ -16607,7 +16685,7 @@ mod tests {
             (RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE, &[]),
         ] {
             let ops = [begin.clone(), op(tag, body), end.clone()].concat();
-            let taken = take(&ops);
+            let taken = take(&ops, |_| false);
             assert!(taken.work && taken.predicates, "{tag:#x}");
         }
     }
