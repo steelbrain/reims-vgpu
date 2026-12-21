@@ -26556,7 +26556,11 @@ pub(super) mod tests {
         let mut check_off = 0usize;
         for r in &row_offsets {
             for off in r.start..r.end {
-                assert_eq!(staging[check_off], expected_at(off), "fill mismatch at {off}");
+                assert_eq!(
+                    staging[check_off],
+                    expected_at(off),
+                    "fill mismatch at {off}"
+                );
                 check_off += 1;
             }
         }
@@ -26611,7 +26615,10 @@ pub(super) mod tests {
         for r in 0..large_runs {
             for i in 0..chunk_run {
                 let want = (((r * 19 + i * 3 + 11) & 0xff) as u8).wrapping_add(1);
-                assert_eq!(large_backing[r][i], want, "parallel download mismatch at {r}:{i}");
+                assert_eq!(
+                    large_backing[r][i], want,
+                    "parallel download mismatch at {r}:{i}"
+                );
             }
         }
 
@@ -26666,7 +26673,12 @@ pub(super) mod tests {
 
     #[test]
     fn direct_copy_chunks_preserve_sparse_carried_runs_across_pool_workers() {
-        let run_sizes = [300 * 1024usize, 700 * 1024usize, 512 * 1024usize, 256 * 1024usize];
+        let run_sizes = [
+            300 * 1024usize,
+            700 * 1024usize,
+            512 * 1024usize,
+            256 * 1024usize,
+        ];
         let mut sources: Vec<Vec<u8>> = run_sizes
             .iter()
             .enumerate()

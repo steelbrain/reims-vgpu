@@ -515,7 +515,8 @@ mod tests {
         let mut redrawn = period;
         redrawn.redraws = 19;
         assert!(
-            line(&redrawn).ends_with("vkCreateSwapchainKHR 2 in 1.5 ms, the longest 0.9 ms; redraws 19"),
+            line(&redrawn)
+                .ends_with("vkCreateSwapchainKHR 2 in 1.5 ms, the longest 0.9 ms; redraws 19"),
             "{}",
             line(&redrawn)
         );

@@ -4901,9 +4901,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 }
             }
             RGFX_CMD_ICB_WRITE => self.pending.wait_for_icb_write(&self.pool, message),
-            RGFX_CMD_ICB_SLOTS => self
-                .pending
-                .wait_for_icb_slots(&self.pool, &self.region, message),
+            RGFX_CMD_ICB_SLOTS => {
+                self.pending
+                    .wait_for_icb_slots(&self.pool, &self.region, message)
+            }
             // Its slots lie in pages blocks, which the sender's decoder finds, as it would carry
             // the message out.
             RGFX_CMD_ICB_SLOTS_IN_PAGES => self.pending.wait_for_named(&self.pool, || {

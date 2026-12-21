@@ -1696,9 +1696,9 @@ impl Copied {
             let need_base = !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
             if let Some(was) = base.of(chunk) {
                 // SAFETY: `now` and `was` are both `CHUNK`-byte 8-aligned quiescent slices.
-                if let Some(start) =
-                    unsafe { first_diff_words(now.as_ptr().cast::<u8>(), was.as_ptr().cast::<u8>()) }
-                {
+                if let Some(start) = unsafe {
+                    first_diff_words(now.as_ptr().cast::<u8>(), was.as_ptr().cast::<u8>())
+                } {
                     for (i, (word, was)) in now.iter().zip(was.iter_mut()).enumerate().skip(start) {
                         if word != was {
                             // SAFETY: the word lies in the copy's first bytes, 8-aligned.
@@ -1714,8 +1714,7 @@ impl Copied {
                 // chunks with no base (no in-flight GPU writer targets this chunk).
                 let copy_at = unsafe { self.copy.as_ptr().add(at) };
                 // SAFETY: `now` is local and `copy_at` is quiescent, both `CHUNK`-byte 8-aligned.
-                if let Some(start) =
-                    unsafe { first_diff_words(now.as_ptr().cast::<u8>(), copy_at) }
+                if let Some(start) = unsafe { first_diff_words(now.as_ptr().cast::<u8>(), copy_at) }
                 {
                     for (i, &word) in now.iter().enumerate().skip(start) {
                         // SAFETY: `8 * i` lies within the chunk in `self.copy`, 8-aligned.
@@ -1898,9 +1897,12 @@ unsafe fn first_diff_words(a: *const u8, b: *const u8) -> Option<usize> {
         // SAFETY: `i + 3 < WORDS` and both pointers span `CHUNK` 8-aligned readable bytes.
         let diff = unsafe {
             (a.add(8 * i).cast::<u64>().read() ^ b.add(8 * i).cast::<u64>().read())
-                | (a.add(8 * (i + 1)).cast::<u64>().read() ^ b.add(8 * (i + 1)).cast::<u64>().read())
-                | (a.add(8 * (i + 2)).cast::<u64>().read() ^ b.add(8 * (i + 2)).cast::<u64>().read())
-                | (a.add(8 * (i + 3)).cast::<u64>().read() ^ b.add(8 * (i + 3)).cast::<u64>().read())
+                | (a.add(8 * (i + 1)).cast::<u64>().read()
+                    ^ b.add(8 * (i + 1)).cast::<u64>().read())
+                | (a.add(8 * (i + 2)).cast::<u64>().read()
+                    ^ b.add(8 * (i + 2)).cast::<u64>().read())
+                | (a.add(8 * (i + 3)).cast::<u64>().read()
+                    ^ b.add(8 * (i + 3)).cast::<u64>().read())
         };
         if diff != 0 {
             return Some(i);

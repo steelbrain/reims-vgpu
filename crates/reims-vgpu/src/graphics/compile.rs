@@ -447,9 +447,11 @@ impl PoolState {
             return None;
         };
         let holds = |c: &u32| {
-            self.queues.get(c).is_some_and(|q| match promoted_finish && kind == CompileKind::Finish {
-                true => q.has_promoted_finish(),
-                false => q.holds(kind),
+            self.queues.get(c).is_some_and(|q| {
+                match promoted_finish && kind == CompileKind::Finish {
+                    true => q.has_promoted_finish(),
+                    false => q.holds(kind),
+                }
             })
         };
         let context = self.favoured.filter(holds).or_else(|| {
