@@ -140,6 +140,26 @@ pub(crate) struct PresentQueue<P: Platform> {
     /// The queues' progress and the presents waiting, under one lock, so a completion and a
     /// present never miss each other.
     state: Mutex<State<P>>,
+    /// The tests can stop one present after it has read its writers' rings.
+    #[cfg(test)]
+    pub(super) before_push: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// The writers whose rings we have read, kept until the present joins the FIFO.
+enum Published {
+    None,
+    One((RgfxSurfaceWriter, CompletionPoster)),
+    Many(Vec<(RgfxSurfaceWriter, CompletionPoster)>),
+}
+
+impl Published {
+    fn writers(&self) -> &[(RgfxSurfaceWriter, CompletionPoster)] {
+        match self {
+            Self::None => &[],
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Many(many) => many,
+        }
+    }
 }
 
 /// [`PresentQueue`]'s state.
@@ -190,6 +210,8 @@ impl<P: Platform> PresentQueue<P> {
         let waiting = presented.iter().map(|_| VecDeque::new()).collect();
         PresentQueue {
             presented,
+            #[cfg(test)]
+            before_push: Mutex::new(None),
             state: Mutex::new(State {
                 finished: HashMap::new(),
                 apart: HashMap::new(),
@@ -307,7 +329,6 @@ impl<P: Platform> PresentQueue<P> {
             return;
         };
         let taken = presented.answers.taken();
-        let writers = self.published(writers);
         self.push(
             display,
             Waiting {
@@ -354,10 +375,28 @@ impl<P: Platform> PresentQueue<P> {
     /// `waiting` joins display `display`'s presents, which are shown as they are ready. Where the
     /// late-show lines are on, a fill it waits for that is done already is seen done now.
     fn push(&self, display: usize, mut waiting: Waiting<P>) {
+        let published = self.published_with_posters(&waiting.writers);
+        #[cfg(test)]
+        if let Some(stop) = self.before_push.lock().take() {
+            stop();
+        }
         if late_lines() && waiting.fill.as_ref().is_some_and(FillWait::done) {
             waiting.fill_done = self.now();
         }
         let mut state = self.state.lock();
+        // A queue or its context may have gone while we read the rings. Then `forget`
+        // missed this present, and another queue may have taken the writer's id. Check
+        // the posters with the state held through the push, reusing the writers' space.
+        waiting.writers.clear();
+        for (writer, poster) in published.writers() {
+            if state
+                .queues
+                .get(&writer.queue_obj_id)
+                .is_some_and(|q| q.posts_as(poster))
+            {
+                waiting.writers.push(*writer);
+            }
+        }
         let Some(presents) = state.waiting.get_mut(display) else {
             return;
         };
@@ -472,51 +511,55 @@ impl<P: Platform> PresentQueue<P> {
         }
     }
 
-    /// `writers`, less each of a queue the host does not hold ([`Self::queue_made`] to
-    /// [`Self::queue_gone`], [`Self::context_gone`] or [`Self::reset`]), and each whose seqno is
-    /// past every seqno its queue's ring has published.
-    pub(super) fn published(&self, writers: Vec<RgfxSurfaceWriter>) -> Vec<RgfxSurfaceWriter> {
-        if writers.is_empty() {
-            return writers;
-        }
-        // Keep the posters past the state lock: reading a ring can wait on a take. For
-        // a single writer the queue's own poster fits on the stack.
-        let one;
-        let many: Vec<_>;
-        let posters: &[_] = if let [writer] = writers.as_slice() {
-            one = [self.queue_poster(writer.queue_obj_id)];
-            &one
-        } else {
-            let state = self.state.lock();
-            many = writers
-                .iter()
-                .map(|w| state.queues.get(&w.queue_obj_id).cloned())
-                .collect();
-            &many
-        };
+    /// Checks the writers alone, counting allocations in the tests.
+    #[cfg(test)]
+    pub(super) fn published(&self, mut writers: Vec<RgfxSurfaceWriter>) -> Vec<RgfxSurfaceWriter> {
+        let published = self.published_with_posters(&writers);
+        writers.clear();
+        writers.extend(published.writers().iter().map(|(w, _)| *w));
         writers
-            .into_iter()
-            .zip(posters)
-            .filter(|(w, poster)| {
-                let Some(poster) = poster else {
-                    return false;
-                };
-                let published = poster.published_seqno();
-                let named = published.is_none_or(|published| w.seqno <= published);
-                if !named {
-                    log::warn!(
-                        target: "reims_vgpu::graphics",
-                        "a present's writer names seqno {} of queue {:#x}, past the {} its ring \
-                         has published: it holds nothing",
-                        w.seqno,
-                        w.queue_obj_id,
-                        published.unwrap_or_default()
-                    );
+    }
+
+    /// The writers of queues the host holds, each with its queue's poster, less those
+    /// past what their rings have published. Reading a ring can wait on a take, so
+    /// keep the posters past the state lock. A single writer fits on the stack.
+    fn published_with_posters(&self, writers: &[RgfxSurfaceWriter]) -> Published {
+        let named = |(w, poster): &(RgfxSurfaceWriter, CompletionPoster)| {
+            let published = poster.published_seqno();
+            let named = published.is_none_or(|published| w.seqno <= published);
+            if !named {
+                log::warn!(
+                    target: "reims_vgpu::graphics",
+                    "a present's writer names seqno {} of queue {:#x}, past the {} its ring \
+                     has published: it holds nothing",
+                    w.seqno,
+                    w.queue_obj_id,
+                    published.unwrap_or_default()
+                );
+            }
+            named
+        };
+        match writers {
+            [] => Published::None,
+            [w] => self
+                .queue_poster(w.queue_obj_id)
+                .map(|p| (*w, p))
+                .filter(named)
+                .map_or(Published::None, Published::One),
+            _ => {
+                let mut many = Vec::with_capacity(writers.len());
+                {
+                    let state = self.state.lock();
+                    for w in writers {
+                        if let Some(poster) = state.queues.get(&w.queue_obj_id) {
+                            many.push((*w, poster.clone()));
+                        }
+                    }
                 }
-                named
-            })
-            .map(|(w, _)| w)
-            .collect()
+                many.retain(named);
+                Published::Many(many)
+            }
+        }
     }
 
     /// The poster onto queue `queue`'s completion ring, while the host holds the queue: where a

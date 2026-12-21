@@ -11834,6 +11834,195 @@ fn a_present_checks_one_published_writer_without_calling_the_allocator() {
     assert_eq!(presents.published(vec![absent, writer]), [writer]);
 }
 
+/// Stops the present after it has read the writers' rings, until the sender is dropped.
+fn hold_present(
+    device: &GraphicsDevice<FakePlatform>,
+    guest: &mut Guest,
+    message: Vec<u8>,
+) -> std::sync::mpsc::Sender<()> {
+    let (read, reached) = std::sync::mpsc::channel();
+    let (resume, held) = std::sync::mpsc::channel();
+    *device.control.presents.before_push.lock() = Some(Box::new(move || {
+        let _ = read.send(());
+        let _ = held.recv();
+    }));
+    guest.send(device, message);
+    reached
+        .recv_timeout(Duration::from_millis(u64::from(PATIENCE)))
+        .unwrap();
+    resume
+}
+
+/// A writer whose queue goes after the present read its ring, before the present joins the
+/// display's FIFO, holds neither this present nor the next one.
+#[test]
+fn a_present_loses_a_writer_before_it_joins_the_fifo() {
+    let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    let queue = obj(1, 1);
+    ring.publish(command_buffer_at(queue, 100, 9));
+    write_writers(&device, BLOCK + WRITERS, &[(queue, 9)]);
+    let held = hold_present(&device, &mut guest, present_surface(0x77));
+    let first = guest.seqno;
+    guest.send(&device, object_destroy(queue));
+    assert!(objects_become(&device, 2), "the queue's handle stayed");
+    guest.send(&device, present_surface(0));
+    let second = guest.seqno;
+    drop(held);
+    let presents = &device.control.presents;
+    assert!(eventually(
+        || presents.waiting() == 2 || guest.event_waiting()
+    ));
+    assert_eq!(
+        presents.waiting(),
+        0,
+        "both presents waited for a gone queue"
+    );
+    assert_eq!(answer_of(&mut guest, first), RGFX_STATUS_OK);
+    assert_eq!(answer_of(&mut guest, second), RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), None);
+}
+
+/// A present that has read a writer's ring loses the writer on its context's close too.
+#[test]
+fn a_present_loses_a_writer_as_its_context_closes() {
+    let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    ring.publish(command_buffer_at(obj(1, 1), 100, 9));
+    write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 9)]);
+    let held = hold_present(&device, &mut guest, present_surface(0x77));
+    let seqno = guest.seqno;
+    device.control.presents.context_gone(1);
+    drop(held);
+    assert!(eventually(
+        || device.control.presents.waiting() == 1 || guest.event_waiting()
+    ));
+    assert_eq!(device.control.presents.waiting(), 0);
+    assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), Some(64));
+}
+
+/// Another queue of the process over a fresh pair of rings.
+fn other_writer_queue(
+    device: &GraphicsDevice<FakePlatform>,
+    guest: &mut Guest,
+    n: u64,
+) -> QueueRing {
+    let rings = (SUBMIT + 0x4_0000, COMPLETE + 0x4_0000);
+    assert_eq!(
+        create_queue(device, guest, 1, n, rings, 0x1_0000, 0),
+        RGFX_STATUS_OK
+    );
+    handle_made(device, rings.0);
+    QueueRing::new(device, rings.0, rings.1, 0x1_0000)
+}
+
+/// A queue made after the present looked up its writers holds nothing, whether it takes
+/// the id of a writer whose ring the present read or one the host never held.
+#[test]
+fn a_present_does_not_wait_for_a_queue_that_took_its_writer_s_id() {
+    for n in [1, 4] {
+        let (device, _platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+        let (mut guest, mut ring) = surface_and_queue(&device);
+        let queue = obj(1, n);
+        if n == 1 {
+            ring.publish(command_buffer_at(queue, 100, 9));
+        }
+        write_writers(&device, BLOCK + WRITERS, &[(queue, 9)]);
+        let held = hold_present(&device, &mut guest, present_surface(0x77));
+        let seqno = guest.seqno;
+        if n == 1 {
+            guest.send(&device, object_destroy(queue));
+            assert!(objects_become(&device, 2));
+        }
+        let mut new = other_writer_queue(&device, &mut guest, n);
+        new.publish(command_buffer_at(queue, 101, 9));
+        drop(held);
+        assert!(eventually(
+            || device.control.presents.waiting() == 1 || guest.event_waiting()
+        ));
+        assert_eq!(device.control.presents.waiting(), 0, "queue {n}");
+        assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_OK);
+        assert_eq!(shown_width(&device), Some(64));
+    }
+}
+
+/// Losing one writer while the present checks its rings leaves the other to finish.
+#[test]
+fn a_present_that_loses_one_writer_waits_for_the_other() {
+    let (device, platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    let mut other = other_writer_queue(&device, &mut guest, 4);
+    ring.publish(command_buffer_at(obj(1, 1), 100, 9));
+    other.publish(command_buffer_at(obj(1, 4), 101, 5));
+    write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 9), (obj(1, 4), 5)]);
+    let held = hold_present(&device, &mut guest, present_surface(0x77));
+    let seqno = guest.seqno;
+    device.control.presents.queue_gone(obj(1, 1));
+    drop(held);
+    presents_waiting(&device, 1);
+    assert_eq!(shown_width(&device), None);
+    device.mmio_write(RGFX_REG_DOORBELL.into(), other.submit_off as u32);
+    let cb = committed(&platform, 1)[0];
+    assert!(platform.world().complete(
+        cb,
+        CommandBufferStatus::COMPLETED,
+        None,
+        CompleteOn::Caller
+    ));
+    assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), Some(64));
+}
+
+/// A present that loses its only writer still waits for the fill of the CPU's generation.
+#[test]
+fn a_present_that_loses_its_writer_waits_for_its_fill() {
+    let (device, platform, _ram, page) = surface_device(8);
+    let mut guest = Guest::new(&device);
+    assert_eq!(
+        create_queue(&device, &mut guest, 1, 1, (SUBMIT, COMPLETE), 0x1_0000, 0),
+        RGFX_STATUS_OK
+    );
+    handle_made(&device, SUBMIT);
+    let mut ring = QueueRing::new(&device, SUBMIT, COMPLETE, 0x1_0000);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    let mut pages = surface_pages(&device, page, &[(1, 2)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_CACHED,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    assert_eq!(answered(&device, &mut guest, pages), RGFX_STATUS_OK);
+    guest.send(&device, resource_id_chunk(1, 0));
+    guest.send(&device, buffer_over_surface_pages(obj(1, 2), 2 * page));
+    guest.send(
+        &device,
+        texture_from_iosurface(obj(1, 3), 1, obj(1, 2), 0x77, 32, 0x800),
+    );
+    carried_out_of(&device, &mut guest, 1);
+    ring.publish(command_buffer_at(obj(1, 1), 100, 9));
+    write_writers(&device, SURFACE_BLOCK + 0x800, &[(obj(1, 1), 9)]);
+    let mut present = present_surface(0x77);
+    present.extend_from_slice(RgfxPresentSurfaceGen { cpu_gen: 2 }.as_bytes());
+    let held = hold_present(&device, &mut guest, present);
+    let seqno = guest.seqno;
+    device.control.presents.queue_gone(obj(1, 1));
+    drop(held);
+    presents_waiting(&device, 1);
+    assert_eq!(shown_width(&device), None);
+    let fill = committed(&platform, 1)[0];
+    assert!(platform.world().complete(
+        fill,
+        CommandBufferStatus::COMPLETED,
+        None,
+        CompleteOn::Caller
+    ));
+    assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), Some(32));
+}
+
 /// A writer whose seqno is past every seqno its queue's ring has published, taken or not, names
 /// no command buffer: the present is shown at once, not held for ever, and so is the one after
 /// it; a writer the ring has published holds its present as before
