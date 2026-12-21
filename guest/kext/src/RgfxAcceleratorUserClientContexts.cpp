@@ -1205,7 +1205,7 @@ void RgfxAcceleratorUserClient::closeCompletions()
 	IOSimpleLockUnlockEnableInterrupt(completionSpin, is);
 }
 
-void RgfxAcceleratorUserClient::releaseContext()
+void RgfxAcceleratorUserClient::releaseContext(bool deviceGone)
 {
 	if (!queueLock)
 		return;
@@ -1241,13 +1241,19 @@ void RgfxAcceleratorUserClient::releaseContext()
 	IOLockUnlock(listLock);
 	// The kext publishes on none of its rings from here (RgfxQueuePublish.hpp).
 	dropQueueHeaders(kDropAll, 0);
-	// The process reaches nothing of the region from here on: its window goes before anything
-	// it held is freed, and given to another process. Its doorbell page goes with it: no ring is
-	// published on from here.
-	closeWindow();
-	closeDoorbellPage();
-	// Its pool blocks go out of the process too, before the CONTEXT_CLOSE that gives them back.
-	closePoolBlocks();
+	if (deviceGone) {
+		// The process keeps what it maps of the device until it exits: it reads and writes there
+		// still, and nothing in it goes to anyone else, the device spent for the boot.
+		leaveMappings();
+	} else {
+		// The process reaches nothing of the region from here on: its window goes before anything
+		// it held is freed, and given to another process. Its doorbell page goes with it: no ring
+		// is published on from here.
+		closeWindow();
+		closeDoorbellPage();
+		// Its pool blocks go out of the process too, before the CONTEXT_CLOSE that gives them back.
+		closePoolBlocks();
+	}
 	RgfxAccelerator *accel = owner;
 	// Under the queue lock, which a QUEUE_CREATE watches its ring under, so none is left.
 	if (accel)

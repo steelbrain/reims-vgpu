@@ -7,6 +7,8 @@
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <kern/task.h>
+#include <kern/task_ref.h>
 
 #if defined(__arm64e__)
 #include "ReimsGraphics.hpp"
@@ -47,6 +49,7 @@ bool RgfxAcceleratorUserClient::initWithTask(task_t owningTask, void *securityID
 {
 	if (!super::initWithTask(owningTask, securityID, type, properties))
 		return false;
+	task_reference(owningTask);
 	task = owningTask;
 	windowServer = rgfxIsWindowServer(owningTask);
 	if (windowServer) {
@@ -103,15 +106,20 @@ bool RgfxAcceleratorUserClient::willTerminate(IOService *provider, IOOptionBits 
 
 void RgfxAcceleratorUserClient::stop(IOService *provider)
 {
-	releaseContext();
+	// Stopped with the accelerator terminated is the device gone; stopped after the client's own
+	// close (clientClose's terminate) leaves the accelerator active.
+	releaseContext(provider != nullptr && provider->isInactive());
 	owner = nullptr;
 	super::stop(provider);
 }
 
 void RgfxAcceleratorUserClient::free()
 {
-	// Every pool block went with the release (releaseContext); any left goes out of the process.
+	// Every pool block went with the release (releaseContext), out of the process or to it where
+	// the device went (leaveMappings); any left goes out of the process, as does the doorbell
+	// page.
 	closePoolBlocks();
+	closeDoorbellPage();
 	// No call of the client's is in flight from here: its number may go to another process once
 	// its close is answered too.
 	if (numberHeld)
@@ -133,6 +141,9 @@ void RgfxAcceleratorUserClient::free()
 	if (poolBlocks.blocks)
 		IOFree(poolBlocks.blocks, poolBlocks.capacity * sizeof(RgfxHeldPoolBlock));
 	poolBlocks = {nullptr, 0, 0};
+	if (task)
+		task_deallocate(task);
+	task = nullptr;
 	super::free();
 }
 
