@@ -18254,7 +18254,8 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
 /// block until the answer, which a snapshot does not record, so after a load no answer would
 /// come. The release of an uncached surface's block the display shows is owed until the guest's
 /// next present shows something else: a save before it is refused, its line naming the release,
-/// and once the release is answered none is owed
+/// and once the release is answered none is owed, its count falling just after the answer on the
+/// thread that gave it
 #[test]
 fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
     use reims_vgpu_vulkan::core::logging;
@@ -18294,7 +18295,12 @@ fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
     logging::clear_hook();
     assert!(matches!(owed, Err(Error::HostResources)));
     assert!(!device.device.is_quiesced());
-    assert_eq!(device.control.releases_owed.load(Ordering::Acquire), 0);
+    // The thread that answered the release lets go of its count just after the answer.
+    let releases_owed = &device.control.releases_owed;
+    assert!(
+        eventually(|| releases_owed.load(Ordering::Acquire) == 0),
+        "the release is still owed after its answer"
+    );
     let lines = lines.lock().clone();
     let refused: Vec<&String> = (lines.iter())
         .filter(|line| line.contains("snapshot refused"))

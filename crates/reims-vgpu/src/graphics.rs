@@ -4178,6 +4178,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             };
             trail::record(answered, block);
             answering(split, || answer.answer(RGFX_STATUS_OK));
+            // Owed until the answer is given: dropped first, a snapshot's save in the gap would
+            // not be refused while the guest has no answer yet.
             drop(owed);
         });
         let answer = (self.presented.iter()).fold(answer, |answer, presented| {
