@@ -60,19 +60,27 @@
 //! logs how long it waited and for which ([`lane_waited`]), so a reader puts a make's line
 //! beside the waits it caused.
 //!
-//! **Order.** A compile's thread settles it in two steps (`GraphicsControl::settle`). The
-//! reply: the platform's make of the state (the device's pipeline creator) made every answer the
-//! reply carries, and the reply is posted. The store, after it: the make's second step, the
-//! state's finish (`ComputePipeline::finish`, `RenderPipeline::finish`), runs on the same thread,
-//! where the platform makes what it left of the state (the driver's pipeline, where it defers
-//! that create), so no draw or dispatch of the guest's makes it on its lane; then a keyed
-//! create's answer is kept where the make finished, and the pipeline is stored. On the rt
-//! platform the finish is the driver's create of the state's main pipelines (rt's
-//! `finish_pipeline`), so the reply no longer waits for it; the store, and the command buffers
-//! that name the pipeline, still do. A finish that fails is the create's late failure
-//! (`decode::FINISH_FAILED`): counted, the first of the process logged at warn, no answer kept,
-//! and the pipeline stored as made, its draws and dispatches making what the finish left again
-//! at their encode and, where that make fails too, failing as an encode the platform refuses;
+//! **Order.** A compile settles in two steps (`GraphicsControl::settle`). The reply, on the
+//! compile's thread: the platform's make of the state (the device's pipeline creator) made every
+//! answer the reply carries, and the reply is posted. The store, after it: the make's second step,
+//! the state's finish (`ComputePipeline::finish`, `RenderPipeline::finish`), is handed back to the
+//! pool as a compile of its own (`CompileKind::Finish`) and runs on whichever of its threads takes
+//! it, or where it is handed over where the pool has none; there the platform makes what it left of
+//! the state (the driver's pipeline, where it defers that create), so no draw or dispatch of the
+//! guest's makes it on its lane; then a keyed create's answer is kept where the make finished, and
+//! the pipeline is stored. A refused create, and one cancelled by the time its reply is posted, is
+//! stored, or let go of, on the compile's thread at once, with no finish handed over. A finish
+//! waits behind every library make and pipeline compile waiting, so a create's compile waits for no
+//! finish queued, only for the compiles the threads already run, and goes before the dispatches
+//! made ahead; but a finish that a command buffer, an indirect command buffer's write or a function
+//! pointer state waits for ([`CompilePool::prioritize`], asked for its pipeline while the compile
+//! is queued or running, or for the finish once it is queued) goes before the pipeline compiles
+//! waiting, behind the library makes alone. On the rt platform the finish is the driver's create of
+//! the state's main pipelines (rt's `finish_pipeline`), so the reply waits for none; the store, and
+//! the command buffers that name the pipeline, still do. A finish that fails is the create's late
+//! failure (`decode::FINISH_FAILED`): counted, the first of the process logged at warn, no answer
+//! kept, and the pipeline stored as made, its draws and dispatches making what the finish left
+//! again at their encode and, where that make fails too, failing as an encode the platform refuses;
 //! the VM goes on. So the guest meets that failure, if at all, in its command buffers, not as its
 //! create's error, where a Mac's synchronous creator answers it.
 //!
