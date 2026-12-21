@@ -21,6 +21,8 @@ and `oracle_twinwrites`; the upload costs (Q17) are `guest/bundle/tools/upload_p
 - **Intel**: Intel UHD Graphics 630 in the same Mac. It drives the Mac's display.
 - **M3**: Apple M3 Max, Mac15,9, macOS 27.0.1 (26A434), arm64. It ran only the probes where it
   shows the gap.
+- **M4 Pro**: Apple M4 Pro, macOS 27.2.1, arm64, for Q55 alone: the measurement of the author of
+  the change that relies on it, with a probe of the author's own, not one of ours.
 
 The two x86 GPUs agree on every coherence question except the ones named, so "x86" below
 means both.
@@ -3093,6 +3095,31 @@ answers a completed buffer's (`rgfxNoteGPUTimes:`). Which of a buffer's other wo
 ends with `InvalidResource` is not emulated: the Vulkan platform's runtime records nothing for
 the refused command and runs every other command of the buffer, its event signals included, as
 it runs a buffer that completes (metal2vulkan's `docs/API.md`, its accepted differences).
+
+## Q55: a wait for a shared event whose value is already reached
+
+Measured by the author of the change that relies on it, on the M4 Pro under macOS 27.2.1, with a
+probe of the author's own; no probe of `guest/bundle/tools/oracle` ran it, and the 5300M, the 630
+and the M3 were not measured. Unclassed: one Mac measured it.
+
+- A blit that waits for 3 and then 4 on a shared event already at 4 returned from
+  `commitAndWaitUntilSubmitted` in 0.06 ms (the median of 12), where a blit with no wait
+  returned in 0.07 ms.
+- A blit that waits for 3 and then 5 on the same event returned after the CPU set the event to
+  5, 58.5 ms (the median).
+- A later blit on the same queue waited for that set too.
+
+So a wait already reached holds up neither the buffer's submission nor its queue, and one not
+yet reached holds both, as Q7's buffer that waits on an event does. Whether an event's value can
+fall below a wait it reached was not measured.
+
+What our stack does: a buffer whose every wait is for a shared event the host holds at or past
+the wait's value as the host takes the buffer gets its `CB_SUBMITTED` at its take, as a buffer
+with no wait does, and holds no later buffer of its queue; a wait for a private event, an event
+the host refused, an unknown one or a value not yet reached holds the buffer and its queue until
+its scheduling (`decode/cmdbuf.rs`'s module docs and `take`, held by
+`a_reached_shared_event_wait_leaves_the_queue_free` and
+`the_take_keeps_reached_and_unreadable_waits_distinct`). The walk still encodes every wait.
 
 ## Not measured
 

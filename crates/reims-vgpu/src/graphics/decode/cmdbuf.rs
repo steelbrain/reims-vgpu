@@ -46,7 +46,8 @@
 //! the buffer's `CB_SCHEDULED` and `CB_COMPLETE` ([`Submitted`]).
 //!
 //! A wait for a shared event whose value has already reached the requested value holds up
-//! neither record. Measured on the M4 Pro under macOS 27.2.1, a blit waiting for 3 then 4
+//! neither record. Measured by the author of the change that made it so, on an Apple M4 Pro under
+//! macOS 27.2.1 (docs/graphics-kext/dgpu-oracle.md, Q55), a blit waiting for 3 then 4
 //! on a shared event at 4 returned from `commitAndWaitUntilSubmitted` in 0.06 ms (median
 //! of 12), against 0.07 ms for a blit with no wait. Waiting for 3 then 5, it returned after
 //! the CPU signalled 5 (58.5 ms median). A later blit on the same queue waited for that
