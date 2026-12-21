@@ -21638,7 +21638,7 @@ pub(super) mod tests {
         let mark = r.p.call_log().mark();
         let first = surfaces_message(1, 0x100, &[(BLOCK, 1, false)], false);
         let second = surfaces_message(2, 0x200, &[(other, 1, false)], false);
-        let (contended, decoded) = std::thread::scope(|scope| {
+        let (encoded, contended, decoded) = std::thread::scope(|scope| {
             let mut filling = r.dec.sender(None, super::super::Sinks::default());
             let device = r.device.clone_ref();
             let one = scope.spawn(move || filling.decode(&device, &first).unwrap());
@@ -21646,15 +21646,28 @@ pub(super) mod tests {
             let mut filling = r.dec.sender(None, super::super::Sinks::default());
             let device = r.device.clone_ref();
             let two = scope.spawn(move || filling.decode(&device, &second).unwrap());
+            // The first's commit is held until it opens: a fill that waited for it never encodes
+            // here.
+            let encoded = crate::graphics::tests::eventually(|| {
+                events(&r.p.call_log().since(mark), SIGNAL).len() >= 2
+            });
             // Hold the first until the second has handed over its fill and come to commit it.
             let commits = &r.dec.surface_caches.commits;
             let contended =
                 crate::graphics::tests::eventually(|| commits.contended.load(Ordering::Relaxed));
             held.open();
             assert!(reached, "the first fill's commit is held");
-            (contended, (one.join().unwrap(), two.join().unwrap()))
+            (
+                encoded,
+                contended,
+                (one.join().unwrap(), two.join().unwrap()),
+            )
         });
         assert_eq!(decoded, (Ok(()), Ok(())));
+        assert!(
+            encoded,
+            "the second fill encoded while the first's commit was held"
+        );
         assert!(
             contended,
             "the second fill reached its commit while the first's was held"
