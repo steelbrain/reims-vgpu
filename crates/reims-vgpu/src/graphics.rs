@@ -4454,7 +4454,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
 
     /// `SURFACE_PAGES` (`Host::surface_pages`): begun here, in ring order, and carried out on the
     /// surface worker (`decode::surface_pages`), so ring 0 goes on meanwhile, under the reset
-    /// gate, held shared recursively, as a queue that holds it may wait for the block. Answered
+    /// gate, held shared recursively, as a queue that holds it may wait for the block. There it
+    /// first waits for the copies into its pages still in flight
+    /// ([`GraphicsDecoder::wait_copies_into`]): a make in place's copy of the block's pages out
+    /// and back, 100 ms at most, and each copy of a released block's device cache into them, 10 s
+    /// at most. It waits outside the reset gate, so a reset waits for none of it; the messages
+    /// that name the block wait for it as for the rest of the `SURFACE_PAGES`, and ring 0 goes on
+    /// meanwhile. Answered
     /// there once the block's view and device cache are made, before the block settles, so a
     /// message that names the block and waited for it is answered after it. A pages block of a
     /// guest that took `IMPORT_ADDRESSES_LATER` is answered as soon as its runs are carried out,

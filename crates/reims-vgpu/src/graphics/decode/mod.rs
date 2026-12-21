@@ -1171,8 +1171,8 @@ pub(crate) struct Shared<P: Platform> {
     /// `SURFACE_PAGES`' begin on ring 0 ([`GraphicsDecoder::begin_surface_pages`]).
     views_resets: Arc<AtomicU64>,
     /// The guest's memory map, which the views map their pages through too, set once at the
-    /// device's make ([`GraphicsDecoder::set_guest_memory`]): what ring 0 takes the host pages of
-    /// a `SURFACE_PAGES`' runs from before its begin, with no lock held
+    /// device's make ([`GraphicsDecoder::set_guest_memory`]): what a `SURFACE_PAGES` takes the
+    /// host pages of its runs from, on the surface worker, with no lock held
     /// ([`GraphicsDecoder::wait_copies_into`]).
     guest_memory: OnceLock<Arc<MemoryMap<P>>>,
     /// The timer of the views' cache's age, where it runs ([`GraphicsDecoder::start_views_age`]),
@@ -2156,7 +2156,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `lease` is the platform's hold on the guest's RAM, which each view keeps, and each
     /// import of its bytes until the platform has run its deallocator. Set once, at the device's
     /// make, before any message: the map never changes after, and a second is ignored, logged, so
-    /// ring 0 reads the map it keeps with no lock held ([`Self::wait_copies_into`]).
+    /// a `SURFACE_PAGES` reads the map it keeps with no lock held ([`Self::wait_copies_into`]).
     pub(crate) fn set_guest_memory(
         &mut self,
         memory: Arc<MemoryMap<P>>,
@@ -2458,9 +2458,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         status.unwrap_or(RGFX_STATUS_REFUSED)
     }
 
-    /// Waits, before the `SURFACE_PAGES` of the block at `block` over `runs` is begun, while a
-    /// make in place copies the block's pages as they were named out and back
-    /// ([`surface_cache::Caches::wait_unmade_block`]), then for every
+    /// Waits, before the `SURFACE_PAGES` of the block at `block` over `runs` is carried out (on
+    /// the surface worker, after its begin, so the messages that name the block wait for it too;
+    /// in the tests' `surface_pages`, before its begin), while a make in place copies the
+    /// block's pages as they were named out and back
+    /// ([`surface_cache::Caches::wait_unmade_block`]), 100 ms at most, then for every
     /// copy of a device cache into those pages asked and not yet landed
     /// ([`surface_cache::Caches::wait_copies_into`]), [`PAGES_COPY_WAIT`] at most: a released
     /// block's, which the kext's new block over a surface's pages waits for, ending first only at
@@ -2488,7 +2490,7 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// The host's pages of `runs` in the guest's memory map, as runs
     /// ([`surface_pages::host_runs`]), from the map set once at the device's make, with no lock
-    /// held: what ring 0 waits for the copies into before a `SURFACE_PAGES`' begin.
+    /// held: the pages a `SURFACE_PAGES` waits for the copies into ([`Self::wait_copies_into`]).
     pub(crate) fn ring_host_runs(&self, runs: &[RgfxPageRun]) -> Vec<std::ops::Range<u64>> {
         surface_pages::host_runs(self.shared.guest_memory.get().map(|memory| &**memory), runs)
     }
@@ -2508,7 +2510,8 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// Hands the `SURFACE_PAGES` of the block at `block` to the surface worker, behind the
     /// block's jobs handed to it before ([`worker::Worker`]), begun here
-    /// ([`Self::begin_surface_pages`]): `job` runs there, with its settle, and waits for nothing.
+    /// ([`Self::begin_surface_pages`]): `job` runs there, with its settle, and waits for no job:
+    /// only for the copies into its pages, each wait bounded ([`Self::wait_copies_into`]).
     /// It lets go of the settle once it has answered, or returns the block's view's make, which
     /// holds it, where the view is made after the answer (`IMPORT_ADDRESSES_LATER`): that runs on
     /// the views worker, under the block's key, so the surface worker's thread goes on to other

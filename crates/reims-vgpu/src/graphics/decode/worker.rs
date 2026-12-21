@@ -77,12 +77,16 @@
 //!
 //! **No job waits for another key's.** A job waits only for jobs of its own key, which were handed
 //! over before it and are done when it runs: a `BUFFER_OVER_PAGES` waits for its block's
-//! `SURFACE_PAGES` ([`Unsettled::wait`]), and a `SURFACE_PAGES` waits for nothing
-//! ([`Worker::submit_waitless`]). So jobs waiting for a thread never wait for each other, and the
-//! cap cannot deadlock. A debug build checks it where a wait would block. A surface worker's job
-//! that hands a job to the views worker may wait there for room; the views worker's jobs wait
-//! for no job of the surface worker's and hand none to the views worker (a `SURFACE_PAGES` run
-//! there makes its view itself), so that wait ends.
+//! `SURFACE_PAGES` ([`Unsettled::wait`]), and a `SURFACE_PAGES` waits for no job
+//! ([`Worker::submit_waitless`]); a debug build checks it where a wait would block. Before it is
+//! carried out, a `SURFACE_PAGES` waits only for the copies into its pages
+//! (`GraphicsDecoder::wait_copies_into`), each wait bounded: a make in place's copy of its block's
+//! pages out and back, 100 ms at most, and each copy of a released block's device cache into them
+//! still in flight, 10 s at most, logged where it is still in flight after. So jobs waiting for a
+//! thread never wait for each other, and the cap cannot deadlock: a thread those copy waits hold
+//! goes on within their bounds. A surface worker's job that hands a job to the views worker may
+//! wait there for room; the views worker's jobs wait for no job of the surface worker's and hand
+//! none to the views worker (a `SURFACE_PAGES` run there makes its view itself), so that wait ends.
 //!
 //! What the keys keep of a single thread's order:
 //! - A doorbell's thread asks as before ([`Unsettled::try_any`]): the unsettled keys and their

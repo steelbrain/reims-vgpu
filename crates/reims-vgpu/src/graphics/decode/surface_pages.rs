@@ -700,10 +700,10 @@ impl<P: Platform> Drop for HeldViews<'_, P> {
 
 /// The host addresses of the guest pages of `runs` in the mapping of the guest's RAM `memory`
 /// names, as runs ([`crate::device_writes::sorted`]): what the host's devices' writes of them
-/// name; none where the device has no map. A page the map does not hold is left out. Ring 0
-/// takes them at a `SURFACE_PAGES`' begin from the map the decoder keeps, set once at the
-/// device's make, with no lock held (`GraphicsDecoder::wait_copies_into`); the views from their
-/// own, the same.
+/// name; none where the device has no map. A page the map does not hold is left out. A
+/// `SURFACE_PAGES` takes them on the surface worker, before it is carried out, from the map the
+/// decoder keeps, set once at the device's make, with no lock held
+/// (`GraphicsDecoder::wait_copies_into`); the views from their own, the same.
 pub(crate) fn host_runs<P: Platform>(
     memory: Option<&MemoryMap<P>>,
     runs: &[RgfxPageRun],
@@ -8168,8 +8168,8 @@ pub(super) mod tests {
         );
     }
 
-    /// Ring 0 takes a `SURFACE_PAGES`' host pages, before its begin, from the guest's memory map
-    /// the decoder keeps, with no lock held (`ring_host_runs`): none before the map is set, the
+    /// A `SURFACE_PAGES` takes its host pages, before it is carried out, from the guest's memory
+    /// map the decoder keeps, with no lock held (`ring_host_runs`): none before the map is set, the
     /// map's once it is, as the views take them. The map is set once, at the device's make, and
     /// one given again is ignored, so neither the ring's nor the views' changes
     #[test]
