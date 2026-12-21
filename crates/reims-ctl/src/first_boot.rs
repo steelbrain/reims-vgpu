@@ -5,7 +5,8 @@
 //! Data volume by EACS, which deletes the LocalPolicy the VM boots with and NVRAM's policy nonces,
 //! and resets the VM; booted again as it is, the VM stops in Ambrosia (`can't read the boot
 //! objects`). reims-restore's finish ([`finish_eacs`]) puts back what EACS deleted, or, where the
-//! boot failed or was cut short, puts the VM back as the restore left it for one more first boot.
+//! boot failed or was cut short, puts the VM back as the restore left it for one more first boot
+//! where the restore kept a clone of its disk, and gives up where it kept none.
 //! The restore's copies in the VM's directory, `isc.pre-eacs` and `aux.pre-eacs`, mark a VM whose
 //! first boot is left ([`left`]); the finish removes them once the VM is ready.
 //!

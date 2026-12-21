@@ -81,8 +81,9 @@ pub const CONFIG: &str = "config.cpio";
 pub const EACS_ISC: &str = "isc.pre-eacs";
 /// Until [`finish_eacs`]: the auxiliary storage as the restore wrote it.
 pub const EACS_AUX: &str = "aux.pre-eacs";
-/// Until [`finish_eacs`]: the disk as the restore wrote it, a clone where the file system makes
-/// one, for [`finish_eacs`] to start the VM again from after a first boot whose EACS failed.
+/// Until [`finish_eacs`]: the disk as the restore wrote it, a clone, kept only where the file
+/// system makes one, for [`finish_eacs`] to start the VM again from after a first boot whose
+/// EACS failed. Where none is kept, such a boot leaves the VM to be restored again.
 pub const EACS_DISK: &str = "disk.pre-eacs";
 /// Until [`finish_eacs`]: how many first boots failed EACS and had the VM started again.
 pub const EACS_TRIES: &str = "eacs-tries";
@@ -161,15 +162,11 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
     for m in plan::copied_images(&install)? {
         images += ipsw.member(&m)?.size;
     }
-    // Where the file system makes no clone, the copy of the disk kept for a failed first boot
-    // (Files::keep_disk_for_eacs) takes what the disk does, written at the end: counted now.
-    let copy = !makes_clones(&r.dir);
     let need = space_needed(
         system.sb.alloc_count * u64::from(container.block_size()),
         images,
-        copy,
     );
-    check_space(&r.dir, free_space(&r.dir)?, need, copy)?;
+    check_space(&r.dir, free_space(&r.dir)?, need)?;
     cancelled(cancel)?;
 
     step(events, "Asking Apple to sign the VM's tickets");
@@ -291,16 +288,15 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         cancel,
     };
     let written = write(&files, &table, &aux, &the_plan, src, events, cancel)
-        .and_then(|()| files.keep_for_eacs(&table))
-        .and_then(|()| files.keep_disk_for_eacs());
-    if let Ok(Some(used)) = &written {
-        events(Event::Note(format!(
-            "kept a copy of the restored disk, {}, to start the VM again from if its first boot \
-             fails: this file system makes no clones",
-            gib(*used)
-        )));
+        .and_then(|()| files.keep_for_eacs(&table));
+    if written.is_ok() && !files.keep_disk_for_eacs() {
+        events(Event::Note(
+            "kept no copy of the restored disk, as this file system makes no clones: a first boot \
+             of the VM that fails or is cut short leaves it to be restored again"
+                .to_owned(),
+        ));
     }
-    match written.and_then(|_| files.finish(secrets.ecid, &bundle)) {
+    match written.and_then(|()| files.finish(secrets.ecid, &bundle)) {
         Ok(()) => Ok(Restored {
             ecid: secrets.ecid,
             version,
@@ -404,33 +400,11 @@ const SLACK: u64 = 2 << 30;
 /// The space a restore writes: the system volume as the OS image allocates it (`system` bytes),
 /// the images it copies whole (`images` bytes, as the IPSW stores them, which an encrypted
 /// archive's plaintext is within), the rest within [`SLACK`], and the auxiliary storage twice
-/// over (`aux.img.trimmed` and `aux.img`); with `copy`, where the file system makes no clone
-/// ([`makes_clones`]), the disk's copy kept for a failed first boot, which takes what the disk
-/// does. Every file is written uncompressed.
-pub fn space_needed(system: u64, images: u64, copy: bool) -> u64 {
-    let disk = system + images + SLACK;
-    disk + 2 * AUX_SIZE + if copy { disk } else { 0 }
-}
-
-/// Whether the file system `dir` is on, or would be made on (the nearest directory above it
-/// that exists), makes a clone of a file ([`clone_file`]): a probe file of its own there, cloned,
-/// and both removed.
-pub fn makes_clones(dir: &Path) -> bool {
-    let mut d = dir;
-    while !d.exists() {
-        match d.parent() {
-            Some(p) => d = p,
-            None => return false,
-        }
-    }
-    let (probe, clone) = (
-        d.join(".reims-restore-clone-probe"),
-        d.join(".reims-restore-clone-probe.clone"),
-    );
-    let made = std::fs::write(&probe, b"probe").is_ok() && clone_file(&probe, &clone);
-    let _ = std::fs::remove_file(&clone);
-    let _ = std::fs::remove_file(&probe);
-    made
+/// over (`aux.img.trimmed` and `aux.img`). The disk's own copy for a failed first boot takes
+/// nothing: it is a clone where the file system makes one, and not kept where it makes none
+/// ([`Files::keep_disk_for_eacs`]). Every file is written uncompressed.
+pub fn space_needed(system: u64, images: u64) -> u64 {
+    system + images + SLACK + 2 * AUX_SIZE
 }
 
 /// The space free to this user on the file system `path` is on, or would be made on: that of
@@ -443,19 +417,13 @@ pub fn free_space(path: &Path) -> Result<u64> {
     crate::sys::free_space(p)
 }
 
-/// Refuses a restore into `dir` where `free` (the space free there) is short of `need`, saying
-/// how much it needs, and with `copy` that it counts the disk's copy ([`space_needed`]).
-pub fn check_space(dir: &Path, free: u64, need: u64, copy: bool) -> Result<()> {
-    let with = if copy {
-        " (with a copy of the disk it writes, kept to start the VM again from if its first boot \
-         fails, since this file system makes no clones)"
-    } else {
-        ""
-    };
+/// Refuses a restore into `dir` where `free` (the space free there) is short of `need`
+/// ([`space_needed`]), saying how much it needs.
+pub fn check_space(dir: &Path, free: u64, need: u64) -> Result<()> {
     ensure!(
         free >= need,
-        "the restore needs about {} free in {}{with}, and there are {}: free some space, or \
-         restore onto another disk",
+        "the restore needs about {} free in {}, and there are {}: free some space, or restore \
+         onto another disk",
         gib(need),
         dir.display(),
         gib(free)
@@ -532,26 +500,20 @@ impl Files {
         copy_sparse(&aux, 0, AUX_SIZE, &self.part(EACS_AUX), 0)
     }
 
-    /// Keeps the disk as written for [`finish_eacs`] to start the VM again from: a clone, which
-    /// takes no space, where the file system makes one, else a sparse copy, once the space it
-    /// takes is free. Returns the bytes a copy takes, `None` for a clone.
-    fn keep_disk_for_eacs(&self) -> Result<Option<u64>> {
+    /// Keeps the disk as written for [`finish_eacs`] to start the VM again from, as a clone,
+    /// which takes no space, where the file system makes one. Where it makes none, it keeps
+    /// nothing: a copy would write the disk's every byte again for a rollback that readied no
+    /// recorded first boot (docs/design.md, "The Data volume, by EACS"), and a first boot that
+    /// fails then leaves the VM to be restored again ([`start_again`]). Returns whether it kept
+    /// the clone.
+    fn keep_disk_for_eacs(&self) -> bool {
         self.keep_disk_for_eacs_with(&clone_file)
     }
 
     /// [`Files::keep_disk_for_eacs`], making the clone with `clone`, whose refusal, for any
-    /// reason, falls back to the sparse copy.
-    fn keep_disk_for_eacs_with(&self, clone: &dyn Fn(&Path, &Path) -> bool) -> Result<Option<u64>> {
-        let (from, to) = (self.part(DISK), self.part(EACS_DISK));
-        if clone(&from, &to) {
-            return Ok(None);
-        }
-        let f = File::open(&from).context("open the disk")?;
-        let m = f.metadata()?;
-        let used = crate::sys::allocated_at(&from, &m);
-        check_space(&self.dir, free_space(&self.dir)?, used, true)?;
-        copy_sparse(&f, 0, m.len(), &to, 0)?;
-        Ok(Some(used))
+    /// reason, keeps nothing.
+    fn keep_disk_for_eacs_with(&self, clone: &dyn Fn(&Path, &Path) -> bool) -> bool {
+        clone(&self.part(DISK), &self.part(EACS_DISK))
     }
 
     /// Writes `aux.img`, the machine identifier and the anchor bundle, and moves the disks into
@@ -595,8 +557,8 @@ impl Files {
             EACS_DISK,
             MACHINE_IDENTIFIER,
         ] {
-            // The disk's copy is kept by every restore (keep_disk_for_eacs); the tests' own
-            // restores make none.
+            // The disk's clone is kept only where the file system makes one
+            // (keep_disk_for_eacs); the tests' own restores make none.
             if name == EACS_DISK && !self.part(name).exists() {
                 continue;
             }
@@ -737,7 +699,7 @@ impl std::error::Error for GiveUp {}
 /// - After a first boot whose EACS failed ([`aux::recovery_boot_mode`]), or one that was cut
 ///   short, which left the request or the policy gone without the keys, or the keys and no
 ///   request without the Data volume, it starts the VM again from the restore's copies
-///   ([`start_again`]).
+///   ([`start_again`]), where the restore kept its disk's clone; where it kept none, it gives up.
 /// - After one that made the Data volume but left EACS's request on Preboot ([`Main::request`]),
 ///   which would have the next boot run EACS again and delete what this puts back, it puts the
 ///   same back but keeps the copies and counts the boot in [`EACS_AGAIN`].
@@ -1049,7 +1011,8 @@ fn start_again(dir: &Path, why: Again) -> Result<Finish> {
     if !pre.is_file() {
         return Err(GiveUp(format!(
             "macOS's first boot {what}, and {} holds no copy of the restored disk to start again \
-             from: restore the VM again",
+             from, which a restore keeps only where the file system makes clones: restore the VM \
+             again",
             dir.display()
         ))
         .into());
@@ -1734,36 +1697,48 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Where the file system makes clones (APFS, btrfs, XFS), the restore keeps a clone of its
+    /// disk to start again from, the same bytes, which the guest's writes to the disk leave as
+    /// they were; where it makes none, it keeps nothing. The file system the test runs on takes
+    /// one arm or the other, as a clone of a file there answers.
     #[test]
-    fn a_restore_keeps_its_disk_to_start_again_from() {
+    fn a_restore_keeps_a_clone_of_its_disk_where_the_file_system_makes_one() {
         let d = temp_dir();
+        std::fs::write(d.join("a"), b"a file").unwrap();
+        let clones = clone_file(&d.join("a"), &d.join("b"));
+        for n in ["a", "b"] {
+            let _ = std::fs::remove_file(d.join(n));
+        }
         let f = Files::new(&d);
         f.make(1 << 20).unwrap();
         write_at(&f.part(DISK), 0x1000, b"the restored disk");
-        f.keep_disk_for_eacs().unwrap();
+        assert_eq!(f.keep_disk_for_eacs(), clones);
         let kept = f.part(EACS_DISK);
-        assert_eq!(std::fs::metadata(&kept).unwrap().len(), 1 << 20);
-        assert_eq!(read_at(&kept, 0x1000, 17), b"the restored disk");
-        write_at(&f.part(DISK), 0x1000, b"the guest's bytes");
-        assert_eq!(read_at(&kept, 0x1000, 17), b"the restored disk", "a copy");
+        if clones {
+            assert_eq!(std::fs::metadata(&kept).unwrap().len(), 1 << 20);
+            assert_eq!(read_at(&kept, 0x1000, 17), b"the restored disk");
+            write_at(&f.part(DISK), 0x1000, b"the guest's bytes");
+            assert_eq!(read_at(&kept, 0x1000, 17), b"the restored disk", "a clone");
+        } else {
+            assert!(!kept.exists(), "no copy where no clone is made");
+        }
         f.discard();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         std::fs::remove_dir(&d).unwrap();
     }
 
-    /// Where the file system makes no clone (ext4), the restore keeps its disk as a sparse copy
-    /// of the same bytes, on any file system the test runs on.
+    /// Where the file system makes no clone (ext4, for one), the restore keeps no copy of its
+    /// disk: a copy wrote the disk's every byte again (25 GiB of 27.3's) for a rollback that
+    /// readied no recorded first boot, and a first boot that fails then leaves the VM to be
+    /// restored again ([`start_again`]).
     #[test]
-    fn a_restore_keeps_a_copy_of_its_disk_where_no_clone_is_made() {
+    fn a_restore_keeps_no_copy_of_its_disk_where_no_clone_is_made() {
         let d = temp_dir();
         let f = Files::new(&d);
         f.make(1 << 20).unwrap();
         write_at(&f.part(DISK), 0x1000, b"the restored disk");
-        let copied = f.keep_disk_for_eacs_with(&|_, _| false).unwrap();
-        assert!(copied.is_some(), "a copy, not a clone");
-        let kept = f.part(EACS_DISK);
-        assert_eq!(std::fs::metadata(&kept).unwrap().len(), 1 << 20);
-        assert_eq!(read_at(&kept, 0x1000, 17), b"the restored disk");
+        assert!(!f.keep_disk_for_eacs_with(&|_, _| false));
+        assert!(!f.part(EACS_DISK).exists());
         f.discard();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         std::fs::remove_dir(&d).unwrap();
@@ -1906,45 +1881,26 @@ mod tests {
     #[test]
     fn a_restore_needs_the_space_it_writes() {
         let d = temp_dir();
-        let need = space_needed(10 << 30, 8 << 30, false);
+        let need = space_needed(10 << 30, 8 << 30);
         assert_eq!(need, (20 << 30) + (64 << 20));
-        assert!(check_space(&d, need, need, false).is_ok());
-        let e = check_space(&d, need - 1, need, false)
-            .unwrap_err()
-            .to_string();
+        assert!(check_space(&d, need, need).is_ok());
+        let e = check_space(&d, need - 1, need).unwrap_err().to_string();
         assert!(e.contains("20.1 GiB"), "{e}");
         assert!(free_space(&d.join("not/made/yet")).unwrap() > 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Where the VM's file system makes no clone (ext4), the restore's check before it writes
-    /// anything counts the copy of the disk it keeps for a failed first boot, which takes what the
-    /// disk does, and says so: before, that space was checked only after the whole restore was
-    /// written, and its want ended the restore there. Where clones are made, the copy takes none.
-    /// Whether they are is probed in the directory, or the nearest one above it, leaving nothing.
+    /// Where the VM's file system makes no clone (ext4, for one), the restore keeps no copy of
+    /// its disk, so its check before it writes anything counts none: the space it needs is the
+    /// disk's and the auxiliary storage's alone, wherever the VM goes, and its refusal speaks of
+    /// no copy.
     #[test]
-    fn a_restore_where_no_clone_is_made_needs_room_for_its_copy_first() {
+    fn a_restore_where_no_clone_is_made_needs_no_room_for_a_copy() {
         let d = temp_dir();
-        let alone = space_needed(10 << 30, 8 << 30, false);
-        assert_eq!(space_needed(10 << 30, 8 << 30, true), alone + (20 << 30));
-        let need = space_needed(10 << 30, 8 << 30, true);
-        let e = check_space(&d, need - 1, need, true)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("40.1 GiB"), "{e}");
-        assert!(
-            e.contains("with a copy of the disk it writes") && e.contains("makes no clones"),
-            "{e}"
-        );
-        // The probe answers as a clone of a file there does, and leaves nothing behind.
-        std::fs::write(d.join("a"), b"a file").unwrap();
-        let clones = clone_file(&d.join("a"), &d.join("b"));
-        for f in ["a", "b"] {
-            let _ = std::fs::remove_file(d.join(f));
-        }
-        assert_eq!(makes_clones(&d), clones);
-        assert_eq!(makes_clones(&d.join("not/made/yet")), clones);
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        let need = space_needed(10 << 30, 8 << 30);
+        assert_eq!(need, (10 << 30) + (8 << 30) + SLACK + 2 * AUX_SIZE);
+        let e = check_space(&d, need - 1, need).unwrap_err().to_string();
+        assert!(e.contains("20.1 GiB") && !e.contains("copy"), "{e}");
         std::fs::remove_dir(&d).unwrap();
     }
 

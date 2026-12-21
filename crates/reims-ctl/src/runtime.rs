@@ -5644,9 +5644,9 @@ mod tests {
 
     /// An arm64 VM, `t`, of the tests' own restore (reims-restore's testkit) in `env`'s `vms/t`,
     /// left for its first boot as a create leaves it; with its disk's table and its NVRAM. The
-    /// restore's copy of its disk, which every restore keeps to start the VM again from and the
-    /// testkit's restore leaves out (its 32 GiB sparse disk is read whole where no clone is
-    /// made), is a stand-in holding `the restored disk`, as reims-restore's own tests write it.
+    /// restore's clone of its disk, which a restore keeps to start the VM again from where the
+    /// file system makes one and the testkit's restore leaves out, is a stand-in holding `the
+    /// restored disk`, as reims-restore's own tests write it.
     fn restored_vm(
         env: &crate::testenv::Env,
     ) -> (Vm, reims_restore::gpt::Table, reims_restore::aux::Nvram) {
@@ -5713,27 +5713,45 @@ mod tests {
 
     /// An arm64 VM's first boot that `stop` powers off before macOS made its Data volume (here
     /// after EACS deleted the restore's LocalPolicy, and the guest wrote its NVRAM) says so in
-    /// the VM's state, and its next start puts the VM back as the restore left it before QEMU
-    /// runs, saying what that loses, for one more first boot.
+    /// the VM's state. Where the restore kept a clone of its disk, the VM's next start puts the VM
+    /// back as the restore left it before QEMU runs, saying what that loses, for one more first
+    /// boot. Where it kept none, as where the VM's file system makes no clones, the next start
+    /// gives up before QEMU runs, saying to restore the VM again, and puts nothing back: the disk
+    /// and the auxiliary storage stay as that boot left them, the restore's other copies stay, and
+    /// no boot is counted.
     #[test]
-    fn a_first_boot_stopped_by_stop_starts_again_from_the_restore() {
-        use reims_restore::pipeline::{AUX_TRIMMED, EACS_AUX, EACS_TRIES, testkit};
+    fn a_first_boot_stopped_by_stop_starts_again_from_the_restores_clone_or_gives_up() {
+        use reims_restore::pipeline::{
+            AUX_TRIMMED, EACS_AGAIN, EACS_AUX, EACS_DISK, EACS_ISC, EACS_TRIES, testkit,
+        };
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        // The guest's writes of a first boot cut short after EACS deleted the restore's policy,
+        // then the stop that powers it off; the fake QEMU it stopped.
+        fn stop_first_boot(
+            vm: &Vm,
+            t: &reims_restore::gpt::Table,
+            n: &reims_restore::aux::Nvram,
+        ) -> FakeQemu {
+            testkit::write_isc(&vm.disk(), t, n, false);
+            testkit::guest_aux(&vm.dir, n, 1);
+            let f = FakeQemu::of(vm.clone(), "running", false, &[]);
+            let mut steps = Vec::new();
+            stop(&f.vm, false, Some(Duration::from_secs(20)), |s| {
+                steps.push(s.to_string())
+            })
+            .unwrap();
+            assert_eq!(steps.last().map(String::as_str), Some("powered off"));
+            assert_eq!(
+                state_line(vm, pid(vm), None),
+                "stopped, its first boot unfinished: reims-ctl start t finishes it"
+            );
+            f
+        }
+
         let env = crate::testenv::Env::new("first-boot-stopped");
         let (vm, t, n) = restored_vm(&env);
         let restored_aux = std::fs::read(vm.dir.join(EACS_AUX)).unwrap();
-        testkit::write_isc(&vm.disk(), &t, &n, false);
-        testkit::guest_aux(&vm.dir, &n, 1);
-        let f = FakeQemu::of(vm.clone(), "running", false, &[]);
-        let mut steps = Vec::new();
-        stop(&f.vm, false, Some(Duration::from_secs(20)), |s| {
-            steps.push(s.to_string())
-        })
-        .unwrap();
-        assert_eq!(steps.last().map(String::as_str), Some("powered off"));
-        assert_eq!(
-            state_line(&vm, pid(&vm), None),
-            "stopped, its first boot unfinished: reims-ctl start t finishes it"
-        );
+        let _qemu = stop_first_boot(&vm, &t, &n);
         let mut said = Vec::new();
         let e = start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |s| {
             said.push(s.to_string())
@@ -5762,6 +5780,47 @@ mod tests {
             "1\n"
         );
         assert_eq!(std::fs::read(vm.disk()).unwrap(), b"the restored disk");
+
+        let env = crate::testenv::Env::new("first-boot-stopped-no-clone");
+        let (vm, t, n) = restored_vm(&env);
+        std::fs::remove_file(vm.dir.join(EACS_DISK)).unwrap();
+        let _qemu = stop_first_boot(&vm, &t, &n);
+        // The first MiB of the disk's iBoot system container, which the boot wrote.
+        let isc = |disk: &Path| {
+            let mut f = std::fs::File::open(disk).unwrap();
+            f.seek(SeekFrom::Start(t.isc().offset())).unwrap();
+            let mut b = vec![0u8; 1 << 20];
+            f.read_exact(&mut b).unwrap();
+            b
+        };
+        let booted_isc = isc(&vm.disk());
+        let booted_aux = std::fs::read(vm.dir.join(AUX_TRIMMED)).unwrap();
+        let mut said = Vec::new();
+        let e = start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |s| {
+            said.push(s.to_string())
+        })
+        .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.contains(&format!(
+                "macOS's first boot was cut short before it made its Data volume, and {} holds no \
+                 copy of the restored disk to start again from, which a restore keeps only where \
+                 the file system makes clones: restore the VM again (reims-ctl delete t, then \
+                 reims-ctl create t --ipsw)",
+                vm.dir.display()
+            )),
+            "{e}"
+        );
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(isc(&vm.disk()), booted_isc);
+        assert_eq!(std::fs::read(vm.dir.join(AUX_TRIMMED)).unwrap(), booted_aux);
+        assert_ne!(booted_aux, std::fs::read(vm.dir.join(EACS_AUX)).unwrap());
+        for c in [EACS_ISC, EACS_AUX] {
+            assert!(vm.dir.join(c).is_file(), "{c}");
+        }
+        for c in [EACS_DISK, EACS_TRIES, EACS_AGAIN] {
+            assert!(!vm.dir.join(c).exists(), "{c}");
+        }
     }
 
     /// A start of an arm64 VM whose first boot runs, as an older reims-ctl's QEMU, which serves

@@ -167,13 +167,12 @@ impl Shown {
 /// An estimate of the space a restore of `ipsw_len` bytes of IPSW writes, for a download's check
 /// before the IPSW is here: its disk takes about what the IPSW holds (measured: a fresh restore
 /// of 27.2.1 (26B131) by Virtualization.framework took 25.1 GiB of disk from a 23.8 GiB IPSW), so
-/// a quarter more, and the auxiliary storage; with `copy`, where the VM's file system makes no
-/// clone (reims-restore's `makes_clones`), as much again for the copy of the disk the restore
-/// keeps for a failed first boot. The pipeline's own check, once the IPSW is here, is exact; this
-/// reads low for an IPSW that keeps its images deflated, as 14's do.
-pub fn space_needed(ipsw_len: u64, copy: bool) -> u64 {
-    let disk = ipsw_len + ipsw_len / 4;
-    disk + (64 << 20) + if copy { disk } else { 0 }
+/// a quarter more, and the auxiliary storage. What the restore keeps of the disk for a failed
+/// first boot takes nothing: a clone where the VM's file system makes one, and nothing where it
+/// makes none. The pipeline's own check, once the IPSW is here, is exact; this reads low for an
+/// IPSW that keeps its images deflated, as 14's do.
+pub fn space_needed(ipsw_len: u64) -> u64 {
+    ipsw_len + ipsw_len / 4 + (64 << 20)
 }
 
 /// Refuses to download an IPSW of `total` bytes, `have` of which a stopped download left in
@@ -186,21 +185,14 @@ pub fn check_download_space(
     dir: &Path,
 ) -> Result<()> {
     let rest = total.saturating_sub(have) + (64 << 20);
-    let copy = !reims_restore::pipeline::makes_clones(dir);
-    let restore = space_needed(total, copy);
-    let vm = if copy {
-        "the VM, with the copy of its disk the restore keeps, since that file system makes no \
-         clones"
-    } else {
-        "the VM"
-    };
+    let restore = space_needed(total);
     use reims_restore::pipeline::free_space;
     let (free_dl, free_vm) = (free_space(downloads)?, free_space(dir)?);
     if same_file_system(downloads, dir) {
         if free_vm < rest + restore {
             bail!(
                 "downloading {what} and restoring it needs about {} free where the VM goes ({}): \
-                 {} for the rest of its IPSW and {} for {vm}, and there are {}: free some space, \
+                 {} for the rest of its IPSW and {} for the VM, and there are {}: free some space, \
                  or put the VM on another disk (--dir)",
                 gib(rest + restore),
                 paths::tilde(dir),
@@ -221,8 +213,8 @@ pub fn check_download_space(
     }
     if free_vm < restore {
         bail!(
-            "restoring {what} needs about {} free where the VM goes ({}) for {vm}, and there are \
-             {}: free some space, or put the VM on another disk (--dir)",
+            "restoring {what} needs about {} free where the VM goes ({}) for the VM, and there \
+             are {}: free some space, or put the VM on another disk (--dir)",
             gib(restore),
             paths::tilde(dir),
             gib(free_vm)
@@ -406,11 +398,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A restore is estimated at its IPSW's size and a quarter more, and where the VM's file
-    /// system makes no clone, as much again for the copy of the disk the restore keeps.
+    /// A restore is estimated at its IPSW's size and a quarter more, wherever the VM goes: where
+    /// the VM's file system makes no clone, the restore keeps no copy of the disk.
     #[test]
     fn a_restore_is_estimated_at_the_ipsws_size_and_a_quarter() {
-        assert_eq!(space_needed(20 << 30, false), (25 << 30) + (64 << 20));
-        assert_eq!(space_needed(20 << 30, true), (50 << 30) + (64 << 20));
+        assert_eq!(space_needed(20 << 30), (25 << 30) + (64 << 20));
     }
 }
