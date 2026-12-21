@@ -780,15 +780,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         {
             return Err(DecodeError::Malformed);
         }
-        // At most twice what came, and never past the stated length, which the check above
-        // holds the chunk within.
-        let came = bytes.len() + chunk.len();
-        if came > bytes.capacity() {
-            let stated = usize::try_from(m.total_length).unwrap_or(usize::MAX);
-            let grown = came.max(bytes.len().saturating_mul(2)).min(stated);
-            bytes.reserve_exact(grown - bytes.len());
+        if bytes.is_empty() {
+            // The first chunk is already an owned snapshot, independent of the reused block.
+            bytes = chunk;
+        } else {
+            // At most twice what came, and never past the stated length, which the check above
+            // holds the chunk within.
+            let came = bytes.len() + chunk.len();
+            if came > bytes.capacity() {
+                let stated = usize::try_from(m.total_length).unwrap_or(usize::MAX);
+                let grown = came.max(bytes.len().saturating_mul(2)).min(stated);
+                bytes.reserve_exact(grown - bytes.len());
+            }
+            bytes.extend_from_slice(&chunk);
         }
-        bytes.extend_from_slice(&chunk);
         if (bytes.len() as u64) < m.total_length {
             chunks.insert(m.obj_id, bytes);
             return Ok(None);
@@ -1121,5 +1126,16 @@ pub(crate) mod tests {
             whole.capacity()
         );
         assert_eq!(kept(31), None);
+
+        // A new first chunk replaces an incomplete library, even when it is also the last.
+        assert_eq!(dec.take_library_chunk(&chunk(32, 0, 64, total)), Ok(None));
+        let whole = dec
+            .take_library_chunk(&chunk(32, 0, 100, 100))
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept(32), None);
+        assert!(region.write(staging, &[0; 100]));
+        assert_eq!(whole, air);
+        assert!(whole.capacity() <= 100);
     }
 }
