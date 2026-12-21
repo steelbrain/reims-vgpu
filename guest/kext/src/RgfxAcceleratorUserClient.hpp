@@ -71,7 +71,9 @@ public:
 	bool isWindowServer() const { return windowServer; }
 
 	// A shared event's port's calls (RgfxSharedEventUserClient), for the port's caller `caller`
-	// in its context `ctx`: whether this client holds that context open for that task
+	// in its context `ctx`, and a token's (RgfxAccelerator::exportSharedEventToken and
+	// importSharedEventToken, for this client's own task): whether this client holds that context
+	// open for that task
 	// (rgfxPortCallerHolds); and the export and the import, each an ask of this client's, so its
 	// close waits for them, posted on the control ring and answered by the device: the export's
 	// SHARED_EVENT_NAME of the caller's shared event `eventId` as `name`, its status in

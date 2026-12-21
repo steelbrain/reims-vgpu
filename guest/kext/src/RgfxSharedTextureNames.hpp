@@ -27,6 +27,11 @@
 // carried it is looked at again at each later export, so a port dropped unread lets its name go
 // then.
 //
+// A shared event's token (kRgfxAccelMethodSharedEventTokenExport and Import) follows the same
+// rules in a table of its own (RgfxSharedTextures.cpp): its Mach port is the event's eventPort,
+// and its names are the shared events' (SHARED_EVENT_NAME, SHARED_EVENT_IMPORT,
+// SHARED_EVENT_UNNAME).
+//
 // The table holds at most kRgfxSharedTextureNamesMax names at once, device-wide: an export past
 // it is refused (kRgfxShtexFull, which the kext answers kIOReturnNoResources and counts), and the
 // bundle's handle is then nil, as for any refusal.

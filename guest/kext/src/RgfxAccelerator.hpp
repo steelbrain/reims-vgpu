@@ -98,8 +98,8 @@ enum {
 // OpenContext's doorbell page, on x86-64 CpuPats (RgfxPat.hpp), ZeroedBlocks (RgfxBlockZero.hpp),
 // Pool and PoolAddresses, which Features leaves out where the device has no pool (poolMemory),
 // PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime, which Features
-// leaves out before macOS 26 (rgfxGpuTimeRelease, RgfxGpuTime.hpp), and QueueCount. Each bit is
-// set by the change that lands its call.
+// leaves out before macOS 26 (rgfxGpuTimeRelease, RgfxGpuTime.hpp), QueueCount and
+// SharedEventTokens. Each bit is set by the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |
                                           kRgfxKextFeatureSubmitBatch |
@@ -120,7 +120,8 @@ constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeatureUnchangingPages |
                                           kRgfxKextFeatureSoleHolderPages |
                                           kRgfxKextFeatureGpuTime |
-                                          kRgfxKextFeatureQueueCount;
+                                          kRgfxKextFeatureQueueCount |
+                                          kRgfxKextFeatureSharedEventTokens;
 
 class RgfxAccelerator;
 class RgfxAcceleratorUserClient;
@@ -258,8 +259,9 @@ OSObject *rgfxSurfaceLocksLookup(RgfxAccelerator *accel, task_t task, uint32_t s
 // IOSurfaceRoot, found at the first call (the accelerator ID of the kext's caches for CPU locks
 // is its), or null where there is none. Under no lock of the kext's.
 void *rgfxSurfaceLocksRoot(RgfxAccelerator *accel);
-// The device stopped (RgfxSharedTextures.cpp): the host forgot every shared texture's name at its
-// reset, so the kext lets go of its tokens, on the sweep's thread call.
+// The device stopped (RgfxSharedTextures.cpp): the host forgot every shared texture's and every
+// token-named shared event's name at its reset, so the kext lets go of their tokens, on the
+// sweeps' thread calls.
 void rgfxSharedTexturesStopped();
 // Whether this release's IOSurface exports its unlock seed (rgfxIOSurfaceUnlockSeed).
 bool rgfxSurfaceUnlockSeedExported();
@@ -487,6 +489,21 @@ public:
 	                             UInt32 *status, RgfxTextureDescriptor *desc);
 	void unnameSharedTexture(UInt64 name);
 	static UInt64 sharedTextureRefusals();
+	// Shared events named by a token (RgfxSharedTextures.cpp, its table of event tokens): the
+	// export of the caller's shared event `eventId`, its listen queue `listen`, by the IOSurface
+	// `surfaceId` that `task` holds, posted through `client` (its SHARED_EVENT_NAME of a name
+	// takeSharedEventName gives, the device's status in `*status`), and the import of the event a
+	// token names as the caller's new event `eventId` (its SHARED_EVENT_IMPORT, the status and the
+	// event's value in `*status` and `*value`); each returns as
+	// kRgfxAccelMethodSharedEventTokenExport and Import say (RgfxUserClientABI.hpp). Each calls
+	// into IOSurface, so under no lock of the kext's. A name goes (unnameSharedEvent) once its
+	// token is held by nothing but the kext.
+	IOReturn exportSharedEventToken(RgfxAcceleratorUserClient *client, task_t task, UInt64 ctx,
+	                                UInt64 eventId, UInt64 listen, UInt32 surfaceId,
+	                                UInt32 *status);
+	IOReturn importSharedEventToken(RgfxAcceleratorUserClient *client, task_t task, UInt64 ctx,
+	                                UInt64 eventId, UInt64 listen, UInt32 surfaceId,
+	                                UInt32 *status, UInt64 *value);
 	uint32_t featureExt() const;
 	// Whether the framebuffer took SURFACE_HOLD in DRIVER_FEATURES_EXT as it started the device
 	// (RgfxSurfaceHold.hpp): a read-write lock of a cached surface then waits while its block's

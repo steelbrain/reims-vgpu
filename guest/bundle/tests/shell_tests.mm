@@ -1689,6 +1689,63 @@ void test_shared_event_ports_and_handles()
 	CHECK([refused newSharedEventHandle] == nil);
 }
 
+// A shared event's token's port, which the event's handle carries where the kext names events by
+// token (RgfxNewSharedEventToken), crosses a Mach message, as an XPC message carries it, and the
+// side it reaches finds the token by it. A connection's send right, which the kernel makes
+// immovable, ends its sender with EXC_GUARD (kGUARD_EXC_IMMOVABLE) at the same send: measured on a
+// macOS 26.7.2 guest with the kext's connections (oracle_events' spawn and xpc.service, and its
+// xpc in one process, whose message goes to a port its own task receives, as this one does).
+void test_shared_event_token_port_crosses_a_mach_message()
+{
+	IOSurfaceRef token = RgfxNewSharedEventToken();
+	CHECK(token != nullptr);
+	if (token == nullptr)
+		return;
+	const IOSurfaceID tokenId = IOSurfaceGetID(token);
+	mach_port_t port = IOSurfaceCreateMachPort(token);
+	CHECK(MACH_PORT_VALID(port));
+	// The port holds the token, as the event's does once the device made it.
+	CFRelease(token);
+	CHECK(sendRefs(port) == 1);
+	mach_port_t rx = MACH_PORT_NULL;
+	CHECK(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &rx) == KERN_SUCCESS);
+	struct Message {
+		mach_msg_header_t header;
+		mach_msg_body_t body;
+		mach_msg_port_descriptor_t port;
+	};
+	struct Received {
+		Message m;
+		mach_msg_trailer_t trailer;
+	};
+	Message m = {};
+	m.header.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_MAKE_SEND, 0, 0, MACH_MSGH_BITS_COMPLEX);
+	m.header.msgh_size = sizeof m;
+	m.header.msgh_remote_port = rx;
+	m.body.msgh_descriptor_count = 1;
+	m.port.name = port;
+	m.port.disposition = MACH_MSG_TYPE_COPY_SEND;
+	m.port.type = MACH_MSG_PORT_DESCRIPTOR;
+	CHECK(mach_msg(&m.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof m, 0, MACH_PORT_NULL, 1000,
+	               MACH_PORT_NULL) == MACH_MSG_SUCCESS);
+	Received r = {};
+	CHECK(mach_msg(&r.m.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof r, rx, 1000,
+	               MACH_PORT_NULL) == MACH_MSG_SUCCESS);
+	// The same task: the same name, with the message's reference.
+	const mach_port_t received = r.m.port.name;
+	CHECK(received == port);
+	CHECK(sendRefs(port) == 2);
+	IOSurfaceRef found = IOSurfaceLookupFromMachPort(received);
+	CHECK(found != nullptr);
+	if (found != nullptr) {
+		CHECK(IOSurfaceGetID(found) == tokenId);
+		CFRelease(found);
+	}
+	mach_port_deallocate(mach_task_self(), received);
+	mach_port_deallocate(mach_task_self(), port);
+	mach_port_mod_refs(mach_task_self(), rx, MACH_PORT_RIGHT_RECEIVE, -1);
+}
+
 
 // The CPU's copies of a texture: one over a buffer writes and reads the region's rows in the
 // buffer's bytes, at the texture's rows; a Private texture's are refused with nothing posted,
@@ -25756,6 +25813,7 @@ int main(int argc, char **argv)
 		test_fence_routing();
 		test_shared_event_routing();
 		test_shared_event_ports_and_handles();
+		test_shared_event_token_port_crosses_a_mach_message();
 		test_texture_routing();
 		test_texture_cpu_copies();
 		test_tiled_texture_over_backing();

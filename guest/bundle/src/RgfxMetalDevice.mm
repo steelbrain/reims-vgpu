@@ -16,6 +16,7 @@
 #import "RgfxBuffer.h"
 #import "RgfxInterop.h"
 #import "RgfxIOSurface.h"
+#import "RgfxSharedEvent.h"
 #import "RgfxTexture.h"
 #import "RgfxUploads.h"
 #import "RgfxUnsupported.h"
@@ -879,12 +880,79 @@ struct RgfxEventShareLink {
 	RgfxKextLink *kext = nullptr;
 	uint64_t context = 0;
 	__weak RgfxMetalDevice *device = nil;
+	// Whether the kext names events by token (kRgfxKextFeatureSharedEventTokens): each event's
+	// port is then its token's (rgfxKextShareEventToken), which crosses to other processes, where
+	// a connection's send right is immovable (rgfxKextShareEvent's own).
+	bool tokens = false;
 };
 
-// A shared event's port (kRgfxSharedEventUserClientType): a connection of the kext's opened for
-// the event, which names it for other processes (kRgfxSharedEventMethodExport), its values from
-// them going to the device's listen queue. The connection's send right, which the event holds;
-// MACH_PORT_NULL, nothing left open, where the kext or the device refused it.
+// A shared event's port where the kext names events by token (kRgfxKextFeatureSharedEventTokens):
+// the Mach port of a token of the event's (RgfxNewSharedEventToken), which the kext names the
+// event by (kRgfxAccelMethodSharedEventTokenExport), its values from other processes going to the
+// device's listen queue `listen`. The port's send right holds the token, so the process lets go of
+// its own reference of it once the port is made: the kext keeps the name while any task holds
+// the token, its port or a reference found by it. MACH_PORT_NULL where the kext or the device
+// refused it.
+uint32_t rgfxKextShareEventToken(RgfxEventShareLink *link, RgfxObjId event, uint64_t listen)
+{
+	IOSurfaceRef token = RgfxNewSharedEventToken();
+	if (token == nullptr)
+		return MACH_PORT_NULL;
+	const uint64_t in[4] = {link->context, event, listen, IOSurfaceGetID(token)};
+	uint64_t status = ~0ull;
+	uint32_t outCount = 1;
+	const kern_return_t kr =
+	    IOConnectCallScalarMethod(rgfxKextConn(link->kext), kRgfxAccelMethodSharedEventTokenExport,
+	                              in, 4, &status, &outCount);
+	mach_port_t port = MACH_PORT_NULL;
+	if (kr == KERN_SUCCESS && outCount == 1 && status == RGFX_STATUS_OK) {
+		port = IOSurfaceCreateMachPort(token);
+	} else {
+		static char site;
+		if (rgfxLogFirst(&site, (static_cast<uint64_t>(kr) << 32) ^ status))
+			os_log_error(rgfxLog(), "RGFX: shared event 0x%llx: no token (kr=0x%x status %llu)",
+			             (unsigned long long)event, kr, (unsigned long long)status);
+	}
+	CFRelease(token);
+	return port;
+}
+
+// The process's new shared event `event` made of the one a token's port names
+// (kRgfxAccelMethodSharedEventTokenImport), where the kext names events by token: the token found
+// by its port (IOSurfaceLookupFromMachPort), held for the call alone, as the event holds a send
+// reference of the port, which holds the token, after it; its values from the other holders going
+// to the device's listen queue, and its value in `*value`. False where the port is no IOSurface's,
+// the surface names no event, or the kext or the device made nothing.
+bool rgfxKextTakeEventToken(RgfxEventShareLink *link, uint32_t port, RgfxObjId event,
+                            uint64_t *value)
+{
+	IOSurfaceRef token = IOSurfaceLookupFromMachPort(port);
+	if (token == nullptr)
+		return false;
+	RgfxMetalDevice *device = link->device;
+	const uint64_t listen = [device rgfxListenQueue];
+	bool made = false;
+	if (listen != 0) {
+		const uint64_t in[4] = {link->context, event, listen, IOSurfaceGetID(token)};
+		uint64_t out[2] = {~0ull, 0};
+		uint32_t outCount = 2;
+		const kern_return_t kr = IOConnectCallScalarMethod(
+		    rgfxKextConn(link->kext), kRgfxAccelMethodSharedEventTokenImport, in, 4, out, &outCount);
+		made = kr == KERN_SUCCESS && outCount == 2 && out[0] == RGFX_STATUS_OK;
+		if (made)
+			*value = out[1];
+	}
+	CFRelease(token);
+	return made;
+}
+
+// A shared event's port: its token's where the kext names events by token
+// (rgfxKextShareEventToken), else (kRgfxSharedEventUserClientType) a connection of the kext's
+// opened for the event, which names it for other processes (kRgfxSharedEventMethodExport), its
+// values from them going to the device's listen queue. The connection's send right, which the
+// event holds, is immovable: a Mach message that carries it to another process, XPC's among them,
+// ends the sender with EXC_GUARD (kGUARD_EXC_IMMOVABLE). MACH_PORT_NULL, nothing left open, where
+// the kext or the device refused it.
 uint32_t rgfxKextShareEvent(void *context, RgfxObjId event)
 {
 	RgfxEventShareLink *link = static_cast<RgfxEventShareLink *>(context);
@@ -892,6 +960,8 @@ uint32_t rgfxKextShareEvent(void *context, RgfxObjId event)
 	const uint64_t listen = [device rgfxListenQueue];
 	if (listen == 0)
 		return MACH_PORT_NULL;
+	if (link->tokens)
+		return rgfxKextShareEventToken(link, event, listen);
 	io_connect_t port = IO_OBJECT_NULL;
 	kern_return_t kr =
 	    IOServiceOpen(link->accelerator, mach_task_self(), kRgfxSharedEventUserClientType, &port);
@@ -969,8 +1039,9 @@ uint32_t rgfxKextImportTexture(void *context, uint64_t texture, uint64_t resourc
 }
 
 // The process's new shared event `event` made of the one the port another process's event (or
-// this one's) gave names (kRgfxSharedEventMethodImport), its values from the other holders going
-// to the device's listen queue: the event's value in `*value`. False where the port is no shared
+// this one's) gave names (kRgfxSharedEventMethodImport, or a token's import where the port is no
+// connection of the kext's: rgfxKextTakeEventToken), its values from the other holders going to
+// the device's listen queue: the event's value in `*value`. False where the port is no shared
 // event's port, or the kext or the device made nothing.
 bool rgfxKextTakeEvent(void *context, uint32_t port, RgfxObjId event, uint64_t *value)
 {
@@ -979,9 +1050,10 @@ bool rgfxKextTakeEvent(void *context, uint32_t port, RgfxObjId event, uint64_t *
 	// Whether the port is a shared event's port of the kext's, asked of the device's connection
 	// (RgfxAcceleratorUserClient::connectClient): the kernel looks the port up and sends it
 	// nothing, so a send right of another process's own port answers nil at once, as Metal's,
-	// where the import's call made on it would kill the process (oracle_events connect).
+	// where the import's call made on it would kill the process (oracle_events connect). A port
+	// that is none is a token's where the kext names events by token.
 	if (IOConnectAddClient(link->connection, port) != KERN_SUCCESS)
-		return false;
+		return link->tokens && rgfxKextTakeEventToken(link, port, event, value);
 	const uint64_t listen = [device rgfxListenQueue];
 	if (listen == 0)
 		return false;
@@ -1406,7 +1478,8 @@ RGFX_LOG_UNRECOGNIZED
 	                           (_caps.features() & later) == later);
 	// Shared events cross processes through the kext's ports where the kext makes them and the
 	// host took the feature that names their events (RgfxUserClientABI.hpp,
-	// kRgfxSharedEventUserClientType).
+	// kRgfxSharedEventUserClientType), by their tokens where the kext names events by token
+	// (kRgfxKextFeatureSharedEventTokens).
 	if ((_caps.kextFeatures() & kRgfxKextFeatureSharedEvents) != 0 &&
 	    (_caps.features() & RGFX_FEATURE_SHARED_EVENT_NAMES) != 0) {
 		_shareLink.accelerator = port;
@@ -1414,6 +1487,7 @@ RGFX_LOG_UNRECOGNIZED
 		_shareLink.kext = &_link;
 		_shareLink.context = ctx[0];
 		_shareLink.device = self;
+		_shareLink.tokens = (_caps.kextFeatures() & kRgfxKextFeatureSharedEventTokens) != 0;
 		_serializer->setEventSharer(&rgfxKextShareEvent, &rgfxKextTakeEvent, &_shareLink);
 	}
 	// Shared textures cross processes by their tokens through the kext, where it offers the

@@ -21,9 +21,11 @@
  *
  * ACROSS PROCESSES (design.md, "Shared events across processes"). Where the kext and the host
  * carry shared events' ports (the serializer's sharer, RgfxSerializer::setEventSharer), the
- * event's eventPort is a port of the kext's that names its host event (asked once, at the first
- * eventPort or handle), its handle is Metal's own MTLSharedEventHandle over it, which NSXPC
- * carries to another process, and the device makes an event from either
+ * event's eventPort is a port that names its host event (asked once, at the first eventPort or
+ * handle): where the kext names events by token, the Mach port of the event's token
+ * (RgfxNewSharedEventToken), else a connection of the kext's, whose send right the kernel makes
+ * immovable, so it reaches no other process. Its handle is Metal's own MTLSharedEventHandle over
+ * it, which NSXPC carries to another process, and the device makes an event from either
  * (+sharedEventFromPort:label:device:serializer:): the same host event, which both processes'
  * command buffers signal and wait on, its values from the other process's signals and sets
  * posted here as the host learns of them. An event made here from a port this process's own
@@ -39,6 +41,7 @@
 #ifndef RGFX_SHARED_EVENT_H_
 #define RGFX_SHARED_EVENT_H_
 
+#import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
 
 #import "RgfxResource.h"
@@ -49,6 +52,17 @@ class RgfxReplyReader;
 #endif
 
 NS_ASSUME_NONNULL_BEGIN
+
+/// A shared event's token, where the kext names events by token
+/// (kRgfxKextFeatureSharedEventTokens, RgfxUserClientABI.hpp): an IOSurface of one page that
+/// holds nothing, which the kext names the event by, and whose Mach port
+/// (IOSurfaceCreateMachPort) is the event's eventPort. A connection's send right, which the
+/// kernel makes immovable, ends its sender with EXC_GUARD (kGUARD_EXC_IMMOVABLE) at a Mach
+/// message, XPC's among them (measured on a macOS 26.7.2 guest: oracle_events' spawn, kill and
+/// xpc.service); the token's port crosses, and the process it reaches finds the token by it
+/// (IOSurfaceLookupFromMachPort), which is what lets the kext make that process's event of it.
+/// Retained, or NULL where IOSurface made none.
+IOSurfaceRef _Nullable RgfxNewSharedEventToken(void) CF_RETURNS_RETAINED;
 
 @interface RgfxSharedEvent : RgfxResource <MTLSharedEvent, NSSecureCoding>
 

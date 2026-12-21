@@ -16,9 +16,12 @@ enum {
 	kRgfxAccelUserClientType = 0x52474658,
 	// A shared event's port ('RGSE', RgfxSharedEventUserClient.hpp): a connection the process
 	// that hands its shared event to another opens on the accelerator. Its send right is the
-	// event's eventPort, which a handle carries to another process, and which that process's
-	// calls on it (kRgfxSharedEventMethodImport) prove it holds. Where the kext's word holds
-	// kRgfxKextFeatureSharedEvents.
+	// event's eventPort, which a process's calls on it (kRgfxSharedEventMethodImport) prove it
+	// holds. Where the kext's word holds kRgfxKextFeatureSharedEvents. The kernel makes a
+	// connection's send right immovable, so it reaches no other process: a send of it in a Mach
+	// message, XPC's among them, ends the sender with EXC_GUARD (kGUARD_EXC_IMMOVABLE). Where the
+	// word holds kRgfxKextFeatureSharedEventTokens, the bundle hands events out by a token's port
+	// instead (kRgfxAccelMethodSharedEventTokenExport).
 	kRgfxSharedEventUserClientType = 0x52475345,
 };
 
@@ -222,6 +225,28 @@ enum {
 	// that is what makes the token the capability. kIOReturnUnsupported, kIOReturnBadArgument and
 	// kIOReturnNotFound as Export's; kIOReturnNotReady where the token names no texture.
 	kRgfxAccelMethodSharedTextureImport = 24,
+	// Names the caller's shared event for other processes by its token, an IOSurface the process
+	// holds that carries nothing, once per token (kRgfxKextFeatureSharedEventTokens;
+	// RgfxSharedTextureNames.hpp's table, RgfxSharedTextures.cpp): in the caller's context
+	// (OpenContext's out[0]), the event's obj_id, the obj_id of the caller's queue whose completion
+	// ring takes the values other holders give the event, and the token's IOSurfaceID; out the
+	// device's status (RGFX_STATUS_OK, or the refusal). The device has the name when it returns
+	// OK, and the token names the event until no task holds it (SHARED_EVENT_UNNAME). The token's
+	// Mach port is the event's eventPort, which crosses XPC and Mach messages where a connection's
+	// send right cannot (design.md, "Shared events across processes"). kIOReturnUnsupported where
+	// the device offers no shared event names; kIOReturnBadArgument where the context is not the
+	// client's or the ids are not in it; kIOReturnNotFound where the caller's task holds no
+	// surface of that ID; kIOReturnExclusiveAccess where the token names an event already, or its
+	// export is under way; kIOReturnNoResources where the kext names kRgfxSharedTextureNamesMax
+	// events already, or could not watch the token.
+	kRgfxAccelMethodSharedEventTokenExport = 28,
+	// Makes the caller's new shared event from the event a token names: in the caller's context,
+	// the new event's obj_id, its listen queue and the token's IOSurfaceID; out the device's status,
+	// and the event's value, which the new event starts at. Any task that holds the token may call
+	// it, and only one that does: that is what makes the token the capability.
+	// kIOReturnUnsupported, kIOReturnBadArgument and kIOReturnNotFound as Export's;
+	// kIOReturnNotReady where the token names no event.
+	kRgfxAccelMethodSharedEventTokenImport = 29,
 	// A new selector takes the next number design.md's registry gives out.
 };
 
@@ -383,6 +408,8 @@ static inline int rgfxAccelContextSelector(unsigned selector)
 	case kRgfxAccelMethodSurfaceWrites:
 	case kRgfxAccelMethodSharedTextureExport:
 	case kRgfxAccelMethodSharedTextureImport:
+	case kRgfxAccelMethodSharedEventTokenExport:
+	case kRgfxAccelMethodSharedEventTokenImport:
 		return 1;
 	default:
 		return 0;
@@ -545,6 +572,11 @@ enum {
 	// RGFX_FEATURE_EXT_TEXTURE_CREATOR in DRIVER_FEATURES_EXT (rgfxCreatorKextWord,
 	// RgfxSurfaceHold.hpp); the x86-64 and arm64e kexts.
 	kRgfxKextFeatureTextureCreator = 1 << 25,
+	// SharedEventTokenExport, 28, and SharedEventTokenImport, 29: a shared event handed to another
+	// process by a token IOSurface's Mach port, which the bundle uses in place of a port's
+	// connection (kRgfxSharedEventUserClientType) where the feature word holds
+	// RGFX_FEATURE_SHARED_EVENT_NAMES too; the x86-64 and arm64e kexts.
+	kRgfxKextFeatureSharedEventTokens = 1 << 26,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

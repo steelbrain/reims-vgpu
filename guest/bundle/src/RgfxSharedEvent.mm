@@ -92,6 +92,15 @@ bool rgfxSendRightOnly(mach_port_t port)
 }
 } // namespace
 
+IOSurfaceRef RgfxNewSharedEventToken(void)
+{
+	NSDictionary *properties = @{
+		(id)kIOSurfaceBytesPerElement : @1,
+		(id)kIOSurfaceAllocSize : @4096,
+	};
+	return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+}
+
 @implementation RgfxSharedEvent {
 	// The value as this process knows it: the create's initial value, raised by the CPU's sets
 	// and by the host's RGFX_EVT_EVENT_SIGNALLED once registered with the reply reader. It only

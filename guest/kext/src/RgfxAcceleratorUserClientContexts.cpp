@@ -193,6 +193,26 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		memcpy(a->structureOutput, &desc, sizeof(desc));
 		return r;
 	}
+	case kRgfxAccelMethodSharedEventTokenExport: {
+		if (a->scalarInputCount != 4 || a->scalarOutputCount != 1 || in[3] > UINT32_MAX)
+			return kIOReturnBadArgument;
+		UInt32 status = RGFX_STATUS_REFUSED;
+		const IOReturn r = owner->exportSharedEventToken(this, task, in[0], in[1], in[2],
+		                                                 static_cast<UInt32>(in[3]), &status);
+		out[0] = status;
+		return r;
+	}
+	case kRgfxAccelMethodSharedEventTokenImport: {
+		if (a->scalarInputCount != 4 || a->scalarOutputCount != 2 || in[3] > UINT32_MAX)
+			return kIOReturnBadArgument;
+		UInt32 status = RGFX_STATUS_REFUSED;
+		UInt64 value = 0;
+		const IOReturn r = owner->importSharedEventToken(
+		    this, task, in[0], in[1], in[2], static_cast<UInt32>(in[3]), &status, &value);
+		out[0] = status;
+		out[1] = value;
+		return r;
+	}
 	case kRgfxAccelMethodCpuPats:
 		return cpuPatsMethod(a);
 	case kRgfxAccelMethodResourceIds: {

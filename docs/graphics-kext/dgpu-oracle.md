@@ -1549,9 +1549,12 @@ process.
   received port as its destination (`IOObjectGetClass`) kills the process (SIGKILL) before it
   answers.
 
-**Ours** (design.md, "Shared events across processes"): the port is a connection of the kext's
-(the kext can link no call that gives a process a port of its own objects), the handle Metal's own
-over it, and both processes' events one host event, so GPU signals and waits, CPU sets, waits and
+**Ours** (design.md, "Shared events across processes"): the port is a token IOSurface's Mach port
+where the kext names events by token, else a connection of the kext's (the kext can link no call
+that gives a process a port of its own objects), whose send right the kernel makes immovable, so a
+Mach message that carries it, XPC's among them, ends the sender with `EXC_GUARD`
+(`kGUARD_EXC_IMMOVABLE`; measured on an x86-64 macOS 26.7.2 guest, `oracle_events`' `xpc`,
+`xpc.event`, `spawn`, `kill` and `xpc.service`); the handle is Metal's own over the port, and both processes' events one host event, so GPU signals and waits, CPU sets, waits and
 listeners work across them, and the references, labels, refusals and coding are as measured. The
 port outlives a maker killed with SIGKILL, as measured: the host event lives as long as the port.
 Before it calls on a port it was handed, the bundle asks `IOConnectAddClient` of it to its own

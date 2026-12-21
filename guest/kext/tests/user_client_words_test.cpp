@@ -156,6 +156,8 @@ static const Selector kSelectors[] = {
 	{"kRgfxAccelMethodSurfaceWrites", kRgfxAccelMethodSurfaceWrites, false},
 	{"kRgfxAccelMethodSharedTextureExport", kRgfxAccelMethodSharedTextureExport, false},
 	{"kRgfxAccelMethodSharedTextureImport", kRgfxAccelMethodSharedTextureImport, false},
+	{"kRgfxAccelMethodSharedEventTokenExport", kRgfxAccelMethodSharedEventTokenExport, false},
+	{"kRgfxAccelMethodSharedEventTokenImport", kRgfxAccelMethodSharedEventTokenImport, false},
 	{"kRgfxSharedEventMethodExport", kRgfxSharedEventMethodExport, true},
 	{"kRgfxSharedEventMethodImport", kRgfxSharedEventMethodImport, true},
 };
@@ -330,6 +332,7 @@ static void features()
 		kRgfxKextFeatureGpuTime,
 		kRgfxKextFeatureQueueCount,
 		kRgfxKextFeatureTextureCreator,
+		kRgfxKextFeatureSharedEventTokens,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
 		CHECK(bits[i] == uint64_t(1) << i);
@@ -368,6 +371,11 @@ static void features()
 	// A shared texture's export and import at the next two the sandbox allows.
 	CHECK(kRgfxAccelMethodSharedTextureExport == 23);
 	CHECK(kRgfxAccelMethodSharedTextureImport == 24);
+	// A shared event's token export and import at the next two the sandbox allows: 25 to 27 are
+	// not.
+	CHECK(kRgfxAccelMethodSharedEventTokenExport == 28);
+	CHECK(kRgfxAccelMethodSharedEventTokenImport == 29);
+	CHECK(!sandboxAllows(25) && !sandboxAllows(26) && !sandboxAllows(27));
 }
 
 int main()

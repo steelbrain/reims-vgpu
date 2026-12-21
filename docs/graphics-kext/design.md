@@ -7459,12 +7459,37 @@ encoded by an NSXPCCoder.", and the convenience archiver answers
 `NSCocoaErrorDomain` 4866). An event made from a port keeps working once the
 event that gave it is gone, while the port is held.
 
-- **The port is a connection of the kext's.** The kext can give a process no
-  port of an object of its own (`IOUserClient::copyPortNameForObjectInTask` is
-  in `com.apple.kpi.private` alone), so the bundle opens a connection of its own
-  type on the accelerator for each event it hands out
-  (`RgfxSharedEventUserClient`, user-client type 'RGSE'), and its send right is
-  the event's `eventPort`. Its `Export` (10) has the kext name the event
+- **The port is a token's.** The kext can give a process no port of an object
+  of its own (`IOUserClient::copyPortNameForObjectInTask` is in
+  `com.apple.kpi.private` alone). Where the kext sets `SharedEventTokens`
+  (1 << 26), the bundle makes each event it hands out a token, an IOSurface of
+  one page that holds nothing, as a shared texture's (below), and the token's
+  Mach port (`IOSurfaceCreateMachPort`) is the event's `eventPort`.
+  `SharedEventTokenExport` (28), on the accelerator's own client, has the kext
+  name the event by the token, which the caller holds, as `Export` below does;
+  `SharedEventTokenImport` (29), by any process that holds the token, has it
+  make the caller's new event of the name, as `Import` does. The process a port
+  reaches finds the token by it (`IOSurfaceLookupFromMachPort`), and only a
+  task that holds the token reaches it by its IOSurfaceID, so the token is the
+  capability. The bundle lets go of its own reference of the token once the
+  port is made, and once the import is answered, so the events' send
+  references of the port hold it. The kext keeps the name while any task holds
+  the token, its port or a reference found by it, and watches it as it watches
+  a shared texture's: once nothing but the kext holds it, the kext lets the
+  name go (`SHARED_EVENT_UNNAME`), at once where a reference was the last to go,
+  and at the next token export where a port was.
+- **A connection's send right cannot move.** Before the tokens, the bundle
+  opened a connection of its own type on the accelerator for each event it
+  hands out (`RgfxSharedEventUserClient`, user-client type 'RGSE'), whose send
+  right was the event's `eventPort`; a kext without `SharedEventTokens` still
+  gives it, and the bundle still takes a port of one. The kernel makes a
+  connection's send right immovable: a Mach message that carries it to another
+  process, or to the sender's own, XPC's among them, ends the sender with
+  `EXC_GUARD` (`GUARD_TYPE_MACH_PORT`, `ILLEGAL_MOVE`, flavor 32,
+  `kGUARD_EXC_IMMOVABLE`), where a Mac's event's port crosses (measured on an
+  x86-64 macOS 26.7.2 guest: `oracle_events`' `xpc`, `xpc.event`, `spawn`,
+  `kill` and `xpc.service` senders, GitHub issue 306). Its `Export` (10) has
+  the kext name the event
   device-wide: `SHARED_EVENT_NAME`, a name from 1 the kext never gives again,
   answered `COMPLETE`; the kext answers the bundle only then, so an import that
   follows finds the name. Its `Import` (11), by any process that holds the
@@ -7479,7 +7504,8 @@ event that gave it is gone, while the port is held.
   these (`IOConnectAddClient`, which the kext's `connectClient` answers): the
   kernel looks the port up in the caller's space and sends it nothing, so a send
   right of another process's own port is answered nil at once, as Metal's, where
-  an IOKit call made on it kills the caller (dgpu-oracle.md, Q23).
+  an IOKit call made on it kills the caller (dgpu-oracle.md, Q23). A port that
+  is none of these is a token's where the kext sets `SharedEventTokens`.
 - **One host event, its values to every holder.** The host keeps the event of
   each name (`decode::shares`): each holder's id in its own table is that one
   event. The values one holder's command buffers signal it to, as the host
@@ -7490,8 +7516,9 @@ event that gave it is gone, while the port is held.
   host's where the ring has no room, so a process that stops taking its rings
   holds up no other process's.
 - **The port holds the event.** The name holds the host event as a holder does,
-  until the connection goes: once no task holds a send right of it, IOKit frees
-  it, and its free posts `SHARED_EVENT_UNNAME`. Its close, and IOKit's word that
+  until the token goes (above), or the connection: once no task holds a send
+  right of it, IOKit frees it, and its free posts `SHARED_EVENT_UNNAME`. Its
+  close, and IOKit's word that
   its creator died, only detach it from the accelerator, so a port another
   process holds outlives a creator killed with it. The host event goes once its
   last holder and its last name have.
@@ -9174,6 +9201,8 @@ Map 1:
 | 22 | `PrivateGive` | 1 << 17 `PrivateBlocks` | gives a Private block back: its `PRIVATE_GIVE`, with the block's GPU address and length; 22 rather than 19, as macOS 12's web-content sandbox refuses 19 to 21 |
 | 23 | `SharedTextureExport` | 1 << 21 `SharedTextures` | names the caller's shared texture device-wide by its token IOSurface, which the caller holds; three inputs, the context, the texture's id and the token's IOSurfaceID, and one output, the device's status ("Shared textures across processes") |
 | 24 | `SharedTextureImport` | 1 << 21 `SharedTextures` | opens the texture a token the caller holds names as the caller's new texture; four inputs, the context, the new texture's id and resource id and the token's IOSurfaceID, one output, the device's status, and the texture's descriptor (`RgfxTextureDescriptor`, 48 bytes) out |
+| 28 | `SharedEventTokenExport` | 1 << 26 `SharedEventTokens` | names the caller's shared event device-wide by its token IOSurface, which the caller holds, and whose Mach port is the event's `eventPort`; four inputs, the context, the event's id, its listen queue's and the token's IOSurfaceID, and one output, the device's status ("Shared events across processes"); 28 rather than 25, as macOS 12's web-content sandbox refuses 25 to 27 |
+| 29 | `SharedEventTokenImport` | 1 << 26 `SharedEventTokens` | makes the caller's new shared event of the one a token the caller holds names; four inputs, the context, the new event's id, its listen queue's and the token's IOSurfaceID, and two outputs, the device's status and the event's value |
 | 0x100 | `OpenContext` | 1 << 5 `ContextSpan` (its sixth output), 1 << 12 `DoorbellPage` (its seventh) | the context and its window; five outputs, six with its GPU addresses' span, or seven with its doorbell page's address in the process, 0 for none ("BAR4: the doorbell pages") |
 | 0x101 | `Alloc` | 1 << 7 `WriteCombined` (its third input), 1 << 14 `ZeroedBlocks` (the block reads zero) | a region block; 2 inputs, or 3 with the byte its write-combined part starts at |
 | 0x102 | `Free` | | frees a block |
@@ -9187,12 +9216,13 @@ Map 1:
 | 0x10b | `DeviceInfo` | | the device info and video caps |
 | 0x10c | `SurfaceWrites` | | the surfaces a command buffer writes |
 
-A shared event's port is a connection of a second type, 'RGSE' (0x52475345), on
-the accelerator, which the bundle opens for each event it hands out: 10 and 11
-are its own selectors, numbered apart from the accelerator's own so that a call
-on a connection of another kind finds none of that number there.
+A shared event's port, where the kext sets no `SharedEventTokens`, is a
+connection of a second type, 'RGSE' (0x52475345), on the accelerator, which the
+bundle opens for each event it hands out: 10 and 11 are its own selectors,
+numbered apart from the accelerator's own so that a call on a connection of
+another kind finds none of that number there.
 
-The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures` and 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, and `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"); no other bit yet.
+The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures`, 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2) and 1 << 26 `SharedEventTokens`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, and `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"); no other bit yet.
 
 Where the device offers no `POOL` (an arm64 guest on a Windows host), the kext sets no `Pool`
 bit, selector 16 answers `kIOReturnUnsupported`, and its processes keep the

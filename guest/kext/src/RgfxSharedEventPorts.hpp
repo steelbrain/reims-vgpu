@@ -5,8 +5,12 @@
 // The kext can give a process no port of an object of its own: IOUserClient's
 // copyPortNameForObjectInTask is in com.apple.kpi.private alone (the macOS 26 KDK's symbol sets),
 // which no kext but Apple's may link. So the port is a connection: its send right is the event's
-// eventPort, which Metal's handle carries over XPC as it carries Apple's, and a call on it proves
-// that the caller holds it. Its calls:
+// eventPort, and a call on it proves that the caller holds it. The kernel makes a connection's
+// send right immovable, so no Mach message carries it to another process: a send of it, XPC's
+// among them, ends the sender with EXC_GUARD (kGUARD_EXC_IMMOVABLE; measured on a macOS 26.7.2
+// guest). Where the kext sets kRgfxKextFeatureSharedEventTokens, the bundle hands events out by a
+// token IOSurface's port instead (RgfxSharedTextureNames.hpp), and the port's calls serve a kext
+// without it. Its calls:
 //   - Export, by the process that opened it: the kext names the caller's shared event device-wide
 //     (SHARED_EVENT_NAME, a name from 1 that the kext never gives again), once per port;
 //   - Import, by any process that holds the port: the kext makes the caller's new shared event of
