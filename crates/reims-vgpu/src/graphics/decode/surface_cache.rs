@@ -978,7 +978,11 @@ pub(crate) struct Unshaped {
     pub(crate) block: u64,
     pub(crate) writes: bool,
     pub(crate) span: std::ops::Range<u64>,
-    /// A two-plane XR10 render target's alpha bytes, separate from its colour words.
+    /// For a two-plane `RGB10A8_2P_XR10` texture over plane 0 that lies over the buffer for
+    /// reading or rendering without storage (`surface_shapes::xr10_alpha`), the bytes of plane 1,
+    /// its alpha bytes, that its rows reach; `None` for any other texture. An encoder other than
+    /// a blit that writes the texture notes them beside `span` for its end to copy into the
+    /// shapes over them; a blit encoder notes `span` alone (`GraphicsDecoder::note_unshaped`).
     pub(crate) alpha: Option<std::ops::Range<u64>>,
     #[allow(dead_code)] // held for its count alone
     live: Arc<()>,
