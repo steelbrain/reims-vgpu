@@ -38,6 +38,14 @@
 //! A lone context can finish fewer pipelines at once, and two contexts' driver jobs can still
 //! occupy every thread.
 //!
+//! The lone context pays for the thread it leaves even while no other context waits. In a
+//! simulation of the scheduler, 56 equal finishes of one context took 28 rounds on two threads
+//! without the limit and 56 with it, 14 and 19 on four threads, and 7 and 8 on eight. With the
+//! finishes split evenly between two contexts, or with 56 pipeline replies of one context, the
+//! rounds were the same with and without it. These are scheduling rounds, not times measured in
+//! a guest. What a create does before its reply, its calls into the driver included, is outside
+//! the limit, and nothing here interrupts a compile that is stuck.
+//!
 //! **The compile in flight.** As a thread starts a compile it logs a begin line at debug: the
 //! context, the kind and the object id its end line names, and the description it was handed with
 //! ([`CompilePool::submit_described`]): a pipeline's pixel formats, vertex layout and functions,
