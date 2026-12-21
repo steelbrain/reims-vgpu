@@ -10245,6 +10245,14 @@ fn surface_and_queue(device: &GraphicsDevice<FakePlatform>) -> (Guest, QueueRing
         create_queue(device, &mut guest, 1, 1, (SUBMIT, COMPLETE), RING_DATA, 0),
         RGFX_STATUS_OK
     );
+    make_surface(device, &mut guest);
+    let ring = QueueRing::new(device, SUBMIT, COMPLETE, u64::from(RING_DATA));
+    handle_made(device, SUBMIT);
+    (guest, ring)
+}
+
+/// The surface of [`surface_and_queue`], also made on a device with a restored queue.
+fn make_surface(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) {
     guest.send(device, block_grant(1, BLOCK, 0x1_0000));
     guest.send(device, resource_id_chunk(1, 0));
     guest.send(device, buffer_over_host_memory(obj(1, 2), BLOCK, 0x1_0000));
@@ -10252,9 +10260,102 @@ fn surface_and_queue(device: &GraphicsDevice<FakePlatform>) -> (Guest, QueueRing
         device,
         texture_from_iosurface(obj(1, 3), 1, obj(1, 2), 0x77, 64, WRITERS),
     );
-    let ring = QueueRing::new(device, SUBMIT, COMPLETE, u64::from(RING_DATA));
-    handle_made(device, SUBMIT);
-    (guest, ring)
+}
+
+/// Destroys the surface's writer queue on ring 0. Its sinks go and the present shows without
+/// the writer finishing.
+fn destroy_writer(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest, present: u64) {
+    let queue = obj(1, 1);
+    assert_eq!(device.control.presents.waiting(), 1);
+    assert_eq!(device.queue_completion_sinks().len(), 1);
+    guest.send(device, object_destroy(queue));
+    assert_eq!(answer_of(guest, present), RGFX_STATUS_OK);
+    assert_eq!(shown_width(device), Some(64));
+    assert_eq!(device.graphics_queue_count(), 0);
+    assert!(device.control.presents.queue_poster(queue).is_none());
+    assert!(eventually(|| device.queue_completion_sinks().is_empty()));
+}
+
+/// The destroys the bundle posts together before a command buffer take neither the presents'
+/// lock nor the queues' sinks for writing. The queue's own destroy takes both.
+#[test]
+fn a_batch_of_destroys_waits_for_neither_the_presents_nor_the_queue_sinks() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    let queue = obj(1, 1);
+    let block = BLOCK + 0x1_0000;
+    guest.send(&device, block_grant(1, block, 0x1_0000));
+    for i in 0..16 {
+        let id = obj(1, 4 + 4 * i);
+        guest.send(&device, buffer_over_host_memory(id, block + i * 4096, 4096));
+        guest.send(&device, texture_create(id + 1, i + 2));
+        guest.send(&device, event_create(id + 2));
+        assert_eq!(
+            sampler_answered(&device, &mut guest, id + 3),
+            RGFX_STATUS_OK
+        );
+    }
+    assert_eq!(device.decoder_object_count(), 3 + 64);
+
+    // The queue's own ring refuses a destroy and goes on to the buffer behind it.
+    ring.publish(object_destroy(queue));
+    ring.send(&device, command_buffer_at(queue, 100, 4));
+    committed(&platform, 1);
+    let sinks = device.queue_completion_sinks();
+    assert_eq!(sinks.len(), 1);
+    write_writers(&device, BLOCK + WRITERS, &[(queue, 4)]);
+    guest.send(&device, present_surface(0x77));
+    let present = guest.seqno;
+    presents_waiting(&device, 1);
+    {
+        let _presents = device.control.presents.hold_state();
+        let _sinks = device.control.queue_sinks.read();
+        for n in 4..4 + 64 {
+            guest.publish(object_destroy(obj(1, n)));
+        }
+        carried_out_of(&device, &mut guest, 1);
+        assert_eq!(device.decoder_object_count(), 3);
+    }
+    assert_eq!(device.queue_completion_sinks(), sinks);
+    destroy_writer(&device, &mut guest, present);
+    assert!(holds_objects(&device, 2));
+    platform.world().complete_all(CompleteOn::Caller);
+}
+
+/// A restored queue's destroy releases a waiting present and drops the sinks its first buffer
+/// made, even where the decoder has no handle for the queue.
+#[test]
+fn a_restored_queue_s_destroy_releases_a_present_without_a_decoder_handle() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (source, _, _, _) = one_queue(&raised);
+    source.quiesce().unwrap();
+    let saved = source.device.export_snapshot();
+
+    // Restore just the queue and its blocks, with fresh control rings and no object replay.
+    let device = headless(&raised);
+    device.quiesce().unwrap();
+    let mut snap = device.device.export_snapshot();
+    snap.queues = saved.queues;
+    snap.region_blocks = saved.region_blocks;
+    device.device.import_snapshot(&snap).unwrap();
+    device.unquiesce();
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    make_surface(&device, &mut guest);
+    let queue = obj(1, 1);
+    let mut ring = QueueRing::new(&device, SUBMIT, COMPLETE, 0x1_0000);
+    ring.send(&device, command_buffer_at(queue, 100, 4));
+    let failed = RgfxCbComplete::read_from_bytes(&ring.event().unwrap()).unwrap();
+    assert_ne!(failed.status, RGFX_CB_OK);
+    assert!(eventually(|| ring_idle(&device, SUBMIT)));
+
+    ring.publish(command_buffer_at(queue, 101, 5));
+    write_writers(&device, BLOCK + WRITERS, &[(queue, 5)]);
+    guest.send(&device, present_surface(0x77));
+    let present = guest.seqno;
+    presents_waiting(&device, 1);
+    destroy_writer(&device, &mut guest, present);
 }
 
 /// A present of a surface is shown only once the command buffer committed before it that writes
@@ -12872,6 +12973,13 @@ fn a_completion_across_a_reset_shows_no_present_of_the_rebooted_guest_early() {
             "completed after the reset: {after}: shown before its writer ran"
         );
         assert_eq!(shown_width(&device), None);
+
+        // The new queue's destroy releases the present once its writer has begun, too.
+        device.mmio_write(RGFX_REG_DOORBELL.into(), SUBMIT as u32);
+        committed(&platform, 1);
+        let present = guest.seqno;
+        destroy_writer(&device, &mut guest, present);
+        world.complete_all(CompleteOn::Caller);
     }
 }
 
