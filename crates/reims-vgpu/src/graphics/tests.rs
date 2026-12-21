@@ -11883,6 +11883,38 @@ fn a_present_loses_a_writer_before_it_joins_the_fifo() {
     assert_eq!(shown_width(&device), None);
 }
 
+/// A writer that finishes, and whose queue then goes, all after the present read its ring and before
+/// the present joins the display's FIFO, holds the present no more: the queue's destroy forgets that
+/// the writer finished.
+#[test]
+fn a_present_does_not_wait_for_a_finished_writer_whose_queue_went() {
+    let (device, platform) = headless_on(&Arc::new(AtomicU32::new(0)));
+    let (mut guest, mut ring) = surface_and_queue(&device);
+    let queue = obj(1, 1);
+    ring.publish(command_buffer_at(queue, 100, 9));
+    write_writers(&device, BLOCK + WRITERS, &[(queue, 9)]);
+    let held = hold_present(&device, &mut guest, present_surface(0x77));
+    let seqno = guest.seqno;
+    device.mmio_write(RGFX_REG_DOORBELL.into(), ring.submit_off as u32);
+    let cb = committed(&platform, 1)[0];
+    assert!(platform.world().complete(
+        cb,
+        CommandBufferStatus::COMPLETED,
+        None,
+        CompleteOn::Caller
+    ));
+    guest.send(&device, object_destroy(queue));
+    assert!(objects_become(&device, 2), "the queue's handle stayed");
+    drop(held);
+    let presents = &device.control.presents;
+    assert!(eventually(
+        || presents.waiting() == 1 || guest.event_waiting()
+    ));
+    assert_eq!(presents.waiting(), 0, "the present waited for a gone queue");
+    assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_OK);
+    assert_eq!(shown_width(&device), Some(64));
+}
+
 /// A present that has read a writer's ring loses the writer on its context's close too.
 #[test]
 fn a_present_loses_a_writer_as_its_context_closes() {

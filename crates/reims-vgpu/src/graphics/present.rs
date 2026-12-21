@@ -569,7 +569,9 @@ impl<P: Platform> PresentQueue<P> {
         self.state.lock().queues.get(&queue).cloned()
     }
 
-    /// Queue `queue` is gone: nothing more of it finishes.
+    /// Queue `queue` is gone: no present waits for it from now on. A buffer of it begun before may
+    /// still finish ([`Self::finished`]), and its mark then stays until the queue's context closes
+    /// or the device resets.
     pub(crate) fn queue_gone(&self, queue: u64) {
         self.state.lock().queues.remove(&queue);
         self.forget(|q| q == queue);
