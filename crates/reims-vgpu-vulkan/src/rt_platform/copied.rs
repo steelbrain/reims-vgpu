@@ -186,11 +186,13 @@
 //!   The GPU's bytes stay in the copy, where no object of the rebooted guest's reaches them: the
 //!   device's reset drops every object over the guest's pages, and a block made after it is a
 //!   copy of its own. A copy of unchanging pages is still written again from them.
-//! - **Compared a chunk at a time** (`CHUNK`, 4 KiB): a chunk of one side is copied out with a raw
-//!   copy, as memory the guest writes at any time is read, and compared with the base's (at a
-//!   commit, the copy's where the chunk has no base, "The base"), and only
-//!   a chunk that differs is compared a word and then a byte at a time, and stored byte by byte
-//!   where not all of a word's bytes change.
+//! - **Compared a chunk at a time** (`CHUNK`, 4 KiB): at a commit, a chunk of the pages is copied
+//!   out with a raw copy, as memory the guest writes at any time is read, and compared with the
+//!   base's (the copy's where the chunk has no base, "The base"); at a completion, a chunk of the
+//!   copy is compared with the base's in place, and each word from the first block that differs
+//!   on is read again, as work still in flight may write the copy meanwhile (`first_diff_words`,
+//!   `Copied::merge_back`). Only a chunk that differs is compared a word and then a byte at a
+//!   time, and stored byte by byte where not all of a word's bytes change.
 //! - **Writes dropped** where the copy is of pages whose GPU writes Metal drops ([`Kind::Drops`]:
 //!   pages their process maps read-only, `super::buffer`'s docs, "Read-only memory"): nothing is
 //!   ever written into the pages, and the copy has no base. A commit whose uses can write the copy
@@ -1807,7 +1809,17 @@ impl Copied {
             // unchanged chunks skip `home` entirely with zero 4 KiB stack copies.
             // SAFETY: `at` lies in `self.copy`, 8-byte aligned and readable (`new`'s contract).
             let copy_at = unsafe { self.copy.as_ptr().add(at) };
-            // SAFETY: `was` is a `CHUNK`-byte 8-aligned slice of `self.base`.
+            // SAFETY: `copy_at` is the chunk's `CHUNK` bytes in the copy, 8-aligned and readable
+            // until the copy goes (`new`'s contract), and `was` its base, which no one else
+            // writes while the base's lock is held. The copy is not quiescent here: work still in
+            // flight that can write it, another command buffer's, and a CPU write through rt
+            // (`before_cpu_write`), which takes no lock of the copy's, may write it as the scan
+            // reads it. The scan answers only where the words below are compared from, and each
+            // is read again there (`read_word`): a word no one writes meanwhile reads the same in
+            // both, and a word a write races that the scan misses stays in the copy unlike its
+            // base, so a later merge back of the chunk, at the completion of the work that wrote
+            // it or of the next that can write it, writes it into the pages, as it would a write
+            // that landed just after this merge.
             if let Some(start) = unsafe { first_diff_words(copy_at, was.as_ptr().cast::<u8>()) } {
                 for (i, was) in was.iter_mut().enumerate().skip(start) {
                     // SAFETY: `8 * i` lies within the chunk in `self.copy`.
@@ -1878,17 +1890,21 @@ unsafe fn read_word(from: *const u8) -> u64 {
     }
 }
 
-/// Scans two quiescent `CHUNK`-byte 8-aligned regions in 4-word (32-byte) branchless blocks,
-/// returning the first word index whose block differs, or `None` if all `WORDS` match. Both
-/// callers pass memory with no concurrent writer (a local stack snapshot `now`, locked `base`,
-/// or a quiescent `copy` chunk), so non-atomic `u64` reads are race-free and LLVM auto-vectorizes
-/// them into 128-bit ARM64 NEON (`ldp q, q` + `cmeq`; verified with `rustc 1.100.1 -C opt-level=3
-/// -C target-cpu=cortex-a720`).
+/// Scans two `CHUNK`-byte 8-aligned regions in 4-word (32-byte) branchless blocks, returning the
+/// first word index whose block differs, or `None` if all `WORDS` match. Its reads are plain
+/// `u64` loads, which LLVM auto-vectorizes into 128-bit ARM64 NEON (`ldp q, q` + `cmeq`;
+/// verified with `rustc 1.100.1 -C opt-level=3 -C target-cpu=cortex-a720`). A commit's copy in
+/// passes memory no one else writes as it reads it: a local snapshot of the pages, the base under
+/// its lock, or a chunk of the copy with no base, which no work has written ("The base"). A
+/// completion's merge back passes a chunk of the copy that work still in flight and rt's CPU
+/// writes may write as it reads it (`Copied::merge_back`), where the answer only says where its
+/// words are compared from, each read again.
 ///
 /// # Safety
 ///
-/// `a` and `b` are 8-byte aligned, each points to `CHUNK` readable bytes, and neither is written
-/// concurrently while this function runs.
+/// `a` and `b` are 8-byte aligned and each points to `CHUNK` readable bytes. Where either may be
+/// written while this runs, the answer may miss a word being written: the caller reads each word
+/// from the answer on again, and leaves a word it missed to a later compare.
 #[inline]
 unsafe fn first_diff_words(a: *const u8, b: *const u8) -> Option<usize> {
     debug_assert!(WORDS.is_multiple_of(4));
@@ -2202,6 +2218,57 @@ mod tests {
             ),
             (0, 0)
         );
+    }
+
+    /// A chunk's compare finds a difference in its first word alone and in its last word alone,
+    /// the two ends of its 4-word blocks (`first_diff_words`), and none in a chunk that agrees: a
+    /// completion's merge back and a commit's copy in each write the one byte that differs, and
+    /// nothing where none does.
+    #[test]
+    fn a_chunk_s_compare_finds_a_difference_at_either_end() -> Result<(), &'static str> {
+        let (same, mut other) = (chunks(1), chunks(1));
+        let first = |a: &[u64], b: &[u64]| {
+            // SAFETY: each is a chunk of the test's own, 8-aligned, written by no one meanwhile.
+            unsafe { first_diff_words(a.as_ptr().cast(), b.as_ptr().cast()) }
+        };
+        assert_eq!(first(&same, &other), None, "no difference");
+        other[0] = 1;
+        assert_eq!(first(&same, &other), Some(0), "the first word");
+        other[0] = 0;
+        other[WORDS - 1] = 1 << 63;
+        assert_eq!(first(&same, &other), Some(WORDS - 4), "the last word");
+
+        let mut pages = chunks(1);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("the pages")?;
+        // SAFETY: the pages live until the test's end, past the copy.
+        let copied = unsafe { copy_of(home, CHUNK, Kind::Merges) }.ok_or("a copy")?;
+        let all = || std::iter::once(0..1);
+        assert_eq!(copied.copy_in_use(all(), Some(&Ranges::All)).0, 0, "a base");
+        assert_eq!(copied.merge_back(all()).0, 0, "nothing to merge back");
+        // The GPU writes the chunk's last byte, then its first.
+        for at in [CHUNK - 1, 0] {
+            // SAFETY: inside the copy.
+            unsafe { copied.copy.as_ptr().add(at).write(0x77) };
+            assert_eq!(copied.merge_back(all()).0, 1, "the byte at {at}");
+            assert_eq!(bytes(home, CHUNK)[at], 0x77, "the pages' byte at {at}");
+        }
+        // The CPU writes the pages' last byte, then their first.
+        for at in [CHUNK - 1, 0] {
+            // SAFETY: inside the pages.
+            unsafe { home.as_ptr().add(at).write(0x88) };
+            assert_eq!(copied.copy_in(all()).0, 1, "the byte at {at}");
+            assert_eq!(
+                bytes(copied.copy, CHUNK)[at],
+                0x88,
+                "the copy's byte at {at}"
+            );
+        }
+        assert_eq!(bytes(copied.copy, CHUNK), bytes(home, CHUNK));
+        assert_eq!(
+            (copied.copy_in(all()).0, copied.merge_back(all()).0),
+            (0, 0)
+        );
+        Ok(())
     }
 
     /// The count of `code` in the degradation counts' line.
