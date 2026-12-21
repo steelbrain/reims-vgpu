@@ -38,9 +38,13 @@
 //! - **By the bytes each use reaches** ([`Used::buffer_ranges`], [`Used::texture`]): each use of
 //!   a buffer over the copy (the copy's own, a heap's in it, one pinned in it) notes the bytes it
 //!   reaches from the buffer's offset in the copy's block, the copy's first byte being the
-//!   block's. A blit's copy between buffers, a fill of a buffer, and a copy between a buffer and a
-//!   texture whose rows and images of the texture's format say where its bytes lie
-//!   (`super::blit`'s `buffer_image_ranges`) note the bytes they read or write. A buffer bound to
+//!   block's. A blit's copy between buffers and a fill of a buffer note the bytes they read or
+//!   write. A copy between a buffer and a texture whose rows and images of the texture's format
+//!   say where its bytes lie (`super::blit`'s `buffer_image_ranges`) notes each row from its
+//!   first byte to its last texel's end; where the padding after each row is under a chunk
+//!   (`CHUNK`, 4 KiB), its rows are noted as one span, padding included, and likewise its images
+//!   where the gap after each is under a chunk, as such a gap cannot hold a whole chunk that no
+//!   row reaches. A buffer bound to
 //!   a shader's slot, an index, indirect, tessellation factor or visibility result buffer, a
 //!   synchronize of a buffer, a copy between a buffer and a texture of a combined depth and
 //!   stencil format with no option, which names neither aspect's bytes, and a buffer declared
