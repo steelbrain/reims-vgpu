@@ -636,8 +636,12 @@ void ReimsGraphics::kickWorkLoop()
 		device->kickWorkLoop();
 		return;
 	}
-	if (kick)
+	// IOFramebuffer::stop unregisters its interrupts after stop's quiesce, and each unregistration
+	// kicks: a kick then finds kickable false and signals nothing.
+	__atomic_fetch_add(&kicksInFlight, 1, __ATOMIC_SEQ_CST);
+	if (kick && __atomic_load_n(&kickable, __ATOMIC_SEQ_CST))
 		kick->interruptOccurred(nullptr, nullptr, 0);
+	__atomic_fetch_sub(&kicksInFlight, 1, __ATOMIC_RELEASE);
 }
 
 // MARK: - The display's panel
@@ -2214,6 +2218,7 @@ bool ReimsGraphics::start(IOService *provider)
 		IOLog("ReimsGraphics: no work loop\n");
 		goto fail;
 	}
+	__atomic_store_n(&kickable, true, __ATOMIC_RELEASE);
 	// The gate a waiter takes the completion ring in (lookForAnswer): without it, waiters sleep
 	// for their answers alone.
 	lookGate = IOCommandGate::commandGate(this);
@@ -2408,6 +2413,42 @@ fail:
 	return false;
 }
 
+// Every thread waiting for the device's answer, or for a waiter or the ring's room to ask with,
+// is woken under stateLock and finds the device stopped (ready false), so a wait with no deadline
+// (RgfxAnswerWait.hpp) ends with the device; and so are the surfaces' CPU locks waiting for the
+// device (rgfxSurfaceLocksStopped). A command posted after it is refused at once.
+void ReimsGraphics::endAnswers()
+{
+	if (stateLock) {
+		IOLockLock(stateLock);
+		__atomic_store_n(&ready, false, __ATOMIC_RELEASE);
+		for (ControlWaiter &w : controlWaiters)
+			IOLockWakeup(stateLock, &w.done, false);
+		for (LifecycleWaiter &w : lifecycleWaiters)
+			IOLockWakeup(stateLock, &w.done, false);
+		IOLockWakeup(stateLock, controlWaiters, false);
+		IOLockWakeup(stateLock, lifecycleWaiters, false);
+		IOLockWakeup(stateLock, &deferredAnswers, false);
+		IOLockWakeup(stateLock, &room, false);
+		IOLockUnlock(stateLock);
+		rgfxSurfaceLocksStopped();
+		rgfxSharedTexturesStopped();
+	} else {
+		ready = false;
+	}
+}
+
+// The device's PCI function is going (pulled out, as on VMware when the host stops serving it):
+// nothing answers any more, so the device stops answering now rather than at stop, which IOKit
+// calls only once every client has gone, each process's accelerator connection among them, and
+// each of those closes waits for an answer.
+bool ReimsGraphics::willTerminate(IOService *provider, IOOptionBits options)
+{
+	if (!isHead())
+		endAnswers();
+	return super::willTerminate(provider, options);
+}
+
 void ReimsGraphics::stop(IOService *provider)
 {
 	if (isHead()) {
@@ -2438,29 +2479,10 @@ void ReimsGraphics::stop(IOService *provider)
 }
 
 // No more commands, and no work loop action left running: removing an event
-// source waits for its action. Every thread waiting for the device's answer, or for a waiter or
-// the ring's room to ask with, is woken under stateLock and finds the device stopped (ready
-// false), so a wait with no deadline (RgfxAnswerWait.hpp) ends with the device; and so are the
-// surfaces' CPU locks waiting for the device (rgfxSurfaceLocksStopped).
+// source waits for its action.
 void ReimsGraphics::quiesce()
 {
-	if (stateLock) {
-		IOLockLock(stateLock);
-		__atomic_store_n(&ready, false, __ATOMIC_RELEASE);
-		for (ControlWaiter &w : controlWaiters)
-			IOLockWakeup(stateLock, &w.done, false);
-		for (LifecycleWaiter &w : lifecycleWaiters)
-			IOLockWakeup(stateLock, &w.done, false);
-		IOLockWakeup(stateLock, controlWaiters, false);
-		IOLockWakeup(stateLock, lifecycleWaiters, false);
-		IOLockWakeup(stateLock, &deferredAnswers, false);
-		IOLockWakeup(stateLock, &room, false);
-		IOLockUnlock(stateLock);
-		rgfxSurfaceLocksStopped();
-		rgfxSharedTexturesStopped();
-	} else {
-		ready = false;
-	}
+	endAnswers();
 	if (!workLoop)
 		return;
 	if (msix) {
@@ -2468,6 +2490,9 @@ void ReimsGraphics::quiesce()
 		workLoop->removeEventSource(msix);
 	}
 	if (kick) {
+		__atomic_store_n(&kickable, false, __ATOMIC_SEQ_CST);
+		while (__atomic_load_n(&kicksInFlight, __ATOMIC_ACQUIRE))
+			IODelay(1);
 		kick->disable();
 		workLoop->removeEventSource(kick);
 	}

@@ -1126,6 +1126,11 @@ bool RgfxAccelerator::startContexts()
 				                                                                 : "not mapped");
 		}
 		keepZeroMaps(region);
+		// The state's thread calls, and the control function of every surface's device cache
+		// (RgfxAcceleratorLocks.cpp), reach this accelerator by pointer, for the kernel's life as
+		// the state: so it is kept as long, past a stop that leaves surfaces behind (a device
+		// taken away, its drivers stopped and their clients gone).
+		retain();
 		__atomic_store_n(&contextLock, lock, __ATOMIC_RELEASE);
 		IOLog("RgfxAccelerator: blocks 0x%llx-0x%llx, %u contexts of %u GiB of GPU addresses "
 		      "(maxBufferLength %llu MiB), surfaces %s, deferred blocks' budget %llu MiB; "

@@ -38,6 +38,10 @@ public:
 	bool initWithTask(task_t owningTask, void *securityID, UInt32 type,
 	                  OSDictionary *properties) override;
 	bool start(IOService *provider) override;
+	// The device is going (its PCI function pulled out): the completion waiters return now. IOKit
+	// stops a client only once its calls in flight have returned, and the bundle's completion
+	// thread sleeps in one (kRgfxAccelMethodWaitCompletions) until stop's releaseContext.
+	bool willTerminate(IOService *provider, IOOptionBits options) override;
 	void stop(IOService *provider) override;
 	IOReturn clientClose() override;
 	IOReturn clientDied() override;
@@ -119,6 +123,8 @@ private:
 	// lock held: to the client's total, published as AppUsage at most once a second, and to the
 	// device's busy time.
 	void chargeGpu(uint64_t ns);
+	// The completion waiters return, and no ring of the client's wakes it any more.
+	void closeCompletions();
 	void releaseContext();
 	// An ask the close must not overtake begins (RgfxAskGate.hpp): false where the context is not
 	// open or its close has begun, else `*ctx` is the context it asks for. endAsk ends one begun,

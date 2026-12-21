@@ -95,6 +95,12 @@ bool RgfxAcceleratorUserClient::start(IOService *provider)
 	return super::start(provider);
 }
 
+bool RgfxAcceleratorUserClient::willTerminate(IOService *provider, IOOptionBits options)
+{
+	closeCompletions();
+	return super::willTerminate(provider, options);
+}
+
 void RgfxAcceleratorUserClient::stop(IOService *provider)
 {
 	releaseContext();

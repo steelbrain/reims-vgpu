@@ -1195,15 +1195,21 @@ void RgfxAcceleratorUserClient::endAsk()
 	IOLockUnlock(listLock);
 }
 
-void RgfxAcceleratorUserClient::releaseContext()
+void RgfxAcceleratorUserClient::closeCompletions()
 {
-	if (!queueLock)
+	if (!completionSpin)
 		return;
-	// The completion waiters return, and no ring of the client's wakes it any more.
 	IOInterruptState is = IOSimpleLockLockDisableInterrupt(completionSpin);
 	completionsClosed = true;
 	thread_wakeup(&completionCount);
 	IOSimpleLockUnlockEnableInterrupt(completionSpin, is);
+}
+
+void RgfxAcceleratorUserClient::releaseContext()
+{
+	if (!queueLock)
+		return;
+	closeCompletions();
 	// The asks in flight end first, and none begins from here (RgfxAskGate.hpp): what each made
 	// is the context's, which the close lets go of below. Out of the queue lock, which a queue's
 	// create, one of them, takes.
