@@ -7471,13 +7471,18 @@ event that gave it is gone, while the port is held.
   make the caller's new event of the name, as `Import` does. The process a port
   reaches finds the token by it (`IOSurfaceLookupFromMachPort`), and only a
   task that holds the token reaches it by its IOSurfaceID, so the token is the
-  capability. The bundle lets go of its own reference of the token once the
-  port is made, and once the import is answered, so the events' send
-  references of the port hold it. The kext keeps the name while any task holds
-  the token, its port or a reference found by it, and watches it as it watches
-  a shared texture's: once nothing but the kext holds it, the kext lets the
-  name go (`SHARED_EVENT_UNNAME`), at once where a reference was the last to go,
-  and at the next token export where a port was.
+  capability. The event that exports a token, and each event made of its port,
+  holds a reference of the token until it goes (`RgfxShareEventByToken`,
+  `RgfxTakeEventByToken`); its dealloc lets go of its send reference of the
+  port first, and of the token then. The kext keeps the name while any task
+  holds the token, its port or a reference found by it, and watches it as it
+  watches a shared texture's: as each task's last reference of it goes, it
+  looks, and once nothing but the kext holds it, lets the name go
+  (`SHARED_EVENT_UNNAME`). So the name goes as the last event of it goes, where
+  no handle or message holds a port of it then, as a connection's free posted
+  it at its last send right. Where a port outlives every event of it (a handle
+  kept, or a message never received), the kext learns nothing as that port
+  goes, and the name goes at the next token export, or as the device stops.
 - **A connection's send right cannot move.** Before the tokens, the bundle
   opened a connection of its own type on the accelerator for each event it
   hands out (`RgfxSharedEventUserClient`, user-client type 'RGSE'), whose send

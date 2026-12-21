@@ -1746,6 +1746,161 @@ void test_shared_event_token_port_crosses_a_mach_message()
 	mach_port_mod_refs(mach_task_self(), rx, MACH_PORT_RIGHT_RECEIVE, -1);
 }
 
+// A kext that names events by token, faked at its calls (RgfxEventTokenCalls): what each export
+// and import asked, and what it answers; the serializer's sharer over them, as RgfxMetalDevice's
+// link is (RgfxShareEventByToken, RgfxTakeEventByToken).
+struct FakeTokenKext {
+	struct Call {
+		uint64_t event;
+		uint64_t listen;
+		uint32_t surfaceId;
+	};
+	std::vector<Call> exported;
+	std::vector<Call> imported;
+	uint64_t listen = 77;
+	uint64_t value = 0;
+	uint64_t status = RGFX_STATUS_OK;
+	kern_return_t kr = KERN_SUCCESS;
+	int listenAsks = 0;
+
+	RgfxEventTokenCalls calls() { return {this, &exportToken, &importToken, &listenQueue}; }
+	static kern_return_t exportToken(void *context, uint64_t event, uint64_t listen,
+	                                 uint32_t surfaceId, uint64_t *status)
+	{
+		auto *self = static_cast<FakeTokenKext *>(context);
+		self->exported.push_back({event, listen, surfaceId});
+		*status = self->status;
+		return self->kr;
+	}
+	static kern_return_t importToken(void *context, uint64_t event, uint64_t listen,
+	                                 uint32_t surfaceId, uint64_t *status, uint64_t *value)
+	{
+		auto *self = static_cast<FakeTokenKext *>(context);
+		self->imported.push_back({event, listen, surfaceId});
+		*status = self->status;
+		*value = self->value;
+		return self->kr;
+	}
+	static uint64_t listenQueue(void *context)
+	{
+		auto *self = static_cast<FakeTokenKext *>(context);
+		self->listenAsks++;
+		return self->listen;
+	}
+	static uint32_t share(void *context, RgfxObjId event)
+	{
+		auto *self = static_cast<FakeTokenKext *>(context);
+		const RgfxEventTokenCalls c = self->calls();
+		return RgfxShareEventByToken(&c, event, self->listen);
+	}
+	static bool take(void *context, uint32_t port, RgfxObjId event, uint64_t *value)
+	{
+		auto *self = static_cast<FakeTokenKext *>(context);
+		const RgfxEventTokenCalls c = self->calls();
+		return RgfxTakeEventByToken(&c, port, event, value);
+	}
+};
+
+// The IOSurfaceID of the token behind `port`, 0 where the port is no IOSurface's.
+uint32_t tokenIdOfPort(mach_port_t port)
+{
+	IOSurfaceRef found = IOSurfaceLookupFromMachPort(port);
+	if (found == nullptr)
+		return 0;
+	const uint32_t id = IOSurfaceGetID(found);
+	CFRelease(found);
+	return id;
+}
+
+// Where the kext names events by token, each event holds its token until it goes: the export
+// names the event by a token of its own, whose port is the event's, and the token stays the
+// process's while the event lives, its handles' going aside; an event made of another process's
+// token's port holds the token found by it in the same way. The event's going lets go of its port
+// reference and of the token, so the kext, told as the token's last client goes, finds no port of
+// it left where nothing else holds one, and lets the name go then (a connection's port, the old
+// form, posted its unname at its last send right). The order, the port before the token, is
+// dealloc's; this process cannot see the kernel's references between the two.
+void test_shared_event_tokens_held_by_events()
+{
+	Fixture fx;
+	FakeTokenKext kext;
+	fx.ser.setEventSharer(&FakeTokenKext::share, &FakeTokenKext::take, &kext);
+	mach_port_t port = MACH_PORT_NULL;
+	RgfxObjId exported = 0;
+	@autoreleasepool {
+		RgfxSharedEvent *ev = [RgfxSharedEvent sharedEventWithInitialValue:3
+		                                                           device:nil
+		                                                       serializer:&fx.ser];
+		CHECK(ev != nil);
+		expectMessage<RgfxSharedEventCreate>(fx.ring, RGFX_CMD_SHARED_EVENT_CREATE);
+		exported = ev.rgfxObjId;
+		port = [ev eventPort];
+		CHECK(MACH_PORT_VALID(port));
+		CHECK([ev eventPort] == port);
+		const uint32_t tokenId = tokenIdOfPort(port);
+		CHECK(tokenId != 0);
+		CHECK(kext.exported.size() == 1 && kext.exported[0].event == exported &&
+		      kext.exported[0].listen == 77 && kext.exported[0].surfaceId == tokenId);
+		CHECK(RgfxHoldsSharedEventToken(port));
+		CHECK(sendRefs(port) == 1);
+		// A handle takes a port reference of its own and goes; the token stays the event's.
+		@autoreleasepool {
+			MTLSharedEventHandle *handle = [ev newSharedEventHandle];
+			CHECK(handle != nil && [handle eventPort] == port);
+			CHECK(sendRefs(port) == 2);
+			handle = nil;
+		}
+		CHECK(sendRefs(port) == 1 && RgfxHoldsSharedEventToken(port));
+		ev = nil;
+	}
+	// Its going: its port and its token both let go of, and its host event.
+	CHECK(sendRefs(port) == -1);
+	CHECK(!RgfxHoldsSharedEventToken(port));
+	auto gone = expectMessage<RgfxObjectDestroy>(fx.ring, RGFX_CMD_OBJECT_DESTROY);
+	CHECK(gone.obj_id == exported);
+
+	// Another process's token's port: the event made of it holds the token found by it.
+	IOSurfaceRef theirs = RgfxNewSharedEventToken();
+	CHECK(theirs != nullptr);
+	if (theirs == nullptr)
+		return;
+	const uint32_t theirId = IOSurfaceGetID(theirs);
+	const mach_port_t theirPort = IOSurfaceCreateMachPort(theirs);
+	CFRelease(theirs);
+	CHECK(sendRefs(theirPort) == 1);
+	kext.value = 12;
+	RgfxObjId imported = 0;
+	@autoreleasepool {
+		RgfxSharedEvent *ev = [RgfxSharedEvent sharedEventFromPort:theirPort
+		                                                    label:@"theirs"
+		                                                   device:nil
+		                                               serializer:&fx.ser];
+		CHECK(ev != nil && !ev.rgfxIsAlias);
+		imported = ev.rgfxObjId;
+		CHECK(ev.signaledValue == 12);
+		CHECK(kext.imported.size() == 1 && kext.imported[0].event == imported &&
+		      kext.imported[0].listen == 77 && kext.imported[0].surfaceId == theirId);
+		CHECK(kext.listenAsks == 1);
+		CHECK(RgfxHoldsSharedEventToken(theirPort));
+		CHECK(sendRefs(theirPort) == 2);
+		// Made again of the port it was made of: its alias, which takes nothing more.
+		RgfxSharedEvent *again = [RgfxSharedEvent sharedEventFromPort:theirPort
+		                                                       label:nil
+		                                                      device:nil
+		                                                  serializer:&fx.ser];
+		CHECK(again.rgfxIsAlias && again.rgfxObjId == imported);
+		CHECK(kext.imported.size() == 1);
+		again = nil;
+		CHECK(RgfxHoldsSharedEventToken(theirPort));
+		ev = nil;
+	}
+	CHECK(!RgfxHoldsSharedEventToken(theirPort));
+	CHECK(sendRefs(theirPort) == 1);
+	gone = expectMessage<RgfxObjectDestroy>(fx.ring, RGFX_CMD_OBJECT_DESTROY);
+	CHECK(gone.obj_id == imported);
+	mach_port_deallocate(mach_task_self(), theirPort);
+}
+
 
 // The CPU's copies of a texture: one over a buffer writes and reads the region's rows in the
 // buffer's bytes, at the texture's rows; a Private texture's are refused with nothing posted,
@@ -25814,6 +25969,7 @@ int main(int argc, char **argv)
 		test_shared_event_routing();
 		test_shared_event_ports_and_handles();
 		test_shared_event_token_port_crosses_a_mach_message();
+		test_shared_event_tokens_held_by_events();
 		test_texture_routing();
 		test_texture_cpu_copies();
 		test_tiled_texture_over_backing();
