@@ -5184,6 +5184,52 @@ mod tests {
         assert_eq!(counted(unbuilt), before.2 + 1, "over plane 1: unbuilt");
     }
 
+    /// `YCBCR8_420_2P` (500) over an 8-bit 4:2:0 surface, `'420v'` or `'420f'`, takes the
+    /// surface's range and its matrix, BT.601 where it has none, as rt's texture over both planes
+    /// (`ycbcr_conversion`), with no GPU: over a surface of another OSType, or of a matrix rt has
+    /// no value of, it takes none and stays unbuilt.
+    #[test]
+    fn eight_bit_4_2_0_surfaces_map_to_ycbcr8_420_2p() {
+        use metal2vulkan::metal::PixelFormat as P;
+        let facts = |os_type: &[u8; 4], ycbcr_matrix| SurfaceFacts {
+            pixel_format: u32::from_be_bytes(*os_type),
+            plane_count: 2,
+            width: 4,
+            height: 2,
+            chroma_offset: 512,
+            chroma_bytes_per_row: 256,
+            ycbcr_matrix,
+        };
+        let (video, full) = (rt::YCbCrRange::Video, rt::YCbCrRange::Full);
+        let matrices = [
+            (None, rt::YCbCrMatrix::Bt601),
+            (Some(SurfaceMatrix::Itu601), rt::YCbCrMatrix::Bt601),
+            (Some(SurfaceMatrix::Itu709), rt::YCbCrMatrix::Bt709),
+            (Some(SurfaceMatrix::Itu2020), rt::YCbCrMatrix::Bt2020),
+        ];
+        for (os_type, range) in [(b"420v", video), (b"420f", full)] {
+            for (matrix, read_as) in matrices {
+                assert_eq!(
+                    ycbcr_conversion(P::YCBCR84202P, &facts(os_type, matrix)),
+                    Some((range, read_as)),
+                    "{os_type:?} of {matrix:?}"
+                );
+            }
+        }
+        for (os_type, matrix) in [
+            (b"444f", None),
+            (b"x420", None),
+            (b"420v", Some(SurfaceMatrix::Other)),
+            (b"420f", Some(SurfaceMatrix::P3D65)),
+        ] {
+            assert_eq!(
+                ycbcr_conversion(P::YCBCR84202P, &facts(os_type, matrix)),
+                None,
+                "{os_type:?} of {matrix:?}"
+            );
+        }
+    }
+
     /// Textures of the five two-plane YCbCr formats rt holds as their planes, over plane 0 of a
     /// 4 x 2 surface a Shared buffer stands for, on the GPU the test holds: `YCBCR8_420_2P` over
     /// `'420v'` and `'420f'` with no matrix, BT.601, BT.709 and BT.2020, `RGB8_420_2P` over a
