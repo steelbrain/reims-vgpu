@@ -895,11 +895,12 @@ kern_return_t rgfxKextExportEventToken(void *context, uint64_t event, uint64_t l
                                        uint32_t surfaceId, uint64_t *status)
 {
 	RgfxEventShareLink *link = static_cast<RgfxEventShareLink *>(context);
-	const uint64_t in[4] = {link->context, event, listen, surfaceId};
-	uint32_t outCount = 1;
-	kern_return_t kr = IOConnectCallScalarMethod(
-	    rgfxKextConn(link->kext), kRgfxAccelMethodSharedEventTokenExport, in, 4, status, &outCount);
-	if (kr == KERN_SUCCESS && outCount != 1)
+	const uint64_t in[kRgfxEventTokenIns] = {link->context, event, listen, surfaceId};
+	uint32_t outCount = kRgfxEventTokenExportOuts;
+	kern_return_t kr =
+	    IOConnectCallScalarMethod(rgfxKextConn(link->kext), kRgfxAccelMethodSharedEventTokenExport,
+	                              in, kRgfxEventTokenIns, status, &outCount);
+	if (kr == KERN_SUCCESS && outCount != kRgfxEventTokenExportOuts)
 		kr = kIOReturnUnderrun;
 	if (kr != KERN_SUCCESS || *status != RGFX_STATUS_OK) {
 		static char site;
@@ -914,12 +915,13 @@ kern_return_t rgfxKextImportEventToken(void *context, uint64_t event, uint64_t l
                                        uint32_t surfaceId, uint64_t *status, uint64_t *value)
 {
 	RgfxEventShareLink *link = static_cast<RgfxEventShareLink *>(context);
-	const uint64_t in[4] = {link->context, event, listen, surfaceId};
-	uint64_t out[2] = {~0ull, 0};
-	uint32_t outCount = 2;
-	kern_return_t kr = IOConnectCallScalarMethod(
-	    rgfxKextConn(link->kext), kRgfxAccelMethodSharedEventTokenImport, in, 4, out, &outCount);
-	if (kr == KERN_SUCCESS && outCount != 2)
+	const uint64_t in[kRgfxEventTokenIns] = {link->context, event, listen, surfaceId};
+	uint64_t out[kRgfxEventTokenImportOuts] = {~0ull, 0};
+	uint32_t outCount = kRgfxEventTokenImportOuts;
+	kern_return_t kr =
+	    IOConnectCallScalarMethod(rgfxKextConn(link->kext), kRgfxAccelMethodSharedEventTokenImport,
+	                              in, kRgfxEventTokenIns, out, &outCount);
+	if (kr == KERN_SUCCESS && outCount != kRgfxEventTokenImportOuts)
 		kr = kIOReturnUnderrun;
 	*status = out[0];
 	*value = out[1];

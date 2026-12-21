@@ -416,6 +416,28 @@ static inline int rgfxAccelContextSelector(unsigned selector)
 	}
 }
 
+// The scalar counts of a token-named shared event's calls (kRgfxAccelMethodSharedEventTokenExport
+// and Import), as the bundle makes them: in the context, the event, its listen queue and the
+// token's IOSurfaceID; out the device's status, and the import's event's value.
+enum {
+	kRgfxEventTokenIns = 4,
+	kRgfxEventTokenExportOuts = 1,
+	kRgfxEventTokenImportOuts = 2,
+};
+
+// Whether a call of `selector` with `ins` scalars in, `in`, and `outs` out is a token-named shared
+// event's export or import as the kext takes it (its context methods): the counts above, and the
+// IOSurfaceID in 32 bits.
+static inline int rgfxEventTokenCall(unsigned selector, unsigned ins, unsigned outs,
+                                     const unsigned long long *in)
+{
+	if (ins != kRgfxEventTokenIns || in[3] > 0xffffffffull)
+		return 0;
+	if (selector == kRgfxAccelMethodSharedEventTokenExport)
+		return outs == kRgfxEventTokenExportOuts;
+	return selector == kRgfxAccelMethodSharedEventTokenImport && outs == kRgfxEventTokenImportOuts;
+}
+
 // A shared event's port's selectors (kRgfxSharedEventUserClientType), numbered apart from the
 // accelerator's own so that a call on a connection of another kind is refused there as unknown.
 enum {

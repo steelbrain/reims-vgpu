@@ -1901,6 +1901,78 @@ void test_shared_event_tokens_held_by_events()
 	mach_port_deallocate(mach_task_self(), theirPort);
 }
 
+// The token calls' refusals and the ports that are no token's: with no token form (no calls, as
+// RgfxMetalDevice's link gives where the kext sets no SharedEventTokens) a token's port is taken by
+// nothing and nothing is asked; a port that is no IOSurface's (a semaphore's, this task's own
+// port, as oracle_events machport.task hands Metal) finds no token, asks no listen queue, so none
+// is made, and imports nothing; an import with no listen queue, or one the kext or the device
+// refused, makes nothing and holds nothing; an export the kext refused, or failed, gives no port,
+// so the event has none and no handle, and holds nothing.
+void test_shared_event_token_refusals()
+{
+	FakeTokenKext kext;
+	const RgfxEventTokenCalls calls = kext.calls();
+	IOSurfaceRef token = RgfxNewSharedEventToken();
+	CHECK(token != nullptr);
+	if (token == nullptr)
+		return;
+	const mach_port_t port = IOSurfaceCreateMachPort(token);
+	CFRelease(token);
+	uint64_t value = 99;
+
+	// No token form: nothing asked.
+	CHECK(!RgfxTakeEventByToken(nullptr, port, 5, &value));
+	CHECK(kext.imported.empty() && kext.listenAsks == 0 && !RgfxHoldsSharedEventToken(port));
+
+	// No IOSurface's port: no token, no listen queue asked, nothing imported.
+	semaphore_t sem = MACH_PORT_NULL;
+	CHECK(semaphore_create(mach_task_self(), &sem, SYNC_POLICY_FIFO, 0) == KERN_SUCCESS);
+	for (mach_port_t other : {(mach_port_t)sem, mach_task_self()}) {
+		CHECK(!RgfxTakeEventByToken(&calls, other, 5, &value));
+		CHECK(!RgfxHoldsSharedEventToken(other));
+	}
+	CHECK(kext.imported.empty() && kext.listenAsks == 0);
+	semaphore_destroy(mach_task_self(), sem);
+
+	// No listen queue: nothing imported, nothing held.
+	kext.listen = 0;
+	CHECK(!RgfxTakeEventByToken(&calls, port, 5, &value));
+	CHECK(kext.listenAsks == 1 && kext.imported.empty() && !RgfxHoldsSharedEventToken(port));
+	kext.listen = 77;
+
+	// The device refused the import, or the call failed: nothing held.
+	kext.status = RGFX_STATUS_REFUSED;
+	CHECK(!RgfxTakeEventByToken(&calls, port, 6, &value));
+	CHECK(kext.imported.size() == 1 && kext.imported[0].event == 6 &&
+	      kext.imported[0].surfaceId == tokenIdOfPort(port));
+	CHECK(!RgfxHoldsSharedEventToken(port));
+	kext.status = RGFX_STATUS_OK;
+	kext.kr = kIOReturnNotPermitted;
+	CHECK(!RgfxTakeEventByToken(&calls, port, 7, &value));
+	CHECK(kext.imported.size() == 2 && !RgfxHoldsSharedEventToken(port));
+	CHECK(value == 99);
+	CHECK(sendRefs(port) == 1);
+	mach_port_deallocate(mach_task_self(), port);
+
+	// An export the kext refused or failed: no port, no handle, nothing held.
+	Fixture fx;
+	fx.ser.setEventSharer(&FakeTokenKext::share, &FakeTokenKext::take, &kext);
+	for (int refused = 0; refused < 2; refused++) {
+		kext.kr = refused ? KERN_SUCCESS : kIOReturnNotPermitted;
+		kext.status = refused ? RGFX_STATUS_REFUSED : RGFX_STATUS_OK;
+		@autoreleasepool {
+			RgfxSharedEvent *ev = [RgfxSharedEvent sharedEventWithInitialValue:0
+			                                                           device:nil
+			                                                       serializer:&fx.ser];
+			CHECK(ev != nil);
+			CHECK([ev eventPort] == MACH_PORT_NULL);
+			CHECK([ev newSharedEventHandle] == nil);
+			CHECK(kext.exported.size() == static_cast<size_t>(refused + 1));
+			ev = nil;
+		}
+	}
+}
+
 
 // The CPU's copies of a texture: one over a buffer writes and reads the region's rows in the
 // buffer's bytes, at the texture's rows; a Private texture's are refused with nothing posted,
@@ -25970,6 +26042,7 @@ int main(int argc, char **argv)
 		test_shared_event_ports_and_handles();
 		test_shared_event_token_port_crosses_a_mach_message();
 		test_shared_event_tokens_held_by_events();
+		test_shared_event_token_refusals();
 		test_texture_routing();
 		test_texture_cpu_copies();
 		test_tiled_texture_over_backing();

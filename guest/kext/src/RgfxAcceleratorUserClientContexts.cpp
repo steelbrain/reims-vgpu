@@ -194,7 +194,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return r;
 	}
 	case kRgfxAccelMethodSharedEventTokenExport: {
-		if (a->scalarInputCount != 4 || a->scalarOutputCount != 1 || in[3] > UINT32_MAX)
+		if (!rgfxEventTokenCall(selector, a->scalarInputCount, a->scalarOutputCount, in))
 			return kIOReturnBadArgument;
 		UInt32 status = RGFX_STATUS_REFUSED;
 		const IOReturn r = owner->exportSharedEventToken(this, task, in[0], in[1], in[2],
@@ -203,7 +203,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return r;
 	}
 	case kRgfxAccelMethodSharedEventTokenImport: {
-		if (a->scalarInputCount != 4 || a->scalarOutputCount != 2 || in[3] > UINT32_MAX)
+		if (!rgfxEventTokenCall(selector, a->scalarInputCount, a->scalarOutputCount, in))
 			return kIOReturnBadArgument;
 		UInt32 status = RGFX_STATUS_REFUSED;
 		UInt64 value = 0;
