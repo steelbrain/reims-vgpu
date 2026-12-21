@@ -986,7 +986,7 @@ static void case_connection_move(void)
 	kern_return_t kr = root ? IOServiceOpen(root, mach_task_self(), 0, &conn) : KERN_FAILURE;
 	if (root)
 		IOObjectRelease(root);
-	printf("connection.move IOSurfaceRoot open kr 0x%x port %s refs %d\n", kr,
+	printf("connection.move pid %d IOSurfaceRoot open kr 0x%x port %s refs %d\n", getpid(), kr,
 	       port_type(kr == KERN_SUCCESS ? conn : MACH_PORT_NULL),
 	       kr == KERN_SUCCESS ? send_refs(conn) : -1);
 	if (kr != KERN_SUCCESS)
