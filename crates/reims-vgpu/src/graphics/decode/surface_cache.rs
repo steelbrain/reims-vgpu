@@ -2799,12 +2799,17 @@ fn copy_worker_loop(shared: Arc<CopyPoolShared>) {
     loop {
         let job = {
             let mut g = shared.state.lock();
-            while g.generation == seen || g.to_claim == 0 || g.job.is_none() {
+            let job = loop {
+                if g.generation != seen && g.to_claim != 0 {
+                    if let Some(job) = g.job {
+                        break job;
+                    }
+                }
                 shared.wake.wait(&mut g);
-            }
+            };
             seen = g.generation;
             g.to_claim -= 1;
-            g.job.expect("checked job.is_some()")
+            job
         };
         let _guard = CopyWorkerGuard(&shared);
         // SAFETY: `CopyPool::dispatch` keeps `job`'s backing slices and `next_chunk` alive until
@@ -26612,13 +26617,10 @@ pub(super) mod tests {
             *b = b.wrapping_add(1);
         }
         unsafe { large_pages.copy(&large_span, true) };
-        for r in 0..large_runs {
-            for i in 0..chunk_run {
+        for (r, row) in large_backing.iter().enumerate().take(large_runs) {
+            for (i, &got) in row.iter().enumerate().take(chunk_run) {
                 let want = (((r * 19 + i * 3 + 11) & 0xff) as u8).wrapping_add(1);
-                assert_eq!(
-                    large_backing[r][i], want,
-                    "parallel download mismatch at {r}:{i}"
-                );
+                assert_eq!(got, want, "parallel download mismatch at {r}:{i}");
             }
         }
 
@@ -26655,11 +26657,11 @@ pub(super) mod tests {
                         }
                         unsafe { pages.copy(&span, true) };
                         let delta = round.wrapping_add(1);
-                        for r in 0..n_runs {
-                            for i in 0..run_sz {
+                        for (r, row) in backing.iter().enumerate().take(n_runs) {
+                            for (i, &got) in row.iter().enumerate().take(run_sz) {
                                 let want = (((tid * 53 + r * 17 + i * 5 + 3) & 0xff) as u8)
                                     .wrapping_add(delta);
-                                assert_eq!(backing[r][i], want);
+                                assert_eq!(got, want);
                             }
                         }
                     }
