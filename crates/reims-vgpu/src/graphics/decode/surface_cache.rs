@@ -2800,12 +2800,11 @@ fn copy_worker_loop(shared: Arc<CopyPoolShared>) {
         let job = {
             let mut g = shared.state.lock();
             let job = loop {
-                if g.generation != seen && g.to_claim != 0 {
-                    if let Some(job) = g.job {
-                        break job;
-                    }
+                let posted = g.job;
+                match posted {
+                    Some(job) if g.generation != seen && g.to_claim != 0 => break job,
+                    _ => shared.wake.wait(&mut g),
                 }
-                shared.wake.wait(&mut g);
             };
             seen = g.generation;
             g.to_claim -= 1;
