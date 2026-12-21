@@ -42,6 +42,14 @@
 //                or how the sender ended. It needs the app bundle oracle_events_app.sh builds,
 //                whose Contents/XPCServices holds the service (this file built with
 //                OE_XPC_SERVICE); run bare, the connection answers an error
+//   connection.move  the control of the cases that send an event's port: an IOKit connection's
+//                send right (an IOSurfaceRoot user client's) sent in a Mach message, as the
+//                guest's shared events' ports were connections of its kext's before they were
+//                tokens' (design.md, "Shared events across processes"): the kernel makes a
+//                connection's send right immovable, so the sender is ended with EXC_GUARD
+//                (GUARD_TYPE_MACH_PORT, kGUARD_EXC_IMMOVABLE) at the send, on every device; the
+//                message goes to a port the probe receives, which the kernel checks as it checks
+//                one to another process's
 //   spawn        two processes: the probe spawns a peer of itself, which takes the event's port
 //                over a Mach message and makes an event from it (newSharedEventWithMachPort:).
 //                Each step's line: the value the peer reads; a CPU set in the peer as this
@@ -971,6 +979,27 @@ static void case_connect(void)
 	connect_calls("recv", oe_receive_right(), conn);
 }
 
+static void case_connection_move(void)
+{
+	io_service_t root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOSurfaceRoot"));
+	io_connect_t conn = MACH_PORT_NULL;
+	kern_return_t kr = root ? IOServiceOpen(root, mach_task_self(), 0, &conn) : KERN_FAILURE;
+	if (root)
+		IOObjectRelease(root);
+	printf("connection.move IOSurfaceRoot open kr 0x%x port %s refs %d\n", kr,
+	       port_type(kr == KERN_SUCCESS ? conn : MACH_PORT_NULL),
+	       kr == KERN_SUCCESS ? send_refs(conn) : -1);
+	if (kr != KERN_SUCCESS)
+		return;
+	mach_port_t rx = oe_receive_right();
+	// Flushed before the send: a sender the kernel ends at the send prints nothing after it.
+	printf("connection.move: sending it\n");
+	fflush(stdout);
+	kr = oe_send(rx, OE_HELLO, 0, 0, conn, MACH_MSG_TYPE_COPY_SEND);
+	printf("connection.move sent: kr 0x%x\n", kr);
+	IOServiceClose(conn);
+}
+
 static void case_spawn(id<MTLDevice> d)
 {
 	mach_port_t rx = oe_receive_right();
@@ -1048,7 +1077,7 @@ static const char *const kCases[] = {"intro",        "fake",         "refs",    
                                      "machport.null", "machport.dead", "machport.recv", "machport.task",
                                      "handle.nil",   "label",        "coding",        "xpc",
                                      "xpc.event",    "fake.xpc",     "spawn",         "kill",
-                                     "connect",      "xpc.service"};
+                                     "connect",      "xpc.service",  "connection.move"};
 
 static int run_case(id<MTLDevice> d, const char *c)
 {
@@ -1082,6 +1111,8 @@ static int run_case(id<MTLDevice> d, const char *c)
 		case_connect();
 	else if (!strcmp(c, "xpc.service"))
 		case_xpc_service(d);
+	else if (!strcmp(c, "connection.move"))
+		case_connection_move();
 	else {
 		printf("%s unknown case\n", c);
 		return 2;
