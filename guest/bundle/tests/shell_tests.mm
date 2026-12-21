@@ -5464,6 +5464,90 @@ void test_surface_textures_as_an_apple_gpu()
 	CHECK(!rgfxSurfaceMakesNoTextureOf(nil, apple));
 }
 
+// The two linear 10-bit planes keep their low six bits on CPU copies. A texture and
+// a view each give an argument buffer their own index and the format word the shader
+// needs. The host still receives only the index. RGBA8 keeps its plain index.
+void test_padded_plane_arguments()
+{
+	for (uint32_t format : {576, 578, 70}) {
+		Fixture fx;
+		@autoreleasepool {
+		const uint32_t bytes = format == 576 ? 2 : 4;
+		const uint64_t word = format == 576 ? 0x02401e04 : format == 578 ? 0x02421e24 : 0;
+		const auto pf = static_cast<MTLPixelFormat>(format);
+		MTLTextureDescriptor *d =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:65 height:3 mipmapped:NO];
+		d.storageMode = MTLStorageModePrivate;
+		d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+		RgfxTexture *t = [RgfxTexture textureWithDescriptor:d
+		                                              heap:RGFX_OBJ_NONE
+		                                        heapOffset:0
+		                                            device:nil
+		                                        serializer:&fx.ser];
+		auto made = expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
+		CHECK(t != nil && made.desc.pixel_format == format && made.resource_id != 0);
+		id<MTLTexture> view = [t newTextureViewWithPixelFormat:pf];
+		auto viewed = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
+		CHECK(view != nil && viewed.pixel_format == format && viewed.parent_obj_id == made.obj_id);
+		CHECK(viewed.resource_id != 0 && viewed.resource_id != made.resource_id);
+
+		ArgReply reply;
+		reply.layout(8, 8).member(0, RGFX_ARGUMENT_TEXTURE, 0, 8);
+		auto layout = reply.bytes();
+		RgfxArgumentEncoder *enc =
+		    [[RgfxArgumentEncoder alloc] initWithLayout:RgfxArgLayout::parse(layout.data(), layout.size())
+		                                         device:nil
+		                                     serializer:nullptr];
+		const auto shared = MTLResourceStorageModeShared;
+		RgfxBuffer *buf = [RgfxBuffer bufferWithLength:4096 options:shared device:nil serializer:&fx.ser];
+		CHECK(enc != nil && buf != nil);
+		drainRing(fx.ring);
+		[enc setArgumentBuffer:buf offset:0];
+		auto argument = [&](id<MTLTexture> image, uint64_t index) {
+			CHECK(index <= UINT32_MAX);
+			CHECK(((uint64_t (*)(id, SEL))objc_msgSend)(image, NSSelectorFromString(@"resourceIndex")) ==
+			      index);
+			CHECK(image.gpuResourceID._impl == ((word << 32) | index));
+			[enc setTexture:image atIndex:0];
+			uint64_t bits = 0;
+			std::memcpy(&bits, buf.contents, sizeof(bits));
+			CHECK(bits == image.gpuResourceID._impl && ringEmpty(fx.ring));
+		};
+		argument(t, made.resource_id);
+		argument(view, viewed.resource_id);
+		[enc setTexture:nil atIndex:0];
+		uint64_t empty = 1;
+		std::memcpy(&empty, buf.contents, sizeof(empty));
+		CHECK(empty == 0);
+		CHECK(t.allocatedSize == 65 * 3 * bytes && view.allocatedSize == t.allocatedSize);
+
+		// A Managed copy's pitch, and a subregion of two rows over a Shared buffer.
+		RgfxFormatBlock block = {};
+		CHECK(rgfxPixelFormatBlock(format, &block) && block.bytes == bytes &&
+		      block.width == 1 && block.height == 1 && block.linear);
+		RgfxManagedLayout managed;
+		CHECK(managed.init(made.desc, block) && managed.level(0).bytesPerRow == 128 * bytes);
+		d.storageMode = MTLStorageModeShared;
+		id<MTLTexture> rows = [buf newTextureWithDescriptor:d offset:0 bytesPerRow:512];
+		CHECK(rows != nil);
+		uint8_t in[32], out[32] = {};
+		for (size_t i = 0; i < sizeof in; ++i)
+			in[i] = static_cast<uint8_t>(i + 1);
+		std::memset(buf.contents, 0x55, buf.length);
+		MTLRegion region = MTLRegionMake2D(62, 1, 3, 2);
+		[rows replaceRegion:region mipmapLevel:0 withBytes:in bytesPerRow:16];
+		[rows getBytes:out bytesPerRow:16 fromRegion:region mipmapLevel:0];
+		for (size_t row : {0, 1}) {
+			auto *at = static_cast<uint8_t *>(buf.contents) + (1 + row) * 512 + 62 * bytes;
+			CHECK(at[-1] == 0x55 && at[3 * bytes] == 0x55);
+			CHECK(std::memcmp(at, in + 16 * row, 3 * bytes) == 0);
+			CHECK(std::memcmp(out + 16 * row, in + 16 * row, 3 * bytes) == 0);
+			CHECK(out[16 * row + 3 * bytes] == 0);
+		}
+		}
+	}
+}
+
 // A texture wrapper's create routes an RGFX_CMD_TEXTURE_CREATE onto the ring
 // (device-placed: a GPU address and a resource id are picked, heap_obj_id 0), and
 // its getters answer the mapped descriptor. The RgfxBuffer routing pattern, for
@@ -26049,6 +26133,7 @@ int main(int argc, char **argv)
 		test_shared_event_tokens_held_by_events();
 		test_shared_event_token_refusals();
 		test_texture_routing();
+		test_padded_plane_arguments();
 		test_texture_cpu_copies();
 		test_tiled_texture_over_backing();
 		test_texture_over_buffer_names_its_creator();
