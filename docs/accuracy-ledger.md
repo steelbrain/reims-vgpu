@@ -208,7 +208,14 @@ guest's bundle ends the process at one, as both x86 GPUs do: `docs/graphics-kext
 Q5), is rt's image in device memory of its own, as a Private texture's is, where Metal's on an
 Apple GPU holds no memory and keeps its contents on the chip for its pass. Each one alive holds
 its image's bytes: 7.9 to 8.5 MiB at 1920 x 1080 for one sample of `BGRA8Unorm` (metal2vulkan's
-measurement, its runtime's README). As an attachment it is stored at every end of a rendering, so
+measurement, its runtime's README). Since metal2vulkan 5ae769ceb9, on a device that offers a lazily
+allocated memory type, one made alone (not in a heap) with `RenderTarget` usage alone, the default
+swizzle and a one-plane format, as a depth or stencil target, or a colour target the device reads
+in place, is a transient attachment in that memory instead, which holds bytes only as the device
+backs it; elsewhere, or where that make fails, it is the Private image above (read from code).
+None of the devices metal2vulkan's README names offers such a type (lavapipe, the RX 550, the
+RX 7900 XTX, the Radeon 780M, the Iris Xe and the RTX 3090); the others are not measured. As an
+attachment it is stored at every end of a rendering, so
 its contents last the whole render encoder, as Metal's do, and a later encoder's `Load` of it reads
 what it last held, where Metal leaves its contents undefined (`MTLResource.h`; an M3 Max reads
 zeros, metal2vulkan's probe `memoryless_load_heap.m`). `heapTextureSizeAndAlignWithDescriptor:` of
@@ -249,30 +256,44 @@ over its covered samples, and a read at a run-time sample index of an interpolan
 whole variable. The render pipeline state's creator answers their `NSError`. The same reads in the
 first block, before any discard, are made where they stand.
 
-Among them too, a render pipeline state that fetches a colour attachment of one of the `_sRGB`
-twins of Apple's extended-range formats (`BGR10_XR_sRGB`, `BGRA10_XR_sRGB`,
-`RGB10A8_2P_XR10_sRGB`), or blends onto one, is refused on every device, where Metal makes it
-(`Translation-Format`): Metal's tile holds such an attachment as `half` through the pass, so a
-fetch, and a blend after an earlier draw of the pass wrote it, read that draw's `half`, which the
-device's attachment, holding the format's codes raw, does not keep. A write with blending off is
-made. Of `BGR10_XR`, `BGRA10_XR` and `RGB10A8_2P_XR10`, whose attachments hold the UNORM codes of
-their bits, the fetch and the blend are made, each with a precision note (metal2vulkan
-37c2dccc50, read from code). A fetch decodes the codes and rounds the value to `half` at each
-draw, where Metal rounds once at the store (`metal2vulkan-degrade-extended-range-fetch`). A blend
-is the device's blend of the codes, with a source term the function corrects to Metal's blend of
-the values, rounded to the field at each draw; `RGB10A8_2P_XR10`'s alpha plane blends its byte
-uncorrected (`metal2vulkan-degrade-extended-range-blend`). Where the corrected source term, or a
-destination factor read from a second output, can leave `[0, 1]`, Vulkan clamps it, so a source
-outside that window stores a code up to 386 from Metal's
-(`metal2vulkan-degrade-extended-range-blend-window`). rt makes textures of three of the six
-formats, each the UNORM codes of its bits, which a function maps to Metal's values: `BGR10_XR` as
-`A2R10G10B10_UNORM`, `BGRA10_XR` as `R16G16B16A16_UNORM`, and `RGB10A8_2P_XR10` as `BGR10_XR`'s
-image of its colour words, with its alpha plane in an `R8_UNORM` image of its own (metal2vulkan's
-`metal::format`, `second_plane`). It makes no texture of the three `_sRGB` twins, which it holds
-raw (`metal::format::ExtendedRange::of`), a form its texture make leaves unmade: nil, counted as
-`rt-refused-texture-format-553`, `-555` and `-551` (rt's `TextureFormat` gap; read from code at
-metal2vulkan ea3ae5c095, `texture.rs`'s `viewed`), so no pass renders one, whatever pipeline state
-the guest made for it. Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
+Among them too, a render pipeline state that fetches a colour attachment of `BGRA10_XR_sRGB` or
+`RGB10A8_2P_XR10_sRGB`, two of the `_sRGB` twins of Apple's extended-range formats, or blends onto
+one, is refused on every device, where Metal makes it (`Translation-Format`): Metal's tile holds
+such an attachment as `half` through the pass, so a fetch, and a blend after an earlier draw of
+the pass wrote it, read that draw's `half`, which the device's attachment, holding the format's
+codes raw, does not keep. A write with blending off is made. Since metal2vulkan 01eca0e4ce, one
+with a `BGR10_XR_sRGB` attachment is made with its fetch and its blend, as for `BGR10_XR` below:
+the fetch decodes the attachment's signed sRGB codes, and the function blends in linear light, a
+blend whose colour term needs the blend colour or a second source refused (`Translation-Format`);
+no pass renders one, as rt makes no texture of the format (below) (read from code). Of
+`BGR10_XR`, `BGRA10_XR` and `RGB10A8_2P_XR10`, whose attachments hold the UNORM codes of their
+bits, the fetch and the blend are made, each with a precision note (metal2vulkan 37c2dccc50, read
+from code). A fetch decodes the codes and rounds the value to `half` at each draw, where Metal
+rounds once at the store (`metal2vulkan-degrade-extended-range-fetch`). A blend is the device's
+blend of the codes, with a source term the function corrects to Metal's blend of the values,
+rounded to the field at each draw; `RGB10A8_2P_XR10`'s alpha plane blends its byte uncorrected
+(`metal2vulkan-degrade-extended-range-blend`). Where the corrected source term, or a destination
+factor read from a second output, can leave `[0, 1]`, Vulkan clamps it, so a source outside that
+window stores a code up to 386 from Metal's (`metal2vulkan-degrade-extended-range-blend-window`).
+Since metal2vulkan efc4922144, a `BGR10_XR` blend whose factors read the source's alpha takes it
+from the first output's alpha lane, so it needs no second output, and its alpha factors of zero
+write the format's two padding bits as zeros, the value Apple's documentation of the format gives,
+where Metal's store on an M3 Max under macOS 27.0.1 writes ones (metal2vulkan's measurement): no
+read of the format sees the bits, but the texture's bytes (`getBytes:`, a blit into a buffer) hold
+0 there where Metal's hold 3 (`metal2vulkan-degrade-extended-range-documented-padding`; read from
+code). rt makes textures of three of the six formats, each the UNORM codes of its bits, which a
+function maps to Metal's values: `BGR10_XR` as `A2B10G10R10_UNORM` with red and blue exchanged in
+its views, the same bits as Metal's (since metal2vulkan 01eca0e4ce, where it was
+`A2R10G10B10_UNORM`), `BGRA10_XR` as `R16G16B16A16_UNORM`, and `RGB10A8_2P_XR10` as
+`A2R10G10B10_UNORM` of its colour words, with its alpha plane in an `R8_UNORM` image of its own
+(metal2vulkan's `metal::format`, `second_plane`). It makes no texture of the three `_sRGB` twins:
+`BGRA10_XR_sRGB` and `RGB10A8_2P_XR10_sRGB`, which it holds raw
+(`metal::format::ExtendedRange::of`), a form its texture make leaves unmade, and
+`BGR10_XR_sRGB`, which its format table holds in `BGR10_XR`'s image and its texture make refuses
+by name until its reads are Metal's (metal2vulkan be3f8409ac): nil, counted as
+`rt-refused-texture-format-553`, `-555` and `-551` (rt's `TextureFormat` gap of cause
+`Conversion`; read from code at metal2vulkan 439a1830c1, `texture.rs`'s `form`), so no pass
+renders one, whatever pipeline state the guest made for it. Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
 that format, over a texture that holds its alpha plane, is made too: it takes that plane of its
 own levels and slices. Since metal2vulkan ea3ae5c095, a texture of it over plane 0 of a two-plane
 IOSurface that is not a view of a shape's image of the surface's device cache is rt's texture over
@@ -287,8 +308,11 @@ view that shaders read through a swizzle other than each channel from itself (rt
 gap of `Swizzle`). Among rt's gaps (`rt-refused-gap`), nothing encoded: on a device with the
 attachment feedback loop, a draw whose fragment function reads the alpha of such a texture over
 a surface's two planes as its colour attachment (`[[color(n)]]`, rt's `Draw` gap of
-`FetchedAttachment`), as its alpha plane is never in the feedback layout that read takes (a
-device without the loop refuses the function's state at its make). Since metal2vulkan
+`FetchedAttachment`), as its alpha plane is never in the feedback layout that read takes. On a
+device without the loop, since metal2vulkan cd956baac4, the function's state is made, reading the
+alpha plane through a second input attachment where the pass takes both planes as inputs below
+index 4, and a draw of it in a pass that takes none is rt's `Draw` gap of `FetchedAttachment`
+(read from code; before, the state was refused at its make). Since metal2vulkan
 754817b236, such a texture made with `RenderTarget` usage alone has no element through which a
 function reads its alpha plane (read from code). A fragment function whose SIMD-group operations
 read, combine or count other lanes is made where the device reports `shaderQuadControl`
