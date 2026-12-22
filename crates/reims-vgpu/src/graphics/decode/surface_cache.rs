@@ -18063,7 +18063,7 @@ pub(super) mod tests {
     /// The transfer queue is made with the first command queue, once, and unshared: a present of
     /// a surface waits for its fill. The read-back queue is made with it, plain, and the queue of
     /// the long copies' later rounds, unshared, each of a count no make reaches ([`NO_MOST`]),
-    /// where the guest's queues are made with theirs. The fills make no queue
+    /// where the guest's queues are made with theirs. The fills make no queue.
     #[test]
     fn the_transfer_queue_is_made_unshared_with_the_first_queue() {
         use reims_vgpu_vulkan::core::testkit::impls::device::{
@@ -18082,8 +18082,8 @@ pub(super) mod tests {
         let queues = made(&r);
         assert_eq!(
             queues,
-            (vec![true, true], vec![false, true, false]),
-            "made with queue 1, the read-back queue, with the rounds' queue, beside queues 1 and 2"
+            (vec![true, true], vec![true, false, false]),
+            "the transfer and the rounds' queues, and the read-back queue before queues 1 and 2"
         );
         let mark = r.p.call_log().mark();
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
