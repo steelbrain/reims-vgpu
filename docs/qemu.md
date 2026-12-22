@@ -2916,6 +2916,19 @@ QEMU's defaults both shared the voice the codec opens first, 16-bit at
   chime's on a stream of its own, macOS's sound otherwise played at the
   59/74 OpenCore gives the codec, 1.98 dB down (**measured**, job
   `m3-max-109154`).
+- A device's volume outlives its voice: a codec opens its voice anew when its
+  format changes, as the chime's does just before it plays, and sets the
+  volume at once. PulseAudio refuses one before the stream is ready, and
+  PipeWire puts the stream at full volume as it settles the format. QEMU sets
+  the volume again then (`playback_state_cb` in `audio/paaudio.c`,
+  `on_stream_state_changed` in `audio/pwaudio.c`). **Measured** with no guest
+  (job `m3-max-109399`, vendor/qemu `97ff7b6b`), an HDA codec's volume at
+  none, half, full and muted, its format set once and three times: the tone
+  is at the codec's volume from its start on both; on PipeWire without this
+  it played at full scale at every one of them.
+- PipeWire, ALSA and DirectSound take the guest's volume as a factor of the
+  samples, and PulseAudio takes it on its own scale, whose factor is the
+  cube of it: 4 dB quieter at the chime's 59/74.
 
 **Measured** with a 26.7.2 guest on a Radeon RX 550 and PipeWire, a null sink
 at 48 kHz recorded as float (2026-12-22): before is job `m3-max-108720`, and
