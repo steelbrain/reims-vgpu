@@ -4847,6 +4847,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             target: "reims_vgpu::graphics", kind:% = what;
             "a load could not make one of the guest's GPU objects again: {what}"
         );
+        // The tests have no log.
+        #[cfg(test)]
+        eprintln!("not made again: {what}");
         Refused::load(
             Error::HostResources,
             "the VM's graphics could not be restored: this computer did not make one of its \

@@ -325,7 +325,7 @@ impl Machine {
                 std::ptr::copy_nonoverlapping(from, to, length);
             }
         }
-        assert_eq!(kind(loaded(&next.device, &bytes)), Ok(()));
+        loaded(&next.device, &bytes).unwrap_or_else(|refused| panic!("{}", refused.why()));
         next.guest.produced = self.guest.produced;
         next.guest.consumed = self.guest.consumed;
         next.guest.seqno = self.guest.seqno;

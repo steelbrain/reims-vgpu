@@ -631,7 +631,10 @@ impl<P: Platform> Export<P> {
         let mut by_hash: HashMap<[u8; 32], u32> = HashMap::new();
         let mut records = Vec::with_capacity(self.records.len());
         let mut gone = Vec::new();
-        for (record, live) in self.records.into_values() {
+        // In the order a load carries them out: those that make an import come first.
+        let mut all: Vec<_> = self.records.into_values().collect();
+        all.sort_by_key(|(record, _)| !imports.own.contains_key(&record.number));
+        for (record, live) in all {
             let obj_id = record.obj_id;
             let mut push = |replay, numbers, import| {
                 records.push(LogRecord {
