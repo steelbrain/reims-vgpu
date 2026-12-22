@@ -39,6 +39,7 @@ use std::collections::HashMap;
 
 use metal2vulkan_runtime as rt;
 use parking_lot::Mutex;
+use reims_vgpu_vulkan::core::platform::values::NilCause;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
 
@@ -116,6 +117,14 @@ impl Knowing for reims_vgpu_vulkan::rt_platform::KnownBlocks {
         drop(reims_vgpu_vulkan::rt_platform::KnownBlocks::forget(
             self, id,
         ));
+    }
+}
+
+/// What rt's refusal to take a block again was for.
+fn not_again(error: &rt::Error) -> BlockError {
+    match reims_vgpu_vulkan::rt_platform::unbuilt::nil_cause(error) {
+        NilCause::Memory => BlockError::OutOfMemory,
+        NilCause::Other => BlockError::Replay,
     }
 }
 
@@ -212,14 +221,15 @@ impl BlockSource for RtBlocks {
                     "Device::replay_indirect_command_zeros",
                     &error,
                 );
-                BlockError::Replay
+                not_again(&error)
             },
         )
     }
 
     /// rt's block at `cap`'s GPU address (`Device::take_block_replayed`), known from now. Err:
-    /// [`BlockError::Replay`] for an identity that is not [`Self::replay_identity`]'s and for rt's
-    /// every refusal, counted under rt's refusals.
+    /// [`BlockError::Replay`] for an identity that is not [`Self::replay_identity`]'s, and for rt's
+    /// refusal, counted under rt's refusals, that error or, where memory ran out,
+    /// [`BlockError::OutOfMemory`].
     fn take_block_replayed(
         &self,
         cap: BlockCapture,
@@ -234,7 +244,7 @@ impl BlockSource for RtBlocks {
                 "Device::take_block_replayed",
                 &error,
             );
-            BlockError::Replay
+            not_again(&error)
         })?;
         if block.gpu_address != Some(cap.gpu_address) || block.len != cap.len {
             log::error!(

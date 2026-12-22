@@ -4150,7 +4150,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// context holds.
     pub(super) fn pin_block(&self, pin: Option<u64>, length: u64) -> Option<u64> {
         let (ledger, pin) = (self.shared.private.get()?, pin?);
-        ledger.block_of(self.holder(), pin, length).map(BlockId::get)
+        let block = ledger.block_of(self.holder(), pin, length)?;
+        self.record_pin(pin, length);
+        Some(block.get())
     }
 
     /// The `count` records of `stride` bytes from region offset `offset`, where they lie in one

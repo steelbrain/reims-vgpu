@@ -52,7 +52,7 @@ pub struct QueueSnapshot {
 /// A [`Device`](crate::Device)'s state as its snapshot carries it: BAR 0's registers, the rings,
 /// the displays, BAR 2's blocks and the queues. The bytes of BAR 2 and of BAR 5's scanouts go
 /// beside it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceSnapshot {
     /// `STATUS` register value.
     pub status: u32,

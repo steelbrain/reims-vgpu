@@ -273,6 +273,42 @@ fn a_state_of_another_graphics_driver_is_kept_and_the_ways_on_told() {
     s.load_on(&mut fake.connect(), &vm).unwrap();
 }
 
+/// A state the graphics card has no room for now is kept, with the device's words on what to do and
+/// the way to give it up; once there is room, the next start brings it back
+#[test]
+fn a_state_with_no_room_on_the_graphics_card_is_kept_for_the_next_start() {
+    let env = Env::new("suspend-room");
+    let (vm, _, answer) = suspended(&env, "sus-room", json!({ "status": "completed" }));
+    answer.unwrap();
+    let was = files_of(&vm.dir);
+    let mut full = true;
+    let fake = Fake::new("sus-room-load", move |command, _| match command {
+        "query-migrate" if std::mem::take(&mut full) => Some(Ok(json!({
+            "status": "failed",
+            "error-desc": "error while loading state: reims-graphics-pci: this computer has too \
+                           little graphics memory free to bring the VM back: close what uses the \
+                           graphics card, such as games, browsers and other VMs, and start the \
+                           VM again",
+        }))),
+        "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+        _ => None,
+    });
+    let s = open(&vm).unwrap();
+    let why = s.load_on(&mut fake.connect(), &vm).unwrap_err();
+    assert!(files_of(&vm.dir) == was, "kept byte for byte");
+    assert_eq!(
+        kept(&vm, &why),
+        "t could not be brought back: this computer has too little graphics memory free to bring \
+         t back: close what uses the graphics card, such as games, browsers and other VMs, and \
+         start t again. Its suspended state is kept as it was, and the next start tries it again. \
+         Or reims-ctl start t --discard-suspended gives that state up and boots it fresh, which \
+         loses what was unsaved in its open apps"
+    );
+    let s = open(&vm).unwrap();
+    s.load_on(&mut fake.connect(), &vm).unwrap();
+    assert!(!saved(&vm));
+}
+
 /// Ctrl-C while QEMU writes the state cancels the save, once, and the guest runs on
 #[test]
 fn an_interrupted_suspend_lets_the_guest_run_on() {

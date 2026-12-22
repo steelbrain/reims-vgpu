@@ -406,6 +406,9 @@ impl<'a> Replayed<'a> {
     /// The block of `capture`, taken again at its GPU address.
     fn take(&mut self, capture: BlockCapture) -> Result<BlockInfo, Refused> {
         let block = (self.source.take_block_replayed(capture, self.identity)).map_err(|e| {
+            if e == BlockError::OutOfMemory {
+                return Refused::no_memory();
+            }
             Refused::load(
                 Error::HostResources,
                 format!(

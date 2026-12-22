@@ -15,8 +15,11 @@
 //! those of the surfaces' pages (`decode::surface_cache::saved`). A save is refused while the
 //! guest holds an object no record makes again ([`super::GraphicsDevice::snapshot_save`]).
 
+use std::collections::HashSet;
+
+use reims_vgpu_graphics::snapshot::DeviceSnapshot;
 use reims_vgpu_graphics::wire::{
-    RGFX_SURFACE_PAGES_PRIVATE, RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout,
+    RGFX_CMD_OBJECT_DESTROY, RGFX_SURFACE_PAGES_PRIVATE, RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout,
     RgfxTextureDescriptor,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -41,7 +44,7 @@ use super::decode::shares::{SavedHolder, SavedShare};
 use super::decode::{LibraryKey, LiveValues, record};
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
-pub(crate) const SNAPSHOT_VERSION: u32 = 9;
+pub(crate) const SNAPSHOT_VERSION: u32 = 10;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -64,6 +67,10 @@ pub(crate) struct LogRecord {
     /// The import of host pages the create makes for the object alone, which lies at its GPU
     /// address again.
     pub(crate) import: Option<ImportCapture>,
+    /// The ids of the objects it names, which are made before it.
+    pub(crate) names: Vec<u64>,
+    /// The ranges of Private blocks the create places memory in, each its GPU address and length.
+    pub(crate) pins: Vec<(u64, u64)>,
 }
 
 impl LogRecord {
@@ -419,6 +426,107 @@ fn index<T>(at: u32, list: &[T]) -> bool {
 }
 
 impl VgpuSnapshot {
+    /// Reads `header`, a save's own, as a load does, before a byte of it goes to the host: what a
+    /// load would refuse refuses the save, while its guest can still run on. `pool` is where the
+    /// guest's Shared pool starts. Err: what a load would not find.
+    pub(crate) fn read_back(header: &[u8], pool: Option<u64>) -> Result<(), String> {
+        let read = VgpuSnapshot::decode(header).ok_or("a load does not read it")?;
+        if read.encode() != header {
+            return Err("a load reads something else in it".to_owned());
+        }
+        read.whole(pool)
+    }
+
+    /// Whether what each step of a load names is there as the load carries it out: the object it
+    /// is made of, made before it and not destroyed yet; the Private block, the block of the
+    /// Shared pool, which starts at `pool`, or the `SURFACE_PAGES` its memory lies in; and the
+    /// object whose contents or values the snapshot holds. Err: what is not.
+    pub(crate) fn whole(&self, pool: Option<u64>) -> Result<(), String> {
+        let mut device = self.device_snapshot.as_slice();
+        if DeviceSnapshot::decode(&mut device).is_none() || !device.is_empty() {
+            return Err("the device's own state does not read back".to_owned());
+        }
+        let mut made: HashSet<u64> = HashSet::new();
+        // Those that import host pages come first ([`super::GraphicsControl::replay_imports`]).
+        let imports = self.live_records.iter().filter(|r| r.import.is_some());
+        let rest = self.live_records.iter().filter(|r| r.import.is_none());
+        for record in imports.chain(rest) {
+            let id = record.obj_id;
+            self.finds(record, &made, pool)
+                .map_err(|what| format!("object {id:#x}, {}: no {what}", record.kind()))?;
+            match &record.replay {
+                Replay::Message(message) if record::type_of(message) == RGFX_CMD_OBJECT_DESTROY => {
+                    made.remove(&id);
+                }
+                _ => {
+                    made.insert(id);
+                }
+            }
+        }
+        let contents = self.texture_contents.iter().filter_map(|(of, _)| match of {
+            Holds::Texture(id) => Some(*id),
+            Holds::Storage(_) => None,
+        });
+        let values = &self.live_values;
+        let mut held = (contents)
+            .chain(self.object_blocks.iter().map(|one| one.obj_id))
+            .chain(self.dropped_commands.iter().map(|one| one.obj_id))
+            .chain(self.shares.iter().flat_map(|s| &s.holders).map(|h| h.obj_id))
+            .chain(values.events.iter().map(|&(id, _)| id))
+            .chain(values.shared_events.iter().map(|&(id, _)| id))
+            .chain(values.buffers.iter().map(|&(id, _)| id));
+        match held.find(|id| !made.contains(id)) {
+            Some(id) => Err(format!("no object {id:#x}, whose contents or value it holds")),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether `record` finds what it names, the objects `made` so far among it ([`Self::whole`]).
+    /// Err: what it does not.
+    fn finds(
+        &self,
+        record: &LogRecord,
+        made: &HashSet<u64>,
+        pool: Option<u64>,
+    ) -> Result<(), String> {
+        if let Some(id) = record.names.iter().find(|id| !made.contains(id)) {
+            return Err(format!("object {id:#x}"));
+        }
+        let holds = |first: u64, whole: u64, at: u64, length: u64| {
+            (at.checked_sub(first))
+                .and_then(|offset| offset.checked_add(length))
+                .is_some_and(|end| end <= whole)
+        };
+        for &(at, length) in &record.pins {
+            let blocks = &self.private_blocks.blocks;
+            if !(blocks.iter()).any(|b| holds(b.gpu_address, b.len, at, length)) {
+                return Err(format!("Private block at {at:#x}"));
+            }
+        }
+        let Replay::Message(message) = &record.replay else {
+            return Ok(());
+        };
+        if let Some((block, private)) = record::pages_named(message) {
+            let named = |pages: &SurfacePagesRecord| {
+                pages.pages.block_offset == block && pages.is_pages_block() == private
+            };
+            if !self.surface_pages.iter().any(named) {
+                return Err(format!("pages of the block at {block:#x}"));
+            }
+        }
+        if let Some((offset, length)) = record::pool_named(message) {
+            let at = pool.and_then(|pool| pool.checked_add(offset));
+            let mut carves = self.shared_pool.iter().flat_map(|pool| &pool.carves);
+            let held = at.is_some_and(|at| {
+                carves.any(|c| c.context == record.context && holds(c.gpa, c.len, at, length))
+            });
+            if !held {
+                return Err(format!("block of the Shared pool at {offset:#x}"));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut e = Enc(Vec::with_capacity(64 * 1024));
         e.0.extend_from_slice(SNAPSHOT_MAGIC);
@@ -526,6 +634,15 @@ impl VgpuSnapshot {
             e.u64(r.numbers[0]);
             e.u64(r.numbers[1]);
             e.import(r.import);
+            e.u32(r.names.len() as u32);
+            for &name in &r.names {
+                e.u64(name);
+            }
+            e.u32(r.pins.len() as u32);
+            for &(at, length) in &r.pins {
+                e.u64(at);
+                e.u64(length);
+            }
             match &r.replay {
                 Replay::Message(message) => {
                     e.u8(0);
@@ -744,10 +861,12 @@ impl VgpuSnapshot {
             let names = d.read_vec(8, Dec::u64)?;
             Some(SavedStorage { desc, names })
         })?;
-        let live_records = d.read_vec(34, |d| {
+        let live_records = d.read_vec(42, |d| {
             let (context, obj_id) = (d.u32()?, d.u64()?);
             let numbers = [d.u64()?, d.u64()?];
             let import = d.import()?;
+            let names = d.read_vec(8, Dec::u64)?;
+            let pins = d.read_vec(16, |d| Some((d.u64()?, d.u64()?)))?;
             let replay = match d.u8()? {
                 0 => Replay::Message(d.bytes()?),
                 1 => Replay::Library {
@@ -774,6 +893,8 @@ impl VgpuSnapshot {
                 replay,
                 numbers,
                 import,
+                names,
+                pins,
             })
         })?;
         let texture_contents = d.read_vec(6, |d| {
@@ -917,6 +1038,11 @@ pub(crate) fn read_contents<P: Platform>(
 mod tests {
     use std::sync::Arc;
 
+    use reims_vgpu_graphics::wire::{
+        RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RgfxBufferOverPages,
+        RgfxHeapOverHostMemory, RgfxObjectDestroy,
+    };
+
     use super::*;
 
     fn empty_snapshot() -> VgpuSnapshot {
@@ -1001,6 +1127,121 @@ mod tests {
         assert_eq!(read(&display), None);
     }
 
+    /// A finished snapshot a load would not carry out whole is refused, naming what the load would
+    /// not find: an object made of one no record makes, or makes after it, or destroys before it;
+    /// memory in a Private block, a block of the Shared pool or pages the snapshot lacks; and
+    /// contents of no object
+    #[test]
+    fn a_snapshot_that_lacks_what_it_names_is_not_whole() {
+        let mut encoded = Vec::new();
+        DeviceSnapshot::default().encode(&mut encoded);
+        let snap = |live_records: Vec<LogRecord>| VgpuSnapshot {
+            device_snapshot: encoded.clone(),
+            live_records,
+            ..empty_snapshot()
+        };
+        let made = |obj_id: u64, names: &[u64]| LogRecord {
+            context: 1,
+            obj_id,
+            replay: Replay::Refused {
+                kind: 1,
+                memory: false,
+            },
+            numbers: [0, 0],
+            import: None,
+            names: names.to_vec(),
+            pins: Vec::new(),
+        };
+        let message = |bytes: &[u8]| LogRecord {
+            replay: Replay::Message(bytes.to_vec()),
+            ..made(5, &[])
+        };
+        let gone = |obj_id| {
+            let mut destroy = RgfxObjectDestroy::default();
+            destroy.header.r#type = RGFX_CMD_OBJECT_DESTROY;
+            destroy.obj_id = obj_id;
+            LogRecord {
+                obj_id,
+                names: vec![obj_id],
+                ..message(destroy.as_bytes())
+            }
+        };
+        let whole = |snap: &VgpuSnapshot| {
+            let read = VgpuSnapshot::read_back(&snap.encode(), Some(1 << 30));
+            assert_eq!(read, snap.whole(Some(1 << 30)));
+            read
+        };
+        let good = [made(1, &[]), made(2, &[1]), gone(1), made(1, &[2])];
+        assert_eq!(whole(&snap(good.to_vec())), Ok(()));
+        for bad in [
+            vec![made(2, &[1])],
+            vec![made(2, &[1]), made(1, &[])],
+            vec![made(1, &[]), gone(1), made(2, &[1])],
+            vec![gone(1)],
+        ] {
+            assert!(whole(&snap(bad)).unwrap_err().contains("no object 0x1"));
+        }
+
+        let mut pinned = made(1, &[]);
+        pinned.pins = vec![(0x1_1000, 0x1000)];
+        let mut held = snap(vec![pinned]);
+        assert!(whole(&held).unwrap_err().contains("no Private block"));
+        let block = PrivateBlockSnapshot {
+            gpu_address: 0x1_0000,
+            context: 1,
+            len: 0x2000,
+            serial: 1,
+            capture: None,
+        };
+        held.private_blocks.blocks = vec![block.clone()];
+        assert_eq!(whole(&held), Ok(()));
+        held.private_blocks.blocks[0].len = 0x1fff;
+        assert!(whole(&held).is_err());
+
+        let mut heap = RgfxHeapOverHostMemory::default();
+        heap.header.r#type = RGFX_CMD_HEAP_OVER_POOL;
+        (heap.region_offset, heap.size_bytes) = (0x4000, 0x4000);
+        let mut held = snap(vec![message(heap.as_bytes())]);
+        assert!(whole(&held).unwrap_err().contains("the Shared pool"));
+        let carve = PoolCarveSnapshot {
+            gpa: (1 << 30) + 0x4000,
+            context: 1,
+            len: 0x4000,
+            serial: 1,
+            gpu_address: 0,
+            picked_address: false,
+        };
+        let pool = held.shared_pool.as_mut().unwrap();
+        pool.carves = vec![carve];
+        assert_eq!(whole(&held), Ok(()));
+
+        let mut over = RgfxBufferOverPages::default();
+        over.header.r#type = RGFX_CMD_BUFFER_OVER_PAGES;
+        over.block_offset = 0x5000;
+        let mut held = snap(vec![message(over.as_bytes())]);
+        assert!(whole(&held).unwrap_err().contains("no pages of the block"));
+        let mut pages = SurfacePagesRecord {
+            pages: RgfxSurfacePages::default(),
+            runs: Vec::new(),
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            layout: None,
+            view: None,
+        };
+        pages.pages.block_offset = 0x5000;
+        held.surface_pages = vec![pages];
+        assert_eq!(whole(&held), Ok(()));
+
+        let mut held = snap(vec![made(1, &[])]);
+        held.texture_contents = vec![(Holds::Texture(1), None)];
+        assert_eq!(whole(&held), Ok(()));
+        held.texture_contents = vec![(Holds::Texture(4), None)];
+        assert!(whole(&held).unwrap_err().contains("no object 0x4"));
+
+        let mut damaged = snap(Vec::new());
+        damaged.device_snapshot.push(0);
+        assert!(whole(&damaged).is_err());
+    }
+
     /// Each kind of record comes back as it was written, with the libraries and shared events the
     /// records name; one that names a library or an event the snapshot does not hold is refused
     #[test]
@@ -1011,6 +1252,8 @@ mod tests {
             replay,
             numbers: [11, 12],
             import: None,
+            names: vec![(3 << 40) | 7, (3 << 40) | 8],
+            pins: vec![(1 << 41, 0x1000)],
         };
         let mut snap = empty_snapshot();
         let import = ImportCapture {

@@ -24,6 +24,8 @@ struct Blocks {
     zeros: Mutex<Option<u64>>,
     /// Whether it gives no Shared block.
     no_shared: AtomicBool,
+    /// Whether it has no memory for a block it is asked for again.
+    full: AtomicBool,
     /// The bytes of the blocks given, by their GPU addresses, which are their numbers.
     bytes: Mutex<BTreeMap<u64, Vec<u8>>>,
 }
@@ -90,6 +92,9 @@ impl BlockSource for Blocks {
         cap: BlockCapture,
         _identity: &[u8],
     ) -> Result<BlockInfo, BlockError> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(BlockError::OutOfMemory);
+        }
         Ok(self.give(cap.class, cap.len, cap.gpu_address))
     }
 
@@ -1436,4 +1441,319 @@ fn a_device_that_cannot_be_suspended_keeps_no_record() {
     vm.send(event_create(obj(1, 10)));
     vm.library(obj(1, 11));
     assert_eq!(kept(&vm.device), 2);
+}
+
+/// A load the GPU's memory has no room for, for a block or for an object, says so and what to do,
+/// and the same bytes load once there is room
+#[test]
+fn a_load_with_no_room_says_what_to_do_and_can_be_tried_again() {
+    let mut vm = Machine::booted();
+    let block = vm.block(1, 6);
+    vm.send(placement_heap_at(obj(1, 10), block));
+    vm.settled(1);
+    let bytes = saved(&vm.device).unwrap();
+    let full = |on: fn(&Machine)| {
+        let next = Machine::made(true, true);
+        on(&next);
+        loaded(&next.device, &bytes).unwrap_err().why().to_owned()
+    };
+    let blocks = full(|next| next.blocks.full.store(true, Ordering::SeqCst));
+    let heap = full(|next| {
+        let faults = next.platform.faults();
+        faults.at("MTLDevice", "newHeapWithDescriptor:", 0, Fault::OutOfMemory);
+    });
+    for why in [blocks, heap] {
+        assert!(why.contains("too little graphics memory free"), "{why}");
+        assert!(why.ends_with("and start the VM again"), "{why}");
+    }
+    loaded(&Machine::made(true, true).device, &bytes).unwrap();
+}
+
+/// A block of the region [`Churn`] lays objects in, each kind of its own.
+const CHURNED: [u64; 5] = [
+    SURFACE_BLOCK,
+    SURFACE_BLOCK + 0x1_0000,
+    SURFACE_BLOCK + 0x2_0000,
+    SURFACE_BLOCK + 0x3_0000,
+    SURFACE_BLOCK + 0x4_0000,
+];
+
+/// What a [`Churn`]'s guest believes an id names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Churned {
+    PrivateBuffer,
+    SharedBuffer,
+    SurfaceBuffer,
+    PrivateHeap,
+    RegionHeap,
+    Texture,
+    Library,
+    Pipeline,
+    Other,
+}
+
+/// A guest that makes objects of each other and of blocks, destroys them and gives the blocks
+/// back in an order `state` picks, whether or not something still lies in them.
+struct Churn {
+    vm: Machine,
+    state: u64,
+    named: BTreeMap<u64, Churned>,
+    /// The Private blocks it holds.
+    private: Vec<u64>,
+    /// Which of [`CHURNED`] it holds.
+    region: [bool; CHURNED.len()],
+    /// How many texture resource ids it used.
+    resources: u64,
+}
+
+impl Churn {
+    /// A number below `n`.
+    fn pick(&mut self, n: u64) -> u64 {
+        // SplitMix64.
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) % n
+    }
+
+    /// An id that names one of `kinds`.
+    fn one_of(&mut self, kinds: &[Churned]) -> Option<u64> {
+        let of: Vec<u64> = (self.named.iter())
+            .filter(|(_, kind)| kinds.contains(kind))
+            .map(|(&id, _)| id)
+            .collect();
+        (!of.is_empty()).then(|| of[self.pick(of.len() as u64) as usize])
+    }
+
+    /// An id for a new object, one it used before as often as not: what it named is destroyed.
+    fn free(&mut self, but: &[u64]) -> u64 {
+        loop {
+            let id = obj(1, 10 + self.pick(16));
+            if but.contains(&id) {
+                continue;
+            }
+            if self.named.remove(&id).is_some() {
+                self.vm.send(object_destroy(id));
+            }
+            return id;
+        }
+    }
+
+    fn make(&mut self, id: u64, kind: Churned, create: Vec<u8>) {
+        self.vm.send(create);
+        self.named.insert(id, kind);
+    }
+
+    fn resource(&mut self) -> u64 {
+        self.resources += 1;
+        self.resources + 7 * RGFX_RESOURCE_ID_CHUNK
+    }
+
+    /// Whether it holds the `n`th of [`CHURNED`], granted now as often as not where it does not.
+    fn holds(&mut self, n: usize) -> bool {
+        if !self.region[n] && self.pick(2) == 0 {
+            let at = CHURNED[n];
+            match n {
+                0 => {
+                    self.vm.send(block_grant(1, at, SURFACE_BLOCK_SIZE));
+                    let cached = RGFX_SURFACE_PAGES_CACHED;
+                    let message = self.vm.named(1, at, &[(1, 2)], cached);
+                    self.vm.answered(message);
+                    self.vm.device.control.decoder().flush_surfaces();
+                }
+                1 => {
+                    self.vm.pages_block(1, at, &[(4, 2)], 0);
+                }
+                _ => self.vm.send(block_grant(1, at, 0x1_0000)),
+            }
+            self.region[n] = true;
+        }
+        self.region[n]
+    }
+
+    /// One thing the guest does.
+    fn step(&mut self) {
+        use Churned::*;
+        match self.pick(20) {
+            0..4 => {
+                let ids: Vec<u64> = self.named.keys().copied().collect();
+                if !ids.is_empty() {
+                    let id = ids[self.pick(ids.len() as u64) as usize];
+                    self.named.remove(&id);
+                    self.vm.send(object_destroy(id));
+                }
+            }
+            4 => {
+                if self.private.len() < 3 {
+                    let block = self.vm.block(1, 3);
+                    self.private.push(block);
+                }
+            }
+            5 => {
+                if !self.private.is_empty() {
+                    let n = self.pick(self.private.len() as u64) as usize;
+                    let give = private_give(1, self.private[n], 0x1_0000);
+                    if self.vm.answered(give) == RGFX_STATUS_OK {
+                        self.private.remove(n);
+                    }
+                }
+            }
+            6 | 7 => {
+                // The region's blocks are no longer the process's, whatever the answer.
+                let n = self.pick(CHURNED.len() as u64) as usize;
+                if std::mem::take(&mut self.region[n]) {
+                    let size = if n < 2 { SURFACE_BLOCK_SIZE } else { 0x1_0000 };
+                    let kept = self.vm.answered(block_release(1, CHURNED[n], size));
+                    // A block kept is granted to nobody again.
+                    if kept != RGFX_STATUS_OK {
+                        self.region[n] = false;
+                    }
+                }
+            }
+            8 | 9 => {
+                if !self.private.is_empty() {
+                    let block = self.private[self.pick(self.private.len() as u64) as usize];
+                    let at = block + 0x4000 * self.pick(4);
+                    let id = self.free(&[]);
+                    if self.pick(2) == 0 {
+                        self.make(id, PrivateBuffer, private_buffer_at(id, at, 0x4000));
+                    } else {
+                        self.make(id, PrivateHeap, placement_heap_at(id, block));
+                    }
+                }
+            }
+            10 => {
+                if let Some(heap) = self.one_of(&[PrivateHeap]) {
+                    let id = self.free(&[heap]);
+                    if self.pick(2) == 0 {
+                        let at = 0x1000 * self.pick(4);
+                        self.make(id, PrivateBuffer, buffer_in_heap(id, heap, at));
+                    } else {
+                        let resource = self.resource();
+                        self.make(id, Texture, texture_in_heap(id, resource, heap));
+                    }
+                }
+            }
+            11 => {
+                let (id, resource) = (self.free(&[]), self.resource());
+                self.make(id, Texture, texture_create(id, resource));
+            }
+            12 => {
+                if let Some(parent) = self.one_of(&[Texture]) {
+                    let (id, resource) = (self.free(&[parent]), self.resource());
+                    self.make(id, Texture, texture_view(id, resource, parent));
+                }
+            }
+            13 => {
+                if let Some(parent) = self.one_of(&[PrivateBuffer]) {
+                    let (id, resource) = (self.free(&[parent]), self.resource());
+                    self.make(id, Texture, texture_from_buffer(id, resource, parent));
+                }
+            }
+            14 | 15 => {
+                let n = 2 + self.pick(3) as usize;
+                if self.holds(n) {
+                    let id = self.free(&[]);
+                    let at = CHURNED[n] + 0x8000 * self.pick(2);
+                    if self.pick(2) == 0 {
+                        let create = buffer_over_host_memory(id, at, 0x1000);
+                        self.make(id, SharedBuffer, create);
+                    } else {
+                        self.make(id, RegionHeap, region_heap(id, at));
+                    }
+                }
+            }
+            16 => {
+                if let Some(heap) = self.one_of(&[RegionHeap]) {
+                    let id = self.free(&[heap]);
+                    let at = 0x1000 * self.pick(4);
+                    self.make(id, SharedBuffer, buffer_in_region_heap(id, heap, at));
+                }
+            }
+            17 => {
+                if self.holds(1) {
+                    let id = self.free(&[]);
+                    let create = buffer_over_block(&self.vm, id, CHURNED[1], 0);
+                    self.make(id, SharedBuffer, create);
+                } else if self.holds(0) {
+                    let id = self.free(&[]);
+                    let length = 2 * self.vm.page();
+                    let create = buffer_over_surface_pages(id, length);
+                    self.make(id, SurfaceBuffer, create);
+                }
+            }
+            18 => {
+                if let Some(buffer) = self.one_of(&[SurfaceBuffer]) {
+                    let (id, resource) = (self.free(&[buffer]), self.resource());
+                    let none = RGFX_SURFACE_NO_WRITERS;
+                    let over = texture_from_iosurface(id, resource, buffer, 9, 32, none);
+                    // A view of it is one of an IOSurface's.
+                    self.make(id, Texture, over);
+                }
+            }
+            _ => {
+                let library = self.one_of(&[Library]);
+                match (library, self.one_of(&[Pipeline])) {
+                    (Some(library), Some(pipeline)) if self.pick(2) == 0 => {
+                        let id = self.free(&[library, pipeline]);
+                        let create = function_handle_create(id, pipeline, library);
+                        self.vm.asked(create, RGFX_EVT_FUNCTION_POINTER_STATE);
+                        self.named.insert(id, Other);
+                    }
+                    (Some(library), _) => {
+                        let id = self.free(&[library]);
+                        self.vm.pipeline(id, compute_pipeline_create(id, library));
+                        self.named.insert(id, Pipeline);
+                    }
+                    _ => {
+                        let id = self.free(&[]);
+                        self.vm.library(id);
+                        self.named.insert(id, Library);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whatever a guest's processes make, and in whatever order they destroy it and give its memory
+/// back, a save either is refused, and the guest goes on, or loads: a save that ends well and is
+/// no VM any more would lose the guest's session. The guest goes on after a load too, and the next
+/// save is held to the same
+#[test]
+fn every_save_is_refused_or_loads_whatever_order_an_app_lets_go_in() {
+    let (mut loads, mut refusals) = (0, BTreeMap::new());
+    for seed in 0..48 {
+        let mut vm = Machine::booted();
+        vm.send(resource_id_chunk(1, 7));
+        vm.send(resource_id_chunk(1, 8));
+        let mut guest = Churn {
+            vm,
+            state: seed,
+            named: BTreeMap::new(),
+            private: Vec::new(),
+            region: [false; CHURNED.len()],
+            resources: 0,
+        };
+        for round in 0..3 {
+            for _ in 0..12 {
+                guest.step();
+            }
+            guest.vm.settled(1);
+            eprintln!("seed {seed}, round {round}: {:?}", guest.named);
+            match saved(&guest.vm.device) {
+                Ok(_) => {
+                    guest.vm = guest.vm.resumed();
+                    loads += 1;
+                }
+                Err(refused) => {
+                    *refusals.entry(refused.why().to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    println!("{loads} saves loaded; refused: {refusals:#?}");
+    assert!(loads >= 24, "{loads} saves loaded; refused: {refusals:#?}");
+    assert!(!refusals.is_empty());
 }

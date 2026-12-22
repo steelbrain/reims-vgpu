@@ -32,6 +32,16 @@ impl Refused {
         Refused { error, why }
     }
 
+    /// The refusal of a load the GPU's memory has no room for, which may have some later.
+    pub(crate) fn no_memory() -> Refused {
+        Refused::load(
+            Error::HostResources,
+            "this computer has too little graphics memory free to bring the VM back: close what \
+             uses the graphics card, such as games, browsers and other VMs, and start the VM again"
+                .to_owned(),
+        )
+    }
+
     /// The kind of refusal.
     pub fn error(&self) -> Error {
         self.error

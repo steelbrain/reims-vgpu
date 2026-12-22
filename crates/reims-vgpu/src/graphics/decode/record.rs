@@ -16,6 +16,11 @@
 //! **A library's record** holds the library, not its bytes, which the platform's library already
 //! holds and gives back at the save ([`Library::bytes`]).
 //!
+//! **What each names** goes with it: the ids of the objects its create named, and the ranges of
+//! Private blocks its memory was placed in, so that the finished save can be read as a load would
+//! carry it out ([`crate::graphics::snapshot::VgpuSnapshot::whole`]). A process may give a block
+//! back, or an id to another object, while something it made there lives.
+//!
 //! **What is refused.** A save goes on only where every object can be made again as the guest
 //! holds it ([`again`]): one whose make no record holds, one whose GPU address is no captured
 //! block's or import's (`super::imports`), and one whose contents no save carries yet refuse it, by
@@ -61,7 +66,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT,
     RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-    RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate,
+    RGFX_CMD_TEXTURE_VIEW, RgfxBufferOverPages, RgfxBufferOverSurfacePages,
+    RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate,
     RgfxSharedTextureImport, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable as _;
@@ -82,7 +88,7 @@ use super::shared_textures::SavedStorage;
 use super::shares::SavedShare;
 use super::tables::Entry;
 use super::unkept::Kind;
-use super::{GraphicsDecoder, ObjHandle, context_of, read, refused};
+use super::{GraphicsDecoder, HEAP_PAGE, ObjHandle, context_of, read, refused};
 use crate::graphics::snapshot::{LogRecord, Replay, SavedLibrary};
 
 /// How many makes deep a record may lie (a view of a view of a texture in a heap is four): one
@@ -138,9 +144,23 @@ pub(crate) struct Record<P: Platform> {
     depth: u32,
     /// The kind of an object its create named that no record makes again.
     unmade: Option<&'static str>,
+    /// The ids of the objects its create named whose own creates the host refused.
+    refused: Box<[u64]>,
+    /// The ranges of its process's Private blocks its create placed memory in, each its GPU
+    /// address and length.
+    pins: Box<[(u64, u64)]>,
 }
 
 impl<P: Platform> Record<P> {
+    /// The ids of the objects its create named, each once, in their order.
+    fn names(&self) -> Vec<u64> {
+        let parents = self.parents.iter().map(|parent| parent.obj_id);
+        let mut names: Vec<u64> = parents.chain(self.refused.iter().copied()).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
     /// The message `message` that changed the object as a whole, in place of the one before it.
     pub(super) fn change(&self, message: &[u8]) {
         if let Make::Message { changed, .. } = &self.make {
@@ -221,11 +241,12 @@ impl<P: Platform> Record<P> {
 }
 
 /// What the message being carried out leaves for the record of what it makes: its bytes, taken as
-/// it begins, and the records of the libraries still being made that it named, which no table
-/// holds.
+/// it begins, the records of the libraries still being made that it named, which no table
+/// holds, and the ranges of Private blocks it placed memory in.
 pub(super) struct Recording<P: Platform> {
     create: RefCell<Option<Box<[u8]>>>,
     making: RefCell<Vec<Arc<Record<P>>>>,
+    pins: RefCell<Vec<(u64, u64)>>,
 }
 
 impl<P: Platform> Default for Recording<P> {
@@ -233,6 +254,7 @@ impl<P: Platform> Default for Recording<P> {
         Recording {
             create: RefCell::new(None),
             making: RefCell::new(Vec::new()),
+            pins: RefCell::new(Vec::new()),
         }
     }
 }
@@ -242,6 +264,7 @@ impl<P: Platform> Recording<P> {
     pub(super) fn end(&mut self) {
         self.create.get_mut().take();
         self.making.get_mut().clear();
+        self.pins.get_mut().clear();
     }
 }
 
@@ -308,9 +331,10 @@ pub(crate) fn number_of(kind: u32, numbers: [u64; 2]) -> Option<Number> {
         RGFX_CMD_RENDER_PIPELINE_CREATE
         | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
         | RGFX_CMD_COMPUTE_PIPELINE_CREATE => Some(Number::UniqueIdentifier(numbers[0])),
-        RGFX_CMD_MANAGED_BUFFER_CREATE | RGFX_CMD_BUFFER_MANAGED_AT_OFFSET => {
-            Some(Number::GpuWrote(numbers[1] != 0))
-        }
+        // The last of a `Managed` one too; the platform asks it of no other.
+        RGFX_CMD_MANAGED_BUFFER_CREATE
+        | RGFX_CMD_BUFFER_MANAGED_AT_OFFSET
+        | RGFX_CMD_BUFFER_OVER_HOST_MEMORY => Some(Number::GpuWrote(numbers[1] != 0)),
         _ => None,
     }
 }
@@ -459,6 +483,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.recording.create.borrow_mut().take();
     }
 
+    /// The message, a create, places `length` bytes at GPU address `at`, in a Private block of its
+    /// process's.
+    pub(super) fn record_pin(&self, at: u64, length: u64) {
+        if self.records() {
+            self.recording.pins.borrow_mut().push((at, length));
+        }
+    }
+
     /// The message named the library `record` makes, while it was still being made.
     pub(super) fn record_making(&self, record: Option<&Arc<Record<P>>>) {
         self.recording.making.borrow_mut().extend(record.cloned());
@@ -469,11 +501,17 @@ impl<P: Platform> GraphicsDecoder<P> {
     pub(super) fn take_record(&self, obj_id: u64) -> Option<Arc<Record<P>>> {
         let create = self.recording.create.borrow_mut().take()?;
         let mut unmade = None;
+        let mut refused = Vec::new();
+        let pins = std::mem::take(&mut *self.recording.pins.borrow_mut());
         let mut parents: Vec<Arc<Record<P>>> = self.recording.making.borrow_mut().split_off(0);
         for view in self.views.borrow().iter() {
             view.each_found(|id, entry| {
                 // The id's own entry before this make is no part of it.
-                if id == obj_id || matches!(entry.handle, ObjHandle::Refused(_)) {
+                if id == obj_id {
+                    return;
+                }
+                if matches!(entry.handle, ObjHandle::Refused(_)) {
+                    refused.push(id);
                     return;
                 }
                 match &entry.record {
@@ -498,6 +536,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             parents: parents.into(),
             depth,
             unmade,
+            refused: refused.into(),
+            pins: pins.into(),
         }))
     }
 
@@ -512,6 +552,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 parents: Box::default(),
                 depth: 1,
                 unmade: None,
+                refused: Box::default(),
+                pins: Box::default(),
             })
         })
     }
@@ -664,6 +706,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 replay: Replay::Refused { kind, memory },
                 numbers: [0, 0],
                 import: None,
+                names: Vec::new(),
+                pins: Vec::new(),
             });
         }
         objects.shares = shares;
@@ -777,15 +821,27 @@ impl<P: Platform> Export<P> {
         // In the order a load carries them out: those that make an import come first.
         let mut all: Vec<_> = self.records.into_values().collect();
         all.sort_by_key(|(record, _)| !imports.own.contains_key(&record.number));
+        // The number of the record that made the object each id names so far.
+        let mut named: HashMap<u64, u64> = HashMap::new();
         for (record, live) in all {
             let obj_id = record.obj_id;
+            let made = |p: &Arc<Record<P>>| named.get(&p.obj_id) == Some(&p.number);
+            if !record.parents.iter().all(made) {
+                return Err(format!(
+                    "object {obj_id:#x} was made of one whose id names another"
+                ));
+            }
+            named.insert(obj_id, record.number);
             let mut push = |replay, numbers, import| {
+                let message = matches!(replay, Replay::Message(_));
                 records.push(LogRecord {
                     context: context_of(obj_id),
                     obj_id,
                     replay,
                     numbers,
                     import,
+                    names: message.then(|| record.names()).unwrap_or_default(),
+                    pins: message.then(|| record.pins.to_vec()).unwrap_or_default(),
                 });
             };
             let (share, numbers) = live.unwrap_or((None, [0, 0]));
@@ -824,7 +880,15 @@ impl<P: Platform> Export<P> {
                     let import = imports.own.get(&record.number).copied();
                     push(Replay::Message(create.to_vec()), numbers, import);
                     if let Some(changed) = &*changed.lock() {
-                        push(Replay::Message(changed.to_vec()), [0, 0], None);
+                        records.push(LogRecord {
+                            context: context_of(obj_id),
+                            obj_id,
+                            replay: Replay::Message(changed.to_vec()),
+                            numbers: [0, 0],
+                            import: None,
+                            names: vec![obj_id],
+                            pins: Vec::new(),
+                        });
                     }
                 }
             }
@@ -848,6 +912,8 @@ impl<P: Platform> Export<P> {
                 replay: Replay::Message(destroy.as_bytes().to_vec()),
                 numbers: [0, 0],
                 import: None,
+                names: vec![obj_id],
+                pins: Vec::new(),
             });
         }
         Ok(SavedObjects {
@@ -857,6 +923,33 @@ impl<P: Platform> Export<P> {
             storages: Vec::new(),
         })
     }
+}
+
+/// The block of the region whose `SURFACE_PAGES` `message`, a create, lies over, and whether it is
+/// a pages block, not an IOSurface's; `None` for a create over none.
+pub(crate) fn pages_named(message: &[u8]) -> Option<(u64, bool)> {
+    match type_of(message) {
+        RGFX_CMD_BUFFER_OVER_PAGES => {
+            read::<RgfxBufferOverPages>(message).map(|m| (m.block_offset, true))
+        }
+        RGFX_CMD_HEAP_OVER_PAGES => {
+            read::<RgfxHeapOverPages>(message).map(|m| (m.block_offset, true))
+        }
+        RGFX_CMD_BUFFER_OVER_SURFACE_PAGES => {
+            read::<RgfxBufferOverSurfacePages>(message).map(|m| (m.block_offset, false))
+        }
+        _ => None,
+    }
+}
+
+/// The bytes of the Shared pool `message`, a create, lies over: their offset and length.
+pub(crate) fn pool_named(message: &[u8]) -> Option<(u64, u64)> {
+    if type_of(message) != RGFX_CMD_HEAP_OVER_POOL {
+        return None;
+    }
+    let heap = read::<RgfxHeapOverHostMemory>(message)?;
+    let length = heap.size_bytes.checked_next_multiple_of(HEAP_PAGE)?;
+    Some((heap.region_offset, length))
 }
 
 /// The message type of `message`; 0 for one too short to carry a header.
