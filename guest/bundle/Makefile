@@ -27,7 +27,7 @@
 #                   their register (x86_64, under Rosetta, which loads the bundle:
 #                   tests/protocol_members_tests.mm, tests/protocol_members.txt,
 #                   tests/protocol_members_releases.txt), the device inside Metal's
-#                   API validation layer (x86_64, under Rosetta:
+#                   API validation and GPU capture layers (x86_64, under Rosetta:
 #                   tests/metal_tools_tests.mm), and the
 #                   video driver's H.264 and HEVC parameter-set checks and its entry
 #                   points' check (x86_64, under Rosetta, tests/video_h264_tests.cpp,
@@ -441,9 +441,10 @@ $(MEMBERS_TESTBIN): tests/protocol_members_tests.mm Makefile
 
 # --- the device inside Metal's developer tools (x86_64, Rosetta) --------------
 # Loads the bundle, has this Mac's Metal make its device in place of the Mac's own, over a stand-in
-# for the kext and the host, and runs an app's workload with Metal's API validation layer on
-# (tests/metal_tools_tests.mm): a member the layer needs that the bundle's objects lack, or answer
-# otherwise than Metal's, fails here. It needs a Mac with a Metal device, and runs no GPU work.
+# for the kext and the host, and runs an app's workload with Metal's API validation layer on, and
+# with its GPU capture layer (tests/metal_tools_tests.mm): a member a layer needs that the bundle's
+# objects lack, or answer otherwise than Metal's, fails here. It needs a Mac with a Metal device,
+# and runs no GPU work.
 
 $(TOOLS_TESTBIN): $(CORE_OBJ_ARCH) tests/metal_tools_tests.mm $(HEADERS) $(TESTHEADERS) Makefile
 	@mkdir -p $(@D)

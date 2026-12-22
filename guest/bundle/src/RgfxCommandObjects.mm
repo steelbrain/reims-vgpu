@@ -3541,7 +3541,25 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	                         [NSString stringWithFormat:@"%s with uncommitted encoder", call]);
 }
 
+// Neither member sends the buffer the other. Metal's GPU capture layer, which a process that can
+// capture loads (MTL_CAPTURE_ENABLED, or Xcode's), puts a method of its own in place of the
+// device's command buffer class's encodeWaitForEvent:value:, one that sends the buffer
+// encodeWaitForEvent:value:timeout: (observed under macOS 27.0.1, tests/metal_tools_tests.mm).
+// Where that sent encodeWaitForEvent:value: back, the two sent each other for ever: at an app's
+// first wait, and in a capture at the wait the layer itself encodes in each command buffer. The
+// timeout, in the SPI's, bounds the wait, which this one's does not.
 - (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value
+{
+	[self rgfxEncodeWaitForEvent:event value:value];
+}
+
+- (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value timeout:(uint32_t)timeout
+{
+	(void)timeout;
+	[self rgfxEncodeWaitForEvent:event value:value];
+}
+
+- (void)rgfxEncodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value
 {
 	[self rgfxEndAtOpenEncoder:"encodeWaitForEvent:value:"];
 	// The work encoded after this waits, on the host's GPU, until the event reaches `value`:

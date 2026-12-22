@@ -1,8 +1,9 @@
-// The bundle's device inside Metal's own API validation layer, whose classes (MTLDebug*,
-// MTLTools*) wrap the device's objects. It answers an app's calls, checks them, and sends the
-// device's objects what it needs, members of Metal's base classes that no protocol names among
-// them. A member they lack, or answer otherwise than Metal's own objects, ends the app at a correct
-// call; the guest's apps meet it as soon as Xcode's scheme turns the layer on.
+// The bundle's device inside Metal's own developer tools: the API validation layer, whose classes
+// (MTLDebug*, MTLTools*) wrap the device's objects, and the GPU capture layer (CaptureMTL*). Each
+// answers an app's calls, checks or records them, and sends the device's objects what it needs,
+// members of Metal's base classes that no protocol names among them. A member they lack, or answer
+// otherwise than Metal's own objects, ends the app at a correct call; the guest's apps meet it as
+// soon as Xcode's scheme turns a tool on.
 //   metal_tools_tests BUNDLE SHADERS
 //     BUNDLE is the bundle of the test's own architecture, SHADERS the directory of the
 //     repository's test metallibs (tests/shaders).
@@ -15,6 +16,9 @@
 //   plain       the workload with no tool on, so a failure below is the tool's
 //   validation  a correct workload, and a description of each object. The layer ends the process
 //               at anything it takes for a mistake, so the case passes where it reports none.
+//   capturable  the workload with the capture layer loaded and no capture under way
+//   capture     a capture of the workload to a .gputrace document
+//   both        the same with the validation layer too
 // A case that ends otherwise than it should, or not within kSeconds, fails, with its output.
 // Where this Mac has no Metal device, or its Metal wraps none for a tool, the test says so and
 // fails: it checked nothing.
@@ -412,6 +416,18 @@ void runWorkload(id<MTLDevice> device, NSString *shaders, bool describe)
 	CHECK([view.description containsString:@"\n        label = target"]); // its parent's, further in
 }
 
+// The files of the capture at `url` that hold its calls and its objects, none empty.
+void checkDocument(NSURL *url)
+{
+	NSFileManager *files = NSFileManager.defaultManager;
+	for (NSString *name in @[ @"capture", @"index", @"metadata", @"store0" ]) {
+		NSString *path = [url.path stringByAppendingPathComponent:name];
+		const uint64_t size = [files attributesOfItemAtPath:path error:nil].fileSize;
+		std::printf("  %s: %llu bytes\n", name.UTF8String, (unsigned long long)size);
+		CHECK(size != 0);
+	}
+}
+
 // One case, in its own process: main's `--case NAME DRIVER CLASS BUNDLE SHADERS`.
 int runCase(const std::string &name, const char *driver, const char *driverClass, const char *bundle,
             NSString *shaders)
@@ -434,7 +450,31 @@ int runCase(const std::string &name, const char *driver, const char *driverClass
 	CHECK(made == 1);
 	CHECK(wrapped == (name != "plain"));
 
+	const bool captures = name == "capture" || name == "both";
+	NSURL *document = nil;
+	MTLCaptureManager *manager = MTLCaptureManager.sharedCaptureManager;
+	if (captures) {
+		document = [NSURL fileURLWithPath:[NSTemporaryDirectory()
+		                                      stringByAppendingPathComponent:[NSString
+		                                          stringWithFormat:@"%@.gputrace", NSUUID.UUID.UUIDString]]];
+		CHECK([manager supportsDestination:MTLCaptureDestinationGPUTraceDocument]);
+		MTLCaptureDescriptor *capture = [MTLCaptureDescriptor new];
+		capture.captureObject = device;
+		capture.destination = MTLCaptureDestinationGPUTraceDocument;
+		capture.outputURL = document;
+		NSError *error = nil;
+		const BOOL started = [manager startCaptureWithDescriptor:capture error:&error];
+		if (!started)
+			std::fprintf(stderr, "startCapture: %s\n", error.description.UTF8String ?: "");
+		CHECK(started);
+	}
 	runWorkload(device, shaders, name == "validation");
+	if (captures) {
+		[manager stopCapture];
+		CHECK(!manager.isCapturing);
+		checkDocument(document);
+		[NSFileManager.defaultManager removeItemAtURL:document error:nil];
+	}
 	std::fflush(nullptr);
 	_exit(0); // the host's thread still runs
 }
@@ -497,6 +537,9 @@ int main(int argc, char **argv)
 		const Case cases[] = {
 		    {"plain", {}},
 		    {"validation", {"MTL_DEBUG_LAYER=1"}},
+		    {"capturable", {"MTL_CAPTURE_ENABLED=1"}},
+		    {"capture", {"MTL_CAPTURE_ENABLED=1"}},
+		    {"both", {"MTL_CAPTURE_ENABLED=1", "MTL_DEBUG_LAYER=1"}},
 		};
 		int failures = 0;
 		for (const Case &c : cases)
@@ -505,8 +548,8 @@ int main(int argc, char **argv)
 			std::printf("metal_tools_tests: %d of %zu cases failed\n", failures, std::size(cases));
 			return 1;
 		}
-		std::printf("metal_tools_tests: the bundle's device works inside Metal's "
-		            "validation layer\n");
+		std::printf("metal_tools_tests: the bundle's device works inside Metal's validation and "
+		            "capture layers\n");
 	}
 	return 0;
 }

@@ -10,6 +10,7 @@
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -815,6 +816,33 @@ void test_what_the_validation_layer_asks()
 	CHECK(answers("isCommitted"));
 	complete(q, cb);
 	CHECK(answers("isCommitted"));
+}
+
+// Metal's GPU capture layer puts a method of its own in place of the device's command buffer
+// class's encodeWaitForEvent:value:, one that sends the buffer encodeWaitForEvent:value:timeout:
+// (tests/metal_tools_tests.mm runs the layer itself). A wait still encodes one wait, and ends: the
+// timeout member must not send the one that was replaced. (The two sent each other for ever.)
+void test_a_wait_under_the_capture_layer_encodes_once()
+{
+	Queue q(true);
+	id<MTLEvent> event = [RgfxEvent eventWithDevice:nil serializer:&q.ser];
+	id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+	Method wait = class_getInstanceMethod(object_getClass(cb), @selector(encodeWaitForEvent:value:));
+	CHECK(wait != nullptr);
+	static int sent;
+	sent = 0;
+	IMP ours = method_setImplementation(
+	    wait, imp_implementationWithBlock(^(id self, id<MTLEvent> e, uint64_t value) {
+		    // A loop ends here rather than at the stack's end.
+		    CHECK(++sent == 1);
+		    ((void (*)(id, SEL, id<MTLEvent>, uint64_t, uint32_t))objc_msgSend)(
+		        self, sel_registerName("encodeWaitForEvent:value:timeout:"), e, value, 0);
+	    }));
+	[cb encodeWaitForEvent:event value:4];
+	method_setImplementation(wait, ours);
+	CHECK(sent == 1);
+	[cb commit];
+	complete(q, cb);
 }
 
 // A handler added after the commit ends the process at the call with Metal's words, before the
@@ -3525,6 +3553,7 @@ void rgfxQueueTests(const char *self)
 	test_handlers_release_their_captures_in_turn();
 	test_handlers_accept_a_global_block_without_a_class();
 	test_what_the_validation_layer_asks();
+	test_a_wait_under_the_capture_layer_encodes_once();
 	test_handlers_after_commit_end_the_process();
 	test_handlers_of_queues_wait_for_each_other();
 	test_handlers_run_on_the_completion_queue();

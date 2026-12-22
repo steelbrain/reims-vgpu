@@ -18,7 +18,6 @@
 //     URL" (measured: the AMD 5300M's and the Intel 630's dynamic libraries, macOS 26.7.1).
 //   - resourceIndex: and resourceIndices: ask for a resource's place in a table of resources the
 //     device does not keep: the view or pipeline is made as the public member makes it.
-//   - timeout: bounds the wait, which the public member's does not.
 //   - options: of presentDrawable:options:, which presentDrawable: presents without.
 //   - completionHandler: takes the answer on the creation queue instead of as the return value.
 // The arguments the forwarders drop are taken as integers, so an object passed there is neither
@@ -293,12 +292,6 @@
 // --- MTLCommandBufferSPI ---------------------------------------------------------
 
 @implementation RgfxCmdBuffer (RgfxSpiForwarders)
-
-- (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value timeout:(uint64_t)timeout
-{
-	(void)timeout;
-	[self encodeWaitForEvent:event value:value];
-}
 
 - (void)presentDrawable:(id<MTLDrawable>)drawable options:(uintptr_t)options
 {
