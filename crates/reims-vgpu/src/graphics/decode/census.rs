@@ -1,0 +1,105 @@
+//! The guest's live objects by kind, as a snapshot's save tells them apart: those the line of a
+//! refused save names ([`Census`]).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use reims_vgpu_vulkan::core::platform::Platform;
+
+use super::ObjHandle;
+use super::tables::Entry;
+use super::unkept::Kind;
+
+/// How many objects of each kind the guest holds. Its `Display` is the kinds and their counts, in
+/// the kinds' order: `2 event, 1 texture`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Census {
+    kinds: BTreeMap<&'static str, usize>,
+    objects: usize,
+}
+
+impl Census {
+    /// Counts `entry`: once by its kind, and once more by each thing about it that a load could
+    /// not give back by making it again from its create: a no-copy buffer, whose address is the
+    /// platform's, by whether that address escaped ([`super::escape`]) or a kernel or a draw was
+    /// handed it, and a texture of two copies, whose GPU copy its CPU copy does not hold
+    /// ([`super::managed`]).
+    pub(crate) fn add<P: Platform>(&mut self, entry: &Entry<P>) {
+        self.objects += 1;
+        self.count(kind(entry));
+        if let Some(escape) = &entry.escape {
+            self.count("no-copy buffer");
+            if escape.escaped() {
+                self.count("escaped no-copy buffer");
+            }
+            match escape.bound() {
+                (true, true) => self.count("no-copy buffer a kernel and a draw were bound"),
+                (true, false) => self.count("no-copy buffer a kernel alone was bound"),
+                (false, true) => self.count("no-copy buffer a draw alone was bound"),
+                (false, false) => {}
+            }
+        }
+        if entry.managed.as_ref().is_some_and(|m| m.cpu.is_some()) {
+            self.count("texture of two copies");
+        }
+    }
+
+    /// How many objects it counted.
+    pub(crate) fn objects(&self) -> usize {
+        self.objects
+    }
+
+    fn count(&mut self, kind: &'static str) {
+        *self.kinds.entry(kind).or_default() += 1;
+    }
+}
+
+impl fmt::Display for Census {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, (kind, n)) in self.kinds.iter().enumerate() {
+            write!(f, "{}{n} {kind}", if i > 0 { ", " } else { "" })?;
+        }
+        Ok(())
+    }
+}
+
+/// The kind of `entry`: its object's, and a buffer's or heap's by what it lies over, where the
+/// decoder counts its make ([`Entry::made_as`]).
+fn kind<P: Platform>(entry: &Entry<P>) -> &'static str {
+    match &entry.handle {
+        ObjHandle::Event(_) => "event",
+        ObjHandle::Fence(_) => "fence",
+        ObjHandle::SharedEvent(_) => "shared event",
+        ObjHandle::CommandQueue(_) => "command queue",
+        ObjHandle::Library(_) => "library",
+        ObjHandle::Sampler(_) => "sampler",
+        ObjHandle::DepthStencil(_) => "depth-stencil state",
+        ObjHandle::Buffer(_) => match entry.made_as() {
+            Some(Kind::Import) => "buffer over an import",
+            Some(Kind::Pages) => "buffer over pages",
+            Some(Kind::Region) => "buffer over the region",
+            Some(Kind::Private) => "Private buffer",
+            Some(Kind::Managed) => "Managed buffer of two copies",
+            Some(Kind::ManagedUnified) => "Managed buffer",
+            Some(Kind::PagesView | Kind::CacheView | Kind::Scanout) => "buffer over a surface",
+            Some(Kind::Pool | Kind::Heap | Kind::Buffer) | None => "buffer",
+        },
+        ObjHandle::Heap(_) => match entry.made_as() {
+            Some(Kind::Pool) => "heap over the pool",
+            Some(Kind::Pages) => "heap over pages",
+            Some(Kind::Region) => "heap over the region",
+            Some(Kind::Private) => "Private heap",
+            _ => "heap",
+        },
+        ObjHandle::Texture(_) => "texture",
+        ObjHandle::RenderPipeline(_) => "render pipeline",
+        ObjHandle::ComputePipeline(_) => "compute pipeline",
+        ObjHandle::Icb(_) => "indirect command buffer",
+        ObjHandle::VideoSession(_) => "video session",
+        ObjHandle::RateMap(_) => "rate map",
+        ObjHandle::FunctionHandle(_) => "function handle",
+        ObjHandle::FunctionTable(_) => "function table",
+        ObjHandle::DynamicLibrary(_) => "dynamic library",
+        ObjHandle::Refused(_) => "refused object",
+    }
+}

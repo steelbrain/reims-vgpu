@@ -52,7 +52,7 @@
 //! [`Context::escapes`]: super::tables::Context::escapes
 
 use std::any::Any;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::RgfxBufferEscaped;
@@ -116,11 +116,20 @@ pub(crate) enum NoCopy {
     ReadOnlyPages,
 }
 
+/// [`Escape::bound`]'s bit for a buffer slot of a compute encoder.
+const BOUND_TO_KERNEL: u8 = 1;
+
+/// [`Escape::bound`]'s bit for a buffer slot of a render encoder.
+const BOUND_TO_DRAW: u8 = 2;
+
 /// A no-copy buffer's escape: what it lies over, and whether the guest noted that its identity
 /// escaped. Set once, never cleared.
 pub(crate) struct Escape {
     over: NoCopy,
     escaped: AtomicBool,
+    /// The encoders whose buffer slots it was ever bound at ([`Escape::bind`]): a shader may have
+    /// stored the address it was given there, which no note tells.
+    bound: AtomicU8,
     /// Where it lies over a copy of its pages and escaped, its context's count of such buffers
     /// ([`super::tables::Context::escaped_copies`]), which it added itself to at its first note
     /// and leaves at its drop.
@@ -163,6 +172,7 @@ impl Escape {
         Escape {
             over,
             escaped: AtomicBool::new(false),
+            bound: AtomicU8::new(0),
             copies: OnceLock::new(),
             listed: OnceLock::new(),
         }
@@ -173,8 +183,27 @@ impl Escape {
         self.over
     }
 
+    /// The buffer was bound at a buffer slot of a compute encoder, where `kernel`, else of a
+    /// render encoder.
+    pub(crate) fn bind(&self, kernel: bool) {
+        let bit = if kernel {
+            BOUND_TO_KERNEL
+        } else {
+            BOUND_TO_DRAW
+        };
+        if self.bound.load(Ordering::Relaxed) & bit == 0 {
+            self.bound.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the buffer was ever bound at a buffer slot of a compute encoder, and of a render
+    /// encoder.
+    pub(crate) fn bound(&self) -> (bool, bool) {
+        let bound = self.bound.load(Ordering::Relaxed);
+        (bound & BOUND_TO_KERNEL != 0, bound & BOUND_TO_DRAW != 0)
+    }
+
     /// Whether the guest noted that the buffer's identity escaped.
-    #[cfg(test)]
     pub(crate) fn escaped(&self) -> bool {
         self.escaped.load(Ordering::Relaxed)
     }
@@ -448,6 +477,46 @@ mod tests {
             }
         }
         assert_eq!(counts(), noted);
+    }
+
+    /// A refused snapshot's census counts the no-copy buffers, those that escaped, and those bound
+    /// at a buffer slot by the encoders that bound them, each once however often it was bound; one
+    /// bound nowhere is counted as a no-copy buffer alone
+    #[test]
+    fn the_census_counts_no_copy_buffers_by_what_was_handed_them() {
+        use super::super::refused::Stage;
+
+        let mut r = rig(16);
+        let page = r.page;
+        assert_eq!(
+            r.pages_flagged(BLOCK, 0, &[(0, 4)], 4 * page, RGFX_SURFACE_PAGES_PRIVATE),
+            RGFX_STATUS_OK
+        );
+        for (obj_id, at) in [(10, 0), (11, page), (12, 2 * page), (13, 3 * page)] {
+            assert_eq!(r.pages_buffer_of(obj_id, 0, BLOCK, at, page, 0), Ok(()));
+        }
+        assert_eq!(note(&mut r, 10, RGFX_BUFFER_ESCAPED_GPU_ADDRESS), Ok(()));
+        for (stage, obj_id) in [
+            (Stage::Kernel, 10),
+            (Stage::Kernel, 10),
+            (Stage::Vertex, 11),
+            (Stage::Kernel, 12),
+            (Stage::Fragment, 12),
+        ] {
+            assert!(r.dec.slot_buffer(stage, obj_id).unwrap().is_some());
+        }
+        let (census, _) = r.dec.held_for_snapshot();
+        assert_eq!(census.objects(), 4);
+        let said = census.to_string();
+        assert!(
+            said.ends_with(
+                "1 escaped no-copy buffer, 4 no-copy buffer, \
+                 1 no-copy buffer a draw alone was bound, \
+                 1 no-copy buffer a kernel alone was bound, \
+                 1 no-copy buffer a kernel and a draw were bound"
+            ),
+            "{said}"
+        );
     }
 
     /// A note for an id the sender holds no object under, or for an object that is no no-copy

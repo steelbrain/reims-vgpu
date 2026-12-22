@@ -233,6 +233,11 @@ pub(crate) struct Entry<P: Platform> {
 }
 
 impl<P: Platform> Entry<P> {
+    /// The kind of make the object was counted as ([`super::unkept`]); `None` where none is.
+    pub(crate) fn made_as(&self) -> Option<super::unkept::Kind> {
+        self.live.as_ref().map(super::unkept::Live::kind)
+    }
+
     /// An entry of `handle` alone.
     pub(crate) fn of(handle: ObjHandle<P>) -> Self {
         Entry {

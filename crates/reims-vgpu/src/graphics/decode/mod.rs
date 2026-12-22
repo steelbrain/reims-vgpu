@@ -199,6 +199,7 @@ pub(crate) const POOL_SPANS: u64 = 1 << 62;
 
 mod argument;
 mod blit;
+mod census;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 mod churn;
@@ -259,6 +260,7 @@ pub use video::{
     GuestSource, Landed, PlanePages, VideoDecode, VideoEncode, VideoPlane,
 };
 
+pub(crate) use census::Census;
 pub(crate) use cmdbuf::Begun;
 pub(crate) use function_table::named_pipeline as function_table_pipeline;
 #[cfg(test)]
@@ -4217,18 +4219,18 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// What the guest holds here that no snapshot of this build carries: how many objects every
-    /// context's table holds (a refused create's stand-in among them), and whether any block's
+    /// What the guest holds here that no snapshot of this build carries: the objects every
+    /// context's table holds by kind ([`Census`]), and whether any block's
     /// IOSurface pages are registered. `GraphicsDevice::snapshot_save` refuses while it holds
     /// either.
-    pub(crate) fn held_for_snapshot(&self) -> (usize, bool) {
+    pub(crate) fn held_for_snapshot(&self) -> (Census, bool) {
         let contexts: Vec<Arc<Context<P>>> =
             self.shared.contexts.lock().values().cloned().collect();
-        let mut objects = 0;
+        let mut census = Census::default();
         for ctx in contexts {
-            ctx.for_each_live(|_, _| objects += 1);
+            ctx.for_each_live(|_, entry| census.add(entry));
         }
-        (objects, self.shared.surface_views.lock().any_registered())
+        (census, self.shared.surface_views.lock().any_registered())
     }
 
     /// Exports live GPU values (Events, SharedEvents, standalone Buffers, and Textures over a block's
@@ -8957,6 +8959,26 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(None);
         }
         self.require_buffer(id).map(Some)
+    }
+
+    /// The buffer `id` names, as [`Self::get_buffer`] answers it, bound at a buffer slot of
+    /// `stage` in the encoder being walked: a no-copy buffer keeps that it was, for a refused
+    /// snapshot's census ([`escape::Escape::bind`]).
+    pub(crate) fn slot_buffer(
+        &self,
+        stage: refused::Stage,
+        id: u64,
+    ) -> RaiseResult<Option<&P::Buffer>> {
+        if id == 0 {
+            return Ok(None);
+        }
+        let (entry, buffer) = self.buffer_entry(id)?;
+        if let Some(escape) = &entry.escape {
+            escape.bind(stage == refused::Stage::Kernel);
+        }
+        self.note_over_cache(entry);
+        self.cache_memory(id, entry, buffer)?;
+        Ok(Some(buffer))
     }
 
     /// An object the command buffer being walked names, `entry`, lies over a device cache's

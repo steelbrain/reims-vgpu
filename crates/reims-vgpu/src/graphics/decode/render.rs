@@ -212,7 +212,7 @@ fn resolve_buffers<'a, P: Platform>(
         named.push(refused::bind!(
             marks,
             Slot::new(stage, Bound::Buffer, first.wrapping_add(i)),
-            objs.get_buffer(e.buffer_obj_id)
+            objs.slot_buffer(stage, e.buffer_obj_id)
         ));
         offsets.push(e.offset);
     }
@@ -793,7 +793,7 @@ pub(crate) fn decode_op<P: Platform>(
             let buffer = refused::bind!(
                 pass.refused,
                 Slot::new(Stage::Vertex, Bound::Buffer, m.index),
-                objs.get_buffer(m.buffer_obj_id)
+                objs.slot_buffer(Stage::Vertex, m.buffer_obj_id)
             );
             enc.encode(
                 on,
@@ -810,7 +810,7 @@ pub(crate) fn decode_op<P: Platform>(
             let buffer = refused::bind!(
                 pass.refused,
                 Slot::new(Stage::Fragment, Bound::Buffer, m.index),
-                objs.get_buffer(m.buffer_obj_id)
+                objs.slot_buffer(Stage::Fragment, m.buffer_obj_id)
             );
             enc.encode(
                 on,
@@ -1714,7 +1714,7 @@ pub(crate) fn decode_op<P: Platform>(
                         Bound::Buffer,
                         m.range_location.wrapping_add(i),
                     ),
-                    objs.get_buffer(e.buffer_obj_id)
+                    objs.slot_buffer(Stage::Vertex, e.buffer_obj_id)
                 ));
                 offsets.push(e.offset);
                 strides.push(e.stride);

@@ -18605,7 +18605,10 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
         .filter(|line| line.contains("snapshot refused"))
         .collect();
     assert_eq!(refused.len(), 1, "{lines:?}");
-    assert!(refused[0].contains("1 GPU object"), "{lines:?}");
+    assert!(
+        refused[0].contains("1 GPU object(s) (1 event)"),
+        "{lines:?}"
+    );
 }
 
 /// A snapshot's save is refused, with one error line, while a `BLOCK_RELEASE` the device took is

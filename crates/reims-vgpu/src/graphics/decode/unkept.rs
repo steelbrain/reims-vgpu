@@ -210,6 +210,8 @@ pub(crate) const TEXTURE_PICKS: &str = "rt-texture-address-guest-pick";
 /// its drop counts the object gone.
 #[derive(Debug)]
 pub(crate) struct Live {
+    /// Its kind.
+    kind: Kind,
     /// Its kind's objects made.
     made: MadeCodes,
     /// Its kind's [`Codes::destroyed_in_flight`], where it lies at the platform's own address.
@@ -217,6 +219,11 @@ pub(crate) struct Live {
 }
 
 impl Live {
+    /// Its kind.
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+
     /// The code its `OBJECT_DESTROY` counts where a command buffer of its context is posted or
     /// running then ([`Codes::destroyed_in_flight`]): `Some` where it lies at the platform's own
     /// address, a pin the platform did not keep or none.
@@ -249,6 +256,7 @@ pub(crate) fn made(on: bool, kind: Kind, pin: Option<u64>, made: u64) -> Option<
     count_made(codes.made);
     let own = pin.is_none() || unkept.is_some();
     Some(Live {
+        kind,
         made: codes.made,
         destroyed_in_flight: own.then_some(codes.destroyed_in_flight),
     })

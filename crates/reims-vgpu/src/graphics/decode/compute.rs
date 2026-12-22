@@ -500,7 +500,7 @@ pub(crate) fn decode_op<P: Platform>(
                 &recs,
                 (marks, Bound::Buffer, m.location),
                 &mut buffers,
-                |_, r| objs.get_buffer(r.buffer_obj_id),
+                |_, r| objs.slot_buffer(Stage::Kernel, r.buffer_obj_id),
             )?;
             let offsets = Listed::of(recs.len(), recs.iter().map(|r| r.offset));
             enc.encode(
@@ -526,7 +526,7 @@ pub(crate) fn decode_op<P: Platform>(
                 &recs,
                 (marks, Bound::Buffer, m.location),
                 &mut buffers,
-                |_, r| objs.get_buffer(r.buffer_obj_id),
+                |_, r| objs.slot_buffer(Stage::Kernel, r.buffer_obj_id),
             )?;
             let offsets = Listed::of(recs.len(), recs.iter().map(|r| r.offset));
             let strides = Listed::of(recs.len(), recs.iter().map(|r| r.stride));

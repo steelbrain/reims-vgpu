@@ -2278,20 +2278,22 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
     /// This build records none of the guest's objects (`snapshot`'s module doc), so a snapshot of
     /// a device holding any would load with them missing: refused, with one error line naming
-    /// how many, while the guest holds any GPU object or registered IOSurface pages, ahead of
-    /// every other refusal. Refused too, in the same line, while a `BLOCK_RELEASE` is not yet
-    /// answered (`releases_owed`): the guest holds its block until the answer, which a
+    /// how many of each kind, while the guest holds any GPU object or registered IOSurface pages,
+    /// ahead of every other refusal. Refused too, in the same line, while a `BLOCK_RELEASE` is
+    /// not yet answered (`releases_owed`): the guest holds its block until the answer, which a
     /// snapshot does not record, so after a load no answer would come.
     fn refuse_held(control: &GraphicsControl<P>) -> Result<(), Error> {
-        let (objects, pages) = control.decoder().held_for_snapshot();
+        let (census, pages) = control.decoder().held_for_snapshot();
+        let objects = census.objects();
         let owed = control.releases_owed.load(Ordering::Acquire);
         if objects == 0 && !pages && owed == 0 {
             return Ok(());
         }
         log::error!(
             target: "reims_vgpu::graphics",
-            "snapshot refused: the guest holds {objects} GPU object(s){}{}, and this build records \
-             none of them, so no load could make them again",
+            "snapshot refused: the guest holds {objects} GPU object(s){}{}{}, and this build \
+             records none of them, so no load could make them again",
+            if objects > 0 { format!(" ({census})") } else { String::new() },
             if pages { " and registered IOSurface pages" } else { "" },
             if owed > 0 {
                 format!(" and {owed} block release(s) not yet answered")
