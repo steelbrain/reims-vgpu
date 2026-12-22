@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 
 use super::*;
+use crate::refused::kind;
 
 const BASE: u64 = 52 << 30;
 const MIB: u64 = 1 << 20;
@@ -2387,8 +2388,11 @@ fn a_snapshot_of_a_piece_whose_block_has_no_capture_is_refused() {
     pool.added(BASE).unwrap();
     // The host's blocks give no capture, so no load could take the piece's block again at its
     // GPU address.
-    assert_eq!(pool.snapshot_check(), Err(Error::HostResources));
-    assert_eq!(pool.export_snapshot().err(), Some(Error::HostResources));
+    assert_eq!(kind(pool.snapshot_check()), Err(Error::HostResources));
+    assert_eq!(
+        kind(pool.export_snapshot()).err(),
+        Some(Error::HostResources)
+    );
 }
 
 #[test]
@@ -2406,7 +2410,10 @@ fn a_snapshot_load_of_a_piece_with_no_capture_is_refused_before_any_block_is_tak
         }],
         carves: Vec::new(),
     };
-    assert_eq!(pool.import_snapshot(&snap, IDENTITY), Err(Error::InvalidArgument));
+    assert_eq!(
+        kind(pool.import_snapshot(&snap, IDENTITY)),
+        Err(Error::InvalidArgument)
+    );
     assert_eq!(blocks.counts(), (0, 0));
     assert!(host.calls().is_empty());
     assert!(pool.live().is_empty());
@@ -2479,7 +2486,7 @@ fn a_snapshot_load_that_fails_part_way_gives_its_blocks_back() {
         let pool =
             Pool::with_delay(range(64), None, host.pool_host(), LONG, now(), blocks).unwrap();
         assert!(!pool.holds_blocks());
-        assert_eq!(pool.import_snapshot(&snap, IDENTITY), loaded);
+        assert_eq!(kind(pool.import_snapshot(&snap, IDENTITY)), loaded);
         let held = if loaded.is_ok() { 2 } else { 0 };
         assert_eq!(source.blocks.counts().0, held);
         assert_eq!(host.calls().len(), held);
@@ -2501,7 +2508,7 @@ fn a_quiesce_that_finds_the_pool_still_busy_after_5_s_fails() {
             hand.on(Duration::from_secs(6));
         })
     };
-    assert_eq!(pool.quiesce(), Err(Error::HostResources));
+    assert_eq!(kind(pool.quiesce()), Err(Error::HostResources));
     mover.join().unwrap();
     pool.shared.state.lock().zeroer = false;
     assert_eq!(pool.quiesce(), Ok(()));

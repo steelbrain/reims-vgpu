@@ -12691,9 +12691,9 @@ impl<P: Platform> Caches<P> {
             } else {
                 if !state
                     .make_transfer(device)
-                    .map_err(|_| "snapshot_save: surface cache transfer init failed")?
+                    .map_err(|_| "surface cache transfer init failed")?
                 {
-                    return Err("snapshot_save: surface cache transfer queue unavailable");
+                    return Err("surface cache transfer queue unavailable");
                 }
                 state
                     .transfer
@@ -12707,8 +12707,8 @@ impl<P: Platform> Caches<P> {
             let flushed = (|| {
                 for block in dirty_blocks {
                     let cb = command_buffer(&queue)
-                        .map_err(|_| "snapshot_save: surface cache command buffer failed")?
-                        .ok_or("snapshot_save: surface cache command buffer unavailable")?;
+                        .map_err(|_| "surface cache command buffer failed")?
+                        .ok_or("surface cache command buffer unavailable")?;
                     let mut state = self.lock();
                     let Some(cache) = state.by_block.get_mut(&block).filter(|cache| {
                         cache.pages.is_none() && cache.shapes.iter().any(|s| s.dirty)
@@ -12716,16 +12716,16 @@ impl<P: Platform> Caches<P> {
                         continue;
                     };
                     if !cache.copy_through(MemoryFor::WriteBack) {
-                        return Err("snapshot_save: deferred surface cache allocation failed");
+                        return Err("deferred surface cache allocation failed");
                     }
                     let (back, recorded) =
                         shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty)
-                            .map_err(|_| "snapshot_save: surface cache shape write_back failed")?;
+                            .map_err(|_| "surface cache shape write_back failed")?;
                     if !recorded.recorded() || back.is_empty() {
-                        return Err("snapshot_save: surface cache blit encoder unavailable");
+                        return Err("surface cache blit encoder unavailable");
                     }
                     // Retirement frees the queue slot even while we keep the handle for status.
-                    let commit_failed = "snapshot_save: surface cache command buffer commit failed";
+                    let commit_failed = "surface cache command buffer commit failed";
                     state.unlocked(|| commit(&cb)).map_err(|_| commit_failed)?;
                     let status = cb.status();
                     if status.raw() < CommandBufferStatus::COMMITTED.raw()
@@ -12741,7 +12741,7 @@ impl<P: Platform> Caches<P> {
             let mut wait_failed = false;
             if !submitted.is_empty() {
                 if !wait_idle() {
-                    return Err("snapshot_save: the surface caches' copies did not end");
+                    return Err("the surface caches' copies did not end");
                 }
                 for (_, _, cb) in &submitted {
                     if wait_completed(cb).is_err() {
@@ -12756,7 +12756,7 @@ impl<P: Platform> Caches<P> {
                     .any(|(_, _, cb)| cb.status() != CommandBufferStatus::COMPLETED)
             {
                 return Err(
-                    "snapshot_save: surface cache command buffer did not complete successfully",
+                    "surface cache command buffer did not complete successfully",
                 );
             }
             let mut state = self.lock();
@@ -12784,7 +12784,7 @@ impl<P: Platform> Caches<P> {
         for (block, buf) in to_read {
             match read_buffer(&buf)? {
                 Some(bytes) => out.push((block, bytes)),
-                None => return Err("snapshot_save: unattached surface cache buffer unreadable"),
+                None => return Err("unattached surface cache buffer unreadable"),
             }
         }
         Ok(out)
@@ -12806,7 +12806,7 @@ impl<P: Platform> Caches<P> {
                 let cache = state
                     .by_block
                     .get(block)
-                    .ok_or("snapshot_load: missing unattached surface cache")?;
+                    .ok_or("missing unattached surface cache")?;
                 out.push((*block, cache.device.clone_ref()));
             }
             out
@@ -12824,7 +12824,7 @@ impl<P: Platform> Caches<P> {
                     target: "reims_vgpu::graphics",
                     "snapshot_load: failed to allocate memory for unattached surface cache {block:#x}"
                 );
-                return Err("snapshot_load: surface cache memory allocation failed");
+                return Err("surface cache memory allocation failed");
             }
             if !device.write_standalone_buffer(buf, bytes) {
                 log::error!(
@@ -12832,7 +12832,7 @@ impl<P: Platform> Caches<P> {
                     "snapshot_load: failed to upload unattached surface cache {block:#x} ({} bytes)",
                     bytes.len()
                 );
-                return Err("snapshot_load: surface cache upload failed");
+                return Err("surface cache upload failed");
             }
         }
 

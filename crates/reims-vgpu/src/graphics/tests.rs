@@ -16,6 +16,7 @@ use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, HeldCall};
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::*;
+use crate::refused::kind;
 
 mod create_waits;
 mod displays;
@@ -18598,7 +18599,9 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
     let held = device.snapshot_save();
     logging::clear_hook();
     assert!(empty.is_ok_and(|bytes| !bytes.is_empty()));
-    assert!(matches!(held, Err(Error::HostResources)));
+    let held = held.unwrap_err();
+    assert_eq!(held.error(), Error::HostResources);
+    assert!(held.why().contains("1 GPU object(s) (1 event)"), "{held:?}");
     assert!(!device.device.is_quiesced());
     let lines = lines.lock().clone();
     let refused: Vec<&String> = (lines.iter())
@@ -18655,7 +18658,7 @@ fn a_snapshot_save_is_refused_while_a_block_release_is_owed_its_answer() {
     assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
     logging::clear_hook();
-    assert!(matches!(owed, Err(Error::HostResources)));
+    assert_eq!(kind(owed).err(), Some(Error::HostResources));
     assert!(!device.device.is_quiesced());
     // The thread that answered the release lets go of its count just after the answer.
     let releases_owed = &device.control.releases_owed;
@@ -18758,7 +18761,7 @@ fn a_snapshot_load_is_refused_where_its_guest_took_a_feature_the_device_does_not
         (u64::from(offered_hi) << 32) & RGFX_FEATURE_MULTI_DISPLAY,
         0
     );
-    let refused = loader.snapshot_load(&snap.encode());
+    let refused = kind(loader.snapshot_load(&snap.encode()));
     logging::clear_hook();
     assert_eq!(refused, Err(Error::InvalidArgument));
     assert!(!loader.device.is_quiesced());
@@ -18790,12 +18793,12 @@ fn a_snapshot_check_is_refused_while_the_guest_holds_an_object_and_stops_nothing
     let raised = Arc::new(AtomicU32::new(0));
     let (device, _platform) = headless_on(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-    let empty = device.snapshot_check();
+    let empty = kind(device.snapshot_check());
     let empty_quiesced = device.device.is_quiesced();
     let mut guest = Guest::new(&device);
     guest.send(&device, event_create(obj(1, 10)));
     assert!(eventually(|| device.decoder_object_count() == 1));
-    let held = device.snapshot_check();
+    let held = kind(device.snapshot_check());
     logging::clear_hook();
     assert_eq!(empty, Ok(()));
     assert!(!empty_quiesced);
@@ -18831,11 +18834,11 @@ fn a_snapshot_is_refused_while_the_gpu_s_work_does_not_end() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let saved = device.snapshot_save().unwrap();
     platform.world().keep_gpu_busy(true);
-    let quiesce = device.quiesce();
+    let quiesce = kind(device.quiesce());
     assert!(!device.device.is_quiesced());
-    let save = device.snapshot_save();
+    let save = kind(device.snapshot_save());
     assert!(!device.device.is_quiesced());
-    let load = device.snapshot_load(&saved);
+    let load = kind(device.snapshot_load(&saved));
     logging::clear_hook();
     assert_eq!(quiesce, Err(Error::HostResources));
     assert_eq!(save.err(), Some(Error::HostResources));
@@ -18916,7 +18919,7 @@ fn a_quiesce_whose_surface_copy_is_refused_is_refused() {
 
     let (device, platform, _ram) = written_cached_surface();
     platform.script().push(COPY_INTO_PAGES, Step::Nil);
-    let (refused, lines) = with_error_lines(|| device.quiesce());
+    let (refused, lines) = with_error_lines(|| kind(device.quiesce()));
     assert_eq!(refused, Err(Error::HostResources));
     assert!(!device.device.is_quiesced());
     let said = "snapshot refused: the last GPU writes of 1 IOSurface(s) were not copied";
@@ -18940,7 +18943,7 @@ fn a_quiesce_asks_for_no_surface_copy_behind_work_that_does_not_end() {
     let (device, platform, _ram) = written_cached_surface();
     platform.world().keep_gpu_busy(true);
     let mark = platform.call_log().mark();
-    let (refused, lines) = with_error_lines(|| device.quiesce());
+    let (refused, lines) = with_error_lines(|| kind(device.quiesce()));
     assert_eq!(refused, Err(Error::HostResources));
     assert!(!device.device.is_quiesced());
     let said = "snapshot refused: the GPU's work under way had not ended";
@@ -18968,7 +18971,7 @@ fn a_snapshot_load_is_refused_where_another_gpu_driver_or_build_saved_it() {
     assert!(snap.replay_identity.is_empty());
     snap.replay_identity = b"another GPU's".to_vec();
     let (loader, _platform) = headless_on(&raised);
-    let (refused, lines) = with_error_lines(|| loader.snapshot_load(&snap.encode()));
+    let (refused, lines) = with_error_lines(|| kind(loader.snapshot_load(&snap.encode())));
     assert_eq!(refused, Err(Error::InvalidArgument));
     assert!(!loader.device.is_quiesced());
     let said = "snapshot load refused: the VM was saved on another GPU";
@@ -19000,7 +19003,7 @@ fn a_snapshot_load_is_refused_into_a_device_a_guest_already_used() {
     let mut guest = Guest::new(&device);
     guest.send(&device, event_create(obj(1, 10)));
     assert!(eventually(|| device.decoder_object_count() == 1));
-    let refused = device.snapshot_load(&saved);
+    let refused = kind(device.snapshot_load(&saved));
     logging::clear_hook();
     assert_eq!(refused, Err(Error::HostResources));
     assert!(!device.device.is_quiesced());

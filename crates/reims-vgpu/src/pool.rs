@@ -130,8 +130,8 @@ pub(crate) use takes::{Give, PoolLedger, TAKE_MAX};
 #[cfg(test)]
 use takes::{TAKE_ALIGN, TakeAnswer, Taken};
 
-use crate::Error;
-use crate::trail;
+use crate::refused::Refused;
+use crate::{Error, trail};
 
 /// The code of a block the source handed out whose mapping is not whole host pages from a host
 /// page, which goes back unmapped (the module doc's "The block source").
@@ -397,13 +397,15 @@ impl<'a> Replayed<'a> {
     }
 
     /// The block of `capture`, taken again at its GPU address.
-    fn take(&mut self, capture: BlockCapture) -> Result<BlockInfo, Error> {
+    fn take(&mut self, capture: BlockCapture) -> Result<BlockInfo, Refused> {
         let block = (self.source.take_block_replayed(capture, self.identity)).map_err(|e| {
-            log::error!(
-                "snapshot load refused: the block at GPU address {:#x} was not taken again: {e:?}",
-                capture.gpu_address
-            );
-            Error::HostResources
+            Refused::load(
+                Error::HostResources,
+                format!(
+                    "the block at GPU address {:#x} was not taken again: {e:?}",
+                    capture.gpu_address
+                ),
+            )
         })?;
         self.blocks.push(block.id);
         Ok(block)
@@ -1290,9 +1292,9 @@ impl Pool {
     }
 
     /// Waits until in-flight pool take workers and zeroer are idle. Still busy after 5 s, it
-    /// fails (HostResources), with an error line, so no snapshot reads a pool its workers still
+    /// is refused, with an error line, so no snapshot reads a pool its workers still
     /// change.
-    pub(crate) fn quiesce(&self) -> Result<(), Error> {
+    pub(crate) fn quiesce(&self) -> Result<(), Refused> {
         let deadline = (self.shared.now)().saturating_add(Duration::from_secs(5));
         loop {
             let busy = {
@@ -1303,8 +1305,10 @@ impl Pool {
                 return Ok(());
             }
             if (self.shared.now)() >= deadline {
-                log::error!("pool: snapshot refused: the pool's takes were still busy after 5 s");
-                return Err(Error::HostResources);
+                return Err(Refused::save(
+                    Error::HostResources,
+                    "the pool's takes were still busy after 5 s".to_owned(),
+                ));
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1318,23 +1322,25 @@ impl Pool {
         source: Option<&Arc<dyn BlockSource>>,
         gpa: u64,
         piece: &Piece,
-    ) -> Result<BlockCapture, Error> {
+    ) -> Result<BlockCapture, Refused> {
         source
             .and_then(|s| s.capture_block(piece.block.id))
             .ok_or_else(|| {
-                log::error!(
-                    "pool: snapshot refused: the piece at {gpa:#x} has no capture of its block, \
-                     so no load could take it again at its GPU address {:#x}",
-                    piece.block.gpu_address
-                );
-                Error::HostResources
+                Refused::save(
+                    Error::HostResources,
+                    format!(
+                        "the pool's piece at {gpa:#x} has no capture of its block, so no load \
+                         could take it again at its GPU address {:#x}",
+                        piece.block.gpu_address
+                    ),
+                )
             })
     }
 
     /// Whether the pool's pieces as they are now pass a snapshot's refusal of a live piece whose
     /// block has no capture ([`Self::export_snapshot`]): refused, with its error line, at the
     /// first. Waits for the pool's state lock alone.
-    pub(crate) fn snapshot_check(&self) -> Result<(), Error> {
+    pub(crate) fn snapshot_check(&self) -> Result<(), Refused> {
         let st = self.shared.state.lock();
         for (&gpa, p) in &st.pieces {
             if matches!(p.mapped, Mapped::Live | Mapped::Adding) {
@@ -1345,7 +1351,7 @@ impl Pool {
     }
 
     /// Exports all live Shared Pool pieces (with raw bytes & BDA capture metadata) and carves.
-    pub(crate) fn export_snapshot(&self) -> Result<PoolSnapshot, Error> {
+    pub(crate) fn export_snapshot(&self) -> Result<PoolSnapshot, Refused> {
         self.quiesce()?;
         let st = self.shared.state.lock();
         let source = st.source.clone();
@@ -1386,7 +1392,7 @@ impl Pool {
         &self,
         snap: &PoolSnapshot,
         identity: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), Refused> {
         self.quiesce()?;
         let source = {
             let st = self.shared.state.lock();
@@ -1396,30 +1402,32 @@ impl Pool {
             return if snap.pieces.is_empty() {
                 Ok(())
             } else {
-                Err(Error::HostResources)
+                Err(Refused::load(
+                    Error::HostResources,
+                    "the pool has no source of blocks for its pieces".to_owned(),
+                ))
             };
         };
         // A piece with no capture would come back in another block, at GPU addresses other than
         // those the guest holds: refused before any block is taken.
         if let Some(ps) = snap.pieces.iter().find(|ps| ps.capture.is_none()) {
-            log::error!(
-                "pool: snapshot load refused: the piece at {:#x} has no capture of its block, so \
-                 it cannot be taken again at its GPU address {:#x}",
-                ps.gpa,
-                ps.gpu_address
-            );
-            return Err(Error::InvalidArgument);
+            return Err(Refused::load(
+                Error::InvalidArgument,
+                format!(
+                    "the pool's piece at {:#x} has no capture of its block, so it cannot be \
+                     taken again at its GPU address {:#x}",
+                    ps.gpa, ps.gpu_address
+                ),
+            ));
         }
         let mut taken = Replayed::new(source, identity);
         let mut restored_pieces: Vec<(u64, BlockInfo)> = Vec::with_capacity(snap.pieces.len());
         for ps in &snap.pieces {
-            let Some(cap) = ps.capture else {
-                return Err(Error::InvalidArgument);
-            };
+            let cap = ps.capture.ok_or(Error::InvalidArgument)?;
             let blk = taken.take(cap)?;
             let ptr = blk.contents.ok_or(Error::HostResources)?;
             if ps.bytes.len() as u64 != blk.len {
-                return Err(Error::InvalidArgument);
+                return Err(Error::InvalidArgument.into());
             }
             unsafe {
                 std::ptr::copy_nonoverlapping(ps.bytes.as_ptr(), ptr.as_ptr(), ps.bytes.len());
@@ -1474,13 +1482,13 @@ impl Pool {
 
     /// Re-copies snapshotted Shared Pool piece bytes after the load's object replay (so any
     /// `new_buffer` zero-initialization during replay cannot clobber saved guest/GPU contents).
-    pub(crate) fn restore_bytes(&self, snap: &PoolSnapshot) -> Result<(), Error> {
+    pub(crate) fn restore_bytes(&self, snap: &PoolSnapshot) -> Result<(), Refused> {
         let st = self.shared.state.lock();
         for ps in &snap.pieces {
             let piece = st.pieces.get(&ps.gpa).ok_or(Error::HostResources)?;
             let ptr = piece.block.contents.ok_or(Error::HostResources)?;
             if ps.bytes.len() as u64 != piece.block.len {
-                return Err(Error::InvalidArgument);
+                return Err(Error::InvalidArgument.into());
             }
             unsafe {
                 std::ptr::copy_nonoverlapping(ps.bytes.as_ptr(), ptr.as_ptr(), ps.bytes.len());

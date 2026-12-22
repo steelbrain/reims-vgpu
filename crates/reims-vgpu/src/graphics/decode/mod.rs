@@ -4337,7 +4337,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         for &(id, val) in &values.events {
             let ctx = self
                 .context_state(context_of(id))
-                .ok_or("snapshot_load: missing context for event")?;
+                .ok_or("missing context for event")?;
             let ok = ctx
                 .with_live(id, |entry| match &entry.handle {
                     ObjHandle::Event(ev) => device.event_restore_signaled_value(ev, val),
@@ -4349,13 +4349,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                     target: "reims_vgpu::graphics",
                     "snapshot_load: failed to restore event {id:#x} value={val}"
                 );
-                return Err("snapshot_load: event value restore failed");
+                return Err("event value restore failed");
             }
         }
         for &(id, val) in &values.shared_events {
             let ctx = self
                 .context_state(context_of(id))
-                .ok_or("snapshot_load: missing context for shared event")?;
+                .ok_or("missing context for shared event")?;
             let ok = ctx
                 .with_live(id, |entry| match &entry.handle {
                     ObjHandle::SharedEvent(se) => se.set_signaled_value(val).is_ok(),
@@ -4367,13 +4367,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                     target: "reims_vgpu::graphics",
                     "snapshot_load: failed to restore shared event {id:#x} value={val}"
                 );
-                return Err("snapshot_load: shared event value restore failed");
+                return Err("shared event value restore failed");
             }
         }
         for (id, bytes) in &values.buffers {
             let ctx = self
                 .context_state(context_of(*id))
-                .ok_or("snapshot_load: missing context for buffer")?;
+                .ok_or("missing context for buffer")?;
             let ok = ctx
                 .with_live(*id, |entry| match &entry.handle {
                     ObjHandle::Buffer(buf) => device.write_standalone_buffer(buf, bytes),
@@ -4386,7 +4386,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     "snapshot_load: failed to restore buffer {id:#x} ({} bytes)",
                     bytes.len()
                 );
-                return Err("snapshot_load: buffer upload failed");
+                return Err("buffer upload failed");
             }
         }
         self.surface_caches
@@ -4394,7 +4394,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         for (id, bytes) in &values.textures {
             let ctx = self
                 .context_state(context_of(*id))
-                .ok_or("snapshot_load: missing context for texture")?;
+                .ok_or("missing context for texture")?;
             let ok = ctx
                 .with_live(*id, |entry| match &entry.handle {
                     ObjHandle::Texture(tex) => {
@@ -4420,7 +4420,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     "snapshot_load: failed to restore texture {id:#x} ({} bytes)",
                     bytes.len()
                 );
-                return Err("snapshot_load: texture upload failed");
+                return Err("texture upload failed");
             }
         }
         Ok(())

@@ -32,6 +32,7 @@ mod graphics;
 mod memory;
 pub mod platform;
 mod pool;
+mod refused;
 /// A unit test's rt devices, let go of as the test's thread ends.
 #[cfg(test)]
 mod rt_test_end;
@@ -53,6 +54,7 @@ pub use graphics::{
 pub use memory::{HostFile, MemoryFile, MemoryMap};
 pub use platform::ApiPlatform;
 pub use pool::{BLOCK_LEN, PIECE_ALIGN, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY};
+pub use refused::Refused;
 pub use reims_vgpu_graphics::RawDoorbell;
 pub use reims_vgpu_vulkan::RtPlatform;
 

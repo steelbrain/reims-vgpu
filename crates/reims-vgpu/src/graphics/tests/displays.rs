@@ -1074,7 +1074,7 @@ fn a_snapshot_save_is_refused_while_a_later_display_is_plugged_in() {
         Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
     ));
     let device = plugged_of(2, 0b11);
-    let saved = device.snapshot_save();
+    let saved = kind(device.snapshot_save());
     logging::clear_hook();
     assert_eq!(saved.err(), Some(Error::HostResources));
     assert!(!device.device.is_quiesced(), "left running");
@@ -1098,10 +1098,10 @@ fn a_snapshot_check_is_refused_while_a_later_display_is_plugged_in() {
         Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
     ));
     let device = plugged_of(2, 0b11);
-    let plugged = device.snapshot_check();
+    let plugged = kind(device.snapshot_check());
     let plugged_quiesced = device.device.is_quiesced();
     assert_eq!(device.set_display_connected(1, false), Ok(()));
-    let unplugged = device.snapshot_check();
+    let unplugged = kind(device.snapshot_check());
     logging::clear_hook();
     assert_eq!(plugged, Err(Error::HostResources));
     assert!(!plugged_quiesced);

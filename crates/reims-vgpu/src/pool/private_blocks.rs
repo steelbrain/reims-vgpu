@@ -67,6 +67,7 @@ use reims_vgpu_vulkan::exit_gate;
 
 use super::addresses::HostAddresses;
 use super::{BlockId, BlockSource, Live, MemoryClass, PoolNow, Threads};
+use crate::refused::Refused;
 
 /// A block's length is a multiple of this: 64 KiB, the wire's `RGFX_PRIVATE_BLOCK_ALIGN`.
 pub const TAKE_ALIGN: u64 = 64 << 10;
@@ -483,18 +484,18 @@ impl PrivateBlocks {
         &self,
         gpu_address: u64,
         block: Option<BlockId>,
-    ) -> Result<Option<super::BlockCapture>, super::Error> {
+    ) -> Result<Option<super::BlockCapture>, Refused> {
         let Some(source) = &self.inner.source else {
             return Ok(None);
         };
         match block.and_then(|block| source.capture_block(block)) {
             Some(capture) => Ok(Some(capture)),
             None => {
-                log::error!(
-                    "private blocks: snapshot refused: the block at GPU address {gpu_address:#x} \
-                     has no capture, so no load could take it again at that address"
+                let why = format!(
+                    "the Private block at GPU address {gpu_address:#x} has no capture, so no load \
+                     could take it again at that address"
                 );
-                Err(super::Error::HostResources)
+                Err(Refused::save(super::Error::HostResources, why))
             }
         }
     }
@@ -502,7 +503,7 @@ impl PrivateBlocks {
     /// Whether the held blocks as they are now pass a snapshot's refusal of a block with no
     /// capture ([`Self::export_snapshot`]): refused, with its error line, at the first. Waits for
     /// the ledger's state lock alone.
-    pub(crate) fn snapshot_check(&self) -> Result<(), super::Error> {
+    pub(crate) fn snapshot_check(&self) -> Result<(), Refused> {
         let st = self.inner.state.lock();
         for (&gpu_address, held) in &st.held {
             if !held.going {
@@ -513,7 +514,7 @@ impl PrivateBlocks {
     }
 
     /// Waits until in-flight private take workers are idle, then exports all held Private blocks + VRAM.
-    pub(crate) fn export_snapshot(&self) -> Result<PrivateBlocksSnapshot, super::Error> {
+    pub(crate) fn export_snapshot(&self) -> Result<PrivateBlocksSnapshot, Refused> {
         let deadline = (self.inner.now)().saturating_add(Duration::from_secs(5));
         loop {
             let busy = {
@@ -524,11 +525,10 @@ impl PrivateBlocks {
                 break;
             }
             if (self.inner.now)() >= deadline {
-                log::error!(
-                    "private blocks: snapshot refused: the contexts' takes were still busy after \
-                     5 s"
-                );
-                return Err(super::Error::HostResources);
+                return Err(Refused::save(
+                    super::Error::HostResources,
+                    "the contexts' takes of Private blocks were still busy after 5 s".to_owned(),
+                ));
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -574,16 +574,17 @@ impl PrivateBlocks {
     /// the pool's: empty on a ledger with no source, whose blocks are addresses alone. Refused,
     /// with an error line, where the source takes no block again: a load could not give the guest
     /// its GPU memory at the addresses it holds.
-    pub(crate) fn replay_identity(&self) -> Result<Vec<u8>, super::Error> {
+    pub(crate) fn replay_identity(&self) -> Result<Vec<u8>, Refused> {
         let Some(source) = &self.inner.source else {
             return Ok(Vec::new());
         };
         source.replay_identity().ok_or_else(|| {
-            log::error!(
-                "snapshot refused: this host's GPU, or its driver, cannot give a resumed VM its \
-                 GPU memory again at the addresses its guest holds"
-            );
-            super::Error::HostResources
+            Refused::save(
+                super::Error::HostResources,
+                "this host's GPU, or its driver, cannot give a resumed VM its GPU memory again \
+                 at the addresses its guest holds"
+                    .to_owned(),
+            )
         })
     }
 
@@ -598,18 +599,20 @@ impl PrivateBlocks {
         &self,
         snap: &PrivateBlocksSnapshot,
         identity: &[u8],
-    ) -> Result<(), super::Error> {
+    ) -> Result<(), Refused> {
         // On a source that gives blocks, a block with no capture would come back at another GPU
         // address than the one the guest's objects hold: refused before any block is taken.
         if self.inner.source.is_some()
             && let Some(b) = snap.blocks.iter().find(|b| b.capture.is_none())
         {
-            log::error!(
-                "private blocks: snapshot load refused: the block at GPU address {:#x} has no \
-                 capture, so it cannot be taken again at that address",
-                b.gpu_address
-            );
-            return Err(super::Error::InvalidArgument);
+            return Err(Refused::load(
+                super::Error::InvalidArgument,
+                format!(
+                    "the Private block at GPU address {:#x} has no capture, so it cannot be \
+                     taken again at that address",
+                    b.gpu_address
+                ),
+            ));
         }
         let mut taken = (self.inner.source.clone())
             .map(|source| super::Replayed::new(source, identity));
@@ -647,10 +650,10 @@ impl PrivateBlocks {
 
     /// Uploads snapshotted Private Block VRAM bytes after the load's object replay (so `new_buffer`
     /// zeroing during replay never clobbers restored Private VRAM).
-    pub(crate) fn restore_bytes(&self, snap: &PrivateBlocksSnapshot) -> Result<(), super::Error> {
+    pub(crate) fn restore_bytes(&self, snap: &PrivateBlocksSnapshot) -> Result<(), Refused> {
         let Some(src) = &self.inner.source else {
             if snap.blocks.iter().any(|b| !b.bytes.is_empty()) {
-                return Err(super::Error::HostResources);
+                return Err(super::Error::HostResources.into());
             }
             return Ok(());
         };
@@ -666,7 +669,7 @@ impl PrivateBlocks {
                     .get(&b.gpu_address)
                     .ok_or(super::Error::HostResources)?;
                 if b.bytes.len() as u64 != held.len {
-                    return Err(super::Error::InvalidArgument);
+                    return Err(super::Error::InvalidArgument.into());
                 }
                 let id = held.block.ok_or(super::Error::HostResources)?;
                 out.push((id, b.bytes.as_slice()));
@@ -964,6 +967,7 @@ mod tests {
     use super::super::tests::Hand;
     use super::super::{BlockError, BlockInfo, MonoTime};
     use super::*;
+    use crate::refused::kind;
 
     /// The length of the takes a [`Source`] holds while its gate is shut: 16 MiB.
     const GATED: u64 = 16 << 20;
@@ -1103,7 +1107,7 @@ mod tests {
         *source.replays.lock() = 1;
         let blocks = ledger(Some(Arc::clone(&source)));
         assert_eq!(
-            blocks.import_snapshot(&snap, IDENTITY),
+            kind(blocks.import_snapshot(&snap, IDENTITY)),
             Err(super::super::Error::HostResources)
         );
         assert_eq!(source.out.lock().len(), 1);
@@ -1188,11 +1192,11 @@ mod tests {
         assert!(blocks.export_snapshot().unwrap().blocks.is_empty());
         answered(&take(&blocks, 3, 0x1000)).unwrap();
         assert_eq!(
-            blocks.snapshot_check(),
+            kind(blocks.snapshot_check()),
             Err(super::super::Error::HostResources)
         );
         assert_eq!(
-            blocks.export_snapshot().err(),
+            kind(blocks.export_snapshot()).err(),
             Some(super::super::Error::HostResources)
         );
     }
@@ -1210,7 +1214,7 @@ mod tests {
             Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
         ));
         let blocks = ledger(Some(Arc::new(Source::default())));
-        let refused = blocks.replay_identity();
+        let refused = kind(blocks.replay_identity());
         logging::clear_hook();
         assert_eq!(refused, Err(super::super::Error::HostResources));
         let lines = lines.lock().clone();
@@ -1239,7 +1243,7 @@ mod tests {
             }],
         };
         assert_eq!(
-            blocks.import_snapshot(&snap, IDENTITY),
+            kind(blocks.import_snapshot(&snap, IDENTITY)),
             Err(super::super::Error::InvalidArgument)
         );
         assert!(source.out.lock().is_empty());

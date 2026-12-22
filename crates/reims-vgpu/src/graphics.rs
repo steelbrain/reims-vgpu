@@ -186,6 +186,7 @@ use crate::pool::{
     Give, HostBlocks, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
     PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
 };
+use crate::refused::Refused;
 use crate::trail;
 use crate::window::WindowLink;
 
@@ -2086,7 +2087,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         })
     }
 
-    fn quiesce_device(&self, control: Option<&GraphicsControl<P>>) -> Result<(), Error> {
+    fn quiesce_device(&self, control: Option<&GraphicsControl<P>>) -> Result<(), Refused> {
         self.quiesce_rings()?;
         if let Some(pool) = &self.pool {
             pool.quiesce()?;
@@ -2099,40 +2100,43 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         let decoder = control.decoder();
         decoder.flush_workers();
         // Before the flush too, which waits for the work that may write a cache with no bound.
-        Self::gpu_idle(control, "snapshot refused")?;
+        Self::gpu_idle(control, Refused::save)?;
         let refused = decoder.flush_all_surface_caches(&control.device);
         if refused > 0 {
-            log::error!(
-                target: "reims_vgpu::graphics",
-                "snapshot refused: the last GPU writes of {refused} IOSurface(s) were not copied \
-                 into the guest's memory"
-            );
-            return Err(Error::HostResources);
+            return Err(Refused::save(
+                Error::HostResources,
+                format!(
+                    "the last GPU writes of {refused} IOSurface(s) were not copied into the \
+                     guest's memory"
+                ),
+            ));
         }
-        Self::gpu_idle(control, "snapshot refused")
+        Self::gpu_idle(control, Refused::save)
     }
 
-    /// Waits for the GPU's work under way: refused, with an error line that starts with `what`,
-    /// one a process for each, where it has not ended within [`GPU_IDLE_WITHIN`].
-    fn gpu_idle(control: &GraphicsControl<P>, what: &str) -> Result<(), Error> {
+    /// Waits for the GPU's work under way: refused, by `refused` ([`Refused::save`] or
+    /// [`Refused::load`]), where it has not ended within [`GPU_IDLE_WITHIN`].
+    fn gpu_idle(
+        control: &GraphicsControl<P>,
+        refused: fn(Error, String) -> Refused,
+    ) -> Result<(), Refused> {
         if control.device.wait_idle(GPU_IDLE_WITHIN) {
             return Ok(());
         }
-        log::error!(
-            target: "reims_vgpu::graphics", kind:% = what;
-            "{what}: the GPU's work under way had not ended after {} s, or its device is lost",
-            GPU_IDLE_WITHIN.as_secs()
-        );
-        Err(Error::HostResources)
+        Err(refused(
+            Error::HostResources,
+            format!(
+                "the GPU's work under way had not ended after {} s, or its device is lost",
+                GPU_IDLE_WITHIN.as_secs()
+            ),
+        ))
     }
 
     /// The device's stop of its rings and displays ([`reims_vgpu_graphics::Device::quiesce`]),
     /// refused, with an error line, where its work under way does not end within 5 s.
-    fn quiesce_rings(&self) -> Result<(), Error> {
-        self.device.quiesce().map_err(|why| {
-            log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
-            Error::HostResources
-        })
+    fn quiesce_rings(&self) -> Result<(), Refused> {
+        (self.device.quiesce())
+            .map_err(|why| Refused::save(Error::HostResources, why.to_string()))
     }
 
     /// Quiesces the graphics device prior to VM RAM & state snapshotting: pauses VBLANK/rings,
@@ -2141,7 +2145,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// device's work under way, ring 0's take and its lanes' jobs, has not ended after 5 s, the
     /// pool's takes are still busy after 5 s, the platform refused a surface's flush, or the
     /// GPU's work has not ended after 5 s, leaving the device's quiesce as it found it.
-    pub fn quiesce(&self) -> Result<(), Error> {
+    pub fn quiesce(&self) -> Result<(), Refused> {
         entry::run(|_| {
             let was_quiesced = self.device.is_quiesced();
             let quiesced = self.quiesce_device(self.ending.upgrade().as_deref());
@@ -2185,7 +2189,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// The device's quiesce is left as the save found it, so a host that did not quiesce the
     /// device first finds it running again whatever the answer, and one that did (QEMU's
     /// migration notifier) ends it itself.
-    pub fn snapshot_save(&self) -> Result<Vec<u8>, Error> {
+    pub fn snapshot_save(&self) -> Result<Vec<u8>, Refused> {
         entry::run(|_| {
             let was_quiesced = self.device.is_quiesced();
             let saved = self.snapshot_save_quiesced();
@@ -2197,7 +2201,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// [`Self::snapshot_save`], which leaves the device quiesced.
-    fn snapshot_save_quiesced(&self) -> Result<Vec<u8>, Error> {
+    fn snapshot_save_quiesced(&self) -> Result<Vec<u8>, Refused> {
         entry::run(|_| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             let started = control.pool.now();
@@ -2239,7 +2243,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             }
             let live_values = decoder
                 .export_live_values(&control.device, &known_ranges)
-                .map_err(|_| Error::HostResources)?;
+                .map_err(|why| Refused::save(Error::HostResources, why.to_owned()))?;
 
             let snap = snapshot::VgpuSnapshot {
                 device_snapshot,
@@ -2288,7 +2292,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// authority: the guest may make an object after it, and the save asks every refusal again.
     /// Waits only for the locks of the state it reads: the guest's contexts' tables, the surface
     /// views', the pool's and the Private blocks'.
-    pub fn snapshot_check(&self) -> Result<(), Error> {
+    pub fn snapshot_check(&self) -> Result<(), Refused> {
         entry::run(|_| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             self.snapshot_refusals(&control)
@@ -2297,11 +2301,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
     /// The refusals of a save the device's state answers without stopping it
     /// ([`Self::snapshot_check`]), in the save's order, each with its error line.
-    fn snapshot_refusals(&self, control: &GraphicsControl<P>) -> Result<(), Error> {
+    fn snapshot_refusals(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
         Self::refuse_held(control)?;
         if let Some(why) = self.device.snapshot_refusal() {
-            log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
-            return Err(Error::HostResources);
+            return Err(Refused::save(Error::HostResources, why.to_string()));
         }
         // Ahead of the blocks' own refusals, which it is the reason of.
         control.private_blocks.replay_identity()?;
@@ -2317,46 +2320,48 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ahead of every other refusal. Refused too, in the same line, while a `BLOCK_RELEASE` is
     /// not yet answered (`releases_owed`): the guest holds its block until the answer, which a
     /// snapshot does not record, so after a load no answer would come.
-    fn refuse_held(control: &GraphicsControl<P>) -> Result<(), Error> {
+    fn refuse_held(control: &GraphicsControl<P>) -> Result<(), Refused> {
         let (census, pages) = control.decoder().held_for_snapshot();
         let objects = census.objects();
         let owed = control.releases_owed.load(Ordering::Acquire);
         if objects == 0 && !pages && owed == 0 {
             return Ok(());
         }
-        log::error!(
-            target: "reims_vgpu::graphics",
-            "snapshot refused: the guest holds {objects} GPU object(s){}{}{}, and this build \
-             records none of them, so no load could make them again",
-            if objects > 0 { format!(" ({census})") } else { String::new() },
-            if pages { " and registered IOSurface pages" } else { "" },
-            if owed > 0 {
-                format!(" and {owed} block release(s) not yet answered")
-            } else {
-                String::new()
-            }
-        );
-        Err(Error::HostResources)
+        let kinds = if objects > 0 { format!(" ({census})") } else { String::new() };
+        let pages = if pages { " and registered IOSurface pages" } else { "" };
+        let owed = if owed > 0 {
+            format!(" and {owed} block release(s) not yet answered")
+        } else {
+            String::new()
+        };
+        Err(Refused::save(
+            Error::HostResources,
+            format!(
+                "the guest holds {objects} GPU object(s){kinds}{pages}{owed}, and this build \
+                 records none of them, so no load could make them again"
+            ),
+        ))
     }
 
     /// A load gives the device the snapshot's objects and blocks and takes none away, so one into
     /// a device that holds any would leave the guest both, or drop a block the source still
     /// counts as given: refused, with one error line, while it holds an object, registered
     /// IOSurface pages, a pool piece or a Private block.
-    fn refuse_used(&self, control: &GraphicsControl<P>) -> Result<(), Error> {
+    fn refuse_used(&self, control: &GraphicsControl<P>) -> Result<(), Refused> {
         let (census, pages) = control.decoder().held_for_snapshot();
         let pool = self.pool.as_ref().is_some_and(Pool::holds_blocks);
         let private = control.private_blocks.holds_blocks();
         if census.objects() == 0 && !pages && !pool && !private {
             return Ok(());
         }
-        log::error!(
-            target: "reims_vgpu::graphics",
-            "snapshot load refused: a guest already used this device: it holds {} GPU object(s), \
-             registered IOSurface pages: {pages}, pool pieces: {pool}, Private blocks: {private}",
-            census.objects()
-        );
-        Err(Error::HostResources)
+        Err(Refused::load(
+            Error::HostResources,
+            format!(
+                "a guest already used this device: it holds {} GPU object(s), registered \
+                 IOSurface pages: {pages}, pool pieces: {pool}, Private blocks: {private}",
+                census.objects()
+            ),
+        ))
     }
 
     /// Loads a snapshot [`Self::snapshot_save`] wrote into a device made for it in a new host
@@ -2369,35 +2374,41 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// saved on another GPU, driver or build of the library, with one error line, and a
     /// quiesce refused ([`Self::quiesce`]), are refused with the device as it was;
     /// any later refusal leaves it quiesced, and a load that succeeds leaves it running.
-    pub fn snapshot_load(&self, data: &[u8]) -> Result<(), Error> {
+    pub fn snapshot_load(&self, data: &[u8]) -> Result<(), Refused> {
         entry::run(|_| {
-            let snap = snapshot::VgpuSnapshot::decode(data).ok_or(Error::InvalidArgument)?;
+            let snap = snapshot::VgpuSnapshot::decode(data).ok_or_else(|| {
+                Refused::load(
+                    Error::InvalidArgument,
+                    "the save is damaged, or another version of reims-vgpu made it".to_owned(),
+                )
+            })?;
             let mut dev_slice: &[u8] = &snap.device_snapshot;
             let dev_snap = reims_vgpu_graphics::snapshot::DeviceSnapshot::decode(&mut dev_slice)
                 .ok_or(Error::InvalidArgument)?;
             if !dev_slice.is_empty() {
-                return Err(Error::InvalidArgument);
+                return Err(Error::InvalidArgument.into());
             }
             if let Some((lo_hi, ext)) = self.device.snapshot_unoffered(&dev_snap) {
-                log::error!(
-                    target: "reims_vgpu::graphics",
-                    "snapshot load refused: its guest's driver took feature bits {lo_hi:#x} and \
-                     extended feature bits {ext:#x}, which this device does not offer"
-                );
-                return Err(Error::InvalidArgument);
+                return Err(Refused::load(
+                    Error::InvalidArgument,
+                    format!(
+                        "its guest's driver took feature bits {lo_hi:#x} and extended feature \
+                         bits {ext:#x}, which this device does not offer"
+                    ),
+                ));
             }
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             self.refuse_used(&control)?;
             // The captures of the saved blocks mean something on the same GPU, driver and build
             // alone.
             if control.private_blocks.replay_identity()? != snap.replay_identity {
-                log::error!(
-                    target: "reims_vgpu::graphics",
-                    "snapshot load refused: the VM was saved on another GPU, another version of \
-                     its driver or another build of reims-vgpu, so its GPU memory cannot be made \
-                     again here at the addresses its guest holds"
-                );
-                return Err(Error::InvalidArgument);
+                return Err(Refused::load(
+                    Error::InvalidArgument,
+                    "the VM was saved on another GPU, another version of its driver or another \
+                     build of reims-vgpu, so its GPU memory cannot be made again here at the \
+                     addresses its guest holds"
+                        .to_owned(),
+                ));
             }
 
             // Keep device rings and VBLANK paused until full object table replay finishes.
@@ -2406,7 +2417,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
             match (&self.pool, &snap.shared_pool) {
                 (Some(pool), Some(ps)) => pool.import_snapshot(ps, &snap.replay_identity)?,
-                (None, Some(ps)) if !ps.pieces.is_empty() => return Err(Error::HostResources),
+                (None, Some(ps)) if !ps.pieces.is_empty() => {
+                    return Err(Refused::load(
+                        Error::HostResources,
+                        "the VM was saved with a pool of GPU memory, and this device has none"
+                            .to_owned(),
+                    ));
+                }
                 _ => {}
             }
             control
@@ -2446,7 +2463,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let n_records = records.len();
 
             // The replay's zeroing of new buffers ends first, then the saved bytes are written.
-            Self::gpu_idle(&control, "snapshot load refused")?;
+            Self::gpu_idle(&control, Refused::load)?;
             if let (Some(pool), Some(ps)) = (&self.pool, &snap.shared_pool) {
                 pool.restore_bytes(ps)?;
             }
@@ -2456,7 +2473,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 let decoder = control.decoder();
                 decoder
                     .import_live_values(&control.device, &snap.live_values)
-                    .map_err(|_| Error::HostResources)?;
+                    .map_err(|why| Refused::load(Error::HostResources, why.to_owned()))?;
                 for qs in &dev_snap.queues {
                     let q = reims_vgpu_graphics::wire::RgfxQueueCreate::read_from_bytes(
                         &qs.create_bytes,
@@ -2482,11 +2499,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         .get(display)
                         .ok_or(Error::InvalidArgument)?;
                     let found = decoder.surface_present(iosurface_id).ok_or_else(|| {
-                        log::error!(
-                            target: "reims_vgpu::graphics",
-                            "snapshot_load: presented surface {iosurface_id} for display {display} missing after replay"
-                        );
-                        Error::HostResources
+                        Refused::load(
+                            Error::HostResources,
+                            format!(
+                                "the surface {iosurface_id} display {display} showed is not \
+                                 there after the replay"
+                            ),
+                        )
                     })?;
                     let shown = presented.hold(found.texture, found.view, found.span, found.queued);
                     let _ = presented.swap(iosurface_id, Some(shown));
@@ -2506,7 +2525,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 snap.live_values.textures.len(),
                 snap.live_values.surface_caches.len(),
             );
-            Self::gpu_idle(&control, "snapshot load refused")?;
+            Self::gpu_idle(&control, Refused::load)?;
             self.device.unquiesce();
             Ok(())
         })

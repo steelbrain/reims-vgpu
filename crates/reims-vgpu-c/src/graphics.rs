@@ -1498,7 +1498,7 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_check(
         };
         match d.device.snapshot_check() {
             Ok(()) => RVG_OK,
-            Err(e) => status(e),
+            Err(refused) => status(refused.error()),
         }
     })
 }
@@ -1526,7 +1526,7 @@ pub unsafe extern "C" fn rvg_graphics_device_quiesce(device: *mut RvgGraphicsDev
         };
         match d.device.quiesce() {
             Ok(()) => RVG_OK,
-            Err(e) => status(e),
+            Err(refused) => status(refused.error()),
         }
     })
 }
@@ -1598,7 +1598,7 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_save(
                 }
                 RVG_OK
             }
-            Err(e) => status(e),
+            Err(refused) => status(refused.error()),
         }
     })
 }
@@ -1661,7 +1661,7 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
         };
         match d.device.snapshot_load(slice) {
             Ok(()) => RVG_OK,
-            Err(e) => status(e),
+            Err(refused) => status(refused.error()),
         }
     })
 }
