@@ -287,9 +287,8 @@ inline int64_t rgfxCoastPart(uint64_t ns)
 
 // A gesture coasting on from the speed it ended at, on both axes: above 0 up and right.
 //
-// It goes out as a Mac's own trackpad's does, as momentum after the gesture's end: an app that
-// knows gestures takes the end for the fingers' lift, and goes a page back by the speed it lifts
-// at.
+// It goes out as a Mac's own trackpad's does, as momentum after the gesture's end, so an app that
+// knows gestures lets a page stretched past its edge go as the fingers lift.
 class RgfxCoast
 {
 public:
