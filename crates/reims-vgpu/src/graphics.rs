@@ -2302,6 +2302,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.snapshot_refusals(&control)?;
             self.quiesce_device(Some(&control))?;
             self.refuse_held(&control, true)?;
+            (control.decoder().settle_managed(&control.device))
+                .map_err(|why| Refused::save(Error::Gpu, why))?;
             // An answer the device's flushes gave after its rings stopped, a release's among them,
             // may be handed to the control thread rather than posted: posted here, so the
             // completion ring's count the export reads holds it.

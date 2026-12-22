@@ -82,6 +82,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                     _ => return,
                 };
                 let maker = entry.record.as_ref().and_then(|r| r.imports_pages());
+                // The import of a `Managed` buffer over another object's bytes is its own, not that
+                // object's, and one with a GPU copy apart has no address in an import.
+                let own_make = entry.record.as_ref().map(|r| r.number()) == maker;
+                if (entry.managed.is_some() && !own_make) || self.gpu_copy_apart(entry) {
+                    return;
+                }
                 if let (Some(import), Some(maker)) = (import, maker)
                     && !views.iter().any(|&view| holds(view, at, 1))
                 {

@@ -11,6 +11,7 @@ use crate::pool::{
 use decode::refused::Cause;
 use reims_vgpu_vulkan::core::platform::made_again;
 use reims_vgpu_vulkan::core::testkit::GuestRam;
+use reims_vgpu_vulkan::core::testkit::calllog::Call;
 use reims_vgpu_vulkan::core::testkit::impls::resource::CONTENTS_PIECE;
 
 /// Private blocks at addresses that go up from [`BASE`], with bytes, each taken again at its
@@ -134,6 +135,8 @@ impl Imports {
 
 /// A device whose guest can be suspended, with its guest.
 struct Machine {
+    /// Whether its GPU shares the CPU's memory.
+    unified: bool,
     device: GraphicsDevice<FakePlatform>,
     platform: Arc<FakePlatform>,
     blocks: Arc<Blocks>,
@@ -151,8 +154,9 @@ const ZEROS: u64 = RAM_PAGES;
 
 impl Machine {
     /// A device on a platform of its own, made to load a snapshot where `loads`.
-    fn made(loads: bool) -> Machine {
+    fn made(loads: bool, unified: bool) -> Machine {
         let platform = Arc::new(FakePlatform::new());
+        platform.device().set_unified_memory(unified);
         let blocks = Arc::new(Blocks::default());
         let source = Arc::clone(&blocks);
         crate::platform::fake_block_source(&platform, source);
@@ -182,6 +186,7 @@ impl Machine {
         let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
         let guest = Guest::new(&device);
         Machine {
+            unified,
             device,
             platform,
             blocks,
@@ -198,7 +203,12 @@ impl Machine {
 
     /// [`Self::booted`], the driver having taken the bits `ext` of `FEATURES_EXT`.
     fn booted_taking(ext: u32) -> Machine {
-        let machine = Machine::made(false);
+        Machine::booted_on(true, ext)
+    }
+
+    /// [`Self::booted_taking`], on a GPU that shares the CPU's memory where `unified`.
+    fn booted_on(unified: bool, ext: u32) -> Machine {
+        let machine = Machine::made(false, unified);
         let device = &machine.device;
         let surfaces =
             RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE | RGFX_FEATURE_SURFACE_DEFERRED;
@@ -353,7 +363,7 @@ impl Machine {
     /// did.
     fn resumed(&self) -> Machine {
         let bytes = saved(&self.device).unwrap();
-        let mut next = Machine::made(true);
+        let mut next = Machine::made(true, self.unified);
         // The guest's RAM and the region are the VM's memory, which its host moves.
         for range in self.ram.ranges() {
             let mut bytes = vec![0; usize::try_from(range.physical().physical_length).unwrap()];
@@ -844,6 +854,104 @@ fn a_view_of_a_destroyed_texture_refuses_the_save() {
     vm.settled(1);
     let why = vm.refused();
     assert!(why.contains("2 GPU object(s) (2 texture)"), "{why}");
+}
+
+/// A `Managed` buffer of 0x1000 bytes over those of the Shared buffer `cpu`, at `gpu_address`.
+fn managed_buffer(obj_id: u64, cpu: u64, gpu_address: u64) -> Vec<u8> {
+    let mut create = RgfxManagedBufferCreate::default();
+    create.header.r#type = RGFX_CMD_MANAGED_BUFFER_CREATE;
+    create.obj_id = obj_id;
+    create.gpu_address = gpu_address;
+    create.length = 0x1000;
+    create.options = 1 << 4;
+    create.cpu_buffer_obj_id = cpu;
+    create.as_bytes().to_vec()
+}
+
+/// A 16x16 RGBA8 `Managed` texture over the bytes of the Shared buffer `cpu`.
+fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
+    let (texture, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
+    let mut create = RgfxManagedTextureCreate::default();
+    create.header.r#type = RGFX_CMD_MANAGED_TEXTURE_CREATE;
+    create.obj_id = obj_id;
+    create.resource_id = resource_id;
+    create.cpu_buffer_obj_id = cpu;
+    (create.bytes_per_block, create.block_width, create.block_height) = (4, 1, 1);
+    create.flags = RGFX_MANAGED_TEXTURE_LINEAR;
+    create.desc = RgfxTextureDescriptor {
+        pixel_format: 70,
+        texture_type: 2,
+        width: 16,
+        height: 16,
+        depth: 1,
+        mipmap_level_count: 1,
+        array_length: 1,
+        sample_count: 1,
+        options: 1 << 4,
+        ..texture.desc
+    };
+    create.as_bytes().to_vec()
+}
+
+/// `Managed` objects on a GPU of its own memory come back with their GPU copies: a buffer at its
+/// address in a Private block, whose copy the save brought up to date with what the guest said it
+/// changed and no command buffer had taken, and a texture with its contents. A texture over the
+/// buffer refuses the save
+#[test]
+fn managed_objects_come_back_with_their_gpu_copies() {
+    let mut vm = Machine::booted_on(false, 0);
+    vm.send(resource_id_chunk(1, 7));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let [cpu, managed, texture, over] = [10, 11, 12, 13].map(|n| obj(1, n));
+    vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
+    vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
+    let block = vm.block(1, 5);
+    vm.send(managed_buffer(managed, cpu, block + 0x2000));
+    vm.send(managed_texture(texture, resource(1), cpu));
+    vm.send(modified_range(managed, 0x40));
+    vm.settled(1);
+    assert_eq!(vm.device.decoder_object_count(), 3);
+    let copy = |vm: &Machine| {
+        let decoder = vm.device.control.decoder();
+        decoder.texture_made_again(texture).unwrap()
+    };
+    copy(&vm).set_texels(vec![6; 1024]);
+    let settles = |vm: &Machine| {
+        let calls = vm.platform.call_log().calls();
+        let used = |call: &&Call| call.sel == "useResources:count:usage:";
+        calls.iter().filter(used).count()
+    };
+    assert_eq!(settles(&vm), 0);
+    saved(&vm.device).unwrap();
+    assert_eq!(settles(&vm), 1);
+
+    for _ in 0..2 {
+        vm = vm.resumed();
+        let at = vm.device.decoder_gpu_address(managed);
+        assert_eq!(at, Some(block + 0x2000));
+        assert_eq!(copy(&vm).texels(), Some(vec![6; 1024]));
+    }
+    vm.send(texture_from_buffer(over, resource(2), managed));
+    vm.settled(1);
+    let why = vm.refused();
+    assert!(why.contains("1 GPU object(s) (1 texture)"), "{why}");
+}
+
+/// On a GPU that shares the CPU's memory a `Managed` buffer comes back at its CPU copy's address,
+/// and a save copies nothing for it
+#[test]
+fn a_managed_buffer_of_one_copy_comes_back_at_its_bytes() {
+    let mut vm = Machine::booted();
+    let [cpu, managed] = [10, 11].map(|n| obj(1, n));
+    let at = vm.pages_block(1, REGION_BLOCKS[0], &[(1, 2)], 0);
+    vm.send(buffer_over_block(&vm, cpu, REGION_BLOCKS[0], 0));
+    vm.send(managed_buffer(managed, cpu, at));
+    vm.settled(1);
+    let vm = vm.resumed().resumed();
+    assert_eq!(vm.device.decoder_gpu_address(managed), Some(at));
+    let calls = vm.platform.call_log().calls();
+    let settles = (calls.iter()).any(|call| call.sel == "useResources:count:usage:");
+    assert!(!settles);
 }
 
 /// The blocks of the region the tests' no-copy objects and pages blocks take.

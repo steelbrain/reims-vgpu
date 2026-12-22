@@ -27,6 +27,13 @@
 //! and every block has its bytes. A texture whose contents are another object's, a view's or one
 //! over a buffer, is saved only with that object live and made again itself ([`Again::With`]).
 //!
+//! **A `Managed` object's** CPU copy is another object's bytes, and what the GPU wrote of it since
+//! lies in its GPU copy: a buffer's in the Private block at its address, whose bytes the save
+//! writes, once what the guest said it changed has reached the copy
+//! ([`GraphicsDecoder::settle_managed`]), and a texture's in its own contents. A texture over a
+//! buffer of two copies has a third the platform keeps in step by the buffer's own events alone,
+//! which a load does not replay, so it refuses the save.
+//!
 //! **An object over an IOSurface** lies over its block's device cache, which a load gives the
 //! block again from the `SURFACE_PAGES` that named it (`super::surface_cache::saved`): the
 //! surface's bytes are the pages', or the save's own of a block with none, so the object is made
@@ -139,6 +146,11 @@ impl<P: Platform> Record<P> {
                 key,
             });
         }
+    }
+
+    /// Its create's place among all.
+    pub(super) fn number(&self) -> u64 {
+        self.number
     }
 
     /// Whether it is a texture's made for processes to share, by a name no save carries yet.
@@ -302,9 +314,6 @@ fn over_saved_cache<P: Platform>(entry: &Entry<P>, imports: &Imports) -> bool {
 /// gives, and a buffer or heap whose address the guest was told lies in the memory a load takes
 /// again at its addresses, `imports`'.
 fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
-    if entry.managed.is_some() {
-        return Again::No;
-    }
     let in_cache = entry.texels_in_cache();
     let kept = match &entry.handle {
         // Made again from the entry itself.
@@ -328,7 +337,13 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
             let kinds = matches!(
                 entry.made_as(),
                 None | Some(
-                    Kind::Private | Kind::Buffer | Kind::Region | Kind::Import | Kind::Pages
+                    Kind::Private
+                        | Kind::Buffer
+                        | Kind::Region
+                        | Kind::Import
+                        | Kind::Pages
+                        | Kind::Managed
+                        | Kind::ManagedUnified
                 )
             );
             kinds && imports.hold(buffer.gpu_address(), buffer.length())
@@ -462,6 +477,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         // answer waits for theirs.
         let mut made = HashSet::new();
         let mut with = BTreeMap::new();
+        // Those with a GPU copy of their own, over which a texture is made again by no load.
+        let mut apart = HashSet::new();
         for context in self.contexts_in_order() {
             context.for_each_live(|_, entry| match (again(entry, imports), &entry.record) {
                 (Again::With, Some(record)) => {
@@ -469,13 +486,20 @@ impl<P: Platform> GraphicsDecoder<P> {
                     one.add(entry);
                     with.insert(record.number, (Arc::clone(record), one));
                 }
-                (Again::Yes, record) => made.extend(record.as_ref().map(|r| r.number)),
+                (Again::Yes, record) => {
+                    let number = record.as_ref().map(|r| r.number);
+                    made.extend(number);
+                    if self.gpu_copy_apart(entry) {
+                        apart.extend(number);
+                    }
+                }
                 _ => census.add(entry),
             });
         }
         // What a record is made of has a lower number.
         for (number, (record, one)) in with {
-            if record.parents.iter().all(|p| made.contains(&p.number)) {
+            let holds = |p: &Arc<Record<P>>| made.contains(&p.number) && !apart.contains(&p.number);
+            if record.parents.iter().all(holds) {
                 made.insert(number);
             } else {
                 census.merge(one);
