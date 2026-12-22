@@ -353,11 +353,11 @@ static void check_displays(void) {
 
 /* A device's state saved and loaded, as QEMU's migration does, on devices with no window and no
  * guest RAM, so no pool piece or Private block. The first is quiesced and unquiesced, and its
- * state saved: refused with no place for the bytes, then saved on the device the host quiesced
- * first, as QEMU's migration notifier does, which the host then unquiesces. It is released, and
- * a second device, as in the process a migration starts, loads the bytes: refused with none, or
- * one short, then loaded. The bytes are freed. Each device answers its registers after, and its
- * release ends its table. */
+ * state saved: refused with no function to take the bytes, then saved on the device the host
+ * quiesced first, as QEMU's migration notifier does, which the host then unquiesces. It is
+ * released, and a second device, as in the process a migration starts, loads the bytes: refused
+ * with no function to give them, or bytes that end early, then loaded. Each device answers its
+ * registers after, and its release ends its table. */
 static _Atomic int snapshot_destroyed;
 
 /* A snapshot in memory: its bytes, and how many a load has read. */
