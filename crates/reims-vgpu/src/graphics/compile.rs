@@ -156,7 +156,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::icb::{
@@ -1065,6 +1065,12 @@ pub(crate) struct Ticket {
 pub(crate) struct Pending {
     /// Each pending id's newest create: whether it was cancelled, and its ticket's number.
     ids: Mutex<HashMap<u64, (bool, u64)>>,
+    /// Set under the lock before the first insert, cleared there after the last removal.
+    /// A create and a later destroy of its id run in order on the context's lane, even
+    /// when a queue's thread helps it. So the destroy cannot read an empty table from
+    /// before the create. A destroy racing the first insert can go before the set or
+    /// take the lock and see what the create left.
+    nonempty: AtomicBool,
     /// The creates begun so far: the next create's ticket's number.
     tickets: AtomicU64,
     /// The resets begun ([`Self::resetting`]) and not yet carried out ([`Self::reset`]) or ended
@@ -1080,6 +1086,9 @@ impl Pending {
     pub(crate) fn begin(&self, obj_id: u64) -> Ticket {
         let mut ids = self.ids.lock();
         let n = self.tickets.fetch_add(1, Ordering::Relaxed);
+        if ids.is_empty() {
+            self.nonempty.store(true, Ordering::Release);
+        }
         ids.insert(obj_id, (false, n));
         Ticket { obj_id, n }
     }
@@ -1087,10 +1096,17 @@ impl Pending {
     /// An `OBJECT_DESTROY` of `obj_id`: the id's newest create's pipeline is not stored when its
     /// compile ends, and no command buffer waits for it.
     pub(crate) fn cancel(&self, obj_id: u64) {
-        if let Some((cancelled, _)) = self.ids.lock().get_mut(&obj_id) {
-            *cancelled = true;
+        if !self.nonempty.load(Ordering::Acquire) {
+            return;
         }
-        self.done.notify_all();
+        let mut ids = self.ids.lock();
+        if let Some((cancelled, _)) = ids.get_mut(&obj_id)
+            && !*cancelled
+        {
+            *cancelled = true;
+            drop(ids);
+            self.done.notify_all();
+        }
     }
 
     /// Context `context`'s close: none of its pending pipelines is stored, and no command buffer
@@ -1123,6 +1139,7 @@ impl Pending {
     pub(crate) fn reset(&self) {
         let mut ids = self.ids.lock();
         ids.clear();
+        self.nonempty.store(false, Ordering::Release);
         self.ends_one();
         drop(ids);
         self.done.notify_all();
@@ -1163,6 +1180,9 @@ impl Pending {
         let mut ids = self.ids.lock();
         if ids.get(&ticket.obj_id).is_some_and(|&(_, n)| n == ticket.n) {
             ids.remove(&ticket.obj_id);
+            if ids.is_empty() {
+                self.nonempty.store(false, Ordering::Release);
+            }
         }
         drop(ids);
         self.done.notify_all();
@@ -1407,6 +1427,81 @@ mod tests {
     /// The object `n` of context `context`.
     fn obj(context: u32, n: u64) -> u64 {
         (u64::from(context) << RGFX_CONTEXT_OBJ_ID_SHIFT) | n
+    }
+
+    #[test]
+    fn cancel_skips_the_empty_table() {
+        let pending = Pending::default();
+        let check = || {
+            let (tx, rx) = mpsc::channel();
+            std::thread::scope(|scope| {
+                let ids = pending.ids.lock();
+                scope.spawn(|| {
+                    pending.cancel(1);
+                    tx.send(()).unwrap();
+                });
+                let result = rx.recv_timeout(Duration::from_secs(5));
+                drop(ids);
+                result.unwrap();
+            });
+        };
+        check();
+        pending.finish(pending.begin(1));
+        check();
+        pending.begin(1);
+        pending.resetting();
+        pending.reset();
+        check();
+    }
+
+    #[test]
+    fn cancel_wakes_waiters_only_on_the_first_cancel_of_a_pending_id() {
+        let pending = Pending::default();
+        let ticket = pending.begin(1);
+        for (id, wakes) in [(2, false), (1, true), (1, false)] {
+            let (tx, rx) = mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut ids = pending.ids.lock();
+                    tx.send(()).unwrap();
+                    pending.done.wait(&mut ids);
+                });
+                rx.recv().unwrap();
+                // Taking the lock puts us after the wait began. A single wait, with no
+                // loop to park again, lets notify_one tell us whether cancel woke it.
+                drop(pending.ids.lock());
+                pending.cancel(id);
+                assert_eq!(pending.done.notify_one(), !wakes);
+            });
+        }
+        assert!(!pending.live(ticket));
+        assert!(pending.is_pending(1));
+        pending.finish(ticket);
+    }
+
+    #[test]
+    fn cancel_after_a_create_on_another_thread_survives_an_older_finish() {
+        let pending = Pending::default();
+        let old = pending.begin(1);
+        let (tx, rx) = mpsc::channel();
+        let other = std::thread::scope(|scope| {
+            // The old finish can empty the table before the create or find its
+            // replacement. Hand the destroy to another thread after the new begin,
+            // racing an insert for another context.
+            scope.spawn(|| pending.finish(old));
+            let create = scope.spawn(|| {
+                tx.send(pending.begin(1)).unwrap();
+                pending.begin(obj(2, 1))
+            });
+            let new = rx.recv().unwrap();
+            pending.cancel(1);
+            assert!(!pending.live(new));
+            assert!(pending.is_pending(1));
+            create.join().unwrap()
+        });
+        assert!(pending.live(other));
+        pending.cancel(other.obj_id);
+        assert!(!pending.live(other));
     }
 
     /// The order compiles start in, by name.
