@@ -14,7 +14,8 @@
 //!
 //! **The match** ([`rates_of`]): the screen's connector is the one connected connector, of every
 //! card, that lists a mode of the screen's pixels within [`RATE_SLACK_HZ`] of its rate, and its
-//! rates are those of its modes of that size, interlaced ones left out. Where none does, more
+//! rates are those of its modes of that size, interlaced ones left out. A screen turned a quarter
+//! keeps its mode, so its size is matched the other way round ([`own_way`]). Where none does, more
 //! than one does (two screens of one model at one mode), or a card cannot be opened or read, there
 //! is no answer, and the screen lists its own rate alone: a screen is never offered another's.
 
@@ -141,10 +142,16 @@ impl Mode {
 }
 
 /// The rates, in Hz, the screen's connector lists at `pixels`, for a screen of `pixels` at `hz`
-/// (the module doc): `None` where no connector, or more than one, is the screen's, or a card cannot
-/// be read.
-pub(crate) fn connector_rates(pixels: (u32, u32), hz: f64) -> Option<Vec<f64>> {
-    rates_of(&connected()?, pixels, hz)
+/// (the module doc), its size the other way round where it is `turned` ([`own_way`]): `None` where
+/// no connector, or more than one, is the screen's, or a card cannot be read.
+pub(crate) fn connector_rates(pixels: (u32, u32), turned: bool, hz: f64) -> Option<Vec<f64>> {
+    rates_of(&connected()?, own_way(pixels, turned), hz)
+}
+
+/// `pixels`, a screen's as the compositor shows it, the way its connector's modes have them: the
+/// other way round where the screen is `turned` a quarter, as a turned screen keeps its mode.
+fn own_way(pixels: (u32, u32), turned: bool) -> (u32, u32) {
+    if turned { (pixels.1, pixels.0) } else { pixels }
 }
 
 /// The rates of the one connector of `connectors` that lists a mode of `pixels` within
@@ -310,6 +317,31 @@ mod tests {
                 60_000, 59_993, 59_940, 50_000, 30_000, 29_970, 25_000, 23_976
             ])
         );
+    }
+
+    /// A screen turned a quarter takes the rates of its connector's modes, which list its size the
+    /// other way round: a panel that lies stood up, and one that stands laid down. A size is never
+    /// taken for the turned one unasked
+    #[test]
+    fn a_turned_screen_takes_its_connector_s_rates() {
+        let lies = [laptop_edp()];
+        let up = (2400, 3840);
+        assert_eq!(
+            mhz(rates_of(&lies, own_way(up, true), 120.0)),
+            Some(vec![120_000, 60_000])
+        );
+        assert_eq!(rates_of(&lies, own_way(up, false), 120.0), None);
+        assert_eq!(rates_of(&lies, own_way((3840, 2400), true), 120.0), None);
+        // 800 × 1280 at 60 and 90 Hz, a handheld's panel, shown 1280 × 800.
+        let stands = [modes(&[
+            (800, 1280, 1000, 1400, 84000, 0),
+            (800, 1280, 1000, 1400, 126000, 0),
+        ])];
+        assert_eq!(
+            mhz(rates_of(&stands, own_way((1280, 800), true), 90.0)),
+            Some(vec![90_000, 60_000])
+        );
+        assert_eq!(rates_of(&stands, own_way((1280, 800), false), 90.0), None);
     }
 
     /// Two connectors that list the screen's mode, as two screens of one model do, give no

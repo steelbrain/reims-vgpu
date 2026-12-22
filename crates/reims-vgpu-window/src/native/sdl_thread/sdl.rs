@@ -671,15 +671,37 @@ pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
 
 /// `screen`, where SDL lists no rate of it but its own, as on Wayland, with the rates its DRM
 /// connector lists at its size, where one connector is plainly its
-/// (`super::super::linux::connector_rates`); else `screen` as SDL lists it.
+/// (`super::super::linux::connector_rates`), its size there turned back where the screen is turned
+/// ([`is_turned`]); else `screen` as SDL lists it.
 #[cfg(target_os = "linux")]
 fn with_connector_rates(mut screen: screens::HostScreen) -> screens::HostScreen {
+    let id = SDL_DisplayID(screen.id);
+    // SAFETY: SDL's video runs on this thread; both read what SDL keeps of the display.
+    let turned = unsafe {
+        is_turned(
+            SDL_GetNaturalDisplayOrientation(id),
+            SDL_GetCurrentDisplayOrientation(id),
+        )
+    };
     if screen.rates_hz.len() <= 1
-        && let Some(rates) = super::super::connector_rates(screen.pixels, screen.refresh_hz)
+        && let Some(rates) = super::super::connector_rates(screen.pixels, turned, screen.refresh_hz)
     {
         screen.rates_hz = rates;
     }
     screen
+}
+
+/// Whether a screen whose own orientation is `natural` is turned a quarter to `now`, either way: one
+/// lies and the other stands. Its size is then its connector's modes' the other way round, as the
+/// compositor turns the picture and not the mode. False where SDL knows neither.
+#[cfg(target_os = "linux")]
+fn is_turned(natural: SDL_DisplayOrientation, now: SDL_DisplayOrientation) -> bool {
+    let stands = |orientation| match orientation {
+        SDL_ORIENTATION_LANDSCAPE | SDL_ORIENTATION_LANDSCAPE_FLIPPED => Some(false),
+        SDL_ORIENTATION_PORTRAIT | SDL_ORIENTATION_PORTRAIT_FLIPPED => Some(true),
+        _ => None,
+    };
+    matches!((stands(natural), stands(now)), (Some(natural), Some(now)) if natural != now)
 }
 
 /// After the person's resize to `size` from position `was` (SDL's sizes), makes the window the
@@ -1524,6 +1546,31 @@ pub(crate) fn destroy(shell: Shell) {
 mod tests {
     use super::input::ToHost;
     use super::*;
+
+    /// A screen turned a quarter either way is turned, a panel that lies and one that stands alike;
+    /// one the right way up, turned half round or of no known orientation is not
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_screen_is_turned_where_it_lies_and_its_panel_stands_or_the_other_way() {
+        let lies = [SDL_ORIENTATION_LANDSCAPE, SDL_ORIENTATION_LANDSCAPE_FLIPPED];
+        let stands = [SDL_ORIENTATION_PORTRAIT, SDL_ORIENTATION_PORTRAIT_FLIPPED];
+        for a in lies {
+            for b in stands {
+                assert!(is_turned(a, b) && is_turned(b, a), "{} {}", a.0, b.0);
+            }
+        }
+        for same in [lies, stands] {
+            assert!(!is_turned(same[0], same[0]) && !is_turned(same[0], same[1]));
+        }
+        assert!(!is_turned(
+            SDL_ORIENTATION_UNKNOWN,
+            SDL_ORIENTATION_PORTRAIT
+        ));
+        assert!(!is_turned(
+            SDL_ORIENTATION_LANDSCAPE,
+            SDL_ORIENTATION_UNKNOWN
+        ));
+    }
     use crate::keys::KeyEvent;
 
     /// The guest pixel of a Windows pointer SDL reports at `point`, over `image` showing `mode`.

@@ -885,11 +885,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   no new probe, and the one connected connector that lists the screen's size
   within 0.5 Hz of its rate is the screen's. At a fractional scale the size
   is the screen's own, not its whole points at the scale (2560 × 1441 for a
-  2560 × 1440 screen at 1.5). Where none does, two do (two
+  2560 × 1440 screen at 1.5), and on a screen turned a quarter it is the
+  connector's the other way round. Where none does, two do (two
   screens of one model at one mode), or a card cannot be opened or read, the
   guest is offered the screen's rate alone.
   `test: native::linux::connectors::a_screen_takes_the_rates_of_the_one_connector_listing_its_mode`,
   `test: native::linux::connectors::two_connectors_listing_the_mode_or_none_give_no_rates`,
+  `test: native::linux::connectors::a_turned_screen_takes_its_connector_s_rates`,
+  `test: native::sdl_thread::sdl::a_screen_is_turned_where_it_lies_and_its_panel_stands_or_the_other_way`,
   `test: native::sdl_thread::ui::a_scaled_screen_is_the_size_of_its_own_mode`,
   `test: native::sdl_thread::ui::a_screen_whose_own_mode_sdl_does_not_list_is_its_current_mode_s_size`,
   `manual` (a borderless boot on Wayland on a screen of two rates, at a
