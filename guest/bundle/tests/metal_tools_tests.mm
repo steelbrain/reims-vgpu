@@ -535,8 +535,10 @@ void runObjects(id<MTLDevice> device, NSString *shaders)
 	                                         deallocator:^(void *bytes, NSUInteger) { std::free(bytes); }];
 	CHECK(own != nil);
 #if defined(__arm64__)
-	// The x86-64 device makes none, as the x86 Macs do, and the validation layer ends the process
-	// at the ask there.
+	// The x86-64 device makes none, as the x86 Macs do. The validation layer ends the process at
+	// the ask on a device of no Apple family, which the arm64 device is too.
+	if (getenv("MTL_DEBUG_LAYER") != nullptr)
+		return;
 	if (@available(macOS 15, *)) {
 		id<MTLResidencySet> set = [device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new]
 		                                                          error:&error];
