@@ -627,8 +627,8 @@ private:
 	RgfxRoom scanoutRoom() const;
 	UInt64 scanoutLimit() const;
 	// The memory of the `length` bytes of a scanout room at region offset `offset`: BAR 2's, or
-	// BAR 5's from RGFX_SCANOUTS_OFFSET (rgfxDisplayRoom); and a kernel mapping of them,
-	// write-back. Null where the framebuffer has no such memory.
+	// BAR 5's from RGFX_SCANOUTS_OFFSET (rgfxDisplayRoom), as a descriptor made for the caller;
+	// and a kernel mapping of them, write-back. Null where the framebuffer has no such memory.
 	IODeviceMemory *roomMemory(UInt64 offset, UInt64 length) const;
 	IOMemoryMap *mapRoom(UInt64 offset, UInt64 length) const;
 	IOReturn setScanout(const Mode &mode);

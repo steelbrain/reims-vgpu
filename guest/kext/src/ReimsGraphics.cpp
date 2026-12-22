@@ -1805,13 +1805,27 @@ RgfxRoom ReimsGraphics::scanoutRoom() const
 	                       displayConnectTaken);
 }
 
+// The span of the scanout's room that IOFramebuffer is handed (getApertureRange, getVRAMRange), as a
+// descriptor of its own, made for each ask, and never a sub-range of the region or of BAR 5: a
+// sub-range's mappings are its parent's, on the parent's one VM object. IOFramebuffer maps the
+// aperture into the kernel write-combined at every mode change, and the room into its owner's
+// task the same way, while the kext and the processes map the region write-back. A mapping that
+// asks for another cache mode than its VM object has changes the object's, and the kernel first
+// waits there for every fault in flight on the object, holding IOKit's one lock over all memory
+// descriptors. A fault on device memory takes that lock too, so a process that touched a block
+// just mapped for it at the moment of a mode change never got its page, the mode change never
+// ended, and everything that maps memory waited behind the two: the guest froze (a macOS 15.8.2
+// guest, 95 s after its start; the kernel's threads read from its memory, the wait and the lock
+// from the public xnu source). An object made for the ask has no process's fault on it.
 IODeviceMemory *ReimsGraphics::roomMemory(UInt64 offset, UInt64 length) const
 {
-	if (offset >= RGFX_SCANOUTS_OFFSET)
-		return scanouts ? IODeviceMemory::withSubRange(scanouts, offset - RGFX_SCANOUTS_OFFSET,
-		                                               length)
-		                : nullptr;
-	return region ? IODeviceMemory::withSubRange(region, offset, length) : nullptr;
+	const bool tail = offset >= RGFX_SCANOUTS_OFFSET;
+	IODeviceMemory *of = tail ? scanouts : region;
+	const UInt64 from = tail ? offset - RGFX_SCANOUTS_OFFSET : offset;
+	if (!of || !length || from > of->getLength() || length > of->getLength() - from)
+		return nullptr;
+	return IODeviceMemory::withRange(of->getPhysicalSegment(from, nullptr, kIOMemoryMapperNone),
+	                                 length);
 }
 
 IOMemoryMap *ReimsGraphics::mapRoom(UInt64 offset, UInt64 length) const
