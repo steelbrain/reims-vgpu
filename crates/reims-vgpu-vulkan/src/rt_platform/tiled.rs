@@ -103,6 +103,16 @@ impl Tiled {
     pub(super) fn modified(&self) {
         self.stale.store(true, Ordering::Release);
     }
+
+    /// Whether its next use takes level 0 from the buffer.
+    pub(super) fn is_stale(&self) -> bool {
+        self.stale.load(Ordering::Acquire)
+    }
+
+    /// Its level 0 holds what it is to show: a load gave it its contents back.
+    pub(super) fn given(&self) {
+        self.stale.store(false, Ordering::Release);
+    }
 }
 
 /// The bytes of one of `raw`'s blocks and its width and height in texels, from Metal's description

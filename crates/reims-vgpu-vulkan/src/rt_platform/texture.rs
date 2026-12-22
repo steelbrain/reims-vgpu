@@ -1670,6 +1670,50 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         u64::from(self.rt().descriptor().array_length)
     }
 
+    /// rt's `Texture::contents_info`. A tiled texture the platform takes itself holds nothing
+    /// where its next use takes its buffer's bytes (`super::tiled`), as one of rt's does.
+    fn contents(&self) -> Result<Contents, String> {
+        use rt::TextureContentsCause as Cause;
+        match self.rt().contents_info() {
+            Ok(Some(_)) if self.tiled().is_some_and(|tiled| tiled.is_stale()) => {
+                Ok(Contents::Nothing)
+            }
+            Ok(Some(info)) => Ok(Contents::Own(ContentsInfo {
+                form: info.form,
+                len: info.len,
+                pieces: info.pieces,
+                largest_piece: info.largest_piece,
+            })),
+            Ok(None) => Ok(Contents::Nothing),
+            Err(rt::Error::Refused(rt::Refusal::NoTextureContents {
+                cause: Cause::View | Cause::OverBuffer,
+            })) => Ok(Contents::Anothers),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn export_contents(&self, piece: u32, into: &mut [u8]) -> Result<u64, String> {
+        (self.rt().export_contents(piece, into)).map_err(|error| error.to_string())
+    }
+
+    fn import_contents(&self, info: &ContentsInfo, piece: u32, from: &[u8]) -> Result<(), String> {
+        let info = rt::TextureContentsInfo {
+            form: info.form,
+            len: info.len,
+            pieces: info.pieces,
+            largest_piece: info.largest_piece,
+        };
+        (self.rt().import_contents(&info, piece, from.into())).map_err(|error| error.to_string())?;
+        if let Some(tiled) = self.tiled() {
+            tiled.given();
+        }
+        Ok(())
+    }
+
+    fn import_nothing(&self) -> Result<(), String> {
+        (self.rt().import_nothing()).map_err(|error| error.to_string())
+    }
+
     fn depth(&self) -> u64 {
         u64::from(self.rt().descriptor().depth)
     }
