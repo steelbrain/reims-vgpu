@@ -166,7 +166,8 @@
 //! `REIMS_VGPU_REFUSED_AIR_DIR` ([`REFUSED_AIR_VAR`]) names a directory, each pipeline state the
 //! translator refused (`Error::Translation`), and each rt refused as reading what a draw or a
 //! dispatch does not supply yet (`Gap::RenderPipeline`, `Gap::KernelInput`, whose cause only the
-//! functions tell), has the metallib of each of its stages' functions
+//! functions tell), has the metallib of each of its stages' functions, and of each function they
+//! link (a stitched one's is the library Metal made while the guest ran),
 //! written into `air-<pid>` there, once per library, as `<its SHA-256's first 16 hex
 //! digits>.metallib`, and a line in `refused.txt` there naming the creator, each function (its
 //! library's file, its index and name) and the refusal, once per creator and functions
@@ -174,7 +175,8 @@
 //! `records.txt` there, once per record: its creator and refusal, then for each stage its
 //! function, whether it was made specialized, each function-constant value it was made with (its
 //! index, the name its function declares at that index, its type and its bytes in hex) and each
-//! constant it declares with no value, the same of each function it links, and each field of
+//! constant it declares with no value, the same of each function it links, under the list that
+//! names it and its place there, and each field of
 //! the descriptor rt was given, as rt's descriptor holds it. The lines give how many it kept.
 //! The bytes of each library refused at its create (`newLibraryWithData:error:`), which may be no
 //! metallib, are written there the same way, once, with a line naming their file, their length and
@@ -1998,8 +2000,8 @@ fn refused_air_dir() -> Option<&'static Path> {
 }
 
 /// rt refused the compute state of `d` by the creator `sel` with `error`: where
-/// [`REFUSED_AIR_VAR`] names a directory and [`air_kept_of`] the refusal, keeps its kernel's AIR
-/// and the state's record there (the module's docs).
+/// [`REFUSED_AIR_VAR`] names a directory and [`air_kept_of`] the refusal, keeps its kernel's AIR,
+/// that of the functions it links and the state's record there (the module's docs).
 pub fn keep_refused_compute(sel: &str, error: &rt::Error, d: &rt::ComputePipelineDescriptor) {
     keep_refused_air(sel, error, &[("kernel", Some(&d.kernel))], || {
         compute_fields(d)
@@ -2008,7 +2010,7 @@ pub fn keep_refused_compute(sel: &str, error: &rt::Error, d: &rt::ComputePipelin
 
 /// rt refused the render state of `d` by the creator `sel` with `error`: where
 /// [`REFUSED_AIR_VAR`] names a directory and [`air_kept_of`] the refusal, keeps its functions'
-/// AIR and the state's record there (the module's docs).
+/// AIR, that of the functions they link and the state's record there (the module's docs).
 pub fn keep_refused_render(sel: &str, error: &rt::Error, d: &rt::RenderPipelineDescriptor) {
     let stages = [
         ("vertex", Some(&d.vertex)),
@@ -2075,60 +2077,86 @@ fn keep_refused_air(
     let Some(dir) = refused_air_dir() else {
         return;
     };
-    let (functions, record) = refused_record(stages, fields);
-    let _ = keep_air_in(dir, sel, error, &functions, &record);
+    let refused = refused_record(stages, fields);
+    let _ = keep_air_in(dir, sel, error, &refused);
 }
 
-/// The functions of `stages`, by their role, whose AIR is kept, and the state's record's lines:
-/// each stage's, then `fields`'.
+/// What is kept of a refused state ([`refused_record`]).
+#[derive(Default)]
+struct RefusedState<'a> {
+    /// Its stages' functions, by their role, which its line names.
+    functions: Vec<&'a metal2vulkan::library::Function>,
+    /// The functions its stages link, each in its place among them.
+    linked: Vec<&'a metal2vulkan::library::Function>,
+    /// Its record's lines.
+    record: Vec<String>,
+}
+
+/// What is kept of the state of `stages`, by their role: their functions and those they link,
+/// whose AIR is kept, and the state's record's lines, each stage's, then `fields`'.
 fn refused_record<'a>(
     stages: &[(&str, Option<&'a rt::StageSource>)],
     fields: impl FnOnce() -> Vec<String>,
-) -> (Vec<&'a metal2vulkan::library::Function>, Vec<String>) {
-    let mut functions = Vec::new();
-    let mut record = Vec::new();
+) -> RefusedState<'a> {
+    let mut state = RefusedState::default();
     for &(role, stage) in stages {
         match stage {
             Some(rt::StageSource::Function(f)) => {
-                functions.push(&f.function);
-                stage_lines(&mut record, role, f);
+                state.functions.push(&f.function);
+                (state.linked).extend(linked_functions(f).into_iter().map(|(_, l)| &l.function));
+                stage_lines(&mut state.record, role, f);
             }
-            Some(_) => record.push(format!("{role}: a compiled function")),
-            None => record.push(format!("{role}: none")),
+            Some(_) => state.record.push(format!("{role}: a compiled function")),
+            None => state.record.push(format!("{role}: none")),
         }
     }
-    record.extend(fields());
-    (functions, record)
+    state.record.extend(fields());
+    state
 }
 
-/// [`keep_refused_air`] into `dir`, of the refusal `why` of the functions `functions` by `sel`,
-/// with the state's record `record`, its lines.
+/// The AIR of `f` into `dir`, where `kept` does not hold its file yet: its library's metallib,
+/// or its own module once its library is gone, whose file is the answer then.
+fn keep_function_in(
+    kept: &mut KeptAir,
+    dir: &Path,
+    f: &metal2vulkan::library::Function,
+) -> std::io::Result<Option<String>> {
+    let library = f.library();
+    let file = match &library {
+        Some(library) => air_file(library),
+        None => module_file(f),
+    };
+    if !kept.libraries.contains(&file) {
+        std::fs::create_dir_all(dir)?;
+        match &library {
+            Some(library) => std::fs::write(dir.join(&file), library.bytes())?,
+            None => std::fs::write(dir.join(&file), f.bitcode())?,
+        }
+        kept.libraries.insert(file.clone());
+    }
+    Ok(library.is_none().then_some(file))
+}
+
+/// [`keep_refused_air`] into `dir`, of the refusal `why` by `sel` of the state `state`.
 fn keep_air_in(
     dir: &Path,
     sel: &str,
     why: &dyn std::fmt::Display,
-    functions: &[&metal2vulkan::library::Function],
-    record: &[String],
+    state: &RefusedState<'_>,
 ) -> std::io::Result<()> {
     let mut kept = KEPT_AIR.lock();
     let mut named = Vec::new();
-    for f in functions {
-        let library = f.library();
-        let file = match &library {
-            Some(library) => air_file(library),
-            None => module_file(f),
-        };
-        if !kept.libraries.contains(&file) {
-            std::fs::create_dir_all(dir)?;
-            match &library {
-                Some(library) => std::fs::write(dir.join(&file), library.bytes())?,
-                None => std::fs::write(dir.join(&file), f.bitcode())?,
-            }
-            kept.libraries.insert(file.clone());
-        }
-        match library {
-            Some(_) => named.push(function_name(f)),
-            None => named.push(format!("{} (its module alone: {file})", function_name(f))),
+    for f in &state.functions {
+        let name = function_name(f);
+        named.push(match keep_function_in(&mut kept, dir, f)? {
+            Some(file) => format!("{name} (its module alone: {file})"),
+            None => name,
+        });
+    }
+    let mut record = state.record.clone();
+    for f in &state.linked {
+        if let Some(file) = keep_function_in(&mut kept, dir, f)? {
+            record.push(format!("{}: its module alone: {file}", function_name(f)));
         }
     }
     let key = format!("{sel}; {}", named.join(", "));
@@ -2224,25 +2252,31 @@ impl std::fmt::Display for FunctionName {
     }
 }
 
+/// The functions the stage of `f` links, each named by its list and its place there, from 0:
+/// `functions 0`, `private functions 3`, `group NAME 0`.
+fn linked_functions(f: &rt::FunctionDescriptor) -> Vec<(String, &rt::LinkedFunction)> {
+    let linked = &f.linked;
+    let groups = (linked.groups.iter()).map(|(name, fs)| (format!("group {name}"), fs));
+    let lists = [
+        ("functions".to_owned(), &linked.functions),
+        ("private functions".to_owned(), &linked.private_functions),
+        ("binary functions".to_owned(), &linked.binary_functions),
+    ];
+    (lists.into_iter().chain(groups))
+        .flat_map(|(list, fs)| {
+            (fs.iter().enumerate()).map(move |(place, l)| (format!("{list} {place}"), l))
+        })
+        .collect()
+}
+
 /// The record's lines of the stage `role` of `f`: its function, the constants it was made with,
 /// and the functions it links with theirs.
 fn stage_lines(out: &mut Vec<String>, role: &str, f: &rt::FunctionDescriptor) {
     let function = function_name(&f.function);
     out.push(format!("{role}: {function}; specialized {}", f.specialized));
     constant_lines(out, role, &f.function, &f.constants);
-    let linked = &f.linked;
-    let groups = (linked.groups.iter()).flat_map(|(name, fs)| fs.iter().map(move |l| (name, l)));
-    let kinds = [
-        ("functions", &linked.functions),
-        ("private functions", &linked.private_functions),
-        ("binary functions", &linked.binary_functions),
-    ];
-    let listed = kinds
-        .into_iter()
-        .flat_map(|(kind, fs)| fs.iter().map(move |l| (kind.to_owned(), l)));
-    let grouped = groups.map(|(name, l)| (format!("group {name}"), l));
-    for (kind, l) in listed.chain(grouped) {
-        let prefix = format!("{role} linked {kind}");
+    for (place, l) in linked_functions(f) {
+        let prefix = format!("{role} linked {place}");
         out.push(format!(
             "{prefix}: {}; specialized {}; specialized name {:?}; precompiled {}",
             function_name(&l.function),
@@ -4034,7 +4068,11 @@ mod tests {
         let f = library.function_at(0).expect("a function");
         let dir = std::env::temp_dir().join(format!("rvg-refused-air-{}", std::process::id()));
         for _ in 0..2 {
-            keep_air_in(&dir, "sel:", &"a refusal", &[&f, &f], &[]).expect("written");
+            let state = RefusedState {
+                functions: vec![&f, &f],
+                ..RefusedState::default()
+            };
+            keep_air_in(&dir, "sel:", &"a refusal", &state).expect("written");
         }
         let hash: String = (library.content_hash()[..8].iter())
             .map(|b| format!("{b:02x}"))
@@ -4106,8 +4144,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rvg-refused-record-{}", std::process::id()));
         for d in [&d, &d, &undefined] {
             let stages = [("kernel", Some(&d.kernel))];
-            let (functions, record) = refused_record(&stages, || compute_fields(d));
-            keep_air_in(&dir, "sel:", &"a refusal", &functions, &record).expect("written");
+            let state = refused_record(&stages, || compute_fields(d));
+            keep_air_in(&dir, "sel:", &"a refusal", &state).expect("written");
         }
         let records = std::fs::read_to_string(dir.join("records.txt")).expect("the records");
         std::fs::remove_dir_all(&dir).expect("removed");
@@ -4132,6 +4170,47 @@ mod tests {
         has("descriptor max_call_stack_depth: 3");
         has("descriptor max_total_threads_per_threadgroup: None");
         has(&format!("descriptor buffers: {:?}", d.buffers));
+    }
+
+    /// Of a refused state whose kernel links functions, the linked ones' library is kept as the
+    /// kernel's own is, and the record names each by its list and its place there: a stitched
+    /// function's library is made while the guest runs, so no other file has it.
+    #[test]
+    fn a_refused_states_linked_functions_are_kept_in_their_places() {
+        const TABLES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/visible_tables.metallib"));
+        let shaders = rt::Library::from_metallib(crate::gpu::shaders::METALLIB).expect("shaders");
+        let tables = rt::Library::from_metallib(TABLES).expect("the visible functions' library");
+        let kernel = shaders.function_at(0).expect("a function");
+        let visible = |name: &str| tables.function(name).expect("a visible function");
+        let (add1, mul2) = (visible("table_add1"), visible("table_mul2"));
+        let mut stage = rt::FunctionDescriptor::new(kernel.clone());
+        stage.linked.private_functions = vec![
+            rt::LinkedFunction::new(add1.clone()),
+            rt::LinkedFunction::new(mul2.clone()),
+        ];
+        let stage = rt::StageSource::Function(stage);
+
+        let dir = std::env::temp_dir().join(format!("rvg-refused-linked-{}", std::process::id()));
+        let state = refused_record(&[("kernel", Some(&stage))], Vec::new);
+        keep_air_in(&dir, "sel:", &"a refusal", &state).expect("written");
+        let kept = std::fs::read(dir.join(air_file(&tables))).expect("their library");
+        assert_eq!(kept, tables.bytes());
+        let lines = std::fs::read_to_string(dir.join("refused.txt")).expect("the lines");
+        let records = std::fs::read_to_string(dir.join("records.txt")).expect("the records");
+        std::fs::remove_dir_all(&dir).expect("removed");
+        // The state's line names its kernel alone.
+        let kernel = function_name(&kernel);
+        assert_eq!(lines, format!("sel:; {kernel}; refused: a refusal\n"));
+        for (place, f) in [&add1, &mul2].into_iter().enumerate() {
+            let line = format!(
+                "  kernel linked private functions {place}: {}; ",
+                function_name(f)
+            );
+            assert!(
+                records.lines().any(|l| l.starts_with(&line)),
+                "no {line:?} in {records}"
+            );
+        }
     }
 
     /// On the GPU the test holds, an import's record ([`imported`]) is kept while the no-copy
