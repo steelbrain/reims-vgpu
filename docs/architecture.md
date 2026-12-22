@@ -847,9 +847,9 @@ library routes it (`route_doorbell`; [graphics-kext/design.md](graphics-kext/des
 doorbells"): an `ioeventfd` matching the ring's id signals the eventfd the queue's thread polls. Meson finds the library as
 `dependency('reims-vgpu', method: 'pkg-config', static: true)`, the package `cargo xtask dist`
 writes (11.3), so `libreims_vgpu.a` is part of QEMU's binary. Under `-display none` the library
-opens the device's window; the console shows what the display shows, read back with
-`rvg_graphics_device_read_display` on a thread of the device's pool, and takes the guest's cursor
-from the cursor callbacks. [qemu.md](qemu.md), "The reims-graphics device", describes it, its
+opens the device's window; the console shows what the display shows, its surface the memory of a
+frame `rvg_graphics_device_display_frame_at` gave on a thread of the device's pool, and takes the
+guest's cursor from the cursor callbacks. [qemu.md](qemu.md), "The reims-graphics device", describes it, its
 configure lines (`make qemu`), the VM boot method and the results.
 
 ---

@@ -295,6 +295,29 @@ static void check_displays(void) {
             CHECK(pixels[0] == 0 && pixels[1] == 0 && pixels[2] == 0 && pixels[3] == 0xff);
             free(pixels);
         }
+        /* The same as a frame of the library's memory, then none while nothing changes. */
+        uint64_t count = 0;
+        RvgDisplayFrame *frame = NULL;
+        uint8_t *shown = NULL;
+        CHECK_STATUS(rvg_graphics_device_display_frame_at(d, display, &count, &frame, &shown,
+                                                          &width, &height),
+                     RVG_OK);
+        CHECK(count == 1 && frame != NULL && shown != NULL);
+        CHECK(width == 1920 && height == 1080);
+        if (shown) {
+            CHECK(shown[length - 4] == 0 && shown[length - 1] == 0xff);
+        }
+        RvgDisplayFrame *none = frame;
+        uint8_t *nothing = shown;
+        CHECK_STATUS(rvg_graphics_device_display_frame_at(d, display, &count, &none, &nothing,
+                                                          NULL, NULL),
+                     RVG_OK);
+        CHECK(count == 1 && none == NULL && nothing == NULL);
+        rvg_display_frame_release(none);
+        rvg_display_frame_release(frame);
+        CHECK_STATUS(rvg_graphics_device_display_frame_at(d, display, NULL, &none, &nothing, NULL,
+                                                          NULL),
+                     RVG_ERR_INVALID_ARGUMENT);
         RvgDisplayCoord at = rvg_graphics_device_cursor_position_at(d, display);
         CHECK(at.x == 0 && at.y == 0);
     }

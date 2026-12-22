@@ -48,9 +48,10 @@ pub use cursor::{
 };
 pub use error::Error;
 pub use graphics::{
-    GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GraphicsRouteDoorbellFn,
-    GraphicsRouteDoorbellPageFn, GraphicsVideo, GraphicsVideoSession, GuestArch, LET_GO_BOUND,
-    PlanePages, ScanoutWrittenFn, VideoDecode, VideoPlane, counts_rewrite_threads,
+    DisplayFrame, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn,
+    GraphicsRouteDoorbellFn, GraphicsRouteDoorbellPageFn, GraphicsVideo, GraphicsVideoSession,
+    GuestArch, LET_GO_BOUND, PlanePages, ScanoutWrittenFn, VideoDecode, VideoPlane,
+    counts_rewrite_threads,
 };
 pub use memory::{HostFile, MemoryFile, MemoryMap};
 pub use platform::ApiPlatform;

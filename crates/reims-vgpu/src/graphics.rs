@@ -52,7 +52,8 @@
 //!
 //! **The host reads what the display shows** ([`GraphicsDevice::read_display`], `read`): the
 //! window's draw, into a texture of the display's mode, read back once it has finished, with a
-//! window or without one; QEMU's console shows it, and its screendump saves it.
+//! window or without one; and as a frame in memory of its own, with no CPU copy
+//! ([`GraphicsDevice::display_frame_at`]), which QEMU's console shows and its screendump saves.
 //!
 //! Every public method runs as an entry ([`crate::entry`]).
 
@@ -179,6 +180,7 @@ use crate::graphics::decode::{
 use crate::graphics::device_info::device_info;
 use crate::graphics::fault_walk::HostObject;
 use crate::graphics::present::{Drawing, LetGo, PresentAnswers, PresentQueue};
+pub use crate::graphics::read::DisplayFrame;
 use crate::graphics::read::DisplayRead;
 use crate::graphics::slow_answers::{
     CloseFrees, CloseMarks, Freed, ReleaseMarks, Split, answering, writing_back,
@@ -1899,6 +1901,24 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         })
     }
 
+    /// What display `display` shows now, as a frame the host shows as it is (`read`'s module doc,
+    /// "A frame"): [`Self::read_display_at`]'s pixels, at the display's mode, in memory that stays
+    /// as it is until the host drops the frame, which it does before it releases the process's
+    /// last device. `has` is the count of the frame the host has ([`DisplayFrame::count`]), 0 for
+    /// none: `None`, with no use of the GPU, where the display still shows that one.
+    /// [`Error::InvalidArgument`] for a display at or past the device's count, and else as
+    /// [`Self::read_display_at`]. Waits as it does.
+    pub fn display_frame_at(
+        &self,
+        display: u32,
+        has: u64,
+    ) -> Result<Option<DisplayFrame<P>>, Error> {
+        entry::run(|_| {
+            let read = (self.reads.get(display as usize)).ok_or(Error::InvalidArgument)?;
+            read.frame(has, self.awaits.blocks.load(Ordering::SeqCst))
+        })
+    }
+
     /// How many displays the device has: 1 to `RGFX_DISPLAYS_MAX`
     /// ([`GraphicsConfig::display_count`]).
     pub fn display_count(&self) -> u32 {
@@ -3328,6 +3348,9 @@ pub(crate) struct Presented<P: Platform> {
     holds: Mutex<Vec<Weak<DisplayHold>>>,
     /// The surface's IOSurface ID, 0 for none.
     surface_id: AtomicU32,
+    /// How many times what it shows changed, the surface or the colour, which tells the host's
+    /// reads that the display shows something else ([`Self::changed`]).
+    changes: AtomicU64,
     /// The window while it is open: from its opening, at the device's start or its display's
     /// plug, to its display's unplug ([`GraphicsDevice::set_display_connected`]).
     window: Mutex<Option<Arc<Window>>>,
@@ -3373,6 +3396,7 @@ impl<P: Platform> Presented<P> {
             retired: Mutex::default(),
             holds: Mutex::default(),
             surface_id: AtomicU32::new(0),
+            changes: AtomicU64::new(0),
             window: Mutex::new(None),
             refused: AtomicBool::new(false),
             formats: Mutex::new(None),
@@ -3383,6 +3407,18 @@ impl<P: Platform> Presented<P> {
             copy_tickets: AtomicU64::new(0),
             copy_view: Mutex::new(Weak::new()),
         }
+    }
+
+    /// What the display shows changed: a present was shown, the colour was set, or a surface's
+    /// texture was let go of with no copy to show in its place. Told once the change is made, so a
+    /// read of the display (`read`'s module doc, "Which frame") that counted before it looks again.
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+
+    /// The count of the changes ([`Self::changed`]).
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
     }
 
     /// `texture`, over a surface whose present was taken, held for the display from now, with
@@ -3713,6 +3749,7 @@ impl<P: Platform> Presented<P> {
             );
         } else {
             let id = self.surface_id.swap(0, Ordering::AcqRel);
+            self.changed();
             log::info!(
                 target: "reims_vgpu::graphics",
                 "the display shows IOSurface 0 (was {id}; 0 is the scanout): its block was \
@@ -3794,6 +3831,7 @@ impl<P: Platform> Presented<P> {
             Shows::Kept => None,
             Shows::Surface(id, texture) => self.swap(id, texture),
         };
+        self.changed();
         // The texture shown before, where a release of its block waits for it, is handed over
         // once the display no longer shows it, and the window asked for a look: a plane that
         // still shows it takes it off at that look, whether or not the window draws (`direct`,
@@ -3888,6 +3926,7 @@ impl<P: Platform> Presented<P> {
             let mut shown = self.color.lock();
             *shown = (shown.0.wrapping_add(1), Arc::new(color));
         }
+        self.changed();
         let window = self.window.lock().clone();
         if let Some(window) = window {
             window.new_frame();
@@ -3910,6 +3949,7 @@ impl<P: Platform> Presented<P> {
         self.let_go_of_retired("the device's reset");
         let previous = self.surface_id.swap(0, Ordering::AcqRel);
         let shown = self.texture.lock().take();
+        self.changed();
         let (shown, hold) = shown.map(|s| ((s.texture, s.view), s.hold)).unzip();
         if let Err(refusal) =
             reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(shown))
@@ -3964,7 +4004,7 @@ impl<P: Platform> Presented<P> {
     }
 
     /// Whether the display shows a presented surface's texture in place of the scanout.
-    fn shows_surface(&self) -> bool {
+    pub(crate) fn shows_surface(&self) -> bool {
         self.texture.lock().is_some()
     }
 
@@ -7761,11 +7801,15 @@ const RAISE_THREADS: [&str; 11] = [
 /// pixels a point), and whether the window draws black while the guest shows nothing.
 #[derive(Debug, Default)]
 pub(crate) struct Shown {
-    /// The guest's scanout; `None` shows black.
+    /// The guest's scanout; `None` shows black. Set by [`Self::set_scanout`].
     pub(crate) scanout: Mutex<Option<Scanout>>,
     /// The display's panel is off (`SET_DISPLAY_POWER`, the guest's display asleep): the window
-    /// and the host's reads show black, whatever the scanout or the presented surface.
+    /// and the host's reads show black, whatever the scanout or the presented surface. Set by
+    /// [`Self::set_asleep`].
     pub(crate) asleep: AtomicBool,
+    /// How many times the scanout was set, or the panel went off or on, which tells the host's
+    /// reads that the display shows something else (`read`'s module doc, "Which frame").
+    changes: AtomicU64,
     /// The window's drawable, once drawn into.
     pub(crate) drawable: Mutex<Option<Drawable>>,
     /// A display after display 0, whose window draws black while the guest shows nothing on it
@@ -7779,6 +7823,24 @@ pub(crate) struct Shown {
 }
 
 impl Shown {
+    /// The guest set its scanout, or blanked it.
+    fn set_scanout(&self, scanout: Option<Scanout>) {
+        *self.scanout.lock() = scanout;
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+
+    /// The display's panel went off (`asleep`) or on.
+    fn set_asleep(&self, asleep: bool) {
+        self.asleep.store(asleep, Ordering::Release);
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+
+    /// The count of the changes ([`Self::set_scanout`], [`Self::set_asleep`]), each counted once
+    /// made.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
     /// Whether the display's panel is off.
     pub(crate) fn asleep(&self) -> bool {
         self.asleep.load(Ordering::Acquire)
@@ -8057,7 +8119,7 @@ impl Screen for HeadlessScreen {
     }
 
     fn scanout(&self, scanout: Option<Scanout>) {
-        *self.shown.scanout.lock() = scanout;
+        self.shown.set_scanout(scanout);
     }
 
     /// No window draws it: the host's reads read the scanout as they come, with no watch.
@@ -8073,7 +8135,7 @@ impl Screen for HeadlessScreen {
 
     /// The host's reads of the display show black while the panel is off.
     fn power(&self, on: bool) {
-        self.shown.asleep.store(!on, Ordering::Release);
+        self.shown.set_asleep(!on);
     }
 }
 
@@ -8525,7 +8587,7 @@ impl Screen for WindowScreen {
 
     /// The window takes the scanout's size as the guest's mode, and draws it.
     fn scanout(&self, scanout: Option<Scanout>) {
-        *self.shown.scanout.lock() = scanout;
+        self.shown.set_scanout(scanout);
         if let Some(s) = scanout {
             let mode = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
             self.window.guest_mode(mode(s.width), mode(s.height));
@@ -8580,7 +8642,7 @@ impl Screen for WindowScreen {
     /// The window shows black, and no guest cursor, while the panel is off, and what the guest
     /// shows again once it is on: a frame is drawn at each change.
     fn power(&self, on: bool) {
-        self.shown.asleep.store(!on, Ordering::Release);
+        self.shown.set_asleep(!on);
         let mut cursor = self.cursor.lock();
         cursor.asleep = !on;
         cursor.update(&self.window);

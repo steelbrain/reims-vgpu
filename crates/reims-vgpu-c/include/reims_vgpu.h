@@ -274,6 +274,10 @@
 // The Bluetooth device.
 typedef struct RvgBluetoothDevice RvgBluetoothDevice;
 
+// What a display showed at one moment, in memory the host shows and reads as it is
+// (rvg_graphics_device_display_frame_at).
+typedef struct RvgDisplayFrame RvgDisplayFrame;
+
 // The graphics device.
 typedef struct RvgGraphicsDevice RvgGraphicsDevice;
 
@@ -1448,6 +1452,51 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
                                               size_t dst_length,
                                               uint32_t *width,
                                               uint32_t *height);
+
+// What display `display` of the device shows now, as rvg_graphics_device_read_display_at reads
+// it, with no copy by the CPU: the GPU draws the display and copies it into memory of the
+// library's, which `*frame` holds. `*pixels` is that memory: `*height` rows of `*width * 4`
+// bytes, B, G, R and A in memory, the display's mode when it was read. The host reads it as it
+// reads its own and does not write it. It is one whole picture and stays as it is until the
+// host's rvg_display_frame_release of `*frame`: the device draws its next frame elsewhere, and a
+// reset, another mode, a loss of the GPU and the device's release leave it be. A host that
+// releases one frame as it shows the next has the device keep two frames' memory in all.
+//
+// `count` names the frame the host shows: on the call the count an earlier call gave for this
+// display, or 0 for none, and after RVG_OK the count of what the display shows now. Where that is
+// the host's frame still, `*count` is as it was, `*frame` and `*pixels` are NULL, `*width` and
+// `*height` are 0, and the GPU did nothing: no present was shown since, no colour, scanout,
+// panel or mode set, and the device was neither reset nor loaded. A display that shows the
+// guest's scanout, before the guest's first present, gives a new frame at each call, as the
+// guest writes it with no command.
+//
+// RVG_ERR_INVALID_ARGUMENT for a NULL `device`, `count`, `frame` or `pixels` and for a display at
+// or past the device's count; RVG_ERR_METAL where the platform refuses the draw, the copy or its
+// texture; RVG_ERR_GPU where the draw ended with an error. `*count` is then as it was, `*frame`
+// and `*pixels` are NULL, and `*width` and `*height` 0. Waits on the calling thread for the draw
+// on the GPU, and for no lock the device's callbacks may wait on. Reads and frames of one display
+// run one at a time. The guest sees nothing of it. On any thread. Calls back: never.
+//
+// # Safety
+// `device` is NULL or a live graphics device handle; `count`, `frame` and `pixels` are each NULL
+// or writable, and `count` readable; `width` and `height` are each NULL or writable.
+RvgStatus rvg_graphics_device_display_frame_at(RvgGraphicsDevice *device,
+                                               uint32_t display,
+                                               uint64_t *count,
+                                               RvgDisplayFrame **frame,
+                                               uint8_t **pixels,
+                                               uint32_t *width,
+                                               uint32_t *height);
+
+// Gives back a frame of rvg_graphics_device_display_frame_at, whose pixels the host reads no
+// more. A release of NULL does nothing. Before or after its device's release, but before
+// rvg_quiesce_for_exit, and before the release of the process's last device where that is to let
+// go of the GPU: a frame holds the GPU device. Waits for nothing. On any thread. Calls back:
+// never.
+//
+// # Safety
+// `frame` is NULL or a frame of rvg_graphics_device_display_frame_at not yet released.
+void rvg_display_frame_release(RvgDisplayFrame *frame);
 
 // Where the guest last put display `display`'s cursor's hot spot, in that display's pixels, as
 // rvg_graphics_device_cursor_position reads display 0's, which is this with `display` 0: (0, 0)

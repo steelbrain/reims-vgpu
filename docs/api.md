@@ -52,6 +52,7 @@ every call to the host are the device's, and a window's are the window's.
 | object | made by | released by | its end |
 |---|---|---|---|
 | `RvgGraphicsDevice` | `rvg_graphics_device_create` | `rvg_graphics_device_release` | its windows close and its threads end at its release, waited for by nothing but the release of the process's last device ("The process's exit"); its region stays mapped until both threads and the window's GPU work have let it go |
+| `RvgDisplayFrame` | `rvg_graphics_device_display_frame_at` | `rvg_display_frame_release` | its pixels' memory goes to the display's next frame, or is freed where the device is gone. It may outlive its device, but it holds the GPU device, so the host releases it before the release of the process's last graphics device, which waits for it as for that device's objects |
 | `RvgWirelessDevice` | `rvg_wireless_device_create` | `rvg_wireless_device_release` | it has no threads: the release ends it, and its table's `destroy` runs on the releasing thread before the release returns |
 | `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | the release lets its link to the arbiter go and waits for the link's thread, which ends at once, then runs its table's `destroy` on the releasing thread before it returns |
 
@@ -186,9 +187,9 @@ hot-unplug, and their RAM is a shared mapping, which KSM does not merge.
   ends ("Deaths"). Called inside `raise_interrupt`, they wait for none of that work, which may then
   write the guest's memory after they return, the one case without that wait: the raise's thread may
   hold those locks, and the work it raises for began before the reset and ends only once they
-  return. QEMU's `raise_interrupt` does neither. `rvg_graphics_device_read_display` and
-  `_read_display_at` wait for their own draw on the GPU, on a queue of its own, and one read of each
-  display runs at a time.
+  return. QEMU's `raise_interrupt` does neither. `rvg_graphics_device_read_display`,
+  `_read_display_at` and `_display_frame_at` wait for their own draw on the GPU, on a queue of its
+  own, and one of them runs at a time for each display.
 
 ### What may be called inside a callback
 
@@ -252,7 +253,7 @@ while a device lives, and logs a warning saying what still held it. A device cre
 let-go runs on a new GPU device, whose numbering starts again. QEMU releases its device as it quits,
 once the VM stopped for good (its `vm_shutdown`), with the BQL let go for the release alone; a VM
 whose shutdown action pauses it keeps its device to the exit, and so does a quit while a read of its
-display (`rvg_graphics_device_read_display`) still waits for its draw on the GPU 5 s into the
+display (`rvg_graphics_device_display_frame_at`) still waits for its draw on the GPU 5 s into the
 teardown.
 
 A host quiesces the library as its last call before it exits: `rvg_quiesce_for_exit`, on the thread
@@ -567,7 +568,7 @@ Objective-C.
 | the process's degradation counts | `rvg_write_counts` |
 | the Wi-Fi device | `RVG_WIRELESS_PCI_VENDOR_ID` 0x14e4, `RVG_WIRELESS_PCI_CLASS` 0x28000, `RVG_WIRELESS_PCI_BAR_REGISTERS` 0, `RVG_WIRELESS_REGISTERS_SIZE` 32 KiB, `RVG_WIRELESS_PCI_BAR_MEMORY` 2, `RVG_WIRELESS_MEMORY_SIZE` 4 MiB, `RVG_WIRELESS_CONFIG_WINDOW_A` 0x80 and `_B` 0x70, `RVG_WIRELESS_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3; `RvgWirelessDeviceConfig`, `RvgWirelessCallbacks` and its function types; `rvg_wireless_device_create`, `_release`, `_mmio_read`, `_mmio_write`, `_config_write`, `_reset`, `_write_counts` |
 | the Bluetooth device | `RVG_BLUETOOTH_PCI_VENDOR_ID` 0x8086, `_PCI_DEVICE_ID` 0x6a8, `_PCI_CLASS` 0x78000, `RVG_BLUETOOTH_CONFIG_METHOD_ARGC` 0xe8, `_ARGS` 0xec, `_RET` 0xf8, `_NAME` 0xfc and `_MAX_ARGS` 3, `RVG_BLUETOOTH_MAX_PENDING` 64 KiB; `RvgBluetoothDeviceConfig`, `RvgBluetoothCallbacks`, `RvgBluetoothBytesWaitingFn`; `rvg_bluetooth_device_create`, `_release`, `_write`, `_read`, `_pending`, `_config_write`, `_reset`, `_write_counts` |
-| the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected` |
+| the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgDisplayFrame`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_display_frame_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range`, `_scanouts`, `_scanouts_open`, `_set_display_connected`; `rvg_display_frame_release` |
 | its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
 
 ### Windows forms
@@ -644,7 +645,8 @@ Rust enum; the handle is a Rust struct cbindgen emits as opaque; the configs are
 - `GraphicsConfig`: `GraphicsCallbacks` (closures, `Arc<dyn Fn … + Send + Sync>`, each optional),
   an optional `WindowConfig`, the display count and the windows of displays 1 and up, an optional
   `MemoryMap` with its `MemoryFile`s, and the guest's `GuestArch` (`X86_64`, the default, or
-  `Arm64`); `GraphicsDevice::read_display_at` and `cursor_position_at` name a display, and
+  `Arm64`); `GraphicsDevice::read_display_at`, `display_frame_at` (whose `DisplayFrame` holds the
+  frame's memory) and `cursor_position_at` name a display, and
   `display_count` answers how many there are;
 - `Error`: `InvalidArgument`, `Metal`, `Gpu`, `HostResources`, the C API's statuses but
   `UNSUPPORTED`, which only the C layer's struct checks give;
@@ -674,6 +676,8 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_graphics_device_read_display` | never | its draw on the GPU |
 | `rvg_graphics_device_cursor_position` | never | nothing |
 | `rvg_graphics_device_read_display_at` | never | its draw on the GPU |
+| `rvg_graphics_device_display_frame_at` | never | its draw on the GPU; nothing where the display still shows the host's frame, but another read of that display under way |
+| `rvg_display_frame_release` | never | nothing |
 | `rvg_graphics_device_cursor_position_at` | never | nothing |
 | `rvg_graphics_device_pool_added` | never | nothing |
 | `rvg_graphics_device_pool_removed` | never | nothing |
@@ -764,9 +768,10 @@ context's table read and the decoder's lock (its device caches'), each within 30
 tries the claim and the decoder's locks. Besides the resets' above, the exception is
 `raise_interrupt` inside `rvg_graphics_device_mmio_write_taking`, on the calling thread: it must not
 wait for a lock the host holds while it calls that function. A control-ring download answered there
-raises with no lock of the library's held. `rvg_graphics_device_read_display` takes none of them
-either: the host may call it holding its lock, though QEMU calls it on a thread of its pool, so the
-GPU time is not spent under the BQL.
+raises with no lock of the library's held. `rvg_graphics_device_read_display` and
+`_display_frame_at` take none of them either: the host may call them holding its lock, though QEMU
+calls `_display_frame_at` on a thread of its pool, so the GPU time is not spent under the BQL. QEMU
+releases a frame under the BQL.
 
 ### The display thread
 

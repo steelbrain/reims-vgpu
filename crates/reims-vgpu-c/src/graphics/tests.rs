@@ -165,6 +165,21 @@ fn a_null_device_is_an_invalid_argument_where_a_status_answers() {
         let read =
             rvg_graphics_device_read_display_at(d, 1, dst.as_mut_ptr(), dst.len(), &mut w, &mut h);
         assert_eq!((read, w, h), (RVG_ERR_INVALID_ARGUMENT, 0, 0));
+        let (mut w, mut h, mut count) = (7, 7, 7);
+        let mut frame = std::ptr::dangling_mut();
+        let mut pixels = std::ptr::dangling_mut();
+        let shown = rvg_graphics_device_display_frame_at(
+            d,
+            0,
+            &mut count,
+            &mut frame,
+            &mut pixels,
+            &mut w,
+            &mut h,
+        );
+        assert_eq!((shown, w, h, count), (RVG_ERR_INVALID_ARGUMENT, 0, 0, 7));
+        assert!(frame.is_null() && pixels.is_null());
+        rvg_display_frame_release(frame);
     }
     assert_eq!(dst, [0; 16]);
 }

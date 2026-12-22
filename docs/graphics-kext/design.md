@@ -4463,7 +4463,7 @@ and lights as it is dimmed or on again. An arm64 guest has no display
 wrangler, and the arm64e framebuffer does not take `DISPLAY_POWER`, so its
 panel stays lit through the display's sleep. The host's panel follows, as a
 monitor's does: while it is off, the display's window and the host's reads of
-the display (`rvg_graphics_device_read_display`, QEMU's console) show black,
+the display (`rvg_graphics_device_display_frame_at`, QEMU's console) show black,
 and the host is told the guest's cursor does not show (`cursor_show`). Nothing
 else changes: the guest's scanout and presents are taken and answered as with
 the panel on, `VBLANK`s go on, and modes and the cursor's image stay, so the
@@ -4540,8 +4540,8 @@ after the kernel's message ring has wrapped: `ioreg -r -c ReimsGraphics -l |
 grep RgfxBootFramebuffer`. A boot with no GOP mode has an `Address` of 0.
 
 **QEMU's console.** `reims-graphics-pci`'s QEMU console carries the window's
-input, and shows what the display shows: at each of its updates the device reads
-the display back from the library (`rvg_graphics_device_read_display`), the
+input, and shows what the display shows: at each of its updates the device asks
+the library for the display's frame (`rvg_graphics_device_display_frame_at`), the
 scanout or the presented IOSurface through the display's colour, drawn as the
 window draws it into a texture of the display's mode, so QEMU's own displays and
 a QMP `screendump` see what the guest shows (docs/qemu.md, "The reims-graphics
@@ -4790,8 +4790,9 @@ the display. Which threads run the displays' refreshes is free (AGENTS.md,
 
 **QEMU.** `reims-graphics-pci` takes `displays`, 1 to 4 and 1 by default
 (realize refuses others), makes a graphic console per display
-(`qemu_graphic_console_create` with head i), fills console i with
-`rvg_graphics_device_read_display_at` and gives it display i's cursor, and
+(`qemu_graphic_console_create` with head i), shows the frames of
+`rvg_graphics_device_display_frame_at` for display i on console i and gives it
+display i's cursor, and
 under `-display none` has the library open a window per display whose input
 goes to console i. `resolution` is every window's first size, or a
 comma-separated list of each display's (`2560x1440,,1920x1080` on QEMU's
