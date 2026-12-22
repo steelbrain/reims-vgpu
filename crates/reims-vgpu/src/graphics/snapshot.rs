@@ -19,8 +19,8 @@ use std::collections::HashSet;
 
 use reims_vgpu_graphics::snapshot::DeviceSnapshot;
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_OBJECT_DESTROY, RGFX_SURFACE_PAGES_PRIVATE, RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout,
-    RgfxTextureDescriptor,
+    RGFX_CMD_OBJECT_DESTROY, RGFX_SURFACE_PAGES_PRIVATE, RgfxPageRun, RgfxSurfacePages,
+    RgfxSurfacePagesLayout, RgfxTextureDescriptor,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::made_again::{ImportCapture, Number};
@@ -474,12 +474,19 @@ impl VgpuSnapshot {
         let mut held = (contents)
             .chain(self.object_blocks.iter().map(|one| one.obj_id))
             .chain(self.dropped_commands.iter().map(|one| one.obj_id))
-            .chain(self.shares.iter().flat_map(|s| &s.holders).map(|h| h.obj_id))
+            .chain(
+                self.shares
+                    .iter()
+                    .flat_map(|s| &s.holders)
+                    .map(|h| h.obj_id),
+            )
             .chain(values.events.iter().map(|&(id, _)| id))
             .chain(values.shared_events.iter().map(|&(id, _)| id))
             .chain(values.buffers.iter().map(|&(id, _)| id));
         match held.find(|id| !made.contains(id)) {
-            Some(id) => Err(format!("no object {id:#x}, whose contents or value it holds")),
+            Some(id) => Err(format!(
+                "no object {id:#x}, whose contents or value it holds"
+            )),
             None => Ok(()),
         }
     }

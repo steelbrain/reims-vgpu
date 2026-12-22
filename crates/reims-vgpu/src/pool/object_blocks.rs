@@ -215,7 +215,9 @@ mod tests {
     fn a_block_taken_again_is_its_object_s() {
         let source = Arc::new(Source::default());
         let blocks = ObjectBlocks::new(Arc::clone(&source) as Arc<dyn BlockSource>);
-        blocks.take_again(None, &[saved(7, 0x50_0000)], &[]).unwrap();
+        blocks
+            .take_again(None, &[saved(7, 0x50_0000)], &[])
+            .unwrap();
         assert!(blocks.any_owed());
         let other = blocks.take(8, MemoryClass::Private, 64).unwrap();
         assert_eq!(other.gpu_address(), 0x10_0000);

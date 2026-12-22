@@ -5033,10 +5033,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     .map(|event| self.decoder().replay_shared_event(obj_id, event))
                     .ok_or_else(|| NotMade::from("no such shared event".to_owned()))
             }
-            snapshot::Replay::SharedTexture { at, resource_id } => {
-                (self.decoder().shared_texture_again(obj_id, *at, *resource_id))
-                    .map_err(NotMade::from)
-            }
+            snapshot::Replay::SharedTexture { at, resource_id } => (self
+                .decoder()
+                .shared_texture_again(obj_id, *at, *resource_id))
+            .map_err(NotMade::from),
             snapshot::Replay::Refused { kind, memory } => {
                 self.decoder().replay_refused(obj_id, *kind, *memory);
                 Ok(())

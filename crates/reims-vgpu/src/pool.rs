@@ -481,11 +481,7 @@ pub trait BlockSource: Send + Sync {
     /// Takes the zeros [`Self::command_zeros`] answered on a source of `identity`
     /// ([`ReplayIdentity::bytes`]) again at their address, ahead of the first indirect command
     /// buffer.
-    fn replay_command_zeros(
-        &self,
-        _cap: BlockCapture,
-        _identity: &[u8],
-    ) -> Result<(), BlockError> {
+    fn replay_command_zeros(&self, _cap: BlockCapture, _identity: &[u8]) -> Result<(), BlockError> {
         Err(BlockError::Replay)
     }
 

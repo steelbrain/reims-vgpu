@@ -171,7 +171,8 @@ pub(super) fn length(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Optio
     if desc.resource_index.is_some() {
         return None;
     }
-    let taken = (device.rt()).indirect_command_buffer_size_and_align(&described(desc), count(max_count));
+    let taken =
+        (device.rt()).indirect_command_buffer_size_and_align(&described(desc), count(max_count));
     taken.ok().map(|taken| taken.size)
 }
 

@@ -50,11 +50,11 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use zerocopy::FromBytes;
 
 use super::refused::Cause;
-use crate::pool::MemoryClass;
 use super::{
     DecodeError, Entry, GraphicsDecoder, ObjHandle, op_fault, read, refused, refused_raise,
     refusing,
 };
+use crate::pool::MemoryClass;
 use reims_vgpu_vulkan::core::raise::refusals;
 
 /// The platform's descriptor of an `ICB_CREATE`: every field the guest's descriptor answered.

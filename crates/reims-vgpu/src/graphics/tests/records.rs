@@ -11,6 +11,7 @@ use crate::pool::{
 use decode::record::Holds;
 use decode::refused::Cause;
 use reims_vgpu_vulkan::core::platform::made_again;
+use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::testkit::GuestRam;
 use reims_vgpu_vulkan::core::testkit::impls::resource::CONTENTS_PIECE;
 
@@ -111,7 +112,10 @@ impl BlockSource for Blocks {
     }
 
     fn replay_command_zeros(&self, cap: BlockCapture, _identity: &[u8]) -> Result<(), BlockError> {
-        assert!(self.bytes.lock().is_empty(), "ahead of every object's block");
+        assert!(
+            self.bytes.lock().is_empty(),
+            "ahead of every object's block"
+        );
         *self.zeros.lock() = Some(cap.gpu_address);
         Ok(())
     }
@@ -1613,7 +1617,8 @@ impl Churn {
             }
             8 | 9 => {
                 if !self.private.is_empty() {
-                    let block = self.private[self.pick(self.private.len() as u64) as usize];
+                    let n = self.pick(self.private.len() as u64) as usize;
+                    let block = self.private[n];
                     let at = block + 0x4000 * self.pick(4);
                     let id = self.free(&[]);
                     if self.pick(2) == 0 {

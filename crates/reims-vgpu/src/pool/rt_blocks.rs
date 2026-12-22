@@ -239,13 +239,14 @@ impl BlockSource for RtBlocks {
             return Err(BlockError::Replay);
         }
         let rt = self.device.rt();
-        let block = (rt.take_block_replayed(capture_of(cap), &rt.replay_identity())).map_err(|error| {
-            reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
-                "Device::take_block_replayed",
-                &error,
-            );
-            not_again(&error)
-        })?;
+        let block =
+            (rt.take_block_replayed(capture_of(cap), &rt.replay_identity())).map_err(|error| {
+                reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
+                    "Device::take_block_replayed",
+                    &error,
+                );
+                not_again(&error)
+            })?;
         if block.gpu_address != Some(cap.gpu_address) || block.len != cap.len {
             log::error!(
                 "pool: rt's replayed block is {} bytes at {:x?}, not {} at {:#x}: refused",

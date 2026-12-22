@@ -41,7 +41,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             let block = blocks.take(obj_id, class, length)?;
             Some(Arc::new(block))
         });
-        let place = block.as_ref().map(|block| Number::Place(block.gpu_address()));
+        let place = block
+            .as_ref()
+            .map(|block| Number::Place(block.gpu_address()));
         let made = made_again::with(place, make);
         (block, made)
     }
@@ -158,12 +160,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         for one in dropped {
             let context = self.context_state(context_of(one.obj_id));
             let marked = context.and_then(|context| {
-                context.with_live(one.obj_id, |entry| match (&entry.handle, &entry.icb_dropped) {
-                    (ObjHandle::Icb(_), Some(dropped)) => {
-                        dropped.drop_again(one.index, one.memory);
-                        true
+                context.with_live(one.obj_id, |entry| {
+                    match (&entry.handle, &entry.icb_dropped) {
+                        (ObjHandle::Icb(_), Some(dropped)) => {
+                            dropped.drop_again(one.index, one.memory);
+                            true
+                        }
+                        _ => false,
                     }
-                    _ => false,
                 })
             });
             if marked != Some(true) {

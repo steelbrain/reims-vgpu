@@ -105,7 +105,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
-use crate::pool::{BlockId, PoolLedger, PrivateBlocks};
+use crate::pool::{PoolLedger, PrivateBlocks};
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
@@ -17170,7 +17170,7 @@ lacks {part}"
     /// pin, as the testkit's platform keeps every pin.
     #[test]
     fn a_pin_names_a_private_block_only_to_the_block_s_holder() {
-        use crate::pool::{BlockError, BlockInfo, BlockSource, MemoryClass};
+        use crate::pool::{BlockError, BlockId, BlockInfo, BlockSource, MemoryClass};
         use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxHeapCreate};
         use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
         /// One Private block of 128 KiB at 2^40, number 7.

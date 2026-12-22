@@ -26,6 +26,7 @@ use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 
 use super::{DecodeError, GraphicsDecoder, ObjHandle, read};
+use crate::pool::MemoryClass;
 
 /// The byte offset of a `FUNCTION_HANDLE_CREATE`'s function record.
 const FUNCTION_AT: u32 = std::mem::offset_of!(RgfxFunctionHandleCreate, function) as u32;
