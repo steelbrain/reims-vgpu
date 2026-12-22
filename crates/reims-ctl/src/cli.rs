@@ -89,10 +89,10 @@ pub enum Cmd {
         #[arg(long = "env")]
         env: Vec<String>,
         /// Boot a suspended VM fresh, which loses what was unsaved in its open apps
-        #[arg(long, hide = true)]
+        #[arg(long)]
         discard_suspended: bool,
         /// Do not ask before --discard-suspended
-        #[arg(long, short, hide = true, requires = "discard_suspended")]
+        #[arg(long, short, requires = "discard_suspended")]
         yes: bool,
     },
     /// Save a running VM to disk as it is, its open apps with it, and end it: `reims-ctl start`
@@ -100,7 +100,6 @@ pub enum Cmd {
     ///
     /// Bring it back before you update this computer's graphics driver or its system: after an
     /// update it can only be booted fresh, and what was unsaved in its open apps is lost.
-    #[command(hide = true)]
     Suspend { name: String },
     /// Shut a VM down; if the guest has not shut down when the timeout ends, power it off
     #[command(after_help = STOP_HELP)]

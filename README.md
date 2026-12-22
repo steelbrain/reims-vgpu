@@ -182,6 +182,7 @@ the host's count.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run
+reims-ctl suspend mac           # save it to disk with its open apps and end it; start brings it back
 reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
 reims-ctl command mac           # a shell script that starts it as start does, with the QEMU command it runs
@@ -192,6 +193,14 @@ reims-ctl update --channel development   # switch to the development branch firs
 
 `reims-ctl help` lists every command; every option takes `--name value` or `--name=value`. A running
 VM keeps the QEMU it started with across an update.
+
+`reims-ctl suspend` writes a running x86-64 VM's memory to its directory, readable by you alone, and
+ends it. The next `reims-ctl start` brings it back as it was, its open apps and unsaved documents
+with it. It works on Linux with an AMD GPU; where it can't save a VM it says why, and the VM runs on.
+The saved state comes back only on the same graphics card and driver, so start the VM again before
+you update this computer's graphics driver. If it's too late for that, `reims-ctl start mac
+--discard-suspended` boots the VM fresh, and what was unsaved in its open apps is lost. An update of
+reims-vgpu doesn't matter: the VM keeps the version it was suspended with until its next boot.
 
 ### The window takes your keyboard shortcuts
 
