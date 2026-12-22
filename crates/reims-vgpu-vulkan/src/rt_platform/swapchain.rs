@@ -27,16 +27,19 @@
 //! last line's. Which mode a window presents with depends on what its surface offers, and no
 //! other line says it.
 //!
-//! **Each frame, in rt's order.** The take of an image with a fence, the fence waited for; then
-//! `drawable_acquired`, rt's part of `nextDrawable`, which moves the image to its home layout in
-//! the upload of rt's next submission; the display's encoders into the image's texture;
+//! **Each frame, in rt's order.** The take of an image with a fence ([`RtSwapchain::acquire_deferred`],
+//! or with its wait in [`RtSwapchain::acquire`]); the display's encoders into the image's texture;
+//! the fence waited for and `drawable_acquired`, rt's part of `nextDrawable`, which moves the
+//! image to its home layout in the upload of rt's next submission ([`RtSwapchain::wait_ready`]);
 //! `present_drawable` with the image's binary semaphore ([`RtSwapchain::encode_ready`]), before
 //! the commit; the commit; `wait_until_scheduled`; and, where the command buffer did not end
 //! without running, `vkQueuePresentKHR` on rt's presenting queue (`Device::with_present_queue`),
-//! waiting on the semaphore ([`RtSwapchain::present`]). A command buffer that ends without running
+//! waiting on the semaphore ([`RtSwapchain::present`]). Waiting on the fence right before
+//! `encode_ready` and the commit lets CPU encoding overlap the fence wait while keeping the
+//! guest's one `VkQueue` isolated from the compositor. A command buffer that ends without running
 //! signals nothing: nothing is presented, and the swapchain is made again (rt's guide, "Known gaps
-//! of presenting"). An image taken for a frame that then encodes nothing stays taken, its
-//! `drawable_acquired` made, for the next draw.
+//! of presenting"). An image taken for a frame that then encodes nothing stays taken (pending its
+//! fence, or held with its `drawable_acquired` made) for the next draw.
 //!
 //! **The presenting queue** is the one queue rt submits all its work on, on every device, under
 //! the lock every submission of rt's takes: a present holds rt's submissions while it runs, and
@@ -511,6 +514,19 @@ impl RtSwapchain {
     /// its size is another. [`Acquired::Lost`], with no call made, once rt's device is known lost
     /// (the module doc, "A lost device").
     pub fn acquire(&mut self, size: (u64, u64)) -> Acquired {
+        match self.acquire_deferred(size) {
+            Acquired::Image(frame) => self.wait_ready(frame),
+            other => other,
+        }
+    }
+
+    /// Takes the next image for a frame of `size` pixels without waiting on its acquire fence
+    /// yet, so the caller can encode into [`RtSwapchain::texture`] while the compositor finishes
+    /// with the image, then call [`RtSwapchain::wait_ready`] before [`RtSwapchain::encode_ready`]
+    /// and commit (the module doc). Reuses an image already held or pending its fence from an
+    /// earlier draw; remakes the swapchain first where there is none, where it is stale, or where
+    /// its size changed.
+    pub fn acquire_deferred(&mut self, size: (u64, u64)) -> Acquired {
         if self.device_lost() {
             return self.lost_device();
         }
@@ -545,7 +561,7 @@ impl RtSwapchain {
             return Acquired::Image(Frame::at(index));
         }
         if let Some(index) = self.pending {
-            return self.wait_for(index);
+            return Acquired::Image(Frame::at(index));
         }
         let Some(chain) = &self.chain else {
             return Acquired::Failed;
@@ -595,7 +611,8 @@ impl RtSwapchain {
         match taken {
             Ok((index, suboptimal)) => {
                 self.stale |= suboptimal;
-                self.wait_for(index)
+                self.pending = Some(index);
+                Acquired::Image(Frame::at(index))
             }
             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Acquired::Retry,
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
@@ -614,6 +631,23 @@ impl RtSwapchain {
                 Acquired::Failed
             }
         }
+    }
+
+    /// Waits up to [`WAIT_NS`] for `frame`'s acquire fence and calls rt's `drawable_acquired`
+    /// where [`RtSwapchain::acquire_deferred`] left it pending; returns immediately where `frame`
+    /// is already held. Must be called before [`RtSwapchain::encode_ready`] and commit.
+    pub fn wait_ready(&mut self, frame: Frame) -> Acquired {
+        if self.device_lost() {
+            return self.lost_device();
+        }
+        let index = frame.index();
+        if self.held == Some(index) {
+            return Acquired::Image(frame);
+        }
+        if self.pending == Some(index) {
+            return self.wait_for(index);
+        }
+        Acquired::Failed
     }
 
     /// Whether rt's device is lost (the module doc, "A lost device"): the swapchain makes no
@@ -1912,6 +1946,80 @@ mod tests {
             .map(|(_, _, line)| line)
             .collect();
         assert!(!lost.is_empty(), "the loss is logged");
+        assert_eq!(refusals(), before);
+    }
+
+    /// Deferred fence wait: `acquire_deferred` returns a pending image before waiting on its
+    /// fence, encoding into its texture succeeds before `wait_ready`, `wait_ready` settles the
+    /// fence and runs `drawable_acquired` so `encode_ready` and `present` succeed, a repeated
+    /// `acquire_deferred` without `wait_ready` reuses the pending image, and dropping the
+    /// swapchain with an unwaited pending image settles its fence cleanly.
+    #[test]
+    fn a_deferred_acquire_encodes_before_waiting_for_its_fence_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let Some(surface) = headless_surface(&device) else {
+            return;
+        };
+        let before = refusals();
+        // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
+        let made = unsafe { RtSwapchain::new(&device, surface) };
+        let mut swapchain = made.expect("a swapchain over the headless surface");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let size = (64, 48);
+
+        let frame = (0..100)
+            .find_map(|_| match swapchain.acquire_deferred(size) {
+                Acquired::Image(frame) => Some(frame),
+                Acquired::Retry => None,
+                other => panic!("unexpected acquire_deferred answer: {other:?}"),
+            })
+            .expect("a deferred image");
+        assert_eq!(swapchain.pending, Some(frame.index()));
+        assert_eq!(swapchain.held, None);
+
+        // Encode before waiting on the acquire fence.
+        let command_buffer = {
+            let texture = swapchain.texture(frame).expect("the frame's drawable");
+            let cb = queue
+                .command_buffer(on)
+                .expect("never a raise")
+                .expect("a command buffer");
+            let mut pass = rt::RenderPassDescriptor::default();
+            let attachment = &mut pass.color_attachments[0];
+            attachment.texture = Some(texture.rt().clone());
+            attachment.load_action = rt::LoadAction::Clear;
+            cb.rt()
+                .render_command_encoder(&pass)
+                .expect("encode before wait_ready")
+                .end_encoding();
+            cb
+        };
+        assert!(matches!(swapchain.wait_ready(frame), Acquired::Image(f) if f == frame));
+        assert_eq!(swapchain.pending, None);
+        assert_eq!(swapchain.held, Some(frame.index()));
+        assert!(swapchain.encode_ready(frame, &command_buffer));
+        assert_eq!(command_buffer.commit(on), Ok(()));
+        assert!(swapchain.present(frame, &command_buffer));
+        assert_eq!(command_buffer.wait_until_completed(on), Ok(()));
+
+        // A second acquire_deferred without wait_ready reuses the same pending image, and Drop
+        // settles it without leaking or faulting.
+        let pending_first = (0..100)
+            .find_map(|_| match swapchain.acquire_deferred(size) {
+                Acquired::Image(frame) => Some(frame),
+                Acquired::Retry => None,
+                other => panic!("unexpected second acquire_deferred: {other:?}"),
+            })
+            .expect("a second deferred image");
+        let pending_again = match swapchain.acquire_deferred(size) {
+            Acquired::Image(frame) => frame,
+            other => panic!("expected reused pending frame, got {other:?}"),
+        };
+        assert_eq!(pending_first, pending_again);
+        assert_eq!(swapchain.pending, Some(pending_first.index()));
+        drop(swapchain);
         assert_eq!(refusals(), before);
     }
 

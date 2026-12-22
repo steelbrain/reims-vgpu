@@ -241,20 +241,31 @@ impl Presenter for RtPresenter {
                     return Drawn::Presented;
                 }
             }
-            let frame = match self.swapchain.acquire(drawable) {
+            let frame = match self.swapchain.acquire_deferred(drawable) {
                 Acquired::Image(frame) => frame,
                 Acquired::Retry => return Drawn::Retry,
                 // A take that ends answers Failed, or Lost where the device is lost.
                 Acquired::Failed => return Drawn::Ended,
                 Acquired::Lost => return Drawn::Lost,
             };
-            let Some(texture) = self.swapchain.texture(frame) else {
+            let encoded = {
+                let Some(texture) = self.swapchain.texture(frame) else {
+                    return Drawn::Nothing;
+                };
+                self.draw
+                    .scoped(|| self.draw.encode(texture, place, cursor, overlay))
+            };
+            let Some((command_buffer, presents)) = encoded else {
                 return Drawn::Nothing;
             };
+            match self.swapchain.wait_ready(frame) {
+                Acquired::Image(_) => {}
+                Acquired::Retry => return Drawn::Retry,
+                Acquired::Failed => return Drawn::Ended,
+                Acquired::Lost => return Drawn::Lost,
+            }
             let swapchain = &self.swapchain;
             let committed = self.draw.scoped(|| {
-                let (command_buffer, presents) =
-                    self.draw.encode(texture, place, cursor, overlay)?;
                 let latest = presents.latest().0;
                 // A draw dropped here answers its presents at the next refresh.
                 if !swapchain.encode_ready(frame, &command_buffer) {
