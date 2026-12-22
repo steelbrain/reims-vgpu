@@ -285,7 +285,14 @@ write the format's two padding bits as zeros, the value Apple's documentation of
 where Metal's store on an M3 Max under macOS 27.0.1 writes ones (metal2vulkan's measurement): no
 read of the format sees the bits, but the texture's bytes (`getBytes:`, a blit into a buffer) hold
 0 there where Metal's hold 3 (`metal2vulkan-degrade-extended-range-documented-padding`; read from
-code). rt makes textures of four of the six formats, each the UNORM codes of its bits, which a
+code). Since metal2vulkan 3369f2f19a, the runtime takes a device without Vulkan's `dualSrcBlend`.
+There the function computes a `BGR10_XR` blend whose colour's destination factor is the source's
+colour or one minus it, over a read of the attachment, which the attachment feedback loop orders
+between draws alone; a device with neither the loop nor ordered attachment reads refuses that blend.
+Every other render pipeline state that needs a second output is refused on such a device
+(`Feature::DualSourceBlending`), where Metal makes it: one whose function writes `index(1)`, one
+with a `Source1` factor, and a source-over blend onto `ARGB8Unorm` or `BGRA10_XR` (read from code).
+rt makes textures of four of the six formats, each the UNORM codes of its bits, which a
 function maps to Metal's values: `BGR10_XR` and, since metal2vulkan 7fcd1dd00c, `BGR10_XR_sRGB` as
 `A2B10G10R10_UNORM` with red and blue exchanged in
 its views, the same bits as Metal's (since metal2vulkan 01eca0e4ce, where it was
