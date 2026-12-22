@@ -808,7 +808,6 @@ pub(super) fn render_refusal(
         | RenderCmd::SetDepthResolveTexture { texture, .. }
         | RenderCmd::SetStencilResolveTexture { texture, .. } => unbuilt_unless(texture.is_none()),
         RenderCmd::SetLineWidth { line_width } => unbuilt_unless(line_width == 1.0),
-        RenderCmd::SetTessellationFactorScale { scale } => unbuilt_unless(scale == 1.0),
         RenderCmd::SetPrimitiveRestartEnabled { enabled, .. }
         | RenderCmd::SetViewportTransformEnabled { enabled } => unbuilt_unless(enabled),
         RenderCmd::SetVertexAmplificationCount { view_mappings } => {

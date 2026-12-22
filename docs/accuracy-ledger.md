@@ -81,7 +81,6 @@ many times. The pieces, by code:
 | `rt-unbuilt-icb` | what of indirect command buffers rt does not build (`rt_platform/icb.rs`): commands the CPU encodes (`indirectRenderCommandAtIndex:`, `indirectComputeCommandAtIndex:`), nil; a CPU `resetWithRange:`, which resets nothing; a blit's copy between buffers (`copyIndirectCommandBuffer:...`), nothing encoded; a descriptor of a resource index, nil; and the reservation of their resource indices (type 5), nothing reserved. The buffers themselves, their GPU-encoded commands, executions and blit resets are rt's |
 | `rt-unbuilt-dynamic-library` | dynamic libraries (`newDynamicLibrary:error:`): nil |
 | `rt-unbuilt-resource-type` | a reservation of resource indices of a type other than 0, 1 and 5: nothing reserved |
-| `rt-unbuilt-tessellation-factor-scale` | a tessellation factor scale other than 1: patch draws read the factors unscaled |
 
 A call of a built piece that rt refuses (a limit, Metal's own refusal, a gap of rt's, a failed
 Vulkan call) answers the same way, counted under the error's kind, `rt-refused-<kind>`

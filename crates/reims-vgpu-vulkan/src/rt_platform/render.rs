@@ -86,8 +86,8 @@
 //!   which rt's pass keeps none of: `super::descriptor`); the object, mesh and tile functions'
 //!   buffers, textures, samplers and threadgroup memory, and the tile threadgroup memory length
 //!   (rt makes no state with such functions); and, each at Metal's default, a resolve texture of
-//!   nil, a line width of 1, primitive restart enabled, the viewport transform enabled, one vertex
-//!   amplification view and a tessellation factor scale of 1.
+//!   nil, a line width of 1, primitive restart enabled, the viewport transform enabled and one
+//!   vertex amplification view.
 //! - **The visibility result mode** is rt's: `Boolean` and `Counting` count the encoder's later
 //!   draws, to the next mode set, and rt's pass writes the count at the mode's offset of its
 //!   visibility result buffer as it ends; `Disabled`, at any offset, ends the count. Metal's
@@ -111,9 +111,7 @@
 //!   width other than 1, which is set nowhere, so the encoder's later lines draw 1 pixel wide: rt
 //!   keeps such a width but refuses each draw of lines under it (`Gap::Draw` of `LineWidth`),
 //!   which would draw them not at all. `tileWidth` and `tileHeight` answer 0, counted under
-//!   [`Unbuilt::RenderPass`]: rt's pass has no tiles. A tessellation factor scale other than 1
-//!   is counted under [`Unbuilt::TessellationFactorScale`]: rt has no call of it, and the
-//!   encoder's later patch draws read their factors unscaled.
+//!   [`Unbuilt::RenderPass`]: rt's pass has no tiles.
 //! - **Metal's refusals**, each encoding nothing, counted (`rt-refused-metal`): a draw with no
 //!   pipeline state set, or with nil set since; a value no Metal enumeration has (a primitive,
 //!   index or fill type, a cull mode, a winding, a depth clip mode, a store action, a visibility
@@ -628,10 +626,9 @@ impl RtRenderEncoder {
                 e.set_alpha_test_reference_value(reference_value);
             }
             RenderCmd::SetLineWidth { line_width } => unbuilt_unless(line_width == 1.0)?,
-            RenderCmd::SetTessellationFactorScale { scale } if scale != 1.0 => {
-                return Err(Stop::Unbuilt(Unbuilt::TessellationFactorScale));
+            RenderCmd::SetTessellationFactorScale { scale } => {
+                e.set_tessellation_factor_scale(scale);
             }
-            RenderCmd::SetTessellationFactorScale { .. } => {}
             RenderCmd::SetPrimitiveRestartEnabled { enabled, .. } => unbuilt_unless(enabled)?,
             RenderCmd::SetViewportTransformEnabled { enabled } => unbuilt_unless(enabled)?,
             RenderCmd::SetVertexAmplificationCount { view_mappings } => {
@@ -2965,8 +2962,6 @@ mod tests {
         let (unbuilt, pass_unbuilt) = (Unbuilt::RenderCommand.code(), Unbuilt::RenderPass.code());
         let (before, unbuilt_before, pass_before) =
             (counted(metal), counted(unbuilt), counted(pass_unbuilt));
-        let scale = Unbuilt::TessellationFactorScale.code();
-        let scale_before = counted(scale);
         let gap = RtRefusal::Gap.code();
         let gap_before = counted(gap);
         let commands = made();
@@ -3027,7 +3022,6 @@ mod tests {
                 stages: 2,
             },
             RenderCmd::SetTessellationFactorScale { scale: 2.0 },
-            RenderCmd::SetTessellationFactorScale { scale: 1.0 },
             RenderCmd::SetRenderPipelineState {
                 pipeline_state: None,
             },
@@ -3051,11 +3045,10 @@ mod tests {
         assert_eq!(counted(unbuilt), unbuilt_before + 1);
         assert_eq!(counted(gap), gap_before);
         assert_eq!(counted(pass_unbuilt), pass_before + 2);
-        assert_eq!(counted(scale), scale_before + 1);
         // Each command answers whether rt recorded it: refused where it stopped, each stop
         // counted above (the tile size's two are no commands'), recorded otherwise.
         let refused = answers.iter().filter(|a| !a.recorded()).count();
-        assert_eq!(refused, 9 + 1 + 1, "{answers:?}");
+        assert_eq!(refused, 9 + 1, "{answers:?}");
         let last = answers.len() - 1;
         assert_eq!(
             (answers[0], answers[1], answers[last - 1], answers[last]),
@@ -3611,6 +3604,99 @@ mod tests {
         }
         let [m, g, u, o] = before;
         assert_eq!([metal, gap, unbuilt, ours].map(counted), [m + n, g, u, o]);
+    }
+
+    /// A tessellation factor scale (`setTessellationFactorScale:`) multiplies the factors that the
+    /// encoder's later patch draws read through a state with `tessellationFactorScaleEnabled`:
+    /// factors of 1 under a scale of 4 draw what factors of 4 draw through a state without it. A
+    /// state without it reads no scale. A state with it draws nothing under a scale of 0, a
+    /// negative one or a NaN, nor before the encoder sets one, as Metal does (metal2vulkan's
+    /// measurement on an M3 Max). No call is counted as refused or unbuilt.
+    #[test]
+    fn a_tessellation_factor_scale_multiplies_the_factors_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let before = refusals();
+        let target = device.new_texture(
+            on,
+            &platform.texture_descriptor(&TextureDesc {
+                width: 16,
+                height: 16,
+                usage: 5,
+                ..TextureDesc::default()
+            }),
+        );
+        let target = target.expect("never a raise").expect("a render target");
+        // States of `render_tess_bump`, whose patch's edge from control point 0 to 1 sinks at the
+        // vertices a factor of 4 puts at its quarters, and has none there under a factor of 1.
+        let vertex = function(&device, BUMP, "render_tess_bump");
+        let facing = function(&device, BUMP, "render_tess_facing");
+        let state = |factor_scale_enabled: bool| {
+            let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&facing));
+            desc.colors = vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: 70,
+                    ..ColorAttachmentDesc::default()
+                },
+            )];
+            desc.tessellation = TessellationDesc {
+                factor_scale_enabled,
+                ..TessellationDesc::default()
+            };
+            let state = device.new_render_pipeline_state_full(&desc);
+            state.expect("a render state").expect("a render state")
+        };
+        let (scaled, plain) = (&state(true), &state(false));
+        // The edge along the target's middle, the third vertex at its top.
+        let points: Vec<u8> = [-1.0f32, 0.0, 1.0, 0.0, 0.0, 1.0]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        let points = &shared(&device, &points);
+        // Edge and inside factors as `half`s: 1 each, and 4 each.
+        let ones = &shared(&device, &words(&[0x3c00_3c00, 0x3c00_3c00]));
+        let fours = &shared(&device, &words(&[0x4400_4400, 0x4400_4400]));
+        let drawn = |state, factors, scale: Option<f32>| {
+            let draw = RenderCmd::DrawPatches {
+                number_of_patch_control_points: 3,
+                patch_start: 0,
+                patch_count: 1,
+                patch_index_buffer: None,
+                patch_index_buffer_offset: 0,
+                instance_count: 1,
+                base_instance: 0,
+            };
+            let mut cmds = patched(state, points, factors, draw);
+            if let Some(scale) = scale {
+                cmds.insert(0, RenderCmd::SetTessellationFactorScale { scale });
+            }
+            let made = queue.command_buffer(on).expect("never a raise");
+            let made = made.expect("a command buffer");
+            let cleared = pass_cleared(&target, 2, ClearColor::default());
+            assert_eq!(run(&made, &cleared, cmds), CommandBufferStatus::COMPLETED);
+            let mut texels = [0u8; 16 * 16 * 4];
+            target.read_pixels(&mut texels, 64);
+            texels
+        };
+        let nothing = [0u8; 16 * 16 * 4];
+        let (one, four) = (drawn(plain, ones, None), drawn(plain, fours, None));
+        assert!(one != nothing && four != nothing && one != four);
+        assert!(drawn(scaled, ones, Some(1.0)) == one, "a scale of 1");
+        assert!(drawn(scaled, ones, Some(4.0)) == four, "a scale of 4");
+        assert!(
+            drawn(plain, ones, Some(4.0)) == one,
+            "a state without the scale"
+        );
+        for scale in [None, Some(0.0), Some(-1.0), Some(f32::NAN)] {
+            assert!(
+                drawn(scaled, ones, scale) == nothing,
+                "a scale of {scale:?}"
+            );
+        }
+        assert_eq!(refusals(), before);
     }
 
     /// A pass of a render target array length of 2 from slice 0 of a 2D array texture of 2
