@@ -69,18 +69,20 @@
 //! the pool's lock only to pick and to mark a chunk, never for its write: no holder of the lock
 //! waits for its write, the take workers among them, nor does any of the Private blocks'
 //! ([`super::private_blocks`], whose ledger, lock and workers it shares nothing with). One take
-//! may: where a take's first fit holds bytes of the claimed chunk, its worker waits for the chunk's
-//! write and mark, the zeroer claiming no other chunk meanwhile, and then carves the first fit it
-//! finds then, counted with its wait, in all and at its longest ([`super::TAKE_CLAIM_WAITS_CODE`]):
-//! one chunk's write at most. Every block is a first fit over the carves at the moment it is
-//! carved, but not always where it would lie with no zeroer: the zeroer lets its claim go before
-//! it wakes the waiting take, and a later take, of the waiting take's context or another's,
-//! carried out between the claim's end and that wake carves that first fit at once, so the
-//! waiting take's block lies past it. A context's takes are still answered in its order, by its
-//! one worker. The device's release ends the zeroer once its chunk is written, and
-//! waits for it and for the take workers to let go of the pool ([`super::Threads`]). The guest
-//! writes no freed carve's bytes: the kext takes a block's mapping out of the process before its
-//! give, and the device frees it once the context's command buffers have finished.
+//! may: where a take's first fit holds bytes of the claimed chunk, its worker waits for the
+//! chunk's write and mark, the zeroer claiming no other chunk meanwhile, and then carves the first
+//! fit it finds then, counted with its wait, in all and at its longest
+//! ([`super::TAKE_CLAIM_WAITS_CODE`]): one chunk's write at most. Every block is a first fit over
+//! the carves at the moment it is carved, but not always where it would lie with no zeroer: a
+//! later take, of the waiting take's context or another's, may be carved in the waiting take's
+//! first fit before it, so the waiting take's block lies past it. A shorter one is, while the
+//! claim stands, where its own first fit lies clear of the chunk; and any that fits there is
+//! between the claim's end and the waiting take's wake, as the zeroer lets its claim go before it
+//! wakes that take. A context's takes are still answered in its order, by its one worker. The
+//! device's release ends the zeroer once its chunk is written, and waits for it and for the take
+//! workers to let go of the pool ([`super::Threads`]). The guest writes no freed carve's bytes:
+//! the kext takes a block's mapping out of the process before its give, and the device frees it
+//! once the context's command buffers have finished.
 //!
 //! The zeroer touches no memory the pool does not hold already: the blocks of its pieces alone,
 //! and of those the headroom's and the pieces the guest uses.
@@ -809,8 +811,9 @@ impl State {
 
     /// Where `len` bytes of a carve go, first fit: the live piece with room for them at the
     /// lowest address, and the lowest address in it where they overlap no carve. `Err(true)`
-    /// where they overlap the zeroer's claimed chunk, whose write the take waits for, so a carve
-    /// lies where it would with no zeroer; `Err(false)` where no piece has room.
+    /// where they overlap the zeroer's claimed chunk, whose write the take waits for, a later take
+    /// maybe carved there before it (the module doc, "Zeros ahead"); `Err(false)` where no piece
+    /// has room.
     fn spot(&self, len: u64) -> Result<(u64, u64), bool> {
         for (&start, p) in &self.pieces {
             if p.mapped != Mapped::Live || p.block.len < len {
