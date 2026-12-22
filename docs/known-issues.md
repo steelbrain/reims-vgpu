@@ -430,7 +430,8 @@ when your fingers lift, so scrolling stops with them. Windows coasts by itself, 
 that as more scrolling. On both, pages stop at their edge.
 
 On any host, swiping sideways scrolls sideways, but doesn't go back or forward in Safari or Chrome.
-Use their buttons, or Command-[ and Command-].
+Both ask macOS how far a swipe has come, and for the guest's scrolling device macOS doesn't follow
+the fingers as it does on a real trackpad. Use the browser's buttons, or Command-[ and Command-].
 
 ## Text your host composes doesn't reach the guest
 
