@@ -1153,6 +1153,52 @@ fn a_load_plugs_a_display_in_with_its_picture_and_its_window() {
     assert!(loader.window_of(1).is_none());
 }
 
+/// A load opens the window at the size the guest was last told, not at its config's: a window the
+/// person had resized keeps its size over a suspend, and the guest its mode
+#[test]
+fn a_load_opens_the_window_at_the_size_the_guest_was_told() {
+    let made = |loads_snapshot| {
+        let config = GraphicsConfig {
+            window: Some(WindowConfig::default()),
+            loads_snapshot,
+            ..GraphicsConfig::default()
+        };
+        GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap()
+    };
+    let saver = made(false);
+    *saver.plugs.slots[0].shown.drawable.lock() = Some(Drawable {
+        pixels: (1600, 900),
+        scale: 1.0,
+    });
+    ask_displays(&saver);
+    let told = || saver.device.export_snapshot().displays[0].told;
+    let start = std::time::Instant::now();
+    while told().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no answer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let bytes = saved(&saver).unwrap();
+
+    let loader = made(true);
+    assert!(loader.window_of(0).is_none(), "before the load");
+    // The host's part: BAR 2, of which this guest used the control rings.
+    // SAFETY: both regions are mapped while their devices live and are longer than the rings, and
+    // neither device touches them: one is idle, the other not loaded.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            saver.region_base(),
+            loader.region_base(),
+            RGFX_ALLOCATIONS_OFFSET as usize,
+        );
+    }
+    assert_eq!(loaded(&loader, &bytes), Ok(()));
+    let window = loader.window_of(0).expect("the load opens the window");
+    assert_eq!(window.offered(), Some((1600, 900)));
+    let mode = loader.plugs.slots[0].slot.screen().mode();
+    assert_eq!((mode.width, mode.height), (1600, 900));
+    assert_eq!(told().map(|m| (m.width, m.height)), Some((1600, 900)));
+}
+
 /// Blocks a load takes again at their addresses, each take in the platform's call log.
 struct Replays {
     log: reims_vgpu_vulkan::core::testkit::CallLog,

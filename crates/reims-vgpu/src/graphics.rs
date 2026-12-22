@@ -68,6 +68,7 @@ use parking_lot::{RawRwLock, RwLock};
 use reims_vgpu_graphics::clock::runtime;
 use reims_vgpu_graphics::ops::RgfxCommandBuffer;
 use reims_vgpu_graphics::region::Region;
+use reims_vgpu_graphics::snapshot::DisplaySnapshot;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_COMMAND_BUFFER,
     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
@@ -1940,7 +1941,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // the window's; an unplug tells the guest before the window closes.
             if connected {
                 log::info!(target: "reims_vgpu::graphics", "display {at}'s window opens at a plug");
-                self.open_window(at);
+                self.open_window(at, None);
             }
             (self.device.set_connected(display, connected)).map_err(|_| Error::InvalidArgument)?;
             if !connected {
@@ -1951,20 +1952,28 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// Opens display `at`'s window, where the device has windows, and gives the display's screen
-    /// to it, told what the guest last told the display ([`ScreenSlot::swap`]).
-    fn open_window(&self, at: usize) {
+    /// to it, told what the guest last told the display ([`ScreenSlot::swap`]). At a load, `told`
+    /// is the mode the guest was told of it before the save, the window's size then, which it opens
+    /// at in place of its config's: so the guest keeps its mode, and a window the person had
+    /// resized its size.
+    fn open_window(&self, at: usize, told: Option<Mode>) {
         let plugs = &self.plugs;
         let (Some(Some(config)), Some(display)) = (plugs.configs.get(at), plugs.slots.get(at))
         else {
             return;
         };
+        let mut config = config.clone();
+        if let Some(told) = told {
+            let side = |side: u32| u16::try_from(side).unwrap_or(u16::MAX);
+            config.mode = Some((side(told.width), side(told.height)));
+        }
         // The window's first mode is its config's until it draws.
         *display.shown.drawable.lock() = None;
         let (link, screen) = WindowScreen::open(
             &plugs.platform,
             &plugs.region,
             &plugs.presented[at],
-            config.clone(),
+            config,
             at.to_u64(),
             &display.shown,
         );
@@ -2050,13 +2059,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         if offset == u64::from(reims_vgpu_graphics::wire::RGFX_REG_DRIVER_FEATURES_EXT)
             && self.device.scanouts_open()
         {
-            self.open_plugged_windows("the guest's take of display changes");
+            self.open_plugged_windows("the guest's take of display changes", &[]);
         }
     }
 
     /// Opens the window of each display after display 0 that is plugged in and has none, as a plug
-    /// would, at `when`.
-    fn open_plugged_windows(&self, when: &str) {
+    /// would, at `when`: at a load, of the saved `displays` ([`Self::open_window`]).
+    fn open_plugged_windows(&self, when: &str, displays: &[DisplaySnapshot]) {
         let _one_at_a_time = self.plugs.lock.lock();
         for at in 1..self.reads.len() {
             let id = u32::try_from(at).unwrap_or(u32::MAX);
@@ -2067,14 +2076,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     target: "reims_vgpu::graphics",
                     "display {at}'s window opens at {when}"
                 );
-                self.open_window(at);
+                self.open_window(at, displays.get(at).and_then(|saved| saved.told));
             }
         }
     }
 
     /// Opens the windows a device made to load a snapshot did not open at its start
-    /// ([`GraphicsConfig::loads_snapshot`]).
-    fn open_awaited_windows(&self) {
+    /// ([`GraphicsConfig::loads_snapshot`]), of the saved `displays` ([`Self::open_window`]).
+    fn open_awaited_windows(&self, displays: &[DisplaySnapshot]) {
         if !self.awaits.made_to {
             return;
         }
@@ -2083,7 +2092,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         for at in 0..self.reads.len() {
             let open = self.windows.lock().get(at).is_some_and(Option::is_some);
             if opens_first(at, connectable) && !open {
-                self.open_window(at);
+                self.open_window(at, displays.get(at).and_then(|saved| saved.told));
             }
         }
     }
@@ -2681,11 +2690,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             self.device
                 .import_snapshot(&dev_snap)
                 .map_err(|_| Error::InvalidArgument)?;
-            self.open_awaited_windows();
+            self.open_awaited_windows(&dev_snap.displays);
             // A window of a display after display 0 opens at the guest's take or a later plug, each
             // of which uses BAR 5, and stays open across a reset.
             if dev_snap.scanouts_used {
-                self.open_plugged_windows("the VM's load");
+                self.open_plugged_windows("the VM's load", &dev_snap.displays);
             }
             control.decoder().import_id_chunks(&snap.id_chunks);
             control.replay_objects(&snap)?;
