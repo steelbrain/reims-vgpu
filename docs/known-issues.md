@@ -160,12 +160,14 @@ or has no player for them at all:
   common form: 4:2:0 colour at 8 or 10 bits. Other AV1 videos have no player in the guest. Your
   GPU's AV1 decoder doesn't decode 4:4:4 or 4:2:2, its 12-bit pictures would lose two bits on
   the way to the guest, and macOS in a virtual machine has no AV1 decoder of its own.
-- **HEVC encoding on Intel Mac guests, on some GPUs.** On a Linux host, an Intel Mac guest
-  encodes HEVC on your GPU if your GPU encodes HEVC at both 8 and 10 bits, at the sizes your GPU
-  encodes, and can encode a frame over again in its place. GPUs that encode through VA-API can;
-  NVIDIA GPUs can where their driver allows it. With any other GPU, the guest encodes HEVC in
-  software. Encoding doesn't use your GPU on Windows yet, whichever GPU you have, so the guest
-  encodes video in software there.
+- **HEVC encoding on Intel Mac guests, on some GPUs.** An Intel Mac guest encodes HEVC on your
+  GPU if your GPU encodes HEVC at both 8 and 10 bits, at the sizes your GPU encodes, and can
+  encode a frame over again in its place. On a Linux host, GPUs that encode through VA-API can.
+  On a Linux or a Windows host, NVIDIA GPUs can where their driver allows it. With any other GPU,
+  the guest encodes HEVC in software.
+- **Any encoding on a Windows host with an Intel or AMD GPU.** Only NVIDIA GPUs encode the
+  guest's video on Windows so far. With an Intel or AMD GPU there, the guest encodes H.264 and
+  HEVC in software, and your GPU still decodes them.
 - **HEVC at 4:2:2, 4:4:4 or 12 bits on Intel Mac guests.** macOS 26.7.2 would only take these
   from a GPU as 4:2:0 at 10 bits, which loses colour detail, so the guest keeps decoding them in
   software at full quality.
@@ -267,6 +269,35 @@ other hosts yet.
 macOS gets that 2 ms from its own driver for the VM's sound device, which reports the same figure
 whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we
 don't have yet. We don't know of a workaround.
+
+## With a VPN's DNS on, an online macOS install can fail to find Apple's servers
+
+In one report, on a Linux host where Tailscale manages the DNS settings, the online macOS
+installer stopped with "The recovery server could not be contacted.", and on later tries said that
+important content couldn't be downloaded. An offline install of macOS on the same host went
+through.
+
+A VM is on QEMU's own user networking. On a Linux host, that sends every name the VM looks up to
+one DNS server: the first IPv4 one listed in your host's `/etc/resolv.conf`. It never tries the
+others on the list. With Tailscale's DNS on, the first one is Tailscale's, `100.100.100.100`. We
+couldn't make the failure happen on our own hosts, so we don't know yet that the VPN's DNS is what
+causes it.
+
+If an online install fails this way, make the VM with the offline installer. Your host downloads
+all of macOS first, and the install then needs no network:
+
+```sh
+reims-ctl create mac --macos 26.6.2 --offline
+```
+
+Or turn the VPN's DNS off before you start the VM, and leave it off until macOS has finished
+downloading. With Tailscale:
+
+```sh
+sudo tailscale set --accept-dns=false   # and =true once macOS is installed
+```
+
+Nobody has told us yet whether that is enough.
 
 ## On a Windows host, deleting files in macOS doesn't make the VM's disk file smaller
 

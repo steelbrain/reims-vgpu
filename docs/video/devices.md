@@ -106,8 +106,8 @@ ring 0. The host lists a decoder for each H.264, HEVC or VP9 decode entry of the
 decodes AV1 ("AV1 on arm64 guests", below), and an encoder for each codec its arm encodes a
 profile of (`guest_encoders` in `graphics/vaapi.rs`, `graphics/nvidia.rs` and
 `graphics/videotoolbox.rs`). So on a Linux host an arm64 guest decodes H.264, HEVC and VP9 and
-encodes H.264 and HEVC Main and Main 10 in hardware; on a Windows host the
-VA-API arm decodes alone; on a Mac host it decodes and encodes H.264 and HEVC, as above. Its decoders
+encodes H.264 and HEVC Main and Main 10 in hardware, as it does through the NVIDIA arm on a
+Windows host, where the VA-API arm decodes alone; on a Mac host it decodes and encodes H.264 and HEVC, as above. Its decoders
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
 where the arm's own query lists a decoder of the stream at its size (`guest_declines`; "A stream
 outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below). The

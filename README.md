@@ -101,9 +101,11 @@ Studio. It installs `reims-ctl` into `%USERPROFILE%\.cargo\bin`. On an Intel Cor
 first install took about 20 minutes, and running it again about a minute, measured before the
 install also built QEMU for arm64 VMs and `reims-restore`. From a clone,
 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` does the same. Windows support is
-newer than Linux's. The guest's H.264 and HEVC video decodes on your GPU there through Mesa's VA-API
-driver for Direct3D 12, which the install adds from MSYS2. Encoding doesn't use your GPU on Windows
-yet, whichever GPU you have, so the guest encodes video in software there.
+newer than Linux's. On an NVIDIA GPU, the guest's H.264 and HEVC video decodes and encodes on the GPU
+there, through your NVIDIA driver; encoding needs driver 570 or later. Only contributors have tested
+that so far: our own Windows host has an Intel GPU. On an Intel or AMD GPU, that video decodes on the
+GPU through Mesa's VA-API driver for Direct3D 12, which the install adds from MSYS2, and the guest
+encodes video in software.
 
 Prebuilt archives are on the [releases page](https://github.com/steelbrain/reims-vgpu/releases),
 but building from source with `scripts/install-ctl.sh` is still the supported way to install.

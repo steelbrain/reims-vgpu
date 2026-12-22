@@ -180,8 +180,8 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
 
 ## Not built
 
-- **N1. Encode on Windows hosts.** The Windows arm opens with no encoder (`open_on_rt`, `encodes:
-  false`), because the runtime imports no shared Direct3D 12 texture to write an encoder's input
+- **N1. Encode on Windows hosts whose GPU is not NVIDIA's.** On an NVIDIA GPU NVENC encodes there
+  too. The VA-API arm opens with no encoder on Windows (`open_on_rt`, `encodes: false`), because the runtime imports no shared Direct3D 12 texture to write an encoder's input
   through. On the lab's Windows GPU there is also nothing to encode with: the UHD 630's `vaon12`
   lists no encoder entrypoint ([devices.md](devices.md), "Which hardware"; potluck job
   m3-max-78560). Its decoders, and so the Windows column's cells, are the same paragraph's.
