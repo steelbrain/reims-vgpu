@@ -1632,10 +1632,11 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 #endif
 }
 
-// On an x86-64 guest the x86-64 name, the kext's `model` there (rgfxMetalNameOf): "AMD - " and the
+// On an x86-64 guest the x86-64 name (rgfxMetalNameOf): "AMD - " and the
 // host's name without "Intel" and "NVIDIA", on every type of GPU: "AMD - GeForce RTX 3090",
 // "AMD - Iris(R) Xe Graphics (RPL-P)", and no prefix on a name that begins with the word AMD:
-// "AMD Radeon 780M Graphics (RADV PHOENIX)". On an arm64 guest the host's name.
+// "AMD Radeon 780M Graphics (RADV PHOENIX)". On an arm64 guest the host's name. The kext's
+// `model` on an x86-64 guest leaves the vendor words out instead (RgfxDeviceName.hpp).
 //
 // An odd behaviour, on either guest: code of Metal Performance Shaders gets another name, from
 // macOS 15 on (rgfxMpsNameOnRelease), the host's without "AMD", "Intel" and "NVIDIA" ("Radeon 780M

@@ -1,10 +1,11 @@
 // RgfxDeviceName: the GPU name the kext states to the guest, from the host's device name in the
 // device info (RgfxDeviceInfo's name_len and name, written at RGFX_DEVICE_INFO_OFFSET when the
 // device is made). On an arm64 guest it is the host's name whole. On an x86-64 guest it is the
-// x86-64 name (rgfxX86Name): "AMD - " and the host's name without the vendor words "Intel" and
-// "NVIDIA", on every host GPU, with no "AMD - " where that name begins with the word AMD itself.
-// The bundle's Metal device answers the same name as its `name`
-// on either guest (rgfxMetalNameOf, guest/bundle/src/RgfxCaps.hpp).
+// host's name without the vendor words "Intel", "NVIDIA" and "AMD" (rgfxDeviceModelX86):
+// "GeForce RTX 4060 Laptop GPU". The bundle's Metal device answers the host's name whole as its
+// `name` on an arm64 guest, and on an x86-64 guest the x86-64 name (rgfxX86Name): "AMD - " and
+// the host's name without "Intel" and "NVIDIA", on every host GPU, with no "AMD - " where that
+// name begins with the word AMD itself (rgfxMetalNameOf, guest/bundle/src/RgfxCaps.hpp).
 //
 // A Mac's GPU states its name as its IOPCIDevice's `model`, an OSData of the name's bytes, which
 // System Information shows as the GPU's "Chipset Model"; without one it shows "Graphics" and the
@@ -13,8 +14,7 @@
 // and System Information names both. So the kext sets `model` as the Intel's is: the name's
 // bytes, then a NUL. The host's name is its first name_len bytes (at most RGFX_DEVICE_NAME_LEN),
 // cut at a NUL among them. On an arm64 guest, a host that gave no name (name_len 0, or a NUL
-// first) has none stated; on an x86-64 guest it has "AMD - reims-graphics", as the bundle
-// answers.
+// first) has none stated; on an x86-64 guest it has "reims-graphics".
 //
 // Why the x86-64 name holds no vendor word: WindowServer's compositor (SkyLight)
 // takes a Metal device whose name holds "Intel" for an Intel GPU, and then scales a
@@ -26,9 +26,16 @@
 // macOS 26.7.2 and 15.8.2. The compositor's other test, a name holding "NVIDIA", is the other
 // vendor word: without either, every host takes the path of an AMD GPU's Mac.
 //
+// Why an x86-64 guest's `model` is not the x86-64 name: About This Mac shows `model` as the Mac's
+// "Graphics", and System Information as the GPU's "Chipset Model", where "AMD - " names a vendor
+// that made no part of an NVIDIA or Intel host's GPU. What reads a vendor out of the GPU's name
+// reads the Metal device's (the compositor, above; the GL renderer and apps, rgfxMetalNameOf),
+// which keeps the x86-64 name. So `model` names the GPU as the host does, with no vendor's word
+// in it, AMD's included.
+//
 // Header-only and free of the kernel's headers, so its native tests (tests/device_name_test.cpp,
 // built for the x86-64 kext's rules and, as device_name_arm64_test, the arm64e kext's) build it
-// as the kext does, and the bundle builds rgfxX86Name as the kext does.
+// as the kext does, and the bundle builds rgfxX86Name from it.
 //
 // Our own code; it depends only on the committed wire header.
 #ifndef RGFX_DEVICE_NAME_HPP_
@@ -55,14 +62,17 @@ static constexpr size_t kRgfxX86NamePrefixLen = sizeof(kRgfxX86NamePrefix) - 1;
 // The most bytes of an x86-64 name: the prefix, a whole name field and a NUL.
 static constexpr size_t kRgfxX86NameMax = kRgfxX86NamePrefixLen + RGFX_DEVICE_NAME_LEN + 1;
 
-// The most bytes of `model`: the x86-64 name's, the longer of the two guests'.
-static constexpr size_t kRgfxDeviceModelMax = kRgfxX86NameMax;
+// The most bytes of `model`, on either guest: a whole name field and a NUL.
+static constexpr size_t kRgfxDeviceModelMax = RGFX_DEVICE_NAME_LEN + 1;
 
 // The vendor words the x86-64 name holds none of, and the marks it takes out with one directly
 // before them: "(R)" and "(TM)", and the UTF-8 of "®" and "™". In lower case: each matches in
 // any ASCII case.
 static constexpr const char *kRgfxVendorWords[] = {"intel", "nvidia"};
 static constexpr const char *kRgfxVendorMarks[] = {"(r)", "(tm)", "\xc2\xae", "\xe2\x84\xa2"};
+
+// The vendor words an x86-64 guest's `model` holds none of: the x86-64 name's, and AMD's.
+static constexpr const char *kRgfxModelVendorWords[] = {"intel", "nvidia", "amd"};
 
 // `c` in ASCII's lower case; every other byte as it is.
 inline uint8_t rgfxAsciiLower(uint8_t c)
@@ -126,7 +136,7 @@ inline size_t rgfxDropWordsOnce(uint8_t *s, size_t n, const char *const (&words)
 	return out;
 }
 
-// rgfxDropWordsOnce of the vendor words.
+// rgfxDropWordsOnce of the x86-64 name's vendor words (kRgfxVendorWords).
 inline size_t rgfxDropVendorWordsOnce(uint8_t *s, size_t n)
 {
 	return rgfxDropWordsOnce(s, n, kRgfxVendorWords);
@@ -186,11 +196,28 @@ inline size_t rgfxDeviceModel(uint32_t nameLen, const uint8_t *name, uint8_t (&o
 }
 
 // `model`'s bytes on an x86-64 guest into `out`, from a name_len and the name field's
-// RGFX_DEVICE_NAME_LEN bytes: the x86-64 name (rgfxX86Name) and a NUL. How many, its NUL
+// RGFX_DEVICE_NAME_LEN bytes: the host's name, cut as rgfxX86Name cuts it, with every word of
+// kRgfxModelVendorWords taken out as rgfxDropWordsOnce takes them, pass after pass, and no
+// prefix: "GeForce RTX 4060 Laptop GPU", "Iris(R) Xe Graphics (RPL-P)", "Radeon 780M Graphics
+// (RADV PHOENIX)"; "reims-graphics" where that leaves nothing. Then a NUL. How many, its NUL
 // counted; never 0.
 inline size_t rgfxDeviceModelX86(uint32_t nameLen, const uint8_t *name, uint8_t (&out)[kRgfxDeviceModelMax])
 {
-	return rgfxX86Name(name, nameLen, reinterpret_cast<char (&)[kRgfxX86NameMax]>(out)) + 1;
+	size_t n = 0;
+	while (n < nameLen && n < RGFX_DEVICE_NAME_LEN && name[n]) {
+		out[n] = name[n];
+		n++;
+	}
+	for (size_t before = n + 1; n != before;) {
+		before = n;
+		n = rgfxDropWordsOnce(out, n, kRgfxModelVendorWords);
+	}
+	if (!n) {
+		for (; kRgfxNoHostName[n]; n++)
+			out[n] = static_cast<uint8_t>(kRgfxNoHostName[n]);
+	}
+	out[n] = 0;
+	return n + 1;
 }
 
 // `model`'s bytes out of the device info's bytes from kRgfxDeviceNameFirst to kRgfxDeviceNameEnd,
