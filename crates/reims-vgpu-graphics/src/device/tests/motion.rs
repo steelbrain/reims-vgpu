@@ -597,25 +597,30 @@ fn swiped(fine: (i32, i32)) -> ScrollStep {
     }
 }
 
-/// A wheel's notches that glide, up then right.
-fn glides(notches: (i32, i32)) -> ScrollStep {
-    ScrollStep {
-        glide: true,
-        ..turned(notches)
-    }
-}
+/// The guest's devices of a kext that glides and takes a gesture's phases.
+const ALL_SCROLL_DEVICES: u32 = RGFX_SCROLL_DEVICE_WHEEL
+    | RGFX_SCROLL_DEVICE_PRECISE
+    | RGFX_SCROLL_DEVICE_GLIDE
+    | RGFX_SCROLL_DEVICE_PHASES;
 
-/// The next event, as a `SCROLL_STEP`: its notches and distance, each up then right, and its flags.
-fn stepped(rig: &mut Rig) -> ((i32, i32, i32, i32), u32) {
+/// A `SCROLL_STEP`'s notches and distance, each up then right, then its flags, phase and momentum.
+type Stepped = ((i32, i32, i32, i32), (u32, u32, u32));
+
+/// The next event, as a `SCROLL_STEP`.
+fn stepped(rig: &mut Rig) -> Stepped {
     let s = RgfxScrollStep::read_from_bytes(&rig.event().expect("a SCROLL_STEP")).unwrap();
     assert_eq!(
-        (s.header.r#type, s.header.size, s.header.seqno),
-        (RGFX_EVT_SCROLL_STEP, 48, 0)
+        (
+            s.header.r#type,
+            s.header.size,
+            s.header.seqno,
+            s.reserved_2c
+        ),
+        (RGFX_EVT_SCROLL_STEP, 48, 0, 0)
     );
-    assert_eq!(s.reserved_24, [0; 3]);
     (
         (s.notches_up, s.notches_right, s.fine_up, s.fine_right),
-        s.flags,
+        (s.flags, s.phase, s.momentum),
     )
 }
 
@@ -723,24 +728,53 @@ fn owed_scrolling_joins_after_the_motion() {
     assert!(rig.quiet_for(100), "nothing more");
 }
 
-/// A guest whose devices glide is sent `SCROLL_STEP`, with whether a wheel's notches glide; one whose
-/// devices do not is sent `SCROLL`
+/// A guest whose devices glide is sent `SCROLL_STEP`, with whether a wheel's notches glide and a
+/// gesture's phases, those that scroll nothing too; one whose devices do not is sent `SCROLL`, and
+/// of a phase that scrolls nothing, nothing
 #[test]
 fn a_guest_that_glides_gets_the_glide() {
     let mut rig = motion_rig(1);
     take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
     let link = rig.device.pointer_link();
+    let glide = ScrollStep {
+        glide: true,
+        ..turned((1, -2))
+    };
+    let ended = ScrollStep {
+        phase: RGFX_SCROLL_PHASE_ENDED,
+        ..ScrollStep::default()
+    };
+    let coasts = ScrollStep {
+        momentum: RGFX_SCROLL_PHASE_BEGAN,
+        ..swiped((5, 6))
+    };
     let both = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE;
     moved(&mut rig, scroll_devices(both));
-    assert!(link.scroll(glides((1, -2))));
+    assert!(link.scroll(ended), "taken, though it scrolls nothing");
+    assert!(link.scroll(glide));
     assert_eq!(scrolled(&mut rig), (1, -2, 0, 0));
     moved(&mut rig, scroll_devices(both | RGFX_SCROLL_DEVICE_GLIDE));
-    assert!(link.scroll(glides((1, -2))));
-    assert_eq!(stepped(&mut rig), ((1, -2, 0, 0), RGFX_SCROLL_STEP_GLIDE));
+    assert!(link.scroll(ended), "a kext that takes no phases");
+    assert!(link.scroll(coasts));
+    assert_eq!(stepped(&mut rig), ((0, 0, 5, 6), (0, 0, 0)));
+    moved(&mut rig, scroll_devices(ALL_SCROLL_DEVICES));
+    assert!(link.scroll(glide));
+    assert_eq!(
+        stepped(&mut rig),
+        ((1, -2, 0, 0), (RGFX_SCROLL_STEP_GLIDE, 0, 0))
+    );
     assert!(link.scroll(turned((3, 0))));
-    assert_eq!(stepped(&mut rig), ((3, 0, 0, 0), 0), "whole");
-    assert!(link.scroll(swiped((5, 6))));
-    assert_eq!(stepped(&mut rig), ((0, 0, 5, 6), 0));
+    assert_eq!(stepped(&mut rig), ((3, 0, 0, 0), (0, 0, 0)), "whole");
+    assert!(link.scroll(ended));
+    assert_eq!(
+        stepped(&mut rig),
+        ((0, 0, 0, 0), (0, RGFX_SCROLL_PHASE_ENDED, 0))
+    );
+    assert!(link.scroll(coasts));
+    assert_eq!(
+        stepped(&mut rig),
+        ((0, 0, 5, 6), (0, 0, RGFX_SCROLL_PHASE_BEGAN))
+    );
     assert!(link.scroll(ScrollStep::default()));
     assert!(rig.quiet_for(100), "nothing of nothing");
 }
@@ -753,36 +787,83 @@ fn a_press_ends_a_glide_once() {
     take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
     let link = rig.device.pointer_link();
     let both = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE;
+    let glide = ScrollStep {
+        glide: true,
+        ..turned((1, 0))
+    };
     moved(&mut rig, scroll_devices(both));
-    assert!(link.scroll(glides((1, 0))));
+    assert!(link.scroll(glide));
     assert_eq!(scrolled(&mut rig), (1, 0, 0, 0));
     link.end_glide();
     assert!(rig.quiet_for(100), "a guest that glides nothing");
     moved(&mut rig, scroll_devices(both | RGFX_SCROLL_DEVICE_GLIDE));
     assert!(link.scroll(turned((1, 0))));
-    assert_eq!(stepped(&mut rig), ((1, 0, 0, 0), 0));
+    assert_eq!(stepped(&mut rig), ((1, 0, 0, 0), (0, 0, 0)));
     link.end_glide();
     assert!(rig.quiet_for(100), "a whole notch glides nothing");
-    assert!(link.scroll(glides((1, 0))));
-    assert_eq!(stepped(&mut rig), ((1, 0, 0, 0), RGFX_SCROLL_STEP_GLIDE));
+    assert!(link.scroll(glide));
+    assert_eq!(
+        stepped(&mut rig),
+        ((1, 0, 0, 0), (RGFX_SCROLL_STEP_GLIDE, 0, 0))
+    );
     link.end_glide();
     link.end_glide();
-    assert_eq!(stepped(&mut rig), ((0, 0, 0, 0), RGFX_SCROLL_STEP_END));
+    assert_eq!(
+        stepped(&mut rig),
+        ((0, 0, 0, 0), (RGFX_SCROLL_STEP_END, 0, 0))
+    );
     assert!(rig.quiet_for(100), "once");
 }
 
-/// Steps that find the ring full are owed in order: scrolling joins the last owed step, but for
-/// whole notches among gliding ones and a glide's end, which each keep a step of their own
+/// A gesture's end that coasts goes with the speed it ended at to a guest whose devices glide, and
+/// a press ends the coast once. A guest that does not, or has no precise device, is sent nothing of
+/// it: the speed is no distance
+#[test]
+fn a_gesture_coasts_only_where_the_guest_takes_phases() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    let coast = ScrollStep {
+        coast: true,
+        phase: RGFX_SCROLL_PHASE_ENDED,
+        ..swiped((-256_000, 512))
+    };
+    for devices in [
+        RGFX_SCROLL_DEVICE_WHEEL,
+        RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE,
+        RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE | RGFX_SCROLL_DEVICE_GLIDE,
+    ] {
+        moved(&mut rig, scroll_devices(devices));
+        assert!(link.scroll(coast));
+        link.end_glide();
+        assert!(rig.quiet_for(100), "no distance, and nothing to end");
+    }
+    moved(&mut rig, scroll_devices(ALL_SCROLL_DEVICES));
+    assert!(link.scroll(coast));
+    assert_eq!(
+        stepped(&mut rig),
+        (
+            (0, 0, -256_000, 512),
+            (RGFX_SCROLL_STEP_COAST, RGFX_SCROLL_PHASE_ENDED, 0)
+        )
+    );
+    link.end_glide();
+    link.end_glide();
+    assert_eq!(
+        stepped(&mut rig),
+        ((0, 0, 0, 0), (RGFX_SCROLL_STEP_END, 0, 0))
+    );
+    assert!(rig.quiet_for(100), "once");
+}
+
+/// Steps that find the ring full are owed in order: alike ones in the middle of a gesture or in
+/// none join, and a gesture's beginning and end, a glide's end and a whole notch among gliding
+/// ones each keep a step of their own
 #[test]
 fn owed_steps_join_only_what_loses_nothing() {
     let mut rig = motion_rig(1);
     take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
-    moved(
-        &mut rig,
-        scroll_devices(
-            RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE | RGFX_SCROLL_DEVICE_GLIDE,
-        ),
-    );
+    moved(&mut rig, scroll_devices(ALL_SCROLL_DEVICES));
     let count = 1400u64;
     for _ in 0..count {
         rig.send(vblank(0));
@@ -792,28 +873,45 @@ fn owed_steps_join_only_what_loses_nothing() {
         "the ring never filled"
     );
     let link = rig.device.pointer_link();
+    let glide = |up| ScrollStep {
+        glide: true,
+        ..turned((up, 0))
+    };
+    let phased = |up, phase| ScrollStep {
+        phase,
+        ..swiped((up, 0))
+    };
     for step in [
-        swiped((8, 0)),
-        glides((1, 0)),
-        glides((2, 0)),
-        swiped((0, 16)),
+        glide(1),
+        glide(2),
         turned((4, 0)),
-        swiped((32, 0)),
-        glides((64, 0)),
+        phased(8, RGFX_SCROLL_PHASE_BEGAN),
+        phased(16, RGFX_SCROLL_PHASE_CHANGED),
+        phased(32, RGFX_SCROLL_PHASE_CHANGED),
+        ScrollStep {
+            coast: true,
+            ..phased(2560, RGFX_SCROLL_PHASE_ENDED)
+        },
+        glide(64),
     ] {
         assert!(link.scroll(step));
     }
     link.end_glide();
-    assert!(link.scroll(glides((-1, 0))));
     for seqno in 3..=count + 2 {
         assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
     }
     rig.refresh();
     for sent in [
-        ((3, 0, 8, 16), RGFX_SCROLL_STEP_GLIDE),
-        ((4, 0, 32, 0), 0),
-        ((64, 0, 0, 0), RGFX_SCROLL_STEP_GLIDE),
-        ((-1, 0, 0, 0), RGFX_SCROLL_STEP_GLIDE | RGFX_SCROLL_STEP_END),
+        ((3, 0, 0, 0), (RGFX_SCROLL_STEP_GLIDE, 0, 0)),
+        ((4, 0, 0, 0), (0, 0, 0)),
+        ((0, 0, 8, 0), (0, RGFX_SCROLL_PHASE_BEGAN, 0)),
+        ((0, 0, 48, 0), (0, RGFX_SCROLL_PHASE_CHANGED, 0)),
+        (
+            (0, 0, 2560, 0),
+            (RGFX_SCROLL_STEP_COAST, RGFX_SCROLL_PHASE_ENDED, 0),
+        ),
+        ((64, 0, 0, 0), (RGFX_SCROLL_STEP_GLIDE, 0, 0)),
+        ((0, 0, 0, 0), (RGFX_SCROLL_STEP_END, 0, 0)),
     ] {
         assert_eq!(stepped(&mut rig), sent);
     }

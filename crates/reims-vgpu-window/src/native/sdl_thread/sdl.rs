@@ -172,6 +172,19 @@ impl Input {
         self.0.keyboard_taken();
     }
 
+    /// A touchpad's fingers lifted, at `at` in ns ([`input::Input::fingers_lifted`]).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn fingers_lifted(&mut self, at: u64) {
+        self.0.fingers_lifted(at);
+    }
+
+    /// How long the UI thread may wait at `now` for a gesture's end
+    /// ([`input::Input::swipe_wait`]).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn swipe_wait(&self, now: u64) -> Option<i32> {
+        self.0.swipe_wait(now)
+    }
+
     /// A modal loop of Windows' started over the window ([`modal_loop_started`]): every key and
     /// button held is lifted.
     #[cfg(target_os = "windows")]
@@ -325,6 +338,8 @@ pub(super) fn open_for(
             SDL_SetWindowFullscreen(sdl, true);
         }
         SDL_ShowWindow(sdl);
+        #[cfg(target_os = "linux")]
+        super::super::listen_to_fingers(sdl);
     }
     // SAFETY: `sdl` is the window just made, on this thread; a borderless one is full screen once
     // shown (SDL applies the full screen asked of a hidden window as it shows it).
@@ -927,6 +942,15 @@ pub(crate) fn full_screen_changed(shell: &mut Shell, entered: bool) -> bool {
     true
 }
 
+/// Whether the wheel event handed over now is a touchpad's fingers', where the host says so
+/// (`super::super::fingers_scrolled`): on a Wayland session.
+fn fingers_scrolled() -> bool {
+    #[cfg(target_os = "linux")]
+    return super::super::fingers_scrolled();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// An input event of type `kind` for the window: the pointer, a button, the wheel or a key, to
 /// the window's input, or to the question open in the window ([`ask`]). Whether the keyboard's grab
 /// or the title follows (the release chord).
@@ -973,6 +997,7 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
                 lines: (w.x, w.y),
                 flipped: w.direction == SDL_MOUSEWHEEL_FLIPPED,
                 at: w.timestamp,
+                fingers: fingers_scrolled(),
             };
             shell.input.0.wheel(wheel, &at);
             false

@@ -1,0 +1,515 @@
+//! Where a touchpad's scrolling is in its gesture, on Wayland. SDL 3.4.22 gives each scroll's
+//! distance and leaves out the two events that say so (read from its code,
+//! `src/video/wayland/SDL_waylandevents.c`): which device it comes from (`wl_pointer.axis_source`)
+//! and that the fingers lifted (`wl_pointer.axis_stop`), which the protocol sends for a client to
+//! coast on from.
+//!
+//! This listens to the seat's pointer beside SDL, on the UI thread: a `wl_seat` and a `wl_pointer`
+//! of its own on an event queue of its own on SDL's display, the calls and the interfaces
+//! libwayland-client's, as the other readers of SDL's connection here (`super::feedback`,
+//! `super::plane`). SDL's thread reads the connection, which queues each event on its proxy's
+//! queue, this one's among them; [`take`] hands them to [`Fingers`] and waits for none. Where a
+//! step has no answer (SDL is not on Wayland, a call is missing, the seat's version is below 5),
+//! nothing is known of fingers and a touchpad's scrolling is its distance alone, as on X11.
+
+use std::cell::RefCell;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::sync::OnceLock;
+
+use sdl3_sys::everything::{
+    SDL_GetPointerProperty, SDL_GetWindowProperties, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
+    SDL_Window,
+};
+
+use super::feedback::{
+    Argument, BIND, Client, GET_REGISTRY, Interface, RegistryListener, client, global_remove,
+    library,
+};
+
+/// The version both are bound at: the first with `axis_source`, `axis_stop` and `frame`, and
+/// before 8, which sends other events for a wheel's clicks.
+const VERSION: u32 = 5;
+/// `wl_seat.get_pointer`'s opcode.
+const GET_POINTER: u32 = 0;
+/// `wl_seat.capability`'s `pointer`.
+const POINTER: u32 = 1;
+/// `wl_pointer.axis_source`'s `finger`.
+const FINGER: u32 = 1;
+
+/// What the pointer's events say of a touchpad's fingers.
+#[derive(Debug, Default)]
+pub(crate) struct Fingers {
+    /// The frame's axes that scrolled and that stopped, a bit each, and its source.
+    moved: u8,
+    stopped: u8,
+    source: Option<u32>,
+    /// The axes the fingers scroll in the gesture they are in.
+    scrolling: u8,
+    /// Whether the last frame that scrolled was the fingers'.
+    last: bool,
+    /// Whether they lifted since it was last asked.
+    lifted: bool,
+}
+
+impl Fingers {
+    /// `axis_source`.
+    fn source(&mut self, source: u32) {
+        self.source = Some(source);
+    }
+
+    /// `axis`: scrolling on `axis`.
+    fn axis(&mut self, axis: u32) {
+        self.moved |= 1 << (axis & 1);
+    }
+
+    /// `axis_stop`: none more on `axis`.
+    fn stop(&mut self, axis: u32) {
+        self.stopped |= 1 << (axis & 1);
+    }
+
+    /// `frame`: the events since the last one are one.
+    fn frame(&mut self) {
+        let (moved, stopped) = (
+            std::mem::take(&mut self.moved),
+            std::mem::take(&mut self.stopped),
+        );
+        let source = self.source.take();
+        if moved != 0 {
+            self.last = source == Some(FINGER);
+            if self.last {
+                self.scrolling |= moved;
+                self.lifted = false;
+            }
+        }
+        if self.scrolling != 0 && stopped != 0 {
+            self.scrolling &= !stopped;
+            self.lifted |= self.scrolling == 0;
+        }
+    }
+
+    /// Whether the last scroll was the fingers'.
+    fn scrolled(&self) -> bool {
+        self.last
+    }
+
+    /// Whether they lifted since it was last asked.
+    fn take_lifted(&mut self) -> bool {
+        std::mem::take(&mut self.lifted)
+    }
+}
+
+/// `wl_display_dispatch_queue_pending`.
+type DispatchQueuePending = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+
+/// The calls this makes beyond [`Client`]'s, and the library's interfaces.
+struct Calls {
+    client: &'static Client,
+    dispatch_queue_pending: DispatchQueuePending,
+    seat: *const Interface,
+    pointer: *const Interface,
+}
+
+// SAFETY: function pointers and the library's own interfaces, never written.
+unsafe impl Send for Calls {}
+// SAFETY: as above.
+unsafe impl Sync for Calls {}
+
+/// The calls, looked up once: `None` where the library or any is missing.
+fn calls() -> Option<&'static Calls> {
+    static CALLS: OnceLock<Option<Calls>> = OnceLock::new();
+    CALLS
+        .get_or_init(|| {
+            let client = client()?;
+            let lib = library()?;
+            // SAFETY: each symbol is libwayland-client's call or interface of that name, of the C
+            // type it is read as here (wayland-client-core.h, wayland-client-protocol.h).
+            unsafe {
+                Some(Calls {
+                    client,
+                    dispatch_queue_pending: std::mem::transmute::<
+                        *mut c_void,
+                        DispatchQueuePending,
+                    >(
+                        lib.symbol(c"wl_display_dispatch_queue_pending")?
+                    ),
+                    seat: lib.symbol(c"wl_seat_interface")?.cast(),
+                    pointer: lib.symbol(c"wl_pointer_interface")?.cast(),
+                })
+            }
+        })
+        .as_ref()
+}
+
+/// `wl_seat_listener`, to version 5.
+#[repr(C)]
+struct SeatListener {
+    capabilities: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
+    name: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char),
+}
+
+/// `wl_pointer_listener`, to version 5.
+#[repr(C)]
+struct PointerListener {
+    enter: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void, i32, i32),
+    leave: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void),
+    motion: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, i32, i32),
+    button: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, u32, u32),
+    axis: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, i32),
+    frame: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    axis_source: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
+    axis_stop: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32),
+    axis_discrete: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, i32),
+}
+
+/// The listener's own objects on SDL's connection, for the process, as SDL's connection is.
+struct Listener {
+    calls: &'static Calls,
+    display: *mut c_void,
+    queue: *mut c_void,
+    /// The seat's pointer, once it has one. It stays through the seat's losing its pointer: a
+    /// pointer it gains again is another one, and this one says no more.
+    pointer: *mut c_void,
+    fingers: Fingers,
+}
+
+/// A listener not looked for yet, or looked for: `None` where there is none to have.
+type Sought = Option<Option<Box<Listener>>>;
+
+thread_local! {
+    /// The UI thread's.
+    static LISTENER: RefCell<Sought> = const { RefCell::new(None) };
+}
+
+/// The listener a callback's `data` is.
+///
+/// # Safety
+///
+/// `data` is a listener's own, on the thread that dispatches its queue, which holds no other
+/// reference to it while it does ([`take`]).
+unsafe fn listener<'a>(data: *mut c_void) -> &'a mut Listener {
+    // SAFETY: the caller's.
+    unsafe { &mut *data.cast::<Listener>() }
+}
+
+/// A global listed: the first seat is bound.
+unsafe extern "C" fn global(
+    data: *mut c_void,
+    registry: *mut c_void,
+    name: u32,
+    interface: *const c_char,
+    version: u32,
+) {
+    // SAFETY: `data` is the listener's ([`listener`]), `interface` the event's string, and the
+    // seat's proxy is on the registry's queue, the listener's.
+    unsafe {
+        if version < VERSION || CStr::from_ptr(interface) != c"wl_seat" {
+            return;
+        }
+        let this = listener(data);
+        let mut args = [
+            Argument { u: name },
+            Argument { s: interface },
+            Argument { u: VERSION },
+            Argument {
+                o: std::ptr::null_mut(),
+            },
+        ];
+        let client = this.calls.client;
+        let seat = (client.marshal)(
+            registry,
+            BIND,
+            this.calls.seat,
+            VERSION,
+            0,
+            args.as_mut_ptr(),
+        );
+        if !seat.is_null() {
+            (client.add_listener)(seat, (&raw const SEAT_LISTENER).cast(), data);
+        }
+    }
+}
+
+/// The seat has a pointer, or has none any more.
+unsafe extern "C" fn capabilities(data: *mut c_void, seat: *mut c_void, capabilities: u32) {
+    // SAFETY: as `global`'s; the seat is live.
+    unsafe {
+        let this = listener(data);
+        if capabilities & POINTER == 0 {
+            this.pointer = std::ptr::null_mut();
+            return;
+        }
+        if !this.pointer.is_null() {
+            return;
+        }
+        let client = this.calls.client;
+        let mut args = [Argument {
+            o: std::ptr::null_mut(),
+        }];
+        this.pointer = (client.marshal)(
+            seat,
+            GET_POINTER,
+            this.calls.pointer,
+            VERSION,
+            0,
+            args.as_mut_ptr(),
+        );
+        if !this.pointer.is_null() {
+            (client.add_listener)(this.pointer, (&raw const POINTER_LISTENER).cast(), data);
+        }
+    }
+}
+
+unsafe extern "C" fn seat_name(_data: *mut c_void, _seat: *mut c_void, _name: *const c_char) {}
+
+unsafe extern "C" fn enter(
+    _data: *mut c_void,
+    _pointer: *mut c_void,
+    _serial: u32,
+    _surface: *mut c_void,
+    _x: i32,
+    _y: i32,
+) {
+}
+
+unsafe extern "C" fn leave(
+    _data: *mut c_void,
+    _pointer: *mut c_void,
+    _serial: u32,
+    _surface: *mut c_void,
+) {
+}
+
+unsafe extern "C" fn motion(
+    _data: *mut c_void,
+    _pointer: *mut c_void,
+    _time: u32,
+    _x: i32,
+    _y: i32,
+) {
+}
+
+unsafe extern "C" fn button(
+    _data: *mut c_void,
+    _pointer: *mut c_void,
+    _serial: u32,
+    _time: u32,
+    _button: u32,
+    _state: u32,
+) {
+}
+
+unsafe extern "C" fn axis(
+    data: *mut c_void,
+    _pointer: *mut c_void,
+    _time: u32,
+    axis: u32,
+    _value: i32,
+) {
+    // SAFETY: `data` is the listener's ([`listener`]).
+    unsafe { listener(data) }.fingers.axis(axis);
+}
+
+unsafe extern "C" fn frame(data: *mut c_void, _pointer: *mut c_void) {
+    // SAFETY: `data` is the listener's ([`listener`]).
+    unsafe { listener(data) }.fingers.frame();
+}
+
+unsafe extern "C" fn axis_source(data: *mut c_void, _pointer: *mut c_void, source: u32) {
+    // SAFETY: `data` is the listener's ([`listener`]).
+    unsafe { listener(data) }.fingers.source(source);
+}
+
+unsafe extern "C" fn axis_stop(data: *mut c_void, _pointer: *mut c_void, _time: u32, axis: u32) {
+    // SAFETY: `data` is the listener's ([`listener`]).
+    unsafe { listener(data) }.fingers.stop(axis);
+}
+
+unsafe extern "C" fn axis_discrete(
+    _data: *mut c_void,
+    _pointer: *mut c_void,
+    _axis: u32,
+    _discrete: i32,
+) {
+}
+
+static REGISTRY_LISTENER: RegistryListener = RegistryListener {
+    global,
+    global_remove,
+};
+
+static SEAT_LISTENER: SeatListener = SeatListener {
+    capabilities,
+    name: seat_name,
+};
+
+static POINTER_LISTENER: PointerListener = PointerListener {
+    enter,
+    leave,
+    motion,
+    button,
+    axis,
+    frame,
+    axis_source,
+    axis_stop,
+    axis_discrete,
+};
+
+/// Listens to the seat's pointer on `window`'s connection, for the process, the first time it is
+/// asked for a window on Wayland. On the UI thread.
+///
+/// # Safety
+///
+/// `window` is SDL's live window.
+pub(crate) unsafe fn listen(window: *mut SDL_Window) {
+    LISTENER.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.is_none() {
+            // SAFETY: the caller's.
+            *kept = Some(unsafe { start(window) });
+        }
+    });
+}
+
+/// [`listen`]'s listener: `None` where a step has no answer.
+///
+/// # Safety
+///
+/// As [`listen`]'s.
+unsafe fn start(window: *mut SDL_Window) -> Option<Box<Listener>> {
+    // SAFETY: SDL's live window; its properties are read only.
+    let display = unsafe {
+        SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window),
+            SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
+            std::ptr::null_mut(),
+        )
+    };
+    if display.is_null() {
+        return None;
+    }
+    let calls = calls()?;
+    let client = calls.client;
+    // SAFETY: SDL's live display, with an event queue and proxies of this listener's own; the
+    // listener they are given stays where it is, boxed, for as long as the process runs. The two
+    // round trips, of the listener's queue alone, bring the seat, then its pointer.
+    unsafe {
+        let queue = (client.create_queue)(display);
+        if queue.is_null() {
+            return None;
+        }
+        let wrapper = (client.create_wrapper)(display);
+        if wrapper.is_null() {
+            (client.queue_destroy)(queue);
+            return None;
+        }
+        (client.set_queue)(wrapper, queue);
+        let mut args = [Argument {
+            o: std::ptr::null_mut(),
+        }];
+        let registry = (client.marshal)(
+            wrapper,
+            GET_REGISTRY,
+            client.registry,
+            (client.proxy_version)(wrapper),
+            0,
+            args.as_mut_ptr(),
+        );
+        (client.wrapper_destroy)(wrapper);
+        if registry.is_null() {
+            (client.queue_destroy)(queue);
+            return None;
+        }
+        let mut this = Box::new(Listener {
+            calls,
+            display,
+            queue,
+            pointer: std::ptr::null_mut(),
+            fingers: Fingers::default(),
+        });
+        let data = (&raw mut *this).cast::<c_void>();
+        (client.add_listener)(registry, (&raw const REGISTRY_LISTENER).cast(), data);
+        for _ in 0..2 {
+            (client.roundtrip_queue)(display, queue);
+        }
+        Some(this)
+    }
+}
+
+/// `ask` of the fingers, once the pointer's events read so far are taken, waiting for none: `None`
+/// where nothing is known of them. On the UI thread.
+fn take<R>(ask: impl FnOnce(&mut Fingers) -> R) -> Option<R> {
+    LISTENER.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let this: *mut Listener = &raw mut **kept.as_mut()?.as_mut()?;
+        // SAFETY: the box lives as long as the thread's cell; its queue's events call back into it
+        // through the same pointer, with no other reference to it held meanwhile.
+        unsafe {
+            let (calls, display, queue) = ((*this).calls, (*this).display, (*this).queue);
+            (calls.dispatch_queue_pending)(display, queue);
+            Some(ask(&mut (*this).fingers))
+        }
+    })
+}
+
+/// Whether the scroll SDL hands over now is a touchpad's fingers'.
+pub(crate) fn scrolled() -> bool {
+    take(|fingers| fingers.scrolled()).unwrap_or(false)
+}
+
+/// Whether the fingers lifted since it was last asked.
+pub(crate) fn lifted() -> bool {
+    take(Fingers::take_lifted).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `wl_pointer.axis_source`'s `wheel`.
+    const WHEEL: u32 = 0;
+
+    /// A frame of `source`'s scrolling on `axes`.
+    fn scroll(fingers: &mut Fingers, source: u32, axes: &[u32]) {
+        fingers.source(source);
+        axes.iter().for_each(|&axis| fingers.axis(axis));
+        fingers.frame();
+    }
+
+    /// The fingers lift once every axis they scrolled has stopped, once; a wheel never does, and
+    /// a frame of motion says nothing.
+    #[test]
+    fn the_fingers_lift_once_all_they_scrolled_has_stopped() {
+        let mut fingers = Fingers::default();
+        scroll(&mut fingers, WHEEL, &[0]);
+        assert!(!fingers.scrolled() && !fingers.take_lifted());
+        scroll(&mut fingers, FINGER, &[0]);
+        scroll(&mut fingers, FINGER, &[1]);
+        fingers.frame();
+        assert!(fingers.scrolled() && !fingers.take_lifted());
+        fingers.stop(0);
+        fingers.frame();
+        assert!(!fingers.take_lifted());
+        fingers.source(FINGER);
+        fingers.stop(1);
+        fingers.frame();
+        assert!(fingers.take_lifted());
+        assert!(!fingers.take_lifted());
+        fingers.stop(0);
+        fingers.frame();
+        assert!(!fingers.take_lifted());
+    }
+
+    /// Fingers back before it was asked have not lifted: the scrolling goes on.
+    #[test]
+    fn fingers_that_scroll_again_have_not_lifted() {
+        let mut fingers = Fingers::default();
+        scroll(&mut fingers, FINGER, &[0]);
+        fingers.stop(0);
+        fingers.frame();
+        scroll(&mut fingers, FINGER, &[0]);
+        assert!(!fingers.take_lifted());
+        fingers.stop(0);
+        fingers.frame();
+        assert!(fingers.take_lifted());
+    }
+}

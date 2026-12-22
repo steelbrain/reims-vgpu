@@ -26,9 +26,13 @@
 //!   callbacks take it. Where the guest's own devices take scrolling
 //!   ([`crate::PointerMotion::scrolled`]), it goes to them instead: an event in whole lines as
 //!   its notches, one in parts of a line (a touchpad's) as its distance, at the same
-//!   [`crate::scroll::POINTS_PER_LINE`]. Its notches glide there while no modifier is held, but
-//!   for one right after a precise device's scrolling ([`PRECISE_NS`]); a key or a button down
-//!   ends the glide.
+//!   [`crate::scroll::POINTS_PER_LINE`], and so one in whole lines right after it
+//!   ([`PRECISE_NS`]). Its notches glide there while no modifier is held; a key or a button down
+//!   ends the glide. Where the host says which scrolls are a touchpad's fingers' and when they
+//!   lift (a Wayland session, `super::super::fingers_scrolled`), the guest gets them as one
+//!   gesture, with its beginning and its end, and coasts on from the speed they lifted at
+//!   ([`Swipe`]), which the compositor leaves to its client. A key or a button down cancels a
+//!   gesture under way and ends the coast.
 //! - **Keys** by position ([`super::keymap`]), one down and one up each: the host's repeats are
 //!   dropped, since the guest repeats a held key itself. With no menu of the host's to drive,
 //!   every key goes to the guest while the window has the keyboard, and the window holds the
@@ -80,13 +84,14 @@
 //!   window's display (`Input::stays_away`); the release chord, losing the keyboard and closing
 //!   unlock it where it was held.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::super::HOST_OS;
 use crate::beyond::{Back, Beyond, Hold, point_of};
 use crate::config::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, GuestScroll,
-    PointerBeyond, PointerMotion, ScrollEvent, WindowCallbacks,
+    PointerBeyond, PointerMotion, ScrollEvent, ScrollPhase, WindowCallbacks,
 };
 use crate::game::Game;
 use crate::geometry::{self, Rect};
@@ -150,12 +155,61 @@ pub(crate) struct Wheel {
     pub(crate) flipped: bool,
     /// The event's time, in ns (`timestamp`).
     pub(crate) at: u64,
+    /// Whether a touchpad's fingers scrolled it, where the host says so
+    /// (`super::super::fingers_scrolled`, a Wayland session).
+    pub(crate) fingers: bool,
 }
 
-/// How long after an event in parts of a line one in whole lines may still be the same precise
+/// How long after an event in parts of a line one in whole lines is still the same precise
 /// device's, in ns: a touchpad's moves come far closer together, and a hand takes longer from it
 /// to a wheel.
 const PRECISE_NS: u64 = 100_000_000;
+
+/// How far back a gesture's speed at its end looks, in ns, and how long before the fingers lifted
+/// its last scroll may be for them to have been moving still.
+const SPEED_NS: u64 = 80_000_000;
+const STILL_NS: u64 = 50_000_000;
+
+/// The slowest speed the guest coasts on from, in points a second.
+const COAST_LEAST: f64 = 50.0;
+
+/// A touchpad's gesture since its first scroll, where the host says which scrolls are the fingers'.
+#[derive(Debug, Default)]
+struct Swipe {
+    /// Its last scrolls, oldest first: when each came, in ns, and its points, up then left.
+    scrolls: VecDeque<(u64, (f64, f64))>,
+}
+
+impl Swipe {
+    /// Takes a scroll of `by` points at `at`.
+    fn moved(&mut self, at: u64, by: (f64, f64)) {
+        self.scrolls.push_back((at, by));
+        while self.scrolls.len() > 2
+            && self
+                .scrolls
+                .front()
+                .is_some_and(|&(then, _)| at.saturating_sub(then) > SPEED_NS)
+        {
+            self.scrolls.pop_front();
+        }
+    }
+
+    /// The speed in points a second, up then left, the fingers lifted at `at` with: none where they
+    /// had stopped before.
+    fn speed(&self, at: u64) -> Option<(f64, f64)> {
+        let (&(first, _), &(last, _)) = (self.scrolls.front()?, self.scrolls.back()?);
+        if at.saturating_sub(last) > STILL_NS || last <= first {
+            return None;
+        }
+        // The first scroll's distance is from before the time it counts from.
+        let sum = |axis: fn(&(f64, f64)) -> f64| -> f64 {
+            self.scrolls.iter().skip(1).map(|(_, by)| axis(by)).sum()
+        };
+        let seconds = (last - first) as f64 / 1e9;
+        let speed = (sum(|by| by.0) / seconds, sum(|by| by.1) / seconds);
+        (speed.0.hypot(speed.1) >= COAST_LEAST).then_some(speed)
+    }
+}
 
 /// The `BUTTON_*` bit of SDL's button `button` (`SDL_BUTTON_LEFT` 1 to `SDL_BUTTON_X2` 5), 0 for
 /// any other.
@@ -224,6 +278,8 @@ pub(crate) struct Input {
     game: Game,
     /// When the last wheel event in parts of a line came, in ns.
     precise_at: Option<u64>,
+    /// The touchpad's gesture under way in the guest.
+    swipe: Option<Swipe>,
     /// A close's question is open over the window: nothing reaches the guest (the module doc).
     question: bool,
     /// Whether a drag that went past the edge and ended over another display keeps the pointer
@@ -529,9 +585,19 @@ impl Input {
         }
     }
 
-    /// A key or a button went down: what the guest glides of the wheel's notches ends.
-    fn end_glide(&self) {
+    /// A key or a button went down: what the guest glides of the wheel's notches ends, and so does
+    /// a gesture under way, cancelled, as its fingers may have lifted already, unseen: it would
+    /// coast on past the press. Fingers that scroll on begin another.
+    fn end_glide(&mut self) {
+        let swiped = self.swipe.take().is_some();
         if let Some(motion) = &self.motion {
+            if swiped {
+                motion.scrolled(GuestScroll {
+                    precise: true,
+                    phase: ScrollPhase::Cancelled,
+                    ..GuestScroll::default()
+                });
+            }
             motion.end_glide();
         }
     }
@@ -571,27 +637,80 @@ impl Input {
         if notches == (0, 0) && smooth == (0, 0) {
             return;
         }
-        // Lines in parts are a precise device's (a touchpad's); whole lines, a wheel's notches.
-        let precise = lines.0.fract() != 0.0 || lines.1.fract() != 0.0;
-        let swiping = self
-            .precise_at
-            .is_some_and(|then| wheel.at.saturating_sub(then) < PRECISE_NS);
+        // Lines in parts are a precise device's (a touchpad's), and so are whole ones among them;
+        // whole lines alone, a wheel's notches.
+        let precise = wheel.fingers
+            || lines.0.fract() != 0.0
+            || lines.1.fract() != 0.0
+            || self
+                .precise_at
+                .is_some_and(|then| wheel.at.saturating_sub(then) < PRECISE_NS);
         if precise {
             self.precise_at = Some(wheel.at);
         }
-        // A notch stays whole with a modifier held, where it may mean something else than
-        // scrolling (a zoom), and among a touchpad's parts, which are no wheel's turning.
+        // With a modifier held a notch may mean something else than scrolling (a zoom), so it
+        // stays whole.
         let scroll = GuestScroll {
             delta: if precise { smooth } else { notches },
             precise,
-            glide: !precise && !swiping && self.keys.held_modifiers() == Modifiers::default(),
+            glide: !precise && self.keys.held_modifiers() == Modifiers::default(),
+            phase: match (wheel.fingers, &self.swipe) {
+                (false, _) => ScrollPhase::None,
+                (true, None) => ScrollPhase::Began,
+                (true, Some(_)) => ScrollPhase::Changed,
+            },
+            ..GuestScroll::default()
         };
+        if !wheel.fingers {
+            self.end_swipe(None);
+        }
         if !self
             .motion
             .as_ref()
             .is_some_and(|motion| motion.scrolled(scroll))
         {
             self.out.push(ToHost::Wheel { notches, smooth });
+        } else if wheel.fingers {
+            let by = (f64::from(smooth.0) / 256.0, f64::from(smooth.1) / 256.0);
+            self.swipe.get_or_insert_default().moved(wheel.at, by);
+        }
+    }
+
+    /// The touchpad's fingers lifted at `at`, in ns: the guest's gesture ends, and coasts on at the
+    /// speed they had, which a Wayland compositor leaves to its client.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn fingers_lifted(&mut self, at: u64) {
+        self.end_swipe(Some(at));
+    }
+
+    /// Whether a touchpad's gesture is under way in the guest, whose end is still to be seen: how
+    /// long the window may wait at `now` before it looks again, in ms, short while the guest would
+    /// coast on from it.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn swipe_wait(&self, now: u64) -> Option<i32> {
+        let &(last, _) = self.swipe.as_ref()?.scrolls.back()?;
+        Some(if now.saturating_sub(last) > STILL_NS {
+            50
+        } else {
+            10
+        })
+    }
+
+    /// Ends the guest's gesture where one is under way: coasting on where the fingers lifted at a
+    /// time, `lifted`, and were moving.
+    fn end_swipe(&mut self, lifted: Option<u64>) {
+        let Some(swipe) = self.swipe.take() else {
+            return;
+        };
+        let speed = lifted.and_then(|at| swipe.speed(at));
+        if let Some(motion) = &self.motion {
+            motion.scrolled(GuestScroll {
+                delta: speed.map_or((0, 0), |(up, left)| (fixed(up), fixed(left))),
+                precise: true,
+                phase: ScrollPhase::Ended,
+                coast: speed.is_some(),
+                ..GuestScroll::default()
+            });
         }
     }
 
@@ -719,6 +838,7 @@ impl Input {
 
     /// The window is closing: every key and button held is lifted.
     pub(crate) fn closing(&mut self) {
+        self.end_swipe(None);
         self.lift_keys();
         self.lift_buttons();
         self.let_go_game();
@@ -1264,6 +1384,7 @@ mod tests {
                 lines: (0.0, 1.0),
                 flipped: false,
                 at: 0,
+                fingers: false,
             },
             &at((30.0, 30.0)),
         );
@@ -1290,6 +1411,7 @@ mod tests {
             lines: (0.0, 1.0),
             flipped: false,
             at: 0,
+            fingers: false,
         };
         input.wheel(up, &at((10.0, 10.0)));
         let flipped_right = Wheel {
@@ -1297,6 +1419,7 @@ mod tests {
             lines: (-2.0, 0.0),
             flipped: true,
             at: 0,
+            fingers: false,
         };
         input.wheel(flipped_right, &at((10.0, 10.0)));
         input.wheel(up, &at((150.0, 10.0)));
@@ -1344,6 +1467,7 @@ mod tests {
             lines: (0.0, 1.0),
             flipped: false,
             at: 0,
+            fingers: false,
         };
         let over = at((10.0, 10.0));
         let mouse = Arc::new(Mouse::scrolling());
@@ -1370,15 +1494,34 @@ mod tests {
         assert_eq!(ended(), 5);
     }
 
-    /// A whole line among a touchpad's parts is a whole notch, which does not glide; once the parts
-    /// are over, a wheel's, which does
+    /// An input whose guest's own devices take scrolling, and those devices.
+    fn scrolling() -> (Arc<Mouse>, Input) {
+        let mouse = Arc::new(Mouse::scrolling());
+        let motion = Arc::clone(&mouse) as Arc<dyn PointerMotion>;
+        (mouse, Input::with_links(None, Some(motion)))
+    }
+
+    /// A touchpad's fingers' scroll of `lines` up at `at_ms`.
+    fn fingers(lines: f32, at_ms: u64) -> Wheel {
+        Wheel {
+            notches: (0, lines as i32),
+            lines: (0.0, lines),
+            flipped: false,
+            at: at_ms * 1_000_000,
+            fingers: true,
+        }
+    }
+
+    /// A whole line among a touchpad's parts is its distance too; once the parts are over, a
+    /// wheel's notch.
     #[test]
-    fn whole_lines_among_a_touchpad_s_parts_do_not_glide() {
+    fn whole_lines_among_a_touchpad_s_parts_are_its_distance() {
         let up = |lines: f32, at_ms: u64| Wheel {
             notches: (0, lines as i32),
             lines: (0.0, lines),
             flipped: false,
             at: at_ms * 1_000_000,
+            fingers: false,
         };
         let mouse = Arc::new(Mouse::scrolling());
         let mut input = Input::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
@@ -1386,8 +1529,8 @@ mod tests {
             up(1.0, 0),
             up(0.5, 5000),
             up(2.0, 5010),
-            up(1.0, 5095),
             up(1.0, 5105),
+            up(1.0, 5205),
         ] {
             input.wheel(wheel, &at((10.0, 10.0)));
         }
@@ -1396,11 +1539,127 @@ mod tests {
             vec![
                 notches((1, 0), true),
                 fine((1280, 0)),
-                notches((2, 0), false),
-                notches((1, 0), false),
+                fine((5120, 0)),
+                fine((2560, 0)),
                 notches((1, 0), true),
             ]
         );
+    }
+
+    /// A touchpad's fingers scroll the guest as one gesture: its beginning, its middle, whole lines
+    /// among it too, and its end as they lift, from whose speed the guest coasts on
+    #[test]
+    fn a_touchpad_s_gesture_begins_goes_on_and_ends_with_its_speed() {
+        let (mouse, mut input) = scrolling();
+        let over = at((10.0, 10.0));
+        for n in 0..10 {
+            input.wheel(fingers(1.0, n * 10), &over);
+        }
+        assert_eq!(input.swipe_wait(95_000_000), Some(10));
+        input.fingers_lifted(95_000_000);
+        assert_eq!(input.swipe_wait(95_000_000), None);
+        let sent = mouse.take_scrolled();
+        let step = |phase| GuestScroll {
+            phase,
+            ..fine((2560, 0))
+        };
+        assert_eq!(sent[0], step(ScrollPhase::Began));
+        assert_eq!(sent[1..10], [step(ScrollPhase::Changed); 9]);
+        // 10 points every 10 ms.
+        let end = GuestScroll {
+            phase: ScrollPhase::Ended,
+            coast: true,
+            ..fine((256_000, 0))
+        };
+        assert_eq!(sent[10..], [end]);
+        // Nothing is under way: a second lift says nothing, and the next scroll begins another.
+        input.fingers_lifted(100_000_000);
+        input.wheel(fingers(1.0, 200), &over);
+        assert_eq!(mouse.take_scrolled(), [step(ScrollPhase::Began)]);
+    }
+
+    /// Fingers that stopped before they lifted, or that crept, end the gesture where it is; so do a
+    /// wheel's notch, before it scrolls, and the window's closing
+    #[test]
+    fn a_gesture_that_stopped_does_not_coast() {
+        let still = GuestScroll {
+            phase: ScrollPhase::Ended,
+            ..fine((0, 0))
+        };
+        let over = at((10.0, 10.0));
+        let swiped = |lines: f32, every_ms: u64| {
+            let (mouse, mut input) = scrolling();
+            for n in 0..10 {
+                input.wheel(fingers(lines, n * every_ms), &over);
+            }
+            mouse.take_scrolled();
+            (mouse, input)
+        };
+        let (mouse, mut input) = swiped(1.0, 10);
+        assert_eq!(input.swipe_wait(300_000_000), Some(50));
+        input.fingers_lifted(300_000_000);
+        assert_eq!(mouse.take_scrolled(), [still]);
+        let (mouse, mut input) = swiped(0.03, 10);
+        input.fingers_lifted(95_000_000);
+        assert_eq!(mouse.take_scrolled(), [still]);
+        let (mouse, mut input) = swiped(1.0, 10);
+        let notch = Wheel {
+            fingers: false,
+            ..fingers(1.0, 1000)
+        };
+        input.wheel(notch, &over);
+        assert_eq!(mouse.take_scrolled(), [still, notches((1, 0), true)]);
+        let (mouse, mut input) = swiped(1.0, 10);
+        input.closing();
+        assert_eq!(mouse.take_scrolled(), [still]);
+        input.fingers_lifted(95_000_000);
+        assert_eq!(mouse.take_scrolled(), []);
+    }
+
+    /// A key or a button that goes down as the fingers lift at speed leaves nothing to coast,
+    /// whichever the window sees first: the press first cancels the gesture, and the lift says
+    /// nothing more; the lift first, the press ends the coast it began. Fingers that scroll on after
+    /// a press begin another gesture.
+    #[test]
+    fn a_press_as_the_fingers_lift_leaves_nothing_to_coast() {
+        let over = at((10.0, 10.0));
+        let step = |phase, delta| GuestScroll {
+            phase,
+            ..fine(delta)
+        };
+        let presses: [fn(&mut Input, &At); 2] = [
+            |input, _| {
+                input.key(0x04, true, false);
+            },
+            |input, over| input.button_down(BUTTON_LEFT, over),
+        ];
+        let swiped = || {
+            let (mouse, mut input) = scrolling();
+            input.focus_gained();
+            for n in 0..10 {
+                input.wheel(fingers(1.0, n * 10), &over);
+            }
+            mouse.take_scrolled();
+            (mouse, input)
+        };
+        for press in presses {
+            let (mouse, mut input) = swiped();
+            input.fingers_lifted(95_000_000);
+            let ended = || mouse.ended.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(mouse.take_scrolled()[0].coast && ended() == 0);
+            press(&mut input, &over);
+            assert_eq!((mouse.take_scrolled(), ended()), (vec![], 1));
+            let (mouse, mut input) = swiped();
+            press(&mut input, &over);
+            assert_eq!(
+                mouse.take_scrolled(),
+                [step(ScrollPhase::Cancelled, (0, 0))]
+            );
+            input.fingers_lifted(95_000_000);
+            assert_eq!(mouse.take_scrolled(), []);
+            input.wheel(fingers(1.0, 100), &over);
+            assert_eq!(mouse.take_scrolled(), [step(ScrollPhase::Began, (2560, 0))]);
+        }
     }
 
     /// Where the guest's own devices take scrolling, the wheel goes to them and the host hears
@@ -1414,6 +1673,7 @@ mod tests {
             lines,
             flipped,
             at: 0,
+            fingers: false,
         };
         let mouse = Arc::new(Mouse::scrolling());
         let mut input = Input::with_links(None, Some(Arc::clone(&mouse) as Arc<dyn PointerMotion>));
@@ -1547,6 +1807,7 @@ mod tests {
                 lines: (0.0, 1.0),
                 flipped: false,
                 at: 0,
+                fingers: false,
             },
             &at((99.9, 25.0)),
         );
@@ -1791,6 +2052,7 @@ mod tests {
                 lines: (0.0, 1.0),
                 flipped: false,
                 at: 0,
+                fingers: false,
             },
             &at((60.0, 30.0)),
         );
@@ -1853,6 +2115,7 @@ mod tests {
                 lines: (0.0, 2.0),
                 flipped: true,
                 at: 0,
+                fingers: false,
             },
             &at((99.0, 10.0)),
         );

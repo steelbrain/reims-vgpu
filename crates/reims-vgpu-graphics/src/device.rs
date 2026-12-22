@@ -1578,8 +1578,8 @@ struct Pointer {
     /// The scrolling not posted yet, oldest first, posted after the owed motion as it is
     /// ([`Shared::scroll`]).
     scroll: VecDeque<ScrollStep>,
-    /// Until when the last notches may still glide in the guest, on the device's clock: none once
-    /// their end is sent ([`Shared::end_glide`]).
+    /// Until when what was scrolled last may still glide or coast in the guest, on the device's
+    /// clock: none once its end is sent ([`Shared::end_glide`]).
     glides_until: Option<u64>,
     /// A precise device's distance, up and right in 1/256 point, not yet a notch, for a guest
     /// with no precise device ([`FINE_PER_NOTCH`]).
@@ -1597,26 +1597,47 @@ pub struct ScrollStep {
     pub glide: bool,
     /// Whether what the guest still glides ends before it.
     pub end: bool,
+    /// Whether the guest coasts on from it: `fine` is then the speed the gesture ended at, in
+    /// 1/256 point a second, and no distance.
+    pub coast: bool,
+    /// The gesture's phase, `RGFX_SCROLL_PHASE_*`.
+    pub phase: u32,
+    /// The momentum's phase, `RGFX_SCROLL_PHASE_*`.
+    pub momentum: u32,
 }
 
 impl ScrollStep {
+    /// Whether it scrolls nothing and says nothing.
+    fn is_empty(&self) -> bool {
+        self.scrolls_nothing() && !self.end && !self.changes_phase()
+    }
+
     /// Whether it scrolls no distance.
     fn scrolls_nothing(&self) -> bool {
-        self.notches == (0, 0) && self.fine == (0, 0)
+        self.notches == (0, 0) && (self.coast || self.fine == (0, 0))
     }
 
-    /// Whether `next`'s scrolling may join this step's: not where it ends a glide, nor where one's
-    /// notches glide and the other's are whole.
-    fn takes(&self, next: &ScrollStep) -> bool {
-        !next.end && (self.glide == next.glide || self.notches == (0, 0) || next.notches == (0, 0))
+    /// Whether a gesture or its momentum begins or ends with it.
+    fn changes_phase(&self) -> bool {
+        [self.phase, self.momentum]
+            .iter()
+            .any(|p| ![RGFX_SCROLL_PHASE_NONE, RGFX_SCROLL_PHASE_CHANGED].contains(p))
     }
 
-    /// Joins `next`'s distances to this step's, saturating.
-    fn join(&mut self, next: &ScrollStep) {
-        self.end |= next.end;
-        if next.notches != (0, 0) {
-            self.glide = next.glide;
+    /// Joins `next`'s scrolling to this step's, where the two are alike and in the middle of a
+    /// gesture or in none, so that no beginning, end or whole notch is lost. Whether it did.
+    fn join(&mut self, next: &ScrollStep) -> bool {
+        let alike = (self.glide, self.phase, self.momentum, self.coast)
+            == (next.glide, next.phase, next.momentum, next.coast);
+        if !alike || next.end || next.changes_phase() {
+            return false;
         }
+        self.add(next);
+        true
+    }
+
+    /// Adds `next`'s distances, saturating.
+    fn add(&mut self, next: &ScrollStep) {
         for (to, by) in [
             (&mut self.notches.0, next.notches.0),
             (&mut self.notches.1, next.notches.1),
@@ -1640,8 +1661,15 @@ fn scroll_step_event(step: &ScrollStep) -> RgfxScrollStep {
             RGFX_SCROLL_STEP_GLIDE
         } else {
             0
-        } | if step.end { RGFX_SCROLL_STEP_END } else { 0 },
-        ..RgfxScrollStep::default()
+        } | if step.end { RGFX_SCROLL_STEP_END } else { 0 }
+            | if step.coast {
+                RGFX_SCROLL_STEP_COAST
+            } else {
+                0
+            },
+        phase: step.phase,
+        momentum: step.momentum,
+        reserved_2c: 0,
     }
 }
 
@@ -1659,6 +1687,9 @@ fn scroll_event(step: &ScrollStep) -> RgfxScroll {
 /// How long after a notch that glides a key or a button still ends its glide
 /// ([`PointerLink::end_glide`]): past the longest a guest glides one.
 const GLIDE_NS: u64 = 500_000_000;
+
+/// The same after a gesture's end the guest coasts on from: past the longest it coasts.
+const COAST_NS: u64 = 5_000_000_000;
 
 /// The distance, in 1/256 point, of a notch counted in a precise device's scrolling for a guest
 /// with no precise device of its own: 10 points, a line of a host that reports lines (SDL's), so
@@ -1942,8 +1973,9 @@ impl PointerLink {
             .is_some_and(|shared| shared.scroll(step))
     }
 
-    /// The person pressed a key or a button: what the guest still glides of a wheel's notches ends
-    /// (`SCROLL_STEP`'s `RGFX_SCROLL_STEP_END`), where they may still glide.
+    /// The person pressed a key or a button: what the guest still glides of a wheel's notches, or
+    /// coasts of a gesture, ends (`SCROLL_STEP`'s `RGFX_SCROLL_STEP_END`), where either may still
+    /// go on.
     pub fn end_glide(&self) {
         if let Some(shared) = self.shared.upgrade() {
             shared.end_glide();
@@ -4631,7 +4663,13 @@ impl Shared {
                 return false;
             }
             if devices & RGFX_SCROLL_DEVICE_PRECISE == 0 {
-                let (up, right) = std::mem::take(&mut step.fine);
+                let (up, right) = if step.coast {
+                    step.coast = false;
+                    step.fine = (0, 0);
+                    (0, 0)
+                } else {
+                    std::mem::take(&mut step.fine)
+                };
                 for (notches, left, fine) in [
                     (&mut step.notches.0, &mut pointer.fine_left.0, up),
                     (&mut step.notches.1, &mut pointer.fine_left.1, right),
@@ -4642,19 +4680,38 @@ impl Shared {
             if devices & RGFX_SCROLL_DEVICE_GLIDE == 0 {
                 (step.glide, step.end) = (false, false);
             }
-            if step.scrolls_nothing() && !step.end {
+            if devices & RGFX_SCROLL_DEVICE_PHASES == 0 {
+                (step.phase, step.momentum) = (RGFX_SCROLL_PHASE_NONE, RGFX_SCROLL_PHASE_NONE);
+                if step.coast {
+                    (step.fine, step.coast) = ((0, 0), false);
+                }
+            }
+            if step.is_empty() {
                 return true;
             }
             if step.end {
                 pointer.glides_until = None;
             }
-            if step.glide && step.notches != (0, 0) {
+            if step.coast {
+                pointer.glides_until = Some(now_ns().saturating_add(COAST_NS));
+            } else if step.glide && step.notches != (0, 0) {
                 pointer.glides_until = Some(now_ns().saturating_add(GLIDE_NS));
             }
             let full = pointer.scroll.len() >= MOTION_OWED_MAX;
             match pointer.scroll.back_mut() {
-                Some(last) if full || last.takes(&step) => last.join(&step),
-                _ => pointer.scroll.push_back(step),
+                Some(last) => {
+                    if !last.join(&step) {
+                        if full {
+                            if !step.coast && !last.coast {
+                                last.add(&step);
+                            }
+                            (last.phase, last.momentum) = (step.phase, step.momentum);
+                        } else {
+                            pointer.scroll.push_back(step);
+                        }
+                    }
+                }
+                None => pointer.scroll.push_back(step),
             }
         }
         self.post_motion(epoch, false);
@@ -4662,7 +4719,8 @@ impl Shared {
         true
     }
 
-    /// [`PointerLink::end_glide`]: a step that ends the glide, where one may still go on.
+    /// [`PointerLink::end_glide`]: a step that ends the glide or the coast, where one may still go
+    /// on.
     pub(crate) fn end_glide(&self) {
         let epoch = self.epoch.load(Ordering::Acquire);
         let glides = self
@@ -4758,7 +4816,7 @@ impl Shared {
             ] {
                 *left = left.saturating_sub(sent);
             }
-            front.end = false;
+            (front.end, front.coast) = (false, false);
             if front.scrolls_nothing() {
                 owed.pop_front();
             }

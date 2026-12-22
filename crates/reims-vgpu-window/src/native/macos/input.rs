@@ -551,6 +551,9 @@ impl InputLogic {
             },
             precise: input.precise,
             glide: !input.precise && self.keys.held_modifiers() == Modifiers::default(),
+            phase: input.phase,
+            momentum: input.momentum,
+            coast: false,
         };
         self.motion
             .as_ref()
@@ -1334,9 +1337,9 @@ mod tests {
 
     /// Where the guest's own devices take scrolling, each event goes to them and the host hears
     /// none of it, after the pointer's position, with the host's smooth scrolling and without: a
-    /// notched wheel's as its notches, which glide, a precise device's with its points, the
-    /// momentum after a gesture (a Mac's coasting) included, up and left in the device's own
-    /// direction
+    /// notched wheel's as its notches, which glide, a precise device's with its points and its
+    /// phases, the momentum after a gesture (a Mac's coasting) included, up and left in the
+    /// device's own direction
     #[test]
     fn the_guest_s_own_devices_take_scrolling_where_they_scroll() {
         use MomentumPhase as M;
@@ -1359,19 +1362,27 @@ mod tests {
                 vec![pointer(960, 600, 0)],
                 "smooth {smooth}"
             );
-            let fine = |up| GuestScroll {
+            let fine = |up, phase, momentum| GuestScroll {
                 delta: (up, 0),
                 precise: true,
                 glide: false,
+                phase,
+                momentum,
+                coast: false,
             };
             let turned = GuestScroll {
                 delta: (2, -1),
-                precise: false,
                 glide: true,
+                ..GuestScroll::default()
             };
             assert_eq!(
                 mouse.take_scrolled(),
-                vec![turned, fine(1536), fine(0), fine(-640)],
+                vec![
+                    turned,
+                    fine(1536, P::Began, M::None),
+                    fine(0, P::Ended, M::None),
+                    fine(-640, P::None, M::Began),
+                ],
                 "smooth {smooth}"
             );
         }

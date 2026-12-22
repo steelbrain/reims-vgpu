@@ -165,6 +165,13 @@ pub struct GuestScroll {
     /// wheel whole, which an app that gives a notch with a modifier key held a meaning of its own
     /// (a zoom) counts.
     pub glide: bool,
+    /// Where a precise device's event is in its gesture.
+    pub phase: ScrollPhase,
+    /// Where it is in the momentum scrolling after it.
+    pub momentum: MomentumPhase,
+    /// The gesture ended and the host gives it no momentum: the guest coasts on from it. `delta` is
+    /// then the speed the fingers lifted at, in 1/256 point a second, and no distance.
+    pub coast: bool,
 }
 
 impl std::fmt::Debug for dyn PointerMotion {

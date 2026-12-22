@@ -443,7 +443,13 @@ fn serve(started: bool) {
             wait_for_work();
         }
         #[cfg(target_os = "linux")]
-        crate::sdl::shell::settle();
+        {
+            crate::sdl::shell::settle();
+            if super::super::fingers_lifted() {
+                // SAFETY: SDL's clock.
+                crate::sdl::shell::fingers_lifted(unsafe { SDL_GetTicksNS() });
+            }
+        }
     }
 }
 
@@ -459,7 +465,8 @@ fn has_window() -> bool {
     count > 0
 }
 
-/// Waits in SDL for its next event, up to [`WAIT_MS`] (a drag's settle's shorter wait on Linux),
+/// Waits in SDL for its next event, up to [`WAIT_MS`] (on Linux a drag's settle's shorter wait, or
+/// a touchpad gesture's, whose end SDL gives no event: `super::super::fingers_lifted`),
 /// and hands over the events it has.
 fn wait_in_sdl() {
     // SAFETY: an all-zero event is a valid one for SDL to fill.
@@ -468,7 +475,9 @@ fn wait_in_sdl() {
     let wait = if crate::sdl::shell::settling() {
         SETTLE_MS
     } else {
-        WAIT_MS
+        // SAFETY: SDL's clock.
+        let now = unsafe { SDL_GetTicksNS() };
+        crate::sdl::shell::swipe_wait(now).unwrap_or(WAIT_MS)
     };
     #[cfg(not(target_os = "linux"))]
     let wait = WAIT_MS;

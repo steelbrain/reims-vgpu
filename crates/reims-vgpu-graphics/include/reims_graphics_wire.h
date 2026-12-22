@@ -2395,7 +2395,8 @@
 
 // Event `SCROLL_STEP` ([`RgfxScrollStep`]), sent in `SCROLL`'s place to a guest whose devices
 // since its last start ([`RGFX_CMD_SCROLL_DEVICES`]) glide ([`RGFX_SCROLL_DEVICE_GLIDE`]): the
-// host's wheel or trackpad scrolled, with whether the wheel's notches glide.
+// host's wheel or trackpad scrolled, with where it is in its gesture and whether a wheel's
+// notches glide.
 #define RGFX_EVT_SCROLL_STEP 266
 
 // `COMPLETE`'s status: the command was done.
@@ -3351,6 +3352,12 @@
 // scrolling comes as [`RGFX_EVT_SCROLL_STEP`] and not as [`RGFX_EVT_SCROLL`].
 #define RGFX_SCROLL_DEVICE_GLIDE (1 << 2)
 
+// [`RgfxScrollDevices`]'s `devices`, beside [`RGFX_SCROLL_DEVICE_PRECISE`] and
+// [`RGFX_SCROLL_DEVICE_GLIDE`]: the precise device takes a gesture's phases and coasts
+// ([`RgfxScrollStep`]'s `phase` and `momentum`, and [`RGFX_SCROLL_STEP_COAST`]), which reach no
+// other guest.
+#define RGFX_SCROLL_DEVICE_PHASES (1 << 3)
+
 // [`RgfxScrollStep`]'s `flags`: the notches glide, over a few of the guest's frames; without it
 // they turn the guest's wheel whole, at once.
 #define RGFX_SCROLL_STEP_GLIDE (1 << 0)
@@ -3358,6 +3365,29 @@
 // [`RgfxScrollStep`]'s `flags`: what still glides ends here, before the step's own scrolling: the
 // person pressed a key or a button.
 #define RGFX_SCROLL_STEP_END (1 << 1)
+
+// [`RgfxScrollStep`]'s `flags`, with `phase` `ENDED`: the host gives a gesture no momentum of its
+// own, so the guest coasts on from it. `fine_up` and `fine_right` are the speed the fingers
+// lifted at, in 1/256 point a second, and no distance.
+#define RGFX_SCROLL_STEP_COAST (1 << 2)
+
+// [`RgfxScrollStep`]'s `phase` and `momentum`: in none.
+#define RGFX_SCROLL_PHASE_NONE 0
+
+// [`RgfxScrollStep`]'s `phase`: fingers rest on the trackpad and may scroll.
+#define RGFX_SCROLL_PHASE_MAY_BEGIN 1
+
+// [`RgfxScrollStep`]'s `phase` and `momentum`: its first scroll.
+#define RGFX_SCROLL_PHASE_BEGAN 2
+
+// [`RgfxScrollStep`]'s `phase` and `momentum`: it went on.
+#define RGFX_SCROLL_PHASE_CHANGED 3
+
+// [`RgfxScrollStep`]'s `phase` and `momentum`: it ended; momentum may follow a gesture.
+#define RGFX_SCROLL_PHASE_ENDED 4
+
+// [`RgfxScrollStep`]'s `phase`: the fingers lifted without scrolling.
+#define RGFX_SCROLL_PHASE_CANCELLED 5
 
 // [`RgfxPointerOver`]'s `buttons`: the left button held.
 #define RGFX_POINTER_BUTTON_LEFT (1 << 0)
@@ -8613,9 +8643,11 @@ typedef struct {
 
 // `SCROLL_STEP`: [`RgfxScroll`]'s notches and distance, to a guest that glides them
 // ([`RGFX_SCROLL_DEVICE_GLIDE`]), with `flags` (`RGFX_SCROLL_STEP_*`: whether the notches glide,
-// and whether what glides ends). A step that finds the ring held or full waits for the next
-// refresh, and later scrolling joins it, but for a step that ends a glide and for whole notches
-// after gliding ones or the other way round, which wait behind it.
+// and whether what glides ends) and where the step is in its gesture (`phase`) and in the
+// momentum scrolling after it (`momentum`), `RGFX_SCROLL_PHASE_*` each, both none for a wheel and
+// for a host that knows no phases. A step that finds the ring held or full waits for the next
+// refresh, and scrolling of the same flags and phases, in the middle of a gesture or in none,
+// joins it.
 typedef struct {
   // [`RGFX_EVT_SCROLL_STEP`], `seqno` 0.
   RgfxMsgHeader header;
@@ -8629,8 +8661,12 @@ typedef struct {
   int32_t fine_right;
   // `RGFX_SCROLL_STEP_*` bits.
   uint32_t flags;
+  // The gesture's phase: `RGFX_SCROLL_PHASE_*`.
+  uint32_t phase;
+  // The momentum's phase: `RGFX_SCROLL_PHASE_*`.
+  uint32_t momentum;
   // 0.
-  uint32_t reserved_24[3];
+  uint32_t reserved_2c;
 } RgfxScrollStep;
 
 // `SET_CURSOR`: the display's cursor is `height` rows of `width` premultiplied BGRA8 pixels,

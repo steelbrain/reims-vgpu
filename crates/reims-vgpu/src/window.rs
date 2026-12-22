@@ -8,13 +8,15 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use reims_vgpu_graphics::wire::{
     RGFX_POINTER_BUTTON_EXTRA, RGFX_POINTER_BUTTON_LEFT, RGFX_POINTER_BUTTON_MIDDLE,
-    RGFX_POINTER_BUTTON_RIGHT, RGFX_POINTER_BUTTON_SIDE,
+    RGFX_POINTER_BUTTON_RIGHT, RGFX_POINTER_BUTTON_SIDE, RGFX_SCROLL_PHASE_BEGAN,
+    RGFX_SCROLL_PHASE_CANCELLED, RGFX_SCROLL_PHASE_CHANGED, RGFX_SCROLL_PHASE_ENDED,
+    RGFX_SCROLL_PHASE_MAY_BEGIN, RGFX_SCROLL_PHASE_NONE,
 };
 use reims_vgpu_graphics::{PointerLink, ScrollStep, Spot};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_window::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, GuestScroll, Landed,
-    PointerBeyond, PointerMotion, Window, WindowConfig,
+    MomentumPhase, PointerBeyond, PointerMotion, ScrollPhase, Window, WindowConfig,
 };
 
 use crate::entry;
@@ -128,6 +130,21 @@ impl PointerMotion for GuestMouse {
                 fine,
                 glide: scroll.glide,
                 end: false,
+                coast: scroll.coast,
+                phase: match scroll.phase {
+                    ScrollPhase::None => RGFX_SCROLL_PHASE_NONE,
+                    ScrollPhase::MayBegin => RGFX_SCROLL_PHASE_MAY_BEGIN,
+                    ScrollPhase::Began => RGFX_SCROLL_PHASE_BEGAN,
+                    ScrollPhase::Changed => RGFX_SCROLL_PHASE_CHANGED,
+                    ScrollPhase::Ended => RGFX_SCROLL_PHASE_ENDED,
+                    ScrollPhase::Cancelled => RGFX_SCROLL_PHASE_CANCELLED,
+                },
+                momentum: match scroll.momentum {
+                    MomentumPhase::None => RGFX_SCROLL_PHASE_NONE,
+                    MomentumPhase::Began => RGFX_SCROLL_PHASE_BEGAN,
+                    MomentumPhase::Changed => RGFX_SCROLL_PHASE_CHANGED,
+                    MomentumPhase::Ended => RGFX_SCROLL_PHASE_ENDED,
+                },
             })
         })
     }

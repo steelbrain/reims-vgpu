@@ -766,20 +766,36 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
 - A notch turned with a modifier key held (Shift, Control, Option or Command)
   stays whole, one of the guest's wheel events a notch, for the apps that
   give it a meaning of its own, such as a zoom. A captured pointer's wheel is
-  whole notches too, and so are whole lines among a touchpad's parts.
-  `test: native::sdl_thread::input::a_modifier_keeps_a_notch_whole_and_a_press_ends_a_glide`,
-  `test: native::sdl_thread::input::whole_lines_among_a_touchpad_s_parts_do_not_glide`
+  whole notches too.
+  `test: native::sdl_thread::input::a_modifier_keeps_a_notch_whole_and_a_press_ends_a_glide`
 - A touchpad, and a Mac's precise scrolling with its coasting, scroll the
   kext's precise scroller beside the mouse: continuous, precise scrolling in
-  points, as far as the host reports and unaccelerated, sideways too, in steps
-  of 10 points (a line as SDL reports it), the rest carried on to the next
-  event and started afresh where the scrolling turns back. The guest gets the
-  distance only, no gesture phases (docs/known-issues.md). On Windows this is
-  read from the code and tested with the window's own events: the lab's
-  Windows host has no touchpad.
+  points, as far as the host reports and unaccelerated, sideways too, in whole
+  points, the rest carried on to the next event. An app that counts lines, as
+  Terminal does for `less` and `vim`, gets one per 10 points, from a second
+  scroller. A high-resolution wheel's parts of a notch scroll the same way.
   `test: reims-vgpu-graphics::device::tests::motion::scrolling_goes_to_the_devices_the_guest_names`,
   `test: native::sdl_thread::input::the_guest_s_own_devices_take_the_wheel_where_they_scroll`,
+  `test: native::sdl_thread::input::whole_lines_among_a_touchpad_s_parts_are_its_distance`,
   `test: native::macos::input::the_guest_s_own_devices_take_scrolling_where_they_scroll`,
+  `manual` (a touchpad on a Linux host)
+- On a Mac, and on Linux under Wayland, the guest gets a touchpad's gesture as
+  it begins, goes on and ends, so a page stretches past its edge and springs
+  back. A Mac's own momentum follows it. A Wayland compositor sends none, so
+  the guest coasts on from the speed the fingers lifted at, until a key, a
+  button, another scroll or a captured pointer ends it; fingers that had
+  stopped leave nothing to coast. On X11 and on Windows SDL's events carry
+  the distance alone, Windows' own coasting included, and so does the guest's
+  scrolling there (docs/known-issues.md; design.md, "Scrolling", has each
+  host's source). On Windows this is read from the code: the lab's Windows
+  host has no touchpad.
+  `test: native::linux::fingers::the_fingers_lift_once_all_they_scrolled_has_stopped`,
+  `test: native::linux::fingers::fingers_that_scroll_again_have_not_lifted`,
+  `test: native::sdl_thread::input::a_touchpad_s_gesture_begins_goes_on_and_ends_with_its_speed`,
+  `test: native::sdl_thread::input::a_gesture_that_stopped_does_not_coast`,
+  `test: native::sdl_thread::input::a_press_as_the_fingers_lift_leaves_nothing_to_coast`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_gesture_coasts_only_where_the_guest_takes_phases`,
+  `test: reims-vgpu::graphics::tests::displays::a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse`,
   `manual` (a touchpad on a Linux host)
 - Where the scroller is not up, a touchpad turns the mouse's wheel one notch
   per 10 points instead, counted the same way.
@@ -1357,7 +1373,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   shortcuts until the window is focused again)
 - Scrolling: the wheel's notches, or, where the host takes smooth
   scrolling, its lines at 10 points each, in no gesture (SDL gives no
-  phases); the guest gets the device's own direction.
+  phases); the guest gets the device's own direction. An x86-64 guest's own
+  devices get more ("Scrolling").
   `test: native::sdl_thread::input::the_wheel_sends_the_devices_own_direction`
 - Cursor: over the image the guest's glyph at the image's scale, the size
   the guest draws it: on Wayland with an image at the screen's own scale

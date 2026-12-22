@@ -944,6 +944,25 @@ pub(crate) fn settle() {
     }
 }
 
+/// How long the UI thread may wait at `now`, in ms, while a touchpad's gesture is under way in a
+/// window's guest: none where none is.
+#[cfg(target_os = "linux")]
+pub(crate) fn swipe_wait(now: u64) -> Option<i32> {
+    each_open(|s| s.input.swipe_wait(now)).into_iter().min()
+}
+
+/// A touchpad's fingers lifted, at `at` in ns: the gesture under way in a window's guest ends.
+#[cfg(target_os = "linux")]
+pub(crate) fn fingers_lifted(at: u64) {
+    let ids = each_open(|s| (!s.closed).then(|| s.window.id()));
+    for id in ids {
+        with_shell(id, |shell| {
+            shell.input.fingers_lifted(at);
+            shell.flush();
+        });
+    }
+}
+
 /// The compositor took the keyboard from the window that has it with no focus change SDL reports
 /// (on X11 another client's grab, `super::os`'s module doc): its input lifts every key and button
 /// held, and what that queued goes to the host.
