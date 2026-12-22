@@ -570,8 +570,7 @@ impl Line {
     fn ask(&self, seqno: u64, cb_obj_id: u64, sequencer: &Arc<super::sequencer::Sequencer>) {
         let through: Vec<_> = {
             let asks = self.asks.lock();
-            let Some(at) =
-                (asks.iter()).position(|a| a.seqno == seqno && a.cb_obj_id == cb_obj_id)
+            let Some(at) = (asks.iter()).position(|a| a.seqno == seqno && a.cb_obj_id == cb_obj_id)
             else {
                 return;
             };
