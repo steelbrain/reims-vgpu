@@ -916,13 +916,27 @@ pub fn sound_routing(backend: &str, devices: crate::os::SoundDevices) -> (&str, 
     }
 }
 
+/// The `-audiodev` of `snd0` on `backend`. The backends that take float samples open each voice at
+/// the rate and in the format of the guest's stream (`fixed-settings=off`), so that a host at the
+/// guest's rate gets the guest's samples as they are, those over full scale among them. QEMU's
+/// default is 16-bit samples at 44.1 kHz, to which it converts and cuts them.
+fn audiodev(backend: &str) -> String {
+    let own = match backend {
+        "pipewire" | "pa" | "alsa" | "dsound" | "sdl" | "none" => {
+            ",out.fixed-settings=off,in.fixed-settings=off"
+        }
+        _ => "",
+    };
+    format!("{},id=snd0{own}", opt(backend))
+}
+
 /// The VM's audio backend and its two virtio sound devices (the module doc): one with an output
 /// stream alone and one with an input stream alone, which records from an audiodev of its own,
 /// `none`, where [`sound_routing`] keeps the input apart. At `slots`, the output's and the
 /// input's, where given (q35's); where QEMU puts them otherwise (vmapple's).
 fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> {
     let (backend, input_apart) = sound_routing(audio_backend(vm, ctx), ctx.sound);
-    let mut a = vec!["-audiodev".to_string(), format!("{},id=snd0", opt(backend))];
+    let mut a = vec!["-audiodev".to_string(), audiodev(backend)];
     if input_apart {
         a.extend(["-audiodev".to_string(), "none,id=sndin".to_string()]);
     }
@@ -1427,7 +1441,7 @@ pub(crate) mod tests {
                 &[
                     "reims-graphics-pci,id=gfx",
                     "-audiodev",
-                    "pipewire,id=snd0",
+                    "pipewire,id=snd0,out.fixed-settings=off,in.fixed-settings=off",
                     "-device",
                     "virtio-sound-pci,id=audio,audiodev=snd0,streams=1",
                     "-device",
@@ -1716,7 +1730,7 @@ pub(crate) mod tests {
             "-device",
             "usb-tablet,id=tablet,bus=xhci.0",
             "-audiodev",
-            "pipewire,id=snd0",
+            "pipewire,id=snd0,out.fixed-settings=off,in.fixed-settings=off",
             "-device",
             "virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1",
             "-device",
@@ -1853,7 +1867,10 @@ pub(crate) mod tests {
                 "-device",
                 "qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7",
             ],
-            &["-audiodev", "pipewire,id=snd0"],
+            &[
+                "-audiodev",
+                "pipewire,id=snd0,out.fixed-settings=off,in.fixed-settings=off",
+            ],
             &[
                 "-device",
                 "virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1",
@@ -2826,11 +2843,12 @@ pub(crate) mod tests {
             .unwrap()
             .args
         };
+        let snd0 = |b: &str| format!("{b},id=snd0,out.fixed-settings=off,in.fixed-settings=off");
         let a = args(devices(true, true));
-        assert!(has(&a, &["-audiodev", "dsound,id=snd0"]), "{a:?}");
+        assert!(has(&a, &["-audiodev", &snd0("dsound")]), "{a:?}");
         assert!(!a.iter().any(|x| x.contains("sndin")), "{a:?}");
         let a = args(devices(true, false));
-        assert!(has(&a, &["-audiodev", "dsound,id=snd0"]), "{a:?}");
+        assert!(has(&a, &["-audiodev", &snd0("dsound")]), "{a:?}");
         assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
         assert!(has(
             &a,
@@ -2847,7 +2865,7 @@ pub(crate) mod tests {
             ]
         ));
         let a = args(devices(false, false));
-        assert!(has(&a, &["-audiodev", "none,id=snd0"]), "{a:?}");
+        assert!(has(&a, &["-audiodev", &snd0("none")]), "{a:?}");
         assert!(!a.iter().any(|x| x.contains("sndin")), "{a:?}");
         assert!(sound_note("dsound", devices(true, true)).is_none());
         assert!(
