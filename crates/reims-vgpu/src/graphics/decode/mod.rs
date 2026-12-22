@@ -9009,19 +9009,36 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The buffer `id` names, as [`Self::get_buffer`] answers it, bound at a buffer slot of
-    /// `stage` in the encoder being walked: a no-copy buffer keeps that it was, for a refused
-    /// snapshot's census ([`escape::Escape::bind`]).
+    /// `stage` in the encoder being walked ([`Self::handed_buffer`]).
     pub(crate) fn slot_buffer(
         &self,
         stage: refused::Stage,
         id: u64,
     ) -> RaiseResult<Option<&P::Buffer>> {
+        let to = if stage == refused::Stage::Kernel {
+            escape::HandedTo::Kernel
+        } else {
+            escape::HandedTo::Draw
+        };
+        self.handed_buffer(to, id)
+    }
+
+    /// The buffer `id` names, as [`Self::get_buffer`] answers it, encoded into an indirect command
+    /// buffer, whose memory holds its address from then on ([`Self::handed_buffer`]).
+    pub(crate) fn icb_buffer(&self, id: u64) -> RaiseResult<Option<&P::Buffer>> {
+        self.handed_buffer(escape::HandedTo::Icb, id)
+    }
+
+    /// The buffer `id` names, as [`Self::get_buffer`] answers it, its address handed to `to`: a
+    /// no-copy buffer keeps that it was, for a refused snapshot's census
+    /// ([`escape::Escape::hand`]).
+    fn handed_buffer(&self, to: escape::HandedTo, id: u64) -> RaiseResult<Option<&P::Buffer>> {
         if id == 0 {
             return Ok(None);
         }
         let (entry, buffer) = self.buffer_entry(id)?;
         if let Some(escape) = &entry.escape {
-            escape.bind(stage == refused::Stage::Kernel);
+            escape.hand(to);
         }
         self.note_over_cache(entry);
         self.cache_memory(id, entry, buffer)?;

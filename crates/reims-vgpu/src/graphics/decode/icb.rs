@@ -735,7 +735,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 pipeline_state: raised(self.get_render_pipeline(obj_id))?,
             },
             Set::Binding(index, s, strided) => {
-                let buffer = raised(self.get_buffer(s.obj_id))?;
+                let buffer = raised(self.icb_buffer(s.obj_id))?;
                 match strided {
                     true => IcbRenderCmd::SetVertexBufferAttributeStride {
                         buffer,
@@ -751,7 +751,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
             }
             Set::Second(index, s) => IcbRenderCmd::SetFragmentBuffer {
-                buffer: raised(self.get_buffer(s.obj_id))?,
+                buffer: raised(self.icb_buffer(s.obj_id))?,
                 offset: s.offset,
                 index: index.into(),
             },
@@ -767,7 +767,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 pipeline_state: raised(self.get_compute_pipeline(obj_id))?,
             },
             Set::Binding(index, s, strided) => {
-                let buffer = raised(self.get_buffer(s.obj_id))?;
+                let buffer = raised(self.icb_buffer(s.obj_id))?;
                 match strided {
                     true => IcbComputeCmd::SetKernelBufferAttributeStride {
                         buffer,
@@ -890,7 +890,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_ICB_OP_VERTEX_BUFFER | RGFX_ICB_OP_FRAGMENT_BUFFER => {
                 let m: RgfxIcbBuffer = body(op, bytes)?;
-                let buffer = self.get_buffer(m.obj_id)?;
+                let buffer = self.icb_buffer(m.obj_id)?;
                 let (offset, index) = (m.offset, m.index.into());
                 if op == RGFX_ICB_OP_VERTEX_BUFFER {
                     IcbRenderCmd::SetVertexBuffer {
@@ -909,7 +909,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             RGFX_ICB_OP_VERTEX_BUFFER_STRIDE => {
                 let m: RgfxIcbBufferStride = body(op, bytes)?;
                 IcbRenderCmd::SetVertexBufferAttributeStride {
-                    buffer: self.get_buffer(m.obj_id)?,
+                    buffer: self.icb_buffer(m.obj_id)?,
                     offset: m.offset,
                     stride: m.stride,
                     index: m.index.into(),
@@ -931,7 +931,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     primitive_type: m.primitive_type.into(),
                     index_count: m.index_count.into(),
                     index_type: m.index_type.into(),
-                    index_buffer: self.get_buffer(m.index_buffer_obj_id)?,
+                    index_buffer: self.icb_buffer(m.index_buffer_obj_id)?,
                     index_buffer_offset: m.index_buffer_offset,
                     instance_count: m.instance_count.into(),
                     base_vertex: m.base_vertex.into(),
@@ -944,11 +944,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                     number_of_patch_control_points: m.number_of_patch_control_points.into(),
                     patch_start: m.patch_start.into(),
                     patch_count: m.patch_count.into(),
-                    patch_index_buffer: self.get_buffer(m.patch_index_buffer_obj_id)?,
+                    patch_index_buffer: self.icb_buffer(m.patch_index_buffer_obj_id)?,
                     patch_index_buffer_offset: m.patch_index_buffer_offset,
                     instance_count: m.instance_count.into(),
                     base_instance: m.base_instance.into(),
-                    buffer: self.get_buffer(m.tessellation_factor_buffer_obj_id)?,
+                    buffer: self.icb_buffer(m.tessellation_factor_buffer_obj_id)?,
                     offset: m.tessellation_factor_buffer_offset,
                     instance_stride: m.instance_stride.into(),
                 }
@@ -960,14 +960,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                     number_of_patch_control_points: p.number_of_patch_control_points.into(),
                     patch_start: p.patch_start.into(),
                     patch_count: p.patch_count.into(),
-                    patch_index_buffer: self.get_buffer(p.patch_index_buffer_obj_id)?,
+                    patch_index_buffer: self.icb_buffer(p.patch_index_buffer_obj_id)?,
                     patch_index_buffer_offset: p.patch_index_buffer_offset,
                     control_point_index_buffer: self
-                        .get_buffer(m.control_point_index_buffer_obj_id)?,
+                        .icb_buffer(m.control_point_index_buffer_obj_id)?,
                     control_point_index_buffer_offset: m.control_point_index_buffer_offset,
                     instance_count: p.instance_count.into(),
                     base_instance: p.base_instance.into(),
-                    buffer: self.get_buffer(p.tessellation_factor_buffer_obj_id)?,
+                    buffer: self.icb_buffer(p.tessellation_factor_buffer_obj_id)?,
                     offset: p.tessellation_factor_buffer_offset,
                     instance_stride: p.instance_stride.into(),
                 }
@@ -1011,7 +1011,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             RGFX_ICB_OP_KERNEL_BUFFER => {
                 let m: RgfxIcbBuffer = body(op, bytes)?;
                 IcbComputeCmd::SetKernelBuffer {
-                    buffer: self.get_buffer(m.obj_id)?,
+                    buffer: self.icb_buffer(m.obj_id)?,
                     offset: m.offset,
                     index: m.index.into(),
                 }
@@ -1019,7 +1019,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             RGFX_ICB_OP_KERNEL_BUFFER_STRIDE => {
                 let m: RgfxIcbBufferStride = body(op, bytes)?;
                 IcbComputeCmd::SetKernelBufferAttributeStride {
-                    buffer: self.get_buffer(m.obj_id)?,
+                    buffer: self.icb_buffer(m.obj_id)?,
                     offset: m.offset,
                     stride: m.stride,
                     index: m.index.into(),

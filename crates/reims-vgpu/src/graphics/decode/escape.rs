@@ -116,20 +116,28 @@ pub(crate) enum NoCopy {
     ReadOnlyPages,
 }
 
-/// [`Escape::bound`]'s bit for a buffer slot of a compute encoder.
-const BOUND_TO_KERNEL: u8 = 1;
-
-/// [`Escape::bound`]'s bit for a buffer slot of a render encoder.
-const BOUND_TO_DRAW: u8 = 2;
+/// What a command handed a no-copy buffer's address to, with no note of the guest's
+/// ([`Escape::hand`]): each a bit of [`Escape::handed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum HandedTo {
+    /// A buffer slot of a compute encoder.
+    Kernel = 1,
+    /// A buffer slot of a render encoder.
+    Draw = 2,
+    /// A command of an indirect command buffer, whose memory holds the address.
+    Icb = 4,
+}
 
 /// A no-copy buffer's escape: what it lies over, and whether the guest noted that its identity
 /// escaped. Set once, never cleared.
 pub(crate) struct Escape {
     over: NoCopy,
     escaped: AtomicBool,
-    /// The encoders whose buffer slots it was ever bound at ([`Escape::bind`]): a shader may have
-    /// stored the address it was given there, which no note tells.
-    bound: AtomicU8,
+    /// What it was ever handed to ([`Escape::hand`]), as [`HandedTo`]'s bits: a shader may have
+    /// stored the address it was given, and an indirect command buffer holds it, which no note
+    /// tells.
+    handed: AtomicU8,
     /// Where it lies over a copy of its pages and escaped, its context's count of such buffers
     /// ([`super::tables::Context::escaped_copies`]), which it added itself to at its first note
     /// and leaves at its drop.
@@ -172,7 +180,7 @@ impl Escape {
         Escape {
             over,
             escaped: AtomicBool::new(false),
-            bound: AtomicU8::new(0),
+            handed: AtomicU8::new(0),
             copies: OnceLock::new(),
             listed: OnceLock::new(),
         }
@@ -183,24 +191,17 @@ impl Escape {
         self.over
     }
 
-    /// The buffer was bound at a buffer slot of a compute encoder, where `kernel`, else of a
-    /// render encoder.
-    pub(crate) fn bind(&self, kernel: bool) {
-        let bit = if kernel {
-            BOUND_TO_KERNEL
-        } else {
-            BOUND_TO_DRAW
-        };
-        if self.bound.load(Ordering::Relaxed) & bit == 0 {
-            self.bound.fetch_or(bit, Ordering::Relaxed);
+    /// A command handed the buffer's address to `to`.
+    pub(crate) fn hand(&self, to: HandedTo) {
+        let bit = to as u8;
+        if self.handed.load(Ordering::Relaxed) & bit == 0 {
+            self.handed.fetch_or(bit, Ordering::Relaxed);
         }
     }
 
-    /// Whether the buffer was ever bound at a buffer slot of a compute encoder, and of a render
-    /// encoder.
-    pub(crate) fn bound(&self) -> (bool, bool) {
-        let bound = self.bound.load(Ordering::Relaxed);
-        (bound & BOUND_TO_KERNEL != 0, bound & BOUND_TO_DRAW != 0)
+    /// Whether a command ever handed the buffer's address to `to`.
+    pub(crate) fn handed(&self, to: HandedTo) -> bool {
+        self.handed.load(Ordering::Relaxed) & to as u8 != 0
     }
 
     /// Whether the guest noted that the buffer's identity escaped.
@@ -486,9 +487,10 @@ mod tests {
         assert_eq!(counts(), noted);
     }
 
-    /// A refused snapshot's census counts the no-copy buffers, those that escaped, and those bound
-    /// at a buffer slot by the encoders that bound them, each once however often it was bound; one
-    /// bound nowhere is counted as a no-copy buffer alone
+    /// A refused snapshot's census counts the no-copy buffers, those that escaped, those bound at
+    /// a buffer slot by the encoders that bound them, and those an indirect command buffer's
+    /// commands name, each once however often it was; one handed to nothing is counted as a
+    /// no-copy buffer alone
     #[test]
     fn the_census_counts_no_copy_buffers_by_what_was_handed_them() {
         use super::super::refused::Stage;
@@ -512,6 +514,9 @@ mod tests {
         ] {
             assert!(r.dec.slot_buffer(stage, obj_id).unwrap().is_some());
         }
+        for obj_id in [12, 13, 13] {
+            assert!(r.dec.icb_buffer(obj_id).unwrap().is_some());
+        }
         let (census, _) = r.dec.held_for_snapshot();
         assert_eq!(census.objects(), 4);
         let said = census.to_string();
@@ -520,7 +525,8 @@ mod tests {
                 "1 escaped no-copy buffer, 4 no-copy buffer, \
                  1 no-copy buffer a draw alone was bound, \
                  1 no-copy buffer a kernel alone was bound, \
-                 1 no-copy buffer a kernel and a draw were bound"
+                 1 no-copy buffer a kernel and a draw were bound, \
+                 2 no-copy buffer an indirect command buffer names"
             ),
             "{said}"
         );
