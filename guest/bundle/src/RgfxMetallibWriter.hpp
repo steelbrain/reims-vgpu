@@ -34,7 +34,7 @@
 #include <vector>
 
 /// A function's stage, as a .metallib's TYPE tag holds it.
-enum class RgfxMetallibStage : uint8_t { Vertex = 0, Fragment = 1, Kernel = 2 };
+enum class RgfxMetallibStage : uint8_t { Vertex = 0, Fragment = 1, Kernel = 2, Visible = 4 };
 
 /// A function a .metallib of RgfxWriteMetallib holds.
 struct RgfxMetallibFunction {
@@ -82,9 +82,10 @@ std::vector<uint8_t> RgfxWriteMetallib(const RgfxMetallibFunction &f);
 ///     2.3 on macOS 11.7.11, 2.8 on macOS 26.7.1 and 2.9 on macOS 27; OpenCL C's language version is
 ///     1.1; both equal to the versions the modules' own metadata states, read from a container
 ///     of 2.3 and 2.1 and one of 2.9 and 1.1), a u32 count, then each
-///     function's seven u32s and its NUL-terminated name. The first u32 is the stage, as TYPE
-///     holds it (0 a vertex, 1 a fragment and 2 a kernel function; the first two seen on macOS
-///     11.7.11),
+///     function's seven u32s and its NUL-terminated name. The first u32 is the stage: 0 a vertex,
+///     1 a fragment and 2 a kernel function, as TYPE holds them, and 3 a visible function, whose
+///     TYPE is 4 (all but the kernel's seen on macOS 11.7.11 alone); a container with another
+///     stage is not read,
 ///     the third the function's offset in the second section, the fifth its module's offset from
 ///     the fourth's; the second, fourth and sixth were 0 and the seventh 0xfc (field_04, field_0c,
 ///     field_14, field_18: not read);

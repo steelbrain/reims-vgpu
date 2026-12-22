@@ -185,8 +185,9 @@ bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<ui
 			return false;
 		at += 4 * kEntryWords + nameLength + 1;
 		const uint32_t stage = le32(entry), module = le32(entry + 16);
-		if (stage > static_cast<uint32_t>(RgfxMetallibStage::Kernel) || module > modulesSize ||
-		    modulesSize - module < 4)
+		static const RgfxMetallibStage kStages[] = {RgfxMetallibStage::Vertex, RgfxMetallibStage::Fragment,
+		                                            RgfxMetallibStage::Kernel, RgfxMetallibStage::Visible};
+		if (stage >= sizeof(kStages) / sizeof(*kStages) || module > modulesSize || modulesSize - module < 4)
 			return false;
 		const uint32_t moduleSize = le32(modules + module);
 		if (moduleSize > modulesSize - module - 4)
@@ -198,7 +199,7 @@ bool RgfxMetallibOfClLibrary(const uint8_t *bytes, size_t length, std::vector<ui
 			return false;
 		RgfxMetallibFunction f;
 		f.name.assign(reinterpret_cast<const char *>(name), nameLength);
-		f.stage = static_cast<RgfxMetallibStage>(stage);
+		f.stage = kStages[stage];
 		f.airMajor = static_cast<uint16_t>(air >> 16);
 		f.airMinor = static_cast<uint16_t>(air);
 		f.languageMajor = static_cast<uint16_t>(language >> 16);

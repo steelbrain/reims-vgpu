@@ -503,7 +503,7 @@ void test_cl_library()
 	CHECK(broken(table, 0x00000008));                      // no AIR version
 	CHECK(broken(table + 4, 0x00000001));                  // no language version
 	CHECK(broken(table + 8, 0));                           // no functions
-	CHECK(broken(table + 12, 3));                          // a stage past a kernel
+	CHECK(broken(table + 12, 4));                          // a stage past a visible function
 	CHECK(broken(table + 12 + 16, 0x7fffffff));            // a module past the section
 	CHECK(broken(modules, 0x7fffffff));                    // a module's size past the section
 	CHECK(broken(modules + 4, 0x12345678));                // no wrapper
@@ -548,6 +548,13 @@ void test_cl_library()
 	staged[0].stage = RgfxMetallibStage::Vertex;
 	staged[1].stage = RgfxMetallibStage::Fragment;
 	CHECK(RgfxMetallibOfClLibrary(cs.data(), cs.size(), outs) && outs == RgfxWriteMetallib(staged));
+	// A visible function ([[visible]]) beside a kernel: the container's stage 3 is TYPE's 4.
+	std::vector<uint8_t> cv = container, outv;
+	set32(cv, table + 12, 3);
+	std::vector<RgfxMetallibFunction> visible = kernels;
+	visible[0].stage = RgfxMetallibStage::Visible;
+	CHECK(RgfxMetallibOfClLibrary(cv.data(), cv.size(), outv) && outv == RgfxWriteMetallib(visible));
+	CHECK(static_cast<int>(RgfxMetallibStage::Visible) == 4);
 
 	// This Mac's own container, where its Metal compiles OpenCL C (two kernels, one program).
 	NSArray<NSString *> *names = nil;
