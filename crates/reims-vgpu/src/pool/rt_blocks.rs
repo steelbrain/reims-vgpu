@@ -42,7 +42,7 @@ use parking_lot::Mutex;
 use reims_vgpu_vulkan::core::trace;
 use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
 
-use super::{BlockError, BlockId, BlockInfo, BlockSource, MemoryClass};
+use super::{BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass};
 
 /// The pool's blocks from an rt device, with the handle of each one handed out.
 pub(crate) struct RtBlocks {
@@ -63,6 +63,31 @@ impl RtBlocks {
             known,
             held: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Hands `block`, of `class`, out: known, its handle kept by its number. Err:
+    /// [`BlockError::OutOfMemory`] for a block that states no GPU address, logged, the block given
+    /// back.
+    fn hand_out(&self, class: MemoryClass, block: rt::Block) -> Result<BlockInfo, BlockError> {
+        let Some(gpu_address) = block.gpu_address else {
+            log::error!(
+                "pool: rt's block {} of {} bytes states no GPU address: the take is refused",
+                block.id.get(),
+                block.len
+            );
+            let _ = self.device.rt().release_block(block);
+            return Err(BlockError::OutOfMemory);
+        };
+        let info = BlockInfo {
+            id: BlockId(block.id.get()),
+            class,
+            len: block.len,
+            gpu_address,
+            contents: block.contents,
+        };
+        self.known.know(block.clone());
+        self.held.lock().insert(info.id, block);
+        Ok(info)
     }
 }
 
@@ -121,24 +146,87 @@ impl BlockSource for RtBlocks {
             }
             _ => BlockError::OutOfMemory,
         })?;
-        let Some(gpu_address) = block.gpu_address else {
-            log::error!(
-                "pool: rt's block {} of {len} bytes states no GPU address: the take is refused",
-                block.id.get()
+        self.hand_out(class, block)
+    }
+
+    /// rt's identity (`Device::replay_identity`: its build, the GPU and the driver), then this
+    /// library's commit, as a snapshot holds more than rt's blocks; `None` on a device rt takes no
+    /// block again on (`Device::buffer_device_address_capture_replay`).
+    fn replay_identity(&self) -> Option<Vec<u8>> {
+        let rt = self.device.rt();
+        rt.buffer_device_address_capture_replay().then(|| {
+            let mut identity = rt.replay_identity();
+            identity.extend_from_slice(reims_vgpu_vulkan::stamp::commit().as_bytes());
+            identity
+        })
+    }
+
+    /// rt's `Block::capture_info`; `None` where rt refuses it, counted under rt's refusals, or for
+    /// a block not handed out.
+    fn capture_block(&self, block: BlockId) -> Option<BlockCapture> {
+        let handle = self.held.lock().get(&block).cloned()?;
+        let capture = (handle.capture_info())
+            .map_err(|error| {
+                reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused("Block::capture_info", &error)
+            })
+            .ok()?;
+        Some(BlockCapture {
+            class: match capture.class {
+                rt::MemoryClass::Private => MemoryClass::Private,
+                rt::MemoryClass::Shared => MemoryClass::Shared,
+            },
+            alloc_len: capture.alloc_len,
+            offset: capture.offset,
+            len: capture.len,
+            gpu_address: capture.gpu_address,
+            opaque_buffer_address: capture.opaque_buffer_address,
+            opaque_memory_address: capture.opaque_memory_address,
+        })
+    }
+
+    /// rt's block at `cap`'s GPU address (`Device::take_block_replayed`), known from now. Err:
+    /// [`BlockError::Replay`] for an identity that is not [`Self::replay_identity`]'s and for rt's
+    /// every refusal, counted under rt's refusals.
+    fn take_block_replayed(
+        &self,
+        cap: BlockCapture,
+        identity: &[u8],
+    ) -> Result<BlockInfo, BlockError> {
+        if self.replay_identity().as_deref() != Some(identity) {
+            return Err(BlockError::Replay);
+        }
+        let rt = self.device.rt();
+        let capture = rt::BlockCaptureInfo {
+            class: match cap.class {
+                MemoryClass::Private => rt::MemoryClass::Private,
+                MemoryClass::Shared => rt::MemoryClass::Shared,
+            },
+            alloc_len: cap.alloc_len,
+            offset: cap.offset,
+            len: cap.len,
+            gpu_address: cap.gpu_address,
+            opaque_buffer_address: cap.opaque_buffer_address,
+            opaque_memory_address: cap.opaque_memory_address,
+        };
+        let block = (rt.take_block_replayed(capture, &rt.replay_identity())).map_err(|error| {
+            reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused(
+                "Device::take_block_replayed",
+                &error,
             );
-            let _ = self.device.rt().release_block(block);
-            return Err(BlockError::OutOfMemory);
-        };
-        let info = BlockInfo {
-            id: BlockId(block.id.get()),
-            class,
-            len: block.len,
-            gpu_address,
-            contents: block.contents,
-        };
-        self.known.know(block.clone());
-        self.held.lock().insert(info.id, block);
-        Ok(info)
+            BlockError::Replay
+        })?;
+        if block.gpu_address != Some(cap.gpu_address) || block.len != cap.len {
+            log::error!(
+                "pool: rt's replayed block is {} bytes at {:x?}, not {} at {:#x}: refused",
+                block.len,
+                block.gpu_address,
+                cap.len,
+                cap.gpu_address
+            );
+            let _ = rt.release_block(block);
+            return Err(BlockError::Replay);
+        }
+        self.hand_out(cap.class, block)
     }
 
     /// Gives `block`'s handle back to rt, out of the map, forgotten first. Err:
@@ -346,6 +434,118 @@ mod tests {
             "long reuses, and allocations the take made"
         );
         assert_eq!(blocks.release_block(again.id), Ok(()));
+    }
+
+    /// Blocks captured on one device are taken again on the next, made after the first went, as in
+    /// a new process: a Shared and a Private one in an allocation with others, and a long one, each
+    /// at its GPU address and of its length, known, and holding the bytes written back into it. A
+    /// capture under another identity is refused. On a GPU rt takes no block again on, the source
+    /// has no identity, gives no capture and refuses every replay.
+    #[test]
+    fn on_vulkan_rt_blocks_are_taken_again_at_their_addresses_on_the_next_device() {
+        let bytes = |n: u8, len: u64| -> Vec<u8> {
+            (0..len)
+                .map(|i| u8::try_from(i % 251).unwrap() ^ n.wrapping_mul(37))
+                .collect()
+        };
+        let asks = [
+            (MemoryClass::Shared, MIB),
+            (MemoryClass::Private, MIB),
+            (MemoryClass::Private, 3 * MIB),
+            (MemoryClass::Shared, 48 * MIB),
+        ];
+        let write = |blocks: &RtBlocks, block: &BlockInfo, data: &[u8]| match block.contents {
+            // SAFETY: the block's mapping is `len` bytes long, and no GPU work uses it.
+            Some(at) => unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), at.as_ptr(), data.len());
+            },
+            None => blocks.write_private_block(block.id, data).unwrap(),
+        };
+        let read = |blocks: &RtBlocks, block: &BlockInfo| -> Vec<u8> {
+            let len = usize::try_from(block.len).unwrap();
+            match block.contents {
+                // SAFETY: as above.
+                Some(at) => unsafe { std::slice::from_raw_parts(at.as_ptr(), len).to_vec() },
+                None => blocks.read_private_block(block.id).unwrap().unwrap(),
+            }
+        };
+
+        let platform = crate::rt_test_end::platform();
+        let device = platform.metal_device(None).expect("rt's device on the GPU");
+        let registry_id = device.facts().registry_id;
+        let first = RtBlocks::new(device.clone_ref(), Box::new(Known::default()));
+        let taken: Vec<BlockInfo> = (asks.iter())
+            .map(|&(class, len)| first.take_block(class, len).unwrap())
+            .collect();
+        let Some(identity) = first.replay_identity() else {
+            println!("{}: rt takes no block again here", device.facts().name);
+            assert_eq!(first.capture_block(taken[0].id), None);
+            let capture = BlockCapture {
+                class: MemoryClass::Shared,
+                alloc_len: taken[0].len,
+                offset: 0,
+                len: taken[0].len,
+                gpu_address: taken[0].gpu_address,
+                opaque_buffer_address: 1,
+                opaque_memory_address: 1,
+            };
+            let replayed = first.take_block_replayed(capture, &[]);
+            assert_eq!(replayed.err(), Some(BlockError::Replay));
+            return;
+        };
+        println!("{}: {} bytes of identity", device.facts().name, identity.len());
+        let captures: Vec<BlockCapture> = (taken.iter())
+            .map(|block| first.capture_block(block.id).expect("a capture"))
+            .collect();
+        for (block, capture) in taken.iter().zip(&captures) {
+            assert_eq!(
+                (capture.class, capture.len, capture.gpu_address),
+                (block.class, block.len, block.gpu_address)
+            );
+        }
+        assert_eq!(first.capture_block(BlockId(u64::MAX)), None);
+        drop(first);
+        drop(device);
+        assert_eq!(platform.let_go_of_device(Duration::from_secs(10)), Ok(()));
+
+        let device = platform.metal_device(None).expect("the GPU's next device");
+        assert_eq!(device.facts().registry_id, registry_id);
+        let known = Known::default();
+        let next = RtBlocks::new(device.clone_ref(), Box::new(known.clone()));
+        assert_eq!(next.replay_identity().as_ref(), Some(&identity));
+        let mut other = identity.clone();
+        other.push(b'x');
+        let refused = next.take_block_replayed(captures[0], &other);
+        assert_eq!(refused.err(), Some(BlockError::Replay));
+        let again: Vec<BlockInfo> = (captures.iter())
+            .map(|&capture| next.take_block_replayed(capture, &identity).unwrap())
+            .collect();
+        for (n, (block, old)) in again.iter().zip(&taken).enumerate() {
+            assert_eq!(
+                (block.class, block.len, block.gpu_address),
+                (old.class, old.len, old.gpu_address)
+            );
+            assert_eq!(
+                known.0.lock().get(&block.id.0),
+                Some(&(block.gpu_address, block.len))
+            );
+            write(&next, block, &bytes(u8::try_from(n).unwrap(), block.len));
+        }
+        for (n, block) in again.iter().enumerate() {
+            assert!(
+                read(&next, block) == bytes(u8::try_from(n).unwrap(), block.len),
+                "block {n}'s bytes"
+            );
+        }
+        // A block taken now lies in none of them.
+        let new = next.take_block(MemoryClass::Shared, MIB).unwrap();
+        for block in &again {
+            assert!(
+                new.gpu_address + new.len <= block.gpu_address
+                    || block.gpu_address + block.len <= new.gpu_address,
+                "{new:?} in {block:?}"
+            );
+        }
     }
 
     /// The platform's device made under a host-memory limit (`ApiPlatform::limit_host_memory`),

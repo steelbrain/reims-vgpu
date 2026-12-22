@@ -5,8 +5,8 @@
 //! Nothing records the guest's objects at this build: a save is refused while the guest holds
 //! any ([`super::GraphicsDevice::snapshot_save`]), so a snapshot this build writes carries no
 //! [`LogRecord`] and no [`SurfacePagesRecord`], and its load replays what an older one carries.
-//! Recording them needs a load that gives the guest's objects their GPU addresses again (address
-//! replay), and a library made again from its key rather than its bytes kept for the VM's life.
+//! Recording them needs a library made again from its key rather than its bytes kept for the
+//! VM's life.
 
 use reims_vgpu_graphics::wire::{RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout};
 use zerocopy::{FromBytes, IntoBytes};

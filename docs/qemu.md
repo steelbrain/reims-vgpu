@@ -640,9 +640,10 @@ is its transport:
   way has not ended after 5 s fails the migration there. Suspend to a file is
   refused at this build. The library refuses the save while the guest holds
   any GPU object or registered IOSurface pages, because it records none of
-  them: a load would have to give the guest's objects their old GPU
-  addresses, and metal2vulkan's runtime gives no block back at its old
-  address. It refuses the save, too, while a block release the guest asked
+  them, and on a GPU whose driver gives no block of memory again at the GPU
+  address the guest holds (NVIDIA's, Mesa's KosmicKrisp and lavapipe). A
+  save loads on the same GPU, driver version and build of the library alone.
+  It refuses the save, too, while a block release the guest asked
   for is not yet answered, since a snapshot records no answer owed. It
   refuses the save the same way on a device with a connected state while a
   display after display 0 is plugged in, or once one was plugged in while

@@ -334,6 +334,9 @@ pub enum BlockError {
     OutOfMemory,
     /// A block the caller does not hold.
     NotHeld,
+    /// The device cannot give a captured block again at its GPU address
+    /// ([`BlockSource::take_block_replayed`]).
+    Replay,
 }
 
 /// Capture/replay address metadata for a pool or private block.

@@ -1182,7 +1182,7 @@ mod tests {
             .map_or(0, |(_, n)| n)
     }
 
-    /// The test source's blocks have no capture, as the runtime's have none: a snapshot of the
+    /// The test source's blocks have no capture, as an imported one has none: a snapshot of the
     /// ledger, and its check, while one is held is refused, and with none held is not.
     #[test]
     fn a_snapshot_of_a_source_block_with_no_capture_is_refused() {
