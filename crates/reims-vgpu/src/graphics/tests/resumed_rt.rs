@@ -17,20 +17,34 @@ use decode::surface_pages::costs;
 const BOUND: Duration = Duration::from_secs(30);
 
 /// The objects: a Private buffer, a Shared one over an app's own pages, a Managed one over that
-/// one's bytes, a Private texture and, where a Managed buffer has two copies, another over the
-/// same bytes that the GPU never writes.
+/// one's bytes, a Private texture, a texture over the Managed buffer and, where a Managed buffer
+/// has two copies, another over the same bytes that the GPU never writes.
 const PRIVATE: u64 = 1 << RGFX_CONTEXT_OBJ_ID_SHIFT | 10;
 const SHARED: u64 = PRIVATE + 1;
 const MANAGED: u64 = PRIVATE + 2;
 const TEXTURE: u64 = PRIVATE + 3;
 const UNWRITTEN: u64 = PRIVATE + 4;
+const OVER: u64 = PRIVATE + 5;
 
 /// The length of the Private and the Managed buffer, and of the texture's texels.
 const LENGTH: u64 = 0x1000;
 const TEXELS: u64 = 64 * 64 * 4;
 
+/// The rows of the texture over the Managed buffer, 64 texels each: the buffer's whole length.
+const OVER_ROWS: u32 = 16;
+
 /// The bytes of the region the guest wrote its blocks' runs in, by their offset.
 const RUNS: (u64, usize) = (SURFACE_BLOCK, SURFACE_BLOCK_SIZE as usize);
+
+/// A `TEXTURE_FROM_BUFFER` of [`OVER`] at resource id `resource_id` over the whole of the Managed
+/// buffer, of storage `Managed` as its buffer.
+fn texture_over_managed(resource_id: u64) -> Vec<u8> {
+    let message = texture_from_buffer(OVER, resource_id, MANAGED);
+    let (mut create, _) = RgfxTextureFromBuffer::read_from_prefix(&message).unwrap();
+    create.desc.height = OVER_ROWS;
+    create.desc.options = 1 << 4;
+    create.as_bytes().to_vec()
+}
 
 /// A device on the host's GPU with its guest.
 struct Vm {
@@ -103,10 +117,26 @@ impl Vm {
         decoder.buffer_made_again(obj_id).unwrap()
     }
 
-    /// The live texture.
-    fn texture(&self) -> <RtPlatform as Platform>::Texture {
+    /// The live texture `obj_id`.
+    fn texture(&self, obj_id: u64) -> <RtPlatform as Platform>::Texture {
         let decoder = self.device.control.decoder();
-        decoder.texture_made_again(TEXTURE).unwrap()
+        decoder.texture_made_again(obj_id).unwrap()
+    }
+
+    /// Copies `rows` rows of the Private buffer's texels to those of texture `obj_id` from
+    /// `first` on, on the GPU.
+    fn copy_rows(&self, obj_id: u64, first: u64, rows: u64) {
+        self.blit(vec![BlitCmd::CopyBufferToTexture {
+            source_buffer: &self.buffer(PRIVATE),
+            source_offset: 0,
+            source_bytes_per_row: 64 * 4,
+            source_bytes_per_image: 0,
+            source_size: MtlSize::new(64, rows, 1),
+            destination_texture: &self.texture(obj_id),
+            destination_slice: 0,
+            destination_level: 0,
+            destination_origin: MtlOrigin::new(0, first, 0),
+        }]);
     }
 
     /// Fills `range` of buffer `obj_id` with `value` on the GPU.
@@ -118,25 +148,25 @@ impl Vm {
         }]);
     }
 
-    /// The first `length` bytes of buffer `obj_id`, or the texels of the texture, as the GPU
-    /// reads them.
+    /// The first `length` bytes of buffer `obj_id`, or the texels of a texture's rows of 64, as
+    /// the GPU reads them.
     fn read(&self, obj_id: u64, length: u64) -> Vec<u8> {
         let gpu = self.platform.metal_device(None).unwrap();
         let out = gpu.new_buffer_of_length(OnFault::Die, length, 0);
         let out = out.unwrap().unwrap();
         let (buffer, texture);
-        self.blit(vec![if obj_id == TEXTURE {
-            texture = self.texture();
+        self.blit(vec![if obj_id == TEXTURE || obj_id == OVER {
+            texture = self.texture(obj_id);
             BlitCmd::CopyTextureToBuffer {
                 source_texture: &texture,
                 source_slice: 0,
                 source_level: 0,
                 source_origin: MtlOrigin::new(0, 0, 0),
-                source_size: MtlSize::new(64, 64, 1),
+                source_size: MtlSize::new(64, length / (64 * 4), 1),
                 destination_buffer: &out,
                 destination_offset: 0,
                 destination_bytes_per_row: 64 * 4,
-                destination_bytes_per_image: TEXELS,
+                destination_bytes_per_image: length,
             }
         } else {
             buffer = self.buffer(obj_id);
@@ -200,13 +230,14 @@ impl Vm {
 
 /// On the Vulkan platform, a suspended guest's buffers come back at their GPU addresses in a later
 /// device, with the bytes the CPU wrote and those the GPU did, and its Private texture with its
-/// texels, and so again after the resumed VM is suspended. The Managed buffer has a GPU copy of
-/// its own on a GPU with its own memory, whose bytes no CPU ever saw, and is its CPU copy's bytes
-/// on one that shares the CPU's; the save comes while the guest's last CPU write, which it named,
+/// texels, and so again after the resumed VM is suspended. The Managed buffer has a GPU copy of its
+/// own on a GPU with its own memory, whose bytes no CPU ever saw, and is its CPU copy's bytes on
+/// one that shares the CPU's; the save comes while the guest's last CPU write, which it named,
 /// waits for a commit to carry it over. Of two GPU copies, the one the GPU wrote takes the bytes
 /// the resumed guest names and no other, and the one it never wrote takes the CPU's whole, as
-/// before the save. Nothing is checked on a device that gives no address again, where no VM is
-/// suspended.
+/// before the save. What the GPU wrote through the texture over the Managed buffer, which nothing
+/// had read, is in both after the load. Nothing is checked on a device that gives no address again,
+/// where no VM is suspended.
 #[test]
 fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     let page = reims_vgpu_vulkan::core::memory::PAGE_SIZE;
@@ -274,27 +305,18 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     };
     vm.send(managed_buffer(MANAGED, SHARED, at));
     vm.send(texture_create(TEXTURE, 1));
+    vm.send(texture_over_managed(2));
     if !at_copy {
         vm.send(managed_buffer(UNWRITTEN, SHARED, block + 0x4000));
     }
     vm.settled();
-    let objects = if at_copy { 4 } else { 5 };
+    let objects = if at_copy { 5 } else { 6 };
     assert_eq!(vm.device.decoder_object_count(), objects);
 
     vm.fill(PRIVATE, 0..LENGTH, 0x55);
     vm.fill(MANAGED, 0x800..LENGTH, 0x33);
     vm.fill(SHARED, page..2 * page, 0x22);
-    vm.blit(vec![BlitCmd::CopyBufferToTexture {
-        source_buffer: &vm.buffer(PRIVATE),
-        source_offset: 0,
-        source_bytes_per_row: 64 * 4,
-        source_bytes_per_image: 0,
-        source_size: MtlSize::new(64, 8, 1),
-        destination_texture: &vm.texture(),
-        destination_slice: 0,
-        destination_level: 0,
-        destination_origin: MtlOrigin::new(0, 16, 0),
-    }]);
+    vm.copy_rows(TEXTURE, 16, 8);
     let one = cpu()[0x800] == 0x33;
     println!(
         "the Managed buffer is {}",
@@ -307,11 +329,14 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         vm.send(modified_range(UNWRITTEN, 0x40));
     }
     vm.settled();
+    // The last thing before the save, which nothing reads.
+    vm.copy_rows(OVER, 12, 4);
 
     let mut managed = vec![0x11; LENGTH as usize];
     managed[0x40..0x50].fill(0x44);
     let mut pages = managed.clone();
-    managed[0x800..].fill(0x33);
+    managed[0x800..0xc00].fill(0x33);
+    managed[0xc00..].fill(0x55);
     if one {
         pages.clone_from(&managed);
     }
@@ -325,6 +350,7 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         vm = vm.resumed(&ram);
         assert_eq!(vm.addresses(), addresses);
         assert_eq!(cpu(), pages);
+        assert_eq!(vm.read(OVER, LENGTH), managed);
         assert_eq!(vm.read(MANAGED, LENGTH), managed);
         if !one {
             assert_eq!(vm.read(UNWRITTEN, LENGTH), pages[..LENGTH as usize]);
@@ -347,6 +373,7 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     }
     vm.settled();
     managed[0x40..0x50].fill(0x66);
+    assert_eq!(vm.read(OVER, LENGTH), managed);
     assert_eq!(vm.read(MANAGED, LENGTH), managed);
     if !one {
         assert_eq!(vm.read(UNWRITTEN, LENGTH), cpu()[..LENGTH as usize]);
