@@ -2,7 +2,8 @@
 //! the platform picked for the object where it was first made, which its creator takes no argument
 //! for. A replay names them around the create ([`with`]), and the platform's create, on the same
 //! thread, gives the object the number named rather than its next one
-//! ([`take_sampler_index`], [`take_unique_identifier`]). Outside a replay both answer `None`.
+//! ([`take_sampler_index`], [`take_unique_identifier`], [`take_import`]). Outside a replay each
+//! answers `None`.
 
 use std::cell::Cell;
 
@@ -14,6 +15,41 @@ pub enum Number {
     SamplerIndex(u32),
     /// A pipeline state's `uniqueIdentifier`, which the guest read.
     UniqueIdentifier(u64),
+    /// Where the memory of a no-copy object lay in the GPU's addresses, some of which the guest
+    /// holds.
+    Import(ImportCapture),
+}
+
+/// What takes the memory a platform made for the host pages of a no-copy buffer or heap, its
+/// import of them or its copy, at its GPU address again in another process of the same build, on
+/// the same GPU and driver: [`Buffer::import_capture`](super::resource::Buffer::import_capture)'s
+/// answer, which a replay gives back as a [`Number::Import`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImportCapture {
+    /// Whether it is an import of the pages; else a copy of them, in memory of the platform's own.
+    pub imported: bool,
+    /// The whole allocation's bytes.
+    pub alloc_len: u64,
+    /// The memory's offset in it.
+    pub offset: u64,
+    /// The memory's bytes.
+    pub len: u64,
+    /// Its first byte's GPU address.
+    pub gpu_address: u64,
+    /// The driver's own number of the buffer at the address.
+    pub opaque_buffer_address: u64,
+    /// The driver's own number of the allocation.
+    pub opaque_memory_address: u64,
+}
+
+impl ImportCapture {
+    /// Whether the `length` bytes at GPU address `at` lie in the memory.
+    #[must_use]
+    pub fn holds(&self, at: u64, length: u64) -> bool {
+        at.checked_sub(self.gpu_address)
+            .and_then(|first| first.checked_add(length))
+            .is_some_and(|end| end <= self.len)
+    }
 }
 
 thread_local! {
@@ -53,9 +89,41 @@ pub fn take_unique_identifier() -> Option<u64> {
     Some(id)
 }
 
+/// Where the memory of the no-copy object being made on this thread is to lie, once.
+pub fn take_import() -> Option<ImportCapture> {
+    let Some(Number::Import(capture)) = NUMBER.get() else {
+        return None;
+    };
+    NUMBER.set(None);
+    Some(capture)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A capture holds a range from its first byte to its last, and none past either end
+    #[test]
+    fn a_capture_holds_what_lies_in_its_memory() {
+        let capture = ImportCapture {
+            imported: true,
+            alloc_len: 0x3000,
+            offset: 0,
+            len: 0x2000,
+            gpu_address: 0x1_0000,
+            opaque_buffer_address: 1,
+            opaque_memory_address: 2,
+        };
+        assert!(capture.holds(0x1_0000, 0x2000));
+        assert!(capture.holds(0x1_1000, 0x1000));
+        assert!(!capture.holds(0x1_1000, 0x1001));
+        assert!(!capture.holds(0xffff, 1));
+        assert!(!capture.holds(u64::MAX, 2));
+        let taken = with(Some(Number::Import(capture)), || {
+            (take_sampler_index(), take_import(), take_import())
+        });
+        assert_eq!(taken, (None, Some(capture), None));
+    }
 
     /// A number goes to the first create of its kind inside the call alone
     #[test]

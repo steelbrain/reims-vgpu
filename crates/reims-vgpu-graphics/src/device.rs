@@ -2966,6 +2966,12 @@ impl Device {
         self.shared.export_snapshot()
     }
 
+    /// The region's blocks of `snap` and their holders alone, ahead of
+    /// [`Self::import_snapshot`], for a host that makes objects over them before it.
+    pub fn import_region_blocks(&self, snap: &crate::snapshot::DeviceSnapshot) {
+        self.shared.region.import_blocks(&snap.region_blocks);
+    }
+
     /// Restores device state on a freshly created device (after QEMU restored BAR2). Each display
     /// is plugged in or out as the snapshot's was, whatever the device was made with, and where the
     /// guest held the scanouts' tail it is open ([`Self::scanouts_open`]), which the host follows as

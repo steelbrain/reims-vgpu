@@ -2,13 +2,15 @@
 //! guest holds some, loads the snapshot into a device on a platform of its own, as another process
 //! is, and looks at what the guest finds there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::pool::{
     BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
 };
 use decode::refused::Cause;
+use reims_vgpu_vulkan::core::platform::made_again;
+use reims_vgpu_vulkan::core::testkit::GuestRam;
 use reims_vgpu_vulkan::core::testkit::impls::resource::CONTENTS_PIECE;
 
 /// Private blocks at addresses that go up from [`BASE`], with bytes, each taken again at its
@@ -95,13 +97,54 @@ impl BlockSource for Blocks {
     }
 }
 
+/// The imports of the pages blocks' views, at addresses that go up from [`VIEWS`], or at the one a
+/// view made again had: what metal2vulkan-runtime's device makes of them. As a driver, it gives no
+/// address twice while its first import lives.
+#[derive(Default)]
+struct Imports {
+    /// The addresses of the live ones.
+    live: Mutex<BTreeSet<u64>>,
+    /// How many were made.
+    made: AtomicU64,
+}
+
+/// The GPU address of the first view's import.
+const VIEWS: u64 = 1 << 45;
+
+impl Imports {
+    /// What a platform imports the views with.
+    fn of(self: &Arc<Self>) -> crate::platform::ViewImports<FakePlatform> {
+        let imports = Arc::clone(self);
+        Arc::new(move |_, _, _, _, then| {
+            let n = imports.made.fetch_add(1, Ordering::SeqCst);
+            let again = made_again::take_import();
+            let at = again.map_or(VIEWS + n * APART, |import| import.gpu_address);
+            if !imports.live.lock().insert(at) {
+                return None;
+            }
+            let held = Arc::clone(&imports);
+            let forget = Box::new(move || {
+                held.live.lock().remove(&at);
+                then();
+            });
+            Some((at, forget, crate::platform::fake_known_switch()))
+        })
+    }
+}
+
 /// A device whose guest can be suspended, with its guest.
 struct Machine {
     device: GraphicsDevice<FakePlatform>,
     platform: Arc<FakePlatform>,
     blocks: Arc<Blocks>,
+    imports: Arc<Imports>,
     guest: Guest,
+    /// The guest's RAM, [`RAM_PAGES`] pages from [`SURFACE_RAM`], mapped while the device lives.
+    _ram: GuestRam,
 }
+
+/// How many pages of RAM a [`Machine`]'s guest has.
+const RAM_PAGES: u64 = 16;
 
 impl Machine {
     /// A device on a platform of its own, made to load a snapshot where `loads`.
@@ -110,8 +153,26 @@ impl Machine {
         let blocks = Arc::new(Blocks::default());
         let source = Arc::clone(&blocks);
         crate::platform::fake_block_source(&platform, source);
+        let imports = Arc::new(Imports::default());
+        crate::platform::fake_view_imports(&platform, imports.of());
+        platform.world().give_import_captures(true);
+        let page = platform.vm().page_size();
+        let ram = GuestRam::with_range(SURFACE_RAM, RAM_PAGES * page).unwrap();
+        platform.fake_vm().adopt(&ram);
+        let mut map = crate::MemoryMap::new();
+        for r in ram.ranges() {
+            // SAFETY: the fake RAM stays mapped while the machine, which holds it, lives.
+            unsafe {
+                map.push(
+                    r.physical_address,
+                    r.physical().physical_length,
+                    r.host().as_ptr(),
+                );
+            }
+        }
         let config = GraphicsConfig {
             loads_snapshot: loads,
+            memory_map: Some(map),
             ..GraphicsConfig::default()
         };
         let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
@@ -120,7 +181,9 @@ impl Machine {
             device,
             platform,
             blocks,
+            imports,
             guest,
+            _ram: ram,
         }
     }
 
@@ -133,10 +196,8 @@ impl Machine {
     fn booted_taking(ext: u32) -> Machine {
         let machine = Machine::made(false);
         let device = &machine.device;
-        device.mmio_write(
-            RGFX_REG_DRIVER_FEATURES_HI.into(),
-            (RGFX_FEATURE_PRIVATE_BLOCKS >> 32) as u32,
-        );
+        let taken = RGFX_FEATURE_PRIVATE_BLOCKS | RGFX_FEATURE_IMPORT_ADDRESSES | pages_16k_here();
+        device.mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);
         device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), ext);
         device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
         machine
@@ -185,6 +246,43 @@ impl Machine {
         assert_eq!((status, length), (RGFX_STATUS_OK, 0x1_0000));
         self.blocks.bytes.lock().get_mut(&at).unwrap().fill(with);
         at
+    }
+
+    /// The bytes of a page of the guest's RAM.
+    fn page(&self) -> u64 {
+        self.platform.vm().page_size()
+    }
+
+    /// Context `context`'s pages block at region offset `block`, granted here, over `runs` of the
+    /// guest's RAM, each a page and how many follow it, its process mapping them as `flags` say:
+    /// the GPU address its answer gives it.
+    fn pages_block(&mut self, context: u32, block: u64, runs: &[(u64, u64)], flags: u32) -> u64 {
+        self.send(block_grant(context, block, SURFACE_BLOCK_SIZE));
+        let mut message = surface_pages(&self.device, self.page(), runs);
+        let mut pages = RgfxSurfacePages::read_from_bytes(&message).unwrap();
+        // The runs [`surface_pages`] wrote, read as the message is taken, before the next's.
+        (pages.context, pages.block_offset) = (context, block);
+        let runs_offset = block + SURFACE_BLOCK_SIZE / 2;
+        // SAFETY: both blocks lie in the region, mapped while the device lives, and apart where
+        // they are not one; nothing of the host's writes them.
+        unsafe {
+            std::ptr::copy(
+                self.device.region_base().add(pages.runs_offset as usize),
+                self.device.region_base().add(runs_offset as usize),
+                size_of_val(runs),
+            );
+        }
+        pages.runs_offset = runs_offset;
+        message = pages.as_bytes().to_vec();
+        let cache = RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE | flags,
+            reserved_04: 0,
+        };
+        message.extend_from_slice(cache.as_bytes());
+        let answer = self.asked(message, RGFX_EVT_COMPLETE);
+        let answer = RgfxPagesAnswer::read_from_bytes(&answer).unwrap();
+        assert_eq!(answer.status, RGFX_STATUS_OK);
+        answer.gpu_address
     }
 
     /// Context `context`'s queue `n`, its rings the `at`th pair of the region's.
@@ -239,6 +337,7 @@ impl Machine {
         let first = header_of(&bytes);
         let second = header_of(&saved(&next.device).unwrap());
         assert_eq!(second.live_records, first.live_records);
+        assert_eq!(second.surface_pages, first.surface_pages);
         assert_eq!(second.libraries, first.libraries);
         assert_eq!(second.shares, first.shares);
         next
@@ -338,6 +437,30 @@ fn buffer_in_heap(obj_id: u64, heap: u64, offset: u64) -> Vec<u8> {
     create.offset = offset;
     create.length = 0x1000;
     create.options = HEAP_PRIVATE;
+    create.as_bytes().to_vec()
+}
+
+/// A buffer `obj_id` of a page at `offset` of the pages block at `block`, at the host's address.
+fn buffer_over_block(vm: &Machine, obj_id: u64, block: u64, offset: u64) -> Vec<u8> {
+    let bytes = buffer_over_pages(obj_id, vm.page());
+    let mut create = RgfxBufferOverPages::read_from_bytes(&bytes).unwrap();
+    (create.block_offset, create.offset) = (block, offset);
+    create.as_bytes().to_vec()
+}
+
+/// A placement heap `obj_id` of 32 KiB over the region's bytes at `offset`.
+fn region_heap(obj_id: u64, offset: u64) -> Vec<u8> {
+    let bytes = heap_over_host_memory(obj_id, offset, 0x8000);
+    let mut create = RgfxHeapOverHostMemory::read_from_bytes(&bytes).unwrap();
+    create.heap_type = 1;
+    create.as_bytes().to_vec()
+}
+
+/// A Shared buffer `obj_id` of 4 KiB at `offset` of the Shared heap `heap`.
+fn buffer_in_region_heap(obj_id: u64, heap: u64, offset: u64) -> Vec<u8> {
+    let mut create =
+        RgfxBufferAtOffset::read_from_bytes(&buffer_in_heap(obj_id, heap, offset)).unwrap();
+    create.options = 0;
     create.as_bytes().to_vec()
 }
 
@@ -674,6 +797,150 @@ fn a_view_of_a_destroyed_texture_refuses_the_save() {
     vm.settled(1);
     let why = vm.refused();
     assert!(why.contains("2 GPU object(s) (2 texture)"), "{why}");
+}
+
+/// The blocks of the region the tests' no-copy objects and pages blocks take.
+const REGION_BLOCKS: [u64; 3] = [
+    SURFACE_BLOCK,
+    SURFACE_BLOCK + 0x1_0000,
+    SURFACE_BLOCK + 0x2_0000,
+];
+
+/// The buffers and heaps over the guest's own memory come back at the GPU addresses the guest
+/// holds, wherever the next process's imports would lie: over a pages block at its view's address,
+/// one of them escaped; over the region; and in a heap over the region the guest destroyed
+#[test]
+fn an_app_s_own_memory_comes_back_at_its_addresses() {
+    let mut vm = Machine::booted();
+    let [pages, region, heaps] = REGION_BLOCKS;
+    vm.send(block_grant(1, region, 0x1_0000));
+    vm.send(block_grant(1, heaps, 0x1_0000));
+    // Imports before the ones that stay, whose addresses a load that made them in order would give
+    // those.
+    let gone = SURFACE_BLOCK + 0x3_0000;
+    vm.pages_block(1, gone, &[(1, 1)], 0);
+    vm.send(buffer_over_host_memory(obj(1, 9), region, 0x2000));
+    vm.send(object_destroy(obj(1, 9)));
+    let released = vm.answered(block_release(1, gone, SURFACE_BLOCK_SIZE));
+    assert_eq!(released, RGFX_STATUS_OK);
+
+    let page = vm.page();
+    let at = vm.pages_block(1, pages, &[(7, 2), (3, 1)], 0);
+    assert_ne!(at, VIEWS);
+    let [over, escaped, buffer, heap, placed, live, held] =
+        [10, 11, 12, 13, 14, 15, 16].map(|n| obj(1, n));
+    vm.send(buffer_over_block(&vm, over, pages, 0));
+    vm.send(buffer_over_block(&vm, escaped, pages, 2 * page));
+    let mut note = RgfxBufferEscaped::default();
+    note.header.r#type = RGFX_CMD_BUFFER_ESCAPED;
+    note.obj_id = escaped;
+    vm.send(note.as_bytes().to_vec());
+    vm.send(buffer_over_host_memory(buffer, region + 0x1000, 0x1000));
+    vm.send(region_heap(heap, heaps));
+    vm.send(buffer_in_region_heap(placed, heap, 0x3000));
+    vm.send(object_destroy(heap));
+    vm.send(region_heap(live, heaps + 0x8000));
+    vm.send(buffer_in_region_heap(held, live, 0x1000));
+    vm.settled(1);
+    let address = |vm: &Machine, id| vm.device.decoder_gpu_address(id);
+    assert_eq!(address(&vm, over), Some(at));
+    assert_eq!(address(&vm, escaped), Some(at + 2 * page));
+    let snap = header_of(&saved(&vm.device).unwrap());
+    let imports: Vec<u64> = (snap.live_records.iter())
+        .filter_map(|r| r.import.map(|_| r.obj_id))
+        .collect();
+    assert_eq!(imports, [buffer, heap, live]);
+    let last = |snap: &snapshot::VgpuSnapshot| {
+        let of = |r: &&snapshot::LogRecord| r.obj_id == escaped;
+        snap.live_records.iter().filter(of).count()
+    };
+    assert_eq!(last(&snap), 2, "its create and its escape");
+
+    let mut vm = vm.resumed().resumed();
+    assert_eq!(address(&vm, held), address(&vm, live).map(|at| at + 0x1000));
+    assert_eq!(vm.imports.made.load(Ordering::SeqCst), 1);
+    // The guest goes on: another buffer over the block lies at its address, and one over the
+    // region at no live object's.
+    let [after, beside] = [20, 21].map(|n| obj(1, n));
+    vm.send(buffer_over_block(&vm, after, pages, page));
+    vm.send(buffer_over_host_memory(beside, region + 0x3000, 0x1000));
+    vm.settled(1);
+    assert_eq!(address(&vm, after), Some(at + page));
+    let taken = [buffer, placed, live, held].map(|id| address(&vm, id));
+    assert!(!taken.contains(&address(&vm, beside)));
+}
+
+/// Pages blocks of two processes over the same pages share one view and its import, and share it
+/// again after a load, which makes it once; one its process maps read-only keeps an import apart
+#[test]
+fn two_blocks_over_the_same_pages_share_their_import_across_a_load() {
+    let mut vm = Machine::booted();
+    let [first, second, read_only] = REGION_BLOCKS;
+    let runs = [(2, 1), (9, 1)];
+    // The cache gives the view of a block released to the blocks over its pages after it.
+    vm.pages_block(1, first, &runs, 0);
+    let released = vm.answered(block_release(1, first, SURFACE_BLOCK_SIZE));
+    assert_eq!(released, RGFX_STATUS_OK);
+    let at = vm.pages_block(1, first, &runs, 0);
+    assert_eq!(vm.pages_block(2, second, &runs, 0), at);
+    let apart = vm.pages_block(2, read_only, &runs, RGFX_SURFACE_PAGES_READ_ONLY);
+    assert_ne!(apart, at);
+    vm.send(buffer_over_block(&vm, obj(1, 10), first, 0));
+    vm.send(buffer_over_block(&vm, obj(2, 11), second, 0));
+    vm.settled(1);
+    vm.settled(2);
+
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert_eq!(vm.imports.made.load(Ordering::SeqCst), 2);
+        let address = |id| vm.device.decoder_gpu_address(id);
+        assert_eq!([obj(1, 10), obj(2, 11)].map(address), [Some(at); 2]);
+    }
+    let released = vm.answered(block_release(2, read_only, SURFACE_BLOCK_SIZE));
+    assert_eq!(released, RGFX_STATUS_OK);
+}
+
+/// A save is refused while the platform gives an import of the guest's own pages back at no
+/// address, though no object lies over the pages: the guest holds the block's address
+#[test]
+fn a_save_is_refused_while_an_app_s_own_memory_would_not_come_back() {
+    let mut vm = Machine::booted();
+    let [pages, region, _] = REGION_BLOCKS;
+    vm.pages_block(1, pages, &[(1, 1)], 0);
+    vm.send(block_grant(1, region, 0x1_0000));
+    vm.send(buffer_over_host_memory(obj(1, 10), region, 0x1000));
+    vm.settled(1);
+    vm.platform.world().give_import_captures(false);
+    let why = vm.refused();
+    assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+    assert!(why.contains("and 1 block(s) of an app's own memory"), "{why}");
+    vm.send(object_destroy(obj(1, 10)));
+    vm.settled(1);
+    let why = vm.refused();
+    assert!(why.contains("0 GPU object(s) and 1 block(s)"), "{why}");
+    vm.platform.world().give_import_captures(true);
+    vm.resumed();
+}
+
+/// A save is refused where the id of a heap over the region the guest destroyed, with a buffer
+/// still in it, names another object: a load makes the imports ahead of the rest, where both would
+/// take the id
+#[test]
+fn a_save_is_refused_where_an_import_s_id_names_two_objects() {
+    let mut vm = Machine::booted();
+    let [region, ..] = REGION_BLOCKS;
+    vm.send(block_grant(1, region, 0x1_0000));
+    let (heap, buffer) = (obj(1, 10), obj(1, 11));
+    vm.send(region_heap(heap, region));
+    vm.send(buffer_in_region_heap(buffer, heap, 0));
+    vm.send(object_destroy(heap));
+    vm.send(event_create(heap));
+    vm.settled(1);
+    let why = vm.refused();
+    assert!(why.contains("an app still uses memory it let go of"), "{why}");
+    vm.send(object_destroy(heap));
+    vm.settled(1);
+    vm.resumed();
 }
 
 /// A save is refused, naming the kind, while the guest holds one object that would not come back

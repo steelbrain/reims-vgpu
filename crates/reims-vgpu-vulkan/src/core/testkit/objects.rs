@@ -55,9 +55,10 @@ use crate::core::platform::command::{
 };
 use crate::core::platform::device::NoCopyDeallocator;
 use crate::core::platform::event::Notification;
+use crate::core::platform::made_again::ImportCapture;
 use crate::core::platform::os::{Clock, Deadline};
 use crate::core::platform::types::{CommandBufferStatus, MtlSize, NsErrorText, Swizzle};
-use crate::core::platform::{Handle, ObjId};
+use crate::core::platform::{Handle, ObjId, made_again};
 
 /// A handle kind: the Objective-C class the fake stands in for.
 pub trait Kind: Send + Sync + 'static {
@@ -359,6 +360,8 @@ pub struct HeapModel {
     pub gpu_address: u64,
     /// Memory the fake owns for a CPU-visible heap.
     pub mem: Option<Arc<RawRegion>>,
+    /// Whether it lies over the caller's memory.
+    pub over_host_memory: bool,
     /// A heap over host memory's deallocator, run when the heap dies.
     pub deallocator: Option<NoCopyDeallocator>,
     /// Common resource state.
@@ -373,6 +376,7 @@ impl std::fmt::Debug for HeapModel {
             .field("options", &self.options)
             .field("gpu_address", &self.gpu_address)
             .field("mem", &self.mem)
+            .field("over_host_memory", &self.over_host_memory)
             .field("deallocator", &self.deallocator.is_some())
             .field("common", &self.common)
             .finish()
@@ -1117,6 +1121,9 @@ pub struct World {
     fresh_never_in_place: Mutex<(Option<String>, Vec<FreshAsked>)>,
     /// Whether the devices keep no pin of a buffer or heap they make ([`World::drop_pins`]).
     pins_drop: AtomicBool,
+    /// Whether the memory over host pages can be taken again at its address
+    /// ([`World::give_import_captures`]).
+    captures_imports: AtomicBool,
     /// How many pins the devices dropped ([`World::dropped_pins`]).
     pins_dropped: AtomicU64,
     /// Each dispatch made ahead, in the order the calls came ([`World::prepared`]).
@@ -1253,6 +1260,7 @@ impl World {
             never_in_place: Mutex::new((None, Vec::new())),
             fresh_never_in_place: Mutex::new((None, Vec::new())),
             pins_drop: AtomicBool::new(false),
+            captures_imports: AtomicBool::new(false),
             pins_dropped: AtomicU64::new(0),
             prepared: Mutex::new(Vec::new()),
             prepare_holds: Mutex::new(std::collections::VecDeque::new()),
@@ -1344,6 +1352,45 @@ impl World {
             return None;
         }
         pin
+    }
+
+    /// Has the buffers and heaps over host memory, and the buffers in such a heap, answer from now
+    /// on, where `on`, what takes that memory at its GPU address again
+    /// ([`Buffer::import_capture`]), and none at first.
+    ///
+    /// [`Buffer::import_capture`]: crate::core::platform::resource::Buffer::import_capture
+    pub fn give_import_captures(&self, on: bool) {
+        self.captures_imports.store(on, Ordering::SeqCst);
+    }
+
+    /// What takes `length` bytes over host memory at GPU address `gpu_address` again, where the
+    /// devices answer it ([`World::give_import_captures`]).
+    pub fn import_capture(&self, gpu_address: u64, length: u64) -> Option<ImportCapture> {
+        (self.captures_imports.load(Ordering::SeqCst)).then_some(ImportCapture {
+            imported: true,
+            alloc_len: length,
+            offset: 0,
+            len: length,
+            gpu_address,
+            opaque_buffer_address: gpu_address,
+            opaque_memory_address: 0,
+        })
+    }
+
+    /// The GPU address of a buffer or heap over host memory a device makes, pinned at `pin` or
+    /// not: a pin kept ([`World::kept_pin`]), else, for one made again
+    /// ([`made_again`](crate::core::platform::made_again)), the address it had, past which the
+    /// addresses the devices pick go on, as a driver gives none of a buffer's that lives; `None`
+    /// where the devices pick one.
+    pub fn host_memory_va(&self, pin: Option<u64>) -> Option<u64> {
+        let again = made_again::take_import();
+        self.kept_pin(pin).or_else(|| {
+            let again = again?;
+            let past = num::align_up_wrapping(again.gpu_address.wrapping_add(again.len), PAGE_SIZE);
+            let mut g = self.gpu_va.lock();
+            *g = (*g).max(past);
+            Some(again.gpu_address)
+        })
     }
 
     /// How many pins the devices dropped ([`World::drop_pins`]).

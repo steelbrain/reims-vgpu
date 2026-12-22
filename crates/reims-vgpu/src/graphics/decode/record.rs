@@ -18,8 +18,9 @@
 //!
 //! **What is refused.** A save goes on only where every object can be made again as the guest
 //! holds it ([`again`]): one whose make no record holds, one whose GPU address is no captured
-//! block's, and one whose contents no save carries yet refuse it, by kind. And a load checks each
-//! object it made against what the guest read of the first one ([`numbers`]).
+//! block's or import's (`super::imports`), and one whose contents no save carries yet refuse it, by
+//! kind. And a load checks each object it made against what the guest read of the first one
+//! ([`numbers`]).
 //!
 //! **A texture's contents** lie in no block's bytes: the save asks each texture for its own
 //! ([`GraphicsDecoder::texture_contents`]), and the load gives them back once every object is made
@@ -33,10 +34,10 @@ use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
-    RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+    RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_COMPUTE_PIPELINE_CREATE,
     RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
-    RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_POOL,
-    RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
+    RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES,
+    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
     RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY,
     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE,
@@ -53,6 +54,7 @@ use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use zerocopy::IntoBytes as _;
 
 use super::census::Census;
+use super::imports::Imports;
 use super::library::LibraryKey;
 use super::shares::SavedShare;
 use super::tables::Entry;
@@ -86,7 +88,7 @@ enum Make<P: Platform> {
     Message {
         create: Box<[u8]>,
         /// The last message that changed the object as a whole after its create (a rate map's
-        /// reset), carried out after it.
+        /// reset, the note of a no-copy buffer's escape), carried out after it.
         changed: reims_vgpu_vulkan::core::sync::Mutex<Option<Box<[u8]>>>,
     },
     /// A library, from its bytes: known once it is made, which may be after a pipeline create
@@ -139,6 +141,23 @@ impl<P: Platform> Record<P> {
             if type_of(create) == RGFX_CMD_SHARED_TEXTURE_CREATE)
     }
 
+    /// The number of the record whose create may import host pages of its own for the object: the
+    /// object's, or that of the heap it lies in.
+    pub(super) fn imports_pages(&self) -> Option<u64> {
+        if let Make::Message { create, .. } = &self.make
+            && matches!(
+                type_of(create),
+                RGFX_CMD_BUFFER_OVER_HOST_MEMORY
+                    | RGFX_CMD_HEAP_OVER_HOST_MEMORY
+                    | RGFX_CMD_BUFFER_OVER_PAGES
+                    | RGFX_CMD_HEAP_OVER_PAGES
+            )
+        {
+            return Some(self.number);
+        }
+        self.parents.iter().find_map(|parent| parent.imports_pages())
+    }
+
     /// The kind of an object whose make it lacks, its own library's among them.
     fn lacks(&self) -> Option<&'static str> {
         let unmade = match &self.make {
@@ -187,11 +206,13 @@ pub(super) fn is_create(kind: u32) -> bool {
             | RGFX_CMD_DEPTH_STENCIL_CREATE
             | RGFX_CMD_BUFFER_CREATE
             | RGFX_CMD_BUFFER_OVER_HOST_MEMORY
+            | RGFX_CMD_BUFFER_OVER_PAGES
             | RGFX_CMD_BUFFER_MANAGED_AT_OFFSET
             | RGFX_CMD_BUFFER_AT_OFFSET
             | RGFX_CMD_MANAGED_BUFFER_CREATE
             | RGFX_CMD_HEAP_CREATE
             | RGFX_CMD_HEAP_OVER_HOST_MEMORY
+            | RGFX_CMD_HEAP_OVER_PAGES
             | RGFX_CMD_HEAP_OVER_POOL
             | RGFX_CMD_TEXTURE_CREATE
             | RGFX_CMD_TEXTURE_VIEW
@@ -245,20 +266,13 @@ enum Again {
 }
 
 /// Whether a load makes `entry`'s object again as the guest holds it: its record and those under
-/// it make it, its contents lie in a captured block's bytes, in the save's own values or in the
-/// contents its texture gives, and a buffer or heap lies in one of `blocks`, the GPU ranges of the
-/// blocks a load takes again at their addresses.
-fn again<P: Platform>(entry: &Entry<P>, blocks: &[(u64, u64)]) -> Again {
-    if entry.managed.is_some() || entry.escape.is_some() {
+/// it make it, its contents lie in a captured block's bytes, in the VM's own memory, in the save's
+/// own values or in the contents its texture gives, and a buffer or heap lies in the memory a load
+/// takes again at its addresses, `imports`'.
+fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
+    if entry.managed.is_some() {
         return Again::No;
     }
-    let lies = |at: u64, length: u64| {
-        (blocks.iter()).any(|&(first, whole)| {
-            at.checked_sub(first)
-                .and_then(|in_it| in_it.checked_add(length))
-                .is_some_and(|end| end <= whole)
-        })
-    };
     let kept = match &entry.handle {
         // Made again from the entry itself.
         ObjHandle::Refused(_) => return Again::Yes,
@@ -275,14 +289,23 @@ fn again<P: Platform>(entry: &Entry<P>, blocks: &[(u64, u64)]) -> Again {
         | ObjHandle::FunctionHandle(_)
         | ObjHandle::DynamicLibrary(_) => true,
         ObjHandle::Buffer(buffer) => {
-            matches!(entry.made_as(), None | Some(Kind::Private | Kind::Buffer))
+            let kinds = matches!(
+                entry.made_as(),
+                None | Some(
+                    Kind::Private | Kind::Buffer | Kind::Region | Kind::Import | Kind::Pages
+                )
+            );
+            kinds
                 && !entry.over_view
                 && !entry.over_cache
-                && lies(buffer.gpu_address(), buffer.length())
+                && imports.hold(buffer.gpu_address(), buffer.length())
         }
         ObjHandle::Heap(heap) => {
-            matches!(entry.made_as(), None | Some(Kind::Private | Kind::Pool))
-                && lies(heap.gpu_address(), 1)
+            let kinds = matches!(
+                entry.made_as(),
+                None | Some(Kind::Private | Kind::Pool | Kind::Region | Kind::Pages)
+            );
+            kinds && imports.hold(heap.gpu_address(), 1)
         }
         ObjHandle::Texture(texture) => {
             // One over an IOSurface's pages or a device cache of them is made again by no load yet.
@@ -399,16 +422,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         })
     }
 
-    /// The guest's live objects no load of this build makes again, by kind, with `blocks` the GPU
-    /// ranges of the blocks it takes again ([`again`]).
-    pub(crate) fn unmade_again(&self, blocks: &[(u64, u64)]) -> Census {
+    /// The guest's live objects no load of this build makes again, by kind, with `imports` the
+    /// memory it takes again at its addresses ([`again`]).
+    pub(crate) fn unmade_again(&self, imports: &Imports) -> Census {
         let mut census = Census::default();
         // The live objects made again, by their records' numbers, and the textures whose own
         // answer waits for theirs.
         let mut made = HashSet::new();
         let mut with = BTreeMap::new();
         for context in self.contexts_in_order() {
-            context.for_each_live(|_, entry| match (again(entry, blocks), &entry.record) {
+            context.for_each_live(|_, entry| match (again(entry, imports), &entry.record) {
                 (Again::With, Some(record)) => {
                     let mut one = Census::default();
                     one.add(entry);
@@ -465,10 +488,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         })?
     }
 
-    /// The records of the guest's objects and of what they were made of, for a save of a quiesced
-    /// device every object of which can be made again ([`Self::unmade_again`]). Err: what of them
-    /// the platform no longer gives.
-    pub(crate) fn export_records(&self) -> Result<SavedObjects, String> {
+    /// The records of the guest's objects and of what they were made of, each with the import of
+    /// `imports` its create makes, for a save of a quiesced device every object of which can be
+    /// made again ([`Self::unmade_again`]). Err: what of them the platform no longer gives, or an
+    /// import a load can't make ahead of the rest.
+    pub(crate) fn export_records(&self, imports: &Imports) -> Result<SavedObjects, String> {
         let mut export = Export::default();
         let mut refused = Vec::new();
         let shares = self.shared.shares.export();
@@ -489,13 +513,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
             });
         }
-        let mut objects = export.finish()?;
+        let mut objects = export.finish(imports)?;
         for (obj_id, kind, memory) in refused {
             objects.records.push(LogRecord {
                 context: context_of(obj_id),
                 obj_id,
                 replay: Replay::Refused { kind, memory },
                 numbers: [0, 0],
+                import: None,
             });
         }
         objects.shares = shares;
@@ -503,7 +528,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The contexts' states, by id.
-    fn contexts_in_order(&self) -> Vec<Arc<super::Context<P>>> {
+    pub(super) fn contexts_in_order(&self) -> Vec<Arc<super::Context<P>>> {
         let mut contexts: Vec<_> = self.shared.contexts.lock().values().cloned().collect();
         contexts.sort_by_key(|c| c.id);
         contexts
@@ -587,26 +612,42 @@ impl<P: Platform> Export<P> {
     }
 
     /// The records in their order, each library's bytes once, then the destroys of the objects the
-    /// guest destroyed that others are made of.
-    fn finish(self) -> Result<SavedObjects, String> {
+    /// guest destroyed that others are made of. A create that makes one of `imports` is carried out
+    /// ahead of the others, so the id of its object may name no other object of the records.
+    fn finish(self, imports: &Imports) -> Result<SavedObjects, String> {
+        let mut makes: HashMap<u64, usize> = HashMap::new();
+        for (record, _) in self.records.values() {
+            *makes.entry(record.obj_id).or_default() += 1;
+        }
+        let twice = |(number, (record, _)): (&u64, &(Arc<Record<P>>, Option<Taken>))| {
+            imports.own.contains_key(number) && makes[&record.obj_id] > 1
+        };
+        if self.records.iter().any(twice) {
+            return Err("an app still uses memory it let go of".to_owned());
+        }
         let mut libraries: Vec<SavedLibrary> = Vec::new();
         let mut by_hash: HashMap<[u8; 32], u32> = HashMap::new();
         let mut records = Vec::with_capacity(self.records.len());
         let mut gone = Vec::new();
         for (record, live) in self.records.into_values() {
             let obj_id = record.obj_id;
-            let mut push = |replay, numbers| {
+            let mut push = |replay, numbers, import| {
                 records.push(LogRecord {
                     context: context_of(obj_id),
                     obj_id,
                     replay,
                     numbers,
+                    import,
                 });
             };
             let (share, numbers) = live.unwrap_or((None, [0, 0]));
             match &record.make {
                 _ if share.is_some() => {
-                    push(Replay::SharedEvent(share.unwrap_or_default()), numbers);
+                    push(
+                        Replay::SharedEvent(share.unwrap_or_default()),
+                        numbers,
+                        None,
+                    );
                 }
                 Make::Library(made) => {
                     let Some(MadeOf { library, key }) = made.get() else {
@@ -624,12 +665,13 @@ impl<P: Platform> Export<P> {
                             at
                         }
                     };
-                    push(Replay::Library { at, key: *key }, numbers);
+                    push(Replay::Library { at, key: *key }, numbers, None);
                 }
                 Make::Message { create, changed } => {
-                    push(Replay::Message(create.to_vec()), numbers);
+                    let import = imports.own.get(&record.number).copied();
+                    push(Replay::Message(create.to_vec()), numbers, import);
                     if let Some(changed) = &*changed.lock() {
-                        push(Replay::Message(changed.to_vec()), [0, 0]);
+                        push(Replay::Message(changed.to_vec()), [0, 0], None);
                     }
                 }
             }
@@ -652,6 +694,7 @@ impl<P: Platform> Export<P> {
                 obj_id,
                 replay: Replay::Message(destroy.as_bytes().to_vec()),
                 numbers: [0, 0],
+                import: None,
             });
         }
         Ok(SavedObjects {

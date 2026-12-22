@@ -254,7 +254,8 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 Arg::Block(deallocator.is_some()),
             ],
             |w| {
-                let b = new_buffer(w, length, options, Backing::At(pointer), None)?;
+                let at = w.host_memory_va(None);
+                let b = new_buffer(w, length, options, Backing::At(pointer), at)?;
                 if let Model::Buffer(m) = &mut b.state().model {
                     m.deallocator = deallocator.take();
                 }
@@ -870,8 +871,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             ..
         } = desc;
         let made = self.make_or_cause(Policy::Caught, "newBufferWithDescriptor:", vec![arg], |w| {
-            let backing = contents.map_or(Backing::Fresh, |c| Backing::At(c.ptr()));
-            let b = new_buffer(w, length, opts, backing, w.kept_pin(pinned_gpu_address))?;
+            let (backing, at) = match contents {
+                None => (Backing::Fresh, w.kept_pin(pinned_gpu_address)),
+                Some(c) => (Backing::At(c.ptr()), w.host_memory_va(pinned_gpu_address)),
+            };
+            let b = new_buffer(w, length, opts, backing, at)?;
             if let Model::Buffer(m) = &mut b.state().model {
                 m.desc_deallocator = deallocator.take().map(DescDeallocator);
             }
@@ -905,6 +909,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                     options: opts,
                     gpu_address: (w.kept_pin(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
                     mem,
+                    over_host_memory: false,
                     deallocator: None,
                     common: common(w, None),
                 })))
@@ -941,8 +946,10 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                     size,
                     heap_type,
                     options: opts,
-                    gpu_address: (w.kept_pin(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
+                    gpu_address: (w.host_memory_va(pinned))
+                        .unwrap_or_else(|| w.alloc_gpu_va(size)),
                     mem: None,
+                    over_host_memory: true,
                     deallocator,
                     common: common(w, None),
                 })))

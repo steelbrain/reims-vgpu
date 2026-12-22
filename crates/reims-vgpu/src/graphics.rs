@@ -2284,11 +2284,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let private_blocks = control.private_blocks.export_snapshot()?;
             let id_chunks = decoder.export_id_chunks();
 
-            let known_ranges = self.block_ranges(&control);
+            let imports = decoder.imports(self.block_ranges(&control));
             let live_values = decoder
-                .export_live_values(&control.device, &known_ranges)
+                .export_live_values(&control.device, &imports.ranges)
                 .map_err(|why| Refused::save(Error::HostResources, why.to_owned()))?;
-            let objects = (decoder.export_records())
+            let objects = (decoder.export_records(&imports))
                 .map_err(|why| Refused::save(Error::HostResources, why))?;
             let textures = (decoder.texture_contents())
                 .map_err(|why| Refused::save(Error::HostResources, why))?;
@@ -2299,7 +2299,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 shared_pool,
                 private_blocks,
                 id_chunks,
-                surface_pages: Vec::new(),
+                surface_pages: imports.pages,
                 libraries: objects.libraries,
                 shares: objects.shares,
                 live_records: objects.records,
@@ -2403,25 +2403,33 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
     /// A load makes the guest's objects again from the records kept with them
     /// (`decode::record`): refused, with one error line naming how many of each kind, while the
-    /// guest holds a GPU object no record makes again as the guest holds it, sends a library, or
-    /// holds registered IOSurface pages, ahead of the blocks' refusals. Refused too, in the same
+    /// guest holds a GPU object no record makes again as the guest holds it or a pages block whose
+    /// view does not come back at its address (`decode::imports`), sends a library, or holds
+    /// registered IOSurface pages, ahead of the blocks' refusals. Refused too, in the same
     /// line, while a `BLOCK_RELEASE` is not yet answered (`releases_owed`): the guest holds its
     /// block until the answer, which a snapshot does not record, so after a load no answer would
     /// come.
     fn refuse_held(&self, control: &GraphicsControl<P>, quiesced: bool) -> Result<(), Refused> {
         let decoder = control.decoder();
-        let census = decoder.unmade_again(&self.block_ranges(control));
-        let (_, pages) = decoder.held_for_snapshot();
+        let imports = decoder.imports(self.block_ranges(control));
+        let census = decoder.unmade_again(&imports);
+        let pages = decoder.surfaces_registered();
         // One a lane is making is made once the device is quiesced; one whose bytes are still
         // coming is not.
         let library = quiesced && decoder.library_under_way();
         let objects = census.objects();
         let owed = control.releases_owed.load(Ordering::Acquire);
-        if objects == 0 && !pages && !library && owed == 0 {
+        let lost = imports.lost_pages;
+        if objects == 0 && lost == 0 && !pages && !library && owed == 0 {
             return Ok(());
         }
         let kinds = if objects > 0 {
             format!(" ({census})")
+        } else {
+            String::new()
+        };
+        let lost = if lost > 0 {
+            format!(" and {lost} block(s) of an app's own memory")
         } else {
             String::new()
         };
@@ -2443,8 +2451,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         Err(Refused::save(
             Error::HostResources,
             format!(
-                "the guest holds {objects} GPU object(s){kinds}{pages}{library}{owed}, which this \
-                 build can't make again in a resumed VM"
+                "the guest holds {objects} GPU object(s){kinds}{lost}{pages}{library}{owed}, which \
+                 this build can't make again in a resumed VM"
             ),
         ))
     }
@@ -2482,8 +2490,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Loads a snapshot [`Self::snapshot_save`] wrote, whose bytes `from` gives in their order,
     /// into a device made for it in a new host process: the device's state, its displays plugged in
     /// as they were with their windows open, the pool's pieces and the Private blocks, each block
-    /// taken again at its GPU address and given its bytes, and the guest's GPU objects made
-    /// again, each of which has to answer what the guest read of it (the `snapshot` module's doc).
+    /// taken again at its GPU address and given its bytes, the imports of the guest's own pages
+    /// made again at theirs, and the guest's GPU objects made again, each of which has to answer
+    /// what the guest read of it (the `snapshot` module's doc).
     /// Bytes that are not a snapshot, a snapshot whose guest's driver took a feature this device
     /// does not offer
     /// ([`reims_vgpu_graphics::Device::snapshot_unoffered`], with one error line naming the
@@ -2562,6 +2571,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             control
                 .private_blocks
                 .import_snapshot(&snap.private_blocks, &snap.replay_identity.bytes)?;
+            // The creates of the guest's no-copy objects name blocks of the region.
+            self.device.import_region_blocks(&dev_snap);
+            control.replay_imports(&snap)?;
             self.awaits.blocks.store(false, Ordering::SeqCst);
             // Before anything of the host's takes a number the guest's objects had.
             let samplers: Vec<u32> = (snap.live_records.iter())
@@ -2595,22 +2607,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .decoder()
                 .set_managed_at_copy(dev_snap.driver_features & RGFX_FEATURE_MANAGED_AT_COPY != 0);
 
-            {
-                let decoder = control.decoder();
-                decoder.import_id_chunks(&snap.id_chunks);
-                for sp in &snap.surface_pages {
-                    decoder
-                        .replay_surface_pages(
-                            &control.device,
-                            &sp.pages,
-                            &sp.runs,
-                            sp.flags,
-                            sp.layout,
-                        )
-                        .map_err(|_| Error::HostResources)?;
-                }
-            }
-
+            control.decoder().import_id_chunks(&snap.id_chunks);
             control.replay_objects(&snap)?;
 
             let n_surface_pages = snap.surface_pages.len();
@@ -4844,23 +4841,46 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         self.decoders.downloaded_at_doorbell(block)
     }
 
-    /// Makes the guest's objects of `snap` again, for [`GraphicsDevice::snapshot_load`], on the
-    /// calling thread: its libraries and named shared events first, which the records name, then
-    /// each record in its order ([`Self::replay_message`]). Each object has to answer the numbers
-    /// the guest read of it.
+    /// The refusal of a load that did not make `what` again, with its error line.
+    fn not_made_again(what: &str) -> Refused {
+        log::error!(
+            target: "reims_vgpu::graphics", kind:% = what;
+            "a load could not make one of the guest's GPU objects again: {what}"
+        );
+        Refused::load(
+            Error::HostResources,
+            "the VM's graphics could not be restored: this computer did not make one of its \
+             apps' GPU objects again"
+                .to_owned(),
+        )
+    }
+
+    /// Makes the imports of the guest's own pages of `snap` again, each at its GPU address, for
+    /// [`GraphicsDevice::snapshot_load`], on the calling thread: the pages blocks and their views,
+    /// then the objects whose create makes one, which name no other object. Before anything else
+    /// takes GPU memory, which could lie at one of the addresses.
+    fn replay_imports(&self, snap: &snapshot::VgpuSnapshot) -> Result<(), Refused> {
+        let decoder = self.decoder();
+        for (at, block) in snap.surface_pages.iter().enumerate() {
+            let next = snap.surface_pages.get(at + 1).and_then(|next| next.view);
+            let shared =
+                (next.zip(block.view)).is_some_and(|(next, view)| next.import == view.import);
+            (decoder.pages_block_again(&self.device, block, shared)).map_err(|why| {
+                Self::not_made_again(&format!("block {:#x}: {why}", block.pages.block_offset))
+            })?;
+        }
+        for record in snap.live_records.iter().filter(|r| r.import.is_some()) {
+            self.replay_record(record, &[], &[])?;
+        }
+        Ok(())
+    }
+
+    /// Makes the guest's objects of `snap` again but for those [`Self::replay_imports`] made, for
+    /// [`GraphicsDevice::snapshot_load`], on the calling thread: its libraries and named shared
+    /// events first, which the records name, then each record in its order
+    /// ([`Self::replay_record`]).
     fn replay_objects(&self, snap: &snapshot::VgpuSnapshot) -> Result<(), Refused> {
-        let refused = |what: String| {
-            log::error!(
-                target: "reims_vgpu::graphics", kind:% = what;
-                "a load could not make one of the guest's GPU objects again: {what}"
-            );
-            Refused::load(
-                Error::HostResources,
-                "the VM's graphics could not be restored: this computer did not make one of its \
-                 apps' GPU objects again"
-                    .to_owned(),
-            )
-        };
+        let refused = |what: String| Self::not_made_again(&what);
         let mut libraries = Vec::with_capacity(snap.libraries.len());
         for (at, library) in snap.libraries.iter().enumerate() {
             let made = refusing(|| self.device.new_library(&library.0));
@@ -4877,40 +4897,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 .map_err(|raise| refused(format!("a shared event's value: {raise}")))?;
             events.push(event);
         }
-        for (at, record) in snap.live_records.iter().enumerate() {
-            let obj_id = record.obj_id;
-            let made = match &record.replay {
-                snapshot::Replay::Message(message) => {
-                    let number = record.number();
-                    made_again::with(number, || self.replay_message(record, message))
-                }
-                snapshot::Replay::Library { at, key } => {
-                    let library = usize::try_from(*at).ok().and_then(|at| libraries.get(at));
-                    library
-                        .map(|library| {
-                            self.decoder().replay_library(obj_id, library, *key);
-                        })
-                        .ok_or_else(|| "no such library".to_owned())
-                }
-                snapshot::Replay::SharedEvent(at) => {
-                    let event = usize::try_from(*at).ok().and_then(|at| events.get(at));
-                    event
-                        .map(|event| self.decoder().replay_shared_event(obj_id, event))
-                        .ok_or_else(|| "no such shared event".to_owned())
-                }
-                snapshot::Replay::Refused { kind, memory } => {
-                    self.decoder().replay_refused(obj_id, *kind, *memory);
-                    Ok(())
-                }
-            };
-            let named = || format!("record {at}, object {obj_id:#x}, {}", record.kind());
-            made.map_err(|why| refused(format!("{}: {why}", named())))?;
-            if record.numbers != [0, 0] && !self.decoder().answers_numbers(obj_id, record.numbers) {
-                return Err(refused(format!(
-                    "{}: it answers other numbers than the guest holds",
-                    named()
-                )));
-            }
+        for record in snap.live_records.iter().filter(|r| r.import.is_none()) {
+            self.replay_record(record, &libraries, &events)?;
         }
         let listen = |queue: u64| {
             self.presents.queue_poster(queue).map(|ring| {
@@ -4919,6 +4907,49 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         };
         self.decoder()
             .restore_shares(&snap.shares, &events, &listen);
+        Ok(())
+    }
+
+    /// Carries out `record`, which names a library of `libraries` and a shared event of `events`.
+    /// The object it makes has to answer the numbers the guest read of it.
+    fn replay_record(
+        &self,
+        record: &snapshot::LogRecord,
+        libraries: &[P::Library],
+        events: &[P::SharedEvent],
+    ) -> Result<(), Refused> {
+        let obj_id = record.obj_id;
+        let made = match &record.replay {
+            snapshot::Replay::Message(message) => {
+                let number = record.number();
+                made_again::with(number, || self.replay_message(record, message))
+            }
+            snapshot::Replay::Library { at, key } => {
+                let library = usize::try_from(*at).ok().and_then(|at| libraries.get(at));
+                library
+                    .map(|library| {
+                        self.decoder().replay_library(obj_id, library, *key);
+                    })
+                    .ok_or_else(|| "no such library".to_owned())
+            }
+            snapshot::Replay::SharedEvent(at) => {
+                let event = usize::try_from(*at).ok().and_then(|at| events.get(at));
+                event
+                    .map(|event| self.decoder().replay_shared_event(obj_id, event))
+                    .ok_or_else(|| "no such shared event".to_owned())
+            }
+            snapshot::Replay::Refused { kind, memory } => {
+                self.decoder().replay_refused(obj_id, *kind, *memory);
+                Ok(())
+            }
+        };
+        let named = |why: &str| {
+            Self::not_made_again(&format!("object {obj_id:#x}, {}: {why}", record.kind()))
+        };
+        made.map_err(|why| named(&why))?;
+        if record.numbers != [0, 0] && !self.decoder().answers_numbers(obj_id, record.numbers) {
+            return Err(named("it answers other numbers than the guest holds"));
+        }
         Ok(())
     }
 

@@ -12,6 +12,7 @@
 //! pass as nil is `Option<&P::X>`; one it never passes as nil is `&P::X`.
 
 use super::host_range::HostRange;
+use super::made_again::ImportCapture;
 use super::texture_contents::{Contents, ContentsInfo};
 use super::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use super::values::SurfacePlane;
@@ -142,6 +143,14 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// naming it brings up to date ([`EscapedCopies`](super::command::EscapedCopies)). `None` by
     /// default, where the platform keeps no copy.
     fn escaped_copy(&self) -> Option<super::command::EscapedCopy> {
+        None
+    }
+    /// No Metal counterpart: what takes the memory the platform made for host pages, in which the
+    /// buffer lies, at its GPU address again in another process
+    /// ([`made_again`](super::made_again)): its import of the pages or its copy of them. `None`
+    /// for a buffer that lies in no such memory, and where the platform or its driver gives none
+    /// back at its address, as by default.
+    fn import_capture(&self) -> Option<ImportCapture> {
         None
     }
     /// No Metal counterpart: whether a texture of `descriptor`, of one level, over the buffer's
@@ -513,6 +522,11 @@ pub trait Heap<P: Platform>: Handle {
     fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64>;
     /// sel: storageMode
     fn storage_mode(&self) -> u64;
+    /// No Metal counterpart: what [`Buffer::import_capture`] answers, for the memory the heap lies
+    /// in. `None` by default.
+    fn import_capture(&self) -> Option<ImportCapture> {
+        None
+    }
     /// No Metal counterpart: the copy of host pages the heap lies over, as
     /// [`Buffer::escaped_copy`] answers a buffer's. `None` by default, where the platform keeps no
     /// copy.

@@ -8,14 +8,15 @@
 //! [`SNAPSHOT_END`] ends the snapshot.
 //!
 //! The guest's objects are the records that make them again, in the order a load carries them out
-//! ([`LogRecord`], which the `decode::record` module keeps with each object). A save is refused
-//! while the guest holds an object no record makes again, or registered IOSurface pages
-//! ([`super::GraphicsDevice::snapshot_save`]), so a snapshot this build writes carries no
-//! [`SurfacePagesRecord`].
+//! ([`LogRecord`], which the `decode::record` module keeps with each object), but for those whose
+//! create imports host pages ([`LogRecord::import`]), which a load makes ahead of the others, after
+//! the pages blocks ([`SurfacePagesRecord`]) and before anything else takes GPU memory. A save is
+//! refused while the guest holds an object no record makes again, or registered IOSurface pages
+//! ([`super::GraphicsDevice::snapshot_save`]).
 
 use reims_vgpu_graphics::wire::{RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout};
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::made_again::Number;
+use reims_vgpu_vulkan::core::platform::made_again::{ImportCapture, Number};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::texture_contents::ContentsInfo;
 use zerocopy::{FromBytes, IntoBytes};
@@ -32,7 +33,7 @@ use super::decode::shares::{SavedHolder, SavedShare};
 use super::decode::{LibraryKey, LiveValues, record};
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
-pub(crate) const SNAPSHOT_VERSION: u32 = 4;
+pub(crate) const SNAPSHOT_VERSION: u32 = 5;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -52,12 +53,18 @@ pub(crate) struct LogRecord {
     /// (`decode::record::numbers`), which the object made again has to answer; 0 where there is
     /// none.
     pub(crate) numbers: [u64; 2],
+    /// The import of host pages the create makes for the object alone, which lies at its GPU
+    /// address again.
+    pub(crate) import: Option<ImportCapture>,
 }
 
 impl LogRecord {
-    /// The number the platform is to give the object as it is made, of those the guest read
-    /// (`decode::record::number_of`).
+    /// The number the platform is to give the object as it is made: its import's address, or of
+    /// those the guest read (`decode::record::number_of`).
     pub(crate) fn number(&self) -> Option<Number> {
+        if let Some(import) = self.import {
+            return Some(Number::Import(import));
+        }
         match &self.replay {
             Replay::Message(message) if self.numbers != [0, 0] => {
                 record::number_of(record::type_of(message), self.numbers)
@@ -99,13 +106,25 @@ pub(crate) enum Replay {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SavedLibrary(pub(crate) Vec<u8>);
 
-/// Recorded `SURFACE_PAGES` registration for an active shared guest-RAM block.
-#[derive(Clone, Debug)]
+/// A pages block's view as a load makes it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SavedView {
+    /// What takes its pages' import at its GPU address again.
+    pub(crate) import: ImportCapture,
+    /// The GPU address of the view's first byte.
+    pub(crate) gpu_address: u64,
+    /// Whether the guest was told it.
+    pub(crate) told: bool,
+}
+
+/// A pages block: its `SURFACE_PAGES`, and its view where it was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SurfacePagesRecord {
     pub(crate) pages: RgfxSurfacePages,
     pub(crate) runs: Vec<RgfxPageRun>,
     pub(crate) flags: u32,
     pub(crate) layout: Option<RgfxSurfacePagesLayout>,
+    pub(crate) view: Option<SavedView>,
 }
 
 /// A [`super::GraphicsDevice`]'s snapshot, as `RVGSNAP1` carries it.
@@ -165,6 +184,22 @@ impl Enc {
                 self.u64(c.gpu_address);
                 self.u64(c.opaque_buffer_address);
                 self.u64(c.opaque_memory_address);
+            }
+        }
+    }
+    fn import(&mut self, c: Option<ImportCapture>) {
+        self.u8(u8::from(c.is_some()));
+        if let Some(c) = c {
+            self.u8(u8::from(c.imported));
+            for v in [
+                c.alloc_len,
+                c.offset,
+                c.len,
+                c.gpu_address,
+                c.opaque_buffer_address,
+                c.opaque_memory_address,
+            ] {
+                self.u64(v);
             }
         }
     }
@@ -250,6 +285,20 @@ impl<'a> Dec<'a> {
             _ => None,
         }
     }
+    fn import(&mut self) -> Option<Option<ImportCapture>> {
+        if !self.flag()? {
+            return Some(None);
+        }
+        Some(Some(ImportCapture {
+            imported: self.flag()?,
+            alloc_len: self.u64()?,
+            offset: self.u64()?,
+            len: self.u64()?,
+            gpu_address: self.u64()?,
+            opaque_buffer_address: self.u64()?,
+            opaque_memory_address: self.u64()?,
+        }))
+    }
 }
 
 /// Whether `at` is a place in `list`.
@@ -324,6 +373,11 @@ impl VgpuSnapshot {
                     e.bytes(l.as_bytes());
                 }
             }
+            e.import(sp.view.map(|view| view.import));
+            if let Some(view) = sp.view {
+                e.u64(view.gpu_address);
+                e.u8(u8::from(view.told));
+            }
         }
 
         e.u32(self.libraries.len() as u32);
@@ -351,6 +405,7 @@ impl VgpuSnapshot {
             e.u64(r.obj_id);
             e.u64(r.numbers[0]);
             e.u64(r.numbers[1]);
+            e.import(r.import);
             match &r.replay {
                 Replay::Message(message) => {
                     e.u8(0);
@@ -498,7 +553,7 @@ impl VgpuSnapshot {
 
         let id_chunks = d.read_vec(4, Dec::u32)?;
 
-        let surface_pages = d.read_vec(17, |d| {
+        let surface_pages = d.read_vec(18, |d| {
             let pages_b = d.bytes()?;
             let (pages, _) = RgfxSurfacePages::read_from_prefix(&pages_b).ok()?;
             let runs = d.read_vec(8 + std::mem::size_of::<RgfxPageRun>(), |d| {
@@ -516,11 +571,20 @@ impl VgpuSnapshot {
                 }
                 _ => return None,
             };
+            let view = match d.import()? {
+                None => None,
+                Some(import) => Some(SavedView {
+                    import,
+                    gpu_address: d.u64()?,
+                    told: d.flag()?,
+                }),
+            };
             Some(SurfacePagesRecord {
                 pages,
                 runs,
                 flags,
                 layout,
+                view,
             })
         })?;
 
@@ -539,9 +603,10 @@ impl VgpuSnapshot {
                 released_late: d.flag()?,
             })
         })?;
-        let live_records = d.read_vec(33, |d| {
+        let live_records = d.read_vec(34, |d| {
             let (context, obj_id) = (d.u32()?, d.u64()?);
             let numbers = [d.u64()?, d.u64()?];
+            let import = d.import()?;
             let replay = match d.u8()? {
                 0 => Replay::Message(d.bytes()?),
                 1 => Replay::Library {
@@ -563,6 +628,7 @@ impl VgpuSnapshot {
                 obj_id,
                 replay,
                 numbers,
+                import,
             })
         })?;
         let texture_contents = d.read_vec(9, |d| {
@@ -745,8 +811,31 @@ mod tests {
             obj_id: (3 << 40) | 9,
             replay,
             numbers: [11, 12],
+            import: None,
         };
         let mut snap = empty_snapshot();
+        let import = ImportCapture {
+            imported: true,
+            alloc_len: 0x1_0000,
+            offset: 0,
+            len: 0x3000,
+            gpu_address: 1 << 40,
+            opaque_buffer_address: 8,
+            opaque_memory_address: 9,
+        };
+        let pages = |view| SurfacePagesRecord {
+            pages: RgfxSurfacePages::default(),
+            runs: vec![RgfxPageRun::default(); 2],
+            flags: 1,
+            layout: None,
+            view,
+        };
+        let view = SavedView {
+            import,
+            gpu_address: (1 << 40) | 0x1000,
+            told: true,
+        };
+        snap.surface_pages = vec![pages(None), pages(Some(view))];
         snap.next_identifier = 77;
         snap.libraries = vec![SavedLibrary(vec![1, 2, 3])];
         snap.shares = vec![SavedShare {
@@ -761,6 +850,10 @@ mod tests {
         }];
         snap.live_records = vec![
             record(Replay::Message(vec![7; 16])),
+            LogRecord {
+                import: Some(import),
+                ..record(Replay::Message(vec![8; 16]))
+            },
             record(Replay::Library { at: 0, key: None }),
             record(Replay::Library {
                 at: 0,
@@ -780,6 +873,7 @@ mod tests {
         };
         snap.texture_contents = vec![(21, Some(info)), (22, None)];
         let read = VgpuSnapshot::decode(&snap.encode()).unwrap();
+        assert_eq!(read.surface_pages, snap.surface_pages);
         assert_eq!(read.texture_contents, snap.texture_contents);
         assert_eq!(read.libraries, snap.libraries);
         assert_eq!(read.shares, snap.shares);

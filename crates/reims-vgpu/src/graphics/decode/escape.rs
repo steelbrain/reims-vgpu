@@ -287,8 +287,15 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(Entry {
                 handle: ObjHandle::Buffer(buffer),
                 escape: Some(escape),
+                record,
                 ..
             }) => {
+                // The object made again after a load is as escaped as this one (`super::record`).
+                if let Some(record) = record
+                    && !escape.escaped()
+                {
+                    record.change(message);
+                }
                 let copies = self.escaped_copies(context_of(m.obj_id), Arc::clone);
                 let listed = buffer.escaped_copy().and_then(|copy| {
                     let context = self.context_state(context_of(m.obj_id))?;

@@ -16,6 +16,7 @@ use super::{Backing, fatal, new_buffer, new_texture};
 use crate::core::host::HostPtr;
 use crate::core::num::{ToU64, ToUsize};
 use crate::core::platform::compute::Dispatch;
+use crate::core::platform::made_again::ImportCapture;
 use crate::core::platform::resource::*;
 use crate::core::platform::stage::Site;
 use crate::core::platform::texture_contents::{Contents, ContentsInfo};
@@ -337,6 +338,21 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
 
     fn length(&self) -> u64 {
         self.buffer(|m| m.length)
+    }
+
+    /// Of a no-copy buffer, and of the heap over host memory it lies in, where the world gives
+    /// one ([`World::give_import_captures`]).
+    ///
+    /// [`World::give_import_captures`]: crate::core::testkit::objects::World::give_import_captures
+    fn import_capture(&self) -> Option<ImportCapture> {
+        if let Some(heap) = self.buffer(|m| m.heap.as_ref().map(AnyHandle::clone_ref)) {
+            return heap.cast::<kind::Heap>()?.import_capture();
+        }
+        let (no_copy, at, length) = self.buffer(|m| {
+            let no_copy = m.mem.is_none() && !m.contents.is_null();
+            (no_copy, m.gpu_address, m.length)
+        });
+        (no_copy.then(|| self.world().import_capture(at, length))).flatten()
     }
 
     /// A deferred buffer whose memory is not made logs [`MAKE_MEMORY`] and answers its scripted
@@ -806,6 +822,15 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
 impl Heap<FakePlatform> for Fk<kind::Heap> {
     fn gpu_address(&self) -> u64 {
         self.heap(|m| m.gpu_address)
+    }
+
+    /// Of a heap over host memory, where the world gives one
+    /// ([`World::give_import_captures`]).
+    ///
+    /// [`World::give_import_captures`]: crate::core::testkit::objects::World::give_import_captures
+    fn import_capture(&self) -> Option<ImportCapture> {
+        let (over, at, size) = self.heap(|m| (m.over_host_memory, m.gpu_address, m.size));
+        (over.then(|| self.world().import_capture(at, size))).flatten()
     }
 
     fn new_buffer_of_length(

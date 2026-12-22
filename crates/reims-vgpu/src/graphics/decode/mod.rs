@@ -226,6 +226,7 @@ mod fuzz;
 mod handler_cost;
 mod helpers;
 mod icb;
+mod imports;
 mod lane;
 mod library;
 mod managed;
@@ -4235,10 +4236,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// What the guest holds here that no snapshot of this build carries: the objects every
-    /// context's table holds by kind ([`Census`]), and whether any block's
-    /// IOSurface pages are registered. `GraphicsDevice::snapshot_save` refuses while it holds
-    /// either.
+    /// Whether the guest has registered any IOSurface's pages, which no snapshot carries yet
+    /// ([`surface_pages::SurfaceViews::surfaces_registered`]).
+    pub(crate) fn surfaces_registered(&self) -> bool {
+        self.shared.surface_views.lock().surfaces_registered()
+    }
+
+    /// What the guest holds here: the objects every context's table holds by kind ([`Census`]), and
+    /// whether any block's pages are registered. `GraphicsDevice::snapshot_load` refuses while it
+    /// holds either.
     pub(crate) fn held_for_snapshot(&self) -> (Census, bool) {
         let contexts: Vec<Arc<Context<P>>> =
             self.shared.contexts.lock().values().cloned().collect();
