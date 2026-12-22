@@ -8,13 +8,10 @@
 #import "RgfxIOSurface.h"
 #import "RgfxMetalDevice.h"
 
-#if defined(__x86_64__)
 #include <sys/sysctl.h>
 
-#include <cstdlib>
-#endif
-
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -158,7 +155,6 @@ const RgfxVideoCodecCaps *rgfx::video::hostCodec(uint32_t codec, uint32_t direct
 	return nullptr;
 }
 
-#if defined(__x86_64__)
 int rgfx::video::darwinRelease()
 {
 	static const int release = [] {
@@ -168,7 +164,6 @@ int rgfx::video::darwinRelease()
 	}();
 	return release;
 }
-#endif
 
 RgfxVideoDecodeCaps rgfx::video::decodeCaps(uint32_t codec)
 {

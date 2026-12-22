@@ -49,6 +49,7 @@
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxSlabs.hpp"
+#include "RgfxVideoChannel.hpp"
 
 // The accelerator's user-client protocol, the kext's own header: its type, its selectors and
 // the kext's own feature bits.
@@ -1794,10 +1795,11 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 	return @"reims-graphics";
 }
 
-// The device's name for the code at `caller`, its return address (`name`, below).
-NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller)
+// The device's name for the code at `caller`, its return address, on Darwin release `darwinMajor`
+// (`name`, below).
+NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwinMajor)
 {
-	if (rgfxCalledByMps(caller))
+	if (rgfxMpsNameOnRelease(darwinMajor) && rgfxCalledByMps(caller))
 		return [NSString stringWithUTF8String:rgfxMpsNameOf(caps.name()).c_str()];
 #if defined(__x86_64__)
 	return [NSString stringWithUTF8String:rgfxMetalNameOf(caps.name()).c_str()];
@@ -1811,14 +1813,14 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller)
 // "AMD - Iris(R) Xe Graphics (RPL-P)", and no prefix on a name that begins with the word AMD:
 // "AMD Radeon 780M Graphics (RADV PHOENIX)". On an arm64 guest the host's name.
 //
-// An odd behaviour, on either guest: code of Metal Performance Shaders gets another name, the
-// host's without "AMD", "Intel" and "NVIDIA" ("Radeon 780M Graphics (RADV PHOENIX)"), as MPS takes
-// the width of the GPU's SIMD groups from those words, and ours are 32 wide on every host. Under
-// "AMD" its matrix products came out as half their sums (RgfxMpsCaller.hpp). Held by checkMpsName
-// (tests/inherited_tests.mm).
+// An odd behaviour, on either guest: code of Metal Performance Shaders gets another name, from
+// macOS 15 on (rgfxMpsNameOnRelease), the host's without "AMD", "Intel" and "NVIDIA" ("Radeon 780M
+// Graphics (RADV PHOENIX)"), as MPS takes the width of the GPU's SIMD groups from those words, and
+// ours are 32 wide on every host. Under "AMD" its matrix products came out as half their sums
+// (RgfxMpsCaller.hpp). Held by checkMpsName (tests/inherited_tests.mm).
 - (NSString *)name
 {
-	return rgfxDeviceNameFor(_caps, __builtin_return_address(0));
+	return rgfxDeviceNameFor(_caps, __builtin_return_address(0), rgfx::video::darwinRelease());
 }
 
 // The MTLDeviceSPI family name, from the host's name (rgfxFamilyNameOf), on either guest:

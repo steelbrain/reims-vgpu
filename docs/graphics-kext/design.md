@@ -9257,7 +9257,7 @@ vendor of the name it answers there, which holds neither "Intel" nor "NVIDIA"
 (`rgfxMetalVendorNameOf` and `rgfxMetalNameOf` in
 `guest/bundle/src/RgfxCaps.hpp`, and the reason in
 `guest/kext/src/RgfxDeviceName.hpp`; the code of Metal Performance Shaders
-alone is answered a `name` of no vendor on either guest,
+alone is answered a `name` of no vendor on either guest, from macOS 15 on,
 `guest/bundle/src/RgfxMpsCaller.hpp`). On an arm64 guest it answers the host
 GPU's vendor, and "AMD" for any other (`rgfxVendorNameOf`). It answers no
 Apple family short of Apple7 (`crates/reims-vgpu/src/graphics/device_info.rs`).

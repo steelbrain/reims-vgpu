@@ -1187,6 +1187,8 @@ void test_mps_names()
 	CHECK(!rgfxIsMpsImage(("/Applications/A.app/Contents" + mps + "MetalPerformanceShaders").c_str()));
 	CHECK(!rgfxIsMpsImage(""));
 	CHECK(!rgfxIsMpsImage(nullptr));
+	CHECK(!rgfxMpsNameOnRelease(0) && !rgfxMpsNameOnRelease(20)); // not read, and macOS 11
+	CHECK(rgfxMpsNameOnRelease(24) && rgfxMpsNameOnRelease(25));  // macOS 15 and 26
 	CHECK(!rgfxCalledByMps(nullptr));
 	CHECK(!rgfxCalledByMps(reinterpret_cast<const void *>(&test_metal_names)));
 }

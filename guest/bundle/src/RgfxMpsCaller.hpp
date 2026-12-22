@@ -14,10 +14,29 @@
  * was whole. The arm64 slice reads the name the same way (measured: macOS 27.0.1).
  *
  * So MPS gets a name of no vendor (rgfxMpsNameOf), and every other caller the name as it is.
+ *
+ * What that costs: MPSGraph's 3x3 convolutions take longer, 6.3 ms for 4.5 in float and 5.9 for 4.5
+ * in half (measured: 64 to 64 channels on 256x256, macOS 15.8.2 on a Radeon 780M host), their
+ * answers right under both names. MPS keeps a Winograd kernel for a name that holds "AMD" and
+ * others for Apple's families, and runs any other GPU's convolution directly. The two can't be had
+ * together: MPSCore reads the name once a device, at the first kernel of any kind, and chooses the
+ * products' kernels and the convolutions' by that one answer (both measured: macOS 27.0.1, on
+ * Apple's own device answering such a name and no Apple family).
+ *
+ * Not on macOS 11, whose MPS keeps the name as it is: under a name of no vendor it asks for image
+ * convolution kernels that the bundle refuses (RgfxInvalidLocationError), and ends the process.
+ * Ten of the eleven Vision requests tried died of it. Under the name as it is all eleven were
+ * right, and so were MPSNDArray's products (measured: macOS 11.7.11 on a Radeon 780M host).
+ * kRgfxMpsNameFirstDarwin is the oldest release the name of no vendor was measured right on.
  */
 
 #ifndef RGFX_MPS_CALLER_HPP_
 #define RGFX_MPS_CALLER_HPP_
+
+/// Whether MPS on Darwin release `darwinMajor` (24 is macOS 15) gets the name of no vendor: not
+/// before the oldest release it was measured right on, nor where the release could not be read (0).
+constexpr int kRgfxMpsNameFirstDarwin = 24;
+constexpr bool rgfxMpsNameOnRelease(int darwinMajor) { return darwinMajor >= kRgfxMpsNameFirstDarwin; }
 
 /// Whether the image at `path` is one of MPS's: inside the system's MetalPerformanceShaders
 /// framework, its nested frameworks (MPSCore, MPSNDArray, ...) too, or its

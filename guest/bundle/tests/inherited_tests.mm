@@ -25,6 +25,7 @@
 #import <Foundation/Foundation.h>
 
 #include "RgfxCaps.hpp"
+#include "RgfxMpsCaller.hpp"
 #include "reims_graphics_wire.h"
 
 #include <dlfcn.h>
@@ -310,15 +311,17 @@ void checkName(Class device, const char *bundle)
 // The device's name for MPS's code (src/RgfxMpsCaller.hpp says why it is another): for an address in
 // an image of the system's own MPS, a nested framework's and MPSGraph's among them, the host's
 // name without "AMD", "Intel" and "NVIDIA"; for one in Metal, Core ML, Vision, Foundation or this
-// program, what `name` answers them. Each is asked twice, as the second answer is the kept one, MPS
-// first for half of the names and last for the others.
+// program, what `name` answers them; and before the first release of the rule, macOS 11 (Darwin 20)
+// among them, or on one not read, every caller gets that. Each is asked twice, as the second answer
+// is the kept one, MPS first for half of the names and last for the others.
 void checkMpsName(const char *bundle)
 {
 	using Load = bool (*)(void *caps, const RgfxDeviceInfo &info);
-	using NameFor = NSString *(*)(const void *caps, const void *caller);
+	using NameFor = NSString *(*)(const void *caps, const void *caller, int darwinMajor);
 	void *image = dlopen(bundle, RTLD_NOW | RTLD_NOLOAD);
 	const auto load = image ? reinterpret_cast<Load>(dlsym(image, "_ZN8RgfxCaps4loadERK14RgfxDeviceInfo")) : nullptr;
-	const auto nameFor = image ? reinterpret_cast<NameFor>(dlsym(image, "_Z17rgfxDeviceNameForRK8RgfxCapsPKv")) : nullptr;
+	const auto nameFor =
+	    image ? reinterpret_cast<NameFor>(dlsym(image, "_Z17rgfxDeviceNameForRK8RgfxCapsPKvi")) : nullptr;
 	if (load == nullptr || nameFor == nullptr) {
 		fail(@"the bundle exports no RgfxCaps::load or no rgfxDeviceNameFor");
 		return;
@@ -370,13 +373,16 @@ void checkMpsName(const char *bundle)
 			Method *own = class_copyMethodList(objc_getClass(c.cls), &methods);
 			const uintptr_t code = methods > 0 ? reinterpret_cast<uintptr_t>(method_getImplementation(own[0])) : 0;
 			free(own);
-			const char *want = c.mps ? n.mps : others;
-			NSString *got = code != 0 ? nameFor(caps, reinterpret_cast<const void *>(code + 4)) : nil;
-			if (got == nil || strcmp(got.UTF8String, want) != 0)
-				fail([NSString stringWithFormat:@"the name of the host's \"%s\" for %s's code answers %@ (want \"%s\")",
-				                                n.host, c.cls, got, want]);
+			for (int darwin : {0, 20, kRgfxMpsNameFirstDarwin - 1, kRgfxMpsNameFirstDarwin, 27}) {
+				const char *want = c.mps && darwin >= kRgfxMpsNameFirstDarwin ? n.mps : others;
+				NSString *got = code != 0 ? nameFor(caps, reinterpret_cast<const void *>(code + 4), darwin) : nil;
+				if (got == nil || strcmp(got.UTF8String, want) != 0)
+					fail([NSString stringWithFormat:@"the name of the host's \"%s\" for %s's code on Darwin %d answers %@ "
+					                                @"(want \"%s\")",
+					                                n.host, c.cls, darwin, got, want]);
+			}
 		}
-		if (strcmp(nameFor(caps, reinterpret_cast<const void *>(&checkMpsName)).UTF8String, others) != 0)
+		if (strcmp(nameFor(caps, reinterpret_cast<const void *>(&checkMpsName), 27).UTF8String, others) != 0)
 			fail(@"this program's code gets MPS's name");
 		forward = !forward;
 	}
