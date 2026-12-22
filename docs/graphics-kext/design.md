@@ -7478,7 +7478,7 @@ answered its `CB_SUBMITTED` at its take, the record goes with no ticket of its o
 changes nothing (`an_ask_behind_a_buffer_that_waits_changes_nothing`). Before it posted those of
 the buffers before it, a buffer sent behind one with a long walk got its record only once that
 walk was done: WebKit's GPU process sends a small buffer that signals an event behind each frame's
-and waits for the small one, about 18 ms a frame of a WebGL page with 30,000 draws. So a walk held on one of a process's queues holds up the commits of
+and waits for the small one. So a walk held on one of a process's queues holds up the commits of
 its other queues only for buffers sent once a thread has asked to wait for it, as after a
 `CB_SUBMITTED` at its take
 (`a_held_walk_holds_up_its_process_s_other_queues_only_once_waited_for`). Without the ask,
