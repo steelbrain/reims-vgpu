@@ -20,6 +20,11 @@
 //! holds it ([`again`]): one whose make no record holds, one whose GPU address is no captured
 //! block's, and one whose contents no save carries yet refuse it, by kind. And a load checks each
 //! object it made against what the guest read of the first one ([`numbers`]).
+//!
+//! **A texture's contents** lie in no block's bytes: the save asks each texture for its own
+//! ([`GraphicsDecoder::texture_contents`]), and the load gives them back once every object is made
+//! and every block has its bytes. A texture whose contents are another object's, a view's or one
+//! over a buffer, is saved only with that object live and made again itself ([`Again::With`]).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -41,7 +46,9 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_vulkan::core::platform::made_again::Number;
 use reims_vgpu_vulkan::core::platform::resource::{
     Buffer as _, ComputePipeline as _, Heap as _, Library as _, RenderPipeline as _, SamplerState,
+    Texture as _,
 };
+use reims_vgpu_vulkan::core::platform::texture_contents::{Contents, ContentsInfo};
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use zerocopy::IntoBytes as _;
 
@@ -126,6 +133,12 @@ impl<P: Platform> Record<P> {
         }
     }
 
+    /// Whether it is a texture's made for processes to share, by a name no save carries yet.
+    fn names_a_share(&self) -> bool {
+        matches!(&self.make, Make::Message { create, .. }
+            if type_of(create) == RGFX_CMD_SHARED_TEXTURE_CREATE)
+    }
+
     /// The kind of an object whose make it lacks, its own library's among them.
     fn lacks(&self) -> Option<&'static str> {
         let unmade = match &self.make {
@@ -191,12 +204,14 @@ pub(super) fn is_create(kind: u32) -> bool {
 }
 
 /// The numbers the guest read of `entry`'s object that the platform picked, which an object made
-/// again has to answer: a buffer's or heap's GPU address, a sampler state's `gpuResourceID` and
-/// resource index, and a pipeline state's `uniqueIdentifier`. 0 where there is none.
+/// again has to answer: a buffer's or heap's GPU address, a texture's `gpuResourceID`, a sampler
+/// state's `gpuResourceID` and resource index, and a pipeline state's `uniqueIdentifier`. 0 where
+/// there is none.
 pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
     match &entry.handle {
         ObjHandle::Buffer(buffer) => [buffer.gpu_address(), 0],
         ObjHandle::Heap(heap) => [heap.gpu_address(), 0],
+        ObjHandle::Texture(texture) => [texture.gpu_resource_id(), 0],
         ObjHandle::Sampler(sampler) => [sampler.gpu_resource_id(), sampler.resource_index()],
         ObjHandle::RenderPipeline(pipeline) => [pipeline.guest_unique_identifier(), 0],
         ObjHandle::ComputePipeline(pipeline) => [pipeline.guest_unique_identifier(), 0],
@@ -217,13 +232,25 @@ pub(crate) fn number_of(kind: u32, numbers: [u64; 2]) -> Option<Number> {
     }
 }
 
+/// Whether a load makes an object again as the guest holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    /// It does.
+    Yes,
+    /// It does where each object its create named is live and made again itself: a texture, whose
+    /// bytes lie in one of theirs.
+    With,
+    /// It does not.
+    No,
+}
+
 /// Whether a load makes `entry`'s object again as the guest holds it: its record and those under
-/// it make it, its contents lie in a captured block's bytes or in the save's own values, and a
-/// buffer or heap lies in one of `blocks`, the GPU ranges of the blocks a load takes again at
-/// their addresses.
-fn again<P: Platform>(entry: &Entry<P>, blocks: &[(u64, u64)]) -> bool {
+/// it make it, its contents lie in a captured block's bytes, in the save's own values or in the
+/// contents its texture gives, and a buffer or heap lies in one of `blocks`, the GPU ranges of the
+/// blocks a load takes again at their addresses.
+fn again<P: Platform>(entry: &Entry<P>, blocks: &[(u64, u64)]) -> Again {
     if entry.managed.is_some() || entry.escape.is_some() {
-        return false;
+        return Again::No;
     }
     let lies = |at: u64, length: u64| {
         (blocks.iter()).any(|&(first, whole)| {
@@ -234,7 +261,7 @@ fn again<P: Platform>(entry: &Entry<P>, blocks: &[(u64, u64)]) -> bool {
     };
     let kept = match &entry.handle {
         // Made again from the entry itself.
-        ObjHandle::Refused(_) => return true,
+        ObjHandle::Refused(_) => return Again::Yes,
         ObjHandle::Event(_)
         | ObjHandle::Fence(_)
         | ObjHandle::SharedEvent(_)
@@ -257,13 +284,29 @@ fn again<P: Platform>(entry: &Entry<P>, blocks: &[(u64, u64)]) -> bool {
             matches!(entry.made_as(), None | Some(Kind::Private | Kind::Pool))
                 && lies(heap.gpu_address(), 1)
         }
-        ObjHandle::Texture(_)
-        | ObjHandle::Icb(_)
-        | ObjHandle::VideoSession(_)
-        | ObjHandle::FunctionTable(_) => false,
+        ObjHandle::Texture(texture) => {
+            // One over an IOSurface's pages or a device cache of them is made again by no load yet.
+            entry.shape.is_none()
+                && !entry.over_cache
+                && entry.laid_use.is_none()
+                && entry.place.is_none()
+                && !entry.record.as_ref().is_some_and(|r| r.names_a_share())
+                && texture.contents().is_ok()
+        }
+        ObjHandle::Icb(_) | ObjHandle::VideoSession(_) | ObjHandle::FunctionTable(_) => false,
     };
-    kept && entry.record.as_ref().is_some_and(|r| r.lacks().is_none())
+    if !kept || entry.record.as_ref().is_none_or(|r| r.lacks().is_some()) {
+        return Again::No;
+    }
+    match &entry.handle {
+        ObjHandle::Texture(_) => Again::With,
+        _ => Again::Yes,
+    }
 }
+
+/// A live texture whose contents a save asks for: its id, the object, and what its own take, or
+/// `None` where it holds nothing.
+type TextureHeld<P> = (u64, <P as Platform>::Texture, Option<ContentsInfo>);
 
 /// The guest's objects as a save writes them.
 pub(crate) struct SavedObjects {
@@ -360,14 +403,66 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ranges of the blocks it takes again ([`again`]).
     pub(crate) fn unmade_again(&self, blocks: &[(u64, u64)]) -> Census {
         let mut census = Census::default();
+        // The live objects made again, by their records' numbers, and the textures whose own
+        // answer waits for theirs.
+        let mut made = HashSet::new();
+        let mut with = BTreeMap::new();
         for context in self.contexts_in_order() {
-            context.for_each_live(|_, entry| {
-                if !again(entry, blocks) {
-                    census.add(entry);
+            context.for_each_live(|_, entry| match (again(entry, blocks), &entry.record) {
+                (Again::With, Some(record)) => {
+                    let mut one = Census::default();
+                    one.add(entry);
+                    with.insert(record.number, (Arc::clone(record), one));
                 }
+                (Again::Yes, record) => made.extend(record.as_ref().map(|r| r.number)),
+                _ => census.add(entry),
             });
         }
+        // What a record is made of has a lower number.
+        for (number, (record, one)) in with {
+            if record.parents.iter().all(|p| made.contains(&p.number)) {
+                made.insert(number);
+            } else {
+                census.merge(one);
+            }
+        }
         census
+    }
+
+    /// The live textures with contents of their own, or that hold nothing, in the order of their
+    /// ids: the object, and what its contents take ([`Contents`]; `None` for one that holds
+    /// nothing). For a save of a device whose GPU work is done. Err: why one's can't be taken.
+    pub(crate) fn texture_contents(&self) -> Result<Vec<TextureHeld<P>>, String> {
+        let mut held = Vec::new();
+        let mut refused = None;
+        for context in self.contexts_in_order() {
+            context.for_each_live(|id, entry| {
+                let ObjHandle::Texture(texture) = &entry.handle else {
+                    return;
+                };
+                let info = match texture.contents() {
+                    Ok(Contents::Own(info)) => Some(info),
+                    Ok(Contents::Nothing) => None,
+                    Ok(Contents::Anothers) => return,
+                    Err(why) => {
+                        refused = Some(format!("a texture's contents can't be saved: {why}"));
+                        return;
+                    }
+                };
+                held.push((id, texture.clone_ref(), info));
+            });
+        }
+        held.sort_unstable_by_key(|&(id, ..)| id);
+        refused.map_or(Ok(held), Err)
+    }
+
+    /// The live texture `obj_id`, for a load that gives it its contents.
+    pub(crate) fn texture_made_again(&self, obj_id: u64) -> Option<P::Texture> {
+        let context = self.context_state(context_of(obj_id))?;
+        context.with_live(obj_id, |entry| match &entry.handle {
+            ObjHandle::Texture(texture) => Some(texture.clone_ref()),
+            _ => None,
+        })?
     }
 
     /// The records of the guest's objects and of what they were made of, for a save of a quiesced

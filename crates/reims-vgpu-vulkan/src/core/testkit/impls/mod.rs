@@ -311,6 +311,8 @@ pub fn new_texture(
         onto: None,
         shareable,
         lies: None,
+        texels: None,
+        contents_refused: false,
         common: common(w, Some((Space::TEXTURE, forced))),
     }))
 }

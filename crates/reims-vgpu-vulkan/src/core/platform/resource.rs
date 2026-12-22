@@ -12,6 +12,7 @@
 //! pass as nil is `Option<&P::X>`; one it never passes as nil is `&P::X`.
 
 use super::host_range::HostRange;
+use super::texture_contents::{Contents, ContentsInfo};
 use super::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use super::values::SurfacePlane;
 use super::{Handle, Platform};
@@ -354,6 +355,36 @@ pub struct ImportedSurface<P: Platform> {
 pub trait Texture<P: Platform>: GpuResource<P> {
     /// sel: arrayLength
     fn array_length(&self) -> u64;
+
+    /// Where the texture's contents are, for a save of the VM, as the work the GPU has done left
+    /// them. It submits nothing and waits for nothing. Err: why no save can take them.
+    fn contents(&self) -> Result<Contents, String> {
+        Err("the platform saves no texture's contents".to_owned())
+    }
+
+    /// Writes piece `piece` of the texture's own contents ([`Contents::Own`]) into the start of
+    /// `into`, and answers its length. Called with none of the GPU's work under way.
+    fn export_contents(&self, _piece: u32, _into: &mut [u8]) -> Result<u64, String> {
+        Err("the platform saves no texture's contents".to_owned())
+    }
+
+    /// Gives the texture piece `piece` of the contents `info`, whose bytes are `from`, of a
+    /// texture made as it was. Called with none of the GPU's work under way.
+    fn import_contents(
+        &self,
+        _info: &ContentsInfo,
+        _piece: u32,
+        _from: &[u8],
+    ) -> Result<(), String> {
+        Err("the platform gives no texture its contents back".to_owned())
+    }
+
+    /// Has the texture hold nothing, as one whose contents were [`Contents::Nothing`]. Called
+    /// with none of the GPU's work under way.
+    fn import_nothing(&self) -> Result<(), String> {
+        Err("the platform gives no texture its contents back".to_owned())
+    }
+
     /// sel: depth
     fn depth(&self) -> u64;
     /// sel: didModifyData SPI

@@ -318,6 +318,10 @@ pub struct TextureModel {
     /// Where its memory lies that other resources may share, a texture placed in a heap's or in
     /// place over a buffer's; `None` for any other texture, a view among them.
     pub lies: Option<TextureLies>,
+    /// Its texels' bytes, as a test or an import gave them; `None` where it holds nothing.
+    pub texels: Option<Vec<u8>>,
+    /// Its contents are refused, as the platform's runtime refuses those it has no way to take.
+    pub contents_refused: bool,
     /// Common resource state.
     pub common: ResourceCommon,
 }

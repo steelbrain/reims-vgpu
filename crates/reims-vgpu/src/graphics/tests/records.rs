@@ -9,6 +9,7 @@ use crate::pool::{
     BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
 };
 use decode::refused::Cause;
+use reims_vgpu_vulkan::core::testkit::impls::resource::CONTENTS_PIECE;
 
 /// Private blocks at addresses that go up from [`BASE`], with bytes, each taken again at its
 /// address: what metal2vulkan-runtime's device gives.
@@ -340,6 +341,26 @@ fn buffer_in_heap(obj_id: u64, heap: u64, offset: u64) -> Vec<u8> {
     create.as_bytes().to_vec()
 }
 
+/// A Private texture `obj_id` of resource id `resource_id` at the start of heap `heap`.
+fn texture_in_heap(obj_id: u64, resource_id: u64, heap: u64) -> Vec<u8> {
+    let bytes = texture_create(obj_id, resource_id);
+    let mut create = RgfxTextureCreate::read_from_bytes(&bytes).unwrap();
+    create.heap_obj_id = heap;
+    create.desc.options = HEAP_PRIVATE;
+    create.as_bytes().to_vec()
+}
+
+/// A view `obj_id`, of resource id `resource_id`, of the whole of texture `parent`.
+fn texture_view(obj_id: u64, resource_id: u64, parent: u64) -> Vec<u8> {
+    let mut view = RgfxTextureView::default();
+    view.header.r#type = RGFX_CMD_TEXTURE_VIEW;
+    view.obj_id = obj_id;
+    view.parent_obj_id = parent;
+    view.resource_id = resource_id;
+    view.pixel_format = 80;
+    view.as_bytes().to_vec()
+}
+
 /// One object of every kind a load makes again comes back under its id, its GPU address and the
 /// numbers the guest read of it the same, its memory with its bytes, and its command queue goes on
 /// from where its rings stood; and the resumed VM is suspended and resumed again
@@ -590,8 +611,73 @@ fn a_rate_map_comes_back_as_its_last_reset_left_it() {
     assert_eq!(reset.screen_width, 256);
 }
 
+/// Every texture comes back with what it held, piece by piece: one of its own memory, one in a
+/// heap and one nothing wrote, which holds nothing after the load either. A view and a texture over
+/// a buffer show the bytes of the object they are made of, which are saved once
+#[test]
+fn a_texture_comes_back_with_its_contents() {
+    let mut vm = Machine::booted();
+    vm.send(resource_id_chunk(1, 7));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let block = vm.block(1, 3);
+    let [own, empty, heap, placed, view, buffer, over] =
+        [10, 11, 12, 13, 14, 15, 16].map(|n| obj(1, n));
+    vm.send(texture_create(own, resource(1)));
+    vm.send(texture_create(empty, resource(2)));
+    vm.send(placement_heap_at(heap, block));
+    vm.send(texture_in_heap(placed, resource(3), heap));
+    vm.send(texture_view(view, resource(4), own));
+    vm.send(private_buffer_at(buffer, block + 0x8000, 0x4000));
+    vm.send(texture_from_buffer(over, resource(5), buffer));
+    vm.settled(1);
+    assert_eq!(vm.device.decoder_object_count(), 7);
+    let texture = |vm: &Machine, id| {
+        let decoder = vm.device.control.decoder();
+        decoder.texture_made_again(id).unwrap()
+    };
+    // More than two pieces, one of them zeros.
+    let mut texels: Vec<u8> = (0..2 * CONTENTS_PIECE + 100)
+        .map(|at| (at % 251) as u8)
+        .collect();
+    texels[..CONTENTS_PIECE].fill(0);
+    texture(&vm, own).set_texels(texels.clone());
+    texture(&vm, placed).set_texels(vec![9; 77]);
+
+    for _ in 0..2 {
+        vm = vm.resumed();
+        assert_eq!(texture(&vm, own).texels().as_ref(), Some(&texels));
+        assert_eq!(texture(&vm, placed).texels(), Some(vec![9; 77]));
+        assert_eq!(texture(&vm, empty).texels(), None);
+    }
+    let snap = header_of(&saved(&vm.device).unwrap());
+    let held: Vec<(u64, bool)> = (snap.texture_contents.iter())
+        .map(|(id, info)| (*id, info.is_some()))
+        .collect();
+    assert_eq!(held, [(own, true), (empty, false), (placed, true)]);
+}
+
+/// A view whose texture the guest destroyed is refused, as its contents are no live object's to
+/// save, and so is a view of that view, while the texture's other objects are not named
+#[test]
+fn a_view_of_a_destroyed_texture_refuses_the_save() {
+    let mut vm = Machine::booted();
+    vm.send(resource_id_chunk(1, 7));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_CHUNK;
+    let [texture, view, of_view, other] = [10, 11, 12, 13].map(|n| obj(1, n));
+    vm.send(texture_create(texture, resource(1)));
+    vm.send(texture_view(view, resource(2), texture));
+    vm.send(texture_view(of_view, resource(3), view));
+    vm.send(texture_create(other, resource(4)));
+    vm.settled(1);
+    vm.resumed();
+    vm.send(object_destroy(texture));
+    vm.settled(1);
+    let why = vm.refused();
+    assert!(why.contains("2 GPU object(s) (2 texture)"), "{why}");
+}
+
 /// A save is refused, naming the kind, while the guest holds one object that would not come back
-/// as it is: a texture, whose contents no save carries yet, and a buffer in no block of its
+/// as it is: a texture whose contents the platform does not give, and a buffer in no block of its
 /// process's, whose address no load gives back. Without them it goes on
 #[test]
 fn a_save_is_refused_while_one_object_would_not_come_back() {
@@ -602,6 +688,8 @@ fn a_save_is_refused_while_one_object_would_not_come_back() {
     let (texture, buffer) = (obj(1, 10), obj(1, 11));
     vm.send(texture_create(texture, 1 + 7 * RGFX_RESOURCE_ID_CHUNK));
     vm.settled(1);
+    let made = vm.device.control.decoder().texture_made_again(texture);
+    made.unwrap().refuse_contents();
     let why = vm.refused();
     assert!(why.contains("1 GPU object(s) (1 texture)"), "{why}");
     vm.send(object_destroy(texture));

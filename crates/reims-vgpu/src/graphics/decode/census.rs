@@ -44,6 +44,14 @@ impl Census {
         }
     }
 
+    /// Counts what `other` counted too.
+    pub(super) fn merge(&mut self, other: Census) {
+        self.objects += other.objects;
+        for (kind, n) in other.kinds {
+            *self.kinds.entry(kind).or_default() += n;
+        }
+    }
+
     /// How many objects it counted.
     pub(crate) fn objects(&self) -> usize {
         self.objects

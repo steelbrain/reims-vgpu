@@ -3,7 +3,8 @@
 //! reads.
 //!
 //! It is the snapshot's header ([`crate::snapshot_bytes`]). The bytes of the pool's pieces and of
-//! the Private blocks a source gave follow it, each in the header's order, and
+//! the Private blocks a source gave follow it, each in the header's order, then the contents of
+//! the textures the header names with some, piece by piece ([`write_contents`]), and
 //! [`SNAPSHOT_END`] ends the snapshot.
 //!
 //! The guest's objects are the records that make them again, in the order a load carries them out
@@ -13,13 +14,19 @@
 //! [`SurfacePagesRecord`].
 
 use reims_vgpu_graphics::wire::{RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout};
+use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::made_again::Number;
+use reims_vgpu_vulkan::core::platform::resource::Texture as _;
+use reims_vgpu_vulkan::core::platform::texture_contents::ContentsInfo;
 use zerocopy::{FromBytes, IntoBytes};
 
+use crate::error::Error;
 use crate::pool::{
     BlockCapture, MemoryClass, PoolCarveSnapshot, PoolPieceSnapshot, PoolSnapshot,
     PrivateBlockSnapshot, PrivateBlocksSnapshot, ReplayIdentity,
 };
+use crate::refused::Refused;
+use crate::snapshot_bytes::{Reader, Writer, damaged};
 
 use super::decode::shares::{SavedHolder, SavedShare};
 use super::decode::{LibraryKey, LiveValues, record};
@@ -29,6 +36,10 @@ pub(crate) const SNAPSHOT_VERSION: u32 = 4;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
+
+/// The longest piece of a texture's contents a load reads: 16 MiB, four times
+/// metal2vulkan-runtime's.
+const PIECE_MAX: u64 = 16 << 20;
 
 /// One step of making the guest's objects again: an object's create, a later change of it, or the
 /// destroy of one that others were made of.
@@ -113,6 +124,9 @@ pub(crate) struct VgpuSnapshot {
     /// The shared events processes named for one another, which the records name.
     pub(crate) shares: Vec<SavedShare>,
     pub(crate) live_records: Vec<LogRecord>,
+    /// The textures whose contents are their own, by id: what they take, or `None` for one that
+    /// held nothing.
+    pub(crate) texture_contents: Vec<(u64, Option<ContentsInfo>)>,
     /// The `uniqueIdentifier` the next pipeline state takes: those below are the guest's.
     pub(crate) next_identifier: u64,
     pub(crate) standalone_textures: Vec<u64>,
@@ -365,6 +379,20 @@ impl VgpuSnapshot {
                 }
             }
         }
+        e.u32(self.texture_contents.len() as u32);
+        for (id, info) in &self.texture_contents {
+            e.u64(*id);
+            match info {
+                None => e.u8(0),
+                Some(info) => {
+                    e.u8(1);
+                    e.0.extend_from_slice(&info.form);
+                    e.u64(info.len);
+                    e.u32(info.pieces);
+                    e.u64(info.largest_piece);
+                }
+            }
+        }
         e.u64(self.next_identifier);
 
         e.u32(self.standalone_textures.len() as u32);
@@ -537,6 +565,19 @@ impl VgpuSnapshot {
                 numbers,
             })
         })?;
+        let texture_contents = d.read_vec(9, |d| {
+            let id = d.u64()?;
+            let info = match d.flag()? {
+                false => None,
+                true => Some(ContentsInfo {
+                    form: d.take(64)?.try_into().ok()?,
+                    len: d.u64()?,
+                    pieces: d.u32()?,
+                    largest_piece: d.u64().filter(|&most| most <= PIECE_MAX)?,
+                }),
+            };
+            Some((id, info))
+        })?;
         let next_identifier = d.u64()?;
 
         let standalone_textures = d.read_vec(8, Dec::u64)?;
@@ -563,12 +604,83 @@ impl VgpuSnapshot {
             libraries,
             shares,
             live_records,
+            texture_contents,
             next_identifier,
             standalone_textures,
             presented_surfaces,
             live_values,
         })
     }
+}
+
+/// Writes the contents of the `textures` that have some of their own, each piece behind its
+/// length, holding one piece at a time.
+pub(crate) fn write_contents<P: Platform>(
+    textures: &[(u64, P::Texture, Option<ContentsInfo>)],
+    to: &mut Writer<'_>,
+) -> Result<(), Refused> {
+    let refused = |why| {
+        let why = format!("a texture's contents can't be saved: {why}");
+        Refused::save(Error::HostResources, why)
+    };
+    let mut piece_bytes = Vec::new();
+    for (_, texture, info) in textures {
+        let Some(info) = info else {
+            continue;
+        };
+        if info.largest_piece > PIECE_MAX {
+            return Err(refused("a piece of them is too long".to_owned()));
+        }
+        // No longer than `PIECE_MAX`.
+        piece_bytes.resize(piece_bytes.len().max(info.largest_piece as usize), 0);
+        for piece in 0..info.pieces {
+            let length = texture
+                .export_contents(piece, &mut piece_bytes)
+                .map_err(refused)?;
+            let bytes = (usize::try_from(length).ok())
+                .and_then(|length| piece_bytes.get(..length))
+                .ok_or_else(|| refused("a piece of them is too long".to_owned()))?;
+            to.raw(&length.to_le_bytes())?;
+            to.memory(bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives the textures of `saved` the contents [`write_contents`] wrote, and has those that held
+/// nothing hold nothing: `made` answers a texture by its id. Once every object of the guest's is
+/// made and every block has its bytes, with none of the GPU's work under way: a texture's making
+/// may write over the bytes of a buffer that shares its heap's, and its contents are the last
+/// write of them.
+pub(crate) fn read_contents<P: Platform>(
+    saved: &[(u64, Option<ContentsInfo>)],
+    made: impl Fn(u64) -> Option<P::Texture>,
+    from: &mut Reader<'_>,
+) -> Result<(), Refused> {
+    let mut piece_bytes = Vec::new();
+    for (id, info) in saved {
+        let refused = |why: String| {
+            let why = format!("a texture was not given its contents back: {why}");
+            Refused::load(Error::HostResources, why)
+        };
+        let texture = made(*id).ok_or_else(|| refused("it is not there".to_owned()))?;
+        let Some(info) = info else {
+            texture.import_nothing().map_err(refused)?;
+            continue;
+        };
+        for piece in 0..info.pieces {
+            let mut length = [0; 8];
+            from.raw(&mut length)?;
+            let length = (usize::try_from(u64::from_le_bytes(length)).ok())
+                .filter(|&length| length as u64 <= info.largest_piece)
+                .ok_or_else(damaged)?;
+            piece_bytes.resize(piece_bytes.len().max(length), 0);
+            let bytes = &mut piece_bytes[..length];
+            from.memory(bytes)?;
+            (texture.import_contents(info, piece, bytes)).map_err(refused)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -593,6 +705,7 @@ mod tests {
             libraries: Vec::new(),
             shares: Vec::new(),
             live_records: Vec::new(),
+            texture_contents: Vec::new(),
             next_identifier: 0,
             standalone_textures: Vec::new(),
             presented_surfaces: Vec::new(),
@@ -609,10 +722,10 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 145);
+        assert_eq!(encoded.len(), 149);
         for offset in [
-            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 117, 121, 125, 129, 133,
-            137, 141,
+            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 121, 125, 129, 133,
+            137, 141, 145,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -659,7 +772,15 @@ mod tests {
                 memory: true,
             }),
         ];
+        let info = ContentsInfo {
+            form: [8; 64],
+            len: 9 << 20,
+            pieces: 3,
+            largest_piece: 4 << 20,
+        };
+        snap.texture_contents = vec![(21, Some(info)), (22, None)];
         let read = VgpuSnapshot::decode(&snap.encode()).unwrap();
+        assert_eq!(read.texture_contents, snap.texture_contents);
         assert_eq!(read.libraries, snap.libraries);
         assert_eq!(read.shares, snap.shares);
         assert_eq!(read.live_records, snap.live_records);

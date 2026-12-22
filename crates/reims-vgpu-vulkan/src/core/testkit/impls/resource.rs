@@ -14,9 +14,11 @@ use super::super::objects::{
 use super::super::platform::FakePlatform;
 use super::{Backing, fatal, new_buffer, new_texture};
 use crate::core::host::HostPtr;
+use crate::core::num::{ToU64, ToUsize};
 use crate::core::platform::compute::Dispatch;
 use crate::core::platform::resource::*;
 use crate::core::platform::stage::Site;
+use crate::core::platform::texture_contents::{Contents, ContentsInfo};
 use crate::core::platform::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use crate::core::platform::values::SurfacePlane;
 use crate::core::platform::{Handle as _, HostRange, ObjId, Platform};
@@ -31,6 +33,9 @@ const HEAP_MODES: u64 = 0xff;
 /// The alignment of a buffer's offset in a heap, in bytes, below which the Vulkan platform places
 /// none (its `PLACEMENT_ALIGNMENT`).
 const HEAP_BUFFER_ALIGNMENT: u64 = 256;
+
+/// The bytes of a piece of a texture's contents, but for the last one's.
+pub const CONTENTS_PIECE: usize = 0x1_0000;
 
 /// The name the fake logs and scripts [`Buffer::make_memory`] of a deferred buffer whose memory
 /// is not made under: no selector of Metal's names it.
@@ -112,6 +117,41 @@ impl Fk<kind::Texture> {
             Model::Texture(m) => f(m),
             _ => T::default(),
         }
+    }
+
+    /// Has the texture hold `texels`, as the GPU's writes would leave it.
+    pub fn set_texels(&self, texels: Vec<u8>) {
+        self.with_model_mut(|m: &mut TextureModel| m.texels = Some(texels));
+    }
+
+    /// Has the platform refuse to give its contents.
+    pub fn refuse_contents(&self) {
+        self.with_model_mut(|m: &mut TextureModel| m.contents_refused = true);
+    }
+
+    /// The bytes it holds; `None` for one that holds nothing.
+    pub fn texels(&self) -> Option<Vec<u8>> {
+        self.texture(|m| m.texels.clone())
+    }
+
+    /// Its contents' form: what it was made as.
+    fn contents_form(&self) -> [u8; 64] {
+        let d = self.view_desc();
+        let words = [
+            d.pixel_format,
+            d.texture_type,
+            d.width,
+            d.height,
+            d.depth,
+            d.mipmap_level_count,
+            d.array_length,
+            d.sample_count,
+        ];
+        let mut form = [0; 64];
+        for (bytes, word) in form.chunks_mut(8).zip(words) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+        form
     }
 
     /// The descriptor a view of this texture starts from.
@@ -430,6 +470,56 @@ fn over(
 impl Texture<FakePlatform> for Fk<kind::Texture> {
     fn array_length(&self) -> u64 {
         self.texture(|m| m.desc.array_length)
+    }
+
+    fn contents(&self) -> Result<Contents, String> {
+        if self.texture(|m| m.contents_refused) {
+            return Err("the fake refuses them".to_owned());
+        }
+        let anothers = self.texture(|m| {
+            let parent = m.parent.as_ref().and_then(|p| p.cast::<kind::Texture>());
+            parent.is_some() || matches!(m.lies, Some(TextureLies::OverBuffer { .. }))
+        });
+        if anothers {
+            return Ok(Contents::Anothers);
+        }
+        let Some(texels) = self.texels() else {
+            return Ok(Contents::Nothing);
+        };
+        Ok(Contents::Own(ContentsInfo {
+            form: self.contents_form(),
+            len: texels.len().to_u64(),
+            pieces: u32::try_from(texels.len().div_ceil(CONTENTS_PIECE)).unwrap_or(u32::MAX),
+            largest_piece: texels.len().min(CONTENTS_PIECE).to_u64(),
+        }))
+    }
+
+    fn export_contents(&self, piece: u32, into: &mut [u8]) -> Result<u64, String> {
+        let texels = self.texels().unwrap_or_default();
+        let taken =
+            (texels.chunks(CONTENTS_PIECE).nth(piece.to_usize())).ok_or("no such piece")?;
+        let into = into.get_mut(..taken.len()).ok_or("no room for the piece")?;
+        into.copy_from_slice(taken);
+        Ok(taken.len().to_u64())
+    }
+
+    fn import_contents(&self, info: &ContentsInfo, piece: u32, from: &[u8]) -> Result<(), String> {
+        if info.form != self.contents_form() {
+            return Err("the texture is made otherwise".to_owned());
+        }
+        self.with_model_mut(|m: &mut TextureModel| {
+            let texels = m.texels.get_or_insert_with(|| vec![0; info.len.to_usize()]);
+            let given = (texels.chunks_mut(CONTENTS_PIECE).nth(piece.to_usize()))
+                .filter(|given| given.len() == from.len())
+                .ok_or("not the piece's length")?;
+            given.copy_from_slice(from);
+            Ok(())
+        })
+    }
+
+    fn import_nothing(&self) -> Result<(), String> {
+        self.with_model_mut(|m: &mut TextureModel| m.texels = None);
+        Ok(())
     }
 
     fn depth(&self) -> u64 {

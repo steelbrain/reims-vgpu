@@ -2290,6 +2290,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .map_err(|why| Refused::save(Error::HostResources, why.to_owned()))?;
             let objects = (decoder.export_records())
                 .map_err(|why| Refused::save(Error::HostResources, why))?;
+            let textures = (decoder.texture_contents())
+                .map_err(|why| Refused::save(Error::HostResources, why))?;
 
             let snap = snapshot::VgpuSnapshot {
                 device_snapshot,
@@ -2301,6 +2303,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 libraries: objects.libraries,
                 shares: objects.shares,
                 live_records: objects.records,
+                texture_contents: (textures.iter()).map(|&(id, _, info)| (id, info)).collect(),
                 next_identifier: control.device.next_unique_identifier(),
                 standalone_textures: Vec::new(),
                 presented_surfaces: vec![0; control.presented.len()],
@@ -2334,13 +2337,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 .private_blocks
                 .write_bytes(&snap.private_blocks, to)?;
             let private_bytes = to.written - header - scanout_bytes - pool_bytes;
+            let ahead = to.written;
+            snapshot::write_contents::<P>(&textures, to)?;
+            let texture_bytes = to.written - ahead;
             to.raw(&snapshot::SNAPSHOT_END)?;
             log::info!(
                 target: "reims_vgpu::graphics",
-                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, header={header} B, records={n_records}, libraries={n_libraries}, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
+                "snapshot_save done in {:.2}s (export={:.2}s): total={} B, header={header} B, records={n_records}, libraries={n_libraries}, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({texture_bytes} B), cached textures={} ({:.1} MiB), unattached_caches={} ({:.1} MiB)",
                 control.pool.now().saturating_duration_since(started).as_secs_f64(),
                 export_time.as_secs_f64(),
                 to.written,
+                snap.texture_contents.len(),
                 n_tex,
                 tex_bytes as f64 / (1024.0 * 1024.0),
                 n_caches,
@@ -2615,6 +2622,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 pool.read_bytes(ps, &mut from)?;
             }
             (control.private_blocks).read_bytes(&snap.private_blocks, &mut from)?;
+            Self::gpu_idle(&control, Refused::load)?;
+            {
+                let decoder = control.decoder();
+                let made = |id| decoder.texture_made_again(id);
+                snapshot::read_contents::<P>(&snap.texture_contents, made, &mut from)?;
+            }
             let mut end = [0; snapshot::SNAPSHOT_END.len()];
             from.raw(&mut end)?;
             if end != snapshot::SNAPSHOT_END {

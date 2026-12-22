@@ -22,6 +22,7 @@ pub mod rate_map;
 pub mod render;
 pub mod resource;
 pub mod stage;
+pub mod texture_contents;
 pub mod types;
 pub mod values;
 
