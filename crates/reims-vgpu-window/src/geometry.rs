@@ -7,7 +7,7 @@
 //!
 //! The image is the guest mode aspect-fit into the view, less its insets (a screen's camera
 //! housing), centred between black bars; a guest mode of the view's ratio to within its steps (a
-//! smaller mode the reims-graphics display offers, or its larger one, `reims-vgpu-graphics`'
+//! smaller mode the reims-graphics display offers, or a larger one, `reims-vgpu-graphics`'
 //! `display::offered_modes`) fills it. It is fitted in the drawable's pixels, so its edges fall on
 //! whole pixels, and
 //! [`Layout::image`] is that pixel rectangle again in points. The pointer is mapped through the

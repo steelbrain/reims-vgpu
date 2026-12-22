@@ -17,8 +17,8 @@
 //! unscaled, beside up to 15 columns and a row of black; one that fills its screen but for a
 //! fraction of a point is offered the screen's size, `geometry::offered_mode_filling`), then the
 //! smaller modes of its ratio and,
-//! on a screen above 1x, one larger one (`reims-vgpu-graphics`' `display::offered_modes`), which
-//! the window shows scaled to fill it,
+//! on a screen above 1x, one or two larger ones (`reims-vgpu-graphics`' `display::offered_modes`),
+//! which the window shows scaled to fill it,
 //! keeping its size (`sink`, "Sizes"), every one at the refresh rate of the host screen it is on
 //! (the one it opens on, until the window system says it is on another); when that size or rate
 //! changes (the person resized the window, or moved it to a screen of another rate) the device

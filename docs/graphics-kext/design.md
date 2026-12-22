@@ -4231,17 +4231,24 @@ item 196; not read on a Mac of ours). macOS lists no 1x copy of it: on
 3840 × 2160 windows, CoreGraphics' list with its low-resolution modes has no
 5120 × 2880 on macOS 26.7.2 (x86-64) or 26.6.2 (arm64), and Displays' "Show
 all resolutions" on the x86-64 guest adds only 2560 × 1440, 1920 × 1080 and
-1440 × 810 at low resolution (measured 12-04). Every mode before it keeps
+1440 × 810 at low resolution (measured 12-04). On a screen of scale S from 1.1
+to under 2 a second larger mode follows it at the same rates, 2/S of the first
+mode's width rounded the same way, within the same room
+(`SCALE_MODE_FLOOR_120THS`, `larger_modes`): at half its pixels each way the
+guest's desktop is as many points as the host's, so a 1920 × 1200 screen at 1.25
+offers 3072 × 1920, "looks like 1536 × 960", beside 2560 × 1600, "looks like
+1280 × 800". It is left out where it is within a step of the 4/3 mode's width
+(at 1.5 it is that mode) or of the first's. Every mode before them keeps
 its place, and with it the ID the kexts give it, and the first stays the
-default. Its scanout, 56.25 MiB at 5120 × 2880, fits the room of one display
-(128 MiB) or of two (64 MiB), not of three or four. The display
+default. The 4/3 mode's scanout, 56.25 MiB at 5120 × 2880, fits the room of one
+display (128 MiB) or of two (64 MiB), not of three or four. The display
 record's mode count is the mode records that follow it. The guest is told each
 change of the modes offered (`DISPLAY_CHANGED`): of the first mode, which the
-smaller modes and the larger one follow, of the screen's scale, or of the
+smaller modes and the larger ones follow, of the screen's scale, or of the
 screen's other rates; the
 kexts name the first mode the display's native and default one, and its EDID
 and attributes keep the first mode's size at every mode, so the display is as
-dense at a smaller mode. At a smaller mode or the larger one the window keeps
+dense at a smaller mode. At a smaller mode or a larger one the window keeps
 its size, and its draw scales the frame to fill it: the host draws what the
 display shows by
 one rule, a copy where the frame (the scanout, or a presented surface) is the

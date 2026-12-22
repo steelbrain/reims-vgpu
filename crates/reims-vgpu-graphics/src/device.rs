@@ -4862,7 +4862,7 @@ impl Shared {
     /// ([`Screen::mode`]), sized to its scanout room on a device of more than one display, then
     /// its smaller sizes, then, where the guest took `RGFX_FEATURE_EXT_DISPLAY_RATE`, each size
     /// again at the screen's other rates ([`Screen::rates`]), and last, where the guest took
-    /// `DISPLAY_SCALE` and the screen is above 1x, the larger mode at those rates. Where such a
+    /// `DISPLAY_SCALE` and the screen is above 1x, the larger modes at those rates. Where such a
     /// guest's display has a rate set ([`Screen::fixed_rate`]), every size is at that one rate
     /// alone, at most the screen's ([`fixed_rate_mode`]), which the guest's `SET_DISPLAY_RATE`
     /// then has its refreshes run at; a rate lowered to the screen's is logged as a warning,

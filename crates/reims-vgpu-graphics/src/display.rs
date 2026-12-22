@@ -9,13 +9,15 @@
 //! it scaled to fill it (`reims-vgpu`'s `graphics::sink`). Where the screen lists other rates
 //! below its own ([`Screen::rates`]: a borderless window's screen), every size is offered again
 //! at each of them, as a Mac lists a screen's rates for each of its sizes. On a screen above 1x,
-//! to a guest told its scale, one larger mode follows them all, at the same rates: 4/3 of the
-//! first mode's width ([`LARGER_MODE_STEP`]), which the guest's kexts offer HiDPI at half its
-//! pixels each way, so a 3840 × 2160 window offers "looks like 2560 × 1440" at 5120 × 2880, and
-//! the window shows it scaled down to fill it. When what the display offers changes (the window
+//! to a guest told its scale, one or two larger modes follow them all, at the same rates: 4/3 of
+//! the first mode's width ([`LARGER_MODE_STEP`]), which the guest's kexts offer HiDPI at half its
+//! pixels each way, so a 3840 × 2160 window offers "looks like 2560 × 1440" at 5120 × 2880; and
+//! on a screen below 2x the one that looks as large as the host's own desktop
+//! ([`SCALE_MODE_FLOOR_120THS`]), "looks like 1536 × 960" on a 1920 × 1200 screen at 1.25. The
+//! window shows either scaled down to fill it. When what the display offers changes (the window
 //! resized, or moved to a screen of another scale or other rates), the device tells the guest
 //! with `DISPLAY_CHANGED`, and the guest asks `GET_DISPLAYS` again (`refresh`); the smaller
-//! modes, the larger one and the other rates follow the first.
+//! modes, the larger ones and the other rates follow the first.
 //!
 //! **Scanout.** `SET_SCANOUT` names the pixels the display shows, in the scanout's room of the
 //! region (`RGFX_SCANOUT_SPAN` bytes at `RGFX_ALLOCATIONS_OFFSET`, before the processes' blocks,
@@ -45,7 +47,7 @@
 //! ([`scanout_room`], [`scanout_room_at`]), so one display keeps the whole room, as before any
 //! display had a room of its own. On a device of more than one display each display offers first
 //! a mode whose scanout fits its room ([`offered_in_room`]); with one, the screen's mode as it is.
-//! Each smaller mode, and the larger one, is offered only where its scanout fits the room.
+//! Each smaller mode, and each larger one, is offered only where its scanout fits the room.
 //!
 //! **Displays plugged in and out.** On a device whose displays have a connected state, to a guest
 //! that took `RGFX_FEATURE_EXT_DISPLAY_CONNECT`, display 0's room is the whole scanout span, as
@@ -231,8 +233,7 @@ const RATED_MODES_MAX: usize = 24;
 const _: () = assert!((SMALLER_MODE_STEPS.len() + 1) * 3 <= RATED_MODES_MAX);
 const _: () = assert!(RATED_MODES_MAX * 2 <= MODES_MAX);
 
-/// The step of the one mode larger than its first that a display offers on a screen above 1x, to
-/// a guest told the screen's scale (`RgfxDisplayScale`): 4/3 of the first mode's width. A
+/// The step of the larger mode that a display offers on every screen above 1x, to a guest told the screen's scale (`RgfxDisplayScale`): 4/3 of the first mode's width. A
 /// 3840 × 2160 screen is offered 5120 × 2880, the backing a Mac draws its "looks like
 /// 2560 × 1440" mode at for an external 3840 × 2160 screen and scales down to the panel (from the
 /// owner's issue list, item 196; not read on a Mac of ours). The guest's kexts offer each mode of
@@ -244,9 +245,19 @@ const _: () = assert!(RATED_MODES_MAX * 2 <= MODES_MAX);
 /// fill it (`reims-vgpu`'s `graphics::sink`, "Sizes").
 pub const LARGER_MODE_STEP: (u64, u64) = (4, 3);
 
+/// The lowest scale, in 120ths, of a screen whose display offers the mode of the screen's own
+/// scale: 1.1. On a screen of scale S that mode is 2/S of the first mode's width, so at HiDPI, half
+/// its pixels each way, the guest's desktop is as many points as the host's and its text as large:
+/// a 1920 × 1200 screen at 1.25 is offered 3072 × 1920, which looks like 1536 × 960 there and on
+/// the host. [`LARGER_MODE_STEP`]'s mode is that at 1.5 alone: it looks like 1280 × 800 on every
+/// 1920 × 1200 screen. From 2x the first mode's own HiDPI size is that large or larger. Below 1.1
+/// it would take the guest 3.3 times the first mode's pixels or more to draw a desktop less than a
+/// tenth larger, and a scale can come out a little above 1 by rounding.
+const SCALE_MODE_FLOOR_120THS: u32 = 132;
+
 /// The scale of a screen whose display is dense, in 120ths, is above this: above 1x. It is the
 /// guest's kexts' own rule for a mode they offer HiDPI (`rgfxDisplayHighDensity`, 110 pixels per
-/// inch a point, rounded to nearest: 111 at 121), so the larger mode is offered where the guest
+/// inch a point, rounded to nearest: 111 at 121), so a larger mode is offered where the guest
 /// runs it HiDPI.
 const DENSE_ABOVE_120THS: u32 = 120;
 
@@ -276,11 +287,13 @@ const RATES_APART_MHZ: u32 = 500;
 /// [`RATED_MODES_MAX`] leaves room for: two besides the first mode's where seven sizes fit, three
 /// where six do.
 ///
-/// Last, on a screen above 1x ([`DENSE_ABOVE_120THS`]) to a guest told its scale, comes the
-/// larger mode ([`larger_mode`]), at the first mode's rate and then at each other rate in the
-/// same order, where its scanout fits the room, however many rates there are.
-/// So every mode before it keeps its place, and with it the ID the guest's kexts gave it, and
-/// the first stays the one the guest prefers.
+/// Last, on a screen above 1x ([`DENSE_ABOVE_120THS`]) to a guest told its scale, come the
+/// larger modes ([`larger_modes`]), that of [`LARGER_MODE_STEP`] and then that of the screen's
+/// own scale, each at the first mode's rate and then at each other rate in the same order, where
+/// its scanout fits the room, and where the display then offers [`MODES_MAX`] modes at most: past
+/// them goes only the second, of a display of one size at more than 21 rates. So every mode before
+/// them keeps its place, and with it the ID the guest's kexts gave it, and the first stays the one
+/// the guest prefers.
 pub fn offered_modes(mode: Mode, rates: &[u32], count: u32, scale_told: bool) -> Vec<Mode> {
     offered_modes_in(mode, rates, ScanoutRoom::split(0, count), scale_told)
 }
@@ -300,8 +313,8 @@ pub fn offered_modes_in(
 /// keeps one ([`Screen::shape_step`]): every mode is a whole number of steps, so each is of the
 /// shape exactly and the window's image fills its place at any of them. The first is
 /// [`offered_in_shaped`]'s; a smaller mode is the largest whole number of steps at most its
-/// step's fraction of the first mode's width, and the larger mode the largest at most
-/// [`LARGER_MODE_STEP`] of it, each kept or left out as [`offered_modes`] says. Without a shape,
+/// step's fraction of the first mode's width, and a larger mode the largest at most the width
+/// [`larger_modes`] asks for, each kept or left out as [`offered_modes`] says. Without a shape,
 /// [`offered_modes_in`]'s.
 pub fn offered_modes_shaped_in(
     mode: Mode,
@@ -345,12 +358,16 @@ pub fn offered_modes_shaped_in(
         }));
     }
     let dense = scale_told && first.scale_120ths > DENSE_ABOVE_120THS;
-    if let Some(larger) = larger_mode(first, room, step).filter(|_| dense) {
-        modes.push(larger);
-        modes.extend(rates.iter().map(|&rate| Mode {
-            refresh_mhz: rate,
-            ..larger
-        }));
+    if dense {
+        for larger in larger_modes(first, room, step) {
+            if modes.len() + rates.len() < MODES_MAX {
+                modes.push(larger);
+                modes.extend(rates.iter().map(|&rate| Mode {
+                    refresh_mhz: rate,
+                    ..larger
+                }));
+            }
+        }
     }
     modes
 }
@@ -370,18 +387,42 @@ fn sized_at(width: u64, first: Mode, step: Option<(u32, u32)>) -> Option<(u32, u
     Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
 }
 
-/// The mode larger than `first` a display offers on a screen above 1x ([`offered_modes`]): its
-/// width [`LARGER_MODE_STEP`] of `first`'s, rounded down to a multiple of 16, and its height
-/// `first`'s ratio of that width, rounded down to even, as a smaller mode's are, or where its
-/// window keeps a shape of `step` pixels the largest whole number of steps at most that wide
-/// ([`sized_at`]), at `first`'s rate and scale; `None` where it is no larger than `first` each way (a first mode under 48
-/// pixels wide) or its scanout misses the display's `room` ([`laid_out`]).
-fn larger_mode(first: Mode, room: u64, step: Option<(u32, u32)>) -> Option<Mode> {
-    let w = u64::from(first.width);
-    if w == 0 || first.height == 0 {
+/// The modes larger than `first` a display offers on a screen above 1x ([`offered_modes`]), at
+/// `first`'s rate and scale: the one [`LARGER_MODE_STEP`] of its width, then, on a screen from
+/// [`SCALE_MODE_FLOOR_120THS`] to under 2x, the one of the screen's own scale, 2/S of its width.
+/// The second is left out where it is within a step of the first one's width, or of `first`'s: at
+/// 1.5 it is the first one itself.
+fn larger_modes(first: Mode, room: u64, step: Option<(u32, u32)>) -> Vec<Mode> {
+    let width = u64::from(first.width);
+    let mut modes: Vec<Mode> = larger_mode(
+        first,
+        width * LARGER_MODE_STEP.0 / LARGER_MODE_STEP.1,
+        room,
+        step,
+    )
+    .into_iter()
+    .collect();
+    if first.scale_120ths >= SCALE_MODE_FLOOR_120THS {
+        let wide = width * 240 / u64::from(first.scale_120ths);
+        let apart = step.map_or(16, |(sw, _)| sw);
+        let near = |own: &Mode, m: &Mode| own.width.abs_diff(m.width) <= apart;
+        let own = larger_mode(first, wide, room, step)
+            .filter(|own| !near(own, &first) && !modes.iter().any(|m| near(own, m)));
+        modes.extend(own);
+    }
+    modes
+}
+
+/// The mode `width` pixels wide, or a little less, that is larger than `first`: the width rounded
+/// down to a multiple of 16, and its height `first`'s ratio of that width, rounded down to even, as
+/// a smaller mode's are, or where its window keeps a shape of `step` pixels the largest whole
+/// number of steps at most that wide ([`sized_at`]), at `first`'s rate and scale; `None` where it is
+/// no larger than `first` each way or its scanout misses the display's `room` ([`laid_out`]).
+fn larger_mode(first: Mode, width: u64, room: u64, step: Option<(u32, u32)>) -> Option<Mode> {
+    if first.width == 0 || first.height == 0 {
         return None;
     }
-    let (width, height) = sized_at(w * LARGER_MODE_STEP.0 / LARGER_MODE_STEP.1, first, step)?;
+    let (width, height) = sized_at(width, first, step)?;
     (width > first.width && height > first.height && laid_out(width, height) <= room).then_some(
         Mode {
             width,
@@ -915,8 +956,9 @@ mod tests {
     /// Where its screen lists no other rate, every mode a display offers carries its first mode's
     /// refresh rate and scale, the guest running at the host screen's rate whichever it picks; a
     /// smaller mode is a multiple of 16 pixels wide and even high, smaller each way than the
-    /// first, and the one larger mode, last, the same steps at 4/3 of the first's width; each is
-    /// of the first's ratio to within those steps, and there are at most `MODES_MAX`
+    /// first, and the one larger mode of a screen at 1.5, last, the same steps at 4/3 of the
+    /// first's width; each is of the first's ratio to within those steps, and there are at most
+    /// `MODES_MAX`
     #[test]
     fn every_mode_has_the_screen_s_rate_and_steps() {
         for (w, h) in [
@@ -1084,7 +1126,7 @@ mod tests {
         }
     }
 
-    /// On a screen above 1x, a display whose guest is told the screen's scale offers one larger
+    /// On a screen above 1x, a display whose guest is told the screen's scale offers a larger
     /// mode after every mode it offered before, at each of their rates: 4/3 of its first mode's
     /// width, a 3840 x 2160 window's 5120 x 2880, the backing of "looks like 2560 x 1440". Every
     /// mode before it keeps its place, the first, which the guest prefers, among them, so the
@@ -1183,6 +1225,105 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// On a screen between 1.1x and 2x a display offers, after every other mode, the one whose
+    /// HiDPI size is the host's own desktop: a 1920 x 1200 screen at 1.25 offers 3072 x 1920, which
+    /// looks like 1536 x 960. It is left out below 1.1, from 2x, at 1.5, where the 4/3 mode is it,
+    /// and wherever the room does not hold it
+    #[test]
+    fn a_fractional_screen_s_display_offers_the_size_of_the_host_s_desktop() {
+        let offered = |(w, h): (u32, u32), scale_120ths, count, step| {
+            let first = Mode {
+                width: w,
+                height: h,
+                refresh_mhz: 60_000,
+                scale_120ths,
+            };
+            let room = ScanoutRoom::split(0, count);
+            offered_modes_shaped_in(first, &[], room, true, step)
+                .iter()
+                .map(|m| (m.width, m.height))
+                .filter(|&(width, _)| width > w)
+                .collect::<Vec<(u32, u32)>>()
+        };
+        let (wuxga, third) = ((1920, 1200), (2560, 1600));
+        for (scale, own) in [
+            (121, None),
+            (126, None),
+            (131, None),
+            (132, Some((3488, 2180))),
+            (144, Some((3200, 2000))),
+            (150, Some((3072, 1920))),
+            (160, Some((2880, 1800))),
+            (179, None),
+            (180, None),
+            (181, None),
+            (200, Some((2304, 1440))),
+            (210, Some((2192, 1370))),
+            (228, Some((2016, 1260))),
+            (239, None),
+            (240, None),
+            (252, None),
+            (360, None),
+        ] {
+            let larger: Vec<_> = [third].into_iter().chain(own).collect();
+            assert_eq!(offered(wuxga, scale, 1, None), larger, "at {scale}");
+        }
+        assert_eq!(
+            offered((2560, 1440), 150, 1, None),
+            [(3408, 1916), (4096, 2304)]
+        );
+        // 6144 x 3456 is 81 MiB: one display's room holds it and two displays' do not. At 1.75 on
+        // three displays the room of 42.6 MiB holds the scale's mode and not the 4/3 one.
+        let uhd = (3840, 2160);
+        assert_eq!(offered(uhd, 150, 1, None), [(5120, 2880), (6144, 3456)]);
+        assert_eq!(offered(uhd, 150, 2, None), [(5120, 2880)]);
+        assert_eq!(offered(uhd, 210, 3, None), [(4384, 2466)]);
+        // Whole steps of a window's shape.
+        assert_eq!(
+            offered((1920, 1080), 210, 1, Some((32, 18))),
+            [(2560, 1440), (2176, 1224)]
+        );
+    }
+
+    /// The mode of the host's scale comes last, at each rate the display offers, and every mode
+    /// before it stays where it was; it never takes the display past the kexts' 64 modes
+    #[test]
+    fn the_scale_s_mode_follows_every_other_at_every_rate() {
+        let first = |width, height, scale_120ths| Mode {
+            width,
+            height,
+            refresh_mhz: 165_000,
+            scale_120ths,
+        };
+        let listed = [165_000, 120_000, 60_000, 50_000];
+        let whole = offered_modes(first(1920, 1200, 180), &listed, 1, true);
+        let scaled = offered_modes(first(1920, 1200, 150), &listed, 1, true);
+        let shown = |modes: &[Mode]| -> Vec<(u32, u32, u32)> {
+            (modes.iter())
+                .map(|m| (m.width, m.height, m.refresh_mhz))
+                .collect()
+        };
+        assert_eq!((whole.len(), scaled.len()), (28, 32));
+        assert_eq!(shown(&scaled[..28]), shown(&whole));
+        assert_eq!(shown(&scaled[28..]), listed.map(|hz| (3072, 1920, hz)));
+
+        let many: Vec<u32> = (1..=40).map(|hz| hz * 4_000).collect();
+        for (w, h) in [
+            (3840, 2160),
+            (1920, 1200),
+            (1280, 800),
+            (800, 600),
+            (640, 480),
+        ] {
+            for scale in 121..=240 {
+                let modes = offered_modes(first(w, h, scale), &many, 1, true);
+                let sizes = shown(&modes).into_iter().filter(|m| m.2 == 165_000).count();
+                assert!(modes.len() <= MODES_MAX, "{w}x{h} at {scale}");
+                assert_eq!(modes.len() % sizes, 0, "{w}x{h} at {scale}");
             }
         }
     }

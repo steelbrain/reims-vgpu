@@ -18,7 +18,7 @@
 //! drawable, the window keeping its size. One rule draws what the display shows, the scanout or a presented surface: a draw of the display's present shaders
 //! (core's [`DisplayPipelineCache`]), which sample it over the whole image's place (the layout's
 //! region), filtering linearly, so it fills the region whatever its size: its own, a smaller
-//! mode, the larger one, and the guest's last mode while the window is resized and the guest not
+//! mode, a larger one, and the guest's last mode while the window is resized and the guest not
 //! yet following. At its own size each drawable pixel samples one texel at its centre, so the
 //! drawable takes the texel's bytes. The scanout's draw samples a texture over the scanout's
 //! pixels in its import (below), made at its first draw and kept with the import; where the
