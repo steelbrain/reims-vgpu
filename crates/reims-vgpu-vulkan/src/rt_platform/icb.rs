@@ -1,7 +1,7 @@
 //! The rt platform's indirect command buffers ([`RtIcb`]): rt's, of draw commands of one kind or
 //! several (plain, indexed, patch and indexed patch draws) that draw with the executing encoder's
-//! pipeline state and bind their own buffers, which a kernel or a vertex function encodes on the
-//! GPU through the buffer's `gpuResourceID`.
+//! pipeline state and bind their own buffers, or draw with the encoder's (`inheritBuffers`), which
+//! a kernel or a vertex function encodes on the GPU through the buffer's `gpuResourceID`.
 //!
 //! - **Its make** (`newIndirectCommandBufferWithDescriptor:maxCommandCount:options:`, [`make`]) is
 //!   rt's, of the descriptor's command types, `inheritPipelineState`, `inheritBuffers` and vertex,
@@ -18,10 +18,9 @@
 //!   (`command types 0x80`; `super::diag::TypedCause`), `TessellationStages` for patch draws
 //!   alone on a device whose executions do not run the tessellation stages (a buffer of other
 //!   draws too is refused at an execution of patches there), `CommandPipelines` for commands that
-//!   set their own pipeline state, `InheritedBuffers`, `BindCount` past 31 vertex or fragment
-//!   buffers, and `Capacity` for no commands or more than the device runs in one execution. A
-//!   descriptor of a resource index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil,
-//!   counted.
+//!   set their own pipeline state, `BindCount` past 31 vertex or fragment buffers, and `Capacity`
+//!   for no commands or more than the device runs in one execution. A descriptor of a resource
+//!   index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil, counted.
 //! - **Its memory.** Its records lie in a block the host took for them where a VM can be suspended
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by

@@ -123,10 +123,10 @@ pub enum Unbuilt {
     /// Rasterization rate maps, their descriptors and layers: rt has none. A layer's creation
     /// answers nil, and a descriptor keeps no layer.
     RateMap,
-    /// What of indirect command buffers rt does not build (`super::icb`): commands the CPU
-    /// encodes (`indirectRenderCommandAtIndex:`, `indirectComputeCommandAtIndex:`), which answer
-    /// nil; a CPU reset (`resetWithRange:`), which resets nothing; a buffer of a resource index,
-    /// which answers nil; and the reservation of their resource indices (type 5), which reserves
+    /// What of indirect command buffers is not built here (`super::icb`): commands the CPU encodes
+    /// (`indirectRenderCommandAtIndex:`, `indirectComputeCommandAtIndex:`), which answer nil; a
+    /// CPU reset (`resetWithRange:`), which resets nothing; a buffer of a resource index, which
+    /// answers nil; and the reservation of their resource indices (type 5), which reserves
     /// nothing.
     Icb,
     /// Dynamic libraries (`newDynamicLibrary:error:`): rt has none. A creation answers nil.
