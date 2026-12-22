@@ -302,8 +302,9 @@ pub(super) fn is_create(kind: u32) -> bool {
 
 /// The numbers the guest read of `entry`'s object that the platform picked, which an object made
 /// again has to answer: a buffer's or heap's GPU address, a texture's, an indirect command
-/// buffer's or a visible function table's `gpuResourceID`, a sampler state's `gpuResourceID` and resource index, and a pipeline state's `uniqueIdentifier`. 0 where
-/// there is none, and for a buffer over an IOSurface, whose address the guest is not told.
+/// buffer's or a visible function table's `gpuResourceID`, a sampler state's `gpuResourceID` and
+/// resource index, and a pipeline state's `uniqueIdentifier`. 0 where there is none, and for a
+/// buffer over an IOSurface, whose address the guest is not told.
 pub(super) fn numbers<P: Platform>(entry: &Entry<P>) -> [u64; 2] {
     match &entry.handle {
         ObjHandle::Buffer(_) if entry.over_view => [0, 0],
