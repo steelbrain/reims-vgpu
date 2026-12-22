@@ -52,6 +52,7 @@
 
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOUserClient.h>
 #include <kern/clock.h>
 #include <kern/task.h>
 #include <libkern/libkern.h>
