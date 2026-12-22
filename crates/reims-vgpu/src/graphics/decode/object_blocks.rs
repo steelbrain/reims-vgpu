@@ -102,7 +102,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The live indirect command buffer `obj_id` drops its command `index`, for the tests.
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
+    #[cfg(not(windows))]
     pub(crate) fn drop_command(&self, obj_id: u64, index: u64, memory: bool) {
         let context = self.context_state(context_of(obj_id)).unwrap();
         context.with_live(obj_id, |entry| {
