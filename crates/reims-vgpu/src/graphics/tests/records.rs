@@ -932,7 +932,11 @@ fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
     create.obj_id = obj_id;
     create.resource_id = resource_id;
     create.cpu_buffer_obj_id = cpu;
-    (create.bytes_per_block, create.block_width, create.block_height) = (4, 1, 1);
+    (
+        create.bytes_per_block,
+        create.block_width,
+        create.block_height,
+    ) = (4, 1, 1);
     create.flags = RGFX_MANAGED_TEXTURE_LINEAR;
     create.desc = RgfxTextureDescriptor {
         pixel_format: 70,

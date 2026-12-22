@@ -372,8 +372,7 @@ fn again<P: Platform>(entry: &Entry<P>, imports: &Imports) -> Again {
         ObjHandle::Texture(texture) => {
             // One over an IOSurface's pages themselves is made again by no load: every surface has
             // a device cache where a VM can be suspended.
-            entry.place.is_none()
-                && texture.contents().is_ok()
+            entry.place.is_none() && texture.contents().is_ok()
         }
         ObjHandle::Icb(_) | ObjHandle::VideoSession(_) | ObjHandle::FunctionTable(_) => false,
     };

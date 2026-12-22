@@ -237,7 +237,7 @@ pub(crate) mod record;
 pub(crate) mod refused;
 mod render;
 mod sequencer;
-mod shared_textures;
+pub(crate) mod shared_textures;
 pub(crate) mod shares;
 mod split;
 mod surface_cache;
