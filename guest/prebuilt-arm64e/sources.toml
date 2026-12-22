@@ -3,9 +3,9 @@
 # when a source or an output differs from its SHA-256 here (guest/tools/prebuilt.py).
 # [built] records the local toolchain; every input is in the tree.
 [built]
-xcode = "Xcode 27.2 Build version 27B52"
-sdk = "MacOSX27.2.sdk"
-clang = "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+xcode = "Xcode 27.3 Build version 27C47"
+sdk = "MacOSX27.3.sdk"
+clang = "Apple clang version 21.0.0 (clang-2100.5.3.3)"
 
 [sources]
 "crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "95475d863b10177ee00fe7fd8b2522d51e2fd75abc50b806627854da38c5466b"
@@ -491,5 +491,5 @@ clang = "Apple clang version 21.0.0 (clang-2100.4.1.1)"
 "ReimsGraphics.kext/Contents/Info.plist" = "9683153587659c4bd4d5c52167eff1f3d2ae51dae575f60c15a27d89240f46c5"
 "ReimsGraphics.kext/Contents/MacOS/ReimsGraphics" = "8ae97d12cadccd6bd2a79b246c98841997db4e8d96905e0ac4d7921b37519be3"
 "RgfxGate.kext/Contents/Info.plist" = "7b78d915fab4d36e6cdb3f40aa2a6c1e7224f30158ee879af23451d2e6969992"
-"RgfxGate.kext/Contents/MacOS/RgfxGate" = "d09649ad34f59fb968c5e8025e3273d14da175bdace6134bd4340da386bae162"
-"set.toml" = "c2298f1138594bd12cf25869405eeda7aad4f1a53a4ed5788dea7de70a2024cd"
+"RgfxGate.kext/Contents/MacOS/RgfxGate" = "9bd5413cbc433ebbc1f1e0f7ae7eba57de97e2eb97b62c5661651b0109a4eed7"
+"set.toml" = "ed29259168b5b92b1dbf7f63a18835c1c035197395de56f1b966e1e91b12d66e"
