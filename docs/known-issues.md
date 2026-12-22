@@ -368,6 +368,18 @@ that reports an Apple GPU family. Our virtual GPU doesn't report one, because it
 only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
 shows 3D models there.
 
+## On macOS 12, a program that uses MPSGraph's higher optimization level can hang
+
+MPSGraph is Apple's framework for machine learning on the GPU. A program can ask it for
+optimization level 1, which lets it split the work between processors. On a macOS 12.7.6 guest,
+one of our tests hung there: a small network of half-precision numbers. The same test with another
+name for the GPU stopped with "ANE compilation failed!", so we think MPSGraph looks for Apple's
+Neural Engine, which our virtual machines don't have. The network ran at the default level, in
+full precision at either level, and on macOS 13.7.8. We haven't checked whether a real Mac without
+a Neural Engine does the same.
+
+If you write the program, leave the optimization level at 0, or use macOS 13 or later.
+
 ## A macOS debug kernel may not start on an AMD host
 
 On a Linux host whose CPU has AVX-512, such as a Zen 4 Ryzen, `reims-ctl` turns on AVX-512's
